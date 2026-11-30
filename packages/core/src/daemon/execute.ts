@@ -552,7 +552,10 @@ export async function startServer(
 				);
 			}
 
-			async function executeRequest(request: Request): Promise<Response> {
+			async function executeRequest(
+				request: Request,
+				executionDeadline?: number,
+			): Promise<Response> {
 				if (request.cmd === shutdownCommand)
 					return { ok: true, data: "Daemon stopped." };
 
@@ -646,6 +649,7 @@ export async function startServer(
 						context: sessionContext,
 						config,
 						args: request.args,
+						executionDeadline,
 						request: {
 							session: request.session,
 							json: request.json,
@@ -1013,7 +1017,7 @@ export async function startServer(
 
 			const response = await dispatchRequest(parsedRequest, (request) => {
 				return scheduler.execute(
-					() => executeRequest(request),
+					(deadline) => executeRequest(request, deadline),
 					commandTimeout(request),
 				);
 			});

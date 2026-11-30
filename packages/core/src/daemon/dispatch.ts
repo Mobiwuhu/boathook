@@ -56,18 +56,21 @@ export class CommandScheduler {
 	}
 
 	async execute(
-		run: () => Promise<Response>,
+		run: (deadline?: number) => Promise<Response>,
 		timeout?: number,
 	): Promise<Response> {
-		const operation = run();
-		const release = () => {
-			this.active = undefined;
-			this.onSettled();
+		const start = (deadline?: number) => {
+			const operation = run(deadline);
+			const release = () => {
+				this.active = undefined;
+				this.onSettled();
+			};
+			this.active = operation.then(release, release);
+			return operation;
 		};
-		this.active = operation.then(release, release);
-		if (timeout === undefined) return operation;
+		if (timeout === undefined) return start();
 		try {
-			return await withTimeout(() => operation, timeout);
+			return await withTimeout(start, timeout);
 		} catch (error) {
 			if (!(error instanceof CommandTimeout)) throw error;
 			return {

@@ -48,6 +48,8 @@ boathook --session qa --format json \
 
 `defineCommand()` uses one argument schema for parsing and command help. A browser command can use `page`, `context`, `input`, and per-session `sessionState`. A configuration command supplies `configure` to compute the next options and a result. The host validates the options, calls the plugin lifecycle hook, and saves the session record.
 
+The daemon sets `executionDeadline` before it prepares the tab for a browser command. Subtract `performance.now()` to get the remaining milliseconds and check the deadline before starting another browser action. The value is `undefined` for commands exempt from timeouts. `request.timeout` holds the duration supplied by the caller.
+
 Use `prepareContext` for browser-wide setup before navigation. Use `preparePage` for tab setup. Hooks and commands for the same plugin receive shared options and capabilities. `afterCommand` observes a result and the host proceeds through later hooks if an observer throws.
 
 `capabilities.networkRules.replace(rules)` atomically replaces the caller's set of HTTP and WebSocket rules. Use `updateOptions` to apply new options to a running browser and return an undo function. If saving fails, the host calls the undo function before reporting the error.

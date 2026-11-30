@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerDeps } from "../../packages/core/src/daemon/execute.ts";
@@ -6,6 +7,7 @@ import {
 	type Response,
 	shutdownCommand,
 } from "../../packages/core/src/ipc/protocol.ts";
+import { createEmptyRegistry } from "../../packages/core/src/plugins/loader.ts";
 import type { LifecycleConfig } from "../../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
@@ -82,6 +84,75 @@ afterEach(() => {
 });
 
 describe("integration: timeout", () => {
+	test("a plugin receives the original deadline after waiting for its tab", async () => {
+		const config = testPaths();
+		const page = mockPage();
+		const target = mockPage({ once: mock(() => {}), isClosed: () => false });
+		const contextEvents = new EventEmitter();
+		const context = mockContext({ on: contextEvents.on.bind(contextEvents) });
+		const ready = Promise.withResolvers<void>();
+		const registry = createEmptyRegistry();
+		const command = "probe:deadline";
+		let receivedDeadline: number | undefined;
+		registry.commands.set(command, {
+			plugin: "probe",
+			command: {
+				name: command,
+				summary: "Read the deadline",
+				usage: command,
+				async handler({ executionDeadline }) {
+					receivedDeadline = executionDeadline;
+					return { ok: true, data: "done" };
+				},
+			},
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page, { context }),
+			config,
+			async () => {},
+			{
+				registry,
+				preparePage: (tab) =>
+					tab === target ? ready.promise : Promise.resolve(),
+			},
+		);
+
+		try {
+			contextEvents.emit("page", target);
+			const listed = await sendSocketRequest<Response>(config.socketPath, {
+				cmd: "tab",
+				args: ["list"],
+				json: true,
+			});
+			if (!listed.ok) throw new Error(listed.error);
+			const tabs = JSON.parse(listed.data) as Array<{ tabId: string }>;
+			expect(tabs).toHaveLength(2);
+			const response = await sendSocketRequest<Response>(config.socketPath, {
+				cmd: command,
+				args: [],
+				tab: tabs[1]?.tabId,
+				timeout: 50,
+			});
+			expect(response).toMatchObject({
+				ok: false,
+				code: "COMMAND_OUTCOME_UNKNOWN",
+			});
+			const readyAt = performance.now();
+			ready.resolve();
+			expect(
+				await sendCommand(config.socketPath, "tab", ["list"]),
+			).toMatchObject({
+				ok: true,
+			});
+			if (receivedDeadline === undefined)
+				throw new Error("Missing plugin deadline");
+			expect(receivedDeadline).toBeLessThanOrEqual(readyAt);
+		} finally {
+			ready.resolve();
+			await shutdown();
+		}
+	});
+
 	test("command that exceeds timeout returns timeout error", async () => {
 		const config = testPaths();
 		const page = mockPage({

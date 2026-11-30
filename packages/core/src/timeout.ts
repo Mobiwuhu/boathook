@@ -12,10 +12,11 @@ export class CommandTimeout extends Error {
  * if the operation exceeds `ms` milliseconds.
  */
 export async function withTimeout<T>(
-	fn: () => Promise<T>,
+	fn: (deadline: number) => Promise<T>,
 	ms: number,
 ): Promise<T> {
 	const effectiveMs = ms > 0 ? ms : DEFAULT_TIMEOUT_MS;
+	const deadline = performance.now() + effectiveMs;
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
@@ -26,7 +27,7 @@ export async function withTimeout<T>(
 	});
 
 	try {
-		return await Promise.race([fn(), timeout]);
+		return await Promise.race([fn(deadline), timeout]);
 	} finally {
 		clearTimeout(timer);
 	}
