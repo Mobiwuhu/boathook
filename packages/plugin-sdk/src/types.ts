@@ -56,6 +56,8 @@ export type CommandContext = PluginSessionContext & {
 	config: PluginConfig | null;
 	/** Command arguments (excluding the command name itself). */
 	args: string[];
+	/** Command deadline on the daemon's performance.now() clock, unset for exempt commands. */
+	executionDeadline?: number;
 	/** Request-level metadata. */
 	request: { session?: string; json?: boolean; timeout?: number };
 };
