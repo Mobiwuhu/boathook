@@ -27,9 +27,9 @@ After packaging, pass the native archive to `bun run test:release`. This install
 
 ## Publish and verify upgrades
 
-Merge changes into `main` through a PR with all four CI checks passing. After the merge, CI runs on the new `main` commit. A successful run starts **Release boathook** for that commit if it is still the tip of `main` when the release is triggered. The automatic workflow increments the patch version from the latest release tag or from the source version if it is newer. Bun applies the same version to the CLI, `@boathook/plugin-sdk`, and `@boathook/headers`.
+Merge changes into `main` through a PR with all four CI checks passing. The Linux x86-64 check previews the release bump. After the merge, CI runs on the new `main` commit. A successful run starts **Release boathook** for that commit if it is still the tip of `main` when the release is triggered. The workflow uses the highest Conventional Commit bump since the previous release and skips publication when no commit calls for a bump. The latest stable tag supplies the base version when it is newer than the source version. Bun applies the same version to the CLI, `@boathook/plugin-sdk`, and `@boathook/headers`. [Commit rules](../README.md#release-versioning)
 
-To choose a version increment manually, open **Actions → Release boathook → Run workflow**. Select `initial` for the first release or choose `patch`, `minor`, or `major`. **Dry run** is enabled by default. For a public release, select `main` at a commit with successful CI and disable **Dry run**.
+To start a release manually, open **Actions → Release boathook → Run workflow**. Choose `auto` to apply the commit rules, `initial` to use the version in the checkout, or `patch`, `minor`, or `major` to select the bump. **Dry run** is enabled by default. For a public release, select `main` at a commit with successful CI and disable **Dry run**.
 
 Each platform builds and verifies its archive, then uploads a `boathook-release-PLATFORM` Actions artifact. The Linux artifact also contains the two npm tarballs. The workflow records the version commit in the Git tag, publishes the npm packages, and attaches each standard CLI archive with a `boathook-PLATFORM.sha256` file. The one-command installer uses the matching checksum file to select and verify the archive.
 

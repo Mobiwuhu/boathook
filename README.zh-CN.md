@@ -82,6 +82,16 @@ bun run test:network
 
 最后两条命令使用编译版 CLI、Chrome、独立 profile 和本地测试服务。网络测试还需要 OpenSSL。仓库的复用型 GitHub Action 位于 `.github/actions/boathook`，接收 JSON 数组形式的命令参数。[开发与发行](docs/development.md) · [架构](docs/architecture.md)
 
+## 自动发版
+
+合入 `main` 的提交使用 Conventional Commits。
+
+- `fix(scope): description` 升 patch，`feat(scope): description` 升 minor。
+- 冒号前的 `!` 或 `BREAKING CHANGE:` 尾注升 major。`0.x` 遇到破坏性变更升至 `1.0.0`。
+- `chore`、`docs`、`test`、`ci`、`refactor` 等维护提交只有标记为破坏性变更时才触发发版。
+
+`main` 通过 CI 后，流水线按上次发布以来的最高级别统一升级 CLI 和两个 npm 包。没有需要升版的提交时跳过发布。Squash 合并时，在合并后的提交中保留类型和破坏性标记或尾注。 [发版流程](docs/development.md#publish-and-verify-upgrades)
+
 ## 许可证
 
 boathook 按 MIT 许可证发行。[MIT 许可证](LICENSE)
