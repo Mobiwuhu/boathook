@@ -82,6 +82,16 @@ bun run test:network
 
 The last two commands run the built CLI with Chrome, isolated profiles, and local test servers. The network suite also uses OpenSSL. The repository's composite GitHub Action lives in `.github/actions/boathook` and accepts command arguments as a JSON array. [Development and releases](docs/development.md) · [Architecture](docs/architecture.md)
 
+## Release versioning
+
+Use Conventional Commits on changes that land on `main`.
+
+- `fix(scope): description` bumps patch, and `feat(scope): description` bumps minor.
+- A `!` before the colon or a `BREAKING CHANGE:` footer bumps major, including from `0.x` to `1.0.0`.
+- Maintenance commits such as `chore`, `docs`, `test`, `ci`, and `refactor` trigger a release only when marked as breaking.
+
+After `main` passes CI, the release workflow applies the highest bump since the previous release to the CLI and both npm packages. It skips batches with no release-worthy commits. When squashing a PR, preserve its Conventional Commit type and any breaking marker or footer in the commit that lands on `main`. [Release workflow](docs/development.md#publish-and-verify-upgrades)
+
 ## License
 
 boathook is distributed under the MIT License. [MIT License](LICENSE)
