@@ -15,6 +15,7 @@ on:
         type: choice
         default: initial
         options:
+          - auto
           - initial
           - patch
           - minor
@@ -63,12 +64,16 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
       - name: Check CI and select the version base
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run }}
-          RELEASE_TYPE: ${{ github.event_name == 'workflow_run' && 'patch' || inputs.release_type || 'initial' }}
+          RELEASE_TYPE: ${{ github.event_name == 'workflow_run' && 'auto' || inputs.release_type || 'initial' }}
         run: |
           source_commit=$(git rev-parse HEAD)
           if [[ "$DRY_RUN" != true ]]; then
@@ -88,20 +93,7 @@ jobs:
             fi
           fi
 
-          latest_tag=
-          while IFS= read -r tag; do
-            if [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              latest_tag="$tag"
-              break
-            fi
-          done < <(git tag --list 'v[0-9]*' --sort=-version:refname)
-          if [[ "$GITHUB_EVENT_NAME" == workflow_run && -n "$latest_tag" ]] &&
-            git merge-base --is-ancestor "$source_commit" "$latest_tag"; then
-            echo "This commit is already included in $latest_tag."
-            exit 0
-          fi
-          printf 'base_version=%s\nrelease_type=%s\nrelease_enabled=true\n' \
-            "${latest_tag#v}" "$RELEASE_TYPE" >> "$GITHUB_OUTPUT"
+          bun scripts/plan-release.ts "$RELEASE_TYPE" "$source_commit"
 
   build:
     name: Build and verify ${{ matrix.platform }}

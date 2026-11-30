@@ -36,6 +36,12 @@ bunx opensrc <owner>/<repo>      # GitHub repo (e.g., bunx opensrc vercel/ai)
 - **Tests:** `bun test`
 - **Build binary:** `bun run build` writes `dist/boathook`.
 
+## Release commits
+
+- Use Conventional Commits. `fix` bumps patch and `feat` bumps minor. Put `!` before the colon or add a `BREAKING CHANGE:` footer for a major bump, including from `0.x`. Describe the migration in the commit message.
+- Use `chore`, `docs`, `test`, `ci`, or `refactor` for maintenance changes that do not affect the release version. Preserve the type and any breaking marker or footer when squashing.
+- CI chooses the highest bump since the previous release after `main` passes. A batch containing only regular maintenance commits skips automatic publication. [Release rules](README.md#release-versioning)
+
 ## boathook Browser QA Tool
 
 boathook is a CLI for browser automation in named, persistent sessions. Use `boathook` for the product name in documentation and user-facing text.
