@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeRecord } from "../../packages/core/src/files.ts";
 import { planNavigation } from "../../packages/core/src/session/navigation.ts";
+import { renameRecordDirectory } from "../../packages/core/src/session/store.ts";
 import { readTabSnapshot } from "../../packages/core/src/session/tab-state.ts";
 
 let directory: string;
@@ -39,4 +46,23 @@ test("backs up corrupt tab state before using the session entry URL", () => {
 	).toBe(true);
 	const plan = planNavigation(stateFile, "https://example.com", false);
 	expect(plan.tabs).toEqual([{ url: "https://example.com" }]);
+});
+
+test("restores the source directory if the rename cannot update its record", async () => {
+	const source = join(directory, "source");
+	const target = join(directory, "target");
+	mkdirSync(source);
+	const record = { name: "source" };
+	await writeRecord(join(source, "record.json"), record);
+	await expect(
+		renameRecordDirectory(
+			source,
+			target,
+			join(target, "missing", "record.json"),
+			{ name: "target" },
+			new Error("Name already in use"),
+		),
+	).rejects.toMatchObject({ code: "ENOENT" });
+	expect(readdirSync(directory)).toEqual(["source"]);
+	expect(await Bun.file(join(source, "record.json")).json()).toEqual(record);
 });

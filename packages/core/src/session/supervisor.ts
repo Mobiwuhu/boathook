@@ -9,14 +9,16 @@ import {
 	resolveConfig,
 	type SessionConfig,
 } from "../config/session.ts";
+import { ensurePrivateDirectory } from "../files.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
 import { compiledExecutable } from "../runtime.ts";
 import { withTimeout } from "../timeout.ts";
-import { withPathLock } from "./lock.ts";
+import { withOrderedLocks, withPathLock } from "./lock.ts";
 import { requireLogin } from "./login-check.ts";
 import { type NavigationPlan, planNavigation } from "./navigation.ts";
 import {
 	prepareSessionDirectories,
+	prepareSessionLock,
 	type SessionPaths,
 	sessionPaths,
 } from "./paths.ts";
@@ -26,19 +28,22 @@ import type { StartupResult } from "./startup.ts";
 import {
 	listSessionRecords,
 	readSession,
+	renameRecordDirectory,
 	type SessionRecord,
 	writeRecord,
 } from "./store.ts";
 import { readTabSnapshot } from "./tab-state.ts";
-import { deriveTemplate } from "./templates.ts";
+import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 
 export type StartOptions = Partial<
 	Omit<SessionRecord, "name" | "templateVersion">
 >;
 
 async function withSessionLock<T>(paths: SessionPaths, run: () => Promise<T>) {
-	prepareSessionDirectories(paths);
-	return withPathLock(paths.run, paths.lockPath, run);
+	return withPathLock(prepareSessionLock(paths), () => {
+		if (existsSync(paths.dir)) ensurePrivateDirectory(paths.dir);
+		return run();
+	});
 }
 
 async function inspect(paths: SessionPaths, record: SessionRecord) {
@@ -291,6 +296,7 @@ export function startSession(
 			return inspectStarted(paths, await requireSession(paths, name));
 		}
 		if (!restart) await waitForBrowserShutdown(paths);
+		prepareSessionDirectories(paths);
 		const newProfile = !previous && !existsSync(paths.profilePath);
 		if (!previous && options.template) {
 			const template = await deriveTemplate(
@@ -364,6 +370,7 @@ export async function withProfileProbe<T>(
 	try {
 		return await withSessionLock(paths, async () => {
 			try {
+				prepareSessionDirectories(paths);
 				await copyProfile(profile, paths.profilePath);
 				await launch(paths, record, () =>
 					planNavigation(paths.statePath, url, true),
@@ -380,22 +387,60 @@ export async function withProfileProbe<T>(
 	}
 }
 
+async function requireStoppedSession(paths: SessionPaths, name: string) {
+	const record = await requireSession(paths, name);
+	if (checkStalePid(paths)) {
+		throw new CommandError(
+			"SESSION_BUSY",
+			`会话 ${name} 正在运行或关闭，请先执行 stop。`,
+			3,
+		);
+	}
+	return record;
+}
+
 function updateStoppedSession<T>(
 	name: string,
 	update: (paths: SessionPaths, record: SessionRecord) => Promise<T>,
 ): Promise<T> {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, async () => {
-		const record = await requireSession(paths, name);
-		if (checkStalePid(paths)) {
-			throw new CommandError(
-				"SESSION_BUSY",
-				`会话 ${name} 正在运行或关闭，请先执行 stop。`,
-				3,
+	return withSessionLock(paths, async () =>
+		update(paths, await requireStoppedSession(paths, name)),
+	);
+}
+
+export function renameSession(name: string, newName: string) {
+	const paths = sessionPaths(name);
+	const target = sessionPaths(newName);
+	return withOrderedLocks(
+		prepareSessionLock(paths),
+		prepareSessionLock(target),
+		async () => {
+			const record = await requireStoppedSession(paths, name);
+			if (name === newName) return inspect(paths, record);
+			ensurePrivateDirectory(paths.dir);
+			if (await isPendingLoginSession(name)) {
+				throw new CommandError(
+					"LOGIN_IN_PROGRESS",
+					"此会话用于登录，请先用 template save 保存模板。",
+				);
+			}
+			const conflict = new CommandError(
+				"SESSION_EXISTS",
+				`会话名 ${newName} 已被占用，请使用其他名字。`,
 			);
-		}
-		return update(paths, record);
-	});
+			if (paths.dir === target.dir || checkStalePid(target)) throw conflict;
+			const next = { ...record, name: newName };
+			await renameRecordDirectory(
+				paths.dir,
+				target.dir,
+				target.sessionPath,
+				next,
+				conflict,
+			);
+			return inspect(target, next);
+		},
+	);
 }
 
 export function removeSession(name: string): Promise<void> {

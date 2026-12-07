@@ -2,11 +2,12 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { lock } from "proper-lockfile";
 
 export async function withPathLock<T>(
-	path: string,
 	lockPath: string,
 	run: () => Promise<T>,
 ): Promise<T> {
-	const release = await lock(path, {
+	// The lock path stays stable even if the protected directory moves.
+	const release = await lock(lockPath, {
+		realpath: false,
 		lockfilePath: lockPath,
 		retries: { retries: 60, minTimeout: 100, maxTimeout: 250 },
 	}).catch((error: unknown) => {
@@ -24,4 +25,16 @@ export async function withPathLock<T>(
 	} finally {
 		await release();
 	}
+}
+
+export function withOrderedLocks<T>(
+	source: string,
+	target: string,
+	run: () => Promise<T>,
+): Promise<T> {
+	// Renames that share a name must acquire its lock in the same order.
+	const [first, second] = source < target ? [source, target] : [target, source];
+	return withPathLock(first, () =>
+		first === second ? run() : withPathLock(second, run),
+	);
 }

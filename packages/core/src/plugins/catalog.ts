@@ -31,7 +31,7 @@ export async function recordInstalledPlugin(
 ): Promise<void> {
 	const directory = pluginDirectory();
 	const index = join(directory, "installed.json");
-	await withPathLock(directory, join(directory, "install.lock"), async () => {
+	await withPathLock(join(directory, "install.lock"), async () => {
 		const previous = (await readJson(index, installedSchema)) ?? [];
 		await writeRecord(index, [
 			...previous.filter(({ id }) => id !== plugin.id),
