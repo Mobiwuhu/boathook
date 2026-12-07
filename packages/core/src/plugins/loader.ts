@@ -26,7 +26,7 @@ export type PluginRegistry = {
 		}>;
 		cleanup: Array<{
 			plugin: string;
-			hook: NonNullable<PluginHooks["cleanup"]>;
+			hook: () => Promise<void>;
 		}>;
 	};
 };
@@ -129,8 +129,8 @@ function validatePluginCommand(
 		return `Plugin '${pluginName}': command '${obj.name}' is missing a 'summary' string.`;
 	}
 
-	if (typeof obj.usage !== "string") {
-		return `Plugin '${pluginName}': command '${obj.name}' is missing a 'usage' string.`;
+	if (obj.usage !== undefined && typeof obj.usage !== "string") {
+		return `Plugin '${pluginName}': command '${obj.name}' 'usage' must be a string.`;
 	}
 
 	if (
@@ -143,13 +143,11 @@ function validatePluginCommand(
 		return `Plugin '${pluginName}': command '${obj.name}' requires exactly one handler.`;
 	}
 
-	if (obj.flags !== undefined) {
-		if (
-			!Array.isArray(obj.flags) ||
-			!obj.flags.every((f: unknown) => typeof f === "string")
-		) {
-			return `Plugin '${pluginName}': command '${obj.name}' 'flags' must be a string array.`;
-		}
+	if (obj.scope !== "session" && obj.scope !== "page") {
+		return `Plugin '${pluginName}': command '${obj.name}' requires a session or page scope.`;
+	}
+	if (obj.configure && obj.scope !== "session") {
+		return `Plugin '${pluginName}': configuration command '${obj.name}' requires session scope.`;
 	}
 
 	return null;
@@ -193,6 +191,14 @@ export async function loadPlugins(
 ): Promise<{ registry: PluginRegistry; errors: string[] }> {
 	const registry = createEmptyRegistry();
 	const errors: string[] = [];
+	const sessionState = new Map<string, Record<string, unknown>>();
+	const environmentFor =
+		options?.environmentFor ??
+		((id: string) => ({
+			options: undefined,
+			capabilities: {},
+			sessionState: getPluginSessionState(sessionState, id),
+		}));
 
 	for (const path of pluginPaths) {
 		try {
@@ -287,7 +293,7 @@ export async function loadPlugins(
 				if (cleanup) {
 					registry.hooks.cleanup.push({
 						plugin: plugin.name,
-						hook: () => cleanup(options?.environmentFor?.(plugin.name)),
+						hook: () => cleanup(environmentFor(plugin.name)),
 					});
 				}
 			}
@@ -301,9 +307,7 @@ export async function loadPlugins(
 	}
 
 	if (!options?.deferInit)
-		errors.push(
-			...(await initializePlugins(registry, config, options?.environmentFor)),
-		);
+		errors.push(...(await initializePlugins(registry, config, environmentFor)));
 	return { registry, errors };
 }
 
@@ -318,7 +322,7 @@ export async function runBeforeHooks(
 ): Promise<Response | undefined> {
 	for (const { plugin, hook } of registry.hooks.beforeCommand) {
 		try {
-			const result = await hook(cmd, contextFor(plugin));
+			const result = await hook({ ...contextFor(plugin), command: cmd });
 			if (result) return result;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
@@ -338,9 +342,10 @@ export async function runAfterHooks(
 	contextFor: (plugin: string) => CommandContext,
 	response: Response,
 ): Promise<void> {
+	const observed = Object.freeze({ ...response });
 	for (const { plugin, hook } of registry.hooks.afterCommand) {
 		try {
-			await hook(cmd, contextFor(plugin), response);
+			await hook({ ...contextFor(plugin), command: cmd, response: observed });
 		} catch {
 			// afterCommand hook errors are silently ignored to avoid
 			// corrupting the already-produced response
@@ -377,13 +382,13 @@ export function getPluginSessionState(
 export async function initializePlugins(
 	registry: PluginRegistry,
 	config: PluginConfig | null,
-	environmentFor?: (id: string) => PluginEnvironment,
+	environmentFor: (id: string) => PluginEnvironment,
 ): Promise<string[]> {
 	const errors: string[] = [];
 	for (const plugin of registry.plugins.values()) {
 		if (!plugin.hooks?.init) continue;
 		try {
-			await plugin.hooks.init(config, environmentFor?.(plugin.name));
+			await plugin.hooks.init({ ...environmentFor(plugin.name), config });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			errors.push(`Plugin '${plugin.name}': init hook failed: ${message}`);

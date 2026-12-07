@@ -4,9 +4,21 @@ import {
 	type PluginManifest,
 	pluginInfoCommand,
 	sessionRequest,
+	setSessionPluginEnabled,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { parseCommandData, writeResult } from "./output.ts";
+
+export const pluginSwitches = {
+	enable: {
+		description: "为会话启用插件",
+		usage: "boathook --session NAME plugin enable ID",
+	},
+	disable: {
+		description: "停用会话插件并保留配置",
+		usage: "boathook --session NAME plugin disable ID",
+	},
+} as const;
 
 export async function requestPluginData(
 	session: string,
@@ -95,10 +107,19 @@ export async function runPluginCommand({
 	if (!id || id === "--help" || id === "-h" || id === "help") {
 		writeResult(
 			"plugin help",
-			{ commands: ["ls", "install SOURCE", "ID help", "ID COMMAND"] },
+			{
+				commands: [
+					"ls",
+					"install SOURCE",
+					"enable ID",
+					"disable ID",
+					"ID help",
+					"ID COMMAND",
+				],
+			},
 			{
 				json,
-				text: "boathook plugin ls | install SOURCE | ID help\nboathook --session NAME plugin ls | ID COMMAND",
+				text: "boathook plugin ls | install SOURCE | ID help\nboathook --session NAME plugin ls | enable ID | disable ID | ID COMMAND",
 			},
 		);
 		return;
@@ -114,6 +135,39 @@ export async function runPluginCommand({
 		return;
 	}
 	const isHelp = (word: string) => word === "--help" || word === "-h";
+	if (id === "enable" || id === "disable") {
+		const command = `plugin ${id}`;
+		onCommand?.(command);
+		const definition = pluginSwitches[id];
+		if (path.some(isHelp)) {
+			writeResult(command, definition, {
+				json,
+				session,
+				text: definition.usage,
+			});
+			return;
+		}
+		const [plugin] = path;
+		if (!plugin || path.length !== 1)
+			throw new CommandError("INVALID_ARGUMENTS", definition.usage, 2);
+		if (!session)
+			throw new CommandError(
+				"SESSION_REQUIRED",
+				"请用 --session NAME 选择要操作的会话。",
+			);
+		const result = await setSessionPluginEnabled(
+			session,
+			plugin,
+			id === "enable",
+		);
+		const status = result.enabled ? "已启用" : "已停用";
+		writeResult(command, result, {
+			json,
+			session,
+			text: `${result.id}\t${status}${result.restarted ? "，已重开会话" : ""}`,
+		});
+		return;
+	}
 	const help = !path.length || path[0] === "help" || path.some(isHelp);
 	const helpPath =
 		path[0] === "help" ? path.slice(1) : path.filter((word) => !isHelp(word));

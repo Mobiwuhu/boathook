@@ -16,6 +16,7 @@ import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import { BUILTIN_COMMANDS } from "../commands/catalog.ts";
 import { scriptCommand } from "../commands/run.ts";
 import {
+	enabledPluginSpecs,
 	inspectConfig,
 	revisionConfig,
 	type SessionConfig,
@@ -27,11 +28,7 @@ import {
 	describePlugin,
 	type PluginManifest,
 } from "./manifest.ts";
-import {
-	parsePluginOptions,
-	validateProductPlugin,
-	validateRuntimeOptions,
-} from "./modules.ts";
+import { validateProductPlugin, validateRuntimeOptions } from "./modules.ts";
 
 const savedOptions = z.json().optional();
 
@@ -39,6 +36,10 @@ export type SessionPluginCommand = (
 	args: string[],
 	context: BrowserContext,
 ) => Promise<Response>;
+
+type BrowserPluginCapabilities = Omit<PluginCapabilities, "networkRules"> & {
+	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
+};
 
 export async function createSessionPlugins(
 	initialConfig: SessionConfig,
@@ -49,12 +50,9 @@ export async function createSessionPlugins(
 	let url: string | undefined;
 	let rollbackFailed: string | undefined;
 	const specs = new Map(
-		initialConfig.plugins.map((spec) => [spec.entry, spec]),
+		enabledPluginSpecs(initialConfig).map((spec) => [spec.entry, spec]),
 	);
-	const contexts = new Map<
-		string,
-		PluginSessionContext & { capabilities: PluginCapabilities }
-	>();
+	const contexts = new Map<string, PluginSessionContext>();
 	function contextFor(id: string) {
 		const context = contexts.get(id);
 		if (!context) throw new Error(`找不到插件 ${id} 的会话上下文。`);
@@ -91,8 +89,9 @@ export async function createSessionPlugins(
 			throw new Error(`插件 ${plugin.name} 缺少 updateOptions 钩子。`);
 		let undo: () => Promise<void>;
 		try {
-			undo = await update(context, options, {
+			undo = await update({
 				...environmentFor(plugin.name),
+				context,
 				options,
 			});
 		} catch (error) {
@@ -123,9 +122,9 @@ export async function createSessionPlugins(
 		plugin: BoathookPlugin,
 		command: PluginCommand,
 	): PluginCommand {
-		const { configure, ...definition } = command;
+		const { configure } = command;
 		const name = [plugin.name, ...commandWords(command)].join(":");
-		if (!configure) return { ...definition, name };
+		if (!configure) return { ...command, name };
 		sessionCommands.set(name, async (args, context) => {
 			try {
 				if (rollbackFailed)
@@ -134,11 +133,7 @@ export async function createSessionPlugins(
 						"上一次配置回滚未完成，请重启会话。",
 					);
 				const spec = applied.plugins.find(({ id }) => id === plugin.name);
-				const current = parsePluginOptions(
-					plugin,
-					structuredClone(spec?.options),
-				);
-				const result = await configure(args, current);
+				const result = await configure(args, structuredClone(spec?.options));
 				const response = pluginResponse(result.data);
 				await saveOptions(plugin, context, result.options);
 				return response;
@@ -146,7 +141,7 @@ export async function createSessionPlugins(
 				return pluginError(error);
 			}
 		});
-		return { ...definition, name };
+		return { ...command, name };
 	}
 
 	const { registry, errors } = await loadPlugins(
@@ -208,25 +203,24 @@ export async function createSessionPlugins(
 		registry,
 		sessionCommands,
 		pluginContext: (id: string) => contexts.get(id),
-		async prepareContext(context: BrowserContext, rules?: NetworkRuleStore) {
+		async prepareContext(
+			context: BrowserContext,
+			capabilities: BrowserPluginCapabilities = {},
+		) {
 			for (const [id, plugin] of registry.plugins) {
-				contextFor(id).capabilities.networkRules = rules?.forPlugin(id);
-				const environment = environmentFor(id);
-				await plugin.hooks?.prepareContext?.(
+				contextFor(id).capabilities = {
+					networkRules: capabilities.networkRules?.forPlugin(id),
+					networkObservation: capabilities.networkObservation,
+				};
+				await plugin.hooks?.prepareContext?.({
+					...environmentFor(id),
 					context,
-					environment.options,
-					environment,
-				);
+				});
 			}
 		},
 		async preparePage(page: Page) {
 			for (const [id, plugin] of registry.plugins) {
-				const environment = environmentFor(id);
-				await plugin.hooks?.preparePage?.(
-					page,
-					environment.options,
-					environment,
-				);
+				await plugin.hooks?.preparePage?.({ ...environmentFor(id), page });
 			}
 		},
 	};

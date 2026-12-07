@@ -11,20 +11,20 @@ Use `--config-json -` to read the JSON from standard input. A session can also b
 
 ## Plugins
 
-An installed plugin can be selected by ID in the starting JSON.
-When a requested plugin is missing or its entry cannot be resolved, boathook warns on stderr and continues with the plugins it finds. After installing a skipped plugin, resubmit the startup JSON with `restart NAME --config-json JSON` to load it.
+Select installed plugins with repeatable `--plugin ID` flags. An unavailable ID passed with `--plugin` stops the launch.
+Use the `plugins` array in startup JSON to set options, choose local entries, and record disabled plugins. For unresolved entries in this array, boathook warns on stderr and starts with the plugins it finds. After installing a skipped plugin, enable it by ID or resubmit the startup JSON.
 
 ~~~bash
-boathook start qa --config-json '{"plugins":[{"id":"headers"}]}'
+boathook start qa --plugin headers
 boathook --session qa plugin headers set x-debug-mode preview
 boathook --json --session qa config inspect --plugin headers
 ~~~
 
 A plugin configuration command validates and applies the new options to the active browser, then saves them. A failed update retains the previous settings. Browser actions and queries use their own command handlers. Each session keeps its own copy of the options. [Plugins](plugins.md)
 
-Use `config inspect --plugin ID` to read the saved settings for one enabled plugin, including when the session is stopped. For a running session, the result includes the Unix socket path. The usual socket location is `run/<id>/daemon.sock` under the state directory.
+Use `config inspect --plugin ID` to read the saved settings for one configured plugin, including when the session is stopped. For a running session, the result includes the Unix socket path. The usual socket location is `run/<id>/daemon.sock` under the state directory.
 
-To change Chrome launch settings or the plugins loaded by a session, submit the complete configuration to `restart NAME --config-json JSON`. The candidate validates the options of the plugins it finds before stopping the current browser. If startup fails after shutdown, the supervisor attempts to restore the previous session and reports the outcome.
+Use `boathook --session qa plugin disable headers` to stop loading the plugin and keep its saved options. `plugin enable headers` restores it. The command reopens an active session using its saved profile and tabs. For a stopped session, the new selection applies on the next start. To submit a complete configuration, use `restart NAME --config-json JSON`. The candidate validates the options of the plugins it finds before stopping the current browser. If startup fails after shutdown, the supervisor attempts to restore the previous session and reports the outcome.
 
 The revision identifies the saved configuration. Object property order has no effect on it, while array order is preserved. The effective startup URL is recorded on the session. `flow init` writes a project flow file that is immediately available in the running session.
 
@@ -52,7 +52,7 @@ All top-level fields are optional. The JSON below can be passed as the starting 
 - `permissions` maps names to target pages and assertions for `assert permission`.
 - `healthcheck.pages` lists URLs, screenshot preferences, console severity, and page assertions for `healthcheck`.
 - `artifacts.retention` accepts `default`, `screenshots`, `traces`, and `videos`. Durations such as `7d`, `24h`, and `30m` set the retention period for managed artifacts.
-- `plugins` lists enabled plugins by `id` and their `options`. A local `entry` resolves from the working directory where the JSON is supplied. Relative login check paths use the same directory.
+- `plugins` lists plugins by `id` with optional `enabled` and `options`. `enabled` defaults to `true`. A local `entry` resolves from the working directory where the JSON is supplied. Relative login check paths use the same directory.
 
 ## Flows and healthchecks
 

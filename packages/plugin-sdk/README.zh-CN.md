@@ -15,21 +15,20 @@ bun add @boathook/plugin-sdk
 将下面的插件保存为项目中的 `page-info.ts`。`title` 命令会读取当前标签页的标题。
 
 ```ts
-import { type BoathookPlugin, defineCommand } from "@boathook/plugin-sdk";
+import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
 
-export default {
+export default definePlugin({
   name: "page-info",
   version: "0.1.0",
-  apiVersion: 1,
   commands: [
     defineCommand({
       name: "title",
       summary: "Read the active tab title",
-      usage: "boathook --session NAME plugin page-info title",
+      scope: "page",
       run: async ({ page }) => ({ title: await page.title() }),
     }),
   ],
-} satisfies BoathookPlugin;
+});
 ```
 
 确认 `boathook` 已在 PATH 中，然后在项目目录运行下面的命令。JSON 回执中的 `data.title` 是页面标题。
@@ -42,12 +41,12 @@ boathook --json --session page-info-demo plugin page-info title
 
 ## 插件接口
 
-- 默认导出一个 `BoathookPlugin`，声明唯一的 `name`、包的 `version` 和 `apiVersion: 1`。
+- 用 `definePlugin()` 默认导出插件，声明唯一的 `name` 和包的 `version`。SDK 会填入插件 API 版本。
 - 用 `defineCommand()` 声明命令、参数与选项的 schema，以及处理函数。boathook 用同一份声明生成命令帮助并校验输入。
 - 用 `prepareContext` 在会话范围内准备浏览器，或用 `preparePage` 在各受管标签页导航前完成设置。
 - 抛出 `CommandError`，为调用方提供稳定的错误码和可读的错误信息。
 
-分发自己的插件时，将 npm 包的入口指向插件模块。用户即可通过 `boathook plugin install PACKAGE` 安装，并在会话中按 ID 启用。
+分发插件时，随 npm 包交付入口，并在包根目录放入 `boathook.plugin.json`。构建时用 `@boathook/plugin-sdk/manifest` 的 `describePlugin(plugin)` 生成清单。用户可用 `boathook plugin install PACKAGE` 安装，再按 ID 在会话中启用。
 
 ## 许可证
 

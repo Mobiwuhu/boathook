@@ -1,18 +1,16 @@
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import parsePackageArg from "npm-package-arg";
 import { ensurePrivateDirectory, readJson, writeRecord } from "../files.ts";
 import { stateRoot } from "../paths.ts";
 import { bunCliEnv } from "../runtime.ts";
-import { pluginDirectory, recordInstalledPlugin } from "./catalog.ts";
-import { describePlugin } from "./manifest.ts";
-import { importProductPlugin } from "./modules.ts";
-
-const dependenciesSchema = z.object({
-	dependencies: z.record(z.string(), z.string()),
-});
+import {
+	dependenciesSchema,
+	pluginDirectory,
+	recordInstalledPlugin,
+} from "./catalog.ts";
+import { pluginManifestFile, pluginManifestSchema } from "./manifest.ts";
 
 function isRegistryPackage(source: string): boolean {
 	if (source.startsWith("-")) return false;
@@ -83,7 +81,7 @@ export async function installPlugin(source: string) {
 		}
 		if (
 			(await runBun(
-				["add", "--ignore-scripts", "--exact", input],
+				["add", "--ignore-scripts", "--exact", "--save-text-lockfile", input],
 				directory,
 			)) !== 0
 		)
@@ -100,10 +98,25 @@ export async function installPlugin(source: string) {
 				"未找到已安装包，请检查 package.json。",
 				1,
 			);
+		const installedManifest = await readJson(
+			join(directory, "node_modules", packageName, pluginManifestFile),
+			pluginManifestSchema,
+		).catch(() => null);
+		if (
+			!installedManifest ||
+			installedManifest.commands.some(({ scope }) => !scope)
+		)
+			throw new CommandError(
+				"INVALID_PLUGIN_MANIFEST",
+				`插件包 ${packageName} 需要包含有效的 ${pluginManifestFile}。`,
+			);
+		if (installedManifest.apiVersion !== PLUGIN_API_VERSION)
+			throw new CommandError(
+				"PLUGIN_API_UNSUPPORTED",
+				`插件包 ${packageName} 需要声明 API 版本 ${PLUGIN_API_VERSION}。`,
+			);
 		const entry = Bun.resolveSync(packageName, directory);
-		const { commands, ...identity } = describePlugin(
-			await importProductPlugin(entry),
-		);
+		const { commands, ...identity } = installedManifest;
 		const receipt = { ...identity, source, entry };
 		await recordInstalledPlugin({ ...receipt, commands });
 		return receipt;

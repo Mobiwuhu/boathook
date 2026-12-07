@@ -60,12 +60,12 @@ boathook --json --session regression run ./check.ts --input-json '{"case":"smoke
 
 ## 会话配置与插件
 
-用 `boathook plugin install SPEC` 安装可选插件。在启动 JSON 中列出要启用的插件和选项。插件配置命令会保存目标会话的配置，并将其应用到正在运行的浏览器。[会话配置](docs/configuration.md) · [插件指南](docs/plugins.md)
+用 `boathook plugin install SPEC` 安装可选插件，再用 `--plugin ID` 或启动 JSON 为会话选择插件。运行 `--session NAME plugin enable` 或 `plugin disable` 可以切换该会话加载的插件。插件配置命令会应用并保存运行中会话的选项。[会话配置](docs/configuration.md) · [插件指南](docs/plugins.md)
 
 下面的示例使用 `headers` 插件，通过 `--with-plugins` 构建的发行包包含这个插件。
 
 ~~~bash
-boathook start qa-headers --config-json '{"plugins":[{"id":"headers"}]}'
+boathook start qa-headers --plugin headers
 boathook --session qa-headers plugin headers set x-debug-mode preview
 boathook --json --session qa-headers config inspect
 ~~~

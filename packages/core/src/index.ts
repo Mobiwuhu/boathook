@@ -32,6 +32,7 @@ export {
 	removeSession,
 	reseedSession,
 	sessionStatus,
+	setSessionPluginEnabled,
 	startSession,
 	stopSession,
 	withProfileProbe,

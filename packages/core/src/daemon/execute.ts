@@ -3,6 +3,7 @@ import type { Server } from "node:net";
 import type {
 	CommandContext,
 	PluginSessionContext,
+	SessionCommandContext,
 } from "@boathook/plugin-sdk";
 import { isCommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
@@ -222,7 +223,7 @@ export async function startServer(
 ): Promise<{
 	server: Server;
 	idleTimer: IdleTimer;
-	shutdown: () => Promise<void>;
+	shutdown: (options?: { saveTabs?: boolean }) => Promise<void>;
 }> {
 	let server: Server;
 	let idleTimer: IdleTimer;
@@ -410,7 +411,7 @@ export async function startServer(
 		}
 	}
 
-	async function stopServer() {
+	async function stopServer(saveTabs: boolean) {
 		stopping = true;
 		idleTimer.clear();
 		if (persistTimer) {
@@ -419,15 +420,15 @@ export async function startServer(
 		}
 		server.close();
 		await persistInFlight;
-		await flushSessionStatePersist();
+		if (saveTabs) await flushSessionStatePersist();
 		await runCleanupHooks(pluginRegistry);
 		await onShutdown();
 		cleanupFiles(lifecycleConfig);
 	}
 
 	let shutdownPromise: Promise<void> | undefined;
-	function shutdown() {
-		shutdownPromise ??= stopServer();
+	function shutdown({ saveTabs = true } = {}) {
+		shutdownPromise ??= stopServer(saveTabs);
 		return shutdownPromise;
 	}
 	let exitPromise: Promise<void> | undefined;
@@ -498,6 +499,16 @@ export async function startServer(
 		shouldShutdown = false,
 	): ConnectionResult {
 		return { responseStr, shouldShutdown };
+	}
+
+	async function runPluginHandler(id: string, run: () => Promise<Response>) {
+		try {
+			return await run();
+		} catch (error) {
+			if (isCommandError(error)) return pluginError(error);
+			const message = error instanceof Error ? error.message : String(error);
+			return { ok: false as const, error: `Plugin '${id}' error: ${message}` };
+		}
 	}
 
 	async function handleConnection(
@@ -571,9 +582,7 @@ export async function startServer(
 				}
 
 				const sessionContext = context;
-				const knownFlags =
-					KNOWN_FLAGS[request.cmd] ??
-					pluginRegistry.commands.get(request.cmd)?.command.flags;
+				const knownFlags = KNOWN_FLAGS[request.cmd];
 				if (knownFlags) {
 					const unknown = checkUnknownFlags(request.args, knownFlags);
 					if (unknown.length > 0) {
@@ -587,6 +596,37 @@ export async function startServer(
 				}
 				const sessionCommand = options?.sessionCommands?.get(request.cmd);
 				if (sessionCommand) return sessionCommand(request.args, sessionContext);
+				function sessionContextForPlugin(id: string): SessionCommandContext {
+					return {
+						context: sessionContext,
+						config,
+						args: request.args,
+						executionDeadline,
+						request: {
+							session: request.session,
+							json: request.json,
+							timeout: request.timeout,
+						},
+						...(options?.pluginContext?.(id) ?? {
+							options: undefined,
+							capabilities: {},
+							sessionState: getPluginSessionState(pluginState, id),
+						}),
+					};
+				}
+				const pluginCmd = pluginRegistry.commands.get(request.cmd);
+				if (
+					pluginCmd?.command.scope === "session" &&
+					pluginCmd.command.handler
+				) {
+					const {
+						plugin,
+						command: { handler },
+					} = pluginCmd;
+					return runPluginHandler(plugin, () =>
+						handler(sessionContextForPlugin(plugin)),
+					);
+				}
 				if (
 					request.cmd === "flow" &&
 					["list", "init"].includes(request.args[0] ?? "")
@@ -644,21 +684,7 @@ export async function startServer(
 				if (request.cmd !== "tab") await managedTabs.ready(page);
 
 				function contextForPlugin(id: string): CommandContext {
-					return {
-						page,
-						context: sessionContext,
-						config,
-						args: request.args,
-						executionDeadline,
-						request: {
-							session: request.session,
-							json: request.json,
-							timeout: request.timeout,
-						},
-						...(options?.pluginContext?.(id) ?? {
-							sessionState: getPluginSessionState(pluginState, id),
-						}),
-					};
+					return { ...sessionContextForPlugin(id), page };
 				}
 
 				async function executeCommand(): Promise<Response> {
@@ -960,22 +986,14 @@ export async function startServer(
 						case "monitor":
 							return handleMonitor(page, request.args);
 						default: {
-							// Dispatch to plugin commands
-							const pluginCmd = pluginRegistry.commands.get(request.cmd);
-							if (pluginCmd?.command.handler) {
-								try {
-									return await pluginCmd.command.handler(
-										contextForPlugin(pluginCmd.plugin),
-									);
-								} catch (err) {
-									if (isCommandError(err)) return pluginError(err);
-									const message =
-										err instanceof Error ? err.message : String(err);
-									return {
-										ok: false,
-										error: `Plugin '${pluginCmd.plugin}' error: ${message}`,
-									};
-								}
+							if (pluginCmd?.command.scope === "page") {
+								const {
+									plugin,
+									command: { handler },
+								} = pluginCmd;
+								return runPluginHandler(plugin, () =>
+									handler(contextForPlugin(plugin)),
+								);
 							}
 							return {
 								ok: false,

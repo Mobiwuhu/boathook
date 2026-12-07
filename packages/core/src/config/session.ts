@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { createLogger } from "../logger.ts";
-import { installedPlugins } from "../plugins/catalog.ts";
+import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
 import { pluginIdSchema } from "../plugins/manifest.ts";
 import {
 	importProductPlugin,
@@ -37,17 +37,20 @@ export const configInputSchema = z.strictObject({
 	plugins: z.array(pluginSchema).default([]),
 });
 
+const savedPluginSchema = pluginSchema
+	.extend({ source: z.string().optional() })
+	.refine(({ enabled, entry }) => !enabled || entry !== undefined, {
+		path: ["entry"],
+		message: "已启用的插件需要入口文件。",
+	});
+
 const configSchema = z.strictObject({
 	projectDir: z.string(),
 	url: z.string().optional(),
 	proxy: proxySchema.optional(),
 	login: loginSchema.optional(),
 	commands: commandSettingsSchema,
-	plugins: z.array(
-		pluginSchema.omit({ enabled: true }).required({ entry: true }).extend({
-			source: z.string().optional(),
-		}),
-	),
+	plugins: z.array(savedPluginSchema),
 });
 export const sessionConfigSchema = configSchema.extend({
 	revision: z.string(),
@@ -55,6 +58,13 @@ export const sessionConfigSchema = configSchema.extend({
 export type SessionConfig = z.infer<typeof sessionConfigSchema>;
 export type ConfigInput = z.infer<typeof configInputSchema>;
 export type PluginSpec = SessionConfig["plugins"][number];
+
+export function enabledPluginSpecs(config: SessionConfig) {
+	return config.plugins.filter(
+		(spec): spec is PluginSpec & { entry: string } =>
+			spec.enabled !== false && spec.entry !== undefined,
+	);
+}
 
 export function revisionConfig(
 	value: z.infer<typeof configSchema>,
@@ -105,37 +115,26 @@ export async function resolveConfig(
 	const { plugins: declared, url, browser, login, ...commands } = input;
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
-	const enabled = declared.filter(({ enabled }) => enabled);
-	const installed = enabled.some(({ entry }) => !entry)
+	const installed = declared.some(({ enabled, entry }) => enabled && !entry)
 		? await installedPlugins()
 		: undefined;
-	for (const { id, entry, options } of enabled) {
-		if (!entry) {
-			const plugin = installed?.get(id);
-			if (!plugin || !(await Bun.file(plugin.entry).exists())) {
-				logger.warn(
-					`找不到插件 ${id} 的安装包，已跳过。请用 boathook plugin install <包名> 安装后重新提交配置。`,
-				);
-				continue;
-			}
-			plugins.push({ id, options, entry: plugin.entry, source: plugin.source });
+	for (const spec of declared) {
+		if (!spec.enabled) {
+			plugins.push(spec);
 			continue;
 		}
-		try {
-			plugins.push({
-				id,
-				options,
-				entry: Bun.resolveSync(entry, projectDir),
-				source: entry,
-			});
-		} catch {
+		const resolved = await resolvePluginSpec(spec, projectDir, installed);
+		if (resolved) {
+			plugins.push(resolved);
+		} else {
 			logger.warn(
-				`找不到插件 ${id} 的入口 ${entry}，已跳过。请检查文件路径或项目依赖。`,
+				spec.entry
+					? `找不到插件 ${spec.id} 的入口 ${spec.entry}，已跳过。请检查文件路径或项目依赖。`
+					: `找不到插件 ${spec.id} 的安装包，已跳过。请用 boathook plugin install <包名> 安装后重新提交配置。`,
 			);
 		}
 	}
-	if (new Set(plugins.map(({ entry }) => entry)).size !== plugins.length)
-		throw new CommandError("INVALID_CONFIG", "同一个插件入口只能声明一次。");
+	assertUniqueEntries(plugins);
 	return revisionConfig({
 		projectDir,
 		...(url !== undefined && { url }),
@@ -146,6 +145,70 @@ export async function resolveConfig(
 		commands,
 		plugins,
 	});
+}
+
+async function resolvePluginSpec(
+	spec: PluginSpec,
+	projectDir: string,
+	installed?: ReadonlyMap<string, InstalledPlugin>,
+): Promise<PluginSpec | undefined> {
+	if (spec.entry) {
+		try {
+			return {
+				...spec,
+				entry: Bun.resolveSync(spec.entry, projectDir),
+				source: spec.source ?? spec.entry,
+			};
+		} catch {
+			return undefined;
+		}
+	}
+	const plugin = installed?.get(spec.id);
+	if (plugin && (await Bun.file(plugin.entry).exists())) {
+		return { ...spec, entry: plugin.entry, source: plugin.source };
+	}
+}
+
+function assertUniqueEntries(plugins: PluginSpec[]): void {
+	const entries = plugins.flatMap(({ enabled, entry }) =>
+		enabled && entry ? [entry] : [],
+	);
+	if (new Set(entries).size !== entries.length)
+		throw new CommandError("INVALID_CONFIG", "同一个插件入口只能声明一次。");
+}
+
+export async function changePluginState(
+	config: SessionConfig,
+	id: string,
+	enabled: boolean,
+): Promise<SessionConfig> {
+	if (!pluginIdSchema.safeParse(id).success)
+		throw new CommandError("INVALID_PLUGIN_ID", `无效的插件 ID ${id}。`, 2);
+	const current = config.plugins.find((spec) => spec.id === id);
+	if (!enabled && !current)
+		throw new CommandError("PLUGIN_NOT_ENABLED", `此会话未启用插件 ${id}。`);
+	if (current?.enabled === enabled) return config;
+	const candidate = { ...current, id, enabled };
+	const updated = enabled
+		? await resolvePluginSpec(
+				candidate,
+				config.projectDir,
+				candidate.entry ? undefined : await installedPlugins(),
+			)
+		: candidate;
+	if (!updated)
+		throw new CommandError(
+			candidate.entry ? "PLUGIN_ENTRY_NOT_FOUND" : "PLUGIN_NOT_INSTALLED",
+			candidate.entry
+				? `找不到插件 ${id} 的入口 ${candidate.entry}。请检查文件路径或项目依赖。`
+				: `找不到插件 ${id} 的安装包。请先使用 boathook plugin install <包名> 安装。`,
+		);
+	const plugins = current
+		? config.plugins.map((spec) => (spec.id === id ? updated : spec))
+		: [...config.plugins, updated];
+	assertUniqueEntries(plugins);
+	const { revision: _revision, ...previous } = config;
+	return revisionConfig({ ...previous, plugins });
 }
 
 export async function requireLoginCheckFile(login?: LoginCheck): Promise<void> {
@@ -161,7 +224,7 @@ export async function validateConfigPlugins(
 ): Promise<void> {
 	await requireLoginCheckFile(config.login);
 	await Promise.all(
-		config.plugins.map(async ({ entry, id, options }) => {
+		enabledPluginSpecs(config).map(async ({ entry, id, options }) => {
 			validateRuntimeOptions(await importProductPlugin(entry, id), options);
 		}),
 	);
@@ -170,10 +233,11 @@ export async function validateConfigPlugins(
 export function configSummary(config: SessionConfig) {
 	return {
 		revision: config.revision,
-		plugins: config.plugins.map(({ id, entry, source }) => ({
+		plugins: config.plugins.map(({ id, entry, source, enabled }) => ({
 			id,
 			entry,
 			source,
+			enabled,
 		})),
 	};
 }

@@ -1,57 +1,57 @@
 # boathook plugins
 
-A plugin default-exports a `BoathookPlugin` with a unique name, version, and `apiVersion: 1`. Author plugins against `@boathook/plugin-sdk`. The SDK can be packed from `packages/plugin-sdk` for use in a separate project.
+## Write a plugin
+
+Default-export a definition created with `definePlugin()` from `@boathook/plugin-sdk`. The SDK supplies the plugin API version. The `name` is the ID used in startup JSON and CLI calls. Use a qualified ID such as `team.page-info` when publishing a third-party plugin.
 
 ```ts
-import { type BoathookPlugin, defineCommand } from "@boathook/plugin-sdk";
+import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
 
-export default {
+export default definePlugin({
   name: "page-info",
   version: "0.1.0",
-  apiVersion: 1,
   commands: [
     defineCommand({
       name: "title",
       summary: "Read the active tab title",
-      usage: "boathook --session NAME plugin page-info title",
+      scope: "page",
       run: ({ page }) => page.title(),
     }),
   ],
-} satisfies BoathookPlugin;
+});
 ```
 
 A session can load a local plugin by entry. Relative entries resolve from the working directory that supplied the startup JSON.
 
-```json
-{
-  "plugins": [{ "id": "page-info", "entry": "./page-info.ts" }]
-}
-```
-
 ```bash
 boathook start qa --url https://example.com \
   --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
-boathook --session qa plugin page-info help
 boathook --json --session qa plugin page-info title
 ```
 
-Install a plugin with `boathook plugin install SPEC`. The install catalog provides offline command help. Session help describes the loaded plugins. `boathook --json --session qa --llms-full` includes their commands in the same catalog as the built-ins. To change the set of loaded plugins, pass new startup JSON to `boathook restart NAME --config-json JSON`.
+## Package and discover commands
 
-## Commands, hooks, and capabilities
+Generate `boathook.plugin.json` from the same plugin entry at build time. Include it at the npm package root alongside the files needed by the package entry.
 
-Put host options before `plugin` and plugin options after the full command path. For a `report export` plugin command that declares `--format`, this invocation selects a JSON receipt and passes `xml` to the command.
+```ts
+import { describePlugin, pluginManifestFile } from "@boathook/plugin-sdk/manifest";
+import plugin from "./page-info.ts";
 
-```bash
-boathook --session qa --format json \
-  plugin report export --format xml
+await Bun.write(pluginManifestFile, JSON.stringify(describePlugin(plugin), null, 2));
 ```
 
-`defineCommand()` uses one argument schema for parsing and command help. A browser command can use `page`, `context`, `input`, and per-session `sessionState`. A configuration command supplies `configure` to compute the next options and a result. The host validates the options, calls the plugin lifecycle hook, and saves the session record.
+`boathook plugin install SPEC` reads the package manifest. The install index lets `boathook plugin ID help` work offline. A different package source claiming an existing ID causes `PLUGIN_ID_CONFLICT`. Distribute an updated version of the same package from the same source to upgrade it.
 
-The daemon sets `executionDeadline` before it prepares the tab for a browser command. Subtract `performance.now()` to get the remaining milliseconds and check the deadline before starting another browser action. The value is `undefined` for commands exempt from timeouts. `request.timeout` holds the duration supplied by the caller.
+Use `boathook start qa --plugin ID` to select an installed plugin. You can repeat `--plugin`. `boathook --session qa plugin enable ID` and `plugin disable ID` update the saved selection and reopen a running session. Disabled plugins retain their saved options. `boathook --json --session qa --llms-full` describes commands registered in the running session.
 
-Use `prepareContext` for browser-wide setup before navigation. Use `preparePage` for tab setup. Hooks and commands for the same plugin receive shared options and capabilities. `afterCommand` observes a result and the host proceeds through later hooks if an observer throws.
+## Command targets and hooks
 
-`capabilities.networkRules.replace(rules)` atomically replaces the caller's set of HTTP and WebSocket rules. Use `updateOptions` to apply new options to a running browser and return an undo function. If saving fails, the host calls the undo function before reporting the error.
+Declare `scope: "page"` for a `run` that needs the selected `Page`. Use `scope: "session"` for commands that work without a tab. `defineCommand()` uses the same argument and flag schemas for parsing and generated help. Place host options before `plugin` and plugin flags after the complete command path.
 
-Use `validateRuntime` for checks that can be performed on options alone. The host calls it for configuration validation, candidate startup, and live updates. Throw a `CommandError` to return a stable error code and exit status. Configuration commands and plugin discovery can run even when the active tab is unavailable.
+A configuration command uses `configure({ input, storedOptions })` and returns `{ options, data }`. `storedOptions` and the returned `options` follow the input shape of the plugin options schema. The host validates and parses the new options, calls `updateOptions`, then saves them. `updateOptions` returns an undo function for a failed save. Runtime hooks receive parsed options.
+
+Each hook receives one object. `prepareContext({ context, options, capabilities })` prepares browser-wide state before navigation. `preparePage({ page, options, capabilities })` prepares a managed tab. `beforeCommand` and `afterCommand` observe the page-command path. A handler can use `executionDeadline` with `performance.now()` to check its remaining time.
+
+The host supplies `capabilities.networkRules` when it can install the caller’s HTTP and WebSocket rules. `capabilities.networkObservation` provides on-the-wire request observation when available. Check each before using it. Throw `CommandError` to return a stable error code and exit status.
+
+Plugin API version 2 requires explicitly scoped actions, single-object hooks, and a generated package manifest. Rebuild and reinstall packages against the matching SDK. Run `boathook restart NAME --config-json JSON` with the session's startup JSON to resolve the newly installed entries and keep using the session's profile.

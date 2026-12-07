@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	changePluginState,
 	configInputSchema,
+	enabledPluginSpecs,
+	inspectConfig,
 	parseConfigJson,
 	resolveConfig,
 	sessionConfigSchema,
@@ -11,7 +14,7 @@ import {
 
 let root: string;
 beforeEach(async () => {
-	root = await mkdtemp(join(tmpdir(), "boathook-config-"));
+	root = await realpath(await mkdtemp(join(tmpdir(), "boathook-config-")));
 });
 afterEach(async () => {
 	await rm(root, { recursive: true, force: true });
@@ -86,6 +89,63 @@ describe("session configuration", () => {
 			login: { check: join(root, "verify.ts") },
 			proxy: { server: "http://127.0.0.1:9876", enabled: false },
 		});
+	});
+
+	test("retains disabled plugin settings and resolves the entry when enabled", async () => {
+		const config = await resolveConfig(
+			parseConfigJson(
+				JSON.stringify({
+					plugins: [
+						{
+							id: "session-plugin",
+							entry: "./session-plugin.ts",
+							enabled: false,
+							options: { mode: "preview" },
+						},
+					],
+				}),
+			),
+			root,
+		);
+		expect(enabledPluginSpecs(config)).toEqual([]);
+		const entry = join(root, "session-plugin.ts");
+		await expect(
+			changePluginState(config, "session-plugin", true),
+		).rejects.toMatchObject({ code: "PLUGIN_ENTRY_NOT_FOUND" });
+		await Bun.write(entry, "export default {};");
+		const enabled = await changePluginState(config, "session-plugin", true);
+		expect(enabledPluginSpecs(enabled)).toMatchObject([
+			{
+				id: "session-plugin",
+				entry,
+				enabled: true,
+				options: { mode: "preview" },
+			},
+		]);
+		expect(await changePluginState(enabled, "session-plugin", true)).toBe(
+			enabled,
+		);
+		const disabled = await changePluginState(enabled, "session-plugin", false);
+		expect(inspectConfig(disabled, "session-plugin")).toMatchObject({
+			plugin: {
+				entry,
+				enabled: false,
+				options: { mode: "preview" },
+			},
+		});
+	});
+
+	test("defaults saved plugin entries to enabled", async () => {
+		const config = await resolveConfig({ plugins: [] }, root);
+		const parsed = sessionConfigSchema.parse({
+			...config,
+			plugins: [
+				{ id: "session-plugin", entry: join(root, "session-plugin.ts") },
+			],
+		});
+		expect(enabledPluginSpecs(parsed)).toMatchObject([
+			{ id: "session-plugin", enabled: true },
+		]);
 	});
 
 	test.each([

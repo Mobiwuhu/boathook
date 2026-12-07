@@ -15,21 +15,20 @@ bun add @boathook/plugin-sdk
 Save this plugin as `page-info.ts` in your project. The `title` command reads the active tab's title.
 
 ```ts
-import { type BoathookPlugin, defineCommand } from "@boathook/plugin-sdk";
+import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
 
-export default {
+export default definePlugin({
   name: "page-info",
   version: "0.1.0",
-  apiVersion: 1,
   commands: [
     defineCommand({
       name: "title",
       summary: "Read the active tab title",
-      usage: "boathook --session NAME plugin page-info title",
+      scope: "page",
       run: async ({ page }) => ({ title: await page.title() }),
     }),
   ],
-} satisfies BoathookPlugin;
+});
 ```
 
 With the boathook CLI on your PATH, run these commands from the project directory. The JSON receipt contains the page title in `data.title`.
@@ -42,12 +41,12 @@ boathook --json --session page-info-demo plugin page-info title
 
 ## Plugin API
 
-- Default-export a `BoathookPlugin` with a unique `name`, a package `version`, and `apiVersion: 1`.
+- Default-export `definePlugin()` with a unique `name` and package `version`. The helper supplies the plugin API version.
 - Use `defineCommand()` to declare a command, its argument and option schemas, and its handler. boathook uses the same declarations for CLI help and validation.
 - Use `prepareContext` for session-wide setup or `preparePage` to prepare each managed tab before navigation.
 - Throw a `CommandError` to give callers a stable error code and a readable message.
 
-To distribute your own plugin, point your npm package's entry at the plugin module. Users can then install it with `boathook plugin install PACKAGE` and enable it by ID in a session.
+Include the plugin entry and `boathook.plugin.json` at the package root. Generate the manifest at build time with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can install with `boathook plugin install PACKAGE` and enable by ID in a session.
 
 ## License
 

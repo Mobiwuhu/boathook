@@ -30,6 +30,7 @@ async function launchOptions(options: {
 	idleTimeout?: number;
 	template?: string;
 	configJson?: string;
+	plugin?: string[];
 }) {
 	if (options.headed && options.headless) {
 		throw new CommandError(
@@ -42,6 +43,7 @@ async function launchOptions(options: {
 		headed: options.headless ? false : options.headed,
 		idleTimeout: options.idleTimeout,
 		template: options.template,
+		pluginIds: options.plugin,
 		config:
 			options.configJson === undefined
 				? undefined
@@ -60,6 +62,10 @@ export function createProgram(
 		configJson: configJsonOption
 			.optional()
 			.describe("会话配置 JSON，- 代表标准输入"),
+		plugin: z
+			.array(z.string().min(1))
+			.optional()
+			.describe("按 ID 启用已安装的插件，可重复指定"),
 		headed: z.boolean().optional().describe("打开 Chrome 窗口"),
 		headless: z.boolean().optional().describe("使用无界面 Chrome"),
 		idleTimeout: z

@@ -17,7 +17,7 @@ boathook stop worker-1
 boathook start worker-1
 ```
 
-Stopping closes Chrome and saves the active tab and tab URLs. Starting the same name opens the saved profile and restores the tabs. Use `boathook restart NAME --config-json JSON` to apply a different plugin set to the same profile. Use `boathook ls --running` to see active daemons.
+Stopping closes Chrome and saves the active tab and tab URLs. Starting the same name opens the saved profile and restores the tabs. Use `boathook --session NAME plugin enable ID` or `plugin disable ID` to change which plugins load with the same profile. Use `restart NAME --config-json JSON` to submit a complete startup configuration. Use `boathook ls --running` to see active daemons.
 
 New sessions close after 24 idle hours by default. A command in progress keeps the browser alive, and the idle timer resets when it finishes. Automatic closure saves the profile and tab URLs just like `stop`. Set a timeout in seconds with `boathook start NAME --idle-timeout SECONDS` or change an existing session's timeout with `boathook restart NAME --idle-timeout SECONDS`. Use `boathook --json status NAME` to read the session's `idleTimeout`.
 

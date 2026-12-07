@@ -98,6 +98,7 @@ describe("integration: timeout", () => {
 			plugin: "probe",
 			command: {
 				name: command,
+				scope: "page",
 				summary: "Read the deadline",
 				usage: command,
 				async handler({ executionDeadline }) {

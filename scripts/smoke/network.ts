@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 
 const repo = resolve(import.meta.dir, "../..");
 const launcher =
@@ -12,6 +13,8 @@ const launcher =
 const scratch = await mkdtemp(join(tmpdir(), "bc-network-smoke-"));
 const probe = join(scratch, "probe.ts");
 const peer = join(scratch, "network-peer.ts");
+const cleanupMarker = join(scratch, "peer-cleanup.txt");
+const disconnect = join(scratch, "disconnect.ts");
 const env = {
 	...process.env,
 	BOATHOOK_STATE_DIR: join(scratch, "state"),
@@ -108,9 +111,9 @@ try {
 		peer,
 		`
 export default {
-  name: "network-peer", version: "1.0.0", apiVersion: 1,
+  name: "network-peer", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
   hooks: {
-    async prepareContext(_context, _options, { capabilities }) {
+    async prepareContext({ capabilities }) {
       await capabilities.networkRules.replace([{
         condition: { resourceTypes: ["main_frame", "xmlhttprequest", "websocket"] },
         action: { type: "modifyHeaders", requestHeaders: [
@@ -118,9 +121,12 @@ export default {
         ] },
       }]);
     },
+    async cleanup({ url }) {
+      await Bun.write(${JSON.stringify(cleanupMarker)}, new URL(url).pathname);
+    },
   },
   commands: [{
-    name: "clear", summary: "Clear this plugin's rules", usage: "plugin network-peer clear",
+    name: "clear", summary: "Clear this plugin's rules", scope: "session",
     async handler({ capabilities }) {
       await capabilities.networkRules.replace([]);
       return { ok: true, data: "true" };
@@ -327,6 +333,28 @@ export default async ({ page, context, input }) => {
 		assert.equal(result.code, 0, JSON.stringify(diagnostics));
 	console.log(
 		"PASS: first navigation, HTTP/HTTPS/WS/WSS scope, header replacement, saved session options, atomic failure, shared plugin rules, and session reopen",
+	);
+
+	await Bun.write(
+		disconnect,
+		"export default ({ context }) => context.browser().close();",
+	);
+	const { path: qbConfig } = await session("qb", "config", "inspect");
+	const tabsPath = join(dirname(qbConfig), "tabs.json");
+	const tabsBeforeDisconnect = await Bun.file(tabsPath).text();
+	await command("--session", "qb", "run", disconnect);
+	const deadline = performance.now() + 5_000;
+	while ((await session("qb", "status")).state === "running") {
+		assert(
+			performance.now() < deadline,
+			"Daemon stayed online after browser disconnect",
+		);
+		await Bun.sleep(25);
+	}
+	assert.equal(await Bun.file(cleanupMarker).text(), "/page/qb");
+	assert.equal(await Bun.file(tabsPath).text(), tabsBeforeDisconnect);
+	console.log(
+		"PASS: browser disconnect runs plugin cleanup and preserves saved tabs",
 	);
 } catch (error) {
 	const directory = join(scratch, "state/sessions");
