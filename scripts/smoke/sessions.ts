@@ -14,6 +14,7 @@ import {
 	realpath,
 	rename,
 	rm,
+	symlink,
 	utimes,
 	writeFile,
 } from "node:fs/promises";
@@ -27,13 +28,14 @@ import {
 const repo = resolve(import.meta.dir, "../..");
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
-const renamedTemplate = "renamed-template";
+const renamedTemplate = "renamed-template".padEnd(64, "t");
 const scratch = await mkdtemp(
 	join(process.env.BOATHOOK_SMOKE_TMP ?? "/tmp", "bc-"),
 );
 const sessions = new Set(["qa", "qb"]);
 const state = join(
 	scratch,
+	"profiles",
 	"session-storage-with-a-socket-path-that-is-too-long-for-a-unix-socket",
 );
 const env = {
@@ -259,6 +261,23 @@ async function checkOfflineQueries(): Promise<void> {
 	const missingName = await command(["--json", "start"]);
 	assert.equal(missingName.code, 2);
 	assert.equal(JSON.parse(missingName.out).error.code, "VALIDATION_ERROR");
+	const overlong = "a".repeat(65);
+	for (const args of [
+		["start", overlong],
+		["start", "qa", "--template", overlong],
+		["session", "rename", "qa", overlong],
+		["template", "rename", "baseline", overlong],
+		["template", "save", "baseline", "--from-session", overlong],
+	]) {
+		const result = await command(["--json", ...args]);
+		assert.equal(result.code, 2, result.out);
+		assert.match(result.out, /64/);
+	}
+	const invalidEnv = await command(["--json", "title"], undefined, scratch, {
+		BOATHOOK_SESSION: overlong,
+	});
+	assert.equal(invalidEnv.code, 2, invalidEnv.out);
+	assert.match(invalidEnv.out, /64/);
 	assert.equal(await readFile(occupied, "utf8"), "occupied");
 	assert.deepEqual((await readdir(scratch)).sort(), ["run"]);
 }
@@ -288,10 +307,63 @@ async function checkSessions(url: string) {
 	assert.equal(await run("--session", "qa", "title"), "Smoke clicked");
 	await run("start", "qb", "--url", url);
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
-	await run("stop", "qa");
+	process.kill(first.pid, "SIGSTOP");
+	try {
+		const [all, running] = await Promise.all([
+			run("--json", "ls"),
+			run("--json", "ls", "--running"),
+		]);
+		assert.deepEqual(
+			JSON.parse(all).data.map(
+				({ name, state }: { name: string; state: string }) => [name, state],
+			),
+			[
+				["qa", "unknown"],
+				["qb", "running"],
+			],
+		);
+		assert.deepEqual(
+			JSON.parse(running).data.map(({ name }: { name: string }) => name),
+			["qb"],
+		);
+	} finally {
+		process.kill(first.pid, "SIGCONT");
+	}
+	const alias = join(scratch, "profile-alias");
+	await symlink(dirname(state), alias);
+	const viaAlias = (...args: string[]) =>
+		command(["--json", ...args], undefined, scratch, {
+			BOATHOOK_STATE_DIR: join(alias, basename(state)),
+		});
+	const statusViaAlias = await viaAlias("status", "qa");
+	assert.equal(
+		JSON.parse(statusViaAlias.out).data?.pid,
+		first.pid,
+		statusViaAlias.out,
+	);
+	for (const args of [
+		["session", "rename", "qa", "moved"],
+		["session", "rm", "qa", "--yes"],
+	]) {
+		const rejected = await viaAlias(...args);
+		assert.equal(
+			JSON.parse(rejected.out).error?.code,
+			"SESSION_BUSY",
+			rejected.out,
+		);
+	}
+	const stoppedViaAlias = await viaAlias("stop", "qa");
+	assert.equal(
+		JSON.parse(stoppedViaAlias.out).data?.state,
+		"stopped",
+		stoppedViaAlias.out,
+	);
 	const stopped = await command(["--json", "--session", "qa", "title"]);
 	assert.equal(stopped.code, 2);
 	assert.equal(JSON.parse(stopped.out).error.code, "SESSION_STOPPED");
+	console.log(
+		"PASS: session aliases share one daemon and a paused daemon only affects its own list entry",
+	);
 	await run("start", "qa");
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
@@ -1112,7 +1184,7 @@ async function checkRenames(
 	oldVersion: string,
 ) {
 	const from = "derived";
-	const to = "renamed-session";
+	const to = "renamed-session".padEnd(64, "s");
 	sessions.add(to);
 	const scoped = ["--session", from];
 	const newScope = ["--session", to];
@@ -1499,6 +1571,7 @@ async function checkPlugin(url: string) {
 		join(scratch, "report-plugin.ts"),
 		`import { callerPath, defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
 		import { z } from ${JSON.stringify(Bun.resolveSync("incur", repo))};
+		const reportFile = callerPath().meta({ id: "ReportFile" });
 		export default {
 			name: "report", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			commands: [defineCommand({
@@ -1508,8 +1581,8 @@ async function checkPlugin(url: string) {
 				run: ({ input }) => ({ format: input.options.format }),
 			}), defineCommand({
 				name: "file paths", scope: "session", summary: "Inspect caller-relative paths",
-				args: z.object({ source: callerPath(), label: z.string() }),
-				flags: z.object({ outputFile: callerPath() }),
+				args: z.object({ source: reportFile, label: z.string() }),
+				flags: z.object({ outputFile: reportFile }),
 				run: async ({ input }) => ({
 					source: input.args.source,
 					content: await Bun.file(input.args.source).text(),

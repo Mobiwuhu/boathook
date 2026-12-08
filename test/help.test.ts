@@ -1,5 +1,23 @@
 import { expect, test } from "bun:test";
 import { BUILTIN_COMMANDS, commandDescriptions } from "@boathook/core";
+import { commandHelp } from "../apps/cli/src/cli/discovery.ts";
+
+test("help explains flags mentioned in the synopsis and does not repeat hand-written help", () => {
+	const help = new Map(
+		commandDescriptions.map((command) => [command.name, commandHelp(command)]),
+	);
+	expect(help.get("snapshot")).toContain(
+		"-i  Include structural nodes with names",
+	);
+	expect(help.get("snapshot")).toContain("-f  Include all nodes in the tree");
+	expect(help.get("goto")).toContain(
+		"--preset  Use the mobile, tablet, or desktop preset",
+	);
+	expect(help.get("goto")).toContain(
+		"--viewport  Set viewport before navigating (e.g. 320x568)",
+	);
+	expect(help.get("hover")?.match(/^\s*--duration\b/gm)).toHaveLength(1);
+});
 
 test("each daemon command advertises its input and help", () => {
 	expect(commandDescriptions.map(({ name }) => name).sort()).toEqual(

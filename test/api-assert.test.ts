@@ -1,0 +1,76 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Page } from "playwright";
+import { prepareCommandArgs } from "../apps/cli/src/cli/prepare.ts";
+import { handleApiAssert } from "../packages/core/src/commands/api-assert.ts";
+import { dispatchRequest } from "../packages/core/src/daemon/dispatch.ts";
+
+const page = {
+	waitForResponse: async () => ({
+		url: () => "http://localhost/api/example",
+		request: () => ({ method: () => "GET" }),
+		status: () => 200,
+		text: async () => '{"found":true}',
+	}),
+} as unknown as Page;
+const wrongStatus = ["/api/example", "--status", "404"];
+
+test("text and JSON preserve failed API assertions", async () => {
+	const text = await handleApiAssert(page, wrongStatus);
+	expect(text).toMatchObject({
+		ok: false,
+		error: expect.stringContaining("[FAIL] Status: 200 (expected 404)"),
+	});
+	const json = await handleApiAssert(page, wrongStatus, { json: true });
+	expect(json.ok).toBe(false);
+	if (!json.ok)
+		expect(JSON.parse(json.error).assertions).toEqual([
+			{ name: "Status", passed: false, detail: "200 (expected 404)" },
+		]);
+});
+
+test("a failed API assertion stops a JSON batch", async () => {
+	const response = await dispatchRequest(
+		{
+			json: true,
+			batch: [
+				{ cmd: "api-assert", args: wrongStatus },
+				{ cmd: "api-assert", args: ["/api/example", "--status", "200"] },
+			],
+		},
+		(request) => handleApiAssert(page, request.args, request),
+	);
+	expect(response).toMatchObject({
+		stoppedEarly: true,
+		batch: [{ cmd: "api-assert", ok: false }],
+	});
+});
+
+test("api-assert reads its schema from the caller directory", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "boathook-api-assert-"));
+	try {
+		const path = join(cwd, "schema.json");
+		await Bun.write(
+			path,
+			JSON.stringify({ type: "object", required: ["found"] }),
+		);
+		const args = await prepareCommandArgs(
+			"api-assert",
+			["/api/example", "--schema", "schema.json"],
+			cwd,
+		);
+		const result = await handleApiAssert(page, args, { json: true });
+		expect(result).toMatchObject({
+			ok: true,
+			data: {
+				assertions: [
+					{ name: "Schema", passed: true, detail: `Valid against ${path}` },
+				],
+			},
+		});
+	} finally {
+		await rm(cwd, { recursive: true });
+	}
+});

@@ -9,6 +9,22 @@ import {
 } from "../apps/cli/src/cli/parse.ts";
 
 describe("parseArgs", () => {
+	test("accepts session names up to 64 ASCII characters", () => {
+		const name = "Qa_1.0-".padEnd(64, "a");
+		expect(parseArgs(["--session", name, "title"]).session).toBe(name);
+	});
+
+	test.each([
+		"q".repeat(65),
+		"qa/team",
+		".hidden",
+		"中文",
+	])("rejects an invalid session name in global options: %s", (name) => {
+		expect(() => parseArgs(["--session", name, "title"])).toThrow(
+			expect.objectContaining({ code: "INVALID_ARGUMENTS", exitCode: 2 }),
+		);
+	});
+
 	test("parses goto command with URL", () => {
 		const result = parseArgs(["goto", "https://example.com"]);
 		expect(result).toEqual({
