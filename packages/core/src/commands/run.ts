@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
+import { pluginError, pluginResponse } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
-import { jsonResponse, type Response } from "../ipc/result.ts";
+import type { Response } from "../ipc/result.ts";
 
 export type ScriptContext = {
 	page: Page;
@@ -28,11 +29,8 @@ export async function handleRun(
 			args,
 			input: input ? JSON.parse(input) : undefined,
 		} satisfies ScriptContext);
-		return jsonResponse(data);
+		return pluginResponse(data);
 	} catch (error) {
-		return {
-			ok: false,
-			error: error instanceof Error ? error.message : String(error),
-		};
+		return pluginError(error);
 	}
 }

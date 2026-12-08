@@ -12,6 +12,8 @@ Each session has a persistent Chrome profile, daemon, and private Unix socket. T
 
 Create another page in a session with `boathook --session worker-1 tab new URL`. Tabs share the session profile. Agents can use the tab ID from `boathook --json --session worker-1 tab list` with `--tab ID`. For an element action based on a snapshot, pass its `--snapshot-id ID` with the tab ID.
 
+Use `tab switch INDEX_OR_ID` or `--tab ID tab switch` to activate a tab. `tab close` accepts the same ways to select a tab and defaults to the active tab. If you pass both `--tab` and a positional target, they must identify the same tab. When provided, `--snapshot-id ID` is checked on that tab.
+
 ```bash
 boathook stop worker-1
 boathook start worker-1

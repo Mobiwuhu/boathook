@@ -17,6 +17,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import {
 	describePlugin,
 	pluginManifestFile,
@@ -328,6 +329,32 @@ async function checkSessions(url: string) {
 	assert.deepEqual(
 		typed.batch.map(({ data }: { data: unknown }) => data),
 		[{ text: "42" }, "42", 42],
+	);
+	const invalidScript = join(scratch, "invalid-result.ts");
+	await writeFile(invalidScript, "export default () => 42n;");
+	await writeFile(
+		batchPath,
+		JSON.stringify([
+			{ cmd: "title" },
+			{ cmd: "run", args: [invalidScript] },
+			{ cmd: "run", args: [titleScript] },
+		]),
+	);
+	const failed = await command([
+		"--json",
+		...target,
+		"batch",
+		batchPath,
+		"--continue-on-error",
+	]);
+	assert.equal(failed.code, 1, failed.out);
+	const receipt = JSON.parse(failed.out);
+	assert.equal(receipt.error.code, "BATCH_FAILED");
+	assert.deepEqual(receipt.data.batch[0].data, { text: "42" });
+	assert.equal(receipt.data.batch[1].error.code, "INVALID_COMMAND_RESULT");
+	assert.equal(receipt.data.batch[2].data, "42");
+	console.log(
+		"PASS: an invalid script return value preserves the other batch results",
 	);
 	await run(...target, "eval", 'document.title = "Smoke restored"');
 	console.log(
@@ -797,9 +824,14 @@ async function checkTabs() {
 	await run("stop", "qb");
 	await run("start", "qb");
 	assert.equal(await run(...two, "title"), "Second tab");
-	await run(...session, "tab", "close", second.tabId);
+	await run(...one, "tab", "switch");
+	const switched = JSON.parse(await run("--json", ...session, "tab", "list"))
+		.data as Array<{ tabId: string; active: boolean }>;
+	assert.equal(switched.find(({ active }) => active)?.tabId, first.tabId);
+	await run(...two, "tab", "close");
 	const gone = await command(["--json", ...two, "title"]);
 	assert.equal(JSON.parse(gone.out).error.code, "TAB_GONE");
+	console.log("PASS: tab switch and close use the explicitly selected tab");
 	await run(
 		...one,
 		"page-eval",
@@ -1248,7 +1280,7 @@ async function checkPlugin(url: string) {
 	await writeFile(
 		join(scratch, "observer-plugin.ts"),
 		`export default {
-			name: "observer", version: "0.1.0", apiVersion: 2,
+			name: "observer", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			hooks: {
 				async beforeCommand({ sessionState }) { sessionState.label = "observer"; },
 				async afterCommand({ command }) { if (command === "title") throw new Error("observer failed"); },
@@ -1260,7 +1292,7 @@ async function checkPlugin(url: string) {
 		`import { appendFileSync } from "node:fs";
 		appendFileSync(${JSON.stringify(imports)}, String(process.pid) + ${JSON.stringify("\n")});
  export default {
-			name: "fixture", version: "0.1.0", apiVersion: 2,
+			name: "fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			validateRuntime(options) { if (options.fail) throw new Error("candidate rejected"); },
 			hooks: {
 				async init({ options, sessionState }) {
@@ -1296,7 +1328,7 @@ async function checkPlugin(url: string) {
 					const { label, before, after, ready } = sessionState;
 					const shared = sessionState.capabilities === capabilities
 						&& Boolean(capabilities?.networkRules) && label === options.label;
-					return { ok: true, data: JSON.stringify({ label, before, after, ready, shared }) };
+					return { ok: true, format: "json", data: { label, before, after, ready, shared } };
 				},
 			}],
 		};`,
@@ -1306,7 +1338,7 @@ async function checkPlugin(url: string) {
 		`import { defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
 		import { z } from ${JSON.stringify(Bun.resolveSync("incur", repo))};
 		export default {
-			name: "report", version: "0.1.0", apiVersion: 2,
+			name: "report", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			commands: [defineCommand({
 				name: "export", scope: "session", summary: "Select a report format",
 				usage: "boathook --session NAME plugin report export --format xml|json",
@@ -1492,7 +1524,7 @@ async function checkRollback(url: string) {
 		String.raw`
 		import { appendFile } from "node:fs/promises";
 		let value;
-		export default { name: "rollback-fixture", version: "0.1.0", apiVersion: 2,
+	export default { name: "rollback-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			hooks: {
 				async init({ options }) {
 					if (options.value === "fail-init") throw Error("test restart init failure");
@@ -1514,7 +1546,7 @@ async function checkRollback(url: string) {
 				}
 			},
 			commands: [{ name: "value", scope: "session", summary: "Read value", usage: "value",
-				async handler() { return { ok: true, data: JSON.stringify(value) }; }
+				async handler() { return { ok: true, format: "json", data: value }; }
 			}, { name: "set", scope: "session", summary: "Set value", usage: "set VALUE",
 				async configure([value]) { return { options: { value }, data: value }; }
 			}],
@@ -1718,7 +1750,7 @@ async function checkInstalledPlugin(url: string) {
 		import { prefix } from "./probe.js";
 		appendFileSync(${JSON.stringify(importTrace)}, "loaded ");
 		export default {
-			name: "installed-fixture", version: "0.1.0", apiVersion: 2,
+			name: "installed-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			commands: [{ name: "title", scope: "page", summary: "Read the title", usage: "plugin installed-fixture title",
 				async handler({ page, options }) { return { ok: true, data: prefix + ": " + options.label + ": " + await page.title() }; }
 			}]
@@ -1767,7 +1799,7 @@ async function checkInstalledPlugin(url: string) {
 	const otherEntry = join(scratch, `${other}.ts`);
 	await writeFile(
 		otherEntry,
-		`export default { name: "additional-fixture", version: "0.1.0", apiVersion: 2 };`,
+		`export default { name: "additional-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION} };`,
 	);
 	const disabled = "disabled-fixture";
 	const options = { label: "preview" };

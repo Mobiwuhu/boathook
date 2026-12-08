@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -32,11 +31,6 @@ export function withPluginCatalogLock<T>(run: () => Promise<T>): Promise<T> {
 	ensurePrivateDirectory(stateRoot());
 	const directory = ensurePrivateDirectory(pluginDirectory());
 	return withPathLock(join(directory, "install.lock"), run);
-}
-
-export async function waitForPluginCatalog(): Promise<void> {
-	if (existsSync(pluginDirectory()))
-		await withPluginCatalogLock(async () => {});
 }
 
 export async function installedPlugins(): Promise<

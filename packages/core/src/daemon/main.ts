@@ -181,6 +181,7 @@ export async function runSessionDaemon(): Promise<void> {
 				onExit: (exitCode) => process.exit(exitCode),
 				async publish() {
 					await writeRecord(paths.sessionPath, record);
+					startup.signal.throwIfAborted();
 					await writeRecord(paths.processPath, {
 						id,
 						pid: process.pid,

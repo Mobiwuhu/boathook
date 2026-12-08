@@ -1,3 +1,4 @@
+import { pluginError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { evaluationResult } from "./eval.ts";
@@ -35,8 +36,7 @@ export async function handlePageEval(
 		const result = await fn(page);
 		return evaluationResult(result);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return pluginError(err);
 	}
 }
 

@@ -17,10 +17,16 @@ import {
 import { createLogger } from "../logger.ts";
 import type { PluginRegistry } from "../plugins/loader.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
-import { createIdleTimer, type LifecycleConfig } from "../session/process.ts";
+import {
+	createIdleTimer,
+	type IdleTimer,
+	type LifecycleConfig,
+} from "../session/process.ts";
 import { createSessionCommands } from "./commands.ts";
 import { CommandScheduler, dispatchRequest, notStarted } from "./dispatch.ts";
 import { listenOnSocket, readSocketRequest } from "./server.ts";
+
+const shutdownGraceMs = 5_000;
 
 export type ServerDeps = {
 	page: Page;
@@ -76,8 +82,12 @@ export async function startServer(
 	const maxRssMb = Number.parseInt(process.env.BOATHOOK_MAX_RSS_MB ?? "0", 10);
 	let activeCommands = 0;
 	let acceptingCommands = false;
+	let idleTimer: IdleTimer | undefined;
+	function canAcceptCommands(): boolean {
+		return acceptingCommands && !startupSignal?.aborted;
+	}
 	const scheduler = new CommandScheduler(() => {
-		if (acceptingCommands) idleTimer.reset();
+		if (canAcceptCommands()) idleTimer?.reset();
 	});
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
 	let persistInFlight: Promise<void> | undefined;
@@ -111,7 +121,7 @@ export async function startServer(
 	}
 
 	function scheduleSessionStatePersist(): void {
-		if (!acceptingCommands) return;
+		if (!canAcceptCommands()) return;
 		if (persistTimer) return;
 		persistTimer = setTimeout(() => {
 			persistTimer = undefined;
@@ -138,14 +148,24 @@ export async function startServer(
 		}
 	}
 
-	async function stopServer(saveTabs: boolean) {
-		idleTimer.clear();
+	async function closeServer(waitForActive: boolean): Promise<void> {
+		acceptingCommands = false;
+		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
 			persistTimer = undefined;
 		}
+		server.close();
+		if (
+			waitForActive &&
+			!(await scheduler.waitForActiveRequest(shutdownGraceMs))
+		)
+			logger.warn("会话关停等待当前命令超时。", { timeoutMs: shutdownGraceMs });
+	}
+
+	async function stopServer(saveTabs: boolean) {
 		try {
-			server.close();
+			await closeServer(saveTabs);
 			if (saveTabs && context.browser?.()?.isConnected() !== false)
 				await flushSessionStatePersist();
 			await persistInFlight;
@@ -157,7 +177,6 @@ export async function startServer(
 	let shutdownPromise: Promise<void> | undefined;
 	function shutdown({ saveTabs = true, exitCode = 0 } = {}) {
 		if (shutdownPromise) return shutdownPromise;
-		acceptingCommands = false;
 		shutdownPromise = stopServer(saveTabs).then(
 			() => options?.onExit?.(exitCode),
 			(error: unknown) => {
@@ -179,7 +198,7 @@ export async function startServer(
 	async function handleConnection(
 		parsedRequest: Request | BatchRequest,
 	): Promise<ConnectionResult> {
-		idleTimer.reset();
+		idleTimer?.reset();
 		activeCommands++;
 		runMemoryPressureMitigation(false);
 
@@ -219,7 +238,7 @@ export async function startServer(
 			};
 
 			const response = await dispatchRequest(parsedRequest, (request) => {
-				if (!acceptingCommands) return Promise.resolve(notStarted());
+				if (!canAcceptCommands()) return Promise.resolve(notStarted());
 				return scheduler.execute(
 					(deadline) => commands.run(request, deadline),
 					commands.deadline(request),
@@ -246,7 +265,7 @@ export async function startServer(
 	const server = await listenOnSocket(
 		lifecycleConfig.socketPath,
 		async (line, connection) => {
-			if (!acceptingCommands) {
+			if (!canAcceptCommands()) {
 				await connection.send(serialiseResponse(notStarted()));
 				return;
 			}
@@ -258,14 +277,14 @@ export async function startServer(
 				);
 				async function runRequest() {
 					if (!connection.isOpen()) return;
-					if (!acceptingCommands) {
+					if (!canAcceptCommands()) {
 						await connection.send(serialiseResponse(notStarted()));
 						return;
 					}
 					const result = await handleConnection(request);
 					if (result.shouldShutdown) {
 						connection.end(result.responseStr);
-						await shutdown();
+						void shutdown();
 						return;
 					}
 					await connection.send(result.responseStr);
@@ -285,15 +304,19 @@ export async function startServer(
 	try {
 		startupSignal?.throwIfAborted();
 		await flushSessionStatePersist();
+		startupSignal?.throwIfAborted();
+		acceptingCommands = true;
 		await options?.publish?.();
+		startupSignal?.throwIfAborted();
 	} catch (error) {
-		server.close();
+		await closeServer(context.browser?.()?.isConnected() !== false);
+		await persistInFlight;
 		throw error;
 	}
-	const idleTimer = createIdleTimer(lifecycleConfig, () => {
-		if (activeCommands > 0 || scheduler.busy) idleTimer.reset();
-		else void shutdown();
-	});
-	acceptingCommands = true;
+	if (canAcceptCommands())
+		idleTimer = createIdleTimer(lifecycleConfig, () => {
+			if (activeCommands > 0 || scheduler.busy) idleTimer?.reset();
+			else void shutdown();
+		});
 	return { shutdown };
 }

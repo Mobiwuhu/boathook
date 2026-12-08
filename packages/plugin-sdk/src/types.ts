@@ -10,7 +10,18 @@ export type CommandFailure = {
 	exitCode?: number;
 };
 
-export type Response = { ok: true; data: string } | CommandFailure;
+export type JsonSuccess<Data = unknown> = {
+	ok: true;
+	format: "json";
+	data: Data;
+	space?: number;
+};
+
+export type CommandSuccess =
+	| { ok: true; data: string; format?: never }
+	| JsonSuccess;
+
+export type Response = CommandSuccess | CommandFailure;
 
 export type NetworkRule = Omit<chrome.declarativeNetRequest.Rule, "id">;
 export type NetworkRules = {
@@ -161,7 +172,7 @@ export type PluginHooks<Options = unknown> = {
 	cleanup?: (environment: PluginEnvironment<Options>) => Promise<void>;
 };
 
-export const PLUGIN_API_VERSION = 2;
+export const PLUGIN_API_VERSION = 3;
 
 /** The plugin definition — default-export this from your plugin file. */
 export type BoathookPlugin<Options = unknown, StoredOptions = unknown> = {

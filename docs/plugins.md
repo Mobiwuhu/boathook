@@ -56,4 +56,6 @@ Each hook receives one object. `prepareContext({ context, options, capabilities 
 
 The host supplies `capabilities.networkRules` when it can install the caller’s HTTP and WebSocket rules. `capabilities.networkObservation` provides on-the-wire request observation when available. Check each before using it. Throw `CommandError` to return a stable error code and exit status.
 
-Plugin API version 2 requires explicitly scoped actions, single-object hooks, and a generated package manifest. Rebuild and reinstall packages against the matching SDK. Run `boathook restart NAME --config-json JSON` with the session's startup JSON to resolve the newly installed entries and keep using the session's profile.
+Plugin API version 3 passes JSON values directly to the host and command hooks. `defineCommand()` wraps the return value as JSON. A low-level handler can return `{ ok: true, data: text }` for display text or use `pluginResponse(value)` for JSON. `afterCommand` can check `response.format === "json"` on a successful result to read a JSON value. Return values must be JSON-serializable.
+
+Rebuild and reinstall packages with the matching SDK. Regenerate the package manifest from the built entry. Run `boathook restart NAME --config-json JSON` with the session's startup JSON to resolve the newly installed entries and keep using the session's profile.

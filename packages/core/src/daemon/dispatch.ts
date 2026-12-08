@@ -22,11 +22,24 @@ export function notStarted(): CommandFailure {
 export class CommandScheduler {
 	private queue = Promise.resolve();
 	private active?: Promise<void>;
+	private runningRequest?: Promise<void>;
 
 	constructor(private readonly onSettled: () => void) {}
 
 	get busy(): boolean {
 		return this.active !== undefined;
+	}
+
+	async waitForActiveRequest(timeout: number): Promise<boolean> {
+		const request = this.runningRequest;
+		if (!request) return true;
+		try {
+			await withTimeout(() => request, timeout);
+			return true;
+		} catch (error) {
+			if (!(error instanceof CommandTimeout)) throw error;
+			return false;
+		}
 	}
 
 	enqueue(run: () => Promise<void>, timeout?: number): Promise<boolean> {
@@ -43,14 +56,13 @@ export class CommandScheduler {
 				result.resolve(false);
 				return;
 			}
-			try {
-				await run();
-				result.resolve(true);
-			} catch (error) {
-				result.reject(error);
-			}
-			// A client can receive a timeout while the operation still owns the session.
-			await this.active;
+			this.runningRequest = Promise.resolve()
+				.then(run)
+				.then(() => result.resolve(true), result.reject)
+				// A timed-out request can still own an active operation.
+				.then(() => this.active);
+			await this.runningRequest;
+			this.runningRequest = undefined;
 		});
 		return result.promise;
 	}
@@ -122,7 +134,9 @@ export async function dispatchRequest(
 		results.push({ cmd: entry.cmd, ...response });
 		if (
 			!response.ok &&
-			(!request.continueOnError || response.code === "COMMAND_OUTCOME_UNKNOWN")
+			(!request.continueOnError ||
+				response.code === "COMMAND_OUTCOME_UNKNOWN" ||
+				response.code === "COMMAND_NOT_STARTED")
 		)
 			return { ok: true, batch: results, stoppedEarly: true };
 	}

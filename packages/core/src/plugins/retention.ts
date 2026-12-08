@@ -37,7 +37,6 @@ export async function collectUnusedPluginPackages(): Promise<void> {
 		await withPluginCatalogLock(async () => {
 			ensurePrivateDirectory(packages);
 			const sessionEntries = await readSessionPluginEntries();
-			if (!sessionEntries) return;
 			const installed = await installedPlugins();
 			const entries = [
 				...[...installed.values()].map(({ entry }) => entry),

@@ -14,7 +14,7 @@ import {
 } from "../config/session.ts";
 import { ensurePrivateDirectory } from "../files.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
-import { waitForPluginCatalog } from "../plugins/catalog.ts";
+import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { compiledExecutable } from "../runtime.ts";
 import { withTimeout } from "../timeout.ts";
@@ -27,6 +27,10 @@ import {
 	type SessionPaths,
 	sessionPaths,
 } from "./paths.ts";
+import {
+	type PendingPluginReferences,
+	withPendingPluginReferences,
+} from "./plugin-references.ts";
 import { checkStalePid, DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
 import { requireSession, running, sessionRequest } from "./request.ts";
 import type { StartupResult } from "./startup.ts";
@@ -66,18 +70,14 @@ async function withSessionLock<T>(
 	);
 }
 
-// Keep the session lock while a reference change waits for collection and commits.
 function withSessionPluginReferences<T>(
 	paths: SessionPaths,
-	run: () => Promise<T>,
+	run: (references: PendingPluginReferences) => Promise<T>,
 	waitMs?: number,
 ): Promise<T> {
 	return withSessionLock(
 		paths,
-		async () => {
-			await waitForPluginCatalog();
-			return run();
-		},
+		() => withPendingPluginReferences(paths, run),
 		waitMs,
 	);
 }
@@ -119,6 +119,7 @@ export async function sessionStatus(name: string) {
 async function launch(
 	paths: SessionPaths,
 	record: SessionRecord,
+	references: PendingPluginReferences,
 	navigation: () => NavigationPlan | Promise<NavigationPlan>,
 ): Promise<void> {
 	const id = randomUUID();
@@ -152,6 +153,7 @@ async function launch(
 					1,
 				);
 	try {
+		await references.trackLaunch({ id, pid: child.pid });
 		const ready = await withTimeout(
 			() =>
 				Promise.race([
@@ -232,6 +234,7 @@ async function waitForBrowserShutdown(paths: SessionPaths): Promise<void> {
 async function restartSession(
 	paths: SessionPaths,
 	record: SessionRecord,
+	references: PendingPluginReferences,
 	navigate: () => NavigationPlan,
 	refreshConfig?: (saved: SessionConfig) => Promise<SessionConfig>,
 ): Promise<void> {
@@ -261,14 +264,21 @@ async function restartSession(
 	}
 
 	try {
-		await launch(paths, record, stopAndPlan).catch((error: unknown) => {
-			if (error !== retry) throw error;
-			return launch(paths, record, navigate);
-		});
+		await launch(paths, record, references, stopAndPlan).catch(
+			(error: unknown) => {
+				if (error !== retry) throw error;
+				return launch(paths, record, references, navigate);
+			},
+		);
 	} catch (error) {
 		if (!previous) throw error;
 		const { record: saved, navigation } = previous;
-		const recoveryMessage = await launch(paths, saved, () => navigation).then(
+		const recoveryMessage = await launch(
+			paths,
+			saved,
+			references,
+			() => navigation,
+		).then(
 			() => "已用原配置恢复会话。",
 			() => `恢复原会话失败。请查看 ${paths.logPath}。`,
 		);
@@ -288,14 +298,18 @@ export async function startSession(
 	restart = false,
 ) {
 	const paths = sessionPaths(name);
-	const result = await withSessionPluginReferences(
-		paths,
-		startLocked,
-		startLockWaitMs,
-	);
-	if (options.config) await collectUnusedPluginPackages();
-	return result;
-	async function startLocked() {
+	try {
+		return await withSessionPluginReferences(
+			paths,
+			startLocked,
+			startLockWaitMs,
+		);
+	} finally {
+		if (options.config || options.pluginIds?.length)
+			await collectUnusedPluginPackages();
+	}
+
+	async function startLocked(references: PendingPluginReferences) {
 		const previous = restart
 			? await requireSession(paths, name)
 			: await readSession(paths.sessionPath);
@@ -310,15 +324,19 @@ export async function startSession(
 			);
 		}
 		const selectPlugins = async (config: SessionConfig) => {
-			let selected = config;
-			for (const id of options.pluginIds ?? []) {
-				selected = await changePluginState(selected, id, true);
-			}
-			return selected;
+			if (!options.pluginIds?.length) return config;
+			return references.resolve(async () => {
+				let selected = config;
+				for (const id of options.pluginIds ?? []) {
+					selected = await changePluginState(selected, id, true);
+				}
+				return selected;
+			}, config);
 		};
+		const input = options.config;
 		const config = await selectPlugins(
-			options.config
-				? await resolveConfig(options.config)
+			input
+				? await references.resolve(() => resolveConfig(input), previous?.config)
 				: (previous?.config ?? (await resolveConfig({ plugins: [] }))),
 		);
 		const record: SessionRecord = {
@@ -374,12 +392,13 @@ export async function startSession(
 			await restartSession(
 				paths,
 				record,
+				references,
 				navigate,
 				options.config === undefined ? selectPlugins : undefined,
 			);
 		else {
 			try {
-				await launch(paths, record, navigate);
+				await launch(paths, record, references, navigate);
 			} catch (error) {
 				if (newProfile && !(await readSession(paths.sessionPath))) {
 					await rm(paths.profilePath, { recursive: true, force: true });
@@ -398,12 +417,14 @@ export function setSessionPluginEnabled(
 	enabled: boolean,
 ) {
 	const paths = sessionPaths(name);
-	return withSessionPluginReferences(paths, async () => {
+	return withSessionPluginReferences(paths, async (references) => {
 		const active = await running(paths);
 		if (!active) await waitForBrowserShutdown(paths);
 		const previous = await requireSession(paths, name);
 		const update = (config: SessionConfig) =>
-			changePluginState(config, id, enabled);
+			enabled
+				? references.resolve(() => changePluginState(config, id, true), config)
+				: changePluginState(config, id, false);
 		const config = await update(previous.config);
 		const changed = config !== previous.config;
 		if (changed) {
@@ -412,6 +433,7 @@ export function setSessionPluginEnabled(
 				await restartSession(
 					paths,
 					record,
+					references,
 					() => planNavigation(paths.statePath, record.url, false),
 					update,
 				);
@@ -427,7 +449,7 @@ export function setSessionPluginEnabled(
 			state: active ? ("running" as const) : ("stopped" as const),
 			restarted: Boolean(active && changed),
 		};
-	});
+	}).finally(() => enabled && collectUnusedPluginPackages());
 }
 
 export async function stopSession(name: string) {
@@ -456,18 +478,18 @@ export async function withProfileProbe<T>(
 	const paths = sessionPaths(name);
 	let stopped = false;
 	try {
-		return await withSessionPluginReferences(paths, async () => {
+		return await withSessionPluginReferences(paths, async (references) => {
 			const record: SessionRecord = {
 				name,
 				url,
 				headed: false,
 				idleTimeout: 0,
-				config: await loadConfig(),
+				config: await references.resolve(loadConfig),
 			};
 			try {
 				prepareSessionDirectories(paths);
 				await copyProfile(profile, paths.profilePath);
-				await launch(paths, record, () =>
+				await launch(paths, record, references, () =>
 					planNavigation(paths.statePath, url, true),
 				);
 				return await probe(record.name);
@@ -479,6 +501,7 @@ export async function withProfileProbe<T>(
 		});
 	} finally {
 		if (stopped) await rm(paths.run, { recursive: true, force: true });
+		await collectUnusedPluginPackages();
 	}
 }
 
@@ -511,7 +534,6 @@ export function renameSession(name: string, newName: string) {
 		prepareSessionLock(paths),
 		prepareSessionLock(target),
 		async () => {
-			await waitForPluginCatalog();
 			const record = await requireStoppedSession(paths, name);
 			if (name === newName) return inspect(paths, record);
 			ensurePrivateDirectory(paths.dir);
@@ -527,12 +549,14 @@ export function renameSession(name: string, newName: string) {
 			);
 			if (paths.dir === target.dir || checkStalePid(target)) throw conflict;
 			const next = { ...record, name: newName };
-			await renameRecordDirectory(
-				paths.dir,
-				target.dir,
-				target.sessionPath,
-				next,
-				conflict,
+			await withPluginCatalogLock(() =>
+				renameRecordDirectory(
+					paths.dir,
+					target.dir,
+					target.sessionPath,
+					next,
+					conflict,
+				),
 			);
 			return inspect(target, next);
 		},

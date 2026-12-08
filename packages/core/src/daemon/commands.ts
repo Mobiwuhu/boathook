@@ -1,6 +1,5 @@
 import type {
 	CommandContext,
-	Response as PluginResponse,
 	SessionCommandContext,
 } from "@boathook/plugin-sdk";
 import { isCommandError, pluginError } from "@boathook/plugin-sdk";
@@ -22,7 +21,7 @@ import { createVideoState } from "../commands/video.ts";
 import { handleWipe } from "../commands/wipe.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { type Request, shutdownCommand } from "../ipc/protocol.ts";
-import { pluginResult, type Response, toPluginResult } from "../ipc/result.ts";
+import type { Response } from "../ipc/result.ts";
 import { createLogger } from "../logger.ts";
 import {
 	createEmptyRegistry,
@@ -210,12 +209,9 @@ export function createSessionCommands(
 		tabsChanged: scheduleSessionStatePersist,
 	};
 
-	async function runPluginHandler(
-		id: string,
-		run: () => Promise<PluginResponse>,
-	) {
+	async function runPluginHandler(id: string, run: () => Promise<Response>) {
 		try {
-			return pluginResult(await run());
+			return await run();
 		} catch (error) {
 			if (isCommandError(error)) return pluginError(error);
 			const message = error instanceof Error ? error.message : String(error);
@@ -310,7 +306,7 @@ export function createSessionCommands(
 				request.cmd,
 				contextForPlugin,
 			);
-			if (hookResponse) return pluginResult(hookResponse);
+			if (hookResponse) return hookResponse;
 		}
 		try {
 			const response = await withRefState(identity?.refs, runPage);
@@ -319,7 +315,7 @@ export function createSessionCommands(
 					pluginRegistry,
 					request.cmd,
 					contextForPlugin,
-					toPluginResult(response),
+					response,
 				);
 			return response;
 		} finally {

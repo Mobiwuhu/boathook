@@ -2,18 +2,21 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
+import {
+	defineCommand,
+	definePlugin,
+	PLUGIN_API_VERSION,
+} from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "incur";
 import {
-	changePluginState,
 	resolveConfig,
+	type SessionConfig,
 } from "../packages/core/src/config/session.ts";
 import { writeRecord } from "../packages/core/src/files.ts";
 import {
 	installedPlugins,
 	pluginDirectory,
-	waitForPluginCatalog,
 	withPluginCatalogLock,
 	writeInstalledPlugin,
 } from "../packages/core/src/plugins/catalog.ts";
@@ -25,8 +28,12 @@ import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../packages/core/src/session/paths.ts";
-import { writePidFile } from "../packages/core/src/session/process.ts";
-import { stopSession } from "../packages/core/src/session/supervisor.ts";
+import { withPendingPluginReferences } from "../packages/core/src/session/plugin-references.ts";
+import {
+	removeSession,
+	setSessionPluginEnabled,
+	stopSession,
+} from "../packages/core/src/session/supervisor.ts";
 import { withTimeout } from "../packages/core/src/timeout.ts";
 
 test("an installed plugin ID can only be updated from its package source", async () => {
@@ -113,16 +120,21 @@ async function withPackageFixture(run: (source: string) => Promise<void>) {
 	}
 }
 
+async function saveStoppedSession(name: string, config?: SessionConfig) {
+	const paths = sessionPaths(name);
+	prepareSessionDirectories(paths);
+	await writeRecord(paths.sessionPath, {
+		name,
+		headed: false,
+		idleTimeout: 0,
+		config: config ?? (await resolveConfig({ plugins: [] })),
+	});
+	return paths;
+}
+
 test("stopping a session does not wait for the plugin catalog lock", async () => {
 	await withPackageFixture(async () => {
-		const paths = sessionPaths("stopping");
-		prepareSessionDirectories(paths);
-		await writeRecord(paths.sessionPath, {
-			name: "stopping",
-			headed: false,
-			idleTimeout: 0,
-			config: await resolveConfig({ plugins: [] }),
-		});
+		await saveStoppedSession("stopping");
 
 		let stopping: ReturnType<typeof stopSession> | undefined;
 		try {
@@ -145,11 +157,12 @@ test("installation collects only unused published packages", async () => {
 		const definition = {
 			name: "sample.fixture",
 			version: "1.0.0",
-			apiVersion: 2,
+			apiVersion: PLUGIN_API_VERSION,
 		};
 		await Bun.write(
 			join(source, "index.js"),
-			`export default ${JSON.stringify(definition)};`,
+			`await globalThis.boathookPluginImportGate?.();
+			export default ${JSON.stringify(definition)};`,
 		);
 		await writeRecord(join(source, "boathook.plugin.json"), {
 			id: definition.name,
@@ -158,46 +171,89 @@ test("installation collects only unused published packages", async () => {
 			commands: [],
 		});
 		const first = await installPlugin(source);
-		const second = await installPlugin(source);
+		const unrelated = await saveStoppedSession("unrelated");
+		const second = await withPathLock(unrelated.lockPath, () =>
+			installPlugin(source),
+		);
 		expect(await Bun.file(first.entry).exists()).toBe(false);
 		expect(await Bun.file(second.entry).exists()).toBe(true);
 
-		const pinned = sessionPaths("pinned");
-		const pending = sessionPaths("pending");
-		prepareSessionDirectories(pinned);
-		prepareSessionDirectories(pending);
 		const unowned = await mkdtemp(join(pluginDirectory(), "packages", "pkg-"));
 		const stage = await mkdtemp(join(pluginDirectory(), "packages", ".stage-"));
 		await Bun.write(join(unowned, "keep"), "unknown");
 		await Bun.write(join(stage, "keep"), "staged");
-		const third = await withPathLock(pending.lockPath, async () => {
-			await waitForPluginCatalog();
-			const config = await resolveConfig({
-				plugins: [{ id: definition.name, enabled: true }],
-			});
-			const newer = await installPlugin(source);
+		await saveStoppedSession("pinned");
+		const imported = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const globals = globalThis as typeof globalThis & {
+			boathookPluginImportGate?: () => Promise<void>;
+		};
+		globals.boathookPluginImportGate = () => {
+			imported.resolve();
+			return resume.promise;
+		};
+		const enable = setSessionPluginEnabled("pinned", definition.name, true);
+		let third: Awaited<ReturnType<typeof installPlugin>>;
+		try {
+			await withTimeout(() => Promise.race([imported.promise, enable]), 1_000);
+			third = await installPlugin(source);
 			expect(await Bun.file(second.entry).exists()).toBe(true);
-			await writeRecord(pinned.sessionPath, {
-				name: "pinned",
-				headed: false,
-				idleTimeout: 0,
-				config: await changePluginState(config, definition.name, false),
-			});
-			return newer;
-		});
+		} finally {
+			resume.resolve();
+			delete globals.boathookPluginImportGate;
+			await enable;
+		}
+		await setSessionPluginEnabled("pinned", definition.name, false);
 		await collectUnusedPluginPackages();
 		expect(await importProductPlugin(second.entry)).toMatchObject(definition);
 		expect(await Bun.file(third.entry).exists()).toBe(true);
-		await rm(pinned.dir, { recursive: true });
-		writePidFile(pending);
-		await collectUnusedPluginPackages();
-		expect(await Bun.file(second.entry).exists()).toBe(true);
-		await rm(pending.pidPath);
-		await collectUnusedPluginPackages();
+		await removeSession("pinned");
 		expect(await Bun.file(second.entry).exists()).toBe(false);
 		expect(await Bun.file(third.entry).exists()).toBe(true);
 		expect(await Bun.file(join(unowned, "keep")).exists()).toBe(true);
 		expect(await Bun.file(join(stage, "keep")).exists()).toBe(true);
+	});
+});
+
+test("an unpublished daemon retains its selected package after the supervisor releases it", async () => {
+	await withPackageFixture(async (source) => {
+		const id = "sample.fixture";
+		await Bun.write(join(source, "index.js"), "export default {};");
+		await writeRecord(join(source, "boathook.plugin.json"), {
+			id,
+			version: "1.0.0",
+			apiVersion: PLUGIN_API_VERSION,
+			commands: [],
+		});
+		const first = await installPlugin(source);
+		const paths = sessionPaths("publishing");
+		prepareSessionDirectories(paths);
+		const instance = { id: crypto.randomUUID(), pid: process.pid };
+		const config = await withPendingPluginReferences(
+			paths,
+			async (references) => {
+				const selected = await references.resolve(() =>
+					resolveConfig({ plugins: [{ id, enabled: true }] }),
+				);
+				await references.trackLaunch(instance);
+				return selected;
+			},
+		);
+		const latest = await installPlugin(source);
+		expect(await Bun.file(first.entry).exists()).toBe(true);
+
+		await saveStoppedSession("publishing", config);
+		await writeRecord(paths.processPath, {
+			...instance,
+			socketPath: paths.socketPath,
+		});
+		await collectUnusedPluginPackages();
+		expect(await Bun.file(first.entry).exists()).toBe(true);
+
+		await rm(paths.processPath);
+		await removeSession("publishing");
+		expect(await Bun.file(first.entry).exists()).toBe(false);
+		expect(await Bun.file(latest.entry).exists()).toBe(true);
 	});
 });
 
@@ -208,13 +264,13 @@ test("installation uses the static manifest and activation rejects drift", async
 			join(source, "index.js"),
 			`
 			await Bun.write(${JSON.stringify(trace)}, "loaded");
-			export default { name: "sample.fixture", version: "1.0.0", apiVersion: 2 };
+			export default { name: "sample.fixture", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION} };
 		`,
 		);
 		await writeRecord(join(source, "boathook.plugin.json"), {
 			id: "sample.fixture",
 			version: "1.0.0",
-			apiVersion: 2,
+			apiVersion: PLUGIN_API_VERSION,
 			commands: [
 				{
 					path: ["stale"],

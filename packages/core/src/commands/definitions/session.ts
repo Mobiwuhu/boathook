@@ -7,12 +7,7 @@ import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
-import {
-	handleTab,
-	resolveCommandTab,
-	tabSubcommands,
-	tabUsage,
-} from "../tab.ts";
+import { handleTab, tabSubcommands, tabUsage } from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
 import {
 	argvPageCommand,
@@ -52,18 +47,13 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			target: z.string().optional(),
 		}),
 		subcommands: tabSubcommands,
-		run: ({ request, tabs, managedTabs, tabsChanged }) => {
-			if (request.tab || request.snapshotId) {
-				const target = resolveCommandTab(tabs, request);
-				if (!target.ok) return target;
-			}
-			return handleTab(
+		run: ({ request, tabs, managedTabs, tabsChanged }) =>
+			handleTab(
 				tabs,
 				request.args,
 				{ changed: tabsChanged, createTab: () => managedTabs.newTab() },
-				request.json,
-			);
-		},
+				request,
+			),
 	}),
 	wipe: argvPageCommand({
 		description: "Clear all session data",

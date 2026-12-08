@@ -20,7 +20,7 @@ import {
 	type SessionConfig,
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
-import { jsonResponse, pluginResult, type Response } from "../ipc/result.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { initializePlugins, loadPlugins } from "./loader.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import {
@@ -133,7 +133,7 @@ export async function createSessionPlugins(
 					);
 				const spec = applied.plugins.find(({ id }) => id === plugin.name);
 				const result = await configure(args, structuredClone(spec?.options));
-				const response = pluginResult(pluginResponse(result.data));
+				const response = pluginResponse(result.data);
 				await saveOptions(plugin, context, result.options);
 				return response;
 			} catch (error) {

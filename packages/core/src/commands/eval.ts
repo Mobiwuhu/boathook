@@ -1,6 +1,6 @@
+import { pluginError, pluginResponse } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
 
 export function evaluationResult(value: unknown): Response {
 	if (
@@ -8,7 +8,7 @@ export function evaluationResult(value: unknown): Response {
 		typeof value === "boolean" ||
 		Number.isFinite(value)
 	)
-		return jsonResponse(value);
+		return pluginResponse(value);
 	return { ok: true, data: String(value) };
 }
 
@@ -30,7 +30,6 @@ export async function handleEval(
 		const result = await page.evaluate(expression);
 		return evaluationResult(result);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return pluginError(err);
 	}
 }

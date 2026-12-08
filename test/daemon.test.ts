@@ -455,6 +455,91 @@ describe("daemon server", () => {
 		}
 	});
 
+	test("accepts commands while publishing the running session", async () => {
+		const config = testPaths();
+		let response: Response | undefined;
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+			{
+				async publish() {
+					response = await sendCommand(config.socketPath, "title");
+				},
+			},
+		);
+		try {
+			expect(response).toEqual({ ok: true, data: "Mock Title" });
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("closes the socket when startup is canceled during publication", async () => {
+		const config = testPaths();
+		const startup = new AbortController();
+		const starting = startServer(mockDeps(mockPage()), config, async () => {}, {
+			startupSignal: startup.signal,
+			async publish() {
+				startup.abort(new Error("fixture canceled startup"));
+			},
+		});
+		try {
+			await expect(starting).rejects.toThrow("fixture canceled startup");
+			expect(existsSync(config.socketPath)).toBe(false);
+		} finally {
+			await starting.then(
+				({ shutdown }) => shutdown(),
+				() => {},
+			);
+		}
+	});
+
+	test("shutdown waits for the active batch command and stops later entries", async () => {
+		const config = testPaths();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const title = mock(async () => {
+			entered.resolve();
+			await release.promise;
+			return "Mock Title";
+		});
+		const cleanup = mock(async () => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage({ title })),
+			config,
+			cleanup,
+		);
+		const command = { cmd: "title", args: [] };
+		const response = sendRawRequest(config.socketPath, {
+			batch: [command, command, command],
+			continueOnError: true,
+		});
+		try {
+			await Promise.race([entered.promise, response]);
+			expect(title).toHaveBeenCalledTimes(1);
+			const stopping = shutdown();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(cleanup).not.toHaveBeenCalled();
+			release.resolve();
+			expect(await response).toMatchObject({
+				ok: true,
+				batch: [
+					{ cmd: "title", ok: true, data: "Mock Title" },
+					{ cmd: "title", ok: false, code: "COMMAND_NOT_STARTED" },
+				],
+				stoppedEarly: true,
+			});
+			await stopping;
+			expect(title).toHaveBeenCalledTimes(1);
+			expect(cleanup).toHaveBeenCalledTimes(1);
+		} finally {
+			release.resolve();
+			await response.catch(() => {});
+			await shutdown();
+		}
+	});
+
 	test("handles the shutdown request and cleans up", async () => {
 		const config = testPaths();
 		const page = mockPage();
