@@ -14,6 +14,7 @@ import {
 
 export const upgradeOptions = z.strictObject({
 	check: z.boolean().optional().describe("只查看是否有新版"),
+	yes: z.boolean().optional().describe("确认关闭正在运行的会话后升级"),
 	repo: z
 		.string()
 		.regex(githubRepository)
@@ -159,8 +160,18 @@ async function downloadArchive(
 	}
 }
 
-async function runReleaseStep(args: string[], code: string, env = process.env) {
-	const child = Bun.spawn(args, { env, stdout: "pipe", stderr: "pipe" });
+async function runReleaseStep(
+	args: string[],
+	code: string,
+	env = process.env,
+	interactive = false,
+) {
+	const child = Bun.spawn(args, {
+		env,
+		stdin: interactive ? "inherit" : "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+	});
 	const [status, output, errors] = await Promise.all([
 		child.exited,
 		new Response(child.stdout).text(),
@@ -181,6 +192,7 @@ function isNewer(version: string): boolean {
 
 export async function upgrade(
 	options: z.infer<typeof upgradeOptions>,
+	interactive = false,
 ): Promise<UpgradeResult> {
 	if (options.archive && options.repo) {
 		throw new CommandError("INVALID_OPTIONS", "请只选择 --archive 或 --repo。");
@@ -256,7 +268,11 @@ export async function upgrade(
 		if (!isNewer(manifest.version)) return { state: "current", ...info };
 		if (options.check || !install) return { state: "available", ...info };
 		await runReleaseStep(
-			["bash", join(directory, "install.sh")],
+			[
+				"bash",
+				join(directory, "install.sh"),
+				...(options.yes ? ["--yes"] : []),
+			],
 			"UPGRADE_INSTALL_FAILED",
 			{
 				...process.env,
@@ -264,6 +280,7 @@ export async function upgrade(
 				BOATHOOK_BIN_DIR: dirname(install.entry),
 				BOATHOOK_EXPECTED_ENTRY: install.current,
 			},
+			interactive,
 		);
 		return { state: "upgraded", ...info, entry: install.entry };
 	} finally {

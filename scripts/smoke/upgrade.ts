@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readlink, realpath, rm } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readlink,
+	realpath,
+	rm,
+	stat,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
@@ -10,7 +18,7 @@ const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-smoke-"));
 const state = join(scratch, "state");
 const bin = join(scratch, "bin");
 const binary = join(bin, "boathook");
-const env = {
+const env: NodeJS.ProcessEnv = {
 	...process.env,
 	BOATHOOK_STATE_DIR: state,
 	BOATHOOK_BIN_DIR: bin,
@@ -28,24 +36,56 @@ const page = Bun.serve({
 	},
 });
 
-async function run(args: string[], settings = { success: true }) {
+async function run(
+	args: string[],
+	settings: { success?: boolean; input?: string } = {},
+) {
 	const child = Bun.spawn(args, {
 		cwd: scratch,
 		env,
+		stdin:
+			settings.input === undefined ? "ignore" : Buffer.from(settings.input),
 		stdout: "pipe",
 		stderr: "pipe",
 	});
 	const [code, stdout, stderr] = await Promise.all([
 		child.exited,
-		child.stdout.text(),
-		child.stderr.text(),
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
 	]);
 	assert.equal(
 		code === 0,
-		settings.success,
+		settings.success ?? true,
 		JSON.stringify({ args, code, stdout, stderr }),
 	);
 	return stdout.trim();
+}
+
+async function declineInTerminal(args: string[]) {
+	let output = "";
+	let prompted = false;
+	const decoder = new TextDecoder();
+	const child = Bun.spawn(args, {
+		cwd: scratch,
+		env,
+		signal: AbortSignal.timeout(30_000),
+		terminal: {
+			data(terminal, chunk) {
+				output += decoder.decode(chunk, { stream: true });
+				if (!prompted && output.includes("[y/N]")) {
+					prompted = true;
+					terminal.write("\n");
+				}
+			},
+		},
+	});
+	try {
+		assert.notEqual(await child.exited, 0, output);
+		assert(prompted, output);
+		assert.match(output, /qa.*浏览器资料/);
+	} finally {
+		child.terminal?.close();
+	}
 }
 
 async function unpack(archive: string, name: string) {
@@ -55,7 +95,13 @@ async function unpack(archive: string, name: string) {
 	return join(directory, releaseDirectoryName);
 }
 
-let active = false;
+const started = new Set<string>();
+const status = async (name: string) =>
+	JSON.parse(await run([binary, "--json", "status", name])).data;
+const tabs = async (name: string) =>
+	JSON.parse(await run([binary, "--json", "--session", name, "tab", "list"]))
+		.data;
+
 try {
 	const before = await unpack(base, "base");
 	const damaged = await unpack(next, "candidate");
@@ -67,7 +113,7 @@ try {
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));
 	await run([binary, "start", "qa", "--url", page.url.href]);
-	active = true;
+	started.add("qa");
 	await run([
 		binary,
 		"--session",
@@ -75,8 +121,16 @@ try {
 		"eval",
 		'localStorage.setItem("upgrade-test", "retained")',
 	]);
-	const pid = JSON.parse(await run([binary, "--json", "status", "qa"])).data
-		.pid;
+	await run([
+		binary,
+		"--session",
+		"qa",
+		"tab",
+		"new",
+		new URL("/saved-tab", page.url).href,
+	]);
+	const savedTabs = await tabs("qa");
+	const pid = (await status("qa")).pid;
 	assert.equal(typeof pid, "number");
 
 	const check = JSON.parse(
@@ -85,6 +139,7 @@ try {
 	assert.equal(check.data.state, "available");
 	assert.equal(check.data.toVersion, to);
 	assert.equal(await readlink(binary), previous);
+	assert.equal((await status("qa")).pid, pid);
 	console.log(
 		"PASS: checking reports the next version without switching the executable",
 	);
@@ -100,16 +155,94 @@ try {
 		releaseDirectoryName,
 	]);
 	const failed = JSON.parse(
-		await run([binary, "--json", "upgrade", "--archive", badArchive], {
+		await run([binary, "--json", "upgrade", "--archive", badArchive, "--yes"], {
 			success: false,
 		}),
 	);
 	assert.equal(failed.error.code, "UPGRADE_INSTALL_FAILED");
 	assert.equal(await readlink(binary), previous);
+	assert.equal((await status("qa")).pid, pid);
 	console.log("PASS: a damaged release leaves the existing executable active");
 
+	const unconfirmed = JSON.parse(
+		await run([binary, "--json", "upgrade", "--archive", next], {
+			success: false,
+			input: "y\n",
+		}),
+	);
+	assert.equal(unconfirmed.error.code, "UPGRADE_INSTALL_FAILED");
+	assert.match(unconfirmed.error.message, /qa.*--yes/);
+	assert.equal(await readlink(binary), previous);
+	assert.equal((await status("qa")).pid, pid);
+	const preparedChrome = join(state, "releases", to, "chrome", "chrome");
+	const chromeMode = (await stat(preparedChrome)).mode;
+	await chmod(preparedChrome, chromeMode & ~0o111);
+	try {
+		const retry = JSON.parse(
+			await run([binary, "--json", "upgrade", "--archive", next, "--yes"], {
+				success: false,
+			}),
+		);
+		assert.equal(retry.error.code, "UPGRADE_INSTALL_FAILED");
+		assert.match(retry.error.message, /Chrome 不可执行/);
+		assert.equal(await readlink(binary), previous);
+		assert.equal((await status("qa")).pid, pid);
+	} finally {
+		await chmod(preparedChrome, chromeMode);
+	}
+	console.log(
+		"PASS: retry rechecks the prepared Chrome before stopping sessions",
+	);
+	await declineInTerminal([binary, "upgrade", "--archive", next]);
+	assert.equal(await readlink(binary), previous);
+	assert.equal((await status("qa")).pid, pid);
+	console.log(
+		"PASS: piped confirmation is ignored and terminal confirmation defaults to cancel",
+	);
+
+	await run([binary, "start", "qa-busy", "--url", page.url.href]);
+	started.add("qa-busy");
+	const busyPid = (await status("qa-busy")).pid;
+	const occupied = join(scratch, "occupied");
+	const releaseCommand = join(scratch, "release-command");
+	const busy = run([
+		binary,
+		"--session",
+		"qa-busy",
+		"page-eval",
+		"await Bun.write(" +
+			JSON.stringify(occupied) +
+			', "started");\n' +
+			"while (!(await Bun.file(" +
+			JSON.stringify(releaseCommand) +
+			").exists())) await Bun.sleep(20);",
+	]);
+	try {
+		const deadline = performance.now() + 5_000;
+		while (!(await Bun.file(occupied).exists())) {
+			assert(performance.now() < deadline, "Busy test command failed to start");
+			await Bun.sleep(20);
+		}
+		const refused = JSON.parse(
+			await run([binary, "--json", "upgrade", "--archive", next, "--yes"], {
+				success: false,
+			}),
+		);
+		assert.equal(refused.error.code, "UPGRADE_INSTALL_FAILED");
+		assert.match(refused.error.message, /已停止：qa\n尚未确认停止：qa-busy/);
+		assert.equal(await readlink(binary), previous);
+		assert.equal((await status("qa")).state, "stopped");
+		assert.equal((await status("qa-busy")).pid, busyPid);
+	} finally {
+		await Bun.write(releaseCommand, "done");
+		await busy;
+	}
+	console.log(
+		"PASS: a busy session blocks activation and identifies sessions already stopped",
+	);
+
 	const updated = JSON.parse(
-		await run([binary, "--json", "upgrade", "--archive", next]),
+		await run([binary, "--json", "upgrade", "--archive", next, "--yes"]),
 	);
 	assert.equal(updated.data.state, "upgraded");
 	assert.equal(updated.data.fromVersion, from);
@@ -119,11 +252,10 @@ try {
 	const doctor = JSON.parse(await run([binary, "--json", "doctor"])).data;
 	assert.equal(doctor.packageManager, await realpath(binary));
 	assert.equal(doctor.chrome, join(release, "chrome/chrome"));
-	assert.equal(
-		JSON.parse(await run([binary, "--json", "status", "qa"])).data.pid,
-		pid,
-	);
-	await run([binary, "restart", "qa"]);
+	assert.equal((await status("qa")).state, "stopped");
+	assert.equal((await status("qa-busy")).state, "stopped");
+	await run([binary, "start", "qa"]);
+	assert.deepEqual(await tabs("qa"), savedTabs);
 	assert.equal(
 		await run([
 			binary,
@@ -144,7 +276,7 @@ try {
 	);
 } finally {
 	try {
-		if (active) await run([binary, "stop", "qa"]);
+		for (const name of started) await run([binary, "stop", name]);
 	} finally {
 		page.stop(true);
 		await rm(scratch, { recursive: true, force: true });

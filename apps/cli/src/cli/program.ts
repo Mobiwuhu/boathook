@@ -176,7 +176,10 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			options: upgradeOptions,
 			async run({ options }) {
 				try {
-					const result = await upgrade(options);
+					const result = await upgrade(
+						options,
+						!json && Boolean(process.stdin.isTTY),
+					);
 					const status = {
 						current: "当前版本已是最新",
 						available: "有可用更新",
