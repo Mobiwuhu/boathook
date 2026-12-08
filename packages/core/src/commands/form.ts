@@ -34,6 +34,7 @@ export async function handleForm(
 	const unknownFlags: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--data") {
 			dataStr = args[i + 1];
 			i++;
@@ -212,7 +213,7 @@ export async function handleForm(
 	let result = lines.join("\n");
 
 	if (autoSnapshot) {
-		const snapshotResult = await handleSnapshot(page, []);
+		const snapshotResult = await handleSnapshot(page);
 		if (snapshotResult.ok) {
 			result += `\n\n${snapshotResult.data}`;
 		}

@@ -1,17 +1,35 @@
-import { Parser, type z } from "incur";
+import { Parser, z } from "incur";
 import { CommandError, isCommandError } from "./errors.ts";
 import {
 	type BoathookPlugin,
 	type CommandContext,
 	type ConfigCommandResult,
+	type JsonSuccess,
 	PLUGIN_API_VERSION,
 	type PluginCommand,
 	type Response,
 	type SessionCommandContext,
 } from "./types.ts";
 
-export function pluginResponse(data: unknown): Response {
-	return { ok: true, data: JSON.stringify(data) ?? "null" };
+/** Resolve a CLI file argument against the caller's working directory. */
+export function callerPath(action?: string) {
+	return z.string().meta({ callerPath: action ?? true });
+}
+
+export function pluginResponse(data: unknown): JsonSuccess {
+	try {
+		return {
+			ok: true,
+			format: "json",
+			data: JSON.parse(JSON.stringify(data) ?? "null"),
+		};
+	} catch {
+		throw new CommandError(
+			"INVALID_COMMAND_RESULT",
+			"命令返回值无法序列化为 JSON。",
+			1,
+		);
+	}
 }
 
 export function pluginError(error: unknown): Response {

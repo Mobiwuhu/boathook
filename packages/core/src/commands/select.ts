@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import { resolveRef } from "../browser/refs.ts";
+import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const SELECTABLE_ROLES = new Set(["combobox", "listbox"]);
@@ -37,18 +37,7 @@ export async function handleSelect(
 	}
 
 	try {
-		const locator =
-			resolved.totalMatches > 1
-				? page
-						.getByRole(resolved.role as Parameters<Page["getByRole"]>[0], {
-							name: resolved.name,
-							exact: true,
-						})
-						.nth(resolved.nthMatch)
-				: page.getByRole(resolved.role as Parameters<Page["getByRole"]>[0], {
-						name: resolved.name,
-						exact: true,
-					});
+		const locator = refLocator(page, resolved);
 
 		try {
 			await locator.selectOption({ label: optionText }, { timeout: 10_000 });

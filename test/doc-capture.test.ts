@@ -74,7 +74,7 @@ describe("handleDocCapture", () => {
 
 		expect(response.ok).toBe(true);
 		if (response.ok) {
-			const data = JSON.parse(response.data) as {
+			const data = response.data as {
 				captures: Array<{ filename: string; path: string }>;
 			};
 			expect(data.captures[0].filename).toBe("01-Homepage.png");

@@ -9,6 +9,8 @@ import {
 } from "node:path";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 type CaptureStep = {
 	goto?: string;
@@ -78,8 +80,8 @@ export async function handleDocCapture(
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
 
-	const flowIdx = args.indexOf("--flow");
-	if (flowIdx === -1 || flowIdx + 1 >= args.length) {
+	const flowPath = flagValue(args, "--flow");
+	if (flowPath === undefined) {
 		return {
 			ok: false,
 			error: `Usage: boathook --session NAME doc-capture --flow <flow.json> --output <dir> [--markdown <file>] [--update]
@@ -97,20 +99,13 @@ Flow format:
 		};
 	}
 
-	const flowPath = args[flowIdx + 1];
 	if (!existsSync(flowPath)) {
 		return { ok: false, error: `Flow file not found: ${flowPath}` };
 	}
 
-	const outIdx = args.indexOf("--output");
-	const outDir =
-		outIdx !== -1 && outIdx + 1 < args.length
-			? args[outIdx + 1]
-			: "doc-screenshots";
+	const outDir = flagValue(args, "--output") ?? "doc-screenshots";
 
-	const mdIdx = args.indexOf("--markdown");
-	const mdPath =
-		mdIdx !== -1 && mdIdx + 1 < args.length ? args[mdIdx + 1] : undefined;
+	const mdPath = flagValue(args, "--markdown");
 
 	const update = args.includes("--update");
 
@@ -120,8 +115,9 @@ Flow format:
 		// Parse variables
 		const vars: Record<string, string> = {};
 		for (let i = 0; i < args.length; i++) {
-			if (args[i] === "--var" && i + 1 < args.length) {
-				const [key, ...val] = args[i + 1].split("=");
+			const value = args[i + 1];
+			if (args[i] === "--var" && value !== undefined) {
+				const [key = "", ...val] = value.split("=");
 				vars[key] = val.join("=");
 				i++;
 			}
@@ -244,16 +240,13 @@ Flow format:
 		}
 
 		if (jsonOutput) {
-			return {
-				ok: true,
-				data: JSON.stringify({
-					flow: flow.name,
-					captures,
-					updated,
-					unchanged,
-					markdownPath: mdPath,
-				}),
-			};
+			return jsonResponse({
+				flow: flow.name,
+				captures,
+				updated,
+				unchanged,
+				markdownPath: mdPath,
+			});
 		}
 
 		const lines = [`Doc Capture: ${flow.name}`];

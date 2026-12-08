@@ -230,6 +230,7 @@ function createMockFlowPage() {
 	return {
 		url: () => "https://example.com",
 		goto: mock(async () => null),
+		title: mock(async () => "Fixture"),
 		innerText: mock(async () => ""),
 		locator: (_sel: string) => ({
 			first: () => ({
@@ -265,6 +266,64 @@ describe("handleFlow — no deps", () => {
 });
 
 describe("handleFlow — running flows", () => {
+	test.each([
+		false,
+		true,
+	])("preserves command failures in a loop (continueOnError=%s)", async (continueOnError) => {
+		const config: CommandConfig = {
+			flows: {
+				audit: {
+					steps: [
+						{
+							while: {
+								condition: { urlContains: "example.com" },
+								steps: [{ goto: "file:///missing" }],
+								maxIterations: 1,
+							},
+						},
+						{ snapshot: true },
+						{ assert: { urlContains: "example.com" } },
+					],
+				},
+			},
+		};
+		const page = createMockFlowPage();
+		page.goto = async () => {
+			throw new Error("net::ERR_FILE_NOT_FOUND");
+		};
+		page.locator = () => ({
+			ariaSnapshot: async () => {
+				throw new Error("snapshot unavailable");
+			},
+		});
+		const result = await handleFlow(
+			config,
+			page,
+			[
+				"audit",
+				"--reporter",
+				"json",
+				...(continueOnError ? ["--continue-on-error"] : []),
+			],
+			createMockDeps() as any,
+		);
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		const report = JSON.parse(result.error);
+		expect(report.status).toBe("failed");
+		expect(report.steps).toHaveLength(continueOnError ? 3 : 1);
+		const expected = [{ passed: false, error: "net::ERR_FILE_NOT_FOUND" }];
+		expect(report.steps).toMatchObject(
+			continueOnError
+				? [
+						...expected,
+						{ passed: false, error: "snapshot unavailable" },
+						{ passed: true },
+					]
+				: expected,
+		);
+	});
+
 	test("runs a simple flow successfully", async () => {
 		const page = createMockFlowPage();
 		const deps = createMockDeps();
@@ -286,7 +345,7 @@ describe("handleFlow — running flows", () => {
 		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.name).toBe("simple");
 			expect(parsed.status).toBe("passed");
 			expect(parsed.steps).toHaveLength(1);
@@ -390,7 +449,7 @@ describe("handleFlow — running flows", () => {
 		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.name).toBe("simple");
 			expect(parsed.status).toBe("passed");
 			expect(parsed.steps).toHaveLength(1);

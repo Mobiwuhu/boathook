@@ -9,8 +9,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { compareScreenshots } from "../visual-diff.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type VrtConfig = {
 	threshold: number;
@@ -114,8 +115,8 @@ function vrtInit(): Response {
 function parseUrlArgs(args: string[]): { name: string; url: string }[] {
 	const pages: { name: string; url: string }[] = [];
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--url" && i + 1 < args.length) {
-			const url = args[i + 1];
+		const url = args[i + 1];
+		if (args[i] === "--url" && url !== undefined) {
 			// Derive a name from the URL
 			try {
 				const parsed = new URL(url);
@@ -197,8 +198,9 @@ async function vrtCheck(
 	// Parse --threshold
 	let threshold = config.threshold;
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--threshold" && i + 1 < args.length) {
-			threshold = Number.parseInt(args[i + 1], 10);
+		const value = args[i + 1];
+		if (args[i] === "--threshold" && value !== undefined) {
+			threshold = Number.parseInt(value, 10);
 			if (Number.isNaN(threshold)) threshold = config.threshold;
 			i++;
 		}
@@ -301,24 +303,10 @@ async function vrtCheck(
 	const failCount = results.filter((r) => !r.pass).length;
 
 	if (json) {
-		return {
-			ok: allPass,
-			...(allPass
-				? {
-						data: JSON.stringify(
-							{ pass: allPass, passCount, failCount, results },
-							null,
-							2,
-						),
-					}
-				: {
-						error: JSON.stringify(
-							{ pass: allPass, passCount, failCount, results },
-							null,
-							2,
-						),
-					}),
-		} as Response;
+		const report = { pass: allPass, passCount, failCount, results };
+		return allPass
+			? jsonResponse(report, 2)
+			: { ok: false, error: JSON.stringify(report, null, 2) };
 	}
 
 	const lines: string[] = [];
@@ -369,9 +357,9 @@ function vrtUpdate(args: string[]): Response {
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === "--only" && i + 1 < args.length) {
 			// Collect all following args until next flag
-			for (let j = i + 1; j < args.length; j++) {
-				if (args[j].startsWith("--")) break;
-				onlyNames.push(args[j]);
+			for (const value of args.slice(i + 1)) {
+				if (value.startsWith("--")) break;
+				onlyNames.push(value);
 			}
 		}
 	}

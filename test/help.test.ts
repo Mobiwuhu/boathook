@@ -1,15 +1,53 @@
 import { expect, test } from "bun:test";
-import { BUILTIN_COMMANDS } from "@boathook/core";
-import { COMMANDS } from "../apps/cli/src/help.ts";
+import { BUILTIN_COMMANDS, commandDescriptions } from "@boathook/core";
+import { commandHelp } from "../apps/cli/src/cli/discovery.ts";
 
-test("each daemon command has its own help entry", () => {
-	// The product command catalog supplies status help through Incur.
-	const pageCommands = [...BUILTIN_COMMANDS].filter(
-		(name) => name !== "status",
+test("help explains flags mentioned in the synopsis and does not repeat hand-written help", () => {
+	const help = new Map(
+		commandDescriptions.map((command) => [command.name, commandHelp(command)]),
 	);
-	expect(Object.keys(COMMANDS).sort()).toEqual(pageCommands.sort());
-	for (const { summary, usage } of Object.values(COMMANDS)) {
-		expect(summary.length).toBeGreaterThan(0);
+	expect(help.get("snapshot")).toContain(
+		"-i  Include structural nodes with names",
+	);
+	expect(help.get("snapshot")).toContain("-f  Include all nodes in the tree");
+	expect(help.get("goto")).toContain(
+		"--preset  Use the mobile, tablet, or desktop preset",
+	);
+	expect(help.get("goto")).toContain(
+		"--viewport  Set viewport before navigating (e.g. 320x568)",
+	);
+	expect(help.get("hover")?.match(/^\s*--duration\b/gm)).toHaveLength(1);
+});
+
+test("each daemon command advertises its input and help", () => {
+	expect(commandDescriptions.map(({ name }) => name).sort()).toEqual(
+		[...BUILTIN_COMMANDS].sort(),
+	);
+	for (const { description, usage, scope, schema } of commandDescriptions) {
+		expect(description.length).toBeGreaterThan(0);
 		expect(usage.length).toBeGreaterThan(0);
+		expect(["page", "session"]).toContain(scope);
+		expect(schema.args.type).toBe("object");
+		expect(schema.options.type).toBe("object");
 	}
+});
+
+test("snapshot advertises its two short boolean flags", () => {
+	const snapshot = commandDescriptions.find(({ name }) => name === "snapshot");
+	expect(snapshot?.flags).toEqual(["-i", "-f"]);
+	expect(snapshot?.schema.options.properties).toMatchObject({
+		"-i": { type: "boolean" },
+		"-f": { type: "boolean" },
+	});
+});
+
+test("tab help and schema come from its session actions", () => {
+	const tab = commandDescriptions.find(({ name }) => name === "tab");
+	expect(tab?.scope).toBe("session");
+	expect(tab?.subcommands).toEqual(["list", "new", "switch", "close"]);
+	expect(tab?.schema.args.properties).toMatchObject({
+		action: { enum: tab?.subcommands },
+	});
+	for (const action of tab?.subcommands ?? [])
+		expect(tab?.usage).toContain(`tab ${action}`);
 });

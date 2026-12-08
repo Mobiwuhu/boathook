@@ -1,5 +1,5 @@
 import { z } from "incur";
-import type { BoathookPlugin, PluginCommand } from "./types.ts";
+import type { BoathookPlugin, PluginCommand } from "./plugin/types.ts";
 
 export const pluginManifestFile = "boathook.plugin.json";
 export const pluginIdentifier = /^[\w][\w.-]*$/;

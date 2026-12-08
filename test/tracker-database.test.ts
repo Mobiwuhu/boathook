@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	classifyCookie,
 	classifyDomain,
-} from "../packages/core/src/tracker-database.ts";
+} from "../packages/core/src/commands/compliance/trackers.ts";
 
 describe("classifyCookie", () => {
 	test("matches known tracker cookies exactly", () => {

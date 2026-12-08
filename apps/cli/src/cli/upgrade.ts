@@ -10,7 +10,7 @@ import {
 	releaseDirectoryName,
 	releasePlatform,
 	releaseVersion,
-} from "../release.ts";
+} from "./release.ts";
 
 export const upgradeOptions = z.strictObject({
 	check: z.boolean().optional().describe("只查看是否有新版"),
@@ -163,8 +163,8 @@ async function runReleaseStep(args: string[], code: string, env = process.env) {
 	const child = Bun.spawn(args, { env, stdout: "pipe", stderr: "pipe" });
 	const [status, output, errors] = await Promise.all([
 		child.exited,
-		child.stdout.text(),
-		child.stderr.text(),
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
 	]);
 	if (status !== 0) {
 		throw new CommandError(

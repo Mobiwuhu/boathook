@@ -4,13 +4,8 @@ import type { TabState } from "./tab.ts";
 
 export function getActiveFrame(page: Page, tabState: TabState): Frame {
 	if (tabState.selectedFrameIndex != null) {
-		const frames = page.frames();
-		if (
-			tabState.selectedFrameIndex >= 0 &&
-			tabState.selectedFrameIndex < frames.length
-		) {
-			return frames[tabState.selectedFrameIndex];
-		}
+		const frame = page.frames()[tabState.selectedFrameIndex];
+		if (frame) return frame;
 		// Frame index out of range — fall back to main
 		tabState.selectedFrameIndex = undefined;
 	}
@@ -35,8 +30,7 @@ export async function handleFrame(
 		case "list": {
 			const frames = page.frames();
 			const lines: string[] = [];
-			for (let i = 0; i < frames.length; i++) {
-				const frame = frames[i];
+			for (const [i, frame] of frames.entries()) {
 				const isMain = frame === page.mainFrame();
 				const isSelected = tabState.selectedFrameIndex === i;
 				const name = frame.name() || "(unnamed)";
@@ -63,8 +57,8 @@ export async function handleFrame(
 
 			// Try as index first
 			const index = Number.parseInt(target, 10);
-			if (!Number.isNaN(index) && index >= 0 && index < frames.length) {
-				const frame = frames[index];
+			const frame = frames[index];
+			if (frame) {
 				tabState.selectedFrameIndex = index;
 				return {
 					ok: true,

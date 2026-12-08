@@ -1,13 +1,13 @@
 import { resolve } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { createLogger } from "../logger.ts";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
 import { pluginIdSchema } from "../plugins/manifest.ts";
 import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
 const pluginSchema = z.strictObject({
@@ -37,12 +37,14 @@ export const configInputSchema = z.strictObject({
 	plugins: z.array(pluginSchema).default([]),
 });
 
-const savedPluginSchema = pluginSchema
-	.extend({ source: z.string().optional() })
-	.refine(({ enabled, entry }) => !enabled || entry !== undefined, {
+const pluginFields = pluginSchema.extend({ source: z.string().optional() });
+const savedPluginSchema = pluginFields.refine(
+	({ enabled, entry }) => !enabled || entry !== undefined,
+	{
 		path: ["entry"],
 		message: "已启用的插件需要入口文件。",
-	});
+	},
+);
 
 const configSchema = z.strictObject({
 	projectDir: z.string(),
@@ -230,7 +232,26 @@ export async function validateConfigPlugins(
 	);
 }
 
-export function configSummary(config: SessionConfig) {
+const configSummarySchema = z.object({
+	revision: sessionConfigSchema.shape.revision,
+	plugins: z.array(pluginFields.omit({ options: true })),
+});
+const inspectionState = {
+	restartRequired: z.boolean(),
+	rollbackFailed: z.array(z.string()).optional(),
+};
+export const configInspectionSchema = z.union([
+	configSummarySchema.extend(inspectionState),
+	z.object({
+		revision: sessionConfigSchema.shape.revision,
+		plugin: savedPluginSchema,
+		...inspectionState,
+	}),
+]);
+
+export function configSummary(
+	config: SessionConfig,
+): z.infer<typeof configSummarySchema> {
 	return {
 		revision: config.revision,
 		plugins: config.plugins.map(({ id, entry, source, enabled }) => ({
@@ -242,10 +263,18 @@ export function configSummary(config: SessionConfig) {
 	};
 }
 
-export function inspectConfig(config: SessionConfig, id?: string) {
-	if (!id) return configSummary(config);
+export function inspectConfig(
+	config: SessionConfig,
+	id?: string,
+	rollbackFailed?: string,
+): z.infer<typeof configInspectionSchema> {
+	const state = {
+		restartRequired: rollbackFailed !== undefined,
+		...(rollbackFailed !== undefined && { rollbackFailed: [rollbackFailed] }),
+	};
+	if (!id) return { ...configSummary(config), ...state };
 	const plugin = config.plugins.find((spec) => spec.id === id);
 	if (!plugin)
 		throw new CommandError("PLUGIN_NOT_ENABLED", `此会话未启用插件 ${id}。`);
-	return { revision: config.revision, plugin };
+	return { revision: config.revision, plugin, ...state };
 }

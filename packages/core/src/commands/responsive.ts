@@ -1,8 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 type Breakpoint = {
 	name: string;
@@ -18,20 +20,18 @@ const DEFAULT_BREAKPOINTS: Breakpoint[] = [
 ];
 
 export function parseBreakpoints(args: string[]): Breakpoint[] | null {
-	const idx = args.indexOf("--breakpoints");
-	if (idx === -1 || idx + 1 >= args.length) return null;
-
-	const raw = args[idx + 1];
+	const raw = flagValue(args, "--breakpoints");
+	if (raw === undefined) return null;
 	const breakpoints: Breakpoint[] = [];
 
 	for (const part of raw.split(",")) {
 		const trimmed = part.trim();
-		const match = trimmed.match(/^(\d+)x(\d+)$/);
-		if (match) {
+		const [, width, height] = trimmed.match(/^(\d+)x(\d+)$/) ?? [];
+		if (width && height) {
 			breakpoints.push({
-				name: `${match[1]}x${match[2]}`,
-				width: Number.parseInt(match[1], 10),
-				height: Number.parseInt(match[2], 10),
+				name: `${width}x${height}`,
+				width: Number.parseInt(width, 10),
+				height: Number.parseInt(height, 10),
 			});
 		}
 	}
@@ -40,15 +40,11 @@ export function parseBreakpoints(args: string[]): Breakpoint[] | null {
 }
 
 function parseOutputDir(args: string[]): string | null {
-	const idx = args.indexOf("--out");
-	if (idx === -1 || idx + 1 >= args.length) return null;
-	return args[idx + 1];
+	return flagValue(args, "--out") ?? null;
 }
 
 function parseUrl(args: string[]): string | null {
-	const idx = args.indexOf("--url");
-	if (idx === -1 || idx + 1 >= args.length) return null;
-	return args[idx + 1];
+	return flagValue(args, "--url") ?? null;
 }
 
 export function formatResponsiveResults(
@@ -127,7 +123,7 @@ export async function handleResponsive(
 		}
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify({ breakpoints: results }) };
+			return jsonResponse({ breakpoints: results });
 		}
 
 		return { ok: true, data: formatResponsiveResults(results) };

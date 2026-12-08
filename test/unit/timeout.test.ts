@@ -3,7 +3,7 @@ import {
 	DEFAULT_TIMEOUT_MS,
 	resolveTimeout,
 	withTimeout,
-} from "../../packages/core/src/timeout.ts";
+} from "../../packages/core/src/runtime/timeout.ts";
 
 describe("withTimeout", () => {
 	test("returns result when operation completes within timeout", async () => {

@@ -1,12 +1,7 @@
+import { pluginError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
-
-function formatResult(value: unknown): string {
-	if (value === undefined) return "undefined";
-	if (value === null) return "null";
-	if (typeof value === "object") return JSON.stringify(value);
-	return String(value);
-}
+import { evaluationResult } from "./eval.ts";
 
 export async function handlePageEval(
 	page: Page,
@@ -39,10 +34,9 @@ export async function handlePageEval(
 
 	try {
 		const result = await fn(page);
-		return { ok: true, data: formatResult(result) };
+		return evaluationResult(result);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return pluginError(err);
 	}
 }
 

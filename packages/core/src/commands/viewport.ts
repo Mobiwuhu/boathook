@@ -19,6 +19,7 @@ export function parseViewportArgs(args: string[]): ViewportParsedArgs {
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--device") {
 			const next = args[i + 1];
 			if (!next || next.startsWith("--")) {
@@ -69,8 +70,9 @@ export function parseViewportArgs(args: string[]): ViewportParsedArgs {
 	}
 
 	// Try WxH format
-	if (positional.length === 1) {
-		const match = positional[0].match(/^(\d+)[xX](\d+)$/);
+	const [first, second] = positional;
+	if (first !== undefined && second === undefined) {
+		const match = first.match(/^(\d+)[xX](\d+)$/);
 		if (match) {
 			const width = Number(match[1]);
 			const height = Number(match[2]);

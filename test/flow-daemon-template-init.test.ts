@@ -5,21 +5,19 @@ import { join } from "node:path";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
-import type { LifecycleConfig } from "../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import { socketTestDirectory } from "./support/socket-command.ts";
 
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }

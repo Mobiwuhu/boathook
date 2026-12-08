@@ -8,13 +8,11 @@ import {
 	type PluginSessionContext,
 	pluginError,
 	pluginResponse,
-	type Response,
 } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import { BUILTIN_COMMANDS } from "../commands/catalog.ts";
-import { scriptCommand } from "../commands/run.ts";
 import {
 	enabledPluginSpecs,
 	inspectConfig,
@@ -22,13 +20,14 @@ import {
 	type SessionConfig,
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { initializePlugins, loadPlugins } from "./loader.ts";
+import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import {
-	commandWords,
-	describePlugin,
-	type PluginManifest,
-} from "./manifest.ts";
-import { validateProductPlugin, validateRuntimeOptions } from "./modules.ts";
+	describeInstalledPlugin,
+	validateProductPlugin,
+	validateRuntimeOptions,
+} from "./modules.ts";
 
 const savedOptions = z.json().optional();
 
@@ -59,7 +58,7 @@ export async function createSessionPlugins(
 		return context;
 	}
 	const environmentFor = (id: string) => ({ ...contextFor(id), url });
-	const info: Array<PluginManifest & { source?: string; entry: string }> = [];
+	const info: SessionPluginManifest[] = [];
 	const sessionCommands = new Map<string, SessionPluginCommand>();
 
 	async function saveOptions(
@@ -151,7 +150,7 @@ export async function createSessionPlugins(
 		{
 			deferInit: true,
 			environmentFor,
-			transform(plugin, entry) {
+			async transform(plugin, entry) {
 				const spec = specs.get(entry);
 				if (!spec) throw new Error("找不到插件配置。");
 				validateProductPlugin(plugin, spec.id);
@@ -160,7 +159,11 @@ export async function createSessionPlugins(
 					sessionState: {},
 					capabilities: {},
 				});
-				info.push({ ...describePlugin(plugin), source: spec.source, entry });
+				info.push({
+					...(await describeInstalledPlugin(entry, plugin)),
+					source: spec.source,
+					entry,
+				});
 				return {
 					...plugin,
 					commands: plugin.commands?.map((command) =>
@@ -172,19 +175,10 @@ export async function createSessionPlugins(
 	);
 	if (errors.length > 0)
 		throw new CommandError("INVALID_PLUGIN", errors.join("\n"));
-	registry.commands.set(scriptCommand.name, {
-		plugin: "boathook",
-		command: scriptCommand,
-	});
-
-	sessionCommands.set(pluginInfoCommand, async () => pluginResponse(info));
+	sessionCommands.set(pluginInfoCommand, async () => jsonResponse(info));
 	sessionCommands.set(runtimeConfigCommand, async ([id]) => {
 		try {
-			return pluginResponse({
-				...inspectConfig(applied, id),
-				restartRequired: rollbackFailed !== undefined,
-				...(rollbackFailed && { rollbackFailed: [rollbackFailed] }),
-			});
+			return jsonResponse(inspectConfig(applied, id, rollbackFailed));
 		} catch (error) {
 			return pluginError(error);
 		}

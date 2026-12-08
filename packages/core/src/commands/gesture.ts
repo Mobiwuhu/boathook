@@ -1,14 +1,7 @@
 import type { Page } from "playwright";
-import { type RefEntry, resolveRef } from "../browser/refs.ts";
+import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
-
-function refLocator(page: Page, resolved: RefEntry) {
-	const locator = page.getByRole(
-		resolved.role as Parameters<Page["getByRole"]>[0],
-		{ name: resolved.name, exact: true },
-	);
-	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
-}
+import { flagValue } from "./flags.ts";
 
 export async function handleGesture(
 	page: Page,
@@ -62,11 +55,7 @@ async function handleSwipe(page: Page, args: string[]): Promise<Response> {
 		};
 	}
 
-	const distIdx = args.indexOf("--distance");
-	const distance =
-		distIdx !== -1 && distIdx + 1 < args.length
-			? Number.parseInt(args[distIdx + 1], 10)
-			: 200;
+	const distance = Number.parseInt(flagValue(args, "--distance") ?? "200", 10);
 
 	const speedIdx = args.indexOf("--speed");
 	const speed =
@@ -176,11 +165,7 @@ async function handleLongPress(page: Page, args: string[]): Promise<Response> {
 		};
 	}
 
-	const durIdx = args.indexOf("--duration");
-	const duration =
-		durIdx !== -1 && durIdx + 1 < args.length
-			? Number.parseInt(args[durIdx + 1], 10)
-			: 500;
+	const duration = Number.parseInt(flagValue(args, "--duration") ?? "500", 10);
 
 	const resolved = resolveRef(ref);
 	if ("error" in resolved) {
@@ -309,9 +294,7 @@ async function handleDrag(page: Page, args: string[]): Promise<Response> {
 		};
 	}
 
-	const toIdx = args.indexOf("--to");
-	const targetRef =
-		toIdx !== -1 && toIdx + 1 < args.length ? args[toIdx + 1] : undefined;
+	const targetRef = flagValue(args, "--to");
 
 	if (!targetRef || !targetRef.startsWith("@")) {
 		return {

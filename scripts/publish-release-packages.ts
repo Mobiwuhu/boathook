@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { releaseVersion } from "../apps/cli/src/release.ts";
+import { releaseVersion } from "../apps/cli/src/cli/release.ts";
 import {
 	checkNpmArchive,
 	npmArchiveName,

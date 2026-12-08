@@ -13,7 +13,7 @@ bun run test:integration
 bun run test:network
 ```
 
-`bun run check` runs Biome, checks package boundaries, and checks the plugin SDK types. The build writes `dist/boathook`. The browser tests use temporary state directories and loopback servers. The network suite also needs OpenSSL. Set `BOATHOOK_CHROME_EXECUTABLE` if Chrome is outside the default location. Set `BOATHOOK_SMOKE_BINARY` to exercise a compiled executable moved outside the checkout.
+`bun run check` runs Biome, checks package boundaries, and type-checks the CLI, Core, and plugin SDK. The build writes `dist/boathook`. The browser tests use temporary state directories and loopback servers. The network suite also needs OpenSSL. Set `BOATHOOK_CHROME_EXECUTABLE` if Chrome is outside the default location. Set `BOATHOOK_SMOKE_BINARY` to exercise a compiled executable moved outside the checkout.
 
 Run `bash setup.sh` from a checkout to build the current source and install the command. On Linux x86-64 and macOS (Apple Silicon or Intel), run `bash install.sh` from the matching unpacked release to verify its files and install boathook with Chrome. The installer and boathook reuse the Bun runtime built into the boathook executable. Both scripts use `~/.local/bin` by default and accept `BOATHOOK_BIN_DIR` and `BOATHOOK_STATE_DIR`.
 
@@ -58,7 +58,9 @@ The repository's Benchmarks workflow runs `bun run bench:regression` and `bun ru
 
 ## Working on commands and plugins
 
-Incur handles product command groups in `apps/cli/src/cli/`. Page command handlers are in `packages/core/src/commands/`. The command catalog supplies names and flags for socket validation and shell completions. Use `boathook help COMMAND` to check page command help.
+Incur handles product command groups in `apps/cli/src/cli/`. The built-in browser command declarations in `packages/core/src/commands/definitions/` link each handler to its scope, input, help, and execution policy. The socket dispatcher, help, Agent discovery, and shell completions use those definitions. Use `boathook help COMMAND` to inspect the command interface.
+
+Use `parsedPageCommand` or `parsedSessionCommand` for commands with a schema. Incur parses the input and the handler receives the parsed values. Commands that own a layered or free-form grammar use the argv variants. The `tab` actions share a table for dispatch, help, and completion.
 
 CLI imports Core through its package exports. Plugin packages import the public SDK. Release packaging discovers workspaces with the `boathook-plugin` keyword and resolves their built entry through Bun. [Architecture](architecture.md) · [Plugin SDK](plugins.md)
 

@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export async function handleStorage(
 	page: Page,
@@ -32,16 +33,15 @@ export async function handleStorage(
 		}, storageType);
 
 		if (options?.json) {
-			return { ok: true, data: JSON.stringify(entries) };
+			return jsonResponse(entries);
 		}
 
-		const keys = Object.keys(entries);
-		if (keys.length === 0) {
+		const items = Object.entries(entries);
+		if (items.length === 0) {
 			return { ok: true, data: `No ${storageType} entries.` };
 		}
 
-		const lines = keys.map((k) => {
-			const val = entries[k];
+		const lines = items.map(([k, val]) => {
 			const display = val.length > 100 ? `${val.slice(0, 100)}...` : val;
 			return `${k} = ${display}`;
 		});

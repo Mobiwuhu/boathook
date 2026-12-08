@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import {
+	type ConsoleEntry,
 	handleCDPConsoleEvent,
 	handleCDPLogEvent,
-} from "../packages/core/src/cdp-console.ts";
+} from "../packages/core/src/browser/cdp-console.ts";
 import {
-	type ConsoleEntry,
 	formatConsoleEntries,
 	handleConsole,
 } from "../packages/core/src/commands/console.ts";
@@ -139,7 +139,7 @@ describe("console command", () => {
 		const res = handleConsole(buffer, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(Array.isArray(parsed)).toBe(true);
 			expect(parsed).toHaveLength(2);
 			expect(parsed[0].level).toBe("error");
@@ -152,7 +152,7 @@ describe("console command", () => {
 		const res = handleConsole(buffer, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toEqual([]);
 		}
 	});
@@ -164,7 +164,7 @@ describe("console command", () => {
 		const res = handleConsole(buffer, ["--level", "error"], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0].level).toBe("error");
 		}

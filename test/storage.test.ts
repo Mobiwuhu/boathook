@@ -17,7 +17,7 @@ describe("storage --json", () => {
 		const res = await handleStorage(page, ["local"], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toEqual({ theme: "dark", lang: "en" });
 		}
 	});
@@ -28,7 +28,7 @@ describe("storage --json", () => {
 		const res = await handleStorage(page, ["local"], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toEqual({});
 		}
 	});

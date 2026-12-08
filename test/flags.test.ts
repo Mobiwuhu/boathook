@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	checkUnknownFlags,
 	unknownFlagsError,
-} from "../packages/core/src/flags.ts";
+} from "../packages/core/src/commands/flags.ts";
 
 describe("checkUnknownFlags", () => {
 	test("returns empty array when no flags present", () => {

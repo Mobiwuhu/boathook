@@ -1,13 +1,14 @@
-import type { Response } from "@boathook/plugin-sdk";
 import { BUILTIN_COMMANDS, type Command } from "../commands/catalog.ts";
-import { MAX_TIMEOUT_MS } from "../timeout.ts";
+import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import type { Response } from "./result.ts";
 
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
+export const instanceCommand = "boathook:instance";
 
 export type Request = {
-	cmd: Command | typeof shutdownCommand;
+	cmd: Command | typeof shutdownCommand | typeof instanceCommand;
 	args: string[];
 	tab?: string;
 	snapshotId?: string;
@@ -43,7 +44,8 @@ export type BatchRequest = {
 	queueTimeout?: number;
 };
 
-export type { CommandFailure, Response } from "@boathook/plugin-sdk";
+export type { CommandFailure } from "@boathook/plugin-sdk";
+export type { CommandSuccess, Response } from "./result.ts";
 
 export type BatchItemResponse = Response & { cmd: string };
 
@@ -105,6 +107,7 @@ function parseCommandRequest(
 	const cmd = obj.cmd as string;
 	if (
 		cmd !== shutdownCommand &&
+		cmd !== instanceCommand &&
 		!BUILTIN_COMMANDS.has(cmd) &&
 		!extraCommands?.has(cmd)
 	) {
@@ -155,6 +158,8 @@ export function parseRequest(
 			);
 			if (parsedEntry.cmd === shutdownCommand)
 				throw new Error("Shutdown must be requested outside a batch.");
+			if (parsedEntry.cmd === instanceCommand)
+				throw new Error("Instance probes must be requested outside a batch.");
 			return {
 				cmd: parsedEntry.cmd,
 				args: parsedEntry.args,

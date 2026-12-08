@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import {
-	handleNetwork,
-	type NetworkEntry,
-} from "../packages/core/src/commands/network.ts";
+import type { NetworkEntry } from "../packages/core/src/browser/tabs.ts";
+import { handleNetwork } from "../packages/core/src/commands/network.ts";
 
 function makeEntry(overrides: Partial<NetworkEntry> = {}): NetworkEntry {
 	return {
@@ -138,7 +136,7 @@ describe("network command", () => {
 		const res = handleNetwork(buffer, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(Array.isArray(parsed)).toBe(true);
 			expect(parsed).toHaveLength(2);
 			expect(parsed[0].status).toBe(404);
@@ -151,7 +149,7 @@ describe("network command", () => {
 		const res = handleNetwork(buffer, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toEqual([]);
 		}
 	});
@@ -163,7 +161,7 @@ describe("network command", () => {
 		const res = handleNetwork(buffer, ["--all"], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toHaveLength(2);
 		}
 	});

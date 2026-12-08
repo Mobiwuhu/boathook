@@ -8,7 +8,7 @@ import {
 import { basename, join, resolve } from "node:path";
 import type { CommandConfig } from "../config/schema.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { stateRoot } from "../paths.ts";
+import { stateRoot } from "../storage/paths.ts";
 
 function registryDirectory(): string {
 	return join(stateRoot(), "flow-registry");

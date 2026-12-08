@@ -5,6 +5,7 @@ import {
 	serialiseResponse,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
+import { jsonResponse } from "../packages/core/src/ipc/result.ts";
 
 /** Helper to build expected parsed request with defaults */
 function req(
@@ -175,6 +176,18 @@ describe("parseRequest", () => {
 });
 
 describe("serialiseResponse", () => {
+	test("serialises structured data as a value in the envelope", () => {
+		const response = jsonResponse({
+			title: "42",
+			links: ["https://example.com"],
+		});
+		expect(JSON.parse(serialiseResponse(response))).toEqual({
+			ok: true,
+			format: "json",
+			data: { title: "42", links: ["https://example.com"] },
+		});
+	});
+
 	test("serialises a success response", () => {
 		const response: Response = { ok: true, data: "Example Domain" };
 		const json = serialiseResponse(response);

@@ -2,13 +2,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
+import { compareScreenshots } from "../artifacts/visual-diff.ts";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import { interpolateVars, parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { compareScreenshots } from "../visual-diff.ts";
-import type { ConsoleEntry } from "./console.ts";
-import type { NetworkEntry } from "./network.ts";
 
 export type DiffDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;
@@ -81,7 +81,8 @@ export async function handleDiff(
 	// If flow specified, validate it exists
 	let flowPages: string[] = [];
 	if (flowName) {
-		if (!config?.flows?.[flowName]) {
+		const flow = config?.flows?.[flowName];
+		if (!flow) {
 			const available = config?.flows
 				? Object.keys(config.flows).join(", ")
 				: "none";
@@ -91,7 +92,6 @@ export async function handleDiff(
 			};
 		}
 		// Extract goto URLs from flow steps
-		const flow = config.flows[flowName];
 		for (const step of flow.steps) {
 			if ("goto" in step) {
 				flowPages.push(step.goto);
@@ -121,8 +121,7 @@ export async function handleDiff(
 	const diffPage = deps.scratchPage ?? (await context.newPage());
 
 	try {
-		for (let i = 0; i < flowPages.length; i++) {
-			const relativePath = flowPages[i];
+		for (const relativePath of flowPages) {
 			let baseUrl: string;
 			let currUrl: string;
 

@@ -5,9 +5,9 @@ import {
 	applyArtifactRetention,
 	artifactDirectory,
 	SCREENSHOT_ARTIFACT_KIND,
-} from "../artifacts.ts";
+} from "../artifacts/store.ts";
+import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { compareScreenshots } from "../visual-diff.ts";
 
 const MAX_HEIGHT = 16_384;
 
@@ -48,6 +48,7 @@ function parseArgs(args: string[]): {
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--viewport") {
 			viewport = true;
 		} else if (arg === "--selector") {

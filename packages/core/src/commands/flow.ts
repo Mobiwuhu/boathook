@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import type { FlowSource } from "../flows/loader.ts";
@@ -24,14 +26,13 @@ import {
 	getFlowTemplateNames,
 } from "../flows/templates.ts";
 import { parseVars } from "../flows/variables.ts";
-import type { Response } from "../ipc/protocol.ts";
 import {
 	formatFlowWebhookPayload,
 	parseWebhookFlag,
 	sendWebhook,
-} from "../webhook.ts";
-import type { ConsoleEntry } from "./console.ts";
-import type { NetworkEntry } from "./network.ts";
+} from "../flows/webhook.ts";
+import type { Response } from "../ipc/protocol.ts";
+import { commandText } from "../ipc/result.ts";
 
 export type FlowDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;
@@ -341,9 +342,7 @@ export async function handleFlow(
 			customReporters,
 			junitResult,
 		);
-		return allPassed
-			? { ok: true, data: output }
-			: { ok: false, error: output };
+		return allPassed ? output : { ok: false, error: commandText(output) };
 	}
 
 	const report = formatFlowReport(

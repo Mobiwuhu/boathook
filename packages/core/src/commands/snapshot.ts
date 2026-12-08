@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
 import {
 	type AccessibilityNode,
 	assignRefs,
@@ -8,16 +9,10 @@ import {
 	type RefEntry,
 	type SnapshotMode,
 } from "../browser/refs.ts";
-import { getFullAXTreeViaCDP } from "../cdp-accessibility.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 const MAX_OUTPUT_LENGTH = 10_000;
-
-function parseMode(args: string[]): SnapshotMode {
-	if (args.includes("-f")) return "full";
-	if (args.includes("-i")) return "inclusive";
-	return "default";
-}
 
 function shouldIncludeNode(
 	node: AccessibilityNode,
@@ -154,13 +149,13 @@ function formatTree(
 
 export async function handleSnapshot(
 	page: Page,
-	args: string[],
 	options?: {
+		mode?: SnapshotMode;
 		json?: boolean;
 		identity?: { tabId: string; snapshotId: string };
 	},
 ): Promise<Response> {
-	const mode = parseMode(args);
+	const mode = options?.mode ?? "default";
 
 	try {
 		// Full mode uses CDP to capture all nodes including generic containers.
@@ -181,14 +176,11 @@ export async function handleSnapshot(
 		const title = await page.title();
 
 		if (options?.json) {
-			return {
-				ok: true,
-				data: JSON.stringify({
-					...options.identity,
-					title,
-					nodes: filterNodes(nodes, mode, nodeRefs),
-				}),
-			};
+			return jsonResponse({
+				...options.identity,
+				title,
+				nodes: filterNodes(nodes, mode, nodeRefs),
+			});
 		}
 
 		// Format the tree

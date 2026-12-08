@@ -1,6 +1,29 @@
 import { connect } from "node:net";
 import type { ProtocolResponse } from "./protocol.ts";
 
+export const probeTimeoutMs = 2_000;
+
+function noListener(error: NodeJS.ErrnoException): boolean {
+	return error.code === "ECONNREFUSED" || error.code === "ENOENT";
+}
+
+/** Even a daemon that is starting, busy or draining keeps its socket bound. */
+export function socketListening(path: string): Promise<boolean> {
+	return new Promise((resolve, reject) => {
+		const client = connect(path);
+		client.once("connect", () => {
+			client.destroy();
+			resolve(true);
+		});
+		client.once("error", (error) =>
+			noListener(error) ? resolve(false) : reject(error),
+		);
+		client.setTimeout(probeTimeoutMs, () => {
+			client.destroy(new Error("Daemon socket probe timed out."));
+		});
+	});
+}
+
 export function sendPayload(
 	socketPath: string,
 	payload: Record<string, unknown>,
@@ -49,10 +72,7 @@ export function sendPayload(
 		});
 		client.on("error", (err) => {
 			settle(() => {
-				if (
-					(err as NodeJS.ErrnoException).code === "ECONNREFUSED" ||
-					(err as NodeJS.ErrnoException).code === "ENOENT"
-				) {
+				if (noListener(err)) {
 					reject(new Error("DAEMON_NOT_RUNNING"));
 				} else {
 					reject(new Error("Daemon connection lost."));

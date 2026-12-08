@@ -8,10 +8,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeRecord } from "../../packages/core/src/files.ts";
 import { planNavigation } from "../../packages/core/src/session/navigation.ts";
 import { renameRecordDirectory } from "../../packages/core/src/session/store.ts";
 import { readTabSnapshot } from "../../packages/core/src/session/tab-state.ts";
+import { writeRecord } from "../../packages/core/src/storage/files.ts";
 
 let directory: string;
 let stateFile: string;

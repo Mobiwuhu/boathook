@@ -4,12 +4,14 @@ import type { StepResult } from "@boathook/plugin-sdk";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import { evaluateAssertCondition } from "../commands/assert.ts";
-import { type ConsoleEntry, handleConsole } from "../commands/console.ts";
+import { handleConsole } from "../commands/console.ts";
 import { handleGoto } from "../commands/goto.ts";
 import { handleLogin } from "../commands/login.ts";
-import { handleNetwork, type NetworkEntry } from "../commands/network.ts";
+import { handleNetwork } from "../commands/network.ts";
 import { handleScreenshot } from "../commands/screenshot.ts";
 import { handleSnapshot } from "../commands/snapshot.ts";
 import type {
@@ -557,6 +559,10 @@ export type FlowRunOptions = {
 	onStep?: (result: StepResult) => void;
 };
 
+function checkStepResponse(response: Response): void {
+	if (!response.ok) throw new Error(response.error);
+}
+
 export async function runFlow(
 	flowName: string,
 	flow: FlowConfig,
@@ -582,7 +588,7 @@ export async function runFlow(
 			let screenshotPath: string | undefined;
 
 			if ("goto" in step) {
-				await handleGoto(deps.page, [step.goto]);
+				checkStepResponse(await handleGoto(deps.page, step.goto));
 			} else if ("click" in step) {
 				await findAndClick(deps.page, step.click);
 			} else if ("fill" in step) {
@@ -595,19 +601,15 @@ export async function runFlow(
 					stepNum,
 					typeof step.screenshot === "string" ? step.screenshot : undefined,
 				);
-				const res = await handleScreenshot(deps.page, [path]);
-				if (res.ok) {
-					screenshotPath = path;
-					screenshots.push(path);
-				} else {
-					throw new Error(res.error);
-				}
+				checkStepResponse(await handleScreenshot(deps.page, [path]));
+				screenshotPath = path;
+				screenshots.push(path);
 			} else if ("console" in step) {
 				const level = step.console === "all" ? undefined : step.console;
 				const args = level ? ["--level", level, "--keep"] : ["--keep"];
-				handleConsole(deps.consoleBuffer, args);
+				checkStepResponse(handleConsole(deps.consoleBuffer, args));
 			} else if ("network" in step) {
-				handleNetwork(deps.networkBuffer, ["--keep"]);
+				checkStepResponse(handleNetwork(deps.networkBuffer, ["--keep"]));
 			} else if ("wait" in step) {
 				await waitForCondition(deps.page, step.wait);
 			} else if ("assert" in step) {
@@ -619,23 +621,16 @@ export async function runFlow(
 					throw new Error(assertResult.reason);
 				}
 			} else if ("login" in step) {
-				const res = await handleLogin(deps.config, deps.page, [
-					"--env",
-					step.login,
-				]);
-				if (!res.ok) {
-					throw new Error(res.error);
-				}
+				checkStepResponse(
+					await handleLogin(deps.config, deps.page, ["--env", step.login]),
+				);
 			} else if ("snapshot" in step) {
-				await handleSnapshot(deps.page, []);
+				checkStepResponse(await handleSnapshot(deps.page));
 			} else if ("wipe" in step) {
 				if (!deps.performWipe) {
 					throw new Error("wipe step is not available in this context");
 				}
-				const res = await deps.performWipe();
-				if (!res.ok) {
-					throw new Error(res.error);
-				}
+				checkStepResponse(await deps.performWipe());
 			} else if ("if" in step) {
 				const conditionMet = await evaluateFlowCondition(
 					deps.page,

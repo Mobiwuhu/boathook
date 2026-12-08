@@ -1,8 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
+import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type {
 	AssertCondition,
 	CommandConfig,
@@ -12,18 +15,16 @@ import {
 	formatHealthcheckJson,
 	formatHealthcheckJUnit,
 	formatHealthcheckMarkdown,
-	parseJUnitProperties,
 } from "../flows/reporters.ts";
-import { interpolateVars, parseVars } from "../flows/variables.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { interpolateVars } from "../flows/variables.ts";
 import {
 	formatHealthcheckWebhookPayload,
-	parseWebhookFlag,
 	sendWebhook,
-} from "../webhook.ts";
+} from "../flows/webhook.ts";
+import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import { evaluateAssertCondition } from "./assert.ts";
-import { type ConsoleEntry, formatConsoleEntries } from "./console.ts";
-import type { NetworkEntry } from "./network.ts";
+import { formatConsoleEntries } from "./console.ts";
 
 export type HealthcheckDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;
@@ -31,95 +32,40 @@ export type HealthcheckDeps = {
 	newScratchPage?: () => Promise<Page>;
 };
 
-const VALID_REPORTERS = ["junit", "json", "markdown"];
+const keyValue = z
+	.string()
+	.regex(/^[^=]+=/, "Expected key=value.")
+	.transform((entry) => {
+		const separator = entry.indexOf("=");
+		return [entry.slice(0, separator), entry.slice(separator + 1)] as const;
+	});
 
-export function parseHealthcheckArgs(args: string[]): {
-	vars: Record<string, string>;
-	noScreenshots: boolean;
-	parallel: boolean;
-	concurrency: number;
-	reporter?: string;
-	junitProperties?: Record<string, string>;
-	webhookUrl?: string;
-	error?: string;
-} {
-	const vars = parseVars(args);
-	const noScreenshots = args.includes("--no-screenshots");
-	const parallel = args.includes("--parallel");
-	let concurrency = 5;
-	let reporter: string | undefined;
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--reporter") {
-			const value = args[i + 1];
-			if (!value || value.startsWith("--")) {
-				return {
-					vars,
-					noScreenshots,
-					parallel,
-					concurrency,
-					error: `Missing value for --reporter. Valid reporters: ${VALID_REPORTERS.join(", ")}`,
-				};
-			}
-			reporter = value;
-			if (!VALID_REPORTERS.includes(reporter)) {
-				return {
-					vars,
-					noScreenshots,
-					parallel,
-					concurrency,
-					error: `Invalid reporter '${reporter}'. Valid reporters: ${VALID_REPORTERS.join(", ")}`,
-				};
-			}
-		}
-		if (args[i] === "--concurrency") {
-			const next = args[i + 1];
-			if (next && /^\d+$/.test(next)) {
-				concurrency = Number(next);
-			}
-		}
-	}
+const concurrencyError = {
+	error: "--concurrency requires a positive integer.",
+};
 
-	const junitResult = parseJUnitProperties(args);
-	if (junitResult.error) {
-		return {
-			vars,
-			noScreenshots,
-			parallel,
-			concurrency,
-			error: junitResult.error,
-		};
-	}
-	if (junitResult.suiteProperties && reporter !== "junit") {
-		return {
-			vars,
-			noScreenshots,
-			parallel,
-			concurrency,
-			error: "--junit-property requires --reporter junit.",
-		};
-	}
-
-	const webhookResult = parseWebhookFlag(args);
-	if (webhookResult.error) {
-		return {
-			vars,
-			noScreenshots,
-			parallel,
-			concurrency,
-			error: webhookResult.error,
-		};
-	}
-
-	return {
-		vars,
-		noScreenshots,
-		parallel,
-		concurrency,
-		reporter,
-		junitProperties: junitResult.suiteProperties,
-		webhookUrl: webhookResult.url,
-	};
-}
+export const healthcheckOptions = z
+	.object({
+		var: z.array(keyValue).optional(),
+		screenshots: z.boolean().optional(),
+		parallel: z.boolean().optional(),
+		concurrency: z.coerce
+			.number(concurrencyError)
+			.int(concurrencyError)
+			.positive(concurrencyError)
+			.optional(),
+		reporter: z.enum(["junit", "json", "markdown"]).optional(),
+		junitProperty: z.array(keyValue).optional(),
+		webhook: z.array(z.url()).optional(),
+	})
+	.refine(
+		({ junitProperty, reporter }) => !junitProperty || reporter === "junit",
+		"--junit-property requires --reporter junit.",
+	)
+	.refine(
+		({ concurrency, parallel }) => concurrency === undefined || parallel,
+		"--concurrency requires --parallel.",
+	);
 
 function slugify(name: string): string {
 	return name
@@ -164,7 +110,7 @@ type PageResult = {
 export async function handleHealthcheck(
 	config: CommandConfig | null,
 	page: Page,
-	args: string[],
+	options: z.output<typeof healthcheckOptions>,
 	deps: HealthcheckDeps | null,
 	context?: BrowserContext,
 ): Promise<Response> {
@@ -184,19 +130,14 @@ export async function handleHealthcheck(
 		};
 	}
 
-	const parsed = parseHealthcheckArgs(args);
-	if (parsed.error) {
-		return { ok: false, error: parsed.error };
-	}
 	const {
-		vars,
-		noScreenshots,
+		screenshots = true,
 		parallel,
-		concurrency,
+		concurrency = 5,
 		reporter,
-		junitProperties,
-		webhookUrl,
-	} = parsed;
+		webhook: [webhook] = [],
+	} = options;
+	const vars = Object.fromEntries(options.var ?? []);
 	const startTime = Date.now();
 	const results: PageResult[] = [];
 	const allScreenshots: string[] = [];
@@ -210,7 +151,7 @@ export async function handleHealthcheck(
 	): Promise<PageResult> {
 		const url = interpolateVars(pageConfig.url, vars);
 		const name = pageConfig.name ?? url.replace(/^https?:\/\/[^/]+/, "");
-		const shouldScreenshot = !noScreenshots && pageConfig.screenshot !== false;
+		const shouldScreenshot = screenshots && pageConfig.screenshot !== false;
 
 		const result: PageResult = {
 			name,
@@ -353,20 +294,23 @@ export async function handleHealthcheck(
 	const durationMs = Date.now() - startTime;
 
 	// Fire webhook notification (non-blocking)
-	if (webhookUrl) {
+	if (webhook) {
 		const payload = formatHealthcheckWebhookPayload(results, durationMs);
-		sendWebhook(webhookUrl, payload);
+		sendWebhook(webhook, payload);
 	}
 
 	if (reporter === "junit") {
 		const junit = formatHealthcheckJUnit(results, durationMs, {
-			suiteProperties: junitProperties,
+			suiteProperties:
+				options.junitProperty && Object.fromEntries(options.junitProperty),
 		});
 		return allPassed ? { ok: true, data: junit } : { ok: false, error: junit };
 	}
 	if (reporter === "json") {
 		const json = formatHealthcheckJson(results, durationMs);
-		return allPassed ? { ok: true, data: json } : { ok: false, error: json };
+		return allPassed
+			? jsonResponse(json)
+			: { ok: false, error: JSON.stringify(json) };
 	}
 	if (reporter === "markdown") {
 		const md = formatHealthcheckMarkdown(results, durationMs);

@@ -1,11 +1,15 @@
+import { pluginError, pluginResponse } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 
-function formatResult(value: unknown): string {
-	if (value === undefined) return "undefined";
-	if (value === null) return "null";
-	if (typeof value === "object") return JSON.stringify(value);
-	return String(value);
+export function evaluationResult(value: unknown): Response {
+	if (
+		typeof value === "object" ||
+		typeof value === "boolean" ||
+		Number.isFinite(value)
+	)
+		return pluginResponse(value);
+	return { ok: true, data: String(value) };
 }
 
 export async function handleEval(
@@ -24,9 +28,8 @@ export async function handleEval(
 
 	try {
 		const result = await page.evaluate(expression);
-		return { ok: true, data: formatResult(result) };
+		return evaluationResult(result);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return pluginError(err);
 	}
 }

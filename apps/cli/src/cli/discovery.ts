@@ -1,16 +1,15 @@
 import {
-	BUILTIN_COMMANDS,
+	commandDescriptions,
 	installedPlugins,
-	KNOWN_FLAGS,
+	sessionPluginManifests,
 } from "@boathook/core";
-import type { Cli } from "incur";
-import { COMMANDS } from "../help.ts";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
-import { pluginSwitches, sessionPluginManifests } from "./plugins.ts";
+import { pluginSwitches } from "./plugins.ts";
+import { createProgram } from "./program.ts";
 
 type Properties = {
-	properties?: Record<string, { description?: string }>;
+	properties?: Record<string, boolean | { description?: string }>;
 	required?: string[];
 };
 export type CommandDescription = {
@@ -19,6 +18,7 @@ export type CommandDescription = {
 	scope?: "session" | "page";
 	usage?: string;
 	flags?: string[];
+	subcommands?: readonly string[];
 	schema?: { args?: Properties; options?: Properties };
 };
 
@@ -59,31 +59,41 @@ const controls: CommandDescription[] = [
 	{ name: "version", description: "查看版本", usage: "boathook version" },
 ];
 
-export async function describeCommands(
-	program: Pick<Cli.Cli, "serve">,
-	target?: CommandTarget,
-): Promise<CommandDescription[]> {
+async function describeProductCommands(): Promise<CommandDescription[]> {
+	const program = createProgram(false);
 	let output = "";
-	await program.serve(["--format", "json", "--llms-full"], {
-		stdout: (chunk) => {
-			output += chunk;
-		},
-		exit: () => {},
-	});
-	const product = (JSON.parse(output) as { commands: CommandDescription[] })
-		.commands;
+	const complete = process.env.COMPLETE;
+	// Incur selects its completion entry point from COMPLETE even with explicit argv.
+	delete process.env.COMPLETE;
+	try {
+		await program.serve(["--format", "json", "--llms-full"], {
+			stdout: (chunk) => {
+				output += chunk;
+			},
+			exit: () => {},
+		});
+	} finally {
+		if (complete !== undefined) process.env.COMPLETE = complete;
+	}
+	return (JSON.parse(output) as { commands: CommandDescription[] }).commands;
+}
+
+export async function describeCommands({
+	session,
+	timeout,
+	useInstalledOnError = false,
+}: Pick<CommandTarget, "session" | "timeout"> & {
+	useInstalledOnError?: boolean;
+} = {}): Promise<CommandDescription[]> {
+	const product = await describeProductCommands();
 	const roots = new Set(product.map(({ name }) => name.split(" ")[0]));
-	const pages = [...BUILTIN_COMMANDS]
-		.filter((name) => !roots.has(name))
-		.map((name) => ({
-			name,
-			description: COMMANDS[name]?.summary ?? "",
-			usage: COMMANDS[name]?.usage,
-			flags: KNOWN_FLAGS[name],
-		}));
-	const plugins = target?.session
-		? await sessionPluginManifests(target.session, target.timeout)
-		: [...(await installedPlugins()).values()];
+	const pages = commandDescriptions.filter(({ name }) => !roots.has(name));
+	const activePlugins = session
+		? await sessionPluginManifests(session, timeout).catch((error: unknown) => {
+				if (!useInstalledOnError) throw error;
+			})
+		: undefined;
+	const plugins = activePlugins ?? [...(await installedPlugins()).values()];
 	const pluginCommands = plugins.flatMap(({ id, commands }) =>
 		commands.map(({ path, summary, usage, args, flags, scope }) => ({
 			name: ["plugin", id, ...path].join(" "),
@@ -149,12 +159,20 @@ export function commandHelp(command: CommandDescription): string {
 			),
 			...(fields.length ? ["[options]"] : []),
 		].join(" ");
+	const usageWords = new Set(usage.split(/[\s<>[\]]+/));
+	const documented = new Set(
+		usage.split("\n").map((line) => line.trimStart().split(/\s+/, 1)[0]),
+	);
 	return [
 		command.description,
 		usage,
-		...fields.map(
-			([name, property]) =>
-				`  ${longFlag(name)}  ${property.description ?? ""}`,
-		),
+		...fields.flatMap(([name, field]) => {
+			const description =
+				typeof field === "object" ? field.description : undefined;
+			const flag = name.startsWith("-") ? name : longFlag(name);
+			if (documented.has(flag) || (!description && usageWords.has(flag)))
+				return [];
+			return [description ? `  ${flag}  ${description}` : `  ${flag}`];
+		}),
 	].join("\n");
 }

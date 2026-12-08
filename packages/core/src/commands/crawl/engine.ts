@@ -52,6 +52,7 @@ export function isPrivateNetworkHost(hostname: string): boolean {
 		const octets = ipv4Match.slice(1).map((part) => Number.parseInt(part, 10));
 		if (octets.some((octet) => octet < 0 || octet > 255)) return false;
 		const [a, b] = octets;
+		if (a === undefined || b === undefined) return false;
 		return (
 			a === 0 ||
 			a === 10 ||
@@ -279,11 +280,12 @@ async function extractData(page: Page, extractType: string): Promise<unknown> {
 					let bodyRows = Array.from(allRows).filter(
 						(tr) => !tr.closest("thead"),
 					);
+					const firstBodyRow = bodyRows[0];
 					if (
 						headers.length > 0 &&
-						bodyRows.length > 0 &&
-						bodyRows[0].querySelectorAll("th").length > 0 &&
-						bodyRows[0].querySelectorAll("td").length === 0
+						firstBodyRow &&
+						firstBodyRow.querySelectorAll("th").length > 0 &&
+						firstBodyRow.querySelectorAll("td").length === 0
 					) {
 						bodyRows = bodyRows.slice(1);
 					}
@@ -301,8 +303,9 @@ async function extractData(page: Page, extractType: string): Promise<unknown> {
 						if (row.length > 0) rows.push(row);
 					}
 
-					if (headers.length === 0 && rows.length > 0) {
-						for (let i = 0; i < rows[0].length; i++) {
+					const firstRow = rows[0];
+					if (headers.length === 0 && firstRow) {
+						for (let i = 0; i < firstRow.length; i++) {
 							headers.push(`col${i + 1}`);
 						}
 					}

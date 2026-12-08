@@ -39,7 +39,7 @@ export async function handlePress(
 			result += `\nNavigated to: ${page.url()}`;
 
 			if (options?.autoSnapshot) {
-				const snapshotResult = await handleSnapshot(page, []);
+				const snapshotResult = await handleSnapshot(page);
 				if (snapshotResult.ok) {
 					return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
 				}

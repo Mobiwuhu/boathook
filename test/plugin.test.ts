@@ -80,7 +80,7 @@ describe("saving plugin options", () => {
 							},
 						},
 						{ name: "read", summary: "Read", scope: "session",
-							async handler() { return { ok: true, data: JSON.stringify(value) }; },
+							async handler() { return { ok: true, format: "json", data: value }; },
 						},
 					],
 				};`,
@@ -102,7 +102,7 @@ describe("saving plugin options", () => {
 			const invoke = (name: string, args?: string[]) =>
 				invokeSessionPlugin(host, context, name, args);
 			const expected = {
-				saved: { ok: true, data: '"00705"' },
+				saved: { ok: true, format: "json", data: "00705" },
 				undone: { ok: false, error: "cannot write session" },
 				"rollback-failed": { ok: false, code: "CONFIG_ROLLBACK_FAILED" },
 			};
@@ -115,7 +115,8 @@ describe("saving plugin options", () => {
 			expect(config.plugins[0]?.options).toEqual({ value: "007" });
 			expect(await invoke("fixture:read")).toEqual({
 				ok: true,
-				data: outcome === "undone" ? "7" : "705",
+				format: "json",
+				data: outcome === "undone" ? 7 : 705,
 			});
 			if (outcome === "rollback-failed")
 				expect(await invoke("fixture:append", ["06"])).toMatchObject({
@@ -151,7 +152,7 @@ describe("headers capabilities", () => {
 		const invoke = (name: string, args?: string[]) =>
 			invokeSessionPlugin(host, context, `headers:${name}`, args);
 		const list = await invoke("list");
-		expect(list.ok && JSON.parse(list.data)).toEqual({
+		expect(list.ok && list.data).toEqual({
 			scope: "all",
 			names: [],
 			version: 1,

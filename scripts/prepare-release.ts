@@ -1,6 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
-import { releaseVersion } from "../apps/cli/src/release.ts";
+import { releaseVersion } from "../apps/cli/src/cli/release.ts";
 import { readReleaseVersion, releaseManifests } from "./release-packages.ts";
 
 const repo = join(import.meta.dir, "..");

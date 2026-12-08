@@ -119,7 +119,7 @@ describe("handlePerf", () => {
 		const result = await handlePerf(page, [], { json: true });
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.metrics.lcp).toBe(2200);
 			expect(parsed.metrics.fcp).toBe(800);
 		}
@@ -135,7 +135,7 @@ describe("handlePerf", () => {
 		});
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.budget.pass).toBe(false);
 			expect(parsed.budget.failures).toHaveLength(1);
 		}

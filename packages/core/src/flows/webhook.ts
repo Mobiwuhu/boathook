@@ -1,4 +1,4 @@
-import type { StepResult } from "./flows/runner.ts";
+import type { StepResult } from "./runner.ts";
 
 export type WebhookPayload = {
 	type: "flow" | "healthcheck";
@@ -33,10 +33,11 @@ export function parseWebhookFlag(args: string[]): {
 } {
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === "--webhook") {
-			if (i + 1 >= args.length || args[i + 1].startsWith("--")) {
+			const url = args[i + 1];
+			if (url === undefined || url.startsWith("--")) {
 				return { error: "Missing value for --webhook. Provide a URL." };
 			}
-			return { url: args[i + 1] };
+			return { url };
 		}
 	}
 	return {};

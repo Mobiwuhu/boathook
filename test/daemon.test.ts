@@ -1,28 +1,27 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
+import { socketListening } from "../packages/core/src/ipc/client.ts";
 import {
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
-import type { LifecycleConfig } from "../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import { socketTestDirectory } from "./support/socket-command.ts";
 
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }
@@ -331,7 +330,9 @@ describe("daemon server", () => {
 					{
 						cmd: "goto",
 						ok: false,
-						error: "Usage: boathook --session NAME goto <url>",
+						code: "INVALID_ARGUMENTS",
+						exitCode: 2,
+						error: expect.stringContaining("boathook help goto"),
 					},
 				],
 				stoppedEarly: true,
@@ -453,10 +454,93 @@ describe("daemon server", () => {
 		}
 	});
 
+	test("accepts commands while publishing the running session", async () => {
+		const config = testPaths();
+		let response: Response | undefined;
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+			{
+				async publish() {
+					response = await sendCommand(config.socketPath, "title");
+				},
+			},
+		);
+		try {
+			expect(response).toEqual({ ok: true, data: "Mock Title" });
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("closes the socket when startup is canceled during publication", async () => {
+		const config = testPaths();
+		const startup = new AbortController();
+		const starting = startServer(mockDeps(mockPage()), config, async () => {}, {
+			startupSignal: startup.signal,
+			async publish() {
+				startup.abort(new Error("fixture canceled startup"));
+			},
+		});
+		try {
+			await expect(starting).rejects.toThrow("fixture canceled startup");
+			expect(existsSync(config.socketPath)).toBe(false);
+		} finally {
+			await starting.then(
+				({ shutdown }) => shutdown(),
+				() => {},
+			);
+		}
+	});
+
+	test("shutdown waits for the active batch command and stops later entries", async () => {
+		const config = testPaths();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const title = mock(async () => {
+			entered.resolve();
+			await release.promise;
+			return "Mock Title";
+		});
+		const cleanup = mock(async () => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage({ title })),
+			config,
+			cleanup,
+		);
+		const command = { cmd: "title", args: [] };
+		const response = sendRawRequest(config.socketPath, {
+			batch: [command, command, command],
+			continueOnError: true,
+		});
+		try {
+			await Promise.race([entered.promise, response]);
+			expect(title).toHaveBeenCalledTimes(1);
+			const stopping = shutdown();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(cleanup).not.toHaveBeenCalled();
+			release.resolve();
+			expect(await response).toMatchObject({
+				ok: true,
+				batch: [
+					{ cmd: "title", ok: true, data: "Mock Title" },
+					{ cmd: "title", ok: false, code: "COMMAND_NOT_STARTED" },
+				],
+				stoppedEarly: true,
+			});
+			await stopping;
+			expect(title).toHaveBeenCalledTimes(1);
+			expect(cleanup).toHaveBeenCalledTimes(1);
+		} finally {
+			release.resolve();
+			await response.catch(() => {});
+			await shutdown();
+		}
+	});
+
 	test("handles the shutdown request and cleans up", async () => {
 		const config = testPaths();
-		// Create the PID file so cleanup can remove it
-		writeFileSync(config.pidPath, "12345");
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		const exitCb = mock(() => {});
@@ -467,17 +551,13 @@ describe("daemon server", () => {
 		const response = await sendCommand(config.socketPath, shutdownCommand);
 		expect(response).toEqual({ ok: true, data: "Daemon stopped." });
 
-		// Shutdown fires after the response is flushed to the socket.
-		await waitUntilCalled(shutdownCb);
+		await waitUntilCalled(exitCb);
 		expect(shutdownCb).toHaveBeenCalled();
-		expect(exitCb).toHaveBeenCalled();
 		expect(existsSync(config.socketPath)).toBe(false);
-		expect(existsSync(config.pidPath)).toBe(false);
 	});
 
 	test("shutdown makes the server unreachable after shutdown completes", async () => {
 		const config = testPaths();
-		writeFileSync(config.pidPath, "12345");
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		await startServer(mockDeps(page), config, shutdownCb, {
@@ -498,7 +578,6 @@ describe("daemon server", () => {
 
 	test("concurrent shutdown requests only trigger shutdown once", async () => {
 		const config = testPaths();
-		writeFileSync(config.pidPath, "12345");
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		const exitCb = mock(() => {});
@@ -537,21 +616,31 @@ describe("daemon server", () => {
 		expect(exitCb).toHaveBeenCalledTimes(1);
 	});
 
-	test("cleans up socket and pid on shutdown", async () => {
+	test("keeps the profile owned until shutdown cleanup has finished", async () => {
 		const config = testPaths();
-		const page = mockPage();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage()),
 			config,
-			async () => {},
+			async () => {
+				entered.resolve();
+				await release.promise;
+			},
 		);
-
-		// Files exist while running
-		expect(existsSync(config.socketPath)).toBe(true);
-
-		await shutdown();
-
-		expect(existsSync(config.socketPath)).toBe(false);
+		const closing = shutdown();
+		try {
+			await entered.promise;
+			expect(await socketListening(config.socketPath)).toBe(true);
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: false,
+				code: "COMMAND_NOT_STARTED",
+			});
+		} finally {
+			release.resolve();
+			await closing;
+		}
+		expect(await socketListening(config.socketPath)).toBe(false);
 	});
 
 	test("handles malformed JSON gracefully", async () => {
@@ -701,6 +790,38 @@ describe("daemon server", () => {
 		}
 	});
 
+	test("lists session tabs without a page and validates an explicit tab ID", async () => {
+		const config = testPaths();
+		let onClose: (() => void) | undefined;
+		const page = mockPage({
+			once(event: string, listener: () => void) {
+				if (event === "close") onClose = listener;
+			},
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+		);
+		try {
+			expect(onClose).toBeDefined();
+			onClose?.();
+			expect(await sendCommand(config.socketPath, "tab", ["list"])).toEqual({
+				ok: true,
+				data: "",
+			});
+			expect(
+				await sendRawRequest(config.socketPath, {
+					cmd: "tab",
+					args: ["list"],
+					tab: "t-missing",
+				}),
+			).toMatchObject({ ok: false, code: "TAB_GONE" });
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("handles auth-state save command", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -720,6 +841,30 @@ describe("daemon server", () => {
 			expect(response.ok).toBe(true);
 			if (response.ok) {
 				expect(response.data).toContain(savePath);
+			}
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("rejects undeclared arguments for title and snapshot", async () => {
+		const config = testPaths();
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+		);
+		try {
+			const title = await sendCommand(config.socketPath, "title", [
+				"unexpected",
+			]);
+			const snapshot = await sendCommand(config.socketPath, "snapshot", ["-x"]);
+			for (const response of [title, snapshot]) {
+				expect(response).toMatchObject({
+					ok: false,
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+				});
 			}
 		} finally {
 			await shutdown();
@@ -746,6 +891,43 @@ describe("daemon server", () => {
 				expect(response.error).toContain("--headless");
 				expect(response.error).toContain("boathook help goto");
 			}
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("validates goto's URL and viewport option before navigating", async () => {
+		const config = testPaths();
+		const goto = mock(() => Promise.resolve());
+		const page = mockPage({
+			goto,
+			setViewportSize: mock(() => Promise.resolve()),
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+		);
+		try {
+			const url = "https://example.com";
+			for (const args of [[], [url, "extra"], [url, "--viewport"]]) {
+				expect(
+					await sendCommand(config.socketPath, "goto", args),
+				).toMatchObject({
+					ok: false,
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+				});
+			}
+			expect(goto).not.toHaveBeenCalled();
+			expect(
+				await sendCommand(config.socketPath, "goto", [
+					"--viewport",
+					"640x480",
+					url,
+				]),
+			).toMatchObject({ ok: true, data: "Mock Title [640x480]" });
+			expect(goto).toHaveBeenCalledWith(url, expect.any(Object));
 		} finally {
 			await shutdown();
 		}

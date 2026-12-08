@@ -33,3 +33,11 @@ export function unknownFlagsError(command: string, flags: string[]): string {
 	const plural = flags.length > 1 ? "flags" : "flag";
 	return `Unknown ${plural} for '${command}': ${flags.join(", ")}. Run 'boathook help ${command}' for usage.`;
 }
+
+export function flagValue(
+	args: readonly string[],
+	name: string,
+): string | undefined {
+	const index = args.indexOf(name);
+	return index < 0 ? undefined : args[index + 1];
+}

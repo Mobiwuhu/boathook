@@ -1,5 +1,10 @@
 import type { Page } from "playwright";
-import { startServer } from "../../packages/core/src/daemon/execute.ts";
+import {
+	type ServerDeps,
+	type ServerOptions,
+	startServer,
+} from "../../packages/core/src/daemon/execute.ts";
+import { openSessionSocket } from "../../packages/core/src/daemon/server.ts";
 
 function preparePage(page: Page): Page {
 	page.once ??= (() => page) as Page["once"];
@@ -7,15 +12,36 @@ function preparePage(page: Page): Page {
 	return page;
 }
 
-export function startTestServer(
-	...args: Parameters<typeof startServer>
+export async function startTestServer(
+	deps: ServerDeps,
+	{ socketPath, idleTimeoutMs }: { socketPath: string; idleTimeoutMs: number },
+	onShutdown: () => Promise<void>,
+	options?: ServerOptions,
 ): ReturnType<typeof startServer> {
-	const [{ page, context }] = args;
+	const { page, context } = deps;
 	preparePage(page);
 	context.pages ??= () => [page];
 	context.on ??= (() => context) as typeof context.on;
 	const openPage = context.newPage;
 	if (openPage)
 		context.newPage = async () => preparePage(await openPage.call(context));
-	return startServer(...args);
+	const socket = await openSessionSocket(socketPath);
+	const instance = { id: crypto.randomUUID(), pid: process.pid, socketPath };
+	try {
+		return await startServer(
+			deps,
+			{ socket, instance, idleTimeoutMs },
+			async () => {
+				try {
+					await onShutdown();
+				} finally {
+					socket.close();
+				}
+			},
+			options,
+		);
+	} catch (error) {
+		socket.close();
+		throw error;
+	}
 }

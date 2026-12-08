@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { NetworkRule, NetworkRules } from "@boathook/plugin-sdk";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Worker } from "playwright";
-import { ensurePrivateDirectory } from "../files.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import manifest from "./network-extension/manifest.json";
 import workerSource from "./network-extension/worker.js" with { type: "text" };
 

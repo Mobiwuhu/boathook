@@ -1,6 +1,8 @@
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, BrowserContextOptions } from "playwright";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
 import { applyStealthScripts, type StealthOpts } from "../browser/stealth.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import {
@@ -12,9 +14,8 @@ import {
 import { runFlow, type StepResult } from "../flows/runner.ts";
 import { parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
-import type { ConsoleEntry } from "./console.ts";
+import { commandText } from "../ipc/result.ts";
 import { configuredLoginError, handleLogin } from "./login.ts";
-import type { NetworkEntry } from "./network.ts";
 
 type TestMatrixOptions = {
 	stealthOpts?: StealthOpts;
@@ -288,9 +289,7 @@ export async function handleTestMatrix(
 			customReporters,
 			junitResult,
 		);
-		return matrixPassed
-			? { ok: true, data: output }
-			: { ok: false, error: output };
+		return matrixPassed ? output : { ok: false, error: commandText(output) };
 	}
 
 	// Format comparison report

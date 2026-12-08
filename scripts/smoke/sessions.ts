@@ -3,8 +3,10 @@
 // Set BOATHOOK_SMOKE_CHROME to use an installed Chromium executable.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
 	cp,
+	lstat,
 	mkdir,
 	mkdtemp,
 	readdir,
@@ -12,10 +14,12 @@ import {
 	realpath,
 	rename,
 	rm,
+	symlink,
 	utimes,
 	writeFile,
 } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import {
 	describePlugin,
 	pluginManifestFile,
@@ -24,13 +28,14 @@ import {
 const repo = resolve(import.meta.dir, "../..");
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
-const renamedTemplate = "renamed-template";
+const renamedTemplate = "renamed-template".padEnd(64, "t");
 const scratch = await mkdtemp(
 	join(process.env.BOATHOOK_SMOKE_TMP ?? "/tmp", "bc-"),
 );
 const sessions = new Set(["qa", "qb"]);
 const state = join(
 	scratch,
+	"profiles",
 	"session-storage-with-a-socket-path-that-is-too-long-for-a-unix-socket",
 );
 const env = {
@@ -93,10 +98,15 @@ const fixture = Bun.serve({
 	},
 });
 
-async function command(args: string[], stdin?: string, cwd = scratch) {
+async function command(
+	args: string[],
+	stdin?: string,
+	cwd = scratch,
+	envOverrides = {},
+) {
 	const proc = Bun.spawn([binary, ...args], {
 		cwd,
-		env,
+		env: { ...env, ...envOverrides },
 		stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
 		stdout: "pipe",
 		stderr: "pipe",
@@ -115,8 +125,51 @@ async function run(...args: string[]): Promise<string> {
 	return result.out;
 }
 
+async function complete(shell: string, ...words: string[]) {
+	const result = await command(
+		["--", "boathook", ...words],
+		undefined,
+		scratch,
+		{
+			COMPLETE: shell,
+			_COMPLETE_INDEX: String(words.length),
+		},
+	);
+	assert.equal(result.code, 0, result.err);
+	assert.equal(result.err, "");
+	return result.out;
+}
+
 function storageId(name: string): string {
 	return createHash("sha256").update(name).digest("hex").slice(0, 20);
+}
+
+function runtimeFiles(name: string) {
+	const dir = join(state, "run", storageId(name));
+	return {
+		token: join(dir, "daemon.token"),
+		process: join(dir, "process.json"),
+	};
+}
+
+async function assertRuntimeRemoved(
+	name: string,
+	socketPath: string,
+): Promise<void> {
+	for (const path of [...Object.values(runtimeFiles(name)), socketPath]) {
+		await assert.rejects(lstat(path), { code: "ENOENT" }, path);
+	}
+}
+
+async function waitForSocketRelease(socketPath: string): Promise<void> {
+	const deadline = performance.now() + 10_000;
+	while (existsSync(socketPath)) {
+		assert(
+			performance.now() < deadline,
+			`Daemon did not release ${socketPath}`,
+		);
+		await Bun.sleep(50);
+	}
 }
 
 async function checkOfflineQueries(): Promise<void> {
@@ -141,8 +194,40 @@ async function checkOfflineQueries(): Promise<void> {
 		}
 	}
 	assert.match(await run("restart", "qa", "--help"), /--idle-timeout/);
-	assert.match(await run("completions", "bash"), /--idle-timeout/);
+	assert.match(await run("help", "run"), /--input-json/);
+	for (const shell of ["bash", "zsh", "fish"]) {
+		assert.match(await run("completions", shell), /boathook/);
+		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
+		assert.match(
+			await complete(shell, "session", "re"),
+			/^rename(?:[:\t\v]|$)/m,
+		);
+		assert.match(
+			await complete(shell, "restart", "qa", "--idle"),
+			/--idle-timeout/,
+		);
+		assert.doesNotMatch(
+			await complete(shell, "session", "rm", "--"),
+			/--idle-timeout/,
+		);
+		assert.match(
+			await complete(shell, "--session", "qa", "snapshot", "-"),
+			/-i/,
+		);
+		assert.match(await complete(shell, "run", "--input-"), /--input-json/);
+	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	const scripts = discovered.commands.filter(
+		({ name }: { name: string }) => name === "run",
+	);
+	assert.equal(scripts.length, 1);
+	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), ["file"]);
+	assert.deepEqual(scripts[0].flags, ["--input-json", "--input"]);
+	const snapshot = discovered.commands.find(
+		({ name }: { name: string }) => name === "snapshot",
+	);
+	assert.equal(snapshot.schema.options.properties["-i"].type, "boolean");
+	assert.equal(snapshot.schema.options.properties["-f"].type, "boolean");
 	for (const name of [
 		"click",
 		"snapshot",
@@ -176,6 +261,23 @@ async function checkOfflineQueries(): Promise<void> {
 	const missingName = await command(["--json", "start"]);
 	assert.equal(missingName.code, 2);
 	assert.equal(JSON.parse(missingName.out).error.code, "VALIDATION_ERROR");
+	const overlong = "a".repeat(65);
+	for (const args of [
+		["start", overlong],
+		["start", "qa", "--template", overlong],
+		["session", "rename", "qa", overlong],
+		["template", "rename", "baseline", overlong],
+		["template", "save", "baseline", "--from-session", overlong],
+	]) {
+		const result = await command(["--json", ...args]);
+		assert.equal(result.code, 2, result.out);
+		assert.match(result.out, /64/);
+	}
+	const invalidEnv = await command(["--json", "title"], undefined, scratch, {
+		BOATHOOK_SESSION: overlong,
+	});
+	assert.equal(invalidEnv.code, 2, invalidEnv.out);
+	assert.match(invalidEnv.out, /64/);
 	assert.equal(await readFile(occupied, "utf8"), "occupied");
 	assert.deepEqual((await readdir(scratch)).sort(), ["run"]);
 }
@@ -205,10 +307,63 @@ async function checkSessions(url: string) {
 	assert.equal(await run("--session", "qa", "title"), "Smoke clicked");
 	await run("start", "qb", "--url", url);
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
-	await run("stop", "qa");
+	process.kill(first.pid, "SIGSTOP");
+	try {
+		const [all, running] = await Promise.all([
+			run("--json", "ls"),
+			run("--json", "ls", "--running"),
+		]);
+		assert.deepEqual(
+			JSON.parse(all).data.map(
+				({ name, state }: { name: string; state: string }) => [name, state],
+			),
+			[
+				["qa", "unknown"],
+				["qb", "running"],
+			],
+		);
+		assert.deepEqual(
+			JSON.parse(running).data.map(({ name }: { name: string }) => name),
+			["qb"],
+		);
+	} finally {
+		process.kill(first.pid, "SIGCONT");
+	}
+	const alias = join(scratch, "profile-alias");
+	await symlink(dirname(state), alias);
+	const viaAlias = (...args: string[]) =>
+		command(["--json", ...args], undefined, scratch, {
+			BOATHOOK_STATE_DIR: join(alias, basename(state)),
+		});
+	const statusViaAlias = await viaAlias("status", "qa");
+	assert.equal(
+		JSON.parse(statusViaAlias.out).data?.pid,
+		first.pid,
+		statusViaAlias.out,
+	);
+	for (const args of [
+		["session", "rename", "qa", "moved"],
+		["session", "rm", "qa", "--yes"],
+	]) {
+		const rejected = await viaAlias(...args);
+		assert.equal(
+			JSON.parse(rejected.out).error?.code,
+			"SESSION_BUSY",
+			rejected.out,
+		);
+	}
+	const stoppedViaAlias = await viaAlias("stop", "qa");
+	assert.equal(
+		JSON.parse(stoppedViaAlias.out).data?.state,
+		"stopped",
+		stoppedViaAlias.out,
+	);
 	const stopped = await command(["--json", "--session", "qa", "title"]);
 	assert.equal(stopped.code, 2);
 	assert.equal(JSON.parse(stopped.out).error.code, "SESSION_STOPPED");
+	console.log(
+		"PASS: session aliases share one daemon and a paused daemon only affects its own list entry",
+	);
 	await run("start", "qa");
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
@@ -228,6 +383,62 @@ async function checkSessions(url: string) {
 		batch.data.batch.map((item: { data: unknown }) => item.data),
 		[{ text: "Smoke restored" }, { text: url }, status],
 	);
+
+	const target = ["--session", "qa"];
+	await run(...target, "eval", 'document.title = "42"');
+	assert.deepEqual(JSON.parse(await run("--json", ...target, "title")).data, {
+		text: "42",
+	});
+	const extra = await command(["--json", ...target, "title", "extra"]);
+	assert.equal(JSON.parse(extra.out).error.code, "INVALID_ARGUMENTS");
+	const titleScript = join(scratch, "title.ts");
+	await writeFile(titleScript, "export default ({ page }) => page.title();");
+	const batchPath = join(scratch, "typed-results.json");
+	await writeFile(
+		batchPath,
+		JSON.stringify([
+			{ cmd: "title" },
+			{ cmd: "run", args: [titleScript] },
+			{ cmd: "eval", args: ["42"] },
+		]),
+	);
+	const typed = JSON.parse(
+		await run("--json", ...target, "batch", batchPath),
+	).data;
+	assert.deepEqual(
+		typed.batch.map(({ data }: { data: unknown }) => data),
+		[{ text: "42" }, "42", 42],
+	);
+	const invalidScript = join(scratch, "invalid-result.ts");
+	await writeFile(invalidScript, "export default () => 42n;");
+	await writeFile(
+		batchPath,
+		JSON.stringify([
+			{ cmd: "title" },
+			{ cmd: "run", args: [invalidScript] },
+			{ cmd: "run", args: [titleScript] },
+		]),
+	);
+	const failed = await command([
+		"--json",
+		...target,
+		"batch",
+		batchPath,
+		"--continue-on-error",
+	]);
+	assert.equal(failed.code, 1, failed.out);
+	const receipt = JSON.parse(failed.out);
+	assert.equal(receipt.error.code, "BATCH_FAILED");
+	assert.deepEqual(receipt.data.batch[0].data, { text: "42" });
+	assert.equal(receipt.data.batch[1].error.code, "INVALID_COMMAND_RESULT");
+	assert.equal(receipt.data.batch[2].data, "42");
+	console.log(
+		"PASS: an invalid script return value preserves the other batch results",
+	);
+	await run(...target, "eval", 'document.title = "Smoke restored"');
+	console.log(
+		"PASS: built-in text and script values keep their types in single and batch output",
+	);
 }
 
 async function checkIdleShutdown(url: string) {
@@ -235,6 +446,9 @@ async function checkIdleShutdown(url: string) {
 		await run("--json", "restart", "qa", "--idle-timeout", "2"),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
+	const { socketPath } = JSON.parse(
+		await run("--json", "--session", "qa", "config", "inspect"),
+	).data;
 	assert.equal(
 		await run(
 			"--session",
@@ -245,19 +459,89 @@ async function checkIdleShutdown(url: string) {
 		"Smoke restored",
 	);
 
-	const status = async () =>
-		JSON.parse(await run("--json", "status", "qa")).data;
-	let current = await status();
-	const deadline = Date.now() + 8_000;
-	while (current.state === "running" && Date.now() < deadline) {
-		await Bun.sleep(100);
-		current = await status();
-	}
+	await waitForSocketRelease(socketPath);
+	await assertRuntimeRemoved("qa", socketPath);
+	const current = JSON.parse(await run("--json", "status", "qa")).data;
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
 
 	await run("start", "qa", "--idle-timeout", String(defaultIdleSeconds));
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
+}
+
+async function checkColdStart(url: string) {
+	const name = "cold-start";
+	sessions.add(name);
+	const scoped = ["--session", name];
+	await run("start", name, "--url", url, "--idle-timeout", "123");
+	const runtime = runtimeFiles(name);
+	const previous = await Bun.file(runtime.process).json();
+	const token = await Bun.file(runtime.token).text();
+	await run(...scoped, "eval", 'localStorage.setItem("cold-start", "kept")');
+	await run("stop", name);
+
+	const unrelated = Bun.spawn(["sleep", "120"]);
+	try {
+		await writeFile(runtime.token, token, { mode: 0o600 });
+		await writeFile(
+			runtime.process,
+			JSON.stringify({ ...previous, pid: unrelated.pid }),
+			{ mode: 0o600 },
+		);
+		const listener = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				'import {createServer} from "node:net"; createServer(s => s.resume()).listen(process.argv.at(-1), () => console.log("bound"));',
+				previous.socketPath,
+			],
+			{ stdout: "pipe" },
+		);
+		try {
+			const { value } = await listener.stdout.getReader().read();
+			assert.equal(new TextDecoder().decode(value).trim(), "bound");
+			const original = await lstat(previous.socketPath);
+			const busy = await command(["--json", "start", name]);
+			assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
+			assert.equal((await lstat(previous.socketPath)).ino, original.ino);
+		} finally {
+			listener.kill("SIGKILL");
+			await listener.exited;
+		}
+		assert.ok((await lstat(previous.socketPath)).isSocket());
+		const status = JSON.parse(await run("--json", "status", name)).data;
+		assert.equal(status.state, "stopped");
+		// A host can also lose the CLI while it holds the short-lived start lock.
+		await mkdir(join(dirname(runtime.process), "lock"));
+		const [one, two] = await Promise.all([
+			run("--json", "start", name),
+			run("--json", "start", name),
+		]);
+		const first = JSON.parse(one).data;
+		assert.equal(first.state, "running");
+		assert.equal(first.idleTimeout, 123);
+		assert.equal(first.pid, JSON.parse(two).data.pid);
+		assert.notEqual(first.pid, unrelated.pid);
+		assert.notEqual((await Bun.file(runtime.process).json()).id, previous.id);
+		assert.match(await run(...scoped, "snapshot", "-i"), /Run check/);
+		const script = join(scratch, "cold-start.ts");
+		await writeFile(
+			script,
+			'export default ({ page }) => page.evaluate(() => localStorage.getItem("cold-start"));',
+		);
+		assert.equal(
+			JSON.parse(await run("--json", ...scoped, "run", script)).data,
+			"kept",
+		);
+		await run("stop", name);
+		assert.equal(unrelated.exitCode, null);
+	} finally {
+		unrelated.kill();
+		await unrelated.exited;
+	}
+	console.log(
+		"PASS: stale socket and reused PID allow one cold start with the saved profile and settings",
+	);
 }
 
 async function checkDispatch() {
@@ -348,24 +632,41 @@ async function checkPaths() {
 	);
 	assert.equal(screenshot.code, 0, screenshot.err);
 	assert.equal(screenshot.out, join(caller, "relative.png"));
-	await writeFile(
-		join(caller, "paths.json"),
-		JSON.stringify([{ cmd: "screenshot", args: ["--viewport", "batch.png"] }]),
-	);
-	const batch = await command(
-		["--json", ...scoped, "batch", "paths.json"],
+	const diffArgs = [
+		"--selector",
+		"body",
+		"--diff",
+		"relative.png",
+		"actual.png",
+	];
+	const single = await command(
+		[...scoped, "screenshot", ...diffArgs],
 		undefined,
 		caller,
 	);
-	assert.equal(batch.code, 0, batch.out);
-	assert.equal(
-		JSON.parse(batch.out).data.batch[0].data.text,
-		join(caller, "batch.png"),
+	assert.equal(single.code, 0, single.out);
+	assert.equal(single.out.split("\n")[0], join(caller, "actual.png"));
+	assert.match(single.out, /Similarity:/);
+	const batchCaller = join(caller, "batch caller");
+	await mkdir(batchCaller);
+	await cp(join(caller, "relative.png"), join(batchCaller, "relative.png"));
+	const batchFile = join(scratch, "paths.json");
+	await writeFile(
+		batchFile,
+		JSON.stringify([{ cmd: "screenshot", args: diffArgs }]),
 	);
-	for (const file of ["relative.png", "batch.png"]) {
-		assert(await Bun.file(join(caller, file)).exists());
-		assert(!(await Bun.file(join(scratch, file)).exists()));
-	}
+	const batch = await command(
+		["--json", ...scoped, "batch", batchFile],
+		undefined,
+		batchCaller,
+	);
+	assert.equal(batch.code, 0, batch.out);
+	const batchDiff = JSON.parse(batch.out).data.batch[0].data.text;
+	assert.equal(batchDiff.split("\n")[0], join(batchCaller, "actual.png"));
+	assert.match(batchDiff, /Similarity:/);
+	for (const cwd of [caller, batchCaller])
+		assert(await Bun.file(join(cwd, "actual.png")).exists());
+	assert(!(await Bun.file(join(scratch, "actual.png")).exists()));
 	const ci = await command(["--json", "ci-init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
 	assert.equal(
@@ -652,6 +953,57 @@ async function checkRun() {
 		await run("--format=json", "--session=qa", "batch", batchFile),
 	).data;
 	assert.deepEqual(batch[0].data, { ...edited.data, input, args: ["one"] });
+
+	await writeFile(join(dir, "input.json"), JSON.stringify(input));
+	for (const inputArgs of [
+		["--input-json", JSON.stringify(input)],
+		["--input", "input.json"],
+		["--input", "-"],
+	]) {
+		const args = [basename(script), ...inputArgs, "--", "--json", "two words"];
+		const stdin = inputArgs[1] === "-" ? JSON.stringify(input) : undefined;
+		const direct = await command(
+			["--json", "--session", "qa", "run", ...args],
+			stdin,
+			dir,
+		);
+		await writeFile(batchFile, JSON.stringify([{ cmd: "run", args }]));
+		const grouped = await command(
+			["--json", "--session", "qa", "batch", basename(batchFile)],
+			stdin,
+			dir,
+		);
+		assert.equal(direct.code, 0, direct.out);
+		assert.equal(grouped.code, 0, grouped.out);
+		const expected = { ...edited.data, input, args: ["--json", "two words"] };
+		assert.deepEqual(JSON.parse(direct.out).data, expected);
+		assert.deepEqual(JSON.parse(grouped.out).data.batch[0].data, expected);
+	}
+	for (const args of [
+		[script, "--unknown"],
+		[script, "--input-json"],
+		[script, "--input-json", "not json"],
+		[script, "--input", "-", "--input-json", "null"],
+	]) {
+		const direct = await command(["--json", "--session", "qa", "run", ...args]);
+		await writeFile(batchFile, JSON.stringify([{ cmd: "run", args }]));
+		const grouped = await command([
+			"--json",
+			"--session",
+			"qa",
+			"batch",
+			batchFile,
+		]);
+		assert.equal(direct.code, 2, direct.out);
+		assert.equal(grouped.code, 2, grouped.out);
+		assert.deepEqual(
+			JSON.parse(direct.out).error,
+			JSON.parse(grouped.out).error,
+		);
+	}
+	console.log(
+		"PASS: run and batch share JSON, file, stdin, trailing arguments and input errors",
+	);
 }
 
 async function checkTabs() {
@@ -663,7 +1015,7 @@ async function checkTabs() {
 		...session,
 		"tab",
 		"new",
-		"data:text/html,<title>Second tab</title><button>Other</button>",
+		"data:text/html,<title>Second tab</title><button>Other details</button><button>Other</button><button id=second>Other</button>",
 	);
 	const [, second] = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
@@ -678,7 +1030,19 @@ async function checkTabs() {
 		({ name }: { name: string }) => name === "Run check",
 	);
 	assert(button?.ref);
-	await run("--json", ...two, "snapshot", "-i");
+	const { nodes } = JSON.parse(
+		await run("--json", ...two, "snapshot", "-i"),
+	).data;
+	const duplicates = nodes.filter(
+		({ name }: { name: string }) => name === "Other",
+	);
+	assert.equal(duplicates.length, 2);
+	await run(...two, "click", duplicates[1].ref);
+	assert.equal(
+		await run(...two, "eval", "document.activeElement.id"),
+		"second",
+	);
+	assert.equal(await run(...two, "element-count", "button"), "3");
 	await run(...one, "--snapshot-id", snapshot.snapshotId, "click", button.ref);
 	assert.equal(await run(...one, "title"), "Smoke clicked");
 	assert.equal(await run(...session, "title"), "Second tab");
@@ -694,9 +1058,14 @@ async function checkTabs() {
 	await run("stop", "qb");
 	await run("start", "qb");
 	assert.equal(await run(...two, "title"), "Second tab");
-	await run(...session, "tab", "close", second.tabId);
+	await run(...one, "tab", "switch");
+	const switched = JSON.parse(await run("--json", ...session, "tab", "list"))
+		.data as Array<{ tabId: string; active: boolean }>;
+	assert.equal(switched.find(({ active }) => active)?.tabId, first.tabId);
+	await run(...two, "tab", "close");
 	const gone = await command(["--json", ...two, "title"]);
 	assert.equal(JSON.parse(gone.out).error.code, "TAB_GONE");
+	console.log("PASS: tab switch and close use the explicitly selected tab");
 	await run(
 		...one,
 		"page-eval",
@@ -815,7 +1184,7 @@ async function checkRenames(
 	oldVersion: string,
 ) {
 	const from = "derived";
-	const to = "renamed-session";
+	const to = "renamed-session".padEnd(64, "s");
 	sessions.add(to);
 	const scoped = ["--session", from];
 	const newScope = ["--session", to];
@@ -1145,7 +1514,7 @@ async function checkPlugin(url: string) {
 	await writeFile(
 		join(scratch, "observer-plugin.ts"),
 		`export default {
-			name: "observer", version: "0.1.0", apiVersion: 2,
+			name: "observer", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			hooks: {
 				async beforeCommand({ sessionState }) { sessionState.label = "observer"; },
 				async afterCommand({ command }) { if (command === "title") throw new Error("observer failed"); },
@@ -1157,7 +1526,7 @@ async function checkPlugin(url: string) {
 		`import { appendFileSync } from "node:fs";
 		appendFileSync(${JSON.stringify(imports)}, String(process.pid) + ${JSON.stringify("\n")});
  export default {
-			name: "fixture", version: "0.1.0", apiVersion: 2,
+			name: "fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			validateRuntime(options) { if (options.fail) throw new Error("candidate rejected"); },
 			hooks: {
 				async init({ options, sessionState }) {
@@ -1193,22 +1562,33 @@ async function checkPlugin(url: string) {
 					const { label, before, after, ready } = sessionState;
 					const shared = sessionState.capabilities === capabilities
 						&& Boolean(capabilities?.networkRules) && label === options.label;
-					return { ok: true, data: JSON.stringify({ label, before, after, ready, shared }) };
+					return { ok: true, format: "json", data: { label, before, after, ready, shared } };
 				},
 			}],
 		};`,
 	);
 	await writeFile(
 		join(scratch, "report-plugin.ts"),
-		`import { defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
+		`import { callerPath, defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
 		import { z } from ${JSON.stringify(Bun.resolveSync("incur", repo))};
+		const reportFile = callerPath().meta({ id: "ReportFile" });
 		export default {
-			name: "report", version: "0.1.0", apiVersion: 2,
+			name: "report", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			commands: [defineCommand({
 				name: "export", scope: "session", summary: "Select a report format",
 				usage: "boathook --session NAME plugin report export --format xml|json",
 				flags: z.object({ format: z.enum(["xml", "json"]) }),
 				run: ({ input }) => ({ format: input.options.format }),
+			}), defineCommand({
+				name: "file paths", scope: "session", summary: "Inspect caller-relative paths",
+				args: z.object({ source: reportFile, label: z.string() }),
+				flags: z.object({ outputFile: reportFile }),
+				run: async ({ input }) => ({
+					source: input.args.source,
+					content: await Bun.file(input.args.source).text(),
+					label: input.args.label,
+					output: input.options.outputFile,
+				}),
 			})],
 		};`,
 	);
@@ -1259,6 +1639,32 @@ async function checkPlugin(url: string) {
 	assert.equal(afterRestart.state, "running");
 	const scoped = ["--session", "with-plugin"];
 	const exportReport = ["plugin", "report", "export", "--format"];
+	const pathCaller = await realpath(
+		await mkdtemp(join(scratch, "plugin caller ")),
+	);
+	await writeFile(join(pathCaller, "input.txt"), "from caller");
+	const pathsReceipt = await command(
+		[
+			"--json",
+			...scoped,
+			"plugin",
+			"report",
+			"file",
+			"paths",
+			"input.txt",
+			"./plain",
+			"--output-file=report.json",
+		],
+		undefined,
+		pathCaller,
+	);
+	assert.equal(pathsReceipt.code, 0, pathsReceipt.out);
+	assert.deepEqual(JSON.parse(pathsReceipt.out).data, {
+		source: join(pathCaller, "input.txt"),
+		content: "from caller",
+		label: "./plain",
+		output: join(pathCaller, "report.json"),
+	});
 	assert.deepEqual(
 		JSON.parse(
 			await run(...scoped, "--format", "json", ...exportReport, "xml"),
@@ -1383,15 +1789,25 @@ async function checkPlugin(url: string) {
 async function checkRollback(url: string) {
 	const name = "rollback-test";
 	const entry = join(scratch, "rollback-plugin.ts");
+	const cleanupReceipt = join(scratch, "rollback-cleanup.jsonl");
 	await writeFile(
 		entry,
-		`
+		String.raw`
+		import { appendFile } from "node:fs/promises";
 		let value;
-		export default { name: "rollback-fixture", version: "0.1.0", apiVersion: 2,
+	export default { name: "rollback-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			hooks: {
 				async init({ options }) {
 					if (options.value === "fail-init") throw Error("test restart init failure");
 					value = options.value;
+				},
+				async prepareContext({ context, options, sessionState }) {
+					sessionState.browser = context.browser();
+					if (options.value === "fail-context") throw Error("test restart context failure");
+				},
+				async cleanup({ options, sessionState }) {
+					const receipt = { value: options.value, connected: sessionState.browser?.isConnected() ?? false };
+					await appendFile(${JSON.stringify(cleanupReceipt)}, JSON.stringify(receipt) + "\n");
 				},
 				async updateOptions({ options }) {
 					if (options.value === "reject") throw Error("test update rejection");
@@ -1401,7 +1817,7 @@ async function checkRollback(url: string) {
 				}
 			},
 			commands: [{ name: "value", scope: "session", summary: "Read value", usage: "value",
-				async handler() { return { ok: true, data: JSON.stringify(value) }; }
+				async handler() { return { ok: true, format: "json", data: value }; }
 			}, { name: "set", scope: "session", summary: "Set value", usage: "set VALUE",
 				async configure([value]) { return { options: { value }, data: value }; }
 			}],
@@ -1439,30 +1855,154 @@ async function checkRollback(url: string) {
 	const tabs = async () =>
 		JSON.parse(await run("--json", ...scoped, "tab", "list")).data;
 	const savedTabs = await tabs();
-	const badRestart = await command([
+	const runtime = runtimeFiles(name);
+	const socketPath = (await inspect()).socketPath;
+	const { ino } = await lstat(socketPath);
+	const savedProcess = await readFile(runtime.process, "utf8");
+	const savedToken = await readFile(runtime.token, "utf8");
+	const wrongEntry = join(scratch, "unsupported-api.ts");
+	await writeFile(
+		wrongEntry,
+		'export default { name: "rollback-fixture", version: "0.1.0", apiVersion: 1 };',
+	);
+	const preflight = await command([
 		"--json",
 		"restart",
 		name,
 		"--config-json",
 		JSON.stringify({
-			url: new URL("/failed-replacement", url).href,
-			plugins: [
-				{ id: "rollback-fixture", entry, options: { value: "fail-init" } },
-			],
+			plugins: [{ id: "rollback-fixture", entry: wrongEntry }],
 		}),
 	]);
-	assert.equal(badRestart.code, 1, badRestart.out);
-	const { error } = JSON.parse(badRestart.out);
-	assert.equal(error.code, "PLUGIN_INIT_FAILED");
-	assert.match(error.message, /已用原配置恢复会话/);
-	const recovered = await inspect();
-	assert.equal(recovered.state, "running");
-	assert.equal(recovered.revision, saved.revision);
-	assert.deepEqual(await tabs(), savedTabs);
+	assert.equal(JSON.parse(preflight.out).error.code, "PLUGIN_API_UNSUPPORTED");
+	assert.equal(await readFile(runtime.process, "utf8"), savedProcess);
+	assert.ok((await readFile(runtime.token, "utf8")) === savedToken);
+	assert.equal((await lstat(socketPath)).ino, ino);
 	assert.equal(await value(), "saved");
-	assert.equal(
-		await run(...scoped, "eval", 'localStorage.getItem("restart-test")'),
-		"kept",
+	console.log(
+		"PASS: failed preflight leaves the current daemon and socket intact",
+	);
+
+	const failureConfig = (value: string) =>
+		JSON.stringify({
+			url: new URL("/failed-replacement", url).href,
+			plugins: [{ id: "rollback-fixture", entry, options: { value } }],
+		});
+	async function receipts(label: string) {
+		return (await readFile(cleanupReceipt, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter(({ value }) => value === label);
+	}
+	async function assertRecovered() {
+		const recovered = await inspect();
+		assert.equal(recovered.state, "running");
+		assert.equal(recovered.revision, saved.revision);
+		assert.deepEqual(await tabs(), savedTabs);
+		assert.equal(await value(), "saved");
+		assert.equal(
+			await run(...scoped, "eval", 'localStorage.getItem("restart-test")'),
+			"kept",
+		);
+	}
+	for (const [phase, code, connected] of [
+		["fail-init", "PLUGIN_INIT_FAILED", false],
+		["fail-context", "START_FAILED", true],
+	] as const) {
+		const badRestart = await command([
+			"--json",
+			"restart",
+			name,
+			"--config-json",
+			failureConfig(phase),
+		]);
+		assert.equal(badRestart.code, 1, badRestart.out);
+		const { error } = JSON.parse(badRestart.out);
+		assert.equal(error.code, code);
+		assert.match(error.message, /已用原配置恢复会话/);
+		assert.deepEqual(await receipts(phase), [{ value: phase, connected }]);
+		await assertRecovered();
+	}
+	console.log(
+		"PASS: takeover failures clean plugins once and restore the previous session",
+	);
+
+	const previousCleanup = await receipts("saved");
+	assert.equal(previousCleanup.length, 3);
+	assert(previousCleanup.every(({ connected }) => connected));
+	const running = JSON.parse(await run("--json", "status", name)).data;
+	const admitted = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const gate = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch() {
+			admitted.resolve();
+			await release.promise;
+			return new Response("released");
+		},
+	});
+	const drainScript = join(scratch, "drain.ts");
+	await writeFile(
+		drainScript,
+		`export default async ({ page }) => {
+			await fetch(${JSON.stringify(gate.url.href)});
+			return { title: await page.title(), drained: true };
+		}`,
+	);
+	const inFlight = command(["--json", ...scoped, "run", drainScript]);
+	const admissionTimeout = setTimeout(
+		() => admitted.reject(new Error("Drain script did not start")),
+		10_000,
+	);
+	try {
+		await admitted.promise;
+		assert.equal(
+			JSON.parse(await run("--json", "status", name)).data.pid,
+			running.pid,
+		);
+		process.kill(running.pid, "SIGTERM");
+		await Bun.sleep(100);
+		release.resolve();
+		const receipt = await inFlight;
+		assert.equal(receipt.code, 0, receipt.out);
+		assert.equal(JSON.parse(receipt.out).data.drained, true);
+	} finally {
+		clearTimeout(admissionTimeout);
+		release.resolve();
+		await inFlight;
+		gate.stop(true);
+	}
+	await waitForSocketRelease(socketPath);
+	await assertRuntimeRemoved(name, socketPath);
+	assert.deepEqual(await receipts("saved"), [
+		...previousCleanup,
+		{ value: "saved", connected: true },
+	]);
+	console.log(
+		"PASS: SIGTERM drains the script reply, awaits plugin cleanup and removes runtime files",
+	);
+
+	// Simulate a process record left behind by a previous daemon that exited abruptly.
+	await writeFile(runtime.process, savedProcess, { mode: 0o600 });
+	const failedStart = await command([
+		"--json",
+		"start",
+		name,
+		"--config-json",
+		failureConfig("fail-context"),
+	]);
+	assert.equal(JSON.parse(failedStart.out).error.code, "START_FAILED");
+	await assertRuntimeRemoved(name, socketPath);
+	assert.deepEqual(await receipts("fail-context"), [
+		{ value: "fail-context", connected: true },
+		{ value: "fail-context", connected: true },
+	]);
+	await run("start", name);
+	await assertRecovered();
+	console.log(
+		"PASS: failed startup removes runtime files and releases the profile",
 	);
 	await run(
 		...scoped,
@@ -1522,7 +2062,7 @@ async function checkInstalledPlugin(url: string) {
 		import { prefix } from "./probe.js";
 		appendFileSync(${JSON.stringify(importTrace)}, "loaded ");
 		export default {
-			name: "installed-fixture", version: "0.1.0", apiVersion: 2,
+			name: "installed-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			commands: [{ name: "title", scope: "page", summary: "Read the title", usage: "plugin installed-fixture title",
 				async handler({ page, options }) { return { ok: true, data: prefix + ": " + options.label + ": " + await page.title() }; }
 			}]
@@ -1541,6 +2081,7 @@ async function checkInstalledPlugin(url: string) {
 	assert.equal(installed.id, "installed-fixture");
 	assert.equal(installed.version, "0.1.0");
 	assert.notEqual(installed.entry, originalInstall.entry);
+	assert.equal(await Bun.file(originalInstall.entry).exists(), false);
 	assert.equal(await Bun.file(importTrace).text(), beforeInstall);
 	await rename(directory, join(scratch, "moved-fixture-package"));
 	const missingEntry = {
@@ -1570,7 +2111,7 @@ async function checkInstalledPlugin(url: string) {
 	const otherEntry = join(scratch, `${other}.ts`);
 	await writeFile(
 		otherEntry,
-		`export default { name: "additional-fixture", version: "0.1.0", apiVersion: 2 };`,
+		`export default { name: "additional-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION} };`,
 	);
 	const disabled = "disabled-fixture";
 	const options = { label: "preview" };
@@ -1622,6 +2163,10 @@ async function checkInstalledPlugin(url: string) {
 	assert.match(started.err, /\[WARN\].*stale-fixture.*已跳过/);
 	assert(!started.err.includes(disabled));
 	const scoped = ["--session", name];
+	assert.match(
+		await complete("bash", ...scoped, "plugin", installed.id, "ti"),
+		/^title$/,
+	);
 	const status = async () =>
 		JSON.parse(await run("--json", "status", name)).data;
 	const configured = async () =>
@@ -1737,6 +2282,7 @@ try {
 	);
 	await checkSessions(fixture.url.href);
 	await checkIdleShutdown(fixture.url.href);
+	await checkColdStart(fixture.url.href);
 	await checkDispatch();
 	await checkPaths();
 	await checkFlow();

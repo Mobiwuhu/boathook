@@ -1,8 +1,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 type MonitorSite = {
 	name: string;
@@ -56,11 +58,7 @@ Flags:
 	}
 
 	const sub = args[0];
-	const configIdx = args.indexOf("--config");
-	const configPath =
-		configIdx !== -1 && configIdx + 1 < args.length
-			? args[configIdx + 1]
-			: "monitor.json";
+	const configPath = flagValue(args, "--config") ?? "monitor.json";
 
 	switch (sub) {
 		case "check":
@@ -206,7 +204,7 @@ async function runChecks(
 	}
 
 	if (jsonOutput) {
-		return { ok: true, data: JSON.stringify(results) };
+		return jsonResponse(results);
 	}
 
 	const lines = ["Monitor Check Results:"];
@@ -270,7 +268,7 @@ function showHistory(args: string[]): Response {
 
 	const jsonOutput = args.includes("--json");
 	if (jsonOutput) {
-		return { ok: true, data: JSON.stringify(recent) };
+		return jsonResponse(recent);
 	}
 
 	const output = ["Recent Monitor History:"];

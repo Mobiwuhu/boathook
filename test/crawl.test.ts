@@ -6,7 +6,7 @@ import {
 	RateLimiter,
 	shouldCrawlDiscoveredUrl,
 	URLFrontier,
-} from "../packages/core/src/crawl-engine.ts";
+} from "../packages/core/src/commands/crawl/engine.ts";
 
 describe("normalizeUrl", () => {
 	test("strips fragment", () => {

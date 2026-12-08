@@ -129,7 +129,7 @@ describe("handleExtract", () => {
 		const result = await handleExtract(page, ["table"], { json: true });
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0].Name).toBe("key1");
 		}

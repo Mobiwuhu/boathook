@@ -1,16 +1,19 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import parsePackageArg from "npm-package-arg";
-import { ensurePrivateDirectory, readJson, writeRecord } from "../files.ts";
-import { stateRoot } from "../paths.ts";
-import { bunCliEnv } from "../runtime.ts";
+import { bunCliEnv } from "../runtime/executables.ts";
+import { ensurePrivateDirectory, writeRecord } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import {
-	dependenciesSchema,
+	installedPackageName,
 	pluginDirectory,
-	recordInstalledPlugin,
+	readPackagedPluginManifest,
+	withPluginCatalogLock,
+	writeInstalledPlugin,
 } from "./catalog.ts";
-import { pluginManifestFile, pluginManifestSchema } from "./manifest.ts";
+import { pluginManifestFile } from "./manifest.ts";
+import { collectUnusedPluginPackages } from "./retention.ts";
 
 function isRegistryPackage(source: string): boolean {
 	if (source.startsWith("-")) return false;
@@ -54,21 +57,15 @@ export async function installPlugin(source: string) {
 	ensurePrivateDirectory(stateRoot());
 	const root = ensurePrivateDirectory(pluginDirectory());
 	const packages = ensurePrivateDirectory(join(root, "packages"));
-	const directory = await mkdtemp(join(packages, "pkg-"));
+	const stage = await mkdtemp(join(packages, ".stage-"));
 	try {
-		const manifest = join(directory, "package.json");
+		const manifest = join(stage, "package.json");
 		await writeRecord(manifest, { private: true });
 		let input = source;
 		if (packDirectory) {
 			const filename = "plugin.tgz";
 			const packed = await runBun(
-				[
-					"pm",
-					"pack",
-					"--ignore-scripts",
-					"--filename",
-					join(directory, filename),
-				],
+				["pm", "pack", "--ignore-scripts", "--filename", join(stage, filename)],
 				source,
 			);
 			if (packed !== 0)
@@ -82,7 +79,7 @@ export async function installPlugin(source: string) {
 		if (
 			(await runBun(
 				["add", "--ignore-scripts", "--exact", "--save-text-lockfile", input],
-				directory,
+				stage,
 			)) !== 0
 		)
 			throw new CommandError(
@@ -90,17 +87,16 @@ export async function installPlugin(source: string) {
 				"Bun 安装插件失败，请检查包名、registry 权限和网络后重试。",
 				1,
 			);
-		const resolved = await readJson(manifest, dependenciesSchema);
-		const [packageName] = Object.keys(resolved?.dependencies ?? {});
+		const packageName = await installedPackageName(stage);
 		if (!packageName)
 			throw new CommandError(
 				"PLUGIN_INSTALL_FAILED",
 				"未找到已安装包，请检查 package.json。",
 				1,
 			);
-		const installedManifest = await readJson(
-			join(directory, "node_modules", packageName, pluginManifestFile),
-			pluginManifestSchema,
+		const installedManifest = await readPackagedPluginManifest(
+			stage,
+			packageName,
 		).catch(() => null);
 		if (
 			!installedManifest ||
@@ -115,13 +111,22 @@ export async function installPlugin(source: string) {
 				"PLUGIN_API_UNSUPPORTED",
 				`插件包 ${packageName} 需要声明 API 版本 ${PLUGIN_API_VERSION}。`,
 			);
-		const entry = Bun.resolveSync(packageName, directory);
 		const { commands, ...identity } = installedManifest;
-		const receipt = { ...identity, source, entry };
-		await recordInstalledPlugin({ ...receipt, commands });
+		const receipt = await withPluginCatalogLock(async () => {
+			const directory = await mkdtemp(join(packages, "pkg-"));
+			try {
+				await rename(stage, directory);
+				const entry = Bun.resolveSync(packageName, directory);
+				await writeInstalledPlugin({ ...identity, source, entry, commands });
+				return { ...identity, source, entry };
+			} catch (error) {
+				await rm(directory, { recursive: true, force: true });
+				throw error;
+			}
+		});
+		await collectUnusedPluginPackages();
 		return receipt;
-	} catch (error) {
-		await rm(directory, { recursive: true, force: true });
-		throw error;
+	} finally {
+		await rm(stage, { recursive: true, force: true });
 	}
 }

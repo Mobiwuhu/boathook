@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import { resolveRef } from "../browser/refs.ts";
+import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { handleSnapshot } from "./snapshot.ts";
 
@@ -23,18 +23,7 @@ export async function handleClick(
 	}
 
 	try {
-		const locator =
-			resolved.totalMatches > 1
-				? page
-						.getByRole(resolved.role as Parameters<Page["getByRole"]>[0], {
-							name: resolved.name,
-							exact: true,
-						})
-						.nth(resolved.nthMatch)
-				: page.getByRole(resolved.role as Parameters<Page["getByRole"]>[0], {
-						name: resolved.name,
-						exact: true,
-					});
+		const locator = refLocator(page, resolved);
 
 		// Combobox elements (reka-ui/Radix/shadcn) fail Playwright's actionability
 		// checks despite being visible and interactive. Force bypasses those checks.
@@ -59,7 +48,7 @@ export async function handleClick(
 			if (urlBefore && urlAfter !== urlBefore) {
 				result += `\nNavigated to: ${urlAfter}`;
 			}
-			const snapshotResult = await handleSnapshot(page, []);
+			const snapshotResult = await handleSnapshot(page);
 			if (snapshotResult.ok) {
 				return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
 			}

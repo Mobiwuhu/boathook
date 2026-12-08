@@ -135,7 +135,7 @@ describe("handleResponsive", () => {
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.breakpoints).toHaveLength(1);
 			expect(parsed.breakpoints[0].width).toBe(375);
 		}

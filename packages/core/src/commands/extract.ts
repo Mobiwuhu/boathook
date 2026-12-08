@@ -2,17 +2,15 @@ import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { resolveRef } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 function parseFilter(args: string[]): string | null {
-	const idx = args.indexOf("--filter");
-	if (idx === -1 || idx + 1 >= args.length) return null;
-	return args[idx + 1];
+	return flagValue(args, "--filter") ?? null;
 }
 
 function parseAttr(args: string[]): string | null {
-	const idx = args.indexOf("--attr");
-	if (idx === -1 || idx + 1 >= args.length) return null;
-	return args[idx + 1];
+	return flagValue(args, "--attr") ?? null;
 }
 
 export function formatTable(
@@ -40,10 +38,12 @@ export function formatTable(
 	);
 
 	const lines: string[] = [];
-	lines.push(headers.map((h, i) => h.padEnd(widths[i])).join("  "));
+	lines.push(headers.map((h, i) => h.padEnd(widths[i] ?? h.length)).join("  "));
 	lines.push(widths.map((w) => "-".repeat(w)).join("  "));
 	for (const row of rows) {
-		lines.push(row.map((c, i) => (c ?? "").padEnd(widths[i])).join("  "));
+		lines.push(
+			row.map((cell, i) => cell.padEnd(widths[i] ?? cell.length)).join("  "),
+		);
 	}
 
 	return lines.join("\n");
@@ -135,17 +135,18 @@ async function extractTable(
 				: table.querySelectorAll("tr");
 			let bodyRows = Array.from(allRows).filter((tr) => !tr.closest("thead"));
 			// Skip first row if it's header-like (all th cells) and headers were already captured
+			const firstBodyRow = bodyRows[0];
 			if (
 				headers.length > 0 &&
-				bodyRows.length > 0 &&
-				bodyRows[0].querySelectorAll("th").length > 0 &&
-				bodyRows[0].querySelectorAll("td").length === 0
+				firstBodyRow &&
+				firstBodyRow.querySelectorAll("th").length > 0 &&
+				firstBodyRow.querySelectorAll("td").length === 0
 			) {
 				bodyRows = bodyRows.slice(1);
 			}
 
-			for (let i = 0; i < bodyRows.length; i++) {
-				const cells = bodyRows[i].querySelectorAll("td, th");
+			for (const bodyRow of bodyRows) {
+				const cells = bodyRow.querySelectorAll("td, th");
 				const row: string[] = [];
 				for (const cell of cells) {
 					row.push(
@@ -160,8 +161,9 @@ async function extractTable(
 			}
 
 			// If no headers found, use column indices
-			if (headers.length === 0 && rows.length > 0) {
-				for (let i = 0; i < rows[0].length; i++) {
+			const firstRow = rows[0];
+			if (headers.length === 0 && firstRow) {
+				for (let i = 0; i < firstRow.length; i++) {
 					headers.push(`col${i + 1}`);
 				}
 			}
@@ -178,12 +180,12 @@ async function extractTable(
 	if (jsonOutput) {
 		const objects = tableData.rows.map((row) => {
 			const obj: Record<string, string> = {};
-			for (let i = 0; i < tableData.headers.length; i++) {
-				obj[tableData.headers[i]] = row[i] ?? "";
+			for (const [i, header] of tableData.headers.entries()) {
+				obj[header] = row[i] ?? "";
 			}
 			return obj;
 		});
-		return { ok: true, data: JSON.stringify(objects) };
+		return jsonResponse(objects);
 	}
 
 	return {
@@ -217,7 +219,7 @@ async function extractLinks(
 				filtered = links.filter((l) => l.href.includes(filter));
 			}
 		}
-		return { ok: true, data: JSON.stringify(filtered) };
+		return jsonResponse(filtered);
 	}
 
 	return { ok: true, data: formatLinks(links, filter) };
@@ -281,7 +283,7 @@ async function extractMeta(page: Page, jsonOutput: boolean): Promise<Response> {
 	});
 
 	if (jsonOutput) {
-		return { ok: true, data: JSON.stringify(meta) };
+		return jsonResponse(meta);
 	}
 
 	// Human-readable format
@@ -355,7 +357,7 @@ async function extractSelect(
 	);
 
 	if (jsonOutput) {
-		return { ok: true, data: JSON.stringify(elements) };
+		return jsonResponse(elements);
 	}
 
 	if (elements.length === 0) {

@@ -2,7 +2,7 @@ import { cp, lstat, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { readJson, writeRecord } from "../files.ts";
+import { readJson, writeRecord } from "../storage/files.ts";
 
 const defaultProfile = "Default";
 const localStateFile = "Local State";

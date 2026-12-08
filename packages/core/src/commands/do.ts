@@ -40,6 +40,7 @@ export function parseDoFlags(args: string[]): {
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--dry-run") {
 			dryRun = true;
 		} else if (arg === "--verbose") {

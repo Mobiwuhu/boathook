@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "incur";
 import { type FlowConfig, flowSchema } from "../config/schema.ts";
-import { stateRoot } from "../paths.ts";
+import { stateRoot } from "../storage/paths.ts";
 
 export type FlowSource =
 	| { type: "inline" }

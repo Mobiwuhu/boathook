@@ -1,12 +1,7 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
 import type { Response } from "../ipc/protocol.ts";
-
-export type ConsoleEntry = {
-	level: string;
-	text: string;
-	location: { url: string; lineNumber: number; columnNumber: number };
-	timestamp: number;
-};
+import { jsonResponse } from "../ipc/result.ts";
 
 const VALID_LEVELS = ["log", "info", "warning", "error", "debug"] as const;
 
@@ -56,7 +51,7 @@ export function handleConsole(
 	const entries = keep ? buffer.peek(filter) : buffer.drain(filter);
 
 	if (options?.json) {
-		return { ok: true, data: JSON.stringify(entries) };
+		return jsonResponse(entries);
 	}
 
 	if (entries.length === 0) {

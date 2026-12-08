@@ -43,6 +43,8 @@ boathook --json --session page-info-demo plugin page-info title
 
 - 用 `definePlugin()` 默认导出插件，声明唯一的 `name` 和包的 `version`。SDK 会填入插件 API 版本。
 - 用 `defineCommand()` 声明命令、参数与选项的 schema，以及处理函数。boathook 用同一份声明生成命令帮助并校验输入。
+- 在文件参数或选项上使用 `callerPath()`，在文件列表上使用 `z.array(callerPath())`。CLI 按调用时的工作目录解析相对路径，处理函数收到绝对路径。
+- 插件 API v3 直接传递 JSON 值。`defineCommand()` 会包装返回值。直接编写 handler 时，普通文本用 `{ ok: true, data: text }`，JSON 用 `pluginResponse(value)`。`afterCommand` 可从成功回执的 `format` 读取类型。
 - 用 `prepareContext` 在会话范围内准备浏览器，或用 `preparePage` 在各受管标签页导航前完成设置。
 - 抛出 `CommandError`，为调用方提供稳定的错误码和可读的错误信息。
 

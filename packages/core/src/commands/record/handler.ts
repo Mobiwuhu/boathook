@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
+import type { Response } from "../../ipc/protocol.ts";
+import { flagValue } from "../flags.ts";
 import {
 	getInjectedScript,
 	getRecorderNonce,
@@ -14,7 +15,7 @@ import {
 	resumeSession,
 	startSession,
 	stopSession,
-} from "../recorder.ts";
+} from "./recorder.ts";
 
 // The active navigation listener, so recordStop can detach it. Without
 // removal, each start/stop cycle would stack another listener and record
@@ -25,11 +26,9 @@ let navListener: {
 } | null = null;
 
 function parseFlag(args: string[], flag: string): string | null {
-	const idx = args.indexOf(flag);
-	if (idx === -1 || idx + 1 >= args.length) return null;
-	const value = args[idx + 1];
+	const value = flagValue(args, flag);
 	// Don't swallow another flag as a value
-	if (value.startsWith("--")) return null;
+	if (value === undefined || value.startsWith("--")) return null;
 	return value;
 }
 

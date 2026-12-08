@@ -29,7 +29,7 @@ describe("additional reporters", () => {
 	});
 
 	test("formats allure-compatible json", () => {
-		const parsed = JSON.parse(formatFlowAllureJson("smoke", RESULTS, 600));
+		const parsed = formatFlowAllureJson("smoke", RESULTS, 600);
 		expect(parsed.name).toBe("smoke");
 		expect(parsed.status).toBe("failed");
 		expect(parsed.steps).toHaveLength(2);

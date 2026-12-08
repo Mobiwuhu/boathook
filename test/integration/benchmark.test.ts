@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Response } from "../../packages/core/src/ipc/protocol.ts";
-import type { LifecycleConfig } from "../../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -12,14 +11,13 @@ import {
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }

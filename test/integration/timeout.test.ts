@@ -8,7 +8,6 @@ import {
 	shutdownCommand,
 } from "../../packages/core/src/ipc/protocol.ts";
 import { createEmptyRegistry } from "../../packages/core/src/plugins/loader.ts";
-import type { LifecycleConfig } from "../../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -18,14 +17,13 @@ import {
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }
@@ -126,7 +124,7 @@ describe("integration: timeout", () => {
 				json: true,
 			});
 			if (!listed.ok) throw new Error(listed.error);
-			const tabs = JSON.parse(listed.data) as Array<{ tabId: string }>;
+			const tabs = listed.data as Array<{ tabId: string }>;
 			expect(tabs).toHaveLength(2);
 			const response = await sendSocketRequest<Response>(config.socketPath, {
 				cmd: command,
@@ -156,9 +154,8 @@ describe("integration: timeout", () => {
 
 	test("command that exceeds timeout returns timeout error", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			goto: mock(() => new Promise((resolve) => setTimeout(resolve, 5000))),
-		});
+		const navigation = Promise.withResolvers<void>();
+		const page = mockPage({ goto: mock(() => navigation.promise) });
 		const { shutdown } = await startServer(
 			mockDeps(page),
 			config,
@@ -177,15 +174,15 @@ describe("integration: timeout", () => {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
 			}
 		} finally {
+			navigation.resolve();
 			await shutdown();
 		}
 	});
 
 	test("--timeout flag overrides default", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			goto: mock(() => new Promise((resolve) => setTimeout(resolve, 5000))),
-		});
+		const navigation = Promise.withResolvers<void>();
+		const page = mockPage({ goto: mock(() => navigation.promise) });
 		const { shutdown } = await startServer(
 			mockDeps(page),
 			config,
@@ -205,15 +202,15 @@ describe("integration: timeout", () => {
 				expect(response.error).toContain("80 毫秒");
 			}
 		} finally {
+			navigation.resolve();
 			await shutdown();
 		}
 	});
 
 	test("config file timeout is respected", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			goto: mock(() => new Promise((resolve) => setTimeout(resolve, 5000))),
-		});
+		const navigation = Promise.withResolvers<void>();
+		const page = mockPage({ goto: mock(() => navigation.promise) });
 		const { shutdown } = await startServer(
 			mockDeps(page, { config: { environments: {}, timeout: 150 } }),
 			config,
@@ -230,6 +227,7 @@ describe("integration: timeout", () => {
 				expect(response.error).toContain("150 毫秒");
 			}
 		} finally {
+			navigation.resolve();
 			await shutdown();
 		}
 	});

@@ -67,6 +67,7 @@ Use with --device flag:
 				lines.push("Phones:");
 				for (const d of phones.slice(0, 30)) {
 					const dev = playwrightDevices[d];
+					if (!dev) continue;
 					lines.push(
 						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height} @${dev.deviceScaleFactor}x`,
 					);
@@ -81,6 +82,7 @@ Use with --device flag:
 				lines.push("Tablets:");
 				for (const d of tablets.slice(0, 15)) {
 					const dev = playwrightDevices[d];
+					if (!dev) continue;
 					lines.push(
 						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height} @${dev.deviceScaleFactor}x`,
 					);
@@ -92,6 +94,7 @@ Use with --device flag:
 				lines.push("Desktops:");
 				for (const d of desktops) {
 					const dev = playwrightDevices[d];
+					if (!dev) continue;
 					lines.push(
 						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height}`,
 					);
@@ -103,6 +106,7 @@ Use with --device flag:
 				lines.push("Other:");
 				for (const d of other.slice(0, 10)) {
 					const dev = playwrightDevices[d];
+					if (!dev) continue;
 					lines.push(
 						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height}`,
 					);
@@ -145,6 +149,7 @@ Use with --device flag:
 			const lines = [`Found ${matches.length} device(s):`];
 			for (const d of matches.slice(0, 20)) {
 				const dev = playwrightDevices[d];
+				if (!dev) continue;
 				lines.push(
 					`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height} @${dev.deviceScaleFactor}x ${dev.isMobile ? "(mobile)" : ""}`,
 				);

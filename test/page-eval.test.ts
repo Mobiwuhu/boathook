@@ -30,7 +30,7 @@ describe("page-eval command", () => {
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			expect(JSON.parse(res.data)).toEqual({ width: 320, height: 568 });
+			expect(res.data).toEqual({ width: 320, height: 568 });
 		}
 	});
 

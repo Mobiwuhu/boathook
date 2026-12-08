@@ -3,7 +3,6 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
-import type { LifecycleConfig } from "../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -13,14 +12,13 @@ import {
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }
@@ -116,10 +114,10 @@ describe("status command", () => {
 			expect(response).toEqual({ ok: true, data: JSON.stringify(status) });
 			expect(
 				await sendCommand(config.socketPath, "status", ["--metrics"]),
-			).toEqual({
+			).toMatchObject({
 				ok: false,
 				code: "INVALID_ARGUMENTS",
-				error: "Session status takes no daemon arguments.",
+				exitCode: 2,
 			});
 			expect(readStatus).toHaveBeenCalledTimes(1);
 		} finally {

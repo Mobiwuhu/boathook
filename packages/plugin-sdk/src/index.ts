@@ -6,19 +6,22 @@ export type {
 	Route,
 } from "patchright-core";
 export {
+	callerPath,
 	defineCommand,
 	definePlugin,
 	pluginError,
 	pluginResponse,
-} from "./command.ts";
-export { CommandError, isCommandError } from "./errors.ts";
+} from "./plugin/command.ts";
+export { CommandError, isCommandError } from "./plugin/errors.ts";
 export type {
 	BoathookPlugin,
 	CommandContext,
 	CommandFailure,
 	CommandScope,
+	CommandSuccess,
 	ConfigCommandResult,
 	CustomReporter,
+	JsonSuccess,
 	NetworkObservation,
 	NetworkRule,
 	NetworkRules,
@@ -32,5 +35,5 @@ export type {
 	Response,
 	SessionCommandContext,
 	StepResult,
-} from "./types.ts";
-export { PLUGIN_API_VERSION } from "./types.ts";
+} from "./plugin/types.ts";
+export { PLUGIN_API_VERSION } from "./plugin/types.ts";

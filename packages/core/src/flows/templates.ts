@@ -45,7 +45,8 @@ export function getFlowTemplateNames(): string[] {
 }
 
 export function formatFlowTemplateList(): string {
-	return getFlowTemplateNames()
-		.map((name) => `  ${name}  ${FLOW_TEMPLATES[name].summary}`)
+	return Object.entries(FLOW_TEMPLATES)
+		.sort(([left], [right]) => left.localeCompare(right))
+		.map(([name, template]) => `  ${name}  ${template.summary}`)
 		.join("\n");
 }

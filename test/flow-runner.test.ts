@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { join } from "node:path";
-import { artifactDirectory } from "../packages/core/src/artifacts.ts";
+import { artifactDirectory } from "../packages/core/src/artifacts/store.ts";
 import type { FlowConfig } from "../packages/core/src/config/schema.ts";
 import {
 	type FlowDeps,
@@ -615,8 +615,6 @@ describe("runFlow", () => {
 	});
 
 	test("stops on first error when continueOnError is false", async () => {
-		// Use click steps because findAndClickByName throws when the element
-		// is not found, unlike handleGoto which catches errors internally.
 		const getByRoleFail = mock(() => ({
 			count: mock(() => Promise.resolve(0)),
 			first: mock(() => ({

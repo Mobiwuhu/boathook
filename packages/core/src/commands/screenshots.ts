@@ -5,7 +5,7 @@ import {
 	formatArtifactBytes,
 	listArtifactFiles,
 	SCREENSHOT_ARTIFACT_KIND,
-} from "../artifacts.ts";
+} from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const DEFAULT_SCREENSHOTS_DIR = artifactDirectory("screenshots");

@@ -1,6 +1,18 @@
 import { arch, platform, release } from "node:os";
 import type { BrowserContext } from "playwright";
 
+// Chromium exposes this constructor before it appears in TypeScript's DOM lib.
+declare const NavigatorUAData:
+	| {
+			prototype: {
+				getHighEntropyValues(
+					hints?: string[],
+				): Promise<Record<string, unknown>>;
+				toJSON(): Record<string, unknown>;
+			};
+	  }
+	| undefined;
+
 /**
  * Platform mapping for consistent fingerprinting.
  * Maps Node.js `process.platform` to the values browsers expose.
@@ -30,8 +42,8 @@ function extractChromeVersion(ua: string): string {
  * Falls back to "major.0.0.0" if the full version can't be parsed.
  */
 function extractChromeFullVersion(ua: string): string {
-	const match = ua.match(/Chrome\/(\d+\.\d+\.\d+\.\d+)/);
-	if (match) return match[1];
+	const fullVersion = ua.match(/Chrome\/(\d+\.\d+\.\d+\.\d+)/)?.[1];
+	if (fullVersion) return fullVersion;
 	const major = extractChromeVersion(ua);
 	return `${major}.0.0.0`;
 }
@@ -93,8 +105,8 @@ async function detectChromeVersion(channel: string): Promise<string | null> {
 				timeout: 5000,
 				stdio: ["ignore", "pipe", "ignore"],
 			}).trim();
-			const match = output.match(/(\d+\.\d+\.\d+\.\d+)/);
-			if (match) return match[1];
+			const version = output.match(/(\d+\.\d+\.\d+\.\d+)/)?.[1];
+			if (version) return version;
 		} catch {
 			// Try next candidate
 		}

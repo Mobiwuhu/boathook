@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Locator, Page } from "playwright";
 
 export type AccessibilityNode = {
 	role: string;
@@ -104,24 +105,26 @@ export function parseAriaSnapshot(snapshot: string): AccessibilityNode[] {
 		if (line.trim() === "") continue;
 
 		// Measure indent (number of leading spaces before the "- ")
-		const indentMatch = line.match(/^(\s*)-\s/);
-		if (!indentMatch) continue;
+		const leadingSpace = line.match(/^(\s*)-\s/)?.[1];
+		if (leadingSpace === undefined) continue;
 
-		const indent = indentMatch[1].length;
+		const indent = leadingSpace.length;
 		const content = line.slice(indent + 2); // Skip "- "
 
 		const node = parseLine(content);
 		if (!node) continue;
 
 		// Find parent based on indent level
-		while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+		let parentEntry = stack.at(-1);
+		while (parentEntry && parentEntry.indent >= indent) {
 			stack.pop();
+			parentEntry = stack.at(-1);
 		}
 
-		if (stack.length === 0) {
+		if (!parentEntry) {
 			root.push(node);
 		} else {
-			const parent = stack[stack.length - 1].node;
+			const parent = parentEntry.node;
 			if (!parent.children) parent.children = [];
 			parent.children.push(node);
 		}
@@ -146,6 +149,7 @@ function parseLine(content: string): AccessibilityNode | null {
 	if (!match) return null;
 
 	const role = match[1];
+	if (!role) return null;
 	let name = match[2] ?? "";
 	const attrStr = match[3];
 	const trailingText = match[4]?.trim() ?? "";
@@ -281,15 +285,23 @@ export function markStale(state = refState()): void {
 	state.stale = true;
 }
 
+export function refLocator(page: Page, resolved: RefEntry) {
+	const locator = page.getByRole(
+		resolved.role as Parameters<Page["getByRole"]>[0],
+		{ name: resolved.name, exact: true },
+	);
+	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
+}
+
 /**
  * Resolve a selector-or-ref string to a Playwright Locator.
  * If the string starts with @, resolve via the ref registry.
  * Otherwise, treat it as a CSS selector via page.locator().
  */
 export function resolveLocator(
-	page: import("playwright").Page,
+	page: Page,
 	selectorOrRef: string,
-): { locator: import("playwright").Locator } | { error: string } {
+): { locator: Locator } | { error: string } {
 	if (!selectorOrRef.startsWith("@")) {
 		return { locator: page.locator(selectorOrRef) };
 	}
@@ -299,24 +311,7 @@ export function resolveLocator(
 		return resolved;
 	}
 
-	const locator =
-		resolved.totalMatches > 1
-			? page
-					.getByRole(
-						resolved.role as Parameters<
-							import("playwright").Page["getByRole"]
-						>[0],
-						{ name: resolved.name, exact: true },
-					)
-					.nth(resolved.nthMatch)
-			: page.getByRole(
-					resolved.role as Parameters<
-						import("playwright").Page["getByRole"]
-					>[0],
-					{ name: resolved.name, exact: true },
-				);
-
-	return { locator };
+	return { locator: refLocator(page, resolved) };
 }
 
 export function clearRefs(state = refState()): void {

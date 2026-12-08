@@ -8,80 +8,6 @@ import {
 	type Request,
 	type Response,
 } from "../ipc/protocol.ts";
-import { CommandTimeout, withTimeout } from "../timeout.ts";
-
-export function notStarted(): CommandFailure {
-	return {
-		ok: false,
-		code: "COMMAND_NOT_STARTED",
-		error: "等待会话空闲超时，命令尚未执行。",
-		exitCode: 3,
-	};
-}
-
-export class CommandScheduler {
-	private queue = Promise.resolve();
-	private active?: Promise<void>;
-
-	constructor(private readonly onSettled: () => void) {}
-
-	get busy(): boolean {
-		return this.active !== undefined;
-	}
-
-	enqueue(run: () => Promise<void>, timeout?: number): Promise<boolean> {
-		const result = Promise.withResolvers<boolean>();
-		const deadline =
-			timeout === undefined ? undefined : performance.now() + timeout;
-		const timer =
-			timeout === undefined
-				? undefined
-				: setTimeout(() => result.resolve(false), timeout);
-		this.queue = this.queue.then(async () => {
-			if (timer) clearTimeout(timer);
-			if (deadline !== undefined && performance.now() >= deadline) {
-				result.resolve(false);
-				return;
-			}
-			try {
-				await run();
-				result.resolve(true);
-			} catch (error) {
-				result.reject(error);
-			}
-			// A client can receive a timeout while the operation still owns the session.
-			await this.active;
-		});
-		return result.promise;
-	}
-
-	async execute(
-		run: (deadline?: number) => Promise<Response>,
-		timeout?: number,
-	): Promise<Response> {
-		const start = (deadline?: number) => {
-			const operation = run(deadline);
-			const release = () => {
-				this.active = undefined;
-				this.onSettled();
-			};
-			this.active = operation.then(release, release);
-			return operation;
-		};
-		if (timeout === undefined) return start();
-		try {
-			return await withTimeout(start, timeout);
-		} catch (error) {
-			if (!(error instanceof CommandTimeout)) throw error;
-			return {
-				ok: false,
-				code: "COMMAND_OUTCOME_UNKNOWN",
-				error: `命令已开始，等待结果超过 ${timeout} 毫秒。请先检查会话状态再决定是否重试。`,
-				exitCode: 3,
-			};
-		}
-	}
-}
 
 type Execute = (request: Request) => Promise<Response>;
 
@@ -122,7 +48,9 @@ export async function dispatchRequest(
 		results.push({ cmd: entry.cmd, ...response });
 		if (
 			!response.ok &&
-			(!request.continueOnError || response.code === "COMMAND_OUTCOME_UNKNOWN")
+			(!request.continueOnError ||
+				response.code === "COMMAND_OUTCOME_UNKNOWN" ||
+				response.code === "COMMAND_NOT_STARTED")
 		)
 			return { ok: true, batch: results, stoppedEarly: true };
 	}

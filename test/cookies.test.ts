@@ -32,7 +32,7 @@ describe("cookies --json", () => {
 		const res = await handleCookies(ctx, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(Array.isArray(parsed)).toBe(true);
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0].name).toBe("sid");
@@ -47,7 +47,7 @@ describe("cookies --json", () => {
 		const res = await handleCookies(ctx, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toEqual([]);
 		}
 	});
@@ -77,7 +77,7 @@ describe("cookies --json", () => {
 		});
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0].name).toBe("sid");
 		}

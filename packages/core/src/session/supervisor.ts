@@ -1,20 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { copyProfile } from "../browser/profile.ts";
 import {
+	type ConfigInput,
 	changePluginState,
 	configSummary,
 	resolveConfig,
 	type SessionConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
-import { ensurePrivateDirectory } from "../files.ts";
+import { socketListening } from "../ipc/client.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
-import { compiledExecutable } from "../runtime.ts";
-import { withTimeout } from "../timeout.ts";
+import { withPluginCatalogLock } from "../plugins/catalog.ts";
+import { collectUnusedPluginPackages } from "../plugins/retention.ts";
+import { compiledExecutable } from "../runtime/executables.ts";
+import { withTimeout } from "../runtime/timeout.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
 import { requireLogin } from "./login-check.ts";
 import { type NavigationPlan, planNavigation } from "./navigation.ts";
@@ -24,8 +28,17 @@ import {
 	type SessionPaths,
 	sessionPaths,
 } from "./paths.ts";
-import { checkStalePid, DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
-import { requireSession, running, sessionRequest } from "./request.ts";
+import {
+	type PendingPluginReferences,
+	withPendingPluginReferences,
+} from "./plugin-references.ts";
+import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
+import {
+	profileInUse,
+	requireSession,
+	running,
+	sessionRequest,
+} from "./request.ts";
 import type { StartupResult } from "./startup.ts";
 import {
 	listSessionRecords,
@@ -44,8 +57,8 @@ const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
 
 export type StartOptions = Partial<
-	Omit<SessionRecord, "name" | "templateVersion">
-> & { pluginIds?: string[] };
+	Omit<SessionRecord, "name" | "templateVersion" | "config">
+> & { pluginIds?: string[]; config?: ConfigInput };
 
 async function withSessionLock<T>(
 	paths: SessionPaths,
@@ -63,17 +76,37 @@ async function withSessionLock<T>(
 	);
 }
 
-async function inspect(paths: SessionPaths, record: SessionRecord) {
-	const active = await running(paths);
+function withSessionPluginReferences<T>(
+	paths: SessionPaths,
+	run: (references: PendingPluginReferences) => Promise<T>,
+	waitMs?: number,
+): Promise<T> {
+	return withSessionLock(
+		paths,
+		() => withPendingPluginReferences(paths, run),
+		waitMs,
+	);
+}
+
+async function inspect(
+	paths: SessionPaths,
+	record: SessionRecord,
+	allowUnknown = false,
+) {
+	const active = await running(paths).catch((error: unknown) => {
+		if (allowUnknown && isCommandError(error) && error.code === "SESSION_BUSY")
+			return undefined;
+		throw error;
+	});
 	const { config, ...session } = record;
 	const snapshot = readTabSnapshot(paths.statePath);
 	return {
 		...session,
 		activeUrl: snapshot?.tabs[snapshot.activeTabIndex]?.url,
 		config: { path: paths.sessionPath, ...configSummary(config) },
-		state: active ? ("running" as const) : ("stopped" as const),
+		state: active === undefined ? "unknown" : active ? "running" : "stopped",
 		pid: active?.pid,
-	};
+	} as const;
 }
 
 async function inspectStarted(paths: SessionPaths, record: SessionRecord) {
@@ -85,7 +118,7 @@ async function inspectStarted(paths: SessionPaths, record: SessionRecord) {
 export async function listSessions(onlyRunning: boolean) {
 	const records = await listSessionRecords();
 	const sessions = await Promise.all(
-		records.map((record) => inspect(sessionPaths(record.name), record)),
+		records.map((record) => inspect(sessionPaths(record.name), record, true)),
 	);
 	return onlyRunning
 		? sessions.filter(({ state }) => state === "running")
@@ -100,13 +133,14 @@ export async function sessionStatus(name: string) {
 async function launch(
 	paths: SessionPaths,
 	record: SessionRecord,
+	references: PendingPluginReferences,
 	navigation: () => NavigationPlan | Promise<NavigationPlan>,
 ): Promise<void> {
 	const id = randomUUID();
 	const args = compiledExecutable ? [] : [Bun.main];
 	const log = openSync(paths.logPath, "a", 0o600);
 	const prepared = Promise.withResolvers<StartupResult>();
-	let failure: Extract<StartupResult, { ok: false }> | undefined;
+	const ready = Promise.withResolvers<StartupResult>();
 	let child: Bun.Subprocess;
 	try {
 		child = Bun.spawn([process.execPath, ...args, "--boathook-daemon"], {
@@ -116,55 +150,38 @@ async function launch(
 			stderr: log,
 			env: { ...process.env, BOATHOOK_ARTIFACT_DIR: paths.artifactsPath },
 			ipc(message: StartupResult) {
-				if (!message.ok) failure = message;
-				prepared.resolve(message);
+				if (!message.ok || message.phase === "prepared")
+					prepared.resolve(message);
+				if (!message.ok || message.phase === "ready") ready.resolve(message);
 			},
 		});
 		child.unref();
 	} finally {
 		closeSync(log);
 	}
-	const failed = () =>
-		failure
-			? new CommandError(failure.code, failure.error, failure.exitCode)
-			: new CommandError(
-					"START_FAILED",
-					`会话 ${record.name} 启动失败。请查看 ${paths.logPath}。`,
-					1,
-				);
-	try {
-		const ready = await withTimeout(
-			() =>
-				Promise.race([
-					prepared.promise,
-					child.exited.then(() => {
-						throw failed();
-					}),
-				]),
-			daemonPrepareTimeoutMs,
-		).catch(() => {
-			throw failed();
-		});
-		if (!ready.ok)
-			throw new CommandError(ready.code, ready.error, ready.exitCode);
-		const plan = await navigation();
-		if (checkStalePid(paths))
+	const exited = child.exited.then(() => undefined);
+	async function waitFor(message: Promise<StartupResult>, timeout: number) {
+		const result = await withTimeout(
+			() => Promise.race([message, exited]),
+			timeout,
+		).catch(() => undefined);
+		if (!result)
 			throw new CommandError(
-				"SESSION_BUSY",
-				"此会话的浏览器正在启动或关闭，请稍后重试。",
-				3,
+				"START_FAILED",
+				`会话 ${record.name} 启动失败。请查看 ${paths.logPath}。`,
+				1,
 			);
+		if (!result.ok)
+			throw new CommandError(result.code, result.error, result.exitCode);
+	}
+	try {
+		await references.trackLaunch({ id, pid: child.pid });
+		await waitFor(prepared.promise, daemonPrepareTimeoutMs);
+		const plan = await navigation();
+		await clearAbandonedSocket(paths.socketPath);
 		child.send(plan);
-		const deadline = Date.now() + browserStartTimeoutMs;
-		while (Date.now() < deadline && child.exitCode === null) {
-			const active = await running(paths);
-			if (active?.pid === child.pid && active.id === id) {
-				child.disconnect();
-				return;
-			}
-			await Bun.sleep(75);
-		}
-		throw failed();
+		await waitFor(ready.promise, browserStartTimeoutMs);
+		child.disconnect();
 	} catch (error) {
 		if (child.exitCode === null) {
 			child.kill("SIGTERM");
@@ -174,6 +191,21 @@ async function launch(
 		}
 		throw error;
 	}
+}
+
+// Only the supervisor holding the session lock may unlink an abandoned socket.
+async function clearAbandonedSocket(path: string): Promise<void> {
+	const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "ENOENT") throw error;
+	});
+	if (!entry) return;
+	if (!entry.isSocket() || (await socketListening(path)))
+		throw new CommandError(
+			"SESSION_BUSY",
+			"会话 socket 仍被占用，请稍后重试。",
+			3,
+		);
+	await rm(path, { force: true });
 }
 
 async function stopRunning(
@@ -199,20 +231,21 @@ async function stopRunning(
 
 async function waitForBrowserShutdown(paths: SessionPaths): Promise<void> {
 	const deadline = Date.now() + 10_000;
-	const lifecycle = { ...paths, idleTimeoutMs: 0 };
-	while (checkStalePid(lifecycle) && Date.now() < deadline) await Bun.sleep(50);
-	if (checkStalePid(lifecycle)) {
-		throw new CommandError(
-			"SESSION_BUSY",
-			"浏览器仍在关闭，请稍后查看 status。",
-			3,
-		);
+	while (await profileInUse(paths)) {
+		if (Date.now() >= deadline)
+			throw new CommandError(
+				"SESSION_BUSY",
+				"浏览器仍在关闭，请稍后查看 status。",
+				3,
+			);
+		await Bun.sleep(50);
 	}
 }
 
 async function restartSession(
 	paths: SessionPaths,
 	record: SessionRecord,
+	references: PendingPluginReferences,
 	navigate: () => NavigationPlan,
 	refreshConfig?: (saved: SessionConfig) => Promise<SessionConfig>,
 ): Promise<void> {
@@ -242,14 +275,21 @@ async function restartSession(
 	}
 
 	try {
-		await launch(paths, record, stopAndPlan).catch((error: unknown) => {
-			if (error !== retry) throw error;
-			return launch(paths, record, navigate);
-		});
+		await launch(paths, record, references, stopAndPlan).catch(
+			(error: unknown) => {
+				if (error !== retry) throw error;
+				return launch(paths, record, references, navigate);
+			},
+		);
 	} catch (error) {
 		if (!previous) throw error;
 		const { record: saved, navigation } = previous;
-		const recoveryMessage = await launch(paths, saved, () => navigation).then(
+		const recoveryMessage = await launch(
+			paths,
+			saved,
+			references,
+			() => navigation,
+		).then(
 			() => "已用原配置恢复会话。",
 			() => `恢复原会话失败。请查看 ${paths.logPath}。`,
 		);
@@ -263,14 +303,24 @@ async function restartSession(
 	}
 }
 
-export function startSession(
+export async function startSession(
 	name: string,
 	options: StartOptions,
 	restart = false,
 ) {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, startLocked, startLockWaitMs);
-	async function startLocked() {
+	try {
+		return await withSessionPluginReferences(
+			paths,
+			startLocked,
+			startLockWaitMs,
+		);
+	} finally {
+		if (options.config || options.pluginIds?.length)
+			await collectUnusedPluginPackages();
+	}
+
+	async function startLocked(references: PendingPluginReferences) {
 		const previous = restart
 			? await requireSession(paths, name)
 			: await readSession(paths.sessionPath);
@@ -285,16 +335,20 @@ export function startSession(
 			);
 		}
 		const selectPlugins = async (config: SessionConfig) => {
-			let selected = config;
-			for (const id of options.pluginIds ?? []) {
-				selected = await changePluginState(selected, id, true);
-			}
-			return selected;
+			if (!options.pluginIds?.length) return config;
+			return references.resolve(async () => {
+				let selected = config;
+				for (const id of options.pluginIds ?? []) {
+					selected = await changePluginState(selected, id, true);
+				}
+				return selected;
+			}, config);
 		};
+		const input = options.config;
 		const config = await selectPlugins(
-			options.config ??
-				previous?.config ??
-				(await resolveConfig({ plugins: [] })),
+			input
+				? await references.resolve(() => resolveConfig(input), previous?.config)
+				: (previous?.config ?? (await resolveConfig({ plugins: [] }))),
 		);
 		const record: SessionRecord = {
 			name,
@@ -349,12 +403,13 @@ export function startSession(
 			await restartSession(
 				paths,
 				record,
+				references,
 				navigate,
 				options.config === undefined ? selectPlugins : undefined,
 			);
 		else {
 			try {
-				await launch(paths, record, navigate);
+				await launch(paths, record, references, navigate);
 			} catch (error) {
 				if (newProfile && !(await readSession(paths.sessionPath))) {
 					await rm(paths.profilePath, { recursive: true, force: true });
@@ -373,12 +428,14 @@ export function setSessionPluginEnabled(
 	enabled: boolean,
 ) {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, async () => {
+	return withSessionPluginReferences(paths, async (references) => {
 		const active = await running(paths);
 		if (!active) await waitForBrowserShutdown(paths);
 		const previous = await requireSession(paths, name);
 		const update = (config: SessionConfig) =>
-			changePluginState(config, id, enabled);
+			enabled
+				? references.resolve(() => changePluginState(config, id, true), config)
+				: changePluginState(config, id, false);
 		const config = await update(previous.config);
 		const changed = config !== previous.config;
 		if (changed) {
@@ -387,6 +444,7 @@ export function setSessionPluginEnabled(
 				await restartSession(
 					paths,
 					record,
+					references,
 					() => planNavigation(paths.statePath, record.url, false),
 					update,
 				);
@@ -402,7 +460,7 @@ export function setSessionPluginEnabled(
 			state: active ? ("running" as const) : ("stopped" as const),
 			restarted: Boolean(active && changed),
 		};
-	});
+	}).finally(() => enabled && collectUnusedPluginPackages());
 }
 
 export async function stopSession(name: string) {
@@ -423,25 +481,26 @@ export async function withStoppedSession<T>(
 
 export async function withProfileProbe<T>(
 	profile: string,
-	config: SessionConfig,
+	loadConfig: () => Promise<SessionConfig>,
 	url: string,
 	probe: (session: string) => Promise<T>,
 ): Promise<T> {
-	const record: SessionRecord = {
-		name: `verify-${crypto.randomUUID()}`,
-		url,
-		headed: false,
-		idleTimeout: 0,
-		config,
-	};
-	const paths = sessionPaths(record.name);
+	const name = `verify-${crypto.randomUUID()}`;
+	const paths = sessionPaths(name);
 	let stopped = false;
 	try {
-		return await withSessionLock(paths, async () => {
+		return await withSessionPluginReferences(paths, async (references) => {
+			const record: SessionRecord = {
+				name,
+				url,
+				headed: false,
+				idleTimeout: 0,
+				config: await references.resolve(loadConfig),
+			};
 			try {
 				prepareSessionDirectories(paths);
 				await copyProfile(profile, paths.profilePath);
-				await launch(paths, record, () =>
+				await launch(paths, record, references, () =>
 					planNavigation(paths.statePath, url, true),
 				);
 				return await probe(record.name);
@@ -453,12 +512,13 @@ export async function withProfileProbe<T>(
 		});
 	} finally {
 		if (stopped) await rm(paths.run, { recursive: true, force: true });
+		await collectUnusedPluginPackages();
 	}
 }
 
 async function requireStoppedSession(paths: SessionPaths, name: string) {
 	const record = await requireSession(paths, name);
-	if (checkStalePid(paths)) {
+	if (await profileInUse(paths)) {
 		throw new CommandError(
 			"SESSION_BUSY",
 			`会话 ${name} 正在运行或关闭，请先执行 stop。`,
@@ -498,24 +558,28 @@ export function renameSession(name: string, newName: string) {
 				"SESSION_EXISTS",
 				`会话名 ${newName} 已被占用，请使用其他名字。`,
 			);
-			if (paths.dir === target.dir || checkStalePid(target)) throw conflict;
+			if (paths.dir === target.dir || (await profileInUse(target)))
+				throw conflict;
 			const next = { ...record, name: newName };
-			await renameRecordDirectory(
-				paths.dir,
-				target.dir,
-				target.sessionPath,
-				next,
-				conflict,
+			await withPluginCatalogLock(() =>
+				renameRecordDirectory(
+					paths.dir,
+					target.dir,
+					target.sessionPath,
+					next,
+					conflict,
+				),
 			);
 			return inspect(target, next);
 		},
 	);
 }
 
-export function removeSession(name: string): Promise<void> {
-	return updateStoppedSession(name, (paths) =>
+export async function removeSession(name: string): Promise<void> {
+	await updateStoppedSession(name, (paths) =>
 		rm(paths.dir, { recursive: true }),
 	);
+	await collectUnusedPluginPackages();
 }
 
 export function reseedSession(name: string, templateName: string) {
