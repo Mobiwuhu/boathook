@@ -64,11 +64,17 @@ const signInHtml = `<!doctype html>
 	<label>Password <input name="password" type="password" autocomplete="new-password"></label>
 	<button style="display:block;margin-top:150px">Sign in</button>
 </form>`;
+let delayFirstNavigation = true;
 const fixture = Bun.serve({
 	hostname: "127.0.0.1",
 	port: 0,
+	idleTimeout: 30,
 	async fetch(request) {
 		const { pathname } = new URL(request.url);
+		if (pathname === "/" && delayFirstNavigation) {
+			delayFirstNavigation = false;
+			await Bun.sleep(17_000);
+		}
 		const headers = { "Content-Type": "text/html;charset=utf-8" };
 		if (pathname === "/signin") return new Response(signInHtml, { headers });
 		if (pathname === "/signed-in" && request.method === "POST") {
@@ -190,6 +196,7 @@ async function checkSessions(url: string) {
 	assert.equal(first.state, "running");
 	assert.equal(first.idleTimeout, defaultIdleSeconds);
 	assert.equal(first.pid, JSON.parse(two).data.pid);
+	console.log("PASS: concurrent starts share one daemon after slow navigation");
 	assert.equal(
 		await run("--session", "qa", "eval", "document.body.dataset.display"),
 		"block",

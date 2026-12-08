@@ -1,15 +1,22 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import { lock } from "proper-lockfile";
 
+const lockRetryIntervalMs = 250;
+
 export async function withPathLock<T>(
 	lockPath: string,
 	run: () => Promise<T>,
+	waitMs = 15_000,
 ): Promise<T> {
 	// The lock path stays stable even if the protected directory moves.
 	const release = await lock(lockPath, {
 		realpath: false,
 		lockfilePath: lockPath,
-		retries: { retries: 60, minTimeout: 100, maxTimeout: 250 },
+		retries: {
+			retries: Math.ceil(waitMs / lockRetryIntervalMs),
+			minTimeout: lockRetryIntervalMs,
+			maxTimeout: lockRetryIntervalMs,
+		},
 	}).catch((error: unknown) => {
 		if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
 			throw new CommandError(

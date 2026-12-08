@@ -37,15 +37,30 @@ import {
 import { readTabSnapshot } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 
+const daemonPrepareTimeoutMs = 30_000;
+const browserStartTimeoutMs = 45_000;
+const startupCleanupTimeoutMs = 5_000;
+const startLockWaitMs =
+	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
+
 export type StartOptions = Partial<
 	Omit<SessionRecord, "name" | "templateVersion">
 > & { pluginIds?: string[] };
 
-async function withSessionLock<T>(paths: SessionPaths, run: () => Promise<T>) {
-	return withPathLock(prepareSessionLock(paths), () => {
+async function withSessionLock<T>(
+	paths: SessionPaths,
+	run: () => Promise<T>,
+	waitMs?: number,
+) {
+	function runWithPrivateDirectory() {
 		if (existsSync(paths.dir)) ensurePrivateDirectory(paths.dir);
 		return run();
-	});
+	}
+	return withPathLock(
+		prepareSessionLock(paths),
+		runWithPrivateDirectory,
+		waitMs,
+	);
 }
 
 async function inspect(paths: SessionPaths, record: SessionRecord) {
@@ -126,7 +141,7 @@ async function launch(
 						throw failed();
 					}),
 				]),
-			30_000,
+			daemonPrepareTimeoutMs,
 		).catch(() => {
 			throw failed();
 		});
@@ -140,7 +155,7 @@ async function launch(
 				3,
 			);
 		child.send(plan);
-		const deadline = Date.now() + 45_000;
+		const deadline = Date.now() + browserStartTimeoutMs;
 		while (Date.now() < deadline && child.exitCode === null) {
 			const active = await running(paths);
 			if (active?.pid === child.pid && active.id === id) {
@@ -153,7 +168,9 @@ async function launch(
 	} catch (error) {
 		if (child.exitCode === null) {
 			child.kill("SIGTERM");
-			await withTimeout(() => child.exited, 5_000).catch(() => {});
+			await withTimeout(() => child.exited, startupCleanupTimeoutMs).catch(
+				() => {},
+			);
 		}
 		throw error;
 	}
@@ -252,7 +269,8 @@ export function startSession(
 	restart = false,
 ) {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, async () => {
+	return withSessionLock(paths, startLocked, startLockWaitMs);
+	async function startLocked() {
 		const previous = restart
 			? await requireSession(paths, name)
 			: await readSession(paths.sessionPath);
@@ -346,7 +364,7 @@ export function startSession(
 			}
 		}
 		return inspectStarted(paths, record);
-	});
+	}
 }
 
 export function setSessionPluginEnabled(
