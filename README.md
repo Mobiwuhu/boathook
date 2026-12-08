@@ -34,6 +34,8 @@ boathook start qa
 
 New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop` save the profile and tab URLs. Start the same name to restore them. The default state directory is `~/.boathook`. Set `BOATHOOK_STATE_DIR` for isolated runs and `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions. [Session lifecycle](docs/sessions-and-tabs.md)
 
+Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
+
 Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result. [Command guide](docs/commands.md)
 
 ## Upgrade an installation
@@ -50,6 +52,8 @@ Use `boathook upgrade --repo OWNER/REPO` to specify the source repository, or `b
 ## Templates and scripts
 
 Create a login session with `boathook --json template login work --url URL`, finish the sign-in flow in the returned `loginSession`, then use `boathook template save work --from-session LOGIN_SESSION`. An exported Chrome user data directory can also be imported with `boathook template save work --from ./chrome-user-data`. Pass `--url` when the imported template should open a particular page.
+
+Use `boathook template rename OLD NEW` to rename an existing login template. [Template management](docs/authentication.md#rename-a-login-template)
 
 ```bash
 boathook start regression --template work

@@ -34,6 +34,8 @@ boathook start qa
 
 新会话默认空闲 24 小时后关闭。空闲关闭和 `stop` 都会保存浏览器资料和标签页地址，用同一个名字启动即可恢复。默认状态目录为 `~/.boathook`。可以设置 `BOATHOOK_STATE_DIR` 隔离运行数据，用 `BOATHOOK_CHROME_EXECUTABLE` 为新会话选定 Chrome。[会话生命周期](docs/sessions-and-tabs.md)
 
+用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
+
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。[命令指南](docs/commands.md)
 
 ## 升级已安装的版本
@@ -50,6 +52,8 @@ Linux x86-64 发行包会记录来源 GitHub 仓库。升级命令检查最新�
 ## 登录模板与脚本
 
 用 `boathook --json template login work --url URL` 创建登录会话，在回执中的 `loginSession` 完成登录，再用 `boathook template save work --from-session LOGIN_SESSION` 保存模板。已有导出的 Chrome 用户数据目录时，可以用 `boathook template save work --from ./chrome-user-data` 导入。加上 `--url` 可以指定从该模板启动会话时打开的页面。
+
+用 `boathook template rename OLD NEW` 为已保存的登录模板改名。[模板管理](docs/authentication.md#rename-a-login-template)
 
 ```bash
 boathook start regression --template work

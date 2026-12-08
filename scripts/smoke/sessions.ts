@@ -15,11 +15,12 @@ import {
 	utimes,
 	writeFile,
 } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dir, "../..");
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
+const renamedTemplate = "renamed-template";
 const scratch = await mkdtemp(
 	join(process.env.BOATHOOK_SMOKE_TMP ?? "/tmp", "bc-"),
 );
@@ -138,7 +139,9 @@ async function checkOfflineQueries(): Promise<void> {
 		"batch",
 		"plugin install",
 		"restart",
+		"session rename",
 		"stop",
+		"template rename",
 	]) {
 		assert(
 			discovered.commands.some(
@@ -790,9 +793,149 @@ async function checkTemplate(url: string) {
 		await run("--session", "derived", "url"),
 		new URL("/chosen", url).href,
 	);
-	await run("stop", "derived");
-	await run("session", "rm", "derived", "--yes");
-	assert.equal((await command(["status", "derived"])).code, 2);
+	await checkRenames(url, login.loginSession, saved.version);
+}
+
+async function checkRenames(
+	url: string,
+	loginSession: string,
+	oldVersion: string,
+) {
+	const from = "derived";
+	const to = "renamed-session";
+	sessions.add(to);
+	const scoped = ["--session", from];
+	const newScope = ["--session", to];
+	const tabUrl = new URL("/second", url).href;
+	await run(...scoped, "tab", "new", tabUrl);
+	const originalTabs = JSON.parse(
+		await run("--json", ...scoped, "tab", "list"),
+	).data;
+	assert.equal(originalTabs.length, 2);
+	const screenshot = await run(...scoped, "screenshot");
+	const image = await readFile(screenshot);
+	const busy = await command(["--json", "session", "rename", from, to]);
+	assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
+	assert.equal(await run(...scoped, "url"), tabUrl);
+	const stopped = JSON.parse(await run("--json", "stop", from)).data;
+	const conflict = await command([
+		"--json",
+		"session",
+		"rename",
+		from,
+		loginSession,
+	]);
+	assert.equal(JSON.parse(conflict.out).error.code, "SESSION_EXISTS");
+	const renameArgs = ["--json", "session", "rename", from, to];
+	const results = await Promise.all([command(renameArgs), command(renameArgs)]);
+	assert.deepEqual(results.map(({ code }) => code).sort(), [0, 2]);
+	const successful = results.find(({ code }) => code === 0);
+	assert(successful);
+	const renamed = JSON.parse(successful.out);
+	assert.equal(renamed.session, to);
+	assert.equal(renamed.data.state, "stopped");
+	assert.equal(renamed.data.activeUrl, tabUrl);
+	assert.equal(renamed.data.config.revision, stopped.config.revision);
+	assert.equal(renamed.data.templateVersion, oldVersion);
+	assert.equal((await command(["status", from])).code, 2);
+	assert.deepEqual(
+		await readFile(
+			join(
+				state,
+				"sessions",
+				storageId(to),
+				"artifacts",
+				"screenshots",
+				basename(screenshot),
+			),
+		),
+		image,
+	);
+	await run("start", to);
+	assert.equal(await run(...newScope, "url"), tabUrl);
+	assert.equal(await run(...newScope, "title"), "Smoke restored");
+	assert.match(
+		await run(...newScope, "eval", "document.cookie"),
+		/boathook_import=fixture/,
+	);
+	const tabs = JSON.parse(await run("--json", ...newScope, "tab", "list")).data;
+	assert.deepEqual(tabs, originalTabs);
+
+	const current = JSON.parse(
+		await run(
+			"--json",
+			"template",
+			"save",
+			"saved",
+			"--replace",
+			"--from-session",
+			loginSession,
+		),
+	).data;
+	assert.notEqual(current.version, oldVersion);
+	const pending = JSON.parse(
+		await run(
+			"--json",
+			"template",
+			"login",
+			"saved",
+			"--replace",
+			"--url",
+			url,
+		),
+	).data;
+	sessions.add(pending.loginSession);
+	const beforeCancel = await command([
+		"--json",
+		"template",
+		"rename",
+		"saved",
+		renamedTemplate,
+	]);
+	assert.equal(JSON.parse(beforeCancel.out).error.code, "LOGIN_IN_PROGRESS");
+	await run("stop", pending.loginSession);
+	const pendingSession = await command([
+		"--json",
+		"session",
+		"rename",
+		pending.loginSession,
+		"renamed-login",
+	]);
+	assert.equal(JSON.parse(pendingSession.out).error.code, "LOGIN_IN_PROGRESS");
+	await run("template", "cancel", "saved");
+	const template = JSON.parse(
+		await run("--json", "template", "rename", "saved", renamedTemplate),
+	).data;
+	assert.deepEqual(template, { ...current, name: renamedTemplate });
+	assert.equal((await command(["template", "status", "saved"])).code, 2);
+	assert.deepEqual(JSON.parse(await run("--json", "template", "ls")).data, [
+		template,
+	]);
+	const versions = await readdir(
+		join(state, "templates", storageId(renamedTemplate), "versions"),
+	);
+	assert.deepEqual(versions.sort(), [oldVersion, current.version].sort());
+	// Existing sessions keep their cloned profile and their original template provenance.
+	await run("stop", to);
+	await run("start", to);
+	assert.equal(await run(...newScope, "title"), "Smoke restored");
+	await run("stop", to);
+	await run("session", "rm", to, "--yes");
+	assert.equal((await command(["status", to])).code, 2);
+	sessions.add("renamed-template-derived");
+	await run("start", "renamed-template-derived", "--template", renamedTemplate);
+	assert.match(
+		await run(
+			"--session",
+			"renamed-template-derived",
+			"eval",
+			"document.cookie",
+		),
+		/boathook_import=fixture/,
+	);
+	console.log(
+		"PASS: renamed sessions restore profiles and tabs, and renamed templates preserve versions",
+	);
 }
 
 function loginConfig(expected = "yes") {
@@ -885,9 +1028,9 @@ async function checkImportedTemplate(url: string) {
 		);
 	}
 	const { data: saved } = JSON.parse(
-		await run("--json", "template", "status", "saved"),
+		await run("--json", "template", "status", renamedTemplate),
 	);
-	const seed = profilePath("saved", saved.version);
+	const seed = profilePath(renamedTemplate, saved.version);
 	const directory = "chrome profile copy";
 	const source = join(scratch, directory);
 	const named = "Profile 2";
@@ -926,6 +1069,18 @@ async function checkImportedTemplate(url: string) {
 	);
 	assert.equal(imported.state, "ready");
 	assert.equal(imported.url, url);
+	const conflict = await command([
+		"--json",
+		"template",
+		"rename",
+		renamedTemplate,
+		"imported",
+	]);
+	assert.equal(JSON.parse(conflict.out).error.code, "TEMPLATE_EXISTS");
+	assert.deepEqual(
+		JSON.parse(await run("--json", "template", "status", renamedTemplate)).data,
+		saved,
+	);
 	const snapshot = profilePath("imported", imported.version);
 	assert.deepEqual((await readdir(snapshot)).sort(), [
 		"Default",

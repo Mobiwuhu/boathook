@@ -6,6 +6,15 @@ A named session keeps its Chrome profile. Sign in once, stop the session, and re
 
 Run `boathook template login staging --url URL`. The command returns a temporary session name. Use `boathook --session NAME snapshot -i` and the page commands to complete sign-in in that session. Save the profile with `boathook template save staging --from-session NAME`. You can then run `boathook start qa-a --template staging` and `boathook start qa-b --template staging` to use it in separate sessions. [Command guide](commands.md)
 
+## Rename a login template
+
+```bash
+boathook template rename staging staging-team
+boathook start qa-c --template staging-team
+```
+
+Choose an unused name and save or cancel any pending login for the template first. The rename preserves the saved profile and template versions. Start existing sessions by their session names to reuse their own profiles. Use the new template name when creating another session.
+
 ## Log in using a configured environment
 
 The `environments` section declares login targets for the `login` command, flows, and multi-role tests. Use variable names for the credentials and supply their values in the environment you use to start the daemon.
