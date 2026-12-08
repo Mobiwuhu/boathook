@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BoathookPlugin, CommandContext } from "@boathook/plugin-sdk";
-import type { BrowserContext } from "playwright";
+import {
+	type BoathookPlugin,
+	type NetworkRules,
+	PLUGIN_API_VERSION,
+} from "@boathook/plugin-sdk";
+import type { BrowserContext, Page } from "playwright";
 import { BUILTIN_COMMANDS } from "../packages/core/src/commands/catalog.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { parseRequest } from "../packages/core/src/ipc/protocol.ts";
@@ -18,39 +22,65 @@ import {
 } from "../packages/core/src/plugins/loader.ts";
 import { createSessionPlugins } from "../packages/core/src/plugins/registry.ts";
 
+async function invokeSessionPlugin(
+	host: Awaited<ReturnType<typeof createSessionPlugins>>,
+	context: BrowserContext,
+	name: string,
+	args: string[] = [],
+) {
+	const sessionCommand = host.sessionCommands.get(name);
+	if (sessionCommand) return sessionCommand(args, context);
+	const registered = host.registry.commands.get(name);
+	const command = registered?.command;
+	if (command?.scope !== "session" || !command.handler)
+		throw new Error(`Missing test command ${name}`);
+	const plugin = host.pluginContext(registered.plugin);
+	if (!plugin) throw new Error(`Missing test plugin ${registered.plugin}`);
+	return command.handler({
+		args,
+		context,
+		request: {},
+		config: null,
+		...plugin,
+	});
+}
+
 describe("saving plugin options", () => {
 	test.each([
-		false,
-		true,
-	])("handles a failed write with rollback failure %s", async (undoFails) => {
+		"saved",
+		"undone",
+		"rollback-failed",
+	] as const)("keeps raw settings separate from runtime options when %s", async (outcome) => {
 		const root = mkdtempSync(join(tmpdir(), "boathook-config-rollback-"));
 		try {
 			const entry = join(root, "fixture.js");
 			writeFileSync(
 				entry,
 				`
+				import { z } from ${JSON.stringify(import.meta.resolve("incur"))};
 				let value;
-				export default { name: "fixture", apiVersion: 1, version: "0.0.1",
+				export default { name: "fixture", apiVersion: ${PLUGIN_API_VERSION}, version: "0.0.1",
+					optionsSchema: z.strictObject({ value: z.string().transform(Number) }),
 					hooks: {
-						async init(_, { options }) { value = options.value; },
-						async updateOptions(_, options) {
+						async init({ options }) { value = options.value; },
+						async updateOptions({ options }) {
 							const previous = value;
 							value = options.value;
 							return async () => {
-								if (${undoFails}) throw Error("cannot restore");
+								if (${outcome === "rollback-failed"}) throw Error("cannot restore");
 								value = previous;
 							};
 						},
 					},
 					commands: [
-						{ name: "set", summary: "Set", usage: "set VALUE",
-							async configure([value], options) {
-								options.value = value;
-								return { options, data: value };
+						{ name: "append", summary: "Append digits", scope: "session",
+							async configure([digits], storedOptions) {
+								storedOptions.value = storedOptions.value.concat(digits);
+								return { options: storedOptions, data: storedOptions.value };
 							},
 						},
-						{ name: "read", summary: "Read", usage: "read",
-							async handler() { return { ok: true, data: value }; },
+						{ name: "read", summary: "Read", scope: "session",
+							async handler() { return { ok: true, data: JSON.stringify(value) }; },
 						},
 					],
 				};`,
@@ -58,36 +88,37 @@ describe("saving plugin options", () => {
 			const config = await resolveConfig(
 				{
 					plugins: [
-						{ id: "fixture", entry, enabled: true, options: { value: "old" } },
+						{ id: "fixture", entry, enabled: true, options: { value: "007" } },
 					],
 				},
 				root,
 			);
-			const host = await createSessionPlugins(config, {}, async () => {
-				throw Error("cannot write session");
+			const host = await createSessionPlugins(config, {}, async (next) => {
+				expect(next.plugins[0]?.options).toEqual({ value: "00705" });
+				if (outcome !== "saved") throw Error("cannot write session");
 			});
 			await host.initialize();
-			async function invoke(name: string, args: string[] = []) {
-				const sessionCommand = host.sessionCommands.get(name);
-				if (sessionCommand) return sessionCommand(args, {} as BrowserContext);
-				const handler = host.registry.commands.get(name)?.command.handler;
-				if (!handler) throw new Error(`Missing test command ${name}`);
-				return handler({ args, context: {} } as CommandContext);
-			}
-			const result = await invoke("fixture:set", ["new"]);
-			expect(result).toMatchObject(
-				undoFails
-					? { ok: false, code: "CONFIG_ROLLBACK_FAILED" }
-					: { ok: false, error: "cannot write session" },
+			const context = {} as BrowserContext;
+			const invoke = (name: string, args?: string[]) =>
+				invokeSessionPlugin(host, context, name, args);
+			const expected = {
+				saved: { ok: true, data: '"00705"' },
+				undone: { ok: false, error: "cannot write session" },
+				"rollback-failed": { ok: false, code: "CONFIG_ROLLBACK_FAILED" },
+			};
+			expect(await invoke("fixture:append", ["05"])).toMatchObject(
+				expected[outcome],
 			);
-			expect(host.pluginContext("fixture")?.options).toEqual({ value: "old" });
-			expect(config.plugins[0]?.options).toEqual({ value: "old" });
-			expect(await invoke("fixture:read")).toMatchObject({
-				ok: true,
-				data: undoFails ? "new" : "old",
+			expect(host.pluginContext("fixture")?.options).toEqual({
+				value: outcome === "saved" ? 705 : 7,
 			});
-			if (undoFails)
-				expect(await invoke("fixture:set", ["retry"])).toMatchObject({
+			expect(config.plugins[0]?.options).toEqual({ value: "007" });
+			expect(await invoke("fixture:read")).toEqual({
+				ok: true,
+				data: outcome === "undone" ? "7" : "705",
+			});
+			if (outcome === "rollback-failed")
+				expect(await invoke("fixture:append", ["06"])).toMatchObject({
 					ok: false,
 					code: "RESTART_REQUIRED",
 				});
@@ -97,18 +128,90 @@ describe("saving plugin options", () => {
 	});
 });
 
+describe("headers capabilities", () => {
+	test.each([
+		false,
+		true,
+	])("can query and prepare tabs without observation (networkRules=%s)", async (networkRules) => {
+		const entry = join(import.meta.dir, "../packages/headers/src/index.ts");
+		const config = await resolveConfig(
+			{ plugins: [{ id: "headers", entry }] },
+			import.meta.dir,
+		);
+		const persist = mock(async () => {});
+		const host = await createSessionPlugins(config, {}, persist);
+		const context = {} as BrowserContext;
+		const replace = mock<NetworkRules["replace"]>(async () => {});
+		await host.prepareContext(context, {
+			networkRules: networkRules
+				? { forPlugin: () => ({ replace }) }
+				: undefined,
+		});
+		await host.preparePage({} as Page);
+		const invoke = (name: string, args?: string[]) =>
+			invokeSessionPlugin(host, context, `headers:${name}`, args);
+		const list = await invoke("list");
+		expect(list.ok && JSON.parse(list.data)).toEqual({
+			scope: "all",
+			names: [],
+			version: 1,
+			capabilities: { networkRules, networkObservation: false },
+		});
+		expect(await invoke("verify")).toMatchObject({
+			ok: false,
+			code: "NETWORK_OBSERVATION_UNAVAILABLE",
+		});
+		const updated = await invoke("replace", ["--header", "x-qa-route=fixture"]);
+		if (networkRules) {
+			expect(updated.ok).toBe(true);
+			expect(replace).toHaveBeenCalledTimes(2);
+			expect(persist).toHaveBeenCalledTimes(1);
+		} else {
+			expect(updated).toMatchObject({
+				ok: false,
+				code: "NETWORK_RULES_UNAVAILABLE",
+			});
+			expect(persist).not.toHaveBeenCalled();
+			expect(await invoke("list")).toEqual(list);
+		}
+	});
+
+	test("requires network rules to start with configured request headers", async () => {
+		const entry = join(import.meta.dir, "../packages/headers/src/index.ts");
+		const config = await resolveConfig(
+			{
+				plugins: [
+					{
+						id: "headers",
+						entry,
+						options: { set: { "x-qa-route": "fixture" } },
+					},
+				],
+			},
+			import.meta.dir,
+		);
+		const host = await createSessionPlugins(config, {}, async () => {});
+		await expect(
+			host.prepareContext({} as BrowserContext),
+		).rejects.toMatchObject({
+			code: "NETWORK_RULES_UNAVAILABLE",
+		});
+	});
+});
+
 // ── validatePlugin ──────────────────────────────────────────────────
 
 describe("validatePlugin", () => {
 	test("accepts a valid plugin with commands and hooks", () => {
 		const plugin: BoathookPlugin = {
-			apiVersion: 1,
+			apiVersion: PLUGIN_API_VERSION,
 			name: "test-plugin",
 			version: "1.0.0",
 			commands: [
 				{
 					name: "greet",
 					summary: "Say hello",
+					scope: "page",
 					usage: "boathook --session NAME plugin test-plugin greet",
 					handler: async () => ({ ok: true, data: "hello" }),
 				},
@@ -125,7 +228,7 @@ describe("validatePlugin", () => {
 
 	test("accepts a minimal plugin with no commands or hooks", () => {
 		const result = validatePlugin(
-			{ name: "minimal", version: "0.1.0" },
+			{ name: "minimal", version: "0.1.0", apiVersion: PLUGIN_API_VERSION },
 			"/fake/path.ts",
 		);
 		expect(typeof result).toBe("object");
@@ -222,25 +325,38 @@ describe("validatePlugin", () => {
 		expect(result).toContain("hooks.init must be a function");
 	});
 
-	test("rejects command with non-string-array flags", () => {
+	test.each([
+		{
+			command: { handler: async () => ({ ok: true, data: "" }) },
+			message: "requires a session or page scope",
+		},
+		{
+			command: { scope: "page", configure: async () => ({}) },
+			message: "requires session scope",
+		},
+		{
+			command: {
+				scope: "session",
+				handler: async () => ({}),
+				configure: async () => ({}),
+			},
+			message: "requires exactly one handler",
+		},
+	])("validates the command's handler and scope: $message", ({
+		command,
+		message,
+	}) => {
 		const result = validatePlugin(
 			{
 				name: "foo",
 				version: "1.0.0",
-				commands: [
-					{
-						name: "cmd",
-						summary: "s",
-						usage: "u",
-						flags: [123],
-						handler: async () => ({ ok: true, data: "" }),
-					},
-				],
+				apiVersion: PLUGIN_API_VERSION,
+				commands: [{ name: "cmd", summary: "s", ...command }],
 			},
 			"/fake/path.ts",
 		);
 		expect(typeof result).toBe("string");
-		expect(result).toContain("'flags' must be a string array");
+		expect(result).toContain(message);
 	});
 });
 
@@ -272,6 +388,7 @@ describe("loadPlugins", () => {
 				commands: [{
 					name: "test-cmd",
 					summary: "A test command",
+					scope: "page",
 					usage: "boathook --session NAME plugin good test-cmd",
 					handler: async () => ({ ok: true, data: "works" }),
 				}],
@@ -333,6 +450,7 @@ describe("loadPlugins", () => {
 				commands: [{
 					name: "goto",
 					summary: "Override goto",
+					scope: "page",
 					usage: "boathook --session NAME plugin collider goto",
 					handler: async () => ({ ok: true, data: "nope" }),
 				}],
@@ -406,6 +524,7 @@ describe("loadPlugins", () => {
 				commands: [{
 					name: "shared-cmd",
 					summary: "First",
+					scope: "page",
 					usage: "boathook --session NAME plugin first shared-cmd",
 					handler: async () => ({ ok: true, data: "first" }),
 				}],
@@ -419,6 +538,7 @@ describe("loadPlugins", () => {
 				commands: [{
 					name: "shared-cmd",
 					summary: "Second",
+					scope: "page",
 					usage: "boathook --session NAME plugin second shared-cmd",
 					handler: async () => ({ ok: true, data: "second" }),
 				}],
@@ -496,6 +616,8 @@ describe("runBeforeHooks", () => {
 		context: {} as never,
 		config: null,
 		args: [],
+		options: undefined,
+		capabilities: {},
 		sessionState: {},
 		request: {},
 	};
@@ -510,7 +632,11 @@ describe("runBeforeHooks", () => {
 		const registry = createEmptyRegistry();
 		registry.hooks.beforeCommand.push({
 			plugin: "blocker",
-			hook: async () => ({ ok: false, error: "blocked" }),
+			hook: async ({ command, page }) => {
+				expect(command).toBe("goto");
+				expect(page).toBe(dummyCtx.page);
+				return { ok: false, error: "blocked" };
+			},
 		});
 
 		const result = await runBeforeHooks(registry, "goto", () => dummyCtx);
@@ -565,6 +691,8 @@ describe("runAfterHooks", () => {
 		context: {} as never,
 		config: null,
 		args: [],
+		options: undefined,
+		capabilities: {},
 		sessionState: {},
 		request: {},
 	};
@@ -581,7 +709,11 @@ describe("runAfterHooks", () => {
 		});
 		registry.hooks.afterCommand.push({
 			plugin: "survivor",
-			hook: async () => {
+			hook: async ({ command, page, response }) => {
+				expect(command).toBe("goto");
+				expect(page).toBe(dummyCtx.page);
+				expect(response).toEqual({ ok: true, data: "test" });
+				expect(Object.isFrozen(response)).toBe(true);
 				calls.push("survivor");
 			},
 		});

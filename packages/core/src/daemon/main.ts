@@ -149,31 +149,32 @@ export async function runSessionDaemon(): Promise<void> {
 					pluginResponse(await sessionStatus(record.name)),
 				pluginContext: loaded.pluginContext,
 				prepareContext: (context) =>
-					loaded.prepareContext(context, networkRules),
+					loaded.prepareContext(context, {
+						networkRules,
+						networkObservation: { open: (page) => context.newCDPSession(page) },
+					}),
 				preparePage: loaded.preparePage,
 			},
 		);
 		const shutdown = daemon.shutdown;
-		context.browser()?.on("disconnected", () => {
-			if (closing) return;
-			logger.error("Browser disconnected — daemon exiting.");
-			cleanupFiles(lifecycle);
-			cleanupToken(paths.tokenPath);
-			process.exit(1);
-		});
-		const terminate = async () => {
+		const terminate = async (exitCode: number, saveTabs: boolean) => {
 			if (closing) return;
 			closing = true;
 			try {
-				await shutdown();
+				await shutdown({ saveTabs });
 			} finally {
 				cleanupFiles(lifecycle);
 				cleanupToken(paths.tokenPath);
-				process.exit(0);
+				process.exit(exitCode);
 			}
 		};
-		process.once("SIGTERM", terminate);
-		process.once("SIGINT", terminate);
+		context.browser()?.on("disconnected", () => {
+			if (closing) return;
+			logger.error("Browser disconnected — daemon exiting.");
+			void terminate(1, false);
+		});
+		process.once("SIGTERM", () => void terminate(0, true));
+		process.once("SIGINT", () => void terminate(0, true));
 
 		await writeRecord(paths.sessionPath, record);
 		await writeRecord(paths.processPath, {

@@ -10,6 +10,7 @@ export type ScriptContext = Pick<
 
 export const scriptCommand: PluginCommand = {
 	name: "run",
+	scope: "page",
 	summary: "Run a project script on the active page",
 	usage:
 		"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",

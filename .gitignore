@@ -5,6 +5,7 @@ node_modules
 out
 dist
 *.tgz
+/packages/headers/boathook.plugin.json
 
 # code coverage
 coverage

@@ -1,9 +1,10 @@
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import type { BrowserContext, CDPSession, Page } from "@boathook/plugin-sdk";
 import {
-	type BoathookPlugin,
 	CommandError,
 	defineCommand,
+	definePlugin,
+	type NetworkObservation,
 	type PluginCapabilities,
 } from "@boathook/plugin-sdk";
 import { compileSafePattern, RingBuffer } from "@boathook/plugin-sdk/utilities";
@@ -110,23 +111,20 @@ function scopeMatcher(scope: Options["scope"]): (host: string) => boolean {
 }
 
 async function apply(
-	context: BrowserContext,
 	options: Options,
-	capabilities?: PluginCapabilities,
+	{ networkRules }: PluginCapabilities,
 ): Promise<(host: string) => boolean> {
 	const { scope, set } = options;
 	const matches = scopeMatcher(scope);
-	if (capabilities?.networkRules) {
-		await capabilities.networkRules.replace(compileHeaderRules(set, scope));
-		return matches;
-	}
-	if (options.scope !== "all") {
+	const rules = compileHeaderRules(set, scope);
+	if (networkRules) {
+		await networkRules.replace(rules);
+	} else if (rules.length) {
 		throw new CommandError(
-			"HEADER_SCOPE_UNSUPPORTED",
-			"当前浏览器未加载网络扩展。请使用随发行包提供的 Chrome，或执行 scope all。",
+			"NETWORK_RULES_UNAVAILABLE",
+			"当前会话无法修改 HTTP 和 WebSocket 请求头。请使用随发行包提供的 Chrome。",
 		);
 	}
-	await context.setExtraHTTPHeaders(set);
 	return matches;
 }
 
@@ -228,12 +226,12 @@ function watchHttp(context: BrowserContext, cdp: CDPSession): void {
 	);
 }
 
-function preparePage(page: Page): Promise<void> {
+function watchPage(page: Page, observation: NetworkObservation): Promise<void> {
 	const previous = prepared.get(page);
 	if (previous) return previous;
 	const pending = (async () => {
 		const context = page.context();
-		const cdp = await context.newCDPSession(page);
+		const cdp = await observation.open(page);
 		watchHttp(context, cdp);
 		const urls = new Map<string, string>();
 		cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
@@ -278,13 +276,14 @@ function mutate<
 		input: import("incur").Parser.parse.ReturnType<Args, Flags>,
 	) => Options,
 ) {
-	return defineCommand<Args, Flags>({
+	return defineCommand<Args, Flags, unknown, z.input<typeof optionsSchema>>({
 		name,
 		summary,
 		usage: `boathook --session NAME plugin headers ${usage}`,
 		...input,
-		configure(input, options) {
-			const next = normalizeOptions(change(options as Options, input));
+		configure({ input, storedOptions }) {
+			const current = optionsSchema.parse(storedOptions ?? {});
+			const next = optionsSchema.parse(change(current, input));
 			return { data: describe(next), options: next };
 		},
 	});
@@ -309,9 +308,16 @@ const read = (name: "list" | "scope list") =>
 		name,
 		summary: "查看请求头名称、作用域及生效版本",
 		usage: `boathook --session NAME plugin headers ${name}`,
-		run: ({ context }) => {
+		scope: "session",
+		run: ({ context, capabilities }) => {
 			const { options, version } = stateFor(context);
-			return describe(options, version);
+			return {
+				...describe(options, version),
+				capabilities: {
+					networkRules: Boolean(capabilities.networkRules),
+					networkObservation: Boolean(capabilities.networkObservation),
+				},
+			};
 		},
 	});
 
@@ -354,19 +360,16 @@ const scopeCommands = ["add", "remove"].map((action) =>
 	),
 );
 
-const plugin: BoathookPlugin = {
+export default definePlugin({
 	name: "headers",
 	version,
-	apiVersion: 1,
 	optionsSchema,
-	validateRuntime(raw) {
-		const { set, scope } = raw as Options;
+	validateRuntime({ set, scope }) {
 		compileHeaderRules(set, scope);
 	},
 	hooks: {
-		async prepareContext(context, raw, { capabilities }) {
-			const options = raw as Options;
-			const matches = await apply(context, options, capabilities);
+		async prepareContext({ context, options, capabilities }) {
+			const matches = await apply(options, capabilities);
 			states.set(context, {
 				options,
 				version: 1,
@@ -374,16 +377,17 @@ const plugin: BoathookPlugin = {
 				matches,
 			});
 		},
-		preparePage,
-		async updateOptions(context, raw, { capabilities }) {
+		async preparePage({ page, capabilities: { networkObservation } }) {
+			if (networkObservation) await watchPage(page, networkObservation);
+		},
+		async updateOptions({ context, options, capabilities }) {
 			const state = stateFor(context);
 			const { options: previous, version } = state;
-			const next = raw as Options;
-			state.matches = await apply(context, next, capabilities);
-			state.options = next;
+			state.matches = await apply(options, capabilities);
+			state.options = options;
 			state.version++;
 			return async () => {
-				state.matches = await apply(context, previous, capabilities);
+				state.matches = await apply(previous, capabilities);
 				state.options = previous;
 				state.version = version;
 				state.evidence.clear();
@@ -441,7 +445,13 @@ const plugin: BoathookPlugin = {
 				transport: z.enum(["http", "ws"]).optional(),
 				host: z.string().optional(),
 			}),
-			run({ input: { options }, context }) {
+			scope: "session",
+			run({ input: { options }, context, capabilities }) {
+				if (!capabilities.networkObservation)
+					throw new CommandError(
+						"NETWORK_OBSERVATION_UNAVAILABLE",
+						"当前会话无法观测请求头，请使用随发行包提供的 Chrome。",
+					);
 				const { version, evidence } = stateFor(context);
 				const host = options.host && hostname(options.host);
 				const observed = evidence.peek(
@@ -474,6 +484,4 @@ const plugin: BoathookPlugin = {
 			},
 		}),
 	],
-};
-
-export default plugin;
+});

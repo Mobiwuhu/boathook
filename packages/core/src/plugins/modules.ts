@@ -1,5 +1,5 @@
 import type { BoathookPlugin } from "@boathook/plugin-sdk";
-import { CommandError } from "@boathook/plugin-sdk";
+import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { validatePlugin } from "./loader.ts";
 import { commandWords, pluginIdentifier, pluginIdSchema } from "./manifest.ts";
 
@@ -13,10 +13,10 @@ export function validateProductPlugin(
 			`插件 ${id} 的导出名称不一致或已被保留。`,
 		);
 	}
-	if (plugin.apiVersion !== 1) {
+	if (plugin.apiVersion !== PLUGIN_API_VERSION) {
 		throw new CommandError(
 			"PLUGIN_API_UNSUPPORTED",
-			`插件 ${id} 必须声明 apiVersion: 1。`,
+			`插件 ${id} 必须声明 apiVersion: ${PLUGIN_API_VERSION}。`,
 		);
 	}
 	const names = new Set<string>();

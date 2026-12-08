@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { copyProfile } from "../browser/profile.ts";
 import {
+	changePluginState,
 	configSummary,
 	resolveConfig,
 	type SessionConfig,
+	validateConfigPlugins,
 } from "../config/session.ts";
 import { ensurePrivateDirectory } from "../files.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
@@ -37,7 +39,7 @@ import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 
 export type StartOptions = Partial<
 	Omit<SessionRecord, "name" | "templateVersion">
->;
+> & { pluginIds?: string[] };
 
 async function withSessionLock<T>(paths: SessionPaths, run: () => Promise<T>) {
 	return withPathLock(prepareSessionLock(paths), () => {
@@ -195,7 +197,7 @@ async function restartSession(
 	paths: SessionPaths,
 	record: SessionRecord,
 	navigate: () => NavigationPlan,
-	inheritConfig: boolean,
+	refreshConfig?: (saved: SessionConfig) => Promise<SessionConfig>,
 ): Promise<void> {
 	const retry = Symbol("session config updated while restarting");
 	let previous:
@@ -204,7 +206,7 @@ async function restartSession(
 
 	async function stopAndPlan(): Promise<NavigationPlan> {
 		const stopped = await stopRunning(paths, record.name);
-		if (!stopped && !inheritConfig) return navigate();
+		if (!stopped && !refreshConfig) return navigate();
 		const saved = await requireSession(paths, record.name);
 		if (stopped) {
 			previous = {
@@ -212,9 +214,12 @@ async function restartSession(
 				navigation: planNavigation(paths.statePath, saved.url, false),
 			};
 		}
-		if (inheritConfig && saved.config.revision !== record.config.revision) {
-			record.config = saved.config;
-			throw retry;
+		if (refreshConfig) {
+			const config = await refreshConfig(saved.config);
+			if (config.revision !== record.config.revision) {
+				record.config = config;
+				throw retry;
+			}
 		}
 		return navigate();
 	}
@@ -261,10 +266,18 @@ export function startSession(
 				"这个会话已有独立 profile。请用新会话名从其他模板派生。",
 			);
 		}
-		const config =
+		const selectPlugins = async (config: SessionConfig) => {
+			let selected = config;
+			for (const id of options.pluginIds ?? []) {
+				selected = await changePluginState(selected, id, true);
+			}
+			return selected;
+		};
+		const config = await selectPlugins(
 			options.config ??
-			previous?.config ??
-			(await resolveConfig({ plugins: [] }));
+				previous?.config ??
+				(await resolveConfig({ plugins: [] })),
+		);
 		const record: SessionRecord = {
 			name,
 			url:
@@ -319,7 +332,7 @@ export function startSession(
 				paths,
 				record,
 				navigate,
-				options.config === undefined,
+				options.config === undefined ? selectPlugins : undefined,
 			);
 		else {
 			try {
@@ -333,6 +346,44 @@ export function startSession(
 			}
 		}
 		return inspectStarted(paths, record);
+	});
+}
+
+export function setSessionPluginEnabled(
+	name: string,
+	id: string,
+	enabled: boolean,
+) {
+	const paths = sessionPaths(name);
+	return withSessionLock(paths, async () => {
+		const active = await running(paths);
+		if (!active) await waitForBrowserShutdown(paths);
+		const previous = await requireSession(paths, name);
+		const update = (config: SessionConfig) =>
+			changePluginState(config, id, enabled);
+		const config = await update(previous.config);
+		const changed = config !== previous.config;
+		if (changed) {
+			const record = { ...previous, config };
+			if (active) {
+				await restartSession(
+					paths,
+					record,
+					() => planNavigation(paths.statePath, record.url, false),
+					update,
+				);
+			} else {
+				if (enabled) await validateConfigPlugins(config);
+				await writeRecord(paths.sessionPath, record);
+			}
+		}
+		return {
+			id,
+			enabled,
+			changed,
+			state: active ? ("running" as const) : ("stopped" as const),
+			restarted: Boolean(active && changed),
+		};
 	});
 }
 

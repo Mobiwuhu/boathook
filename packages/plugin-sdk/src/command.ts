@@ -1,10 +1,13 @@
 import { Parser, type z } from "incur";
 import { CommandError, isCommandError } from "./errors.ts";
-import type {
-	CommandContext,
-	ConfigCommandResult,
-	PluginCommand,
-	Response,
+import {
+	type BoathookPlugin,
+	type CommandContext,
+	type ConfigCommandResult,
+	PLUGIN_API_VERSION,
+	type PluginCommand,
+	type Response,
+	type SessionCommandContext,
 } from "./types.ts";
 
 export function pluginResponse(data: unknown): Response {
@@ -26,55 +29,112 @@ export function pluginError(error: unknown): Response {
 	};
 }
 
+type OptionsSchema = z.ZodType | undefined;
+type RuntimeOptions<Schema extends OptionsSchema> = Schema extends z.ZodType
+	? z.output<Schema>
+	: unknown;
+type StoredOptions<Schema extends OptionsSchema> = Schema extends z.ZodType
+	? z.input<Schema>
+	: unknown;
+
+type PluginDefinition<Schema extends OptionsSchema> = Omit<
+	BoathookPlugin<RuntimeOptions<Schema>, StoredOptions<Schema>>,
+	"apiVersion" | "optionsSchema"
+> & { optionsSchema?: Schema };
+
+/** Declare a plugin and infer its runtime options from its schema. */
+export function definePlugin<Schema extends OptionsSchema = undefined>(
+	definition: PluginDefinition<Schema>,
+): BoathookPlugin {
+	// The host validates the stored JSON against the schema before invoking runtime hooks.
+	return { ...definition, apiVersion: PLUGIN_API_VERSION } as BoathookPlugin;
+}
+
+type RunAction<Input, Options> =
+	| {
+			scope: "page";
+			run: (context: CommandContext<Options> & { input: Input }) => unknown;
+			configure?: never;
+	  }
+	| {
+			scope: "session";
+			run: (
+				context: SessionCommandContext<Options> & { input: Input },
+			) => unknown;
+			configure?: never;
+	  };
+
+type ConfigureAction<Input, Stored> = {
+	scope?: never;
+	run?: never;
+	configure: (context: {
+		input: Input;
+		storedOptions: Stored | undefined;
+	}) => ConfigCommandResult<Stored> | Promise<ConfigCommandResult<Stored>>;
+};
+
+type CommandDeclaration<Args, Flags> = Pick<
+	PluginCommand,
+	"name" | "summary" | "usage" | "timeoutExempt"
+> & { args?: Args; flags?: Flags };
+
+type RunCommand<Options> = Extract<
+	PluginCommand<Options>,
+	{ handler: unknown }
+>;
+type ConfigureCommand<Stored> = Extract<
+	PluginCommand<unknown, Stored>,
+	{ configure: unknown }
+>;
+
 /** Define one argument schema for daemon calls and help. */
 export function defineCommand<
 	Args extends z.ZodObject | undefined = undefined,
 	Flags extends z.ZodObject | undefined = undefined,
+	Options = unknown,
 >(
-	command: Pick<PluginCommand, "name" | "summary" | "usage"> & {
-		args?: Args;
-		flags?: Flags;
-		configure?: (
-			input: Parser.parse.ReturnType<Args, Flags>,
-			options: unknown,
-		) => ConfigCommandResult | Promise<ConfigCommandResult>;
-		run?: (
-			context: CommandContext & {
-				input: Parser.parse.ReturnType<Args, Flags>;
-			},
-		) => unknown;
-	},
-): PluginCommand {
-	const { name, summary, usage, args, flags, configure, run } = command;
+	command: CommandDeclaration<Args, Flags> &
+		RunAction<Parser.parse.ReturnType<Args, Flags>, Options>,
+): RunCommand<Options>;
+export function defineCommand<
+	Args extends z.ZodObject | undefined = undefined,
+	Flags extends z.ZodObject | undefined = undefined,
+	_Options = unknown,
+	Stored = unknown,
+>(
+	command: CommandDeclaration<Args, Flags> &
+		ConfigureAction<Parser.parse.ReturnType<Args, Flags>, Stored>,
+): ConfigureCommand<Stored>;
+export function defineCommand<
+	Args extends z.ZodObject | undefined = undefined,
+	Flags extends z.ZodObject | undefined = undefined,
+	Options = unknown,
+	Stored = unknown,
+>(
+	command: CommandDeclaration<Args, Flags> &
+		(
+			| RunAction<Parser.parse.ReturnType<Args, Flags>, Options>
+			| ConfigureAction<Parser.parse.ReturnType<Args, Flags>, Stored>
+		),
+): PluginCommand<Options, Stored> {
+	const { name, summary, usage, timeoutExempt, args, flags } = command;
 	function parse(argv: string[]) {
 		try {
 			return Parser.parse(argv, { args, options: flags });
 		} catch {
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
-				`参数无效，请检查用法。\n${usage}`,
+				`参数无效，请检查用法。
+${usage ?? name}`,
 			);
 		}
 	}
-	const metadata = {
-		name,
-		summary,
-		usage,
-		input: { args, flags },
-	};
-	if (configure && !run) {
-		return {
-			...metadata,
-			configure: async (argv, options) => configure(parse(argv), options),
-		};
-	}
-	if (!run || configure)
-		throw new Error(
-			`Plugin command ${name} requires exactly one of run or configure.`,
-		);
-	return {
-		...metadata,
-		async handler(context) {
+	function wrap<Context extends SessionCommandContext<Options>>(
+		run: (
+			context: Context & { input: Parser.parse.ReturnType<Args, Flags> },
+		) => unknown,
+	) {
+		return async (context: Context) => {
 			try {
 				return pluginResponse(
 					await run({ ...context, input: parse(context.args) }),
@@ -82,6 +142,29 @@ export function defineCommand<
 			} catch (error) {
 				return pluginError(error);
 			}
-		},
+		};
+	}
+	const metadata = {
+		name,
+		summary,
+		usage,
+		timeoutExempt,
+		input: { args, flags },
 	};
+	const { configure, run, scope } = command;
+	if (configure && !run && scope === undefined) {
+		return {
+			...metadata,
+			scope: "session",
+			configure: async (argv, storedOptions) =>
+				configure({ input: parse(argv), storedOptions }),
+		};
+	}
+	if (run && !configure) {
+		if (scope === "page") return { ...metadata, scope, handler: wrap(run) };
+		if (scope === "session") return { ...metadata, scope, handler: wrap(run) };
+	}
+	throw new Error(
+		`Plugin command ${name} requires one scoped run handler or one configure handler.`,
+	);
 }

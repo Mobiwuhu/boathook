@@ -64,12 +64,12 @@ The script exports a default function that receives `{ page, context, input, arg
 
 ## Session configuration and plugins
 
-Install optional plugins with `boathook plugin install SPEC`. Pass enabled plugins and their options in the starting JSON. A plugin configuration command saves its changes for the target session and applies them to the running browser. [Session configuration](docs/configuration.md) · [Plugin guide](docs/plugins.md)
+Install optional plugins with `boathook plugin install SPEC`, then select them for a session with `--plugin ID` or startup JSON. Use `plugin enable` or `plugin disable` with `--session NAME` to change which plugins load. Plugin configuration commands apply and save their changes to a running session. [Session configuration](docs/configuration.md) · [Plugin guide](docs/plugins.md)
 
 The example uses the `headers` plugin included in releases built with `--with-plugins`.
 
 ~~~bash
-boathook start qa-headers --config-json '{"plugins":[{"id":"headers"}]}'
+boathook start qa-headers --plugin headers
 boathook --session qa-headers plugin headers set x-debug-mode preview
 boathook --json --session qa-headers config inspect
 ~~~

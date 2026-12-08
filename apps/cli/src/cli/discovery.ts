@@ -7,7 +7,7 @@ import type { Cli } from "incur";
 import { COMMANDS } from "../help.ts";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
-import { sessionPluginManifests } from "./plugins.ts";
+import { pluginSwitches, sessionPluginManifests } from "./plugins.ts";
 
 type Properties = {
 	properties?: Record<string, { description?: string }>;
@@ -16,6 +16,7 @@ type Properties = {
 export type CommandDescription = {
 	name: string;
 	description: string;
+	scope?: "session" | "page";
 	usage?: string;
 	flags?: string[];
 	schema?: { args?: Properties; options?: Properties };
@@ -30,8 +31,9 @@ const controls: CommandDescription[] = [
 	},
 	{
 		name: "plugin",
-		description: "安装和调用插件",
-		usage: "boathook plugin ls | install SOURCE | ID help | ID COMMAND",
+		description: "安装、启停和调用插件",
+		usage:
+			"boathook plugin ls | install SOURCE | ID help\nboathook --session NAME plugin ls | enable ID | disable ID | ID COMMAND",
 	},
 	{ name: "plugin ls", description: "列出已安装或会话启用的插件" },
 	{
@@ -39,6 +41,11 @@ const controls: CommandDescription[] = [
 		description: "安装插件包",
 		usage: "boathook plugin install SOURCE",
 	},
+	...Object.entries(pluginSwitches).map(([name, definition]) => ({
+		name: `plugin ${name}`,
+		...definition,
+		scope: "session" as const,
+	})),
 	{
 		name: "completions",
 		description: "生成 Shell 补全脚本",
@@ -78,10 +85,11 @@ export async function describeCommands(
 		? await sessionPluginManifests(target.session, target.timeout)
 		: [...(await installedPlugins()).values()];
 	const pluginCommands = plugins.flatMap(({ id, commands }) =>
-		commands.map(({ path, summary, usage, args, flags }) => ({
+		commands.map(({ path, summary, usage, args, flags, scope }) => ({
 			name: ["plugin", id, ...path].join(" "),
 			description: summary,
 			usage,
+			scope,
 			schema: { args, options: flags },
 		})),
 	);

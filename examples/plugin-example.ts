@@ -1,22 +1,21 @@
 import {
-	type BoathookPlugin,
 	CommandError,
 	defineCommand,
+	definePlugin,
 } from "@boathook/plugin-sdk";
 
 // From the repository root:
 // boathook start qa --url https://example.com --config-json '{"plugins":[{"id":"timing","entry":"./examples/plugin-example.ts"}]}'
-// boathook --session qa plugin timing timing --json
-const plugin: BoathookPlugin = {
+// boathook --json --session qa plugin timing timing
+export default definePlugin({
 	name: "timing",
 	version: "1.0.0",
-	apiVersion: 1,
 
 	commands: [
 		defineCommand({
 			name: "timing",
 			summary: "Show page load timing metrics",
-			usage: "boathook --session NAME plugin timing timing [--json]",
+			scope: "page",
 			async run({ page }) {
 				const url = page.url();
 				if (url === "about:blank")
@@ -56,15 +55,15 @@ const plugin: BoathookPlugin = {
 	],
 
 	hooks: {
-		async init(config) {
+		async init({ config }) {
 			console.error(
 				`[timing plugin] Loaded${config ? " (config found)" : " (no config)"}`,
 			);
 		},
 
-		async beforeCommand(cmd, { sessionState }) {
+		async beforeCommand({ command, sessionState }) {
 			const history = (sessionState.history ?? []) as string[];
-			history.push(`${cmd} @ ${new Date().toISOString()}`);
+			history.push(`${command} @ ${new Date().toISOString()}`);
 			sessionState.history = history;
 		},
 
@@ -72,6 +71,4 @@ const plugin: BoathookPlugin = {
 			console.error("[timing plugin] Shutting down");
 		},
 	},
-};
-
-export default plugin;
+});
