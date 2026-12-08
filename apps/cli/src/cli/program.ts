@@ -2,6 +2,7 @@ import {
 	DEFAULT_SESSION_IDLE_SECONDS,
 	listSessions,
 	removeSession,
+	renameSession,
 	reseedSession,
 	sessionStatus,
 	startSession,
@@ -240,6 +241,19 @@ export function createProgram(
 					description: "列出具名浏览器会话",
 					options: lsOptions,
 					run: (c) => printList("session list", c.options.running === true),
+				})
+				.command("rename", {
+					description: "重命名已停止的会话",
+					args: requiredName.extend({
+						newName: z.string().describe("新会话名"),
+					}),
+					run: (c) =>
+						report("session rename", c.args.name, () =>
+							renameSession(
+								selectSession(c.args.name, target.session),
+								c.args.newName,
+							),
+						),
 				})
 				.command("reseed", {
 					description: "从模板重新派生已停止会话的 profile",

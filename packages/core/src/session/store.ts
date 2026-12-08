@@ -1,11 +1,11 @@
-import { readdir } from "node:fs/promises";
+import { readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "incur";
 import { sessionConfigSchema } from "../config/session.ts";
-import { readJson } from "../files.ts";
+import { readJson, writeRecord } from "../files.ts";
 import { stateRoot } from "../paths.ts";
 
-export { readJson, writeRecord } from "../files.ts";
+export { readJson, writeRecord };
 
 export const sessionSchema = z.object({
 	name: z.string(),
@@ -32,6 +32,30 @@ export function readSession(path: string) {
 
 export function readProcess(path: string) {
 	return readJson(path, processSchema);
+}
+
+export async function renameRecordDirectory(
+	from: string,
+	to: string,
+	recordPath: string,
+	record: object,
+	conflict: Error,
+): Promise<void> {
+	try {
+		await rename(from, to);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		// POSIX only replaces a destination directory when it is empty.
+		if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR")
+			throw conflict;
+		throw error;
+	}
+	try {
+		await writeRecord(recordPath, record);
+	} catch (error) {
+		await rename(to, from);
+		throw error;
+	}
 }
 
 export async function listDirectories(directory: string): Promise<string[]> {

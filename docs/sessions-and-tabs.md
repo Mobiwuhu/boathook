@@ -22,3 +22,13 @@ Stopping closes Chrome and saves the active tab and tab URLs. Starting the same 
 New sessions close after 24 idle hours by default. A command in progress keeps the browser alive, and the idle timer resets when it finishes. Automatic closure saves the profile and tab URLs just like `stop`. Set a timeout in seconds with `boathook start NAME --idle-timeout SECONDS` or change an existing session's timeout with `boathook restart NAME --idle-timeout SECONDS`. Use `boathook --json status NAME` to read the session's `idleTimeout`.
 
 To create a session with a saved sign-in, run `boathook start worker-1 --template LOGIN` with a new name. The profile is copied on the first launch. Use two names with the same template to test in two independent profiles.
+
+## Rename a session
+
+```bash
+boathook stop worker-1
+boathook session rename worker-1 regression
+boathook start regression
+```
+
+Choose an unused name. Renaming moves the saved profile, configuration, tabs, and artifacts to the new name. Use the new name in subsequent commands and in `BOATHOOK_SESSION` if set. Save a pending login as a template before renaming its session.

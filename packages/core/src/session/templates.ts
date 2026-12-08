@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { copyLoginProfile, copyProfile } from "../browser/profile.ts";
@@ -10,9 +11,14 @@ import {
 } from "../config/session.ts";
 import { ensurePrivateDirectory } from "../files.ts";
 import { stateRoot } from "../paths.ts";
-import { withPathLock } from "./lock.ts";
+import { withOrderedLocks, withPathLock } from "./lock.ts";
 import { namedId } from "./paths.ts";
-import { listDirectories, readJson, writeRecord } from "./store.ts";
+import {
+	listDirectories,
+	readJson,
+	renameRecordDirectory,
+	writeRecord,
+} from "./store.ts";
 
 const currentSchema = z.object({ version: z.uuid() });
 const templateSchema = currentSchema.extend({
@@ -32,21 +38,35 @@ function templateDir(name: string): string {
 	return join(stateRoot(), "templates", namedId(name));
 }
 
+function prepareTemplateLock(dir: string): string {
+	const root = stateRoot();
+	const run = join(root, "run");
+	const locks = join(run, "templates");
+	for (const directory of [root, dirname(dir), run, locks])
+		ensurePrivateDirectory(directory);
+	return join(locks, `${basename(dir)}.lock`);
+}
+
 async function withTemplateLock<T>(
 	name: string,
 	run: (dir: string) => Promise<T>,
 ): Promise<T> {
 	const dir = templateDir(name);
-	for (const path of [stateRoot(), dirname(dir), dir])
-		ensurePrivateDirectory(path);
-	return withPathLock(dir, join(dir, "lock"), () => run(dir));
+	return withPathLock(prepareTemplateLock(dir), () => {
+		if (existsSync(dir)) ensurePrivateDirectory(dir);
+		return run(dir);
+	});
+}
+
+function versionDir(dir: string, version: string) {
+	return join(dir, "versions", version);
 }
 
 async function readCurrent(dir: string): Promise<Template | null> {
 	const current = await readJson(join(dir, "current.json"), currentSchema);
 	return current
 		? readJson(
-				join(dir, "versions", current.version, "template.json"),
+				join(versionDir(dir, current.version), "template.json"),
 				templateSchema,
 			)
 		: null;
@@ -76,7 +96,7 @@ export function deriveTemplate(
 				"找不到模板，请先保存登录模板。",
 			);
 		await copyProfile(
-			join(dir, "versions", template.version, "profile"),
+			join(versionDir(dir, template.version), "profile"),
 			profilePath,
 		);
 		return template;
@@ -98,7 +118,7 @@ export function saveProfileTemplate(
 			);
 		}
 		const version = randomUUID();
-		const versionDir = ensurePrivateDirectory(join(dir, "versions", version));
+		const directory = ensurePrivateDirectory(versionDir(dir, version));
 		const record: Template = {
 			name,
 			version,
@@ -107,22 +127,33 @@ export function saveProfileTemplate(
 			savedAt: new Date().toISOString(),
 		};
 		try {
-			const snapshot = join(versionDir, "profile");
+			const snapshot = join(directory, "profile");
 			if (typeof source === "string") await copyProfile(source, snapshot);
 			else await copyLoginProfile(source.directory, snapshot);
 			await verify?.(snapshot);
-			await writeRecord(join(versionDir, "template.json"), record);
+			await writeRecord(join(directory, "template.json"), record);
 			await writeRecord(join(dir, "current.json"), { version });
 		} catch (error) {
-			await rm(versionDir, { recursive: true, force: true });
+			await rm(directory, { recursive: true, force: true });
 			throw error;
 		}
 		return record;
 	});
 }
 
+function readLogin(dir: string) {
+	return readJson(join(dir, "login.json"), loginSchema);
+}
+
 export function getLogin(name: string) {
-	return readJson(join(templateDir(name), "login.json"), loginSchema);
+	return readLogin(templateDir(name));
+}
+
+export async function isPendingLoginSession(name: string): Promise<boolean> {
+	if (!name.startsWith("login-")) return false;
+	const dirs = await listDirectories(join(stateRoot(), "templates"));
+	const logins = await Promise.all(dirs.map(readLogin));
+	return logins.some((login) => login?.loginSession === name);
 }
 
 export function beginLogin(
@@ -138,7 +169,7 @@ export function beginLogin(
 				"模板已存在。续登时请显式传入 --replace。",
 			);
 		}
-		const previous = await getLogin(name);
+		const previous = await readLogin(dir);
 		if (previous) {
 			if (previous.url !== url)
 				throw new CommandError(
@@ -152,6 +183,7 @@ export function beginLogin(
 			url,
 			check,
 		};
+		ensurePrivateDirectory(dir);
 		await writeRecord(join(dir, "login.json"), login);
 		return { ...login, created: true };
 	});
@@ -169,9 +201,52 @@ export function removeTemplate(name: string): Promise<void> {
 	});
 }
 
+export function renameTemplate(
+	name: string,
+	newName: string,
+): Promise<Template> {
+	const dir = templateDir(name);
+	const target = templateDir(newName);
+	return withOrderedLocks(
+		prepareTemplateLock(dir),
+		prepareTemplateLock(target),
+		async () => {
+			const current = await readCurrent(dir);
+			if (!current || current.name !== name) {
+				throw new CommandError(
+					"TEMPLATE_NOT_FOUND",
+					"找不到要改名的模板，请先查看 template ls。",
+				);
+			}
+			if (name === newName) return current;
+			ensurePrivateDirectory(dir);
+			if (await readLogin(dir)) {
+				throw new CommandError(
+					"LOGIN_IN_PROGRESS",
+					"模板有进行中的登录任务，请先保存或取消登录。",
+				);
+			}
+			const conflict = new CommandError(
+				"TEMPLATE_EXISTS",
+				`模板名 ${newName} 已被占用，请使用其他名字。`,
+			);
+			if (dir === target) throw conflict;
+			const next = { ...current, name: newName };
+			await renameRecordDirectory(
+				dir,
+				target,
+				join(versionDir(target, next.version), "template.json"),
+				next,
+				conflict,
+			);
+			return next;
+		},
+	);
+}
+
 export function forgetLogin(name: string, loginSession: string): Promise<void> {
 	return withTemplateLock(name, async (dir) => {
-		if ((await getLogin(name))?.loginSession === loginSession) {
+		if ((await readLogin(dir))?.loginSession === loginSession) {
 			await rm(join(dir, "login.json"), { force: true });
 		}
 	});

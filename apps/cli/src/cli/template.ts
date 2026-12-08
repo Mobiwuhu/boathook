@@ -9,6 +9,7 @@ import {
 	readTabSnapshot,
 	removeSession,
 	removeTemplate,
+	renameTemplate,
 	requireLogin,
 	requireSession,
 	type SessionConfig,
@@ -199,6 +200,12 @@ export function createTemplateProgram(json: boolean) {
 		.command("ls", {
 			description: "列出已保存的登录模板",
 			run: () => perform("ls", listTemplates),
+		})
+		.command("rename", {
+			description: "重命名已保存的登录模板",
+			args: nameArgs.extend({ newName: z.string().describe("新模板名") }),
+			run: (c) =>
+				perform("rename", () => renameTemplate(c.args.name, c.args.newName)),
 		})
 		.command("rm", {
 			description: "删除指定登录模板",

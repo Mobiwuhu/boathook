@@ -42,13 +42,22 @@ export function namedId(name: string): string {
 	return createHash("sha256").update(name).digest("hex").slice(0, 20);
 }
 
-export function prepareSessionDirectories(paths: SessionPaths): void {
+export function prepareSessionLock(paths: SessionPaths): string {
 	for (const directory of [
 		paths.root,
 		dirname(paths.dir),
-		paths.dir,
 		dirname(paths.run),
 		paths.run,
+	]) {
+		ensurePrivateDirectory(directory);
+	}
+	return paths.lockPath;
+}
+
+export function prepareSessionDirectories(paths: SessionPaths): void {
+	prepareSessionLock(paths);
+	for (const directory of [
+		paths.dir,
 		dirname(paths.socketPath),
 		paths.artifactsPath,
 	]) {

@@ -30,6 +30,7 @@ export { requireSession, running, sessionRequest } from "./session/request.ts";
 export {
 	listSessions,
 	removeSession,
+	renameSession,
 	reseedSession,
 	sessionStatus,
 	setSessionPluginEnabled,
@@ -46,6 +47,7 @@ export {
 	getTemplate,
 	listTemplates,
 	removeTemplate,
+	renameTemplate,
 	saveProfileTemplate,
 } from "./session/templates.ts";
 export { MAX_TIMEOUT_MS } from "./timeout.ts";
