@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { ConsoleEntry } from "../packages/core/src/browser/cdp-console.ts";
 import type { NetworkEntry } from "../packages/core/src/browser/tabs.ts";
+import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
 import type { HealthcheckDeps } from "../packages/core/src/commands/healthcheck.ts";
 import {
 	handleHealthcheck,
@@ -26,6 +27,21 @@ const BASE_CONFIG: CommandConfig = {
 		],
 	},
 };
+
+test.each([
+	"0",
+	"-1",
+	"1.5",
+	"not-a-number",
+	"Infinity",
+])("rejects invalid concurrency %s before executing the healthcheck", (value) => {
+	const prepared = workflowsCommands.healthcheck.prepare("healthcheck", [
+		"--parallel",
+		"--concurrency",
+		value,
+	]);
+	expect(prepared).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+});
 
 describe("parseHealthcheckArgs", () => {
 	test("parses --var flags", () => {
