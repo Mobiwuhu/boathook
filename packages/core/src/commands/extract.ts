@@ -1,9 +1,9 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { resolveRef } from "../browser/refs.ts";
-import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 function parseFilter(args: string[]): string | null {
 	return flagValue(args, "--filter") ?? null;

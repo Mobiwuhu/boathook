@@ -22,14 +22,14 @@ import { handleWipe } from "../commands/wipe.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { type Request, shutdownCommand } from "../ipc/protocol.ts";
 import type { Response } from "../ipc/result.ts";
-import { createLogger } from "../logger.ts";
 import {
 	createEmptyRegistry,
 	getPluginSessionState,
 	runAfterHooks,
 	runBeforeHooks,
 } from "../plugins/loader.ts";
-import { resolveTimeout } from "../timeout.ts";
+import { createLogger } from "../runtime/logger.ts";
+import { resolveTimeout } from "../runtime/timeout.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 
 function attachPageListeners(

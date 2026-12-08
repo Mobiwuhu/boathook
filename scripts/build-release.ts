@@ -6,7 +6,7 @@ import {
 	describePlugin,
 	pluginManifestFile,
 } from "@boathook/plugin-sdk/manifest";
-import { githubRepository } from "../apps/cli/src/release.ts";
+import { githubRepository } from "../apps/cli/src/cli/release.ts";
 import { assertPluginManifest } from "../packages/core/src/plugins/manifest.ts";
 import { writeBundleLicenses } from "./release-licenses.ts";
 import {

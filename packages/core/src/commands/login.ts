@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import {
 	type CommandConfig,
 	type EnvironmentConfig,

@@ -3,8 +3,8 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "incur";
 import type { SessionConfig } from "../config/session.ts";
-import { ensurePrivateDirectory } from "../files.ts";
 import { pluginDirectory, withPluginCatalogLock } from "../plugins/catalog.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import type { SessionPaths } from "./paths.ts";
 import { isProcessAlive } from "./process.ts";
 import {

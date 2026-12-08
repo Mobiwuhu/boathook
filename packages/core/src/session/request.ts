@@ -3,7 +3,7 @@ import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
-import { MAX_TIMEOUT_MS, resolveTimeout } from "../timeout.ts";
+import { MAX_TIMEOUT_MS, resolveTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { processSchema, readProcess, readSession } from "./store.ts";
 

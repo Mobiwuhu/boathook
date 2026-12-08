@@ -6,7 +6,6 @@ import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import { requireLoginCheckFile } from "../config/session.ts";
-import { writeRecord } from "../files.ts";
 import {
 	discoverFlowDirectories,
 	type FlowSource,
@@ -15,10 +14,10 @@ import {
 } from "../flows/loader.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { createLogger } from "../logger.ts";
 import { runCleanupHooks } from "../plugins/loader.ts";
 import { createSessionPlugins } from "../plugins/registry.ts";
-import { chromeExecutable } from "../runtime.ts";
+import { chromeExecutable } from "../runtime/executables.ts";
+import { createLogger } from "../runtime/logger.ts";
 import {
 	type NavigationPlan,
 	navigationSchema,
@@ -27,6 +26,7 @@ import { prepareSessionDirectories, sessionPaths } from "../session/paths.ts";
 import type { StartupResult } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { sessionStatus } from "../session/supervisor.ts";
+import { writeRecord } from "../storage/files.ts";
 import { startServer } from "./execute.ts";
 import { openSessionSocket } from "./server.ts";
 

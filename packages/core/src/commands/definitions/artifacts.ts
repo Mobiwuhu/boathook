@@ -1,7 +1,7 @@
 import { z } from "incur";
 import { handleDocCapture } from "../doc-capture.ts";
 import { handlePdf } from "../pdf.ts";
-import { handleRecord } from "../record.ts";
+import { handleRecord } from "../record/handler.ts";
 import { handleReplay } from "../replay.ts";
 import { handleReport } from "../report.ts";
 import { handleScreenshot } from "../screenshot.ts";

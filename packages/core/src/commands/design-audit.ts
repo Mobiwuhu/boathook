@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Page } from "playwright";
-import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 type DesignAuditResult = {
 	url: string;

@@ -3,7 +3,7 @@ import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
 import type { Response } from "../../ipc/result.ts";
 import { handleAssert } from "../assert.ts";
 import { handleAssertAi } from "../assert-ai.ts";
-import { handleCrawl } from "../crawl.ts";
+import { handleCrawl } from "../crawl/handler.ts";
 import { handleDev } from "../dev.ts";
 import { handleDiff } from "../diff.ts";
 import { handleDo } from "../do.ts";

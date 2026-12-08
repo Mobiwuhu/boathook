@@ -2,9 +2,9 @@ import { mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import parsePackageArg from "npm-package-arg";
-import { ensurePrivateDirectory, writeRecord } from "../files.ts";
-import { stateRoot } from "../paths.ts";
-import { bunCliEnv } from "../runtime.ts";
+import { bunCliEnv } from "../runtime/executables.ts";
+import { ensurePrivateDirectory, writeRecord } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import {
 	installedPackageName,
 	pluginDirectory,

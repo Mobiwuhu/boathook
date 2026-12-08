@@ -4,7 +4,7 @@ import {
 	chromium,
 	type Page,
 } from "playwright";
-import { createLogger } from "../logger.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { closeProfileBrowser } from "./close.ts";
 import {
 	loadNetworkExtension,

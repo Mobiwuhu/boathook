@@ -24,11 +24,17 @@ apps/cli/                        # @boathook/cli: input and receipts
         ├── program.ts          # Session, template and installation commands
         ├── prepare.ts          # Resolve paths and read script input
         ├── batch.ts            # Read batches and render per-command receipts
-        └── discovery.ts        # Help, completion and Agent command discovery
+        ├── discovery.ts        # Help and agent command discovery
+        ├── completions.ts      # Shell completion from command descriptions
+        ├── version.ts          # Display the CLI package version
+        └── release.ts          # Archive names shared by upgrade and the release scripts
 packages/                       # Runtime and plugin workspaces
 ├── core/                       # @boathook/core: sessions and execution
 │   └── src/                    # Core implementation
+│       ├── index.ts            # Public Core exports for the CLI
 │       ├── session/            # Session locks, supervision and records
+│       ├── config/             # Session configuration and command settings
+│       ├── ipc/                # Socket client, authentication and wire protocol
 │       ├── daemon/             # Session daemon
 │       │   ├── execute.ts      # Admission, idle expiry and shutdown
 │       │   ├── scheduler.ts    # Queue, deadlines and active request ownership
@@ -36,17 +42,33 @@ packages/                       # Runtime and plugin workspaces
 │       │   └── server.ts       # Authenticated Unix socket transport
 │       ├── commands/           # Browser command handlers and declarations
 │       │   ├── run.ts          # Public script schemas and script execution
+│       │   ├── flags.ts        # Argument helpers for commands that parse argv
+│       │   ├── a11y/           # Accessibility command and coverage report
+│       │   ├── compliance/     # Compliance command and tracker classification
+│       │   ├── crawl/          # Crawl command and its engine
+│       │   ├── record/         # Record command and its event recorder
 │       │   └── definitions/    # Scope, arguments, help and execution policy
 │       ├── browser/            # Browser lifecycle, tabs and CDP capture
 │       │   ├── tabs.ts         # Tab state and network record type
 │       │   ├── cdp-console.ts  # Console capture and record type
 │       │   └── cdp-accessibility.ts # Full accessibility tree capture
-│       └── plugins/            # Load plugins and transact configuration
+│       ├── plugins/            # Load plugins and transact configuration
+│       ├── flows/              # Workflow execution, reports and webhook notifications
+│       ├── artifacts/          # Generated files, retention and screenshot comparison
+│       ├── storage/            # Private directories, state paths and atomic file writes
+│       └── runtime/            # Executable lookup, logging and timeouts
 ├── plugin-sdk/                 # @boathook/plugin-sdk: public plugin contract
+│   └── src/                    # SDK source distributed in the npm package
+│       ├── index.ts            # Main SDK exports
+│       ├── manifest.ts         # Public plugin manifest format and generator
+│       ├── plugin/             # Plugin types, command definitions and errors
+│       └── utilities/          # Public helpers for buffers and regex patterns
 └── headers/                    # @boathook/headers: optional header rules
 ```
 
 `apps/cli/src` owns the process entry point, command arguments and output. It calls Core through `@boathook/core` and loads `@boathook/core/daemon` in daemon mode. Bun compiles both into `dist/boathook`.
+
+Keep a helper with its command when that command is its only runtime caller. For example, `commands/crawl/handler.ts` calls `commands/crawl/engine.ts`. When several features share an operation, place it with the feature that owns the data. For example, `screenshot`, `diff` and `vrt` share `artifacts/visual-diff.ts`.
 
 `packages/core/src` holds session supervision, template persistence, Unix socket transport, browser lifecycle, page commands, flows and the plugin host. Built-in and external plugins use `@boathook/plugin-sdk` for types, commands, errors and browser capabilities.
 

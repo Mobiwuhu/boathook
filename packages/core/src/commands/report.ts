@@ -7,7 +7,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 function parseArgs(args: string[]): {

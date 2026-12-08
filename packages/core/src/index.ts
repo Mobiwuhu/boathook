@@ -17,7 +17,8 @@ export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { importProductPlugin } from "./plugins/modules.ts";
-export { chromeExecutable } from "./runtime.ts";
+export { chromeExecutable } from "./runtime/executables.ts";
+export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
 export { parseProfileName, profileNameSchema } from "./session/name.ts";
 export { DEFAULT_SESSION_IDLE_SECONDS } from "./session/process.ts";
 export {
@@ -47,4 +48,3 @@ export {
 	removeTemplate,
 	renameTemplate,
 } from "./session/templates.ts";
-export { MAX_TIMEOUT_MS } from "./timeout.ts";

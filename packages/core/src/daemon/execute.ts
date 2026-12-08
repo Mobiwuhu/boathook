@@ -3,7 +3,6 @@ import type { PluginSessionContext } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
-import { writeRecord } from "../files.ts";
 import type { FlowSource } from "../flows/loader.ts";
 import {
 	type BatchRequest,
@@ -16,11 +15,12 @@ import {
 	shutdownCommand,
 } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { createLogger } from "../logger.ts";
 import type { PluginRegistry } from "../plugins/loader.ts";
+import { createLogger } from "../runtime/logger.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import { createIdleTimer, type IdleTimer } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
+import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands } from "./commands.ts";
 import { dispatchRequest } from "./dispatch.ts";
 import { CommandScheduler, notStarted } from "./scheduler.ts";

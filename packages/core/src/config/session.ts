@@ -1,13 +1,13 @@
 import { resolve } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { createLogger } from "../logger.ts";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
 import { pluginIdSchema } from "../plugins/manifest.ts";
 import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
 const pluginSchema = z.strictObject({

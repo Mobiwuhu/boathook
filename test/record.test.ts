@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { handleRecord } from "../packages/core/src/commands/record.ts";
+import { handleRecord } from "../packages/core/src/commands/record/handler.ts";
 import {
 	buildTarget,
 	convertToFlowSteps,
@@ -19,7 +19,7 @@ import {
 	resumeSession,
 	startSession,
 	stopSession,
-} from "../packages/core/src/recorder.ts";
+} from "../packages/core/src/commands/record/recorder.ts";
 
 // --- recorder.ts unit tests ---
 

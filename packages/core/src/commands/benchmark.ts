@@ -2,9 +2,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import { assignRefs, parseAriaSnapshot } from "../browser/refs.ts";
-import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 export type BenchmarkDeps = {
 	context: BrowserContext;

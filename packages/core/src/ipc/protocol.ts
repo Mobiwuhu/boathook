@@ -1,5 +1,5 @@
 import { BUILTIN_COMMANDS, type Command } from "../commands/catalog.ts";
-import { MAX_TIMEOUT_MS } from "../timeout.ts";
+import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
 export const pluginInfoCommand = "boathook:plugins";

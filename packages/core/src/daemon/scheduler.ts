@@ -1,5 +1,5 @@
 import type { CommandFailure, Response } from "../ipc/protocol.ts";
-import { CommandTimeout, withTimeout } from "../timeout.ts";
+import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
 
 export function notStarted(): CommandFailure {
 	return {

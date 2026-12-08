@@ -1,10 +1,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
-import { flagValue } from "../flags.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { flagValue } from "./flags.ts";
 
 type MonitorSite = {
 	name: string;

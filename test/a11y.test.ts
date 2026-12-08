@@ -5,7 +5,7 @@ import {
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
-import { handleA11y } from "../packages/core/src/commands/a11y.ts";
+import { handleA11y } from "../packages/core/src/commands/a11y/handler.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 	return { role: "WebArea", name: "Page", children };

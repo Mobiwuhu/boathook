@@ -3,9 +3,9 @@ import {
 	type CommandDescription,
 	commandFlags,
 	describeCommands,
-} from "./cli/discovery.ts";
-import { globalFlags } from "./cli/options.ts";
-import { globalArgsEnd, parseArgs } from "./cli/parse.ts";
+} from "./discovery.ts";
+import { globalFlags } from "./options.ts";
+import { globalArgsEnd, parseArgs } from "./parse.ts";
 
 type Shell = "bash" | "zsh" | "fish";
 

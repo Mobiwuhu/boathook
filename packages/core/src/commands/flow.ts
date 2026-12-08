@@ -26,13 +26,13 @@ import {
 	getFlowTemplateNames,
 } from "../flows/templates.ts";
 import { parseVars } from "../flows/variables.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { commandText } from "../ipc/result.ts";
 import {
 	formatFlowWebhookPayload,
 	parseWebhookFlag,
 	sendWebhook,
-} from "../webhook.ts";
+} from "../flows/webhook.ts";
+import type { Response } from "../ipc/protocol.ts";
+import { commandText } from "../ipc/result.ts";
 
 export type FlowDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;

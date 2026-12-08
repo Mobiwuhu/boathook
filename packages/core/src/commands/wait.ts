@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import { resolveLocator } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { DEFAULT_TIMEOUT_MS } from "../timeout.ts";
+import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
 
 const POLL_INTERVAL_MS = 100;
 

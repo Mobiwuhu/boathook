@@ -5,6 +5,7 @@ import {
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { readBatchPayload, writeBatch } from "./cli/batch.ts";
+import { completeFromShell, generateCompletions } from "./cli/completions.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResult, writeError, writeResult } from "./cli/output.ts";
@@ -12,8 +13,7 @@ import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { prepareCommandArgs } from "./cli/prepare.ts";
 import { createProgram } from "./cli/program.ts";
-import { completeFromShell, generateCompletions } from "./completions.ts";
-import { formatVersion } from "./version.ts";
+import { formatVersion } from "./cli/version.ts";
 
 async function run(argv: string[]): Promise<void> {
 	if (argv[0] === "--boathook-daemon") {

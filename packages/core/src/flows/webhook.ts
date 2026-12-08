@@ -1,4 +1,4 @@
-import type { StepResult } from "./flows/runner.ts";
+import type { StepResult } from "./runner.ts";
 
 export type WebhookPayload = {
 	type: "flow" | "healthcheck";

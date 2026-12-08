@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { ensurePrivateDirectory } from "../files.ts";
-import { createLogger } from "../logger.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { readSessionPluginEntries } from "../session/plugin-references.ts";
 import { listDirectories } from "../session/store.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import {
 	installedPackageDirectory,
 	installedPackageName,

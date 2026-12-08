@@ -4,7 +4,7 @@ import type { StepResult } from "@boathook/plugin-sdk";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import type { ConsoleEntry } from "../browser/cdp-console.ts";
 import type { NetworkEntry } from "../browser/tabs.ts";
 import { evaluateAssertCondition } from "../commands/assert.ts";

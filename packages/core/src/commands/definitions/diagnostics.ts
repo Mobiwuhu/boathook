@@ -1,8 +1,8 @@
 import { z } from "incur";
-import { handleA11y } from "../a11y.ts";
+import { handleA11y } from "../a11y/handler.ts";
 import { handleApiAssert as handleApiAssertCmd } from "../api-assert.ts";
 import { handleBenchmark } from "../benchmark.ts";
-import { handleCompliance } from "../compliance.ts";
+import { handleCompliance } from "../compliance/handler.ts";
 import { handleConsole } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
 import { handleDownload } from "../download.ts";

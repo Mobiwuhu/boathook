@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import { refLocator, resolveRef } from "../browser/refs.ts";
-import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { flagValue } from "./flags.ts";
 
 export async function handleGesture(
 	page: Page,

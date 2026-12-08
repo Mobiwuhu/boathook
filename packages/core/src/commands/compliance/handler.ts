@@ -1,10 +1,10 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
-import type { NetworkEntry } from "../browser/tabs.ts";
+import type { NetworkEntry } from "../../browser/tabs.ts";
+import type { Response } from "../../ipc/protocol.ts";
+import { jsonResponse } from "../../ipc/result.ts";
 import { flagValue } from "../flags.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
-import { classifyCookie, classifyDomain } from "../tracker-database.ts";
+import { classifyCookie, classifyDomain } from "./trackers.ts";
 
 export type ComplianceDeps = {
 	context: BrowserContext;

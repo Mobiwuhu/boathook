@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { ensurePrivateDirectory } from "../files.ts";
-import { stateRoot } from "../paths.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { parseProfileName } from "./name.ts";
 
 // A first start computes the socket address before the runtime directory exists.

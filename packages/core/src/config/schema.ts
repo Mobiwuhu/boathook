@@ -1,6 +1,6 @@
 import { z } from "incur";
-import { parseRetentionDuration } from "../artifacts.ts";
-import { MAX_TIMEOUT_MS } from "../timeout.ts";
+import { parseRetentionDuration } from "../artifacts/store.ts";
+import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 
 export const TRUST_PROJECT_CONFIG_ENV = "BOATHOOK_TRUST_PROJECT_CONFIG";
 

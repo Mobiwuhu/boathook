@@ -13,7 +13,6 @@ import {
 	resolveConfig,
 	type SessionConfig,
 } from "../packages/core/src/config/session.ts";
-import { writeRecord } from "../packages/core/src/files.ts";
 import {
 	installedPlugins,
 	pluginDirectory,
@@ -23,6 +22,7 @@ import {
 import { installPlugin } from "../packages/core/src/plugins/install.ts";
 import { importProductPlugin } from "../packages/core/src/plugins/modules.ts";
 import { collectUnusedPluginPackages } from "../packages/core/src/plugins/retention.ts";
+import { withTimeout } from "../packages/core/src/runtime/timeout.ts";
 import { withPathLock } from "../packages/core/src/session/lock.ts";
 import {
 	prepareSessionDirectories,
@@ -34,7 +34,7 @@ import {
 	setSessionPluginEnabled,
 	stopSession,
 } from "../packages/core/src/session/supervisor.ts";
-import { withTimeout } from "../packages/core/src/timeout.ts";
+import { writeRecord } from "../packages/core/src/storage/files.ts";
 
 test("an installed plugin ID can only be updated from its package source", async () => {
 	const root = await mkdtemp(join(tmpdir(), "boathook-plugin-install-"));

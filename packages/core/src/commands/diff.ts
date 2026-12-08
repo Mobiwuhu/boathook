@@ -2,13 +2,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
+import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { ConsoleEntry } from "../browser/cdp-console.ts";
 import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import { interpolateVars, parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { compareScreenshots } from "../visual-diff.ts";
 
 export type DiffDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;

@@ -3,9 +3,13 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import parsePackageArg from "npm-package-arg";
-import { ensurePrivateDirectory, readJson, writeRecord } from "../files.ts";
-import { stateRoot } from "../paths.ts";
 import { withPathLock } from "../session/lock.ts";
+import {
+	ensurePrivateDirectory,
+	readJson,
+	writeRecord,
+} from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { pluginManifestFile, pluginManifestSchema } from "./manifest.ts";
 
 const installedPluginSchema = pluginManifestSchema.extend({

@@ -1,5 +1,5 @@
 import { z } from "incur";
-import { resolveTimeout } from "../../timeout.ts";
+import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { handleBack } from "../back.ts";
 import { handleClick } from "../click.ts";

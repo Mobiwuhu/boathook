@@ -10,7 +10,7 @@ import {
 	releaseDirectoryName,
 	releasePlatform,
 	releaseVersion,
-} from "../release.ts";
+} from "./release.ts";
 
 export const upgradeOptions = z.strictObject({
 	check: z.boolean().optional().describe("只查看是否有新版"),

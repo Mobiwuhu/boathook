@@ -9,9 +9,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { compareScreenshots } from "../visual-diff.ts";
 
 type VrtConfig = {
 	threshold: number;

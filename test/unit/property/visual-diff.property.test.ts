@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import fc from "fast-check";
-import { compareScreenshots } from "../../../packages/core/src/visual-diff.ts";
+import { compareScreenshots } from "../../../packages/core/src/artifacts/visual-diff.ts";
 
 const TEST_DIR = join(import.meta.dir, ".tmp-visual-diff-prop");
 

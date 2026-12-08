@@ -8,9 +8,9 @@ import {
 	formatArtifactBytes,
 	listArtifactFiles,
 	TRACE_ARTIFACT_KIND,
-} from "../artifacts.ts";
+} from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { bunCliEnv } from "../runtime.ts";
+import { bunCliEnv } from "../runtime/executables.ts";
 
 export type TraceState = {
 	recording: boolean;

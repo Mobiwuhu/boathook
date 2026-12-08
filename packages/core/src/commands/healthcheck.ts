@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import { artifactDirectory } from "../artifacts.ts";
+import { artifactDirectory } from "../artifacts/store.ts";
 import type { ConsoleEntry } from "../browser/cdp-console.ts";
 import type { NetworkEntry } from "../browser/tabs.ts";
 import type {
@@ -17,9 +17,12 @@ import {
 	formatHealthcheckMarkdown,
 } from "../flows/reporters.ts";
 import { interpolateVars } from "../flows/variables.ts";
+import {
+	formatHealthcheckWebhookPayload,
+	sendWebhook,
+} from "../flows/webhook.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { formatHealthcheckWebhookPayload, sendWebhook } from "../webhook.ts";
 import { evaluateAssertCondition } from "./assert.ts";
 import { formatConsoleEntries } from "./console.ts";
 

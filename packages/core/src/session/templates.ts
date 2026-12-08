@@ -9,8 +9,8 @@ import {
 	loginSchema as checkSchema,
 	type LoginCheck,
 } from "../config/session.ts";
-import { ensurePrivateDirectory } from "../files.ts";
-import { stateRoot } from "../paths.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
 import { profileNameSchema } from "./name.ts";
 import { namedId } from "./paths.ts";

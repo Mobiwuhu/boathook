@@ -1,7 +1,7 @@
 import { appendFile } from "node:fs/promises";
 import conventionalCommits from "conventional-changelog-conventionalcommits";
 import { CommitParser } from "conventional-commits-parser";
-import { releaseVersion } from "../apps/cli/src/release.ts";
+import { releaseVersion } from "../apps/cli/src/cli/release.ts";
 
 type ReleaseBump = { type: "patch" | "minor" | "major"; reason: string };
 const parser = new CommitParser((await conventionalCommits()).parser);

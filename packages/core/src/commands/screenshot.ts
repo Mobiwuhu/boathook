@@ -5,9 +5,9 @@ import {
 	applyArtifactRetention,
 	artifactDirectory,
 	SCREENSHOT_ARTIFACT_KIND,
-} from "../artifacts.ts";
+} from "../artifacts/store.ts";
+import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { compareScreenshots } from "../visual-diff.ts";
 
 const MAX_HEIGHT = 16_384;
 

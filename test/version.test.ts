@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseArgs } from "../apps/cli/src/cli/parse.ts";
-import { formatVersion } from "../apps/cli/src/version.ts";
+import { formatVersion } from "../apps/cli/src/cli/version.ts";
 
 describe("formatVersion", () => {
 	test("includes version from package.json", async () => {

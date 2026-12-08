@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readlink, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { releaseDirectoryName } from "../../apps/cli/src/release.ts";
+import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
 
 const [base, next] = process.argv.slice(2).map((arg) => resolve(arg));
 assert(base && next, "Usage: bun run test:upgrade BASE.tar.gz NEXT.tar.gz");

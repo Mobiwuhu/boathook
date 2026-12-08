@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { FlowConfig, FlowStep } from "./config/schema.ts";
+import type { FlowConfig, FlowStep } from "../../config/schema.ts";
 
 /** Raw event from the injected browser script. */
 export type RecordedEvent = {

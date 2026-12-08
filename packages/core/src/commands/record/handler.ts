@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "playwright";
+import type { Response } from "../../ipc/protocol.ts";
 import { flagValue } from "../flags.ts";
-import type { Response } from "../ipc/protocol.ts";
 import {
 	getInjectedScript,
 	getRecorderNonce,
@@ -15,7 +15,7 @@ import {
 	resumeSession,
 	startSession,
 	stopSession,
-} from "../recorder.ts";
+} from "./recorder.ts";
 
 // The active navigation listener, so recordStop can detach it. Without
 // removal, each start/stop cycle would stack another listener and record

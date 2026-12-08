@@ -1,9 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "playwright";
-import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
-import { refLocator, resolveRef } from "../browser/refs.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import { getFullAXTreeViaCDP } from "../../browser/cdp-accessibility.ts";
+import { refLocator, resolveRef } from "../../browser/refs.ts";
+import type { Response } from "../../ipc/protocol.ts";
+import { jsonResponse } from "../../ipc/result.ts";
 
 const VALID_STANDARDS = new Set([
 	"wcag2a",
@@ -49,7 +49,7 @@ export async function handleA11y(
 	const sub = args[0];
 	if (sub === "coverage") {
 		const { computeA11yCoverage, formatCoverageReport } = await import(
-			"../a11y-coverage.ts"
+			"./coverage.ts"
 		);
 		const result = await computeA11yCoverage(page);
 		if (options?.json) return jsonResponse(result);

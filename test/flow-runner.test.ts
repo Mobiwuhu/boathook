@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { join } from "node:path";
-import { artifactDirectory } from "../packages/core/src/artifacts.ts";
+import { artifactDirectory } from "../packages/core/src/artifacts/store.ts";
 import type { FlowConfig } from "../packages/core/src/config/schema.ts";
 import {
 	type FlowDeps,

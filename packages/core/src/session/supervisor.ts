@@ -12,13 +12,13 @@ import {
 	type SessionConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
-import { ensurePrivateDirectory } from "../files.ts";
 import { socketListening } from "../ipc/client.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
-import { compiledExecutable } from "../runtime.ts";
-import { withTimeout } from "../timeout.ts";
+import { compiledExecutable } from "../runtime/executables.ts";
+import { withTimeout } from "../runtime/timeout.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
 import { requireLogin } from "./login-check.ts";
 import { type NavigationPlan, planNavigation } from "./navigation.ts";

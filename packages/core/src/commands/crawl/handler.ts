@@ -1,13 +1,9 @@
 import { writeFileSync } from "node:fs";
 import type { Page } from "playwright";
-import {
-	CrawlEngine,
-	type CrawlOptions,
-	type CrawlResult,
-} from "../crawl-engine.ts";
+import type { Response } from "../../ipc/protocol.ts";
+import { jsonResponse } from "../../ipc/result.ts";
 import { flagValue } from "../flags.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import { CrawlEngine, type CrawlOptions, type CrawlResult } from "./engine.ts";
 
 function parseFlag(args: string[], flag: string): string | null {
 	return flagValue(args, flag) ?? null;

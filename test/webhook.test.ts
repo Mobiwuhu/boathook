@@ -8,7 +8,7 @@ import {
 	formatHealthcheckWebhookPayload,
 	parseWebhookFlag,
 	sendWebhook,
-} from "../packages/core/src/webhook.ts";
+} from "../packages/core/src/flows/webhook.ts";
 
 describe("parseWebhookFlag", () => {
 	test("extracts URL from --webhook flag", () => {

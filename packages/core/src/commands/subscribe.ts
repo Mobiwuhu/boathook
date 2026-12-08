@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
-import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { flagValue } from "./flags.ts";
 
 export async function handleSubscribe(
 	page: Page,

@@ -2,8 +2,8 @@ import { readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "incur";
 import { sessionConfigSchema } from "../config/session.ts";
-import { readJson, writeRecord } from "../files.ts";
-import { stateRoot } from "../paths.ts";
+import { readJson, writeRecord } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { profileNameSchema } from "./name.ts";
 
 export { readJson, writeRecord };
