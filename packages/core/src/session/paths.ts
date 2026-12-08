@@ -1,11 +1,27 @@
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { ensurePrivateDirectory } from "../files.ts";
 import { stateRoot } from "../paths.ts";
+import { parseProfileName } from "./name.ts";
+
+// A first start computes the socket address before the runtime directory exists.
+function physicalPath(path: string): string {
+	try {
+		return realpathSync.native(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return join(physicalPath(dirname(path)), basename(path));
+	}
+}
 
 export function sessionRuntimePaths(run: string) {
-	const preferredSocket = join(run, "daemon.sock");
-	const socketId = createHash("sha256").update(run).digest("hex").slice(0, 24);
+	const physicalRun = physicalPath(run);
+	const preferredSocket = join(physicalRun, "daemon.sock");
+	const socketId = createHash("sha256")
+		.update(physicalRun)
+		.digest("hex")
+		.slice(0, 24);
 	const socketPath =
 		Buffer.byteLength(preferredSocket) <= 100
 			? preferredSocket
@@ -38,12 +54,10 @@ export function sessionPaths(name: string) {
 export type SessionPaths = ReturnType<typeof sessionPaths>;
 
 export function namedId(name: string): string {
-	if (!/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(name)) {
-		throw new Error(
-			"名称须以字母或数字开头，最多 64 个字符，可包含点、短横线和下划线。",
-		);
-	}
-	return createHash("sha256").update(name).digest("hex").slice(0, 20);
+	return createHash("sha256")
+		.update(parseProfileName(name))
+		.digest("hex")
+		.slice(0, 20);
 }
 
 export function prepareSessionLock(paths: SessionPaths): string {

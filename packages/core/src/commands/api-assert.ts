@@ -188,12 +188,14 @@ Flags:
 			assertions,
 		};
 
+		const passed = assertions.filter((a) => a.passed).length;
+		const allPassed = passed === assertions.length;
 		if (jsonOutput) {
-			return jsonResponse(result);
+			return allPassed
+				? jsonResponse(result)
+				: { ok: false, error: JSON.stringify(result) };
 		}
 
-		const allPassed = assertions.every((a) => a.passed);
-		const passed = assertions.filter((a) => a.passed).length;
 		const lines = [`API Assert: ${method} ${url} → ${status} (${timing}ms)`];
 		for (const a of assertions) {
 			lines.push(`  ${a.passed ? "[PASS]" : "[FAIL]"} ${a.name}: ${a.detail}`);
@@ -201,10 +203,10 @@ Flags:
 		lines.push("");
 		lines.push(`Result: ${passed}/${assertions.length} assertions passed`);
 
-		return {
-			ok: allPassed,
-			...(allPassed ? { data: lines.join("\n") } : { error: lines.join("\n") }),
-		} as Response;
+		const report = lines.join("\n");
+		return allPassed
+			? { ok: true, data: report }
+			: { ok: false, error: report };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		if (message.includes("Timeout")) {

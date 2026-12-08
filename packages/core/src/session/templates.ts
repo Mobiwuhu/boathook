@@ -12,6 +12,7 @@ import {
 import { ensurePrivateDirectory } from "../files.ts";
 import { stateRoot } from "../paths.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
+import { profileNameSchema } from "./name.ts";
 import { namedId } from "./paths.ts";
 import {
 	listDirectories,
@@ -22,13 +23,13 @@ import {
 
 const currentSchema = z.object({ version: z.uuid() });
 const templateSchema = currentSchema.extend({
-	name: z.string(),
+	name: profileNameSchema,
 	url: z.string().optional(),
 	state: z.enum(["unchecked", "ready"]),
 	savedAt: z.string(),
 });
 const loginSchema = z.object({
-	loginSession: z.string(),
+	loginSession: profileNameSchema,
 	url: z.string(),
 	check: checkSchema.optional(),
 });

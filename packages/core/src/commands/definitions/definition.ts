@@ -141,6 +141,12 @@ export function optionFlags(
 	);
 }
 
+function isVariadic(field: unknown): boolean {
+	while (field instanceof z.ZodType && "innerType" in field.def)
+		field = field.def.innerType;
+	return field instanceof z.ZodArray;
+}
+
 function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	args,
 	options,
@@ -150,12 +156,14 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	...metadata
 }: ParsedCommand<Context, Args, Options>): Command<Context> {
 	// Incur discards excess fixed positionals unless the schema captures them.
-	const strictArgs = (args ?? z.object({}))
-		.extend({ extraPositionals: z.array(z.string()).optional() })
-		.refine(
-			({ extraPositionals }) => !extraPositionals?.length,
-			"Unexpected positional arguments.",
-		);
+	const operands = args ?? z.object({});
+	const strictArgs = isVariadic(Object.values(operands.shape).at(-1))
+		? operands
+		: operands.safeExtend({
+				extraPositionals: z
+					.array(z.never({ error: "Unexpected positional arguments." }))
+					.optional(),
+			});
 	const flags = optionFlags(options, alias, negated);
 	return {
 		...metadata,

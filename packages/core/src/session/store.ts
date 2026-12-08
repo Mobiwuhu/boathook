@@ -4,15 +4,16 @@ import { z } from "incur";
 import { sessionConfigSchema } from "../config/session.ts";
 import { readJson, writeRecord } from "../files.ts";
 import { stateRoot } from "../paths.ts";
+import { profileNameSchema } from "./name.ts";
 
 export { readJson, writeRecord };
 
 export const sessionSchema = z.object({
-	name: z.string(),
+	name: profileNameSchema,
 	url: z.string().optional(),
 	headed: z.boolean(),
 	idleTimeout: z.number().int().nonnegative(),
-	template: z.string().optional(),
+	template: profileNameSchema.optional(),
 	templateVersion: z.uuid().optional(),
 	config: sessionConfigSchema,
 });

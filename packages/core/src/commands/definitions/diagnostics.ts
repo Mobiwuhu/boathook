@@ -366,7 +366,7 @@ Examples:
 		options: z.object({
 			"--status": z.string().optional(),
 			"--method": z.string().optional(),
-			"--schema": z.string().optional(),
+			"--schema": callerPath().optional(),
 			"--timing": z.string().optional(),
 			"--body-contains": z.string().optional(),
 			"--body-not-contains": z.string().optional(),

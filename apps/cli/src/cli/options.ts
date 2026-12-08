@@ -1,11 +1,15 @@
-import { MAX_TIMEOUT_MS } from "@boathook/core";
+import {
+	MAX_TIMEOUT_MS,
+	parseProfileName,
+	profileNameSchema,
+} from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
 export const globalOptions = z.object({
 	tab: z.string().min(1).optional().describe("目标标签页 ID"),
 	snapshotId: z.string().min(1).optional().describe("元素编号所属的快照 ID"),
-	session: z.string().min(1).optional().describe("目标会话"),
+	session: profileNameSchema.optional().describe("目标会话"),
 	timeout: z
 		.number()
 		.int()
@@ -43,5 +47,5 @@ export function selectSession(positional?: string, explicit?: string): string {
 			"SESSION_REQUIRED",
 			"请用 --session NAME 选择会话。",
 		);
-	return name;
+	return parseProfileName(name);
 }

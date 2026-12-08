@@ -2,6 +2,7 @@ import {
 	cancelTemplateLogin,
 	listTemplates,
 	loginToTemplate,
+	profileNameSchema,
 	removeTemplate,
 	renameTemplate,
 	saveTemplate,
@@ -13,7 +14,7 @@ import { configJsonOption, readConfigJson } from "./config.ts";
 import { writeError, writeResult } from "./output.ts";
 
 export function createTemplateProgram(json: boolean) {
-	const nameArgs = z.object({ name: z.string().describe("模板名") });
+	const nameArgs = z.object({ name: profileNameSchema.describe("模板名") });
 	const replace = z.boolean().optional().describe("保存为已有模板的新版本");
 	async function perform(command: string, action: () => Promise<unknown>) {
 		try {
@@ -54,7 +55,7 @@ export function createTemplateProgram(json: boolean) {
 			description: "从会话或 Chrome profile 副本保存模板",
 			args: nameArgs,
 			options: z.object({
-				fromSession: z.string().min(1).optional().describe("要保存的会话"),
+				fromSession: profileNameSchema.optional().describe("要保存的会话"),
 				from: z
 					.string()
 					.min(1)
@@ -82,7 +83,9 @@ export function createTemplateProgram(json: boolean) {
 		})
 		.command("rename", {
 			description: "重命名已保存的登录模板",
-			args: nameArgs.extend({ newName: z.string().describe("新模板名") }),
+			args: nameArgs.extend({
+				newName: profileNameSchema.describe("新模板名"),
+			}),
 			run: ({ args }) =>
 				perform("rename", () => renameTemplate(args.name, args.newName)),
 		})

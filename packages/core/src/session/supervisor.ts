@@ -33,7 +33,12 @@ import {
 	withPendingPluginReferences,
 } from "./plugin-references.ts";
 import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
-import { requireSession, running, sessionRequest } from "./request.ts";
+import {
+	profileInUse,
+	requireSession,
+	running,
+	sessionRequest,
+} from "./request.ts";
 import type { StartupResult } from "./startup.ts";
 import {
 	listSessionRecords,
@@ -83,17 +88,25 @@ function withSessionPluginReferences<T>(
 	);
 }
 
-async function inspect(paths: SessionPaths, record: SessionRecord) {
-	const active = await running(paths);
+async function inspect(
+	paths: SessionPaths,
+	record: SessionRecord,
+	allowUnknown = false,
+) {
+	const active = await running(paths).catch((error: unknown) => {
+		if (allowUnknown && isCommandError(error) && error.code === "SESSION_BUSY")
+			return undefined;
+		throw error;
+	});
 	const { config, ...session } = record;
 	const snapshot = readTabSnapshot(paths.statePath);
 	return {
 		...session,
 		activeUrl: snapshot?.tabs[snapshot.activeTabIndex]?.url,
 		config: { path: paths.sessionPath, ...configSummary(config) },
-		state: active ? ("running" as const) : ("stopped" as const),
+		state: active === undefined ? "unknown" : active ? "running" : "stopped",
 		pid: active?.pid,
-	};
+	} as const;
 }
 
 async function inspectStarted(paths: SessionPaths, record: SessionRecord) {
@@ -105,7 +118,7 @@ async function inspectStarted(paths: SessionPaths, record: SessionRecord) {
 export async function listSessions(onlyRunning: boolean) {
 	const records = await listSessionRecords();
 	const sessions = await Promise.all(
-		records.map((record) => inspect(sessionPaths(record.name), record)),
+		records.map((record) => inspect(sessionPaths(record.name), record, true)),
 	);
 	return onlyRunning
 		? sessions.filter(({ state }) => state === "running")
@@ -218,7 +231,7 @@ async function stopRunning(
 
 async function waitForBrowserShutdown(paths: SessionPaths): Promise<void> {
 	const deadline = Date.now() + 10_000;
-	while (await socketListening(paths.socketPath)) {
+	while (await profileInUse(paths)) {
 		if (Date.now() >= deadline)
 			throw new CommandError(
 				"SESSION_BUSY",
@@ -505,7 +518,7 @@ export async function withProfileProbe<T>(
 
 async function requireStoppedSession(paths: SessionPaths, name: string) {
 	const record = await requireSession(paths, name);
-	if (await socketListening(paths.socketPath)) {
+	if (await profileInUse(paths)) {
 		throw new CommandError(
 			"SESSION_BUSY",
 			`会话 ${name} 正在运行或关闭，请先执行 stop。`,
@@ -545,10 +558,7 @@ export function renameSession(name: string, newName: string) {
 				"SESSION_EXISTS",
 				`会话名 ${newName} 已被占用，请使用其他名字。`,
 			);
-			if (
-				paths.dir === target.dir ||
-				(await socketListening(target.socketPath))
-			)
+			if (paths.dir === target.dir || (await profileInUse(target)))
 				throw conflict;
 			const next = { ...record, name: newName };
 			await withPluginCatalogLock(() =>

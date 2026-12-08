@@ -16,24 +16,40 @@ type Schema = z.core.JSONSchema.JSONSchema;
 type Field = Schema | boolean | undefined;
 type CommandInput = { args?: Schema; flags?: Schema; plugin?: boolean };
 
-function nonNullSchema(field: Field): Schema | undefined {
-	if (!field || typeof field !== "object") return;
-	const variants = field.anyOf;
-	if (variants?.length === 2) {
-		const [a, b] = variants;
-		if (typeof a === "object" && a.type === "null") return nonNullSchema(b);
-		if (typeof b === "object" && b.type === "null") return nonNullSchema(a);
+function schemaFields(root?: Schema) {
+	function resolveField(
+		field: Field,
+		seen = new Set<Schema>(),
+	): Schema | undefined {
+		if (!field || typeof field !== "object" || seen.has(field)) return;
+		seen.add(field);
+		if (field.$ref?.startsWith("#/$defs/")) {
+			const key = field.$ref
+				.slice("#/$defs/".length)
+				.replaceAll("~1", "/")
+				.replaceAll("~0", "~");
+			return { ...resolveField(root?.$defs?.[key], seen), ...field };
+		}
+		if (field.anyOf?.length === 2) {
+			const [a, b] = field.anyOf;
+			if (a?.type === "null") return resolveField(b, seen);
+			if (b?.type === "null") return resolveField(a, seen);
+		}
+		if (field.type === "array" && !Array.isArray(field.items))
+			return {
+				...field,
+				callerPath: resolveField(field.items, seen)?.callerPath,
+			};
+		return field;
 	}
-	return field;
+	return Object.entries(resolveField(root)?.properties ?? {}).map(
+		([name, field]) => [name, resolveField(field)] as const,
+	);
 }
 
-function pathRule(raw: Field): string | true | undefined {
-	const field = nonNullSchema(raw);
-	if (!field) return;
-	if (field.type === "array" && !Array.isArray(field.items))
-		return pathRule(field.items);
-	if (field.callerPath === true || typeof field.callerPath === "string")
-		return field.callerPath;
+function pathRule(field?: Schema): string | true | undefined {
+	const rule = field?.callerPath;
+	if (rule === true || typeof rule === "string") return rule;
 }
 
 export function resolveCallerPaths(
@@ -41,14 +57,14 @@ export function resolveCallerPaths(
 	input: CommandInput,
 	cwd: string,
 ): string[] {
-	const positionals = Object.values(input.args?.properties ?? {});
-	const options = Object.entries(input.flags?.properties ?? {});
+	const positionals = schemaFields(input.args).map(([, field]) => field);
+	const options = schemaFields(input.flags);
 	if (
 		!positionals.some(pathRule) &&
 		!options.some(([, field]) => pathRule(field))
 	)
 		return argv;
-	const flags = new Map<string, Field>();
+	const flags = new Map<string, Schema | undefined>();
 	for (const [name, field] of options) {
 		if (input.plugin) {
 			flags.set(longFlag(name), field);
@@ -57,7 +73,7 @@ export function resolveCallerPaths(
 	}
 
 	const paths: { index: number; offset: number; when: string | true }[] = [];
-	function mark(field: Field, index: number, offset = 0) {
+	function mark(field: Schema | undefined, index: number, offset = 0) {
 		const when = pathRule(field);
 		if (when) paths.push({ index, offset, when });
 	}
@@ -68,7 +84,7 @@ export function resolveCallerPaths(
 		const arg = argv[i];
 		if (arg === undefined) continue;
 		const eq = input.plugin && arg.startsWith("--") ? arg.indexOf("=") : -1;
-		const flag = nonNullSchema(flags.get(eq < 0 ? arg : arg.slice(0, eq)));
+		const flag = flags.get(eq < 0 ? arg : arg.slice(0, eq));
 		if (flag) {
 			if (eq >= 0) mark(flag, i, eq + 1);
 			else if (flag.type !== "boolean" && flag.count !== true) {
@@ -87,7 +103,7 @@ export function resolveCallerPaths(
 		action ??= arg;
 		const field = positionals[position];
 		mark(field, i);
-		if (nonNullSchema(field)?.type !== "array") position++;
+		if (field?.type !== "array") position++;
 	}
 
 	const result = [...argv];

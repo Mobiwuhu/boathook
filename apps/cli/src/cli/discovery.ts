@@ -9,7 +9,7 @@ import { pluginSwitches } from "./plugins.ts";
 import { createProgram } from "./program.ts";
 
 type Properties = {
-	properties?: Record<string, { description?: string }>;
+	properties?: Record<string, boolean | { description?: string }>;
 	required?: string[];
 };
 export type CommandDescription = {
@@ -146,7 +146,6 @@ export function commandFlags(command: CommandDescription): string[] {
 
 export function commandHelp(command: CommandDescription): string {
 	const fields = Object.entries(command.schema?.options?.properties ?? {});
-	const usageWords = command.usage?.split(/[\s<>[\]]+/) ?? [];
 	const args = Object.keys(command.schema?.args?.properties ?? {});
 	const usage =
 		command.usage ??
@@ -160,14 +159,20 @@ export function commandHelp(command: CommandDescription): string {
 			),
 			...(fields.length ? ["[options]"] : []),
 		].join(" ");
+	const usageWords = new Set(usage.split(/[\s<>[\]]+/));
+	const documented = new Set(
+		usage.split("\n").map((line) => line.trimStart().split(/\s+/, 1)[0]),
+	);
 	return [
 		command.description,
 		usage,
-		...fields
-			.filter(([name]) => !command.flags || !usageWords.includes(name))
-			.map(
-				([name, property]) =>
-					`  ${name.startsWith("-") ? name : longFlag(name)}  ${property.description ?? ""}`,
-			),
+		...fields.flatMap(([name, field]) => {
+			const description =
+				typeof field === "object" ? field.description : undefined;
+			const flag = name.startsWith("-") ? name : longFlag(name);
+			if (documented.has(flag) || (!description && usageWords.has(flag)))
+				return [];
+			return [description ? `  ${flag}  ${description}` : `  ${flag}`];
+		}),
 	].join("\n");
 }

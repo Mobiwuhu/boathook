@@ -1,13 +1,35 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import { readToken } from "../ipc/auth.ts";
-import { probeTimeoutMs, sendPayload } from "../ipc/client.ts";
+import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS, resolveTimeout } from "../timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { processSchema, readProcess, readSession } from "./store.ts";
 
+async function readSessionProcess(paths: SessionPaths) {
+	const record = await readProcess(paths.processPath);
+	if (
+		record &&
+		record.socketPath !== paths.socketPath &&
+		(await socketListening(record.socketPath).catch(() => true))
+	)
+		throw new CommandError(
+			"SESSION_BUSY",
+			"无法确认会话的原 socket 已释放。请用启动该会话的 CLI 执行 stop 后重试。",
+			3,
+		);
+	return record;
+}
+
+export async function profileInUse(paths: SessionPaths): Promise<boolean> {
+	if (await socketListening(paths.socketPath)) return true;
+	await readSessionProcess(paths);
+	return false;
+}
+
 export async function running(paths: SessionPaths) {
+	const record = await readSessionProcess(paths);
 	const token = readToken(paths.tokenPath);
 	if (!token) return null;
 	const busy = () =>
@@ -28,8 +50,7 @@ export async function running(paths: SessionPaths) {
 	);
 	if (!instance.success || instance.data.socketPath !== paths.socketPath)
 		throw busy();
-	if ((await readProcess(paths.processPath))?.id !== instance.data.id)
-		throw busy();
+	if (record?.id !== instance.data.id) throw busy();
 	return instance.data;
 }
 
@@ -61,13 +82,15 @@ export async function sessionRequest(
 			)
 		: budget;
 	const waitMs = Math.min(budget + execution + 1_000, MAX_TIMEOUT_MS);
-	const stopped = () =>
-		new CommandError(
+	const stopped = async (): Promise<never> => {
+		await readSessionProcess(paths);
+		throw new CommandError(
 			"SESSION_STOPPED",
 			`会话 ${name} 已停止。请使用 boathook start ${name} 重开。`,
 		);
+	};
 	const token = readToken(paths.tokenPath);
-	if (!token) throw stopped();
+	if (!token) return stopped();
 	try {
 		return await sendPayload(
 			paths.socketPath,
@@ -80,7 +103,7 @@ export async function sessionRequest(
 		);
 	} catch (error) {
 		if (error instanceof Error && error.message === "DAEMON_NOT_RUNNING")
-			throw stopped();
+			return stopped();
 		if (error instanceof Error && error.message === "DAEMON_TIMEOUT") {
 			throw new CommandError(
 				"COMMAND_OUTCOME_UNKNOWN",

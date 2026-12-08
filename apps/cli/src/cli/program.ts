@@ -1,6 +1,7 @@
 import {
 	DEFAULT_SESSION_IDLE_SECONDS,
 	listSessions,
+	profileNameSchema,
 	removeSession,
 	renameSession,
 	reseedSession,
@@ -52,7 +53,7 @@ async function launchOptions(options: {
 }
 
 export function createProgram(json: boolean, target: CommandTarget = {}) {
-	const requiredName = z.object({ name: z.string().describe("会话名") });
+	const requiredName = z.object({ name: profileNameSchema.describe("会话名") });
 	const optionalName = requiredName.partial();
 	const sessionOptions = z.object({
 		configJson: configJsonOption
@@ -114,7 +115,9 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			args: requiredName,
 			options: sessionOptions.extend({
 				url: z.string().url().optional().describe("首次打开的网页"),
-				template: z.string().optional().describe("用于首次派生的登录模板"),
+				template: profileNameSchema
+					.optional()
+					.describe("用于首次派生的登录模板"),
 			}),
 			run: (c) =>
 				report("start", c.args.name, async () =>
@@ -217,7 +220,7 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 				.command("rename", {
 					description: "重命名已停止的会话",
 					args: requiredName.extend({
-						newName: z.string().describe("新会话名"),
+						newName: profileNameSchema.describe("新会话名"),
 					}),
 					run: (c) =>
 						report("session rename", c.args.name, () =>
@@ -232,7 +235,7 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 					args: requiredName,
 					options: z.object({
 						yes: z.boolean().optional(),
-						template: z.string(),
+						template: profileNameSchema,
 					}),
 					run: (c) =>
 						report("session reseed", c.args.name, async () => {

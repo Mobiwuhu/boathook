@@ -18,6 +18,7 @@ export { installPlugin } from "./plugins/install.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { importProductPlugin } from "./plugins/modules.ts";
 export { chromeExecutable } from "./runtime.ts";
+export { parseProfileName, profileNameSchema } from "./session/name.ts";
 export { DEFAULT_SESSION_IDLE_SECONDS } from "./session/process.ts";
 export {
 	inspectSessionConfig,
