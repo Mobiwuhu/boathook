@@ -2,12 +2,12 @@ import {
 	installedPlugins,
 	installPlugin,
 	type PluginManifest,
-	pluginInfoCommand,
-	sessionRequest,
+	sessionCommand,
+	sessionPluginManifests,
 	setSessionPluginEnabled,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { parseCommandData, writeResult } from "./output.ts";
+import { commandData, writeResult } from "./output.ts";
 
 export const pluginSwitches = {
 	enable: {
@@ -19,41 +19,6 @@ export const pluginSwitches = {
 		usage: "boathook --session NAME plugin disable ID",
 	},
 } as const;
-
-export async function requestPluginData(
-	session: string,
-	cmd: string,
-	args: string[] = [],
-	timeout?: number,
-	tab?: string,
-	snapshotId?: string,
-): Promise<string> {
-	const result = await sessionRequest(session, {
-		cmd,
-		args,
-		json: true,
-		timeout,
-		tab,
-		snapshotId,
-	});
-	if (!result.ok)
-		throw new CommandError(
-			result.code ?? "PLUGIN_COMMAND_FAILED",
-			result.error,
-			result.exitCode ?? 1,
-		);
-	if (!("data" in result)) throw new Error("插件返回了无效的结果。");
-	return result.data;
-}
-
-export async function sessionPluginManifests(
-	session: string,
-	timeout?: number,
-) {
-	return JSON.parse(
-		await requestPluginData(session, pluginInfoCommand, [], timeout),
-	) as Array<PluginManifest & { source?: string; entry: string }>;
-}
 
 function matchesPath(words: string[], prefix: string[]): boolean {
 	return prefix.every((word, index) => word === words[index]);
@@ -232,17 +197,21 @@ export async function runPluginCommand({
 		);
 	const name = ["plugin", id, ...command.path].join(" ");
 	onCommand?.(name);
-	const result = await requestPluginData(
+	const result = await sessionCommand(
 		session,
-		[id, ...command.path].join(":"),
-		path.slice(command.path.length),
-		timeout,
-		tab,
-		snapshotId,
+		{
+			cmd: [id, ...command.path].join(":"),
+			args: path.slice(command.path.length),
+			timeout,
+			tab,
+			snapshotId,
+			json: true,
+		},
+		"PLUGIN_COMMAND_FAILED",
 	);
-	writeResult(name, parseCommandData(result, json), {
+	writeResult(name, commandData(result), {
 		json,
 		session,
-		text: result,
+		text: result.data,
 	});
 }

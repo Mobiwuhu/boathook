@@ -104,24 +104,26 @@ export function parseAriaSnapshot(snapshot: string): AccessibilityNode[] {
 		if (line.trim() === "") continue;
 
 		// Measure indent (number of leading spaces before the "- ")
-		const indentMatch = line.match(/^(\s*)-\s/);
-		if (!indentMatch) continue;
+		const leadingSpace = line.match(/^(\s*)-\s/)?.[1];
+		if (leadingSpace === undefined) continue;
 
-		const indent = indentMatch[1].length;
+		const indent = leadingSpace.length;
 		const content = line.slice(indent + 2); // Skip "- "
 
 		const node = parseLine(content);
 		if (!node) continue;
 
 		// Find parent based on indent level
-		while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+		let parentEntry = stack.at(-1);
+		while (parentEntry && parentEntry.indent >= indent) {
 			stack.pop();
+			parentEntry = stack.at(-1);
 		}
 
-		if (stack.length === 0) {
+		if (!parentEntry) {
 			root.push(node);
 		} else {
-			const parent = stack[stack.length - 1].node;
+			const parent = parentEntry.node;
 			if (!parent.children) parent.children = [];
 			parent.children.push(node);
 		}
@@ -146,6 +148,7 @@ function parseLine(content: string): AccessibilityNode | null {
 	if (!match) return null;
 
 	const role = match[1];
+	if (!role) return null;
 	let name = match[2] ?? "";
 	const attrStr = match[3];
 	const trailingText = match[4]?.trim() ?? "";

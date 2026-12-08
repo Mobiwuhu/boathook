@@ -1,6 +1,8 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import { classifyCookie, classifyDomain } from "../tracker-database.ts";
 import type { NetworkEntry } from "./network.ts";
 
@@ -32,9 +34,7 @@ export async function handleCompliance(
 	const jsonOutput = options?.json ?? false;
 
 	// Parse --standard flag
-	const stdIdx = args.indexOf("--standard");
-	const standard =
-		stdIdx !== -1 && stdIdx + 1 < args.length ? args[stdIdx + 1] : "gdpr";
+	const standard = flagValue(args, "--standard") ?? "gdpr";
 
 	const validStandards = ["gdpr", "ccpa", "eprivacy"];
 	if (!validStandards.includes(standard)) {
@@ -311,7 +311,7 @@ export async function handleCompliance(
 		}
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify(report) };
+			return jsonResponse(report);
 		}
 
 		return { ok: true, data: formatComplianceReport(report) };

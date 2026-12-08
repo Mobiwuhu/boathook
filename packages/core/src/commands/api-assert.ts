@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type ApiAssertResult = {
 	url: string;
@@ -18,7 +20,8 @@ export async function handleApiAssert(
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
 
-	if (args.length === 0) {
+	const [urlPattern] = args;
+	if (urlPattern === undefined) {
 		return {
 			ok: false,
 			error: `Usage: boathook --session NAME api-assert <url-pattern> [flags]
@@ -36,8 +39,6 @@ Flags:
   --json                     Global JSON output option`,
 		};
 	}
-
-	const urlPattern = args[0];
 
 	// Parse flags
 	const expectedStatus = parseIntFlag(args, "--status");
@@ -127,7 +128,7 @@ Flags:
 
 		// Header assertion
 		if (expectedHeader) {
-			const [headerName, ...valueParts] = expectedHeader.split(":");
+			const [headerName = "", ...valueParts] = expectedHeader.split(":");
 			const expectedValue = valueParts.join(":").trim();
 			const headers = response.headers();
 			const actualValue = headers[headerName.trim().toLowerCase()] ?? null;
@@ -188,7 +189,7 @@ Flags:
 		};
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify(result) };
+			return jsonResponse(result);
 		}
 
 		const allPassed = assertions.every((a) => a.passed);
@@ -217,9 +218,7 @@ Flags:
 }
 
 function parseStringFlag(args: string[], flag: string): string | undefined {
-	const idx = args.indexOf(flag);
-	if (idx === -1 || idx + 1 >= args.length) return undefined;
-	return args[idx + 1];
+	return flagValue(args, flag);
 }
 
 function parseIntFlag(args: string[], flag: string): number | undefined {
@@ -232,18 +231,18 @@ function parseIntFlag(args: string[], flag: string): number | undefined {
 function parseTimingFlag(args: string[], flag: string): number | undefined {
 	const val = parseStringFlag(args, flag);
 	if (!val) return undefined;
-	const match = val.match(/<?(\d+)ms/);
-	if (match) return Number.parseInt(match[1], 10);
+	const milliseconds = val.match(/<?(\d+)ms/)?.[1];
+	if (milliseconds) return Number.parseInt(milliseconds, 10);
 	return undefined;
 }
 
 function parseSizeFlag(args: string[], flag: string): number | undefined {
 	const val = parseStringFlag(args, flag);
 	if (!val) return undefined;
-	const match = val.match(/^(\d+)(kb|mb|gb)?$/i);
-	if (!match) return undefined;
-	const num = Number.parseInt(match[1], 10);
-	const unit = (match[2] ?? "b").toLowerCase();
+	const [, amount, suffix = "b"] = val.match(/^(\d+)(kb|mb|gb)?$/i) ?? [];
+	if (!amount) return undefined;
+	const num = Number.parseInt(amount, 10);
+	const unit = suffix.toLowerCase();
 	switch (unit) {
 		case "kb":
 			return num * 1024;

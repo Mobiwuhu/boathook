@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type SeoCheck = {
 	category: string;
@@ -89,7 +90,7 @@ export async function handleSeo(
 			const headingEls = document.querySelectorAll("h1, h2, h3, h4, h5, h6");
 			for (const el of headingEls) {
 				headings.push({
-					level: Number.parseInt(el.tagName[1], 10),
+					level: Number.parseInt(el.tagName.slice(1), 10),
 					text: (el as HTMLElement).innerText?.trim().slice(0, 100) ?? "",
 				});
 			}
@@ -293,7 +294,8 @@ export async function handleSeo(
 		// Headings
 		const headings = data.headings as { level: number; text: string }[];
 		const h1s = headings.filter((h) => h.level === 1);
-		if (h1s.length === 0) {
+		const [firstH1] = h1s;
+		if (!firstH1) {
 			checks.push({
 				category: "Headings",
 				name: "H1",
@@ -313,14 +315,15 @@ export async function handleSeo(
 				category: "Headings",
 				name: "H1",
 				status: "pass",
-				value: `"${h1s[0].text}"`,
+				value: `"${firstH1.text}"`,
 			});
 		}
 
 		// Heading hierarchy — headings are already in DOM order
 		let hasSkip = false;
-		for (let i = 1; i < headings.length; i++) {
-			if (headings[i].level > headings[i - 1].level + 1) {
+		for (const [index, heading] of headings.entries()) {
+			const previous = headings[index - 1];
+			if (previous && heading.level > previous.level + 1) {
 				hasSkip = true;
 				break;
 			}
@@ -458,7 +461,7 @@ export async function handleSeo(
 		};
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify(report) };
+			return jsonResponse(report);
 		}
 
 		return { ok: true, data: formatSeoReport(report) };

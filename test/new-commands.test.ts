@@ -116,10 +116,10 @@ describe("status command", () => {
 			expect(response).toEqual({ ok: true, data: JSON.stringify(status) });
 			expect(
 				await sendCommand(config.socketPath, "status", ["--metrics"]),
-			).toEqual({
+			).toMatchObject({
 				ok: false,
 				code: "INVALID_ARGUMENTS",
-				error: "Session status takes no daemon arguments.",
+				exitCode: 2,
 			});
 			expect(readStatus).toHaveBeenCalledTimes(1);
 		} finally {

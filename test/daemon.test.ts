@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
@@ -455,8 +455,6 @@ describe("daemon server", () => {
 
 	test("handles the shutdown request and cleans up", async () => {
 		const config = testPaths();
-		// Create the PID file so cleanup can remove it
-		writeFileSync(config.pidPath, "12345");
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		const exitCb = mock(() => {});
@@ -467,17 +465,13 @@ describe("daemon server", () => {
 		const response = await sendCommand(config.socketPath, shutdownCommand);
 		expect(response).toEqual({ ok: true, data: "Daemon stopped." });
 
-		// Shutdown fires after the response is flushed to the socket.
-		await waitUntilCalled(shutdownCb);
+		await waitUntilCalled(exitCb);
 		expect(shutdownCb).toHaveBeenCalled();
-		expect(exitCb).toHaveBeenCalled();
 		expect(existsSync(config.socketPath)).toBe(false);
-		expect(existsSync(config.pidPath)).toBe(false);
 	});
 
 	test("shutdown makes the server unreachable after shutdown completes", async () => {
 		const config = testPaths();
-		writeFileSync(config.pidPath, "12345");
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		await startServer(mockDeps(page), config, shutdownCb, {
@@ -498,7 +492,6 @@ describe("daemon server", () => {
 
 	test("concurrent shutdown requests only trigger shutdown once", async () => {
 		const config = testPaths();
-		writeFileSync(config.pidPath, "12345");
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		const exitCb = mock(() => {});
@@ -537,7 +530,7 @@ describe("daemon server", () => {
 		expect(exitCb).toHaveBeenCalledTimes(1);
 	});
 
-	test("cleans up socket and pid on shutdown", async () => {
+	test("closes the socket on programmatic shutdown", async () => {
 		const config = testPaths();
 		const page = mockPage();
 		const { shutdown } = await startServer(
@@ -720,6 +713,30 @@ describe("daemon server", () => {
 			expect(response.ok).toBe(true);
 			if (response.ok) {
 				expect(response.data).toContain(savePath);
+			}
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("rejects undeclared arguments for title and snapshot", async () => {
+		const config = testPaths();
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+		);
+		try {
+			const title = await sendCommand(config.socketPath, "title", [
+				"unexpected",
+			]);
+			const snapshot = await sendCommand(config.socketPath, "snapshot", ["-x"]);
+			for (const response of [title, snapshot]) {
+				expect(response).toMatchObject({
+					ok: false,
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+				});
 			}
 		} finally {
 			await shutdown();

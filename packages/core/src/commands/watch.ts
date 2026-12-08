@@ -6,15 +6,14 @@ export async function handleWatch(
 	_page: Page,
 	args: string[],
 ): Promise<Response> {
-	if (args.length === 0) {
+	const [filePath] = args;
+	if (filePath === undefined) {
 		return {
 			ok: false,
 			error:
 				"Usage: boathook --session NAME watch <flow-file.json> [--var key=value]\n\nWatches a flow file for changes and re-runs it automatically.\nNote: Watch mode is designed for interactive terminal use.\nPress Ctrl+C to stop.",
 		};
 	}
-
-	const filePath = args[0];
 
 	if (!existsSync(filePath)) {
 		return {

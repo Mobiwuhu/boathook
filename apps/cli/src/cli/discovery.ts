@@ -1,13 +1,12 @@
 import {
-	BUILTIN_COMMANDS,
+	commandDescriptions,
 	installedPlugins,
-	KNOWN_FLAGS,
+	sessionPluginManifests,
 } from "@boathook/core";
 import type { Cli } from "incur";
-import { COMMANDS } from "../help.ts";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
-import { pluginSwitches, sessionPluginManifests } from "./plugins.ts";
+import { pluginSwitches } from "./plugins.ts";
 
 type Properties = {
 	properties?: Record<string, { description?: string }>;
@@ -19,6 +18,7 @@ export type CommandDescription = {
 	scope?: "session" | "page";
 	usage?: string;
 	flags?: string[];
+	subcommands?: readonly string[];
 	schema?: { args?: Properties; options?: Properties };
 };
 
@@ -73,14 +73,7 @@ export async function describeCommands(
 	const product = (JSON.parse(output) as { commands: CommandDescription[] })
 		.commands;
 	const roots = new Set(product.map(({ name }) => name.split(" ")[0]));
-	const pages = [...BUILTIN_COMMANDS]
-		.filter((name) => !roots.has(name))
-		.map((name) => ({
-			name,
-			description: COMMANDS[name]?.summary ?? "",
-			usage: COMMANDS[name]?.usage,
-			flags: KNOWN_FLAGS[name],
-		}));
+	const pages = commandDescriptions.filter(({ name }) => !roots.has(name));
 	const plugins = target?.session
 		? await sessionPluginManifests(target.session, target.timeout)
 		: [...(await installedPlugins()).values()];
@@ -136,6 +129,7 @@ export function commandFlags(command: CommandDescription): string[] {
 
 export function commandHelp(command: CommandDescription): string {
 	const fields = Object.entries(command.schema?.options?.properties ?? {});
+	const usageWords = command.usage?.split(/[\s<>[\]]+/) ?? [];
 	const args = Object.keys(command.schema?.args?.properties ?? {});
 	const usage =
 		command.usage ??
@@ -152,9 +146,11 @@ export function commandHelp(command: CommandDescription): string {
 	return [
 		command.description,
 		usage,
-		...fields.map(
-			([name, property]) =>
-				`  ${longFlag(name)}  ${property.description ?? ""}`,
-		),
+		...fields
+			.filter(([name]) => !command.flags || !usageWords.includes(name))
+			.map(
+				([name, property]) =>
+					`  ${name.startsWith("-") ? name : longFlag(name)}  ${property.description ?? ""}`,
+			),
 	].join("\n");
 }

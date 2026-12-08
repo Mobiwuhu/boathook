@@ -32,9 +32,10 @@ export async function handleWipe(deps: WipeDeps): Promise<Response> {
 	tabRegistry.activeTabIndex = 0;
 
 	// 2. Navigate remaining tab to about:blank
-	const page = tabRegistry.tabs[0].page;
+	const tab = tabRegistry.tabs[0];
+	const page = tab?.page;
 	try {
-		await page.goto("about:blank");
+		await page?.goto("about:blank");
 	} catch (err) {
 		warnings.push(
 			`Failed to navigate to about:blank: ${err instanceof Error ? err.message : String(err)}`,
@@ -52,7 +53,7 @@ export async function handleWipe(deps: WipeDeps): Promise<Response> {
 
 	// 4. Clear localStorage and sessionStorage
 	try {
-		await page.evaluate(() => {
+		await page?.evaluate(() => {
 			try {
 				localStorage.clear();
 			} catch {}
@@ -67,10 +68,10 @@ export async function handleWipe(deps: WipeDeps): Promise<Response> {
 	}
 
 	// 5. Clear console buffer
-	tabRegistry.tabs[0].consoleBuffer.clear();
+	tab?.consoleBuffer.clear();
 
 	// 6. Clear network buffer
-	tabRegistry.tabs[0].networkBuffer.clear();
+	tab?.networkBuffer.clear();
 
 	// 7. Invalidate refs
 	clearRefs();

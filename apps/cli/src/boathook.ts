@@ -7,12 +7,12 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { readBatchPayload, writeBatch } from "./cli/batch.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
-import { parseCommandData, writeError, writeResult } from "./cli/output.ts";
+import { commandData, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { resolveCommandPaths } from "./cli/paths.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { createProgram } from "./cli/program.ts";
-import { generateCompletions } from "./completions.ts";
+import { completeFromShell, generateCompletions } from "./completions.ts";
 import { formatVersion } from "./version.ts";
 
 async function run(argv: string[]): Promise<void> {
@@ -21,6 +21,7 @@ async function run(argv: string[]): Promise<void> {
 		await runSessionDaemon();
 		return;
 	}
+	if (await completeFromShell(argv)) return;
 	const separator = argv.indexOf("--");
 	const prefix = separator === -1 ? argv : argv.slice(0, separator);
 	const rawArgs = separator === -1 ? [] : argv.slice(separator + 1);
@@ -62,19 +63,17 @@ async function run(argv: string[]): Promise<void> {
 			) ||
 			args.some((arg) => arg === "--help" || arg === "-h")
 		) {
-			const commands = await describeCommands(
-				program,
-				cmd === "--llms" || cmd === "--llms-full" || cmd === "completions"
-					? parsed
-					: undefined,
-			);
 			if (cmd === "completions") {
-				const script = generateCompletions(args[0] ?? "bash", commands);
+				const script = generateCompletions(args[0] ?? "bash");
 				if (!script)
 					throw new CommandError("INVALID_SHELL", "请使用 bash、zsh 或 fish。");
 				writeResult(cmd, { script }, { json, text: script.trimEnd() });
 				return;
 			}
+			const commands = await describeCommands(
+				program,
+				cmd === "--llms" || cmd === "--llms-full" ? parsed : undefined,
+			);
 			const { name, matches } = helpFor(commands, cmd, args);
 			if (!matches.length)
 				throw new CommandError("COMMAND_NOT_FOUND", `找不到命令 ${name}。`);
@@ -174,7 +173,7 @@ async function run(argv: string[]): Promise<void> {
 			);
 		if (isBatchResponse(response)) writeBatch(response, json, session);
 		else
-			writeResult(cmd, parseCommandData(response.data, json), {
+			writeResult(cmd, commandData(response), {
 				json,
 				session,
 				text: response.data,

@@ -2,7 +2,7 @@ import { type BatchResponse, BUILTIN_COMMANDS } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Parser, z } from "incur";
 import { globalOptions } from "./options.ts";
-import { parseCommandData, writeError, writeResult } from "./output.ts";
+import { commandData, writeError, writeResult } from "./output.ts";
 import { resolveCommandPaths } from "./paths.ts";
 import { parseScriptArgs } from "./script.ts";
 
@@ -98,7 +98,7 @@ export function writeBatch(
 	const data = {
 		batch: response.batch.map((item) =>
 			item.ok
-				? { cmd: item.cmd, ok: true, data: parseCommandData(item.data, true) }
+				? { cmd: item.cmd, ok: true, data: commandData(item) }
 				: {
 						cmd: item.cmd,
 						ok: false,

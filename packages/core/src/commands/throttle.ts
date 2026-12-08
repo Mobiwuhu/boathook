@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 type ThrottlePreset = {
@@ -103,8 +104,8 @@ export async function handleThrottle(
 	let latency: number;
 	let presetName: string | undefined;
 
-	if (PRESETS[sub]) {
-		const preset = PRESETS[sub];
+	const preset = sub === undefined ? undefined : PRESETS[sub];
+	if (preset) {
 		download = preset.download;
 		upload = preset.upload;
 		latency = preset.latency;
@@ -163,8 +164,8 @@ function parseNumericFlag(
 	flag: string,
 	defaultValue: number,
 ): number {
-	const idx = args.indexOf(flag);
-	if (idx === -1 || idx + 1 >= args.length) return defaultValue;
-	const val = Number.parseInt(args[idx + 1], 10);
+	const value = flagValue(args, flag);
+	if (value === undefined) return defaultValue;
+	const val = Number.parseInt(value, 10);
 	return Number.isNaN(val) ? defaultValue : val;
 }

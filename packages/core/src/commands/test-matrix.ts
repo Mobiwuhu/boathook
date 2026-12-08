@@ -12,6 +12,7 @@ import {
 import { runFlow, type StepResult } from "../flows/runner.ts";
 import { parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { encodedJsonResponse } from "../ipc/result.ts";
 import type { ConsoleEntry } from "./console.ts";
 import { configuredLoginError, handleLogin } from "./login.ts";
 import type { NetworkEntry } from "./network.ts";
@@ -288,9 +289,10 @@ export async function handleTestMatrix(
 			customReporters,
 			junitResult,
 		);
-		return matrixPassed
-			? { ok: true, data: output }
-			: { ok: false, error: output };
+		if (!matrixPassed) return { ok: false, error: output };
+		if (reporter === "json" || reporter === "allure")
+			return encodedJsonResponse(output);
+		return { ok: true, data: output };
 	}
 
 	// Format comparison report

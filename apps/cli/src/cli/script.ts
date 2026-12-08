@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
-import { sessionRequest } from "@boathook/core";
+import { sessionCommand } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Parser, z } from "incur";
-import { writeResult } from "./output.ts";
+import { commandData, writeResult } from "./output.ts";
 
 async function readInput(input?: string, inputJson?: string): Promise<string> {
 	if (input !== undefined && inputJson !== undefined) {
@@ -71,21 +71,18 @@ export async function runProjectScript(options: {
 	input?: string;
 	inputJson?: string;
 }): Promise<void> {
-	const response = await sessionRequest(options.session, {
-		cmd: "run",
-		args: await scriptPayload(options.file, options.args, options),
-		timeout: options.timeout,
-		tab: options.tab,
-		snapshotId: options.snapshotId,
-	});
-	if (!response.ok)
-		throw new CommandError(
-			response.code ?? "SCRIPT_FAILED",
-			response.error,
-			response.exitCode ?? 1,
-		);
-	if (!("data" in response)) throw new Error("脚本返回了无效的结果。");
-	writeResult("run", JSON.parse(response.data), {
+	const response = await sessionCommand(
+		options.session,
+		{
+			cmd: "run",
+			args: await scriptPayload(options.file, options.args, options),
+			timeout: options.timeout,
+			tab: options.tab,
+			snapshotId: options.snapshotId,
+		},
+		"SCRIPT_FAILED",
+	);
+	writeResult("run", commandData(response), {
 		json: options.json,
 		session: options.session,
 		text: response.data,

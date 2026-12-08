@@ -41,6 +41,7 @@ export async function handleAssertAi(
 	const unknownFlags: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--model" || arg === "--provider" || arg === "--base-url") {
 			const value = args[i + 1];
 			if (!value || value.startsWith("-")) {

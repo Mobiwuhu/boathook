@@ -1,5 +1,6 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export type NetworkEntry = {
 	status: number;
@@ -32,7 +33,7 @@ export function handleNetwork(
 	const entries = keep ? buffer.peek(filter) : buffer.drain(filter);
 
 	if (options?.json) {
-		return { ok: true, data: JSON.stringify(entries) };
+		return jsonResponse(entries);
 	}
 
 	if (entries.length === 0) {

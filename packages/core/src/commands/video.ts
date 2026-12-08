@@ -150,14 +150,16 @@ export async function handleVideo(
 		// Parse --size flag
 		let size: { width: number; height: number } | undefined;
 		for (let i = 1; i < args.length; i++) {
-			if (args[i] === "--size" && i + 1 < args.length) {
-				size = parseSize(args[i + 1]);
-				if (!size) {
+			const value = args[i + 1];
+			if (args[i] === "--size" && value !== undefined) {
+				const parsed = parseSize(value);
+				if (!parsed) {
 					return {
 						ok: false,
 						error: `Invalid size format: '${args[i + 1]}'. Expected WxH (e.g. 1280x720).`,
 					};
 				}
+				size = parsed;
 				break;
 			}
 		}

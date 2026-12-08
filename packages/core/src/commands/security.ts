@@ -1,6 +1,7 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import type { NetworkEntry } from "./network.ts";
 
 export type SecurityDeps = {
@@ -286,7 +287,7 @@ export async function handleSecurity(
 		};
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify(report) };
+			return jsonResponse(report);
 		}
 
 		return { ok: true, data: formatSecurityReport(report) };

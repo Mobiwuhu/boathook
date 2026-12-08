@@ -1,7 +1,27 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { parseRequest } from "../ipc/protocol.ts";
 
 export const MAX_SOCKET_REQUEST_BYTES = 1024 * 1024;
+
+export function readSocketRequest(
+	line: string,
+	commands: ReadonlySet<string>,
+	token: string | undefined,
+) {
+	const request = parseRequest(line, commands);
+	if (
+		token &&
+		(!request.token ||
+			!timingSafeEqual(
+				createHash("sha256").update(request.token).digest(),
+				createHash("sha256").update(token).digest(),
+			))
+	)
+		throw new Error("Authentication failed: invalid or missing token.");
+	return request;
+}
 
 type Connection = {
 	isOpen: () => boolean;

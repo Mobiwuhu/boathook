@@ -7,8 +7,6 @@ import {
 	type PluginConfig,
 	type PluginSessionContext,
 	pluginError,
-	pluginResponse,
-	type Response,
 } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
@@ -22,13 +20,14 @@ import {
 	type SessionConfig,
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { initializePlugins, loadPlugins } from "./loader.ts";
+import { commandWords, type PluginManifest } from "./manifest.ts";
 import {
-	commandWords,
-	describePlugin,
-	type PluginManifest,
-} from "./manifest.ts";
-import { validateProductPlugin, validateRuntimeOptions } from "./modules.ts";
+	describeInstalledPlugin,
+	validateProductPlugin,
+	validateRuntimeOptions,
+} from "./modules.ts";
 
 const savedOptions = z.json().optional();
 
@@ -134,7 +133,7 @@ export async function createSessionPlugins(
 					);
 				const spec = applied.plugins.find(({ id }) => id === plugin.name);
 				const result = await configure(args, structuredClone(spec?.options));
-				const response = pluginResponse(result.data);
+				const response = jsonResponse(result.data);
 				await saveOptions(plugin, context, result.options);
 				return response;
 			} catch (error) {
@@ -151,7 +150,7 @@ export async function createSessionPlugins(
 		{
 			deferInit: true,
 			environmentFor,
-			transform(plugin, entry) {
+			async transform(plugin, entry) {
 				const spec = specs.get(entry);
 				if (!spec) throw new Error("找不到插件配置。");
 				validateProductPlugin(plugin, spec.id);
@@ -160,7 +159,11 @@ export async function createSessionPlugins(
 					sessionState: {},
 					capabilities: {},
 				});
-				info.push({ ...describePlugin(plugin), source: spec.source, entry });
+				info.push({
+					...(await describeInstalledPlugin(entry, plugin)),
+					source: spec.source,
+					entry,
+				});
 				return {
 					...plugin,
 					commands: plugin.commands?.map((command) =>
@@ -177,10 +180,10 @@ export async function createSessionPlugins(
 		command: scriptCommand,
 	});
 
-	sessionCommands.set(pluginInfoCommand, async () => pluginResponse(info));
+	sessionCommands.set(pluginInfoCommand, async () => jsonResponse(info));
 	sessionCommands.set(runtimeConfigCommand, async ([id]) => {
 		try {
-			return pluginResponse({
+			return jsonResponse({
 				...inspectConfig(applied, id),
 				restartRequired: rollbackFailed !== undefined,
 				...(rollbackFailed && { rollbackFailed: [rollbackFailed] }),

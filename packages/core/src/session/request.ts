@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { CommandError } from "@boathook/plugin-sdk";
 import { readToken } from "../ipc/auth.ts";
 import { sendPayload } from "../ipc/client.ts";
+import type { CommandSuccess } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS, resolveTimeout } from "../timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { readProcess, readSession } from "./store.ts";
@@ -82,4 +83,20 @@ export async function sessionRequest(
 			1,
 		);
 	}
+}
+
+export async function sessionCommand(
+	name: string,
+	payload: Parameters<typeof sessionRequest>[1],
+	failureCode = "COMMAND_FAILED",
+): Promise<CommandSuccess> {
+	const result = await sessionRequest(name, payload);
+	if (!result.ok)
+		throw new CommandError(
+			result.code ?? failureCode,
+			result.error,
+			result.exitCode ?? 1,
+		);
+	if (!("data" in result)) throw new Error("会话返回了批处理结果。");
+	return result;
 }

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
 	cp,
+	lstat,
 	mkdir,
 	mkdtemp,
 	readdir,
@@ -93,10 +94,15 @@ const fixture = Bun.serve({
 	},
 });
 
-async function command(args: string[], stdin?: string, cwd = scratch) {
+async function command(
+	args: string[],
+	stdin?: string,
+	cwd = scratch,
+	envOverrides = {},
+) {
 	const proc = Bun.spawn([binary, ...args], {
 		cwd,
-		env,
+		env: { ...env, ...envOverrides },
 		stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
 		stdout: "pipe",
 		stderr: "pipe",
@@ -115,8 +121,53 @@ async function run(...args: string[]): Promise<string> {
 	return result.out;
 }
 
+async function complete(shell: string, ...words: string[]) {
+	const result = await command(
+		["--", "boathook", ...words],
+		undefined,
+		scratch,
+		{
+			COMPLETE: shell,
+			_COMPLETE_INDEX: String(words.length),
+		},
+	);
+	assert.equal(result.code, 0, result.err);
+	assert.equal(result.err, "");
+	return result.out;
+}
+
 function storageId(name: string): string {
 	return createHash("sha256").update(name).digest("hex").slice(0, 20);
+}
+
+function runtimeFiles(name: string) {
+	const dir = join(state, "run", storageId(name));
+	return {
+		pid: join(dir, "daemon.pid"),
+		token: join(dir, "daemon.token"),
+		process: join(dir, "process.json"),
+	};
+}
+
+async function assertRuntimeRemoved(
+	name: string,
+	socketPath: string,
+): Promise<void> {
+	for (const path of [...Object.values(runtimeFiles(name)), socketPath]) {
+		await assert.rejects(lstat(path), { code: "ENOENT" }, path);
+	}
+}
+
+async function waitForPidRelease(name: string): Promise<void> {
+	const { pid } = runtimeFiles(name);
+	const deadline = performance.now() + 10_000;
+	while (await Bun.file(pid).exists()) {
+		assert(
+			performance.now() < deadline,
+			`Daemon did not release the PID file for ${name}`,
+		);
+		await Bun.sleep(50);
+	}
 }
 
 async function checkOfflineQueries(): Promise<void> {
@@ -141,8 +192,32 @@ async function checkOfflineQueries(): Promise<void> {
 		}
 	}
 	assert.match(await run("restart", "qa", "--help"), /--idle-timeout/);
-	assert.match(await run("completions", "bash"), /--idle-timeout/);
+	for (const shell of ["bash", "zsh", "fish"]) {
+		assert.match(await run("completions", shell), /boathook/);
+		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
+		assert.match(
+			await complete(shell, "session", "re"),
+			/^rename(?:[:\t\v]|$)/m,
+		);
+		assert.match(
+			await complete(shell, "restart", "qa", "--idle"),
+			/--idle-timeout/,
+		);
+		assert.doesNotMatch(
+			await complete(shell, "session", "rm", "--"),
+			/--idle-timeout/,
+		);
+		assert.match(
+			await complete(shell, "--session", "qa", "snapshot", "-"),
+			/-i/,
+		);
+	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	const snapshot = discovered.commands.find(
+		({ name }: { name: string }) => name === "snapshot",
+	);
+	assert.equal(snapshot.schema.options.properties["-i"].type, "boolean");
+	assert.equal(snapshot.schema.options.properties["-f"].type, "boolean");
 	for (const name of [
 		"click",
 		"snapshot",
@@ -228,6 +303,36 @@ async function checkSessions(url: string) {
 		batch.data.batch.map((item: { data: unknown }) => item.data),
 		[{ text: "Smoke restored" }, { text: url }, status],
 	);
+
+	const target = ["--session", "qa"];
+	await run(...target, "eval", 'document.title = "42"');
+	assert.deepEqual(JSON.parse(await run("--json", ...target, "title")).data, {
+		text: "42",
+	});
+	const extra = await command(["--json", ...target, "title", "extra"]);
+	assert.equal(JSON.parse(extra.out).error.code, "INVALID_ARGUMENTS");
+	const titleScript = join(scratch, "title.ts");
+	await writeFile(titleScript, "export default ({ page }) => page.title();");
+	const batchPath = join(scratch, "typed-results.json");
+	await writeFile(
+		batchPath,
+		JSON.stringify([
+			{ cmd: "title" },
+			{ cmd: "run", args: [titleScript] },
+			{ cmd: "eval", args: ["42"] },
+		]),
+	);
+	const typed = JSON.parse(
+		await run("--json", ...target, "batch", batchPath),
+	).data;
+	assert.deepEqual(
+		typed.batch.map(({ data }: { data: unknown }) => data),
+		[{ text: "42" }, "42", 42],
+	);
+	await run(...target, "eval", 'document.title = "Smoke restored"');
+	console.log(
+		"PASS: built-in text and script values keep their types in single and batch output",
+	);
 }
 
 async function checkIdleShutdown(url: string) {
@@ -235,6 +340,9 @@ async function checkIdleShutdown(url: string) {
 		await run("--json", "restart", "qa", "--idle-timeout", "2"),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
+	const { socketPath } = JSON.parse(
+		await run("--json", "--session", "qa", "config", "inspect"),
+	).data;
 	assert.equal(
 		await run(
 			"--session",
@@ -245,14 +353,9 @@ async function checkIdleShutdown(url: string) {
 		"Smoke restored",
 	);
 
-	const status = async () =>
-		JSON.parse(await run("--json", "status", "qa")).data;
-	let current = await status();
-	const deadline = Date.now() + 8_000;
-	while (current.state === "running" && Date.now() < deadline) {
-		await Bun.sleep(100);
-		current = await status();
-	}
+	await waitForPidRelease("qa");
+	await assertRuntimeRemoved("qa", socketPath);
+	const current = JSON.parse(await run("--json", "status", "qa")).data;
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
 
@@ -1383,15 +1486,25 @@ async function checkPlugin(url: string) {
 async function checkRollback(url: string) {
 	const name = "rollback-test";
 	const entry = join(scratch, "rollback-plugin.ts");
+	const cleanupReceipt = join(scratch, "rollback-cleanup.jsonl");
 	await writeFile(
 		entry,
-		`
+		String.raw`
+		import { appendFile } from "node:fs/promises";
 		let value;
 		export default { name: "rollback-fixture", version: "0.1.0", apiVersion: 2,
 			hooks: {
 				async init({ options }) {
 					if (options.value === "fail-init") throw Error("test restart init failure");
 					value = options.value;
+				},
+				async prepareContext({ context, options, sessionState }) {
+					sessionState.browser = context.browser();
+					if (options.value === "fail-context") throw Error("test restart context failure");
+				},
+				async cleanup({ options, sessionState }) {
+					const receipt = { value: options.value, connected: sessionState.browser?.isConnected() ?? false };
+					await appendFile(${JSON.stringify(cleanupReceipt)}, JSON.stringify(receipt) + "\n");
 				},
 				async updateOptions({ options }) {
 					if (options.value === "reject") throw Error("test update rejection");
@@ -1439,30 +1552,113 @@ async function checkRollback(url: string) {
 	const tabs = async () =>
 		JSON.parse(await run("--json", ...scoped, "tab", "list")).data;
 	const savedTabs = await tabs();
-	const badRestart = await command([
+	const runtime = runtimeFiles(name);
+	const socketPath = (await inspect()).socketPath;
+	const { ino } = await lstat(socketPath);
+	const savedProcess = await readFile(runtime.process, "utf8");
+	const savedPid = await readFile(runtime.pid, "utf8");
+	const savedToken = await readFile(runtime.token, "utf8");
+	const wrongEntry = join(scratch, "unsupported-api.ts");
+	await writeFile(
+		wrongEntry,
+		'export default { name: "rollback-fixture", version: "0.1.0", apiVersion: 1 };',
+	);
+	const preflight = await command([
 		"--json",
 		"restart",
 		name,
 		"--config-json",
 		JSON.stringify({
-			url: new URL("/failed-replacement", url).href,
-			plugins: [
-				{ id: "rollback-fixture", entry, options: { value: "fail-init" } },
-			],
+			plugins: [{ id: "rollback-fixture", entry: wrongEntry }],
 		}),
 	]);
-	assert.equal(badRestart.code, 1, badRestart.out);
-	const { error } = JSON.parse(badRestart.out);
-	assert.equal(error.code, "PLUGIN_INIT_FAILED");
-	assert.match(error.message, /已用原配置恢复会话/);
-	const recovered = await inspect();
-	assert.equal(recovered.state, "running");
-	assert.equal(recovered.revision, saved.revision);
-	assert.deepEqual(await tabs(), savedTabs);
+	assert.equal(JSON.parse(preflight.out).error.code, "PLUGIN_API_UNSUPPORTED");
+	assert.equal(await readFile(runtime.process, "utf8"), savedProcess);
+	assert.equal(await readFile(runtime.pid, "utf8"), savedPid);
+	assert.ok((await readFile(runtime.token, "utf8")) === savedToken);
+	assert.equal((await lstat(socketPath)).ino, ino);
 	assert.equal(await value(), "saved");
-	assert.equal(
-		await run(...scoped, "eval", 'localStorage.getItem("restart-test")'),
-		"kept",
+	console.log(
+		"PASS: failed preflight leaves the current daemon and socket intact",
+	);
+
+	const failureConfig = (value: string) =>
+		JSON.stringify({
+			url: new URL("/failed-replacement", url).href,
+			plugins: [{ id: "rollback-fixture", entry, options: { value } }],
+		});
+	async function receipts(label: string) {
+		return (await readFile(cleanupReceipt, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter(({ value }) => value === label);
+	}
+	async function assertRecovered() {
+		const recovered = await inspect();
+		assert.equal(recovered.state, "running");
+		assert.equal(recovered.revision, saved.revision);
+		assert.deepEqual(await tabs(), savedTabs);
+		assert.equal(await value(), "saved");
+		assert.equal(
+			await run(...scoped, "eval", 'localStorage.getItem("restart-test")'),
+			"kept",
+		);
+	}
+	for (const [phase, code, connected] of [
+		["fail-init", "PLUGIN_INIT_FAILED", false],
+		["fail-context", "START_FAILED", true],
+	] as const) {
+		const badRestart = await command([
+			"--json",
+			"restart",
+			name,
+			"--config-json",
+			failureConfig(phase),
+		]);
+		assert.equal(badRestart.code, 1, badRestart.out);
+		const { error } = JSON.parse(badRestart.out);
+		assert.equal(error.code, code);
+		assert.match(error.message, /已用原配置恢复会话/);
+		assert.deepEqual(await receipts(phase), [{ value: phase, connected }]);
+		await assertRecovered();
+	}
+	console.log(
+		"PASS: takeover failures clean plugins once and restore the previous session",
+	);
+
+	const previousCleanup = await receipts("saved");
+	assert.equal(previousCleanup.length, 3);
+	assert(previousCleanup.every(({ connected }) => connected));
+	const running = JSON.parse(await run("--json", "status", name)).data;
+	process.kill(running.pid, "SIGTERM");
+	await waitForPidRelease(name);
+	await assertRuntimeRemoved(name, socketPath);
+	assert.deepEqual(await receipts("saved"), [
+		...previousCleanup,
+		{ value: "saved", connected: true },
+	]);
+	console.log("PASS: SIGTERM awaits plugin cleanup and removes runtime files");
+
+	// Simulate a process record left behind by a previous daemon that exited abruptly.
+	await writeFile(runtime.process, savedProcess, { mode: 0o600 });
+	const failedStart = await command([
+		"--json",
+		"start",
+		name,
+		"--config-json",
+		failureConfig("fail-context"),
+	]);
+	assert.equal(JSON.parse(failedStart.out).error.code, "START_FAILED");
+	await assertRuntimeRemoved(name, socketPath);
+	assert.deepEqual(await receipts("fail-context"), [
+		{ value: "fail-context", connected: true },
+		{ value: "fail-context", connected: true },
+	]);
+	await run("start", name);
+	await assertRecovered();
+	console.log(
+		"PASS: failed startup removes runtime files and releases the profile",
 	);
 	await run(
 		...scoped,
@@ -1541,6 +1737,7 @@ async function checkInstalledPlugin(url: string) {
 	assert.equal(installed.id, "installed-fixture");
 	assert.equal(installed.version, "0.1.0");
 	assert.notEqual(installed.entry, originalInstall.entry);
+	assert.equal(await Bun.file(originalInstall.entry).exists(), false);
 	assert.equal(await Bun.file(importTrace).text(), beforeInstall);
 	await rename(directory, join(scratch, "moved-fixture-package"));
 	const missingEntry = {
@@ -1622,6 +1819,10 @@ async function checkInstalledPlugin(url: string) {
 	assert.match(started.err, /\[WARN\].*stale-fixture.*已跳过/);
 	assert(!started.err.includes(disabled));
 	const scoped = ["--session", name];
+	assert.match(
+		await complete("bash", ...scoped, "plugin", installed.id, "ti"),
+		/^title$/,
+	);
 	const status = async () =>
 		JSON.parse(await run("--json", "status", name)).data;
 	const configured = async () =>

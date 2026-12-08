@@ -1,5 +1,7 @@
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type ScanFinding = {
 	type: string;
@@ -33,10 +35,10 @@ export async function handleSecurityScan(
 	const jsonOutput = options?.json ?? false;
 
 	// Parse --checks flag
-	const checksIdx = args.indexOf("--checks");
+	const checks = flagValue(args, "--checks");
 	const enabledChecks =
-		checksIdx !== -1 && checksIdx + 1 < args.length
-			? new Set(args[checksIdx + 1].split(","))
+		checks !== undefined
+			? new Set(checks.split(","))
 			: new Set(["xss", "redirect", "clickjack", "csp", "forms"]);
 
 	const verbose = args.includes("--verbose");
@@ -72,11 +74,9 @@ export async function handleSecurityScan(
 				return fields;
 			});
 
-			if (inputs.length > 0 && verbose) {
-				// Test first input with first payload only to avoid being destructive
-				const input = inputs[0];
-				const payload = XSS_PAYLOADS[0];
-
+			const [input] = inputs;
+			const [payload] = XSS_PAYLOADS;
+			if (input && payload !== undefined && verbose) {
 				try {
 					const el = await page.$(input.selector);
 					if (el) {
@@ -353,7 +353,7 @@ export async function handleSecurityScan(
 		}
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify(report) };
+			return jsonResponse(report);
 		}
 
 		return { ok: true, data: formatScanReport(report) };

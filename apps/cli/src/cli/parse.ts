@@ -12,10 +12,9 @@ export type ParsedArgs = CommandTarget & {
 	json: boolean;
 };
 
-function globalArgsEnd(argv: string[]): number {
+export function globalArgsEnd(argv: string[]): number {
 	let index = 0;
-	while (index < argv.length) {
-		const token = argv[index];
+	for (let token = argv[index]; token !== undefined; token = argv[index]) {
 		const flag = token.startsWith("--no-")
 			? `--${token.slice(5)}`
 			: token.split("=", 1)[0];

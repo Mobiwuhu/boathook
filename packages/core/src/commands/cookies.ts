@@ -1,5 +1,6 @@
 import type { BrowserContext } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export async function handleCookies(
 	context: BrowserContext,
@@ -9,12 +10,9 @@ export async function handleCookies(
 	let domain: string | undefined;
 
 	for (let i = 0; i < args.length; i++) {
-		if (
-			args[i] === "--domain" &&
-			args[i + 1] &&
-			!args[i + 1].startsWith("--")
-		) {
-			domain = args[i + 1];
+		const value = args[i + 1];
+		if (args[i] === "--domain" && value && !value.startsWith("--")) {
+			domain = value;
 			i++;
 		}
 	}
@@ -31,7 +29,7 @@ export async function handleCookies(
 			: cookies;
 
 		if (options?.json) {
-			return { ok: true, data: JSON.stringify(filtered) };
+			return jsonResponse(filtered);
 		}
 
 		if (filtered.length === 0) {

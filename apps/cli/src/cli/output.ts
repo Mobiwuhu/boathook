@@ -1,14 +1,10 @@
+import type { CommandSuccess } from "@boathook/core";
 import { isCommandError } from "@boathook/plugin-sdk";
 
-export function parseCommandData(value: string, json: boolean): unknown {
-	if (json) {
-		try {
-			return JSON.parse(value);
-		} catch {
-			return { text: value };
-		}
-	}
-	return { text: value };
+export function commandData(result: CommandSuccess): unknown {
+	return result.format === "json"
+		? JSON.parse(result.data)
+		: { text: result.data };
 }
 
 export function writeResult(

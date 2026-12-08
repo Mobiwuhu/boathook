@@ -48,6 +48,7 @@ function parseArgs(args: string[]): {
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--viewport") {
 			viewport = true;
 		} else if (arg === "--selector") {

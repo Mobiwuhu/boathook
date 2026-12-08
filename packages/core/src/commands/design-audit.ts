@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type DesignAuditResult = {
 	url: string;
@@ -24,10 +26,10 @@ export async function handleDesignAudit(
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
 
-	const tokensIdx = args.indexOf("--tokens");
+	const tokensPath = flagValue(args, "--tokens");
 	const extractOnly = args.includes("--extract");
 
-	if (!extractOnly && (tokensIdx === -1 || tokensIdx + 1 >= args.length)) {
+	if (!extractOnly && tokensPath === undefined) {
 		return {
 			ok: false,
 			error: `Usage: boathook [--json] --session NAME design-audit --tokens <tokens.json> [--check colors,fonts] [--selector <sel>]
@@ -44,11 +46,7 @@ Token file format:
 		};
 	}
 
-	const selectorIdx = args.indexOf("--selector");
-	const selector =
-		selectorIdx !== -1 && selectorIdx + 1 < args.length
-			? args[selectorIdx + 1]
-			: "body";
+	const selector = flagValue(args, "--selector") ?? "body";
 
 	try {
 		// Extract computed styles from the page
@@ -77,8 +75,12 @@ Token file format:
 				// Fonts
 				const fontFamily = computed.fontFamily;
 				if (fontFamily) {
-					const primary = fontFamily.split(",")[0].trim().replace(/['"]/g, "");
-					fontMap.set(primary, (fontMap.get(primary) ?? 0) + 1);
+					const primary = fontFamily
+						.split(",", 1)[0]
+						?.trim()
+						.replace(/['"]/g, "");
+					if (primary !== undefined)
+						fontMap.set(primary, (fontMap.get(primary) ?? 0) + 1);
 				}
 
 				// Font sizes
@@ -104,7 +106,7 @@ Token file format:
 
 		if (extractOnly) {
 			if (jsonOutput) {
-				return { ok: true, data: JSON.stringify(styles) };
+				return jsonResponse(styles);
 			}
 			const lines = ["Extracted Styles:"];
 			lines.push("\nColors:");
@@ -123,8 +125,7 @@ Token file format:
 		}
 
 		// Load tokens
-		const tokensPath = args[tokensIdx + 1];
-		if (!existsSync(tokensPath)) {
+		if (tokensPath === undefined || !existsSync(tokensPath)) {
 			return {
 				ok: false,
 				error: `Token file not found: ${tokensPath}`,
@@ -156,8 +157,8 @@ Token file format:
 		const usedTokenFonts = new Set<string>();
 		const fontResults = styles.fonts.map((f) => {
 			for (const [name, tokenFont] of Object.entries(tokenFonts)) {
-				const primary = tokenFont.split(",")[0].trim().replace(/['"]/g, "");
-				if (f.value.toLowerCase() === primary.toLowerCase()) {
+				const primary = tokenFont.split(",", 1)[0]?.trim().replace(/['"]/g, "");
+				if (f.value.toLowerCase() === primary?.toLowerCase()) {
 					usedTokenFonts.add(name);
 					return { ...f, matchedToken: name };
 				}
@@ -194,7 +195,7 @@ Token file format:
 		};
 
 		if (jsonOutput) {
-			return { ok: true, data: JSON.stringify(result) };
+			return jsonResponse(result);
 		}
 
 		return { ok: true, data: formatDesignReport(result) };
@@ -255,10 +256,11 @@ function formatDesignReport(result: DesignAuditResult): string {
 }
 
 function rgbToHex(rgb: string): string {
-	const match = rgb.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-	if (!match) return rgb;
-	const r = Number.parseInt(match[1], 10);
-	const g = Number.parseInt(match[2], 10);
-	const b = Number.parseInt(match[3], 10);
+	const [, red, green, blue] =
+		rgb.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/) ?? [];
+	if (!red || !green || !blue) return rgb;
+	const r = Number.parseInt(red, 10);
+	const g = Number.parseInt(green, 10);
+	const b = Number.parseInt(blue, 10);
 	return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 }

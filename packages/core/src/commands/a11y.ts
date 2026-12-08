@@ -1,7 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "playwright";
 import { resolveRef } from "../browser/refs.ts";
+import { getFullAXTreeViaCDP } from "../cdp-accessibility.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 const VALID_STANDARDS = new Set([
 	"wcag2a",
@@ -50,18 +52,17 @@ export async function handleA11y(
 			"../a11y-coverage.ts"
 		);
 		const result = await computeA11yCoverage(page);
-		if (options?.json) return { ok: true, data: JSON.stringify(result) };
+		if (options?.json) return jsonResponse(result);
 		return { ok: true, data: formatCoverageReport(result) };
 	}
 
 	if (sub === "tree") {
 		try {
-			const snapshot = await page.accessibility.snapshot({
-				interestingOnly: false,
-			});
-			if (!snapshot) return { ok: true, data: "Empty accessibility tree" };
-			if (options?.json)
-				return { ok: true, data: JSON.stringify(snapshot, null, 2) };
+			const children = await getFullAXTreeViaCDP(page);
+			if (children.length === 0)
+				return { ok: true, data: "Empty accessibility tree" };
+			const snapshot: A11yNode = { role: "WebArea", children };
+			if (options?.json) return jsonResponse(snapshot, 2);
 			return { ok: true, data: formatA11yTree(snapshot, 0) };
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
@@ -89,6 +90,7 @@ export async function handleA11y(
 	// Parse flags
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 
 		if (arg === "--standard") {
 			const value = args[i + 1];
@@ -163,7 +165,7 @@ export async function handleA11y(
 						parts.unshift(selector);
 						break;
 					}
-					const parent = current.parentElement;
+					const parent: Element | null = current.parentElement;
 					if (parent) {
 						const siblings = Array.from(parent.children).filter(
 							(c) => c.tagName === current?.tagName,
@@ -203,26 +205,23 @@ export async function handleA11y(
 		const violations = results.violations as AxeViolation[];
 
 		if (jsonOutput) {
-			return {
-				ok: true,
-				data: JSON.stringify({
-					violations: violations.map((v) => ({
-						id: v.id,
-						impact: v.impact,
-						description: v.description,
-						help: v.help,
-						helpUrl: v.helpUrl,
-						nodes: v.nodes.length,
-					})),
-					summary: {
-						total: violations.length,
-						critical: violations.filter((v) => v.impact === "critical").length,
-						serious: violations.filter((v) => v.impact === "serious").length,
-						moderate: violations.filter((v) => v.impact === "moderate").length,
-						minor: violations.filter((v) => v.impact === "minor").length,
-					},
-				}),
-			};
+			return jsonResponse({
+				violations: violations.map((v) => ({
+					id: v.id,
+					impact: v.impact,
+					description: v.description,
+					help: v.help,
+					helpUrl: v.helpUrl,
+					nodes: v.nodes.length,
+				})),
+				summary: {
+					total: violations.length,
+					critical: violations.filter((v) => v.impact === "critical").length,
+					serious: violations.filter((v) => v.impact === "serious").length,
+					moderate: violations.filter((v) => v.impact === "moderate").length,
+					minor: violations.filter((v) => v.impact === "minor").length,
+				},
+			});
 		}
 
 		if (violations.length === 0) {
@@ -276,8 +275,7 @@ function formatViolations(violations: AxeViolation[]): string {
 			);
 			// Show first few failing elements
 			const maxNodes = 3;
-			for (let i = 0; i < Math.min(nodeCount, maxNodes); i++) {
-				const node = v.nodes[i];
+			for (const node of v.nodes.slice(0, maxNodes)) {
 				lines.push(`    ${node.target.join(", ")}: ${node.html}`);
 			}
 			if (nodeCount > maxNodes) {
@@ -375,14 +373,11 @@ async function auditTabOrder(page: Page, json: boolean): Promise<Response> {
 		}
 
 		if (json) {
-			return {
-				ok: true,
-				data: JSON.stringify({
-					tabOrder: focusedElements,
-					totalFocusable: focusable.length,
-					noFocusIndicator: focusedElements.filter((e) => !e.visible).length,
-				}),
-			};
+			return jsonResponse({
+				tabOrder: focusedElements,
+				totalFocusable: focusable.length,
+				noFocusIndicator: focusedElements.filter((e) => !e.visible).length,
+			});
 		}
 
 		const lines = [`Keyboard Tab Order (${focusedElements.length} elements):`];
@@ -421,7 +416,7 @@ async function auditHeadings(page: Page, json: boolean): Promise<Response> {
 		// heading-skip check below depends on
 		for (const el of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
 			result.push({
-				level: Number.parseInt(el.tagName[1], 10),
+				level: Number.parseInt(el.tagName.slice(1), 10),
 				text: (el as HTMLElement).innerText?.trim().slice(0, 80) ?? "",
 			});
 		}
@@ -435,19 +430,17 @@ async function auditHeadings(page: Page, json: boolean): Promise<Response> {
 	if (h1Count === 0) issues.push("No H1 found");
 	else if (h1Count > 1) issues.push(`Multiple H1 tags (${h1Count})`);
 
-	for (let i = 1; i < headings.length; i++) {
-		if (headings[i].level > headings[i - 1].level + 1) {
+	for (const [index, heading] of headings.entries()) {
+		const prev = headings[index - 1];
+		if (prev && heading.level > prev.level + 1) {
 			issues.push(
-				`Heading skip: H${headings[i - 1].level} -> H${headings[i].level} at "${headings[i].text.slice(0, 30)}"`,
+				`Heading skip: H${prev.level} -> H${heading.level} at "${heading.text.slice(0, 30)}"`,
 			);
 		}
 	}
 
 	if (json) {
-		return {
-			ok: true,
-			data: JSON.stringify({ headings, issues }),
-		};
+		return jsonResponse({ headings, issues });
 	}
 
 	const lines = ["Heading Hierarchy:"];

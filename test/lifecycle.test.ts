@@ -10,7 +10,6 @@ import {
 import { join } from "node:path";
 import {
 	checkStalePid,
-	cleanupFiles,
 	createIdleTimer,
 	type LifecycleConfig,
 	writePidFile,
@@ -106,22 +105,6 @@ describe("checkStalePid", () => {
 		expect(checkStalePid(config)).toBe(false);
 		expect(existsSync(config.pidPath)).toBe(false);
 		expect(readFileSync(targetPath, "utf-8")).toBe(String(process.pid));
-	});
-});
-
-describe("cleanupFiles", () => {
-	test("removes PID and socket files", () => {
-		const config = testConfig();
-		writeFileSync(config.pidPath, "123");
-		writeFileSync(config.socketPath, "");
-		cleanupFiles(config);
-		expect(existsSync(config.pidPath)).toBe(false);
-		expect(existsSync(config.socketPath)).toBe(false);
-	});
-
-	test("does not throw when files do not exist", () => {
-		const config = testConfig();
-		expect(() => cleanupFiles(config)).not.toThrow();
 	});
 });
 

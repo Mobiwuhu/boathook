@@ -1,11 +1,13 @@
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { readJson, writeRecord } from "../files.ts";
+import parsePackageArg from "npm-package-arg";
+import { ensurePrivateDirectory, readJson, writeRecord } from "../files.ts";
 import { stateRoot } from "../paths.ts";
 import { withPathLock } from "../session/lock.ts";
-import { pluginManifestSchema } from "./manifest.ts";
+import { pluginManifestFile, pluginManifestSchema } from "./manifest.ts";
 
 const installedPluginSchema = pluginManifestSchema.extend({
 	entry: z.string(),
@@ -14,7 +16,7 @@ const installedPluginSchema = pluginManifestSchema.extend({
 const installedSchema = z.array(installedPluginSchema);
 export type InstalledPlugin = z.infer<typeof installedPluginSchema>;
 
-export const dependenciesSchema = z.object({
+const dependenciesSchema = z.object({
 	dependencies: z.record(z.string(), z.string()),
 });
 
@@ -24,6 +26,17 @@ const lockfileSchema = z.object({
 
 export function pluginDirectory(): string {
 	return join(stateRoot(), "plugins");
+}
+
+export function withPluginCatalogLock<T>(run: () => Promise<T>): Promise<T> {
+	ensurePrivateDirectory(stateRoot());
+	const directory = ensurePrivateDirectory(pluginDirectory());
+	return withPathLock(join(directory, "install.lock"), run);
+}
+
+export async function waitForPluginCatalog(): Promise<void> {
+	if (existsSync(pluginDirectory()))
+		await withPluginCatalogLock(async () => {});
 }
 
 export async function installedPlugins(): Promise<
@@ -36,33 +49,68 @@ export async function installedPlugins(): Promise<
 	return new Map(installed?.map((plugin) => [plugin.id, plugin]));
 }
 
-async function packageSource({ entry, source }: InstalledPlugin) {
+export function pluginPackageSlot(name: string): boolean {
+	return /^pkg-[a-zA-Z0-9]{6}$/.test(name);
+}
+
+export async function installedPackageDirectory(entry: string) {
 	const packages = join(pluginDirectory(), "packages");
-	const pathFromPackages = relative(packages, entry);
-	const [installation] = (
-		pathFromPackages.startsWith(`..${sep}`)
-			? relative(await realpath(packages), entry)
-			: pathFromPackages
-	).split(sep);
-	if (!installation?.startsWith("pkg-")) return undefined;
-	const directory = join(packages, installation);
+	const canonicalPackages = await realpath(packages).catch((error: unknown) => {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return packages;
+	});
+	for (const root of [packages, canonicalPackages]) {
+		const [slot, child] = relative(root, entry).split(sep);
+		if (slot && child && pluginPackageSlot(slot)) return join(packages, slot);
+	}
+}
+
+export async function installedPackageName(directory: string) {
 	const metadata = await readJson(
 		join(directory, "package.json"),
 		dependenciesSchema,
 	);
-	const [name] = Object.keys(metadata?.dependencies ?? {});
+	const [name, other] = Object.keys(metadata?.dependencies ?? {});
+	if (name && !other && parsePackageArg(name).name === name) return name;
+}
+
+export function readPackagedPluginManifest(directory: string, name: string) {
+	return readJson(
+		join(directory, "node_modules", name, pluginManifestFile),
+		pluginManifestSchema,
+	);
+}
+
+export async function installedPackageResolution(
+	directory: string,
+	name: string,
+) {
+	const lock = lockfileSchema.parse(
+		Bun.JSONC.parse(await Bun.file(join(directory, "bun.lock")).text()),
+	);
+	const resolution = lock.packages[name];
+	if (
+		Array.isArray(resolution) &&
+		typeof resolution[0] === "string" &&
+		resolution[0].startsWith(`${name}@`)
+	)
+		return {
+			registry: typeof resolution[1] === "string" ? resolution[1] : undefined,
+		};
+}
+
+async function packageSource({ entry, source }: InstalledPlugin) {
+	const directory = await installedPackageDirectory(entry);
+	if (!directory) return undefined;
+	const name = await installedPackageName(directory);
 	if (!name) return undefined;
 	if (isAbsolute(source)) {
 		// A local archive can be distributed at different paths for each release.
 		return [name, source.endsWith(".tgz") ? "local archive" : source];
 	}
-	const lock = lockfileSchema.parse(
-		Bun.JSONC.parse(await Bun.file(join(directory, "bun.lock")).text()),
-	);
-	const resolution = lock.packages[name];
-	if (!Array.isArray(resolution) || typeof resolution[1] !== "string")
-		return undefined;
-	const resolved = resolution[1];
+	const resolved = (await installedPackageResolution(directory, name))
+		?.registry;
+	if (resolved === undefined) return undefined;
 	if (!resolved) return [name, "https://registry.npmjs.org/"];
 	const tarball = new URL(resolved);
 	const path = decodeURIComponent(tarball.pathname);
@@ -73,35 +121,32 @@ async function packageSource({ entry, source }: InstalledPlugin) {
 	];
 }
 
-export async function recordInstalledPlugin(
+export async function writeInstalledPlugin(
 	plugin: InstalledPlugin,
 ): Promise<void> {
-	const directory = pluginDirectory();
-	const index = join(directory, "installed.json");
-	await withPathLock(join(directory, "install.lock"), async () => {
-		const previous = (await readJson(index, installedSchema)) ?? [];
-		const existing = previous.find(({ id }) => id === plugin.id);
-		if (existing) {
-			const [current, candidate] = await Promise.all(
-				[existing, plugin].map((item) =>
-					packageSource(item).catch(() => undefined),
-				),
+	const index = join(pluginDirectory(), "installed.json");
+	const previous = (await readJson(index, installedSchema)) ?? [];
+	const existing = previous.find(({ id }) => id === plugin.id);
+	if (existing) {
+		const [current, candidate] = await Promise.all(
+			[existing, plugin].map((item) =>
+				packageSource(item).catch(() => undefined),
+			),
+		);
+		if (
+			!current ||
+			!candidate ||
+			current[0] !== candidate[0] ||
+			current[1] !== candidate[1]
+		) {
+			throw new CommandError(
+				"PLUGIN_ID_CONFLICT",
+				`插件 ID ${plugin.id} 已由 ${existing.source} 使用，无法用 ${plugin.source} 替换。`,
 			);
-			if (
-				!current ||
-				!candidate ||
-				current[0] !== candidate[0] ||
-				current[1] !== candidate[1]
-			) {
-				throw new CommandError(
-					"PLUGIN_ID_CONFLICT",
-					`插件 ID ${plugin.id} 已由 ${existing.source} 使用，无法用 ${plugin.source} 替换。`,
-				);
-			}
 		}
-		await writeRecord(index, [
-			...previous.filter(({ id }) => id !== plugin.id),
-			installedPluginSchema.parse(plugin),
-		]);
-	});
+	}
+	await writeRecord(index, [
+		...previous.filter(({ id }) => id !== plugin.id),
+		installedPluginSchema.parse(plugin),
+	]);
 }

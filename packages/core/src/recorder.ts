@@ -95,17 +95,13 @@ export function replaceBaseUrl(steps: FlowStep[], baseUrl: string): FlowStep[] {
  * Two fill events are "rapid" if they share the same target and occur within 2 seconds.
  */
 export function deduplicateSteps(rawSteps: RawStep[]): RawStep[] {
-	if (rawSteps.length === 0) return [];
-
-	const result: RawStep[] = [rawSteps[0]];
-
-	for (let i = 1; i < rawSteps.length; i++) {
-		const prev = result[result.length - 1];
-		const curr = rawSteps[i];
+	const result: RawStep[] = [];
+	for (const curr of rawSteps) {
+		const prev = result.at(-1);
 
 		// Collapse rapid fill events on the same target
 		if (
-			prev.event.type === "fill" &&
+			prev?.event.type === "fill" &&
 			curr.event.type === "fill" &&
 			buildTarget(prev.event.target) === buildTarget(curr.event.target) &&
 			curr.event.timestamp - prev.event.timestamp < 2000

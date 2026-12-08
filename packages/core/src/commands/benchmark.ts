@@ -2,7 +2,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import { assignRefs, parseAriaSnapshot } from "../browser/refs.ts";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export type BenchmarkDeps = {
 	context: BrowserContext;
@@ -19,10 +21,10 @@ const TEST_PAGE = `data:text/html,<html><body>
 </body></html>`;
 
 export function parseIterations(args: string[]): number {
-	const idx = args.indexOf("--iterations");
-	if (idx === -1 || idx + 1 >= args.length) return 10;
+	const raw = flagValue(args, "--iterations");
+	if (raw === undefined) return 10;
 
-	const val = Number.parseInt(args[idx + 1], 10);
+	const val = Number.parseInt(raw, 10);
 	return Number.isNaN(val) || val <= 0 ? 10 : val;
 }
 
@@ -32,10 +34,11 @@ export function computePercentiles(sorted: number[]): {
 	p99: number;
 } {
 	const len = sorted.length;
+	const last = sorted.at(-1) ?? 0;
 	return {
-		p50: sorted[Math.floor(len * 0.5)] ?? sorted[len - 1],
-		p95: sorted[Math.floor(len * 0.95)] ?? sorted[len - 1],
-		p99: sorted[Math.floor(len * 0.99)] ?? sorted[len - 1],
+		p50: sorted[Math.floor(len * 0.5)] ?? last,
+		p95: sorted[Math.floor(len * 0.95)] ?? last,
+		p99: sorted[Math.floor(len * 0.99)] ?? last,
 	};
 }
 
@@ -134,18 +137,14 @@ export async function handleBenchmark(
 		results.push({ name: "fill", ...computePercentiles(fillDurations) });
 
 		if (options?.json) {
-			return {
-				ok: true,
-				data: JSON.stringify(
-					{
-						iterations,
-						results,
-						target: "p95 < 200ms for non-screenshot commands.",
-					},
-					null,
-					2,
-				),
-			};
+			return jsonResponse(
+				{
+					iterations,
+					results,
+					target: "p95 < 200ms for non-screenshot commands.",
+				},
+				2,
+			);
 		}
 
 		return { ok: true, data: formatBenchmarkResults(results, iterations) };

@@ -1,0 +1,209 @@
+import { z } from "incur";
+import { handleAuthState } from "../auth-state.ts";
+import { handleCookies } from "../cookies.ts";
+import { handleDialog } from "../dialog.ts";
+import { handleFrame } from "../frame.ts";
+import { handleIntercept } from "../intercept.ts";
+import { handleLogin } from "../login.ts";
+import { handleOffline } from "../offline.ts";
+import { handleStorage } from "../storage.ts";
+import { handleThrottle } from "../throttle.ts";
+import { pageCommand, positionals, sessionCommand } from "./definition.ts";
+
+export const sessionCommands = {
+	"auth-state": pageCommand({
+		description: "Save or load auth state",
+		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
+boathook --session NAME auth-state load <path>   Load cookies and localStorage from file`,
+		args: positionals("action", "path"),
+
+		subcommands: ["save", "load"],
+		run: ({ page, request, sessionContext }) =>
+			handleAuthState(sessionContext, page, request.args),
+	}),
+	login: pageCommand({
+		description: "Log in using configured environment",
+		usage: `boathook --session NAME login --env <environment>
+
+Flags:
+  --env <environment>   Required. Environment name from the session configuration
+
+Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting the session.`,
+		options: z.object({ "--env": z.string().optional() }),
+
+		run: ({ page, request, config }) => handleLogin(config, page, request.args),
+	}),
+	tab: pageCommand({
+		description: "Manage browser tabs",
+		usage: `boathook --session NAME tab list              List open tabs
+boathook --session NAME tab new [url]         Open new tab (optionally at URL)
+boathook --session NAME tab switch <index>    Switch to tab (1-indexed)
+boathook --session NAME tab close [index]     Close tab (closes active tab if no index)`,
+		args: positionals("action?", "target?"),
+
+		subcommands: ["list", "new", "switch", "close"],
+		keepsSnapshot: true,
+		waitForPage: false,
+		withoutPage: ({ request, tabs, runTabCommand }) =>
+			!request.tab && !request.snapshotId && tabs.tabs.length === 0
+				? runTabCommand(request)
+				: undefined,
+		run: ({ request, runTabCommand }) => runTabCommand(request),
+	}),
+	wipe: pageCommand({
+		description: "Clear all session data",
+		usage:
+			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, tabs, and buffers without stopping the daemon.",
+		run: ({ wipeSession }) => wipeSession(),
+	}),
+	dialog: pageCommand({
+		description: "Handle browser dialogs (alert, confirm, prompt)",
+		usage: `boathook --session NAME dialog accept [text]      Accept pending dialog (optional input text)
+boathook --session NAME dialog dismiss            Dismiss pending dialog
+boathook --session NAME dialog status             Show pending dialog info and auto-mode
+boathook --session NAME dialog auto-accept        Automatically accept all future dialogs
+boathook --session NAME dialog auto-dismiss       Automatically dismiss all future dialogs
+boathook --session NAME dialog auto-off           Disable auto-mode (queue dialogs)`,
+		args: positionals("action", "text?"),
+
+		subcommands: [
+			"accept",
+			"dismiss",
+			"status",
+			"auto-accept",
+			"auto-dismiss",
+			"auto-off",
+		],
+		run: ({ request, dialogState }) => handleDialog(dialogState, request.args),
+	}),
+	frame: pageCommand({
+		description: "Navigate and inspect iframes",
+		usage: `boathook --session NAME frame list                 List all frames
+boathook --session NAME frame switch <target>     Switch to frame by index, name, or URL substring
+boathook --session NAME frame main                Show main frame info`,
+		args: positionals("action", "target?"),
+
+		subcommands: ["list", "switch", "main"],
+		run: ({ page, request, activeTabState }) =>
+			handleFrame(page, request.args, activeTabState),
+	}),
+	intercept: pageCommand({
+		description: "Mock or block network requests",
+		usage: `boathook --session NAME intercept add <pattern> [--status N] [--body data] [--content-type type]
+boathook --session NAME intercept remove <pattern>
+boathook --session NAME intercept list
+boathook --session NAME intercept clear
+
+Flags:
+  --status <N>            HTTP status code (default: 200)
+  --body <data>           Response body (default: "")
+  --content-type <type>   Content type (default: application/json)
+
+Examples:
+  boathook --session NAME intercept add "**/api/users" --body '{"users":[]}'
+  boathook --session NAME intercept add "**/analytics/**" --status 204
+  boathook --session NAME intercept clear`,
+		args: positionals("action", "pattern?"),
+		options: z.object({
+			"--status": z.string().optional(),
+			"--body": z.string().optional(),
+			"--content-type": z.string().optional(),
+		}),
+
+		subcommands: ["add", "remove", "list", "clear"],
+		run: ({ page, request, interceptState }) =>
+			handleIntercept(page, request.args, interceptState),
+	}),
+	cookies: pageCommand({
+		description: "Inspect browser cookies",
+		usage: `boathook [--json] --session NAME cookies [--domain <domain>]
+
+Flags:
+  --domain <domain>   Filter cookies by domain substring
+  --json (global)  Output as JSON`,
+		options: z.object({ "--domain": z.string().optional() }),
+
+		keepsSnapshot: true,
+		run: ({ request, sessionContext }) =>
+			handleCookies(sessionContext, request.args, {
+				json: request.json,
+			}),
+	}),
+	storage: pageCommand({
+		description: "Inspect localStorage or sessionStorage",
+		usage: `boathook [--json] --session NAME storage local      Show localStorage entries
+boathook [--json] --session NAME storage session  Show sessionStorage entries
+
+Flags:
+  --json (global)  Output as JSON`,
+		args: positionals("kind?"),
+
+		subcommands: ["local", "session"],
+		keepsSnapshot: true,
+		run: ({ page, request }) =>
+			handleStorage(page, request.args, {
+				json: request.json,
+			}),
+	}),
+	throttle: pageCommand({
+		description: "Simulate network throttling via CDP",
+		usage: `boathook --session NAME throttle <preset|off|status> [--download KB/s] [--upload KB/s] [--latency ms]
+
+Presets:
+  slow-3g   50 KB/s ↓, 25 KB/s ↑, 2000ms latency
+  3g        187 KB/s ↓, 75 KB/s ↑, 400ms latency
+  4g        1500 KB/s ↓, 750 KB/s ↑, 60ms latency
+  wifi      3750 KB/s ↓, 1500 KB/s ↑, 20ms latency
+  cable     6250 KB/s ↓, 3125 KB/s ↑, 5ms latency
+
+Subcommands:
+  boathook --session NAME throttle <preset>         Apply a named preset
+  boathook --session NAME throttle off              Disable throttling
+  boathook --session NAME throttle status           Show current throttle settings
+  boathook --session NAME throttle --download 200 --upload 50 --latency 100   Custom values (KB/s)
+
+Flags:
+  --download <KB/s>   Download throughput in KB/s (default: 500)
+  --upload <KB/s>     Upload throughput in KB/s (default: 100)
+  --latency <ms>      Added latency in ms (default: 0)
+
+Examples:
+  boathook --session NAME throttle 3g
+  boathook --session NAME throttle slow-3g
+  boathook --session NAME throttle --download 100 --upload 50 --latency 500
+  boathook --session NAME throttle off`,
+		args: positionals("preset?"),
+		options: z.object({
+			"--download": z.string().optional(),
+			"--upload": z.string().optional(),
+			"--latency": z.string().optional(),
+		}),
+
+		run: ({ page, request }) => handleThrottle(page, request.args),
+	}),
+	offline: pageCommand({
+		description: "Simulate offline network conditions via CDP",
+		usage: `boathook --session NAME offline <on|off>
+
+Enables or disables offline mode using Chrome DevTools Protocol.
+When enabled, all network requests will fail as if the device has no connection.
+
+Examples:
+  boathook --session NAME offline on     Enable offline mode
+  boathook --session NAME offline off    Disable offline mode`,
+		args: positionals("state"),
+
+		subcommands: ["on", "off"],
+		run: ({ page, request }) => handleOffline(page, request.args),
+	}),
+	status: sessionCommand({
+		description: "Inspect a running session",
+		usage: "boathook status NAME",
+		timeoutExempt: true,
+		noPositionals: true,
+		run: async ({ readStatus }) =>
+			readStatus
+				? readStatus()
+				: { ok: false as const, error: "Session status is unavailable." },
+	}),
+};

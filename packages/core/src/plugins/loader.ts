@@ -185,7 +185,10 @@ export async function loadPlugins(
 	builtinCommands: ReadonlySet<string>,
 	options?: {
 		deferInit?: boolean;
-		transform?: (plugin: BoathookPlugin, path: string) => BoathookPlugin;
+		transform?: (
+			plugin: BoathookPlugin,
+			path: string,
+		) => BoathookPlugin | Promise<BoathookPlugin>;
 		environmentFor?: (plugin: string) => PluginEnvironment;
 	},
 ): Promise<{ registry: PluginRegistry; errors: string[] }> {
@@ -211,7 +214,7 @@ export async function loadPlugins(
 				continue;
 			}
 
-			const plugin = options?.transform?.(result, path) ?? result;
+			const plugin = (await options?.transform?.(result, path)) ?? result;
 
 			// Check for duplicate plugin name
 			if (registry.plugins.has(plugin.name)) {

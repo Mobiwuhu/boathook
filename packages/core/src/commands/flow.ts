@@ -25,6 +25,7 @@ import {
 } from "../flows/templates.ts";
 import { parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { encodedJsonResponse } from "../ipc/result.ts";
 import {
 	formatFlowWebhookPayload,
 	parseWebhookFlag,
@@ -341,9 +342,10 @@ export async function handleFlow(
 			customReporters,
 			junitResult,
 		);
-		return allPassed
-			? { ok: true, data: output }
-			: { ok: false, error: output };
+		if (!allPassed) return { ok: false, error: output };
+		if (reporter === "json" || reporter === "allure")
+			return encodedJsonResponse(output);
+		return { ok: true, data: output };
 	}
 
 	const report = formatFlowReport(

@@ -1,7 +1,18 @@
 import type { BoathookPlugin } from "@boathook/plugin-sdk";
 import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import {
+	installedPackageDirectory,
+	installedPackageName,
+	readPackagedPluginManifest,
+} from "./catalog.ts";
 import { validatePlugin } from "./loader.ts";
-import { commandWords, pluginIdentifier, pluginIdSchema } from "./manifest.ts";
+import {
+	assertPluginManifest,
+	commandWords,
+	describePlugin,
+	pluginIdentifier,
+	pluginIdSchema,
+} from "./manifest.ts";
 
 export function validateProductPlugin(
 	plugin: BoathookPlugin,
@@ -56,7 +67,24 @@ export async function importProductPlugin(
 	if (typeof plugin === "string")
 		throw new CommandError("INVALID_PLUGIN", `插件入口无效。 ${plugin}`);
 	validateProductPlugin(plugin, id);
+	await describeInstalledPlugin(entry, plugin);
 	return plugin;
+}
+
+export async function describeInstalledPlugin(
+	entry: string,
+	plugin: BoathookPlugin,
+) {
+	const actual = describePlugin(plugin);
+	const directory = await installedPackageDirectory(entry);
+	if (directory) {
+		const declared = await (async () => {
+			const name = await installedPackageName(directory);
+			return name && (await readPackagedPluginManifest(directory, name));
+		})().catch(() => undefined);
+		assertPluginManifest(declared, actual, entry);
+	}
+	return actual;
 }
 
 export function parsePluginOptions(

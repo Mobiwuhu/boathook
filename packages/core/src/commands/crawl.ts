@@ -5,30 +5,27 @@ import {
 	type CrawlOptions,
 	type CrawlResult,
 } from "../crawl-engine.ts";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 function parseFlag(args: string[], flag: string): string | null {
-	const idx = args.indexOf(flag);
-	if (idx === -1 || idx + 1 >= args.length) return null;
-	return args[idx + 1];
+	return flagValue(args, flag) ?? null;
 }
 
 function parseMultiFlag(args: string[], flag: string): string[] {
 	const values: string[] = [];
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === flag && i + 1 < args.length) {
-			values.push(args[i + 1]);
+		const value = args[i + 1];
+		if (args[i] === flag && value !== undefined) {
+			values.push(value);
 			i++;
 		}
 	}
 	return values;
 }
 
-function formatResults(results: CrawlResult[], jsonOutput: boolean): string {
-	if (jsonOutput) {
-		return JSON.stringify(results);
-	}
-
+function formatResults(results: CrawlResult[]): string {
 	if (results.length === 0) {
 		return "No pages crawled.";
 	}
@@ -71,7 +68,8 @@ export async function handleCrawl(
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
 
-	if (args.length === 0) {
+	let [url] = args;
+	if (url === undefined) {
 		return {
 			ok: false,
 			error:
@@ -80,7 +78,6 @@ export async function handleCrawl(
 	}
 
 	// Find the URL (first non-flag argument)
-	let url = args[0];
 	if (url.startsWith("--")) {
 		return {
 			ok: false,
@@ -182,7 +179,9 @@ export async function handleCrawl(
 			}
 		}
 
-		return { ok: true, data: formatResults(results, jsonOutput) };
+		return jsonOutput
+			? jsonResponse(results)
+			: { ok: true, data: formatResults(results) };
 	} catch (err) {
 		return {
 			ok: false,

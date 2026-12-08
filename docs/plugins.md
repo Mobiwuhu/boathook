@@ -40,7 +40,9 @@ import plugin from "./page-info.ts";
 await Bun.write(pluginManifestFile, JSON.stringify(describePlugin(plugin), null, 2));
 ```
 
-`boathook plugin install SPEC` reads the package manifest. The install index lets `boathook plugin ID help` work offline. A different package source claiming an existing ID causes `PLUGIN_ID_CONFLICT`. Distribute an updated version of the same package from the same source to upgrade it.
+`boathook plugin install SPEC` reads the package manifest. The install index lets `boathook plugin ID help` work offline. The host verifies the manifest against the plugin's exported commands during session preflight. If they differ, regenerate the manifest from the built entry, repack, and reinstall.
+
+A different package source claiming an existing ID causes `PLUGIN_ID_CONFLICT`. Distribute an updated version of the same package from the same source to upgrade it. Saved sessions keep their chosen package, including stopped sessions and disabled plugins. Boathook reclaims superseded installations once the catalog and saved sessions no longer reference them.
 
 Use `boathook start qa --plugin ID` to select an installed plugin. You can repeat `--plugin`. `boathook --session qa plugin enable ID` and `plugin disable ID` update the saved selection and reopen a running session. Disabled plugins retain their saved options. `boathook --json --session qa --llms-full` describes commands registered in the running session.
 

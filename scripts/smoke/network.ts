@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -339,18 +339,34 @@ export default async ({ page, context, input }) => {
 		disconnect,
 		"export default ({ context }) => context.browser().close();",
 	);
-	const { path: qbConfig } = await session("qb", "config", "inspect");
+	const { path: qbConfig, socketPath } = await session(
+		"qb",
+		"config",
+		"inspect",
+	);
 	const tabsPath = join(dirname(qbConfig), "tabs.json");
+	const runtime = join(
+		env.BOATHOOK_STATE_DIR,
+		"run",
+		basename(dirname(qbConfig)),
+	);
 	const tabsBeforeDisconnect = await Bun.file(tabsPath).text();
 	await command("--session", "qb", "run", disconnect);
 	const deadline = performance.now() + 5_000;
-	while ((await session("qb", "status")).state === "running") {
+	while (await Bun.file(join(runtime, "daemon.pid")).exists()) {
 		assert(
 			performance.now() < deadline,
-			"Daemon stayed online after browser disconnect",
+			"Daemon did not release the profile after browser disconnect",
 		);
 		await Bun.sleep(25);
 	}
+	assert.equal((await session("qb", "status")).state, "stopped");
+	for (const path of [
+		join(runtime, "process.json"),
+		join(runtime, "daemon.token"),
+		socketPath,
+	])
+		await assert.rejects(lstat(path), { code: "ENOENT" });
 	assert.equal(await Bun.file(cleanupMarker).text(), "/page/qb");
 	assert.equal(await Bun.file(tabsPath).text(), tabsBeforeDisconnect);
 	console.log(

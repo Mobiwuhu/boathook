@@ -6,10 +6,25 @@ import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "incur";
 import {
+	changePluginState,
+	resolveConfig,
+} from "../packages/core/src/config/session.ts";
+import { writeRecord } from "../packages/core/src/files.ts";
+import {
 	installedPlugins,
 	pluginDirectory,
-	recordInstalledPlugin,
+	waitForPluginCatalog,
+	withPluginCatalogLock,
+	writeInstalledPlugin,
 } from "../packages/core/src/plugins/catalog.ts";
+import { installPlugin } from "../packages/core/src/plugins/install.ts";
+import { importProductPlugin } from "../packages/core/src/plugins/modules.ts";
+import { collectUnusedPluginPackages } from "../packages/core/src/plugins/retention.ts";
+import { withPathLock } from "../packages/core/src/session/lock.ts";
+import {
+	prepareSessionDirectories,
+	sessionPaths,
+} from "../packages/core/src/session/paths.ts";
 
 test("an installed plugin ID can only be updated from its package source", async () => {
 	const root = await mkdtemp(join(tmpdir(), "boathook-plugin-install-"));
@@ -40,6 +55,8 @@ test("an installed plugin ID can only be updated from its package source", async
 		);
 		return { id, source, entry, version, commands: [] };
 	}
+	const recordInstalledPlugin = (plugin: Awaited<ReturnType<typeof fixture>>) =>
+		withPluginCatalogLock(() => writeInstalledPlugin(plugin));
 	try {
 		const initial = await fixture();
 		await recordInstalledPlugin(initial);
@@ -70,6 +87,120 @@ test("an installed plugin ID can only be updated from its package source", async
 		else process.env.BOATHOOK_STATE_DIR = previous;
 		await rm(root, { recursive: true });
 	}
+});
+
+async function withPackageFixture(run: (source: string) => Promise<void>) {
+	const root = await mkdtemp(join(tmpdir(), "boathook-plugin-package-"));
+	const previous = process.env.BOATHOOK_STATE_DIR;
+	process.env.BOATHOOK_STATE_DIR = join(root, "state");
+	try {
+		const source = join(root, "package");
+		await mkdir(source);
+		await writeRecord(join(source, "package.json"), {
+			name: "sample-boathook-plugin",
+			version: "1.0.0",
+			type: "module",
+			exports: "./index.js",
+		});
+		await run(source);
+	} finally {
+		if (previous === undefined) delete process.env.BOATHOOK_STATE_DIR;
+		else process.env.BOATHOOK_STATE_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+}
+
+test("installation collects only unused published packages", async () => {
+	await withPackageFixture(async (source) => {
+		const definition = {
+			name: "sample.fixture",
+			version: "1.0.0",
+			apiVersion: 2,
+		};
+		await Bun.write(
+			join(source, "index.js"),
+			`export default ${JSON.stringify(definition)};`,
+		);
+		await writeRecord(join(source, "boathook.plugin.json"), {
+			id: definition.name,
+			version: definition.version,
+			apiVersion: definition.apiVersion,
+			commands: [],
+		});
+		const first = await installPlugin(source);
+		const second = await installPlugin(source);
+		expect(await Bun.file(first.entry).exists()).toBe(false);
+		expect(await Bun.file(second.entry).exists()).toBe(true);
+
+		const pinned = sessionPaths("pinned");
+		const pending = sessionPaths("pending");
+		prepareSessionDirectories(pinned);
+		prepareSessionDirectories(pending);
+		const unowned = await mkdtemp(join(pluginDirectory(), "packages", "pkg-"));
+		const stage = await mkdtemp(join(pluginDirectory(), "packages", ".stage-"));
+		await Bun.write(join(unowned, "keep"), "unknown");
+		await Bun.write(join(stage, "keep"), "staged");
+		const third = await withPathLock(pending.lockPath, async () => {
+			await waitForPluginCatalog();
+			const config = await resolveConfig({
+				plugins: [{ id: definition.name, enabled: true }],
+			});
+			const newer = await installPlugin(source);
+			expect(await Bun.file(second.entry).exists()).toBe(true);
+			await writeRecord(pinned.sessionPath, {
+				name: "pinned",
+				headed: false,
+				idleTimeout: 0,
+				config: await changePluginState(config, definition.name, false),
+			});
+			return newer;
+		});
+		await collectUnusedPluginPackages();
+		expect(await importProductPlugin(second.entry)).toMatchObject(definition);
+		expect(await Bun.file(third.entry).exists()).toBe(true);
+		await rm(pinned.dir, { recursive: true });
+		await collectUnusedPluginPackages();
+		expect(await Bun.file(second.entry).exists()).toBe(false);
+		expect(await Bun.file(third.entry).exists()).toBe(true);
+		expect(await Bun.file(join(unowned, "keep")).exists()).toBe(true);
+		expect(await Bun.file(join(stage, "keep")).exists()).toBe(true);
+	});
+});
+
+test("installation uses the static manifest and activation rejects drift", async () => {
+	await withPackageFixture(async (source) => {
+		const trace = join(source, "loaded");
+		await Bun.write(
+			join(source, "index.js"),
+			`
+			await Bun.write(${JSON.stringify(trace)}, "loaded");
+			export default { name: "sample.fixture", version: "1.0.0", apiVersion: 2 };
+		`,
+		);
+		await writeRecord(join(source, "boathook.plugin.json"), {
+			id: "sample.fixture",
+			version: "1.0.0",
+			apiVersion: 2,
+			commands: [
+				{
+					path: ["stale"],
+					summary: "Stale help",
+					usage: "stale",
+					scope: "session",
+					updatesConfig: false,
+				},
+			],
+		});
+		const installed = await installPlugin(source);
+		expect(
+			(await installedPlugins()).get(installed.id)?.commands[0]?.path,
+		).toEqual(["stale"]);
+		expect(await Bun.file(trace).exists()).toBe(false);
+		await expect(importProductPlugin(installed.entry)).rejects.toMatchObject({
+			code: "INVALID_PLUGIN_MANIFEST",
+		});
+		expect(await Bun.file(trace).exists()).toBe(true);
+	});
 });
 
 test("plugin manifests describe the input accepted by the command, including scope", () => {

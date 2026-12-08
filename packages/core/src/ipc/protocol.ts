@@ -1,6 +1,6 @@
-import type { Response } from "@boathook/plugin-sdk";
 import { BUILTIN_COMMANDS, type Command } from "../commands/catalog.ts";
 import { MAX_TIMEOUT_MS } from "../timeout.ts";
+import type { Response } from "./result.ts";
 
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
@@ -43,7 +43,8 @@ export type BatchRequest = {
 	queueTimeout?: number;
 };
 
-export type { CommandFailure, Response } from "@boathook/plugin-sdk";
+export type { CommandFailure } from "@boathook/plugin-sdk";
+export type { CommandSuccess, Response } from "./result.ts";
 
 export type BatchItemResponse = Response & { cmd: string };
 

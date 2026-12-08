@@ -26,6 +26,11 @@ function decodePng(buffer: Uint8Array): {
 	let bitDepth = 0;
 	let colorType = 0;
 	const compressedChunks: Uint8Array[] = [];
+	const stream = new DataView(
+		buffer.buffer,
+		buffer.byteOffset,
+		buffer.byteLength,
+	);
 
 	let offset = 8;
 	while (offset < buffer.length) {
@@ -34,17 +39,12 @@ function decodePng(buffer: Uint8Array): {
 			throw new Error("Invalid PNG: truncated chunk header");
 		}
 		// Read length as unsigned 32-bit
-		const length =
-			((buffer[offset] << 24) |
-				(buffer[offset + 1] << 16) |
-				(buffer[offset + 2] << 8) |
-				buffer[offset + 3]) >>>
-			0;
+		const length = stream.getUint32(offset);
 		const type = String.fromCharCode(
-			buffer[offset + 4],
-			buffer[offset + 5],
-			buffer[offset + 6],
-			buffer[offset + 7],
+			stream.getUint8(offset + 4),
+			stream.getUint8(offset + 5),
+			stream.getUint8(offset + 6),
+			stream.getUint8(offset + 7),
 		);
 
 		// Validate chunk data + CRC fits in buffer
@@ -60,21 +60,13 @@ function decodePng(buffer: Uint8Array): {
 					`Invalid PNG: IHDR chunk length is ${length}, expected 13`,
 				);
 			}
-			width =
-				(buffer[offset + 8] << 24) |
-				(buffer[offset + 9] << 16) |
-				(buffer[offset + 10] << 8) |
-				buffer[offset + 11];
-			height =
-				(buffer[offset + 12] << 24) |
-				(buffer[offset + 13] << 16) |
-				(buffer[offset + 14] << 8) |
-				buffer[offset + 15];
-			bitDepth = buffer[offset + 16];
-			colorType = buffer[offset + 17];
-			const compressionMethod = buffer[offset + 18];
-			const filterMethod = buffer[offset + 19];
-			const interlaceMethod = buffer[offset + 20];
+			width = stream.getInt32(offset + 8);
+			height = stream.getInt32(offset + 12);
+			bitDepth = stream.getUint8(offset + 16);
+			colorType = stream.getUint8(offset + 17);
+			const compressionMethod = stream.getUint8(offset + 18);
+			const filterMethod = stream.getUint8(offset + 19);
+			const interlaceMethod = stream.getUint8(offset + 20);
 
 			if (compressionMethod !== 0) {
 				throw new Error(
@@ -152,23 +144,24 @@ function decodePng(buffer: Uint8Array): {
 
 	const prevRow = new Uint8Array(width * bytesPerPixel);
 	const curRow = new Uint8Array(width * bytesPerPixel);
+	const input = new DataView(decompressed.buffer);
+	const previous = new DataView(prevRow.buffer);
+	const current = new DataView(curRow.buffer);
 
 	for (let y = 0; y < height; y++) {
 		const rowStart = y * stride;
-		const filterType = decompressed[rowStart];
+		const filterType = input.getUint8(rowStart);
 		if (filterType > 4) {
 			throw new Error(
 				`Invalid PNG: unsupported filter type ${filterType} at row ${y} (expected 0-4)`,
 			);
 		}
-		const rawRow = decompressed.slice(rowStart + 1, rowStart + stride);
-
 		// Apply filter
-		for (let i = 0; i < rawRow.length; i++) {
-			const raw = rawRow[i];
-			const a = i >= bytesPerPixel ? curRow[i - bytesPerPixel] : 0;
-			const b = prevRow[i];
-			const c = i >= bytesPerPixel ? prevRow[i - bytesPerPixel] : 0;
+		for (let i = 0; i < curRow.length; i++) {
+			const raw = input.getUint8(rowStart + 1 + i);
+			const a = i >= bytesPerPixel ? current.getUint8(i - bytesPerPixel) : 0;
+			const b = previous.getUint8(i);
+			const c = i >= bytesPerPixel ? previous.getUint8(i - bytesPerPixel) : 0;
 
 			switch (filterType) {
 				case 0:
@@ -190,17 +183,14 @@ function decodePng(buffer: Uint8Array): {
 		}
 
 		// Copy to output as RGBA
-		for (let x = 0; x < width; x++) {
-			const pixelIdx = (y * width + x) * 4;
-			if (channels === 4) {
-				pixels[pixelIdx] = curRow[x * 4];
-				pixels[pixelIdx + 1] = curRow[x * 4 + 1];
-				pixels[pixelIdx + 2] = curRow[x * 4 + 2];
-				pixels[pixelIdx + 3] = curRow[x * 4 + 3];
-			} else {
-				pixels[pixelIdx] = curRow[x * 3];
-				pixels[pixelIdx + 1] = curRow[x * 3 + 1];
-				pixels[pixelIdx + 2] = curRow[x * 3 + 2];
+		if (channels === 4) {
+			pixels.set(curRow, y * width * 4);
+		} else {
+			for (let x = 0; x < width; x++) {
+				const pixelIdx = (y * width + x) * 4;
+				pixels[pixelIdx] = current.getUint8(x * 3);
+				pixels[pixelIdx + 1] = current.getUint8(x * 3 + 1);
+				pixels[pixelIdx + 2] = current.getUint8(x * 3 + 2);
 				pixels[pixelIdx + 3] = 255;
 			}
 		}
@@ -219,19 +209,22 @@ function encodePng(
 	height: number,
 	data: Uint8Array,
 ): Uint8Array {
-	const crcTable = new Uint32Array(256);
+	const crcTable = new DataView(new ArrayBuffer(256 * 4));
 	for (let n = 0; n < 256; n++) {
 		let c = n;
 		for (let k = 0; k < 8; k++) {
 			c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
 		}
-		crcTable[n] = c;
+		crcTable.setUint32(n * 4, c);
 	}
 
 	function crc32(buf: Uint8Array, start: number, len: number): number {
+		const bytes = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 		let crc = 0xffffffff;
 		for (let i = start; i < start + len; i++) {
-			crc = crcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+			crc =
+				crcTable.getUint32(((crc ^ bytes.getUint8(i)) & 0xff) * 4) ^
+				(crc >>> 8);
 		}
 		return (crc ^ 0xffffffff) >>> 0;
 	}
@@ -328,6 +321,8 @@ export function compareScreenshots(
 
 	const current = decodePng(new Uint8Array(currentBuf));
 	const baseline = decodePng(new Uint8Array(baselineBuf));
+	const currentPixels = new DataView(current.data.buffer);
+	const baselinePixels = new DataView(baseline.data.buffer);
 
 	// Handle dimension mismatch: compare the overlapping region
 	const width = Math.max(current.width, baseline.width);
@@ -361,15 +356,15 @@ export function compareScreenshots(
 			const curIdx = (y * current.width + x) * 4;
 			const baseIdx = (y * baseline.width + x) * 4;
 
-			const dr = Math.abs(current.data[curIdx] - baseline.data[baseIdx]);
-			const dg = Math.abs(
-				current.data[curIdx + 1] - baseline.data[baseIdx + 1],
-			);
-			const db = Math.abs(
-				current.data[curIdx + 2] - baseline.data[baseIdx + 2],
-			);
+			const r = currentPixels.getUint8(curIdx);
+			const g = currentPixels.getUint8(curIdx + 1);
+			const b = currentPixels.getUint8(curIdx + 2);
+			const dr = Math.abs(r - baselinePixels.getUint8(baseIdx));
+			const dg = Math.abs(g - baselinePixels.getUint8(baseIdx + 1));
+			const db = Math.abs(b - baselinePixels.getUint8(baseIdx + 2));
 			const da = Math.abs(
-				current.data[curIdx + 3] - baseline.data[baseIdx + 3],
+				currentPixels.getUint8(curIdx + 3) -
+					baselinePixels.getUint8(baseIdx + 3),
 			);
 
 			const maxDiff = Math.max(dr, dg, db, da);
@@ -383,11 +378,7 @@ export function compareScreenshots(
 				diffPixels++;
 			} else {
 				// Same pixel — render as dimmed grayscale
-				const gray = Math.round(
-					current.data[curIdx] * 0.299 +
-						current.data[curIdx + 1] * 0.587 +
-						current.data[curIdx + 2] * 0.114,
-				);
+				const gray = Math.round(r * 0.299 + g * 0.587 + b * 0.114);
 				const dimmed = Math.round(gray * 0.3);
 				diffData[diffIdx] = dimmed;
 				diffData[diffIdx + 1] = dimmed;

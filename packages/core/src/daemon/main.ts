@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { isCommandError, pluginResponse } from "@boathook/plugin-sdk";
+import { isCommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
@@ -14,6 +14,7 @@ import {
 	mergeFlows,
 } from "../flows/loader.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import { createLogger } from "../logger.ts";
 import { runCleanupHooks } from "../plugins/loader.ts";
 import { createSessionPlugins } from "../plugins/registry.ts";
@@ -23,11 +24,7 @@ import {
 	navigationSchema,
 } from "../session/navigation.ts";
 import { prepareSessionDirectories, sessionPaths } from "../session/paths.ts";
-import {
-	checkStalePid,
-	cleanupFiles,
-	writePidFile,
-} from "../session/process.ts";
+import { checkStalePid, writePidFile } from "../session/process.ts";
 import type { StartupResult } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { sessionStatus } from "../session/supervisor.ts";
@@ -106,21 +103,65 @@ export async function runSessionDaemon(): Promise<void> {
 	const lifecycle = { ...paths, idleTimeoutMs: record.idleTimeout * 1000 };
 	if (checkStalePid(lifecycle)) throw new Error("此会话的 daemon 已在运行。");
 	writePidFile(lifecycle);
-	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
+
+	const startup = new AbortController();
 	let daemon: Awaited<ReturnType<typeof startServer>> | undefined;
-	let closing = false;
+	let pendingShutdown: { saveTabs: boolean; exitCode: number } | undefined;
+	function terminate(saveTabs: boolean, exitCode: number, reason: string) {
+		if (daemon) {
+			void daemon.shutdown({ saveTabs, exitCode });
+		} else {
+			pendingShutdown ??= { saveTabs, exitCode };
+			startup.abort(new Error(reason));
+		}
+	}
+	const onSignal = () => terminate(true, 0, "会话启动已取消。");
+	process.on("SIGTERM", onSignal);
+	process.on("SIGINT", onSignal);
+
+	const resources = new AsyncDisposableStack();
+	resources.defer(() => {
+		process.off("SIGTERM", onSignal);
+		process.off("SIGINT", onSignal);
+	});
+	// Removing the PID file lets the supervisor hand off the profile.
+	resources.defer(() => rm(paths.pidPath, { force: true }));
+	resources.defer(() => rm(paths.socketPath, { force: true }));
+	resources.defer(() => cleanupToken(paths.tokenPath));
+	resources.defer(() => rm(paths.processPath, { force: true }));
+	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
+	resources.defer(async () => {
+		if (browser) await closeProfileBrowser(browser.context, paths.profilePath);
+	});
+	const release = () => resources.disposeAsync();
+
 	try {
 		await rm(paths.socketPath, { force: true });
+		startup.signal.throwIfAborted();
+		resources.defer(() => runCleanupHooks(loaded.registry));
 		await loaded.initialize(navigation.pluginUrl);
-		const launched = await launchChrome({
+		startup.signal.throwIfAborted();
+		browser = await launchChrome({
 			profilePath: paths.profilePath,
 			headless: !record.headed,
 			executablePath: chromeExecutable(),
 			extensionDirectory: join(paths.run, "network-extension"),
 			proxy: proxyConfig,
 		});
-		browser = launched;
-		const { context, page, networkRules, stealth } = launched;
+		const { context, page, networkRules, stealth } = browser;
+		const connection = context.browser();
+		const onDisconnect = () => {
+			logger.error("Chrome 已断开，正在关闭会话。");
+			terminate(false, 1, "Chrome 在会话就绪前断开。");
+		};
+		if (connection) {
+			connection.once("disconnected", onDisconnect);
+			resources.defer(() => {
+				connection.off("disconnected", onDisconnect);
+			});
+			if (!connection.isConnected()) onDisconnect();
+		}
+		startup.signal.throwIfAborted();
 		daemon = await startServer(
 			{
 				page,
@@ -134,19 +175,23 @@ export async function runSessionDaemon(): Promise<void> {
 				reloadFlows,
 			},
 			lifecycle,
-			async () => {
-				closing = true;
-				cleanupToken(paths.tokenPath);
-				await closeProfileBrowser(context, paths.profilePath).catch(() => {});
-				await rm(paths.processPath, { force: true });
-			},
+			release,
 			{
+				startupSignal: startup.signal,
+				onExit: (exitCode) => process.exit(exitCode),
+				async publish() {
+					await writeRecord(paths.sessionPath, record);
+					await writeRecord(paths.processPath, {
+						id,
+						pid: process.pid,
+						socketPath: paths.socketPath,
+					});
+				},
 				statePath: paths.statePath,
 				navigation,
 				registry: loaded.registry,
 				sessionCommands: loaded.sessionCommands,
-				readStatus: async () =>
-					pluginResponse(await sessionStatus(record.name)),
+				readStatus: async () => jsonResponse(await sessionStatus(record.name)),
 				pluginContext: loaded.pluginContext,
 				prepareContext: (context) =>
 					loaded.prepareContext(context, {
@@ -156,45 +201,12 @@ export async function runSessionDaemon(): Promise<void> {
 				preparePage: loaded.preparePage,
 			},
 		);
-		const shutdown = daemon.shutdown;
-		const terminate = async (exitCode: number, saveTabs: boolean) => {
-			if (closing) return;
-			closing = true;
-			try {
-				await shutdown({ saveTabs });
-			} finally {
-				cleanupFiles(lifecycle);
-				cleanupToken(paths.tokenPath);
-				process.exit(exitCode);
-			}
-		};
-		context.browser()?.on("disconnected", () => {
-			if (closing) return;
-			logger.error("Browser disconnected — daemon exiting.");
-			void terminate(1, false);
-		});
-		process.once("SIGTERM", () => void terminate(0, true));
-		process.once("SIGINT", () => void terminate(0, true));
-
-		await writeRecord(paths.sessionPath, record);
-		await writeRecord(paths.processPath, {
-			id,
-			pid: process.pid,
-			socketPath: paths.socketPath,
-		});
 	} catch (error) {
-		if (daemon) {
-			await daemon.shutdown().catch(() => {});
-		} else {
-			await runCleanupHooks(loaded.registry);
-			if (browser)
-				await closeProfileBrowser(browser.context, paths.profilePath).catch(
-					() => {},
-				);
-		}
-		cleanupFiles(lifecycle);
-		cleanupToken(paths.tokenPath);
+		await release().catch((cleanupError: unknown) =>
+			logger.error("会话启动回滚失败。", { error: String(cleanupError) }),
+		);
 		signalStartupFailure(error, "START_FAILED");
 		throw error;
 	}
+	if (pendingShutdown) await daemon.shutdown(pendingShutdown);
 }

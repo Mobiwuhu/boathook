@@ -70,11 +70,6 @@ export function writePidFile(config: LifecycleConfig): void {
 	}
 }
 
-export function cleanupFiles(config: LifecycleConfig): void {
-	rmSync(config.pidPath, { force: true });
-	rmSync(config.socketPath, { force: true });
-}
-
 export type IdleTimer = {
 	reset: () => void;
 	clear: () => void;

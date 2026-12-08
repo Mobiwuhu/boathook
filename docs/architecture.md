@@ -34,7 +34,9 @@ The supervisor holds a session lock while it prepares or stops a daemon. The can
 
 The CLI sends one command or batch to an authenticated Unix socket. The daemon schedules commands for one session and resolves the target tab for handlers that need a page. The CLI derives its socket wait from the same queue and command timeouts. A queue timeout returns `COMMAND_NOT_STARTED`. An operation that has begun can return `COMMAND_OUTCOME_UNKNOWN` while it still owns the queue.
 
-The CLI uses `stop NAME` to close a session. The supervisor sends a private shutdown request and waits for the daemon to save tab state and close Chrome. A batch `status` reads the same session state as the standalone status command.
+The CLI uses `stop NAME` to close a session. The daemon stops accepting commands, saves the tab snapshot, and waits for plugin cleanup while Chrome is connected. It closes Chrome and removes the process record, token, and socket before removing the PID file. The supervisor waits for the PID file to be released before handing off the profile. Idle expiry and termination signals use the same shutdown path. If Chrome disconnects first, the daemon preserves the last saved tab snapshot and runs the plugin cleanup hooks.
+
+The daemon registers its cleanup after it takes ownership of the session. A candidate that fails validation leaves the running daemon's files intact. A failure after takeover runs the same resource cleanup, and the supervisor can reopen the prior session. A batch `status` reads the same session state as the standalone status command.
 
 Starting with `--config-json` supplies the initial settings. The daemon stores them in the session record and loads local and global flow files alongside them. Plugin configuration commands validate the next options, apply them to the browser, and atomically save the session record. Startup settings can be replaced on restart. [Configuration reference](configuration.md)
 

@@ -47,8 +47,9 @@ export async function handleIntercept(
 			let contentType = "application/json";
 
 			for (let i = 2; i < args.length; i++) {
-				if (args[i] === "--status" && args[i + 1]) {
-					const parsed = Number.parseInt(args[i + 1], 10);
+				const value = args[i + 1];
+				if (args[i] === "--status" && value) {
+					const parsed = Number.parseInt(value, 10);
 					if (!Number.isInteger(parsed) || parsed < 100 || parsed > 599) {
 						return {
 							ok: false,
@@ -57,11 +58,11 @@ export async function handleIntercept(
 					}
 					status = parsed;
 					i++;
-				} else if (args[i] === "--body" && args[i + 1]) {
-					body = args[i + 1];
+				} else if (args[i] === "--body" && value) {
+					body = value;
 					i++;
-				} else if (args[i] === "--content-type" && args[i + 1]) {
-					contentType = args[i + 1];
+				} else if (args[i] === "--content-type" && value) {
+					contentType = value;
 					i++;
 				}
 			}

@@ -1,7 +1,11 @@
 import { CommandError } from "@boathook/plugin-sdk";
-import { lock } from "proper-lockfile";
+import { check, lock } from "proper-lockfile";
 
 const lockRetryIntervalMs = 250;
+
+export function isPathLocked(lockPath: string): Promise<boolean> {
+	return check(lockPath, { realpath: false, lockfilePath: lockPath });
+}
 
 export async function withPathLock<T>(
 	lockPath: string,

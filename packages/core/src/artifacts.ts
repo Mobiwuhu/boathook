@@ -53,11 +53,9 @@ function isArtifactFile(filepath: string, kind: ArtifactKind): boolean {
 }
 
 export function parseRetentionDuration(duration: string): number | null {
-	const match = duration.match(/^(\d+)([dhm])$/);
-	if (!match) return null;
-
-	const value = Number.parseInt(match[1], 10);
-	const unit = match[2];
+	const [, amount, unit] = duration.match(/^(\d+)([dhm])$/) ?? [];
+	if (amount === undefined) return null;
+	const value = Number.parseInt(amount, 10);
 
 	switch (unit) {
 		case "d":

@@ -34,6 +34,7 @@ export async function handleForm(
 	const unknownFlags: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--data") {
 			dataStr = args[i + 1];
 			i++;

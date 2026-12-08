@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import type { CommandContext, PluginCommand } from "@boathook/plugin-sdk";
+import { jsonResponse } from "../ipc/result.ts";
 
 export type ScriptContext = Pick<
 	CommandContext,
@@ -28,6 +29,6 @@ export const scriptCommand: PluginCommand = {
 			args,
 			input: input ? JSON.parse(input) : undefined,
 		} satisfies ScriptContext);
-		return { ok: true, data: JSON.stringify(data) ?? "null" };
+		return jsonResponse(data);
 	},
 };

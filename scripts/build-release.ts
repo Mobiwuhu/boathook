@@ -1,7 +1,13 @@
 import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { importProductPlugin } from "@boathook/core";
+import type { BoathookPlugin } from "@boathook/plugin-sdk";
+import {
+	describePlugin,
+	pluginManifestFile,
+} from "@boathook/plugin-sdk/manifest";
 import { githubRepository } from "../apps/cli/src/release.ts";
+import { assertPluginManifest } from "../packages/core/src/plugins/manifest.ts";
 import { writeBundleLicenses } from "./release-licenses.ts";
 import {
 	npmArchiveName,
@@ -87,6 +93,27 @@ async function pack(source: string, file: string): Promise<void> {
 	);
 }
 
+async function packPlugin(
+	source: string,
+	file: string,
+	plugin: BoathookPlugin,
+): Promise<void> {
+	await pack(source, file);
+	const manifest = Bun.spawnSync([
+		"tar",
+		"-xOzf",
+		file,
+		`package/${pluginManifestFile}`,
+	]);
+	if (manifest.exitCode !== 0)
+		throw new Error(`${file} must contain ${pluginManifestFile}.`);
+	assertPluginManifest(
+		JSON.parse(manifest.stdout.toString()),
+		describePlugin(plugin),
+		file,
+	);
+}
+
 async function packagePlugins(
 	directory: string,
 	scratch: string,
@@ -101,14 +128,11 @@ async function packagePlugins(
 		).json();
 		if (!keywords?.includes("boathook-plugin")) continue;
 		const source = join(repo, dirname(manifest));
-		const { name: id, version } = await buildPlugin(
-			source,
-			packageName,
-			scratch,
-		);
+		const plugin = await buildPlugin(source, packageName, scratch);
+		const { name: id, version } = plugin;
 		const file = `plugins/${id}-${encodeURIComponent(version)}.tgz`;
 		await mkdir(join(directory, "plugins"), { recursive: true });
-		await pack(source, join(directory, file));
+		await packPlugin(source, join(directory, file), plugin);
 		plugins.push({ id, version, file });
 	}
 	return plugins;
@@ -119,12 +143,15 @@ async function packageNpmReleases(scratch: string): Promise<void> {
 	await mkdir(directory, { recursive: true });
 	for (const id of npmPackages) {
 		const source = join(repo, "packages", id);
+		const file = join(directory, npmArchiveName(id, version));
 		if (id === "headers") {
 			const plugin = await buildPlugin(source, "@boathook/headers", scratch);
 			if (plugin.name !== id || plugin.version !== version)
 				throw new Error(`The headers plugin must report version ${version}.`);
+			await packPlugin(source, file, plugin);
+		} else {
+			await pack(source, file);
 		}
-		await pack(source, join(directory, npmArchiveName(id, version)));
 	}
 }
 

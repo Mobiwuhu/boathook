@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 export async function handleSubscribe(
@@ -6,11 +7,11 @@ export async function handleSubscribe(
 	args: string[],
 ): Promise<Response> {
 	// Parse --events flag
-	const eventsIdx = args.indexOf("--events");
-	const eventTypes =
-		eventsIdx !== -1 && eventsIdx + 1 < args.length
-			? args[eventsIdx + 1].split(",")
-			: ["navigation", "console", "network"];
+	const eventTypes = flagValue(args, "--events")?.split(",") ?? [
+		"navigation",
+		"console",
+		"network",
+	];
 
 	const validEvents = new Set([
 		"navigation",
@@ -31,25 +32,14 @@ export async function handleSubscribe(
 	}
 
 	// Parse --level filter
-	const levelIdx = args.indexOf("--level");
-	const levelFilter =
-		levelIdx !== -1 && levelIdx + 1 < args.length
-			? args[levelIdx + 1]
-			: undefined;
+	const levelFilter = flagValue(args, "--level");
 
 	// Parse --status filter
-	const statusIdx = args.indexOf("--status");
-	const statusFilter =
-		statusIdx !== -1 && statusIdx + 1 < args.length
-			? args[statusIdx + 1]
-			: undefined;
+	const statusFilter = flagValue(args, "--status");
 
 	// Parse --idle-timeout
-	const idleIdx = args.indexOf("--idle-timeout");
 	const idleTimeout =
-		idleIdx !== -1 && idleIdx + 1 < args.length
-			? Number.parseInt(args[idleIdx + 1], 10) * 1000
-			: 60_000;
+		Number.parseInt(flagValue(args, "--idle-timeout") ?? "60", 10) * 1000;
 
 	// Collect events for the configured timeout window
 	const events: string[] = [];

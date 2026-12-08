@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { copyProfile } from "../browser/profile.ts";
 import {
+	type ConfigInput,
 	changePluginState,
 	configSummary,
 	resolveConfig,
@@ -13,6 +14,8 @@ import {
 } from "../config/session.ts";
 import { ensurePrivateDirectory } from "../files.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
+import { waitForPluginCatalog } from "../plugins/catalog.ts";
+import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { compiledExecutable } from "../runtime.ts";
 import { withTimeout } from "../timeout.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
@@ -44,15 +47,16 @@ const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
 
 export type StartOptions = Partial<
-	Omit<SessionRecord, "name" | "templateVersion">
-> & { pluginIds?: string[] };
+	Omit<SessionRecord, "name" | "templateVersion" | "config">
+> & { pluginIds?: string[]; config?: ConfigInput };
 
 async function withSessionLock<T>(
 	paths: SessionPaths,
 	run: () => Promise<T>,
 	waitMs?: number,
 ) {
-	function runWithPrivateDirectory() {
+	async function runWithPrivateDirectory() {
+		await waitForPluginCatalog();
 		if (existsSync(paths.dir)) ensurePrivateDirectory(paths.dir);
 		return run();
 	}
@@ -263,13 +267,15 @@ async function restartSession(
 	}
 }
 
-export function startSession(
+export async function startSession(
 	name: string,
 	options: StartOptions,
 	restart = false,
 ) {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, startLocked, startLockWaitMs);
+	const result = await withSessionLock(paths, startLocked, startLockWaitMs);
+	if (options.config) await collectUnusedPluginPackages();
+	return result;
 	async function startLocked() {
 		const previous = restart
 			? await requireSession(paths, name)
@@ -292,9 +298,9 @@ export function startSession(
 			return selected;
 		};
 		const config = await selectPlugins(
-			options.config ??
-				previous?.config ??
-				(await resolveConfig({ plugins: [] })),
+			options.config
+				? await resolveConfig(options.config)
+				: (previous?.config ?? (await resolveConfig({ plugins: [] }))),
 		);
 		const record: SessionRecord = {
 			name,
@@ -423,21 +429,22 @@ export async function withStoppedSession<T>(
 
 export async function withProfileProbe<T>(
 	profile: string,
-	config: SessionConfig,
+	loadConfig: () => Promise<SessionConfig>,
 	url: string,
 	probe: (session: string) => Promise<T>,
 ): Promise<T> {
-	const record: SessionRecord = {
-		name: `verify-${crypto.randomUUID()}`,
-		url,
-		headed: false,
-		idleTimeout: 0,
-		config,
-	};
-	const paths = sessionPaths(record.name);
+	const name = `verify-${crypto.randomUUID()}`;
+	const paths = sessionPaths(name);
 	let stopped = false;
 	try {
 		return await withSessionLock(paths, async () => {
+			const record: SessionRecord = {
+				name,
+				url,
+				headed: false,
+				idleTimeout: 0,
+				config: await loadConfig(),
+			};
 			try {
 				prepareSessionDirectories(paths);
 				await copyProfile(profile, paths.profilePath);
@@ -485,6 +492,7 @@ export function renameSession(name: string, newName: string) {
 		prepareSessionLock(paths),
 		prepareSessionLock(target),
 		async () => {
+			await waitForPluginCatalog();
 			const record = await requireStoppedSession(paths, name);
 			if (name === newName) return inspect(paths, record);
 			ensurePrivateDirectory(paths.dir);
@@ -512,10 +520,11 @@ export function renameSession(name: string, newName: string) {
 	);
 }
 
-export function removeSession(name: string): Promise<void> {
-	return updateStoppedSession(name, (paths) =>
+export async function removeSession(name: string): Promise<void> {
+	await updateStoppedSession(name, (paths) =>
 		rm(paths.dir, { recursive: true }),
 	);
+	await collectUnusedPluginPackages();
 }
 
 export function reseedSession(name: string, templateName: string) {

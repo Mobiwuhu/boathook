@@ -1,19 +1,12 @@
 import {
-	configSummary,
-	inspectConfig,
+	inspectSessionConfig,
 	parseConfigJson,
-	requireSession,
-	resolveConfig,
-	running,
-	runtimeConfigCommand,
-	sessionPaths,
-	validateConfigPlugins,
+	validateStartupConfig,
 } from "@boathook/core";
 import { Cli, z } from "incur";
 import { selectSession } from "./options.ts";
 import { writeError, writeResult } from "./output.ts";
 import type { CommandTarget } from "./parse.ts";
-import { requestPluginData } from "./plugins.ts";
 
 export const configJsonOption = z
 	.string()
@@ -21,7 +14,7 @@ export const configJsonOption = z
 
 export async function readConfigJson(value: string) {
 	const text = value === "-" ? await Bun.stdin.text() : value;
-	return resolveConfig(parseConfigJson(text));
+	return parseConfigJson(text);
 }
 
 export function createConfigProgram(json: boolean, target: CommandTarget) {
@@ -33,11 +26,11 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 			options: z.object({ configJson: configJsonOption }),
 			async run(c) {
 				try {
-					const config = await readConfigJson(c.options.configJson);
-					await validateConfigPlugins(config);
 					writeResult(
 						"config validate",
-						{ valid: true, ...configSummary(config) },
+						await validateStartupConfig(
+							await readConfigJson(c.options.configJson),
+						),
 						{ json },
 					);
 				} catch (error) {
@@ -54,43 +47,13 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 				let session: string | undefined;
 				try {
 					session = selectSession(undefined, target.session);
-					const paths = sessionPaths(session);
-					const { config } = await requireSession(paths, session);
-					const active = await running(paths);
-					const id = c.options.plugin;
-					const data = active
-						? JSON.parse(
-								await requestPluginData(
-									session,
-									runtimeConfigCommand,
-									id ? [id] : [],
-									target.timeout,
-								),
-							)
-						: { ...inspectConfig(config, id), restartRequired: false };
-					const proxy = config.proxy;
-					let proxyInfo: {
-						enabled: boolean;
-						server?: string;
-						bypass?: string;
-					} = { enabled: false };
-					if (proxy) {
-						const url = new URL(proxy.server);
-						proxyInfo = {
-							enabled: proxy.enabled,
-							server: `${url.protocol}//${url.host}`,
-							bypass: proxy.bypass,
-						};
-					}
 					writeResult(
 						"config inspect",
-						{
-							path: paths.sessionPath,
-							state: active ? "running" : "stopped",
-							...(active && { socketPath: paths.socketPath }),
-							...data,
-							...(!id && { proxy: proxyInfo }),
-						},
+						await inspectSessionConfig(
+							session,
+							c.options.plugin,
+							target.timeout,
+						),
 						{ json, session },
 					);
 				} catch (error) {

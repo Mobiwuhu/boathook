@@ -23,6 +23,12 @@ New sessions close after 24 idle hours by default. A command in progress keeps t
 
 To create a session with a saved sign-in, run `boathook start worker-1 --template LOGIN` with a new name. The profile is copied on the first launch. Use two names with the same template to test in two independent profiles.
 
+## JSON command results
+
+With `--json`, built-in display text appears in `data.text`. A page titled `42` produces `{"text":"42"}` as the data for `title` and for that entry in a batch. Structured outputs such as snapshots and script return values keep their JSON types.
+
+After upgrading, restart running sessions so their daemons use the installed CLI's result format. Reload the script from `boathook completions SHELL` to use nested shell completions.
+
 ## Rename a session
 
 ```bash

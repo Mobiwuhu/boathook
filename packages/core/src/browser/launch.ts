@@ -5,6 +5,7 @@ import {
 	type Page,
 } from "playwright";
 import { createLogger } from "../logger.ts";
+import { closeProfileBrowser } from "./close.ts";
 import {
 	loadNetworkExtension,
 	stageNetworkExtension,
@@ -144,7 +145,11 @@ export async function launchChrome(options: BrowserOptions) {
 		});
 		return { context, page, stealth, networkRules };
 	} catch (error) {
-		await context.close().catch(() => {});
+		await closeProfileBrowser(context, profilePath).catch((error: unknown) => {
+			createLogger().warn("Failed to close Chrome after launch failure", {
+				error: String(error),
+			});
+		});
 		throw error;
 	}
 }

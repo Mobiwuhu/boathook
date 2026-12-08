@@ -22,6 +22,7 @@ function parseGotoArgs(args: string[]): {
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === undefined) continue;
 		if (arg === "--device") {
 			device = args[++i];
 		} else if (arg === "--preset") {
@@ -213,8 +214,9 @@ export async function handleGoto(
 		try {
 			await page.evaluate(() => {
 				// Only inject once per page
-				if ((window as Record<string, unknown>).__stealthGotoInjected) return;
-				(window as Record<string, unknown>).__stealthGotoInjected = true;
+				if ("__stealthGotoInjected" in window && window.__stealthGotoInjected)
+					return;
+				Object.assign(window, { __stealthGotoInjected: true });
 
 				// Override getComputedStyle to fix ActiveText
 				const originalGetComputedStyle = window.getComputedStyle;
@@ -235,7 +237,7 @@ export async function handleGoto(
 									if (prop === "backgroundColor") {
 										return "rgb(0, 0, 0)";
 									}
-									return (target as Record<string | symbol, unknown>)[prop];
+									return Reflect.get(target, prop);
 								},
 							});
 						}

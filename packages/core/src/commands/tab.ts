@@ -5,6 +5,7 @@ import {
 	type TabState,
 } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export type { TabRegistry, TabState } from "../browser/tabs.ts";
 
@@ -53,14 +54,13 @@ async function handleList(
 			url: tab.page.url(),
 		})),
 	);
-	const data = json
-		? JSON.stringify(tabs)
-		: tabs
-				.map(({ index, tabId, active, title, url }) => {
-					const marker = active ? " [active]" : "";
-					return `  ${index}.${tabId ? ` ${tabId}` : ""}${marker} "${title}" (${url})`;
-				})
-				.join("\n");
+	if (json) return jsonResponse(tabs);
+	const data = tabs
+		.map(({ index, tabId, active, title, url }) => {
+			const marker = active ? " [active]" : "";
+			return `  ${index}.${tabId ? ` ${tabId}` : ""}${marker} "${title}" (${url})`;
+		})
+		.join("\n");
 	return { ok: true, data };
 }
 

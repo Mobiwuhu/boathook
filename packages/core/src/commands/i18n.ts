@@ -1,5 +1,7 @@
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type I18nCheck = {
 	locale: string;
@@ -40,21 +42,11 @@ Flags:
 	}
 
 	const sub = args[0];
-	const urlIdx = args.indexOf("--url");
-	const targetUrl =
-		urlIdx !== -1 && urlIdx + 1 < args.length ? args[urlIdx + 1] : undefined;
+	const targetUrl = flagValue(args, "--url");
 
-	const localesIdx = args.indexOf("--locales");
-	const locales =
-		localesIdx !== -1 && localesIdx + 1 < args.length
-			? args[localesIdx + 1].split(",")
-			: [];
+	const locales = flagValue(args, "--locales")?.split(",") ?? [];
 
-	const patternIdx = args.indexOf("--pattern");
-	const keyPattern =
-		patternIdx !== -1 && patternIdx + 1 < args.length
-			? args[patternIdx + 1]
-			: "[A-Z][A-Z_]+\\.[A-Z_]+";
+	const keyPattern = flagValue(args, "--pattern") ?? "[A-Z][A-Z_]+\\.[A-Z_]+";
 
 	if (sub === "check-keys" || sub === "check") {
 		if (!targetUrl) {
@@ -75,15 +67,12 @@ Flags:
 			}, keyPattern);
 
 			if (jsonOutput) {
-				return {
-					ok: true,
-					data: JSON.stringify({
-						url: targetUrl,
-						pattern: keyPattern,
-						untranslatedKeys: untranslated,
-						count: untranslated.length,
-					}),
-				};
+				return jsonResponse({
+					url: targetUrl,
+					pattern: keyPattern,
+					untranslatedKeys: untranslated,
+					count: untranslated.length,
+				});
 			}
 
 			if (untranslated.length === 0) {
@@ -107,11 +96,7 @@ Flags:
 	}
 
 	if (sub === "rtl-check") {
-		const localeIdx = args.indexOf("--locale");
-		const locale =
-			localeIdx !== -1 && localeIdx + 1 < args.length
-				? args[localeIdx + 1]
-				: "ar";
+		const locale = flagValue(args, "--locale") ?? "ar";
 
 		if (!targetUrl) {
 			return { ok: false, error: "Missing --url flag" };
@@ -162,14 +147,11 @@ Flags:
 			});
 
 			if (jsonOutput) {
-				return {
-					ok: true,
-					data: JSON.stringify({
-						locale,
-						url: targetUrl,
-						...rtlInfo,
-					}),
-				};
+				return jsonResponse({
+					locale,
+					url: targetUrl,
+					...rtlInfo,
+				});
 			}
 
 			const lines = [`RTL Check (${locale}): ${targetUrl}`];
@@ -289,10 +271,7 @@ Flags:
 	await page.setExtraHTTPHeaders({});
 
 	if (jsonOutput) {
-		return {
-			ok: true,
-			data: JSON.stringify({ url: targetUrl, locales: results }),
-		};
+		return jsonResponse({ url: targetUrl, locales: results });
 	}
 
 	const lines = [`i18n Comparison: ${targetUrl}`];

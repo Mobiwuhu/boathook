@@ -3,7 +3,7 @@
 	"type": "module",
 	"private": true,
 	"scripts": {
-		"check": "bun x --bun biome check . && bun run check:deps && bun run check:sdk",
+		"check": "bun x --bun biome check . && bun run check:deps && bun run check:sdk && bun run check:product",
 		"check:fix": "bun x --bun biome check --fix .",
 		"format": "bun x --bun biome format --fix .",
 		"lint": "bun x --bun biome lint .",
@@ -23,7 +23,8 @@
 		"test:release": "bun scripts/smoke/release.ts",
 		"test:upgrade": "bun scripts/smoke/upgrade.ts",
 		"check:deps": "bun x --bun depcruise --config .dependency-cruiser.json --output-type err apps packages",
-		"check:sdk": "bun x --bun tsc --project packages/plugin-sdk/tsconfig.json"
+		"check:sdk": "bun x --bun tsc --project packages/plugin-sdk/tsconfig.json",
+		"check:product": "bun x --bun tsc --project tsconfig.product.json"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "catalog:",

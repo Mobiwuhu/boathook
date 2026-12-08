@@ -1,5 +1,7 @@
 import type { Page } from "playwright";
+import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type PerfMetrics = {
 	ttfb: number;
@@ -18,10 +20,8 @@ type BudgetRule = {
 };
 
 export function parseBudget(args: string[]): BudgetRule[] {
-	const idx = args.indexOf("--budget");
-	if (idx === -1 || idx + 1 >= args.length) return [];
-
-	const raw = args[idx + 1];
+	const raw = flagValue(args, "--budget");
+	if (raw === undefined) return [];
 	const rules: BudgetRule[] = [];
 
 	for (const part of raw.split(",")) {
@@ -200,9 +200,7 @@ export async function handlePerf(
 				const lcpEntries = performance.getEntriesByType(
 					"largest-contentful-paint",
 				);
-				if (lcpEntries.length > 0) {
-					lcp = lcpEntries[lcpEntries.length - 1].startTime;
-				}
+				lcp = lcpEntries.at(-1)?.startTime ?? -1;
 			} catch {
 				// LCP entries may not be available
 			}
@@ -257,7 +255,7 @@ export async function handlePerf(
 					pass: failures.length === 0,
 				};
 			}
-			return { ok: true, data: JSON.stringify(result) };
+			return jsonResponse(result);
 		}
 
 		return { ok: true, data: formatPerfResults(metrics, budget) };
