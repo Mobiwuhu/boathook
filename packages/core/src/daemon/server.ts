@@ -1,7 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
-import { createServer, type Server, type Socket } from "node:net";
-import { parseRequest } from "../ipc/protocol.ts";
+import { createServer, type Socket } from "node:net";
+import { parseRequest, serialiseResponse } from "../ipc/protocol.ts";
+import { notStarted } from "./scheduler.ts";
 
 export const MAX_SOCKET_REQUEST_BYTES = 1024 * 1024;
 
@@ -29,10 +30,9 @@ type Connection = {
 	end: (response: string) => void;
 };
 
-function receiveLines(
-	socket: Socket,
-	receive: (line: string, connection: Connection) => Promise<void>,
-): void {
+type Receive = (line: string, connection: Connection) => Promise<void>;
+
+function receiveLines(socket: Socket, receive: Receive): void {
 	let buffer = "";
 	let bufferBytes = 0;
 	let queue = Promise.resolve();
@@ -77,11 +77,13 @@ function receiveLines(
 	});
 }
 
-export async function listenOnSocket(
-	path: string,
-	receive: (line: string, connection: Connection) => Promise<void>,
-): Promise<Server> {
-	const server = createServer((socket) => receiveLines(socket, receive));
+/** The listening socket owns the profile from before Chrome starts until cleanup finishes. */
+export async function openSessionSocket(path: string) {
+	let receive: Receive = (_, connection) =>
+		connection.send(serialiseResponse(notStarted()));
+	const server = createServer((socket) =>
+		receiveLines(socket, (line, connection) => receive(line, connection)),
+	);
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
 		server.listen(path, () => {
@@ -95,5 +97,14 @@ export async function listenOnSocket(
 			}
 		});
 	});
-	return server;
+	return {
+		serve(handler: Receive) {
+			receive = handler;
+		},
+		close() {
+			server.close();
+		},
+	};
 }
+
+export type SessionSocket = Awaited<ReturnType<typeof openSessionSocket>>;

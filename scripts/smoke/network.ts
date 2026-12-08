@@ -2,6 +2,7 @@
 // Build the CLI and headers plugin first. Requires Chrome and openssl.
 // BOATHOOK_SMOKE_CHROME selects a Chrome executable. All traffic is loopback.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -353,7 +354,7 @@ export default async ({ page, context, input }) => {
 	const tabsBeforeDisconnect = await Bun.file(tabsPath).text();
 	await command("--session", "qb", "run", disconnect);
 	const deadline = performance.now() + 5_000;
-	while (await Bun.file(join(runtime, "daemon.pid")).exists()) {
+	while (existsSync(socketPath)) {
 		assert(
 			performance.now() < deadline,
 			"Daemon did not release the profile after browser disconnect",

@@ -4,25 +4,24 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
+import { socketListening } from "../packages/core/src/ipc/client.ts";
 import {
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
-import type { LifecycleConfig } from "../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import { socketTestDirectory } from "./support/socket-command.ts";
 
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }
@@ -617,21 +616,31 @@ describe("daemon server", () => {
 		expect(exitCb).toHaveBeenCalledTimes(1);
 	});
 
-	test("closes the socket on programmatic shutdown", async () => {
+	test("keeps the profile owned until shutdown cleanup has finished", async () => {
 		const config = testPaths();
-		const page = mockPage();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage()),
 			config,
-			async () => {},
+			async () => {
+				entered.resolve();
+				await release.promise;
+			},
 		);
-
-		// Files exist while running
-		expect(existsSync(config.socketPath)).toBe(true);
-
-		await shutdown();
-
-		expect(existsSync(config.socketPath)).toBe(false);
+		const closing = shutdown();
+		try {
+			await entered.promise;
+			expect(await socketListening(config.socketPath)).toBe(true);
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: false,
+				code: "COMMAND_NOT_STARTED",
+			});
+		} finally {
+			release.resolve();
+			await closing;
+		}
+		expect(await socketListening(config.socketPath)).toBe(false);
 	});
 
 	test("handles malformed JSON gracefully", async () => {

@@ -3,6 +3,7 @@
 // Set BOATHOOK_SMOKE_CHROME to use an installed Chromium executable.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
 	cp,
 	lstat,
@@ -16,7 +17,7 @@ import {
 	utimes,
 	writeFile,
 } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import {
 	describePlugin,
@@ -144,7 +145,6 @@ function storageId(name: string): string {
 function runtimeFiles(name: string) {
 	const dir = join(state, "run", storageId(name));
 	return {
-		pid: join(dir, "daemon.pid"),
 		token: join(dir, "daemon.token"),
 		process: join(dir, "process.json"),
 	};
@@ -159,13 +159,12 @@ async function assertRuntimeRemoved(
 	}
 }
 
-async function waitForPidRelease(name: string): Promise<void> {
-	const { pid } = runtimeFiles(name);
+async function waitForSocketRelease(socketPath: string): Promise<void> {
 	const deadline = performance.now() + 10_000;
-	while (await Bun.file(pid).exists()) {
+	while (existsSync(socketPath)) {
 		assert(
 			performance.now() < deadline,
-			`Daemon did not release the PID file for ${name}`,
+			`Daemon did not release ${socketPath}`,
 		);
 		await Bun.sleep(50);
 	}
@@ -388,7 +387,7 @@ async function checkIdleShutdown(url: string) {
 		"Smoke restored",
 	);
 
-	await waitForPidRelease("qa");
+	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
 	const current = JSON.parse(await run("--json", "status", "qa")).data;
 	assert.equal(current.state, "stopped");
@@ -396,6 +395,81 @@ async function checkIdleShutdown(url: string) {
 
 	await run("start", "qa", "--idle-timeout", String(defaultIdleSeconds));
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
+}
+
+async function checkColdStart(url: string) {
+	const name = "cold-start";
+	sessions.add(name);
+	const scoped = ["--session", name];
+	await run("start", name, "--url", url, "--idle-timeout", "123");
+	const runtime = runtimeFiles(name);
+	const previous = await Bun.file(runtime.process).json();
+	const token = await Bun.file(runtime.token).text();
+	await run(...scoped, "eval", 'localStorage.setItem("cold-start", "kept")');
+	await run("stop", name);
+
+	const unrelated = Bun.spawn(["sleep", "120"]);
+	try {
+		await writeFile(runtime.token, token, { mode: 0o600 });
+		await writeFile(
+			runtime.process,
+			JSON.stringify({ ...previous, pid: unrelated.pid }),
+			{ mode: 0o600 },
+		);
+		const listener = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				'import {createServer} from "node:net"; createServer(s => s.resume()).listen(process.argv.at(-1), () => console.log("bound"));',
+				previous.socketPath,
+			],
+			{ stdout: "pipe" },
+		);
+		try {
+			const { value } = await listener.stdout.getReader().read();
+			assert.equal(new TextDecoder().decode(value).trim(), "bound");
+			const original = await lstat(previous.socketPath);
+			const busy = await command(["--json", "start", name]);
+			assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
+			assert.equal((await lstat(previous.socketPath)).ino, original.ino);
+		} finally {
+			listener.kill("SIGKILL");
+			await listener.exited;
+		}
+		assert.ok((await lstat(previous.socketPath)).isSocket());
+		const status = JSON.parse(await run("--json", "status", name)).data;
+		assert.equal(status.state, "stopped");
+		// A host can also lose the CLI while it holds the short-lived start lock.
+		await mkdir(join(dirname(runtime.process), "lock"));
+		const [one, two] = await Promise.all([
+			run("--json", "start", name),
+			run("--json", "start", name),
+		]);
+		const first = JSON.parse(one).data;
+		assert.equal(first.state, "running");
+		assert.equal(first.idleTimeout, 123);
+		assert.equal(first.pid, JSON.parse(two).data.pid);
+		assert.notEqual(first.pid, unrelated.pid);
+		assert.notEqual((await Bun.file(runtime.process).json()).id, previous.id);
+		assert.match(await run(...scoped, "snapshot", "-i"), /Run check/);
+		const script = join(scratch, "cold-start.ts");
+		await writeFile(
+			script,
+			'export default ({ page }) => page.evaluate(() => localStorage.getItem("cold-start"));',
+		);
+		assert.equal(
+			JSON.parse(await run("--json", ...scoped, "run", script)).data,
+			"kept",
+		);
+		await run("stop", name);
+		assert.equal(unrelated.exitCode, null);
+	} finally {
+		unrelated.kill();
+		await unrelated.exited;
+	}
+	console.log(
+		"PASS: stale socket and reused PID allow one cold start with the saved profile and settings",
+	);
 }
 
 async function checkDispatch() {
@@ -1647,7 +1721,6 @@ async function checkRollback(url: string) {
 	const socketPath = (await inspect()).socketPath;
 	const { ino } = await lstat(socketPath);
 	const savedProcess = await readFile(runtime.process, "utf8");
-	const savedPid = await readFile(runtime.pid, "utf8");
 	const savedToken = await readFile(runtime.token, "utf8");
 	const wrongEntry = join(scratch, "unsupported-api.ts");
 	await writeFile(
@@ -1665,7 +1738,6 @@ async function checkRollback(url: string) {
 	]);
 	assert.equal(JSON.parse(preflight.out).error.code, "PLUGIN_API_UNSUPPORTED");
 	assert.equal(await readFile(runtime.process, "utf8"), savedProcess);
-	assert.equal(await readFile(runtime.pid, "utf8"), savedPid);
 	assert.ok((await readFile(runtime.token, "utf8")) === savedToken);
 	assert.equal((await lstat(socketPath)).ino, ino);
 	assert.equal(await value(), "saved");
@@ -1748,6 +1820,10 @@ async function checkRollback(url: string) {
 	);
 	try {
 		await admitted.promise;
+		assert.equal(
+			JSON.parse(await run("--json", "status", name)).data.pid,
+			running.pid,
+		);
 		process.kill(running.pid, "SIGTERM");
 		await Bun.sleep(100);
 		release.resolve();
@@ -1760,7 +1836,7 @@ async function checkRollback(url: string) {
 		await inFlight;
 		gate.stop(true);
 	}
-	await waitForPidRelease(name);
+	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved(name, socketPath);
 	assert.deepEqual(await receipts("saved"), [
 		...previousCleanup,
@@ -2068,6 +2144,7 @@ try {
 	);
 	await checkSessions(fixture.url.href);
 	await checkIdleShutdown(fixture.url.href);
+	await checkColdStart(fixture.url.href);
 	await checkDispatch();
 	await checkPaths();
 	await checkFlow();

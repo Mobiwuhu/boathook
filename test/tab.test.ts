@@ -254,7 +254,7 @@ describe("tab command", () => {
 					context: { newPage: async () => second } as never,
 					config: null,
 				},
-				{ socketPath, pidPath: join(dir, "daemon.pid"), idleTimeoutMs: 60_000 },
+				{ socketPath, idleTimeoutMs: 60_000 },
 				async () => {},
 			);
 			try {

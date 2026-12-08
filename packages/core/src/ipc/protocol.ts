@@ -5,9 +5,10 @@ import type { Response } from "./result.ts";
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
+export const instanceCommand = "boathook:instance";
 
 export type Request = {
-	cmd: Command | typeof shutdownCommand;
+	cmd: Command | typeof shutdownCommand | typeof instanceCommand;
 	args: string[];
 	tab?: string;
 	snapshotId?: string;
@@ -106,6 +107,7 @@ function parseCommandRequest(
 	const cmd = obj.cmd as string;
 	if (
 		cmd !== shutdownCommand &&
+		cmd !== instanceCommand &&
 		!BUILTIN_COMMANDS.has(cmd) &&
 		!extraCommands?.has(cmd)
 	) {
@@ -156,6 +158,8 @@ export function parseRequest(
 			);
 			if (parsedEntry.cmd === shutdownCommand)
 				throw new Error("Shutdown must be requested outside a batch.");
+			if (parsedEntry.cmd === instanceCommand)
+				throw new Error("Instance probes must be requested outside a batch.");
 			return {
 				cmd: parsedEntry.cmd,
 				args: parsedEntry.args,

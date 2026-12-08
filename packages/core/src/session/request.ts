@@ -1,27 +1,36 @@
-import { existsSync } from "node:fs";
 import { CommandError } from "@boathook/plugin-sdk";
 import { readToken } from "../ipc/auth.ts";
-import { sendPayload } from "../ipc/client.ts";
+import { probeTimeoutMs, sendPayload } from "../ipc/client.ts";
+import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS, resolveTimeout } from "../timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
-import { readProcess, readSession } from "./store.ts";
+import { processSchema, readProcess, readSession } from "./store.ts";
 
 export async function running(paths: SessionPaths) {
-	const processInfo = await readProcess(paths.processPath);
-	if (
-		processInfo?.socketPath !== paths.socketPath ||
-		!existsSync(paths.socketPath)
-	)
-		return null;
 	const token = readToken(paths.tokenPath);
 	if (!token) return null;
-	try {
-		process.kill(processInfo.pid, 0);
-		return { ...processInfo, token };
-	} catch {
+	const busy = () =>
+		new CommandError("SESSION_BUSY", "暂时无法确认会话实例，请稍后重试。", 3);
+	const reply = await sendPayload(
+		paths.socketPath,
+		{ cmd: instanceCommand, args: [], token },
+		probeTimeoutMs,
+	).catch((error: unknown) => {
+		if (error instanceof Error && error.message === "DAEMON_NOT_RUNNING")
+			return null;
+		throw busy();
+	});
+	if (!reply || (!reply.ok && reply.code === "COMMAND_NOT_STARTED"))
 		return null;
-	}
+	const instance = processSchema.safeParse(
+		reply.ok && "data" in reply ? reply.data : null,
+	);
+	if (!instance.success || instance.data.socketPath !== paths.socketPath)
+		throw busy();
+	if ((await readProcess(paths.processPath))?.id !== instance.data.id)
+		throw busy();
+	return instance.data;
 }
 
 export async function requireSession(paths: SessionPaths, name: string) {
@@ -52,24 +61,26 @@ export async function sessionRequest(
 			)
 		: budget;
 	const waitMs = Math.min(budget + execution + 1_000, MAX_TIMEOUT_MS);
-	const active = await running(paths);
-	if (!active) {
-		throw new CommandError(
+	const stopped = () =>
+		new CommandError(
 			"SESSION_STOPPED",
 			`会话 ${name} 已停止。请使用 boathook start ${name} 重开。`,
 		);
-	}
+	const token = readToken(paths.tokenPath);
+	if (!token) throw stopped();
 	try {
 		return await sendPayload(
 			paths.socketPath,
 			{
 				...payload,
-				token: active.token,
+				token,
 				queueTimeout: budget,
 			},
 			waitMs,
 		);
 	} catch (error) {
+		if (error instanceof Error && error.message === "DAEMON_NOT_RUNNING")
+			throw stopped();
 		if (error instanceof Error && error.message === "DAEMON_TIMEOUT") {
 			throw new CommandError(
 				"COMMAND_OUTCOME_UNKNOWN",

@@ -24,7 +24,7 @@ async function withSession(
 	try {
 		const { shutdown } = await startTestServer(
 			{ page, context: {} as BrowserContext, config: null },
-			{ socketPath, pidPath: join(dir, "pid"), idleTimeoutMs: 60_000 },
+			{ socketPath, idleTimeoutMs: 60_000 },
 			async () => {},
 			{ registry },
 		);

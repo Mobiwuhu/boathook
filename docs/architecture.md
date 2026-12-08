@@ -64,7 +64,9 @@ Single commands and batches use `cli/prepare.ts` to resolve paths against the ca
 
 The daemon handles `SIGTERM`, `SIGINT`, and `SIGHUP`. Chrome launch disables Playwright's own signal handlers so they cannot close the browser ahead of request draining and plugin cleanup.
 
-The CLI uses `stop NAME` to close a session. The daemon stops accepting commands, saves the tab snapshot, and waits for plugin cleanup while Chrome is connected. It closes Chrome and removes the process record, token, and socket before removing the PID file. The supervisor waits for the PID file to be released before handing off the profile. Idle expiry and termination signals use the same shutdown path. If Chrome disconnects first, the daemon preserves the last saved tab snapshot and runs the plugin cleanup hooks.
+The daemon binds the session socket before opening Chrome. Once startup completes, it answers authenticated instance probes outside the browser command queue. On `stop NAME`, the daemon stops accepting commands, saves the tab snapshot, runs plugin cleanup, closes Chrome and removes the process record and token. It releases the listening socket last so the next daemon can use the profile. Idle expiry and termination signals use the same shutdown path. If Chrome disconnects first, the daemon preserves the last saved tab snapshot and runs the plugin cleanup hooks.
+
+After a host reboot, use `boathook start NAME` with the existing state directory. While holding the session lock, the supervisor checks the socket before launching Chrome. A refused connection to a leftover socket allows its removal. A live listener, an inconclusive probe or a non-socket file prevents takeover. The new daemon uses the saved configuration and profile.
 
 The daemon registers its cleanup after it takes ownership of the session. A candidate that fails validation leaves the running daemon's files intact. A failure after takeover runs the same resource cleanup, and the supervisor can reopen the prior session. A batch `status` reads the same session state as the standalone status command.
 

@@ -1,118 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import {
-	checkStalePid,
-	createIdleTimer,
-	type LifecycleConfig,
-	writePidFile,
-} from "../packages/core/src/session/process.ts";
-
-const TEST_DIR = join(import.meta.dir, ".tmp-lifecycle");
-
-function testConfig(overrides?: Partial<LifecycleConfig>): LifecycleConfig {
-	return {
-		pidPath: join(TEST_DIR, "test.pid"),
-		socketPath: join(TEST_DIR, "test.sock"),
-		idleTimeoutMs: 30 * 60 * 1000,
-		...overrides,
-	};
-}
-
-beforeEach(() => {
-	mkdirSync(TEST_DIR, { recursive: true });
-});
-
-afterEach(() => {
-	rmSync(TEST_DIR, { recursive: true, force: true });
-});
-
-describe("writePidFile", () => {
-	test("writes the current PID to the file", () => {
-		const config = testConfig();
-		writePidFile(config);
-		const content = readFileSync(config.pidPath, "utf-8").trim();
-		expect(content).toBe(String(process.pid));
-	});
-
-	test("writes after stale PID cleanup", () => {
-		const config = testConfig();
-		writeFileSync(config.pidPath, "99999999");
-		expect(checkStalePid(config)).toBe(false);
-		writePidFile(config);
-		const content = readFileSync(config.pidPath, "utf-8").trim();
-		expect(content).toBe(String(process.pid));
-	});
-
-	test("does not overwrite an existing PID file", () => {
-		const config = testConfig();
-		writeFileSync(config.pidPath, "99999999");
-		expect(() => writePidFile(config)).toThrow();
-		expect(readFileSync(config.pidPath, "utf-8")).toBe("99999999");
-	});
-
-	test("does not follow a symlinked PID path", () => {
-		const config = testConfig();
-		const targetPath = join(TEST_DIR, "target.pid");
-		writeFileSync(targetPath, "safe");
-		symlinkSync(targetPath, config.pidPath);
-
-		expect(() => writePidFile(config)).toThrow();
-		expect(readFileSync(targetPath, "utf-8")).toBe("safe");
-	});
-});
-
-describe("checkStalePid", () => {
-	test("returns false when no PID file exists", () => {
-		const config = testConfig();
-		expect(checkStalePid(config)).toBe(false);
-	});
-
-	test("returns true when PID file points to a live process", () => {
-		const config = testConfig();
-		// Write our own PID — guaranteed alive
-		writeFileSync(config.pidPath, String(process.pid));
-		expect(checkStalePid(config)).toBe(true);
-	});
-
-	test("returns false and removes stale PID file", () => {
-		const config = testConfig();
-		writeFileSync(config.pidPath, "99999999");
-		expect(checkStalePid(config)).toBe(false);
-		expect(existsSync(config.pidPath)).toBe(false);
-	});
-
-	test("returns false and removes malformed PID file", () => {
-		const config = testConfig();
-		writeFileSync(config.pidPath, "not-a-pid");
-		expect(checkStalePid(config)).toBe(false);
-		expect(existsSync(config.pidPath)).toBe(false);
-	});
-
-	test("removes a symlinked PID path without following it", () => {
-		const config = testConfig();
-		const targetPath = join(TEST_DIR, "target.pid");
-		writeFileSync(targetPath, String(process.pid));
-		symlinkSync(targetPath, config.pidPath);
-
-		expect(checkStalePid(config)).toBe(false);
-		expect(existsSync(config.pidPath)).toBe(false);
-		expect(readFileSync(targetPath, "utf-8")).toBe(String(process.pid));
-	});
-});
+import { describe, expect, test } from "bun:test";
+import { createIdleTimer } from "../packages/core/src/session/process.ts";
 
 describe("createIdleTimer", () => {
 	test("calls shutdown after timeout", async () => {
 		let shutdownCalled = false;
-		const config = testConfig({ idleTimeoutMs: 50 });
-		const timer = createIdleTimer(config, () => {
+		const timer = createIdleTimer(50, () => {
 			shutdownCalled = true;
 		});
 
@@ -123,8 +15,7 @@ describe("createIdleTimer", () => {
 
 	test("reset postpones the shutdown", async () => {
 		let shutdownCalled = false;
-		const config = testConfig({ idleTimeoutMs: 80 });
-		const timer = createIdleTimer(config, () => {
+		const timer = createIdleTimer(80, () => {
 			shutdownCalled = true;
 		});
 
@@ -140,8 +31,7 @@ describe("createIdleTimer", () => {
 
 	test("clear prevents shutdown", async () => {
 		let shutdownCalled = false;
-		const config = testConfig({ idleTimeoutMs: 50 });
-		const timer = createIdleTimer(config, () => {
+		const timer = createIdleTimer(50, () => {
 			shutdownCalled = true;
 		});
 

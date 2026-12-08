@@ -27,7 +27,6 @@ test("the daemon serves concurrent page queries over its Unix socket", async () 
 			},
 			{
 				socketPath,
-				pidPath: join(directory, "daemon.pid"),
 				idleTimeoutMs: 60_000,
 			},
 			async () => {},

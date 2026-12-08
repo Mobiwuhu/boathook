@@ -13,7 +13,6 @@ export function sessionRuntimePaths(run: string) {
 	return {
 		run,
 		socketPath,
-		pidPath: join(run, "daemon.pid"),
 		tokenPath: join(run, "daemon.token"),
 		lockPath: join(run, "lock"),
 		processPath: join(run, "process.json"),

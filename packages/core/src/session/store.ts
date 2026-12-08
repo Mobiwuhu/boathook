@@ -17,7 +17,7 @@ export const sessionSchema = z.object({
 	config: sessionConfigSchema,
 });
 
-const processSchema = z.object({
+export const processSchema = z.object({
 	id: z.string(),
 	pid: z.number().int().positive(),
 	socketPath: z.string(),

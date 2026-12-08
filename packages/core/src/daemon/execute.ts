@@ -7,6 +7,7 @@ import { writeRecord } from "../files.ts";
 import type { FlowSource } from "../flows/loader.ts";
 import {
 	type BatchRequest,
+	instanceCommand,
 	isBatchRequest,
 	type ProtocolResponse,
 	type Request,
@@ -14,18 +15,16 @@ import {
 	serialiseResponse,
 	shutdownCommand,
 } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import { createLogger } from "../logger.ts";
 import type { PluginRegistry } from "../plugins/loader.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
-import {
-	createIdleTimer,
-	type IdleTimer,
-	type LifecycleConfig,
-} from "../session/process.ts";
+import { createIdleTimer, type IdleTimer } from "../session/process.ts";
+import type { ProcessRecord } from "../session/store.ts";
 import { createSessionCommands } from "./commands.ts";
 import { dispatchRequest } from "./dispatch.ts";
 import { CommandScheduler, notStarted } from "./scheduler.ts";
-import { listenOnSocket, readSocketRequest } from "./server.ts";
+import { readSocketRequest, type SessionSocket } from "./server.ts";
 
 const shutdownGraceMs = 5_000;
 
@@ -68,7 +67,11 @@ export type ServerOptions = {
 
 export async function startServer(
 	deps: ServerDeps,
-	lifecycleConfig: LifecycleConfig,
+	lifecycle: {
+		socket: SessionSocket;
+		instance: ProcessRecord;
+		idleTimeoutMs: number;
+	},
 	onShutdown: () => Promise<void>,
 	options?: ServerOptions,
 ) {
@@ -158,7 +161,6 @@ export async function startServer(
 			clearTimeout(persistTimer);
 			persistTimer = undefined;
 		}
-		server.close();
 		if (
 			waitForActive &&
 			!(await scheduler.waitForActiveRequest(shutdownGraceMs))
@@ -259,45 +261,47 @@ export async function startServer(
 		}
 	}
 
-	const server = await listenOnSocket(
-		lifecycleConfig.socketPath,
-		async (line, connection) => {
-			if (!canAcceptCommands()) {
-				await connection.send(serialiseResponse(notStarted()));
+	lifecycle.socket.serve(async (line, connection) => {
+		if (!canAcceptCommands()) {
+			await connection.send(serialiseResponse(notStarted()));
+			return;
+		}
+		try {
+			const request = readSocketRequest(
+				line,
+				commands.pluginCommandNames,
+				token,
+			);
+			// A busy command queue must not hide the identity of a live instance.
+			if (!isBatchRequest(request) && request.cmd === instanceCommand) {
+				connection.end(serialiseResponse(jsonResponse(lifecycle.instance)));
 				return;
 			}
-			try {
-				const request = readSocketRequest(
-					line,
-					commands.pluginCommandNames,
-					token,
-				);
-				async function runRequest() {
-					if (!connection.isOpen()) return;
-					if (!canAcceptCommands()) {
-						await connection.send(serialiseResponse(notStarted()));
-						return;
-					}
-					const result = await handleConnection(request);
-					if (result.shouldShutdown) {
-						connection.end(result.responseStr);
-						void shutdown();
-						return;
-					}
-					await connection.send(result.responseStr);
-				}
-				if (!(await scheduler.enqueue(runRequest, request.queueTimeout)))
+			async function runRequest() {
+				if (!connection.isOpen()) return;
+				if (!canAcceptCommands()) {
 					await connection.send(serialiseResponse(notStarted()));
-			} catch (error) {
-				await connection.send(
-					serialiseResponse({
-						ok: false,
-						error: error instanceof Error ? error.message : String(error),
-					}),
-				);
+					return;
+				}
+				const result = await handleConnection(request);
+				if (result.shouldShutdown) {
+					connection.end(result.responseStr);
+					void shutdown();
+					return;
+				}
+				await connection.send(result.responseStr);
 			}
-		},
-	);
+			if (!(await scheduler.enqueue(runRequest, request.queueTimeout)))
+				await connection.send(serialiseResponse(notStarted()));
+		} catch (error) {
+			await connection.send(
+				serialiseResponse({
+					ok: false,
+					error: error instanceof Error ? error.message : String(error),
+				}),
+			);
+		}
+	});
 	try {
 		startupSignal?.throwIfAborted();
 		await flushSessionStatePersist();
@@ -311,7 +315,7 @@ export async function startServer(
 		throw error;
 	}
 	if (canAcceptCommands())
-		idleTimer = createIdleTimer(lifecycleConfig, () => {
+		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
 			if (scheduler.busy) idleTimer?.reset();
 			else void shutdown();
 		});

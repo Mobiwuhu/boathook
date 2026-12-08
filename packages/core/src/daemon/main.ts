@@ -24,11 +24,11 @@ import {
 	navigationSchema,
 } from "../session/navigation.ts";
 import { prepareSessionDirectories, sessionPaths } from "../session/paths.ts";
-import { checkStalePid, writePidFile } from "../session/process.ts";
 import type { StartupResult } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { sessionStatus } from "../session/supervisor.ts";
 import { startServer } from "./execute.ts";
+import { openSessionSocket } from "./server.ts";
 
 const launchSchema = z.object({
 	id: z.uuid(),
@@ -62,7 +62,7 @@ function awaitNavigation(): Promise<NavigationPlan> {
 			if (result.success) resolve(result.data);
 			else reject(new Error("会话导航参数无效。"));
 		});
-		signalStartup({ ok: true });
+		signalStartup({ ok: true, phase: "prepared" });
 	});
 }
 
@@ -100,9 +100,8 @@ export async function runSessionDaemon(): Promise<void> {
 		throw error;
 	});
 	const navigation = await awaitNavigation();
-	const lifecycle = { ...paths, idleTimeoutMs: record.idleTimeout * 1000 };
-	if (checkStalePid(lifecycle)) throw new Error("此会话的 daemon 已在运行。");
-	writePidFile(lifecycle);
+	const socket = await openSessionSocket(paths.socketPath);
+	const instance = { id, pid: process.pid, socketPath: paths.socketPath };
 
 	const startup = new AbortController();
 	let daemon: Awaited<ReturnType<typeof startServer>> | undefined;
@@ -123,9 +122,7 @@ export async function runSessionDaemon(): Promise<void> {
 	resources.defer(() => {
 		for (const signal of signals) process.off(signal, onSignal);
 	});
-	// Removing the PID file lets the supervisor hand off the profile.
-	resources.defer(() => rm(paths.pidPath, { force: true }));
-	resources.defer(() => rm(paths.socketPath, { force: true }));
+	resources.defer(socket.close);
 	resources.defer(() => cleanupToken(paths.tokenPath));
 	resources.defer(() => rm(paths.processPath, { force: true }));
 	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
@@ -135,7 +132,6 @@ export async function runSessionDaemon(): Promise<void> {
 	const release = () => resources.disposeAsync();
 
 	try {
-		await rm(paths.socketPath, { force: true });
 		startup.signal.throwIfAborted();
 		resources.defer(() => runCleanupHooks(loaded.registry));
 		await loaded.initialize(navigation.pluginUrl);
@@ -173,7 +169,7 @@ export async function runSessionDaemon(): Promise<void> {
 				flowLoadErrors,
 				reloadFlows,
 			},
-			lifecycle,
+			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
 			release,
 			{
 				startupSignal: startup.signal,
@@ -181,11 +177,7 @@ export async function runSessionDaemon(): Promise<void> {
 				async publish() {
 					await writeRecord(paths.sessionPath, record);
 					startup.signal.throwIfAborted();
-					await writeRecord(paths.processPath, {
-						id,
-						pid: process.pid,
-						socketPath: paths.socketPath,
-					});
+					await writeRecord(paths.processPath, instance);
 				},
 				statePath: paths.statePath,
 				navigation,
@@ -209,4 +201,5 @@ export async function runSessionDaemon(): Promise<void> {
 		throw error;
 	}
 	if (pendingShutdown) await daemon.shutdown(pendingShutdown);
+	else if (process.connected) signalStartup({ ok: true, phase: "ready" });
 }

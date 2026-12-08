@@ -8,7 +8,6 @@ import {
 	shutdownCommand,
 } from "../../packages/core/src/ipc/protocol.ts";
 import { createEmptyRegistry } from "../../packages/core/src/plugins/loader.ts";
-import type { LifecycleConfig } from "../../packages/core/src/session/process.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -18,14 +17,13 @@ import {
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
 
-function testPaths(): LifecycleConfig & { dir: string } {
+function testPaths() {
 	testIndex++;
 	const dir = join(TEST_DIR, `run-${testIndex}`);
 	mkdirSync(dir, { recursive: true });
 	return {
 		dir,
 		socketPath: join(dir, "test.sock"),
-		pidPath: join(dir, "test.pid"),
 		idleTimeoutMs: 60_000,
 	};
 }

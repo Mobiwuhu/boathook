@@ -10,6 +10,8 @@ boathook --json --session worker-2 tab list
 
 Each session has a persistent Chrome profile, daemon, and private Unix socket. The CLI selects a session with `--session NAME` or `BOATHOOK_SESSION`. Calls from a new terminal address the same running browser.
 
+After rebooting the host, run `boathook start NAME` with the same state directory. It starts a browser with the saved profile and settings. Once it returns, `boathook --session NAME snapshot -i` reads the page. Concurrent starts for the same name share one browser.
+
 Create another page in a session with `boathook --session worker-1 tab new URL`. Tabs share the session profile. Agents can use the tab ID from `boathook --json --session worker-1 tab list` with `--tab ID`. For an element action based on a snapshot, pass its `--snapshot-id ID` with the tab ID.
 
 Use `tab switch INDEX_OR_ID` or `--tab ID tab switch` to activate a tab. `tab close` accepts the same ways to select a tab and defaults to the active tab. If you pass both `--tab` and a positional target, they must identify the same tab. When provided, `--snapshot-id ID` is checked on that tab.

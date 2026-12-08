@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { copyProfile } from "../browser/profile.ts";
@@ -13,6 +13,7 @@ import {
 	validateConfigPlugins,
 } from "../config/session.ts";
 import { ensurePrivateDirectory } from "../files.ts";
+import { socketListening } from "../ipc/client.ts";
 import { shutdownCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
@@ -31,7 +32,7 @@ import {
 	type PendingPluginReferences,
 	withPendingPluginReferences,
 } from "./plugin-references.ts";
-import { checkStalePid, DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
+import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
 import { requireSession, running, sessionRequest } from "./request.ts";
 import type { StartupResult } from "./startup.ts";
 import {
@@ -126,7 +127,7 @@ async function launch(
 	const args = compiledExecutable ? [] : [Bun.main];
 	const log = openSync(paths.logPath, "a", 0o600);
 	const prepared = Promise.withResolvers<StartupResult>();
-	let failure: Extract<StartupResult, { ok: false }> | undefined;
+	const ready = Promise.withResolvers<StartupResult>();
 	let child: Bun.Subprocess;
 	try {
 		child = Bun.spawn([process.execPath, ...args, "--boathook-daemon"], {
@@ -136,56 +137,38 @@ async function launch(
 			stderr: log,
 			env: { ...process.env, BOATHOOK_ARTIFACT_DIR: paths.artifactsPath },
 			ipc(message: StartupResult) {
-				if (!message.ok) failure = message;
-				prepared.resolve(message);
+				if (!message.ok || message.phase === "prepared")
+					prepared.resolve(message);
+				if (!message.ok || message.phase === "ready") ready.resolve(message);
 			},
 		});
 		child.unref();
 	} finally {
 		closeSync(log);
 	}
-	const failed = () =>
-		failure
-			? new CommandError(failure.code, failure.error, failure.exitCode)
-			: new CommandError(
-					"START_FAILED",
-					`会话 ${record.name} 启动失败。请查看 ${paths.logPath}。`,
-					1,
-				);
+	const exited = child.exited.then(() => undefined);
+	async function waitFor(message: Promise<StartupResult>, timeout: number) {
+		const result = await withTimeout(
+			() => Promise.race([message, exited]),
+			timeout,
+		).catch(() => undefined);
+		if (!result)
+			throw new CommandError(
+				"START_FAILED",
+				`会话 ${record.name} 启动失败。请查看 ${paths.logPath}。`,
+				1,
+			);
+		if (!result.ok)
+			throw new CommandError(result.code, result.error, result.exitCode);
+	}
 	try {
 		await references.trackLaunch({ id, pid: child.pid });
-		const ready = await withTimeout(
-			() =>
-				Promise.race([
-					prepared.promise,
-					child.exited.then(() => {
-						throw failed();
-					}),
-				]),
-			daemonPrepareTimeoutMs,
-		).catch(() => {
-			throw failed();
-		});
-		if (!ready.ok)
-			throw new CommandError(ready.code, ready.error, ready.exitCode);
+		await waitFor(prepared.promise, daemonPrepareTimeoutMs);
 		const plan = await navigation();
-		if (checkStalePid(paths))
-			throw new CommandError(
-				"SESSION_BUSY",
-				"此会话的浏览器正在启动或关闭，请稍后重试。",
-				3,
-			);
+		await clearAbandonedSocket(paths.socketPath);
 		child.send(plan);
-		const deadline = Date.now() + browserStartTimeoutMs;
-		while (Date.now() < deadline && child.exitCode === null) {
-			const active = await running(paths);
-			if (active?.pid === child.pid && active.id === id) {
-				child.disconnect();
-				return;
-			}
-			await Bun.sleep(75);
-		}
-		throw failed();
+		await waitFor(ready.promise, browserStartTimeoutMs);
+		child.disconnect();
 	} catch (error) {
 		if (child.exitCode === null) {
 			child.kill("SIGTERM");
@@ -195,6 +178,21 @@ async function launch(
 		}
 		throw error;
 	}
+}
+
+// Only the supervisor holding the session lock may unlink an abandoned socket.
+async function clearAbandonedSocket(path: string): Promise<void> {
+	const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "ENOENT") throw error;
+	});
+	if (!entry) return;
+	if (!entry.isSocket() || (await socketListening(path)))
+		throw new CommandError(
+			"SESSION_BUSY",
+			"会话 socket 仍被占用，请稍后重试。",
+			3,
+		);
+	await rm(path, { force: true });
 }
 
 async function stopRunning(
@@ -220,14 +218,14 @@ async function stopRunning(
 
 async function waitForBrowserShutdown(paths: SessionPaths): Promise<void> {
 	const deadline = Date.now() + 10_000;
-	const lifecycle = { ...paths, idleTimeoutMs: 0 };
-	while (checkStalePid(lifecycle) && Date.now() < deadline) await Bun.sleep(50);
-	if (checkStalePid(lifecycle)) {
-		throw new CommandError(
-			"SESSION_BUSY",
-			"浏览器仍在关闭，请稍后查看 status。",
-			3,
-		);
+	while (await socketListening(paths.socketPath)) {
+		if (Date.now() >= deadline)
+			throw new CommandError(
+				"SESSION_BUSY",
+				"浏览器仍在关闭，请稍后查看 status。",
+				3,
+			);
+		await Bun.sleep(50);
 	}
 }
 
@@ -507,7 +505,7 @@ export async function withProfileProbe<T>(
 
 async function requireStoppedSession(paths: SessionPaths, name: string) {
 	const record = await requireSession(paths, name);
-	if (checkStalePid(paths)) {
+	if (await socketListening(paths.socketPath)) {
 		throw new CommandError(
 			"SESSION_BUSY",
 			`会话 ${name} 正在运行或关闭，请先执行 stop。`,
@@ -547,7 +545,11 @@ export function renameSession(name: string, newName: string) {
 				"SESSION_EXISTS",
 				`会话名 ${newName} 已被占用，请使用其他名字。`,
 			);
-			if (paths.dir === target.dir || checkStalePid(target)) throw conflict;
+			if (
+				paths.dir === target.dir ||
+				(await socketListening(target.socketPath))
+			)
+				throw conflict;
 			const next = { ...record, name: newName };
 			await withPluginCatalogLock(() =>
 				renameRecordDirectory(
