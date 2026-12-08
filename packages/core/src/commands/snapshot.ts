@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
 import {
 	type AccessibilityNode,
 	assignRefs,
@@ -8,7 +9,6 @@ import {
 	type RefEntry,
 	type SnapshotMode,
 } from "../browser/refs.ts";
-import { getFullAXTreeViaCDP } from "../cdp-accessibility.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 

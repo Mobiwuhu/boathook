@@ -1,4 +1,7 @@
 import { resolve } from "node:path";
+import { scriptArguments, scriptOptions } from "@boathook/core";
+import { CommandError } from "@boathook/plugin-sdk";
+import { Errors, Parser } from "incur";
 
 type PathArguments = {
 	position?: number;
@@ -19,7 +22,6 @@ const pathArguments: ReadonlyMap<string, PathArguments> = new Map([
 	["auth-state save", { position: 1 }],
 	["auth-state load", { position: 1 }],
 	["pdf", { position: 0 }],
-	["run", { position: 0 }],
 	["watch", { position: 0 }],
 	["flow-share import", { position: 1 }],
 	["trace stop", { files: ["--out"] }],
@@ -59,7 +61,7 @@ const pathArguments: ReadonlyMap<string, PathArguments> = new Map([
 	["monitor", { files: ["--config"], values: ["--last", "--site"] }],
 ]);
 
-export function resolveCommandPaths(
+function resolveCommandPaths(
 	command: string,
 	args: string[],
 	cwd: string,
@@ -97,18 +99,56 @@ export function resolveCommandPaths(
 	return result;
 }
 
-export function resolveBatchPaths(batch: unknown[], cwd: string): unknown[] {
-	return batch.map((entry: unknown) => {
-		if (
-			typeof entry !== "object" ||
-			entry === null ||
-			!("cmd" in entry) ||
-			typeof entry.cmd !== "string" ||
-			!("args" in entry) ||
-			!Array.isArray(entry.args) ||
-			!entry.args.every((arg): arg is string => typeof arg === "string")
-		)
-			return entry;
-		return { ...entry, args: resolveCommandPaths(entry.cmd, entry.args, cwd) };
-	});
+async function readInput(
+	input?: string,
+	inputJson?: string,
+	cwd = process.cwd(),
+): Promise<string> {
+	if (input !== undefined && inputJson !== undefined) {
+		throw new CommandError(
+			"INVALID_INPUT",
+			"请只选择 --input 或 --input-json。",
+		);
+	}
+	let value = inputJson;
+	if (input !== undefined) {
+		value =
+			input === "-"
+				? await Bun.stdin.text()
+				: await Bun.file(resolve(cwd, input)).text();
+	}
+	if (value === undefined) return "";
+	try {
+		JSON.parse(value);
+		return value;
+	} catch {
+		throw new CommandError("INVALID_INPUT", "请输入有效的 JSON。");
+	}
+}
+
+export async function prepareCommandArgs(
+	command: string,
+	argv: string[],
+	cwd = process.cwd(),
+): Promise<string[]> {
+	if (command !== "run") return resolveCommandPaths(command, argv, cwd);
+	const separator = argv.indexOf("--");
+	try {
+		const parsed = Parser.parse(
+			separator < 0 ? argv : argv.slice(0, separator),
+			{
+				args: scriptArguments,
+				options: scriptOptions,
+			},
+		);
+		return [
+			resolve(cwd, parsed.args.file),
+			await readInput(parsed.options.input, parsed.options.inputJson, cwd),
+			...(separator < 0 ? [] : argv.slice(separator + 1)),
+		];
+	} catch (error) {
+		if (error instanceof Errors.BaseError)
+			throw new CommandError("INVALID_ARGUMENTS", error.shortMessage);
+		throw error;
+	}
 }

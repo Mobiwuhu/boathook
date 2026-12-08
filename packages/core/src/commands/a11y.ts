@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "playwright";
+import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
 import { resolveRef } from "../browser/refs.ts";
-import { getFullAXTreeViaCDP } from "../cdp-accessibility.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 

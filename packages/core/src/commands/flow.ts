@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import type { FlowSource } from "../flows/loader.ts";
@@ -31,8 +33,6 @@ import {
 	parseWebhookFlag,
 	sendWebhook,
 } from "../webhook.ts";
-import type { ConsoleEntry } from "./console.ts";
-import type { NetworkEntry } from "./network.ts";
 
 export type FlowDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;

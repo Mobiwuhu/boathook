@@ -1,9 +1,15 @@
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
-import type { ConsoleEntry } from "../commands/console.ts";
-import type { NetworkEntry } from "../commands/network.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
+import type { ConsoleEntry } from "./cdp-console.ts";
 import { createRefState, type RefState } from "./refs.ts";
+
+export type NetworkEntry = {
+	status: number;
+	method: string;
+	url: string;
+	timestamp: number;
+};
 
 export type TabState = {
 	page: Page;

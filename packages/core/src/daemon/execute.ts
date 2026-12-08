@@ -23,7 +23,8 @@ import {
 	type LifecycleConfig,
 } from "../session/process.ts";
 import { createSessionCommands } from "./commands.ts";
-import { CommandScheduler, dispatchRequest, notStarted } from "./dispatch.ts";
+import { dispatchRequest } from "./dispatch.ts";
+import { CommandScheduler, notStarted } from "./scheduler.ts";
 import { listenOnSocket, readSocketRequest } from "./server.ts";
 
 const shutdownGraceMs = 5_000;
@@ -80,14 +81,16 @@ export async function startServer(
 		10,
 	);
 	const maxRssMb = Number.parseInt(process.env.BOATHOOK_MAX_RSS_MB ?? "0", 10);
-	let activeCommands = 0;
 	let acceptingCommands = false;
 	let idleTimer: IdleTimer | undefined;
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
 	const scheduler = new CommandScheduler(() => {
-		if (canAcceptCommands()) idleTimer?.reset();
+		if (canAcceptCommands()) {
+			idleTimer?.reset();
+			runMemoryPressureMitigation(true);
+		}
 	});
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
 	let persistInFlight: Promise<void> | undefined;
@@ -140,7 +143,7 @@ export async function startServer(
 		commands.clearMemory(allowRefClear);
 		if (!allowRefClear) {
 			logger.debug("Skipping ref clear during active command processing", {
-				activeCommands,
+				busy: scheduler.busy,
 			});
 		}
 		if (typeof global.gc === "function") {
@@ -199,7 +202,6 @@ export async function startServer(
 		parsedRequest: Request | BatchRequest,
 	): Promise<ConnectionResult> {
 		idleTimer?.reset();
-		activeCommands++;
 		runMemoryPressureMitigation(false);
 
 		try {
@@ -254,11 +256,6 @@ export async function startServer(
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			return reply(serialiseResponse({ ok: false, error: message }));
-		} finally {
-			activeCommands = Math.max(0, activeCommands - 1);
-			if (activeCommands === 0 && !scheduler.busy) {
-				runMemoryPressureMitigation(true);
-			}
 		}
 	}
 
@@ -315,7 +312,7 @@ export async function startServer(
 	}
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycleConfig, () => {
-			if (activeCommands > 0 || scheduler.busy) idleTimer?.reset();
+			if (scheduler.busy) idleTimer?.reset();
 			else void shutdown();
 		});
 	return { shutdown };

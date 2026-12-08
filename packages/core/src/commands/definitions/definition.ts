@@ -125,6 +125,20 @@ function flagName(key: string, alias?: string) {
 		: `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
+export function optionFlags(
+	options?: z.ZodObject,
+	alias?: Record<string, string>,
+) {
+	return z.object(
+		Object.fromEntries(
+			Object.entries(options?.shape ?? {}).map(([key, schema]) => [
+				flagName(key, alias?.[key]),
+				schema,
+			]),
+		),
+	);
+}
+
 function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	args,
 	options,
@@ -139,19 +153,14 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 			({ extraPositionals }) => !extraPositionals?.length,
 			"Unexpected positional arguments.",
 		);
-	const flags = Object.fromEntries(
-		Object.entries(options?.shape ?? {}).map(([key, schema]) => [
-			flagName(key, alias?.[key]),
-			schema,
-		]),
-	);
+	const flags = optionFlags(options, alias);
 	return {
 		...metadata,
 		args,
-		options: z.object(flags),
+		options: flags,
 		prepare(name, argv) {
 			try {
-				const unknown = checkUnknownFlags(argv, Object.keys(flags));
+				const unknown = checkUnknownFlags(argv, Object.keys(flags.shape));
 				if (unknown.length)
 					return invalidArguments(unknownFlagsError(name, unknown));
 				const parsed = Parser.parse(argv, {

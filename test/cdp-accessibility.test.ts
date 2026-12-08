@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	buildTree,
 	type CDPAXNode,
-} from "../packages/core/src/cdp-accessibility.ts";
+} from "../packages/core/src/browser/cdp-accessibility.ts";
 
 function node(overrides: Partial<CDPAXNode> & { nodeId: string }): CDPAXNode {
 	return {

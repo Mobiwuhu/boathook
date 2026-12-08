@@ -60,7 +60,7 @@ const controls: CommandDescription[] = [
 ];
 
 async function describeProductCommands(): Promise<CommandDescription[]> {
-	const program = createProgram(false, []);
+	const program = createProgram(false);
 	let output = "";
 	const complete = process.env.COMPLETE;
 	// Incur selects its completion entry point from COMPLETE even with explicit argv.

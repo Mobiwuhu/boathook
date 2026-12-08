@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import {
+	type ConsoleEntry,
 	handleCDPConsoleEvent,
 	handleCDPLogEvent,
-} from "../packages/core/src/cdp-console.ts";
+} from "../packages/core/src/browser/cdp-console.ts";
 import {
-	type ConsoleEntry,
 	formatConsoleEntries,
 	handleConsole,
 } from "../packages/core/src/commands/console.ts";

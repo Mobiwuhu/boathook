@@ -116,13 +116,12 @@ export async function runSessionDaemon(): Promise<void> {
 		}
 	}
 	const onSignal = () => terminate(true, 0, "会话启动已取消。");
-	process.on("SIGTERM", onSignal);
-	process.on("SIGINT", onSignal);
+	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+	for (const signal of signals) process.on(signal, onSignal);
 
 	const resources = new AsyncDisposableStack();
 	resources.defer(() => {
-		process.off("SIGTERM", onSignal);
-		process.off("SIGINT", onSignal);
+		for (const signal of signals) process.off(signal, onSignal);
 	});
 	// Removing the PID file lets the supervisor hand off the profile.
 	resources.defer(() => rm(paths.pidPath, { force: true }));

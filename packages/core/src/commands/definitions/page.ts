@@ -16,7 +16,7 @@ import { handleHtml } from "../html.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
-import { handleRun } from "../run.ts";
+import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
 import { handleScroll } from "../scroll.ts";
 import { handleSelect } from "../select.ts";
 import { handleSnapshot } from "../snapshot.ts";
@@ -28,6 +28,7 @@ import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
 	argvPageCommand,
+	optionFlags,
 	parsedPageCommand,
 	positionals,
 } from "./definition.ts";
@@ -99,7 +100,8 @@ export const pageCommands = {
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
-		args: positionals("file", "inputJson?", "args*"),
+		args: scriptArguments,
+		options: optionFlags(scriptOptions),
 		freeform: true,
 		run: ({ page, sessionContext, request }) =>
 			handleRun(page, sessionContext, request.args),

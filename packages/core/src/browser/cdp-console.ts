@@ -1,6 +1,11 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { CDPSession, Page } from "playwright";
-import type { ConsoleEntry } from "./commands/console.ts";
+export type ConsoleEntry = {
+	level: string;
+	text: string;
+	location: { url: string; lineNumber: number; columnNumber: number };
+	timestamp: number;
+};
 
 /**
  * CDP Runtime.consoleAPICalled event argument shape.

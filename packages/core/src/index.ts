@@ -2,6 +2,7 @@ export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,
 } from "./commands/catalog.ts";
+export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
 	type ConfigInput,
 	parseConfigJson,

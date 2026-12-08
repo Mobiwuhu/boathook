@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
 import { artifactDirectory } from "../artifacts.ts";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type {
 	AssertCondition,
 	CommandConfig,
@@ -23,8 +25,7 @@ import {
 	sendWebhook,
 } from "../webhook.ts";
 import { evaluateAssertCondition } from "./assert.ts";
-import { type ConsoleEntry, formatConsoleEntries } from "./console.ts";
-import type { NetworkEntry } from "./network.ts";
+import { formatConsoleEntries } from "./console.ts";
 
 export type HealthcheckDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;

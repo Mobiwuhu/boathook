@@ -7,8 +7,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { Parser, z } from "incur";
 import { globalOptions } from "./options.ts";
 import { commandData, writeError, writeResult } from "./output.ts";
-import { resolveCommandPaths } from "./paths.ts";
-import { parseScriptArgs } from "./script.ts";
+import { prepareCommandArgs } from "./prepare.ts";
 
 const target = globalOptions
 	.pick({ tab: true, snapshotId: true, timeout: true })
@@ -72,10 +71,7 @@ export async function readBatchPayload(args: string[]) {
 				);
 			batch.push({
 				...item,
-				args:
-					item.cmd === "run"
-						? await parseScriptArgs(item.args)
-						: resolveCommandPaths(item.cmd, item.args, process.cwd()),
+				args: await prepareCommandArgs(item.cmd, item.args),
 			});
 		}
 		return {

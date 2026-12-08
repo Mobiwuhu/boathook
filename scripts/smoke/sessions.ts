@@ -193,6 +193,7 @@ async function checkOfflineQueries(): Promise<void> {
 		}
 	}
 	assert.match(await run("restart", "qa", "--help"), /--idle-timeout/);
+	assert.match(await run("help", "run"), /--input-json/);
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
@@ -212,8 +213,15 @@ async function checkOfflineQueries(): Promise<void> {
 			await complete(shell, "--session", "qa", "snapshot", "-"),
 			/-i/,
 		);
+		assert.match(await complete(shell, "run", "--input-"), /--input-json/);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	const scripts = discovered.commands.filter(
+		({ name }: { name: string }) => name === "run",
+	);
+	assert.equal(scripts.length, 1);
+	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), ["file"]);
+	assert.deepEqual(scripts[0].flags, ["--input-json", "--input"]);
 	const snapshot = discovered.commands.find(
 		({ name }: { name: string }) => name === "snapshot",
 	);
@@ -782,6 +790,57 @@ async function checkRun() {
 		await run("--format=json", "--session=qa", "batch", batchFile),
 	).data;
 	assert.deepEqual(batch[0].data, { ...edited.data, input, args: ["one"] });
+
+	await writeFile(join(dir, "input.json"), JSON.stringify(input));
+	for (const inputArgs of [
+		["--input-json", JSON.stringify(input)],
+		["--input", "input.json"],
+		["--input", "-"],
+	]) {
+		const args = [basename(script), ...inputArgs, "--", "--json", "two words"];
+		const stdin = inputArgs[1] === "-" ? JSON.stringify(input) : undefined;
+		const direct = await command(
+			["--json", "--session", "qa", "run", ...args],
+			stdin,
+			dir,
+		);
+		await writeFile(batchFile, JSON.stringify([{ cmd: "run", args }]));
+		const grouped = await command(
+			["--json", "--session", "qa", "batch", basename(batchFile)],
+			stdin,
+			dir,
+		);
+		assert.equal(direct.code, 0, direct.out);
+		assert.equal(grouped.code, 0, grouped.out);
+		const expected = { ...edited.data, input, args: ["--json", "two words"] };
+		assert.deepEqual(JSON.parse(direct.out).data, expected);
+		assert.deepEqual(JSON.parse(grouped.out).data.batch[0].data, expected);
+	}
+	for (const args of [
+		[script, "--unknown"],
+		[script, "--input-json"],
+		[script, "--input-json", "not json"],
+		[script, "--input", "-", "--input-json", "null"],
+	]) {
+		const direct = await command(["--json", "--session", "qa", "run", ...args]);
+		await writeFile(batchFile, JSON.stringify([{ cmd: "run", args }]));
+		const grouped = await command([
+			"--json",
+			"--session",
+			"qa",
+			"batch",
+			batchFile,
+		]);
+		assert.equal(direct.code, 2, direct.out);
+		assert.equal(grouped.code, 2, grouped.out);
+		assert.deepEqual(
+			JSON.parse(direct.out).error,
+			JSON.parse(grouped.out).error,
+		);
+	}
+	console.log(
+		"PASS: run and batch share JSON, file, stdin, trailing arguments and input errors",
+	);
 }
 
 async function checkTabs() {
@@ -1663,14 +1722,53 @@ async function checkRollback(url: string) {
 	assert.equal(previousCleanup.length, 3);
 	assert(previousCleanup.every(({ connected }) => connected));
 	const running = JSON.parse(await run("--json", "status", name)).data;
-	process.kill(running.pid, "SIGTERM");
+	const admitted = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const gate = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch() {
+			admitted.resolve();
+			await release.promise;
+			return new Response("released");
+		},
+	});
+	const drainScript = join(scratch, "drain.ts");
+	await writeFile(
+		drainScript,
+		`export default async ({ page }) => {
+			await fetch(${JSON.stringify(gate.url.href)});
+			return { title: await page.title(), drained: true };
+		}`,
+	);
+	const inFlight = command(["--json", ...scoped, "run", drainScript]);
+	const admissionTimeout = setTimeout(
+		() => admitted.reject(new Error("Drain script did not start")),
+		10_000,
+	);
+	try {
+		await admitted.promise;
+		process.kill(running.pid, "SIGTERM");
+		await Bun.sleep(100);
+		release.resolve();
+		const receipt = await inFlight;
+		assert.equal(receipt.code, 0, receipt.out);
+		assert.equal(JSON.parse(receipt.out).data.drained, true);
+	} finally {
+		clearTimeout(admissionTimeout);
+		release.resolve();
+		await inFlight;
+		gate.stop(true);
+	}
 	await waitForPidRelease(name);
 	await assertRuntimeRemoved(name, socketPath);
 	assert.deepEqual(await receipts("saved"), [
 		...previousCleanup,
 		{ value: "saved", connected: true },
 	]);
-	console.log("PASS: SIGTERM awaits plugin cleanup and removes runtime files");
+	console.log(
+		"PASS: SIGTERM drains the script reply, awaits plugin cleanup and removes runtime files",
+	);
 
 	// Simulate a process record left behind by a previous daemon that exited abruptly.
 	await writeFile(runtime.process, savedProcess, { mode: 0o600 });

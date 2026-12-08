@@ -64,6 +64,16 @@
 				"couldNotResolve": true,
 				"dependencyTypesNot": ["core"]
 			}
+		},
+		{
+			"name": "browser-does-not-depend-on-commands",
+			"severity": "error",
+			"from": {
+				"path": "^packages/core/src/browser/"
+			},
+			"to": {
+				"path": "^packages/core/src/commands/"
+			}
 		}
 	],
 	"options": {

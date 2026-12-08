@@ -20,7 +20,6 @@ import { doctor } from "./doctor.ts";
 import { selectSession } from "./options.ts";
 import { writeError, writeResult } from "./output.ts";
 import type { CommandTarget } from "./parse.ts";
-import { runProjectScript, scriptArguments, scriptOptions } from "./script.ts";
 import { createTemplateProgram } from "./template.ts";
 import { upgrade, upgradeOptions } from "./upgrade.ts";
 
@@ -52,11 +51,7 @@ async function launchOptions(options: {
 	};
 }
 
-export function createProgram(
-	json: boolean,
-	scriptArgs: string[],
-	target: CommandTarget = {},
-) {
+export function createProgram(json: boolean, target: CommandTarget = {}) {
 	const requiredName = z.object({ name: z.string().describe("会话名") });
 	const optionalName = requiredName.partial();
 	const sessionOptions = z.object({
@@ -162,29 +157,6 @@ export function createProgram(
 			description: "列出具名浏览器会话",
 			options: lsOptions,
 			run: (c) => printList("ls", c.options.running === true),
-		})
-		.command("run", {
-			description: "在当前标签页运行项目 TS 或 JS 脚本",
-			args: scriptArguments,
-			options: scriptOptions,
-			async run(c) {
-				let session: string | undefined;
-				try {
-					session = selectSession(undefined, target.session);
-					await runProjectScript({
-						session,
-						file: c.args.file,
-						args: scriptArgs,
-						json,
-						timeout: target.timeout,
-						tab: target.tab,
-						snapshotId: target.snapshotId,
-						...c.options,
-					});
-				} catch (error) {
-					writeError("run", error, json, session);
-				}
-			},
 		})
 		.command("doctor", {
 			description: "检查 Chrome 能否启动并运行页面命令",

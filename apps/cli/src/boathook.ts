@@ -9,8 +9,8 @@ import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResult, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
-import { resolveCommandPaths } from "./cli/paths.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
+import { prepareCommandArgs } from "./cli/prepare.ts";
 import { createProgram } from "./cli/program.ts";
 import { completeFromShell, generateCompletions } from "./completions.ts";
 import { formatVersion } from "./version.ts";
@@ -91,8 +91,7 @@ async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		const daemonCommand =
-			cmd === "batch" ||
-			(BUILTIN_COMMANDS.has(cmd) && cmd !== "status" && cmd !== "run");
+			cmd === "batch" || (BUILTIN_COMMANDS.has(cmd) && cmd !== "status");
 		if (!daemonCommand) {
 			if (
 				["config", "session", "template"].includes(cmd) &&
@@ -111,7 +110,7 @@ async function run(argv: string[]): Promise<void> {
 				);
 			let output = "";
 			let exitCode = 0;
-			const program = createProgram(json, rawArgs, parsed);
+			const program = createProgram(json, parsed);
 			await program.serve(["--format", "json", cmd, ...args], {
 				stdout: (chunk) => {
 					output += chunk;
@@ -152,7 +151,7 @@ async function run(argv: string[]): Promise<void> {
 				? await readBatchPayload(args)
 				: {
 						cmd,
-						args: resolveCommandPaths(
+						args: await prepareCommandArgs(
 							cmd,
 							separator === -1 ? args : [...args, "--", ...rawArgs],
 							process.cwd(),

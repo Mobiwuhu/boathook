@@ -1,13 +1,7 @@
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-
-export type NetworkEntry = {
-	status: number;
-	method: string;
-	url: string;
-	timestamp: number;
-};
 
 function formatNetworkEntries(entries: NetworkEntry[]): string {
 	return entries

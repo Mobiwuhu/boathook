@@ -1,7 +1,16 @@
 import { stat } from "node:fs/promises";
 import { pluginError, pluginResponse } from "@boathook/plugin-sdk";
+import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/result.ts";
+
+export const scriptArguments = z.object({
+	file: z.string().describe("脚本路径"),
+});
+export const scriptOptions = z.object({
+	inputJson: z.string().optional().describe("直接传入 JSON"),
+	input: z.string().optional().describe("JSON 文件路径，- 代表标准输入"),
+});
 
 export type ScriptContext = {
 	page: Page;

@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import {
-	handleNetwork,
-	type NetworkEntry,
-} from "../packages/core/src/commands/network.ts";
+import type { NetworkEntry } from "../packages/core/src/browser/tabs.ts";
+import { handleNetwork } from "../packages/core/src/commands/network.ts";
 
 function makeEntry(overrides: Partial<NetworkEntry> = {}): NetworkEntry {
 	return {

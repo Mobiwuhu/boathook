@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { NetworkEntry } from "../packages/core/src/commands/network.ts";
+import type { NetworkEntry } from "../packages/core/src/browser/tabs.ts";
 import {
 	auditCookies,
 	detectMixedContent,

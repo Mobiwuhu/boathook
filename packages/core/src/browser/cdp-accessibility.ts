@@ -8,7 +8,7 @@
  */
 
 import type { Page } from "playwright";
-import type { AccessibilityNode } from "./browser/refs.ts";
+import type { AccessibilityNode } from "./refs.ts";
 
 /** Shape of a single node returned by Accessibility.getFullAXTree. */
 export interface CDPAXNode {

@@ -4,13 +4,13 @@ import type {
 } from "@boathook/plugin-sdk";
 import { isCommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
+import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { clearRefs, markStale, withRefState } from "../browser/refs.ts";
 import {
 	ManagedTabs,
 	type TabRegistry,
 	type TabState,
 } from "../browser/tabs.ts";
-import { attachCDPConsoleCapture } from "../cdp-console.ts";
 import { builtinCommand } from "../commands/catalog.ts";
 import type { SessionCommandServices } from "../commands/definitions/definition.ts";
 import { attachDialogListener, createDialogState } from "../commands/dialog.ts";

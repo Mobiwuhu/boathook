@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
+import type { CDPAXNode } from "../packages/core/src/browser/cdp-accessibility.ts";
 import { clearRefs, getRefs } from "../packages/core/src/browser/refs.ts";
-import type { CDPAXNode } from "../packages/core/src/cdp-accessibility.ts";
 import { handleSnapshot } from "../packages/core/src/commands/snapshot.ts";
 
 function mockPage(ariaOutput: string) {

@@ -5,11 +5,13 @@ import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts.ts";
+import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { NetworkEntry } from "../browser/tabs.ts";
 import { evaluateAssertCondition } from "../commands/assert.ts";
-import { type ConsoleEntry, handleConsole } from "../commands/console.ts";
+import { handleConsole } from "../commands/console.ts";
 import { handleGoto } from "../commands/goto.ts";
 import { handleLogin } from "../commands/login.ts";
-import { handleNetwork, type NetworkEntry } from "../commands/network.ts";
+import { handleNetwork } from "../commands/network.ts";
 import { handleScreenshot } from "../commands/screenshot.ts";
 import { handleSnapshot } from "../commands/snapshot.ts";
 import type {

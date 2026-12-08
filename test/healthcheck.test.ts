@@ -1,12 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { ConsoleEntry } from "../packages/core/src/commands/console.ts";
+import type { ConsoleEntry } from "../packages/core/src/browser/cdp-console.ts";
+import type { NetworkEntry } from "../packages/core/src/browser/tabs.ts";
 import type { HealthcheckDeps } from "../packages/core/src/commands/healthcheck.ts";
 import {
 	handleHealthcheck,
 	parseHealthcheckArgs,
 } from "../packages/core/src/commands/healthcheck.ts";
-import type { NetworkEntry } from "../packages/core/src/commands/network.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 
 const BASE_CONFIG: CommandConfig = {
