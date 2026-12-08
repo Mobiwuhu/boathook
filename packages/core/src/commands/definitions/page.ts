@@ -28,6 +28,7 @@ import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
 	argvPageCommand,
+	callerPath,
 	optionFlags,
 	parsedPageCommand,
 	positionals,
@@ -302,7 +303,7 @@ Sets one or more files on an <input type="file"> element using Playwright's setI
 Examples:
   boathook --session NAME upload @e5 /path/to/file.pdf
   boathook --session NAME upload @e5 /path/to/a.jpg /path/to/b.jpg`,
-		args: positionals("ref", "files+"),
+		args: z.object({ ref: z.string(), files: z.array(callerPath()).min(1) }),
 
 		run: ({ page, request }) => handleUpload(page, request.args),
 	}),

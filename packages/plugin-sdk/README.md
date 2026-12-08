@@ -43,6 +43,7 @@ boathook --json --session page-info-demo plugin page-info title
 
 - Default-export `definePlugin()` with a unique `name` and package `version`. The helper supplies the plugin API version.
 - Use `defineCommand()` to declare a command, its argument and option schemas, and its handler. boathook uses the same declarations for CLI help and validation.
+- Use `callerPath()` for file arguments and options that handlers should receive as absolute paths relative to the invoking CLI's working directory. Mark list items with `z.array(callerPath())`.
 - Use `prepareContext` for session-wide setup or `preparePage` to prepare each managed tab before navigation.
 - Throw a `CommandError` to give callers a stable error code and a readable message.
 

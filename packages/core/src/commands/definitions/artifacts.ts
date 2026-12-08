@@ -8,7 +8,7 @@ import { handleScreenshot } from "../screenshot.ts";
 import { handleScreenshots } from "../screenshots.ts";
 import { handleTrace } from "../trace.ts";
 import { handleVideo } from "../video.ts";
-import { argvPageCommand, positionals } from "./definition.ts";
+import { argvPageCommand, callerPath, positionals } from "./definition.ts";
 
 export const artifactsCommands = {
 	screenshot: argvPageCommand({
@@ -23,11 +23,11 @@ Flags:
 
 If no path is given, saves to the session artifacts/screenshots directory with a timestamp.
 With --diff, outputs similarity percentage, diff pixel count, and path to the diff image.`,
-		args: positionals("path?"),
+		args: z.object({ path: callerPath().optional() }),
 		options: z.object({
 			"--viewport": z.boolean().optional(),
 			"--selector": z.string().optional(),
-			"--diff": z.string().optional(),
+			"--diff": callerPath().optional(),
 			"--threshold": z.string().optional(),
 		}),
 
@@ -43,7 +43,7 @@ With --diff, outputs similarity percentage, diff pixel count, and path to the di
 		usage: `boathook --session NAME pdf [path]
 
 If no path given, saves to the session artifacts/exports directory with a timestamp.`,
-		args: positionals("path?"),
+		args: z.object({ path: callerPath().optional() }),
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
@@ -64,11 +64,14 @@ Flags:
   --port <n>      Serve trace viewer on a specific port
   --older-than    Delete only traces older than the given duration
   --dry-run       Preview cleanup candidates without deleting them`,
-		args: positionals("action", "target?"),
+		args: z.object({
+			action: z.string(),
+			target: callerPath("view").optional(),
+		}),
 		options: z.object({
 			"--screenshots": z.boolean().optional(),
 			"--snapshots": z.boolean().optional(),
-			"--out": z.string().optional(),
+			"--out": callerPath("stop").optional(),
 			"--port": z.string().optional(),
 			"--latest": z.boolean().optional(),
 			"--older-than": z.string().optional(),
@@ -115,9 +118,9 @@ Flags:
   --title <title>       Report title (default: "boathook QA Report")
   --screenshots <dir>   Directory containing screenshots (default: the session artifacts/screenshots directory)`,
 		options: z.object({
-			"--out": z.string().optional(),
+			"--out": callerPath().optional(),
 			"--title": z.string().optional(),
-			"--screenshots": z.string().optional(),
+			"--screenshots": callerPath().optional(),
 		}),
 
 		timeoutExempt: true,
@@ -137,7 +140,7 @@ Flags:
 Keyboard shortcuts in the viewer:
   ← / →          Navigate between events
   Space           Auto-play / pause`,
-		options: z.object({ "--out": z.string().optional() }),
+		options: z.object({ "--out": callerPath().optional() }),
 
 		timeoutExempt: true,
 		run: ({ request }) => handleReplay(request.args),
@@ -164,7 +167,7 @@ On stop, the video is saved as WebM and the original page is restored.`,
 		args: positionals("action", "target?"),
 		options: z.object({
 			"--size": z.string().optional(),
-			"--out": z.string().optional(),
+			"--out": callerPath("stop").optional(),
 			"--older-than": z.string().optional(),
 			"--dry-run": z.boolean().optional(),
 		}),
@@ -216,7 +219,7 @@ Examples:
   boathook --session NAME record stop`,
 		args: positionals("action", "operands*"),
 		options: z.object({
-			"--output": z.string().optional(),
+			"--output": callerPath("start").optional(),
 			"--name": z.string().optional(),
 		}),
 
@@ -235,9 +238,9 @@ Flags:
   --update             Only overwrite changed screenshots
   --var key=value      Pass variables to flow`,
 		options: z.object({
-			"--flow": z.string().optional(),
-			"--output": z.string().optional(),
-			"--markdown": z.string().optional(),
+			"--flow": callerPath().optional(),
+			"--output": callerPath().optional(),
+			"--markdown": callerPath().optional(),
 			"--update": z.boolean().optional(),
 			"--var": z.array(z.string()).optional(),
 		}),

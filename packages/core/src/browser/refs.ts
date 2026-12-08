@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Locator, Page } from "playwright";
 
 export type AccessibilityNode = {
 	role: string;
@@ -284,15 +285,23 @@ export function markStale(state = refState()): void {
 	state.stale = true;
 }
 
+export function refLocator(page: Page, resolved: RefEntry) {
+	const locator = page.getByRole(
+		resolved.role as Parameters<Page["getByRole"]>[0],
+		{ name: resolved.name, exact: true },
+	);
+	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
+}
+
 /**
  * Resolve a selector-or-ref string to a Playwright Locator.
  * If the string starts with @, resolve via the ref registry.
  * Otherwise, treat it as a CSS selector via page.locator().
  */
 export function resolveLocator(
-	page: import("playwright").Page,
+	page: Page,
 	selectorOrRef: string,
-): { locator: import("playwright").Locator } | { error: string } {
+): { locator: Locator } | { error: string } {
 	if (!selectorOrRef.startsWith("@")) {
 		return { locator: page.locator(selectorOrRef) };
 	}
@@ -302,24 +311,7 @@ export function resolveLocator(
 		return resolved;
 	}
 
-	const locator =
-		resolved.totalMatches > 1
-			? page
-					.getByRole(
-						resolved.role as Parameters<
-							import("playwright").Page["getByRole"]
-						>[0],
-						{ name: resolved.name, exact: true },
-					)
-					.nth(resolved.nthMatch)
-			: page.getByRole(
-					resolved.role as Parameters<
-						import("playwright").Page["getByRole"]
-					>[0],
-					{ name: resolved.name, exact: true },
-				);
-
-	return { locator };
+	return { locator: refLocator(page, resolved) };
 }
 
 export function clearRefs(state = refState()): void {

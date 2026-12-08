@@ -6,6 +6,7 @@ export type {
 	Route,
 } from "patchright-core";
 export {
+	callerPath,
 	defineCommand,
 	definePlugin,
 	pluginError,

@@ -12,6 +12,7 @@ import { handleThrottle } from "../throttle.ts";
 import {
 	argvPageCommand,
 	argvSessionCommand,
+	callerPath,
 	parsedSessionCommand,
 	positionals,
 } from "./definition.ts";
@@ -21,7 +22,7 @@ export const sessionCommands = {
 		description: "Save or load auth state",
 		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
 boathook --session NAME auth-state load <path>   Load cookies and localStorage from file`,
-		args: positionals("action", "path"),
+		args: z.object({ action: z.string(), path: callerPath() }),
 
 		subcommands: ["save", "load"],
 		run: ({ page, request, sessionContext }) =>

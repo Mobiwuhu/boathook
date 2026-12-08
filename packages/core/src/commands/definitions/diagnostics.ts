@@ -15,7 +15,7 @@ import { handleSecurity } from "../security.ts";
 import { handleSecurityScan } from "../security-scan.ts";
 import { handleSeo } from "../seo.ts";
 import { handleSubscribe } from "../subscribe.ts";
-import { argvPageCommand, positionals } from "./definition.ts";
+import { argvPageCommand, callerPath, positionals } from "./definition.ts";
 
 export const diagnosticsCommands = {
 	console: argvPageCommand({
@@ -127,7 +127,7 @@ Response includes: filename, path, url, size, and MIME type.
 Returns an error if the download fails or validation checks do not pass.`,
 		args: positionals("action?"),
 		options: z.object({
-			"--save-to": z.string().optional(),
+			"--save-to": callerPath("wait").optional(),
 			"--expect-type": z.string().optional(),
 			"--expect-min-size": z.string().optional(),
 			"--expect-max-size": z.string().optional(),
@@ -210,7 +210,7 @@ Examples:
 		options: z.object({
 			"--breakpoints": z.string().optional(),
 			"--url": z.string().optional(),
-			"--out": z.string().optional(),
+			"--out": callerPath().optional(),
 		}),
 
 		run: ({ page, request }) =>
@@ -391,7 +391,7 @@ Flags:
   --extract            Extract styles only (no comparison)
   --json (global)  Output as JSON`,
 		options: z.object({
-			"--tokens": z.string().optional(),
+			"--tokens": callerPath().optional(),
 			"--check": z.string().optional(),
 			"--selector": z.string().optional(),
 			"--extract": z.boolean().optional(),
@@ -418,7 +418,7 @@ Flags:
   --json               Format monitor results as JSON`,
 		args: positionals("action?"),
 		options: z.object({
-			"--config": z.string().optional(),
+			"--config": callerPath().optional(),
 			"--last": z.string().optional(),
 			"--site": z.string().optional(),
 			"--json": z.boolean().optional(),

@@ -615,8 +615,6 @@ describe("runFlow", () => {
 	});
 
 	test("stops on first error when continueOnError is false", async () => {
-		// Use click steps because findAndClickByName throws when the element
-		// is not found, unlike handleGoto which catches errors internally.
 		const getByRoleFail = mock(() => ({
 			count: mock(() => Promise.resolve(0)),
 			first: mock(() => ({

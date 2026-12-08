@@ -1,15 +1,7 @@
 import type { Page } from "playwright";
-import { type RefEntry, resolveRef } from "../browser/refs.ts";
+import { refLocator, resolveRef } from "../browser/refs.ts";
 import { flagValue } from "../flags.ts";
 import type { Response } from "../ipc/protocol.ts";
-
-function refLocator(page: Page, resolved: RefEntry) {
-	const locator = page.getByRole(
-		resolved.role as Parameters<Page["getByRole"]>[0],
-		{ name: resolved.name, exact: true },
-	);
-	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
-}
 
 export async function handleGesture(
 	page: Page,

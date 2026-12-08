@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
 import { handleFlow } from "../packages/core/src/commands/flow.ts";
-import { parseHealthcheckArgs } from "../packages/core/src/commands/healthcheck.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 import type { StepResult } from "../packages/core/src/flows/runner.ts";
 import {
@@ -262,18 +262,16 @@ describe("handleFlow --webhook validation", () => {
 	});
 });
 
-describe("parseHealthcheckArgs --webhook", () => {
-	test("parses --webhook URL", () => {
-		const result = parseHealthcheckArgs([
-			"--webhook",
-			"https://hooks.example.com/test",
-		]);
-		expect(result.webhookUrl).toBe("https://hooks.example.com/test");
-		expect(result.error).toBeUndefined();
-	});
-
-	test("returns error when --webhook has no value", () => {
-		const result = parseHealthcheckArgs(["--webhook"]);
-		expect(result.error).toContain("Missing value for --webhook");
+describe("healthcheck --webhook", () => {
+	test("accepts a URL and rejects an omitted value at the command boundary", () => {
+		const prepare = (args: string[]) =>
+			workflowsCommands.healthcheck.prepare("healthcheck", args);
+		expect(prepare(["--webhook", "https://hooks.example.com/test"]).ok).toBe(
+			true,
+		);
+		expect(prepare(["--webhook"])).toMatchObject({
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+		});
 	});
 });

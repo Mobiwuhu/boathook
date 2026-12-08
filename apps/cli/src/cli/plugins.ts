@@ -8,6 +8,7 @@ import {
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { writeCommandResult, writeResult } from "./output.ts";
+import { resolveCallerPaths } from "./prepare.ts";
 
 export const pluginSwitches = {
 	enable: {
@@ -201,7 +202,11 @@ export async function runPluginCommand({
 		session,
 		{
 			cmd: [id, ...command.path].join(":"),
-			args: path.slice(command.path.length),
+			args: resolveCallerPaths(
+				path.slice(command.path.length),
+				{ args: command.args, flags: command.flags, plugin: true },
+				process.cwd(),
+			),
 			timeout,
 			tab,
 			snapshotId,

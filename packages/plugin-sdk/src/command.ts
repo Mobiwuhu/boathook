@@ -1,4 +1,4 @@
-import { Parser, type z } from "incur";
+import { Parser, z } from "incur";
 import { CommandError, isCommandError } from "./errors.ts";
 import {
 	type BoathookPlugin,
@@ -10,6 +10,11 @@ import {
 	type Response,
 	type SessionCommandContext,
 } from "./types.ts";
+
+/** Resolve a CLI file argument against the caller's working directory. */
+export function callerPath(action?: string) {
+	return z.string().meta({ callerPath: action ?? true });
+}
 
 export function pluginResponse(data: unknown): JsonSuccess {
 	try {

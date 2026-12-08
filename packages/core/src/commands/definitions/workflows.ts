@@ -10,12 +10,14 @@ import { handleDo } from "../do.ts";
 import { handleFlow } from "../flow.ts";
 import { handleFlowShare } from "../flow-share.ts";
 import { handleForm } from "../form.ts";
-import { handleHealthcheck } from "../healthcheck.ts";
+import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
 import { handleTestMatrix } from "../test-matrix.ts";
 import { handleVrt } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
 import {
 	argvPageCommand,
+	callerPath,
+	parsedPageCommand,
 	positionals,
 	type SessionInvocation,
 } from "./definition.ts";
@@ -130,7 +132,7 @@ Flags:
 		run: ({ page, request, config }) =>
 			handleAssert(config, page, request.args),
 	}),
-	healthcheck: argvPageCommand({
+	healthcheck: parsedPageCommand({
 		description: "Run healthcheck across configured pages",
 		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
 
@@ -144,19 +146,12 @@ Flags:
   --webhook <url>       POST a JSON result payload to the URL on completion
 
 Pages are defined in the session configuration.`,
-		options: z.object({
-			"--var": z.array(z.string()).optional(),
-			"--no-screenshots": z.boolean().optional(),
-			"--reporter": z.string().optional(),
-			"--junit-property": z.array(z.string()).optional(),
-			"--parallel": z.boolean().optional(),
-			"--concurrency": z.string().optional(),
-			"--webhook": z.string().optional(),
-		}),
+		options: healthcheckOptions,
+		negated: ["screenshots"],
 
 		run: ({
 			page,
-			request,
+			input,
 			activeTabState,
 			sessionContext,
 			config,
@@ -165,7 +160,7 @@ Pages are defined in the session configuration.`,
 			handleHealthcheck(
 				config,
 				page,
-				request.args,
+				input.options,
 				{
 					consoleBuffer: activeTabState.consoleBuffer,
 					networkBuffer: activeTabState.networkBuffer,
@@ -331,7 +326,7 @@ Examples:
   boathook --session NAME flow-share import ./checkout.flow.json
   boathook --session NAME flow-share install acme/qa-flows/checkout
   boathook --session NAME flow-share list`,
-		args: positionals("action", "target"),
+		args: z.object({ action: z.string(), target: callerPath("import") }),
 
 		subcommands: ["export", "import", "list", "install", "publish"],
 		timeoutExempt: true,
@@ -375,7 +370,7 @@ Examples:
 			"--paginate": z.string().optional(),
 			"--max-pages": z.string().optional(),
 			"--rate-limit": z.string().optional(),
-			"--output": z.string().optional(),
+			"--output": callerPath().optional(),
 			"--include": z.string().optional(),
 			"--exclude": z.string().optional(),
 			"--same-origin": z.boolean().optional(),
@@ -471,7 +466,7 @@ Examples:
 		usage: `boathook --session NAME watch <flow-file.json> [--var key=value]
 
 Watches a flow file for changes and re-runs it automatically.`,
-		args: positionals("flowFile"),
+		args: z.object({ flowFile: callerPath() }),
 		options: z.object({ "--var": z.array(z.string()).optional() }),
 
 		timeoutExempt: true,

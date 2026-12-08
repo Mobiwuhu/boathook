@@ -1,100 +1,101 @@
 import { resolve } from "node:path";
-import { scriptArguments, scriptOptions } from "@boathook/core";
+import {
+	commandDescriptions,
+	scriptArguments,
+	scriptOptions,
+} from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { Errors, Parser } from "incur";
+import { Errors, Parser, type z } from "incur";
+import { longFlag } from "./options.ts";
 
-type PathArguments = {
-	position?: number;
-	firstPositional?: number;
-	files?: readonly string[];
-	values?: readonly string[];
-};
+const commandSchemas = new Map(
+	commandDescriptions.map(({ name, schema }) => [name, schema]),
+);
 
-const pathArguments: ReadonlyMap<string, PathArguments> = new Map([
-	[
-		"screenshot",
-		{
-			firstPositional: 0,
-			files: ["--diff"],
-			values: ["--selector", "--threshold"],
-		},
-	],
-	["auth-state save", { position: 1 }],
-	["auth-state load", { position: 1 }],
-	["pdf", { position: 0 }],
-	["watch", { position: 0 }],
-	["flow-share import", { position: 1 }],
-	["trace stop", { files: ["--out"] }],
-	["trace view", { firstPositional: 1, values: ["--port"] }],
-	["video stop", { files: ["--out"] }],
-	["record start", { files: ["--output"], values: ["--name"] }],
-	["report", { files: ["--out", "--screenshots"], values: ["--title"] }],
-	["responsive", { files: ["--out"], values: ["--breakpoints", "--url"] }],
-	["replay", { files: ["--out"] }],
-	[
-		"crawl",
-		{
-			files: ["--output"],
-			values: [
-				"--depth",
-				"--extract",
-				"--paginate",
-				"--max-pages",
-				"--rate-limit",
-				"--include",
-				"--exclude",
-			],
-		},
-	],
-	[
-		"download wait",
-		{
-			files: ["--save-to"],
-			values: ["--expect-type", "--expect-min-size", "--expect-max-size"],
-		},
-	],
-	["design-audit", { files: ["--tokens"], values: ["--extract"] }],
-	[
-		"doc-capture",
-		{ files: ["--flow", "--output", "--markdown"], values: ["--var"] },
-	],
-	["monitor", { files: ["--config"], values: ["--last", "--site"] }],
-]);
+type Schema = z.core.JSONSchema.JSONSchema;
+type Field = Schema | boolean | undefined;
+type CommandInput = { args?: Schema; flags?: Schema; plugin?: boolean };
 
-function resolveCommandPaths(
-	command: string,
-	args: string[],
+function nonNullSchema(field: Field): Schema | undefined {
+	if (!field || typeof field !== "object") return;
+	const variants = field.anyOf;
+	if (variants?.length === 2) {
+		const [a, b] = variants;
+		if (typeof a === "object" && a.type === "null") return nonNullSchema(b);
+		if (typeof b === "object" && b.type === "null") return nonNullSchema(a);
+	}
+	return field;
+}
+
+function pathRule(raw: Field): string | true | undefined {
+	const field = nonNullSchema(raw);
+	if (!field) return;
+	if (field.type === "array" && !Array.isArray(field.items))
+		return pathRule(field.items);
+	if (field.callerPath === true || typeof field.callerPath === "string")
+		return field.callerPath;
+}
+
+export function resolveCallerPaths(
+	argv: string[],
+	input: CommandInput,
 	cwd: string,
 ): string[] {
-	if (command === "upload")
-		return args.map((arg, index) => (index === 0 ? arg : resolve(cwd, arg)));
-	const rules =
-		pathArguments.get(`${command} ${args[0]}`) ?? pathArguments.get(command);
-	if (!rules) return args;
-	const result = [...args];
-	let foundPath = false;
-	for (let index = 0; index < args.length; index++) {
-		const arg = args[index];
+	const positionals = Object.values(input.args?.properties ?? {});
+	const options = Object.entries(input.flags?.properties ?? {});
+	if (
+		!positionals.some(pathRule) &&
+		!options.some(([, field]) => pathRule(field))
+	)
+		return argv;
+	const flags = new Map<string, Field>();
+	for (const [name, field] of options) {
+		if (input.plugin) {
+			flags.set(longFlag(name), field);
+			flags.set(`--${name}`, field);
+		} else flags.set(name, field);
+	}
+
+	const paths: { index: number; offset: number; when: string | true }[] = [];
+	function mark(field: Field, index: number, offset = 0) {
+		const when = pathRule(field);
+		if (when) paths.push({ index, offset, when });
+	}
+
+	let position = 0;
+	let action: string | undefined;
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
 		if (arg === undefined) continue;
-		const isFileFlag = rules.files?.includes(arg);
-		if (isFileFlag || rules.values?.includes(arg)) {
-			const value = args[index + 1];
-			if (value && !value.startsWith("--")) {
-				index++;
-				if (isFileFlag) result[index] = resolve(cwd, value);
+		const eq = input.plugin && arg.startsWith("--") ? arg.indexOf("=") : -1;
+		const flag = nonNullSchema(flags.get(eq < 0 ? arg : arg.slice(0, eq)));
+		if (flag) {
+			if (eq >= 0) mark(flag, i, eq + 1);
+			else if (flag.type !== "boolean" && flag.count !== true) {
+				const next = argv[i + 1];
+				if (next !== undefined && (input.plugin || !next.startsWith("--")))
+					mark(flag, ++i);
 			}
 			continue;
 		}
 		if (
-			index === rules.position ||
-			(!foundPath &&
-				rules.firstPositional !== undefined &&
-				index >= rules.firstPositional &&
-				!arg.startsWith("--"))
-		) {
-			if (arg) result[index] = resolve(cwd, arg);
-			foundPath = true;
-		}
+			input.plugin
+				? arg.length > 1 && arg.startsWith("-")
+				: flags.size > 0 && arg.startsWith("--")
+		)
+			continue;
+		action ??= arg;
+		const field = positionals[position];
+		mark(field, i);
+		if (nonNullSchema(field)?.type !== "array") position++;
+	}
+
+	const result = [...argv];
+	for (const { index, offset, when } of paths) {
+		const token = argv[index];
+		if (token && token.length > offset && (when === true || when === action))
+			result[index] =
+				token.slice(0, offset) + resolve(cwd, token.slice(offset));
 	}
 	return result;
 }
@@ -131,7 +132,16 @@ export async function prepareCommandArgs(
 	argv: string[],
 	cwd = process.cwd(),
 ): Promise<string[]> {
-	if (command !== "run") return resolveCommandPaths(command, argv, cwd);
+	if (command !== "run") {
+		const schema = commandSchemas.get(command);
+		return schema
+			? resolveCallerPaths(
+					argv,
+					{ args: schema.args, flags: schema.options },
+					cwd,
+				)
+			: argv;
+	}
 	const separator = argv.indexOf("--");
 	try {
 		const parsed = Parser.parse(

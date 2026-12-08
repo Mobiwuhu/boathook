@@ -560,24 +560,41 @@ async function checkPaths() {
 	);
 	assert.equal(screenshot.code, 0, screenshot.err);
 	assert.equal(screenshot.out, join(caller, "relative.png"));
-	await writeFile(
-		join(caller, "paths.json"),
-		JSON.stringify([{ cmd: "screenshot", args: ["--viewport", "batch.png"] }]),
-	);
-	const batch = await command(
-		["--json", ...scoped, "batch", "paths.json"],
+	const diffArgs = [
+		"--selector",
+		"body",
+		"--diff",
+		"relative.png",
+		"actual.png",
+	];
+	const single = await command(
+		[...scoped, "screenshot", ...diffArgs],
 		undefined,
 		caller,
 	);
-	assert.equal(batch.code, 0, batch.out);
-	assert.equal(
-		JSON.parse(batch.out).data.batch[0].data.text,
-		join(caller, "batch.png"),
+	assert.equal(single.code, 0, single.out);
+	assert.equal(single.out.split("\n")[0], join(caller, "actual.png"));
+	assert.match(single.out, /Similarity:/);
+	const batchCaller = join(caller, "batch caller");
+	await mkdir(batchCaller);
+	await cp(join(caller, "relative.png"), join(batchCaller, "relative.png"));
+	const batchFile = join(scratch, "paths.json");
+	await writeFile(
+		batchFile,
+		JSON.stringify([{ cmd: "screenshot", args: diffArgs }]),
 	);
-	for (const file of ["relative.png", "batch.png"]) {
-		assert(await Bun.file(join(caller, file)).exists());
-		assert(!(await Bun.file(join(scratch, file)).exists()));
-	}
+	const batch = await command(
+		["--json", ...scoped, "batch", batchFile],
+		undefined,
+		batchCaller,
+	);
+	assert.equal(batch.code, 0, batch.out);
+	const batchDiff = JSON.parse(batch.out).data.batch[0].data.text;
+	assert.equal(batchDiff.split("\n")[0], join(batchCaller, "actual.png"));
+	assert.match(batchDiff, /Similarity:/);
+	for (const cwd of [caller, batchCaller])
+		assert(await Bun.file(join(cwd, "actual.png")).exists());
+	assert(!(await Bun.file(join(scratch, "actual.png")).exists()));
 	const ci = await command(["--json", "ci-init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
 	assert.equal(
@@ -926,7 +943,7 @@ async function checkTabs() {
 		...session,
 		"tab",
 		"new",
-		"data:text/html,<title>Second tab</title><button>Other</button>",
+		"data:text/html,<title>Second tab</title><button>Other details</button><button>Other</button><button id=second>Other</button>",
 	);
 	const [, second] = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
@@ -941,7 +958,19 @@ async function checkTabs() {
 		({ name }: { name: string }) => name === "Run check",
 	);
 	assert(button?.ref);
-	await run("--json", ...two, "snapshot", "-i");
+	const { nodes } = JSON.parse(
+		await run("--json", ...two, "snapshot", "-i"),
+	).data;
+	const duplicates = nodes.filter(
+		({ name }: { name: string }) => name === "Other",
+	);
+	assert.equal(duplicates.length, 2);
+	await run(...two, "click", duplicates[1].ref);
+	assert.equal(
+		await run(...two, "eval", "document.activeElement.id"),
+		"second",
+	);
+	assert.equal(await run(...two, "element-count", "button"), "3");
 	await run(...one, "--snapshot-id", snapshot.snapshotId, "click", button.ref);
 	assert.equal(await run(...one, "title"), "Smoke clicked");
 	assert.equal(await run(...session, "title"), "Second tab");
@@ -1468,7 +1497,7 @@ async function checkPlugin(url: string) {
 	);
 	await writeFile(
 		join(scratch, "report-plugin.ts"),
-		`import { defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
+		`import { callerPath, defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
 		import { z } from ${JSON.stringify(Bun.resolveSync("incur", repo))};
 		export default {
 			name: "report", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
@@ -1477,6 +1506,16 @@ async function checkPlugin(url: string) {
 				usage: "boathook --session NAME plugin report export --format xml|json",
 				flags: z.object({ format: z.enum(["xml", "json"]) }),
 				run: ({ input }) => ({ format: input.options.format }),
+			}), defineCommand({
+				name: "file paths", scope: "session", summary: "Inspect caller-relative paths",
+				args: z.object({ source: callerPath(), label: z.string() }),
+				flags: z.object({ outputFile: callerPath() }),
+				run: async ({ input }) => ({
+					source: input.args.source,
+					content: await Bun.file(input.args.source).text(),
+					label: input.args.label,
+					output: input.options.outputFile,
+				}),
 			})],
 		};`,
 	);
@@ -1527,6 +1566,32 @@ async function checkPlugin(url: string) {
 	assert.equal(afterRestart.state, "running");
 	const scoped = ["--session", "with-plugin"];
 	const exportReport = ["plugin", "report", "export", "--format"];
+	const pathCaller = await realpath(
+		await mkdtemp(join(scratch, "plugin caller ")),
+	);
+	await writeFile(join(pathCaller, "input.txt"), "from caller");
+	const pathsReceipt = await command(
+		[
+			"--json",
+			...scoped,
+			"plugin",
+			"report",
+			"file",
+			"paths",
+			"input.txt",
+			"./plain",
+			"--output-file=report.json",
+		],
+		undefined,
+		pathCaller,
+	);
+	assert.equal(pathsReceipt.code, 0, pathsReceipt.out);
+	assert.deepEqual(JSON.parse(pathsReceipt.out).data, {
+		source: join(pathCaller, "input.txt"),
+		content: "from caller",
+		label: "./plain",
+		output: join(pathCaller, "report.json"),
+	});
 	assert.deepEqual(
 		JSON.parse(
 			await run(...scoped, "--format", "json", ...exportReport, "xml"),

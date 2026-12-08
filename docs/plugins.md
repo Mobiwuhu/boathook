@@ -50,6 +50,8 @@ Use `boathook start qa --plugin ID` to select an installed plugin. You can repea
 
 Declare `scope: "page"` for a `run` that needs the selected `Page`. Use `scope: "session"` for commands that work without a tab. `defineCommand()` uses the same argument and flag schemas for parsing and generated help. Place host options before `plugin` and plugin flags after the complete command path.
 
+Import `callerPath` from `@boathook/plugin-sdk` for file arguments. For example, `flags: z.object({ outputFile: callerPath() })` lets the user pass `--output-file ./report.json`. The CLI resolves it against the directory where the command was invoked, and the handler receives the absolute path in `input.options.outputFile`. Use the same marker in `args` for a positional file or `z.array(callerPath())` for a list. Keep `z.string()` for values such as URLs, project identifiers and labels.
+
 A configuration command uses `configure({ input, storedOptions })` and returns `{ options, data }`. `storedOptions` and the returned `options` follow the input shape of the plugin options schema. The host validates and parses the new options, calls `updateOptions`, then saves them. `updateOptions` returns an undo function for a failed save. Runtime hooks receive parsed options.
 
 Each hook receives one object. `prepareContext({ context, options, capabilities })` prepares browser-wide state before navigation. `preparePage({ page, options, capabilities })` prepares a managed tab. `beforeCommand` and `afterCommand` observe the page-command path. A handler can use `executionDeadline` with `performance.now()` to check its remaining time.

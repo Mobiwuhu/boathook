@@ -116,23 +116,25 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
+	negated?: readonly string[];
 	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
 };
 
-function flagName(key: string, alias?: string) {
+function flagName(key: string, alias?: string, negated = false) {
 	return alias
 		? `-${alias}`
-		: `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+		: `--${negated ? "no-" : ""}${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
 export function optionFlags(
 	options?: z.ZodObject,
 	alias?: Record<string, string>,
+	negated?: readonly string[],
 ) {
 	return z.object(
 		Object.fromEntries(
 			Object.entries(options?.shape ?? {}).map(([key, schema]) => [
-				flagName(key, alias?.[key]),
+				flagName(key, alias?.[key], negated?.includes(key)),
 				schema,
 			]),
 		),
@@ -143,6 +145,7 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	args,
 	options,
 	alias,
+	negated,
 	run,
 	...metadata
 }: ParsedCommand<Context, Args, Options>): Command<Context> {
@@ -153,7 +156,7 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 			({ extraPositionals }) => !extraPositionals?.length,
 			"Unexpected positional arguments.",
 		);
-	const flags = optionFlags(options, alias);
+	const flags = optionFlags(options, alias, negated);
 	return {
 		...metadata,
 		args,
@@ -225,6 +228,8 @@ export function commandUsage(name: string, command: BuiltinCommand): string {
 	].join(" ");
 	return command.details ? `${invocation}\n\n${command.details}` : invocation;
 }
+
+export { callerPath } from "@boathook/plugin-sdk";
 
 export function positionals(...fields: string[]) {
 	return z.object(

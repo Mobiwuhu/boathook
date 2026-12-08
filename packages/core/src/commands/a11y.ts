@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "playwright";
 import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
-import { resolveRef } from "../browser/refs.ts";
+import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -141,18 +141,7 @@ export async function handleA11y(
 		}
 
 		try {
-			const locator =
-				resolved.totalMatches > 1
-					? page
-							.getByRole(resolved.role as Parameters<Page["getByRole"]>[0], {
-								name: resolved.name,
-								exact: true,
-							})
-							.nth(resolved.nthMatch)
-					: page.getByRole(resolved.role as Parameters<Page["getByRole"]>[0], {
-							name: resolved.name,
-							exact: true,
-						});
+			const locator = refLocator(page, resolved);
 
 			// Generate a unique CSS selector for the element
 			const cssSelector = await locator.evaluate((el: Element) => {
