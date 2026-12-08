@@ -4,17 +4,57 @@ import {
 	type TabRegistry,
 	type TabState,
 } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
+import type { CommandFailure, Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
 export type { TabRegistry, TabState } from "../browser/tabs.ts";
 
 export type TabCallbacks = {
-	clearRefs: () => void;
+	changed: () => void;
 	createTab: () => Promise<TabState>;
 };
 
-const VALID_SUBCOMMANDS = ["list", "new", "switch", "close"];
+type TabAction = {
+	usage: string;
+	description: string;
+	run: (
+		registry: TabRegistry,
+		target: string | undefined,
+		callbacks: TabCallbacks,
+		json: boolean,
+	) => Promise<Response>;
+};
+
+const tabActions: Readonly<Record<string, TabAction>> = {
+	list: {
+		usage: "",
+		description: "List open tabs",
+		run: (registry, _target, _callbacks, json) => handleList(registry, json),
+	},
+	new: {
+		usage: " [url]",
+		description: "Open a new tab",
+		run: handleNew,
+	},
+	switch: {
+		usage: " <index|tabId>",
+		description: "Switch to a tab by 1-based index or ID",
+		run: handleSwitch,
+	},
+	close: {
+		usage: " [index|tabId]",
+		description: "Close a tab (defaults to the active tab)",
+		run: handleClose,
+	},
+};
+
+export const tabSubcommands = Object.keys(tabActions);
+export const tabUsage = Object.entries(tabActions)
+	.map(
+		([name, { usage, description }]) =>
+			`boathook --session NAME tab ${name}${usage}    ${description}`,
+	)
+	.join("\n");
 
 export async function handleTab(
 	registry: TabRegistry,
@@ -22,23 +62,37 @@ export async function handleTab(
 	callbacks: TabCallbacks,
 	json = false,
 ): Promise<Response> {
-	const subcommand = args[0];
+	const [subcommand, target] = args;
+	const action =
+		subcommand && Object.hasOwn(tabActions, subcommand)
+			? tabActions[subcommand]
+			: undefined;
+	if (!action) return { ok: false, error: tabUsage };
+	return action.run(registry, target, callbacks, json);
+}
 
-	switch (subcommand) {
-		case "list":
-			return handleList(registry, json);
-		case "new":
-			return handleNew(registry, args, callbacks);
-		case "switch":
-			return handleSwitch(registry, args, callbacks);
-		case "close":
-			return handleClose(registry, args, callbacks);
-		default:
-			return {
-				ok: false,
-				error: `Usage: boathook --session NAME tab <list|new|switch|close>. Valid subcommands: ${VALID_SUBCOMMANDS.join(", ")}.`,
-			};
-	}
+export function resolveCommandTab(
+	registry: TabRegistry,
+	request: Pick<Request, "tab" | "snapshotId">,
+): { ok: true; tab: TabState } | CommandFailure {
+	const tab = request.tab
+		? registry.tabs.find(({ identity }) => identity?.id === request.tab)
+		: registry.tabs[registry.activeTabIndex];
+	if (!tab)
+		return {
+			ok: false,
+			error: "找不到标签页，请用 tab list 查看。",
+			code: "TAB_GONE",
+			exitCode: 2,
+		};
+	if (request.snapshotId && request.snapshotId !== tab.identity?.snapshotId)
+		return {
+			ok: false,
+			error: "标签页的快照已变化，请重新运行 snapshot。",
+			code: "STALE_REF",
+			exitCode: 2,
+		};
+	return { ok: true, tab };
 }
 
 async function handleList(
@@ -72,16 +126,14 @@ function tabIndex(registry: TabRegistry, target: string): number {
 
 async function handleNew(
 	registry: TabRegistry,
-	args: string[],
+	url: string | undefined,
 	callbacks: TabCallbacks,
 ): Promise<Response> {
-	const url = args[1];
-
 	try {
 		const tabState = await callbacks.createTab();
 		if (!registry.tabs.includes(tabState)) registry.tabs.push(tabState);
 		const index = activateTab(registry, tabState) + 1;
-		callbacks.clearRefs();
+		callbacks.changed();
 
 		const label = tabState.identity
 			? `${index} (${tabState.identity.id})`
@@ -110,10 +162,9 @@ async function handleNew(
 
 async function handleSwitch(
 	registry: TabRegistry,
-	args: string[],
+	indexArg: string | undefined,
 	callbacks: TabCallbacks,
 ): Promise<Response> {
-	const indexArg = args[1];
 	if (!indexArg) {
 		return {
 			ok: false,
@@ -140,7 +191,7 @@ async function handleSwitch(
 
 	await tab.page.bringToFront();
 	activateTab(registry, tab);
-	callbacks.clearRefs();
+	callbacks.changed();
 
 	const title = await tab.page.title();
 	const url = tab.page.url();
@@ -153,7 +204,7 @@ async function handleSwitch(
 
 async function handleClose(
 	registry: TabRegistry,
-	args: string[],
+	indexArg: string | undefined,
 	callbacks: TabCallbacks,
 ): Promise<Response> {
 	if (registry.tabs.length === 1) {
@@ -166,7 +217,6 @@ async function handleClose(
 
 	let closeIndex: number;
 
-	const indexArg = args[1];
 	if (indexArg) {
 		const parsed = tabIndex(registry, indexArg);
 		if (Number.isNaN(parsed) || parsed < 1 || parsed > registry.tabs.length) {
@@ -187,7 +237,7 @@ async function handleClose(
 	await closedTab.page.close();
 	removeTab(registry, closedTab);
 
-	callbacks.clearRefs();
+	callbacks.changed();
 
 	const activeTab = registry.tabs[registry.activeTabIndex];
 	if (!activeTab)

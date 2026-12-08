@@ -17,40 +17,42 @@ export type LifecycleConfig = {
 	idleTimeoutMs: number;
 };
 
+export function readPidFile(
+	pidPath: string,
+): { pid: number | null } | undefined {
+	try {
+		const stats = lstatSync(pidPath);
+		if (stats.isSymbolicLink()) return { pid: null };
+		if (!stats.isFile()) {
+			throw new Error(`Unsafe boathook PID file path: ${pidPath}`);
+		}
+		const pid = Number(readFileSync(pidPath, "utf-8"));
+		return { pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null };
+	} catch (error) {
+		// The daemon can remove its PID file while the supervisor waits for shutdown.
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+}
+
+export function isProcessAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
+
 /** Returns true if a live daemon is already running. Cleans up stale PID files. */
 export function checkStalePid(
 	config: Pick<LifecycleConfig, "pidPath">,
 ): boolean {
-	let content: string;
-	try {
-		const stats = lstatSync(config.pidPath);
-		if (stats.isSymbolicLink()) {
-			rmSync(config.pidPath, { force: true });
-			return false;
-		}
-		if (!stats.isFile()) {
-			throw new Error(`Unsafe boathook PID file path: ${config.pidPath}`);
-		}
-		content = readFileSync(config.pidPath, "utf-8").trim();
-	} catch (error) {
-		// The daemon can remove its PID file while the supervisor waits for shutdown.
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
-
-	const pid = Number.parseInt(content, 10);
-	if (!Number.isInteger(pid) || pid <= 0) {
-		rmSync(config.pidPath, { force: true });
-		return false;
-	}
-
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		rmSync(config.pidPath, { force: true });
-		return false;
-	}
+	const file = readPidFile(config.pidPath);
+	if (!file) return false;
+	if (file.pid !== null && isProcessAlive(file.pid)) return true;
+	rmSync(config.pidPath, { force: true });
+	return false;
 }
 
 export function writePidFile(config: LifecycleConfig): void {

@@ -4,6 +4,7 @@ import {
 	type PluginManifest,
 	pluginManifestSchema,
 } from "@boathook/plugin-sdk/manifest";
+import { z } from "incur";
 
 export {
 	commandWords,
@@ -14,6 +15,12 @@ export {
 	pluginManifestFile,
 	pluginManifestSchema,
 } from "@boathook/plugin-sdk/manifest";
+
+export const sessionPluginManifestSchema = pluginManifestSchema.extend({
+	source: z.string().optional(),
+	entry: z.string(),
+});
+export type SessionPluginManifest = z.infer<typeof sessionPluginManifestSchema>;
 
 export function assertPluginManifest(
 	declared: unknown,

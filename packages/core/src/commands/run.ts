@@ -1,21 +1,20 @@
 import { stat } from "node:fs/promises";
-import type { CommandContext, PluginCommand } from "@boathook/plugin-sdk";
-import { jsonResponse } from "../ipc/result.ts";
+import type { BrowserContext, Page } from "playwright";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
-export type ScriptContext = Pick<
-	CommandContext,
-	"page" | "context" | "args"
-> & {
+export type ScriptContext = {
+	page: Page;
+	context: BrowserContext;
+	args: string[];
 	input: unknown;
 };
 
-export const scriptCommand: PluginCommand = {
-	name: "run",
-	scope: "page",
-	summary: "Run a project script on the active page",
-	usage:
-		"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
-	async handler({ page, context, args: [path, input, ...args] }) {
+export async function handleRun(
+	page: Page,
+	context: BrowserContext,
+	[path, input, ...args]: string[],
+): Promise<Response> {
+	try {
 		if (!path) return { ok: false, error: "请指定要运行的 TS 或 JS 文件。" };
 		const info = await stat(path);
 		// Bun preserves the version suffix in filesystem module specifiers.
@@ -30,5 +29,10 @@ export const scriptCommand: PluginCommand = {
 			input: input ? JSON.parse(input) : undefined,
 		} satisfies ScriptContext);
 		return jsonResponse(data);
-	},
-};
+	} catch (error) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
+}

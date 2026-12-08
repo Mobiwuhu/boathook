@@ -7,7 +7,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { readBatchPayload, writeBatch } from "./cli/batch.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
-import { commandData, writeError, writeResult } from "./cli/output.ts";
+import { writeCommandResult, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { resolveCommandPaths } from "./cli/paths.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
@@ -56,7 +56,6 @@ async function run(argv: string[]): Promise<void> {
 			});
 			return;
 		}
-		const program = createProgram(json, rawArgs, parsed);
 		if (
 			["--llms", "--llms-full", "help", "--help", "-h", "completions"].includes(
 				cmd,
@@ -71,7 +70,6 @@ async function run(argv: string[]): Promise<void> {
 				return;
 			}
 			const commands = await describeCommands(
-				program,
 				cmd === "--llms" || cmd === "--llms-full" ? parsed : undefined,
 			);
 			const { name, matches } = helpFor(commands, cmd, args);
@@ -93,7 +91,8 @@ async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		const daemonCommand =
-			cmd === "batch" || (BUILTIN_COMMANDS.has(cmd) && cmd !== "status");
+			cmd === "batch" ||
+			(BUILTIN_COMMANDS.has(cmd) && cmd !== "status" && cmd !== "run");
 		if (!daemonCommand) {
 			if (
 				["config", "session", "template"].includes(cmd) &&
@@ -112,6 +111,7 @@ async function run(argv: string[]): Promise<void> {
 				);
 			let output = "";
 			let exitCode = 0;
+			const program = createProgram(json, rawArgs, parsed);
 			await program.serve(["--format", "json", cmd, ...args], {
 				stdout: (chunk) => {
 					output += chunk;
@@ -172,12 +172,7 @@ async function run(argv: string[]): Promise<void> {
 				response.exitCode ?? 1,
 			);
 		if (isBatchResponse(response)) writeBatch(response, json, session);
-		else
-			writeResult(cmd, commandData(response), {
-				json,
-				session,
-				text: response.data,
-			});
+		else writeCommandResult(cmd, response, { json, session });
 	} catch (error) {
 		writeError(
 			command,

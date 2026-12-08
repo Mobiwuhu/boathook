@@ -77,13 +77,11 @@ const FAILING_HC_RESULTS: HealthcheckPageResult[] = [
 describe("formatFlowJson", () => {
 	test("produces valid JSON", () => {
 		const output = formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500);
-		expect(() => JSON.parse(output)).not.toThrow();
+		expect(() => JSON.parse(JSON.stringify(output))).not.toThrow();
 	});
 
 	test("includes summary with correct counts for passing flow", () => {
-		const parsed = JSON.parse(
-			formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500),
-		);
+		const parsed = formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500);
 		expect(parsed.name).toBe("signup");
 		expect(parsed.status).toBe("passed");
 		expect(parsed.summary.total).toBe(3);
@@ -93,9 +91,7 @@ describe("formatFlowJson", () => {
 	});
 
 	test("includes step details", () => {
-		const parsed = JSON.parse(
-			formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500),
-		);
+		const parsed = formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500);
 		expect(parsed.steps).toHaveLength(3);
 		expect(parsed.steps[0].step).toBe(1);
 		expect(parsed.steps[0].description).toBe("goto https://example.com");
@@ -104,9 +100,7 @@ describe("formatFlowJson", () => {
 	});
 
 	test("marks failed flows and includes error details", () => {
-		const parsed = JSON.parse(
-			formatFlowJson("login", FAILING_FLOW_RESULTS, 800),
-		);
+		const parsed = formatFlowJson("login", FAILING_FLOW_RESULTS, 800);
 		expect(parsed.status).toBe("failed");
 		expect(parsed.summary.failed).toBe(1);
 		expect(parsed.steps[1].passed).toBe(false);
@@ -114,16 +108,14 @@ describe("formatFlowJson", () => {
 	});
 
 	test("handles empty results", () => {
-		const parsed = JSON.parse(formatFlowJson("empty", EMPTY_FLOW_RESULTS, 0));
+		const parsed = formatFlowJson("empty", EMPTY_FLOW_RESULTS, 0);
 		expect(parsed.status).toBe("passed");
 		expect(parsed.summary.total).toBe(0);
 		expect(parsed.steps).toHaveLength(0);
 	});
 
 	test("includes timestamp", () => {
-		const parsed = JSON.parse(
-			formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500),
-		);
+		const parsed = formatFlowJson("signup", PASSING_FLOW_RESULTS, 1500);
 		expect(parsed.timestamp).toBeDefined();
 		expect(typeof parsed.timestamp).toBe("string");
 		// ISO 8601 format check
@@ -136,11 +128,11 @@ describe("formatFlowJson", () => {
 describe("formatHealthcheckJson", () => {
 	test("produces valid JSON", () => {
 		const output = formatHealthcheckJson(PASSING_HC_RESULTS, 2000);
-		expect(() => JSON.parse(output)).not.toThrow();
+		expect(() => JSON.parse(JSON.stringify(output))).not.toThrow();
 	});
 
 	test("includes summary with correct counts for passing healthcheck", () => {
-		const parsed = JSON.parse(formatHealthcheckJson(PASSING_HC_RESULTS, 2000));
+		const parsed = formatHealthcheckJson(PASSING_HC_RESULTS, 2000);
 		expect(parsed.status).toBe("passed");
 		expect(parsed.summary.total).toBe(2);
 		expect(parsed.summary.passed).toBe(2);
@@ -149,7 +141,7 @@ describe("formatHealthcheckJson", () => {
 	});
 
 	test("includes page details", () => {
-		const parsed = JSON.parse(formatHealthcheckJson(PASSING_HC_RESULTS, 2000));
+		const parsed = formatHealthcheckJson(PASSING_HC_RESULTS, 2000);
 		expect(parsed.pages).toHaveLength(2);
 		expect(parsed.pages[0].name).toBe("Dashboard");
 		expect(parsed.pages[0].url).toBe("https://example.com/dashboard");
@@ -157,7 +149,7 @@ describe("formatHealthcheckJson", () => {
 	});
 
 	test("includes assertions and console entries", () => {
-		const parsed = JSON.parse(formatHealthcheckJson(PASSING_HC_RESULTS, 2000));
+		const parsed = formatHealthcheckJson(PASSING_HC_RESULTS, 2000);
 		expect(parsed.pages[0].assertions).toHaveLength(1);
 		expect(parsed.pages[0].assertions[0].passed).toBe(true);
 		expect(parsed.pages[1].console_warnings).toHaveLength(1);
@@ -165,7 +157,7 @@ describe("formatHealthcheckJson", () => {
 	});
 
 	test("marks failed healthchecks and includes errors", () => {
-		const parsed = JSON.parse(formatHealthcheckJson(FAILING_HC_RESULTS, 1200));
+		const parsed = formatHealthcheckJson(FAILING_HC_RESULTS, 1200);
 		expect(parsed.status).toBe("failed");
 		expect(parsed.summary.failed).toBe(1);
 		expect(parsed.pages[0].passed).toBe(false);
@@ -174,7 +166,7 @@ describe("formatHealthcheckJson", () => {
 	});
 
 	test("includes timestamp", () => {
-		const parsed = JSON.parse(formatHealthcheckJson(PASSING_HC_RESULTS, 2000));
+		const parsed = formatHealthcheckJson(PASSING_HC_RESULTS, 2000);
 		expect(new Date(parsed.timestamp).toISOString()).toBe(parsed.timestamp);
 	});
 });

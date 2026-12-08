@@ -27,7 +27,7 @@ export async function checkLogin(session: string, check: LoginCheck) {
 			"登录检查脚本执行失败，请检查 login.check。",
 			1,
 		);
-	const parsed = checkResult.safeParse(JSON.parse(response.data));
+	const parsed = checkResult.safeParse(response.data);
 	if (!parsed.success)
 		throw new CommandError(
 			"LOGIN_CHECK_FAILED",

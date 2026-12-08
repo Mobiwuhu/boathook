@@ -25,6 +25,9 @@ import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../packages/core/src/session/paths.ts";
+import { writePidFile } from "../packages/core/src/session/process.ts";
+import { stopSession } from "../packages/core/src/session/supervisor.ts";
+import { withTimeout } from "../packages/core/src/timeout.ts";
 
 test("an installed plugin ID can only be updated from its package source", async () => {
 	const root = await mkdtemp(join(tmpdir(), "boathook-plugin-install-"));
@@ -110,6 +113,33 @@ async function withPackageFixture(run: (source: string) => Promise<void>) {
 	}
 }
 
+test("stopping a session does not wait for the plugin catalog lock", async () => {
+	await withPackageFixture(async () => {
+		const paths = sessionPaths("stopping");
+		prepareSessionDirectories(paths);
+		await writeRecord(paths.sessionPath, {
+			name: "stopping",
+			headed: false,
+			idleTimeout: 0,
+			config: await resolveConfig({ plugins: [] }),
+		});
+
+		let stopping: ReturnType<typeof stopSession> | undefined;
+		try {
+			await withPluginCatalogLock(async () => {
+				const result = stopSession("stopping");
+				stopping = result;
+				expect(await withTimeout(() => result, 1_000)).toMatchObject({
+					name: "stopping",
+					state: "stopped",
+				});
+			});
+		} finally {
+			await stopping;
+		}
+	});
+});
+
 test("installation collects only unused published packages", async () => {
 	await withPackageFixture(async (source) => {
 		const definition = {
@@ -159,6 +189,10 @@ test("installation collects only unused published packages", async () => {
 		expect(await importProductPlugin(second.entry)).toMatchObject(definition);
 		expect(await Bun.file(third.entry).exists()).toBe(true);
 		await rm(pinned.dir, { recursive: true });
+		writePidFile(pending);
+		await collectUnusedPluginPackages();
+		expect(await Bun.file(second.entry).exists()).toBe(true);
+		await rm(pending.pidPath);
 		await collectUnusedPluginPackages();
 		expect(await Bun.file(second.entry).exists()).toBe(false);
 		expect(await Bun.file(third.entry).exists()).toBe(true);

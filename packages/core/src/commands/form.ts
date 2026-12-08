@@ -213,7 +213,7 @@ export async function handleForm(
 	let result = lines.join("\n");
 
 	if (autoSnapshot) {
-		const snapshotResult = await handleSnapshot(page, []);
+		const snapshotResult = await handleSnapshot(page);
 		if (snapshotResult.ok) {
 			result += `\n\n${snapshotResult.data}`;
 		}

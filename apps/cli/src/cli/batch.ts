@@ -1,4 +1,8 @@
-import { type BatchResponse, BUILTIN_COMMANDS } from "@boathook/core";
+import {
+	type BatchResponse,
+	BUILTIN_COMMANDS,
+	commandText,
+} from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Parser, z } from "incur";
 import { globalOptions } from "./options.ts";
@@ -56,7 +60,7 @@ export async function readBatchPayload(args: string[]) {
 		);
 		const batch = [];
 		for (const item of request.batch) {
-			if (!BUILTIN_COMMANDS.has(item.cmd) && item.cmd !== "run")
+			if (!BUILTIN_COMMANDS.has(item.cmd))
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
 					`批处理不支持命令 ${item.cmd}。`,
@@ -134,7 +138,7 @@ export function formatBatchOutput(response: BatchResponse): {
 
 	for (const entry of response.batch) {
 		if (entry.ok) {
-			lines.push(`[PASS] ${entry.cmd}: ${entry.data}`);
+			lines.push(`[PASS] ${entry.cmd}: ${commandText(entry)}`);
 		} else {
 			isError = true;
 			lines.push(`[FAIL] ${entry.cmd}: ${entry.error}`);

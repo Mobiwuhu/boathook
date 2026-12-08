@@ -15,7 +15,7 @@ import { handleTestMatrix } from "../test-matrix.ts";
 import { handleVrt } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
 import {
-	pageCommand,
+	argvPageCommand,
 	positionals,
 	type SessionInvocation,
 } from "./definition.ts";
@@ -45,7 +45,7 @@ function flowSetup({
 }
 
 export const workflowsCommands = {
-	flow: pageCommand({
+	flow: argvPageCommand({
 		description: "Execute or scaffold flows",
 		usage: `boathook --session NAME flow list                          List defined flows
 boathook --session NAME flow init <template> [name] [--force]
@@ -107,7 +107,7 @@ Built-in templates:
 				customReporters,
 			),
 	}),
-	assert: pageCommand({
+	assert: argvPageCommand({
 		description: "Assert a condition (PASS/FAIL)",
 		usage: `boathook [--json] --session NAME assert <type> <args...>
 
@@ -130,7 +130,7 @@ Flags:
 		run: ({ page, request, config }) =>
 			handleAssert(config, page, request.args),
 	}),
-	healthcheck: pageCommand({
+	healthcheck: argvPageCommand({
 		description: "Run healthcheck across configured pages",
 		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
 
@@ -175,7 +175,7 @@ Pages are defined in the session configuration.`,
 				sessionContext,
 			),
 	}),
-	form: pageCommand({
+	form: argvPageCommand({
 		description: "Bulk fill form fields in one command",
 		usage: `boathook --session NAME form --data '{"field":"value",...}' [--auto-snapshot]
 
@@ -196,7 +196,7 @@ Examples:
 
 		run: ({ page, request }) => handleForm(page, request.args),
 	}),
-	"test-matrix": pageCommand({
+	"test-matrix": argvPageCommand({
 		description: "Run same flow across multiple roles in parallel",
 		usage: `boathook --session NAME test-matrix --roles <role1,role2,...> --flow <flow-name> [--env <env>] [--reporter <format>] [--junit-property key=value ...]
 
@@ -237,7 +237,7 @@ Examples:
 				customReporters,
 			}),
 	}),
-	"assert-ai": pageCommand({
+	"assert-ai": argvPageCommand({
 		description: "AI-powered visual assertion using a vision model",
 		usage: `boathook --session NAME assert-ai "<assertion>" [--model <model>] [--provider <anthropic|openai>] [--base-url <url>]
 
@@ -270,7 +270,7 @@ Examples:
 
 		run: ({ page, request }) => handleAssertAi(page, request.args),
 	}),
-	diff: pageCommand({
+	diff: argvPageCommand({
 		description: "Visual diff between two deployments",
 		usage: `boathook --session NAME diff --baseline <url> --current <url> [--flow <name>] [--threshold <n>]
 
@@ -318,7 +318,7 @@ Examples:
 				sessionContext,
 			),
 	}),
-	"flow-share": pageCommand({
+	"flow-share": argvPageCommand({
 		description: "Export, import, and share flow definitions",
 		usage: `boathook --session NAME flow-share export <name>              Export a flow to .flow.json
 boathook --session NAME flow-share import <path>              Import a .flow.json file
@@ -337,7 +337,7 @@ Examples:
 		timeoutExempt: true,
 		run: ({ request, config }) => handleFlowShare(config, request.args),
 	}),
-	crawl: pageCommand({
+	crawl: argvPageCommand({
 		description: "Multi-page crawl and scrape pipeline",
 		usage: `boathook --session NAME crawl <url> [options]
 
@@ -390,7 +390,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	do: pageCommand({
+	do: argvPageCommand({
 		description: "Natural language browser automation via LLM",
 		usage: `boathook --session NAME do "<instruction>" [--dry-run] [--provider <anthropic|openai>] [--model <model>] [--base-url <url>] [--verbose] [--env <name>]
 
@@ -426,7 +426,7 @@ Examples:
 
 		run: ({ page, request }) => handleDo(page, request.args),
 	}),
-	vrt: pageCommand({
+	vrt: argvPageCommand({
 		description: "Visual regression testing workflow",
 		usage: `boathook --session NAME vrt <init|baseline|check|update|list>
 
@@ -466,7 +466,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	watch: pageCommand({
+	watch: argvPageCommand({
 		description: "Watch a flow file and re-run on changes",
 		usage: `boathook --session NAME watch <flow-file.json> [--var key=value]
 
@@ -477,7 +477,7 @@ Watches a flow file for changes and re-runs it automatically.`,
 		timeoutExempt: true,
 		run: ({ page, request }) => handleWatch(page, request.args),
 	}),
-	dev: pageCommand({
+	dev: argvPageCommand({
 		description: "Manage dev server lifecycle",
 		usage: `boathook --session NAME dev <start|stop|status> [--flow <name>]
 

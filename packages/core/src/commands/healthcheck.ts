@@ -16,7 +16,7 @@ import {
 } from "../flows/reporters.ts";
 import { interpolateVars, parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { encodedJsonResponse } from "../ipc/result.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import {
 	formatHealthcheckWebhookPayload,
 	parseWebhookFlag,
@@ -367,7 +367,9 @@ export async function handleHealthcheck(
 	}
 	if (reporter === "json") {
 		const json = formatHealthcheckJson(results, durationMs);
-		return allPassed ? encodedJsonResponse(json) : { ok: false, error: json };
+		return allPassed
+			? jsonResponse(json)
+			: { ok: false, error: JSON.stringify(json) };
 	}
 	if (reporter === "markdown") {
 		const md = formatHealthcheckMarkdown(results, durationMs);

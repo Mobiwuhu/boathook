@@ -7,7 +7,7 @@ import {
 	setSessionPluginEnabled,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { commandData, writeResult } from "./output.ts";
+import { writeCommandResult, writeResult } from "./output.ts";
 
 export const pluginSwitches = {
 	enable: {
@@ -209,9 +209,5 @@ export async function runPluginCommand({
 		},
 		"PLUGIN_COMMAND_FAILED",
 	);
-	writeResult(name, commandData(result), {
-		json,
-		session,
-		text: result.data,
-	});
+	writeCommandResult(name, result, { json, session });
 }

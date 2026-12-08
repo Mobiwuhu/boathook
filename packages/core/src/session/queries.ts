@@ -1,5 +1,7 @@
+import { z } from "incur";
 import {
 	type ConfigInput,
+	configInspectionSchema,
 	configSummary,
 	inspectConfig,
 	resolveConfig,
@@ -7,7 +9,7 @@ import {
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
-import type { PluginManifest } from "../plugins/manifest.ts";
+import { sessionPluginManifestSchema } from "../plugins/manifest.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession, running, sessionCommand } from "./request.ts";
 
@@ -27,29 +29,23 @@ export async function inspectSessionConfig(
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
 	const active = await running(paths);
-	const runtime = active
-		? JSON.parse(
-				(
-					await sessionCommand(
-						name,
-						{
-							cmd: runtimeConfigCommand,
-							args: id ? [id] : [],
-							timeout,
-							json: true,
-						},
-						"PLUGIN_COMMAND_FAILED",
-					)
-				).data,
-			)
-		: { ...inspectConfig(config, id), restartRequired: false };
+	const runtime =
+		active &&
+		(await sessionCommand(
+			name,
+			{ cmd: runtimeConfigCommand, args: id ? [id] : [], timeout, json: true },
+			"PLUGIN_COMMAND_FAILED",
+		));
+	const inspection = runtime
+		? configInspectionSchema.parse(runtime.data)
+		: inspectConfig(config, id);
 	const proxy = config.proxy;
 	const url = proxy && new URL(proxy.server);
 	return {
 		path: paths.sessionPath,
 		state: active ? "running" : "stopped",
 		...(active && { socketPath: paths.socketPath }),
-		...runtime,
+		...inspection,
 		...(!id && {
 			proxy: {
 				enabled: proxy?.enabled ?? false,
@@ -68,7 +64,5 @@ export async function sessionPluginManifests(name: string, timeout?: number) {
 		{ cmd: pluginInfoCommand, args: [], timeout, json: true },
 		"PLUGIN_COMMAND_FAILED",
 	);
-	return JSON.parse(result.data) as Array<
-		PluginManifest & { source?: string; entry: string }
-	>;
+	return z.array(sessionPluginManifestSchema).parse(result.data);
 }

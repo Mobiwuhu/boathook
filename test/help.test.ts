@@ -22,3 +22,14 @@ test("snapshot advertises its two short boolean flags", () => {
 		"-f": { type: "boolean" },
 	});
 });
+
+test("tab help and schema come from its session actions", () => {
+	const tab = commandDescriptions.find(({ name }) => name === "tab");
+	expect(tab?.scope).toBe("session");
+	expect(tab?.subcommands).toEqual(["list", "new", "switch", "close"]);
+	expect(tab?.schema.args.properties).toMatchObject({
+		action: { enum: tab?.subcommands },
+	});
+	for (const action of tab?.subcommands ?? [])
+		expect(tab?.usage).toContain(`tab ${action}`);
+});

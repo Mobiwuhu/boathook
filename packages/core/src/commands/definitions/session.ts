@@ -7,11 +7,22 @@ import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
+import {
+	handleTab,
+	resolveCommandTab,
+	tabSubcommands,
+	tabUsage,
+} from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
-import { pageCommand, positionals, sessionCommand } from "./definition.ts";
+import {
+	argvPageCommand,
+	argvSessionCommand,
+	parsedSessionCommand,
+	positionals,
+} from "./definition.ts";
 
 export const sessionCommands = {
-	"auth-state": pageCommand({
+	"auth-state": argvPageCommand({
 		description: "Save or load auth state",
 		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
 boathook --session NAME auth-state load <path>   Load cookies and localStorage from file`,
@@ -21,7 +32,7 @@ boathook --session NAME auth-state load <path>   Load cookies and localStorage f
 		run: ({ page, request, sessionContext }) =>
 			handleAuthState(sessionContext, page, request.args),
 	}),
-	login: pageCommand({
+	login: argvPageCommand({
 		description: "Log in using configured environment",
 		usage: `boathook --session NAME login --env <environment>
 
@@ -33,30 +44,34 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 
 		run: ({ page, request, config }) => handleLogin(config, page, request.args),
 	}),
-	tab: pageCommand({
+	tab: argvSessionCommand({
 		description: "Manage browser tabs",
-		usage: `boathook --session NAME tab list              List open tabs
-boathook --session NAME tab new [url]         Open new tab (optionally at URL)
-boathook --session NAME tab switch <index>    Switch to tab (1-indexed)
-boathook --session NAME tab close [index]     Close tab (closes active tab if no index)`,
-		args: positionals("action?", "target?"),
-
-		subcommands: ["list", "new", "switch", "close"],
-		keepsSnapshot: true,
-		waitForPage: false,
-		withoutPage: ({ request, tabs, runTabCommand }) =>
-			!request.tab && !request.snapshotId && tabs.tabs.length === 0
-				? runTabCommand(request)
-				: undefined,
-		run: ({ request, runTabCommand }) => runTabCommand(request),
+		usage: tabUsage,
+		args: z.object({
+			action: z.enum(tabSubcommands),
+			target: z.string().optional(),
+		}),
+		subcommands: tabSubcommands,
+		run: ({ request, tabs, managedTabs, tabsChanged }) => {
+			if (request.tab || request.snapshotId) {
+				const target = resolveCommandTab(tabs, request);
+				if (!target.ok) return target;
+			}
+			return handleTab(
+				tabs,
+				request.args,
+				{ changed: tabsChanged, createTab: () => managedTabs.newTab() },
+				request.json,
+			);
+		},
 	}),
-	wipe: pageCommand({
+	wipe: argvPageCommand({
 		description: "Clear all session data",
 		usage:
 			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, tabs, and buffers without stopping the daemon.",
 		run: ({ wipeSession }) => wipeSession(),
 	}),
-	dialog: pageCommand({
+	dialog: argvPageCommand({
 		description: "Handle browser dialogs (alert, confirm, prompt)",
 		usage: `boathook --session NAME dialog accept [text]      Accept pending dialog (optional input text)
 boathook --session NAME dialog dismiss            Dismiss pending dialog
@@ -76,7 +91,7 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 		],
 		run: ({ request, dialogState }) => handleDialog(dialogState, request.args),
 	}),
-	frame: pageCommand({
+	frame: argvPageCommand({
 		description: "Navigate and inspect iframes",
 		usage: `boathook --session NAME frame list                 List all frames
 boathook --session NAME frame switch <target>     Switch to frame by index, name, or URL substring
@@ -87,7 +102,7 @@ boathook --session NAME frame main                Show main frame info`,
 		run: ({ page, request, activeTabState }) =>
 			handleFrame(page, request.args, activeTabState),
 	}),
-	intercept: pageCommand({
+	intercept: argvPageCommand({
 		description: "Mock or block network requests",
 		usage: `boathook --session NAME intercept add <pattern> [--status N] [--body data] [--content-type type]
 boathook --session NAME intercept remove <pattern>
@@ -114,7 +129,7 @@ Examples:
 		run: ({ page, request, interceptState }) =>
 			handleIntercept(page, request.args, interceptState),
 	}),
-	cookies: pageCommand({
+	cookies: argvPageCommand({
 		description: "Inspect browser cookies",
 		usage: `boathook [--json] --session NAME cookies [--domain <domain>]
 
@@ -129,7 +144,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	storage: pageCommand({
+	storage: argvPageCommand({
 		description: "Inspect localStorage or sessionStorage",
 		usage: `boathook [--json] --session NAME storage local      Show localStorage entries
 boathook [--json] --session NAME storage session  Show sessionStorage entries
@@ -145,7 +160,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	throttle: pageCommand({
+	throttle: argvPageCommand({
 		description: "Simulate network throttling via CDP",
 		usage: `boathook --session NAME throttle <preset|off|status> [--download KB/s] [--upload KB/s] [--latency ms]
 
@@ -181,7 +196,7 @@ Examples:
 
 		run: ({ page, request }) => handleThrottle(page, request.args),
 	}),
-	offline: pageCommand({
+	offline: argvPageCommand({
 		description: "Simulate offline network conditions via CDP",
 		usage: `boathook --session NAME offline <on|off>
 
@@ -196,11 +211,10 @@ Examples:
 		subcommands: ["on", "off"],
 		run: ({ page, request }) => handleOffline(page, request.args),
 	}),
-	status: sessionCommand({
+	status: parsedSessionCommand({
 		description: "Inspect a running session",
 		usage: "boathook status NAME",
 		timeoutExempt: true,
-		noPositionals: true,
 		run: async ({ readStatus }) =>
 			readStatus
 				? readStatus()

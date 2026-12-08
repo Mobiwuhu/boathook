@@ -9,9 +9,9 @@ export {
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
 export {
 	type BatchResponse,
-	type CommandSuccess,
 	isBatchResponse,
 } from "./ipc/protocol.ts";
+export { type CommandSuccess, commandText } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";

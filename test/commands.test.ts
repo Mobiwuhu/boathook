@@ -15,7 +15,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 describe("handleGoto", () => {
 	test("navigates and returns page title", async () => {
 		const page = mockPage();
-		const result = await handleGoto(page as never, ["https://example.com"]);
+		const result = await handleGoto(page as never, "https://example.com");
 		expect(result).toEqual({ ok: true, data: "Example Domain" });
 		expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 			waitUntil: "domcontentloaded",
@@ -25,7 +25,7 @@ describe("handleGoto", () => {
 
 	test("returns error when URL arg is missing", async () => {
 		const page = mockPage();
-		const result = await handleGoto(page as never, []);
+		const result = await handleGoto(page as never, "");
 		expect(result).toEqual({
 			ok: false,
 			error: "Usage: boathook --session NAME goto <url>",
@@ -37,7 +37,7 @@ describe("handleGoto", () => {
 		const page = mockPage({
 			goto: mock(() => Promise.reject(new Error("net::ERR_NAME_NOT_RESOLVED"))),
 		});
-		const result = await handleGoto(page as never, ["https://bad.invalid"]);
+		const result = await handleGoto(page as never, "https://bad.invalid");
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("net::ERR_NAME_NOT_RESOLVED");
@@ -63,9 +63,7 @@ describe("handleGoto", () => {
 			})),
 		});
 
-		const result = await handleGoto(page as never, [
-			"https://www.war.gov/UFO/",
-		]);
+		const result = await handleGoto(page as never, "https://www.war.gov/UFO/");
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {

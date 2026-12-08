@@ -55,14 +55,29 @@ async function withSessionLock<T>(
 	run: () => Promise<T>,
 	waitMs?: number,
 ) {
-	async function runWithPrivateDirectory() {
-		await waitForPluginCatalog();
+	function runWithPrivateDirectory() {
 		if (existsSync(paths.dir)) ensurePrivateDirectory(paths.dir);
 		return run();
 	}
 	return withPathLock(
 		prepareSessionLock(paths),
 		runWithPrivateDirectory,
+		waitMs,
+	);
+}
+
+// Keep the session lock while a reference change waits for collection and commits.
+function withSessionPluginReferences<T>(
+	paths: SessionPaths,
+	run: () => Promise<T>,
+	waitMs?: number,
+): Promise<T> {
+	return withSessionLock(
+		paths,
+		async () => {
+			await waitForPluginCatalog();
+			return run();
+		},
 		waitMs,
 	);
 }
@@ -273,7 +288,11 @@ export async function startSession(
 	restart = false,
 ) {
 	const paths = sessionPaths(name);
-	const result = await withSessionLock(paths, startLocked, startLockWaitMs);
+	const result = await withSessionPluginReferences(
+		paths,
+		startLocked,
+		startLockWaitMs,
+	);
 	if (options.config) await collectUnusedPluginPackages();
 	return result;
 	async function startLocked() {
@@ -379,7 +398,7 @@ export function setSessionPluginEnabled(
 	enabled: boolean,
 ) {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, async () => {
+	return withSessionPluginReferences(paths, async () => {
 		const active = await running(paths);
 		if (!active) await waitForBrowserShutdown(paths);
 		const previous = await requireSession(paths, name);
@@ -437,7 +456,7 @@ export async function withProfileProbe<T>(
 	const paths = sessionPaths(name);
 	let stopped = false;
 	try {
-		return await withSessionLock(paths, async () => {
+		return await withSessionPluginReferences(paths, async () => {
 			const record: SessionRecord = {
 				name,
 				url,

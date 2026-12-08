@@ -331,7 +331,9 @@ describe("daemon server", () => {
 					{
 						cmd: "goto",
 						ok: false,
-						error: "Usage: boathook --session NAME goto <url>",
+						code: "INVALID_ARGUMENTS",
+						exitCode: 2,
+						error: expect.stringContaining("boathook help goto"),
 					},
 				],
 				stoppedEarly: true,
@@ -694,6 +696,38 @@ describe("daemon server", () => {
 		}
 	});
 
+	test("lists session tabs without a page and validates an explicit tab ID", async () => {
+		const config = testPaths();
+		let onClose: (() => void) | undefined;
+		const page = mockPage({
+			once(event: string, listener: () => void) {
+				if (event === "close") onClose = listener;
+			},
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+		);
+		try {
+			expect(onClose).toBeDefined();
+			onClose?.();
+			expect(await sendCommand(config.socketPath, "tab", ["list"])).toEqual({
+				ok: true,
+				data: "",
+			});
+			expect(
+				await sendRawRequest(config.socketPath, {
+					cmd: "tab",
+					args: ["list"],
+					tab: "t-missing",
+				}),
+			).toMatchObject({ ok: false, code: "TAB_GONE" });
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("handles auth-state save command", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -763,6 +797,43 @@ describe("daemon server", () => {
 				expect(response.error).toContain("--headless");
 				expect(response.error).toContain("boathook help goto");
 			}
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("validates goto's URL and viewport option before navigating", async () => {
+		const config = testPaths();
+		const goto = mock(() => Promise.resolve());
+		const page = mockPage({
+			goto,
+			setViewportSize: mock(() => Promise.resolve()),
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+		);
+		try {
+			const url = "https://example.com";
+			for (const args of [[], [url, "extra"], [url, "--viewport"]]) {
+				expect(
+					await sendCommand(config.socketPath, "goto", args),
+				).toMatchObject({
+					ok: false,
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+				});
+			}
+			expect(goto).not.toHaveBeenCalled();
+			expect(
+				await sendCommand(config.socketPath, "goto", [
+					"--viewport",
+					"640x480",
+					url,
+				]),
+			).toMatchObject({ ok: true, data: "Mock Title [640x480]" });
+			expect(goto).toHaveBeenCalledWith(url, expect.any(Object));
 		} finally {
 			await shutdown();
 		}

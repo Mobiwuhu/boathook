@@ -60,6 +60,8 @@ The repository's Benchmarks workflow runs `bun run bench:regression` and `bun ru
 
 Incur handles product command groups in `apps/cli/src/cli/`. The built-in browser command declarations in `packages/core/src/commands/definitions/` link each handler to its scope, input, help, and execution policy. The socket dispatcher, help, Agent discovery, and shell completions use those definitions. Use `boathook help COMMAND` to inspect the command interface.
 
+Use `parsedPageCommand` or `parsedSessionCommand` for commands with a schema. Incur parses the input and the handler receives the parsed values. Commands that own a layered or free-form grammar use the argv variants. The `tab` actions share a table for dispatch, help, and completion.
+
 CLI imports Core through its package exports. Plugin packages import the public SDK. Release packaging discovers workspaces with the `boathook-plugin` keyword and resolves their built entry through Bun. [Architecture](architecture.md) · [Plugin SDK](plugins.md)
 
 Run `bun run check:fix` for formatting and import sorting. Install the repository hooks with `bun run hooks:install`.

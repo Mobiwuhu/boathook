@@ -41,7 +41,7 @@ describe("handleSnapshot", () => {
 			`- link "Home"\n- button "Submit"\n- textbox "Email"`,
 		);
 
-		const result = await handleSnapshot(page, []);
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -58,7 +58,7 @@ describe("handleSnapshot", () => {
 			`- heading "Title" [level=1]\n- paragraph: Some text\n- button "OK"`,
 		);
 
-		const result = await handleSnapshot(page, []);
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -74,7 +74,7 @@ describe("handleSnapshot", () => {
 			`- heading "Dashboard" [level=1]\n- paragraph: Welcome back.\n- button "Create"`,
 		);
 
-		const result = await handleSnapshot(page, ["-i"]);
+		const result = await handleSnapshot(page, { mode: "inclusive" });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -111,7 +111,7 @@ describe("handleSnapshot", () => {
 			}),
 		]);
 
-		const result = await handleSnapshot(page, ["-f"]);
+		const result = await handleSnapshot(page, { mode: "full" });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -147,7 +147,7 @@ describe("handleSnapshot", () => {
 			}),
 		]);
 
-		const result = await handleSnapshot(page, ["-f"]);
+		const result = await handleSnapshot(page, { mode: "full" });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -161,7 +161,7 @@ describe("handleSnapshot", () => {
 		clearRefs();
 		const page = mockPage(`- button "Save"\n- link "Cancel"`);
 
-		await handleSnapshot(page, []);
+		await handleSnapshot(page);
 
 		const refs = getRefs();
 		expect(refs.size).toBe(2);
@@ -175,7 +175,7 @@ describe("handleSnapshot", () => {
 			`- button "Delete"\n- button "Delete"\n- button "Delete"`,
 		);
 
-		const result = await handleSnapshot(page, []);
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -194,7 +194,7 @@ describe("handleSnapshot", () => {
 
 		const page = mockPage(lines);
 
-		const result = await handleSnapshot(page, []);
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -207,7 +207,7 @@ describe("handleSnapshot", () => {
 		clearRefs();
 		const page = mockPage(`- button ""\n- button "Valid"`);
 
-		const result = await handleSnapshot(page, []);
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -226,11 +226,11 @@ describe("handleSnapshot", () => {
 			`- link "Home"\n- button "Submit"\n- textbox "Email"`,
 		);
 
-		const result = await handleSnapshot(page, [], { json: true });
+		const result = await handleSnapshot(page, { json: true });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.title).toBe("Test Page");
 			expect(Array.isArray(parsed.nodes)).toBe(true);
 			expect(parsed.nodes.length).toBeGreaterThan(0);
@@ -241,11 +241,14 @@ describe("handleSnapshot", () => {
 		clearRefs();
 		const page = mockPage(`- heading "Title" [level=1]\n- button "OK"`);
 
-		const result = await handleSnapshot(page, ["-i"], { json: true });
+		const result = await handleSnapshot(page, {
+			mode: "inclusive",
+			json: true,
+		});
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.title).toBe("Test Page");
 			expect(Array.isArray(parsed.nodes)).toBe(true);
 		}
@@ -285,8 +288,10 @@ describe("handleSnapshot", () => {
 			'- heading "Welcome" [level=1]\n- button "Submit"',
 		);
 
-		const fullResult = await handleSnapshot(cdpPage, ["-f"]);
-		const inclusiveResult = await handleSnapshot(ariaPage, ["-i"]);
+		const fullResult = await handleSnapshot(cdpPage, { mode: "full" });
+		const inclusiveResult = await handleSnapshot(ariaPage, {
+			mode: "inclusive",
+		});
 
 		expect(fullResult.ok).toBe(true);
 		expect(inclusiveResult.ok).toBe(true);
@@ -316,7 +321,7 @@ describe("handleSnapshot", () => {
 			}),
 		]);
 
-		await handleSnapshot(page, ["-f"]);
+		await handleSnapshot(page, { mode: "full" });
 
 		// Verify session was detached
 		const ctx = (
@@ -338,7 +343,7 @@ describe("handleSnapshot", () => {
 			title: mock(() => Promise.resolve("Test Page")),
 		} as never;
 
-		const result = await handleSnapshot(page, ["-f"]);
+		const result = await handleSnapshot(page, { mode: "full" });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -359,7 +364,7 @@ describe("handleSnapshot", () => {
 			title: mock(() => Promise.resolve("Test")),
 		} as never;
 
-		const result = await handleSnapshot(page, []);
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {

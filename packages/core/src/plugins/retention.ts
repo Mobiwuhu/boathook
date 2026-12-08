@@ -1,15 +1,10 @@
 import { existsSync } from "node:fs";
-import { readFile, realpath, rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { ensurePrivateDirectory } from "../files.ts";
 import { createLogger } from "../logger.ts";
-import { stateRoot } from "../paths.ts";
-import { isPathLocked } from "../session/lock.ts";
-import {
-	listDirectories,
-	listSessionRecords,
-	readProcess,
-} from "../session/store.ts";
+import { readSessionPluginEntries } from "../session/plugin-references.ts";
+import { listDirectories } from "../session/store.ts";
 import {
 	installedPackageDirectory,
 	installedPackageName,
@@ -20,27 +15,6 @@ import {
 	readPackagedPluginManifest,
 	withPluginCatalogLock,
 } from "./catalog.ts";
-
-async function sessionChanging(directory: string): Promise<boolean> {
-	if (await isPathLocked(join(directory, "lock"))) return true;
-	const pidFile = await readFile(join(directory, "daemon.pid"), "utf8").catch(
-		(error: NodeJS.ErrnoException) => {
-			if (error.code === "ENOENT") return undefined;
-			throw error;
-		},
-	);
-	if (pidFile === undefined) return false;
-	const pid = Number(pidFile);
-	if (!Number.isSafeInteger(pid) || pid <= 0) return true;
-	const running = await readProcess(join(directory, "process.json"));
-	if (running?.pid === pid) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code !== "ESRCH";
-	}
-}
 
 async function managedInstallation(directory: string) {
 	try {
@@ -62,18 +36,12 @@ export async function collectUnusedPluginPackages(): Promise<void> {
 	try {
 		await withPluginCatalogLock(async () => {
 			ensurePrivateDirectory(packages);
-			const runs = await listDirectories(join(stateRoot(), "run"));
-			// Session changes cross the catalog lock after taking their own locks.
-			if ((await Promise.all(runs.map(sessionChanging))).some(Boolean)) return;
-			const [installed, sessions] = await Promise.all([
-				installedPlugins(),
-				listSessionRecords(),
-			]);
+			const sessionEntries = await readSessionPluginEntries();
+			if (!sessionEntries) return;
+			const installed = await installedPlugins();
 			const entries = [
 				...[...installed.values()].map(({ entry }) => entry),
-				...sessions.flatMap(({ config }) =>
-					config.plugins.flatMap(({ entry }) => (entry ? [entry] : [])),
-				),
+				...sessionEntries,
 			];
 			const retained = new Set(
 				await Promise.all(

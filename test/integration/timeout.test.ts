@@ -126,7 +126,7 @@ describe("integration: timeout", () => {
 				json: true,
 			});
 			if (!listed.ok) throw new Error(listed.error);
-			const tabs = JSON.parse(listed.data) as Array<{ tabId: string }>;
+			const tabs = listed.data as Array<{ tabId: string }>;
 			expect(tabs).toHaveLength(2);
 			const response = await sendSocketRequest<Response>(config.socketPath, {
 				cmd: command,

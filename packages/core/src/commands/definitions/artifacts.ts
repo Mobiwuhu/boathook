@@ -8,10 +8,10 @@ import { handleScreenshot } from "../screenshot.ts";
 import { handleScreenshots } from "../screenshots.ts";
 import { handleTrace } from "../trace.ts";
 import { handleVideo } from "../video.ts";
-import { pageCommand, positionals } from "./definition.ts";
+import { argvPageCommand, positionals } from "./definition.ts";
 
 export const artifactsCommands = {
-	screenshot: pageCommand({
+	screenshot: argvPageCommand({
 		description: "Take a screenshot",
 		usage: `boathook --session NAME screenshot [path] [--viewport] [--selector <css-selector>] [--diff <baseline>] [--threshold <n>]
 
@@ -38,7 +38,7 @@ With --diff, outputs similarity percentage, diff pixel count, and path to the di
 					config?.artifacts?.retention?.default,
 			}),
 	}),
-	pdf: pageCommand({
+	pdf: argvPageCommand({
 		description: "Export page as PDF",
 		usage: `boathook --session NAME pdf [path]
 
@@ -47,7 +47,7 @@ If no path given, saves to the session artifacts/exports directory with a timest
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
-	trace: pageCommand({
+	trace: argvPageCommand({
 		description: "Record, view, and manage Playwright traces",
 		usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
 boathook --session NAME trace stop [--out <path>]                   Stop and save trace
@@ -84,7 +84,7 @@ Flags:
 					config?.artifacts?.retention?.default,
 			}),
 	}),
-	screenshots: pageCommand({
+	screenshots: argvPageCommand({
 		description: "Manage screenshot files",
 		usage: `boathook --session NAME screenshots list                    List all screenshots
 boathook --session NAME screenshots clean [--older-than <duration>] [--dry-run]   Delete screenshots
@@ -106,7 +106,7 @@ Automatic retention can also be set in the session configuration:
 		timeoutExempt: true,
 		run: ({ request }) => handleScreenshots(request.args),
 	}),
-	report: pageCommand({
+	report: argvPageCommand({
 		description: "Generate an HTML QA report",
 		usage: `boathook --session NAME report --out <path> [--title <title>] [--screenshots <dir>]
 
@@ -123,7 +123,7 @@ Flags:
 		timeoutExempt: true,
 		run: ({ request }) => handleReport(request.args),
 	}),
-	replay: pageCommand({
+	replay: argvPageCommand({
 		description: "Generate interactive session replay HTML",
 		usage: `boathook --session NAME replay [--out <path>]     Generate replay from screenshots
 boathook --session NAME replay list               List available replay recordings
@@ -142,7 +142,7 @@ Keyboard shortcuts in the viewer:
 		timeoutExempt: true,
 		run: ({ request }) => handleReplay(request.args),
 	}),
-	video: pageCommand({
+	video: argvPageCommand({
 		description: "Record browser session as video",
 		usage: `boathook --session NAME video start [--size <WxH>]               Start recording the active tab
 boathook --session NAME video stop [--out <path>]                 Stop and save the video file
@@ -192,7 +192,7 @@ On stop, the video is saved as WebM and the original page is restored.`,
 					config?.artifacts?.retention?.default,
 			}),
 	}),
-	record: pageCommand({
+	record: argvPageCommand({
 		description: "Record browser interactions as a flow JSON file",
 		usage: `boathook --session NAME record <subcommand> [args]
 
@@ -224,7 +224,7 @@ Examples:
 		timeoutExempt: true,
 		run: ({ page, request }) => handleRecord(page, request.args),
 	}),
-	"doc-capture": pageCommand({
+	"doc-capture": argvPageCommand({
 		description: "Capture annotated screenshots for documentation",
 		usage: `boathook --session NAME doc-capture --flow <flow.json> --output <dir> [--markdown <file>] [--update]
 

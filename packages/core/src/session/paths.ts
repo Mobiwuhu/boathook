@@ -3,11 +3,7 @@ import { dirname, join } from "node:path";
 import { ensurePrivateDirectory } from "../files.ts";
 import { stateRoot } from "../paths.ts";
 
-export function sessionPaths(name: string) {
-	const id = namedId(name);
-	const root = stateRoot();
-	const dir = join(root, "sessions", id);
-	const run = join(root, "run", id);
+export function sessionRuntimePaths(run: string) {
 	const preferredSocket = join(run, "daemon.sock");
 	const socketId = createHash("sha256").update(run).digest("hex").slice(0, 24);
 	const socketPath =
@@ -15,14 +11,23 @@ export function sessionPaths(name: string) {
 			? preferredSocket
 			: join("/tmp", `boathook-${process.getuid?.()}`, `${socketId}.sock`);
 	return {
-		root,
-		dir,
 		run,
 		socketPath,
 		pidPath: join(run, "daemon.pid"),
 		tokenPath: join(run, "daemon.token"),
 		lockPath: join(run, "lock"),
 		processPath: join(run, "process.json"),
+	};
+}
+
+export function sessionPaths(name: string) {
+	const id = namedId(name);
+	const root = stateRoot();
+	const dir = join(root, "sessions", id);
+	return {
+		root,
+		dir,
+		...sessionRuntimePaths(join(root, "run", id)),
 		sessionPath: join(dir, "session.json"),
 		statePath: join(dir, "tabs.json"),
 		logPath: join(dir, "daemon.log"),

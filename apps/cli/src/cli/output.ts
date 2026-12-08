@@ -1,16 +1,27 @@
-import type { CommandSuccess } from "@boathook/core";
+import { type CommandSuccess, commandText } from "@boathook/core";
 import { isCommandError } from "@boathook/plugin-sdk";
 
 export function commandData(result: CommandSuccess): unknown {
-	return result.format === "json"
-		? JSON.parse(result.data)
-		: { text: result.data };
+	return result.format === "json" ? result.data : { text: result.data };
+}
+
+type OutputTarget = { json?: boolean; session?: string };
+
+export function writeCommandResult(
+	command: string,
+	result: CommandSuccess,
+	target: OutputTarget,
+): void {
+	writeResult(command, commandData(result), {
+		...target,
+		...(!target.json && { text: commandText(result) }),
+	});
 }
 
 export function writeResult(
 	command: string,
 	data: unknown,
-	options: { json?: boolean; session?: string; text?: string },
+	options: OutputTarget & { text?: string },
 ): void {
 	const output = options.json
 		? JSON.stringify({ ok: true, command, session: options.session, data })

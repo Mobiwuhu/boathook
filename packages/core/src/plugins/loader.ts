@@ -6,10 +6,10 @@ import type {
 	PluginConfig,
 	PluginEnvironment,
 	PluginHooks,
+	Response,
 } from "@boathook/plugin-sdk";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { FLOW_REPORTERS } from "../flows/reporters.ts";
-import type { Response } from "../ipc/protocol.ts";
 
 export type PluginRegistry = {
 	plugins: Map<string, BoathookPlugin>;

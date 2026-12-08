@@ -1,5 +1,6 @@
 import type {
 	CommandContext,
+	Response as PluginResponse,
 	SessionCommandContext,
 } from "@boathook/plugin-sdk";
 import { isCommandError, pluginError } from "@boathook/plugin-sdk";
@@ -12,19 +13,16 @@ import {
 } from "../browser/tabs.ts";
 import { attachCDPConsoleCapture } from "../cdp-console.ts";
 import { builtinCommand } from "../commands/catalog.ts";
-import {
-	type SessionCommandServices,
-	validateBuiltinInput,
-} from "../commands/definitions/definition.ts";
+import type { SessionCommandServices } from "../commands/definitions/definition.ts";
 import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
 import { createInterceptState } from "../commands/intercept.ts";
-import { handleTab } from "../commands/tab.ts";
+import { resolveCommandTab } from "../commands/tab.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import { handleWipe } from "../commands/wipe.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { type Request, shutdownCommand } from "../ipc/protocol.ts";
-import { pluginResult, type Response } from "../ipc/result.ts";
+import { pluginResult, type Response, toPluginResult } from "../ipc/result.ts";
 import { createLogger } from "../logger.ts";
 import {
 	createEmptyRegistry,
@@ -209,19 +207,13 @@ export function createSessionCommands(
 		getScratchPage,
 		attachPageListeners,
 		wipeSession,
-		runTabCommand: (request) =>
-			handleTab(
-				tabs,
-				request.args,
-				{
-					clearRefs: () => {},
-					createTab: () => managedTabs.newTab(),
-				},
-				request.json,
-			),
+		tabsChanged: scheduleSessionStatePersist,
 	};
 
-	async function runPluginHandler(id: string, run: () => Promise<Response>) {
+	async function runPluginHandler(
+		id: string,
+		run: () => Promise<PluginResponse>,
+	) {
 		try {
 			return pluginResult(await run());
 		} catch (error) {
@@ -238,18 +230,15 @@ export function createSessionCommands(
 		if (request.cmd === shutdownCommand)
 			return { ok: true, data: "Daemon stopped." };
 		const definition = builtinCommand(request.cmd);
-		if (definition) {
-			const invalid = validateBuiltinInput(
-				request.cmd,
-				definition,
-				request.args,
-			);
-			if (invalid) return invalid;
-		}
 		const sessionCommand = options?.sessionCommands?.get(request.cmd);
 		if (sessionCommand) return sessionCommand(request.args, context);
 		const invocation = { ...services, request };
-		if (definition?.scope === "session") return definition.run(invocation);
+		if (definition?.scope === "session") {
+			const prepared = definition.prepare(request.cmd, request.args);
+			return prepared.ok ? prepared.run(invocation) : prepared;
+		}
+		const prepared = definition?.prepare(request.cmd, request.args);
+		if (prepared && !prepared.ok) return prepared;
 
 		function sessionContextForPlugin(id: string): SessionCommandContext {
 			return {
@@ -284,33 +273,18 @@ export function createSessionCommands(
 		}
 		const withoutPage = definition?.withoutPage?.(invocation);
 		if (withoutPage) return withoutPage;
-		const activeTabState = request.tab
-			? tabs.tabs.find(({ identity }) => identity?.id === request.tab)
-			: tabs.tabs[tabs.activeTabIndex];
-		if (!activeTabState)
-			return {
-				ok: false,
-				error: "找不到标签页，请用 tab list 查看。",
-				code: "TAB_GONE",
-				exitCode: 2,
-			};
+		const target = resolveCommandTab(tabs, request);
+		if (!target.ok) return target;
+		const activeTabState = target.tab;
 		const { page, identity } = activeTabState;
-		if (request.snapshotId && request.snapshotId !== identity?.snapshotId) {
-			return {
-				ok: false,
-				error: "标签页的快照已变化，请重新运行 snapshot。",
-				code: "STALE_REF",
-				exitCode: 2,
-			};
-		}
-		if (definition?.waitForPage !== false) await managedTabs.ready(page);
+		await managedTabs.ready(page);
 
 		function contextForPlugin(id: string): CommandContext {
 			return { ...sessionContextForPlugin(id), page };
 		}
 		const runPage = async (): Promise<Response> => {
-			if (definition)
-				return definition.run({
+			if (prepared)
+				return prepared.run({
 					...invocation,
 					page,
 					activeTabState,
@@ -345,7 +319,7 @@ export function createSessionCommands(
 					pluginRegistry,
 					request.cmd,
 					contextForPlugin,
-					response,
+					toPluginResult(response),
 				);
 			return response;
 		} finally {

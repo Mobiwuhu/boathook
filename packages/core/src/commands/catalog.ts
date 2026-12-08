@@ -1,6 +1,6 @@
 import { z } from "incur";
 import { artifactsCommands } from "./definitions/artifacts.ts";
-import type { BuiltinCommand } from "./definitions/definition.ts";
+import { type BuiltinCommand, commandUsage } from "./definitions/definition.ts";
 import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
 import { sessionCommands } from "./definitions/session.ts";
@@ -30,7 +30,7 @@ export const commandDescriptions = Object.entries(commands).map(
 		name,
 		description: command.description,
 		scope: command.scope,
-		usage: command.usage,
+		usage: commandUsage(name, command),
 		flags: Object.keys(command.options?.shape ?? {}),
 		subcommands: command.subcommands,
 		schema: {

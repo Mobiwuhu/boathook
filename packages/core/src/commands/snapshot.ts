@@ -14,12 +14,6 @@ import { jsonResponse } from "../ipc/result.ts";
 
 const MAX_OUTPUT_LENGTH = 10_000;
 
-function parseMode(args: string[]): SnapshotMode {
-	if (args.includes("-f")) return "full";
-	if (args.includes("-i")) return "inclusive";
-	return "default";
-}
-
 function shouldIncludeNode(
 	node: AccessibilityNode,
 	mode: SnapshotMode,
@@ -155,13 +149,13 @@ function formatTree(
 
 export async function handleSnapshot(
 	page: Page,
-	args: string[],
 	options?: {
+		mode?: SnapshotMode;
 		json?: boolean;
 		identity?: { tabId: string; snapshotId: string };
 	},
 ): Promise<Response> {
-	const mode = parseMode(args);
+	const mode = options?.mode ?? "default";
 
 	try {
 		// Full mode uses CDP to capture all nodes including generic containers.

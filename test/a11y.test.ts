@@ -148,7 +148,7 @@ describe("handleA11y", () => {
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.violations).toHaveLength(1);
 			expect(parsed.violations[0].id).toBe("color-contrast");
 			expect(parsed.summary.total).toBe(1);
@@ -165,7 +165,7 @@ describe("handleA11y", () => {
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.violations).toHaveLength(0);
 			expect(parsed.summary.total).toBe(0);
 		}
@@ -335,7 +335,7 @@ describe("handleA11y", () => {
 		expect(axe.instance.exclude).toHaveBeenCalledWith(".ad");
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.violations).toBeDefined();
 			expect(parsed.summary).toBeDefined();
 		}

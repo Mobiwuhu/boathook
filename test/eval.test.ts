@@ -25,33 +25,33 @@ describe("eval command", () => {
 		expect(page.evaluate).toHaveBeenCalled();
 	});
 
-	test("returns number as string", async () => {
+	test("preserves numeric results", async () => {
 		const page = mockPage(42);
 		const res = await handleEval(page, ["1 + 1"]);
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			expect(res.data).toBe("42");
+			expect(res.data).toBe(42);
 		}
 	});
 
-	test("returns boolean as string", async () => {
+	test("preserves booleans", async () => {
 		const page = mockPage(true);
 		const res = await handleEval(page, ["true"]);
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			expect(res.data).toBe("true");
+			expect(res.data).toBe(true);
 		}
 	});
 
-	test("returns null as string", async () => {
+	test("preserves null", async () => {
 		const page = mockPage(null);
 		const res = await handleEval(page, ["null"]);
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			expect(res.data).toBe("null");
+			expect(res.data).toBeNull();
 		}
 	});
 
@@ -71,7 +71,7 @@ describe("eval command", () => {
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			expect(JSON.parse(res.data)).toEqual({ width: 320, height: 568 });
+			expect(res.data).toEqual({ width: 320, height: 568 });
 		}
 	});
 
@@ -81,7 +81,7 @@ describe("eval command", () => {
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			expect(JSON.parse(res.data)).toEqual([1, 2, 3]);
+			expect(res.data).toEqual([1, 2, 3]);
 		}
 	});
 

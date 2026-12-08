@@ -59,7 +59,7 @@ export async function handleClick(
 			if (urlBefore && urlAfter !== urlBefore) {
 				result += `\nNavigated to: ${urlAfter}`;
 			}
-			const snapshotResult = await handleSnapshot(page, []);
+			const snapshotResult = await handleSnapshot(page);
 			if (snapshotResult.ok) {
 				return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
 			}

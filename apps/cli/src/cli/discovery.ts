@@ -3,10 +3,10 @@ import {
 	installedPlugins,
 	sessionPluginManifests,
 } from "@boathook/core";
-import type { Cli } from "incur";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 import { pluginSwitches } from "./plugins.ts";
+import { createProgram } from "./program.ts";
 
 type Properties = {
 	properties?: Record<string, { description?: string }>;
@@ -59,24 +59,41 @@ const controls: CommandDescription[] = [
 	{ name: "version", description: "查看版本", usage: "boathook version" },
 ];
 
-export async function describeCommands(
-	program: Pick<Cli.Cli, "serve">,
-	target?: CommandTarget,
-): Promise<CommandDescription[]> {
+async function describeProductCommands(): Promise<CommandDescription[]> {
+	const program = createProgram(false, []);
 	let output = "";
-	await program.serve(["--format", "json", "--llms-full"], {
-		stdout: (chunk) => {
-			output += chunk;
-		},
-		exit: () => {},
-	});
-	const product = (JSON.parse(output) as { commands: CommandDescription[] })
-		.commands;
+	const complete = process.env.COMPLETE;
+	// Incur selects its completion entry point from COMPLETE even with explicit argv.
+	delete process.env.COMPLETE;
+	try {
+		await program.serve(["--format", "json", "--llms-full"], {
+			stdout: (chunk) => {
+				output += chunk;
+			},
+			exit: () => {},
+		});
+	} finally {
+		if (complete !== undefined) process.env.COMPLETE = complete;
+	}
+	return (JSON.parse(output) as { commands: CommandDescription[] }).commands;
+}
+
+export async function describeCommands({
+	session,
+	timeout,
+	useInstalledOnError = false,
+}: Pick<CommandTarget, "session" | "timeout"> & {
+	useInstalledOnError?: boolean;
+} = {}): Promise<CommandDescription[]> {
+	const product = await describeProductCommands();
 	const roots = new Set(product.map(({ name }) => name.split(" ")[0]));
 	const pages = commandDescriptions.filter(({ name }) => !roots.has(name));
-	const plugins = target?.session
-		? await sessionPluginManifests(target.session, target.timeout)
-		: [...(await installedPlugins()).values()];
+	const activePlugins = session
+		? await sessionPluginManifests(session, timeout).catch((error: unknown) => {
+				if (!useInstalledOnError) throw error;
+			})
+		: undefined;
+	const plugins = activePlugins ?? [...(await installedPlugins()).values()];
 	const pluginCommands = plugins.flatMap(({ id, commands }) =>
 		commands.map(({ path, summary, usage, args, flags, scope }) => ({
 			name: ["plugin", id, ...path].join(" "),

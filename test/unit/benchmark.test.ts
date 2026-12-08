@@ -147,7 +147,7 @@ describe("handleBenchmark", () => {
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data) as {
+			const parsed = result.data as {
 				iterations: number;
 				target: string;
 				results: Array<{ name: string; p50: number; p95: number; p99: number }>;

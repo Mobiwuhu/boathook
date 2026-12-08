@@ -1,3 +1,4 @@
+import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
 import type { CustomReporterRegistry } from "./custom-reporter.ts";
 import type { StepResult } from "./runner.ts";
 
@@ -179,11 +180,11 @@ export function formatFlowJson(
 	flowName: string,
 	results: StepResult[],
 	durationMs: number,
-): string {
+) {
 	const passed = results.filter((r) => r.passed).length;
 	const failed = results.filter((r) => !r.passed).length;
 
-	return JSON.stringify({
+	return {
 		name: flowName,
 		status: failed > 0 ? "failed" : "passed",
 		summary: { total: results.length, passed, failed },
@@ -196,7 +197,7 @@ export function formatFlowJson(
 			...(r.screenshotPath ? { screenshot: r.screenshotPath } : {}),
 		})),
 		timestamp: new Date().toISOString(),
-	});
+	};
 }
 
 /**
@@ -205,11 +206,11 @@ export function formatFlowJson(
 export function formatHealthcheckJson(
 	results: HealthcheckPageResult[],
 	durationMs: number,
-): string {
+) {
 	const passed = results.filter((r) => r.passed).length;
 	const failed = results.filter((r) => !r.passed).length;
 
-	return JSON.stringify({
+	return {
 		status: failed > 0 ? "failed" : "passed",
 		summary: { total: results.length, passed, failed },
 		duration_ms: durationMs,
@@ -227,7 +228,7 @@ export function formatHealthcheckJson(
 			console_warnings: r.consoleWarnings.map((e) => e.text),
 		})),
 		timestamp: new Date().toISOString(),
-	});
+	};
 }
 
 // --- Markdown reporters ---
@@ -428,9 +429,9 @@ export function formatFlowAllureJson(
 	flowName: string,
 	results: StepResult[],
 	durationMs: number,
-): string {
+) {
 	const failed = results.some((result) => !result.passed);
-	return JSON.stringify({
+	return {
 		name: flowName,
 		status: failed ? "failed" : "passed",
 		stage: "finished",
@@ -440,7 +441,7 @@ export function formatFlowAllureJson(
 			status: result.passed ? "passed" : "failed",
 			...(result.error ? { statusDetails: { message: result.error } } : {}),
 		})),
-	});
+	};
 }
 
 export function formatFlowHtml(
@@ -490,21 +491,24 @@ export function formatFlowReporter(
 	reporter: string,
 	customReporters?: CustomReporterRegistry,
 	options?: JUnitReporterOptions,
-): string {
+): CommandSuccess {
+	const text = (data: string): CommandSuccess => ({ ok: true, data });
 	if (isFlowReporter(reporter)) {
 		switch (reporter) {
 			case "junit":
-				return formatFlowJUnit(flowName, results, durationMs, options);
+				return text(formatFlowJUnit(flowName, results, durationMs, options));
 			case "json":
-				return formatFlowJson(flowName, results, durationMs);
+				return jsonResponse(formatFlowJson(flowName, results, durationMs));
 			case "markdown":
-				return formatFlowMarkdown(flowName, results, durationMs);
+				return text(formatFlowMarkdown(flowName, results, durationMs));
 			case "tap":
-				return formatFlowTap(flowName, results);
+				return text(formatFlowTap(flowName, results));
 			case "allure":
-				return formatFlowAllureJson(flowName, results, durationMs);
+				return jsonResponse(
+					formatFlowAllureJson(flowName, results, durationMs),
+				);
 			case "html":
-				return formatFlowHtml(flowName, results, durationMs);
+				return text(formatFlowHtml(flowName, results, durationMs));
 		}
 
 		const exhaustive: never = reporter;
@@ -513,11 +517,13 @@ export function formatFlowReporter(
 
 	const customReporter = customReporters?.get(reporter);
 	if (customReporter) {
-		return customReporter.render({
-			flowName,
-			results,
-			durationMs,
-		});
+		return text(
+			customReporter.render({
+				flowName,
+				results,
+				durationMs,
+			}),
+		);
 	}
 
 	throw new Error(`Unknown reporter '${reporter}'.`);

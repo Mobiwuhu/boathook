@@ -7,12 +7,12 @@ import {
 	type PluginConfig,
 	type PluginSessionContext,
 	pluginError,
+	pluginResponse,
 } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import { BUILTIN_COMMANDS } from "../commands/catalog.ts";
-import { scriptCommand } from "../commands/run.ts";
 import {
 	enabledPluginSpecs,
 	inspectConfig,
@@ -20,9 +20,9 @@ import {
 	type SessionConfig,
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
-import { jsonResponse, type Response } from "../ipc/result.ts";
+import { jsonResponse, pluginResult, type Response } from "../ipc/result.ts";
 import { initializePlugins, loadPlugins } from "./loader.ts";
-import { commandWords, type PluginManifest } from "./manifest.ts";
+import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import {
 	describeInstalledPlugin,
 	validateProductPlugin,
@@ -58,7 +58,7 @@ export async function createSessionPlugins(
 		return context;
 	}
 	const environmentFor = (id: string) => ({ ...contextFor(id), url });
-	const info: Array<PluginManifest & { source?: string; entry: string }> = [];
+	const info: SessionPluginManifest[] = [];
 	const sessionCommands = new Map<string, SessionPluginCommand>();
 
 	async function saveOptions(
@@ -133,7 +133,7 @@ export async function createSessionPlugins(
 					);
 				const spec = applied.plugins.find(({ id }) => id === plugin.name);
 				const result = await configure(args, structuredClone(spec?.options));
-				const response = jsonResponse(result.data);
+				const response = pluginResult(pluginResponse(result.data));
 				await saveOptions(plugin, context, result.options);
 				return response;
 			} catch (error) {
@@ -175,19 +175,10 @@ export async function createSessionPlugins(
 	);
 	if (errors.length > 0)
 		throw new CommandError("INVALID_PLUGIN", errors.join("\n"));
-	registry.commands.set(scriptCommand.name, {
-		plugin: "boathook",
-		command: scriptCommand,
-	});
-
 	sessionCommands.set(pluginInfoCommand, async () => jsonResponse(info));
 	sessionCommands.set(runtimeConfigCommand, async ([id]) => {
 		try {
-			return jsonResponse({
-				...inspectConfig(applied, id),
-				restartRequired: rollbackFailed !== undefined,
-				...(rollbackFailed && { rollbackFailed: [rollbackFailed] }),
-			});
+			return jsonResponse(inspectConfig(applied, id, rollbackFailed));
 		} catch (error) {
 			return pluginError(error);
 		}

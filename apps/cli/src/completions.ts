@@ -6,7 +6,6 @@ import {
 } from "./cli/discovery.ts";
 import { globalFlags } from "./cli/options.ts";
 import { globalArgsEnd, parseArgs } from "./cli/parse.ts";
-import { createProgram } from "./cli/program.ts";
 
 type Shell = "bash" | "zsh" | "fish";
 
@@ -78,17 +77,11 @@ export async function completeFromShell(argv: string[]): Promise<boolean> {
 		path[0] === "plugin"
 			? (target.session ?? process.env.BOATHOOK_SESSION)
 			: undefined;
-	const program = createProgram(false, []);
-	// Incur reads COMPLETE even when serve receives explicit argv.
-	delete process.env.COMPLETE;
-	let commands: CommandDescription[];
-	try {
-		commands = await describeCommands(program, { session, timeout: 150 }).catch(
-			() => describeCommands(program),
-		);
-	} finally {
-		process.env.COMPLETE = shell;
-	}
+	const commands = await describeCommands({
+		session,
+		timeout: 150,
+		useInstalledOnError: true,
+	});
 	let active = completionTree(commands);
 	for (const token of path) {
 		const child = active.children.get(token);

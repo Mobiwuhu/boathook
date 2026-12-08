@@ -3,26 +3,48 @@ import type {
 	Response as PluginResponse,
 } from "@boathook/plugin-sdk";
 
-export type CommandSuccess = { ok: true; data: string; format?: "json" };
+type TextSuccess = { ok: true; data: string; format?: never };
+type JsonSuccess<Data = unknown> = {
+	ok: true;
+	format: "json";
+	data: Data;
+	space?: number;
+};
+
+export type CommandSuccess = TextSuccess | JsonSuccess;
 export type Response = CommandSuccess | CommandFailure;
 
-export function jsonResponse(data: unknown, space?: number): CommandSuccess {
-	return encodedJsonResponse(JSON.stringify(data, null, space) ?? "null");
+export function jsonResponse<Data>(
+	data: Data,
+	space?: number,
+): JsonSuccess<Data | null> {
+	return {
+		ok: true,
+		format: "json",
+		data:
+			typeof data === "function" || typeof data === "symbol"
+				? null
+				: (data ?? null),
+		...(space !== undefined && { space }),
+	};
 }
 
-export function encodedJsonResponse(data: string): CommandSuccess {
-	return { ok: true, format: "json", data };
+export function commandText(result: CommandSuccess): string {
+	return result.format === "json"
+		? (JSON.stringify(result.data, null, result.space) ?? "null")
+		: result.data;
 }
 
 export function pluginResult(response: PluginResponse): Response {
 	if (!response.ok) return response;
-	if ("format" in response && response.format === "json")
-		return encodedJsonResponse(response.data);
 	try {
 		// API v2 plugin handlers return serialized JSON or display text.
-		JSON.parse(response.data);
-		return encodedJsonResponse(response.data);
+		return jsonResponse(JSON.parse(response.data));
 	} catch {
 		return response;
 	}
+}
+
+export function toPluginResult(response: Response): PluginResponse {
+	return response.ok ? { ok: true, data: commandText(response) } : response;
 }

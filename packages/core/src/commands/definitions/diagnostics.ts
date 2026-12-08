@@ -15,10 +15,10 @@ import { handleSecurity } from "../security.ts";
 import { handleSecurityScan } from "../security-scan.ts";
 import { handleSeo } from "../seo.ts";
 import { handleSubscribe } from "../subscribe.ts";
-import { pageCommand, positionals } from "./definition.ts";
+import { argvPageCommand, positionals } from "./definition.ts";
 
 export const diagnosticsCommands = {
-	console: pageCommand({
+	console: argvPageCommand({
 		description: "Show console messages",
 		usage: `boathook [--json] --session NAME console [--level <level>] [--keep]
 
@@ -37,7 +37,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	network: pageCommand({
+	network: argvPageCommand({
 		description: "Show network requests",
 		usage: `boathook [--json] --session NAME network [--all] [--keep]
 
@@ -56,7 +56,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	a11y: pageCommand({
+	a11y: argvPageCommand({
 		description: "Run accessibility audit (axe-core)",
 		usage: `boathook a11y [options] [@ref]
 
@@ -89,7 +89,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	benchmark: pageCommand({
+	benchmark: argvPageCommand({
 		description: "Measure command latency",
 		usage: `boathook [--json] --session NAME benchmark [--iterations N]
 
@@ -111,7 +111,7 @@ Flags:
 				},
 			),
 	}),
-	download: pageCommand({
+	download: argvPageCommand({
 		description: "Wait for and save file downloads with optional verification",
 		usage: `boathook --session NAME [--timeout <ms>] download wait [--save-to <path>]
   [--expect-type <mime>] [--expect-min-size <bytes>] [--expect-max-size <bytes>]
@@ -137,7 +137,7 @@ Returns an error if the download fails or validation checks do not pass.`,
 		run: ({ page, request }) =>
 			handleDownload(page, request.args, request.timeout),
 	}),
-	perf: pageCommand({
+	perf: argvPageCommand({
 		description: "Measure page performance (Core Web Vitals)",
 		usage: `boathook [--json] --session NAME perf [--budget <spec>]
 
@@ -162,7 +162,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	security: pageCommand({
+	security: argvPageCommand({
 		description: "Run security audit (headers, cookies, mixed content)",
 		usage: `boathook [--json] --session NAME security
 
@@ -189,7 +189,7 @@ Examples:
 				{ json: request.json },
 			),
 	}),
-	responsive: pageCommand({
+	responsive: argvPageCommand({
 		description: "Capture screenshots across viewport breakpoints",
 		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
 
@@ -218,7 +218,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	seo: pageCommand({
+	seo: argvPageCommand({
 		description: "Run SEO audit on the current page",
 		usage: `boathook [--json] --session NAME seo [url] [--check <categories>] [--score]
 
@@ -243,7 +243,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	subscribe: pageCommand({
+	subscribe: argvPageCommand({
 		description: "Subscribe to real-time browser events",
 		usage: `boathook --session NAME subscribe [--events <types>] [--level <level>] [--idle-timeout <s>]
 
@@ -265,7 +265,7 @@ Flags:
 		timeoutExempt: true,
 		run: ({ page, request }) => handleSubscribe(page, request.args),
 	}),
-	compliance: pageCommand({
+	compliance: argvPageCommand({
 		description: "Run cookie consent and privacy compliance audit",
 		usage: `boathook [--json] --session NAME compliance [url] [--standard <gdpr|ccpa|eprivacy>]
 
@@ -295,7 +295,7 @@ Examples:
 				{ json: request.json },
 			),
 	}),
-	"security-scan": pageCommand({
+	"security-scan": argvPageCommand({
 		description: "Run active security scans (XSS, CSRF, clickjacking)",
 		usage: `boathook [--json] --session NAME security-scan [--checks <types>] [--verbose]
 
@@ -317,7 +317,7 @@ Note: Only run against applications you have permission to test.`,
 				json: request.json,
 			}),
 	}),
-	i18n: pageCommand({
+	i18n: argvPageCommand({
 		description: "Multi-locale testing and translation checks",
 		usage: `boathook [--json] i18n [subcommand] --locales <en,fr,de,...> [--url <url>]
 
@@ -343,7 +343,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	"api-assert": pageCommand({
+	"api-assert": argvPageCommand({
 		description: "Assert on API request/response from the browser",
 		usage: `boathook [--json] --session NAME api-assert <url-pattern> [--status <code>] [--timing "<Nms"] [--schema <path>]
 
@@ -379,7 +379,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	"design-audit": pageCommand({
+	"design-audit": argvPageCommand({
 		description: "Compare page styles against design tokens",
 		usage: `boathook [--json] --session NAME design-audit --tokens <tokens.json> [--check colors,fonts] [--selector <sel>]
 boathook [--json] --session NAME design-audit --extract
@@ -402,7 +402,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	monitor: pageCommand({
+	monitor: argvPageCommand({
 		description: "Scheduled site monitoring with alerts",
 		usage: `boathook --session NAME monitor <check|history|status> [--config monitor.json]
 

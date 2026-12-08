@@ -286,7 +286,7 @@ describe("handleFlow — running flows", () => {
 		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.name).toBe("simple");
 			expect(parsed.status).toBe("passed");
 			expect(parsed.steps).toHaveLength(1);
@@ -390,7 +390,7 @@ describe("handleFlow — running flows", () => {
 		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			const parsed = JSON.parse(result.data);
+			const parsed = result.data;
 			expect(parsed.name).toBe("simple");
 			expect(parsed.status).toBe("passed");
 			expect(parsed.steps).toHaveLength(1);

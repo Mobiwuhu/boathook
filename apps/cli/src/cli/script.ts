@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { sessionCommand } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Parser, z } from "incur";
-import { commandData, writeResult } from "./output.ts";
+import { writeCommandResult } from "./output.ts";
 
 async function readInput(input?: string, inputJson?: string): Promise<string> {
 	if (input !== undefined && inputJson !== undefined) {
@@ -82,9 +82,8 @@ export async function runProjectScript(options: {
 		},
 		"SCRIPT_FAILED",
 	);
-	writeResult("run", commandData(response), {
+	writeCommandResult("run", response, {
 		json: options.json,
 		session: options.session,
-		text: response.data,
 	});
 }

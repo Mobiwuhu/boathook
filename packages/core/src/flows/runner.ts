@@ -582,7 +582,7 @@ export async function runFlow(
 			let screenshotPath: string | undefined;
 
 			if ("goto" in step) {
-				await handleGoto(deps.page, [step.goto]);
+				await handleGoto(deps.page, step.goto);
 			} else if ("click" in step) {
 				await findAndClick(deps.page, step.click);
 			} else if ("fill" in step) {
@@ -627,7 +627,7 @@ export async function runFlow(
 					throw new Error(res.error);
 				}
 			} else if ("snapshot" in step) {
-				await handleSnapshot(deps.page, []);
+				await handleSnapshot(deps.page);
 			} else if ("wipe" in step) {
 				if (!deps.performWipe) {
 					throw new Error("wipe step is not available in this context");

@@ -138,7 +138,7 @@ describe("network command", () => {
 		const res = handleNetwork(buffer, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(Array.isArray(parsed)).toBe(true);
 			expect(parsed).toHaveLength(2);
 			expect(parsed[0].status).toBe(404);
@@ -151,7 +151,7 @@ describe("network command", () => {
 		const res = handleNetwork(buffer, [], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toEqual([]);
 		}
 	});
@@ -163,7 +163,7 @@ describe("network command", () => {
 		const res = handleNetwork(buffer, ["--all"], { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const parsed = JSON.parse(res.data);
+			const parsed = res.data;
 			expect(parsed).toHaveLength(2);
 		}
 	});

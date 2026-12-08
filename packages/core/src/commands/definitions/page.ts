@@ -16,6 +16,7 @@ import { handleHtml } from "../html.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
+import { handleRun } from "../run.ts";
 import { handleScroll } from "../scroll.ts";
 import { handleSelect } from "../select.ts";
 import { handleSnapshot } from "../snapshot.ts";
@@ -25,62 +26,67 @@ import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
 import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
-import { pageCommand, positionals } from "./definition.ts";
+import {
+	argvPageCommand,
+	parsedPageCommand,
+	positionals,
+} from "./definition.ts";
 
 export const pageCommands = {
-	goto: pageCommand({
+	goto: parsedPageCommand({
 		description: "Navigate to URL, return page title",
-		usage: `boathook --session NAME goto <url> [--viewport <WxH>] [--device <name>] [--preset <name>]
-
-Flags:
-  --viewport <WxH>   Set viewport before navigating (e.g. 320x568)
-  --device <name>    Use a Playwright device (e.g. "iPhone SE")
-  --preset <name>    Use a preset: mobile (375x667), tablet (768x1024), desktop (1440x900)`,
-		args: positionals("url"),
+		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
-			"--viewport": z.string().optional(),
-			"--device": z.string().optional(),
-			"--preset": z.string().optional(),
-			"--auto-snapshot": z.boolean().optional(),
+			viewport: z
+				.string()
+				.min(1)
+				.optional()
+				.describe("Set viewport before navigating (e.g. 320x568)"),
+			device: z
+				.string()
+				.min(1)
+				.optional()
+				.describe('Use a Playwright device (e.g. "iPhone SE")'),
+			preset: z
+				.string()
+				.min(1)
+				.optional()
+				.describe("Use the mobile, tablet, or desktop preset"),
+			autoSnapshot: z
+				.boolean()
+				.optional()
+				.describe("Refresh element references after navigating"),
 		}),
-
-		run: ({ page, request }) =>
-			handleGoto(page, request.args, {
-				autoSnapshot: request.args.includes("--auto-snapshot"),
-			}),
+		run: ({ page, input }) => handleGoto(page, input.args.url, input.options),
 	}),
-	text: pageCommand({
+	text: parsedPageCommand({
 		description: "Return visible text content",
-		usage: "boathook --session NAME text",
 		keepsSnapshot: true,
 		run: ({ page }) => handleText(page),
 	}),
-	snapshot: pageCommand({
+	snapshot: parsedPageCommand({
 		description: "Show page elements with refs",
-		usage: `boathook [--json] --session NAME snapshot [-i] [-f]
-
-Flags:
-  -i       Include structural nodes with names (inclusive mode)
-  -f       Include all nodes in tree (full mode)
-  --json (global)  Output as JSON
-
-Default mode shows only interactive elements.`,
+		details: "Default mode shows only interactive elements.",
 		options: z.object({
-			"-i": z
+			inclusive: z
 				.boolean()
 				.optional()
 				.describe("Include structural nodes with names"),
-			"-f": z.boolean().optional().describe("Include all nodes in the tree"),
+			full: z.boolean().optional().describe("Include all nodes in the tree"),
 		}),
-
-		noPositionals: true,
+		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
-		run: async ({ page, request, identity }) => {
+		run: async ({ page, request, identity, input: { options } }) => {
 			const snapshot = identity && {
 				tabId: identity.id,
 				snapshotId: `s-${crypto.randomUUID()}`,
 			};
-			const response = await handleSnapshot(page, request.args, {
+			const response = await handleSnapshot(page, {
+				mode: options.full
+					? "full"
+					: options.inclusive
+						? "inclusive"
+						: "default",
 				json: request.json,
 				identity: snapshot,
 			});
@@ -89,7 +95,16 @@ Default mode shows only interactive elements.`,
 			return response;
 		},
 	}),
-	click: pageCommand({
+	run: argvPageCommand({
+		description: "Run a project script on the active page",
+		usage:
+			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
+		args: positionals("file", "inputJson?", "args*"),
+		freeform: true,
+		run: ({ page, sessionContext, request }) =>
+			handleRun(page, sessionContext, request.args),
+	}),
+	click: argvPageCommand({
 		description: "Click an element by ref",
 		usage: "boathook --session NAME click <@ref>",
 		args: positionals("ref"),
@@ -100,7 +115,7 @@ Default mode shows only interactive elements.`,
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
 	}),
-	hover: pageCommand({
+	hover: argvPageCommand({
 		description: "Hover over an element by ref",
 		usage: `boathook --session NAME hover <@ref> [--duration <ms>]
 
@@ -111,7 +126,7 @@ Flags:
 
 		run: ({ page, request }) => handleHover(page, request.args),
 	}),
-	fill: pageCommand({
+	fill: argvPageCommand({
 		description: "Fill an input by ref",
 		usage: `boathook --session NAME fill <@ref> <value>
 
@@ -121,7 +136,7 @@ Fills a text input field. Supported roles: textbox, searchbox, spinbutton, combo
 		freeform: true,
 		run: ({ page, request }) => handleFill(page, request.args),
 	}),
-	select: pageCommand({
+	select: argvPageCommand({
 		description: "Select a dropdown option by ref",
 		usage: `boathook --session NAME select <@ref> <option>
 
@@ -131,7 +146,7 @@ Selects an option in a dropdown. Supported roles: combobox, listbox.`,
 		freeform: true,
 		run: ({ page, request }) => handleSelect(page, request.args),
 	}),
-	scroll: pageCommand({
+	scroll: argvPageCommand({
 		description: "Scroll the page or an element into view",
 		usage: `boathook --session NAME scroll down               Scroll down one viewport height
 boathook --session NAME scroll up                 Scroll up one viewport height
@@ -143,7 +158,7 @@ boathook --session NAME scroll <x> <y>            Scroll to coordinates`,
 
 		run: ({ page, request }) => handleScroll(page, request.args),
 	}),
-	press: pageCommand({
+	press: argvPageCommand({
 		description: "Send keyboard key presses",
 		usage: `boathook --session NAME press <key> [key ...]
 
@@ -168,7 +183,7 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
 	}),
-	viewport: pageCommand({
+	viewport: argvPageCommand({
 		description: "Get or set browser viewport size",
 		usage: `boathook --session NAME viewport                  Show current viewport size
 boathook --session NAME viewport <width> <height>  Set viewport (e.g. 320 568)
@@ -185,7 +200,7 @@ Flags:
 
 		run: ({ page, request }) => handleViewport(page, request.args),
 	}),
-	eval: pageCommand({
+	eval: argvPageCommand({
 		description: "Run JavaScript in the page context",
 		usage: `boathook --session NAME eval <expression>
 
@@ -202,7 +217,7 @@ Examples:
 		freeform: true,
 		run: ({ page, request }) => handleEval(page, request.args),
 	}),
-	"page-eval": pageCommand({
+	"page-eval": argvPageCommand({
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 
@@ -219,7 +234,7 @@ Examples:
 		freeform: true,
 		run: ({ page, request }) => handlePageEval(page, request.args),
 	}),
-	wait: pageCommand({
+	wait: argvPageCommand({
 		description: "Wait for a condition before proceeding",
 		usage: `boathook --session NAME wait url <substring>        Wait until URL contains substring
 boathook --session NAME wait text <string>          Wait until page text contains string
@@ -239,23 +254,20 @@ Set --timeout before the command to change the deadline. Polls at 100ms interval
 				resolveTimeout(request.timeout, config?.timeout),
 			),
 	}),
-	url: pageCommand({
+	url: parsedPageCommand({
 		description: "Print the current page URL",
-		usage: "boathook --session NAME url",
 		keepsSnapshot: true,
 		run: ({ page }) => handleUrl(page),
 	}),
-	back: pageCommand({
+	back: parsedPageCommand({
 		description: "Navigate back in history",
-		usage: "boathook --session NAME back",
 		run: ({ page }) => handleBack(page),
 	}),
-	forward: pageCommand({
+	forward: parsedPageCommand({
 		description: "Navigate forward in history",
-		usage: "boathook --session NAME forward",
 		run: ({ page }) => handleForward(page),
 	}),
-	reload: pageCommand({
+	reload: argvPageCommand({
 		description: "Reload the current page",
 		usage: `boathook --session NAME reload [--hard]
 
@@ -265,7 +277,7 @@ Flags:
 
 		run: ({ page, request }) => handleReload(page, request.args),
 	}),
-	attr: pageCommand({
+	attr: argvPageCommand({
 		description: "Read element attributes by ref",
 		usage: `boathook --session NAME attr <@ref> [attribute]
 
@@ -279,7 +291,7 @@ Examples:
 		keepsSnapshot: true,
 		run: ({ page, request }) => handleAttr(page, request.args),
 	}),
-	upload: pageCommand({
+	upload: argvPageCommand({
 		description: "Set file(s) on a file input by ref",
 		usage: `boathook --session NAME upload <@ref> <file> [file ...]
 
@@ -292,7 +304,7 @@ Examples:
 
 		run: ({ page, request }) => handleUpload(page, request.args),
 	}),
-	html: pageCommand({
+	html: argvPageCommand({
 		description: "Get page or element HTML",
 		usage: `boathook --session NAME html [selector|@ref]
 
@@ -303,14 +315,12 @@ With a selector or ref, returns outerHTML of that element.`,
 		keepsSnapshot: true,
 		run: ({ page, request }) => handleHtml(page, request.args),
 	}),
-	title: pageCommand({
+	title: parsedPageCommand({
 		description: "Get the page title",
-		usage: "boathook --session NAME title",
-		noPositionals: true,
 		keepsSnapshot: true,
 		run: ({ page }) => handleTitle(page),
 	}),
-	"element-count": pageCommand({
+	"element-count": argvPageCommand({
 		description: "Count elements matching a selector",
 		usage: `boathook --session NAME element-count <selector|@ref>
 
@@ -320,7 +330,7 @@ Returns the number of elements matching the selector.`,
 		keepsSnapshot: true,
 		run: ({ page, request }) => handleElementCount(page, request.args),
 	}),
-	gesture: pageCommand({
+	gesture: argvPageCommand({
 		description: "Perform touch gestures",
 		usage: `boathook --session NAME gesture <type> [args]
 
@@ -344,7 +354,7 @@ Flags:
 
 		run: ({ page, request }) => handleGesture(page, request.args),
 	}),
-	devices: pageCommand({
+	devices: argvPageCommand({
 		description: "List and search device profiles",
 		usage: `boathook --session NAME devices <subcommand>
 
@@ -360,7 +370,7 @@ Use with --device flag:
 		subcommands: ["list", "search", "info"],
 		run: ({ page, request }) => handleDevices(page, request.args),
 	}),
-	extract: pageCommand({
+	extract: argvPageCommand({
 		description: "Extract structured data from the page",
 		usage: `boathook [--json] --session NAME extract <subcommand> [args]
 

@@ -102,7 +102,7 @@ describe("saving plugin options", () => {
 			const invoke = (name: string, args?: string[]) =>
 				invokeSessionPlugin(host, context, name, args);
 			const expected = {
-				saved: { ok: true, data: '"00705"' },
+				saved: { ok: true, format: "json", data: "00705" },
 				undone: { ok: false, error: "cannot write session" },
 				"rollback-failed": { ok: false, code: "CONFIG_ROLLBACK_FAILED" },
 			};
