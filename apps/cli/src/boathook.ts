@@ -1,6 +1,7 @@
 import {
 	BUILTIN_COMMANDS,
 	isBatchResponse,
+	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -34,6 +35,25 @@ async function run(argv: string[]): Promise<void> {
 		command = cmd;
 		json = parsed.json;
 		session = selected;
+		const daemonCommand =
+			cmd === "batch" || (BUILTIN_COMMANDS.has(cmd) && cmd !== "status");
+		const discovery = cmd === "--llms" || cmd === "--llms-full";
+		const help =
+			cmd !== "plugin" &&
+			(["help", "--help", "-h"].includes(cmd) ||
+				args.some((arg) => arg === "--help" || arg === "-h"));
+		if (parsed.template && !help) {
+			if (
+				!daemonCommand &&
+				!discovery &&
+				!(cmd === "plugin" && args[0] !== "install")
+			)
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					"命令前的 --template NAME 只选择登录草稿。派生会话请用 start NAME --template TEMPLATE。",
+				);
+			session = await requireTemplateLoginSession(parsed.template);
+		}
 		if (cmd === "--version" || cmd === "version") {
 			const version = formatVersion();
 			writeResult("version", { version }, { json, text: version });
@@ -56,12 +76,7 @@ async function run(argv: string[]): Promise<void> {
 			});
 			return;
 		}
-		if (
-			["--llms", "--llms-full", "help", "--help", "-h", "completions"].includes(
-				cmd,
-			) ||
-			args.some((arg) => arg === "--help" || arg === "-h")
-		) {
+		if (discovery || help || cmd === "completions") {
 			if (cmd === "completions") {
 				const script = generateCompletions(args[0] ?? "bash");
 				if (!script)
@@ -70,7 +85,7 @@ async function run(argv: string[]): Promise<void> {
 				return;
 			}
 			const commands = await describeCommands(
-				cmd === "--llms" || cmd === "--llms-full" ? parsed : undefined,
+				discovery ? { session, timeout } : undefined,
 			);
 			const { name, matches } = helpFor(commands, cmd, args);
 			if (!matches.length)
@@ -81,6 +96,7 @@ async function run(argv: string[]): Promise<void> {
 					: [
 							"boathook [global options] <command>",
 							`Global options before the command: ${globalFlags.join(" ")}`,
+							"Use --session NAME for a session or --template NAME for a template login draft.",
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(
@@ -90,8 +106,6 @@ async function run(argv: string[]): Promise<void> {
 			);
 			return;
 		}
-		const daemonCommand =
-			cmd === "batch" || (BUILTIN_COMMANDS.has(cmd) && cmd !== "status");
 		if (!daemonCommand) {
 			if (
 				["config", "session", "template"].includes(cmd) &&

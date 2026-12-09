@@ -13,12 +13,30 @@ import { Cli, z } from "incur";
 import { configJsonOption, readConfigJson } from "./config.ts";
 import { writeError, writeResult } from "./output.ts";
 
+type TemplateEntry = Awaited<ReturnType<typeof listTemplates>>[number];
+
+function templateLine({ name, saved, draft }: TemplateEntry, state?: string) {
+	const fields = [
+		name,
+		saved ? `已保存 ${saved.version} (${saved.state})` : "尚无已保存版本",
+	];
+	if (saved?.url) fields.push(`默认入口 ${saved.url}`);
+	if (draft) {
+		fields.push(state ? `待保存草稿 (${state})` : "待保存草稿", draft.resume);
+	}
+	return fields.join("\t");
+}
+
 export function createTemplateProgram(json: boolean) {
 	const nameArgs = z.object({ name: profileNameSchema.describe("模板名") });
-	const replace = z.boolean().optional().describe("保存为已有模板的新版本");
-	async function perform(command: string, action: () => Promise<unknown>) {
+	async function perform<T>(
+		command: string,
+		action: () => Promise<T>,
+		format?: (data: T) => string,
+	) {
 		try {
-			writeResult(`template ${command}`, await action(), { json });
+			const data = await action();
+			writeResult(`template ${command}`, data, { json, text: format?.(data) });
 		} catch (error) {
 			writeError(`template ${command}`, error, json);
 		}
@@ -27,32 +45,39 @@ export function createTemplateProgram(json: boolean) {
 		description: "创建和复用浏览器登录模板",
 	})
 		.command("login", {
-			description: "启动可继续操作的临时登录会话",
+			description: "打开模板的登录草稿，或继续上一次登录",
 			args: nameArgs,
 			options: z.object({
-				url: z.string().url(),
-				replace,
+				url: z.string().url().optional().describe("本次要登录的网址"),
 				configJson: configJsonOption.optional(),
 			}),
 			run: ({ args, options }) =>
-				perform("login", async () =>
-					loginToTemplate(
-						args.name,
-						options.url,
-						options.replace === true,
-						options.configJson === undefined
-							? undefined
-							: await readConfigJson(options.configJson),
-					),
+				perform(
+					"login",
+					async () =>
+						loginToTemplate(
+							args.name,
+							options.url,
+							options.configJson === undefined
+								? undefined
+								: await readConfigJson(options.configJson),
+						),
+					({ name, state }) =>
+						`${name}\t${state}\n查看登录页  boathook --template ${name} snapshot -i\n核对身份后保存  boathook template save ${name}`,
 				),
 		})
 		.command("status", {
-			description: "查看模板或临时登录任务",
+			description: "查看已保存版本和待保存的登录草稿",
 			args: nameArgs,
-			run: ({ args }) => perform("status", () => templateStatus(args.name)),
+			run: ({ args }) =>
+				perform(
+					"status",
+					() => templateStatus(args.name),
+					(entry) => templateLine(entry, entry.draft?.state),
+				),
 		})
 		.command("save", {
-			description: "从会话或 Chrome profile 副本保存模板",
+			description: "保存登录草稿，也可从指定会话或 Chrome profile 副本导入",
 			args: nameArgs,
 			options: z.object({
 				fromSession: profileNameSchema.optional().describe("要保存的会话"),
@@ -63,23 +88,38 @@ export function createTemplateProgram(json: boolean) {
 					.describe("包含 Default/ 的 Chrome 用户数据目录副本"),
 				url: z.string().url().optional().describe("模板的默认打开页面"),
 				configJson: configJsonOption.optional(),
-				replace,
+				replace: z.boolean().optional().describe("从指定来源覆盖已有模板"),
 			}),
 			run: ({ args, options }) =>
-				perform("save", async () => {
-					const { configJson, ...source } = options;
-					return saveTemplate(args.name, {
-						...source,
-						config:
-							configJson === undefined
-								? undefined
-								: await readConfigJson(configJson),
-					});
-				}),
+				perform(
+					"save",
+					async () => {
+						const { configJson, ...source } = options;
+						return saveTemplate(args.name, {
+							...source,
+							config:
+								configJson === undefined
+									? undefined
+									: await readConfigJson(configJson),
+						});
+					},
+					(result) =>
+						[
+							`${result.name}\t已保存 ${result.version}`,
+							...("warnings" in result ? result.warnings : []),
+						].join("\n"),
+				),
 		})
 		.command("ls", {
-			description: "列出已保存的登录模板",
-			run: () => perform("ls", listTemplates),
+			description: "列出登录模板和草稿",
+			run: () =>
+				perform(
+					"ls",
+					listTemplates,
+					(entries) =>
+						entries.map((entry) => templateLine(entry)).join("\n") ||
+						"暂无登录模板或草稿。",
+				),
 		})
 		.command("rename", {
 			description: "重命名已保存的登录模板",
@@ -105,7 +145,7 @@ export function createTemplateProgram(json: boolean) {
 				}),
 		})
 		.command("cancel", {
-			description: "停止临时登录会话",
+			description: "放弃本次登录草稿",
 			args: nameArgs,
 			run: ({ args }) =>
 				perform("cancel", () => cancelTemplateLogin(args.name)),

@@ -178,6 +178,7 @@ describe("parseArgs", () => {
 	test.each([
 		"--timeout",
 		"--session",
+		"--template",
 	])("rejects a missing value for %s", (flag) => {
 		expect(() => parseArgs([flag])).toThrow(
 			expect.objectContaining({ code: "INVALID_ARGUMENTS" }),
@@ -226,6 +227,28 @@ describe("parseArgs", () => {
 			session: "worker-1",
 			json: false,
 		});
+	});
+
+	test("keeps draft targeting separate from the template used for session creation", () => {
+		expect(
+			parseArgs(["--template=qa", "--tab=t2", "snapshot", "-i"]),
+		).toMatchObject({
+			template: "qa",
+			tab: "t2",
+			cmd: "snapshot",
+			args: ["-i"],
+		});
+		const start = parseArgs(["start", "qa", "--template", "qa"]);
+		expect(start.template).toBeUndefined();
+		expect(start.args).toEqual(["qa", "--template", "qa"]);
+	});
+
+	test("rejects selecting both a session and its namesake template", () => {
+		expect(() =>
+			parseArgs(["--session", "qa", "--template", "qa", "url"]),
+		).toThrow(
+			expect.objectContaining({ code: "INVALID_ARGUMENTS", exitCode: 2 }),
+		);
 	});
 
 	test("extracts --json before the command", () => {

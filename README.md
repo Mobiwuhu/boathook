@@ -53,7 +53,16 @@ Use `boathook upgrade --repo OWNER/REPO` to specify the source repository, or `b
 
 ## Templates and scripts
 
-Create a login session with `boathook --json template login work --url URL`, finish the sign-in flow in the returned `loginSession`, then use `boathook template save work --from-session LOGIN_SESSION`. An exported Chrome user data directory can also be imported with `boathook template save work --from ./chrome-user-data`. Pass `--url` when the imported template should open a particular page.
+Open a login draft by template name. Complete sign-in in the draft, then save it for new sessions.
+
+```bash
+boathook template login work --url https://staging.example.com/
+boathook --template work snapshot -i
+# After signing in and checking the account
+boathook template save work
+```
+
+To add a site later, run `boathook template login work --url https://support.example.com/` and save after sign-in. To resume an unfinished draft, run `boathook template login work`. The first URL stays the default entry.
 
 Use `boathook template rename OLD NEW` to rename an existing login template. [Template management](docs/authentication.md#rename-a-login-template)
 

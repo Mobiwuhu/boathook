@@ -5,10 +5,6 @@ import { basename, dirname, join } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { copyLoginProfile, copyProfile } from "../browser/profile.ts";
-import {
-	loginSchema as checkSchema,
-	type LoginCheck,
-} from "../config/session.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
@@ -21,184 +17,218 @@ import {
 	writeRecord,
 } from "./store.ts";
 
-const currentSchema = z.object({ version: z.uuid() });
-const templateSchema = currentSchema.extend({
+const templateSchema = z.object({
 	name: profileNameSchema,
+	version: z.uuid(),
 	url: z.string().optional(),
 	state: z.enum(["unchecked", "ready"]),
 	savedAt: z.string(),
 });
-const loginSchema = z.object({
+const draftSchema = z.object({
+	name: profileNameSchema,
 	loginSession: profileNameSchema,
 	url: z.string(),
-	check: checkSchema.optional(),
+});
+const currentSchema = z.object({
+	version: z.uuid().optional(),
+	draft: draftSchema.optional(),
 });
 type Template = z.infer<typeof templateSchema>;
 
-function templateDir(name: string): string {
+function templateDir(name: string) {
 	return join(stateRoot(), "templates", namedId(name));
 }
 
-function prepareTemplateLock(dir: string): string {
+function lockPath(dir: string, kind: "edit" | "profiles") {
 	const root = stateRoot();
 	const run = join(root, "run");
 	const locks = join(run, "templates");
-	for (const directory of [root, dirname(dir), run, locks])
-		ensurePrivateDirectory(directory);
-	return join(locks, `${basename(dir)}.lock`);
+	for (const path of [root, dirname(dir), run, locks])
+		ensurePrivateDirectory(path);
+	return join(locks, `${basename(dir)}.${kind}.lock`);
 }
 
-async function withTemplateLock<T>(
-	name: string,
-	run: (dir: string) => Promise<T>,
-): Promise<T> {
-	const dir = templateDir(name);
-	return withPathLock(prepareTemplateLock(dir), () => {
-		if (existsSync(dir)) ensurePrivateDirectory(dir);
-		return run(dir);
-	});
+function readCurrent(dir: string) {
+	return readJson(join(dir, "current.json"), currentSchema);
 }
 
-function versionDir(dir: string, version: string) {
-	return join(dir, "versions", version);
-}
-
-async function readCurrent(dir: string): Promise<Template | null> {
-	const current = await readJson(join(dir, "current.json"), currentSchema);
-	return current
-		? readJson(
-				join(versionDir(dir, current.version), "template.json"),
+async function readTemplate(dir: string) {
+	const current = await readCurrent(dir);
+	const saved = current?.version
+		? await readJson(
+				join(dir, "versions", current.version, "template.json"),
 				templateSchema,
 			)
 		: null;
+	const draft = current?.draft;
+	const name = draft?.name ?? saved?.name;
+	if (!name) return null;
+	return {
+		name,
+		saved,
+		draft: draft
+			? {
+					loginSession: draft.loginSession,
+					url: draft.url,
+					resume: `boathook template login ${name}`,
+				}
+			: null,
+	};
 }
 
-export function getTemplate(name: string): Promise<Template | null> {
-	return readCurrent(templateDir(name));
+export function getTemplate(name: string) {
+	return readTemplate(templateDir(name));
 }
 
-export async function listTemplates(): Promise<Template[]> {
+export async function listTemplates() {
 	const directories = await listDirectories(join(stateRoot(), "templates"));
-	const templates = await Promise.all(directories.map(readCurrent));
+	const templates = await Promise.all(directories.map(readTemplate));
 	return templates
 		.filter((template) => template !== null)
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function deriveTemplate(
+// Edits may launch or stop a session. Deriving only holds the profile-copy lock,
+// so a session can take a saved snapshot while a new login is in progress.
+export function editTemplate<T>(
 	name: string,
-	profilePath: string,
-): Promise<Template> {
-	return withTemplateLock(name, async (dir) => {
-		const template = await readCurrent(dir);
-		if (!template)
+	action: (
+		dir: string,
+		current: Awaited<ReturnType<typeof readTemplate>>,
+	) => Promise<T>,
+	waitMs?: number,
+) {
+	const dir = templateDir(name);
+	return withPathLock(
+		lockPath(dir, "edit"),
+		async () => {
+			if (existsSync(dir)) ensurePrivateDirectory(dir);
+			return action(dir, await readTemplate(dir));
+		},
+		waitMs,
+	);
+}
+
+export function deriveTemplate(name: string, profilePath: string) {
+	const dir = templateDir(name);
+	return withPathLock(lockPath(dir, "profiles"), async () => {
+		if (existsSync(dir)) ensurePrivateDirectory(dir);
+		const current = await readTemplate(dir);
+		if (!current?.saved) {
+			if (current?.draft)
+				throw new CommandError(
+					"TEMPLATE_NOT_SAVED",
+					`模板 ${name} 只有登录草稿。请先完成登录，然后执行 boathook template save ${name}。`,
+				);
 			throw new CommandError(
 				"TEMPLATE_NOT_FOUND",
 				"找不到模板，请先保存登录模板。",
 			);
+		}
 		await copyProfile(
-			join(versionDir(dir, template.version), "profile"),
+			join(dir, "versions", current.saved.version, "profile"),
 			profilePath,
 		);
-		return template;
+		return {
+			...current.saved,
+			pendingTemplateDraft: current.draft ? name : undefined,
+		};
 	});
 }
 
-export function saveProfileTemplate(
+export async function writeLoginDraft(
+	dir: string,
+	name: string,
+	version: string | undefined,
+	url: string,
+) {
+	const draft = {
+		name,
+		loginSession: `login-${name.slice(0, 20)}-${randomUUID()}`,
+		url,
+	};
+	ensurePrivateDirectory(dir);
+	await writeRecord(join(dir, "current.json"), { version, draft });
+	return draft;
+}
+
+export async function clearLoginDraft(
+	dir: string,
+	version: string | undefined,
+) {
+	const path = join(dir, "current.json");
+	if (version) await writeRecord(path, { version });
+	else await rm(path, { force: true });
+}
+
+export async function isPendingLoginSession(name: string) {
+	if (!name.startsWith("login-")) return false;
+	const dirs = await listDirectories(join(stateRoot(), "templates"));
+	const records = await Promise.all(dirs.map(readCurrent));
+	return records.some((record) => record?.draft?.loginSession === name);
+}
+
+export function loginNotFound(name: string) {
+	return new CommandError(
+		"LOGIN_NOT_FOUND",
+		`模板 ${name} 没有登录草稿。请先执行 boathook template login ${name}。`,
+	);
+}
+
+export async function requireTemplateLoginSession(name: string) {
+	const current = await readCurrent(templateDir(name));
+	if (!current?.draft) throw loginNotFound(name);
+	return current.draft.loginSession;
+}
+
+export async function saveProfileTemplate(
+	dir: string,
 	name: string,
 	source: string | { directory: string },
 	url: string | undefined,
-	replace: boolean,
 	verify?: (profile: string) => Promise<void>,
 ): Promise<Template> {
-	return withTemplateLock(name, async (dir) => {
-		if (!replace && (await readCurrent(dir))) {
-			throw new CommandError(
-				"TEMPLATE_EXISTS",
-				"模板已存在。续登时请显式传入 --replace。",
-			);
-		}
-		const version = randomUUID();
-		const directory = ensurePrivateDirectory(versionDir(dir, version));
-		const record: Template = {
-			name,
-			version,
-			url,
-			state: verify ? "ready" : "unchecked",
-			savedAt: new Date().toISOString(),
-		};
-		try {
-			const snapshot = join(directory, "profile");
-			if (typeof source === "string") await copyProfile(source, snapshot);
-			else await copyLoginProfile(source.directory, snapshot);
-			await verify?.(snapshot);
-			await writeRecord(join(directory, "template.json"), record);
-			await writeRecord(join(dir, "current.json"), { version });
-		} catch (error) {
-			await rm(directory, { recursive: true, force: true });
-			throw error;
-		}
-		return record;
-	});
+	const version = randomUUID();
+	const directory = ensurePrivateDirectory(join(dir, "versions", version));
+	const record: Template = {
+		name,
+		version,
+		url,
+		state: verify ? "ready" : "unchecked",
+		savedAt: new Date().toISOString(),
+	};
+	try {
+		const snapshot = join(directory, "profile");
+		if (typeof source === "string") await copyProfile(source, snapshot);
+		else await copyLoginProfile(source.directory, snapshot);
+		await verify?.(snapshot);
+		await writeRecord(join(directory, "template.json"), record);
+		await writeRecord(join(dir, "current.json"), { version });
+	} catch (error) {
+		await rm(directory, { recursive: true, force: true });
+		throw error;
+	}
+	return record;
 }
 
-function readLogin(dir: string) {
-	return readJson(join(dir, "login.json"), loginSchema);
+export function draftInProgress(name: string) {
+	return new CommandError(
+		"LOGIN_IN_PROGRESS",
+		`模板 ${name} 有登录草稿。请先执行 boathook template save ${name} 或 boathook template cancel ${name}。`,
+	);
 }
 
-export function getLogin(name: string) {
-	return readLogin(templateDir(name));
-}
-
-export async function isPendingLoginSession(name: string): Promise<boolean> {
-	if (!name.startsWith("login-")) return false;
-	const dirs = await listDirectories(join(stateRoot(), "templates"));
-	const logins = await Promise.all(dirs.map(readLogin));
-	return logins.some((login) => login?.loginSession === name);
-}
-
-export function beginLogin(
-	name: string,
-	url: string,
-	replace: boolean,
-	check?: LoginCheck,
-) {
-	return withTemplateLock(name, async (dir) => {
-		if ((await readCurrent(dir)) && !replace) {
-			throw new CommandError(
-				"TEMPLATE_EXISTS",
-				"模板已存在。续登时请显式传入 --replace。",
-			);
-		}
-		const previous = await readLogin(dir);
-		if (previous) {
-			if (previous.url !== url)
-				throw new CommandError(
-					"LOGIN_IN_PROGRESS",
-					"已有登录任务，请先取消再更改入口。",
-				);
-			return { ...previous, created: false };
-		}
-		const login = {
-			loginSession: `login-${name.slice(0, 40)}-${randomUUID().slice(0, 8)}`,
-			url,
-			check,
-		};
-		ensurePrivateDirectory(dir);
-		await writeRecord(join(dir, "login.json"), login);
-		return { ...login, created: true };
-	});
-}
-
-export function removeTemplate(name: string): Promise<void> {
-	return withTemplateLock(name, async (dir) => {
-		if (!(await readCurrent(dir)))
+export function removeTemplate(name: string) {
+	return editTemplate(name, async (dir, current) => {
+		if (current?.draft) throw draftInProgress(name);
+		if (!current?.saved)
 			throw new CommandError(
 				"TEMPLATE_NOT_FOUND",
 				"找不到要删除的模板，请先查看 template ls。",
 			);
-		await rm(join(dir, "current.json"));
-		await rm(join(dir, "versions"), { recursive: true, force: true });
+		await withPathLock(lockPath(dir, "profiles"), () =>
+			rm(dir, { recursive: true }),
+		);
 	});
 }
 
@@ -209,46 +239,37 @@ export function renameTemplate(
 	const dir = templateDir(name);
 	const target = templateDir(newName);
 	return withOrderedLocks(
-		prepareTemplateLock(dir),
-		prepareTemplateLock(target),
+		lockPath(dir, "edit"),
+		lockPath(target, "edit"),
 		async () => {
-			const current = await readCurrent(dir);
-			if (!current || current.name !== name) {
+			const current = await readTemplate(dir);
+			if (current?.draft) throw draftInProgress(name);
+			if (!current?.saved || current.name !== name)
 				throw new CommandError(
 					"TEMPLATE_NOT_FOUND",
 					"找不到要改名的模板，请先查看 template ls。",
 				);
-			}
-			if (name === newName) return current;
+			if (name === newName) return current.saved;
 			ensurePrivateDirectory(dir);
-			if (await readLogin(dir)) {
-				throw new CommandError(
-					"LOGIN_IN_PROGRESS",
-					"模板有进行中的登录任务，请先保存或取消登录。",
-				);
-			}
 			const conflict = new CommandError(
 				"TEMPLATE_EXISTS",
 				`模板名 ${newName} 已被占用，请使用其他名字。`,
 			);
 			if (dir === target) throw conflict;
-			const next = { ...current, name: newName };
-			await renameRecordDirectory(
-				dir,
-				target,
-				join(versionDir(target, next.version), "template.json"),
-				next,
-				conflict,
+			const next = { ...current.saved, name: newName };
+			await withOrderedLocks(
+				lockPath(dir, "profiles"),
+				lockPath(target, "profiles"),
+				() =>
+					renameRecordDirectory(
+						dir,
+						target,
+						join(target, "versions", next.version, "template.json"),
+						next,
+						conflict,
+					),
 			);
 			return next;
 		},
 	);
-}
-
-export function forgetLogin(name: string, loginSession: string): Promise<void> {
-	return withTemplateLock(name, async (dir) => {
-		if ((await readLogin(dir))?.loginSession === loginSession) {
-			await rm(join(dir, "login.json"), { force: true });
-		}
-	});
 }

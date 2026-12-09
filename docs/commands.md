@@ -60,6 +60,7 @@ boathook help healthcheck
 Use `--json` or `--format json` before the command for a JSON receipt. Successful replies contain `ok: true` and `data`. Failures include `error.code` and `error.message` and return a nonzero exit code.
 
 - Use `--session NAME` or the `BOATHOOK_SESSION` environment variable to select a session.
+- Use `--template NAME` before a page command to operate the active login draft, including when a test session has the same name.
 - Use `--tab ID` to select a tab.
 - Use `--timeout MS` to set the deadline for a browser command.
 

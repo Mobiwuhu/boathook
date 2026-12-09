@@ -83,17 +83,18 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 				"暂无会话。",
 		});
 	}
-	async function report<T extends { name: string; state: string }>(
-		command: string,
-		name: string | undefined,
-		action: () => Promise<T>,
-	) {
+	async function report<
+		T extends { name: string; state: string; pendingTemplateDraft?: string },
+	>(command: string, name: string | undefined, action: () => Promise<T>) {
 		try {
 			const data = await action();
+			let text = `${data.name}\t${data.state}`;
+			if (data.pendingTemplateDraft)
+				text += `\n已使用模板 ${data.pendingTemplateDraft} 的已保存版本。继续待保存的登录草稿请执行 boathook template login ${data.pendingTemplateDraft}。`;
 			writeResult(command, data, {
 				json,
 				session: data.name,
-				text: `${data.name}\t${data.state}`,
+				text,
 			});
 		} catch (error) {
 			writeError(command, error, json, name);

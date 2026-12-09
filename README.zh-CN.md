@@ -53,7 +53,16 @@ Linux x86-64 发行包会记录来源 GitHub 仓库。升级命令检查最新�
 
 ## 登录模板与脚本
 
-用 `boathook --json template login work --url URL` 创建登录会话，在回执中的 `loginSession` 完成登录，再用 `boathook template save work --from-session LOGIN_SESSION` 保存模板。已有导出的 Chrome 用户数据目录时，可以用 `boathook template save work --from ./chrome-user-data` 导入。加上 `--url` 可以指定从该模板启动会话时打开的页面。
+按模板名打开登录草稿，确认账号后保存。新会话就能复用这次登录。
+
+```bash
+boathook template login work --url https://staging.example.com/
+boathook --template work snapshot -i
+# 完成登录并核对账号后保存
+boathook template save work
+```
+
+以后要补登其他站点，运行 `boathook template login work --url https://support.example.com/`，登录后再保存。中途离开时，用 `boathook template login work` 就能继续上次的草稿。模板默认入口仍是首次指定的网址。
 
 用 `boathook template rename OLD NEW` 为已保存的登录模板改名。[模板管理](docs/authentication.md#rename-a-login-template)
 
