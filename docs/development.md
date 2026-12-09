@@ -48,7 +48,7 @@ Set `BOATHOOK_RELEASE_REPO=OWNER/REPO` when building a distribution outside GitH
 
 The archive includes the project license and Bun license in `licenses/`. The release build uses the compiler's module list to collect notices for bundled dependencies and writes their versions, licenses, and MPL source links in `licenses/THIRD-PARTY.md`. Bundled plugin packages carry their notices alongside their compiled entry points.
 
-With two release archives on Linux, run `bun run test:upgrade OLD.tar.gz NEW.tar.gz`. The smoke test checks availability, rejects a damaged archive with the previous installation still active, switches the CLI and Chrome, then reopens a saved browser profile.
+With two release archives on Linux, run `bun run test:upgrade OLD.tar.gz NEW.tar.gz`. The smoke test checks release availability, a damaged archive, an upgrade without shutdown confirmation, and a confirmed upgrade that closes the old daemon. It then reopens the session with its saved profile.
 
 ## Browser checks in GitHub Actions
 

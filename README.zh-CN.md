@@ -47,7 +47,11 @@ boathook upgrade --check
 boathook upgrade
 ```
 
-Linux x86-64 发行包会记录来源 GitHub 仓库。升级命令检查最新稳定版本并校验下载的发行包。安装脚本检查 Chrome 后，将命令入口切换到新版本。在 Mac 上重新执行一键安装命令即可安装最新稳定版。重启会话即可用新版本和原来保存的浏览器资料继续工作。
+在 Linux x86-64 上，`upgrade` 从发行包记录的 GitHub 仓库检查最新稳定版。在 macOS 上，下载安装脚本后，在终端运行 `bash install.sh --latest`。
+
+安装器先校验新版并检查 Chrome，再列出当前状态目录中仍在运行的会话。确认后，安装器用旧版 CLI 正常停止这些会话，全部退出后切换入口。任一会话关闭失败时，入口仍指向旧版。用 `boathook start NAME` 可以重开已停止的会话，沿用原浏览器资料和标签页地址。
+
+无人值守时，给 `boathook upgrade` 或安装脚本传入 `--yes`，明确授权停止会话。
 
 用 `boathook upgrade --repo OWNER/REPO` 指定发行仓库，或者用 `boathook upgrade --archive ./boathook-linux-x64-0.2.0.tar.gz` 从本地发行包升级。用 `boathook --json upgrade --check` 查询已安装版本和可用版本。
 

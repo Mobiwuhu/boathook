@@ -1,0 +1,148 @@
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+type RunningSession = { name: string; state: "running"; pid: number };
+type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
+
+const [previous, mode] = process.argv.slice(2);
+const env: NodeJS.ProcessEnv = { ...process.env, BOATHOOK_SESSION: "" };
+delete env.BUN_BE_BUN;
+
+function isSession(value: unknown): value is Session {
+	if (!value || typeof value !== "object") return false;
+	const { name, state, pid } = value as Record<string, unknown>;
+	return (
+		typeof name === "string" &&
+		/^[a-z0-9][a-z0-9_.-]*$/i.test(name) &&
+		(state === "stopped" ||
+			state === "unknown" ||
+			(state === "running" &&
+				typeof pid === "number" &&
+				Number.isSafeInteger(pid) &&
+				pid > 0))
+	);
+}
+
+async function previousCommand(...args: string[]): Promise<unknown> {
+	if (!previous) throw new Error("找不到升级前的 boathook 命令入口。");
+	const child = Bun.spawn([previous, "--json", ...args], {
+		env,
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	const [code, output, errors] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	let result: {
+		ok?: boolean;
+		data?: unknown;
+		error?: { message?: string };
+	} | null;
+	try {
+		result = JSON.parse(output);
+	} catch {
+		throw new Error(errors.trim() || "无法读取旧版 boathook 的命令回执。");
+	}
+	if (code !== 0 || result?.ok !== true)
+		throw new Error(
+			result?.error?.message ??
+				(errors.trim() || "旧版 boathook 命令执行失败。"),
+		);
+	return result.data;
+}
+
+async function runningSessions(): Promise<RunningSession[]> {
+	const sessions = await previousCommand("ls");
+	if (!Array.isArray(sessions) || !sessions.every(isSession))
+		throw new Error("旧版 boathook 返回了无效的会话列表。");
+	const unknown = sessions.filter(({ state }) => state === "unknown");
+	if (unknown.length)
+		throw new Error(
+			"无法确认会话状态：" +
+				unknown.map(({ name }) => name).join("、") +
+				"。请确认这些会话已停止后重试。",
+		);
+	return sessions.filter(
+		(session): session is RunningSession => session.state === "running",
+	);
+}
+
+async function confirm(names: string): Promise<boolean> {
+	writeFileSync(
+		"/dev/tty",
+		`将关闭正在运行的会话：${names}。浏览器资料和标签页会保存。\n关闭这些会话并继续升级？[y/N] `,
+	);
+	const lines = createInterface({ input: process.stdin });
+	try {
+		for await (const line of lines) return /^y(es)?$/i.test(line.trim());
+		return false;
+	} finally {
+		lines.close();
+	}
+}
+
+async function stopForUpgrade() {
+	const running = await runningSessions();
+	if (!running.length) return;
+	const names = running.map(({ name }) => name).join("、");
+	if (mode === "--check-stopped")
+		throw new Error(`会话仍在运行，已保留旧版：${names}。请重新执行升级。`);
+	if (mode !== "--yes") {
+		if (!process.stdin.isTTY)
+			throw new Error(
+				"升级需要关闭会话：" +
+					names +
+					"。请传入 --yes 确认，或先停止这些会话。",
+			);
+		if (!(await confirm(names)))
+			throw new Error("已取消升级，继续使用当前版本。");
+	}
+
+	const approved = new Map(running.map(({ name, pid }) => [name, pid]));
+	const current = await runningSessions();
+	if (current.some(({ name, pid }) => approved.get(name) !== pid))
+		throw new Error("运行中的会话已变化，请重新执行升级。");
+	const stopped: string[] = [];
+	for (const { name, pid } of current) {
+		try {
+			const session = await previousCommand("status", name);
+			if (
+				!isSession(session) ||
+				session.name !== name ||
+				session.state === "unknown"
+			)
+				throw new Error("无法确认当前会话状态。");
+			if (session.state === "running") {
+				if (session.pid !== pid)
+					throw new Error(`会话 ${name} 已重开，请重新确认升级。`);
+				await previousCommand("stop", name);
+			}
+			stopped.push(name);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			const pending = current
+				.filter(({ name }) => !stopped.includes(name))
+				.map(({ name }) => name);
+			throw new Error(
+				"无法停止会话 " +
+					name +
+					"，已保留旧版。" +
+					message +
+					"\n已停止：" +
+					(stopped.join("、") || "无") +
+					"\n尚未确认停止：" +
+					pending.join("、"),
+			);
+		}
+	}
+}
+
+try {
+	await stopForUpgrade();
+} catch (error) {
+	console.error(error instanceof Error ? error.message : String(error));
+	process.exitCode = 1;
+}
