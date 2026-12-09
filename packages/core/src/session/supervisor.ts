@@ -53,12 +53,12 @@ import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 const daemonPrepareTimeoutMs = 30_000;
 const browserStartTimeoutMs = 45_000;
 const startupCleanupTimeoutMs = 5_000;
-const startLockWaitMs =
+export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
 
 export type StartOptions = Partial<
 	Omit<SessionRecord, "name" | "templateVersion" | "config">
-> & { pluginIds?: string[]; config?: ConfigInput };
+> & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
 
 async function withSessionLock<T>(
 	paths: SessionPaths,
@@ -109,8 +109,12 @@ async function inspect(
 	} as const;
 }
 
-async function inspectStarted(paths: SessionPaths, record: SessionRecord) {
-	if (record.template && record.config?.login)
+async function inspectStarted(
+	paths: SessionPaths,
+	record: SessionRecord,
+	editingTemplate?: boolean,
+) {
+	if (!editingTemplate && record.template && record.config.login)
 		await requireLogin(record.name, record.config.login);
 	return inspect(paths, record);
 }
@@ -378,11 +382,16 @@ export async function startSession(
 					`会话 ${name} 已在运行，请用 restart 修改启动设置。`,
 				);
 			}
-			return inspectStarted(paths, await requireSession(paths, name));
+			return inspectStarted(
+				paths,
+				await requireSession(paths, name),
+				options.editingTemplate,
+			);
 		}
 		if (!restart) await waitForBrowserShutdown(paths);
 		prepareSessionDirectories(paths);
 		const newProfile = !previous && !existsSync(paths.profilePath);
+		let pendingTemplateDraft: string | undefined;
 		if (!previous && options.template) {
 			const template = await deriveTemplate(
 				options.template,
@@ -391,6 +400,7 @@ export async function startSession(
 			record.template = template.name;
 			record.templateVersion = template.version;
 			record.url ??= template.url;
+			pendingTemplateDraft = template.pendingTemplateDraft;
 		}
 		const useEntry =
 			options.url !== undefined ||
@@ -418,7 +428,10 @@ export async function startSession(
 				throw error;
 			}
 		}
-		return inspectStarted(paths, record);
+		return {
+			...(await inspectStarted(paths, record, options.editingTemplate)),
+			pendingTemplateDraft,
+		};
 	}
 }
 
@@ -548,12 +561,7 @@ export function renameSession(name: string, newName: string) {
 			const record = await requireStoppedSession(paths, name);
 			if (name === newName) return inspect(paths, record);
 			ensurePrivateDirectory(paths.dir);
-			if (await isPendingLoginSession(name)) {
-				throw new CommandError(
-					"LOGIN_IN_PROGRESS",
-					"此会话用于登录，请先用 template save 保存模板。",
-				);
-			}
+			await requireOrdinarySession(name);
 			const conflict = new CommandError(
 				"SESSION_EXISTS",
 				`会话名 ${newName} 已被占用，请使用其他名字。`,
@@ -576,14 +584,33 @@ export function renameSession(name: string, newName: string) {
 }
 
 export async function removeSession(name: string): Promise<void> {
-	await updateStoppedSession(name, (paths) =>
-		rm(paths.dir, { recursive: true }),
-	);
+	await updateStoppedSession(name, async (paths) => {
+		await requireOrdinarySession(name);
+		await rm(paths.dir, { recursive: true });
+	});
 	await collectUnusedPluginPackages();
+}
+
+export async function discardLoginSession(name: string) {
+	const paths = sessionPaths(name);
+	await withSessionLock(paths, async () => {
+		await stopRunning(paths, name);
+		await rm(paths.dir, { recursive: true, force: true });
+	});
+	await collectUnusedPluginPackages();
+}
+
+async function requireOrdinarySession(name: string) {
+	if (await isPendingLoginSession(name))
+		throw new CommandError(
+			"LOGIN_IN_PROGRESS",
+			"此会话有登录草稿，请先用 template save 保存或 template cancel 放弃。",
+		);
 }
 
 export function reseedSession(name: string, templateName: string) {
 	return updateStoppedSession(name, async (paths, previous) => {
+		await requireOrdinarySession(name);
 		const stage = await mkdtemp(join(paths.dir, ".reseed-"));
 		const nextProfile = join(stage, "next-profile");
 		const undo: (() => Promise<void>)[] = [];

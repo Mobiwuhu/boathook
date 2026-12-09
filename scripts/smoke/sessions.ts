@@ -81,6 +81,24 @@ const fixture = Bun.serve({
 			await Bun.sleep(17_000);
 		}
 		const headers = { "Content-Type": "text/html;charset=utf-8" };
+		if (pathname === "/test-login")
+			return new Response(null, {
+				status: 303,
+				headers: {
+					Location: "/account",
+					"Set-Cookie": "test_login=yes; HttpOnly; Max-Age=3600; Path=/",
+				},
+			});
+		if (pathname === "/account") {
+			const signedIn = request.headers
+				.get("cookie")
+				?.split("; ")
+				.includes("test_login=yes");
+			return new Response(
+				`<title>${signedIn ? "Signed in" : "Guest"}</title>`,
+				{ headers },
+			);
+		}
 		if (pathname === "/signin") return new Response(signInHtml, { headers });
 		if (pathname === "/signed-in" && request.method === "POST") {
 			const form = await request.formData();
@@ -282,11 +300,11 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.deepEqual((await readdir(scratch)).sort(), ["run"]);
 }
 
-async function clickCheck(session: string): Promise<void> {
-	const snapshot = await run("--session", session, "snapshot", "-i");
+async function clickCheck(name: string, selector = "--session"): Promise<void> {
+	const snapshot = await run(selector, name, "snapshot", "-i");
 	const ref = snapshot.match(/(@e\d+) \[button\] "Run check"/)?.[1];
 	assert.ok(ref, snapshot);
-	await run("--session", session, "click", ref);
+	await run(selector, name, "click", ref);
 }
 
 async function checkSessions(url: string) {
@@ -1113,26 +1131,19 @@ async function checkTemplate(url: string) {
 	).data;
 	assert.equal(login.state, "in_progress");
 	sessions.add(login.loginSession);
-	await clickCheck(login.loginSession);
+	await clickCheck("saved", "--template");
 	await run(
-		"--session",
-		login.loginSession,
+		"--template",
+		"saved",
 		"eval",
 		'document.cookie = "boathook_import=fixture; Max-Age=3600; Path=/"',
 	);
 	const saved = JSON.parse(
-		await run(
-			"--json",
-			"template",
-			"save",
-			"saved",
-			"--from-session",
-			login.loginSession,
-		),
+		await run("--json", "template", "save", "saved"),
 	).data;
 	assert.equal(saved.state, "unchecked");
 	const listed = JSON.parse(await run("--json", "template", "ls")).data;
-	assert.equal(listed[0].version, saved.version);
+	assert.deepEqual(listed, [{ name: "saved", saved, draft: null }]);
 	sessions.add("derived");
 	const failed = await command([
 		"--json",
@@ -1175,14 +1186,107 @@ async function checkTemplate(url: string) {
 		await run("--session", "derived", "url"),
 		new URL("/chosen", url).href,
 	);
-	await checkRenames(url, login.loginSession, saved.version);
+	await checkRenames(url, saved.version);
 }
 
-async function checkRenames(
-	url: string,
-	loginSession: string,
-	oldVersion: string,
-) {
+async function checkMultiSiteDraft(url: string) {
+	const first = new URL("/account", url);
+	const second = new URL(first);
+	second.hostname = "localhost";
+	assert.notEqual(first.hostname, second.hostname);
+	const name = "multi-site";
+	const draft = ["--template", name];
+	const ordinary = ["--session", name];
+	const login = ["template", "login", name];
+	const save = ["template", "save", name];
+	const status = ["template", "status", name];
+	const data = async (...args: string[]) =>
+		JSON.parse(await run("--json", ...args)).data;
+
+	const created = await data(...login, "--url", first.href);
+	sessions.add(created.loginSession);
+	const pending = await data(...status);
+	assert.equal(pending.saved, null);
+	assert.equal(pending.draft.loginSession, created.loginSession);
+	assert(
+		(await data("template", "ls")).some(
+			(entry: { name: string }) => entry.name === name,
+		),
+	);
+	const early = await command(["--json", "start", name, "--template", name]);
+	assert.equal(JSON.parse(early.out).error.code, "TEMPLATE_NOT_SAVED");
+	await run(...draft, "goto", new URL("/test-login", first).href);
+	assert.equal(await run(...draft, "title"), "Signed in");
+	const original = await data(...save);
+	assert.equal(original.url, first.href);
+
+	const next = await data(...login, "--url", second.href);
+	sessions.add(next.loginSession);
+	assert.equal(await run(...draft, "title"), "Guest");
+	await run(...draft, "goto", new URL("/test-login", second).href);
+	await run(...draft, "tab", "new", first.href);
+	assert.equal(await run(...draft, "title"), "Signed in");
+	await run("stop", next.loginSession);
+	const resumed = await data(...login);
+	assert.equal(resumed.loginSession, next.loginSession);
+	assert.equal(await run(...draft, "url"), first.href);
+	assert.equal((await data(...draft, "tab", "list")).length, 2);
+	await data(...login, "--url", second.href);
+	assert.equal((await data(...draft, "tab", "list")).length, 2);
+
+	sessions.add(name);
+	const before = await data("start", name, "--template", name);
+	assert.equal(before.templateVersion, original.version);
+	assert.equal(before.pendingTemplateDraft, name);
+	await run(...ordinary, "goto", second.href);
+	assert.equal(await run(...ordinary, "title"), "Guest");
+	assert.equal(await run(...draft, "title"), "Signed in");
+	const blocked = await command([
+		"--json",
+		...save,
+		"--from-session",
+		name,
+		"--replace",
+	]);
+	assert.equal(JSON.parse(blocked.out).error.code, "LOGIN_IN_PROGRESS");
+	const withDraft = await data(...status);
+	assert.deepEqual(withDraft.saved, original);
+	assert.equal(withDraft.draft.loginSession, next.loginSession);
+
+	await run(...draft, "goto", second.href);
+	assert.equal(await run(...draft, "title"), "Signed in");
+	const rejected = await command([
+		"--json",
+		...save,
+		"--config-json",
+		loginConfig("unseen"),
+	]);
+	assert.equal(JSON.parse(rejected.out).error.code, "NEEDS_LOGIN");
+	const afterRejection = await data(...status);
+	assert.equal(afterRejection.saved.version, original.version);
+	assert.equal(afterRejection.draft.loginSession, next.loginSession);
+	await data(...login);
+	const updated = await data(...save);
+	assert.equal(updated.url, first.href);
+	assert.notEqual(updated.version, original.version);
+	assert.equal((await data(...status)).draft, null);
+	const fresh = "multi-site-new";
+	sessions.add(fresh);
+	await run("start", fresh, "--template", name);
+	assert.equal(await run("--session", fresh, "url"), first.href);
+	assert.equal(await run("--session", fresh, "title"), "Signed in");
+	await run("--session", fresh, "tab", "new", second.href);
+	assert.equal(await run("--session", fresh, "title"), "Signed in");
+	await run(...ordinary, "reload");
+	assert.equal(await run(...ordinary, "title"), "Guest");
+	await run("stop", fresh);
+	await run("stop", name);
+	console.log(
+		"PASS: two sites keep independent sign-ins across draft resume, save, and session reuse",
+	);
+}
+
+async function checkRenames(url: string, oldVersion: string) {
 	const from = "derived";
 	const to = "renamed-session".padEnd(64, "s");
 	sessions.add(to);
@@ -1200,13 +1304,7 @@ async function checkRenames(
 	assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
 	assert.equal(await run(...scoped, "url"), tabUrl);
 	const stopped = JSON.parse(await run("--json", "stop", from)).data;
-	const conflict = await command([
-		"--json",
-		"session",
-		"rename",
-		from,
-		loginSession,
-	]);
+	const conflict = await command(["--json", "session", "rename", from, "qb"]);
 	assert.equal(JSON.parse(conflict.out).error.code, "SESSION_EXISTS");
 	const renameArgs = ["--json", "session", "rename", from, to];
 	const results = await Promise.all([command(renameArgs), command(renameArgs)]);
@@ -1251,20 +1349,12 @@ async function checkRenames(
 			"saved",
 			"--replace",
 			"--from-session",
-			loginSession,
+			to,
 		),
 	).data;
 	assert.notEqual(current.version, oldVersion);
 	const pending = JSON.parse(
-		await run(
-			"--json",
-			"template",
-			"login",
-			"saved",
-			"--replace",
-			"--url",
-			url,
-		),
+		await run("--json", "template", "login", "saved", "--url", url),
 	).data;
 	sessions.add(pending.loginSession);
 	const beforeCancel = await command([
@@ -1291,7 +1381,7 @@ async function checkRenames(
 	assert.deepEqual(template, { ...current, name: renamedTemplate });
 	assert.equal((await command(["template", "status", "saved"])).code, 2);
 	assert.deepEqual(JSON.parse(await run("--json", "template", "ls")).data, [
-		template,
+		{ name: renamedTemplate, saved: template, draft: null },
 	]);
 	const versions = await readdir(
 		join(state, "templates", storageId(renamedTemplate), "versions"),
@@ -1344,7 +1434,7 @@ async function checkVerifiedTemplate(url: string) {
 		join(scratch, "login-check.ts"),
 		`
 		export default async ({ page, input }) => ({
-			state: await page.evaluate(() => localStorage.clicked) === input.expected ? "ready" : "needs_user_auth"
+			state: await page.evaluate(() => localStorage.clicked) === input.expected && (!input.entry || page.url() === input.entry) ? "ready" : "needs_user_auth"
 		});`,
 	);
 	const task = JSON.parse(
@@ -1361,23 +1451,28 @@ async function checkVerifiedTemplate(url: string) {
 	).data;
 	sessions.add(task.loginSession);
 	assert.equal(task.state, "needs_user_auth");
-	const save = [
-		"--json",
-		"template",
-		"save",
-		"verified",
-		"--from-session",
-		task.loginSession,
-	];
+	const save = ["--json", "template", "save", "verified"];
 	const pending = await command(save);
 	assert.equal(JSON.parse(pending.out).error.code, "NEEDS_LOGIN");
-	await clickCheck(task.loginSession);
+	await run("template", "login", "verified");
+	await clickCheck("verified", "--template");
 	assert.equal(
-		JSON.parse(await run("--json", "template", "status", "verified")).data
+		JSON.parse(await run("--json", "template", "status", "verified")).data.draft
 			.state,
 		"ready",
 	);
-	assert.equal(JSON.parse(await run(...save)).data.state, "ready");
+	const other = new URL(url);
+	other.hostname = "localhost";
+	await run("--template", "verified", "tab", "new", other.href);
+	const entry = new URL("/verified-home", url).href;
+	const config = JSON.stringify({
+		login: { check: "./login-check.ts", input: { expected: "yes", entry } },
+	});
+	const verified = JSON.parse(
+		await run(...save, "--url", entry, "--config-json", config),
+	).data;
+	assert.equal(verified.state, "ready");
+	assert.equal(verified.url, entry);
 	sessions.add("verified-derived");
 	await run(
 		"start",
@@ -1409,9 +1504,9 @@ async function checkImportedTemplate(url: string) {
 			"profile",
 		);
 	}
-	const { data: saved } = JSON.parse(
+	const { saved } = JSON.parse(
 		await run("--json", "template", "status", renamedTemplate),
-	);
+	).data;
 	const seed = profilePath(renamedTemplate, saved.version);
 	const directory = "chrome profile copy";
 	const source = join(scratch, directory);
@@ -1460,7 +1555,8 @@ async function checkImportedTemplate(url: string) {
 	]);
 	assert.equal(JSON.parse(conflict.out).error.code, "TEMPLATE_EXISTS");
 	assert.deepEqual(
-		JSON.parse(await run("--json", "template", "status", renamedTemplate)).data,
+		JSON.parse(await run("--json", "template", "status", renamedTemplate)).data
+			.saved,
 		saved,
 	);
 	const snapshot = profilePath("imported", imported.version);
@@ -1496,7 +1592,7 @@ async function checkImportedTemplate(url: string) {
 	const { data: current } = JSON.parse(
 		await run("--json", "template", "status", "imported"),
 	);
-	assert.equal(current.version, imported.version);
+	assert.equal(current.saved.version, imported.version);
 
 	const { data: noUrl } = JSON.parse(
 		await run("--json", "template", "save", "no-url", "--from", directory),
@@ -2291,6 +2387,7 @@ try {
 	await checkTemplate(fixture.url.href);
 	await checkVerifiedTemplate(fixture.url.href);
 	await checkImportedTemplate(fixture.url.href);
+	await checkMultiSiteDraft(fixture.url.href);
 	await checkPlugin(fixture.url.href);
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);

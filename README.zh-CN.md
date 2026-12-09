@@ -47,13 +47,26 @@ boathook upgrade --check
 boathook upgrade
 ```
 
-Linux x86-64 发行包会记录来源 GitHub 仓库。升级命令检查最新稳定版本并校验下载的发行包。安装脚本检查 Chrome 后，将命令入口切换到新版本。在 Mac 上重新执行一键安装命令即可安装最新稳定版。重启会话即可用新版本和原来保存的浏览器资料继续工作。
+在 Linux x86-64 上，`upgrade` 从发行包记录的 GitHub 仓库检查最新稳定版。在 macOS 上，下载安装脚本后，在终端运行 `bash install.sh --latest`。
+
+安装器先校验新版并检查 Chrome，再列出当前状态目录中仍在运行的会话。确认后，安装器用旧版 CLI 正常停止这些会话，全部退出后切换入口。任一会话关闭失败时，入口仍指向旧版。用 `boathook start NAME` 可以重开已停止的会话，沿用原浏览器资料和标签页地址。
+
+无人值守时，给 `boathook upgrade` 或安装脚本传入 `--yes`，明确授权停止会话。
 
 用 `boathook upgrade --repo OWNER/REPO` 指定发行仓库，或者用 `boathook upgrade --archive ./boathook-linux-x64-0.2.0.tar.gz` 从本地发行包升级。用 `boathook --json upgrade --check` 查询已安装版本和可用版本。
 
 ## 登录模板与脚本
 
-用 `boathook --json template login work --url URL` 创建登录会话，在回执中的 `loginSession` 完成登录，再用 `boathook template save work --from-session LOGIN_SESSION` 保存模板。已有导出的 Chrome 用户数据目录时，可以用 `boathook template save work --from ./chrome-user-data` 导入。加上 `--url` 可以指定从该模板启动会话时打开的页面。
+按模板名打开登录草稿，确认账号后保存。新会话就能复用这次登录。
+
+```bash
+boathook template login work --url https://staging.example.com/
+boathook --template work snapshot -i
+# 完成登录并核对账号后保存
+boathook template save work
+```
+
+以后要补登其他站点，运行 `boathook template login work --url https://support.example.com/`，登录后再保存。中途离开时，用 `boathook template login work` 就能继续上次的草稿。模板默认入口仍是首次指定的网址。
 
 用 `boathook template rename OLD NEW` 为已保存的登录模板改名。[模板管理](docs/authentication.md#rename-a-login-template)
 

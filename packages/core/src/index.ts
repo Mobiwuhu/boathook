@@ -47,4 +47,5 @@ export {
 	listTemplates,
 	removeTemplate,
 	renameTemplate,
+	requireTemplateLoginSession,
 } from "./session/templates.ts";

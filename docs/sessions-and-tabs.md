@@ -33,7 +33,7 @@ To create a session with a saved sign-in, run `boathook start worker-1 --templat
 
 With `--json`, built-in display text appears in `data.text`. A page titled `42` produces `{"text":"42"}` as the data for `title` and for that entry in a batch. Structured outputs such as snapshots and script return values keep their JSON types.
 
-After upgrading, restart running sessions so their daemons use the installed CLI's result format. If the CLI reports that the previous socket is still in use, run `stop NAME` using the executable that started the session, then `start NAME` using the new one. Reload the script from `boathook completions SHELL` to use nested shell completions.
+When an upgrade needs to stop running sessions, it asks for confirmation before stopping them. After upgrading, use `boathook start NAME` to reopen a saved session. If the upgrade reports a socket owned by another release, use the executable that started that session to stop it, then retry the upgrade. Reload the script from `boathook completions SHELL` to use nested shell completions.
 
 ## Rename a session
 

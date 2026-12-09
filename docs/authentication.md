@@ -4,7 +4,21 @@ A named session keeps its Chrome profile. Sign in once, stop the session, and re
 
 ## Sign in and save a template
 
-Run `boathook template login staging --url URL`. The command returns a temporary session name. Use `boathook --session NAME snapshot -i` and the page commands to complete sign-in in that session. Save the profile with `boathook template save staging --from-session NAME`. You can then run `boathook start qa-a --template staging` and `boathook start qa-b --template staging` to use it in separate sessions. [Command guide](commands.md)
+Open the first site in a named draft. Use the usual page commands with `--template` to sign in and check the account. If you need a second site, open a tab in the same draft. Save once after both sign-ins.
+
+```bash
+boathook template login staging --url https://staging.example.com/
+boathook --template staging snapshot -i
+boathook --template staging tab new https://support.example.com/
+boathook template save staging
+boathook start qa-a --template staging
+```
+
+To add a site on another day, run `boathook template login staging --url URL`. The draft starts with the latest saved profile and opens the requested site. To change the template's default entry, pass `--url URL` to `template save`.
+
+If you close your terminal before saving, run `boathook template login staging` on the same machine under the same user to resume. Use `template ls` to find drafts, `template status staging` to see the saved version and pending draft, or `template cancel staging` to discard the draft. Test sessions can use the last saved version while you finish signing in. A new template becomes available after its first save.
+
+To save an ordinary session as a template, run `boathook template save staging --from-session qa-a`. To import an exported Chrome user data directory, use `boathook template save staging --from ./chrome-user-data`. When replacing an existing template from either source, finish or cancel its draft first and pass `--replace`.
 
 ## Rename a login template
 

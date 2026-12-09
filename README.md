@@ -47,13 +47,26 @@ boathook upgrade --check
 boathook upgrade
 ```
 
-On Linux x86-64, the installed release records its GitHub repository. The command checks the latest stable release, verifies the downloaded archive, and switches the command to the new release after the installer checks Chrome. On macOS, run the one-command installer again to install the latest stable release. Restart a session to use the new release with its saved profile.
+On Linux x86-64, `upgrade` checks the latest stable release from the recorded GitHub repository. On macOS, download the installer and run `bash install.sh --latest` from a terminal.
+
+The installer verifies the release and checks Chrome before asking to stop running sessions in the installation's state directory. After you confirm, it stops each session with the previous CLI, then switches the command to the new release. If a session fails to stop, the command still points to the previous release. Run `boathook start NAME` to reopen a stopped session with its saved profile and tab URLs.
+
+For an unattended upgrade, pass `--yes` to `boathook upgrade` or to the installer to authorize stopping sessions.
 
 Use `boathook upgrade --repo OWNER/REPO` to specify the source repository, or `boathook upgrade --archive ./boathook-linux-x64-0.2.0.tar.gz` to upgrade from a local release. Run `boathook --json upgrade --check` to report the installed and available versions without installing.
 
 ## Templates and scripts
 
-Create a login session with `boathook --json template login work --url URL`, finish the sign-in flow in the returned `loginSession`, then use `boathook template save work --from-session LOGIN_SESSION`. An exported Chrome user data directory can also be imported with `boathook template save work --from ./chrome-user-data`. Pass `--url` when the imported template should open a particular page.
+Open a login draft by template name. Complete sign-in in the draft, then save it for new sessions.
+
+```bash
+boathook template login work --url https://staging.example.com/
+boathook --template work snapshot -i
+# After signing in and checking the account
+boathook template save work
+```
+
+To add a site later, run `boathook template login work --url https://support.example.com/` and save after sign-in. To resume an unfinished draft, run `boathook template login work`. The first URL stays the default entry.
 
 Use `boathook template rename OLD NEW` to rename an existing login template. [Template management](docs/authentication.md#rename-a-login-template)
 

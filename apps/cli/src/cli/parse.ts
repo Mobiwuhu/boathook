@@ -4,7 +4,7 @@ import { globalOptionSpecs, globalOptions } from "./options.ts";
 
 export type CommandTarget = Pick<
 	z.infer<typeof globalOptions>,
-	"session" | "tab" | "snapshotId" | "timeout"
+	"session" | "template" | "tab" | "snapshotId" | "timeout"
 >;
 export type ParsedArgs = CommandTarget & {
 	cmd: string;
@@ -53,6 +53,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		const end = globalArgsEnd(argv);
 		const { parsed } = Parser.parseGlobals(argv.slice(0, end), globalOptions);
 		const { json, format, ...target } = parsed;
+		if (target.session && target.template)
+			throw new Error("请选择 --session NAME 或 --template NAME 中的一个。");
 		const [cmd = "help", ...args] = argv.slice(end);
 		const options = {
 			...target,

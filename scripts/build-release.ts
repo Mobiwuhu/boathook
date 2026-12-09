@@ -52,6 +52,10 @@ const chrome = {
 	directory: chromeDirectory,
 };
 const executables = ["bin/boathook", "install.sh"];
+const installerScripts = [
+	"scripts/install-entry.sh",
+	"scripts/install-upgrade.ts",
+];
 type PackagedPlugin = { id: string; version: string; file: string };
 
 async function run(args: string[], cwd = repo): Promise<void> {
@@ -226,9 +230,8 @@ try {
 	await Promise.all([
 		copyFile(binary, join(directory, "bin/boathook")),
 		copyFile(join(repo, "install.sh"), join(directory, "install.sh")),
-		copyFile(
-			join(repo, "scripts/install-entry.sh"),
-			join(directory, "scripts/install-entry.sh"),
+		...installerScripts.map((path) =>
+			copyFile(join(repo, path), join(directory, path)),
 		),
 		copyFile(join(repo, "LICENSE"), join(licenses, "MIT.txt")),
 	]);
@@ -242,7 +245,7 @@ try {
 	for (const file of executables) await chmod(join(directory, file), 0o755);
 	const coreFiles = [
 		...executables,
-		"scripts/install-entry.sh",
+		...installerScripts,
 		...["MIT.txt", "Bun.txt", ...licenseFiles].map((path) =>
 			join("licenses", path),
 		),

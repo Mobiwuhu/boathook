@@ -1,3 +1,4 @@
+import { requireTemplateLoginSession } from "@boathook/core";
 import { Completions } from "incur";
 import {
 	type CommandDescription,
@@ -73,10 +74,13 @@ export async function completeFromShell(argv: string[]): Promise<boolean> {
 		return true;
 	}
 	const path = previous.slice(end);
-	const session =
-		path[0] === "plugin"
-			? (target.session ?? process.env.BOATHOOK_SESSION)
-			: undefined;
+	let session: string | undefined;
+	if (path[0] === "plugin")
+		session = target.template
+			? await requireTemplateLoginSession(target.template).catch(
+					() => undefined,
+				)
+			: (target.session ?? process.env.BOATHOOK_SESSION);
 	const commands = await describeCommands({
 		session,
 		timeout: 150,

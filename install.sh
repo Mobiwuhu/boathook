@@ -29,7 +29,7 @@ esac
 install_latest_release() (
   fail() { printf '%s\n' "$1" >&2; exit 1; }
 
-  [[ $# -eq 0 ]] || fail '用法为 bash install.sh --latest。'
+  [[ $# -eq 0 || ( $# -eq 1 && $1 == --yes ) ]] || fail '用法为 bash install.sh --latest [--yes]。'
   for tool in curl tar "${checksum_command[0]}"; do
     command -v "$tool" >/dev/null || fail "请安装 $tool 后重试。"
   done
@@ -52,7 +52,7 @@ install_latest_release() (
     fail '发行包的 SHA-256 校验失败，请重新下载。'
   fi
   tar -xzf "$download_dir/$archive" -C "$download_dir"
-  "${installer_command[@]}" "$download_dir/boathook-$platform/install.sh"
+  "${installer_command[@]}" "$download_dir/boathook-$platform/install.sh" "$@"
 )
 
 if [[ ${1-} == --latest ]]; then
@@ -65,12 +65,16 @@ package_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$package_dir/scripts/install-entry.sh"
 
 case "${1-}" in
-  ""|--dry-run) [[ $# -le 1 ]] || fail '用法为 bash install.sh [--dry-run]。' ;;
-  *) fail '用法为 bash install.sh [--dry-run]。' ;;
+  ""|--dry-run|--yes) [[ $# -le 1 ]] || fail '用法为 bash install.sh [--dry-run|--yes]。' ;;
+  *) fail '用法为 bash install.sh [--dry-run|--yes]。' ;;
 esac
 cd -- "$package_dir"
 [[ -f manifest.json && -x bin/boathook ]] || fail '请先解压完整的 boathook 发行包。'
 run_bun() { BUN_BE_BUN=1 ./bin/boathook "$@"; }
+verify_release_chrome() {
+  [[ -x "$1/chrome/chrome" ]] || fail "发行版 Chrome 不可执行，请检查 $1/chrome/chrome。"
+  env -u BOATHOOK_CHROME_EXECUTABLE -u BUN_BE_BUN "$1/bin/boathook" --json doctor
+}
 tools=(curl unzip "${checksum_command[0]}" "${lock_command[0]}")
 if [[ $platform == linux-x64 ]]; then tools+=(ldd); fi
 for tool in "${tools[@]}"; do
@@ -114,6 +118,7 @@ check_command_entry
 if [[ -d $release ]]; then
   cmp -s core-checksums.txt "$release/core-checksums.txt" || fail "已有不同内容的同版本核心 $release，请使用独立安装目录。"
   (cd -- "$release" && "${checksum_command[@]}" --check --quiet core-checksums.txt) || fail '已有发行版本校验失败，请检查对应的安装目录。'
+  verify_release_chrome "$release"
 else
   stage=$(mktemp -d "$store/releases/.install-$version.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
@@ -141,9 +146,22 @@ MAC_CHROME_LAUNCHER
     chmod 755 "$stage/chrome/chrome"
   fi
   cp -R -- bin licenses scripts install.sh core-checksums.txt manifest.json "$stage/"
-  env -u BOATHOOK_CHROME_EXECUTABLE -u BUN_BE_BUN "$stage/bin/boathook" --json doctor
+  verify_release_chrome "$stage"
   run_bun -e 'import { renameSync } from "node:fs"; renameSync(process.argv[1], process.argv[2]);' "$stage" "$release"
   trap - EXIT
+fi
+previous=""
+if [[ -L $entry ]]; then
+  current=$(readlink -- "$entry")
+  if [[ "$current" != "$release/bin/boathook" ]]; then
+    previous=$current
+    upgrade_mode=${1-}
+    if [[ ! -x $previous ]]; then
+      previous="$release/bin/boathook"
+      upgrade_mode=--check-stopped
+    fi
+    BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.ts "$previous" "$upgrade_mode"
+  fi
 fi
 BOATHOOK_STATE_DIR="$store" run_bun -e '
   const { plugins } = await Bun.file("manifest.json").json();
@@ -164,5 +182,8 @@ BOATHOOK_STATE_DIR="$store" run_bun -e '
     if (await child.exited !== 0) throw new Error("插件安装失败，请检查发行包后重新执行安装脚本。");
   }
 ' "$release/bin/boathook"
+if [[ -n $previous ]]; then
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.ts "$previous" --check-stopped
+fi
 link_command_entry "$release/bin/boathook"
 printf '安装完成。运行 %s --version 检查命令入口。\n' "$entry"
