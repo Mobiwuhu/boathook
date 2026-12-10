@@ -9,7 +9,6 @@ import {
 } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
-import { parseRequest } from "../packages/core/src/ipc/protocol.ts";
 import {
 	createSessionPlugins,
 	type SessionPluginHost,
@@ -543,32 +542,5 @@ describe("session plugin host", () => {
 			["goto", response, true],
 			"cleanup",
 		]);
-	});
-});
-
-// ── parseRequest with plugin commands ───────────────────────────────
-
-describe("parseRequest with extraCommands", () => {
-	test("accepts a plugin command when passed as extraCommands", () => {
-		const extra = new Set(["my-plugin-cmd"]);
-		const result = parseRequest(
-			'{"cmd":"my-plugin-cmd","args":["foo"]}',
-			extra,
-		);
-		expect(result.cmd as string).toBe("my-plugin-cmd");
-		expect(result.args).toEqual(["foo"]);
-	});
-
-	test("rejects unknown command when not in extraCommands", () => {
-		expect(() => parseRequest('{"cmd":"nonexistent","args":[]}')).toThrow(
-			"Unknown command: nonexistent",
-		);
-	});
-
-	test("still accepts built-in commands without extraCommands", () => {
-		const result = parseRequest(
-			'{"cmd":"goto","args":["https://example.com"]}',
-		);
-		expect(result.cmd).toBe("goto");
 	});
 });

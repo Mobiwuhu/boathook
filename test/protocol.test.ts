@@ -90,10 +90,10 @@ describe("parseRequest", () => {
 		expect(result).toEqual(req("snapshot", [], { json: true }));
 	});
 
-	test("rejects retired control commands", () => {
-		for (const cmd of ["session", "quit", "ping"])
-			expect(() => parseRequest(JSON.stringify({ cmd, args: [] }))).toThrow(
-				`Unknown command: ${cmd}`,
+	test("parses command names without depending on the runtime registry", () => {
+		for (const cmd of ["dance", "example:collect", "quit"])
+			expect(parseRequest(JSON.stringify({ cmd, args: [] }))).toEqual(
+				req(cmd, []),
 			);
 	});
 
@@ -140,9 +140,9 @@ describe("parseRequest", () => {
 		);
 	});
 
-	test("throws on unknown command", () => {
-		expect(() => parseRequest('{"cmd":"dance","args":[]}')).toThrow(
-			"Unknown command: dance",
+	test("throws when args contain non-string values", () => {
+		expect(() => parseRequest('{"cmd":"goto","args":[42]}')).toThrow(
+			"Command args must be strings",
 		);
 	});
 });

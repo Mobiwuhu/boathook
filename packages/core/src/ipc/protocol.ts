@@ -1,5 +1,4 @@
 import { isAbsolute } from "node:path";
-import { BUILTIN_COMMANDS } from "../commands/catalog.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
@@ -60,10 +59,7 @@ function queueTimeoutField(obj: Record<string, unknown>) {
 		: {};
 }
 
-function parseCommandRequest(
-	obj: Record<string, unknown>,
-	extraCommands?: ReadonlySet<string>,
-): Request {
+function parseCommandRequest(obj: Record<string, unknown>): Request {
 	if (typeof obj.cmd !== "string") {
 		throw new Error("Missing cmd field");
 	}
@@ -74,20 +70,10 @@ function parseCommandRequest(
 	if (!obj.args.every((arg) => typeof arg === "string"))
 		throw new Error("Command args must be strings");
 
-	const cmd = obj.cmd;
-	if (
-		cmd !== shutdownCommand &&
-		cmd !== instanceCommand &&
-		!BUILTIN_COMMANDS.has(cmd) &&
-		!extraCommands?.has(cmd)
-	) {
-		throw new Error(`Unknown command: ${cmd}`);
-	}
-
 	const common = parseCommonFields(obj);
 
 	return {
-		cmd,
+		cmd: obj.cmd,
 		args: obj.args as string[],
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
@@ -100,10 +86,7 @@ function parseCommandRequest(
 	};
 }
 
-export function parseRequest(
-	raw: string,
-	extraCommands?: ReadonlySet<string>,
-): Request {
+export function parseRequest(raw: string): Request {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
@@ -115,7 +98,7 @@ export function parseRequest(
 		throw new Error("Missing cmd field");
 	}
 
-	return parseCommandRequest(parsed as Record<string, unknown>, extraCommands);
+	return parseCommandRequest(parsed as Record<string, unknown>);
 }
 
 export function serialiseResponse(response: Response): string {

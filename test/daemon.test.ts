@@ -273,11 +273,39 @@ describe("daemon server", () => {
 		const { shutdown } = await startServer(mockDeps(page), config, shutdownFn);
 
 		try {
-			const response = await sendCommand(config.socketPath, "dance");
-			expect(response).toEqual({
-				ok: false,
-				error: "Unknown command: dance",
-			});
+			for (const cmd of ["dance", "quit", "disabled:check", "toString"]) {
+				const response = await sendCommand(config.socketPath, cmd);
+				expect(response).toEqual({
+					ok: false,
+					error: `Unknown command: ${cmd}`,
+				});
+			}
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("authenticates requests before checking the command name", async () => {
+		const config = testPaths();
+		const { shutdown } = await startServer(
+			mockDeps(mockPage(), { token: "session-token" }),
+			config,
+			async () => {},
+		);
+		try {
+			for (const cmd of ["title", "dance", shutdownCommand]) {
+				expect(await sendCommand(config.socketPath, cmd)).toEqual({
+					ok: false,
+					error: "Authentication failed: invalid or missing token.",
+				});
+			}
+			expect(
+				await sendRawRequest(config.socketPath, {
+					cmd: "title",
+					args: [],
+					token: "session-token",
+				}),
+			).toEqual({ ok: true, data: "Mock Title" });
 		} finally {
 			await shutdown();
 		}

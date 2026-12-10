@@ -250,10 +250,7 @@ export async function createSessionPlugins(
 			}
 		},
 	});
-	const commandNames: ReadonlySet<string> = new Set(commands.keys());
-
 	return {
-		commandNames,
 		command: (name: string) => commands.get(name),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,

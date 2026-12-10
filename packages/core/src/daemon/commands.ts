@@ -280,10 +280,14 @@ export function createSessionCommands(
 		}
 		const prepared = definition?.prepare(request.cmd, request.args);
 		if (prepared && !prepared.ok) return prepared;
-
-		const pluginCommand = plugins?.command(request.cmd);
+		const pluginCommand = definition
+			? undefined
+			: plugins?.command(request.cmd);
 		if (pluginCommand?.scope === "session")
 			return pluginCommand.run(invocation);
+		const runPage = prepared?.run ?? pluginCommand?.run;
+		if (!runPage)
+			return { ok: false, error: `Unknown command: ${request.cmd}` };
 		const target = managedTabs.resolve(request);
 		if (!target.ok) return target;
 		const activeTabState = target.tab;
@@ -291,18 +295,12 @@ export function createSessionCommands(
 		await managedTabs.ready(page);
 
 		const pageInvocation = { ...invocation, page, activeTabState, identity };
-		const runPage = async (): Promise<Response> => {
-			if (prepared) return prepared.run(pageInvocation);
-			if (pluginCommand) return pluginCommand.run(pageInvocation);
-			return {
-				ok: false,
-				error: `Command '${request.cmd}' is not yet implemented.`,
-			};
-		};
 		const hookResponse = await plugins?.beforeCommand(pageInvocation);
 		if (hookResponse) return hookResponse;
 		try {
-			const response = await withRefState(identity?.refs, runPage);
+			const response = await withRefState(identity?.refs, () =>
+				runPage(pageInvocation),
+			);
 			await plugins?.afterCommand(pageInvocation, response);
 			return response;
 		} finally {

@@ -257,11 +257,7 @@ export async function startServer(
 			return;
 		}
 		try {
-			const request = readSocketRequest(
-				line,
-				options?.plugins?.commandNames,
-				token,
-			);
+			const request = readSocketRequest(line, token);
 			// A busy command queue must not hide the identity of a live instance.
 			if (request.cmd === instanceCommand) {
 				connection.end(
