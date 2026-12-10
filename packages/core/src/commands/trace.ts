@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import type { CommandAttachment } from "@boathook/plugin-sdk";
 import type { BrowserContext } from "playwright";
 import {
 	applyArtifactRetention,
@@ -187,6 +188,7 @@ export async function handleTrace(
 			};
 		}
 
+		const attachments: CommandAttachment[] = [];
 		try {
 			await context.tracing.stop({ path: savePath });
 			traceState.recording = false;
@@ -203,11 +205,17 @@ export async function handleTrace(
 				};
 			}
 
+			attachments.push({
+				name: "Trace",
+				path: resolve(savePath),
+				contentType: "application/zip",
+			});
 			applyArtifactRetention(tracesDir, TRACE_ARTIFACT_KIND, deps?.retention);
 
 			return {
 				ok: true,
 				data: `Trace saved to ${savePath} (${elapsed}s recording)\nView with: boathook --session NAME trace view ${savePath}`,
+				attachments,
 			};
 		} catch (err) {
 			// tracing.stop failed — the browser may still be recording,
@@ -216,6 +224,7 @@ export async function handleTrace(
 			return {
 				ok: false,
 				error: `Failed to stop trace: ${message}`,
+				...(attachments.length && { attachments }),
 			};
 		}
 	}

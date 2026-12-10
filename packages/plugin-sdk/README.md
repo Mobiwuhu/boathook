@@ -12,7 +12,7 @@ Add the SDK to your plugin project.
 bun add @boathook/plugin-sdk
 ```
 
-Save this plugin as `page-info.ts` in your project. The `title` command reads the active tab's title.
+Save this plugin as `page-info.ts` in your project. The `capture` command saves a screenshot and returns the active tab's title.
 
 ```ts
 import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
@@ -22,21 +22,26 @@ export default definePlugin({
   version: "0.1.0",
   commands: [
     defineCommand({
-      name: "title",
-      summary: "Read the active tab title",
+      name: "capture",
+      summary: "Capture the active tab",
       scope: "page",
-      run: async ({ page }) => ({ title: await page.title() }),
+      async run({ page, attach }) {
+        const path = "page-info.png";
+        await page.screenshot({ path });
+        attach({ name: "Page screenshot", path, contentType: "image/png" });
+        return { title: await page.title() };
+      },
     }),
   ],
 });
 ```
 
-With the boathook CLI on your PATH, run these commands from the project directory. The JSON receipt contains the page title in `data.title`.
+With the boathook CLI on your PATH, run these commands from the project directory. The JSON receipt contains the page title in `data.title` and the screenshot in `attachments`.
 
 ```bash
 boathook start page-info-demo --url https://example.com \
   --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
-boathook --json --session page-info-demo plugin page-info title
+boathook --json --session page-info-demo plugin page-info capture
 ```
 
 ## Plugin API
@@ -44,6 +49,8 @@ boathook --json --session page-info-demo plugin page-info title
 - Default-export `definePlugin()` with a unique `name` and package `version`. The helper supplies the plugin API version.
 - Use `defineCommand()` to declare a command, its argument and option schemas, and its handler. boathook uses the same declarations for CLI help and validation.
 - Use `callerPath()` for file arguments and options that handlers should receive as absolute paths relative to the invoking CLI's working directory. Mark list items with `z.array(callerPath())`.
+- Call `attach()` after writing a file. Receipts include registered attachments when the handler returns or throws. Keep the file available for consumers of the receipt and report.
+- Update custom Flow reporters to read each step's `result.attachments` in place of `result.screenshotPath`.
 - Use `prepareContext` for session-wide setup or `preparePage` to prepare each managed tab before navigation.
 - Use the command context's `signal` to cancel work and finish cleanup when a command times out or the session shuts down.
 - Throw a `CommandError` to give callers a stable error code and a readable message.

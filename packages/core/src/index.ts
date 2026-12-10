@@ -9,7 +9,11 @@ export {
 	parseConfigJson,
 } from "./config/session.ts";
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
-export { type CommandSuccess, commandText } from "./ipc/result.ts";
+export {
+	type CommandSuccess,
+	commandText,
+	type Response,
+} from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
 export { preparePluginInvocation } from "./plugins/invocation.ts";

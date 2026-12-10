@@ -104,6 +104,8 @@ To run a file directly, use `flow ./check.json`. For a plugin step, add `{ "cmd"
 
 Use `flow init smoke` to scaffold a file and `flow list` to find saved flows. In CI, redirect `--reporter junit` to an XML file. A failed step produces a report and a nonzero exit code. See `boathook help flow` for all options.
 
+Use `--json` to read an `attachments` array in command receipts, including failures that already produced evidence. Screenshots, traces and plugin evidence use entries with `name`, `path` and `contentType`. Flow JSON includes the attachments for each step. JUnit includes file references in the step's `<system-out>`.
+
 ## Session configuration and plugins
 
 Install optional plugins with `boathook plugin install SPEC`, then select them for a session with `--plugin ID` or startup JSON. Use `plugin enable` or `plugin disable` with `--session NAME` to change which plugins load. Plugin configuration commands apply and save their changes to a running session. [Example plugin](examples/plugin-example.ts)

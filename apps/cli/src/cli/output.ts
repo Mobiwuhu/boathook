@@ -1,30 +1,61 @@
-import { type CommandSuccess, commandText } from "@boathook/core";
-import { isCommandError } from "@boathook/plugin-sdk";
+import {
+	type CommandSuccess,
+	commandText,
+	type Response,
+} from "@boathook/core";
+import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 
-export function commandData(result: CommandSuccess): unknown {
+function commandData(result: CommandSuccess): unknown {
 	return result.format === "json" ? result.data : { text: result.data };
 }
 
 type OutputTarget = { json?: boolean; session?: string };
 
-export function writeCommandResult(
+type OutputDetails = Pick<Response, "attachments"> & { text?: string };
+
+export function writeCommandResponse(
 	command: string,
-	result: CommandSuccess,
+	response: Response,
 	target: OutputTarget,
+	failureCode = "COMMAND_FAILED",
 ): void {
-	writeResult(command, commandData(result), {
-		...target,
-		...(!target.json && { text: commandText(result) }),
+	if (response.ok) {
+		writeResult(command, commandData(response), {
+			...target,
+			attachments: response.attachments,
+			...(!target.json && { text: commandText(response) }),
+		});
+		return;
+	}
+	const error = new CommandError(
+		response.code ?? failureCode,
+		response.error,
+		response.exitCode ?? 1,
+	);
+	if (response.report && !target.json) {
+		process.exitCode = error.exitCode;
+		process.stdout.write(`${commandText(response.report)}\n`);
+		return;
+	}
+	writeError(command, error, target.json, target.session, {
+		data: response.report && commandData(response.report),
+		attachments: response.attachments,
 	});
 }
 
 export function writeResult(
 	command: string,
 	data: unknown,
-	options: OutputTarget & { text?: string },
+	options: OutputTarget & OutputDetails,
 ): void {
 	const output = options.json
-		? JSON.stringify({ ok: true, command, session: options.session, data })
+		? JSON.stringify({
+				ok: true,
+				command,
+				session: options.session,
+				data,
+				attachments: options.attachments,
+			})
 		: (options.text ?? JSON.stringify(data));
 	process.stdout.write(`${output}\n`);
 }
@@ -34,7 +65,7 @@ export function writeError(
 	error: unknown,
 	json?: boolean,
 	session?: string,
-	options?: { data?: unknown; fieldErrors?: unknown; text?: string },
+	options?: OutputDetails & { data?: unknown; fieldErrors?: unknown },
 ): void {
 	const code = isCommandError(error) ? error.code : "COMMAND_FAILED";
 	const message = error instanceof Error ? error.message : String(error);
@@ -46,6 +77,7 @@ export function writeError(
 				command,
 				session,
 				data: options?.data,
+				attachments: options?.attachments,
 				error: { code, message, fieldErrors: options?.fieldErrors },
 			})}\n`,
 		);

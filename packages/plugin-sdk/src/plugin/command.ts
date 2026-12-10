@@ -1,7 +1,9 @@
+import { resolve } from "node:path";
 import { Parser, z } from "incur";
 import { CommandError, isCommandError } from "./errors.ts";
 import {
 	type BoathookPlugin,
+	type CommandAttachment,
 	type CommandContext,
 	type ConfigCommandResult,
 	type JsonSuccess,
@@ -68,16 +70,21 @@ export function definePlugin<Schema extends OptionsSchema = undefined>(
 	return { ...definition, apiVersion: PLUGIN_API_VERSION } as BoathookPlugin;
 }
 
+type RunInput<Input> = {
+	input: Input;
+	attach: (attachment: CommandAttachment) => void;
+};
+
 type RunAction<Input, Options> =
 	| {
 			scope: "page";
-			run: (context: CommandContext<Options> & { input: Input }) => unknown;
+			run: (context: CommandContext<Options> & RunInput<Input>) => unknown;
 			configure?: never;
 	  }
 	| {
 			scope: "session";
 			run: (
-				context: SessionCommandContext<Options> & { input: Input },
+				context: SessionCommandContext<Options> & RunInput<Input>,
 			) => unknown;
 			configure?: never;
 	  };
@@ -149,17 +156,25 @@ ${usage ?? name}`,
 	}
 	function wrap<Context extends SessionCommandContext<Options>>(
 		run: (
-			context: Context & { input: Parser.parse.ReturnType<Args, Flags> },
+			context: Context & RunInput<Parser.parse.ReturnType<Args, Flags>>,
 		) => unknown,
 	) {
 		return async (context: Context) => {
+			const attachments: CommandAttachment[] = [];
+			function attach({ name, path, contentType }: CommandAttachment) {
+				attachments.push({ name, path: resolve(path), contentType });
+			}
+			let response: Response;
 			try {
-				return pluginResponse(
-					await run({ ...context, input: parse(context.args) }),
+				response = pluginResponse(
+					await run({ ...context, input: parse(context.args), attach }),
 				);
 			} catch (error) {
-				return pluginError(error);
+				response = pluginError(error);
 			}
+			return attachments.length
+				? { ...response, attachments: [...attachments] }
+				: response;
 		};
 	}
 	const metadata = {

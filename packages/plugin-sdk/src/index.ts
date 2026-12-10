@@ -15,6 +15,7 @@ export {
 export { CommandError, isCommandError } from "./plugin/errors.ts";
 export type {
 	BoathookPlugin,
+	CommandAttachment,
 	CommandContext,
 	CommandFailure,
 	CommandScope,

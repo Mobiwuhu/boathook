@@ -65,10 +65,18 @@ test("interpolates arguments once and executes only the selected branches", asyn
 });
 
 test("a failed action stops by default and keeps all earlier responses", async () => {
+	const attachments = [
+		{
+			name: "Assertion evidence",
+			path: "/evidence.png",
+			contentType: "image/png",
+		},
+	];
 	const failure: Response = {
 		ok: false,
 		error: "Assertion failed",
 		code: "ASSERTION_FAILED",
+		attachments,
 	};
 	const runtime = {
 		page: async () => {
@@ -83,8 +91,9 @@ test("a failed action stops by default and keeps all earlier responses", async (
 	expect(stopped.completed).toBe(false);
 	expect(stopped.results.map(({ response }) => response)).toEqual([
 		{ ok: true, data: "title" },
-		failure,
+		{ ok: false, error: "Assertion failed", code: "ASSERTION_FAILED" },
 	]);
+	expect(stopped.results[1]?.attachments).toEqual(attachments);
 	const continued = await runFlow(flow, {}, runtime, { continueOnError: true });
 	expect(continued.completed).toBe(true);
 	expect(continued.results.map(({ passed }) => passed)).toEqual([
@@ -118,8 +127,16 @@ test("an uncertain outcome stops subsequent commands even with continue-on-error
 
 test("cancellation prevents the next step while retaining finished output", async () => {
 	const abort = new AbortController();
+	const attachments = [
+		{ name: "Fixture image", path: "/fixture.png", contentType: "image/png" },
+	];
 	const result = await runFlow(
-		{ steps: [{ cmd: "screenshot" }, { cmd: "title" }] },
+		{
+			steps: [
+				{ cmd: "plugin", args: ["fixture", "capture"] },
+				{ cmd: "title" },
+			],
+		},
 		{},
 		{
 			page: async () => {
@@ -128,12 +145,12 @@ test("cancellation prevents the next step while retaining finished output", asyn
 			signal: abort.signal,
 			execute: async () => {
 				abort.abort();
-				return { ok: true, data: "/fixture.png" };
+				return { ok: true, data: "Captured fixture", attachments };
 			},
 		},
 	);
 	expect(result.results).toHaveLength(1);
-	expect(result.screenshots).toEqual(["/fixture.png"]);
+	expect(result.results[0]?.attachments).toEqual(attachments);
 	expect(result.completed).toBe(false);
 });
 

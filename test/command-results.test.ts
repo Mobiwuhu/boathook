@@ -84,7 +84,18 @@ test("plugin responses keep text and structured values distinct through hooks an
 	await withSession(
 		async (socketPath, dir) => {
 			const text = { ok: true, data: "42" };
-			const value = { ok: true, format: "json", data: "42" };
+			const value = {
+				ok: true,
+				format: "json",
+				data: "42",
+				attachments: [
+					{
+						name: "Fixture",
+						path: join(dir, "value.txt"),
+						contentType: "text/plain",
+					},
+				],
+			};
 			expect(
 				await sendSocketRequest(socketPath, { cmd: "fixture:text", args: [] }),
 			).toEqual(text);
@@ -110,7 +121,14 @@ test("plugin responses keep text and structured values distinct through hooks an
 						{ name: "text", scope: "page", summary: "Return literal text",
 							async handler() { return { ok: true, data: "42" }; },
 						},
-						defineCommand({ name: "value", scope: "page", summary: "Return a JSON string value", run: () => "42" }),
+						defineCommand({ name: "value", scope: "page", summary: "Return a JSON string value",
+							async run({ attach }) {
+								const path = ${JSON.stringify(join(dir, "value.txt"))};
+								await Bun.write(path, "42");
+								attach({ name: "Fixture", path, contentType: "text/plain" });
+								return "42";
+							},
+						}),
 					],
 				};
 			`,

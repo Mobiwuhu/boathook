@@ -104,6 +104,8 @@ boathook --session qa flow check \
 
 用 `flow init smoke` 创建流程文件，用 `flow list` 查看已保存的流程。CI 可以把 `--reporter junit` 的输出重定向到 XML 文件。步骤失败时仍会生成报告，并返回非零退出码。完整选项见 `boathook help flow`。
 
+用 `--json` 查看命令回执里的 `attachments`。截图、trace 和插件证据均包含 `name`、`path` 和 `contentType`。命令失败时，已生成的附件也随回执返回。Flow JSON 按步骤记录附件，JUnit 在每个步骤的 `<system-out>` 中记录文件引用。
+
 ## 会话配置与插件
 
 用 `boathook plugin install SPEC` 安装可选插件，再用 `--plugin ID` 或启动 JSON 为会话选择插件。运行 `--session NAME plugin enable` 或 `plugin disable` 可以切换该会话加载的插件。插件配置命令会应用并保存运行中会话的选项。[插件示例](examples/plugin-example.ts)

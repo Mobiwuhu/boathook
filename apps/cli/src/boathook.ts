@@ -1,6 +1,5 @@
 import {
 	BUILTIN_COMMANDS,
-	commandText,
 	prepareCommandArgs,
 	requireTemplateLoginSession,
 	sessionRequest,
@@ -9,12 +8,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { completeFromShell, generateCompletions } from "./cli/completions.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
-import {
-	commandData,
-	writeCommandResult,
-	writeError,
-	writeResult,
-} from "./cli/output.ts";
+import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { createProgram } from "./cli/program.ts";
@@ -178,23 +172,7 @@ async function run(argv: string[]): Promise<void> {
 			...(timeout !== undefined && { timeout }),
 			json,
 		});
-		if (!response.ok) {
-			const error = new CommandError(
-				response.code ?? "COMMAND_FAILED",
-				response.error,
-				response.exitCode ?? 1,
-			);
-			if (response.report && !json) {
-				process.exitCode = error.exitCode;
-				process.stdout.write(`${commandText(response.report)}\n`);
-			} else {
-				writeError(cmd, error, json, session, {
-					data: response.report && commandData(response.report),
-				});
-			}
-			return;
-		}
-		writeCommandResult(cmd, response, { json, session });
+		writeCommandResponse(cmd, response, { json, session });
 	} catch (error) {
 		writeError(
 			command,

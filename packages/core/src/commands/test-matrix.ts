@@ -26,7 +26,6 @@ type TestMatrixOptions = {
 type RoleResult = {
 	role: string;
 	results: StepResult[];
-	screenshots: string[];
 	error?: string;
 };
 
@@ -193,22 +192,17 @@ export async function handleTestMatrix(
 					return {
 						role,
 						results: [],
-						screenshots: [],
 						error: `Login failed for role '${role}': ${loginResult.error}`,
 					};
 				}
 
 				const runtime = await createRuntime(isolatedContext, rolePage);
-				const { results, screenshots, completed } = await runFlow(
-					flow,
-					vars,
-					runtime,
-					{ continueOnError: true },
-				);
+				const { results, completed } = await runFlow(flow, vars, runtime, {
+					continueOnError: true,
+				});
 				return {
 					role,
 					results,
-					screenshots,
 					...(!completed &&
 						!results.some(({ passed }) => !passed) && {
 							error: "Flow stopped before completion.",
@@ -219,7 +213,6 @@ export async function handleTestMatrix(
 				return {
 					role,
 					results: [],
-					screenshots: [],
 					error: message,
 				};
 			} finally {

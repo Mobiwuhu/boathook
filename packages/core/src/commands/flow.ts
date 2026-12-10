@@ -237,12 +237,11 @@ export async function handleFlow(
 	if (dryRun) return { ok: true, data: dryRunFlow(flow, vars) };
 
 	const start = performance.now();
-	const { results, screenshots, completed } = await runFlow(
-		flow,
-		vars,
-		runtime,
-		{ continueOnError },
-	);
+	const { results, completed } = await runFlow(flow, vars, runtime, {
+		continueOnError,
+	});
+	const attachments = results.flatMap(({ attachments }) => attachments ?? []);
+	const evidence = attachments.length ? { attachments } : {};
 	const durationMs = Math.round(performance.now() - start);
 	const failed = results.findLast(({ passed }) => !passed);
 	const failedResponse = failed?.response;
@@ -277,15 +276,10 @@ export async function handleFlow(
 				})
 			: (rendered ?? {
 					ok: true as const,
-					data: formatFlowReport(
-						flowName,
-						results,
-						results.length,
-						screenshots,
-					),
+					data: formatFlowReport(flowName, results),
 				});
 
-	if (completed && !failed) return output;
+	if (completed && !failed) return { ...output, ...evidence };
 	return {
 		ok: false,
 		code:
@@ -296,5 +290,6 @@ export async function handleFlow(
 		error: failed?.error ?? "流程已中止。请先检查会话状态。",
 		exitCode: failedResponse?.ok === false ? (failedResponse.exitCode ?? 1) : 3,
 		report: output,
+		...evidence,
 	};
 }

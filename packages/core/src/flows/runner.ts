@@ -124,7 +124,6 @@ export async function runFlow(
 	{ continueOnError = false }: { continueOnError?: boolean } = {},
 ) {
 	const results: StepResult[] = [];
-	const screenshots: string[] = [];
 
 	async function shouldRun(condition: FlowCondition) {
 		runtime.signal?.throwIfAborted();
@@ -148,18 +147,13 @@ export async function runFlow(
 			}
 			return true;
 		}
-		const response = await runtime.execute(step);
-		const screenshotPath =
-			response.ok && step.cmd === "screenshot" && response.format !== "json"
-				? response.data.split("\n").find((line) => line.startsWith("/"))
-				: undefined;
-		if (screenshotPath) screenshots.push(screenshotPath);
+		const { attachments, ...response } = await runtime.execute(step);
 		results.push({
 			stepNum: results.length + 1,
 			description: stepDescription(step),
 			passed: response.ok,
 			response,
-			...(screenshotPath && { screenshotPath }),
+			...(attachments?.length && { attachments }),
 			...(!response.ok && { error: response.error }),
 		});
 		return (
@@ -205,19 +199,19 @@ export async function runFlow(
 	}
 
 	const completed = await runSteps(flow.steps);
-	return { results, screenshots, completed };
+	return { results, completed };
 }
 
 export function formatFlowReport(
 	flowName: string,
 	results: StepResult[],
-	totalSteps: number,
-	screenshots: string[],
 ): string {
 	const completed = results.filter((r) => r.passed).length;
 	const lines: string[] = [];
 
-	lines.push(`Flow: ${flowName} (${completed}/${totalSteps} steps completed)`);
+	lines.push(
+		`Flow: ${flowName} (${completed}/${results.length} steps completed)`,
+	);
 	lines.push("");
 
 	for (const result of results) {
@@ -227,27 +221,13 @@ export function formatFlowReport(
 			const output = commandText(result.response);
 			if (output)
 				lines.push(...output.split("\n").map((line) => `    ${line}`));
-		} else if (result.screenshotPath) {
-			lines.push(`    → ${result.screenshotPath}`);
 		}
 		if (!result.passed && result.error) {
 			lines.push(`    → ${result.error}`);
 		}
-	}
-
-	if (screenshots.length > 0) {
-		lines.push("");
-		lines.push("Screenshots:");
-		for (const path of screenshots) {
-			const stepResult = results.find((r) => r.screenshotPath === path);
-			if (stepResult) {
-				lines.push(`  Step ${stepResult.stepNum}: ${path}`);
-			}
+		for (const { name, path } of result.attachments ?? []) {
+			lines.push(`    ${name}: ${path}`);
 		}
-	} else {
-		lines.push("");
-		lines.push("Screenshots:");
-		lines.push("  (none taken)");
 	}
 
 	return lines.join("\n");

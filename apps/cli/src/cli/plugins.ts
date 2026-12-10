@@ -3,12 +3,12 @@ import {
 	installPlugin,
 	type PluginManifest,
 	preparePluginInvocation,
-	sessionCommand,
 	sessionPluginManifests,
+	sessionRequest,
 	setSessionPluginEnabled,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { writeCommandResult, writeResult } from "./output.ts";
+import { writeCommandResponse, writeResult } from "./output.ts";
 
 export const pluginSwitches = {
 	enable: {
@@ -194,17 +194,18 @@ export async function runPluginCommand({
 		args: prepared,
 	} = preparePluginInvocation(plugin, path, process.cwd());
 	onCommand?.(name);
-	const result = await sessionCommand(
-		session,
-		{
-			cmd,
-			args: prepared,
-			timeout,
-			tab,
-			snapshotId,
-			json: true,
-		},
+	const result = await sessionRequest(session, {
+		cmd,
+		args: prepared,
+		timeout,
+		tab,
+		snapshotId,
+		json: true,
+	});
+	writeCommandResponse(
+		name,
+		result,
+		{ json, session },
 		"PLUGIN_COMMAND_FAILED",
 	);
-	writeCommandResult(name, result, { json, session });
 }

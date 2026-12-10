@@ -19,6 +19,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import {
 	describePlugin,
@@ -702,13 +703,42 @@ async function checkPaths() {
 		"actual.png",
 	];
 	const single = await command(
-		[...scoped, "screenshot", ...diffArgs],
+		["--json", ...scoped, "screenshot", ...diffArgs],
 		undefined,
 		caller,
 	);
 	assert.equal(single.code, 0, single.out);
-	assert.equal(single.out.split("\n")[0], join(caller, "actual.png"));
-	assert.match(single.out, /Similarity:/);
+	const receipt = JSON.parse(single.out);
+	assert.equal(receipt.data.text.split("\n")[0], join(caller, "actual.png"));
+	assert.match(receipt.data.text, /Similarity:/);
+	assert.deepEqual(receipt.attachments, [
+		{
+			name: "Screenshot",
+			path: join(caller, "actual.png"),
+			contentType: "image/png",
+		},
+		{
+			name: "Screenshot diff",
+			path: join(caller, "actual-diff.png"),
+			contentType: "image/png",
+		},
+	]);
+	const diffFailure = await command(
+		[
+			"--json",
+			...scoped,
+			"screenshot",
+			"no-baseline.png",
+			"--diff",
+			"missing.png",
+		],
+		undefined,
+		caller,
+	);
+	assert.equal(diffFailure.code, 1, diffFailure.out + diffFailure.err);
+	const [failedAttachment] = JSON.parse(diffFailure.out).attachments;
+	assert.equal(failedAttachment.path, join(caller, "no-baseline.png"));
+	assert(await Bun.file(failedAttachment.path).exists());
 	const flowCaller = join(caller, "flow caller");
 	await mkdir(flowCaller);
 	await cp(join(caller, "relative.png"), join(flowCaller, "relative.png"));
@@ -723,12 +753,34 @@ async function checkPaths() {
 		flowCaller,
 	);
 	assert.equal(flow.code, 0, flow.out);
-	const flowDiff = JSON.parse(flow.out).data.steps[0].response.data;
-	assert.equal(flowDiff.split("\n")[0], join(flowCaller, "actual.png"));
-	assert.match(flowDiff, /Similarity:/);
+	const step = JSON.parse(flow.out).data.steps[0];
+	assert.equal(
+		step.response.data.split("\n")[0],
+		join(flowCaller, "actual.png"),
+	);
+	assert.match(step.response.data, /Similarity:/);
+	assert.deepEqual(
+		step.attachments.map(({ path }: { path: string }) => path),
+		[join(flowCaller, "actual.png"), join(flowCaller, "actual-diff.png")],
+	);
 	for (const cwd of [caller, flowCaller])
 		assert(await Bun.file(join(cwd, "actual.png")).exists());
 	assert(!(await Bun.file(join(scratch, "actual.png")).exists()));
+	await run(...scoped, "trace", "start");
+	const trace = await command(
+		["--json", ...scoped, "trace", "stop", "--out", "trace.zip"],
+		undefined,
+		caller,
+	);
+	assert.equal(trace.code, 0, trace.out + trace.err);
+	assert.deepEqual(JSON.parse(trace.out).attachments, [
+		{
+			name: "Trace",
+			path: join(caller, "trace.zip"),
+			contentType: "application/zip",
+		},
+	]);
+	assert((await lstat(join(caller, "trace.zip"))).size > 0);
 	const ci = await command(["--json", "ci-init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
 	assert.equal(
@@ -753,9 +805,10 @@ async function checkFlow(): Promise<void> {
 		"artifacts",
 		"screenshots",
 	);
-	const screenshot = JSON.parse(output).steps[1].screenshot;
-	assert.equal(dirname(screenshot), directory);
-	assert.ok(await Bun.file(screenshot).exists());
+	const [screenshot] = JSON.parse(output).steps[1].attachments;
+	assert.equal(screenshot.contentType, "image/png");
+	assert.equal(dirname(screenshot.path), directory);
+	assert.ok(await Bun.file(screenshot.path).exists());
 	const failure = join(scratch, "flow-junit.json");
 	await Bun.write(
 		failure,
@@ -2361,6 +2414,18 @@ async function checkInstalledPlugin(url: string) {
 	const importTrace = join(scratch, "installed-plugin-imports.txt");
 	const directory = join(scratch, "fixture-package");
 	await mkdir(directory);
+	const sdkBuild = await Bun.build({
+		entrypoints: [fileURLToPath(import.meta.resolve("@boathook/plugin-sdk"))],
+		outdir: directory,
+		naming: "sdk.js",
+		target: "bun",
+	});
+	assert(sdkBuild.success, sdkBuild.logs.join("\n"));
+	const evidence = {
+		name: "Canvas evidence",
+		path: join(scratch, "failed-plugin.png"),
+		contentType: "image/png",
+	};
 	await writeFile(
 		join(directory, "package.json"),
 		JSON.stringify({
@@ -2380,6 +2445,7 @@ async function checkInstalledPlugin(url: string) {
 		`
 		import { appendFileSync } from "node:fs";
 		import { prefix } from "./probe.js";
+		import { CommandError, defineCommand } from "./sdk.js";
 		appendFileSync(${JSON.stringify(importTrace)}, "loaded ");
 		export default {
 			name: "installed-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
@@ -2395,7 +2461,16 @@ async function checkInstalledPlugin(url: string) {
 						return painted ? { ok: true, format: "json", data: { painted } }
 							: { ok: false, error: "Canvas node was not rendered" };
 					}
-				}
+				},
+				defineCommand({
+					name: "fail-with-evidence", scope: "page", summary: "Capture evidence before failing",
+					async run({ page, attach }) {
+						const evidence = ${JSON.stringify(evidence)};
+						await page.screenshot({ path: evidence.path });
+						attach(evidence);
+						throw new CommandError("FIXTURE_ASSERTION_FAILED", "Expected failure with evidence");
+					},
+				}),
 			]
 		};`,
 	);
@@ -2589,6 +2664,38 @@ async function checkInstalledPlugin(url: string) {
 	);
 	assert.deepEqual(await tabs(), savedTabs);
 	await checkCanvasFlow(name, installed.id, url);
+	const pluginStep = ["plugin", installed.id, "fail-with-evidence"];
+	const failedCommand = await command(["--json", ...scoped, ...pluginStep]);
+	assert.equal(failedCommand.code, 2, failedCommand.out + failedCommand.err);
+	const failedReceipt = JSON.parse(failedCommand.out);
+	assert.equal(failedReceipt.error.code, "FIXTURE_ASSERTION_FAILED");
+	assert.deepEqual(failedReceipt.attachments, [evidence]);
+	assert((await lstat(evidence.path)).size > 0);
+
+	const flow = join(scratch, "failed-plugin-flow.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({
+			steps: [{ cmd: "plugin", args: pluginStep.slice(1) }],
+		}),
+	);
+	const failedFlow = await command(["--json", ...scoped, "flow", flow]);
+	assert.equal(failedFlow.code, 2, failedFlow.out + failedFlow.err);
+	const failedFlowReceipt = JSON.parse(failedFlow.out);
+	assert.deepEqual(failedFlowReceipt.attachments, [evidence]);
+	assert.deepEqual(failedFlowReceipt.data.steps[0].attachments, [evidence]);
+	assert.equal(
+		failedFlowReceipt.data.steps[0].response.code,
+		"FIXTURE_ASSERTION_FAILED",
+	);
+	const junit = await command([...scoped, "flow", flow, "--reporter", "junit"]);
+	assert.equal(junit.code, 2, junit.out + junit.err);
+	assert(junit.out.includes(`[[ATTACHMENT|${evidence.path}]]`));
+	assert.match(junit.out, /failures="1"/);
+	assert.equal(junit.err, "");
+	console.log(
+		"PASS: configured plugin keeps evidence on failure in CLI JSON, Flow JSON and JUnit",
+	);
 	await run("restart", name, "--config-json", "{}");
 	assert.deepEqual(await listedIds(), []);
 	await rename(installed.entry, `${installed.entry}.moved`);
