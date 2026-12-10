@@ -14,8 +14,17 @@ import { handleResponsive } from "../responsive.ts";
 import { handleSecurity } from "../security.ts";
 import { handleSecurityScan } from "../security-scan.ts";
 import { handleSeo } from "../seo.ts";
-import { handleSubscribe } from "../subscribe.ts";
-import { argvPageCommand, callerPath, positionals } from "./definition.ts";
+import {
+	handleSubscribe,
+	SUBSCRIBE_DEFAULT_IDLE_SECONDS,
+	SUBSCRIBE_MAX_CAPTURE_SECONDS,
+} from "../subscribe.ts";
+import {
+	argvPageCommand,
+	callerPath,
+	parsedPageCommand,
+	positionals,
+} from "./definition.ts";
 
 export const diagnosticsCommands = {
 	console: argvPageCommand({
@@ -243,27 +252,40 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	subscribe: argvPageCommand({
-		description: "Subscribe to real-time browser events",
-		usage: `boathook --session NAME subscribe [--events <types>] [--level <level>] [--idle-timeout <s>]
+	subscribe: parsedPageCommand({
+		description: "Collect browser events until the page goes quiet",
+		usage: `boathook --session NAME [--timeout <ms>] subscribe [--events <types>] [--level <level>] [--status <code>] [--idle-timeout <s>]
 
-Streams browser events as NDJSON.
+Returns captured events as NDJSON when capture ends. Capture runs until the
+tab closes, the quiet interval elapses, or a limit is reached. The capture
+limit is the command timeout or ${SUBSCRIBE_MAX_CAPTURE_SECONDS} seconds, whichever comes first.
 
 Event types: navigation, console, network, dialog, download, error
 
 Flags:
   --events <types>       Comma-separated event types (default: navigation,console,network)
   --level <level>        Filter console events by level
-  --idle-timeout <s>     Stop after N seconds of silence (default: 60)`,
+  --status <code>        Filter network response status
+  --idle-timeout <s>     Stop after N quiet seconds (default: ${SUBSCRIBE_DEFAULT_IDLE_SECONDS})
+  --timeout <ms>        Command deadline. Put this option before subscribe.`,
 		options: z.object({
-			"--events": z.string().optional(),
-			"--level": z.string().optional(),
-			"--status": z.string().optional(),
-			"--idle-timeout": z.string().optional(),
+			events: z.string().optional(),
+			level: z.string().optional(),
+			status: z.string().optional(),
+			idleTimeout: z
+				.number()
+				.min(0.001)
+				.max(SUBSCRIBE_MAX_CAPTURE_SECONDS)
+				.default(SUBSCRIBE_DEFAULT_IDLE_SECONDS),
 		}),
-
-		timeoutExempt: true,
-		run: ({ page, request }) => handleSubscribe(page, request.args),
+		keepsSnapshot: true,
+		run: ({ page, activeTabState, input, executionDeadline }) =>
+			handleSubscribe(
+				page,
+				activeTabState.consoleBuffer,
+				input.options,
+				executionDeadline,
+			),
 	}),
 	compliance: argvPageCommand({
 		description: "Run cookie consent and privacy compliance audit",

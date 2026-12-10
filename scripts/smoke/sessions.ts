@@ -896,6 +896,43 @@ async function checkCommandConfig(url: string): Promise<void> {
 	);
 }
 
+async function checkEventCapture() {
+	const name = "event-capture";
+	const scoped = ["--session", name];
+	sessions.add(name);
+	await run("start", name, "--url", "about:blank");
+	try {
+		await run(
+			...scoped,
+			"page-eval",
+			'page.evaluate(() => { setInterval(() => console.info("subscribe smoke"), 50); })',
+		);
+		const lines = (
+			await run(
+				...scoped,
+				"--timeout",
+				"900",
+				"subscribe",
+				"--events",
+				"console",
+				"--idle-timeout",
+				"0.2",
+			)
+		).split("\n");
+		assert.ok(
+			lines.some((line) => {
+				const { event, data } = JSON.parse(line);
+				return event === "console" && data.text === "subscribe smoke";
+			}),
+		);
+	} finally {
+		await run("stop", name);
+	}
+	console.log(
+		"PASS: subscribe captures console events within the command deadline",
+	);
+}
+
 async function checkRun() {
 	const dir = join(scratch, "project scripts");
 	const pkg = join(dir, "node_modules", "smoke-helper");
@@ -1122,6 +1159,62 @@ async function checkTabs() {
 	assert.equal(remaining.length, 2);
 	assert(
 		!remaining.some(({ tabId }: { tabId: string }) => tabId === popup.tabId),
+	);
+}
+
+async function checkTabRestoreAfterOutage() {
+	const name = "tab-restore";
+	const scope = ["--session", name];
+	const serve = (port: number) =>
+		Bun.serve({
+			hostname: "127.0.0.1",
+			port,
+			fetch: () =>
+				new Response("<title>Restored site</title>", {
+					headers: { "Content-Type": "text/html;charset=utf-8" },
+				}),
+		});
+	const site = serve(0);
+	const port = site.url.port;
+	const original = new URL("/original", site.url).href;
+	const replaced = new URL("/replaced", site.url).href;
+	const tabs = async () =>
+		JSON.parse(await run("--json", ...scope, "tab", "list")).data as Array<{
+			tabId: string;
+			url: string;
+		}>;
+	sessions.add(name);
+	try {
+		await run("start", name, "--url", original);
+		await run(...scope, "tab", "new", replaced);
+		const [first, second] = await tabs();
+		assert.equal(first.url, original);
+		assert.equal(second.url, replaced);
+		await run("stop", name);
+		await site.stop(true);
+		await run("start", name);
+		assert.notEqual(
+			await run(...scope, "--tab", first.tabId, "title"),
+			"Restored site",
+		);
+		await run(...scope, "--tab", second.tabId, "goto", "about:blank");
+		await run("stop", name);
+		const recovered = serve(Number(port));
+		try {
+			await run("start", name);
+			const [restored, blank] = await tabs();
+			assert.equal(restored.tabId, first.tabId);
+			assert.equal(restored.url, original);
+			assert.equal(blank.tabId, second.tabId);
+			assert.equal(blank.url, "about:blank");
+		} finally {
+			await recovered.stop(true);
+		}
+	} finally {
+		await site.stop(true);
+	}
+	console.log(
+		"PASS: failed restores keep tab URLs until successful navigation",
 	);
 }
 
@@ -1386,7 +1479,7 @@ async function checkRenames(url: string, oldVersion: string) {
 	const versions = await readdir(
 		join(state, "templates", storageId(renamedTemplate), "versions"),
 	);
-	assert.deepEqual(versions.sort(), [oldVersion, current.version].sort());
+	assert.deepEqual(versions, [current.version]);
 	// Existing sessions keep their cloned profile and their original template provenance.
 	await run("stop", to);
 	await run("start", to);
@@ -1406,7 +1499,7 @@ async function checkRenames(url: string, oldVersion: string) {
 		/boathook_import=fixture/,
 	);
 	console.log(
-		"PASS: renamed sessions restore profiles and tabs, and renamed templates preserve versions",
+		"PASS: renamed sessions restore profiles and tabs, and renamed templates retain the latest version",
 	);
 }
 
@@ -2383,6 +2476,7 @@ try {
 	await checkPaths();
 	await checkFlow();
 	await checkCommandConfig(fixture.url.href);
+	await checkEventCapture();
 	await checkRun();
 	await checkTemplate(fixture.url.href);
 	await checkVerifiedTemplate(fixture.url.href);
@@ -2392,6 +2486,7 @@ try {
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await checkTabRestoreAfterOutage();
 	console.log(
 		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
 	);

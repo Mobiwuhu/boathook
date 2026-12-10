@@ -5,7 +5,7 @@ import type {
 import { isCommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
-import { clearRefs, markStale, withRefState } from "../browser/refs.ts";
+import { clearRefs, withRefState } from "../browser/refs.ts";
 import {
 	ManagedTabs,
 	type TabRegistry,
@@ -20,7 +20,7 @@ import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import { handleWipe } from "../commands/wipe.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
-import { type Request, shutdownCommand } from "../ipc/protocol.ts";
+import type { Request } from "../ipc/protocol.ts";
 import type { Response } from "../ipc/result.ts";
 import {
 	createEmptyRegistry,
@@ -32,19 +32,7 @@ import { createLogger } from "../runtime/logger.ts";
 import { resolveTimeout } from "../runtime/timeout.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 
-function attachPageListeners(
-	page: Page,
-	tabState: TabState,
-	onNavigation?: () => void,
-): void {
-	page.on("framenavigated", (frame) => {
-		if (frame === page.mainFrame()) {
-			markStale(tabState.identity?.refs);
-			if (tabState.identity) tabState.identity.snapshotId = undefined;
-			onNavigation?.();
-		}
-	});
-
+function attachPageDiagnostics(page: Page, tabState: TabState): void {
 	// Patchright omits Runtime.enable on its own session. Enable it in a
 	// separate CDP session to capture user-triggered console messages.
 	attachCDPConsoleCapture(page, tabState.consoleBuffer).catch(() => {
@@ -156,7 +144,7 @@ export function createSessionCommands(
 
 	const managedTabs = new ManagedTabs(context, tabs, {
 		attach(tab) {
-			attachPageListeners(tab.page, tab, scheduleSessionStatePersist);
+			attachPageDiagnostics(tab.page, tab);
 			attachDialogListener(tab.page, dialogState);
 		},
 		prepare: options?.preparePage,
@@ -164,17 +152,6 @@ export function createSessionCommands(
 		error: (error) =>
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
-
-	function buildSessionStateSnapshot() {
-		return {
-			version: 1,
-			activeTabIndex: tabs.activeTabIndex,
-			tabs: tabs.tabs.map((tab) => ({
-				url: tab.page.url(),
-				id: tab.identity?.id,
-			})),
-		} as const;
-	}
 
 	function clearTabReferences(): void {
 		for (const tab of tabs.tabs) {
@@ -204,7 +181,10 @@ export function createSessionCommands(
 		videoState,
 		getTraceState,
 		getScratchPage,
-		attachPageListeners,
+		attachPageListeners(page, tab) {
+			managedTabs.watchNavigation(page, tab);
+			attachPageDiagnostics(page, tab);
+		},
 		wipeSession,
 		tabsChanged: scheduleSessionStatePersist,
 	};
@@ -223,12 +203,10 @@ export function createSessionCommands(
 		request: Request,
 		executionDeadline?: number,
 	): Promise<Response> {
-		if (request.cmd === shutdownCommand)
-			return { ok: true, data: "Daemon stopped." };
 		const definition = builtinCommand(request.cmd);
 		const sessionCommand = options?.sessionCommands?.get(request.cmd);
 		if (sessionCommand) return sessionCommand(request.args, context);
-		const invocation = { ...services, request };
+		const invocation = { ...services, request, executionDeadline };
 		if (definition?.scope === "session") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			return prepared.ok ? prepared.run(invocation) : prepared;
@@ -329,7 +307,7 @@ export function createSessionCommands(
 		pluginCommandNames,
 		run,
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
-		snapshot: buildSessionStateSnapshot,
+		snapshot: () => managedTabs.snapshot(),
 		clearMemory(allowRefClear: boolean) {
 			for (const tab of tabs.tabs) {
 				tab.consoleBuffer.clear();
@@ -339,7 +317,6 @@ export function createSessionCommands(
 		},
 		deadline(request: Request) {
 			if (
-				request.cmd === shutdownCommand ||
 				builtinCommand(request.cmd)?.timeoutExempt ||
 				pluginRegistry.commands.get(request.cmd)?.command.timeoutExempt
 			)

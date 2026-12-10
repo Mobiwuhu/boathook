@@ -1,4 +1,5 @@
-import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
+import { EventEmitter } from "node:events";
+import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { CDPSession, Page } from "playwright";
 export type ConsoleEntry = {
 	level: string;
@@ -6,6 +7,22 @@ export type ConsoleEntry = {
 	location: { url: string; lineNumber: number; columnNumber: number };
 	timestamp: number;
 };
+
+export class ConsoleBuffer extends RingBuffer<ConsoleEntry> {
+	private readonly events = new EventEmitter<{ entry: [ConsoleEntry] }>();
+
+	override push(entry: ConsoleEntry): void {
+		super.push(entry);
+		this.events.emit("entry", entry);
+	}
+
+	subscribe(listener: (entry: ConsoleEntry) => void): () => void {
+		this.events.on("entry", listener);
+		return () => {
+			this.events.off("entry", listener);
+		};
+	}
+}
 
 /**
  * CDP Runtime.consoleAPICalled event argument shape.

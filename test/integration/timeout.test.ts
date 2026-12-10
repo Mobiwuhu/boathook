@@ -82,6 +82,32 @@ afterEach(() => {
 });
 
 describe("integration: timeout", () => {
+	test("rejects a subscription that cannot fit the deadline without blocking the session", async () => {
+		const config = testPaths();
+		const { shutdown } = await startServer(
+			mockDeps(mockPage({ off: mock(() => {}) })),
+			config,
+			async () => {},
+		);
+
+		try {
+			expect(
+				await sendCommand(
+					config.socketPath,
+					"subscribe",
+					["--idle-timeout", "1"],
+					50,
+				),
+			).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS", exitCode: 2 });
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: true,
+				data: "Mock Title",
+			});
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("a plugin receives the original deadline after waiting for its tab", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -250,6 +276,43 @@ describe("integration: timeout", () => {
 			try {
 				await shutdown();
 			} catch {}
+		}
+	});
+
+	test("a failed tab checkpoint leaves the daemon available for a stop retry", async () => {
+		const config = testPaths();
+		const statePath = join(config.dir, "tabs.json");
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+			{ statePath },
+		);
+
+		try {
+			rmSync(statePath);
+			mkdirSync(statePath);
+			expect(
+				await sendCommand(config.socketPath, shutdownCommand),
+			).toMatchObject({
+				ok: false,
+				code: "STOP_FAILED",
+			});
+			expect(await sendCommand(config.socketPath, "title")).toEqual({
+				ok: true,
+				data: "Mock Title",
+			});
+
+			rmSync(statePath, { recursive: true });
+			expect(await sendCommand(config.socketPath, shutdownCommand)).toEqual({
+				ok: true,
+				data: "Daemon stopped.",
+			});
+			expect(await Bun.file(statePath).json()).toMatchObject({
+				tabs: [{ url: "https://example.com" }],
+			});
+		} finally {
+			await shutdown();
 		}
 	});
 });

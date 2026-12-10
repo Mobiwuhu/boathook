@@ -96,7 +96,7 @@ export async function startServer(
 		}
 	});
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
-	let persistInFlight: Promise<void> | undefined;
+	let persistInFlight = Promise.resolve();
 
 	await options?.prepareContext?.(context);
 	startupSignal?.throwIfAborted();
@@ -109,21 +109,31 @@ export async function startServer(
 	await commands.restore();
 	startupSignal?.throwIfAborted();
 
-	async function flushSessionStatePersist(): Promise<void> {
-		if (!statePath) return;
+	function persistTabState(): Promise<void> {
+		if (!statePath) return Promise.resolve();
 		const snapshot = commands.snapshot();
-		const writing = (persistInFlight ?? Promise.resolve())
-			.then(() => writeRecord(statePath, snapshot))
-			.catch((error: unknown) => {
-				logger.warn("Failed to persist session state", {
-					error: error instanceof Error ? error.message : String(error),
-				});
-			})
-			.finally(() => {
-				if (persistInFlight === writing) persistInFlight = undefined;
+		const writing = persistInFlight.then(() =>
+			writeRecord(statePath, snapshot),
+		);
+		persistInFlight = writing.catch((error: unknown) => {
+			logger.warn("Failed to persist session state", {
+				error: error instanceof Error ? error.message : String(error),
 			});
-		persistInFlight = writing;
-		await writing;
+		});
+		return writing;
+	}
+
+	async function checkpointBeforeStop(): Promise<Response> {
+		try {
+			await persistTabState();
+			return { ok: true, data: "Daemon stopped." };
+		} catch {
+			return {
+				ok: false,
+				code: "STOP_FAILED",
+				error: "保存标签页失败。请检查会话目录和 daemon.log 后重试。",
+			};
+		}
 	}
 
 	function scheduleSessionStatePersist(): void {
@@ -131,7 +141,7 @@ export async function startServer(
 		if (persistTimer) return;
 		persistTimer = setTimeout(() => {
 			persistTimer = undefined;
-			void flushSessionStatePersist();
+			void persistTabState();
 		}, 125);
 	}
 
@@ -172,7 +182,7 @@ export async function startServer(
 		try {
 			await closeServer(saveTabs);
 			if (saveTabs && context.browser?.()?.isConnected() !== false)
-				await flushSessionStatePersist();
+				await persistTabState();
 			await persistInFlight;
 		} finally {
 			await onShutdown();
@@ -241,20 +251,18 @@ export async function startServer(
 				});
 			};
 
+			const stopping =
+				!isBatchRequest(parsedRequest) && parsedRequest.cmd === shutdownCommand;
 			const response = await dispatchRequest(parsedRequest, (request) => {
 				if (!canAcceptCommands()) return Promise.resolve(notStarted());
+				if (stopping) return checkpointBeforeStop();
 				return scheduler.execute(
 					(deadline) => commands.run(request, deadline),
 					commands.deadline(request),
 				);
 			});
 			logCommandCompletion(response);
-			return reply(
-				serialiseResponse(response),
-				response.ok &&
-					!isBatchRequest(parsedRequest) &&
-					parsedRequest.cmd === shutdownCommand,
-			);
+			return reply(serialiseResponse(response), stopping && response.ok);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			return reply(serialiseResponse({ ok: false, error: message }));
@@ -286,7 +294,7 @@ export async function startServer(
 				const result = await handleConnection(request);
 				if (result.shouldShutdown) {
 					connection.end(result.responseStr);
-					void shutdown();
+					void shutdown({ saveTabs: false });
 					return;
 				}
 				await connection.send(result.responseStr);
@@ -304,7 +312,8 @@ export async function startServer(
 	});
 	try {
 		startupSignal?.throwIfAborted();
-		await flushSessionStatePersist();
+		void persistTabState();
+		await persistInFlight;
 		startupSignal?.throwIfAborted();
 		acceptingCommands = true;
 		await options?.publish?.();
