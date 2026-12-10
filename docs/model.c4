@@ -25,6 +25,7 @@ model {
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/supervisor.ts 'Session supervisor'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/recovery.ts 'Bounded shutdown and recovery'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/template-workflow.ts 'Template draft workflow'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/templates.ts 'Template save and reclamation'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/request.ts 'Session client'
@@ -34,6 +35,7 @@ model {
         sources [
           'apps/cli/src/boathook.ts',
           'packages/core/src/session/supervisor.ts',
+          'packages/core/src/session/recovery.ts',
           'packages/core/src/session/template-workflow.ts',
           'packages/core/src/session/templates.ts',
           'packages/core/src/session/request.ts',
@@ -204,7 +206,7 @@ model {
           加载启用的插件、hooks 和已保存配置。
         '
         description '
-          在一个会话对象中管理插件加载、命令查找、hooks、options 和 sessionState。Command runtime 提供已选定的 Page 或 BrowserContext。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
+          在一个会话对象中管理插件加载、命令查找、hooks、options 和 sessionState。Command runtime 提供已选定的 Page 或 BrowserContext。SDK 的 attach 将插件证据加入成功或失败的命令回执。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
