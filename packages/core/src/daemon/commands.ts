@@ -5,17 +5,12 @@ import type {
 import { isCommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
-import { clearRefs, withRefState } from "../browser/refs.ts";
-import {
-	ManagedTabs,
-	type TabRegistry,
-	type TabState,
-} from "../browser/tabs.ts";
+import { withRefState } from "../browser/refs.ts";
+import { ManagedTabs, type TabState } from "../browser/tabs.ts";
 import { builtinCommand } from "../commands/catalog.ts";
 import type { SessionCommandServices } from "../commands/definitions/definition.ts";
 import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
 import { createInterceptState } from "../commands/intercept.ts";
-import { resolveCommandTab } from "../commands/tab.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import { handleWipe } from "../commands/wipe.ts";
@@ -123,11 +118,6 @@ export function createSessionCommands(
 		}
 	}
 
-	// Tab registry for default session
-	const tabs: TabRegistry = {
-		tabs: [],
-		activeTabIndex: 0,
-	};
 	const dialogState = createDialogState();
 	const interceptState = createInterceptState();
 	const pluginState = new Map<string, Record<string, unknown>>();
@@ -142,7 +132,7 @@ export function createSessionCommands(
 		customReporters.register(reporter);
 	}
 
-	const managedTabs = new ManagedTabs(context, tabs, {
+	const managedTabs = new ManagedTabs(context, {
 		attach(tab) {
 			attachPageDiagnostics(tab.page, tab);
 			attachDialogListener(tab.page, dialogState);
@@ -153,17 +143,6 @@ export function createSessionCommands(
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
 
-	function clearTabReferences(): void {
-		for (const tab of tabs.tabs) {
-			if (!tab.identity) continue;
-			clearRefs(tab.identity.refs);
-			tab.identity.snapshotId = undefined;
-		}
-	}
-
-	const wipeSession = () =>
-		handleWipe({ context, tabRegistry: tabs, clearRefs: clearTabReferences });
-
 	const services: SessionCommandServices = {
 		sessionContext: context,
 		config,
@@ -173,7 +152,6 @@ export function createSessionCommands(
 		flowLoadErrors,
 		reloadFlows: deps.reloadFlows,
 		readStatus: options?.readStatus,
-		tabs,
 		managedTabs,
 		customReporters,
 		dialogState,
@@ -181,12 +159,7 @@ export function createSessionCommands(
 		videoState,
 		getTraceState,
 		getScratchPage,
-		attachPageListeners(page, tab) {
-			managedTabs.watchNavigation(page, tab);
-			attachPageDiagnostics(page, tab);
-		},
-		wipeSession,
-		tabsChanged: scheduleSessionStatePersist,
+		wipeSession: () => handleWipe(context, managedTabs),
 	};
 
 	async function runPluginHandler(id: string, run: () => Promise<Response>) {
@@ -249,7 +222,7 @@ export function createSessionCommands(
 		}
 		const withoutPage = definition?.withoutPage?.(invocation);
 		if (withoutPage) return withoutPage;
-		const target = resolveCommandTab(tabs, request);
+		const target = managedTabs.resolve(request);
 		if (!target.ok) return target;
 		const activeTabState = target.tab;
 		const { page, identity } = activeTabState;
@@ -300,8 +273,7 @@ export function createSessionCommands(
 			return response;
 		} finally {
 			scheduleSessionStatePersist();
-			if (identity && !definition?.keepsSnapshot)
-				identity.snapshotId = undefined;
+			if (!definition?.keepsSnapshot) managedTabs.setSnapshotId(activeTabState);
 		}
 	}
 
@@ -310,13 +282,8 @@ export function createSessionCommands(
 		run,
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
 		snapshot: () => managedTabs.snapshot(),
-		clearMemory(allowRefClear: boolean) {
-			for (const tab of tabs.tabs) {
-				tab.consoleBuffer.clear();
-				tab.networkBuffer.clear();
-			}
-			if (allowRefClear) clearTabReferences();
-		},
+		clearMemory: (allowRefClear: boolean) =>
+			managedTabs.clearMemory(allowRefClear),
 		deadline(request: Request) {
 			if (
 				builtinCommand(request.cmd)?.timeoutExempt ||

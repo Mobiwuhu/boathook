@@ -1,7 +1,7 @@
 import { Errors, Parser, z } from "incur";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../../browser/stealth.ts";
-import type { ManagedTabs, TabRegistry, TabState } from "../../browser/tabs.ts";
+import type { ManagedTabs, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowSource } from "../../flows/loader.ts";
@@ -22,7 +22,6 @@ export type SessionCommandServices = {
 	flowLoadErrors?: string[];
 	reloadFlows?: () => void;
 	readStatus?: () => Promise<Response>;
-	tabs: TabRegistry;
 	managedTabs: ManagedTabs;
 	customReporters: CustomReporterRegistry;
 	dialogState: ReturnType<typeof createDialogState>;
@@ -32,8 +31,6 @@ export type SessionCommandServices = {
 		context: BrowserContext,
 	) => ReturnType<typeof createTraceState>;
 	getScratchPage: (context: BrowserContext) => Promise<Page>;
-	attachPageListeners: (page: Page, tab: TabState) => void;
-	tabsChanged: () => void;
 	wipeSession: () => Promise<Response>;
 };
 export type SessionInvocation = SessionCommandServices & {

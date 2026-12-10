@@ -13,15 +13,17 @@ import {
 import type { Response } from "../ipc/protocol.ts";
 
 export type VideoState = {
-	recording: boolean;
-	startedAt?: number;
-	recordingContext?: BrowserContext;
-	originalPage?: Page;
-	videoDir?: string;
+	recording?: {
+		startedAt: number;
+		context: BrowserContext;
+		page: Page;
+		directory: string;
+		restorePage: () => void;
+	};
 };
 
 export function createVideoState(): VideoState {
-	return { recording: false };
+	return {};
 }
 
 const VIDEOS_DIR = artifactDirectory("videos");
@@ -68,10 +70,8 @@ function parseSize(sizeStr: string): { width: number; height: number } | null {
 	};
 }
 
-export type PageHolder = { page: Page };
-
-export type VideoDeps = {
-	attachListeners?: (page: Page) => void;
+type VideoDeps = {
+	replacePage: (page: Page) => boolean;
 	stealthOpts?: { userAgent?: string };
 	proxyConfig?: {
 		server: string;
@@ -86,11 +86,12 @@ export type VideoDeps = {
 export async function handleVideo(
 	context: BrowserContext,
 	videoState: VideoState,
-	tabState: PageHolder,
+	page: Page,
 	args: string[],
-	deps?: VideoDeps,
+	deps: VideoDeps,
 ): Promise<Response> {
-	const videosDir = deps?.videosDir ?? VIDEOS_DIR;
+	const videosDir = deps.videosDir ?? VIDEOS_DIR;
+	const { recording } = videoState;
 
 	if (args.length === 0) {
 		return {
@@ -103,10 +104,8 @@ export async function handleVideo(
 	const subcommand = args[0];
 
 	if (subcommand === "status") {
-		if (videoState.recording) {
-			const elapsed = videoState.startedAt
-				? Math.floor((Date.now() - videoState.startedAt) / 1000)
-				: 0;
+		if (recording) {
+			const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
 			return {
 				ok: true,
 				data: `Video recording in progress (${elapsed}s elapsed)`,
@@ -139,7 +138,7 @@ export async function handleVideo(
 	}
 
 	if (subcommand === "start") {
-		if (videoState.recording) {
+		if (recording) {
 			return {
 				ok: false,
 				error:
@@ -166,7 +165,7 @@ export async function handleVideo(
 
 		// Default size: current viewport or 1280x720
 		if (!size) {
-			size = tabState.page.viewportSize() ?? { width: 1280, height: 720 };
+			size = page.viewportSize() ?? { width: 1280, height: 720 };
 		}
 
 		const browser = context.browser();
@@ -188,10 +187,10 @@ export async function handleVideo(
 				recordVideo: { dir: videoDir, size },
 				viewport: size,
 			};
-			if (deps?.stealthOpts?.userAgent) {
+			if (deps.stealthOpts?.userAgent) {
 				contextOpts.userAgent = deps.stealthOpts.userAgent;
 			}
-			if (deps?.proxyConfig) {
+			if (deps.proxyConfig) {
 				contextOpts.proxy = deps.proxyConfig;
 			}
 
@@ -210,25 +209,23 @@ export async function handleVideo(
 			const recordingPage = await recordingContext.newPage();
 
 			// Navigate to the current URL
-			const currentUrl = tabState.page.url();
+			const currentUrl = page.url();
 			if (currentUrl && currentUrl !== "about:blank") {
 				await recordingPage.goto(currentUrl, {
 					waitUntil: "domcontentloaded",
 				});
 			}
 
-			// Store original page and swap
-			videoState.originalPage = tabState.page;
-			videoState.recordingContext = recordingContext;
-			videoState.videoDir = videoDir;
-			videoState.recording = true;
-			videoState.startedAt = Date.now();
-			tabState.page = recordingPage;
-
-			// Attach listeners for console/network capture
-			if (deps?.attachListeners) {
-				deps.attachListeners(recordingPage);
+			if (!deps.replacePage(recordingPage)) {
+				throw new Error("The recording page or its tab has closed.");
 			}
+			videoState.recording = {
+				startedAt: Date.now(),
+				context: recordingContext,
+				page: recordingPage,
+				directory: videoDir,
+				restorePage: () => deps.replacePage(page),
+			};
 
 			return {
 				ok: true,
@@ -256,7 +253,7 @@ export async function handleVideo(
 	}
 
 	if (subcommand === "stop") {
-		if (!videoState.recording) {
+		if (!recording) {
 			return {
 				ok: false,
 				error:
@@ -286,43 +283,24 @@ export async function handleVideo(
 			};
 		}
 
-		// Capture state up-front so we can always reset it
-		const recordingContext = videoState.recordingContext;
-		const originalPage = videoState.originalPage;
-		const videoDir = videoState.videoDir;
-		const startedAt = videoState.startedAt;
-
 		try {
-			// The recording page is currently the active page
-			const recordingPage = tabState.page;
-			const video = recordingPage.video();
-
 			// Restore original page before closing recording context
-			if (originalPage) {
-				tabState.page = originalPage;
-			}
+			recording.restorePage();
+			const video = recording.page.video();
 
 			// Close recording context — this finalises the video file
-			if (recordingContext) {
-				await recordingContext.close();
-			}
+			await recording.context.close();
 
 			// Save video to desired path
-			if (video) {
-				await video.saveAs(savePath);
-			}
+			await video?.saveAs(savePath);
 
-			const elapsed = startedAt
-				? Math.floor((Date.now() - startedAt) / 1000)
-				: 0;
+			const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
 
 			// Clean up temp dir
-			if (videoDir) {
-				try {
-					rmSync(videoDir, { recursive: true, force: true });
-				} catch {
-					// Best effort
-				}
+			try {
+				rmSync(recording.directory, { recursive: true, force: true });
+			} catch {
+				// Best effort
 			}
 
 			if (!existsSync(savePath)) {
@@ -333,7 +311,7 @@ export async function handleVideo(
 			}
 
 			const st = statSync(savePath);
-			applyArtifactRetention(videosDir, VIDEO_ARTIFACT_KIND, deps?.retention);
+			applyArtifactRetention(videosDir, VIDEO_ARTIFACT_KIND, deps.retention);
 			return {
 				ok: true,
 				data: `Video saved to ${savePath} (${elapsed}s, ${formatArtifactBytes(st.size)})`,
@@ -346,15 +324,7 @@ export async function handleVideo(
 			};
 		} finally {
 			// Always reset state so a new recording can be started
-			videoState.recording = false;
-			videoState.startedAt = undefined;
-			videoState.recordingContext = undefined;
-			videoState.originalPage = undefined;
-			videoState.videoDir = undefined;
-			// Ensure original page is restored even if close/save threw
-			if (originalPage) {
-				tabState.page = originalPage;
-			}
+			delete videoState.recording;
 		}
 	}
 

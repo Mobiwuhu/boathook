@@ -78,7 +78,14 @@ export const pageCommands = {
 		}),
 		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
-		run: async ({ page, request, identity, input: { options } }) => {
+		run: async ({
+			page,
+			request,
+			identity,
+			activeTabState,
+			managedTabs,
+			input: { options },
+		}) => {
 			const snapshot = identity && {
 				tabId: identity.id,
 				snapshotId: `s-${crypto.randomUUID()}`,
@@ -92,8 +99,10 @@ export const pageCommands = {
 				json: request.json,
 				identity: snapshot,
 			});
-			if (identity)
-				identity.snapshotId = response.ok ? snapshot?.snapshotId : undefined;
+			managedTabs.setSnapshotId(
+				activeTabState,
+				response.ok ? snapshot?.snapshotId : undefined,
+			);
 			return response;
 		},
 	}),

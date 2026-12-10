@@ -1,234 +1,128 @@
 import { describe, expect, mock, test } from "bun:test";
-import {
-	handleWipe,
-	type WipeDeps,
-} from "../../packages/core/src/commands/wipe.ts";
+import type { BrowserContext, Page } from "playwright";
+import { ManagedTabs } from "../../packages/core/src/browser/tabs.ts";
+import { handleWipe } from "../../packages/core/src/commands/wipe.ts";
 
-function makeMockDeps(overrides: Partial<WipeDeps> = {}): WipeDeps {
-	const mockPage = {
-		goto: mock(() => Promise.resolve()),
-		evaluate: mock(() => Promise.resolve()),
-		close: mock(() => Promise.resolve()),
-	};
-
+function mockPage() {
 	return {
-		context: {
-			clearCookies: mock(() => Promise.resolve()),
-			pages: mock(() => [mockPage]),
-		} as never,
-		tabRegistry: {
-			tabs: [
-				{
-					page: mockPage as never,
-					consoleBuffer: { clear: mock(() => {}) },
-					networkBuffer: { clear: mock(() => {}) },
-				},
-			],
-			activeTabIndex: 0,
-		} as never,
-		clearRefs: mock(() => {}),
-		...overrides,
+		url: () => "https://example.com",
+		goto: mock(async (_url: string) => {}),
+		evaluate: mock(async () => {}),
+		close: mock(async () => {}),
+		on() {},
+		once() {},
+		isClosed: () => false,
 	};
 }
 
+async function setup(pages = [mockPage()]) {
+	const clearCookies = mock(async () => {});
+	const context = {
+		clearCookies,
+		pages: () => pages,
+		on() {},
+	} as unknown as BrowserContext;
+	const tabs = new ManagedTabs(context, {
+		attach() {},
+		changed() {},
+		error() {},
+	});
+	const page = pages[0];
+	await tabs.restore(page as unknown as Page);
+	return { clearCookies, page, tabs, wipe: () => handleWipe(context, tabs) };
+}
+
 describe("handleWipe", () => {
-	test("returns success message on clean wipe", async () => {
-		const deps = makeMockDeps();
-		const result = await handleWipe(deps);
+	test("navigates the remaining tab and clears cookies and storage", async () => {
+		const { wipe, clearCookies, page } = await setup();
 
-		expect(result).toEqual({ ok: true, data: "Session wiped." });
-	});
-
-	test("clears cookies", async () => {
-		const deps = makeMockDeps();
-		await handleWipe(deps);
-
-		expect(deps.context.clearCookies).toHaveBeenCalled();
-	});
-
-	test("navigates remaining tab to about:blank", async () => {
-		const deps = makeMockDeps();
-		await handleWipe(deps);
-
-		const page = deps.tabRegistry.tabs[0].page;
+		expect(await wipe()).toEqual({ ok: true, data: "Session wiped." });
 		expect(page.goto).toHaveBeenCalledWith("about:blank");
-	});
-
-	test("clears localStorage and sessionStorage via evaluate", async () => {
-		const deps = makeMockDeps();
-		await handleWipe(deps);
-
-		const page = deps.tabRegistry.tabs[0].page;
+		expect(clearCookies).toHaveBeenCalled();
 		expect(page.evaluate).toHaveBeenCalled();
 	});
 
-	test("clears console and network buffers", async () => {
-		const deps = makeMockDeps();
-		await handleWipe(deps);
-
-		expect(deps.tabRegistry.tabs[0].consoleBuffer.clear).toHaveBeenCalled();
-		expect(deps.tabRegistry.tabs[0].networkBuffer.clear).toHaveBeenCalled();
-	});
-
-	test("invalidates refs", async () => {
-		const deps = makeMockDeps();
-		await handleWipe(deps);
-
-		expect(deps.clearRefs).toHaveBeenCalled();
-	});
-
-	test("closes extra tabs, keeps one", async () => {
-		const extraPage = {
-			goto: mock(() => Promise.resolve()),
-			evaluate: mock(() => Promise.resolve()),
-			close: mock(() => Promise.resolve()),
-		};
-		const deps = makeMockDeps({
-			tabRegistry: {
-				tabs: [
-					{
-						page: {
-							goto: mock(() => Promise.resolve()),
-							evaluate: mock(() => Promise.resolve()),
-							close: mock(() => Promise.resolve()),
-						} as never,
-						consoleBuffer: { clear: mock(() => {}) },
-						networkBuffer: { clear: mock(() => {}) },
-					},
-					{
-						page: extraPage as never,
-						consoleBuffer: { clear: mock(() => {}) },
-						networkBuffer: { clear: mock(() => {}) },
-					},
-				],
-				activeTabIndex: 1,
-			} as never,
+	test("clears diagnostic buffers and invalidates tab references", async () => {
+		const { wipe, tabs } = await setup();
+		const tab = tabs.find();
+		if (!tab?.identity) throw new Error("Missing fixture tab");
+		tab.consoleBuffer.push({
+			level: "log",
+			text: "test",
+			location: { url: "", lineNumber: 0, columnNumber: 0 },
+			timestamp: 0,
 		});
+		tab.networkBuffer.push({
+			status: 400,
+			method: "GET",
+			url: "test",
+			timestamp: 0,
+		});
+		tab.identity.refs.entries.set("@e1", {
+			ref: "@e1",
+			role: "button",
+			name: "Test",
+			nthMatch: 0,
+			totalMatches: 1,
+		});
+		tabs.setSnapshotId(tab, "snapshot");
 
-		await handleWipe(deps);
+		await wipe();
 
-		expect(extraPage.close).toHaveBeenCalled();
-		expect(deps.tabRegistry.tabs.length).toBe(1);
-		expect(deps.tabRegistry.activeTabIndex).toBe(0);
+		expect(tab.consoleBuffer.peek()).toEqual([]);
+		expect(tab.networkBuffer.peek()).toEqual([]);
+		expect(tab.identity.refs.entries.size).toBe(0);
+		expect(tabs.resolve({ snapshotId: "snapshot" })).toMatchObject({
+			ok: false,
+			code: "STALE_REF",
+		});
+	});
+
+	test("closes extra tabs and activates the remaining tab", async () => {
+		const first = mockPage();
+		const extra = mockPage();
+		const { wipe, tabs } = await setup([first, extra]);
+		const active = tabs.find(1);
+		if (!active) throw new Error("Missing fixture tab");
+		tabs.activate(active);
+
+		await wipe();
+
+		expect(extra.close).toHaveBeenCalled();
+		expect(first.close).not.toHaveBeenCalled();
+		expect(tabs.list()).toHaveLength(1);
+		expect(tabs.find()?.page).toBe(first);
 	});
 
 	test("reports partial success if clearing storage fails", async () => {
-		const mockPage = {
-			goto: mock(() => Promise.resolve()),
-			evaluate: mock(() => Promise.reject(new Error("storage error"))),
-			close: mock(() => Promise.resolve()),
-		};
+		const { wipe, page } = await setup();
+		page.evaluate.mockRejectedValueOnce(new Error("storage error"));
 
-		const deps = makeMockDeps({
-			context: {
-				clearCookies: mock(() => Promise.resolve()),
-				pages: mock(() => [mockPage]),
-			} as never,
-			tabRegistry: {
-				tabs: [
-					{
-						page: mockPage as never,
-						consoleBuffer: { clear: mock(() => {}) },
-						networkBuffer: { clear: mock(() => {}) },
-					},
-				],
-				activeTabIndex: 0,
-			} as never,
+		expect(await wipe()).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("Failed to clear storage: storage error"),
 		});
-
-		const result = await handleWipe(deps);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Session wiped (with warnings)");
-			expect(result.data).toContain("storage error");
-		}
 	});
 
 	test("reports partial success if clearing cookies fails", async () => {
-		const deps = makeMockDeps({
-			context: {
-				clearCookies: mock(() => Promise.reject(new Error("cookie error"))),
-				pages: mock(() => []),
-			} as never,
+		const { wipe, clearCookies } = await setup();
+		clearCookies.mockRejectedValueOnce(new Error("cookie error"));
+
+		expect(await wipe()).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("Failed to clear cookies: cookie error"),
 		});
-
-		const result = await handleWipe(deps);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Session wiped (with warnings)");
-			expect(result.data).toContain("cookie error");
-		}
 	});
 
-	test("reports warning when closing an extra tab throws", async () => {
-		const failingPage = {
-			close: mock(() => Promise.reject(new Error("tab close error"))),
-		};
-		const primaryPage = {
-			goto: mock(() => Promise.resolve()),
-			evaluate: mock(() => Promise.resolve()),
-			close: mock(() => Promise.resolve()),
-		};
+	test("reports partial success if navigating to about:blank fails", async () => {
+		const { wipe, page } = await setup();
+		page.goto.mockRejectedValueOnce(new Error("navigation failed"));
 
-		const deps = makeMockDeps({
-			tabRegistry: {
-				tabs: [
-					{
-						page: primaryPage as never,
-						consoleBuffer: { clear: mock(() => {}) },
-						networkBuffer: { clear: mock(() => {}) },
-					},
-					{
-						page: failingPage as never,
-						consoleBuffer: { clear: mock(() => {}) },
-						networkBuffer: { clear: mock(() => {}) },
-					},
-				],
-				activeTabIndex: 1,
-			} as never,
+		expect(await wipe()).toMatchObject({
+			ok: true,
+			data: expect.stringContaining(
+				"Failed to navigate to about:blank: navigation failed",
+			),
 		});
-
-		const result = await handleWipe(deps);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Session wiped (with warnings)");
-			expect(result.data).toContain("Failed to close tab");
-			expect(result.data).toContain("tab close error");
-		}
-		// Should still continue — only the primary tab remains
-		expect(deps.tabRegistry.tabs.length).toBe(1);
-	});
-
-	test("reports warning when navigating to about:blank throws", async () => {
-		const failingNavPage = {
-			goto: mock(() => Promise.reject(new Error("navigation failed"))),
-			evaluate: mock(() => Promise.resolve()),
-			close: mock(() => Promise.resolve()),
-		};
-
-		const deps = makeMockDeps({
-			tabRegistry: {
-				tabs: [
-					{
-						page: failingNavPage as never,
-						consoleBuffer: { clear: mock(() => {}) },
-						networkBuffer: { clear: mock(() => {}) },
-					},
-				],
-				activeTabIndex: 0,
-			} as never,
-		});
-
-		const result = await handleWipe(deps);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Session wiped (with warnings)");
-			expect(result.data).toContain("Failed to navigate to about:blank");
-			expect(result.data).toContain("navigation failed");
-		}
 	});
 });

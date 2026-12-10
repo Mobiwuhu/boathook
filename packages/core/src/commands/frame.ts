@@ -1,6 +1,6 @@
 import type { Frame, Page } from "playwright";
+import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import type { TabState } from "./tab.ts";
 
 export function getActiveFrame(page: Page, tabState: TabState): Frame {
 	if (tabState.selectedFrameIndex != null) {

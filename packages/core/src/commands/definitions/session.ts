@@ -48,13 +48,8 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			target: z.string().optional(),
 		}),
 		subcommands: tabSubcommands,
-		run: ({ request, tabs, managedTabs, tabsChanged }) =>
-			handleTab(
-				tabs,
-				request.args,
-				{ changed: tabsChanged, createTab: () => managedTabs.newTab() },
-				request,
-			),
+		run: ({ request, managedTabs }) =>
+			handleTab(managedTabs, request.args, request),
 	}),
 	wipe: argvPageCommand({
 		description: "Clear all session data",
