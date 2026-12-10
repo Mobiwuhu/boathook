@@ -84,11 +84,20 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 		});
 	}
 	async function report<
-		T extends { name: string; state: string; pendingTemplateDraft?: string },
+		T extends {
+			name: string;
+			state: string;
+			pendingTemplateDraft?: string;
+			activeCommand?: { command: string; elapsedMs: number };
+		},
 	>(command: string, name: string | undefined, action: () => Promise<T>) {
 		try {
 			const data = await action();
 			let text = `${data.name}\t${data.state}`;
+			if (data.activeCommand) {
+				const { command, elapsedMs } = data.activeCommand;
+				text += `\n正在执行 ${command}，已运行 ${elapsedMs} 毫秒。`;
+			}
 			if (data.pendingTemplateDraft)
 				text += `\n已使用模板 ${data.pendingTemplateDraft} 的已保存版本。继续待保存的登录草稿请执行 boathook template login ${data.pendingTemplateDraft}。`;
 			writeResult(command, data, {
