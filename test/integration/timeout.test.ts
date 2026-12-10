@@ -4,6 +4,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerDeps } from "../../packages/core/src/daemon/execute.ts";
 import {
+	instanceCommand,
 	type Response,
 	shutdownCommand,
 } from "../../packages/core/src/ipc/protocol.ts";
@@ -199,6 +200,16 @@ describe("integration: timeout", () => {
 			if (!response.ok) {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
 			}
+			const instance = await sendSocketRequest<Response>(config.socketPath, {
+				cmd: instanceCommand,
+				args: [],
+			});
+			expect(instance).toMatchObject({
+				ok: true,
+				data: {
+					activeCommand: { command: "goto", elapsedMs: expect.any(Number) },
+				},
+			});
 		} finally {
 			navigation.resolve();
 			await shutdown();

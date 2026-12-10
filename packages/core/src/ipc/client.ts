@@ -15,9 +15,11 @@ export function socketListening(path: string): Promise<boolean> {
 			client.destroy();
 			resolve(true);
 		});
-		client.once("error", (error) =>
-			noListener(error) ? resolve(false) : reject(error),
-		);
+		client.once("error", (error: NodeJS.ErrnoException) => {
+			if (error.code === "ECONNRESET") resolve(true);
+			else if (noListener(error)) resolve(false);
+			else reject(error);
+		});
 		client.setTimeout(probeTimeoutMs, () => {
 			client.destroy(new Error("Daemon socket probe timed out."));
 		});

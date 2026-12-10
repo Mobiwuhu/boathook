@@ -91,7 +91,7 @@ function withSessionPluginReferences<T>(
 async function inspect(
 	paths: SessionPaths,
 	record: SessionRecord,
-	allowUnknown = false,
+	{ allowUnknown = false, includeActiveCommand = false } = {},
 ) {
 	const active = await running(paths).catch((error: unknown) => {
 		if (allowUnknown && isCommandError(error) && error.code === "SESSION_BUSY")
@@ -106,6 +106,8 @@ async function inspect(
 		config: { path: paths.sessionPath, ...configSummary(config) },
 		state: active === undefined ? "unknown" : active ? "running" : "stopped",
 		pid: active?.pid,
+		...(includeActiveCommand &&
+			active?.activeCommand && { activeCommand: active.activeCommand }),
 	} as const;
 }
 
@@ -122,16 +124,23 @@ async function inspectStarted(
 export async function listSessions(onlyRunning: boolean) {
 	const records = await listSessionRecords();
 	const sessions = await Promise.all(
-		records.map((record) => inspect(sessionPaths(record.name), record, true)),
+		records.map((record) =>
+			inspect(sessionPaths(record.name), record, { allowUnknown: true }),
+		),
 	);
 	return onlyRunning
 		? sessions.filter(({ state }) => state === "running")
 		: sessions;
 }
 
-export async function sessionStatus(name: string) {
+export async function sessionStatus(
+	name: string,
+	{ includeActiveCommand = true } = {},
+) {
 	const paths = sessionPaths(name);
-	return inspect(paths, await requireSession(paths, name));
+	return inspect(paths, await requireSession(paths, name), {
+		includeActiveCommand,
+	});
 }
 
 async function launch(

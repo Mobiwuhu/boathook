@@ -39,6 +39,7 @@ export type SessionCommandServices = {
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;
 	executionDeadline?: number;
+	signal?: AbortSignal;
 };
 type PageInvocation = SessionInvocation & {
 	page: Page;

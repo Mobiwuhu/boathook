@@ -164,24 +164,24 @@ export async function startServer(
 		}
 	}
 
-	async function closeServer(waitForActive: boolean): Promise<void> {
+	async function closeServer(waitForActive: boolean): Promise<boolean> {
 		acceptingCommands = false;
 		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
 			persistTimer = undefined;
 		}
-		if (
-			waitForActive &&
-			!(await scheduler.waitForActiveRequest(shutdownGraceMs))
-		)
+		const drained =
+			!waitForActive || (await scheduler.waitForActiveRequest(shutdownGraceMs));
+		if (!drained)
 			logger.warn("会话关停等待当前命令超时。", { timeoutMs: shutdownGraceMs });
+		return drained;
 	}
 
 	async function stopServer(saveTabs: boolean) {
 		try {
-			await closeServer(saveTabs);
-			if (saveTabs && context.browser?.()?.isConnected() !== false)
+			const drained = await closeServer(saveTabs);
+			if (saveTabs && drained && context.browser?.()?.isConnected() !== false)
 				await persistTabState();
 			await persistInFlight;
 		} finally {
@@ -257,7 +257,9 @@ export async function startServer(
 				if (!canAcceptCommands()) return Promise.resolve(notStarted());
 				if (stopping) return checkpointBeforeStop();
 				return scheduler.execute(
-					(deadline) => commands.run(request, deadline),
+					request.cmd,
+					({ executionDeadline, signal }) =>
+						commands.run(request, executionDeadline, signal),
 					commands.deadline(request),
 				);
 			});
@@ -282,7 +284,14 @@ export async function startServer(
 			);
 			// A busy command queue must not hide the identity of a live instance.
 			if (!isBatchRequest(request) && request.cmd === instanceCommand) {
-				connection.end(serialiseResponse(jsonResponse(lifecycle.instance)));
+				connection.end(
+					serialiseResponse(
+						jsonResponse({
+							...lifecycle.instance,
+							activeCommand: scheduler.activeCommand,
+						}),
+					),
+				);
 				return;
 			}
 			async function runRequest() {

@@ -202,11 +202,12 @@ export function createSessionCommands(
 	async function run(
 		request: Request,
 		executionDeadline?: number,
+		signal?: AbortSignal,
 	): Promise<Response> {
 		const definition = builtinCommand(request.cmd);
 		const sessionCommand = options?.sessionCommands?.get(request.cmd);
 		if (sessionCommand) return sessionCommand(request.args, context);
-		const invocation = { ...services, request, executionDeadline };
+		const invocation = { ...services, request, executionDeadline, signal };
 		if (definition?.scope === "session") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			return prepared.ok ? prepared.run(invocation) : prepared;
@@ -220,6 +221,7 @@ export function createSessionCommands(
 				config,
 				args: request.args,
 				executionDeadline,
+				signal,
 				request: {
 					session: request.session,
 					json: request.json,

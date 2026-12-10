@@ -183,7 +183,10 @@ export async function runSessionDaemon(): Promise<void> {
 				navigation,
 				registry: loaded.registry,
 				sessionCommands: loaded.sessionCommands,
-				readStatus: async () => jsonResponse(await sessionStatus(record.name)),
+				readStatus: async () =>
+					jsonResponse(
+						await sessionStatus(record.name, { includeActiveCommand: false }),
+					),
 				pluginContext: loaded.pluginContext,
 				prepareContext: (context) =>
 					loaded.prepareContext(context, {

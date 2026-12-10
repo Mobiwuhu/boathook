@@ -24,6 +24,12 @@ export const processSchema = z.object({
 	socketPath: z.string(),
 });
 
+export const instanceSchema = processSchema.extend({
+	activeCommand: z
+		.object({ command: z.string(), elapsedMs: z.number().int().nonnegative() })
+		.optional(),
+});
+
 export type SessionRecord = z.infer<typeof sessionSchema>;
 export type ProcessRecord = z.infer<typeof processSchema>;
 

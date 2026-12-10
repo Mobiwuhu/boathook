@@ -104,8 +104,8 @@ export const pageCommands = {
 		args: scriptArguments,
 		options: optionFlags(scriptOptions),
 		freeform: true,
-		run: ({ page, sessionContext, request }) =>
-			handleRun(page, sessionContext, request.args),
+		run: ({ page, sessionContext, request, signal }) =>
+			handleRun(page, sessionContext, request.args, signal),
 	}),
 	click: argvPageCommand({
 		description: "Click an element by ref",

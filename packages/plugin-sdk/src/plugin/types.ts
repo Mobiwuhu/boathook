@@ -68,6 +68,8 @@ export type SessionCommandContext<Options = unknown> =
 		args: string[];
 		/** Command deadline on the daemon's performance.now() clock, unset for exempt commands. */
 		executionDeadline?: number;
+		/** Aborted when the command exceeds its execution deadline. */
+		signal?: AbortSignal;
 		/** Request-level metadata. */
 		request: { session?: string; json?: boolean; timeout?: number };
 	};

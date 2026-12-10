@@ -5,7 +5,7 @@ import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS, resolveTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
-import { processSchema, readProcess, readSession } from "./store.ts";
+import { instanceSchema, readProcess, readSession } from "./store.ts";
 
 async function readSessionProcess(paths: SessionPaths) {
 	const record = await readProcess(paths.processPath);
@@ -45,7 +45,7 @@ export async function running(paths: SessionPaths) {
 	});
 	if (!reply || (!reply.ok && reply.code === "COMMAND_NOT_STARTED"))
 		return null;
-	const instance = processSchema.safeParse(
+	const instance = instanceSchema.safeParse(
 		reply.ok && "data" in reply ? reply.data : null,
 	);
 	if (!instance.success || instance.data.socketPath !== paths.socketPath)
