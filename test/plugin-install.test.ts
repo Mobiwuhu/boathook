@@ -20,7 +20,7 @@ import {
 	writeInstalledPlugin,
 } from "../packages/core/src/plugins/catalog.ts";
 import { installPlugin } from "../packages/core/src/plugins/install.ts";
-import { importProductPlugin } from "../packages/core/src/plugins/modules.ts";
+import { loadProductPlugin } from "../packages/core/src/plugins/modules.ts";
 import { collectUnusedPluginPackages } from "../packages/core/src/plugins/retention.ts";
 import { withTimeout } from "../packages/core/src/runtime/timeout.ts";
 import { withPathLock } from "../packages/core/src/session/lock.ts";
@@ -205,7 +205,9 @@ test("installation collects only unused published packages", async () => {
 		}
 		await setSessionPluginEnabled("pinned", definition.name, false);
 		await collectUnusedPluginPackages();
-		expect(await importProductPlugin(second.entry)).toMatchObject(definition);
+		expect((await loadProductPlugin(second.entry)).plugin).toMatchObject(
+			definition,
+		);
 		expect(await Bun.file(third.entry).exists()).toBe(true);
 		await removeSession("pinned");
 		expect(await Bun.file(second.entry).exists()).toBe(false);
@@ -286,7 +288,7 @@ test("installation uses the static manifest and activation rejects drift", async
 			(await installedPlugins()).get(installed.id)?.commands[0]?.path,
 		).toEqual(["stale"]);
 		expect(await Bun.file(trace).exists()).toBe(false);
-		await expect(importProductPlugin(installed.entry)).rejects.toMatchObject({
+		await expect(loadProductPlugin(installed.entry)).rejects.toMatchObject({
 			code: "INVALID_PLUGIN_MANIFEST",
 		});
 		expect(await Bun.file(trace).exists()).toBe(true);

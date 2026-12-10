@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { PluginSessionContext } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
@@ -15,7 +14,7 @@ import {
 	shutdownCommand,
 } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import type { PluginRegistry } from "../plugins/loader.ts";
+import type { SessionPluginHost } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import { createIdleTimer, type IdleTimer } from "../session/process.ts";
@@ -54,15 +53,8 @@ export type ServerOptions = {
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
-	registry?: PluginRegistry;
-	sessionCommands?: ReadonlyMap<
-		string,
-		import("../plugins/registry.ts").SessionPluginCommand
-	>;
+	plugins?: SessionPluginHost;
 	readStatus?: () => Promise<Response>;
-	pluginContext?: (id: string) => PluginSessionContext | undefined;
-	prepareContext?: (context: BrowserContext) => Promise<void>;
-	preparePage?: (page: Page) => Promise<void>;
 };
 
 export async function startServer(
@@ -98,7 +90,6 @@ export async function startServer(
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
 	let persistInFlight = Promise.resolve();
 
-	await options?.prepareContext?.(context);
 	startupSignal?.throwIfAborted();
 
 	const commands = createSessionCommands(
@@ -279,7 +270,7 @@ export async function startServer(
 		try {
 			const request = readSocketRequest(
 				line,
-				commands.pluginCommandNames,
+				options?.plugins?.commandNames,
 				token,
 			);
 			// A busy command queue must not hide the identity of a live instance.

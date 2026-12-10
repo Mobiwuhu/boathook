@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import type { ServerDeps } from "../../packages/core/src/daemon/execute.ts";
 import {
 	instanceCommand,
 	type Response,
 	shutdownCommand,
 } from "../../packages/core/src/ipc/protocol.ts";
-import { createEmptyRegistry } from "../../packages/core/src/plugins/loader.ts";
+import { createSessionPlugins } from "../../packages/core/src/plugins/host.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -116,31 +118,38 @@ describe("integration: timeout", () => {
 		const contextEvents = new EventEmitter();
 		const context = mockContext({ on: contextEvents.on.bind(contextEvents) });
 		const ready = Promise.withResolvers<void>();
-		const registry = createEmptyRegistry();
 		const command = "probe:deadline";
-		let receivedDeadline: number | undefined;
-		registry.commands.set(command, {
-			plugin: "probe",
-			command: {
-				name: command,
-				scope: "page",
-				summary: "Read the deadline",
-				usage: command,
-				async handler({ executionDeadline }) {
-					receivedDeadline = executionDeadline;
-					return { ok: true, data: "done" };
-				},
-			},
-		});
+		const entry = join(config.dir, "probe.ts");
+		await Bun.write(
+			entry,
+			`
+			export const probe = { prepare: async (_page) => {}, receivedDeadline: undefined };
+			export default {
+				name: "probe", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
+				hooks: { async preparePage({ page }) { await probe.prepare(page); } },
+				commands: [{
+					name: "deadline", scope: "page", summary: "Read the deadline",
+					async handler({ executionDeadline }) {
+						probe.receivedDeadline = executionDeadline;
+						return { ok: true, data: "done" };
+					},
+				}],
+			};
+		`,
+		);
+		const { probe } = await import(entry);
+		probe.prepare = (tab: typeof target) =>
+			tab === target ? ready.promise : Promise.resolve();
+		const settings = await resolveConfig(
+			{ plugins: [{ id: "probe", entry }] },
+			config.dir,
+		);
+		const plugins = await createSessionPlugins(settings, {}, async () => {});
 		const { shutdown } = await startServer(
 			mockDeps(page, { context }),
 			config,
 			async () => {},
-			{
-				registry,
-				preparePage: (tab) =>
-					tab === target ? ready.promise : Promise.resolve(),
-			},
+			{ plugins },
 		);
 
 		try {
@@ -170,9 +179,9 @@ describe("integration: timeout", () => {
 			).toMatchObject({
 				ok: true,
 			});
-			if (receivedDeadline === undefined)
+			if (probe.receivedDeadline === undefined)
 				throw new Error("Missing plugin deadline");
-			expect(receivedDeadline).toBeLessThanOrEqual(readyAt);
+			expect(probe.receivedDeadline).toBeLessThanOrEqual(readyAt);
 		} finally {
 			ready.resolve();
 			await shutdown();

@@ -14,8 +14,7 @@ import {
 } from "../flows/loader.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { runCleanupHooks } from "../plugins/loader.ts";
-import { createSessionPlugins } from "../plugins/registry.ts";
+import { createSessionPlugins } from "../plugins/host.ts";
 import { chromeExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
@@ -90,7 +89,7 @@ export async function runSessionDaemon(): Promise<void> {
 	}
 	reloadFlows();
 	const proxyConfig = proxy?.enabled ? proxy : undefined;
-	const loaded = await (async () => {
+	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);
 		return createSessionPlugins(record.config, config, (config) =>
 			writeRecord(paths.sessionPath, { ...record, config }),
@@ -133,8 +132,8 @@ export async function runSessionDaemon(): Promise<void> {
 
 	try {
 		startup.signal.throwIfAborted();
-		resources.defer(() => runCleanupHooks(loaded.registry));
-		await loaded.initialize(navigation.pluginUrl);
+		resources.defer(plugins.cleanup);
+		await plugins.initialize(navigation.pluginUrl);
 		startup.signal.throwIfAborted();
 		browser = await launchChrome({
 			profilePath: paths.profilePath,
@@ -156,6 +155,11 @@ export async function runSessionDaemon(): Promise<void> {
 			});
 			if (!connection.isConnected()) onDisconnect();
 		}
+		startup.signal.throwIfAborted();
+		await plugins.prepareContext(context, {
+			networkRules,
+			networkObservation: { open: (page) => context.newCDPSession(page) },
+		});
 		startup.signal.throwIfAborted();
 		daemon = await startServer(
 			{
@@ -181,19 +185,11 @@ export async function runSessionDaemon(): Promise<void> {
 				},
 				statePath: paths.statePath,
 				navigation,
-				registry: loaded.registry,
-				sessionCommands: loaded.sessionCommands,
+				plugins,
 				readStatus: async () =>
 					jsonResponse(
 						await sessionStatus(record.name, { includeActiveCommand: false }),
 					),
-				pluginContext: loaded.pluginContext,
-				prepareContext: (context) =>
-					loaded.prepareContext(context, {
-						networkRules,
-						networkObservation: { open: (page) => context.newCDPSession(page) },
-					}),
-				preparePage: loaded.preparePage,
 			},
 		);
 	} catch (error) {

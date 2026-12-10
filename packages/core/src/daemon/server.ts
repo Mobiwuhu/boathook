@@ -8,7 +8,7 @@ export const MAX_SOCKET_REQUEST_BYTES = 1024 * 1024;
 
 export function readSocketRequest(
 	line: string,
-	commands: ReadonlySet<string>,
+	commands: ReadonlySet<string> | undefined,
 	token: string | undefined,
 ) {
 	const request = parseRequest(line, commands);

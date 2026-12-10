@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { defineCommand } from "@boathook/plugin-sdk";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
-import { createEmptyRegistry } from "../packages/core/src/plugins/loader.ts";
+import { resolveConfig } from "../packages/core/src/config/session.ts";
+import {
+	createSessionPlugins,
+	type SessionPluginHost,
+} from "../packages/core/src/plugins/host.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -12,7 +16,7 @@ import {
 
 async function withSession(
 	check: (socketPath: string, dir: string) => Promise<void>,
-	registry = createEmptyRegistry(),
+	loadPlugins?: (dir: string) => Promise<SessionPluginHost>,
 ) {
 	const dir = socketTestDirectory();
 	const socketPath = join(dir, "socket");
@@ -26,7 +30,7 @@ async function withSession(
 			{ page, context: {} as BrowserContext, config: null },
 			{ socketPath, idleTimeoutMs: 60_000 },
 			async () => {},
-			{ registry },
+			{ plugins: await loadPlugins?.(dir) },
 		);
 		try {
 			await check(socketPath, dir);
@@ -63,43 +67,45 @@ test("a script with an invalid JSON result only fails its own batch item", async
 });
 
 test("plugin responses keep text and structured values distinct through hooks and IPC", async () => {
-	const registry = createEmptyRegistry();
-	const responses: unknown[] = [];
-	registry.hooks.afterCommand.push({
-		plugin: "fixture",
-		async hook({ response }) {
-			responses.push(response);
+	await withSession(
+		async (socketPath, dir) => {
+			const text = { ok: true, data: "42" };
+			const value = { ok: true, format: "json", data: "42" };
+			expect(
+				await sendSocketRequest(socketPath, { cmd: "fixture:text", args: [] }),
+			).toEqual(text);
+			expect(
+				await sendSocketRequest(socketPath, { cmd: "fixture:value", args: [] }),
+			).toEqual(value);
+			expect((await import(join(dir, "fixture.ts"))).responses).toEqual([
+				text,
+				value,
+			]);
 		},
-	});
-	registry.commands.set("fixture:text", {
-		plugin: "fixture",
-		command: {
-			name: "text",
-			scope: "page",
-			summary: "Return literal text",
-			async handler() {
-				return { ok: true, data: "42" };
-			},
+		async (dir) => {
+			const entry = join(dir, "fixture.ts");
+			await Bun.write(
+				entry,
+				`
+				import { defineCommand } from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
+				export const responses: unknown[] = [];
+				export default {
+					name: "fixture", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
+					hooks: { async afterCommand({ response }) { responses.push(response); } },
+					commands: [
+						{ name: "text", scope: "page", summary: "Return literal text",
+							async handler() { return { ok: true, data: "42" }; },
+						},
+						defineCommand({ name: "value", scope: "page", summary: "Return a JSON string value", run: () => "42" }),
+					],
+				};
+			`,
+			);
+			const config = await resolveConfig(
+				{ plugins: [{ id: "fixture", entry }] },
+				dir,
+			);
+			return createSessionPlugins(config, {}, async () => {});
 		},
-	});
-	registry.commands.set("fixture:value", {
-		plugin: "fixture",
-		command: defineCommand({
-			name: "value",
-			scope: "page",
-			summary: "Return a JSON string value",
-			run: () => "42",
-		}),
-	});
-	await withSession(async (socketPath) => {
-		const text = { ok: true, data: "42" };
-		const value = { ok: true, format: "json", data: "42" };
-		expect(
-			await sendSocketRequest(socketPath, { cmd: "fixture:text", args: [] }),
-		).toEqual(text);
-		expect(
-			await sendSocketRequest(socketPath, { cmd: "fixture:value", args: [] }),
-		).toEqual(value);
-		expect(responses).toEqual([text, value]);
-	}, registry);
+	);
 });

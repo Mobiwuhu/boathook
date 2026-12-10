@@ -5,7 +5,6 @@ import {
 	installedPackageName,
 	readPackagedPluginManifest,
 } from "./catalog.ts";
-import { validatePlugin } from "./loader.ts";
 import {
 	assertPluginManifest,
 	commandWords,
@@ -14,10 +13,138 @@ import {
 	pluginIdSchema,
 } from "./manifest.ts";
 
-export function validateProductPlugin(
-	plugin: BoathookPlugin,
-	id = plugin.name,
-): void {
+/** Runtime shape validation for a plugin object. */
+export function validatePlugin(
+	value: unknown,
+	sourcePath: string,
+): BoathookPlugin | string {
+	if (typeof value !== "object" || value === null) {
+		return `Plugin at '${sourcePath}' does not export an object.`;
+	}
+
+	const obj = value as Record<string, unknown>;
+
+	if (typeof obj.name !== "string" || obj.name.length === 0) {
+		return `Plugin at '${sourcePath}' is missing a 'name' string.`;
+	}
+
+	if (typeof obj.version !== "string" || obj.version.length === 0) {
+		return `Plugin '${obj.name}' at '${sourcePath}' is missing a 'version' string.`;
+	}
+
+	if (obj.commands !== undefined) {
+		if (!Array.isArray(obj.commands)) {
+			return `Plugin '${obj.name}': 'commands' must be an array.`;
+		}
+		for (let i = 0; i < obj.commands.length; i++) {
+			const err = validatePluginCommand(obj.commands[i], obj.name as string, i);
+			if (err) return err;
+		}
+	}
+
+	if (obj.reporters !== undefined) {
+		if (!Array.isArray(obj.reporters)) {
+			return `Plugin '${obj.name}': 'reporters' must be an array.`;
+		}
+		for (let i = 0; i < obj.reporters.length; i++) {
+			const err = validateCustomReporter(
+				obj.reporters[i],
+				obj.name as string,
+				i,
+			);
+			if (err) return err;
+		}
+	}
+
+	if (obj.hooks !== undefined) {
+		if (typeof obj.hooks !== "object" || obj.hooks === null) {
+			return `Plugin '${obj.name}': 'hooks' must be an object.`;
+		}
+		const hooks = obj.hooks as Record<string, unknown>;
+		for (const key of [
+			"init",
+			"prepareContext",
+			"preparePage",
+			"updateOptions",
+			"beforeCommand",
+			"afterCommand",
+			"cleanup",
+		]) {
+			if (hooks[key] !== undefined && typeof hooks[key] !== "function") {
+				return `Plugin '${obj.name}': hooks.${key} must be a function.`;
+			}
+		}
+	}
+
+	return value as BoathookPlugin;
+}
+
+function validatePluginCommand(
+	cmd: unknown,
+	pluginName: string,
+	index: number,
+): string | null {
+	if (typeof cmd !== "object" || cmd === null) {
+		return `Plugin '${pluginName}': command at index ${index} must be an object.`;
+	}
+
+	const obj = cmd as Record<string, unknown>;
+
+	if (typeof obj.name !== "string" || obj.name.length === 0) {
+		return `Plugin '${pluginName}': command at index ${index} is missing a 'name' string.`;
+	}
+
+	if (typeof obj.summary !== "string") {
+		return `Plugin '${pluginName}': command '${obj.name}' is missing a 'summary' string.`;
+	}
+
+	if (obj.usage !== undefined && typeof obj.usage !== "string") {
+		return `Plugin '${pluginName}': command '${obj.name}' 'usage' must be a string.`;
+	}
+
+	if (
+		typeof obj.handler !== "function" &&
+		typeof obj.configure !== "function"
+	) {
+		return `Plugin '${pluginName}': command '${obj.name}' is missing a 'handler' function.`;
+	}
+	if (obj.handler !== undefined && obj.configure !== undefined) {
+		return `Plugin '${pluginName}': command '${obj.name}' requires exactly one handler.`;
+	}
+
+	if (obj.scope !== "session" && obj.scope !== "page") {
+		return `Plugin '${pluginName}': command '${obj.name}' requires a session or page scope.`;
+	}
+	if (obj.configure && obj.scope !== "session") {
+		return `Plugin '${pluginName}': configuration command '${obj.name}' requires session scope.`;
+	}
+
+	return null;
+}
+
+function validateCustomReporter(
+	reporter: unknown,
+	pluginName: string,
+	index: number,
+): string | null {
+	if (typeof reporter !== "object" || reporter === null) {
+		return `Plugin '${pluginName}': reporter at index ${index} must be an object.`;
+	}
+
+	const obj = reporter as Record<string, unknown>;
+
+	if (typeof obj.name !== "string" || obj.name.length === 0) {
+		return `Plugin '${pluginName}': reporter at index ${index} is missing a 'name' string.`;
+	}
+
+	if (typeof obj.render !== "function") {
+		return `Plugin '${pluginName}': reporter '${obj.name}' is missing a 'render' function.`;
+	}
+
+	return null;
+}
+
+function validateProductPlugin(plugin: BoathookPlugin, id = plugin.name): void {
 	if (!pluginIdSchema.safeParse(plugin.name).success || plugin.name !== id) {
 		throw new CommandError(
 			"INVALID_PLUGIN",
@@ -53,10 +180,7 @@ export function validateProductPlugin(
 	}
 }
 
-export async function importProductPlugin(
-	entry: string,
-	id?: string,
-): Promise<BoathookPlugin> {
+export async function loadProductPlugin(entry: string, id?: string) {
 	const mod = await import(entry).catch(() => {
 		throw new CommandError(
 			"PLUGIN_IMPORT_FAILED",
@@ -67,14 +191,10 @@ export async function importProductPlugin(
 	if (typeof plugin === "string")
 		throw new CommandError("INVALID_PLUGIN", `插件入口无效。 ${plugin}`);
 	validateProductPlugin(plugin, id);
-	await describeInstalledPlugin(entry, plugin);
-	return plugin;
+	return { plugin, manifest: await describeInstalledPlugin(entry, plugin) };
 }
 
-export async function describeInstalledPlugin(
-	entry: string,
-	plugin: BoathookPlugin,
-) {
+async function describeInstalledPlugin(entry: string, plugin: BoathookPlugin) {
 	const actual = describePlugin(plugin);
 	const directory = await installedPackageDirectory(entry);
 	if (directory) {
@@ -87,10 +207,7 @@ export async function describeInstalledPlugin(
 	return actual;
 }
 
-export function parsePluginOptions(
-	plugin: BoathookPlugin,
-	options: unknown,
-): unknown {
+function parsePluginOptions(plugin: BoathookPlugin, options: unknown): unknown {
 	if (!plugin.optionsSchema) return options;
 	const result = plugin.optionsSchema.safeParse(options ?? {});
 	if (!result.success) {
@@ -112,7 +229,7 @@ export function validateRuntimeOptions(
 	plugin: BoathookPlugin,
 	options: unknown,
 ): unknown {
-	const parsed = parsePluginOptions(plugin, options);
+	const parsed = parsePluginOptions(plugin, structuredClone(options));
 	plugin.validateRuntime?.(parsed);
 	return parsed;
 }

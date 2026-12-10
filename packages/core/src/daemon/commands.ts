@@ -1,8 +1,3 @@
-import type {
-	CommandContext,
-	SessionCommandContext,
-} from "@boathook/plugin-sdk";
-import { isCommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { withRefState } from "../browser/refs.ts";
@@ -17,12 +12,6 @@ import { handleWipe } from "../commands/wipe.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import type { Request } from "../ipc/protocol.ts";
 import type { Response } from "../ipc/result.ts";
-import {
-	createEmptyRegistry,
-	getPluginSessionState,
-	runAfterHooks,
-	runBeforeHooks,
-} from "../plugins/loader.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { resolveTimeout } from "../runtime/timeout.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
@@ -120,24 +109,14 @@ export function createSessionCommands(
 
 	const dialogState = createDialogState();
 	const interceptState = createInterceptState();
-	const pluginState = new Map<string, Record<string, unknown>>();
-
-	const pluginRegistry = options?.registry ?? createEmptyRegistry();
-	const pluginCommandNames = new Set([
-		...pluginRegistry.commands.keys(),
-		...(options?.sessionCommands?.keys() ?? []),
-	]);
-	const customReporters = new CustomReporterRegistry();
-	for (const { reporter } of pluginRegistry.reporters.values()) {
-		customReporters.register(reporter);
-	}
+	const plugins = options?.plugins;
 
 	const managedTabs = new ManagedTabs(context, {
 		attach(tab) {
 			attachPageDiagnostics(tab.page, tab);
 			attachDialogListener(tab.page, dialogState);
 		},
-		prepare: options?.preparePage,
+		prepare: plugins?.preparePage,
 		changed: scheduleSessionStatePersist,
 		error: (error) =>
 			logger.warn("Managed tab operation failed", { error: String(error) }),
@@ -153,7 +132,7 @@ export function createSessionCommands(
 		reloadFlows: deps.reloadFlows,
 		readStatus: options?.readStatus,
 		managedTabs,
-		customReporters,
+		customReporters: plugins?.customReporters ?? new CustomReporterRegistry(),
 		dialogState,
 		interceptState,
 		videoState,
@@ -162,24 +141,12 @@ export function createSessionCommands(
 		wipeSession: () => handleWipe(context, managedTabs),
 	};
 
-	async function runPluginHandler(id: string, run: () => Promise<Response>) {
-		try {
-			return await run();
-		} catch (error) {
-			if (isCommandError(error)) return pluginError(error);
-			const message = error instanceof Error ? error.message : String(error);
-			return { ok: false as const, error: `Plugin '${id}' error: ${message}` };
-		}
-	}
-
 	async function run(
 		request: Request,
 		executionDeadline?: number,
 		signal?: AbortSignal,
 	): Promise<Response> {
 		const definition = builtinCommand(request.cmd);
-		const sessionCommand = options?.sessionCommands?.get(request.cmd);
-		if (sessionCommand) return sessionCommand(request.args, context);
 		const invocation = { ...services, request, executionDeadline, signal };
 		if (definition?.scope === "session") {
 			const prepared = definition.prepare(request.cmd, request.args);
@@ -188,38 +155,9 @@ export function createSessionCommands(
 		const prepared = definition?.prepare(request.cmd, request.args);
 		if (prepared && !prepared.ok) return prepared;
 
-		function sessionContextForPlugin(id: string): SessionCommandContext {
-			return {
-				context,
-				config,
-				args: request.args,
-				executionDeadline,
-				signal,
-				request: {
-					session: request.session,
-					json: request.json,
-					timeout: request.timeout,
-				},
-				...(options?.pluginContext?.(id) ?? {
-					options: undefined,
-					capabilities: {},
-					sessionState: getPluginSessionState(pluginState, id),
-				}),
-			};
-		}
-		const pluginCommand = pluginRegistry.commands.get(request.cmd);
-		if (
-			pluginCommand?.command.scope === "session" &&
-			pluginCommand.command.handler
-		) {
-			const {
-				plugin,
-				command: { handler },
-			} = pluginCommand;
-			return runPluginHandler(plugin, () =>
-				handler(sessionContextForPlugin(plugin)),
-			);
-		}
+		const pluginCommand = plugins?.command(request.cmd);
+		if (pluginCommand?.scope === "session")
+			return pluginCommand.run(invocation);
 		const withoutPage = definition?.withoutPage?.(invocation);
 		if (withoutPage) return withoutPage;
 		const target = managedTabs.resolve(request);
@@ -228,48 +166,20 @@ export function createSessionCommands(
 		const { page, identity } = activeTabState;
 		await managedTabs.ready(page);
 
-		function contextForPlugin(id: string): CommandContext {
-			return { ...sessionContextForPlugin(id), page };
-		}
+		const pageInvocation = { ...invocation, page, activeTabState, identity };
 		const runPage = async (): Promise<Response> => {
-			if (prepared)
-				return prepared.run({
-					...invocation,
-					page,
-					activeTabState,
-					identity,
-				});
-			if (pluginCommand?.command.scope === "page") {
-				const {
-					plugin,
-					command: { handler },
-				} = pluginCommand;
-				return runPluginHandler(plugin, () =>
-					handler(contextForPlugin(plugin)),
-				);
-			}
+			if (prepared) return prepared.run(pageInvocation);
+			if (pluginCommand) return pluginCommand.run(pageInvocation);
 			return {
 				ok: false,
 				error: `Command '${request.cmd}' is not yet implemented.`,
 			};
 		};
-		if (pluginRegistry.hooks.beforeCommand.length) {
-			const hookResponse = await runBeforeHooks(
-				pluginRegistry,
-				request.cmd,
-				contextForPlugin,
-			);
-			if (hookResponse) return hookResponse;
-		}
+		const hookResponse = await plugins?.beforeCommand(pageInvocation);
+		if (hookResponse) return hookResponse;
 		try {
 			const response = await withRefState(identity?.refs, runPage);
-			if (pluginRegistry.hooks.afterCommand.length)
-				await runAfterHooks(
-					pluginRegistry,
-					request.cmd,
-					contextForPlugin,
-					response,
-				);
+			await plugins?.afterCommand(pageInvocation, response);
 			return response;
 		} finally {
 			scheduleSessionStatePersist();
@@ -278,7 +188,6 @@ export function createSessionCommands(
 	}
 
 	return {
-		pluginCommandNames,
 		run,
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
 		snapshot: () => managedTabs.snapshot(),
@@ -287,7 +196,7 @@ export function createSessionCommands(
 		deadline(request: Request) {
 			if (
 				builtinCommand(request.cmd)?.timeoutExempt ||
-				pluginRegistry.commands.get(request.cmd)?.command.timeoutExempt
+				plugins?.command(request.cmd)?.timeoutExempt
 			)
 				return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);

@@ -16,7 +16,7 @@ export { type CommandSuccess, commandText } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
-export { importProductPlugin } from "./plugins/modules.ts";
+export { loadProductPlugin } from "./plugins/modules.ts";
 export { chromeExecutable } from "./runtime/executables.ts";
 export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
 export { parseProfileName, profileNameSchema } from "./session/name.ts";
