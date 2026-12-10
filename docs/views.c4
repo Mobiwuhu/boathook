@@ -17,7 +17,6 @@ views {
       chrome -> boathook.storage,
       boathook.daemon.lifecycle -> boathook.daemon.tabs,
       boathook.daemon.lifecycle -> boathook.daemon.socket,
-      boathook.daemon.lifecycle -> boathook.daemon.flows,
       boathook.daemon.tabs -> chrome
 
     style boathook.daemon {

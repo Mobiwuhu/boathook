@@ -101,16 +101,14 @@ model {
           请求入队，分派会话命令和页面命令。
         '
         description '
-          处理单条和批量请求。Scheduler 管理排队和执行的超时。Dispatcher 解析命令定义，为页面命令核对 tab ID 和 snapshot ID，随后传入上下文并调用内置命令或插件 handler。
+          单条命令和 Flow 步骤共用分派入口。Scheduler 管理排队、超时和取消信号，并在操作结束前保留会话队列。Status 可以读取运行中的命令和耗时。页面命令由 Managed tabs 解析目标，插件调用由 Plugin host 处理。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/scheduler.ts 'Queue and deadlines'
-        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/dispatch.ts 'Single and batch dispatch'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab and snapshot validation'
         metadata {
           sources [
             'packages/core/src/daemon/scheduler.ts',
-            'packages/core/src/daemon/dispatch.ts',
             'packages/core/src/daemon/commands.ts',
             'packages/core/src/commands/tab.ts'
           ]
@@ -123,7 +121,7 @@ model {
           维护 tab ID、元素引用和可恢复的 URL。
         '
         description '
-          跟踪受管页面、临时 scratch page、活动标签页和各标签页的元素引用。导航会使原 snapshot ID 失效。恢复失败时，下一份标签页快照仍保留原目标 URL。每个受管标签页有独立的 console 和 network 缓冲区。
+          统一登记、切换、关闭和快照管理。关闭成功后移除标签页，导航使原 snapshot ID 失效。恢复失败时，下一份快照仍保留目标 URL。每个受管标签页有自己的 console 和 network 缓冲区。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/refs.ts 'Reference state'
@@ -143,7 +141,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 声明命令参数和作用范围。页面 handler 通过 Page 和 BrowserContext 执行导航、快照和交互。诊断命令提供 console、network 和性能数据。run 加载调用方脚本并传入选中的 page 与 context。
+          Command catalog 用同一份参数声明驱动解析、帮助和命令发现。页面 handler 通过 Page 和 BrowserContext 执行导航、快照和交互。诊断命令提供 console、network 和性能数据。run 向脚本提供选中的 page、context 和取消信号。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -162,12 +160,12 @@ model {
       }
 
       flows = component 'Flow engine' {
-        technology 'TypeScript · YAML'
+        technology 'TypeScript · JSON'
         summary '
           加载 flow、执行步骤并生成报告。
         '
         description '
-          发现项目中的 flow 定义并与配置合并。Runner 在页面上执行各步骤，内置或自定义 reporter 负责输出结果。
+          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。文件保存命令和参数。Runner 处理变量、条件和报告，通过 Command runtime 执行每一步。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/loader.ts 'Flow discovery and loading'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/runner.ts 'Step execution'
@@ -207,7 +205,7 @@ model {
           加载启用的插件、hooks 和已保存配置。
         '
         description '
-          注册当前会话已启用插件的命令与 hooks，为各插件提供各自的 options 和 state，并传入当前 Page 或会话 BrowserContext 以及宿主能力。配置先应用到浏览器，再写入磁盘。写入失败时调用 undo hook 回滚。
+          在一个会话对象中管理插件加载、命令查找、hooks、options 和 sessionState。Command runtime 提供已选定的 Page 或 BrowserContext。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/loader.ts 'Plugin loading and hooks'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/registry.ts 'Session capability binding and option updates'
@@ -356,12 +354,6 @@ model {
     }
   }
 
-  boathook.daemon.lifecycle -> boathook.daemon.flows '加载项目 flow 定义' {
-    style {
-      line solid
-    }
-  }
-
   boathook.daemon.lifecycle -> boathook.storage '写入会话记录和标签页状态' {
     technology 'Filesystem'
     style {
@@ -369,7 +361,7 @@ model {
     }
   }
 
-  boathook.daemon.execution -> boathook.daemon.tabs '读取 tab ID 和元素引用' {
+  boathook.daemon.execution -> boathook.daemon.tabs '解析目标标签页和快照' {
     style {
       line solid
     }
@@ -393,7 +385,7 @@ model {
     }
   }
 
-  boathook.daemon.flows -> boathook.daemon.builtins '复用页面 handler' {
+  boathook.daemon.flows -> boathook.daemon.execution '分派内置命令和插件步骤' {
     style {
       line solid
     }
