@@ -105,12 +105,10 @@ model {
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/scheduler.ts 'Queue and deadlines'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
-        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab and snapshot validation'
         metadata {
           sources [
             'packages/core/src/daemon/scheduler.ts',
-            'packages/core/src/daemon/commands.ts',
-            'packages/core/src/commands/tab.ts'
+            'packages/core/src/daemon/commands.ts'
           ]
         }
       }
@@ -124,6 +122,7 @@ model {
           统一登记、切换、关闭和快照管理。关闭成功后移除标签页，导航使原 snapshot ID 失效。恢复失败时，下一份快照仍保留目标 URL。每个受管标签页有自己的 console 和 network 缓冲区。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/refs.ts 'Reference state'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/cdp-console.ts 'Console capture'
         metadata {
@@ -141,7 +140,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 用同一份参数声明驱动解析、帮助和命令发现。页面 handler 通过 Page 和 BrowserContext 执行导航、快照和交互。诊断命令提供 console、network 和性能数据。run 向脚本提供选中的 page、context 和取消信号。
+          Command catalog 提供内置命令和参数声明。采用 Incur 的命令从参数声明派生解析和命令发现信息。页面 handler 通过 Page 和 BrowserContext 执行导航、快照和交互。诊断命令提供 console、network 和性能数据。run 向脚本提供选中的 page、context 和取消信号。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -207,13 +206,15 @@ model {
         description '
           在一个会话对象中管理插件加载、命令查找、hooks、options 和 sessionState。Command runtime 提供已选定的 Page 或 BrowserContext。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
         '
-        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/loader.ts 'Plugin loading and hooks'
-        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/registry.ts 'Session capability binding and option updates'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/manifest.ts 'Plugin command discovery'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/plugin-sdk/src/plugin/types.ts 'Public plugin contract'
         metadata {
           sources [
-            'packages/core/src/plugins/loader.ts',
-            'packages/core/src/plugins/registry.ts',
+            'packages/core/src/plugins/host.ts',
+            'packages/core/src/plugins/modules.ts',
+            'packages/core/src/plugins/manifest.ts',
             'packages/plugin-sdk/src/plugin/types.ts'
           ]
         }
