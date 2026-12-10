@@ -36,4 +36,15 @@ describe("fuzz: protocol parser", () => {
 			{ numRuns: 1_000 },
 		);
 	});
+
+	test("parseRequest preserves arbitrary command names and string arguments", () => {
+		fc.assert(
+			fc.property(fc.string(), fc.array(fc.string()), (cmd, args) => {
+				expect(parseRequest(JSON.stringify({ cmd, args }))).toMatchObject({
+					cmd,
+					args,
+				});
+			}),
+		);
+	});
 });

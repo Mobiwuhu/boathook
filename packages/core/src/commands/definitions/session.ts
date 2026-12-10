@@ -9,6 +9,7 @@ import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
 import { handleTab, tabSubcommands, tabUsage } from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
+import { handleWipe } from "../wipe.ts";
 import {
 	argvPageCommand,
 	argvSessionCommand,
@@ -48,19 +49,15 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			target: z.string().optional(),
 		}),
 		subcommands: tabSubcommands,
-		run: ({ request, tabs, managedTabs, tabsChanged }) =>
-			handleTab(
-				tabs,
-				request.args,
-				{ changed: tabsChanged, createTab: () => managedTabs.newTab() },
-				request,
-			),
+		run: ({ request, managedTabs }) =>
+			handleTab(managedTabs, request.args, request),
 	}),
 	wipe: argvPageCommand({
 		description: "Clear all session data",
 		usage:
 			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, tabs, and buffers without stopping the daemon.",
-		run: ({ wipeSession }) => wipeSession(),
+		run: ({ sessionContext, managedTabs }) =>
+			handleWipe(sessionContext, managedTabs),
 	}),
 	dialog: argvPageCommand({
 		description: "Handle browser dialogs (alert, confirm, prompt)",

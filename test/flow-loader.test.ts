@@ -2,13 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FlowConfig } from "../packages/core/src/config/schema.ts";
 import {
 	discoverFlowDirectories,
-	type FlowSource,
 	loadFlowFile,
 	loadFlowsFromDirectories,
-	mergeFlows,
+	resolveFlow,
 } from "../packages/core/src/flows/loader.ts";
 
 let testDir: string;
@@ -32,7 +30,10 @@ describe("loadFlowFile", () => {
 			JSON.stringify({
 				description: "Checkout flow",
 				variables: ["base_url"],
-				steps: [{ goto: "{{base_url}}/checkout" }, { click: "Place Order" }],
+				steps: [
+					{ cmd: "goto", args: ["{{base_url}}/checkout"] },
+					{ cmd: "click", args: ["--name", "Place Order"] },
+				],
 			}),
 		);
 
@@ -49,7 +50,7 @@ describe("loadFlowFile", () => {
 		writeFileSync(
 			flowPath,
 			JSON.stringify({
-				steps: [{ goto: "https://example.com" }],
+				steps: [{ cmd: "goto", args: ["https://example.com"] }],
 			}),
 		);
 
@@ -114,9 +115,9 @@ describe("loadFlowFile", () => {
 			JSON.stringify({
 				description: "Login page renders for unauthenticated users",
 				steps: [
-					{ wipe: true },
-					{ goto: "https://example.com/login" },
-					{ assert: { textContains: "Log in" } },
+					{ cmd: "wipe" },
+					{ cmd: "goto", args: ["https://example.com/login"] },
+					{ cmd: "assert", args: ["text-contains", "Log in"] },
 				],
 			}),
 		);
@@ -131,7 +132,7 @@ describe("loadFlowFile", () => {
 		const flowPath = join(testDir, "conditional.json");
 		writeFileSync(
 			flowPath,
-			'{"steps":[{"if":{"condition":{"elementVisible":"#modal"},"then":[{"click":"Close"}]}}]}',
+			'{"steps":[{"if":{"condition":{"elementVisible":"#modal"},"then":[{"cmd":"click","args":["--name","Close"]}]}}]}',
 		);
 
 		const { flow, error } = loadFlowFile(flowPath);
@@ -183,13 +184,13 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "login.json"),
-			JSON.stringify({ steps: [{ goto: "/login" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/login"] }] }),
 		);
 		writeFileSync(
 			join(flowsDir, "checkout.json"),
 			JSON.stringify({
 				description: "Checkout",
-				steps: [{ goto: "/checkout" }],
+				steps: [{ cmd: "goto", args: ["/checkout"] }],
 			}),
 		);
 
@@ -207,7 +208,7 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "valid.json"),
-			JSON.stringify({ steps: [{ goto: "/page" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
 		);
 		writeFileSync(join(flowsDir, "readme.md"), "# Not a flow");
 		writeFileSync(join(flowsDir, "script.ts"), "console.log('hi')");
@@ -224,7 +225,7 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "my-flow-name.json"),
-			JSON.stringify({ steps: [{ goto: "/page" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
 		);
 
 		const { flows } = loadFlowsFromDirectories([
@@ -243,14 +244,14 @@ describe("loadFlowsFromDirectories", () => {
 			join(localDir, "smoke.json"),
 			JSON.stringify({
 				description: "Local smoke",
-				steps: [{ goto: "/local" }],
+				steps: [{ cmd: "goto", args: ["/local"] }],
 			}),
 		);
 		writeFileSync(
 			join(globalDir, "smoke.json"),
 			JSON.stringify({
 				description: "Global smoke",
-				steps: [{ goto: "/global" }],
+				steps: [{ cmd: "goto", args: ["/global"] }],
 			}),
 		);
 
@@ -266,12 +267,12 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "good.json"),
-			JSON.stringify({ steps: [{ goto: "/page" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
 		);
 		writeFileSync(join(flowsDir, "bad.json"), "not json");
 		writeFileSync(
 			join(flowsDir, "also-good.json"),
-			JSON.stringify({ steps: [{ click: "Submit" }] }),
+			JSON.stringify({ steps: [{ cmd: "click", args: ["--name", "Submit"] }] }),
 		);
 
 		const { flows, errors } = loadFlowsFromDirectories([
@@ -291,11 +292,11 @@ describe("loadFlowsFromDirectories", () => {
 
 		writeFileSync(
 			join(localDir, "local-flow.json"),
-			JSON.stringify({ steps: [{ goto: "/local" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/local"] }] }),
 		);
 		writeFileSync(
 			join(globalDir, "global-flow.json"),
-			JSON.stringify({ steps: [{ goto: "/global" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/global"] }] }),
 		);
 
 		const { sources } = loadFlowsFromDirectories([
@@ -303,12 +304,10 @@ describe("loadFlowsFromDirectories", () => {
 			{ path: globalDir, type: "global" },
 		]);
 		expect(sources.get("local-flow")).toEqual({
-			type: "file",
 			path: join(localDir, "local-flow.json"),
 			directory: "local",
 		});
 		expect(sources.get("global-flow")).toEqual({
-			type: "file",
 			path: join(globalDir, "global-flow.json"),
 			directory: "global",
 		});
@@ -319,11 +318,11 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, ".hidden.json"),
-			JSON.stringify({ steps: [{ goto: "/page" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
 		);
 		writeFileSync(
 			join(flowsDir, "valid.json"),
-			JSON.stringify({ steps: [{ goto: "/page" }] }),
+			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
 		);
 
 		const { flows, errors } = loadFlowsFromDirectories([
@@ -346,77 +345,19 @@ describe("loadFlowsFromDirectories", () => {
 	});
 });
 
-// --- mergeFlows ---
-
-describe("mergeFlows", () => {
-	const fileFlows: Record<string, FlowConfig> = {
-		checkout: { steps: [{ goto: "/checkout" }] },
-		signup: { steps: [{ goto: "/signup" }] },
-	};
-
-	const fileSources = new Map<string, FlowSource>([
-		[
-			"checkout",
-			{
-				type: "file",
-				path: "/project/flows/checkout.json",
-				directory: "local",
-			},
-		],
-		[
-			"signup",
-			{
-				type: "file",
-				path: "/project/flows/signup.json",
-				directory: "local",
-			},
-		],
-	]);
-
-	test("inline flows override file flows", () => {
-		const inlineFlows: Record<string, FlowConfig> = {
-			checkout: {
-				description: "Inline checkout",
-				steps: [{ goto: "/inline-checkout" }],
-			},
-		};
-
-		const { merged, sources } = mergeFlows(inlineFlows, fileFlows, fileSources);
-		expect(merged.checkout.description).toBe("Inline checkout");
-		expect(merged.checkout.steps[0]).toEqual({ goto: "/inline-checkout" });
-		expect(sources.get("checkout")).toEqual({ type: "inline" });
+test("looks up project names and caller-relative paths", () => {
+	mkdirSync(join(testDir, "flows"));
+	const definition = { steps: [{ cmd: "title" }] };
+	writeFileSync(
+		join(testDir, "flows", "named.json"),
+		JSON.stringify(definition),
+	);
+	expect(resolveFlow("named", testDir)).toEqual({
+		flow: definition,
+		error: null,
 	});
-
-	test("file-only flows appear in merged result", () => {
-		const { merged } = mergeFlows({}, fileFlows, fileSources);
-		expect(merged.checkout.steps[0]).toEqual({ goto: "/checkout" });
-		expect(merged.signup.steps[0]).toEqual({ goto: "/signup" });
-	});
-
-	test("handles undefined inline flows", () => {
-		const { merged } = mergeFlows(undefined, fileFlows, fileSources);
-		expect(Object.keys(merged)).toContain("checkout");
-		expect(Object.keys(merged)).toContain("signup");
-	});
-
-	test("handles empty file flows", () => {
-		const inlineFlows: Record<string, FlowConfig> = {
-			login: { steps: [{ goto: "/login" }] },
-		};
-
-		const { merged, sources } = mergeFlows(inlineFlows, {}, new Map());
-		expect(Object.keys(merged)).toEqual(["login"]);
-		expect(sources.get("login")).toEqual({ type: "inline" });
-	});
-
-	test("inline flows are not overridden by file flows with same name", () => {
-		const inlineFlows: Record<string, FlowConfig> = {
-			checkout: { steps: [{ goto: "/inline" }] },
-			signup: { steps: [{ goto: "/inline-signup" }] },
-		};
-
-		const { merged } = mergeFlows(inlineFlows, fileFlows, fileSources);
-		expect(merged.checkout.steps[0]).toEqual({ goto: "/inline" });
-		expect(merged.signup.steps[0]).toEqual({ goto: "/inline-signup" });
+	expect(resolveFlow("./flows/named.json", undefined, testDir)).toEqual({
+		flow: definition,
+		error: null,
 	});
 });

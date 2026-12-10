@@ -1,0 +1,147 @@
+import { lstat, rm } from "node:fs/promises";
+import { CommandError } from "@boathook/plugin-sdk";
+import { profileBrowserProcess } from "../browser/close.ts";
+import { readToken } from "../ipc/auth.ts";
+import { sendPayload, socketListening } from "../ipc/client.ts";
+import { shutdownCommand } from "../ipc/protocol.ts";
+import {
+	inspectProcess,
+	instanceArgument,
+	signalProcess,
+} from "../runtime/process-identity.ts";
+import type { SessionPaths } from "./paths.ts";
+import { stopDrainMs } from "./process.ts";
+import { profileInUse, readSessionProcess } from "./request.ts";
+
+const stopReplyMs = stopDrainMs + 1_000;
+const cleanupGraceMs = 5_000;
+const terminationMs = 2_000;
+
+function shutdownBusy() {
+	return new CommandError(
+		"SESSION_BUSY",
+		"无法确认会话和浏览器已退出。请稍后执行 stop 重试。",
+		3,
+	);
+}
+
+// The caller holds the session lock through release of the profile and socket.
+export async function clearAbandonedSocket(path: string): Promise<void> {
+	const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "ENOENT") throw error;
+	});
+	if (!entry) return;
+	if (!entry.isSocket() || (await socketListening(path))) throw shutdownBusy();
+	await rm(path, { force: true });
+}
+
+async function sessionOwners(paths: SessionPaths) {
+	const instance = await readSessionProcess(paths);
+	const marker =
+		instance?.socketPath === paths.socketPath
+			? instanceArgument(paths.socketPath, instance.id)
+			: undefined;
+	const browser = await profileBrowserProcess(paths.profilePath);
+	function daemon() {
+		if (!instance || !marker) return undefined;
+		const identity = inspectProcess(instance.pid);
+		if (
+			identity?.hasArgument("--boathook-daemon") &&
+			identity.hasArgument(marker)
+		)
+			return instance.pid;
+	}
+	function chrome() {
+		if (!browser) return undefined;
+		const identity = inspectProcess(browser.pid);
+		if (identity?.hasArgument(browser.profileArgument))
+			return {
+				pid: browser.pid,
+				group: identity.group,
+				owned: marker !== undefined && identity.hasArgument(marker),
+			};
+	}
+	return {
+		daemon,
+		chrome,
+		released: async () =>
+			!daemon() && !chrome() && !(await profileInUse(paths)),
+	};
+}
+
+async function waitUntil(
+	ready: () => boolean | Promise<boolean>,
+	timeout: number,
+): Promise<boolean> {
+	const deadline = performance.now() + timeout;
+	while (!(await ready())) {
+		if (performance.now() >= deadline) return false;
+		await Bun.sleep(50);
+	}
+	return true;
+}
+
+export async function waitForBrowserShutdown(
+	paths: SessionPaths,
+): Promise<void> {
+	if (!(await waitUntil(async () => !(await profileInUse(paths)), 10_000)))
+		throw shutdownBusy();
+}
+
+async function stopOwnedProcesses(
+	{ daemon, chrome, released }: Awaited<ReturnType<typeof sessionOwners>>,
+	acknowledged: boolean,
+): Promise<boolean> {
+	if (await waitUntil(released, acknowledged ? cleanupGraceMs : 0))
+		return false;
+
+	let interrupted = false;
+	const currentDaemon = daemon();
+	if (currentDaemon && !acknowledged) {
+		interrupted = signalProcess(currentDaemon, "SIGTERM");
+		if (await waitUntil(released, stopReplyMs)) return interrupted;
+	}
+	const stuckDaemon = daemon();
+	if (stuckDaemon) {
+		interrupted = signalProcess(stuckDaemon, "SIGKILL") || interrupted;
+		if (!(await waitUntil(() => !daemon(), terminationMs)))
+			throw shutdownBusy();
+	}
+	const currentChrome = chrome();
+	if (currentChrome?.owned) {
+		interrupted = signalProcess(currentChrome.pid, "SIGTERM") || interrupted;
+		if (await waitUntil(released, terminationMs)) return interrupted;
+		const stuckChrome = chrome();
+		if (stuckChrome?.owned)
+			interrupted =
+				signalProcess(
+					stuckChrome.group === stuckChrome.pid
+						? -stuckChrome.pid
+						: stuckChrome.pid,
+					"SIGKILL",
+				) || interrupted;
+	}
+	if (!(await waitUntil(released, terminationMs))) throw shutdownBusy();
+	return interrupted;
+}
+
+export async function stopRunning(paths: SessionPaths): Promise<boolean> {
+	const owners = await sessionOwners(paths);
+	const token = readToken(paths.tokenPath);
+	const response = token
+		? await sendPayload(
+				paths.socketPath,
+				{ cmd: shutdownCommand, args: [], token },
+				stopReplyMs,
+			).catch(() => undefined)
+		: undefined;
+	if (response && !response.ok && response.code !== "COMMAND_NOT_STARTED")
+		throw new CommandError("STOP_FAILED", response.error, 1);
+
+	const acknowledged = response?.ok === true;
+	const interrupted = await stopOwnedProcesses(owners, acknowledged);
+	await clearAbandonedSocket(paths.socketPath);
+	await rm(paths.processPath, { force: true });
+	await rm(paths.tokenPath, { force: true });
+	return acknowledged || interrupted;
+}

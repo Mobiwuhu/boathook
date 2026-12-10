@@ -1,9 +1,10 @@
+import type { CommandFailure } from "@boathook/plugin-sdk";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { TabSnapshot } from "../session/tab-state.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
-import { createRefState, markStale, type RefState } from "./refs.ts";
+import { clearRefs, createRefState, markStale, type RefState } from "./refs.ts";
 
 export type NetworkEntry = {
 	status: number;
@@ -13,16 +14,11 @@ export type NetworkEntry = {
 };
 
 export type TabState = {
-	page: Page;
+	readonly page: Page;
 	consoleBuffer: ConsoleBuffer;
 	networkBuffer: RingBuffer<NetworkEntry>;
 	identity?: { id: string; snapshotId?: string; refs: RefState };
 	selectedFrameIndex?: number;
-};
-
-export type TabRegistry = {
-	tabs: TabState[];
-	activeTabIndex: number;
 };
 
 export function createTabState(page: Page): TabState {
@@ -33,24 +29,6 @@ export function createTabState(page: Page): TabState {
 	};
 }
 
-export function activateTab(registry: TabRegistry, tab: TabState): number {
-	const index = registry.tabs.indexOf(tab);
-	if (index < 0) return -1;
-	registry.activeTabIndex = index;
-	return index;
-}
-
-export function removeTab(registry: TabRegistry, tab: TabState): void {
-	const index = registry.tabs.indexOf(tab);
-	if (index < 0) return;
-	registry.tabs.splice(index, 1);
-	if (index < registry.activeTabIndex) registry.activeTabIndex--;
-	registry.activeTabIndex = Math.max(
-		0,
-		Math.min(registry.activeTabIndex, registry.tabs.length - 1),
-	);
-}
-
 type TabEvents = {
 	attach: (tab: TabState) => void;
 	prepare?: (page: Page) => Promise<void>;
@@ -58,9 +36,13 @@ type TabEvents = {
 	error: (error: unknown) => void;
 };
 
-type RegisteredTab = { tab: TabState; ready: Promise<void> };
+type ManagedTab = TabState & { page: Page };
+type RegisteredTab = { tab: ManagedTab; ready: Promise<void> };
+type TabSelection = { tab?: string; snapshotId?: string };
 
 export class ManagedTabs {
+	private readonly tabs: ManagedTab[] = [];
+	private activeTabIndex = 0;
 	private readonly registered = new WeakMap<Page, RegisteredTab>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
 	private readonly scratch = new WeakSet<Page>();
@@ -68,9 +50,85 @@ export class ManagedTabs {
 
 	constructor(
 		private readonly context: BrowserContext,
-		private readonly registry: TabRegistry,
 		private readonly events: TabEvents,
 	) {}
+
+	list(): readonly TabState[] {
+		return this.tabs.slice();
+	}
+
+	find(target: string | number = this.activeTabIndex): TabState | undefined {
+		return typeof target === "number"
+			? this.tabs[target]
+			: this.tabs.find(({ identity }) => identity?.id === target);
+	}
+
+	resolve(
+		request: TabSelection,
+		tab = this.find(request.tab),
+	): { ok: true; tab: TabState } | CommandFailure {
+		if (!tab)
+			return {
+				ok: false,
+				error: "找不到标签页，请用 tab list 查看。",
+				code: "TAB_GONE",
+				exitCode: 2,
+			};
+		if (request.snapshotId && request.snapshotId !== tab.identity?.snapshotId)
+			return {
+				ok: false,
+				error: "标签页的快照已变化，请重新运行 snapshot。",
+				code: "STALE_REF",
+				exitCode: 2,
+			};
+		return { ok: true, tab };
+	}
+
+	indexOf(tab: TabState): number {
+		return this.tabs.indexOf(tab);
+	}
+
+	activate(tab: TabState): number {
+		const index = this.indexOf(tab);
+		if (index >= 0) {
+			this.activeTabIndex = index;
+			this.events.changed();
+		}
+		return index;
+	}
+
+	async close(tab: TabState): Promise<void> {
+		const { page } = tab;
+		await page.close();
+		if (tab.page === page) this.remove(tab);
+	}
+
+	private remove(tab: TabState): void {
+		const index = this.indexOf(tab);
+		if (index < 0) return;
+		this.tabs.splice(index, 1);
+		if (index < this.activeTabIndex) this.activeTabIndex--;
+		this.activeTabIndex = Math.max(
+			0,
+			Math.min(this.activeTabIndex, this.tabs.length - 1),
+		);
+		this.events.changed();
+	}
+
+	setSnapshotId(tab: TabState, snapshotId?: string): void {
+		if (tab.identity) tab.identity.snapshotId = snapshotId;
+	}
+
+	clearMemory(clearReferences: boolean): void {
+		for (const tab of this.tabs) {
+			tab.consoleBuffer.clear();
+			tab.networkBuffer.clear();
+			if (clearReferences && tab.identity) {
+				clearRefs(tab.identity.refs);
+				this.setSnapshotId(tab);
+			}
+		}
+	}
 
 	private register(page: Page, id?: string): RegisteredTab {
 		const previous = this.registered.get(page);
@@ -85,19 +143,39 @@ export class ManagedTabs {
 		};
 		const ready = Promise.resolve().then(() => this.events.prepare?.(page));
 		const entry = { tab, ready };
-		this.registered.set(page, entry);
-		this.registry.tabs.push(tab);
-		this.events.attach(tab);
-		this.watchNavigation(page, tab);
-		page.once("close", () => {
-			removeTab(this.registry, tab);
-			this.events.changed();
-		});
+		this.tabs.push(tab);
+		this.attach(page, entry);
 		this.events.changed();
 		void ready.catch((error: unknown) => {
 			if (!page.isClosed()) this.events.error(error);
 		});
 		return entry;
+	}
+
+	private attach(page: Page, entry: RegisteredTab): void {
+		const { tab } = entry;
+		this.registered.set(page, entry);
+		this.events.attach(tab);
+		this.watchNavigation(page, tab);
+		page.once("close", () => {
+			this.registered.delete(page);
+			if (tab.page === page) this.remove(tab);
+		});
+	}
+
+	replacePage(target: TabState, page: Page): boolean {
+		const tab = this.tabs[this.indexOf(target)];
+		if (!tab || page.isClosed()) return false;
+		const registered = this.registered.get(page);
+		if (registered && registered.tab !== tab) return false;
+		if (tab.page === page) return true;
+		tab.page = page;
+		delete tab.selectedFrameIndex;
+		if (tab.identity) clearRefs(tab.identity.refs);
+		this.setSnapshotId(tab);
+		if (!registered) this.attach(page, { tab, ready: Promise.resolve() });
+		this.events.changed();
+		return true;
 	}
 
 	private async observe(page: Page): Promise<void> {
@@ -144,11 +222,11 @@ export class ManagedTabs {
 		await this.registered.get(page)?.ready;
 	}
 
-	watchNavigation(page: Page, tab: TabState): void {
+	private watchNavigation(page: Page, tab: TabState): void {
 		page.on("framenavigated", (frame) => {
 			if (frame !== page.mainFrame() || tab.page !== page) return;
 			markStale(tab.identity?.refs);
-			if (tab.identity) tab.identity.snapshotId = undefined;
+			this.setSnapshotId(tab);
 			if (!frame.url().startsWith("chrome-error:"))
 				this.pendingRestoreUrls.delete(tab);
 			this.events.changed();
@@ -158,8 +236,8 @@ export class ManagedTabs {
 	snapshot(): TabSnapshot {
 		return {
 			version: 1,
-			activeTabIndex: this.registry.activeTabIndex,
-			tabs: this.registry.tabs.map((tab) => ({
+			activeTabIndex: this.activeTabIndex,
+			tabs: this.tabs.map((tab) => ({
 				url: this.pendingRestoreUrls.get(tab) ?? tab.page.url(),
 				id: tab.identity?.id,
 			})),
@@ -188,7 +266,7 @@ export class ManagedTabs {
 		for (const page of existing.slice(plan.tabs.length))
 			await this.observe(page);
 		const activeTab = targets[plan.activeTabIndex]?.tab;
-		if (activeTab) activateTab(this.registry, activeTab);
+		if (activeTab) this.activate(activeTab);
 		for (const { url, tab } of targets) {
 			if (url === "about:blank" && tab.page.url() === url) continue;
 			try {

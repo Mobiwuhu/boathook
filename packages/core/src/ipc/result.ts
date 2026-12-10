@@ -1,6 +1,13 @@
-import type { CommandSuccess, JsonSuccess } from "@boathook/plugin-sdk";
+import type {
+	CommandFailure,
+	CommandSuccess,
+	JsonSuccess,
+} from "@boathook/plugin-sdk";
 
-export type { CommandSuccess, Response } from "@boathook/plugin-sdk";
+export type { CommandSuccess } from "@boathook/plugin-sdk";
+export type Response =
+	| CommandSuccess
+	| (CommandFailure & { report?: CommandSuccess });
 
 export function jsonResponse<Data>(
 	data: Data,

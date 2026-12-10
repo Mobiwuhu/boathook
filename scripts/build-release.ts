@@ -1,9 +1,8 @@
 import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { importProductPlugin } from "@boathook/core";
-import type { BoathookPlugin } from "@boathook/plugin-sdk";
+import { loadProductPlugin } from "@boathook/core";
 import {
-	describePlugin,
+	type PluginManifest,
 	pluginManifestFile,
 } from "@boathook/plugin-sdk/manifest";
 import { githubRepository } from "../apps/cli/src/cli/release.ts";
@@ -82,12 +81,12 @@ async function buildPlugin(
 		source,
 	);
 	const entry = Bun.resolveSync(packageName, source);
-	const plugin = await importProductPlugin(entry);
+	const { manifest } = await loadProductPlugin(entry);
 	const licenses = join(dirname(entry), "licenses");
 	await rm(licenses, { recursive: true, force: true });
 	await writeBundleLicenses(licenses, { cwd: source, metafile });
 	await copyFile(join(repo, "LICENSE"), join(licenses, "MIT.txt"));
-	return plugin;
+	return manifest;
 }
 
 async function pack(source: string, file: string): Promise<void> {
@@ -100,7 +99,7 @@ async function pack(source: string, file: string): Promise<void> {
 async function packPlugin(
 	source: string,
 	file: string,
-	plugin: BoathookPlugin,
+	plugin: PluginManifest,
 ): Promise<void> {
 	await pack(source, file);
 	const manifest = Bun.spawnSync([
@@ -111,11 +110,7 @@ async function packPlugin(
 	]);
 	if (manifest.exitCode !== 0)
 		throw new Error(`${file} must contain ${pluginManifestFile}.`);
-	assertPluginManifest(
-		JSON.parse(manifest.stdout.toString()),
-		describePlugin(plugin),
-		file,
-	);
+	assertPluginManifest(JSON.parse(manifest.stdout.toString()), plugin, file);
 }
 
 async function packagePlugins(
@@ -133,7 +128,7 @@ async function packagePlugins(
 		if (!keywords?.includes("boathook-plugin")) continue;
 		const source = join(repo, dirname(manifest));
 		const plugin = await buildPlugin(source, packageName, scratch);
-		const { name: id, version } = plugin;
+		const { id, version } = plugin;
 		const file = `plugins/${id}-${encodeURIComponent(version)}.tgz`;
 		await mkdir(join(directory, "plugins"), { recursive: true });
 		await packPlugin(source, join(directory, file), plugin);
@@ -150,7 +145,7 @@ async function packageNpmReleases(scratch: string): Promise<void> {
 		const file = join(directory, npmArchiveName(id, version));
 		if (id === "headers") {
 			const plugin = await buildPlugin(source, "@boathook/headers", scratch);
-			if (plugin.name !== id || plugin.version !== version)
+			if (plugin.id !== id || plugin.version !== version)
 				throw new Error(`The headers plugin must report version ${version}.`);
 			await packPlugin(source, file, plugin);
 		} else {

@@ -147,10 +147,11 @@ export function formatFlowJUnit(
 				`      <failure message="${escapeXml(result.error)}">${escapeXml(result.error)}</failure>`,
 			);
 		}
-		if (result.screenshotPath) {
-			lines.push(
-				`      <system-out>${escapeXml(result.screenshotPath)}</system-out>`,
-			);
+		if (result.attachments?.length) {
+			const references = result.attachments
+				.map(({ path }) => `[[ATTACHMENT|${path}]]`)
+				.join("\n");
+			lines.push(`      <system-out>${escapeXml(references)}</system-out>`);
 		}
 		lines.push("    </testcase>");
 	}
@@ -194,7 +195,8 @@ export function formatFlowJson(
 			description: r.description,
 			passed: r.passed,
 			...(r.error ? { error: r.error } : {}),
-			...(r.screenshotPath ? { screenshot: r.screenshotPath } : {}),
+			...(r.response && { response: r.response }),
+			...(r.attachments?.length && { attachments: r.attachments }),
 		})),
 		timestamp: new Date().toISOString(),
 	};
@@ -262,8 +264,8 @@ export function formatFlowMarkdown(
 			if (r.error) {
 				lines.push(`  - Error: ${r.error}`);
 			}
-			if (r.screenshotPath) {
-				lines.push(`  - Screenshot: ${r.screenshotPath}`);
+			for (const { name, path } of r.attachments ?? []) {
+				lines.push(`  - ${name}: ${path}`);
 			}
 		}
 	}
@@ -416,9 +418,12 @@ export function formatFlowTap(flowName: string, results: StepResult[]): string {
 		lines.push(
 			`${status} ${index + 1} - Step ${result.stepNum}: ${result.description}`,
 		);
-		if (!result.passed && result.error) {
+		if (result.error || result.attachments?.length) {
 			lines.push(`  ---`);
-			lines.push(`  message: ${JSON.stringify(result.error)}`);
+			if (result.error)
+				lines.push(`  message: ${JSON.stringify(result.error)}`);
+			if (result.attachments?.length)
+				lines.push(`  attachments: ${JSON.stringify(result.attachments)}`);
 			lines.push(`  ...`);
 		}
 	}
@@ -440,6 +445,13 @@ export function formatFlowAllureJson(
 			name: `Step ${result.stepNum}: ${result.description}`,
 			status: result.passed ? "passed" : "failed",
 			...(result.error ? { statusDetails: { message: result.error } } : {}),
+			...(result.attachments?.length && {
+				attachments: result.attachments.map(({ name, path, contentType }) => ({
+					name,
+					source: path,
+					type: contentType,
+				})),
+			}),
 		})),
 	};
 }
@@ -450,10 +462,13 @@ export function formatFlowHtml(
 	durationMs: number,
 ): string {
 	const rows = results
-		.map(
-			(result) =>
-				`<tr data-step="${result.stepNum}" data-status="${result.passed ? "passed" : "failed"}"><td>${result.stepNum}</td><td>${escapeHtml(result.description)}</td><td>${result.passed ? "passed" : "failed"}</td><td>${escapeHtml(result.error ?? "")}</td></tr>`,
-		)
+		.map((result) => {
+			const status = result.passed ? "passed" : "failed";
+			const attachments = (result.attachments ?? [])
+				.map(({ name, path }) => escapeHtml(`${name}: ${path}`))
+				.join("<br>");
+			return `<tr data-step="${result.stepNum}" data-status="${status}"><td>${result.stepNum}</td><td>${escapeHtml(result.description)}</td><td>${status}</td><td>${escapeHtml(result.error ?? "")}</td><td>${attachments}</td></tr>`;
+		})
 		.join("");
 	const escapedFlowName = escapeHtml(flowName);
 
@@ -466,7 +481,7 @@ export function formatFlowHtml(
   <label for="flow-search">Filter</label>
   <input id="flow-search" type="search" placeholder="Search steps" />
   <table>
-    <thead><tr><th>Step</th><th>Description</th><th>Status</th><th>Error</th></tr></thead>
+    <thead><tr><th>Step</th><th>Description</th><th>Status</th><th>Error</th><th>Attachments</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
   <script>

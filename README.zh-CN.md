@@ -34,13 +34,15 @@ boathook start qa
 
 会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
 
-新会话默认空闲 24 小时后关闭。空闲关闭和 `stop` 都会保存浏览器资料和标签页地址，用同一个名字启动即可恢复。默认状态目录为 `~/.boathook`。可以设置 `BOATHOOK_STATE_DIR` 隔离运行数据，用 `BOATHOOK_CHROME_EXECUTABLE` 为新会话选定 Chrome。[会话生命周期](docs/sessions-and-tabs.md)
+新会话默认空闲 24 小时后关闭。空闲关闭和 `stop` 都会保存浏览器资料和标签页地址，用同一个名字启动即可恢复。默认状态目录为 `~/.boathook`。可以设置 `BOATHOOK_STATE_DIR` 隔离运行数据，用 `BOATHOOK_CHROME_EXECUTABLE` 为新会话选定 Chrome。
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
-站点暂时无法打开时，下次启动还会尝试恢复保存的地址。如果 `stop` 无法保存标签页地址，命令会报错并保留运行中的会话，修复后可重试。
+`stop` 会请求取消当前命令，并给它几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
 
-用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。[命令指南](docs/commands.md)
+站点暂时无法打开时，下次启动还会尝试恢复保存的地址。
+
+用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。
 
 ## 升级已安装的版本
 
@@ -72,18 +74,43 @@ boathook template save work
 
 每次保存成功后都会替换上一份模板快照。已经从模板派生的会话保留各自的浏览器资料。
 
-用 `boathook template rename OLD NEW` 为已保存的登录模板改名。[模板管理](docs/authentication.md#rename-a-login-template)
+用 `boathook template rename OLD NEW` 为已保存的登录模板改名。
 
 ```bash
 boathook start regression --template work
 boathook --json --session regression run ./check.ts --input-json '{"case":"smoke"}'
 ```
 
-脚本默认导出一个函数，参数为 `{ page, context, input, args }`。函数可以调用 Playwright API 并导入项目依赖。[浏览器登录指南](docs/authentication.md)
+脚本默认导出一个函数，参数为 `{ page, context, input, args, signal }`。函数可以调用 Playwright API 并导入项目依赖。把 `signal` 交给支持取消的操作。用 `boathook status qa` 可以查看当前命令和已运行的毫秒数。
+
+## 运行 Flow
+
+把可复跑的步骤保存在项目的 `flows/check.json` 中。命令名和参数沿用 CLI 写法。
+
+```json
+{
+  "variables": ["url", "expected"],
+  "steps": [
+    { "cmd": "goto", "args": ["{{url}}"] },
+    { "cmd": "assert", "args": ["text-contains", "{{expected}}"] }
+  ]
+}
+```
+
+```bash
+boathook --session qa flow check \
+  --var url=https://example.com/ --var 'expected=Example Domain'
+```
+
+用 `flow ./check.json` 可以直接运行文件。会话启用了 `headers` 插件时，可以在流程中加入 `{ "cmd": "plugin", "args": ["headers", "list"] }`。
+
+用 `flow init smoke` 创建流程文件，用 `flow list` 查看已保存的流程。CI 可以把 `--reporter junit` 的输出重定向到 XML 文件。步骤失败时仍会生成报告，并返回非零退出码。完整选项见 `boathook help flow`。
+
+用 `--json` 查看命令回执里的 `attachments`。截图、trace 和插件证据均包含 `name`、`path` 和 `contentType`。命令失败时，已生成的附件也随回执返回。Flow JSON 按步骤记录附件，JUnit 在每个步骤的 `<system-out>` 中记录文件引用。
 
 ## 会话配置与插件
 
-用 `boathook plugin install SPEC` 安装可选插件，再用 `--plugin ID` 或启动 JSON 为会话选择插件。运行 `--session NAME plugin enable` 或 `plugin disable` 可以切换该会话加载的插件。插件配置命令会应用并保存运行中会话的选项。[会话配置](docs/configuration.md) · [插件指南](docs/plugins.md)
+用 `boathook plugin install SPEC` 安装可选插件，再用 `--plugin ID` 或启动 JSON 为会话选择插件。运行 `--session NAME plugin enable` 或 `plugin disable` 可以切换该会话加载的插件。插件配置命令会应用并保存运行中会话的选项。[插件示例](examples/plugin-example.ts)
 
 下面的示例使用 `headers` 插件，通过 `--with-plugins` 构建的发行包包含这个插件。
 
@@ -103,7 +130,18 @@ bun run test:integration
 bun run test:network
 ```
 
-最后两条命令使用编译版 CLI、Chrome、独立 profile 和本地测试服务。网络测试还需要 OpenSSL。仓库的复用型 GitHub Action 位于 `.github/actions/boathook`，接收 JSON 数组形式的命令参数。[开发与发行](docs/development.md) · [架构](docs/architecture.md)
+最后两条命令使用编译版 CLI、Chrome、独立 profile 和本地测试服务。网络测试还需要 OpenSSL。仓库的复用型 GitHub Action 位于 `.github/actions/boathook`，接收 JSON 数组形式的命令参数。
+
+## 架构
+
+软件地图展示一个会话 daemon 内的组件，以及它与 CLI、Chrome 和本地状态目录的连接。点开组件可查看职责、约束和源码入口。[模型](docs/model.c4) · [视图](docs/views.c4)
+
+调整组件边界、状态归属或依赖关系时，先修改模型并预览，再实现代码。评审时一并检查模型与实现是否一致。
+
+```bash
+bun x --bun likec4@1.61.1 validate --max-warnings 0 .
+bun x --bun likec4@1.61.1 start .
+```
 
 ## 自动发版
 
@@ -113,7 +151,7 @@ bun run test:network
 - 冒号前的 `!` 或 `BREAKING CHANGE:` 尾注升 major。`0.x` 遇到破坏性变更升至 `1.0.0`。
 - `chore`、`docs`、`test`、`ci`、`refactor` 等维护提交只有标记为破坏性变更时才触发发版。
 
-`main` 通过 CI 后，流水线按上次发布以来的最高级别统一升级 CLI 和两个 npm 包。没有需要升版的提交时跳过发布。Squash 合并时，在合并后的提交中保留类型和破坏性标记或尾注。 [发版流程](docs/development.md#publish-and-verify-upgrades)
+`main` 通过 CI 后，流水线按上次发布以来的最高级别统一升级 CLI 和两个 npm 包。没有需要升版的提交时跳过发布。Squash 合并时，在合并后的提交中保留类型和破坏性标记或尾注。 [发版流程](.github/workflows/release.yml)
 
 ## 许可证
 

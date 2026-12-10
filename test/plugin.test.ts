@@ -8,40 +8,25 @@ import {
 	PLUGIN_API_VERSION,
 } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
-import { BUILTIN_COMMANDS } from "../packages/core/src/commands/catalog.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
-import { parseRequest } from "../packages/core/src/ipc/protocol.ts";
 import {
-	createEmptyRegistry,
-	getPluginSessionState,
-	loadPlugins,
-	runAfterHooks,
-	runBeforeHooks,
-	runCleanupHooks,
-	validatePlugin,
-} from "../packages/core/src/plugins/loader.ts";
-import { createSessionPlugins } from "../packages/core/src/plugins/registry.ts";
+	createSessionPlugins,
+	type SessionPluginHost,
+} from "../packages/core/src/plugins/host.ts";
+import { validatePlugin } from "../packages/core/src/plugins/modules.ts";
 
 async function invokeSessionPlugin(
-	host: Awaited<ReturnType<typeof createSessionPlugins>>,
+	host: SessionPluginHost,
 	context: BrowserContext,
 	name: string,
 	args: string[] = [],
 ) {
-	const sessionCommand = host.sessionCommands.get(name);
-	if (sessionCommand) return sessionCommand(args, context);
-	const registered = host.registry.commands.get(name);
-	const command = registered?.command;
-	if (command?.scope !== "session" || !command.handler)
+	const command = host.command(name);
+	if (command?.scope !== "session")
 		throw new Error(`Missing test command ${name}`);
-	const plugin = host.pluginContext(registered.plugin);
-	if (!plugin) throw new Error(`Missing test plugin ${registered.plugin}`);
-	return command.handler({
-		args,
-		context,
-		request: {},
-		config: null,
-		...plugin,
+	return command.run({
+		sessionContext: context,
+		request: { cmd: name, args },
 	});
 }
 
@@ -80,7 +65,9 @@ describe("saving plugin options", () => {
 							},
 						},
 						{ name: "read", summary: "Read", scope: "session",
-							async handler() { return { ok: true, format: "json", data: value }; },
+							async handler({ options }) {
+								return { ok: true, format: "json", data: { value, options } };
+							},
 						},
 					],
 				};`,
@@ -109,14 +96,14 @@ describe("saving plugin options", () => {
 			expect(await invoke("fixture:append", ["05"])).toMatchObject(
 				expected[outcome],
 			);
-			expect(host.pluginContext("fixture")?.options).toEqual({
-				value: outcome === "saved" ? 705 : 7,
-			});
 			expect(config.plugins[0]?.options).toEqual({ value: "007" });
 			expect(await invoke("fixture:read")).toEqual({
 				ok: true,
 				format: "json",
-				data: outcome === "undone" ? 7 : 705,
+				data: {
+					value: outcome === "undone" ? 7 : 705,
+					options: { value: outcome === "saved" ? 705 : 7 },
+				},
 			});
 			if (outcome === "rollback-failed")
 				expect(await invoke("fixture:append", ["06"])).toMatchObject({
@@ -361,448 +348,199 @@ describe("validatePlugin", () => {
 	});
 });
 
-// ── loadPlugins ─────────────────────────────────────────────────────
-
-describe("loadPlugins", () => {
-	let tmpDir: string;
+describe("session plugin host", () => {
+	let root: string;
+	const page = {} as Page;
+	const context = {} as BrowserContext;
+	const invocation = {
+		sessionContext: context,
+		page,
+		request: { cmd: "goto", args: [] },
+	};
 
 	beforeEach(() => {
-		tmpDir = mkdtempSync(join(tmpdir(), "boathook-plugin-test-"));
+		root = mkdtempSync(join(tmpdir(), "boathook-plugin-test-"));
 	});
 
 	afterEach(() => {
-		rmSync(tmpDir, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 	});
 
-	function writePlugin(filename: string, content: string): string {
-		const path = join(tmpDir, filename);
-		writeFileSync(path, content);
-		return path;
+	function writePlugin(id: string, definition: string, exports = "") {
+		const entry = join(root, `${id}.ts`);
+		writeFileSync(
+			entry,
+			`${exports}
+			export default {
+				name: ${JSON.stringify(id)}, version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
+				${definition}
+			};`,
+		);
+		return { id, entry };
 	}
 
-	test("loads a valid plugin from a .ts file", async () => {
-		const path = writePlugin(
-			"good-plugin.ts",
-			`export default {
-				name: "good",
-				version: "1.0.0",
-				commands: [{
-					name: "test-cmd",
-					summary: "A test command",
-					scope: "page",
-					usage: "boathook --session NAME plugin good test-cmd",
-					handler: async () => ({ ok: true, data: "works" }),
-				}],
-			};`,
-		);
+	async function createHost(...plugins: ReturnType<typeof writePlugin>[]) {
+		const config = await resolveConfig({ plugins }, root);
+		return createSessionPlugins(config, {}, async () => {});
+	}
 
-		const { registry, errors } = await loadPlugins(
-			[path],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors).toHaveLength(0);
-		expect(registry.plugins.has("good")).toBe(true);
-		expect(registry.commands.has("test-cmd")).toBe(true);
-	});
-
-	test("registers plugin-provided custom reporters", async () => {
-		const path = writePlugin(
-			"reporter-plugin.ts",
-			`export default {
-				name: "reporters",
-				version: "1.0.0",
-				reporters: [{
-					name: "teamcity",
-					render: ({ flowName }) => ".tc " + flowName,
-				}],
-			};`,
-		);
-
-		const { registry, errors } = await loadPlugins(
-			[path],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors).toHaveLength(0);
-		expect(registry.reporters.get("teamcity")?.plugin).toBe("reporters");
-	});
-
-	test("reports error for non-existent file", async () => {
-		const { registry, errors } = await loadPlugins(
-			["/nonexistent/plugin.ts"],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors.length).toBeGreaterThan(0);
-		expect(errors[0]).toContain("Failed to load plugin");
-		expect(registry.plugins.size).toBe(0);
-	});
-
-	test("rejects plugin commands that collide with built-in commands", async () => {
-		const path = writePlugin(
-			"collide-builtin.ts",
-			`export default {
-				name: "collider",
-				version: "1.0.0",
-				commands: [{
-					name: "goto",
-					summary: "Override goto",
-					scope: "page",
-					usage: "boathook --session NAME plugin collider goto",
-					handler: async () => ({ ok: true, data: "nope" }),
-				}],
-			};`,
-		);
-
-		const { registry, errors } = await loadPlugins(
-			[path],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors.length).toBeGreaterThan(0);
-		expect(errors[0]).toContain("conflicts with a built-in command");
-		expect(registry.commands.has("goto")).toBe(false);
-		// Plugin itself is still registered (only the colliding command is skipped)
-		expect(registry.plugins.has("collider")).toBe(true);
-	});
-
-	test("rejects plugin reporters that collide with built-in reporters", async () => {
-		const path = writePlugin(
-			"reporter-collision.ts",
-			`export default {
-				name: "collision",
-				version: "1.0.0",
-				reporters: [{
-					name: "json",
-					render: () => "ignored",
-				}],
-			};`,
-		);
-
-		const { registry, errors } = await loadPlugins(
-			[path],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors.length).toBeGreaterThan(0);
-		expect(errors[0]).toContain("conflicts with a built-in reporter");
-		expect(registry.reporters.has("json")).toBe(false);
-		expect(registry.plugins.has("collision")).toBe(true);
-	});
-
-	test("rejects duplicate plugin names", async () => {
-		const path1 = writePlugin(
-			"dup1.ts",
-			`export default { name: "dup", version: "1.0.0" };`,
-		);
-		const path2 = writePlugin(
-			"dup2.ts",
-			`export default { name: "dup", version: "2.0.0" };`,
-		);
-
-		const { errors } = await loadPlugins(
-			[path1, path2],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors.length).toBeGreaterThan(0);
-		expect(errors[0]).toContain("same name is already loaded");
-	});
-
-	test("rejects plugin commands that collide with other plugins", async () => {
-		const path1 = writePlugin(
-			"first.ts",
-			`export default {
-				name: "first",
-				version: "1.0.0",
-				commands: [{
-					name: "shared-cmd",
-					summary: "First",
-					scope: "page",
-					usage: "boathook --session NAME plugin first shared-cmd",
-					handler: async () => ({ ok: true, data: "first" }),
-				}],
-			};`,
-		);
-		const path2 = writePlugin(
-			"second.ts",
-			`export default {
-				name: "second",
-				version: "1.0.0",
-				commands: [{
-					name: "shared-cmd",
-					summary: "Second",
-					scope: "page",
-					usage: "boathook --session NAME plugin second shared-cmd",
-					handler: async () => ({ ok: true, data: "second" }),
-				}],
-			};`,
-		);
-
-		const { registry, errors } = await loadPlugins(
-			[path1, path2],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors.length).toBeGreaterThan(0);
-		expect(errors[0]).toContain("conflicts with plugin 'first'");
-		// First plugin's command wins
-		expect(registry.commands.get("shared-cmd")?.plugin).toBe("first");
-	});
-
-	test("registers lifecycle hooks", async () => {
-		const path = writePlugin(
-			"hooks-plugin.ts",
-			`export default {
-				name: "hooked",
-				version: "1.0.0",
-				hooks: {
-					beforeCommand: async () => {},
-					afterCommand: async () => {},
-					cleanup: async () => {},
+	test("shares plugin state across lifecycle and command scopes, isolated by plugin and session", async () => {
+		const definition = `
+			hooks: {
+				async init({ sessionState, url }) { sessionState.url = url; },
+				async prepareContext({ sessionState, capabilities }) {
+					sessionState.rules = Boolean(capabilities.networkRules);
 				},
-			};`,
-		);
-
-		const { registry, errors } = await loadPlugins(
-			[path],
-			null,
-			BUILTIN_COMMANDS,
-		);
-
-		expect(errors).toHaveLength(0);
-		expect(registry.hooks.beforeCommand).toHaveLength(1);
-		expect(registry.hooks.afterCommand).toHaveLength(1);
-		expect(registry.hooks.cleanup).toHaveLength(1);
-	});
-
-	test("continues loading when init hook throws", async () => {
-		const path = writePlugin(
-			"bad-init.ts",
-			`export default {
-				name: "bad-init",
-				version: "1.0.0",
-				hooks: {
-					init: async () => { throw new Error("init boom"); },
+				async preparePage({ sessionState }) { sessionState.ready = true; },
+				async beforeCommand({ sessionState }) { sessionState.before = true; },
+				async afterCommand({ sessionState }) { sessionState.after = true; },
+			},
+			commands: [
+				{ name: "record", scope: "page", summary: "Record command input",
+					async handler({ sessionState, args }) {
+						sessionState.input = args[0];
+						return { ok: true, data: "recorded" };
+					},
 				},
-			};`,
+				{ name: "read", scope: "session", summary: "Read state",
+					async handler({ sessionState }) { return { ok: true, format: "json", data: sessionState }; },
+				},
+			],`;
+		const first = writePlugin("first", definition);
+		const second = writePlugin("second", definition);
+		const host = await createHost(first, second);
+		await host.initialize("https://example.com/");
+		const forPlugin = mock(() => ({ replace: async () => {} }));
+		await host.prepareContext(context, { networkRules: { forPlugin } });
+		await host.preparePage(page);
+		const command = host.command("first:record");
+		if (command?.scope !== "page") throw new Error("Missing page command");
+		const call = {
+			...invocation,
+			request: { cmd: "first:record", args: ["one"] },
+		};
+		await host.beforeCommand(call);
+		const response = await command.run(call);
+		await host.afterCommand(call, response);
+		expect(response).toEqual({ ok: true, data: "recorded" });
+		expect(forPlugin.mock.calls).toEqual([["first"], ["second"]]);
+		const state = {
+			url: "https://example.com/",
+			rules: true,
+			ready: true,
+			before: true,
+			after: true,
+		};
+		expect(
+			await invokeSessionPlugin(host, context, "first:read"),
+		).toMatchObject({
+			data: { ...state, input: "one" },
+		});
+		const secondState = await invokeSessionPlugin(host, context, "second:read");
+		expect(secondState.ok && secondState.data).toEqual(state);
+		const nextHost = await createHost(first);
+		const nextState = await invokeSessionPlugin(
+			nextHost,
+			context,
+			"first:read",
 		);
+		expect(nextState.ok && nextState.data).toEqual({});
+	});
 
-		const { registry, errors } = await loadPlugins(
-			[path],
-			null,
-			BUILTIN_COMMANDS,
+	test("rejects repeated commands after normalizing their path", async () => {
+		const plugin = writePlugin(
+			"duplicate",
+			`commands: [
+			{ name: "test run", scope: "session", summary: "Run", handler: async () => ({ ok: true, data: "first" }) },
+			{ name: "test   run", scope: "session", summary: "Run", handler: async () => ({ ok: true, data: "second" }) },
+		],`,
 		);
-
-		expect(errors.length).toBeGreaterThan(0);
-		expect(errors[0]).toContain("init hook failed");
-		// Plugin is still registered despite init failure
-		expect(registry.plugins.has("bad-init")).toBe(true);
-	});
-});
-
-// ── Hooks execution ─────────────────────────────────────────────────
-
-describe("runBeforeHooks", () => {
-	const dummyCtx = {
-		page: {} as never,
-		context: {} as never,
-		config: null,
-		args: [],
-		options: undefined,
-		capabilities: {},
-		sessionState: {},
-		request: {},
-	};
-
-	test("returns undefined when no hooks are registered", async () => {
-		const registry = createEmptyRegistry();
-		const result = await runBeforeHooks(registry, "goto", () => dummyCtx);
-		expect(result).toBeUndefined();
+		await expect(createHost(plugin)).rejects.toMatchObject({
+			code: "INVALID_PLUGIN",
+		});
 	});
 
-	test("returns Response when a hook short-circuits", async () => {
-		const registry = createEmptyRegistry();
-		registry.hooks.beforeCommand.push({
-			plugin: "blocker",
-			hook: async ({ command, page }) => {
-				expect(command).toBe("goto");
-				expect(page).toBe(dummyCtx.page);
-				return { ok: false, error: "blocked" };
-			},
+	test("registers custom reporters and rejects duplicate or reserved names", async () => {
+		const definition = `reporters: [{ name: "teamcity", render: ({ flowName }) => ".tc " + flowName }],`;
+		const plugin = writePlugin("reporters", definition);
+		const host = await createHost(plugin);
+		const reporter = host.customReporters.get("teamcity");
+		expect(
+			reporter?.render({ flowName: "example", results: [], durationMs: 0 }),
+		).toBe(".tc example");
+		await expect(
+			createHost(plugin, writePlugin("duplicate", definition)),
+		).rejects.toMatchObject({
+			code: "INVALID_PLUGIN",
 		});
-
-		const result = await runBeforeHooks(registry, "goto", () => dummyCtx);
-		expect(result).toEqual({ ok: false, error: "blocked" });
+		await expect(
+			createHost(
+				writePlugin(
+					"reserved",
+					`reporters: [{ name: "json", render: () => "" }],`,
+				),
+			),
+		).rejects.toMatchObject({
+			code: "INVALID_PLUGIN",
+		});
 	});
 
-	test("returns error response when a hook throws", async () => {
-		const registry = createEmptyRegistry();
-		registry.hooks.beforeCommand.push({
-			plugin: "thrower",
-			hook: async () => {
-				throw new Error("hook boom");
-			},
-		});
-
-		const result = await runBeforeHooks(registry, "goto", () => dummyCtx);
-		expect(result?.ok).toBe(false);
-		expect((result as any).error).toContain("hook boom");
-	});
-
-	test("runs hooks in order, stops at first short-circuit", async () => {
-		const calls: string[] = [];
-		const registry = createEmptyRegistry();
-		registry.hooks.beforeCommand.push({
-			plugin: "first",
-			hook: async () => {
-				calls.push("first");
-			},
-		});
-		registry.hooks.beforeCommand.push({
-			plugin: "blocker",
-			hook: async () => {
-				calls.push("blocker");
-				return { ok: false, error: "stop" };
-			},
-		});
-		registry.hooks.beforeCommand.push({
-			plugin: "never",
-			hook: async () => {
-				calls.push("never");
-			},
-		});
-
-		await runBeforeHooks(registry, "goto", () => dummyCtx);
-		expect(calls).toEqual(["first", "blocker"]);
-	});
-});
-
-describe("runAfterHooks", () => {
-	const dummyCtx = {
-		page: {} as never,
-		context: {} as never,
-		config: null,
-		args: [],
-		options: undefined,
-		capabilities: {},
-		sessionState: {},
-		request: {},
-	};
-
-	test("runs all hooks even when one throws", async () => {
-		const calls: string[] = [];
-		const registry = createEmptyRegistry();
-		registry.hooks.afterCommand.push({
-			plugin: "thrower",
-			hook: async () => {
-				calls.push("thrower");
-				throw new Error("boom");
-			},
-		});
-		registry.hooks.afterCommand.push({
-			plugin: "survivor",
-			hook: async ({ command, page, response }) => {
-				expect(command).toBe("goto");
-				expect(page).toBe(dummyCtx.page);
-				expect(response).toEqual({ ok: true, data: "test" });
-				expect(Object.isFrozen(response)).toBe(true);
-				calls.push("survivor");
-			},
-		});
-
-		await runAfterHooks(registry, "goto", () => dummyCtx, {
-			ok: true,
-			data: "test",
-		});
-		expect(calls).toEqual(["thrower", "survivor"]);
-	});
-});
-
-describe("runCleanupHooks", () => {
-	test("runs all cleanup hooks even when one throws", async () => {
-		const calls: string[] = [];
-		const registry = createEmptyRegistry();
-		registry.hooks.cleanup.push({
-			plugin: "thrower",
-			hook: async () => {
-				calls.push("thrower");
-				throw new Error("cleanup boom");
-			},
-		});
-		registry.hooks.cleanup.push({
-			plugin: "ok",
-			hook: async () => {
-				calls.push("ok");
-			},
-		});
-
-		await runCleanupHooks(registry);
-		expect(calls).toEqual(["thrower", "ok"]);
-	});
-});
-
-// ── getPluginSessionState ───────────────────────────────────────────
-
-describe("getPluginSessionState", () => {
-	test("creates state on first access", () => {
-		const map = new Map<string, Record<string, unknown>>();
-		const state = getPluginSessionState(map, "my-plugin");
-		expect(state).toEqual({});
-		expect(map.has("my-plugin")).toBe(true);
-	});
-
-	test("returns same state on subsequent access", () => {
-		const map = new Map<string, Record<string, unknown>>();
-		const state1 = getPluginSessionState(map, "my-plugin");
-		state1.counter = 42;
-		const state2 = getPluginSessionState(map, "my-plugin");
-		expect(state2.counter).toBe(42);
-		expect(state1).toBe(state2);
-	});
-
-	test("isolates state per plugin name", () => {
-		const map = new Map<string, Record<string, unknown>>();
-		const stateA = getPluginSessionState(map, "plugin-a");
-		const stateB = getPluginSessionState(map, "plugin-b");
-		stateA.value = "a";
-		stateB.value = "b";
-		expect(stateA.value).toBe("a");
-		expect(stateB.value).toBe("b");
-	});
-});
-
-// ── parseRequest with plugin commands ───────────────────────────────
-
-describe("parseRequest with extraCommands", () => {
-	test("accepts a plugin command when passed as extraCommands", () => {
-		const extra = new Set(["my-plugin-cmd"]);
-		const result = parseRequest(
-			'{"cmd":"my-plugin-cmd","args":["foo"]}',
-			extra,
+	test.each([
+		false,
+		true,
+	])("stops before dispatch when a command hook blocks or fails (throws=%s)", async (throws) => {
+		const blocker = writePlugin(
+			"blocker",
+			`hooks: { async beforeCommand({ command, page }) {
+			if (command !== "goto" || !page) throw Error("wrong command context");
+			${throws ? 'throw Error("hook boom");' : 'return { ok: false, error: "blocked" };'}
+		} },`,
 		);
-		expect(result.cmd as string).toBe("my-plugin-cmd");
-		expect(result.args).toEqual(["foo"]);
+		const observer = writePlugin(
+			"observer",
+			`hooks: { async beforeCommand() { calls.push("unexpected"); } },`,
+			"export const calls: string[] = [];",
+		);
+		const host = await createHost(blocker, observer);
+		expect(await host.beforeCommand(invocation)).toEqual({
+			ok: false,
+			error: throws
+				? "Plugin 'blocker' beforeCommand hook failed: hook boom"
+				: "blocked",
+		});
+		expect((await import(observer.entry)).calls).toEqual([]);
 	});
 
-	test("rejects unknown command when not in extraCommands", () => {
-		expect(() => parseRequest('{"cmd":"nonexistent","args":[]}')).toThrow(
-			"Unknown command: nonexistent",
+	test("reports init failures and still runs later init, observer, and cleanup hooks", async () => {
+		const failure = writePlugin(
+			"failure",
+			`hooks: {
+			async init() { throw Error("init boom"); },
+			async afterCommand() { throw Error("observer boom"); },
+			async cleanup() { throw Error("cleanup boom"); },
+		},`,
 		);
-	});
-
-	test("still accepts built-in commands without extraCommands", () => {
-		const result = parseRequest(
-			'{"cmd":"goto","args":["https://example.com"]}',
+		const observer = writePlugin(
+			"observer",
+			`hooks: {
+			async init() { calls.push("init"); },
+			async afterCommand({ command, response }) { calls.push([command, response, Object.isFrozen(response)]); },
+			async cleanup() { calls.push("cleanup"); },
+		},`,
+			"export const calls: unknown[] = [];",
 		);
-		expect(result.cmd).toBe("goto");
+		const host = await createHost(failure, observer);
+		await expect(host.initialize()).rejects.toMatchObject({
+			code: "PLUGIN_INIT_FAILED",
+			message: "Plugin 'failure': init hook failed: init boom",
+		});
+		const response = { ok: true, data: "navigated" } as const;
+		await host.afterCommand(invocation, response);
+		await host.cleanup();
+		expect((await import(observer.entry)).calls).toEqual([
+			"init",
+			["goto", response, true],
+			"cleanup",
+		]);
 	});
 });

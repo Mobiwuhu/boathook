@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	formatFlowJson,
+	formatFlowJUnit,
 	formatFlowMarkdown,
 	formatHealthcheckJson,
 	formatHealthcheckMarkdown,
@@ -17,7 +18,9 @@ const PASSING_FLOW_RESULTS: StepResult[] = [
 		stepNum: 3,
 		description: "click Submit",
 		passed: true,
-		screenshotPath: "/tmp/shot.png",
+		attachments: [
+			{ name: "Screenshot", path: "/tmp/shot.png", contentType: "image/png" },
+		],
 	},
 ];
 
@@ -28,6 +31,18 @@ const FAILING_FLOW_RESULTS: StepResult[] = [
 		description: "click Submit",
 		passed: false,
 		error: "Element not found: 'Submit'",
+		attachments: [
+			{
+				name: "Trace",
+				path: "/tmp/flow & trace.zip",
+				contentType: "application/zip",
+			},
+			{
+				name: "Screenshot",
+				path: "/tmp/failure.png",
+				contentType: "image/png",
+			},
+		],
 	},
 ];
 
@@ -96,7 +111,9 @@ describe("formatFlowJson", () => {
 		expect(parsed.steps[0].step).toBe(1);
 		expect(parsed.steps[0].description).toBe("goto https://example.com");
 		expect(parsed.steps[0].passed).toBe(true);
-		expect(parsed.steps[2].screenshot).toBe("/tmp/shot.png");
+		expect(parsed.steps[2].attachments).toEqual(
+			PASSING_FLOW_RESULTS[2]?.attachments,
+		);
 	});
 
 	test("marks failed flows and includes error details", () => {
@@ -105,6 +122,9 @@ describe("formatFlowJson", () => {
 		expect(parsed.summary.failed).toBe(1);
 		expect(parsed.steps[1].passed).toBe(false);
 		expect(parsed.steps[1].error).toContain("Element not found");
+		expect(parsed.steps[1].attachments).toEqual(
+			FAILING_FLOW_RESULTS[1]?.attachments,
+		);
 	});
 
 	test("handles empty results", () => {
@@ -121,6 +141,13 @@ describe("formatFlowJson", () => {
 		// ISO 8601 format check
 		expect(new Date(parsed.timestamp).toISOString()).toBe(parsed.timestamp);
 	});
+});
+
+test("JUnit references each attachment on a failed step", () => {
+	const output = formatFlowJUnit("failed", FAILING_FLOW_RESULTS, 100);
+	expect(output).toContain("[[ATTACHMENT|/tmp/flow &amp; trace.zip]]");
+	expect(output).toContain("[[ATTACHMENT|/tmp/failure.png]]");
+	expect(output.match(/<system-out>/g)).toHaveLength(1);
 });
 
 // --- JSON Reporter: Healthcheck ---

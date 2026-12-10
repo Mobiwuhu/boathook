@@ -73,15 +73,6 @@ const artifactsSchema = z.strictObject({
 		.optional(),
 });
 
-const waitConditionSchema = z.union([
-	urlContains,
-	urlPattern,
-	elementVisible,
-	textVisible,
-	z.strictObject({ timeout: z.number().nonnegative() }),
-]);
-export type WaitCondition = z.infer<typeof waitConditionSchema>;
-
 const flowConditionSchema = z.union([
 	urlContains,
 	urlPattern,
@@ -91,53 +82,18 @@ const flowConditionSchema = z.union([
 ]);
 export type FlowCondition = z.infer<typeof flowConditionSchema>;
 
-const indexSchema = z.number().int().nonnegative();
-const clickTargetSchema = z.union([
-	z.string(),
-	z
-		.strictObject({
-			name: z.string(),
-			index: indexSchema.optional(),
-			near: z.string().optional(),
-		})
-		.refine(
-			({ index, near }) => index === undefined || near === undefined,
-			"Choose index or near.",
-		),
-	z.strictObject({ selector: z.string() }),
-]);
-export type ClickTarget = z.infer<typeof clickTargetSchema>;
-
-const fieldTargetSchema = z.union([
-	z.strictObject({ selector: z.string(), value: z.string() }),
-	z.record(
-		z.string().refine((key) => key !== "selector"),
-		z.union([
-			z.string(),
-			z.strictObject({ value: z.string(), index: indexSchema.optional() }),
-		]),
-	),
-]);
-export type FillTarget = z.infer<typeof fieldTargetSchema>;
-export type SelectTarget = FillTarget;
-
-const actionStepSchema = z.union([
-	z.strictObject({ goto: z.string() }),
-	z.strictObject({ click: clickTargetSchema }),
-	z.strictObject({ fill: fieldTargetSchema }),
-	z.strictObject({ select: fieldTargetSchema }),
-	z.strictObject({ screenshot: z.union([z.literal(true), z.string()]) }),
-	z.strictObject({ console: z.enum(["error", "warning", "all"]) }),
-	z.strictObject({ network: z.literal(true) }),
-	z.strictObject({ wait: waitConditionSchema }),
-	z.strictObject({ assert: assertConditionSchema }),
-	z.strictObject({ login: z.string() }),
-	z.strictObject({ snapshot: z.literal(true) }),
-	z.strictObject({ wipe: z.literal(true) }),
-]);
+export const flowCommandSchema = z.strictObject({
+	cmd: z.string().regex(/^[a-z][a-z0-9-]*$/),
+	args: z.array(z.string()).optional(),
+	tab: z.string().min(1).optional(),
+	snapshotId: z.string().min(1).optional(),
+	timeout: z.number().int().positive().max(MAX_TIMEOUT_MS).optional(),
+	json: z.boolean().optional(),
+});
+export type FlowCommand = z.infer<typeof flowCommandSchema>;
 
 export type FlowStep =
-	| z.infer<typeof actionStepSchema>
+	| FlowCommand
 	| { if: { condition: FlowCondition; then: FlowStep[]; else?: FlowStep[] } }
 	| {
 			while: {
@@ -149,7 +105,7 @@ export type FlowStep =
 
 const flowStepSchema: z.ZodType<FlowStep> = z.lazy(() =>
 	z.union([
-		actionStepSchema,
+		flowCommandSchema,
 		z.strictObject({
 			if: z.strictObject({
 				condition: flowConditionSchema,
@@ -170,14 +126,13 @@ const flowStepSchema: z.ZodType<FlowStep> = z.lazy(() =>
 
 export const flowSchema = z.strictObject({
 	description: z.string().optional(),
-	variables: z.array(z.string()).optional(),
+	variables: z.array(z.string().regex(/^\w+$/)).optional(),
 	steps: z.array(flowStepSchema).min(1),
 });
 export type FlowConfig = z.infer<typeof flowSchema>;
 
 export const commandSettingsSchema = z.strictObject({
 	environments: z.record(z.string(), environmentSchema).optional(),
-	flows: z.record(z.string(), flowSchema).optional(),
 	permissions: z.record(z.string(), permissionSchema).optional(),
 	healthcheck: z
 		.strictObject({ pages: z.array(healthcheckPageSchema).min(1) })

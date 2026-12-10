@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import {
 	assertSuccess,
-	createBatchFile,
+	createFlowFile,
 	fixtureUrl,
 	resolveOutputDir,
 	withBenchmarkSession,
@@ -15,7 +15,7 @@ const traceDir = join(outDir, "traces");
 const workloads = [
 	{
 		name: "warm-inspection",
-		batch: [
+		steps: [
 			{ cmd: "goto", args: [fixtureUrl("welcome.html")] },
 			{ cmd: "snapshot", args: [] },
 			{ cmd: "text", args: [] },
@@ -24,7 +24,7 @@ const workloads = [
 	},
 	{
 		name: "artifact-capture",
-		batch: [
+		steps: [
 			{ cmd: "goto", args: [fixtureUrl("register.html")] },
 			{ cmd: "trace", args: ["start", "--snapshots", "--screenshots"] },
 			{ cmd: "snapshot", args: [], json: true },
@@ -40,7 +40,7 @@ const workloads = [
 	},
 	{
 		name: "error-review",
-		batch: [
+		steps: [
 			{ cmd: "goto", args: [fixtureUrl("settings-with-error.html")] },
 			{ cmd: "text", args: [] },
 			{ cmd: "snapshot", args: [] },
@@ -58,12 +58,12 @@ const results: Array<{
 
 await withBenchmarkSession(fixtureUrl("welcome.html"), async ({ run }) => {
 	for (const workload of workloads) {
-		const batchFile = createBatchFile(
+		const flowFile = createFlowFile(
 			outDir,
 			`${workload.name}.json`,
-			workload.batch,
+			workload.steps,
 		);
-		const result = await run(["--json", "batch", batchFile]);
+		const result = await run(["--json", "flow", flowFile]);
 		assertSuccess(result, workload.name);
 		results.push({
 			name: workload.name,

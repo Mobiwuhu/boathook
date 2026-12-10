@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
-import { handleFlow } from "../packages/core/src/commands/flow.ts";
-import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 import type { StepResult } from "../packages/core/src/flows/runner.ts";
 import {
 	formatFlowWebhookPayload,
@@ -231,36 +229,6 @@ describe("sendWebhook", () => {
 });
 
 // --- Integration tests: --webhook flag in commands ---
-
-const BASE_CONFIG: CommandConfig = {
-	environments: {
-		staging: {
-			loginUrl: "https://example.com/login",
-			userEnvVar: "U",
-			passEnvVar: "P",
-			successCondition: { urlContains: "/dashboard" },
-		},
-	},
-	flows: {
-		simple: {
-			description: "A simple flow",
-			steps: [{ goto: "https://example.com" }],
-		},
-	},
-};
-
-describe("handleFlow --webhook validation", () => {
-	test("returns error when --webhook has no value", async () => {
-		const result = await handleFlow(BASE_CONFIG, null as any, [
-			"simple",
-			"--webhook",
-		]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Missing value for --webhook");
-		}
-	});
-});
 
 describe("healthcheck --webhook", () => {
 	test("accepts a URL and rejects an omitted value at the command boundary", () => {

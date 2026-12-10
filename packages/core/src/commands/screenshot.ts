@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import type { CommandAttachment } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import {
 	applyArtifactRetention,
@@ -117,6 +118,7 @@ export async function handleScreenshot(
 	}
 
 	const outPath = parsed.path ?? generateDefaultPath(options?.defaultDir);
+	const attachments: CommandAttachment[] = [];
 
 	try {
 		// Ensure parent directory exists
@@ -150,6 +152,11 @@ export async function handleScreenshot(
 			}
 		}
 
+		attachments.push({
+			name: "Screenshot",
+			path: resolve(outPath),
+			contentType: Bun.file(outPath).type,
+		});
 		applyArtifactRetention(
 			options?.defaultDir ?? artifactDirectory("screenshots"),
 			SCREENSHOT_ARTIFACT_KIND,
@@ -175,20 +182,30 @@ export async function handleScreenshot(
 				}
 				if (result.diffImagePath) {
 					lines.push(`Diff image: ${result.diffImagePath}`);
+					attachments.push({
+						name: "Screenshot diff",
+						path: resolve(result.diffImagePath),
+						contentType: "image/png",
+					});
 				}
-				return { ok: true, data: lines.join("\n") };
+				return { ok: true, data: lines.join("\n"), attachments };
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				return {
 					ok: false,
 					error: `Screenshot saved to ${outPath}, but diff failed: ${message}`,
+					attachments,
 				};
 			}
 		}
 
-		return { ok: true, data: screenshotData };
+		return { ok: true, data: screenshotData, attachments };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return {
+			ok: false,
+			error: message,
+			...(attachments.length && { attachments }),
+		};
 	}
 }

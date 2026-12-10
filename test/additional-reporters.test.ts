@@ -8,7 +8,19 @@ import type { StepResult } from "../packages/core/src/flows/runner.ts";
 
 const RESULTS: StepResult[] = [
 	{ stepNum: 1, description: "goto", passed: true },
-	{ stepNum: 2, description: "submit", passed: false, error: "boom" },
+	{
+		stepNum: 2,
+		description: "submit",
+		passed: false,
+		error: "boom",
+		attachments: [
+			{
+				name: "Request & response",
+				path: "/tmp/network.json",
+				contentType: "application/json",
+			},
+		],
+	},
 ];
 
 describe("additional reporters", () => {
@@ -17,6 +29,9 @@ describe("additional reporters", () => {
 		expect(tap).toContain("TAP version 13");
 		expect(tap).toContain("1..2");
 		expect(tap).toContain("not ok 2 - Step 2: submit");
+		expect(tap).toContain(
+			`  attachments: ${JSON.stringify(RESULTS[1]?.attachments)}`,
+		);
 	});
 
 	test("numbers TAP assertions sequentially even when step numbers repeat", () => {
@@ -33,6 +48,13 @@ describe("additional reporters", () => {
 		expect(parsed.name).toBe("smoke");
 		expect(parsed.status).toBe("failed");
 		expect(parsed.steps).toHaveLength(2);
+		expect(parsed.steps[1]?.attachments).toEqual([
+			{
+				name: "Request & response",
+				source: "/tmp/network.json",
+				type: "application/json",
+			},
+		]);
 	});
 
 	test("formats searchable html output", () => {
@@ -40,5 +62,6 @@ describe("additional reporters", () => {
 		expect(html).toContain('data-step="2"');
 		expect(html).toContain('<input id="flow-search"');
 		expect(html).toContain('addEventListener("input"');
+		expect(html).toContain("Request &amp; response: /tmp/network.json");
 	});
 });

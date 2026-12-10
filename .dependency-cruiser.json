@@ -66,6 +66,17 @@
 			}
 		},
 		{
+			"name": "ipc-does-not-depend-on-command-runtime",
+			"severity": "error",
+			"from": {
+				"path": "^packages/core/src/ipc/"
+			},
+			"to": {
+				"path": "^packages/core/src/",
+				"pathNot": "^packages/core/src/(?:ipc|runtime)/"
+			}
+		},
+		{
 			"name": "browser-does-not-depend-on-commands",
 			"severity": "error",
 			"from": {

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -116,12 +116,22 @@ export async function handleAssertAi(
 		mkdirSync(screenshotDir, { recursive: true });
 		const uid = `${Date.now()}-${randomBytes(4).toString("hex")}`;
 		screenshotPath = join(screenshotDir, `assert-ai-${uid}.png`);
-		await page.screenshot({ path: screenshotPath, fullPage: false });
-		imageData = readFileSync(screenshotPath).toString("base64");
+		const image = await page.screenshot({
+			path: screenshotPath,
+			fullPage: false,
+		});
+		imageData = image.toString("base64");
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: `Failed to capture screenshot: ${message}` };
 	}
+	const attachments = [
+		{
+			name: "Assertion screenshot",
+			path: resolve(screenshotPath),
+			contentType: "image/png",
+		},
+	];
 
 	// Also get page text for context
 	let pageText = "";
@@ -191,18 +201,21 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 			return {
 				ok: true,
 				data: `PASS (${confidencePct}% confidence): ${assertion}\n  → ${result.reasoning}\n  Screenshot: ${screenshotPath}`,
+				attachments,
 			};
 		}
 
 		return {
 			ok: false,
 			error: `FAIL (${confidencePct}% confidence): ${assertion}\n  → ${result.reasoning}\n  Screenshot: ${screenshotPath}`,
+			attachments,
 		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return {
 			ok: false,
 			error: `AI assertion failed: ${message}\n  Screenshot: ${screenshotPath}`,
+			attachments,
 		};
 	}
 }

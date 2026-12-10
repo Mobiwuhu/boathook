@@ -1,13 +1,14 @@
 import { CommandError } from "@boathook/plugin-sdk";
+import { profileBrowserProcess } from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS, resolveTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
-import { processSchema, readProcess, readSession } from "./store.ts";
+import { instanceSchema, readProcess, readSession } from "./store.ts";
 
-async function readSessionProcess(paths: SessionPaths) {
+export async function readSessionProcess(paths: SessionPaths) {
 	const record = await readProcess(paths.processPath);
 	if (
 		record &&
@@ -25,7 +26,7 @@ async function readSessionProcess(paths: SessionPaths) {
 export async function profileInUse(paths: SessionPaths): Promise<boolean> {
 	if (await socketListening(paths.socketPath)) return true;
 	await readSessionProcess(paths);
-	return false;
+	return Boolean(await profileBrowserProcess(paths.profilePath));
 }
 
 export async function running(paths: SessionPaths) {
@@ -45,7 +46,7 @@ export async function running(paths: SessionPaths) {
 	});
 	if (!reply || (!reply.ok && reply.code === "COMMAND_NOT_STARTED"))
 		return null;
-	const instance = processSchema.safeParse(
+	const instance = instanceSchema.safeParse(
 		reply.ok && "data" in reply ? reply.data : null,
 	);
 	if (!instance.success || instance.data.socketPath !== paths.socketPath)
@@ -69,19 +70,12 @@ export async function sessionRequest(
 	name: string,
 	payload: Record<string, unknown> & {
 		timeout?: number;
-		batch?: ReadonlyArray<{ timeout?: number }>;
 	},
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
 	const budget = resolveTimeout(payload.timeout, config.commands.timeout);
-	const execution = payload.batch
-		? payload.batch.reduce(
-				(total, item) => total + resolveTimeout(item.timeout, budget),
-				0,
-			)
-		: budget;
-	const waitMs = Math.min(budget + execution + 1_000, MAX_TIMEOUT_MS);
+	const waitMs = Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);
 		throw new CommandError(
@@ -131,6 +125,5 @@ export async function sessionCommand(
 			result.error,
 			result.exitCode ?? 1,
 		);
-	if (!("data" in result)) throw new Error("会话返回了批处理结果。");
 	return result;
 }

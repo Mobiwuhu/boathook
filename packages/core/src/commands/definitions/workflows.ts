@@ -1,13 +1,12 @@
 import { z } from "incur";
 import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
-import type { Response } from "../../ipc/result.ts";
 import { handleAssert } from "../assert.ts";
 import { handleAssertAi } from "../assert-ai.ts";
 import { handleCrawl } from "../crawl/handler.ts";
 import { handleDev } from "../dev.ts";
 import { handleDiff } from "../diff.ts";
 import { handleDo } from "../do.ts";
-import { handleFlow } from "../flow.ts";
+import { flowArguments, flowOptions, handleFlow } from "../flow.ts";
 import { handleFlowShare } from "../flow-share.ts";
 import { handleForm } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
@@ -16,98 +15,39 @@ import { handleVrt } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
 import {
 	argvPageCommand,
+	argvSessionCommand,
 	callerPath,
 	parsedPageCommand,
+	parsedSessionCommand,
 	positionals,
-	type SessionInvocation,
 } from "./definition.ts";
 
-function flowSetup({
-	request,
-	config,
-	flowSources,
-	flowLoadErrors,
-	customReporters,
-	reloadFlows,
-}: SessionInvocation): Promise<Response> | undefined {
-	const action = request.args[0];
-	if (action !== "list" && action !== "init") return undefined;
-	return handleFlow(
-		config,
-		undefined,
-		request.args,
-		undefined,
-		flowSources,
-		flowLoadErrors,
-		customReporters,
-	).then((response) => {
-		if (response.ok && action === "init") reloadFlows?.();
-		return response;
-	});
-}
-
 export const workflowsCommands = {
-	flow: argvPageCommand({
-		description: "Execute or scaffold flows",
-		usage: `boathook --session NAME flow list                          List defined flows
+	flow: parsedSessionCommand({
+		description: "Run, list, or scaffold reusable command flows",
+		usage: `boathook --session NAME flow <name|./file.json> [--var key=value ...] [--continue-on-error] [--reporter <format>] [--junit-property key=value ...] [--dry-run] [--stream] [--webhook <url>]
+boathook --session NAME flow list
 boathook --session NAME flow init <template> [name] [--force]
-boathook --session NAME flow <name> [--var k=v ...] [--continue-on-error] [--reporter <format>] [--junit-property key=value ...] [--dry-run] [--stream] [--webhook <url>]
 
-Flags:
-  --force              Overwrite an existing generated flow when using init
-  --var key=value       Pass variables to flow (repeatable)
-  --continue-on-error   Continue running steps even if one fails
-  --reporter <format>   Output format: ${FLOW_REPORTER_HELP}, or a plugin-provided reporter name
-  --junit-property k=v  Add JUnit testsuite metadata (repeatable, requires --reporter junit)
-  --dry-run             Preview step plan without executing
-  --stream              Emit step results as NDJSON as they complete
-  --webhook <url>       POST a JSON result payload to the URL on completion
-
-Flows can be defined in the startup JSON or as files in the project flows/ directory. Global flows in ~/.boathook/flows/
-are also loaded. Inline flows take precedence over file-based flows.
-Flows support conditional logic (if/else) and loops (while) with condition
-expressions.
-
-Built-in templates:
-  smoke        Open a URL and verify expected text
-  login-smoke  Sign in to an environment and verify a post-login cue`,
-		args: positionals("actionOrName", "templateOrName?", "outputName?"),
-		options: z.object({
-			"--var": z.array(z.string()).optional(),
-			"--continue-on-error": z.boolean().optional(),
-			"--reporter": z.string().optional(),
-			"--junit-property": z.array(z.string()).optional(),
-			"--dry-run": z.boolean().optional(),
-			"--stream": z.boolean().optional(),
-			"--force": z.boolean().optional(),
-			"--webhook": z.string().optional(),
-		}),
-
+Each step has a cmd and optional args, tab, snapshotId, timeout, and json.
+Use {"cmd":"plugin","args":["ID","COMMAND"]} to call an enabled plugin.
+A global --timeout sets the whole flow's time budget. Steps can set shorter timeouts.
+Named flows resolve in the session project's flows/ directory, then ~/.boathook/flows/.
+Explicit paths and command file arguments are relative to the caller's directory.
+Use --var key=value for {{key}} placeholders. Flows support if/else and while.
+Reporters: ${FLOW_REPORTER_HELP}, or a plugin-provided name.
+Use --stream for newline-delimited step receipts after execution.
+Built-in templates: smoke, login-smoke.`,
 		subcommands: ["list", "init"],
-		withoutPage: flowSetup,
-		run: ({
-			page,
-			request,
-			activeTabState,
-			config,
-			wipeSession,
-			flowSources,
-			flowLoadErrors,
-			customReporters,
-		}) =>
-			handleFlow(
-				config,
-				page,
-				request.args,
-				{
-					consoleBuffer: activeTabState.consoleBuffer,
-					networkBuffer: activeTabState.networkBuffer,
-					performWipe: wipeSession,
-				},
-				flowSources,
-				flowLoadErrors,
-				customReporters,
-			),
+		args: flowArguments,
+		options: flowOptions,
+		run: ({ request, config, customReporters, input, flowRuntime }) =>
+			handleFlow(input.args, input.options, flowRuntime, {
+				projectDir: config?.projectDir,
+				cwd: request.cwd,
+				json: request.json,
+				reporters: customReporters,
+			}),
 	}),
 	assert: argvPageCommand({
 		description: "Assert a condition (PASS/FAIL)",
@@ -212,6 +152,7 @@ Examples:
 		options: z.object({
 			"--roles": z.string().optional(),
 			"--flow": z.string().optional(),
+			"--var": z.array(z.string()).optional(),
 			"--env": z.string().optional(),
 			"--reporter": z.string().optional(),
 			"--junit-property": z.array(z.string()).optional(),
@@ -225,11 +166,14 @@ Examples:
 			customReporters,
 			stealthOpts,
 			proxyConfig,
+			isolatedFlowRuntime,
 		}) =>
 			handleTestMatrix(config, request.args, sessionContext, {
 				stealthOpts,
 				proxy: proxyConfig,
 				customReporters,
+				cwd: request.cwd,
+				createRuntime: isolatedFlowRuntime,
 			}),
 	}),
 	"assert-ai": argvPageCommand({
@@ -309,28 +253,32 @@ Examples:
 					consoleBuffer: activeTabState.consoleBuffer,
 					networkBuffer: activeTabState.networkBuffer,
 					scratchPage: await getScratchPage(sessionContext),
+					cwd: request.cwd,
 				},
 				sessionContext,
 			),
 	}),
-	"flow-share": argvPageCommand({
+	"flow-share": argvSessionCommand({
 		description: "Export, import, and share flow definitions",
-		usage: `boathook --session NAME flow-share export <name>              Export a flow to .flow.json
-boathook --session NAME flow-share import <path>              Import a .flow.json file
+		usage: `boathook --session NAME flow-share export <name>              Copy a flow JSON file to the current directory
+boathook --session NAME flow-share import <path>              Install a flow JSON file globally
 boathook --session NAME flow-share list                       List installed shared flows
 boathook --session NAME flow-share install <user/repo/flow>   Install from GitHub
-boathook --session NAME flow-share publish <name>             Publish to local registry
+boathook --session NAME flow-share publish <name>             Install a named project flow globally
 
 Examples:
   boathook --session NAME flow-share export checkout
-  boathook --session NAME flow-share import ./checkout.flow.json
+  boathook --session NAME flow-share import ./checkout.json
   boathook --session NAME flow-share install acme/qa-flows/checkout
   boathook --session NAME flow-share list`,
-		args: z.object({ action: z.string(), target: callerPath("import") }),
+		args: z.object({
+			action: z.string(),
+			target: callerPath("import").optional(),
+		}),
 
 		subcommands: ["export", "import", "list", "install", "publish"],
-		timeoutExempt: true,
-		run: ({ request, config }) => handleFlowShare(config, request.args),
+		run: ({ request, config, signal }) =>
+			handleFlowShare(request.args, config?.projectDir, request.cwd, signal),
 	}),
 	crawl: argvPageCommand({
 		description: "Multi-page crawl and scrape pipeline",

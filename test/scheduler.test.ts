@@ -9,7 +9,10 @@ describe("command scheduler", () => {
 		const replying = Promise.withResolvers<void>();
 		const sent = Promise.withResolvers<void>();
 		const request = scheduler.enqueue(async () => {
-			await scheduler.execute(async () => ({ ok: true, data: "done" }));
+			await scheduler.execute("title", async () => ({
+				ok: true,
+				data: "done",
+			}));
 			replying.resolve();
 			await sent.promise;
 		});
@@ -31,14 +34,25 @@ describe("command scheduler", () => {
 		const scheduler = new CommandScheduler(() => {});
 		const operation = Promise.withResolvers<Response>();
 		let response: Response | undefined;
+		const aborted = mock(() => {});
 		const first = scheduler.enqueue(async () => {
-			response = await scheduler.execute(() => operation.promise, 20);
+			response = await scheduler.execute(
+				"run",
+				({ signal }) => {
+					signal.addEventListener("abort", aborted, { once: true });
+					return operation.promise;
+				},
+				20,
+			);
 		});
 		await first;
 		expect(response).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
 		const next = mock(async () => {});
 		const second = scheduler.enqueue(next);
 		try {
+			expect(aborted).toHaveBeenCalledTimes(1);
+			expect(scheduler.activeCommand?.command).toBe("run");
+			expect(scheduler.activeCommand?.elapsedMs).toBeGreaterThanOrEqual(0);
 			expect(scheduler.busy).toBe(true);
 			expect(await scheduler.waitForActiveRequest(20)).toBe(false);
 			expect(next).not.toHaveBeenCalled();
@@ -49,6 +63,7 @@ describe("command scheduler", () => {
 		}
 		expect(next).toHaveBeenCalledTimes(1);
 		expect(scheduler.busy).toBe(false);
+		expect(scheduler.activeCommand).toBeUndefined();
 	});
 
 	test("expires queued work without running it after the active request", async () => {
@@ -70,14 +85,17 @@ describe("command scheduler", () => {
 		const scheduler = new CommandScheduler(() => {});
 		await expect(
 			scheduler.enqueue(async () => {
-				await scheduler.execute(async () => {
+				await scheduler.execute("title", async () => {
 					throw new Error("operation failed");
 				});
 			}),
 		).rejects.toThrow("operation failed");
 		await expect(
 			scheduler.enqueue(async () => {
-				await scheduler.execute(async () => ({ ok: true, data: "done" }));
+				await scheduler.execute("title", async () => ({
+					ok: true,
+					data: "done",
+				}));
 				throw new Error("reply failed");
 			}),
 		).rejects.toThrow("reply failed");

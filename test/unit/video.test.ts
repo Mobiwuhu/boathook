@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
@@ -8,13 +8,22 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Page } from "playwright";
 import {
 	createVideoState,
 	handleVideo,
 	listVideoFiles,
-	type PageHolder,
 	type VideoState,
 } from "../../packages/core/src/commands/video.ts";
+
+const recordingDirectories = new Set<string>();
+
+afterEach(() => {
+	for (const directory of recordingDirectories) {
+		rmSync(directory, { recursive: true, force: true });
+	}
+	recordingDirectories.clear();
+});
 
 /**
  * Build a mock BrowserContext + Browser for video tests.
@@ -66,7 +75,10 @@ function mockSetup(opts?: {
 	const mockBrowser = {
 		newContext: opts?.contextFail
 			? mock(() => Promise.reject(new Error("context creation failed")))
-			: mock(() => Promise.resolve(recordingContext)),
+			: mock(({ recordVideo }: { recordVideo: { dir: string } }) => {
+					recordingDirectories.add(recordVideo.dir);
+					return Promise.resolve(recordingContext);
+				}),
 	};
 
 	const currentPage = {
@@ -80,10 +92,23 @@ function mockSetup(opts?: {
 		cookies: mock(() => Promise.resolve([{ name: "sid", value: "abc" }])),
 	} as never;
 
-	const tabState: PageHolder = { page: currentPage as never };
+	const tabState = { page: currentPage as unknown as Page };
+	const runVideo = (
+		state: VideoState,
+		args: string[],
+		options?: Partial<Parameters<typeof handleVideo>[4]>,
+		target = tabState,
+	) =>
+		handleVideo(context, state, target.page, args, {
+			replacePage(page) {
+				target.page = page;
+				return true;
+			},
+			...options,
+		});
 
 	return {
-		context,
+		runVideo,
 		tabState,
 		currentPage,
 		recordingPage,
@@ -95,8 +120,8 @@ function mockSetup(opts?: {
 
 describe("video subcommand routing", () => {
 	test("returns usage when no args", async () => {
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(context, createVideoState(), tabState, []);
+		const { runVideo } = mockSetup();
+		const result = await runVideo(createVideoState(), []);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Usage:");
@@ -106,10 +131,8 @@ describe("video subcommand routing", () => {
 	});
 
 	test("returns error for unknown subcommand", async () => {
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(context, createVideoState(), tabState, [
-			"foobar",
-		]);
+		const { runVideo } = mockSetup();
+		const result = await runVideo(createVideoState(), ["foobar"]);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Unknown video subcommand");
@@ -121,10 +144,10 @@ describe("video subcommand routing", () => {
 
 describe("video start", () => {
 	test("starts recording with default settings", async () => {
-		const { context, tabState, mockBrowser, recordingPage } = mockSetup();
+		const { runVideo, tabState, mockBrowser, recordingPage } = mockSetup();
 		const state = createVideoState();
 
-		const result = await handleVideo(context, state, tabState, ["start"]);
+		const result = await runVideo(state, ["start"]);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -132,10 +155,7 @@ describe("video start", () => {
 			expect(result.data).toContain("1440x900"); // current viewport
 		}
 
-		expect(state.recording).toBe(true);
-		expect(state.startedAt).toBeDefined();
-		expect(state.recordingContext).toBeDefined();
-		expect(state.originalPage).toBeDefined();
+		expect(state.recording?.page).toBe(recordingPage);
 		// tabState.page should now be the recording page
 		expect(tabState.page).toBe(recordingPage);
 		// browser.newContext should have been called with recordVideo
@@ -143,14 +163,10 @@ describe("video start", () => {
 	});
 
 	test("starts recording with custom size", async () => {
-		const { context, tabState } = mockSetup();
+		const { runVideo } = mockSetup();
 		const state = createVideoState();
 
-		const result = await handleVideo(context, state, tabState, [
-			"start",
-			"--size",
-			"640x480",
-		]);
+		const result = await runVideo(state, ["start", "--size", "640x480"]);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -159,8 +175,8 @@ describe("video start", () => {
 	});
 
 	test("returns error for invalid size format", async () => {
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(context, createVideoState(), tabState, [
+		const { runVideo } = mockSetup();
+		const result = await runVideo(createVideoState(), [
 			"start",
 			"--size",
 			"invalid",
@@ -172,11 +188,11 @@ describe("video start", () => {
 	});
 
 	test("returns error if already recording", async () => {
-		const { context, tabState } = mockSetup();
+		const { runVideo } = mockSetup();
 		const state = createVideoState();
-		state.recording = true;
+		await runVideo(state, ["start"]);
 
-		const result = await handleVideo(context, state, tabState, ["start"]);
+		const result = await runVideo(state, ["start"]);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -185,10 +201,8 @@ describe("video start", () => {
 	});
 
 	test("returns error if browser not available", async () => {
-		const { context, tabState } = mockSetup({ noBrowser: true });
-		const result = await handleVideo(context, createVideoState(), tabState, [
-			"start",
-		]);
+		const { runVideo } = mockSetup({ noBrowser: true });
+		const result = await runVideo(createVideoState(), ["start"]);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Browser instance not available");
@@ -196,10 +210,8 @@ describe("video start", () => {
 	});
 
 	test("returns error if context creation fails", async () => {
-		const { context, tabState } = mockSetup({ contextFail: true });
-		const result = await handleVideo(context, createVideoState(), tabState, [
-			"start",
-		]);
+		const { runVideo } = mockSetup({ contextFail: true });
+		const result = await runVideo(createVideoState(), ["start"]);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Failed to start video recording");
@@ -207,10 +219,10 @@ describe("video start", () => {
 	});
 
 	test("copies cookies to recording context", async () => {
-		const { context, tabState, recordingContext } = mockSetup();
+		const { runVideo, recordingContext } = mockSetup();
 		const state = createVideoState();
 
-		await handleVideo(context, state, tabState, ["start"]);
+		await runVideo(state, ["start"]);
 
 		expect(recordingContext.addCookies).toHaveBeenCalledTimes(1);
 		expect(recordingContext.addCookies).toHaveBeenCalledWith([
@@ -219,10 +231,10 @@ describe("video start", () => {
 	});
 
 	test("navigates recording page to current URL", async () => {
-		const { context, tabState, recordingPage } = mockSetup();
+		const { runVideo, recordingPage } = mockSetup();
 		const state = createVideoState();
 
-		await handleVideo(context, state, tabState, ["start"]);
+		await runVideo(state, ["start"]);
 
 		expect(recordingPage.goto).toHaveBeenCalledTimes(1);
 		expect(recordingPage.goto).toHaveBeenCalledWith("https://example.com", {
@@ -230,161 +242,124 @@ describe("video start", () => {
 		});
 	});
 
-	test("calls attachListeners on recording page", async () => {
-		const { context, tabState, recordingPage } = mockSetup();
+	test("closes the recording context if the originating tab is gone", async () => {
+		const { runVideo, recordingContext } = mockSetup();
 		const state = createVideoState();
-		const attachListeners = mock(() => {});
 
-		await handleVideo(context, state, tabState, ["start"], {
-			attachListeners,
+		const result = await runVideo(state, ["start"], {
+			replacePage: () => false,
 		});
 
-		expect(attachListeners).toHaveBeenCalledTimes(1);
-		expect(attachListeners).toHaveBeenCalledWith(recordingPage);
+		expect(result).toEqual({
+			ok: false,
+			error:
+				"Failed to start video recording: The recording page or its tab has closed.",
+		});
+		expect(recordingContext.close).toHaveBeenCalledTimes(1);
+		expect(state.recording).toBeUndefined();
 	});
 });
 
 describe("video stop", () => {
 	test("returns error if not recording", async () => {
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(context, createVideoState(), tabState, [
-			"stop",
-		]);
+		const { runVideo } = mockSetup();
+		const result = await runVideo(createVideoState(), ["stop"]);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("No video recording in progress");
 		}
 	});
 
-	test("stops recording and saves video with custom path", async () => {
+	test("stops after switching tabs and restores the originating page", async () => {
 		const {
-			context,
+			runVideo,
 			tabState,
 			currentPage,
 			recordingPage,
 			recordingContext,
 			mockVideo,
 		} = mockSetup();
-
-		// Simulate state after video start: tabState.page is the recording page
-		tabState.page = recordingPage as never;
-
-		const state: VideoState = {
-			recording: true,
-			startedAt: Date.now() - 5000,
-			recordingContext: recordingContext as never,
-			originalPage: currentPage as never,
-			videoDir: join(tmpdir(), `boathook-video-test-${Date.now()}`),
-		};
-		if (state.videoDir) mkdirSync(state.videoDir, { recursive: true });
-
 		const outDir = join(tmpdir(), `boathook-video-out-${Date.now()}`);
 		const outPath = join(outDir, "test-video.webm");
+		const otherPage = { video: mock(() => null) } as unknown as Page;
+		const otherTab = { page: otherPage };
+		const state = createVideoState();
 
-		const result = await handleVideo(context, state, tabState, [
-			"stop",
-			"--out",
-			outPath,
-		]);
+		try {
+			await runVideo(state, ["start"]);
+			expect(tabState.page).toBe(recordingPage);
 
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Video saved to");
-			expect(result.data).toContain(outPath);
+			const result = await runVideo(
+				state,
+				["stop", "--out", outPath],
+				undefined,
+				otherTab,
+			);
+			expect(result).toMatchObject({
+				ok: true,
+				data: expect.stringContaining(outPath),
+			});
+			expect(recordingContext.close).toHaveBeenCalledTimes(1);
+			expect(mockVideo.saveAs).toHaveBeenCalledWith(outPath);
+			expect(tabState.page).toBe(currentPage);
+			expect(otherTab.page).toBe(otherPage);
+			expect(state.recording).toBeUndefined();
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
 		}
-
-		// Recording context should have been closed
-		expect(recordingContext.close).toHaveBeenCalledTimes(1);
-		// Video should have been saved
-		expect(mockVideo.saveAs).toHaveBeenCalledWith(outPath);
-		// Original page should be restored
-		expect(tabState.page).toBe(currentPage);
-		// State should be reset
-		expect(state.recording).toBe(false);
-		expect(state.recordingContext).toBeUndefined();
-		expect(state.originalPage).toBeUndefined();
-
-		// Clean up
-		rmSync(outDir, { recursive: true, force: true });
 	});
 
 	test("restores original page even on error", async () => {
-		const { context, tabState, currentPage, recordingPage, recordingContext } =
-			mockSetup({
-				closeFail: true,
+		const { runVideo, tabState, currentPage } = mockSetup({ closeFail: true });
+		const state = createVideoState();
+		const outDir = join(tmpdir(), `boathook-video-close-error-${Date.now()}`);
+		try {
+			await runVideo(state, ["start"]);
+			const result = await runVideo(state, [
+				"stop",
+				"--out",
+				join(outDir, "test.webm"),
+			]);
+			expect(result).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("Failed to stop video recording"),
 			});
-
-		// Simulate state after video start
-		tabState.page = recordingPage as never;
-
-		const state: VideoState = {
-			recording: true,
-			startedAt: Date.now(),
-			recordingContext: recordingContext as never,
-			originalPage: currentPage as never,
-			videoDir: join(tmpdir(), `boathook-video-err-${Date.now()}`),
-		};
-		if (state.videoDir) mkdirSync(state.videoDir, { recursive: true });
-
-		const result = await handleVideo(context, state, tabState, ["stop"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Failed to stop video recording");
+			expect(tabState.page).toBe(currentPage);
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
 		}
-
-		// Original page should still be restored on the tabState
-		// (the function catches the error after page restore)
-		expect(tabState.page).toBe(currentPage);
 	});
 
 	test("stop applies retention cleanup after saving", async () => {
-		const { context, tabState, currentPage, recordingPage, recordingContext } =
-			mockSetup();
+		const { runVideo } = mockSetup();
 		const videosDir = join(tmpdir(), `boathook-videos-retention-${Date.now()}`);
 		mkdirSync(videosDir, { recursive: true });
 		const oldPath = join(videosDir, "old-video.webm");
 		writeFileSync(oldPath, "old-video");
 		const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
 		utimesSync(oldPath, oldTime, oldTime);
-
-		tabState.page = recordingPage as never;
-
-		const state: VideoState = {
-			recording: true,
-			startedAt: Date.now() - 5000,
-			recordingContext: recordingContext as never,
-			originalPage: currentPage as never,
-			videoDir: join(tmpdir(), `boathook-video-test-${Date.now()}`),
-		};
-		if (state.videoDir) mkdirSync(state.videoDir, { recursive: true });
-
+		const state = createVideoState();
 		const outPath = join(videosDir, "new-video.webm");
-		const result = await handleVideo(
-			context,
-			state,
-			tabState,
-			["stop", "--out", outPath],
-			{
+
+		try {
+			await runVideo(state, ["start"]);
+			const result = await runVideo(state, ["stop", "--out", outPath], {
 				videosDir,
 				retention: "1h",
-			},
-		);
-
-		expect(result.ok).toBe(true);
-		expect(existsSync(outPath)).toBe(true);
-		expect(existsSync(oldPath)).toBe(false);
-
-		rmSync(videosDir, { recursive: true, force: true });
+			});
+			expect(result.ok).toBe(true);
+			expect(existsSync(outPath)).toBe(true);
+			expect(existsSync(oldPath)).toBe(false);
+		} finally {
+			rmSync(videosDir, { recursive: true, force: true });
+		}
 	});
 });
 
 describe("video status", () => {
 	test("reports no recording active", async () => {
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(context, createVideoState(), tabState, [
-			"status",
-		]);
+		const { runVideo } = mockSetup();
+		const result = await runVideo(createVideoState(), ["status"]);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("No video recording active");
@@ -392,12 +367,11 @@ describe("video status", () => {
 	});
 
 	test("reports recording in progress with elapsed time", async () => {
-		const { context, tabState } = mockSetup();
+		const { runVideo } = mockSetup();
 		const state = createVideoState();
-		state.recording = true;
-		state.startedAt = Date.now() - 10_000;
+		await runVideo(state, ["start"]);
 
-		const result = await handleVideo(context, state, tabState, ["status"]);
+		const result = await runVideo(state, ["status"]);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -409,10 +383,8 @@ describe("video status", () => {
 
 describe("video list", () => {
 	test("handles empty or missing videos directory", async () => {
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(context, createVideoState(), tabState, [
-			"list",
-		]);
+		const { runVideo } = mockSetup();
+		const result = await runVideo(createVideoState(), ["list"]);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			// Either "No videos found" or lists videos from user's machine
@@ -432,11 +404,9 @@ describe("video clean", () => {
 		const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
 		utimesSync(oldPath, oldTime, oldTime);
 
-		const { context, tabState } = mockSetup();
-		const result = await handleVideo(
-			context,
+		const { runVideo } = mockSetup();
+		const result = await runVideo(
 			createVideoState(),
-			tabState,
 			["clean", "--older-than", "1h", "--dry-run"],
 			{
 				videosDir,

@@ -273,11 +273,39 @@ describe("daemon server", () => {
 		const { shutdown } = await startServer(mockDeps(page), config, shutdownFn);
 
 		try {
-			const response = await sendCommand(config.socketPath, "dance");
-			expect(response).toEqual({
-				ok: false,
-				error: "Unknown command: dance",
-			});
+			for (const cmd of ["dance", "quit", "disabled:check", "toString"]) {
+				const response = await sendCommand(config.socketPath, cmd);
+				expect(response).toEqual({
+					ok: false,
+					error: `Unknown command: ${cmd}`,
+				});
+			}
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("authenticates requests before checking the command name", async () => {
+		const config = testPaths();
+		const { shutdown } = await startServer(
+			mockDeps(mockPage(), { token: "session-token" }),
+			config,
+			async () => {},
+		);
+		try {
+			for (const cmd of ["title", "dance", shutdownCommand]) {
+				expect(await sendCommand(config.socketPath, cmd)).toEqual({
+					ok: false,
+					error: "Authentication failed: invalid or missing token.",
+				});
+			}
+			expect(
+				await sendRawRequest(config.socketPath, {
+					cmd: "title",
+					args: [],
+					token: "session-token",
+				}),
+			).toEqual({ ok: true, data: "Mock Title" });
 		} finally {
 			await shutdown();
 		}
@@ -306,36 +334,48 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("executes batch requests in order and stops on the first error by default", async () => {
+	test("executes a flow in order and stops on the first error by default", async () => {
 		const config = testPaths();
 		const page = mockPage();
+		const flow = join(config.dir, "check.json");
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [{ cmd: "title" }, { cmd: "goto" }, { cmd: "title" }],
+			}),
+		);
 		const { shutdown } = await startServer(
 			mockDeps(page),
 			config,
 			async () => {},
 		);
-
 		try {
 			const response = await sendRawRequest(config.socketPath, {
-				batch: [
-					{ cmd: "title", args: [] },
-					{ cmd: "goto", args: [] },
-					{ cmd: "title", args: [] },
-				],
+				cmd: "flow",
+				args: [flow],
+				json: true,
 			});
-			expect(response).toEqual({
-				ok: true,
-				batch: [
-					{ cmd: "title", ok: true, data: "Mock Title" },
-					{
-						cmd: "goto",
-						ok: false,
-						code: "INVALID_ARGUMENTS",
-						exitCode: 2,
-						error: expect.stringContaining("boathook help goto"),
+			expect(response).toMatchObject({
+				ok: false,
+				report: {
+					data: {
+						stoppedEarly: true,
+						steps: [
+							{
+								description: "title",
+								response: { ok: true, data: "Mock Title" },
+							},
+							{
+								description: "goto",
+								response: {
+									ok: false,
+									code: "INVALID_ARGUMENTS",
+									error: expect.stringContaining("boathook help goto"),
+								},
+							},
+						],
 					},
-				],
-				stoppedEarly: true,
+				},
 			});
 		} finally {
 			await shutdown();
@@ -494,7 +534,7 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("shutdown waits for the active batch command and stops later entries", async () => {
+	test("shutdown waits for the active flow step and stops later entries", async () => {
 		const config = testPaths();
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
@@ -509,10 +549,17 @@ describe("daemon server", () => {
 			config,
 			cleanup,
 		);
-		const command = { cmd: "title", args: [] };
+		const flow = join(config.dir, "check.json");
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [{ cmd: "title" }, { cmd: "title" }, { cmd: "title" }],
+			}),
+		);
 		const response = sendRawRequest(config.socketPath, {
-			batch: [command, command, command],
-			continueOnError: true,
+			cmd: "flow",
+			args: [flow, "--continue-on-error"],
+			json: true,
 		});
 		try {
 			await Promise.race([entered.promise, response]);
@@ -522,12 +569,13 @@ describe("daemon server", () => {
 			expect(cleanup).not.toHaveBeenCalled();
 			release.resolve();
 			expect(await response).toMatchObject({
-				ok: true,
-				batch: [
-					{ cmd: "title", ok: true, data: "Mock Title" },
-					{ cmd: "title", ok: false, code: "COMMAND_NOT_STARTED" },
-				],
-				stoppedEarly: true,
+				ok: false,
+				report: {
+					data: {
+						stoppedEarly: true,
+						steps: [{ response: { ok: true, data: "Mock Title" } }],
+					},
+				},
 			});
 			await stopping;
 			expect(title).toHaveBeenCalledTimes(1);
@@ -1326,7 +1374,7 @@ describe("daemon server", () => {
 			const response = await sendCommand(config.socketPath, "flow", ["list"]);
 			expect(response).toMatchObject({
 				ok: true,
-				data: expect.stringContaining("No flows defined"),
+				data: expect.stringContaining("No flows found"),
 			});
 		} finally {
 			await shutdown();

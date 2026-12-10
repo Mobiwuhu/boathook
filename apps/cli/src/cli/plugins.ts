@@ -2,13 +2,13 @@ import {
 	installedPlugins,
 	installPlugin,
 	type PluginManifest,
-	sessionCommand,
+	preparePluginInvocation,
 	sessionPluginManifests,
+	sessionRequest,
 	setSessionPluginEnabled,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { writeCommandResult, writeResult } from "./output.ts";
-import { resolveCallerPaths } from "./prepare.ts";
+import { writeCommandResponse, writeResult } from "./output.ts";
 
 export const pluginSwitches = {
 	enable: {
@@ -188,31 +188,24 @@ export async function runPluginCommand({
 		showHelp(plugin, helpPath, json, session);
 		return;
 	}
-	const command = plugin.commands
-		.filter((command) => matchesPath(path, command.path))
-		.sort((a, b) => b.path.length - a.path.length)[0];
-	if (!command)
-		throw new CommandError(
-			"PLUGIN_COMMAND_NOT_FOUND",
-			`找不到该子命令，请查看 plugin ${id} help。`,
-		);
-	const name = ["plugin", id, ...command.path].join(" ");
+	const {
+		name,
+		cmd,
+		args: prepared,
+	} = preparePluginInvocation(plugin, path, process.cwd());
 	onCommand?.(name);
-	const result = await sessionCommand(
-		session,
-		{
-			cmd: [id, ...command.path].join(":"),
-			args: resolveCallerPaths(
-				path.slice(command.path.length),
-				{ args: command.args, flags: command.flags, plugin: true },
-				process.cwd(),
-			),
-			timeout,
-			tab,
-			snapshotId,
-			json: true,
-		},
+	const result = await sessionRequest(session, {
+		cmd,
+		args: prepared,
+		timeout,
+		tab,
+		snapshotId,
+		json: true,
+	});
+	writeCommandResponse(
+		name,
+		result,
+		{ json, session },
 		"PLUGIN_COMMAND_FAILED",
 	);
-	writeCommandResult(name, result, { json, session });
 }

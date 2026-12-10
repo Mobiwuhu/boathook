@@ -73,17 +73,16 @@ export function replaceBaseUrl(steps: FlowStep[], baseUrl: string): FlowStep[] {
 	const base = baseUrl.replace(/\/+$/, "");
 
 	return steps.map((step) => {
-		if ("goto" in step) {
-			const url = (step as { goto: string }).goto;
-			// Require a path boundary so e.g. https://example.com doesn't
-			// rewrite https://example.communityfoo
+		if ("cmd" in step && step.cmd === "goto") {
+			const [url, ...args] = step.args ?? [];
 			if (
-				url === base ||
-				url.startsWith(`${base}/`) ||
-				url.startsWith(`${base}?`) ||
-				url.startsWith(`${base}#`)
+				url &&
+				(url === base ||
+					url.startsWith(`${base}/`) ||
+					url.startsWith(`${base}?`) ||
+					url.startsWith(`${base}#`))
 			) {
-				return { goto: url.replace(base, "{{base_url}}") };
+				return { ...step, args: [url.replace(base, "{{base_url}}"), ...args] };
 			}
 		}
 		return step;
@@ -126,42 +125,16 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 	for (const raw of rawSteps) {
 		const { event } = raw;
 
-		switch (event.type) {
-			case "click": {
-				const target = buildTarget(event.target);
-				steps.push(
-					isSelectorTarget(event.target)
-						? { click: { selector: target } }
-						: { click: target },
-				);
-				break;
-			}
-			case "fill": {
-				const target = buildTarget(event.target);
-				const value = event.value ?? "";
-				steps.push(
-					isSelectorTarget(event.target)
-						? { fill: { selector: target, value } }
-						: { fill: { [target]: value } },
-				);
-				break;
-			}
-			case "select": {
-				const target = buildTarget(event.target);
-				const value = event.value ?? "";
-				steps.push(
-					isSelectorTarget(event.target)
-						? { select: { selector: target, value } }
-						: { select: { [target]: value } },
-				);
-				break;
-			}
-			case "navigation": {
-				const url = event.url ?? "";
-				steps.push({ goto: url });
-				break;
-			}
+		if (event.type === "navigation") {
+			if (event.url) steps.push({ cmd: "goto", args: [event.url] });
+			continue;
 		}
+		const args = [
+			isSelectorTarget(event.target) ? "--selector" : "--name",
+			buildTarget(event.target),
+		];
+		if (event.type !== "click") args.push("--", event.value ?? "");
+		steps.push({ cmd: event.type, args });
 	}
 
 	return steps;
@@ -212,6 +185,7 @@ export function stopSession(): {
 
 	const config: FlowConfig = {
 		description: flowName,
+		...(detectedBaseUrl && { variables: ["base_url"] }),
 		steps,
 	};
 

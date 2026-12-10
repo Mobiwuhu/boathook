@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-	formatBatchOutput,
-	parseBatchArgs,
-} from "../apps/cli/src/cli/batch.ts";
-import {
 	jsonForInvalidGlobalArgs,
 	parseArgs,
 } from "../apps/cli/src/cli/parse.ts";
@@ -434,43 +430,5 @@ describe("parseArgs", () => {
 			args: ["check", "--config", "/tmp/cfg.json"],
 			timeout: 8000,
 		});
-	});
-});
-
-describe("parseBatchArgs", () => {
-	test("accepts a positional file path and continue-on-error flag", () => {
-		expect(parseBatchArgs(["commands.json", "--continue-on-error"])).toEqual({
-			filePath: "commands.json",
-			continueOnError: true,
-		});
-	});
-
-	test("accepts --file syntax", () => {
-		expect(parseBatchArgs(["--file", "commands.json"])).toEqual({
-			filePath: "commands.json",
-			continueOnError: false,
-		});
-	});
-});
-
-describe("formatBatchOutput", () => {
-	test("formats batch responses and reports failures", () => {
-		const formatted = formatBatchOutput({
-			ok: true,
-			batch: [
-				{ cmd: "title", ok: true, data: "Mock Title" },
-				{
-					cmd: "goto",
-					ok: false,
-					error: "Usage: boathook --session NAME goto <url>",
-				},
-			],
-			stoppedEarly: true,
-		});
-
-		expect(formatted.output).toContain("[PASS] title");
-		expect(formatted.output).toContain("[FAIL] goto");
-		expect(formatted.output).toContain("Stopped early");
-		expect(formatted.isError).toBe(true);
 	});
 });

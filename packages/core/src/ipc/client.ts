@@ -1,5 +1,5 @@
 import { connect } from "node:net";
-import type { ProtocolResponse } from "./protocol.ts";
+import type { Response } from "./protocol.ts";
 
 export const probeTimeoutMs = 2_000;
 
@@ -15,9 +15,11 @@ export function socketListening(path: string): Promise<boolean> {
 			client.destroy();
 			resolve(true);
 		});
-		client.once("error", (error) =>
-			noListener(error) ? resolve(false) : reject(error),
-		);
+		client.once("error", (error: NodeJS.ErrnoException) => {
+			if (error.code === "ECONNRESET") resolve(true);
+			else if (noListener(error)) resolve(false);
+			else reject(error);
+		});
 		client.setTimeout(probeTimeoutMs, () => {
 			client.destroy(new Error("Daemon socket probe timed out."));
 		});
@@ -28,7 +30,7 @@ export function sendPayload(
 	socketPath: string,
 	payload: Record<string, unknown>,
 	waitMs?: number,
-): Promise<ProtocolResponse> {
+): Promise<Response> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		const settle = (fn: () => void) => {

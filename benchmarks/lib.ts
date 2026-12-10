@@ -116,12 +116,12 @@ export function writeJsonArtifact(
 	return outPath;
 }
 
-export function createBatchFile(
+export function createFlowFile(
 	outDir: string,
 	filename: string,
-	batch: unknown,
+	steps: unknown,
 ): string {
-	return writeJsonArtifact(outDir, filename, batch);
+	return writeJsonArtifact(outDir, filename, { steps });
 }
 
 export function assertSuccess(run: CommandRun, label: string): void {

@@ -1,39 +1,30 @@
 import type { BrowserContext } from "playwright";
+import type { ManagedTabs } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import type { TabRegistry } from "./tab.ts";
-
-export type WipeDeps = {
-	context: BrowserContext;
-	tabRegistry: TabRegistry;
-	clearRefs: () => void;
-};
 
 /**
  * Clear all session data without killing the daemon.
  * Continues through failures and reports warnings for any step that errors.
  */
-export async function handleWipe(deps: WipeDeps): Promise<Response> {
-	const { context, tabRegistry, clearRefs } = deps;
+export async function handleWipe(
+	context: BrowserContext,
+	tabs: ManagedTabs,
+): Promise<Response> {
 	const warnings: string[] = [];
 
-	// 1. Close all tabs except the first
-	while (tabRegistry.tabs.length > 1) {
-		const removed = tabRegistry.tabs.pop();
-		if (removed) {
-			try {
-				await removed.page.close();
-			} catch (err) {
-				warnings.push(
-					`Failed to close tab: ${err instanceof Error ? err.message : String(err)}`,
-				);
-			}
+	const [first, ...otherTabs] = tabs.list();
+	for (const tab of otherTabs.reverse()) {
+		try {
+			await tabs.close(tab);
+		} catch (err) {
+			warnings.push(
+				`Failed to close tab: ${err instanceof Error ? err.message : String(err)}`,
+			);
 		}
 	}
-	tabRegistry.activeTabIndex = 0;
+	if (first) tabs.activate(first);
 
-	// 2. Navigate remaining tab to about:blank
-	const tab = tabRegistry.tabs[0];
-	const page = tab?.page;
+	const page = tabs.find()?.page;
 	try {
 		await page?.goto("about:blank");
 	} catch (err) {
@@ -42,7 +33,6 @@ export async function handleWipe(deps: WipeDeps): Promise<Response> {
 		);
 	}
 
-	// 3. Clear cookies
 	try {
 		await context.clearCookies();
 	} catch (err) {
@@ -51,7 +41,6 @@ export async function handleWipe(deps: WipeDeps): Promise<Response> {
 		);
 	}
 
-	// 4. Clear localStorage and sessionStorage
 	try {
 		await page?.evaluate(() => {
 			try {
@@ -67,14 +56,7 @@ export async function handleWipe(deps: WipeDeps): Promise<Response> {
 		);
 	}
 
-	// 5. Clear console buffer
-	tab?.consoleBuffer.clear();
-
-	// 6. Clear network buffer
-	tab?.networkBuffer.clear();
-
-	// 7. Invalidate refs
-	clearRefs();
+	tabs.clearMemory(true);
 
 	if (warnings.length > 0) {
 		const warningLines = warnings.map((w) => `  ⚠ ${w}`).join("\n");

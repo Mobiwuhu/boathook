@@ -6,7 +6,10 @@ import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
-import { socketTestDirectory } from "./support/socket-command.ts";
+import {
+	sendSocketRequest,
+	socketTestDirectory,
+} from "./support/socket-command.ts";
 
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
@@ -126,4 +129,45 @@ describe("daemon flow init", () => {
 			await shutdown();
 		}
 	});
+});
+
+test("flow deadline keeps the queue occupied until the timed-out step settles", async () => {
+	const paths = testPaths();
+	const flow = join(paths.dir, "deadline.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({ steps: [{ cmd: "title" }, { cmd: "title" }] }),
+	);
+	const released = Promise.withResolvers<void>();
+	const title = mock(async () => {
+		await released.promise;
+		return "Title";
+	});
+	const page = mockPage({ title });
+	const { shutdown } = await startServer(mockDeps(page), paths, async () => {});
+	try {
+		const timedOut = await sendSocketRequest(paths.socketPath, {
+			cmd: "flow",
+			args: [flow, "--continue-on-error"],
+			timeout: 60,
+		});
+		expect(timedOut).toMatchObject({
+			ok: false,
+			code: "COMMAND_OUTCOME_UNKNOWN",
+		});
+		const queued = await sendSocketRequest(paths.socketPath, {
+			cmd: "url",
+			args: [],
+			queueTimeout: 40,
+		});
+		expect(queued).toMatchObject({ ok: false, code: "COMMAND_NOT_STARTED" });
+		released.resolve();
+		expect(await sendCommand(paths.socketPath, "url")).toMatchObject({
+			ok: true,
+		});
+		expect(title).toHaveBeenCalledTimes(1);
+	} finally {
+		released.resolve();
+		await shutdown();
+	}
 });

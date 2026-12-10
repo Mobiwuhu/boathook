@@ -13,6 +13,7 @@ import { handleGesture } from "../gesture.ts";
 import { handleGoto } from "../goto.ts";
 import { handleHover } from "../hover.ts";
 import { handleHtml } from "../html.ts";
+import { locatorAction } from "../locator-actions.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
@@ -33,6 +34,12 @@ import {
 	parsedPageCommand,
 	positionals,
 } from "./definition.ts";
+
+const locatorFlags = {
+	"--name": z.string().optional(),
+	"--selector": z.string().optional(),
+	"--index": z.string().optional(),
+};
 
 export const pageCommands = {
 	goto: parsedPageCommand({
@@ -78,7 +85,14 @@ export const pageCommands = {
 		}),
 		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
-		run: async ({ page, request, identity, input: { options } }) => {
+		run: async ({
+			page,
+			request,
+			identity,
+			activeTabState,
+			managedTabs,
+			input: { options },
+		}) => {
 			const snapshot = identity && {
 				tabId: identity.id,
 				snapshotId: `s-${crypto.randomUUID()}`,
@@ -92,8 +106,10 @@ export const pageCommands = {
 				json: request.json,
 				identity: snapshot,
 			});
-			if (identity)
-				identity.snapshotId = response.ok ? snapshot?.snapshotId : undefined;
+			managedTabs.setSnapshotId(
+				activeTabState,
+				response.ok ? snapshot?.snapshotId : undefined,
+			);
 			return response;
 		},
 	}),
@@ -104,16 +120,21 @@ export const pageCommands = {
 		args: scriptArguments,
 		options: optionFlags(scriptOptions),
 		freeform: true,
-		run: ({ page, sessionContext, request }) =>
-			handleRun(page, sessionContext, request.args),
+		run: ({ page, sessionContext, request, signal }) =>
+			handleRun(page, sessionContext, request.args, signal),
 	}),
 	click: argvPageCommand({
-		description: "Click an element by ref",
-		usage: "boathook --session NAME click <@ref>",
-		args: positionals("ref"),
-		options: z.object({ "--auto-snapshot": z.boolean().optional() }),
-
+		description: "Click an element by ref, accessible name, or selector",
+		usage:
+			"boathook --session NAME click <@ref | --name NAME | --selector SELECTOR> [--index N | --near TEXT] [--auto-snapshot]",
+		args: positionals("ref?"),
+		options: z.object({
+			...locatorFlags,
+			"--near": z.string().optional(),
+			"--auto-snapshot": z.boolean().optional(),
+		}),
 		run: ({ page, request }) =>
+			locatorAction(page, "click", request.args) ??
 			handleClick(page, request.args, {
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
@@ -130,24 +151,27 @@ Flags:
 		run: ({ page, request }) => handleHover(page, request.args),
 	}),
 	fill: argvPageCommand({
-		description: "Fill an input by ref",
-		usage: `boathook --session NAME fill <@ref> <value>
-
-Fills a text input field. Supported roles: textbox, searchbox, spinbutton, combobox.`,
+		description: "Fill an input by ref, accessible name, or selector",
+		usage:
+			"boathook --session NAME fill <@ref | --name NAME | --selector SELECTOR> [--index N] <value>",
 		args: positionals("ref", "value+"),
-
+		options: z.object(locatorFlags),
 		freeform: true,
-		run: ({ page, request }) => handleFill(page, request.args),
+		run: ({ page, request }) =>
+			locatorAction(page, "fill", request.args) ??
+			handleFill(page, request.args),
 	}),
 	select: argvPageCommand({
-		description: "Select a dropdown option by ref",
-		usage: `boathook --session NAME select <@ref> <option>
-
-Selects an option in a dropdown. Supported roles: combobox, listbox.`,
+		description:
+			"Select a dropdown option by ref, accessible name, or selector",
+		usage:
+			"boathook --session NAME select <@ref | --name NAME | --selector SELECTOR> [--index N] <option>",
 		args: positionals("ref", "option+"),
-
+		options: z.object(locatorFlags),
 		freeform: true,
-		run: ({ page, request }) => handleSelect(page, request.args),
+		run: ({ page, request }) =>
+			locatorAction(page, "select", request.args) ??
+			handleSelect(page, request.args),
 	}),
 	scroll: argvPageCommand({
 		description: "Scroll the page or an element into view",
@@ -240,6 +264,7 @@ Examples:
 	wait: argvPageCommand({
 		description: "Wait for a condition before proceeding",
 		usage: `boathook --session NAME wait url <substring>        Wait until URL contains substring
+boathook --session NAME wait url-pattern <regex>  Wait until URL matches a regular expression
 boathook --session NAME wait text <string>          Wait until page text contains string
 boathook --session NAME wait visible <selector|@ref>    Wait until element is visible
 boathook --session NAME wait hidden <selector|@ref>     Wait until element disappears
@@ -249,12 +274,22 @@ boathook --session NAME wait <ms>                   Wait for a fixed delay (last
 Set --timeout before the command to change the deadline. Polls at 100ms intervals.`,
 		args: positionals("condition", "operands*"),
 
-		subcommands: ["url", "text", "visible", "hidden", "network-idle"],
-		run: ({ page, request, config }) =>
+		subcommands: [
+			"url",
+			"url-pattern",
+			"text",
+			"visible",
+			"hidden",
+			"network-idle",
+		],
+		run: ({ page, request, config, executionDeadline, signal }) =>
 			handleWait(
 				page,
 				request.args,
-				resolveTimeout(request.timeout, config?.timeout),
+				executionDeadline === undefined
+					? resolveTimeout(request.timeout, config?.timeout)
+					: Math.max(1, executionDeadline - performance.now()),
+				signal,
 			),
 	}),
 	url: parsedPageCommand({

@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import {
 	type BrowserContext,
 	type BrowserContextOptions,
@@ -5,6 +6,7 @@ import {
 	type Page,
 } from "playwright";
 import { createLogger } from "../runtime/logger.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import { closeProfileBrowser } from "./close.ts";
 import {
 	loadNetworkExtension,
@@ -101,6 +103,7 @@ async function prepareUserAgent(
 }
 
 type BrowserOptions = {
+	instanceArgument: string;
 	profilePath: string;
 	executablePath?: string;
 	headless: boolean;
@@ -109,11 +112,18 @@ type BrowserOptions = {
 };
 
 export async function launchChrome(options: BrowserOptions) {
-	const { profilePath, extensionDirectory, executablePath, proxy, headless } =
-		options;
+	const {
+		instanceArgument,
+		profilePath,
+		extensionDirectory,
+		executablePath,
+		proxy,
+		headless,
+	} = options;
+	const profile = await realpath(ensurePrivateDirectory(profilePath));
 	await stageNetworkExtension(extensionDirectory);
 	const stealth = await buildStealthUA(executablePath ?? "chrome");
-	const context = await chromium.launchPersistentContext(profilePath, {
+	const context = await chromium.launchPersistentContext(profile, {
 		channel: "chrome",
 		// The daemon drains requests before closing Chrome on termination signals.
 		handleSIGINT: false,
@@ -126,6 +136,7 @@ export async function launchChrome(options: BrowserOptions) {
 		args: [
 			...stealthArgs(stealth.userAgent),
 			"--enable-unsafe-extension-debugging",
+			instanceArgument,
 		],
 		ignoreDefaultArgs: [
 			"--enable-automation",
@@ -149,7 +160,7 @@ export async function launchChrome(options: BrowserOptions) {
 		});
 		return { context, page, stealth, networkRules };
 	} catch (error) {
-		await closeProfileBrowser(context, profilePath).catch((error: unknown) => {
+		await closeProfileBrowser(context, profile).catch((error: unknown) => {
 			createLogger().warn("Failed to close Chrome after launch failure", {
 				error: String(error),
 			});

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
+import { flowSchema } from "../../../packages/core/src/config/schema.ts";
 import { configInputSchema } from "../../../packages/core/src/config/session.ts";
 
 /** Arbitrary for a valid success condition */
@@ -32,14 +33,10 @@ const arbValidConfig = fc
 		environments: Object.fromEntries(entries),
 	}));
 
-/** Arbitrary for a valid flow step */
-const arbFlowStep: fc.Arbitrary<Record<string, unknown>> = fc.oneof(
-	fc.record({ goto: fc.webUrl() }),
-	fc.record({ click: fc.string({ minLength: 1 }) }),
-	fc.record({ screenshot: fc.constant(true) }),
-	fc.record({ snapshot: fc.constant(true) }),
-	fc.record({ network: fc.constant(true) }),
-);
+const arbFlowStep = fc.record({
+	cmd: fc.constantFrom("goto", "click", "snapshot", "network", "plugin"),
+	args: fc.array(fc.string(), { maxLength: 4 }),
+});
 
 /** Arbitrary for a valid flow condition */
 const arbFlowCondition = fc.oneof(
@@ -71,7 +68,6 @@ describe("config validation — property-based tests", () => {
 		fc.assert(
 			fc.property(
 				fc.record({
-					flows: fc.constant({}),
 					timeout: fc.integer({ min: 1, max: 60000 }),
 				}),
 				(config) => {
@@ -108,141 +104,38 @@ describe("config validation — property-based tests", () => {
 			),
 		);
 	});
+});
 
-	test("valid config with flows passes validation", () => {
+describe("flow file validation — property-based tests", () => {
+	test("valid command steps in branches and loops pass validation", () => {
 		fc.assert(
 			fc.property(
-				arbValidConfig,
-				fc.array(
-					fc.tuple(
-						fc
-							.string({ minLength: 1, maxLength: 20 })
-							.filter((s) => /^\w+$/.test(s)),
-						fc.array(arbFlowStep, { minLength: 1, maxLength: 5 }),
-					),
-					{ minLength: 1, maxLength: 3 },
-				),
-				(config, flowEntries) => {
-					const withFlows = {
-						...config,
-						flows: Object.fromEntries(
-							flowEntries.map(([name, steps]) => [name, { steps }]),
-						),
+				arbFlowCondition,
+				fc.array(arbFlowStep, { minLength: 1, maxLength: 5 }),
+				fc.integer({ min: 0, max: 100 }),
+				(condition, steps, maxIterations) => {
+					const flow = {
+						steps: [
+							// biome-ignore lint/suspicious/noThenProperty: flow branch schema.
+							{ if: { condition, then: steps } },
+							{ while: { condition, steps, maxIterations } },
+						],
 					};
-
-					const result = configInputSchema.safeParse(withFlows);
-					expect(result.success).toBe(true);
+					expect(flowSchema.safeParse(flow).success).toBe(true);
 				},
 			),
 		);
 	});
 
-	test("flow with empty steps always fails", () => {
+	test("command steps with numeric operands are rejected", () => {
 		fc.assert(
-			fc.property(arbValidConfig, (config) => {
-				const withEmptyFlow = {
-					...config,
-					flows: {
-						broken: { steps: [] },
-					},
-				};
-
-				const result = configInputSchema.safeParse(withEmptyFlow);
-				expect(result.success).toBe(false);
+			fc.property(arbFlowStep, fc.integer(), (step, invalid) => {
+				expect(
+					flowSchema.safeParse({
+						steps: [{ ...step, args: [...step.args, invalid] }],
+					}).success,
+				).toBe(false);
 			}),
-		);
-	});
-
-	test("valid config with if/while flow steps passes validation", () => {
-		fc.assert(
-			fc.property(
-				arbValidConfig,
-				arbFlowCondition,
-				fc.array(arbFlowStep, { minLength: 1, maxLength: 3 }),
-				(config, condition, thenSteps) => {
-					const withConditionalFlow = {
-						...config,
-						flows: {
-							conditional: {
-								// biome-ignore lint/suspicious/noThenProperty: testing config validation for if/then flow steps
-								steps: [{ if: { condition, then: thenSteps } }],
-							},
-						},
-					};
-
-					const result = configInputSchema.safeParse(withConditionalFlow);
-					expect(result.success).toBe(true);
-				},
-			),
-		);
-	});
-
-	test("valid config with while loop passes validation", () => {
-		fc.assert(
-			fc.property(
-				arbValidConfig,
-				arbFlowCondition,
-				fc.array(arbFlowStep, { minLength: 1, maxLength: 3 }),
-				fc.option(fc.integer({ min: 1, max: 100 }), { nil: undefined }),
-				(config, condition, steps, maxIterations) => {
-					const whileStep: Record<string, unknown> = {
-						while: {
-							condition,
-							steps,
-							...(maxIterations !== undefined && { maxIterations }),
-						},
-					};
-					const withWhileFlow = {
-						...config,
-						flows: {
-							loop: { steps: [whileStep] },
-						},
-					};
-
-					const result = configInputSchema.safeParse(withWhileFlow);
-					expect(result.success).toBe(true);
-				},
-			),
-		);
-	});
-
-	test("invalid flow step type always rejected", () => {
-		fc.assert(
-			fc.property(
-				arbValidConfig,
-				fc
-					.string({ minLength: 1, maxLength: 20 })
-					.filter(
-						(s) =>
-							![
-								"goto",
-								"click",
-								"fill",
-								"select",
-								"screenshot",
-								"console",
-								"network",
-								"wait",
-								"assert",
-								"login",
-								"snapshot",
-								"wipe",
-								"if",
-								"while",
-							].includes(s),
-					),
-				(config, badKey) => {
-					const withBadFlow = {
-						...config,
-						flows: {
-							broken: { steps: [{ [badKey]: "value" }] },
-						},
-					};
-
-					const result = configInputSchema.safeParse(withBadFlow);
-					expect(result.success).toBe(false);
-				},
-			),
 		);
 	});
 });

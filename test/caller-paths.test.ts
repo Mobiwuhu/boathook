@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { callerPath, defineCommand, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "incur";
+import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
 import {
 	prepareCommandArgs,
 	resolveCallerPaths,
-} from "../apps/cli/src/cli/prepare.ts";
-import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
+} from "../packages/core/src/commands/prepare.ts";
 
 test("named plugin schemas preserve caller paths in handler and configure input", async () => {
 	const file = callerPath().meta({ id: "File/Path~Test" });

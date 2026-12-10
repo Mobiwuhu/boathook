@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { CommandConfig } from "../../packages/core/src/config/schema.ts";
-import type { Response } from "../../packages/core/src/ipc/protocol.ts";
+import {
+	type Response,
+	shutdownCommand,
+} from "../../packages/core/src/ipc/protocol.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -144,27 +146,84 @@ describe("integration: wipe", () => {
 		}
 	});
 
+	test("wipe keeps a tab that failed to close in the list and checkpoint", async () => {
+		const paths = testPaths();
+		const first = mockPage({ url: () => "https://example.com/first" });
+		const second = mockPage({
+			url: () => "https://example.com/still-open",
+			close: mock(() => Promise.reject(new Error("close failed"))),
+		});
+		const statePath = join(paths.dir, "tabs.json");
+		const { shutdown } = await startServer(
+			{
+				page: first,
+				context: mockContext({ newPage: async () => second }),
+				config: null,
+			},
+			paths,
+			async () => {},
+			{ statePath },
+		);
+
+		try {
+			expect(await sendCommand(paths.socketPath, "tab", ["new"])).toMatchObject(
+				{
+					ok: true,
+				},
+			);
+			const wipe = await sendCommand(paths.socketPath, "wipe");
+			expect(wipe.ok && wipe.data).toContain("close failed");
+			const listed = await sendSocketRequest<Response>(paths.socketPath, {
+				cmd: "tab",
+				args: ["list"],
+				json: true,
+			});
+			expect(listed).toMatchObject({
+				ok: true,
+				data: [
+					{ url: "https://example.com/first", active: true },
+					{ url: "https://example.com/still-open", active: false },
+				],
+			});
+			expect(
+				await sendCommand(paths.socketPath, shutdownCommand),
+			).toMatchObject({
+				ok: true,
+			});
+			expect(await Bun.file(statePath).json()).toMatchObject({
+				activeTabIndex: 0,
+				tabs: [
+					{ url: "https://example.com/first" },
+					{ url: "https://example.com/still-open" },
+				],
+			});
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("flow with wipe step calls clearCookies end-to-end", async () => {
 		const paths = testPaths();
 		const page = mockPage();
 		const ctx = mockContext();
-		const commandConfig: CommandConfig = {
-			environments: {},
-			flows: {
-				clean: {
-					description: "Wipe then navigate",
-					steps: [{ wipe: true }, { goto: "https://example.com" }],
-				},
-			},
-		};
+		const flow = join(paths.dir, "clean.json");
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [
+					{ cmd: "wipe" },
+					{ cmd: "goto", args: ["https://example.com"] },
+				],
+			}),
+		);
 		const { shutdown } = await startServer(
-			{ page, context: ctx, config: commandConfig },
+			{ page, context: ctx, config: null },
 			paths,
 			async () => {},
 		);
 
 		try {
-			const response = await sendCommand(paths.socketPath, "flow", ["clean"]);
+			const response = await sendCommand(paths.socketPath, "flow", [flow]);
 			expect(response.ok).toBe(true);
 			// The wipe step should have routed through handleWipe,
 			// which calls context.clearCookies().

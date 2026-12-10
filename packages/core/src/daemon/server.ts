@@ -6,12 +6,8 @@ import { notStarted } from "./scheduler.ts";
 
 export const MAX_SOCKET_REQUEST_BYTES = 1024 * 1024;
 
-export function readSocketRequest(
-	line: string,
-	commands: ReadonlySet<string>,
-	token: string | undefined,
-) {
-	const request = parseRequest(line, commands);
+export function readSocketRequest(line: string, token: string | undefined) {
+	const request = parseRequest(line);
 	if (
 		token &&
 		(!request.token ||

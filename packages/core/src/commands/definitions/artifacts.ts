@@ -161,7 +161,7 @@ Flags:
 
 When recording starts, a new browser context is created with video capture
 enabled. Cookies are copied from the current session. The recording page
-replaces the active tab, so all subsequent commands are captured.
+replaces the selected tab and captures subsequent activity in that tab.
 
 On stop, the video is saved as WebM and the original page is restored.`,
 		args: positionals("action", "target?"),
@@ -176,16 +176,18 @@ On stop, the video is saved as WebM and the original page is restored.`,
 		timeoutExempt: true,
 		run: ({
 			request,
+			page,
 			activeTabState,
 			sessionContext,
 			config,
 			videoState,
-			attachPageListeners,
+			managedTabs,
 			stealthOpts,
 			proxyConfig,
 		}) =>
-			handleVideo(sessionContext, videoState, activeTabState, request.args, {
-				attachListeners: (p) => attachPageListeners(p, activeTabState),
+			handleVideo(sessionContext, videoState, page, request.args, {
+				replacePage: (replacement) =>
+					managedTabs.replacePage(activeTabState, replacement),
 				stealthOpts: stealthOpts
 					? { userAgent: stealthOpts.userAgent }
 					: undefined,

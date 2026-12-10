@@ -3,14 +3,22 @@
 import type { z } from "incur";
 import type { BrowserContext, CDPSession, Page } from "patchright-core";
 
-export type CommandFailure = {
+export type CommandAttachment = Readonly<{
+	name: string;
+	path: string;
+	contentType: string;
+}>;
+
+type CommandAttachments = { attachments?: readonly CommandAttachment[] };
+
+export type CommandFailure = CommandAttachments & {
 	ok: false;
 	error: string;
 	code?: string;
 	exitCode?: number;
 };
 
-export type JsonSuccess<Data = unknown> = {
+export type JsonSuccess<Data = unknown> = CommandAttachments & {
 	ok: true;
 	format: "json";
 	data: Data;
@@ -18,7 +26,7 @@ export type JsonSuccess<Data = unknown> = {
 };
 
 export type CommandSuccess =
-	| { ok: true; data: string; format?: never }
+	| (CommandAttachments & { ok: true; data: string; format?: never })
 	| JsonSuccess;
 
 export type Response = CommandSuccess | CommandFailure;
@@ -28,12 +36,11 @@ export type NetworkRules = {
 	replace(rules: readonly NetworkRule[]): Promise<void>;
 };
 
-export type StepResult = {
+export type StepResult = CommandAttachments & {
 	stepNum: number;
 	description: string;
 	passed: boolean;
 	error?: string;
-	screenshotPath?: string;
 };
 
 export type ReporterRenderContext = {
@@ -68,6 +75,8 @@ export type SessionCommandContext<Options = unknown> =
 		args: string[];
 		/** Command deadline on the daemon's performance.now() clock, unset for exempt commands. */
 		executionDeadline?: number;
+		/** Aborted when the command exceeds its execution deadline. */
+		signal?: AbortSignal;
 		/** Request-level metadata. */
 		request: { session?: string; json?: boolean; timeout?: number };
 	};

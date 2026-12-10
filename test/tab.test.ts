@@ -1,10 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import {
-	handleTab,
-	type TabRegistry,
-} from "../packages/core/src/commands/tab.ts";
+import type { BrowserContext, Page } from "playwright";
+import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
+import { handleTab } from "../packages/core/src/commands/tab.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -19,44 +18,43 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		bringToFront: mock(() => Promise.resolve()),
 		goto: mock(() => Promise.resolve()),
 		on: mock(() => {}),
+		once: mock(() => {}),
+		isClosed: () => false,
 		...overrides,
-	} as never;
+	} as unknown as Page;
 }
 
-function createRegistry(pageCount = 1): TabRegistry {
-	const pages = Array.from({ length: pageCount }, (_, i) =>
+async function createTabs(
+	pageCount = 1,
+	{ activeIndex = 0, newPage = mockPage({ url: () => "about:blank" }) } = {},
+) {
+	const pages = Array.from({ length: pageCount }, (_, index) =>
 		mockPage({
-			url: mock(() => `https://example.com/page${i + 1}`),
-			title: mock(() => Promise.resolve(`Page ${i + 1}`)),
+			url: () => `https://example.com/page${index + 1}`,
+			title: async () => `Page ${index + 1}`,
 		}),
 	);
-	return {
-		tabs: pages.map((page) => ({
-			page,
-			consoleBuffer: {
-				push: mock(() => {}),
-				drain: mock(() => []),
-				peek: mock(() => []),
-				clear: mock(() => {}),
-			} as never,
-			networkBuffer: {
-				push: mock(() => {}),
-				drain: mock(() => []),
-				peek: mock(() => []),
-				clear: mock(() => {}),
-			} as never,
-		})),
-		activeTabIndex: 0,
-	};
+	const changed = mock(() => {});
+	const tabs = new ManagedTabs(
+		{
+			pages: () => pages,
+			on() {},
+			newPage: async () => newPage,
+		} as unknown as BrowserContext,
+		{ attach() {}, changed, error() {} },
+	);
+	await tabs.restore(pages[0]);
+	const active = tabs.find(activeIndex);
+	if (!active) throw new Error("Missing fixture tab");
+	tabs.activate(active);
+	changed.mockClear();
+	return { tabs, changed };
 }
 
 describe("tab command", () => {
 	test("returns error when no subcommand provided", async () => {
-		const registry = createRegistry();
-		const res = await handleTab(registry, [], {
-			changed: mock(() => {}),
-			createTab: mock(() => Promise.resolve(registry.tabs[0])),
-		});
+		const { tabs } = await createTabs();
+		const res = await handleTab(tabs, []);
 		expect(res.ok).toBe(false);
 		if (!res.ok) {
 			expect(res.error).toContain("list");
@@ -67,21 +65,15 @@ describe("tab command", () => {
 	});
 
 	test("returns error for unknown subcommand", async () => {
-		const registry = createRegistry();
-		const res = await handleTab(registry, ["dance"], {
-			changed: mock(() => {}),
-			createTab: mock(() => Promise.resolve(registry.tabs[0])),
-		});
+		const { tabs } = await createTabs();
+		const res = await handleTab(tabs, ["dance"]);
 		expect(res.ok).toBe(false);
 	});
 
 	describe("list", () => {
 		test("lists single tab marked as active", async () => {
-			const registry = createRegistry(1);
-			const res = await handleTab(registry, ["list"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const { tabs } = await createTabs(1);
+			const res = await handleTab(tabs, ["list"]);
 			expect(res.ok).toBe(true);
 			if (res.ok) {
 				expect(res.data).toContain("[active]");
@@ -90,13 +82,9 @@ describe("tab command", () => {
 		});
 
 		test("lists multiple tabs with active marker on correct tab", async () => {
-			const registry = createRegistry(3);
-			registry.activeTabIndex = 1;
+			const { tabs } = await createTabs(3, { activeIndex: 1 });
 
-			const res = await handleTab(registry, ["list"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["list"]);
 			expect(res.ok).toBe(true);
 			if (res.ok) {
 				const lines = res.data.split("\n");
@@ -109,69 +97,24 @@ describe("tab command", () => {
 
 	describe("new", () => {
 		test("opens a blank tab and switches to it", async () => {
-			const registry = createRegistry(1);
-			const newPage = mockPage({
-				url: mock(() => "about:blank"),
-				title: mock(() => Promise.resolve("")),
-			});
-			const newTabState = {
-				page: newPage,
-				consoleBuffer: {
-					push: mock(() => {}),
-					drain: mock(() => []),
-					peek: mock(() => []),
-					clear: mock(() => {}),
-				} as never,
-				networkBuffer: {
-					push: mock(() => {}),
-					drain: mock(() => []),
-					peek: mock(() => []),
-					clear: mock(() => {}),
-				} as never,
-			};
-			const changed = mock(() => {});
-			const createTab = mock(() => Promise.resolve(newTabState));
+			const { tabs, changed } = await createTabs();
 
-			const res = await handleTab(registry, ["new"], { changed, createTab });
+			const res = await handleTab(tabs, ["new"]);
 			expect(res.ok).toBe(true);
 			if (res.ok) {
 				expect(res.data).toContain("tab 2");
 				expect(res.data).toContain("blank");
 			}
-			expect(registry.tabs).toHaveLength(2);
-			expect(registry.activeTabIndex).toBe(1);
+			expect(tabs.list()).toHaveLength(2);
+			expect(tabs.snapshot().activeTabIndex).toBe(1);
 			expect(changed).toHaveBeenCalled();
 		});
 
 		test("opens a tab with URL and navigates", async () => {
-			const registry = createRegistry(1);
-			const newPage = mockPage({
-				url: mock(() => "https://example.com/new"),
-				title: mock(() => Promise.resolve("New Page")),
-			});
-			const newTabState = {
-				page: newPage,
-				consoleBuffer: {
-					push: mock(() => {}),
-					drain: mock(() => []),
-					peek: mock(() => []),
-					clear: mock(() => {}),
-				} as never,
-				networkBuffer: {
-					push: mock(() => {}),
-					drain: mock(() => []),
-					peek: mock(() => []),
-					clear: mock(() => {}),
-				} as never,
-			};
-			const changed = mock(() => {});
-			const createTab = mock(() => Promise.resolve(newTabState));
+			const newPage = mockPage();
+			const { tabs } = await createTabs(1, { newPage });
 
-			const res = await handleTab(
-				registry,
-				["new", "https://example.com/new"],
-				{ changed, createTab },
-			);
+			const res = await handleTab(tabs, ["new", "https://example.com/new"]);
 			expect(res.ok).toBe(true);
 			if (res.ok) {
 				expect(res.data).toContain("tab 2");
@@ -185,15 +128,11 @@ describe("tab command", () => {
 
 	describe("switch", () => {
 		test("switches to specified tab", async () => {
-			const registry = createRegistry(3);
-			const changed = mock(() => {});
+			const { tabs, changed } = await createTabs(3);
 
-			const res = await handleTab(registry, ["switch", "2"], {
-				changed,
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["switch", "2"]);
 			expect(res.ok).toBe(true);
-			expect(registry.activeTabIndex).toBe(1);
+			expect(tabs.snapshot().activeTabIndex).toBe(1);
 			expect(changed).toHaveBeenCalled();
 			if (res.ok) {
 				expect(res.data).toContain("tab 2");
@@ -201,12 +140,9 @@ describe("tab command", () => {
 		});
 
 		test("returns error for out-of-range index", async () => {
-			const registry = createRegistry(2);
+			const { tabs } = await createTabs(2);
 
-			const res = await handleTab(registry, ["switch", "5"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["switch", "5"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
 				expect(res.error).toContain("5");
@@ -215,12 +151,9 @@ describe("tab command", () => {
 		});
 
 		test("returns error for non-numeric index", async () => {
-			const registry = createRegistry(2);
+			const { tabs } = await createTabs(2);
 
-			const res = await handleTab(registry, ["switch", "abc"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["switch", "abc"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
 				expect(res.error).toContain("Invalid tab index");
@@ -228,12 +161,9 @@ describe("tab command", () => {
 		});
 
 		test("returns error when no index provided", async () => {
-			const registry = createRegistry(2);
+			const { tabs } = await createTabs(2);
 
-			const res = await handleTab(registry, ["switch"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["switch"]);
 			expect(res.ok).toBe(false);
 		});
 	});
@@ -329,16 +259,11 @@ describe("tab command", () => {
 		});
 
 		test("closes active tab and switches to nearest", async () => {
-			const registry = createRegistry(3);
-			registry.activeTabIndex = 1;
-			const changed = mock(() => {});
+			const { tabs, changed } = await createTabs(3, { activeIndex: 1 });
 
-			const res = await handleTab(registry, ["close"], {
-				changed,
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["close"]);
 			expect(res.ok).toBe(true);
-			expect(registry.tabs).toHaveLength(2);
+			expect(tabs.list()).toHaveLength(2);
 			expect(changed).toHaveBeenCalled();
 			if (res.ok) {
 				expect(res.data).toContain("Closed tab 2");
@@ -346,24 +271,17 @@ describe("tab command", () => {
 		});
 
 		test("closes tab by index", async () => {
-			const registry = createRegistry(3);
-			const changed = mock(() => {});
+			const { tabs } = await createTabs(3);
 
-			const res = await handleTab(registry, ["close", "3"], {
-				changed,
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["close", "3"]);
 			expect(res.ok).toBe(true);
-			expect(registry.tabs).toHaveLength(2);
+			expect(tabs.list()).toHaveLength(2);
 		});
 
 		test("rejects closing the last tab", async () => {
-			const registry = createRegistry(1);
+			const { tabs } = await createTabs(1);
 
-			const res = await handleTab(registry, ["close"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["close"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
 				expect(res.error).toContain("Cannot close the only open tab");
@@ -371,38 +289,26 @@ describe("tab command", () => {
 		});
 
 		test("adjusts active index when closing tab before active", async () => {
-			const registry = createRegistry(3);
-			registry.activeTabIndex = 2;
+			const { tabs } = await createTabs(3, { activeIndex: 2 });
 
-			const res = await handleTab(registry, ["close", "1"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["close", "1"]);
 			expect(res.ok).toBe(true);
-			expect(registry.activeTabIndex).toBe(1);
+			expect(tabs.snapshot().activeTabIndex).toBe(1);
 		});
 
 		test("closing first tab with it active switches to new tab 1", async () => {
-			const registry = createRegistry(2);
-			registry.activeTabIndex = 0;
-			const changed = mock(() => {});
+			const { tabs } = await createTabs(2);
 
-			const res = await handleTab(registry, ["close", "1"], {
-				changed,
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["close", "1"]);
 			expect(res.ok).toBe(true);
-			expect(registry.activeTabIndex).toBe(0);
-			expect(registry.tabs).toHaveLength(1);
+			expect(tabs.snapshot().activeTabIndex).toBe(0);
+			expect(tabs.list()).toHaveLength(1);
 		});
 
 		test("returns error for out-of-range index", async () => {
-			const registry = createRegistry(2);
+			const { tabs } = await createTabs(2);
 
-			const res = await handleTab(registry, ["close", "5"], {
-				changed: mock(() => {}),
-				createTab: mock(() => Promise.resolve(registry.tabs[0])),
-			});
+			const res = await handleTab(tabs, ["close", "5"]);
 			expect(res.ok).toBe(false);
 		});
 	});

@@ -1,0 +1,473 @@
+// Curated from boathook source. Keep this model current as component contracts change.
+model {
+  boathook = system {
+    technology 'Bun'
+    summary '
+      在命名会话中自动化操作浏览器。
+    '
+    description '
+      单个 boathook 可执行文件提供 CLI 和 daemon 两个入口。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
+    '
+    link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry point'
+    metadata {
+      sources [
+        'apps/cli/src/boathook.ts'
+      ]
+    }
+
+    cli = container 'boathook CLI' {
+      technology 'Bun · Incur'
+      summary '
+        管理会话、登录模板和插件安装。
+      '
+      description '
+        解析命令，选择目标会话或登录草稿，并格式化结果。Session supervisor 持有会话锁，协商启动并监督关停。超过正常关停的宽限期后，只终止确认属于该会话的进程。确认 profile 释放后，下次启动从已写入的标签状态恢复。
+      '
+      link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/supervisor.ts 'Session supervisor'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/recovery.ts 'Bounded shutdown and recovery'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/template-workflow.ts 'Template draft workflow'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/templates.ts 'Template save and reclamation'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/request.ts 'Session client'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/install.ts 'Plugin installation'
+      link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/upgrade.ts 'CLI upgrade'
+      metadata {
+        sources [
+          'apps/cli/src/boathook.ts',
+          'packages/core/src/session/supervisor.ts',
+          'packages/core/src/session/recovery.ts',
+          'packages/core/src/session/template-workflow.ts',
+          'packages/core/src/session/templates.ts',
+          'packages/core/src/session/request.ts',
+          'packages/core/src/plugins/install.ts',
+          'apps/cli/src/cli/upgrade.ts'
+        ]
+      }
+    }
+
+    daemon = container 'Session daemon · 会话守护进程' {
+      technology 'Bun · 每个命名会话一个进程'
+      summary '
+        管理运行中的浏览器会话。
+      '
+      description '
+        会话运行时、命令接口和已启用的插件在同一个 daemon 进程内执行。Chrome 在独立进程中使用该会话的 profile。
+      '
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Daemon entry point'
+      metadata {
+        sources [
+          'packages/core/src/daemon/main.ts'
+        ]
+      }
+
+      lifecycle = component 'Session lifecycle' {
+        technology 'TypeScript'
+        summary '
+          协调启动、保存标签页状态和关停。
+        '
+        description '
+          组装会话依赖，发布就绪状态并负责资源清理。关停请求绕开命令队列，先停止接收命令，再请求取消正在运行的操作。操作在宽限期内结束时可写入新检查点。宽限期耗尽后保留已落盘的检查点。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
+        metadata {
+          sources [
+            'packages/core/src/daemon/main.ts',
+            'packages/core/src/daemon/execute.ts'
+          ]
+        }
+      }
+
+      socket = component 'Session socket' {
+        technology 'Unix socket · JSON Lines'
+        summary '
+          切分请求消息并校验会话 token。
+        '
+        description '
+          管理本地 Unix socket，按换行切分请求并限制消息大小。IPC 校验消息结构，socket 校验 token。关停与实例查询交给会话生命周期，命令名由运行时的命令表判断。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/server.ts 'Socket server'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/server.ts 'Request validation'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/ipc/protocol.ts 'Shared request and response protocol'
+        metadata {
+          sources [
+            'packages/core/src/daemon/server.ts',
+            'packages/core/src/ipc/protocol.ts'
+          ]
+        }
+      }
+
+      execution = component 'Command runtime' {
+        technology 'TypeScript'
+        summary '
+          识别命令，按会话排队和分派。
+        '
+        description '
+          单条命令和 Flow 步骤共用分派入口。Scheduler 管理排队、超时和取消信号，并在操作结束前保留会话队列。Status 可以读取运行中的命令和耗时。页面命令由 Managed tabs 解析目标，插件调用由 Plugin host 处理。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/scheduler.ts 'Queue and deadlines'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
+        metadata {
+          sources [
+            'packages/core/src/daemon/scheduler.ts',
+            'packages/core/src/daemon/commands.ts'
+          ]
+        }
+      }
+
+      tabs = component 'Managed tabs' {
+        technology 'Patchright Page'
+        summary '
+          维护 tab ID、元素引用和可恢复的 URL。
+        '
+        description '
+          统一登记、切换、关闭和快照管理。关闭成功后移除标签页，导航使原 snapshot ID 失效。恢复失败时，下一份快照仍保留目标 URL。每个受管标签页有自己的 console 和 network 缓冲区。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/refs.ts 'Reference state'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/cdp-console.ts 'Console capture'
+        metadata {
+          sources [
+            'packages/core/src/browser/tabs.ts',
+            'packages/core/src/browser/refs.ts',
+            'packages/core/src/browser/cdp-console.ts'
+          ]
+        }
+      }
+
+      builtins = component 'Built-in commands' {
+        technology 'TypeScript · Patchright'
+        summary '
+          实现页面操作、脚本、诊断和取证。
+        '
+        description '
+          Command catalog 提供内置命令和参数声明。页面 handler 通过 Page 和 BrowserContext 执行导航、快照和交互。截图和 trace 在命令回执中提供结构化的附件信息。run 向脚本提供选中的 page、context 和取消信号。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/run.ts 'Script execution'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/diagnostics.ts 'Diagnostics'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/artifacts.ts 'Capture commands'
+        metadata {
+          sources [
+            'packages/core/src/commands/catalog.ts',
+            'packages/core/src/commands/definitions/page.ts',
+            'packages/core/src/commands/run.ts',
+            'packages/core/src/commands/definitions/diagnostics.ts',
+            'packages/core/src/commands/definitions/artifacts.ts'
+          ]
+        }
+      }
+
+      flows = component 'Flow engine' {
+        technology 'TypeScript · JSON'
+        summary '
+          编排步骤，把回执和附件交给报告器。
+        '
+        description '
+          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。Runner 处理变量和条件，经 Command runtime 执行每一步。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/loader.ts 'Flow discovery and loading'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/runner.ts 'Step execution'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/flow.ts 'Flow command and reporting'
+        metadata {
+          sources [
+            'packages/core/src/flows/loader.ts',
+            'packages/core/src/flows/runner.ts',
+            'packages/core/src/commands/flow.ts'
+          ]
+        }
+      }
+
+      artifacts = component 'Artifact storage' {
+        technology 'TypeScript · filesystem'
+        summary '
+          管理取证文件路径和保留期限。
+        '
+        description '
+          为截图、trace 和录像提供默认路径及保留策略。取证命令按这些路径写入文件，也可使用调用方指定的位置。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/artifacts/store.ts 'Artifact paths and retention'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/trace.ts 'Trace artifact client'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/video.ts 'Video artifact client'
+        metadata {
+          sources [
+            'packages/core/src/artifacts/store.ts',
+            'packages/core/src/commands/trace.ts',
+            'packages/core/src/commands/video.ts'
+          ]
+        }
+      }
+
+      plugins = component 'Plugin host' {
+        technology '@boathook/plugin-sdk'
+        summary '
+          加载启用的插件、hooks 和已保存配置。
+        '
+        description '
+          在一个会话对象中管理插件加载、命令查找、hooks、options 和 sessionState。Command runtime 提供已选定的 Page 或 BrowserContext。SDK 的 attach 将插件证据加入成功或失败的命令回执。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/manifest.ts 'Plugin command discovery'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/plugin-sdk/src/plugin/types.ts 'Public plugin contract'
+        metadata {
+          sources [
+            'packages/core/src/plugins/host.ts',
+            'packages/core/src/plugins/modules.ts',
+            'packages/core/src/plugins/manifest.ts',
+            'packages/plugin-sdk/src/plugin/types.ts'
+          ]
+        }
+      }
+
+      browser = component 'Browser runtime' {
+        technology 'Patchright'
+        summary '
+          打开和关闭持久化 BrowserContext。
+        '
+        description '
+          用会话 profile 和解析后的浏览器选项启动 Chrome，准备并挂载内置扩展。关闭时等待会话 profile 释放。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/launch.ts 'Persistent browser launch'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/close.ts 'Browser close and profile release'
+        metadata {
+          sources [
+            'packages/core/src/browser/launch.ts',
+            'packages/core/src/browser/close.ts'
+          ]
+        }
+      }
+
+      network-rules = component 'Network rule adapter' {
+        technology 'CDP · Chrome DNR'
+        summary '
+          按插件 ID 应用会话网络规则。
+        '
+        description '
+          加载内置 Chrome 扩展。Rule store 按插件分配并跟踪规则 ID，通过 extension worker 串行替换规则。插件通过自己的 networkRules 接口更新规则。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/network-rules.ts 'Network rules API and ownership'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/network-extension/worker.js 'Browser extension service worker'
+        metadata {
+          sources [
+            'packages/core/src/browser/network-rules.ts',
+            'packages/core/src/browser/network-extension/worker.js'
+          ]
+        }
+      }
+    }
+
+    storage = database 'Local state directory' {
+      technology 'JSON · Chrome profiles · artifacts'
+      summary '
+        保存配置、标签页和 Chrome profile。
+      '
+      description '
+        默认目录为 ~/.boathook。会话记录、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
+      '
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/paths.ts 'Session paths'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/files.ts 'Private and atomic file operations'
+      metadata {
+        sources [
+          'packages/core/src/storage/paths.ts',
+          'packages/core/src/session/paths.ts',
+          'packages/core/src/storage/files.ts'
+        ]
+      }
+    }
+  }
+
+  chrome = system 'Chrome' {
+    technology 'Chrome for Testing'
+    summary '
+      承载 BrowserContext、页面和网络扩展。
+    '
+    description '
+      Daemon 通过 Patchright 和 CDP 控制持久化 BrowserContext。Chrome 读写会话 profile，运行扩展 worker 和目标页面。
+    '
+    link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/launch.ts 'Chrome integration'
+    metadata {
+      sources [
+        'packages/core/src/browser/launch.ts'
+      ]
+    }
+  }
+
+  boathook.cli -> boathook.daemon.lifecycle '启动会话并监督关停' {
+    technology 'IPC · 进程信号'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.cli -> boathook.daemon.socket '发送会话命令' {
+    technology 'Unix socket'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.cli -> boathook.storage '管理会话和模板记录' {
+    technology 'Filesystem'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.lifecycle -> boathook.daemon.socket '绑定会话 socket' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.socket -> boathook.daemon.execution '传递已校验的请求' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.socket -> boathook.daemon.lifecycle '交付会话控制请求' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.lifecycle -> boathook.daemon.execution '组装命令运行时' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.lifecycle -> boathook.daemon.tabs '恢复标签页并生成检查点' {
+    description '
+      Session lifecycle 通过 Command runtime 获取标签页状态，再写入 tabs.json。
+    '
+    link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Tab checkpoint'
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.lifecycle -> boathook.daemon.plugins '初始化已启用的插件' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.lifecycle -> boathook.daemon.browser '管理 Chrome 生命周期' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.lifecycle -> boathook.storage '写入会话记录和标签页状态' {
+    technology 'Filesystem'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.execution -> boathook.daemon.tabs '解析目标标签页和快照' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.execution -> boathook.daemon.builtins '解析并调用内置命令' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.execution -> boathook.daemon.plugins '调用插件命令和 hooks' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.builtins -> boathook.daemon.flows '启动 Flow' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.flows -> boathook.daemon.execution '提交步骤并取得回执' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.builtins -> boathook.daemon.artifacts '获取文件路径和保留策略' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.builtins -> chrome '操作页面并采集证据' {
+    technology 'Patchright'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.tabs -> chrome '跟踪并恢复页面' {
+    technology 'Patchright'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.plugins -> boathook.daemon.network-rules '提供按插件更新的网络规则接口' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.plugins -> boathook.storage '保存已生效的插件配置' {
+    technology 'Filesystem'
+    description '
+      Daemon 提供写入 session.json 的回调。写入失败时调用插件的 undo 函数。
+    '
+    link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/registry.ts 'Options commit'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.browser -> chrome '启动和关闭 Chrome' {
+    technology 'Patchright'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.browser -> boathook.daemon.network-rules '加载内置扩展' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.network-rules -> chrome '替换 DNR 网络规则' {
+    technology 'Chrome DNR'
+    style {
+      line dashed
+    }
+  }
+
+  boathook.daemon.artifacts -> boathook.storage '维护默认产物目录' {
+    technology 'Filesystem'
+    style {
+      line dashed
+    }
+  }
+
+  chrome -> boathook.storage '读写会话 profile' {
+    technology 'Filesystem'
+    style {
+      line dashed
+    }
+  }
+}
