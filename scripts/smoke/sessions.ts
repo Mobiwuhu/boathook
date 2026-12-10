@@ -11,6 +11,7 @@ import {
 	mkdtemp,
 	readdir,
 	readFile,
+	readlink,
 	realpath,
 	rename,
 	rm,
@@ -25,6 +26,10 @@ import {
 	describePlugin,
 	pluginManifestFile,
 } from "@boathook/plugin-sdk/manifest";
+import {
+	inspectProcess,
+	instanceArgument,
+} from "../../packages/core/src/runtime/process-identity.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
@@ -37,7 +42,7 @@ const sessions = new Set(["qa", "qb"]);
 const state = join(
 	scratch,
 	"profiles",
-	"session-storage-with-a-socket-path-that-is-too-long-for-a-unix-socket",
+	"session storage with a socket path that is too long for a unix socket",
 );
 const env = {
 	...process.env,
@@ -534,7 +539,10 @@ async function checkColdStart(url: string) {
 			const original = await lstat(previous.socketPath);
 			const busy = await command(["--json", "start", name]);
 			assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
+			const stopped = await command(["--json", "stop", name]);
+			assert.equal(JSON.parse(stopped.out).error.code, "SESSION_BUSY");
 			assert.equal((await lstat(previous.socketPath)).ino, original.ino);
+			assert.equal(unrelated.exitCode, null);
 		} finally {
 			listener.kill("SIGKILL");
 			await listener.exited;
@@ -1219,6 +1227,126 @@ async function checkCancellation() {
 	assert.equal(await readFile(receipt, "utf8"), "cancelled");
 	console.log(
 		"PASS: run receives cancellation and completes before the next command",
+	);
+}
+
+async function checkForcedStop(url: string) {
+	const name = "stuck";
+	sessions.add(name);
+	const scope = ["--session", name];
+	const directory = join(state, "sessions", storageId(name));
+	const tabsPath = join(directory, "tabs.json");
+	const previousTabsPath = `${tabsPath}.previous`;
+	const runtime = runtimeFiles(name);
+	const secondUrl = new URL("/recovery-tab", url).href;
+	await run("start", name, "--url", url);
+	await run(...scope, "eval", 'localStorage.setItem("recovery", "saved")');
+	await run(...scope, "tab", "new", secondUrl);
+	await run("stop", name);
+	await run("start", name);
+
+	const published = await readFile(runtime.process, "utf8");
+	const token = await readFile(runtime.token, "utf8");
+	await rename(tabsPath, previousTabsPath);
+	await mkdir(tabsPath);
+	try {
+		const attempts = await Promise.all([
+			command(["--json", "stop", name]),
+			command(["--json", "stop", name]),
+		]);
+		for (const attempt of attempts) {
+			assert.equal(
+				JSON.parse(attempt.out).error.code,
+				"STOP_FAILED",
+				attempt.out,
+			);
+		}
+		assert.equal(await readFile(runtime.process, "utf8"), published);
+		assert.equal(await readFile(runtime.token, "utf8"), token);
+		assert.equal(await run(...scope, "url"), secondUrl);
+	} finally {
+		await rm(tabsPath, { recursive: true });
+		await rename(previousTabsPath, tabsPath);
+	}
+	await run("stop", name);
+	await run("start", name);
+
+	const checkpoint = await readFile(tabsPath, "utf8");
+	const entered = join(scratch, "recovery-entered");
+	const cancelled = join(scratch, "recovery-cancelled");
+	const script = join(scratch, "stuck.ts");
+	await Bun.write(
+		script,
+		`
+		export default async ({ page, signal }) => {
+			signal.addEventListener("abort", async () => {
+				await page.goto(${JSON.stringify(new URL("/cancelled", url).href)});
+				await Bun.write(${JSON.stringify(cancelled)}, "cancelled");
+			}, { once: true });
+			await Bun.write(${JSON.stringify(entered)}, "running");
+			await new Promise(() => {});
+		};
+	`,
+	);
+	const running = command([
+		"--json",
+		...scope,
+		"--timeout",
+		"20000",
+		"run",
+		script,
+	]);
+	const startupDeadline = performance.now() + 8_000;
+	while (!existsSync(entered)) {
+		assert(performance.now() < startupDeadline, "Stuck script did not start");
+		await Bun.sleep(50);
+	}
+	const stoppingAt = performance.now();
+	await run("stop", name);
+	assert(
+		performance.now() - stoppingAt < 15_000,
+		"Stop waited for the command timeout",
+	);
+	assert.notEqual((await running).code, 0);
+	assert.equal(await readFile(cancelled, "utf8"), "cancelled");
+	assert.equal(await readFile(tabsPath, "utf8"), checkpoint);
+	await run("start", name);
+	assert.equal(await run(...scope, "url"), secondUrl);
+
+	const instance = await Bun.file(runtime.process).json();
+	const chromeLock = await readlink(
+		join(directory, "profile", "SingletonLock"),
+	);
+	const chrome = Number(chromeLock.match(/-(\d+)$/)?.[1]);
+	const marker = instanceArgument(instance.socketPath, instance.id);
+	const owned = (pid: number) => inspectProcess(pid)?.hasArgument(marker);
+	const paused = [instance.pid, chrome];
+	for (const pid of paused)
+		assert(owned(pid), "Expected a managed fixture process");
+	try {
+		for (const pid of paused) process.kill(pid, "SIGSTOP");
+		await run("stop", name);
+		for (const pid of paused)
+			assert(!owned(pid), "Fixture process is still running");
+		await assertRuntimeRemoved(name, instance.socketPath);
+	} finally {
+		for (const pid of paused) if (owned(pid)) process.kill(pid, "SIGCONT");
+	}
+	await run("start", name);
+	const tabs = JSON.parse(await run("--json", ...scope, "tab", "list")).data;
+	assert.deepEqual(
+		tabs.map(({ url }: { url: string }) => url),
+		[url, secondUrl],
+	);
+	assert.equal(await run(...scope, "url"), secondUrl);
+	assert.equal(
+		await run(...scope, "eval", 'localStorage.getItem("recovery")'),
+		"saved",
+	);
+	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
+	await run("stop", name);
+	console.log(
+		"PASS: stop retries failed checkpoints and reclaims a stuck command or frozen session from its saved tabs",
 	);
 }
 
@@ -2805,6 +2933,7 @@ try {
 	await checkEventCapture();
 	await checkRun();
 	await checkCancellation();
+	await checkForcedStop(fixture.url.href);
 	await checkTemplate(fixture.url.href);
 	await checkVerifiedTemplate(fixture.url.href);
 	await checkImportedTemplate(fixture.url.href);

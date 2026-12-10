@@ -38,7 +38,9 @@ New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop
 
 Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
 
-A saved tab whose page is unavailable keeps its URL for the next start. If `stop` cannot save the tab URLs, it returns an error and leaves the session running so you can retry.
+`stop` asks the active command to cancel and gives it a few seconds to finish. For a stuck session, run `boathook stop NAME` followed by `boathook start NAME` to restore the last saved tabs. `boathook restart NAME` combines both steps. If a tab checkpoint write fails during a regular stop, the session stays open so you can retry.
+
+A saved tab whose page is unavailable keeps its URL for the next start.
 
 Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result.
 

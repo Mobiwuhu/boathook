@@ -11,6 +11,7 @@ import { jsonResponse } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import { chromeExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { instanceArgument } from "../runtime/process-identity.ts";
 import {
 	type NavigationPlan,
 	navigationSchema,
@@ -114,6 +115,7 @@ export async function runSessionDaemon(): Promise<void> {
 		await plugins.initialize(navigation.pluginUrl);
 		startup.signal.throwIfAborted();
 		browser = await launchChrome({
+			instanceArgument: instanceArgument(paths.socketPath, id),
 			profilePath: paths.profilePath,
 			headless: !record.headed,
 			executablePath: chromeExecutable(),

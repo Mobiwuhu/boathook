@@ -146,7 +146,7 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 				),
 		})
 		.command("stop", {
-			description: "关闭浏览器并保存会话状态",
+			description: "关闭浏览器会话并保留可恢复的状态",
 			args: optionalName,
 			run: (c) =>
 				report("stop", c.args.name ?? target.session, () =>

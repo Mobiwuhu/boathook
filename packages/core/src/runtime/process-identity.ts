@@ -1,0 +1,55 @@
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+
+export function instanceArgument(socket: string, id: string): string {
+	const identity = createHash("sha256").update(socket).update("\0").update(id);
+	return `--boathook-instance=${identity.digest("hex")}`;
+}
+
+export function inspectProcess(pid: number) {
+	if (process.platform === "linux") {
+		const directory = `/proc/${pid}`;
+		try {
+			if (statSync(directory).uid !== process.getuid?.()) return undefined;
+			const stat = readFileSync(`${directory}/stat`, "utf8");
+			const [state, , group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+			if (state === "Z" || state === "X") return undefined;
+			const args = readFileSync(`${directory}/cmdline`, "utf8").split("\0");
+			return {
+				group: Number(group),
+				hasArgument: (arg: string) => args.includes(arg),
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			return undefined;
+		}
+	}
+	const ps = Bun.spawnSync(
+		["/bin/ps", "-ww", "-p", String(pid), "-o", "uid=,pgid=,stat=,command="],
+		{ stderr: "ignore", timeout: 1_000 },
+	);
+	const row = ps.stdout.toString().trim();
+	if (!row && ps.exitCode === 1) return undefined;
+	const fields = row.match(/^(\d+)\s+(\d+)\s+(\S+)(?:\s+(.+))?$/);
+	if (!ps.success || !fields) throw new Error("无法读取进程标识。请稍后重试。");
+	const [, uid, group, state, command] = fields;
+	if (Number(uid) !== process.getuid?.() || state?.startsWith("Z"))
+		return undefined;
+	if (!command) throw new Error("无法读取进程参数。请稍后重试。");
+	return {
+		group: Number(group),
+		hasArgument: (arg: string) => `${command} `.includes(` ${arg} `),
+	};
+}
+
+export function signalProcess(
+	pid: number,
+	signal: "SIGTERM" | "SIGKILL",
+): boolean {
+	try {
+		return process.kill(pid, signal);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+		return false;
+	}
+}

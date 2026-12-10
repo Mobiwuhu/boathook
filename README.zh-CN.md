@@ -38,7 +38,9 @@ boathook start qa
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
-站点暂时无法打开时，下次启动还会尝试恢复保存的地址。如果 `stop` 无法保存标签页地址，命令会报错并保留运行中的会话，修复后可重试。
+`stop` 会请求取消当前命令，并给它几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
+
+站点暂时无法打开时，下次启动还会尝试恢复保存的地址。
 
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。
 

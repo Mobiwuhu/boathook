@@ -1,4 +1,5 @@
 export const DEFAULT_SESSION_IDLE_SECONDS = 24 * 60 * 60;
+export const stopDrainMs = 5_000;
 
 export function isProcessAlive(pid: number): boolean {
 	try {

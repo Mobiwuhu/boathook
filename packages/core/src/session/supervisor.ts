@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { lstat, mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { copyProfile } from "../browser/profile.ts";
@@ -12,11 +12,10 @@ import {
 	type SessionConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
-import { socketListening } from "../ipc/client.ts";
-import { shutdownCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
+import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
@@ -34,11 +33,11 @@ import {
 } from "./plugin-references.ts";
 import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
 import {
-	profileInUse,
-	requireSession,
-	running,
-	sessionRequest,
-} from "./request.ts";
+	clearAbandonedSocket,
+	stopRunning,
+	waitForBrowserShutdown,
+} from "./recovery.ts";
+import { profileInUse, requireSession, running } from "./request.ts";
 import type { StartupResult } from "./startup.ts";
 import {
 	listSessionRecords,
@@ -156,18 +155,26 @@ async function launch(
 	const ready = Promise.withResolvers<StartupResult>();
 	let child: Bun.Subprocess;
 	try {
-		child = Bun.spawn([process.execPath, ...args, "--boathook-daemon"], {
-			detached: true,
-			stdin: new TextEncoder().encode(JSON.stringify({ id, record })),
-			stdout: log,
-			stderr: log,
-			env: { ...process.env, BOATHOOK_ARTIFACT_DIR: paths.artifactsPath },
-			ipc(message: StartupResult) {
-				if (!message.ok || message.phase === "prepared")
-					prepared.resolve(message);
-				if (!message.ok || message.phase === "ready") ready.resolve(message);
+		child = Bun.spawn(
+			[
+				process.execPath,
+				...args,
+				"--boathook-daemon",
+				instanceArgument(paths.socketPath, id),
+			],
+			{
+				detached: true,
+				stdin: new TextEncoder().encode(JSON.stringify({ id, record })),
+				stdout: log,
+				stderr: log,
+				env: { ...process.env, BOATHOOK_ARTIFACT_DIR: paths.artifactsPath },
+				ipc(message: StartupResult) {
+					if (!message.ok || message.phase === "prepared")
+						prepared.resolve(message);
+					if (!message.ok || message.phase === "ready") ready.resolve(message);
+				},
 			},
-		});
+		);
 		child.unref();
 	} finally {
 		closeSync(log);
@@ -206,55 +213,6 @@ async function launch(
 	}
 }
 
-// Only the supervisor holding the session lock may unlink an abandoned socket.
-async function clearAbandonedSocket(path: string): Promise<void> {
-	const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-		if (error.code !== "ENOENT") throw error;
-	});
-	if (!entry) return;
-	if (!entry.isSocket() || (await socketListening(path)))
-		throw new CommandError(
-			"SESSION_BUSY",
-			"会话 socket 仍被占用，请稍后重试。",
-			3,
-		);
-	await rm(path, { force: true });
-}
-
-async function stopRunning(
-	paths: SessionPaths,
-	name: string,
-): Promise<boolean> {
-	const active = await running(paths);
-	if (active) {
-		const response = await sessionRequest(name, {
-			cmd: shutdownCommand,
-			args: [],
-			timeout: 5_000,
-		});
-		if (!response.ok) {
-			if (response.code === "COMMAND_NOT_STARTED")
-				throw new CommandError("SESSION_BUSY", response.error, 3);
-			throw new CommandError("STOP_FAILED", response.error, 1);
-		}
-	}
-	await waitForBrowserShutdown(paths);
-	return active !== null;
-}
-
-async function waitForBrowserShutdown(paths: SessionPaths): Promise<void> {
-	const deadline = Date.now() + 10_000;
-	while (await profileInUse(paths)) {
-		if (Date.now() >= deadline)
-			throw new CommandError(
-				"SESSION_BUSY",
-				"浏览器仍在关闭，请稍后查看 status。",
-				3,
-			);
-		await Bun.sleep(50);
-	}
-}
-
 async function restartSession(
 	paths: SessionPaths,
 	record: SessionRecord,
@@ -268,7 +226,7 @@ async function restartSession(
 		| undefined;
 
 	async function stopAndPlan(): Promise<NavigationPlan> {
-		const stopped = await stopRunning(paths, record.name);
+		const stopped = await stopRunning(paths);
 		if (!stopped && !refreshConfig) return navigate();
 		const saved = await requireSession(paths, record.name);
 		if (stopped) {
@@ -496,7 +454,7 @@ export async function withStoppedSession<T>(
 	const paths = sessionPaths(name);
 	await requireSession(paths, name);
 	return withSessionLock(paths, async () => {
-		await stopRunning(paths, name);
+		await stopRunning(paths);
 		return action(paths, await requireSession(paths, name));
 	});
 }
@@ -527,7 +485,7 @@ export async function withProfileProbe<T>(
 				);
 				return await probe(record.name);
 			} finally {
-				await stopRunning(paths, record.name);
+				await stopRunning(paths);
 				stopped = true;
 				await rm(paths.dir, { recursive: true, force: true });
 			}
@@ -603,7 +561,7 @@ export async function removeSession(name: string): Promise<void> {
 export async function discardLoginSession(name: string) {
 	const paths = sessionPaths(name);
 	await withSessionLock(paths, async () => {
-		await stopRunning(paths, name);
+		await stopRunning(paths);
 		await rm(paths.dir, { recursive: true, force: true });
 	});
 	await collectUnusedPluginPackages();

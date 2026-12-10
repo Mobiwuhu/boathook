@@ -1,4 +1,5 @@
 import { CommandError } from "@boathook/plugin-sdk";
+import { profileBrowserProcess } from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
@@ -7,7 +8,7 @@ import { MAX_TIMEOUT_MS, resolveTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readProcess, readSession } from "./store.ts";
 
-async function readSessionProcess(paths: SessionPaths) {
+export async function readSessionProcess(paths: SessionPaths) {
 	const record = await readProcess(paths.processPath);
 	if (
 		record &&
@@ -25,7 +26,7 @@ async function readSessionProcess(paths: SessionPaths) {
 export async function profileInUse(paths: SessionPaths): Promise<boolean> {
 	if (await socketListening(paths.socketPath)) return true;
 	await readSessionProcess(paths);
-	return false;
+	return Boolean(await profileBrowserProcess(paths.profilePath));
 }
 
 export async function running(paths: SessionPaths) {
