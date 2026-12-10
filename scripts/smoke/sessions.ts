@@ -81,6 +81,12 @@ const fixture = Bun.serve({
 			await Bun.sleep(17_000);
 		}
 		const headers = { "Content-Type": "text/html;charset=utf-8" };
+		if (pathname === "/canvas")
+			return new Response(
+				`<title>Canvas fixture</title><canvas id="diagram" width="16" height="16"></canvas>
+				<script>document.querySelector('canvas').getContext('2d').fillRect(4, 4, 8, 8)</script>`,
+				{ headers },
+			);
 		if (pathname === "/test-login")
 			return new Response(null, {
 				status: 303,
@@ -1137,6 +1143,29 @@ async function checkRun() {
 	}
 	console.log(
 		"PASS: direct run and flow steps share script input validation and trailing arguments",
+	);
+}
+
+async function checkCancellation() {
+	const scoped = ["--json", "--session", "qa"];
+	const script = join(scratch, "cancel.ts");
+	const receipt = join(scratch, "cancel-receipt");
+	await writeFile(
+		script,
+		`export default ({ signal }) => new Promise(resolve => {
+			signal.addEventListener("abort", async () => {
+				await Bun.write(${JSON.stringify(receipt)}, "cancelled");
+				resolve();
+			}, { once: true });
+		});`,
+	);
+	const result = await command([...scoped, "--timeout", "5000", "run", script]);
+	assert.equal(result.code, 3, result.out);
+	assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+	await run(...scoped, "--timeout", "5000", "title");
+	assert.equal(await readFile(receipt, "utf8"), "cancelled");
+	console.log(
+		"PASS: run receives cancellation and completes before the next command",
 	);
 }
 
@@ -2234,9 +2263,9 @@ async function checkRollback(url: string) {
 	const drainScript = join(scratch, "drain.ts");
 	await writeFile(
 		drainScript,
-		`export default async ({ page }) => {
+		`export default async ({ page, signal }) => {
 			await fetch(${JSON.stringify(gate.url.href)});
-			return { title: await page.title(), drained: true };
+			return { title: await page.title(), drained: true, aborted: signal.aborted };
 		}`,
 	);
 	const inFlight = command(["--json", ...scoped, "run", drainScript]);
@@ -2246,16 +2275,19 @@ async function checkRollback(url: string) {
 	);
 	try {
 		await admitted.promise;
-		assert.equal(
-			JSON.parse(await run("--json", "status", name)).data.pid,
-			running.pid,
-		);
+		const active = JSON.parse(await run("--json", "status", name)).data;
+		assert.equal(active.pid, running.pid);
+		assert.equal(active.activeCommand.command, "run");
+		assert(Number.isInteger(active.activeCommand.elapsedMs));
+		assert.match(await run("status", name), /正在执行 run，已运行 [0-9]+ 毫秒/);
 		process.kill(running.pid, "SIGTERM");
 		await Bun.sleep(100);
 		release.resolve();
 		const receipt = await inFlight;
 		assert.equal(receipt.code, 0, receipt.out);
-		assert.equal(JSON.parse(receipt.out).data.drained, true);
+		const { data } = JSON.parse(receipt.out);
+		assert.equal(data.drained, true);
+		assert.equal(data.aborted, true);
 	} finally {
 		clearTimeout(admissionTimeout);
 		release.resolve();
@@ -2351,9 +2383,20 @@ async function checkInstalledPlugin(url: string) {
 		appendFileSync(${JSON.stringify(importTrace)}, "loaded ");
 		export default {
 			name: "installed-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
-			commands: [{ name: "title", scope: "page", summary: "Read the title", usage: "plugin installed-fixture title",
-				async handler({ page, options }) { return { ok: true, data: prefix + ": " + options.label + ": " + await page.title() }; }
-			}]
+			commands: [
+				{ name: "title", scope: "page", summary: "Read the title", usage: "plugin installed-fixture title",
+					async handler({ page, options }) { return { ok: true, data: prefix + ": " + options.label + ": " + await page.title() }; }
+				},
+				{ name: "canvas assert", scope: "page", summary: "Assert that the canvas node is rendered",
+					async handler({ page }) {
+						const painted = await page.evaluate(() =>
+							document.querySelector('#diagram')?.getContext('2d')?.getImageData(8, 8, 1, 1).data[3] === 255
+						);
+						return painted ? { ok: true, format: "json", data: { painted } }
+							: { ok: false, error: "Canvas node was not rendered" };
+					}
+				}
+			]
 		};`,
 	);
 	const { default: plugin } = await import(entry);
@@ -2545,6 +2588,7 @@ async function checkInstalledPlugin(url: string) {
 		"Bundled dependency: preview: Smoke ready",
 	);
 	assert.deepEqual(await tabs(), savedTabs);
+	await checkCanvasFlow(name, installed.id, url);
 	await run("restart", name, "--config-json", "{}");
 	assert.deepEqual(await listedIds(), []);
 	await rename(installed.entry, `${installed.entry}.moved`);
@@ -2555,6 +2599,79 @@ async function checkInstalledPlugin(url: string) {
 	);
 	console.log(
 		"PASS: offline plugin manifests, repeatable activation, persisted options, restored tabs, and stopped-session toggles",
+	);
+}
+
+async function checkCanvasFlow(enabled: string, plugin: string, url: string) {
+	const disabled = "canvas-control";
+	sessions.add(disabled);
+	await run("start", disabled, "--url", url);
+	const findCanvas = async (name: string) => {
+		const { commands } = JSON.parse(
+			await run("--json", "--session", name, "--llms-full"),
+		).data;
+		return commands.some(
+			({ name }: { name: string }) => name === `plugin ${plugin} canvas assert`,
+		);
+	};
+	assert.equal(await findCanvas(enabled), true);
+	assert.equal(await findCanvas(disabled), false);
+
+	const directory = join(scratch, "flows");
+	const filename = "canvas-check.json";
+	const screenshot = join(scratch, "canvas-check.png");
+	await mkdir(directory, { recursive: true });
+	await writeFile(
+		join(directory, filename),
+		JSON.stringify({
+			variables: ["url", "screenshot"],
+			steps: [
+				{ cmd: "goto", args: ["{{url}}"] },
+				{ cmd: "plugin", args: [plugin, "canvas", "assert"] },
+				{ cmd: "screenshot", args: ["{{screenshot}}"] },
+			],
+		}),
+	);
+	const canvasUrl = new URL("/canvas", url).href;
+	const options = ["--reporter", "json", "--var", `url=${canvasUrl}`];
+	const { data } = JSON.parse(
+		await run(
+			"--json",
+			"--session",
+			enabled,
+			"flow",
+			"canvas-check",
+			...options,
+			"--var",
+			`screenshot=${screenshot}`,
+		),
+	);
+	assert.equal(data.status, "passed");
+	assert.deepEqual(data.steps[1].response.data, { painted: true });
+	assert((await lstat(screenshot)).size > 0);
+
+	const uncreated = join(scratch, "canvas-disabled.png");
+	const result = await command([
+		"--json",
+		"--session",
+		disabled,
+		"flow",
+		join(directory, filename),
+		...options,
+		"--var",
+		`screenshot=${uncreated}`,
+	]);
+	assert.notEqual(result.code, 0, result.out);
+	const failure = JSON.parse(result.out);
+	assert.equal(failure.data.steps[1].response.code, "PLUGIN_NOT_ENABLED");
+	assert.equal(await Bun.file(uncreated).exists(), false);
+	assert.equal(
+		JSON.parse(await run("--json", "--session", disabled, "snapshot")).ok,
+		true,
+	);
+	await run("stop", disabled);
+	console.log(
+		"PASS: a packaged plugin runs a Canvas assertion in the enabled session's Flow",
 	);
 }
 
@@ -2580,6 +2697,7 @@ try {
 	await checkCommandConfig(fixture.url.href);
 	await checkEventCapture();
 	await checkRun();
+	await checkCancellation();
 	await checkTemplate(fixture.url.href);
 	await checkVerifiedTemplate(fixture.url.href);
 	await checkImportedTemplate(fixture.url.href);

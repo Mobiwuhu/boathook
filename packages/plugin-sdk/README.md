@@ -45,6 +45,7 @@ boathook --json --session page-info-demo plugin page-info title
 - Use `defineCommand()` to declare a command, its argument and option schemas, and its handler. boathook uses the same declarations for CLI help and validation.
 - Use `callerPath()` for file arguments and options that handlers should receive as absolute paths relative to the invoking CLI's working directory. Mark list items with `z.array(callerPath())`.
 - Use `prepareContext` for session-wide setup or `preparePage` to prepare each managed tab before navigation.
+- Use the command context's `signal` to cancel work and finish cleanup when a command times out or the session shuts down.
 - Throw a `CommandError` to give callers a stable error code and a readable message.
 
 Include the plugin entry and `boathook.plugin.json` at the package root. Generate the manifest at build time with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can install with `boathook plugin install PACKAGE` and enable by ID in a session.

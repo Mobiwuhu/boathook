@@ -79,7 +79,30 @@ boathook start regression --template work
 boathook --json --session regression run ./check.ts --input-json '{"case":"smoke"}'
 ```
 
-The script exports a default function that receives `{ page, context, input, args }`. It can use Playwright APIs and import project dependencies.
+The script exports a default function that receives `{ page, context, input, args, signal }`. It can use Playwright APIs and import project dependencies. Pass `signal` to operations that support cancellation. While a command is running, `boathook status qa` shows its name and elapsed time in milliseconds.
+
+## Run a flow
+
+Save reusable steps in the project's `flows/check.json`. Use the same command and arguments you would pass on the CLI.
+
+```json
+{
+  "variables": ["url", "expected"],
+  "steps": [
+    { "cmd": "goto", "args": ["{{url}}"] },
+    { "cmd": "assert", "args": ["text-contains", "{{expected}}"] }
+  ]
+}
+```
+
+```bash
+boathook --session qa flow check \
+  --var url=https://example.com/ --var 'expected=Example Domain'
+```
+
+To run a file directly, use `flow ./check.json`. For a plugin step, add `{ "cmd": "plugin", "args": ["headers", "list"] }` to a flow whose session has `headers` enabled.
+
+Use `flow init smoke` to scaffold a file and `flow list` to find saved flows. In CI, redirect `--reporter junit` to an XML file. A failed step produces a report and a nonzero exit code. See `boathook help flow` for all options.
 
 ## Session configuration and plugins
 

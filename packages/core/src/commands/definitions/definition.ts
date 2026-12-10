@@ -28,7 +28,6 @@ export type SessionCommandServices = {
 		context: BrowserContext,
 	) => ReturnType<typeof createTraceState>;
 	getScratchPage: (context: BrowserContext) => Promise<Page>;
-	wipeSession: () => Promise<Response>;
 };
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;

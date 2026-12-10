@@ -79,7 +79,30 @@ boathook start regression --template work
 boathook --json --session regression run ./check.ts --input-json '{"case":"smoke"}'
 ```
 
-脚本默认导出一个函数，参数为 `{ page, context, input, args }`。函数可以调用 Playwright API 并导入项目依赖。
+脚本默认导出一个函数，参数为 `{ page, context, input, args, signal }`。函数可以调用 Playwright API 并导入项目依赖。把 `signal` 交给支持取消的操作。用 `boathook status qa` 可以查看当前命令和已运行的毫秒数。
+
+## 运行 Flow
+
+把可复跑的步骤保存在项目的 `flows/check.json` 中。命令名和参数沿用 CLI 写法。
+
+```json
+{
+  "variables": ["url", "expected"],
+  "steps": [
+    { "cmd": "goto", "args": ["{{url}}"] },
+    { "cmd": "assert", "args": ["text-contains", "{{expected}}"] }
+  ]
+}
+```
+
+```bash
+boathook --session qa flow check \
+  --var url=https://example.com/ --var 'expected=Example Domain'
+```
+
+用 `flow ./check.json` 可以直接运行文件。会话启用了 `headers` 插件时，可以在流程中加入 `{ "cmd": "plugin", "args": ["headers", "list"] }`。
+
+用 `flow init smoke` 创建流程文件，用 `flow list` 查看已保存的流程。CI 可以把 `--reporter junit` 的输出重定向到 XML 文件。步骤失败时仍会生成报告，并返回非零退出码。完整选项见 `boathook help flow`。
 
 ## 会话配置与插件
 

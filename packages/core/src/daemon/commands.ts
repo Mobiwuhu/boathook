@@ -10,7 +10,6 @@ import { createInterceptState } from "../commands/intercept.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
-import { handleWipe } from "../commands/wipe.ts";
 import type { FlowCommand } from "../config/schema.ts";
 import type { FlowRuntime } from "../flows/runner.ts";
 import type { Request } from "../ipc/protocol.ts";
@@ -136,7 +135,6 @@ export function createSessionCommands(
 		videoState,
 		getTraceState,
 		getScratchPage,
-		wipeSession: () => handleWipe(context, managedTabs),
 	};
 
 	async function prepareStep(
