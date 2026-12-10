@@ -215,6 +215,7 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.ok((await run("help", "help")).includes("boathook help [COMMAND]"));
 	assert.match(await run("help", "version"), /boathook version/);
 	assert.match(await run("help", "plugin"), /boathook plugin install SOURCE/);
+	assert.match(await run("help", "space"), /space close/);
 	const flowHelp = await run("help", "flow");
 	assert.ok(flowHelp.includes("flow init <template> [name] [--force]"));
 	assert.match(flowHelp, /login-smoke/);
@@ -267,6 +268,7 @@ async function checkOfflineQueries(): Promise<void> {
 		"plugin disable",
 		"restart",
 		"session rename",
+		"space",
 		"stop",
 		"template rename",
 	]) {
@@ -1448,6 +1450,114 @@ async function checkTabs() {
 	assert.equal(remaining.length, 2);
 	assert(
 		!remaining.some(({ tabId }: { tabId: string }) => tabId === popup.tabId),
+	);
+}
+
+async function checkSpaces(fixtureUrl: string) {
+	const name = "spaces-qa";
+	sessions.add(name);
+	const scope = ["--session", name];
+	const accountUrl = new URL("/account", fixtureUrl).href;
+	const parkedUrl = new URL("/parked", fixtureUrl).href;
+	const notesUrl = new URL("/notes", fixtureUrl).href;
+	const listSpaces = async () =>
+		JSON.parse(await run("--json", ...scope, "space", "list")).data;
+	const listTabs = async () =>
+		JSON.parse(await run("--json", ...scope, "tab", "list")).data as Array<{
+			tabId: string;
+			url: string;
+			active: boolean;
+		}>;
+
+	await run("start", name, "--url", new URL("/test-login", fixtureUrl).href);
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", active: true, tabCount: 1 },
+	]);
+	const [account] = await listTabs();
+	await run(...scope, "tab", "new", parkedUrl);
+	const [, parked] = await listTabs();
+	await run(...scope, "tab", "switch", "1");
+
+	await run(...scope, "space", "new", "ai");
+	assert.equal(await run(...scope, "url"), "about:blank");
+	await run(...scope, "goto", accountUrl);
+	assert.equal(await run(...scope, "title"), "Signed in");
+	await run(...scope, "tab", "new", notesUrl);
+	const [aiAccount, notes] = await listTabs();
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", active: false, tabCount: 2 },
+		{ name: "ai", active: true, tabCount: 2 },
+	]);
+
+	await run(
+		...scope,
+		"--tab",
+		parked.tabId,
+		"page-eval",
+		`const popup = page.waitForEvent("popup");
+		await page.getByRole("button", { name: "Open popup" }).click();
+		await (await popup).waitForLoadState("domcontentloaded"); return true;`,
+	);
+	assert.equal(await run(...scope, "url"), notesUrl);
+	assert.deepEqual(
+		(await listTabs()).map(({ tabId }) => tabId),
+		[aiAccount.tabId, notes.tabId],
+	);
+	await run(...scope, "space", "switch", "default");
+	assert.equal(await run(...scope, "url"), accountUrl);
+	const defaultTabs = await listTabs();
+	assert.deepEqual(
+		defaultTabs.map(({ url }) => url),
+		[accountUrl, parkedUrl, new URL("/popup", fixtureUrl).href],
+	);
+	assert.equal(defaultTabs.find(({ active }) => active)?.tabId, account.tabId);
+	await run(...scope, "space", "switch", "ai");
+	assert.equal(await run(...scope, "url"), notesUrl);
+
+	for (const { args, code } of [
+		{ args: ["close", "default"], code: "SPACE_RESERVED" },
+		{ args: ["close"], code: "INVALID_ARGUMENTS" },
+		{ args: ["new", "default"], code: "SPACE_RESERVED" },
+		{ args: ["switch", "missing"], code: "SPACE_NOT_FOUND" },
+	]) {
+		const rejected = await command(["--json", ...scope, "space", ...args]);
+		assert.equal(rejected.code, 2, rejected.out);
+		assert.equal(JSON.parse(rejected.out).error.code, code);
+	}
+	const savedSpaces = await listSpaces();
+	const savedTabs = await listTabs();
+	await run("stop", name);
+	await run("start", name);
+	assert.deepEqual(await listSpaces(), savedSpaces);
+	assert.deepEqual(await listTabs(), savedTabs);
+	assert.equal(await run(...scope, "url"), notesUrl);
+
+	await run(...scope, "space", "new", "scratch");
+	await run(...scope, "space", "switch", "ai");
+	await run(...scope, "space", "close", "scratch");
+	assert.equal(await run(...scope, "url"), notesUrl);
+	await run(...scope, "space", "close", "ai");
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", active: true, tabCount: 3 },
+	]);
+	assert.deepEqual(await listTabs(), defaultTabs);
+	assert.equal(await run(...scope, "title"), "Signed in");
+	const closed = await command([
+		"--json",
+		...scope,
+		"--tab",
+		notes.tabId,
+		"url",
+	]);
+	assert.equal(JSON.parse(closed.out).error.code, "TAB_GONE");
+	await run("stop", name);
+	await run("start", name);
+	assert.deepEqual(await listTabs(), defaultTabs);
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", active: true, tabCount: 3 },
+	]);
+	console.log(
+		"PASS: Spaces share sign-in, route tabs, restore selection, and preserve default on close",
 	);
 }
 
@@ -2942,6 +3052,7 @@ try {
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await checkSpaces(fixture.url.href);
 	await checkTabRestoreAfterOutage();
 	console.log(
 		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",

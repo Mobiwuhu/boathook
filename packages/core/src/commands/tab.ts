@@ -23,12 +23,12 @@ type TabAction = {
 const tabActions: Readonly<Record<string, TabAction>> = {
 	list: {
 		usage: "",
-		description: "List open tabs",
+		description: "List open tabs in the current Space",
 		run: (tabs, _target, json) => handleList(tabs, json),
 	},
 	new: {
 		usage: " [url]",
-		description: "Open a new tab",
+		description: "Open a new tab in the current Space",
 		run: handleNew,
 	},
 	switch: {
@@ -177,8 +177,7 @@ async function handleSwitch(
 	tabs: ManagedTabs,
 	tab: TabState,
 ): Promise<Response> {
-	await tab.page.bringToFront();
-	const index = tabs.activate(tab) + 1;
+	const index = (await tabs.focus(tab)) + 1;
 
 	const title = await tab.page.title();
 	const url = tab.page.url();
@@ -193,11 +192,11 @@ async function handleClose(
 	tabs: ManagedTabs,
 	closedTab: TabState,
 ): Promise<Response> {
-	if (tabs.list().length === 1) {
+	if (tabs.tabCountFor(closedTab) === 1) {
 		return {
 			ok: false,
 			error:
-				"Cannot close the only open tab. Use 'boathook stop NAME' to stop the daemon.",
+				"Cannot close the only open tab in a Space. Use 'boathook space close NAME' to close a custom Space or 'boathook stop NAME' to stop the daemon.",
 		};
 	}
 

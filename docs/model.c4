@@ -118,18 +118,20 @@ model {
       tabs = component 'Managed tabs' {
         technology 'Patchright Page'
         summary '
-          维护 tab ID、元素引用和可恢复的 URL。
+          管理 Space、标签页和元素引用。
         '
         description '
-          统一登记、切换、关闭和快照管理。关闭成功后移除标签页，导航使原 snapshot ID 失效。恢复失败时，下一份快照仍保留目标 URL。每个受管标签页有自己的 console 和 network 缓冲区。
+          在同一个 BrowserContext 中维护标签页分组、当前 Space 和每组的选中页。保留组 default 随会话创建。普通页面命令使用当前组的选中页，显式 tab ID 在整个会话中解析。会话检查点保存分组、选中位置和可恢复的 URL。每页独立维护元素引用、console 和 network 缓冲区。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/space.ts 'Space command'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/refs.ts 'Reference state'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/cdp-console.ts 'Console capture'
         metadata {
           sources [
             'packages/core/src/browser/tabs.ts',
+            'packages/core/src/commands/space.ts',
             'packages/core/src/browser/refs.ts',
             'packages/core/src/browser/cdp-console.ts'
           ]
@@ -341,7 +343,7 @@ model {
     }
   }
 
-  boathook.daemon.lifecycle -> boathook.daemon.tabs '恢复标签页并生成检查点' {
+  boathook.daemon.lifecycle -> boathook.daemon.tabs '恢复 Space 与标签页并生成检查点' {
     description '
       Session lifecycle 通过 Command runtime 获取标签页状态，再写入 tabs.json。
     '

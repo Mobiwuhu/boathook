@@ -44,6 +44,22 @@ boathook start qa
 
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。
 
+## 用 Space 管理标签页分组
+
+新会话自动进入保留的 `default` Space。同一会话里的所有 Space 共用 Chrome profile、登录态和插件配置。
+
+```bash
+boathook --session qa space new ai
+boathook --session qa goto https://example.org
+boathook --session qa space list
+boathook --session qa space switch default
+boathook --session qa space close ai
+```
+
+`space new` 创建一张空白页并切入新 Space。`space list` 显示每组的标签页数量，用 `*` 标记当前组。`tab list`、`tab new` 和标签页序号作用于当前 Space。用 `--tab ID` 可以指定会话内任意一页。
+
+`space close NAME` 关闭指定 Space 中的标签页并删除该组。关闭当前 Space 时，回到 `default` 上次选中的页。`default` 始终保留。重开会话会恢复标签页分组、地址和选中位置。
+
 ## 升级已安装的版本
 
 ```bash

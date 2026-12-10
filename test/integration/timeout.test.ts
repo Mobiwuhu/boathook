@@ -37,6 +37,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		on: mock(() => {}),
+		opener: mock(() => Promise.resolve(null)),
 		mainFrame: mock(() => ({})),
 		url: mock(() => "https://example.com"),
 		...overrides,

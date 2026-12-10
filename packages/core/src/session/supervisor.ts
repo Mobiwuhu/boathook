@@ -46,7 +46,7 @@ import {
 	type SessionRecord,
 	writeRecord,
 } from "./store.ts";
-import { readTabSnapshot } from "./tab-state.ts";
+import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 
 const daemonPrepareTimeoutMs = 30_000;
@@ -98,10 +98,9 @@ async function inspect(
 		throw error;
 	});
 	const { config, ...session } = record;
-	const snapshot = readTabSnapshot(paths.statePath);
 	return {
 		...session,
-		activeUrl: snapshot?.tabs[snapshot.activeTabIndex]?.url,
+		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
 		state: active === undefined ? "unknown" : active ? "running" : "stopped",
 		pid: active?.pid,

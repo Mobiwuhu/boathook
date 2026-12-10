@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { profileNameSchema } from "../../session/name.ts";
 import { handleAuthState } from "../auth-state.ts";
 import { handleCookies } from "../cookies.ts";
 import { handleDialog } from "../dialog.ts";
@@ -6,6 +7,7 @@ import { handleFrame } from "../frame.ts";
 import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
+import { handleSpace, spaceSubcommands, spaceUsage } from "../space.ts";
 import { handleStorage } from "../storage.ts";
 import { handleTab, tabSubcommands, tabUsage } from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
@@ -52,10 +54,21 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 		run: ({ request, managedTabs }) =>
 			handleTab(managedTabs, request.args, request),
 	}),
+	space: parsedSessionCommand({
+		description: "Manage named groups of tabs",
+		usage: spaceUsage,
+		args: z.object({
+			action: z.enum(spaceSubcommands),
+			name: profileNameSchema.optional(),
+		}),
+		subcommands: spaceSubcommands,
+		run: ({ request, managedTabs, input }) =>
+			handleSpace(managedTabs, input.args, request.json ?? false),
+	}),
 	wipe: argvPageCommand({
 		description: "Clear all session data",
 		usage:
-			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, tabs, and buffers without stopping the daemon.",
+			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra Spaces and tabs, and buffers without stopping the daemon.",
 		run: ({ sessionContext, managedTabs }) =>
 			handleWipe(sessionContext, managedTabs),
 	}),

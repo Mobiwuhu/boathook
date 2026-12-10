@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -312,4 +313,103 @@ describe("tab command", () => {
 			expect(res.ok).toBe(false);
 		});
 	});
+});
+
+describe("Space closure", () => {
+	test("closes the original page when a tab is recording in a replacement page", async () => {
+		const original = mockPage();
+		const recording = mockPage();
+		const { tabs } = await createTabs(1, { newPage: original });
+		await tabs.newSpace("recording");
+		const tab = tabs.find();
+		if (!tab) throw new Error("Missing recording tab");
+		expect(tabs.replacePage(tab, recording)).toBe(true);
+
+		await tabs.closeSpace("recording");
+
+		expect(original.close).toHaveBeenCalledTimes(1);
+		expect(recording.close).toHaveBeenCalledTimes(1);
+		expect(tabs.listSpaces()).toEqual([
+			{ name: "default", active: true, tabCount: 1 },
+		]);
+	});
+
+	async function setupSpaces(newPages: Page[], attach = (_page: Page) => {}) {
+		const first = mockPage();
+		const context = Object.assign(new EventEmitter(), {
+			pages: () => [first],
+			async newPage() {
+				const page = newPages.shift();
+				if (!page) throw new Error("Missing fixture page");
+				this.emit("page", page);
+				return page;
+			},
+		});
+		const tabs = new ManagedTabs(context as unknown as BrowserContext, {
+			attach: (tab) => attach(tab.page),
+			changed() {},
+			error() {},
+		});
+		await tabs.restore(first);
+		await tabs.newSpace("ai");
+		return { tabs, context };
+	}
+
+	test("keeps tabs that failed to close available for retry", async () => {
+		const close = mock(async () => {});
+		close.mockRejectedValueOnce(new Error("close failed"));
+		const surviving = mockPage({ close });
+		const events = new EventEmitter();
+		const other = mockPage({
+			once: events.once.bind(events),
+			close: mock(async () => {
+				events.emit("close");
+			}),
+		});
+		const { tabs } = await setupSpaces([other, surviving]);
+		await tabs.newTab();
+		await expect(tabs.closeSpace("ai")).rejects.toThrow("close failed");
+		expect(other.close).toHaveBeenCalledTimes(1);
+		expect(tabs.listSpaces()).toEqual([
+			{ name: "default", active: true, tabCount: 1 },
+			{ name: "ai", active: false, tabCount: 1 },
+		]);
+		expect(tabs.list("ai")[0]?.page).toBe(surviving);
+		await tabs.closeSpace("ai");
+		expect(tabs.listSpaces()).toEqual([
+			{ name: "default", active: true, tabCount: 1 },
+		]);
+	});
+
+	test("registers a popup when its opener's Space closes during observation", async () => {
+		const opener = Promise.withResolvers<Page>();
+		const attached = Promise.withResolvers<void>();
+		const opened = mockPage();
+		const popup = mockPage({ opener: () => opener.promise });
+		const { tabs, context } = await setupSpaces([opened], (page) => {
+			if (page === popup) attached.resolve();
+		});
+		context.emit("page", popup);
+		await tabs.closeSpace("ai");
+		opener.resolve(opened);
+		await attached.promise;
+		expect(tabs.listSpaces()).toEqual([
+			{ name: "default", active: true, tabCount: 2 },
+		]);
+		expect(tabs.list().some(({ page }) => page === popup)).toBe(true);
+	});
+});
+
+test("removes a new Space when its page cannot be focused and closes", async () => {
+	const opened = mockPage({
+		bringToFront: mock(async () => {
+			throw new Error("could not focus");
+		}),
+	});
+	const { tabs } = await createTabs(1, { newPage: opened });
+	await expect(tabs.newSpace("ai")).rejects.toThrow("could not focus");
+	expect(opened.close).toHaveBeenCalledTimes(1);
+	expect(tabs.listSpaces()).toEqual([
+		{ name: "default", active: true, tabCount: 1 },
+	]);
 });

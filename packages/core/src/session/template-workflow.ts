@@ -13,7 +13,7 @@ import {
 	withProfileProbe,
 	withStoppedSession,
 } from "./supervisor.ts";
-import { readTabSnapshot } from "./tab-state.ts";
+import { readActiveTabUrl } from "./tab-state.ts";
 import {
 	clearLoginDraft,
 	draftInProgress,
@@ -150,10 +150,7 @@ export async function saveTemplate(
 			let entry = url;
 			if (entry === undefined) {
 				if (draft) entry = current.saved ? current.saved.url : draft.url;
-				else {
-					const tabs = readTabSnapshot(paths.statePath);
-					entry = tabs?.tabs[tabs.activeTabIndex]?.url ?? record.url;
-				}
+				else entry = readActiveTabUrl(paths.statePath) ?? record.url;
 			}
 			const probeUrl = entry ?? "about:blank";
 			return saveProfileTemplate(

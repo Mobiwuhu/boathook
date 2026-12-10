@@ -44,6 +44,22 @@ A saved tab whose page is unavailable keeps its URL for the next start.
 
 Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result.
 
+## Group tabs with Spaces
+
+A new session starts in the reserved `default` Space. Every Space in a session shares its Chrome profile, sign-in state, and plugin configuration.
+
+```bash
+boathook --session qa space new ai
+boathook --session qa goto https://example.org
+boathook --session qa space list
+boathook --session qa space switch default
+boathook --session qa space close ai
+```
+
+`space new` opens a blank tab in the new Space and selects it. `space list` shows each Space's tab count and marks the current one with `*`. `tab list`, `tab new`, and numbered tab targets use the current Space. Use `--tab ID` to target a page anywhere in the session.
+
+`space close NAME` closes that Space's tabs and removes it. Closing the active Space returns to the last selected tab in `default`. The session always keeps `default`. Restarting restores the Spaces, their tab URLs, and the selected Space and tab.
+
 ## Upgrade an installation
 
 ```bash

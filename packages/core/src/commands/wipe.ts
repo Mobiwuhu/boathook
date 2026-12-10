@@ -1,6 +1,7 @@
 import type { BrowserContext } from "playwright";
 import type { ManagedTabs } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { DEFAULT_SPACE } from "../session/tab-state.ts";
 
 /**
  * Clear all session data without killing the daemon.
@@ -12,7 +13,18 @@ export async function handleWipe(
 ): Promise<Response> {
 	const warnings: string[] = [];
 
-	const [first, ...otherTabs] = tabs.list();
+	for (const { name } of tabs.listSpaces()) {
+		if (name === DEFAULT_SPACE) continue;
+		try {
+			await tabs.closeSpace(name);
+		} catch (err) {
+			warnings.push(
+				`Failed to close Space ${name}: ${err instanceof Error ? err.message : String(err)}`,
+			);
+		}
+	}
+
+	const [first, ...otherTabs] = tabs.list(DEFAULT_SPACE);
 	for (const tab of otherTabs.reverse()) {
 		try {
 			await tabs.close(tab);
@@ -24,7 +36,7 @@ export async function handleWipe(
 	}
 	if (first) tabs.activate(first);
 
-	const page = tabs.find()?.page;
+	const page = first?.page;
 	try {
 		await page?.goto("about:blank");
 	} catch (err) {
