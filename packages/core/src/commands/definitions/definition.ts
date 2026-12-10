@@ -36,7 +36,10 @@ export type SessionCommandServices = {
 	tabsChanged: () => void;
 	wipeSession: () => Promise<Response>;
 };
-export type SessionInvocation = SessionCommandServices & { request: Request };
+export type SessionInvocation = SessionCommandServices & {
+	request: Request;
+	executionDeadline?: number;
+};
 type PageInvocation = SessionInvocation & {
 	page: Page;
 	activeTabState: TabState;

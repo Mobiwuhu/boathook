@@ -38,6 +38,8 @@ New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop
 
 Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
 
+A saved tab whose page is unavailable keeps its URL for the next start. If `stop` cannot save the tab URLs, it returns an error and leaves the session running so you can retry.
+
 Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result. [Command guide](docs/commands.md)
 
 ## Upgrade an installation
@@ -67,6 +69,8 @@ boathook template save work
 ```
 
 To add a site later, run `boathook template login work --url https://support.example.com/` and save after sign-in. To resume an unfinished draft, run `boathook template login work`. The first URL stays the default entry.
+
+Each successful save replaces the previous template snapshot. Sessions that already copied the template keep their own profiles.
 
 Use `boathook template rename OLD NEW` to rename an existing login template. [Template management](docs/authentication.md#rename-a-login-template)
 

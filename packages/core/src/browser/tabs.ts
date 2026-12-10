@@ -1,8 +1,9 @@
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
 import type { NavigationPlan } from "../session/navigation.ts";
-import type { ConsoleEntry } from "./cdp-console.ts";
-import { createRefState, type RefState } from "./refs.ts";
+import type { TabSnapshot } from "../session/tab-state.ts";
+import { ConsoleBuffer } from "./cdp-console.ts";
+import { createRefState, markStale, type RefState } from "./refs.ts";
 
 export type NetworkEntry = {
 	status: number;
@@ -13,7 +14,7 @@ export type NetworkEntry = {
 
 export type TabState = {
 	page: Page;
-	consoleBuffer: RingBuffer<ConsoleEntry>;
+	consoleBuffer: ConsoleBuffer;
 	networkBuffer: RingBuffer<NetworkEntry>;
 	identity?: { id: string; snapshotId?: string; refs: RefState };
 	selectedFrameIndex?: number;
@@ -27,7 +28,7 @@ export type TabRegistry = {
 export function createTabState(page: Page): TabState {
 	return {
 		page,
-		consoleBuffer: new RingBuffer(500),
+		consoleBuffer: new ConsoleBuffer(),
 		networkBuffer: new RingBuffer(500),
 	};
 }
@@ -61,6 +62,7 @@ type RegisteredTab = { tab: TabState; ready: Promise<void> };
 
 export class ManagedTabs {
 	private readonly registered = new WeakMap<Page, RegisteredTab>();
+	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
 	private readonly scratch = new WeakSet<Page>();
 	private readonly openingScratch = new Set<Promise<Page>>();
 
@@ -86,6 +88,7 @@ export class ManagedTabs {
 		this.registered.set(page, entry);
 		this.registry.tabs.push(tab);
 		this.events.attach(tab);
+		this.watchNavigation(page, tab);
 		page.once("close", () => {
 			removeTab(this.registry, tab);
 			this.events.changed();
@@ -141,6 +144,28 @@ export class ManagedTabs {
 		await this.registered.get(page)?.ready;
 	}
 
+	watchNavigation(page: Page, tab: TabState): void {
+		page.on("framenavigated", (frame) => {
+			if (frame !== page.mainFrame() || tab.page !== page) return;
+			markStale(tab.identity?.refs);
+			if (tab.identity) tab.identity.snapshotId = undefined;
+			if (!frame.url().startsWith("chrome-error:"))
+				this.pendingRestoreUrls.delete(tab);
+			this.events.changed();
+		});
+	}
+
+	snapshot(): TabSnapshot {
+		return {
+			version: 1,
+			activeTabIndex: this.registry.activeTabIndex,
+			tabs: this.registry.tabs.map((tab) => ({
+				url: this.pendingRestoreUrls.get(tab) ?? tab.page.url(),
+				id: tab.identity?.id,
+			})),
+		};
+	}
+
 	async restore(initialPage: Page, plan?: NavigationPlan): Promise<void> {
 		const existing = [
 			initialPage,
@@ -173,6 +198,7 @@ export class ManagedTabs {
 				});
 			} catch (error) {
 				if (tab === activeTab && plan.requireActiveNavigation) throw error;
+				this.pendingRestoreUrls.set(tab, url);
 				this.events.error(error);
 			}
 		}

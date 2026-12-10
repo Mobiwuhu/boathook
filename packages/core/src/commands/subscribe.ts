@@ -1,13 +1,22 @@
 import type { Page } from "playwright";
+import type { ConsoleBuffer } from "../browser/cdp-console.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { flagValue } from "./flags.ts";
+
+export const SUBSCRIBE_DEFAULT_IDLE_SECONDS = 5;
+export const SUBSCRIBE_MAX_CAPTURE_SECONDS = 60;
 
 export async function handleSubscribe(
 	page: Page,
-	args: string[],
+	consoleBuffer: ConsoleBuffer,
+	options: {
+		events?: string;
+		level?: string;
+		status?: string;
+		idleTimeout: number;
+	},
+	executionDeadline?: number,
 ): Promise<Response> {
-	// Parse --events flag
-	const eventTypes = flagValue(args, "--events")?.split(",") ?? [
+	const eventTypes = options.events?.split(",") ?? [
 		"navigation",
 		"console",
 		"network",
@@ -26,52 +35,58 @@ export async function handleSubscribe(
 		if (!validEvents.has(ev)) {
 			return {
 				ok: false,
+				code: "INVALID_ARGUMENTS",
+				exitCode: 2,
 				error: `Unknown event type: "${ev}". Valid types: ${[...validEvents].join(", ")}`,
 			};
 		}
 	}
 
-	// Parse --level filter
-	const levelFilter = flagValue(args, "--level");
+	const idleMs = Math.ceil(options.idleTimeout * 1_000);
+	const captureLimitMs = Math.min(
+		SUBSCRIBE_MAX_CAPTURE_SECONDS * 1_000,
+		executionDeadline === undefined
+			? Infinity
+			: Math.floor(executionDeadline - performance.now()) - 1,
+	);
+	if (idleMs > captureLimitMs) {
+		return {
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+			exitCode: 2,
+			error:
+				"The remaining command timeout is too short for --idle-timeout. Increase --timeout or shorten --idle-timeout.",
+		};
+	}
 
-	// Parse --status filter
-	const statusFilter = flagValue(args, "--status");
-
-	// Parse --idle-timeout
-	const idleTimeout =
-		Number.parseInt(flagValue(args, "--idle-timeout") ?? "60", 10) * 1000;
-
-	// Collect events for the configured timeout window
 	const events: string[] = [];
-
-	// Track listeners for guaranteed cleanup
 	const listeners: (() => void)[] = [];
+	const finished = Promise.withResolvers<void>();
+	const idleTimer = setTimeout(finished.resolve, idleMs);
+	const limitTimer = setTimeout(finished.resolve, captureLimitMs);
+	const endCapture = () => finished.resolve();
 
 	const addEvent = (event: Record<string, unknown>) => {
 		events.push(JSON.stringify(event));
+		idleTimer.refresh();
 	};
 
 	if (eventTypes.includes("console")) {
-		const handler = (msg: {
-			type: () => string;
-			text: () => string;
-			location: () => { url: string; lineNumber: number };
-		}) => {
-			const level = msg.type();
-			if (levelFilter && level !== levelFilter) return;
-			addEvent({
-				ts: new Date().toISOString(),
-				event: "console",
-				data: {
-					level,
-					text: msg.text(),
-					source: msg.location().url,
-					line: msg.location().lineNumber,
-				},
-			});
-		};
-		page.on("console", handler);
-		listeners.push(() => page.off("console", handler));
+		listeners.push(
+			consoleBuffer.subscribe(({ level, text, location, timestamp }) => {
+				if (options.level && level !== options.level) return;
+				addEvent({
+					ts: new Date(timestamp).toISOString(),
+					event: "console",
+					data: {
+						level,
+						text,
+						source: location.url,
+						line: location.lineNumber,
+					},
+				});
+			}),
+		);
 	}
 
 	if (eventTypes.includes("navigation")) {
@@ -107,7 +122,7 @@ export async function handleSubscribe(
 			request: () => { method: () => string };
 		}) => {
 			const status = response.status();
-			if (statusFilter && String(status) !== statusFilter) return;
+			if (options.status && String(status) !== options.status) return;
 			addEvent({
 				ts: new Date().toISOString(),
 				event: "network",
@@ -155,22 +170,14 @@ export async function handleSubscribe(
 		listeners.push(() => page.off("pageerror", handler));
 	}
 
-	// Collect for a short window (max 5 seconds) to capture pending events
-	const collectTime = Math.min(idleTimeout, 5_000);
 	try {
-		await new Promise<void>((resolve) => {
-			setTimeout(resolve, collectTime);
-		});
+		page.once("close", endCapture);
+		await finished.promise;
 	} finally {
-		// Always clean up listeners to prevent accumulation
+		clearTimeout(idleTimer);
+		clearTimeout(limitTimer);
+		page.off("close", endCapture);
 		for (const cleanup of listeners) cleanup();
-	}
-
-	if (events.length === 0) {
-		return {
-			ok: true,
-			data: `Subscribed to [${eventTypes.join(", ")}] — no events captured in window.\nFor continuous streaming, use the boathook CLI in a long-running process.`,
-		};
 	}
 
 	return {

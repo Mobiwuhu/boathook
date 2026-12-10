@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { copyLoginProfile, copyProfile } from "../browser/profile.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
@@ -17,9 +18,10 @@ import {
 	writeRecord,
 } from "./store.ts";
 
+const versionSchema = z.uuid();
 const templateSchema = z.object({
 	name: profileNameSchema,
-	version: z.uuid(),
+	version: versionSchema,
 	url: z.string().optional(),
 	state: z.enum(["unchecked", "ready"]),
 	savedAt: z.string(),
@@ -30,7 +32,7 @@ const draftSchema = z.object({
 	url: z.string(),
 });
 const currentSchema = z.object({
-	version: z.uuid().optional(),
+	version: versionSchema.optional(),
 	draft: draftSchema.optional(),
 });
 type Template = z.infer<typeof templateSchema>;
@@ -76,13 +78,18 @@ async function readTemplate(dir: string) {
 	};
 }
 
+function inspectTemplate(dir: string) {
+	if (!existsSync(dir)) return Promise.resolve(null);
+	return withPathLock(lockPath(dir, "profiles"), () => readTemplate(dir));
+}
+
 export function getTemplate(name: string) {
-	return readTemplate(templateDir(name));
+	return inspectTemplate(templateDir(name));
 }
 
 export async function listTemplates() {
 	const directories = await listDirectories(join(stateRoot(), "templates"));
-	const templates = await Promise.all(directories.map(readTemplate));
+	const templates = await Promise.all(directories.map(inspectTemplate));
 	return templates
 		.filter((template) => template !== null)
 		.sort((a, b) => a.name.localeCompare(b.name));
@@ -181,6 +188,27 @@ export async function requireTemplateLoginSession(name: string) {
 	return current.draft.loginSession;
 }
 
+async function removeSupersededVersions(versions: string, current: Template) {
+	const logger = createLogger();
+	function warn(error: unknown) {
+		logger.warn("模板已保存，旧版本尚未全部清理。下次保存会重试。", {
+			template: current.name,
+			error: String(error),
+		});
+	}
+	const directories = await listDirectories(versions).catch(
+		(error: unknown) => {
+			warn(error);
+			return [];
+		},
+	);
+	for (const directory of directories) {
+		const version = basename(directory);
+		if (version !== current.version && versionSchema.safeParse(version).success)
+			await rm(directory, { recursive: true, force: true }).catch(warn);
+	}
+}
+
 export async function saveProfileTemplate(
 	dir: string,
 	name: string,
@@ -189,7 +217,8 @@ export async function saveProfileTemplate(
 	verify?: (profile: string) => Promise<void>,
 ): Promise<Template> {
 	const version = randomUUID();
-	const directory = ensurePrivateDirectory(join(dir, "versions", version));
+	const versions = ensurePrivateDirectory(join(dir, "versions"));
+	const directory = ensurePrivateDirectory(join(versions, version));
 	const record: Template = {
 		name,
 		version,
@@ -197,17 +226,22 @@ export async function saveProfileTemplate(
 		state: verify ? "ready" : "unchecked",
 		savedAt: new Date().toISOString(),
 	};
+	let published = false;
 	try {
 		const snapshot = join(directory, "profile");
 		if (typeof source === "string") await copyProfile(source, snapshot);
 		else await copyLoginProfile(source.directory, snapshot);
 		await verify?.(snapshot);
 		await writeRecord(join(directory, "template.json"), record);
-		await writeRecord(join(dir, "current.json"), { version });
+		await withPathLock(lockPath(dir, "profiles"), async () => {
+			await writeRecord(join(dir, "current.json"), { version });
+			published = true;
+		});
 	} catch (error) {
-		await rm(directory, { recursive: true, force: true });
+		if (!published) await rm(directory, { recursive: true, force: true });
 		throw error;
 	}
+	await removeSupersededVersions(versions, record);
 	return record;
 }
 

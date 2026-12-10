@@ -38,6 +38,8 @@ boathook start qa
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
+站点暂时无法打开时，下次启动还会尝试恢复保存的地址。如果 `stop` 无法保存标签页地址，命令会报错并保留运行中的会话，修复后可重试。
+
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。[命令指南](docs/commands.md)
 
 ## 升级已安装的版本
@@ -67,6 +69,8 @@ boathook template save work
 ```
 
 以后要补登其他站点，运行 `boathook template login work --url https://support.example.com/`，登录后再保存。中途离开时，用 `boathook template login work` 就能继续上次的草稿。模板默认入口仍是首次指定的网址。
+
+每次保存成功后都会替换上一份模板快照。已经从模板派生的会话保留各自的浏览器资料。
 
 用 `boathook template rename OLD NEW` 为已保存的登录模板改名。[模板管理](docs/authentication.md#rename-a-login-template)
 
