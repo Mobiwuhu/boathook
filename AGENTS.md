@@ -50,12 +50,13 @@ boathook is a CLI for browser automation in named, persistent sessions. Use `boa
 - **Tool choice:** Prefer boathook for browser QA in this project.
 - **Browser QA:** Start with `boathook start NAME --url URL`, then use `boathook --session NAME snapshot -i` and other page commands.
 - **Help:** Run `boathook --help` for the command list and `boathook help COMMAND` for usage.
-- **Session workflow:** See `docs/sessions-and-tabs.md` for CLI target selection, tabs, and restoration.
+- **Session workflow:** Use `boathook help tab` for tab selection and `README.md` for session and template examples.
+- **Architecture:** Keep only LikeC4 sources in `docs/`. Before changing component boundaries, state ownership or dependencies, update `docs/model.c4` and preview the daemon component view. Update `docs/views.c4` if its scope or presentation changes. Validate from the repository root with `bun x --bun likec4@1.61.1 validate --max-warnings 0 .` and review the model with the implementation.
 - **Independent checkout:** The product repository supplies build and verification inputs. Use `bun run test:integration` and `bun run test:network` to verify the compiled CLI.
 
 ### Plugins
 
-The startup JSON selects the plugins for each session. For the inherited hooks and invocation types, see `docs/plugins.md`.
+The startup JSON selects the plugins for each session. The public hooks and invocation types live in `packages/plugin-sdk/src/plugin/types.ts`.
 
 - **Types:** `@boathook/plugin-sdk` provides `BoathookPlugin`, `PluginCommand`, `CommandContext` and `PluginHooks`.
 - **Loader:** `packages/core/src/plugins/loader.ts` and `packages/core/src/plugins/registry.ts` handle validation, registration, and session state.

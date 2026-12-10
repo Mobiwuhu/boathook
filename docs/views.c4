@@ -1,0 +1,29 @@
+views {
+  view index of boathook.daemon {
+    title 'boathook 软件地图 · Component Diagram'
+    description '
+      C4 Level 3 · 每个命名会话由一个 Bun daemon 管理
+    '
+
+    include
+      boathook.cli,
+      boathook.daemon,
+      boathook.daemon.*,
+      boathook.storage,
+      chrome
+
+    exclude
+      boathook.cli -> boathook.storage,
+      chrome -> boathook.storage,
+      boathook.daemon.lifecycle -> boathook.daemon.tabs,
+      boathook.daemon.lifecycle -> boathook.daemon.socket,
+      boathook.daemon.lifecycle -> boathook.daemon.flows,
+      boathook.daemon.tabs -> chrome
+
+    style boathook.daemon {
+      border dashed
+      opacity 12%
+    }
+    autoLayout TopBottom 52 58
+  }
+}

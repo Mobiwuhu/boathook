@@ -1,0 +1,28 @@
+specification {
+  element system {
+    notation 'Software system · 软件系统'
+    style {
+      color slate
+    }
+  }
+  element container {
+    notation 'Container · 进程'
+    style {
+      color blue
+    }
+  }
+  element component {
+    notation 'Component · 组件'
+    style {
+      shape component
+      color sky
+    }
+  }
+  element database {
+    notation 'Data store · 文件存储'
+    style {
+      shape storage
+      color indigo
+    }
+  }
+}

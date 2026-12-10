@@ -34,13 +34,13 @@ boathook start qa
 
 Session and template names accept 1–64 ASCII characters. Start with a letter or digit. The remaining characters may also include `.`, `-` and `_`.
 
-New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop` save the profile and tab URLs. Start the same name to restore them. The default state directory is `~/.boathook`. Set `BOATHOOK_STATE_DIR` for isolated runs and `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions. [Session lifecycle](docs/sessions-and-tabs.md)
+New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop` save the profile and tab URLs. Start the same name to restore them. The default state directory is `~/.boathook`. Set `BOATHOOK_STATE_DIR` for isolated runs and `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions.
 
 Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
 
 A saved tab whose page is unavailable keeps its URL for the next start. If `stop` cannot save the tab URLs, it returns an error and leaves the session running so you can retry.
 
-Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result. [Command guide](docs/commands.md)
+Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result.
 
 ## Upgrade an installation
 
@@ -72,18 +72,18 @@ To add a site later, run `boathook template login work --url https://support.exa
 
 Each successful save replaces the previous template snapshot. Sessions that already copied the template keep their own profiles.
 
-Use `boathook template rename OLD NEW` to rename an existing login template. [Template management](docs/authentication.md#rename-a-login-template)
+Use `boathook template rename OLD NEW` to rename an existing login template.
 
 ```bash
 boathook start regression --template work
 boathook --json --session regression run ./check.ts --input-json '{"case":"smoke"}'
 ```
 
-The script exports a default function that receives `{ page, context, input, args }`. It can use Playwright APIs and import project dependencies. [Browser login](docs/authentication.md)
+The script exports a default function that receives `{ page, context, input, args }`. It can use Playwright APIs and import project dependencies.
 
 ## Session configuration and plugins
 
-Install optional plugins with `boathook plugin install SPEC`, then select them for a session with `--plugin ID` or startup JSON. Use `plugin enable` or `plugin disable` with `--session NAME` to change which plugins load. Plugin configuration commands apply and save their changes to a running session. [Session configuration](docs/configuration.md) · [Plugin guide](docs/plugins.md)
+Install optional plugins with `boathook plugin install SPEC`, then select them for a session with `--plugin ID` or startup JSON. Use `plugin enable` or `plugin disable` with `--session NAME` to change which plugins load. Plugin configuration commands apply and save their changes to a running session. [Example plugin](examples/plugin-example.ts)
 
 The example uses the `headers` plugin included in releases built with `--with-plugins`.
 
@@ -103,7 +103,18 @@ bun run test:integration
 bun run test:network
 ```
 
-The last two commands run the built CLI with Chrome, isolated profiles, and local test servers. The network suite also uses OpenSSL. The repository's composite GitHub Action lives in `.github/actions/boathook` and accepts command arguments as a JSON array. [Development and releases](docs/development.md) · [Architecture](docs/architecture.md)
+The last two commands run the built CLI with Chrome, isolated profiles, and local test servers. The network suite also uses OpenSSL. The repository's composite GitHub Action lives in `.github/actions/boathook` and accepts command arguments as a JSON array.
+
+## Architecture
+
+The software map shows the components of one session daemon and its connections to the CLI, Chrome and local state. Open a component to see its responsibilities, invariants and source files. [Model](docs/model.c4) · [View](docs/views.c4)
+
+Update the model before changing a component boundary, state ownership or a dependency. Preview the proposed components and relationships before implementing the change. Review the model and implementation together.
+
+```bash
+bun x --bun likec4@1.61.1 validate --max-warnings 0 .
+bun x --bun likec4@1.61.1 start .
+```
 
 ## Release versioning
 
@@ -113,7 +124,7 @@ Use Conventional Commits on changes that land on `main`.
 - A `!` before the colon or a `BREAKING CHANGE:` footer bumps major, including from `0.x` to `1.0.0`.
 - Maintenance commits such as `chore`, `docs`, `test`, `ci`, and `refactor` trigger a release only when marked as breaking.
 
-After `main` passes CI, the release workflow applies the highest bump since the previous release to the CLI and both npm packages. It skips batches with no release-worthy commits. When squashing a PR, preserve its Conventional Commit type and any breaking marker or footer in the commit that lands on `main`. [Release workflow](docs/development.md#publish-and-verify-upgrades)
+After `main` passes CI, the release workflow applies the highest bump since the previous release to the CLI and both npm packages. It skips batches with no release-worthy commits. When squashing a PR, preserve its Conventional Commit type and any breaking marker or footer in the commit that lands on `main`. [Release workflow](.github/workflows/release.yml)
 
 ## License
 
