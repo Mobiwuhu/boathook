@@ -24,12 +24,6 @@ export type CommandDescription = {
 
 const controls: CommandDescription[] = [
 	{
-		name: "batch",
-		description: "在同一会话顺序执行一组命令",
-		usage: "boathook --session NAME batch FILE [--continue-on-error]",
-		flags: ["--file", "--continue-on-error"],
-	},
-	{
 		name: "plugin",
 		description: "安装、启停和调用插件",
 		usage:

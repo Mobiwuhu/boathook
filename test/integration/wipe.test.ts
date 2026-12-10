@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { CommandConfig } from "../../packages/core/src/config/schema.ts";
 import {
 	type Response,
 	shutdownCommand,
@@ -207,23 +206,24 @@ describe("integration: wipe", () => {
 		const paths = testPaths();
 		const page = mockPage();
 		const ctx = mockContext();
-		const commandConfig: CommandConfig = {
-			environments: {},
-			flows: {
-				clean: {
-					description: "Wipe then navigate",
-					steps: [{ wipe: true }, { goto: "https://example.com" }],
-				},
-			},
-		};
+		const flow = join(paths.dir, "clean.json");
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [
+					{ cmd: "wipe" },
+					{ cmd: "goto", args: ["https://example.com"] },
+				],
+			}),
+		);
 		const { shutdown } = await startServer(
-			{ page, context: ctx, config: commandConfig },
+			{ page, context: ctx, config: null },
 			paths,
 			async () => {},
 		);
 
 		try {
-			const response = await sendCommand(paths.socketPath, "flow", ["clean"]);
+			const response = await sendCommand(paths.socketPath, "flow", [flow]);
 			expect(response.ok).toBe(true);
 			// The wipe step should have routed through handleWipe,
 			// which calls context.clearCookies().

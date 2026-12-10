@@ -1,17 +1,15 @@
-import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { BrowserContext, BrowserContextOptions } from "playwright";
-import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import { applyStealthScripts, type StealthOpts } from "../browser/stealth.ts";
-import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
+import { resolveFlow } from "../flows/loader.ts";
 import {
 	formatFlowReporter,
 	getFlowReporterNames,
 	isKnownFlowReporter,
 	parseJUnitProperties,
 } from "../flows/reporters.ts";
-import { runFlow, type StepResult } from "../flows/runner.ts";
+import { type FlowRuntime, runFlow, type StepResult } from "../flows/runner.ts";
 import { parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { commandText } from "../ipc/result.ts";
@@ -21,6 +19,8 @@ type TestMatrixOptions = {
 	stealthOpts?: StealthOpts;
 	proxy?: BrowserContextOptions["proxy"];
 	customReporters?: CustomReporterRegistry;
+	cwd?: string;
+	createRuntime: (context: BrowserContext, page: Page) => Promise<FlowRuntime>;
 };
 
 type RoleResult = {
@@ -44,13 +44,19 @@ export async function handleTestMatrix(
 	config: CommandConfig | null,
 	args: string[],
 	context: BrowserContext,
-	{ stealthOpts, proxy, customReporters }: TestMatrixOptions = {},
+	{
+		stealthOpts,
+		proxy,
+		customReporters,
+		cwd,
+		createRuntime,
+	}: TestMatrixOptions,
 ): Promise<Response> {
 	if (!config) {
 		return {
 			ok: false,
 			error:
-				"No session configuration loaded. Start the session with JSON containing flow and environment definitions.",
+				"No session configuration loaded. Start the session with environment definitions.",
 		};
 	}
 
@@ -122,17 +128,19 @@ export async function handleTestMatrix(
 		};
 	}
 
-	// Validate flow exists
-	const flows = config.flows ?? {};
-	const flow = Object.hasOwn(flows, flowName) ? flows[flowName] : undefined;
-	if (!flow) {
-		const keys = Object.keys(flows);
-		const available = keys.length > 0 ? keys.join(", ") : "(none)";
+	const { flow, error: flowError } = resolveFlow(
+		flowName,
+		config.projectDir,
+		cwd,
+	);
+	if (!flow) return { ok: false, error: flowError };
+	const missing =
+		flow.variables?.filter((variable) => !Object.hasOwn(vars, variable)) ?? [];
+	if (missing.length)
 		return {
 			ok: false,
-			error: `Unknown flow: '${flowName}'. Available: ${available}.`,
+			error: `Missing flow variables: ${missing.join(", ")}`,
 		};
-	}
 
 	// Validate that each role has an environment config
 	const environments = config.environments ?? {};
@@ -190,51 +198,22 @@ export async function handleTestMatrix(
 					};
 				}
 
-				// Create buffers and attach listeners for this role's session
-				const consoleBuffer = new RingBuffer<ConsoleEntry>(500);
-				const networkBuffer = new RingBuffer<NetworkEntry>(500);
-
-				rolePage.on("console", (msg) => {
-					const loc = msg.location();
-					consoleBuffer.push({
-						level: msg.type(),
-						text: msg.text(),
-						location: {
-							url: loc.url,
-							lineNumber: loc.lineNumber,
-							columnNumber: loc.columnNumber,
-						},
-						timestamp: Date.now(),
-					});
-				});
-
-				rolePage.on("response", (response) => {
-					const status = response.status();
-					if (status >= 400) {
-						networkBuffer.push({
-							status,
-							method: response.request().method(),
-							url: response.url(),
-							timestamp: Date.now(),
-						});
-					}
-				});
-
-				// Run the flow
-				const { results, screenshots } = await runFlow(
-					`${flowName}-${role}`,
+				const runtime = await createRuntime(isolatedContext, rolePage);
+				const { results, screenshots, completed } = await runFlow(
 					flow,
 					vars,
-					{
-						page: rolePage,
-						config,
-						consoleBuffer,
-						networkBuffer,
-					},
+					runtime,
 					{ continueOnError: true },
 				);
-
-				return { role, results, screenshots };
+				return {
+					role,
+					results,
+					screenshots,
+					...(!completed &&
+						!results.some(({ passed }) => !passed) && {
+							error: "Flow stopped before completion.",
+						}),
+				};
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				return {

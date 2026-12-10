@@ -2,19 +2,17 @@ export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,
 } from "./commands/catalog.ts";
+export { prepareCommandArgs } from "./commands/prepare.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
 	type ConfigInput,
 	parseConfigJson,
 } from "./config/session.ts";
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
-export {
-	type BatchResponse,
-	isBatchResponse,
-} from "./ipc/protocol.ts";
 export { type CommandSuccess, commandText } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
+export { preparePluginInvocation } from "./plugins/invocation.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { loadProductPlugin } from "./plugins/modules.ts";
 export { chromeExecutable } from "./runtime/executables.ts";

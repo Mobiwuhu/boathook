@@ -4,7 +4,7 @@ import type { StealthOpts } from "../../browser/stealth.ts";
 import type { ManagedTabs, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
-import type { FlowSource } from "../../flows/loader.ts";
+import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
 import type { createDialogState } from "../dialog.ts";
@@ -18,12 +18,9 @@ export type SessionCommandServices = {
 	config: CommandConfig | null;
 	stealthOpts?: StealthOpts;
 	proxyConfig?: BrowserContextOptions["proxy"];
-	flowSources?: Map<string, FlowSource>;
-	flowLoadErrors?: string[];
-	reloadFlows?: () => void;
 	readStatus?: () => Promise<Response>;
 	managedTabs: ManagedTabs;
-	customReporters: CustomReporterRegistry;
+	customReporters?: CustomReporterRegistry;
 	dialogState: ReturnType<typeof createDialogState>;
 	interceptState: ReturnType<typeof createInterceptState>;
 	videoState: ReturnType<typeof createVideoState>;
@@ -37,6 +34,11 @@ export type SessionInvocation = SessionCommandServices & {
 	request: Request;
 	executionDeadline?: number;
 	signal?: AbortSignal;
+	flowRuntime: FlowRuntime;
+	isolatedFlowRuntime: (
+		context: BrowserContext,
+		page: Page,
+	) => Promise<FlowRuntime>;
 };
 type PageInvocation = SessionInvocation & {
 	page: Page;
@@ -61,7 +63,6 @@ type Command<Context> = CommandMetadata & {
 };
 type PageCommand = Command<PageInvocation> & {
 	scope: "page";
-	withoutPage?: (context: SessionInvocation) => Promise<Response> | undefined;
 };
 type SessionCommand = Command<SessionInvocation> & {
 	scope: "session";
@@ -95,12 +96,10 @@ function argvCommand<Context>({
 	};
 }
 
-export function argvPageCommand({
-	withoutPage,
-	...definition
-}: ArgvCommand<PageInvocation> &
-	Pick<PageCommand, "withoutPage">): PageCommand {
-	return { ...argvCommand(definition), scope: "page", withoutPage };
+export function argvPageCommand(
+	definition: ArgvCommand<PageInvocation>,
+): PageCommand {
+	return { ...argvCommand(definition), scope: "page" };
 }
 
 export function argvSessionCommand(
@@ -112,7 +111,12 @@ export function argvSessionCommand(
 type Schema = z.ZodObject | undefined;
 type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	CommandMetadata,
-	"description" | "usage" | "details" | "timeoutExempt" | "keepsSnapshot"
+	| "description"
+	| "usage"
+	| "details"
+	| "timeoutExempt"
+	| "keepsSnapshot"
+	| "subcommands"
 > & {
 	args?: Args;
 	options?: Options;

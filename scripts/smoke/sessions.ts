@@ -249,7 +249,7 @@ async function checkOfflineQueries(): Promise<void> {
 	for (const name of [
 		"click",
 		"snapshot",
-		"batch",
+		"flow",
 		"plugin install",
 		"plugin enable",
 		"plugin disable",
@@ -387,19 +387,19 @@ async function checkSessions(url: string) {
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
 	await writeFile(
 		join(scratch, "commands.json"),
-		JSON.stringify([
-			{ cmd: "title", args: [] },
-			{ cmd: "url", args: [] },
-			{ cmd: "status" },
-		]),
+		JSON.stringify({
+			steps: [{ cmd: "title" }, { cmd: "url" }, { cmd: "status" }],
+		}),
 	);
-	const batch = JSON.parse(
-		await run("--json", "--session", "qa", "batch", "commands.json"),
+	const flow = JSON.parse(
+		await run("--json", "--session", "qa", "flow", "./commands.json"),
 	);
 	const status = JSON.parse(await run("--json", "status", "qa")).data;
 	assert.deepEqual(
-		batch.data.batch.map((item: { data: unknown }) => item.data),
-		[{ text: "Smoke restored" }, { text: url }, status],
+		flow.data.steps.map(
+			(item: { response: { data: unknown } }) => item.response.data,
+		),
+		["Smoke restored", url, status],
 	);
 
 	const target = ["--session", "qa"];
@@ -411,51 +411,57 @@ async function checkSessions(url: string) {
 	assert.equal(JSON.parse(extra.out).error.code, "INVALID_ARGUMENTS");
 	const titleScript = join(scratch, "title.ts");
 	await writeFile(titleScript, "export default ({ page }) => page.title();");
-	const batchPath = join(scratch, "typed-results.json");
+	const flowPath = join(scratch, "typed-results.json");
 	await writeFile(
-		batchPath,
-		JSON.stringify([
-			{ cmd: "title" },
-			{ cmd: "run", args: [titleScript] },
-			{ cmd: "eval", args: ["42"] },
-		]),
+		flowPath,
+		JSON.stringify({
+			steps: [
+				{ cmd: "title" },
+				{ cmd: "run", args: [titleScript] },
+				{ cmd: "eval", args: ["42"] },
+			],
+		}),
 	);
 	const typed = JSON.parse(
-		await run("--json", ...target, "batch", batchPath),
+		await run("--json", ...target, "flow", flowPath),
 	).data;
 	assert.deepEqual(
-		typed.batch.map(({ data }: { data: unknown }) => data),
-		[{ text: "42" }, "42", 42],
+		typed.steps.map(
+			({ response }: { response: { data: unknown } }) => response.data,
+		),
+		["42", "42", 42],
 	);
 	const invalidScript = join(scratch, "invalid-result.ts");
 	await writeFile(invalidScript, "export default () => 42n;");
 	await writeFile(
-		batchPath,
-		JSON.stringify([
-			{ cmd: "title" },
-			{ cmd: "run", args: [invalidScript] },
-			{ cmd: "run", args: [titleScript] },
-		]),
+		flowPath,
+		JSON.stringify({
+			steps: [
+				{ cmd: "title" },
+				{ cmd: "run", args: [invalidScript] },
+				{ cmd: "run", args: [titleScript] },
+			],
+		}),
 	);
 	const failed = await command([
 		"--json",
 		...target,
-		"batch",
-		batchPath,
+		"flow",
+		flowPath,
 		"--continue-on-error",
 	]);
 	assert.equal(failed.code, 1, failed.out);
 	const receipt = JSON.parse(failed.out);
-	assert.equal(receipt.error.code, "BATCH_FAILED");
-	assert.deepEqual(receipt.data.batch[0].data, { text: "42" });
-	assert.equal(receipt.data.batch[1].error.code, "INVALID_COMMAND_RESULT");
-	assert.equal(receipt.data.batch[2].data, "42");
+	assert.equal(receipt.error.code, "FLOW_FAILED");
+	assert.deepEqual(receipt.data.steps[0].response.data, "42");
+	assert.equal(receipt.data.steps[1].response.code, "INVALID_COMMAND_RESULT");
+	assert.equal(receipt.data.steps[2].response.data, "42");
 	console.log(
-		"PASS: an invalid script return value preserves the other batch results",
+		"PASS: an invalid script return value preserves the other flow results",
 	);
 	await run(...target, "eval", 'document.title = "Smoke restored"');
 	console.log(
-		"PASS: built-in text and script values keep their types in single and batch output",
+		"PASS: built-in text and script values keep their types in single and flow output",
 	);
 }
 
@@ -564,27 +570,46 @@ async function checkColdStart(url: string) {
 
 async function checkDispatch() {
 	const scoped = ["--session", "qa"];
-	const batchPath = join(scratch, "dispatch.json");
+	const flowPath = join(scratch, "dispatch.json");
 	for (const invalid of [
-		{ cmd: "session", args: ["list"] },
-		{ cmd: "quit", args: [] },
-		{ cmd: "ping", args: [] },
 		{ cmd: "url", args: [], session: "qb" },
 		{ cmd: "click", args: [1] },
 	]) {
-		await writeFile(
-			batchPath,
-			JSON.stringify([
-				{
-					cmd: "eval",
-					args: ['document.body.dataset.rejected = "unexpected"'],
-				},
-				invalid,
-			]),
+		await Bun.write(
+			flowPath,
+			JSON.stringify({
+				steps: [
+					{
+						cmd: "eval",
+						args: ['document.body.dataset.rejected = "unexpected"'],
+					},
+					invalid,
+				],
+			}),
 		);
-		const result = await command(["--json", ...scoped, "batch", batchPath]);
+		const result = await command(["--json", ...scoped, "flow", flowPath]);
 		assert.equal(result.code, 2, result.out);
-		assert.equal(JSON.parse(result.out).error.code, "INVALID_ARGUMENTS");
+		assert.equal(JSON.parse(result.out).error.code, "INVALID_FLOW");
+	}
+	for (const cmd of ["session", "quit", "ping", "flow", "test-matrix"]) {
+		await Bun.write(
+			flowPath,
+			JSON.stringify({
+				steps: [
+					{ cmd },
+					{
+						cmd: "eval",
+						args: ['document.body.dataset.rejected = "unexpected"'],
+					},
+				],
+			}),
+		);
+		const result = await command(["--json", ...scoped, "flow", flowPath]);
+		assert.equal(result.code, 2, result.out);
+		assert.equal(
+			JSON.parse(result.out).data.steps[0].response.code,
+			"INVALID_FLOW_COMMAND",
+		);
 	}
 	assert.equal(
 		await run(...scoped, "eval", "document.body.dataset.rejected"),
@@ -596,26 +621,26 @@ async function checkDispatch() {
 	const code = `await Bun.write(${JSON.stringify(started)}, "started");
 		while (!(await Bun.file(${JSON.stringify(release)}).exists())) await Bun.sleep(20);
 		await page.evaluate(() => { document.body.dataset.late = "completed"; }); return true;`;
-	await writeFile(
-		batchPath,
+	await Bun.write(
+		flowPath,
 		JSON.stringify({
-			continueOnError: true,
-			batch: [
+			steps: [
+				{ cmd: "title" },
 				{ cmd: "page-eval", args: [code], timeout: 250 },
 				{ cmd: "eval", args: ['document.body.dataset.next = "unexpected"'] },
 			],
 		}),
 	);
+	const running = command([
+		"--json",
+		...scoped,
+		"flow",
+		flowPath,
+		"--continue-on-error",
+	]);
 	try {
-		const timeout = await command(["--json", ...scoped, "batch", batchPath]);
-		assert.equal(timeout.code, 3, timeout.out);
-		const receipt = JSON.parse(timeout.out);
-		assert.equal(receipt.ok, false);
-		assert.equal(receipt.error.code, "BATCH_FAILED");
-		const { batch, stoppedEarly } = receipt.data;
-		assert.equal(batch[0].error.code, "COMMAND_OUTCOME_UNKNOWN");
-		assert.equal(batch.length, 1);
-		assert.equal(stoppedEarly, true);
+		for (let i = 0; i < 100 && !(await Bun.file(started).exists()); i++)
+			await Bun.sleep(20);
 		assert.equal(await Bun.file(started).text(), "started");
 		const queued = await command([
 			"--json",
@@ -627,15 +652,28 @@ async function checkDispatch() {
 		]);
 		assert.equal(queued.code, 3, queued.out);
 		assert.equal(JSON.parse(queued.out).error.code, "COMMAND_NOT_STARTED");
+		await Bun.sleep(250);
 	} finally {
 		await writeFile(release, "done");
 	}
+	const timeout = await running;
+	assert.equal(timeout.code, 3, timeout.out);
+	const receipt = JSON.parse(timeout.out);
+	assert.equal(receipt.ok, false);
+	assert.equal(receipt.error.code, "COMMAND_OUTCOME_UNKNOWN");
+	assert.equal(receipt.data.steps[0].response.ok, true);
+	assert.equal(receipt.data.steps[1].response.code, "COMMAND_OUTCOME_UNKNOWN");
+	assert.equal(receipt.data.steps.length, 2);
+	assert.equal(receipt.data.stoppedEarly, true);
 	const details = await run(
 		...scoped,
 		"eval",
 		"JSON.stringify({ late: document.body.dataset.late, next: document.body.dataset.next, queued: document.body.dataset.queued })",
 	);
 	assert.deepEqual(JSON.parse(details), { late: "completed" });
+	console.log(
+		"PASS: one flow owns the queue through per-step timeout and retains completed results",
+	);
 }
 
 async function checkPaths() {
@@ -665,24 +703,24 @@ async function checkPaths() {
 	assert.equal(single.code, 0, single.out);
 	assert.equal(single.out.split("\n")[0], join(caller, "actual.png"));
 	assert.match(single.out, /Similarity:/);
-	const batchCaller = join(caller, "batch caller");
-	await mkdir(batchCaller);
-	await cp(join(caller, "relative.png"), join(batchCaller, "relative.png"));
-	const batchFile = join(scratch, "paths.json");
+	const flowCaller = join(caller, "flow caller");
+	await mkdir(flowCaller);
+	await cp(join(caller, "relative.png"), join(flowCaller, "relative.png"));
+	const flowFile = join(scratch, "paths.json");
 	await writeFile(
-		batchFile,
-		JSON.stringify([{ cmd: "screenshot", args: diffArgs }]),
+		flowFile,
+		JSON.stringify({ steps: [{ cmd: "screenshot", args: diffArgs }] }),
 	);
-	const batch = await command(
-		["--json", ...scoped, "batch", batchFile],
+	const flow = await command(
+		["--json", ...scoped, "flow", flowFile],
 		undefined,
-		batchCaller,
+		flowCaller,
 	);
-	assert.equal(batch.code, 0, batch.out);
-	const batchDiff = JSON.parse(batch.out).data.batch[0].data.text;
-	assert.equal(batchDiff.split("\n")[0], join(batchCaller, "actual.png"));
-	assert.match(batchDiff, /Similarity:/);
-	for (const cwd of [caller, batchCaller])
+	assert.equal(flow.code, 0, flow.out);
+	const flowDiff = JSON.parse(flow.out).data.steps[0].response.data;
+	assert.equal(flowDiff.split("\n")[0], join(flowCaller, "actual.png"));
+	assert.match(flowDiff, /Similarity:/);
+	for (const cwd of [caller, flowCaller])
 		assert(await Bun.file(join(cwd, "actual.png")).exists());
 	assert(!(await Bun.file(join(scratch, "actual.png")).exists()));
 	const ci = await command(["--json", "ci-init"], undefined, caller);
@@ -709,11 +747,32 @@ async function checkFlow(): Promise<void> {
 		"artifacts",
 		"screenshots",
 	);
-	assert.match(output, /flow-fixture-step2-/);
-	assert.ok(
-		(await readdir(directory)).some((file) =>
-			file.startsWith("flow-fixture-step2-"),
-		),
+	const screenshot = JSON.parse(output).steps[1].screenshot;
+	assert.equal(dirname(screenshot), directory);
+	assert.ok(await Bun.file(screenshot).exists());
+	const failure = join(scratch, "flow-junit.json");
+	await Bun.write(
+		failure,
+		JSON.stringify({
+			steps: [{ cmd: "assert", args: ["visible", "#absent"] }],
+		}),
+	);
+	const junit = await command([
+		...scoped,
+		"flow",
+		failure,
+		"--reporter",
+		"junit",
+		"--junit-property",
+		"browser=chrome",
+	]);
+	assert.equal(junit.code, 1, junit.out + junit.err);
+	assert.match(junit.out, /^<\?xml /);
+	assert.match(junit.out, /failures="1"/);
+	assert.match(junit.out, /name="browser" value="chrome"/);
+	assert.equal(junit.err, "");
+	console.log(
+		"PASS: named flow writes its screenshot and a failing JUnit report writes valid standalone XML",
 	);
 }
 
@@ -749,15 +808,17 @@ async function checkCommandConfig(url: string): Promise<void> {
 				},
 			]),
 		),
-		flows: {
-			"login-fixture": { steps: [{ login: "admin" }] },
-			"signed-in-fixture": { steps: [{ assert: { visible: "main" } }] },
-		},
 	};
-	await Bun.write(
-		join(dir, "flows", "local.json"),
-		JSON.stringify({ steps: [{ assert: { visible: "button" } }] }),
-	);
+	for (const [name, step] of Object.entries({
+		local: { cmd: "assert", args: ["visible", "button"] },
+		"login-fixture": { cmd: "login", args: ["--env", "admin"] },
+		"signed-in-fixture": { cmd: "assert", args: ["visible", "main"] },
+	})) {
+		await Bun.write(
+			join(dir, "flows", `${name}.json`),
+			JSON.stringify({ steps: [step] }),
+		);
+	}
 	const validated = JSON.parse(
 		await run(
 			"--json",
@@ -777,7 +838,9 @@ async function checkCommandConfig(url: string): Promise<void> {
 	assert.equal(started.code, 0, started.out + started.err);
 	const equivalent = {
 		...settings,
-		flows: Object.fromEntries(Object.entries(settings.flows).reverse()),
+		environments: Object.fromEntries(
+			Object.entries(settings.environments).reverse(),
+		),
 	};
 	const unchanged = await command(
 		["start", name, "--config-json", JSON.stringify(equivalent)],
@@ -994,20 +1057,26 @@ async function checkRun() {
 	);
 	assert.equal(edited.data.title, "updated script");
 	assert.equal(edited.data.input, null);
-	const batchFile = join(dir, "batch.json");
+	const flowFile = join(dir, "script-flow.json");
 	await writeFile(
-		batchFile,
-		JSON.stringify([
-			{
-				cmd: "run",
-				args: [script, "--input-json", JSON.stringify(input), "--", "one"],
-			},
-		]),
+		flowFile,
+		JSON.stringify({
+			steps: [
+				{
+					cmd: "run",
+					args: [script, "--input-json", JSON.stringify(input), "--", "one"],
+				},
+			],
+		}),
 	);
-	const { batch } = JSON.parse(
-		await run("--format=json", "--session=qa", "batch", batchFile),
+	const { steps } = JSON.parse(
+		await run("--format=json", "--session=qa", "flow", flowFile),
 	).data;
-	assert.deepEqual(batch[0].data, { ...edited.data, input, args: ["one"] });
+	assert.deepEqual(steps[0].response.data, {
+		...edited.data,
+		input,
+		args: ["one"],
+	});
 
 	await writeFile(join(dir, "input.json"), JSON.stringify(input));
 	for (const inputArgs of [
@@ -1022,17 +1091,24 @@ async function checkRun() {
 			stdin,
 			dir,
 		);
-		await writeFile(batchFile, JSON.stringify([{ cmd: "run", args }]));
+		const expected = { ...edited.data, input, args: ["--json", "two words"] };
+		assert.equal(direct.code, 0, direct.out);
+		assert.deepEqual(JSON.parse(direct.out).data, expected);
+		if (inputArgs[1] === "-") continue;
+		await writeFile(
+			flowFile,
+			JSON.stringify({ steps: [{ cmd: "run", args }] }),
+		);
 		const grouped = await command(
-			["--json", "--session", "qa", "batch", basename(batchFile)],
+			["--json", "--session", "qa", "flow", `./${basename(flowFile)}`],
 			stdin,
 			dir,
 		);
-		assert.equal(direct.code, 0, direct.out);
 		assert.equal(grouped.code, 0, grouped.out);
-		const expected = { ...edited.data, input, args: ["--json", "two words"] };
-		assert.deepEqual(JSON.parse(direct.out).data, expected);
-		assert.deepEqual(JSON.parse(grouped.out).data.batch[0].data, expected);
+		assert.deepEqual(
+			JSON.parse(grouped.out).data.steps[0].response.data,
+			expected,
+		);
 	}
 	for (const args of [
 		[script, "--unknown"],
@@ -1041,23 +1117,26 @@ async function checkRun() {
 		[script, "--input", "-", "--input-json", "null"],
 	]) {
 		const direct = await command(["--json", "--session", "qa", "run", ...args]);
-		await writeFile(batchFile, JSON.stringify([{ cmd: "run", args }]));
+		await writeFile(
+			flowFile,
+			JSON.stringify({ steps: [{ cmd: "run", args }] }),
+		);
 		const grouped = await command([
 			"--json",
 			"--session",
 			"qa",
-			"batch",
-			batchFile,
+			"flow",
+			flowFile,
 		]);
 		assert.equal(direct.code, 2, direct.out);
 		assert.equal(grouped.code, 2, grouped.out);
-		assert.deepEqual(
-			JSON.parse(direct.out).error,
-			JSON.parse(grouped.out).error,
-		);
+		assert.deepEqual(JSON.parse(direct.out).error, {
+			code: JSON.parse(grouped.out).data.steps[0].response.code,
+			message: JSON.parse(grouped.out).data.steps[0].response.error,
+		});
 	}
 	console.log(
-		"PASS: run and batch share JSON, file, stdin, trailing arguments and input errors",
+		"PASS: direct run and flow steps share script input validation and trailing arguments",
 	);
 }
 
@@ -1921,6 +2000,26 @@ async function checkPlugin(url: string) {
 		shared: true,
 	};
 	assert.deepEqual(await scope("with-plugin"), observed);
+	const flow = join(scratch, "plugin-flow.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({
+			variables: ["id"],
+			steps: [
+				{ cmd: "plugin", args: ["{{id}}", "scope"] },
+				{ cmd: "plugin", args: ["{{id}}", "show", "page"] },
+			],
+		}),
+	);
+	const flowResult = JSON.parse(
+		await run("--json", ...scoped, "flow", flow, "--var", "id=fixture"),
+	).data;
+	assert.deepEqual(flowResult.steps[0].response.data, observed);
+	assert.equal(
+		flowResult.steps[1].response.data,
+		"context prepared/page prepared",
+	);
+
 	sessions.add("with-plugin-peer");
 	await run("start", "with-plugin-peer", "--config-json", config);
 	assert.deepEqual(await scope("with-plugin-peer"), {
@@ -2466,7 +2565,10 @@ try {
 	await writeFile(
 		join(flows, "fixture.json"),
 		JSON.stringify({
-			steps: [{ assert: { visible: "button" } }, { screenshot: true }],
+			steps: [
+				{ cmd: "assert", args: ["visible", "button"] },
+				{ cmd: "screenshot" },
+			],
 		}),
 	);
 	await checkSessions(fixture.url.href);

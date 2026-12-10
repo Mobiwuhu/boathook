@@ -255,6 +255,7 @@ export async function createSessionPlugins(
 	return {
 		commandNames,
 		command: (name: string) => commands.get(name),
+		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,
 		async initialize(entryUrl?: string) {
 			url = entryUrl;

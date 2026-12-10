@@ -1,12 +1,10 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { z } from "incur";
 import { type FlowConfig, flowSchema } from "../config/schema.ts";
 import { stateRoot } from "../storage/paths.ts";
 
-export type FlowSource =
-	| { type: "inline" }
-	| { type: "file"; path: string; directory: "local" | "global" };
+export type FlowSource = { path: string; directory: "local" | "global" };
 
 export type FlowDirectory = {
 	path: string;
@@ -45,10 +43,11 @@ export function discoverFlowDirectories(
 /**
  * Load and validate a single flow JSON file.
  */
-export function loadFlowFile(filePath: string): {
-	flow: FlowConfig | null;
-	error: string | null;
-} {
+type LoadedFlow =
+	| { flow: FlowConfig; error: null }
+	| { flow: null; error: string };
+
+export function loadFlowFile(filePath: string): LoadedFlow {
 	const name = basename(filePath);
 
 	let raw: string;
@@ -61,6 +60,10 @@ export function loadFlowFile(filePath: string): {
 		return { flow: null, error: `Failed to read flow file: ${name}` };
 	}
 
+	return parseFlow(raw, name);
+}
+
+export function parseFlow(raw: string, name: string): LoadedFlow {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
@@ -90,7 +93,8 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 	errors: string[];
 	sources: Map<string, FlowSource>;
 } {
-	const flows: Record<string, FlowConfig> = {};
+	const flows: Record<string, FlowConfig> = Object.create(null);
+	const seen = new Set<string>();
 	const errors: string[] = [];
 	const sources = new Map<string, FlowSource>();
 
@@ -114,9 +118,8 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 			}
 
 			// Higher-precedence directory wins
-			if (Object.hasOwn(flows, flowName)) {
-				continue;
-			}
+			if (seen.has(flowName)) continue;
+			seen.add(flowName);
 
 			const filePath = join(dir.path, file);
 			const { flow, error } = loadFlowFile(filePath);
@@ -129,7 +132,6 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 			if (flow) {
 				flows[flowName] = flow;
 				sources.set(flowName, {
-					type: "file",
 					path: filePath,
 					directory: dir.type,
 				});
@@ -140,34 +142,27 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 	return { flows, errors, sources };
 }
 
-/**
- * Merge inline flows (from config) with file-based flows.
- * Inline flows take precedence.
- */
-export function mergeFlows(
-	inlineFlows: Record<string, FlowConfig> | undefined,
-	fileFlows: Record<string, FlowConfig>,
-	fileSources: Map<string, FlowSource>,
-): { merged: Record<string, FlowConfig>; sources: Map<string, FlowSource> } {
-	const merged: Record<string, FlowConfig> = {};
-	const sources = new Map<string, FlowSource>();
+export function isFlowPath(name: string): boolean {
+	return isAbsolute(name) || name.includes("/") || name.includes("\\");
+}
 
-	// File flows first (lower precedence)
-	for (const [name, flow] of Object.entries(fileFlows)) {
-		merged[name] = flow;
-		const source = fileSources.get(name);
-		if (source) {
-			sources.set(name, source);
+export function resolveFlow(
+	name: string,
+	projectDir?: string,
+	cwd = process.cwd(),
+): LoadedFlow {
+	if (isFlowPath(name)) return loadFlowFile(resolve(cwd, name));
+	if (isValidFlowName(name)) {
+		for (const { path } of discoverFlowDirectories(projectDir)) {
+			const file = join(path, `${name}.json`);
+			if (existsSync(file)) return loadFlowFile(file);
 		}
 	}
-
-	// Inline flows override
-	if (inlineFlows) {
-		for (const [name, flow] of Object.entries(inlineFlows)) {
-			merged[name] = flow;
-			sources.set(name, { type: "inline" });
-		}
-	}
-
-	return { merged, sources };
+	return {
+		flow: null,
+		error:
+			"Unknown flow: '" +
+			name +
+			"'. Run 'boathook flow list' to see available flows.",
+	};
 }

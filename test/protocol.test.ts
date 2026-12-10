@@ -41,9 +41,6 @@ describe("parseRequest", () => {
 		expect(parseRequest(JSON.stringify(request))).toEqual(
 			req(shutdownCommand, []),
 		);
-		expect(() => parseRequest(JSON.stringify({ batch: [request] }))).toThrow(
-			"Shutdown must be requested outside a batch.",
-		);
 	});
 
 	test("parses snapshot command with flags", () => {
@@ -105,43 +102,18 @@ describe("parseRequest", () => {
 		expect(result).toEqual(req("status", []));
 	});
 
-	test("parses a batch request with top-level defaults", () => {
-		const result = parseRequest(
-			'{"batch":[{"cmd":"title","args":[]},{"cmd":"url","args":[]}],"session":"worker-1","continueOnError":true}',
+	test("parses one flow request with its caller directory", () => {
+		expect(
+			parseRequest(
+				'{"cmd":"flow","args":["./check.json"],"cwd":"/tmp/project","timeout":400,"json":true}',
+			),
+		).toEqual(
+			req("flow", ["./check.json"], {
+				cwd: "/tmp/project",
+				timeout: 400,
+				json: true,
+			}),
 		);
-		expect(result).toEqual({
-			batch: [
-				{
-					cmd: "title",
-					args: [],
-					timeout: undefined,
-					session: undefined,
-					json: undefined,
-				},
-				{
-					cmd: "url",
-					args: [],
-					timeout: undefined,
-					session: undefined,
-					json: undefined,
-				},
-			],
-			continueOnError: true,
-			timeout: undefined,
-			session: "worker-1",
-			json: false,
-			token: undefined,
-		});
-	});
-
-	test("batch entries keep an explicit json flag and inherit the batch-level flag otherwise", () => {
-		const result = parseRequest(
-			'{"batch":[{"cmd":"title","args":[],"json":true},{"cmd":"url","args":[]}],"json":true}',
-		);
-		if (!("batch" in result)) throw new Error("expected batch request");
-		expect(result.batch[0]?.json).toBe(true);
-		expect(result.batch[1]?.json).toBeUndefined();
-		expect(result.json).toBe(true);
 	});
 
 	test("throws on malformed JSON", () => {

@@ -1,5 +1,5 @@
 import { connect } from "node:net";
-import type { ProtocolResponse } from "./protocol.ts";
+import type { Response } from "./protocol.ts";
 
 export const probeTimeoutMs = 2_000;
 
@@ -30,7 +30,7 @@ export function sendPayload(
 	socketPath: string,
 	payload: Record<string, unknown>,
 	waitMs?: number,
-): Promise<ProtocolResponse> {
+): Promise<Response> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		const settle = (fn: () => void) => {

@@ -42,26 +42,40 @@ async function withSession(
 	}
 }
 
-test("a script with an invalid JSON result only fails its own batch item", async () => {
+test("a script with an invalid JSON result only fails its own flow step", async () => {
 	await withSession(async (socketPath, dir) => {
 		const file = join(dir, "invalid.ts");
 		await Bun.write(file, "export default () => 42n;\n");
-		const batch = [
-			{ cmd: "title", args: [] },
-			{ cmd: "run", args: [file, ""] },
-			{ cmd: "page-eval", args: ["({ count: 42n })"] },
-			{ cmd: "title", args: [] },
-		];
+		const flow = join(dir, "check.json");
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [
+					{ cmd: "title" },
+					{ cmd: "run", args: [file] },
+					{ cmd: "page-eval", args: ["({ count: 42n })"] },
+					{ cmd: "title" },
+				],
+			}),
+		);
 		expect(
-			await sendSocketRequest(socketPath, { batch, continueOnError: true }),
+			await sendSocketRequest(socketPath, {
+				cmd: "flow",
+				args: [flow, "--continue-on-error"],
+				json: true,
+			}),
 		).toMatchObject({
-			ok: true,
-			batch: [
-				{ cmd: "title", ok: true, data: "Fixture" },
-				{ cmd: "run", ok: false, code: "INVALID_COMMAND_RESULT" },
-				{ cmd: "page-eval", ok: false, code: "INVALID_COMMAND_RESULT" },
-				{ cmd: "title", ok: true, data: "Fixture" },
-			],
+			ok: false,
+			report: {
+				data: {
+					steps: [
+						{ response: { ok: true, data: "Fixture" } },
+						{ response: { ok: false, code: "INVALID_COMMAND_RESULT" } },
+						{ response: { ok: false, code: "INVALID_COMMAND_RESULT" } },
+						{ response: { ok: true, data: "Fixture" } },
+					],
+				},
+			},
 		});
 	});
 });

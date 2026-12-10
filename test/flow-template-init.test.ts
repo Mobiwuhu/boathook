@@ -42,6 +42,27 @@ function createProject(): {
 	};
 }
 
+function initFlow(
+	config: CommandConfig,
+	template?: string,
+	name?: string,
+	force?: boolean,
+) {
+	return handleFlow(
+		{ target: "init", template, name },
+		{ force },
+		{
+			page: async () => {
+				throw new Error("Template generation never opens a page.");
+			},
+			execute: async () => {
+				throw new Error("Template generation never runs steps.");
+			},
+		},
+		{ projectDir: config.projectDir },
+	);
+}
+
 afterEach(() => {
 	for (const root of testRoots) {
 		rmSync(root, { recursive: true, force: true });
@@ -53,7 +74,7 @@ describe("handleFlow - flow init", () => {
 	test("shows usage and available templates when the template is missing", async () => {
 		const { config } = createProject();
 
-		const result = await handleFlow(config, null as any, ["init"]);
+		const result = await initFlow(config);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -68,11 +89,7 @@ describe("handleFlow - flow init", () => {
 	test("scaffolds a smoke template into flows/ beside the config", async () => {
 		const { root, config } = createProject();
 
-		const result = await handleFlow(config, null as any, [
-			"init",
-			"smoke",
-			"checkout-smoke",
-		]);
+		const result = await initFlow(config, "smoke", "checkout-smoke");
 
 		const flowPath = join(root, "flows", "checkout-smoke.json");
 		expect(result.ok).toBe(true);
@@ -92,11 +109,15 @@ describe("handleFlow - flow init", () => {
 		mkdirSync(flowsDir, { recursive: true });
 		writeFileSync(
 			join(flowsDir, "smoke.json"),
-			JSON.stringify({ steps: [{ goto: "https://old.example.com" }] }, null, 2),
+			JSON.stringify(
+				{ steps: [{ cmd: "goto", args: ["https://old.example.com"] }] },
+				null,
+				2,
+			),
 			"utf-8",
 		);
 
-		const result = await handleFlow(config, null as any, ["init", "smoke"]);
+		const result = await initFlow(config, "smoke");
 
 		expect(result).toEqual({
 			ok: false,
@@ -112,16 +133,15 @@ describe("handleFlow - flow init", () => {
 		const flowPath = join(flowsDir, "smoke.json");
 		writeFileSync(
 			flowPath,
-			JSON.stringify({ steps: [{ goto: "https://old.example.com" }] }, null, 2),
+			JSON.stringify(
+				{ steps: [{ cmd: "goto", args: ["https://old.example.com"] }] },
+				null,
+				2,
+			),
 			"utf-8",
 		);
 
-		const result = await handleFlow(config, null as any, [
-			"init",
-			"smoke",
-			"smoke",
-			"--force",
-		]);
+		const result = await initFlow(config, "smoke", "smoke", true);
 
 		expect(result.ok).toBe(true);
 		expect(readFileSync(flowPath, "utf-8")).toContain('"expected_text"');
@@ -130,10 +150,7 @@ describe("handleFlow - flow init", () => {
 	test("returns a helpful error for an unknown template", async () => {
 		const { config } = createProject();
 
-		const result = await handleFlow(config, null as any, [
-			"init",
-			"unknown-template",
-		]);
+		const result = await initFlow(config, "unknown-template");
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -148,11 +165,7 @@ describe("handleFlow - flow init", () => {
 	test("rejects reserved flow names that would shadow subcommands", async () => {
 		const { config } = createProject();
 
-		const result = await handleFlow(config, null as any, [
-			"init",
-			"smoke",
-			"list",
-		]);
+		const result = await initFlow(config, "smoke", "list");
 
 		expect(result).toEqual({
 			ok: false,

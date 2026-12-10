@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import {
 	assertSuccess,
-	createBatchFile,
+	createFlowFile,
 	createTempDir,
 	fixtureUrl,
 	removeDir,
@@ -23,7 +23,7 @@ const scenarioUrl = fixtureUrl("register.html");
 
 async function runBoathookScenario(): Promise<number[]> {
 	const screenshotPath = join(outDir, "boathook-competitive.png");
-	const batchFile = createBatchFile(outDir, "competitive-boathook.json", [
+	const flowFile = createFlowFile(outDir, "competitive-boathook.json", [
 		{ cmd: "goto", args: [scenarioUrl] },
 		{ cmd: "text", args: [] },
 		{ cmd: "screenshot", args: [screenshotPath] },
@@ -32,7 +32,7 @@ async function runBoathookScenario(): Promise<number[]> {
 	return withBenchmarkSession(scenarioUrl, async ({ run }) => {
 		const durations: number[] = [];
 		for (let i = 0; i < iterations; i++) {
-			const result = await run(["--json", "batch", batchFile]);
+			const result = await run(["--json", "flow", flowFile]);
 			assertSuccess(result, `boathook scenario ${i + 1}`);
 			durations.push(result.durationMs);
 		}

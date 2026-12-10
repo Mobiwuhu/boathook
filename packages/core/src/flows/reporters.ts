@@ -194,6 +194,7 @@ export function formatFlowJson(
 			description: r.description,
 			passed: r.passed,
 			...(r.error ? { error: r.error } : {}),
+			...(r.response && { response: r.response }),
 			...(r.screenshotPath ? { screenshot: r.screenshotPath } : {}),
 		})),
 		timestamp: new Date().toISOString(),

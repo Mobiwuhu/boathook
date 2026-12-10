@@ -369,3 +369,29 @@ describe("handleWait", () => {
 		}
 	});
 });
+
+test("matches an existing URL against a safe regular expression", async () => {
+	const page = { url: () => "https://example.test/dashboard/42" } as Page;
+	const result = await handleWait(
+		page,
+		["url-pattern", "/dashboard/\\d+$"],
+		100,
+	);
+	expect(result).toMatchObject({
+		ok: true,
+		data: expect.stringContaining("URL matches"),
+	});
+});
+
+test("aborts a polling wait when execution is cancelled", async () => {
+	const page = { url: () => "https://example.test/" } as Page;
+	const controller = new AbortController();
+	const result = handleWait(
+		page,
+		["url", "/missing"],
+		30_000,
+		controller.signal,
+	);
+	controller.abort();
+	expect(await result).toMatchObject({ ok: false });
+});

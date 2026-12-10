@@ -6,12 +6,6 @@ import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import { requireLoginCheckFile } from "../config/session.ts";
-import {
-	discoverFlowDirectories,
-	type FlowSource,
-	loadFlowsFromDirectories,
-	mergeFlows,
-} from "../flows/loader.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
@@ -72,22 +66,6 @@ export async function runSessionDaemon(): Promise<void> {
 	const logger = createLogger();
 	const { projectDir, commands, proxy } = record.config;
 	const config: CommandConfig = { ...commands, projectDir };
-	const flowSources = new Map<string, FlowSource>();
-	const flowLoadErrors: string[] = [];
-	function reloadFlows() {
-		const files = loadFlowsFromDirectories(discoverFlowDirectories(projectDir));
-		const { merged, sources } = mergeFlows(
-			commands.flows,
-			files.flows,
-			files.sources,
-		);
-		config.flows = merged;
-		flowSources.clear();
-		for (const [name, source] of sources) flowSources.set(name, source);
-		flowLoadErrors.splice(0, flowLoadErrors.length, ...files.errors);
-		for (const error of files.errors) logger.warn("Flow warning", { error });
-	}
-	reloadFlows();
 	const proxyConfig = proxy?.enabled ? proxy : undefined;
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);
@@ -169,9 +147,6 @@ export async function runSessionDaemon(): Promise<void> {
 				stealthOpts: stealth,
 				token: generateToken(paths.tokenPath),
 				proxyConfig,
-				flowSources,
-				flowLoadErrors,
-				reloadFlows,
 			},
 			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
 			release,

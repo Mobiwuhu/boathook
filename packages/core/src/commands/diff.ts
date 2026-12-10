@@ -7,6 +7,7 @@ import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { ConsoleEntry } from "../browser/cdp-console.ts";
 import type { NetworkEntry } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
+import { resolveFlow } from "../flows/loader.ts";
 import { interpolateVars, parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 
@@ -14,6 +15,7 @@ export type DiffDeps = {
 	consoleBuffer: RingBuffer<ConsoleEntry>;
 	networkBuffer: RingBuffer<NetworkEntry>;
 	scratchPage?: Page;
+	cwd?: string;
 };
 
 type PageDiffResult = {
@@ -81,20 +83,11 @@ export async function handleDiff(
 	// If flow specified, validate it exists
 	let flowPages: string[] = [];
 	if (flowName) {
-		const flow = config?.flows?.[flowName];
-		if (!flow) {
-			const available = config?.flows
-				? Object.keys(config.flows).join(", ")
-				: "none";
-			return {
-				ok: false,
-				error: `Unknown flow: '${flowName}'. Available: ${available}.`,
-			};
-		}
-		// Extract goto URLs from flow steps
+		const { flow, error } = resolveFlow(flowName, config?.projectDir, deps.cwd);
+		if (!flow) return { ok: false, error };
 		for (const step of flow.steps) {
-			if ("goto" in step) {
-				flowPages.push(step.goto);
+			if ("cmd" in step && step.cmd === "goto" && step.args?.[0]) {
+				flowPages.push(interpolateVars(step.args[0], vars));
 			}
 		}
 	}

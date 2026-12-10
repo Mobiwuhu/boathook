@@ -20,6 +20,7 @@ export class CommandScheduler {
 	private active?: {
 		command: string;
 		startedAt: number;
+		cancellation: AbortController;
 		settled: Promise<void>;
 	};
 	private runningRequest?: Promise<void>;
@@ -34,6 +35,10 @@ export class CommandScheduler {
 		if (!this.active) return undefined;
 		const { command, startedAt } = this.active;
 		return { command, elapsedMs: Math.floor(performance.now() - startedAt) };
+	}
+
+	cancelActive(): void {
+		this.active?.cancellation.abort();
 	}
 
 	async waitForActiveRequest(timeout: number): Promise<boolean> {
@@ -93,6 +98,7 @@ export class CommandScheduler {
 			this.active = {
 				command,
 				startedAt: performance.now(),
+				cancellation,
 				settled: operation.then(release, release),
 			};
 			return operation;

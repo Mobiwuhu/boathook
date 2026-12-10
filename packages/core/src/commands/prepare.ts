@@ -1,12 +1,12 @@
 import { resolve } from "node:path";
-import {
-	commandDescriptions,
-	scriptArguments,
-	scriptOptions,
-} from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Errors, Parser, type z } from "incur";
-import { longFlag } from "./options.ts";
+import { commandDescriptions } from "./catalog.ts";
+import { scriptArguments, scriptOptions } from "./run.ts";
+
+function longFlag(name: string): string {
+	return `--${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+}
 
 const commandSchemas = new Map(
 	commandDescriptions.map(({ name, schema }) => [name, schema]),
@@ -117,9 +117,10 @@ export function resolveCallerPaths(
 }
 
 async function readInput(
-	input?: string,
-	inputJson?: string,
-	cwd = process.cwd(),
+	input: string | undefined,
+	inputJson: string | undefined,
+	cwd: string,
+	readStdin: (() => Promise<string>) | undefined,
 ): Promise<string> {
 	if (input !== undefined && inputJson !== undefined) {
 		throw new CommandError(
@@ -129,10 +130,16 @@ async function readInput(
 	}
 	let value = inputJson;
 	if (input !== undefined) {
-		value =
-			input === "-"
-				? await Bun.stdin.text()
-				: await Bun.file(resolve(cwd, input)).text();
+		if (input === "-") {
+			if (!readStdin)
+				throw new CommandError(
+					"INVALID_INPUT",
+					"Flow steps require a file path or --input-json.",
+				);
+			value = await readStdin();
+		} else {
+			value = await Bun.file(resolve(cwd, input)).text();
+		}
 	}
 	if (value === undefined) return "";
 	try {
@@ -146,7 +153,8 @@ async function readInput(
 export async function prepareCommandArgs(
 	command: string,
 	argv: string[],
-	cwd = process.cwd(),
+	cwd: string,
+	readStdin?: () => Promise<string>,
 ): Promise<string[]> {
 	if (command !== "run") {
 		const schema = commandSchemas.get(command);
@@ -169,7 +177,12 @@ export async function prepareCommandArgs(
 		);
 		return [
 			resolve(cwd, parsed.args.file),
-			await readInput(parsed.options.input, parsed.options.inputJson, cwd),
+			await readInput(
+				parsed.options.input,
+				parsed.options.inputJson,
+				cwd,
+				readStdin,
+			),
 			...(separator < 0 ? [] : argv.slice(separator + 1)),
 		];
 	} catch (error) {

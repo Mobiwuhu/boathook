@@ -2,12 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
-import type { FlowSource } from "../flows/loader.ts";
 import {
-	type BatchRequest,
 	instanceCommand,
-	isBatchRequest,
-	type ProtocolResponse,
 	type Request,
 	type Response,
 	serialiseResponse,
@@ -35,11 +31,6 @@ export type ServerDeps = {
 	token?: string;
 	/** Resolved proxy config for propagation to isolated contexts. */
 	proxyConfig?: BrowserContextOptions["proxy"];
-	/** Provenance map for flows (inline vs file-based). */
-	flowSources?: Map<string, FlowSource>;
-	/** Validation errors encountered when loading flow files. */
-	flowLoadErrors?: string[];
-	reloadFlows?: () => void;
 };
 
 /**
@@ -157,6 +148,7 @@ export async function startServer(
 
 	async function closeServer(waitForActive: boolean): Promise<boolean> {
 		acceptingCommands = false;
+		scheduler.cancelActive();
 		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
@@ -202,7 +194,7 @@ export async function startServer(
 	}
 
 	async function handleConnection(
-		parsedRequest: Request | BatchRequest,
+		parsedRequest: Request,
 	): Promise<ConnectionResult> {
 		idleTimer?.reset();
 		runMemoryPressureMitigation(false);
@@ -211,15 +203,13 @@ export async function startServer(
 			const traceId = randomUUID();
 			const startedAt = Date.now();
 			const startCpu = process.cpuUsage();
-			const requestLabel = isBatchRequest(parsedRequest)
-				? "batch"
-				: parsedRequest.cmd;
+			const requestLabel = parsedRequest.cmd;
 			logger.debug("Command received", {
 				traceId,
 				cmd: requestLabel,
 			});
 
-			const logCommandCompletion = (response: ProtocolResponse) => {
+			const logCommandCompletion = (response: Response) => {
 				const durationMs = Date.now() - startedAt;
 				if (durationMs >= slowCommandMs) {
 					const cpuDelta = process.cpuUsage(startCpu);
@@ -242,8 +232,7 @@ export async function startServer(
 				});
 			};
 
-			const stopping =
-				!isBatchRequest(parsedRequest) && parsedRequest.cmd === shutdownCommand;
+			const stopping = parsedRequest.cmd === shutdownCommand;
 			const response = await dispatchRequest(parsedRequest, (request) => {
 				if (!canAcceptCommands()) return Promise.resolve(notStarted());
 				if (stopping) return checkpointBeforeStop();
@@ -274,7 +263,7 @@ export async function startServer(
 				token,
 			);
 			// A busy command queue must not hide the identity of a live instance.
-			if (!isBatchRequest(request) && request.cmd === instanceCommand) {
+			if (request.cmd === instanceCommand) {
 				connection.end(
 					serialiseResponse(
 						jsonResponse({

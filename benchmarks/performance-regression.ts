@@ -1,6 +1,6 @@
 import {
 	assertSuccess,
-	createBatchFile,
+	createFlowFile,
 	fixtureUrl,
 	resolveOutputDir,
 	withBenchmarkSession,
@@ -17,7 +17,7 @@ const registerUrl = fixtureUrl("register.html");
 const welcomeUrl = fixtureUrl("welcome.html");
 const testPageUrl = fixtureUrl("test-page.html");
 
-const batchFile = createBatchFile(outDir, "warm-batch.json", [
+const flowFile = createFlowFile(outDir, "warm-flow.json", [
 	{ cmd: "goto", args: [registerUrl] },
 	{ cmd: "snapshot", args: [] },
 	{ cmd: "text", args: [] },
@@ -47,8 +47,8 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	const snapshotCached = await run(["--json", "snapshot"]);
 	assertSuccess(snapshotCached, "cached snapshot");
 
-	const batchRun = await run(["--json", "batch", batchFile]);
-	assertSuccess(batchRun, "batch warm path");
+	const flowRun = await run(["--json", "flow", flowFile]);
+	assertSuccess(flowRun, "flow warm path");
 
 	const report = {
 		timestamp: new Date().toISOString(),
@@ -59,7 +59,7 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 			first: snapshotFirst.durationMs,
 			cached: snapshotCached.durationMs,
 		},
-		batchMs: batchRun.durationMs,
+		flowMs: flowRun.durationMs,
 		benchmark,
 	};
 

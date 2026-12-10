@@ -48,7 +48,7 @@ describe("session configuration", () => {
 					successCondition: { urlPattern: "^https://example.test/dashboard$" },
 				},
 			},
-			flows: { smoke: { steps: [{ goto: "https://example.test" }] } },
+
 			permissions: {
 				reports: {
 					page: "https://example.test/reports",

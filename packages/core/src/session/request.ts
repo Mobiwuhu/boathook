@@ -69,19 +69,12 @@ export async function sessionRequest(
 	name: string,
 	payload: Record<string, unknown> & {
 		timeout?: number;
-		batch?: ReadonlyArray<{ timeout?: number }>;
 	},
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
 	const budget = resolveTimeout(payload.timeout, config.commands.timeout);
-	const execution = payload.batch
-		? payload.batch.reduce(
-				(total, item) => total + resolveTimeout(item.timeout, budget),
-				0,
-			)
-		: budget;
-	const waitMs = Math.min(budget + execution + 1_000, MAX_TIMEOUT_MS);
+	const waitMs = Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);
 		throw new CommandError(
@@ -131,6 +124,5 @@ export async function sessionCommand(
 			result.error,
 			result.exitCode ?? 1,
 		);
-	if (!("data" in result)) throw new Error("会话返回了批处理结果。");
 	return result;
 }

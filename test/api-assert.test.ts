@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { prepareCommandArgs } from "../apps/cli/src/cli/prepare.ts";
 import { handleApiAssert } from "../packages/core/src/commands/api-assert.ts";
-import { dispatchRequest } from "../packages/core/src/daemon/dispatch.ts";
+import { prepareCommandArgs } from "../packages/core/src/commands/prepare.ts";
+import { runFlow } from "../packages/core/src/flows/runner.ts";
 
 const page = {
 	waitForResponse: async () => ({
@@ -31,20 +31,23 @@ test("text and JSON preserve failed API assertions", async () => {
 		]);
 });
 
-test("a failed API assertion stops a JSON batch", async () => {
-	const response = await dispatchRequest(
+test("a failed API assertion stops a JSON flow", async () => {
+	const response = await runFlow(
 		{
-			json: true,
-			batch: [
+			steps: [
 				{ cmd: "api-assert", args: wrongStatus },
 				{ cmd: "api-assert", args: ["/api/example", "--status", "200"] },
 			],
 		},
-		(request) => handleApiAssert(page, request.args, request),
+		{},
+		{
+			page: async () => page,
+			execute: (step) => handleApiAssert(page, step.args ?? [], { json: true }),
+		},
 	);
 	expect(response).toMatchObject({
-		stoppedEarly: true,
-		batch: [{ cmd: "api-assert", ok: false }],
+		completed: false,
+		results: [{ description: "api-assert", passed: false }],
 	});
 });
 

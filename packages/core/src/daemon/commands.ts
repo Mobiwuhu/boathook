@@ -1,3 +1,4 @@
+import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { withRefState } from "../browser/refs.ts";
@@ -6,14 +7,21 @@ import { builtinCommand } from "../commands/catalog.ts";
 import type { SessionCommandServices } from "../commands/definitions/definition.ts";
 import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
 import { createInterceptState } from "../commands/intercept.ts";
+import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import { handleWipe } from "../commands/wipe.ts";
-import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
+import type { FlowCommand } from "../config/schema.ts";
+import type { FlowRuntime } from "../flows/runner.ts";
 import type { Request } from "../ipc/protocol.ts";
 import type { Response } from "../ipc/result.ts";
+import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { resolveTimeout } from "../runtime/timeout.ts";
+import {
+	CommandTimeout,
+	resolveTimeout,
+	withTimeout,
+} from "../runtime/timeout.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 
 function attachPageDiagnostics(page: Page, tabState: TabState): void {
@@ -45,14 +53,7 @@ export function createSessionCommands(
 	options: ServerOptions | undefined,
 	scheduleSessionStatePersist: () => void,
 ) {
-	const {
-		context,
-		config,
-		stealthOpts,
-		proxyConfig,
-		flowSources,
-		flowLoadErrors,
-	} = deps;
+	const { context, config, stealthOpts, proxyConfig } = deps;
 	const logger = createLogger();
 
 	// Per-context trace state so each BrowserContext has isolated tracing.
@@ -127,12 +128,9 @@ export function createSessionCommands(
 		config,
 		stealthOpts,
 		proxyConfig,
-		flowSources,
-		flowLoadErrors,
-		reloadFlows: deps.reloadFlows,
 		readStatus: options?.readStatus,
 		managedTabs,
-		customReporters: plugins?.customReporters ?? new CustomReporterRegistry(),
+		customReporters: plugins?.customReporters,
 		dialogState,
 		interceptState,
 		videoState,
@@ -141,13 +139,143 @@ export function createSessionCommands(
 		wipeSession: () => handleWipe(context, managedTabs),
 	};
 
+	async function prepareStep(
+		step: FlowCommand,
+		outer: Request,
+	): Promise<Request> {
+		const { cmd, args = [] } = step;
+		const cwd = outer.cwd ?? config?.projectDir ?? process.cwd();
+		const target = {
+			cwd,
+			session: outer.session,
+			tab: step.tab ?? outer.tab,
+			snapshotId: step.snapshotId ?? outer.snapshotId,
+			timeout: step.timeout ?? outer.timeout,
+			json: step.json ?? outer.json,
+		};
+		if (cmd === "plugin") {
+			const [id, ...words] = args;
+			const plugin = id && plugins?.manifest(id);
+			if (!plugin)
+				throw new CommandError(
+					"PLUGIN_NOT_ENABLED",
+					`此会话未启用插件 ${id ?? ""}。`,
+					2,
+				);
+			const invocation = preparePluginInvocation(plugin, words, cwd);
+			return { ...target, cmd: invocation.cmd, args: invocation.args };
+		}
+		if (!builtinCommand(cmd) || cmd === "flow" || cmd === "test-matrix")
+			throw new CommandError(
+				"INVALID_FLOW_COMMAND",
+				`Flow cannot invoke '${cmd}'.`,
+				2,
+			);
+		return { ...target, cmd, args: await prepareCommandArgs(cmd, args, cwd) };
+	}
+
+	function flowRuntime(
+		outer: Request,
+		deadline?: number,
+		signal?: AbortSignal,
+	): FlowRuntime {
+		function checkDeadline() {
+			signal?.throwIfAborted();
+			if (deadline !== undefined && performance.now() >= deadline)
+				throw new CommandError(
+					"COMMAND_NOT_STARTED",
+					"流程已超时，该步骤尚未开始。",
+					3,
+				);
+		}
+		return {
+			signal,
+			page: async () => {
+				checkDeadline();
+				const target = managedTabs.resolve({ tab: outer.tab });
+				if (!target.ok)
+					throw new CommandError(
+						target.code ?? "TAB_GONE",
+						target.error,
+						target.exitCode ?? 2,
+					);
+				const { page } = target.tab;
+				await managedTabs.ready(page);
+				checkDeadline();
+				return page;
+			},
+			async execute(step) {
+				checkDeadline();
+				const request = await prepareStep(step, outer);
+				checkDeadline();
+				if (
+					!step.timeout ||
+					(deadline !== undefined &&
+						deadline - performance.now() <= step.timeout)
+				)
+					return run(request, deadline, signal);
+
+				const timer = new AbortController();
+				const stepSignal = signal
+					? AbortSignal.any([signal, timer.signal])
+					: timer.signal;
+				let running: Promise<Response> | undefined;
+				try {
+					return await withTimeout((stepDeadline) => {
+						running = run(request, stepDeadline, stepSignal);
+						return running;
+					}, step.timeout);
+				} catch (error) {
+					if (!(error instanceof CommandTimeout)) throw error;
+					timer.abort(error);
+					await running?.catch(() => {});
+					return {
+						ok: false,
+						code: "COMMAND_OUTCOME_UNKNOWN",
+						error:
+							"命令执行超过 " +
+							step.timeout +
+							" 毫秒。请先检查会话状态再决定是否重试。",
+						exitCode: 3,
+					};
+				}
+			},
+		};
+	}
+
 	async function run(
 		request: Request,
 		executionDeadline?: number,
 		signal?: AbortSignal,
 	): Promise<Response> {
+		signal?.throwIfAborted();
 		const definition = builtinCommand(request.cmd);
-		const invocation = { ...services, request, executionDeadline, signal };
+		const invocation = {
+			...services,
+			request,
+			executionDeadline,
+			signal,
+			flowRuntime: flowRuntime(request, executionDeadline, signal),
+			async isolatedFlowRuntime(roleContext: BrowserContext, rolePage: Page) {
+				const isolated = createSessionCommands(
+					{
+						page: rolePage,
+						context: roleContext,
+						config,
+						stealthOpts,
+						proxyConfig,
+					},
+					undefined,
+					() => {},
+				);
+				await isolated.restore();
+				return isolated.flowRuntime(
+					{ ...request, tab: undefined, snapshotId: undefined },
+					executionDeadline,
+					signal,
+				);
+			},
+		};
 		if (definition?.scope === "session") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			return prepared.ok ? prepared.run(invocation) : prepared;
@@ -158,8 +286,6 @@ export function createSessionCommands(
 		const pluginCommand = plugins?.command(request.cmd);
 		if (pluginCommand?.scope === "session")
 			return pluginCommand.run(invocation);
-		const withoutPage = definition?.withoutPage?.(invocation);
-		if (withoutPage) return withoutPage;
 		const target = managedTabs.resolve(request);
 		if (!target.ok) return target;
 		const activeTabState = target.tab;
@@ -188,6 +314,7 @@ export function createSessionCommands(
 	}
 
 	return {
+		flowRuntime,
 		run,
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
 		snapshot: () => managedTabs.snapshot(),

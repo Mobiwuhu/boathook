@@ -1,4 +1,5 @@
-import { BUILTIN_COMMANDS, type Command } from "../commands/catalog.ts";
+import { isAbsolute } from "node:path";
+import { BUILTIN_COMMANDS } from "../commands/catalog.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
@@ -8,8 +9,9 @@ export const shutdownCommand = "boathook:shutdown";
 export const instanceCommand = "boathook:instance";
 
 export type Request = {
-	cmd: Command | typeof shutdownCommand | typeof instanceCommand;
+	cmd: string;
 	args: string[];
+	cwd?: string;
 	tab?: string;
 	snapshotId?: string;
 	timeout?: number;
@@ -22,40 +24,8 @@ export type Request = {
 	queueTimeout?: number;
 };
 
-export type BatchCommandRequest = {
-	cmd: Command;
-	args: string[];
-	tab?: string;
-	snapshotId?: string;
-	timeout?: number;
-	session?: string;
-	json?: boolean;
-};
-
-export type BatchRequest = {
-	batch: BatchCommandRequest[];
-	tab?: string;
-	snapshotId?: string;
-	continueOnError?: boolean;
-	timeout?: number;
-	session?: string;
-	json?: boolean;
-	token?: string;
-	queueTimeout?: number;
-};
-
 export type { CommandFailure } from "@boathook/plugin-sdk";
 export type { CommandSuccess, Response } from "./result.ts";
-
-export type BatchItemResponse = Response & { cmd: string };
-
-export type BatchResponse = {
-	ok: true;
-	batch: BatchItemResponse[];
-	stoppedEarly?: boolean;
-};
-
-export type ProtocolResponse = Response | BatchResponse;
 
 function parseCommonFields(obj: Record<string, unknown>): {
 	timeout: number | undefined;
@@ -104,7 +74,7 @@ function parseCommandRequest(
 	if (!obj.args.every((arg) => typeof arg === "string"))
 		throw new Error("Command args must be strings");
 
-	const cmd = obj.cmd as string;
+	const cmd = obj.cmd;
 	if (
 		cmd !== shutdownCommand &&
 		cmd !== instanceCommand &&
@@ -117,8 +87,9 @@ function parseCommandRequest(
 	const common = parseCommonFields(obj);
 
 	return {
-		cmd: cmd as Request["cmd"],
+		cmd,
 		args: obj.args as string[],
+		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
 		timeout: common.timeout,
@@ -132,7 +103,7 @@ function parseCommandRequest(
 export function parseRequest(
 	raw: string,
 	extraCommands?: ReadonlySet<string>,
-): Request | BatchRequest {
+): Request {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
@@ -144,66 +115,9 @@ export function parseRequest(
 		throw new Error("Missing cmd field");
 	}
 
-	const obj = parsed as Record<string, unknown>;
-
-	if (Array.isArray(obj.batch)) {
-		const common = parseCommonFields(obj);
-		const batch = obj.batch.map((entry) => {
-			if (typeof entry !== "object" || entry === null) {
-				throw new Error("Invalid batch entry");
-			}
-			const parsedEntry = parseCommandRequest(
-				entry as Record<string, unknown>,
-				extraCommands,
-			);
-			if (parsedEntry.cmd === shutdownCommand)
-				throw new Error("Shutdown must be requested outside a batch.");
-			if (parsedEntry.cmd === instanceCommand)
-				throw new Error("Instance probes must be requested outside a batch.");
-			return {
-				cmd: parsedEntry.cmd,
-				args: parsedEntry.args,
-				...(parsedEntry.tab && { tab: parsedEntry.tab }),
-				...(parsedEntry.snapshotId && { snapshotId: parsedEntry.snapshotId }),
-				timeout: parsedEntry.timeout,
-				session: parsedEntry.session,
-				// Preserve absence so the batch-level json flag can apply as
-				// a fallback when the entry doesn't specify one
-				json:
-					(entry as Record<string, unknown>).json === undefined
-						? undefined
-						: parsedEntry.json,
-			};
-		});
-
-		return {
-			batch,
-			...(typeof obj.tab === "string" && { tab: obj.tab }),
-			...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
-			continueOnError: obj.continueOnError === true,
-			timeout: common.timeout,
-			session: common.session,
-			json: common.json,
-			token: common.token,
-			...queueTimeoutField(obj),
-		};
-	}
-
-	return parseCommandRequest(obj, extraCommands);
+	return parseCommandRequest(parsed as Record<string, unknown>, extraCommands);
 }
 
-export function isBatchRequest(
-	request: Request | BatchRequest,
-): request is BatchRequest {
-	return "batch" in request;
-}
-
-export function isBatchResponse(
-	response: ProtocolResponse,
-): response is BatchResponse {
-	return "batch" in response;
-}
-
-export function serialiseResponse(response: ProtocolResponse): string {
+export function serialiseResponse(response: Response): string {
 	return `${JSON.stringify(response)}\n`;
 }

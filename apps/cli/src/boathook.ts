@@ -1,18 +1,22 @@
 import {
 	BUILTIN_COMMANDS,
-	isBatchResponse,
+	commandText,
+	prepareCommandArgs,
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { readBatchPayload, writeBatch } from "./cli/batch.ts";
 import { completeFromShell, generateCompletions } from "./cli/completions.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
-import { writeCommandResult, writeError, writeResult } from "./cli/output.ts";
+import {
+	commandData,
+	writeCommandResult,
+	writeError,
+	writeResult,
+} from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
-import { prepareCommandArgs } from "./cli/prepare.ts";
 import { createProgram } from "./cli/program.ts";
 import { formatVersion } from "./cli/version.ts";
 
@@ -35,8 +39,7 @@ async function run(argv: string[]): Promise<void> {
 		command = cmd;
 		json = parsed.json;
 		session = selected;
-		const daemonCommand =
-			cmd === "batch" || (BUILTIN_COMMANDS.has(cmd) && cmd !== "status");
+		const daemonCommand = BUILTIN_COMMANDS.has(cmd) && cmd !== "status";
 		const discovery = cmd === "--llms" || cmd === "--llms-full";
 		const help =
 			cmd !== "plugin" &&
@@ -160,32 +163,38 @@ async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		session = selectSession(undefined, session);
-		const payload =
-			cmd === "batch"
-				? await readBatchPayload(args)
-				: {
-						cmd,
-						args: await prepareCommandArgs(
-							cmd,
-							separator === -1 ? args : [...args, "--", ...rawArgs],
-							process.cwd(),
-						),
-					};
+		const cwd = process.cwd();
 		const response = await sessionRequest(session, {
-			...payload,
+			cmd,
+			args: await prepareCommandArgs(
+				cmd,
+				separator === -1 ? args : [...args, "--", ...rawArgs],
+				cwd,
+				() => Bun.stdin.text(),
+			),
+			cwd,
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),
 			...(timeout !== undefined && { timeout }),
 			json,
 		});
-		if (!response.ok)
-			throw new CommandError(
+		if (!response.ok) {
+			const error = new CommandError(
 				response.code ?? "COMMAND_FAILED",
 				response.error,
 				response.exitCode ?? 1,
 			);
-		if (isBatchResponse(response)) writeBatch(response, json, session);
-		else writeCommandResult(cmd, response, { json, session });
+			if (response.report && !json) {
+				process.exitCode = error.exitCode;
+				process.stdout.write(`${commandText(response.report)}\n`);
+			} else {
+				writeError(cmd, error, json, session, {
+					data: response.report && commandData(response.report),
+				});
+			}
+			return;
+		}
+		writeCommandResult(cmd, response, { json, session });
 	} catch (error) {
 		writeError(
 			command,
