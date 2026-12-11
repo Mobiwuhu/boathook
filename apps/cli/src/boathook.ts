@@ -2,6 +2,7 @@ import {
 	BUILTIN_COMMANDS,
 	prepareCommandArgs,
 	requireTemplateLoginSession,
+	requireWholeSession,
 	sessionRequest,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -29,7 +30,15 @@ async function run(argv: string[]): Promise<void> {
 	let json: boolean | undefined;
 	try {
 		const parsed = parseArgs(prefix);
-		const { cmd, args, session: selected, tab, snapshotId, timeout } = parsed;
+		const {
+			cmd,
+			args,
+			session: selected,
+			space,
+			tab,
+			snapshotId,
+			timeout,
+		} = parsed;
 		command = cmd;
 		json = parsed.json;
 		session = selected;
@@ -62,6 +71,7 @@ async function run(argv: string[]): Promise<void> {
 			command = [cmd, ...args.slice(0, 1)].join(" ");
 			await runPluginCommand({
 				session,
+				space,
 				args: separator === -1 ? args : [...args, "--", ...rawArgs],
 				json,
 				timeout,
@@ -94,6 +104,8 @@ async function run(argv: string[]): Promise<void> {
 							"boathook [global options] <command>",
 							`Global options before the command: ${globalFlags.join(" ")}`,
 							"Use --session NAME for a session or --template NAME for a template login draft.",
+							"Target a Space with --session NAME:SPACE or --session NAME --space SPACE.",
+							"A session name alone selects the default Space. Use --tab ID to select a particular tab.",
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(
@@ -104,6 +116,7 @@ async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		if (!daemonCommand) {
+			requireWholeSession(space);
 			if (
 				["config", "session", "template"].includes(cmd) &&
 				args[0] &&
@@ -167,6 +180,7 @@ async function run(argv: string[]): Promise<void> {
 				() => Bun.stdin.text(),
 			),
 			cwd,
+			...(space !== undefined && { space }),
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),
 			...(timeout !== undefined && { timeout }),

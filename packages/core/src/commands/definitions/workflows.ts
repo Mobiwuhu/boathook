@@ -16,9 +16,10 @@ import { handleWatch } from "../watch.ts";
 import {
 	argvPageCommand,
 	argvSessionCommand,
+	argvSessionPageCommand,
 	callerPath,
-	parsedPageCommand,
 	parsedSessionCommand,
+	parsedSessionPageCommand,
 	positionals,
 } from "./definition.ts";
 
@@ -41,6 +42,9 @@ Built-in templates: smoke, login-smoke.`,
 		subcommands: ["list", "init"],
 		args: flowArguments,
 		options: flowOptions,
+		selectTarget: (tabs, request, space) => ({
+			space: tabs.selectSpace(space, request.tab),
+		}),
 		run: ({ request, config, customReporters, input, flowRuntime }) =>
 			handleFlow(input.args, input.options, flowRuntime, {
 				projectDir: config?.projectDir,
@@ -72,7 +76,7 @@ Flags:
 		run: ({ page, request, config }) =>
 			handleAssert(config, page, request.args),
 	}),
-	healthcheck: parsedPageCommand({
+	healthcheck: parsedSessionPageCommand({
 		description: "Run healthcheck across configured pages",
 		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
 
@@ -104,8 +108,7 @@ Pages are defined in the session configuration.`,
 				{
 					consoleBuffer: activeTabState.consoleBuffer,
 					networkBuffer: activeTabState.networkBuffer,
-					newScratchPage: () =>
-						managedTabs?.newScratchPage() ?? sessionContext.newPage(),
+					newScratchPage: () => managedTabs.newScratchPage(),
 				},
 				sessionContext,
 			),
@@ -131,7 +134,7 @@ Examples:
 
 		run: ({ page, request }) => handleForm(page, request.args),
 	}),
-	"test-matrix": argvPageCommand({
+	"test-matrix": argvSessionCommand({
 		description: "Run same flow across multiple roles in parallel",
 		usage: `boathook --session NAME test-matrix --roles <role1,role2,...> --flow <flow-name> [--env <env>] [--reporter <format>] [--junit-property key=value ...]
 
@@ -209,7 +212,7 @@ Examples:
 
 		run: ({ page, request }) => handleAssertAi(page, request.args),
 	}),
-	diff: argvPageCommand({
+	diff: argvSessionPageCommand({
 		description: "Visual diff between two deployments",
 		usage: `boathook --session NAME diff --baseline <url> --current <url> [--flow <name>] [--threshold <n>]
 
@@ -370,6 +373,7 @@ Examples:
 		run: ({ page, request }) => handleDo(page, request.args),
 	}),
 	vrt: argvPageCommand({
+		exclusive: true,
 		description: "Visual regression testing workflow",
 		usage: `boathook --session NAME vrt <init|baseline|check|update|list>
 
@@ -420,7 +424,7 @@ Watches a flow file for changes and re-runs it automatically.`,
 		timeoutExempt: true,
 		run: ({ page, request }) => handleWatch(page, request.args),
 	}),
-	dev: argvPageCommand({
+	dev: argvSessionPageCommand({
 		description: "Manage dev server lifecycle",
 		usage: `boathook --session NAME dev <start|stop|status> [--flow <name>]
 

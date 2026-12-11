@@ -21,6 +21,7 @@ export function readSocketRequest(line: string, token: string | undefined) {
 }
 
 type Connection = {
+	closed: AbortSignal;
 	isOpen: () => boolean;
 	send: (response: string) => Promise<void>;
 	end: (response: string) => void;
@@ -33,7 +34,9 @@ function receiveLines(socket: Socket, receive: Receive): void {
 	let bufferBytes = 0;
 	let queue = Promise.resolve();
 	let closing = false;
+	const closed = new AbortController();
 	const connection: Connection = {
+		closed: closed.signal,
 		isOpen: () => !closing && !socket.destroyed,
 		send(response) {
 			if (socket.destroyed) return Promise.resolve();
@@ -45,6 +48,7 @@ function receiveLines(socket: Socket, receive: Receive): void {
 		},
 	};
 
+	socket.once("close", () => closed.abort());
 	socket.on("error", () => {});
 	socket.setEncoding("utf8");
 	socket.on("data", (chunk: string) => {

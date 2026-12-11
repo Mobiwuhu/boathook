@@ -32,17 +32,43 @@ boathook stop qa
 boathook start qa
 ```
 
-会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
+会话名、Space 名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
 
 新会话默认空闲 24 小时后关闭。空闲关闭和 `stop` 都会保存浏览器资料和标签页地址，用同一个名字启动即可恢复。默认状态目录为 `~/.boathook`。可以设置 `BOATHOOK_STATE_DIR` 隔离运行数据，用 `BOATHOOK_CHROME_EXECUTABLE` 为新会话选定 Chrome。
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
-`stop` 会请求取消当前命令，并给它几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
+`stop` 会请求取消所有正在执行的命令，并给它们几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
 
 站点暂时无法打开时，下次启动还会尝试恢复保存的地址。
 
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。
+
+## 用 Space 管理标签页分组
+
+新会话自动进入保留的 `default` Space。每个 Space 各有一组标签页和一个选中页。同一会话里的所有 Space 共用 Chrome profile、登录态和插件配置。
+
+```bash
+boathook --session qa space new ai
+boathook --session qa --space ai goto https://example.org
+boathook --session qa:ai snapshot -i
+boathook --session qa --space default tab list
+boathook --session qa space list
+boathook --session qa space switch ai
+boathook --session qa space close ai
+```
+
+`space new` 在后台新建一张空白页，并返回 `qa:ai` 这样的目标。JSON 回执中的 `data.target` 返回同一个值。`space list` 列出目标和标签页数量，用 `*` 标记上次切到前台的 Space。
+
+`--space NAME` 和 `--session SESSION:SPACE` 都为本次命令选定该组的选中页。只传会话名时使用 `default`。`--tab ID` 可以指定会话内的某个标签页，同时指定 Space 时会校验该页归属。Flow 步骤继承入口的 Space。`tab switch` 更新组内供 CLI 操作的选中页。`space switch` 将该组的选中页切到 Chrome 前台。
+
+页面命令和页面插件在前面的会话独占操作结束后选页，本次执行期间固定目标。同一页依次执行，即使命令超时也要等它收尾。不同页可以并行，包括同一个 Space 内的不同页。目标页在执行前关闭时返回 `TAB_GONE`。
+
+脚本、Flow、会话级插件命令和共享浏览器资源变更在会话内独占执行。Flow 的每一步在这次执行中选页，切页步骤可以改变后续步骤的目标。外部标签和 Space 命令等 Flow 收尾后再执行。启停与共享配置变更使用会话名。用 `tab new` 新建受管标签，受管标签打开的弹窗继承来源页的 Space。
+
+用 `dialog status` 查看正在等待应答的原生对话框。页面操作等待应答时，在同一标签执行 `dialog accept` 或 `dialog dismiss`，原操作就能继续。执行超时时，boathook 关闭这次操作等待的对话框并等清理结束。页面已有后台弹出的对话框时，新页面操作会返回 `DIALOG_PENDING`。
+
+`space close NAME` 关闭指定 Space 中的标签页并删除该组。关闭当前 Space 时，回到 `default` 上次选中的页。`default` 始终保留。重开会话会恢复标签页分组、地址和选中位置。
 
 ## 升级已安装的版本
 

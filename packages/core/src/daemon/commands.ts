@@ -2,18 +2,21 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { withRefState } from "../browser/refs.ts";
-import { ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { ManagedTabs, type TabSpace, type TabState } from "../browser/tabs.ts";
 import { builtinCommand } from "../commands/catalog.ts";
 import type { SessionCommandServices } from "../commands/definitions/definition.ts";
-import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
-import { createInterceptState } from "../commands/intercept.ts";
+import {
+	answerDialog,
+	dialogStatus,
+	readDialogInput,
+} from "../commands/dialog.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import type { FlowCommand } from "../config/schema.ts";
 import type { FlowRuntime } from "../flows/runner.ts";
-import type { Request } from "../ipc/protocol.ts";
-import type { Response } from "../ipc/result.ts";
+import { pluginInfoCommand, type Request } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
@@ -21,7 +24,27 @@ import {
 	resolveTimeout,
 	withTimeout,
 } from "../runtime/timeout.ts";
+import { parseProfileName, requireWholeSession } from "../session/name.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
+import type { Scheduled } from "./scheduler.ts";
+
+type BoundPage = { tab: TabState; page: Page };
+type CommandBinding = {
+	space: TabSpace;
+	target?: BoundPage;
+};
+type TabSelector = Pick<Request, "tab" | "snapshotId">;
+type OperationDefinition = Exclude<
+	ReturnType<typeof builtinCommand>,
+	{ scope: "query" }
+>;
+export type RunCommand = (
+	deadline?: number,
+	signal?: AbortSignal,
+) => Promise<Response>;
+type CommandPlan =
+	| Scheduled<RunCommand>
+	| { response: Response | Promise<Response> };
 
 function attachPageDiagnostics(page: Page, tabState: TabState): void {
 	// Patchright omits Runtime.enable on its own session. Enable it in a
@@ -52,7 +75,7 @@ export function createSessionCommands(
 	options: ServerOptions | undefined,
 	scheduleSessionStatePersist: () => void,
 ) {
-	const { context, config, stealthOpts, proxyConfig } = deps;
+	const { sessionName, context, config, stealthOpts, proxyConfig } = deps;
 	const logger = createLogger();
 
 	// Per-context trace state so each BrowserContext has isolated tracing.
@@ -107,15 +130,10 @@ export function createSessionCommands(
 		}
 	}
 
-	const dialogState = createDialogState();
-	const interceptState = createInterceptState();
 	const plugins = options?.plugins;
 
 	const managedTabs = new ManagedTabs(context, {
-		attach(tab) {
-			attachPageDiagnostics(tab.page, tab);
-			attachDialogListener(tab.page, dialogState);
-		},
+		attach: (tab) => attachPageDiagnostics(tab.page, tab),
 		prepare: plugins?.preparePage,
 		changed: scheduleSessionStatePersist,
 		error: (error) =>
@@ -123,19 +141,137 @@ export function createSessionCommands(
 	});
 
 	const services: SessionCommandServices = {
+		sessionName,
 		sessionContext: context,
 		config,
 		stealthOpts,
 		proxyConfig,
-		readStatus: options?.readStatus,
 		managedTabs,
 		customReporters: plugins?.customReporters,
-		dialogState,
-		interceptState,
 		videoState,
 		getTraceState,
 		getScratchPage,
 	};
+
+	function resolvePage(
+		{ tab }: TabSelector,
+		explicitSpace?: string,
+		inherited?: TabSpace,
+	) {
+		if (inherited) managedTabs.assertSpaceOpen(inherited);
+		const space = managedTabs.selectSpace(
+			explicitSpace ?? inherited?.name,
+			tab,
+		);
+		const resolved = managedTabs.resolve({ tab }, space);
+		if (!resolved.ok)
+			throw new CommandError(
+				resolved.code ?? "TAB_GONE",
+				resolved.error,
+				resolved.exitCode,
+			);
+		return { space, target: { tab: resolved.tab, page: resolved.tab.page } };
+	}
+
+	function validatePage(
+		request: TabSelector,
+		space: TabSpace,
+		{ tab, page }: BoundPage,
+	) {
+		const resolved = managedTabs.resolve(
+			request,
+			space,
+			tab.page === page ? tab : null,
+		);
+		return resolved.ok ? undefined : resolved;
+	}
+
+	function plan(request: Request, inherited?: TabSpace): CommandPlan {
+		const definition = builtinCommand(request.cmd);
+		const explicitSpace =
+			request.space === undefined ? undefined : parseProfileName(request.space);
+		if (request.cmd === pluginInfoCommand && plugins) {
+			requireWholeSession(explicitSpace);
+			return { response: jsonResponse(plugins.manifests) };
+		}
+		if (definition?.scope === "query") {
+			requireWholeSession(explicitSpace);
+			const prepared = definition.prepare(request.cmd, request.args);
+			return {
+				response: prepared.ok
+					? prepared.run({ readStatus: options?.readStatus })
+					: prepared,
+			};
+		}
+		const input = readDialogInput(request);
+		if (input && definition) {
+			const prepared = definition.prepare(request.cmd, request.args);
+			if (!prepared.ok) return { response: prepared };
+			const { space, target } = resolvePage(request, explicitSpace, inherited);
+			const failure = validatePage(request, space, target);
+			if (failure) return { response: failure };
+			const { dialogs } = target.tab;
+			if (input === "status") return { response: dialogStatus(dialogs) };
+			const pending = dialogs.pending;
+			if (!pending || pending.owned)
+				return { response: answerDialog(pending, input) };
+			// An idle page's reply is an ordinary operation on the observed wait.
+			return {
+				bind: () => ({
+					tab: target.tab,
+					run: async (_deadline, signal) => {
+						signal?.throwIfAborted();
+						return (
+							validatePage(request, space, target) ??
+							answerDialog(pending, input)
+						);
+					},
+				}),
+			};
+		}
+
+		const command = definition ?? plugins?.command(request.cmd);
+		const policy = definition?.exclusive;
+		const exclusive = typeof policy === "function" ? policy(request) : policy;
+		const invoke = (
+			binding: CommandBinding,
+			deadline?: number,
+			signal?: AbortSignal,
+		) => run(request, definition, binding, deadline, signal);
+		const bindPage = () => resolvePage(request, explicitSpace, inherited);
+		if (command?.scope === "page" && !exclusive) {
+			return {
+				bind: () => {
+					const binding = bindPage();
+					return {
+						tab: binding.target.tab,
+						run: (deadline, signal) => invoke(binding, deadline, signal),
+					};
+				},
+			};
+		}
+		return {
+			async run(deadline, signal) {
+				if (command?.scope === "page" || definition?.target === "page")
+					return invoke(bindPage(), deadline, signal);
+				if (definition?.scope === "session" && definition.selectTarget) {
+					const { space, tab } = definition.selectTarget(
+						managedTabs,
+						request,
+						explicitSpace,
+						inherited,
+					);
+					return invoke(
+						{ space, target: tab && { tab, page: tab.page } },
+						deadline,
+						signal,
+					);
+				}
+				requireWholeSession(explicitSpace);
+				return invoke({ space: managedTabs.selectSpace() }, deadline, signal);
+			},
+		};
+	}
 
 	async function prepareStep(
 		step: FlowCommand,
@@ -146,6 +282,7 @@ export function createSessionCommands(
 		const target = {
 			cwd,
 			session: outer.session,
+			space: outer.space,
 			tab: step.tab ?? outer.tab,
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			timeout: step.timeout ?? outer.timeout,
@@ -174,6 +311,7 @@ export function createSessionCommands(
 
 	function flowRuntime(
 		outer: Request,
+		space = managedTabs.selectSpace(outer.space, outer.tab),
 		deadline?: number,
 		signal?: AbortSignal,
 	): FlowRuntime {
@@ -188,30 +326,36 @@ export function createSessionCommands(
 		}
 		return {
 			signal,
-			page: async () => {
+			usePage: async (read) => {
 				checkDeadline();
-				const target = managedTabs.resolve({ tab: outer.tab });
-				if (!target.ok)
-					throw new CommandError(
-						target.code ?? "TAB_GONE",
-						target.error,
-						target.exitCode ?? 2,
-					);
-				const { page } = target.tab;
-				await managedTabs.ready(page);
-				checkDeadline();
-				return page;
+				const selection = { tab: outer.tab };
+				const { target } = resolvePage(selection, space.name, space);
+				const { page } = target;
+				return managedTabs.usePage(page, signal, async () => {
+					checkDeadline();
+					const failure = validatePage(selection, space, target);
+					if (failure)
+						throw new CommandError(
+							failure.code ?? "TAB_GONE",
+							failure.error,
+							failure.exitCode,
+						);
+					return read(page);
+				});
 			},
 			async execute(step) {
 				checkDeadline();
 				const request = await prepareStep(step, outer);
 				checkDeadline();
+				const stepPlan = plan(request, space);
+				if ("response" in stepPlan) return stepPlan.response;
+				const { run } = "bind" in stepPlan ? stepPlan.bind() : stepPlan;
 				if (
 					!step.timeout ||
 					(deadline !== undefined &&
 						deadline - performance.now() <= step.timeout)
 				)
-					return run(request, deadline, signal);
+					return run(deadline, signal);
 
 				const timer = new AbortController();
 				const stepSignal = signal
@@ -220,7 +364,7 @@ export function createSessionCommands(
 				let running: Promise<Response> | undefined;
 				try {
 					return await withTimeout((stepDeadline) => {
-						running = run(request, stepDeadline, stepSignal);
+						running = run(stepDeadline, stepSignal);
 						return running;
 					}, step.timeout);
 				} catch (error) {
@@ -243,20 +387,42 @@ export function createSessionCommands(
 
 	async function run(
 		request: Request,
+		definition: OperationDefinition,
+		{ space, target }: CommandBinding,
 		executionDeadline?: number,
 		signal?: AbortSignal,
 	): Promise<Response> {
-		signal?.throwIfAborted();
-		const definition = builtinCommand(request.cmd);
+		function checkDeadline() {
+			signal?.throwIfAborted();
+			if (
+				executionDeadline !== undefined &&
+				performance.now() >= executionDeadline
+			)
+				throw new CommandError(
+					"COMMAND_NOT_STARTED",
+					"命令准备超时，操作尚未执行。",
+					3,
+				);
+		}
+		checkDeadline();
+		if (target) {
+			const failure = validatePage(request, space, target);
+			if (failure) return failure;
+		} else {
+			managedTabs.assertSpaceOpen(space);
+		}
 		const invocation = {
 			...services,
 			request,
+			space,
+			targetTab: target?.tab,
 			executionDeadline,
 			signal,
-			flowRuntime: flowRuntime(request, executionDeadline, signal),
+			flowRuntime: flowRuntime(request, space, executionDeadline, signal),
 			async isolatedFlowRuntime(roleContext: BrowserContext, rolePage: Page) {
 				const isolated = createSessionCommands(
 					{
+						sessionName,
 						page: rolePage,
 						context: roleContext,
 						config,
@@ -268,13 +434,19 @@ export function createSessionCommands(
 				);
 				await isolated.restore();
 				return isolated.flowRuntime(
-					{ ...request, tab: undefined, snapshotId: undefined },
+					{
+						...request,
+						space: undefined,
+						tab: undefined,
+						snapshotId: undefined,
+					},
+					undefined,
 					executionDeadline,
 					signal,
 				);
 			},
 		};
-		if (definition?.scope === "session") {
+		if (definition?.scope === "session" && definition.target !== "page") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			return prepared.ok ? prepared.run(invocation) : prepared;
 		}
@@ -288,40 +460,36 @@ export function createSessionCommands(
 		const runPage = prepared?.run ?? pluginCommand?.run;
 		if (!runPage)
 			return { ok: false, error: `Unknown command: ${request.cmd}` };
-		const target = managedTabs.resolve(request);
-		if (!target.ok) return target;
-		const activeTabState = target.tab;
-		const { page, identity } = activeTabState;
-		await managedTabs.ready(page);
-
+		if (!target)
+			throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
+		const { tab: activeTabState, page } = target;
+		const { identity } = activeTabState;
 		const pageInvocation = { ...invocation, page, activeTabState, identity };
-		const hookResponse = await plugins?.beforeCommand(pageInvocation);
-		if (hookResponse) return hookResponse;
-		try {
-			const response = await withRefState(identity?.refs, () =>
-				runPage(pageInvocation),
-			);
-			await plugins?.afterCommand(pageInvocation, response);
-			return response;
-		} finally {
-			scheduleSessionStatePersist();
-			if (!definition?.keepsSnapshot) managedTabs.setSnapshotId(activeTabState);
-		}
+		return managedTabs.usePage(page, signal, async () => {
+			checkDeadline();
+			const failure = validatePage(request, space, target);
+			if (failure) return failure;
+			try {
+				return await withRefState(identity?.refs, () =>
+					runPage(pageInvocation),
+				);
+			} finally {
+				scheduleSessionStatePersist();
+				if (!definition?.keepsSnapshot)
+					managedTabs.setSnapshotId(activeTabState);
+			}
+		});
 	}
 
 	return {
 		flowRuntime,
-		run,
+		plan,
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
 		snapshot: () => managedTabs.snapshot(),
 		clearMemory: (allowRefClear: boolean) =>
 			managedTabs.clearMemory(allowRefClear),
 		deadline(request: Request) {
-			if (
-				builtinCommand(request.cmd)?.timeoutExempt ||
-				plugins?.command(request.cmd)?.timeoutExempt
-			)
-				return undefined;
+			if (builtinCommand(request.cmd)?.timeoutExempt) return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);
 		},
 	};

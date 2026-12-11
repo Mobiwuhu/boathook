@@ -32,17 +32,43 @@ boathook stop qa
 boathook start qa
 ```
 
-Session and template names accept 1–64 ASCII characters. Start with a letter or digit. The remaining characters may also include `.`, `-` and `_`.
+Session, Space, and template names accept 1–64 ASCII characters. Start with a letter or digit. The remaining characters may also include `.`, `-` and `_`.
 
 New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop` save the profile and tab URLs. Start the same name to restore them. The default state directory is `~/.boathook`. Set `BOATHOOK_STATE_DIR` for isolated runs and `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions.
 
 Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
 
-`stop` asks the active command to cancel and gives it a few seconds to finish. For a stuck session, run `boathook stop NAME` followed by `boathook start NAME` to restore the last saved tabs. `boathook restart NAME` combines both steps. If a tab checkpoint write fails during a regular stop, the session stays open so you can retry.
+`stop` asks all active commands to cancel and gives them a few seconds to finish. For a stuck session, run `boathook stop NAME` followed by `boathook start NAME` to restore the last saved tabs. `boathook restart NAME` combines both steps. If a tab checkpoint write fails during a regular stop, the session stays open so you can retry.
 
 A saved tab whose page is unavailable keeps its URL for the next start.
 
 Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result.
+
+## Group tabs with Spaces
+
+A new session starts in the reserved `default` Space. Each Space has its own tabs and selected tab. All Spaces share the session's Chrome profile, sign-in state, and plugin configuration.
+
+```bash
+boathook --session qa space new ai
+boathook --session qa --space ai goto https://example.org
+boathook --session qa:ai snapshot -i
+boathook --session qa --space default tab list
+boathook --session qa space list
+boathook --session qa space switch ai
+boathook --session qa space close ai
+```
+
+`space new` creates a blank tab in the background and prints a target such as `qa:ai`. The JSON response provides the same value in `data.target`. `space list` shows targets and tab counts. `*` marks the Space selected for display.
+
+Use `--space NAME` or `--session SESSION:SPACE` to target that Space's selected tab for a command. A session name alone targets `default`. Use `--tab ID` to target a specific tab in the session. When you supply both a Space and a tab ID, the tab must belong to that Space. Flow steps inherit the entry Space. `tab switch` sets the selected tab for CLI commands. `space switch` brings a Space's selected tab to the front in Chrome.
+
+Page commands and page plugins resolve their tab after earlier exclusive session operations finish. The tab stays fixed for that command. Commands on the same tab run in order through cleanup, including after a timeout. Different tabs can run in parallel, even within one Space. If a bound tab closes before execution, the command returns `TAB_GONE`.
+
+Scripts, Flows, session-scoped plugin commands, and changes to shared browser resources run exclusively in the session. Each Flow step resolves its target within that execution, so a step can change the selected tab used by later steps. External tab and Space commands wait until the Flow finishes. Use the session name for lifecycle commands and shared configuration changes. Use `tab new` to open a managed tab. Popups from managed tabs join their opener's Space.
+
+Use `dialog status` to inspect a pending dialog. While a page operation waits for an answer, `dialog accept` or `dialog dismiss` on that tab resumes the same operation. If its execution times out, boathook dismisses its pending dialog and waits for cleanup. A page operation that starts with an unanswered background dialog returns `DIALOG_PENDING`.
+
+`space close NAME` closes that Space's tabs and removes it. Closing the active Space returns to the last selected tab in `default`. The session always keeps `default`. Restarting restores the Spaces, their tab URLs, and the selected Space and tab.
 
 ## Upgrade an installation
 

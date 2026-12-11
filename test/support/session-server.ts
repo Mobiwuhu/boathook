@@ -13,7 +13,7 @@ function preparePage(page: Page): Page {
 }
 
 export async function startTestServer(
-	deps: ServerDeps,
+	deps: Omit<ServerDeps, "sessionName">,
 	{ socketPath, idleTimeoutMs }: { socketPath: string; idleTimeoutMs: number },
 	onShutdown: () => Promise<void>,
 	options?: ServerOptions,
@@ -29,7 +29,7 @@ export async function startTestServer(
 	const instance = { id: crypto.randomUUID(), pid: process.pid, socketPath };
 	try {
 		return await startServer(
-			deps,
+			{ sessionName: "qa", ...deps },
 			{ socket, instance, idleTimeoutMs },
 			async () => {
 				try {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
@@ -12,6 +13,7 @@ import {
 import { jsonResponse } from "../ipc/result.ts";
 import type { SessionPluginHost } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { requireWholeSession } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	createIdleTimer,
@@ -20,12 +22,16 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import { writeRecord } from "../storage/files.ts";
-import { createSessionCommands } from "./commands.ts";
-import { dispatchRequest } from "./dispatch.ts";
-import { CommandScheduler, notStarted } from "./scheduler.ts";
+import { createSessionCommands, type RunCommand } from "./commands.ts";
+import {
+	CommandScheduler,
+	type ExecuteCommand,
+	notStarted,
+} from "./scheduler.ts";
 import { readSocketRequest, type SessionSocket } from "./server.ts";
 
 export type ServerDeps = {
+	sessionName: string;
 	page: Page;
 	context: BrowserContext;
 	config: CommandConfig | null;
@@ -77,7 +83,7 @@ export async function startServer(
 	const scheduler = new CommandScheduler(() => {
 		if (canAcceptCommands()) {
 			idleTimer?.reset();
-			runMemoryPressureMitigation(true);
+			runMemoryPressureMitigation(!scheduler.busy);
 		}
 	});
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -137,14 +143,14 @@ export async function startServer(
 
 	async function closeServer(waitForActive: boolean): Promise<boolean> {
 		acceptingCommands = false;
-		scheduler.cancelActive();
+		scheduler.cancelAll();
 		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
 			persistTimer = undefined;
 		}
 		const drained =
-			!waitForActive || (await scheduler.waitForActiveRequest(stopDrainMs));
+			!waitForActive || (await scheduler.waitForActiveRequests(stopDrainMs));
 		if (!drained)
 			logger.warn("会话关停等待当前命令超时。", { timeoutMs: stopDrainMs });
 		return drained;
@@ -198,7 +204,11 @@ export async function startServer(
 		return shutdownPromise;
 	}
 
-	async function handleConnection(parsedRequest: Request): Promise<Response> {
+	async function handleConnection(
+		request: Request,
+		run: RunCommand,
+		execute: ExecuteCommand,
+	): Promise<Response> {
 		idleTimer?.reset();
 		runMemoryPressureMitigation(false);
 
@@ -206,7 +216,7 @@ export async function startServer(
 			const traceId = randomUUID();
 			const startedAt = Date.now();
 			const startCpu = process.cpuUsage();
-			const requestLabel = parsedRequest.cmd;
+			const requestLabel = request.cmd;
 			logger.debug("Command received", {
 				traceId,
 				cmd: requestLabel,
@@ -235,20 +245,15 @@ export async function startServer(
 				});
 			};
 
-			const response = await dispatchRequest(parsedRequest, (request) => {
-				if (!canAcceptCommands()) return Promise.resolve(notStarted());
-				return scheduler.execute(
-					request.cmd,
-					({ executionDeadline, signal }) =>
-						commands.run(request, executionDeadline, signal),
-					commands.deadline(request),
-				);
-			});
+			const response = await execute(
+				request.cmd,
+				({ executionDeadline, signal }) => run(executionDeadline, signal),
+				commands.deadline(request),
+			).catch(pluginError);
 			logCommandCompletion(response);
 			return response;
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { ok: false, error: message };
+		} catch (error) {
+			return pluginError(error);
 		}
 	}
 
@@ -259,8 +264,14 @@ export async function startServer(
 		}
 		try {
 			const request = readSocketRequest(line, token);
+			if (request.session !== undefined)
+				throw new CommandError(
+					"INVALID_SESSION_TARGET",
+					"请在 CLI 中用 --session NAME 选择受管会话。",
+				);
 			// A busy command queue must not hide the identity of a live instance.
 			if (request.cmd === instanceCommand) {
+				requireWholeSession(request.space);
 				connection.end(
 					serialiseResponse(
 						jsonResponse({
@@ -271,32 +282,46 @@ export async function startServer(
 				);
 				return;
 			}
-			if (request.cmd === shutdownCommand && request.session === undefined) {
+			if (request.cmd === shutdownCommand) {
+				requireWholeSession(request.space);
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
 				});
 				return;
 			}
-			async function runRequest() {
-				if (!connection.isOpen()) return;
-				if (!canAcceptCommands()) {
-					await connection.send(serialiseResponse(notStarted()));
-					return;
-				}
-				await connection.send(
-					serialiseResponse(await handleConnection(request)),
-				);
+			const plan = commands.plan(request);
+			if ("response" in plan) {
+				idleTimer?.reset();
+				await connection.send(serialiseResponse(await plan.response));
+				return;
 			}
-			if (!(await scheduler.enqueue(runRequest, request.queueTimeout)))
+			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
+				if (!connection.isOpen()) return;
+				const response = canAcceptCommands()
+					? await handleConnection(request, run, execute)
+					: notStarted();
+				await connection.send(serialiseResponse(response));
+			};
+			const work =
+				"bind" in plan
+					? {
+							bind: () => {
+								const { tab, run } = plan.bind();
+								return { tab, run: serve(run) };
+							},
+						}
+					: { run: serve(plan.run) };
+			if (
+				!(await scheduler.enqueue(
+					work,
+					request.queueTimeout,
+					connection.closed,
+				))
+			)
 				await connection.send(serialiseResponse(notStarted()));
 		} catch (error) {
-			await connection.send(
-				serialiseResponse({
-					ok: false,
-					error: error instanceof Error ? error.message : String(error),
-				}),
-			);
+			await connection.send(serialiseResponse(pluginError(error)));
 		}
 	});
 	try {

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import {
@@ -80,11 +79,16 @@ test("a script with an invalid JSON result only fails its own flow step", async 
 	});
 });
 
-test("plugin responses keep text and structured values distinct through hooks and IPC", async () => {
+test("plugin business data and attachments remain distinct in IPC receipts", async () => {
 	await withSession(
 		async (socketPath, dir) => {
-			const text = { ok: true, data: "42" };
-			const value = {
+			const businessData = { ok: true, data: "42" };
+			expect(
+				await sendSocketRequest(socketPath, { cmd: "fixture:data", args: [] }),
+			).toEqual({ ok: true, format: "json", data: businessData });
+			expect(
+				await sendSocketRequest(socketPath, { cmd: "fixture:value", args: [] }),
+			).toEqual({
 				ok: true,
 				format: "json",
 				data: "42",
@@ -95,49 +99,38 @@ test("plugin responses keep text and structured values distinct through hooks an
 						contentType: "text/plain",
 					},
 				],
-			};
-			expect(
-				await sendSocketRequest(socketPath, { cmd: "fixture:text", args: [] }),
-			).toEqual(text);
-			expect(
-				await sendSocketRequest(socketPath, { cmd: "fixture:value", args: [] }),
-			).toEqual(value);
-			expect((await import(join(dir, "fixture.ts"))).responses).toEqual([
-				text,
-				value,
-			]);
+			});
 		},
 		async (dir) => {
 			const entry = join(dir, "fixture.ts");
 			await Bun.write(
 				entry,
 				`
-				import { defineCommand } from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
-				export const responses: unknown[] = [];
-				export default {
-					name: "fixture", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
-					hooks: { async afterCommand({ response }) { responses.push(response); } },
-					commands: [
-						{ name: "text", scope: "page", summary: "Return literal text",
-							async handler() { return { ok: true, data: "42" }; },
-						},
-						defineCommand({ name: "value", scope: "page", summary: "Return a JSON string value",
-							async run({ attach }) {
-								const path = ${JSON.stringify(join(dir, "value.txt"))};
-								await Bun.write(path, "42");
-								attach({ name: "Fixture", path, contentType: "text/plain" });
-								return "42";
-							},
-						}),
-					],
-				};
+				import { definePlugin, pluginResponse } from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
+				export default definePlugin({
+					name: "fixture", version: "1.0.0",
+					create({ command }) {
+						return { commands: [
+							command.page({ name: "data", summary: "Return business data",
+								run() { return { ok: true, data: "42" }; },
+							}),
+							command.page({ name: "value", summary: "Return a value with an attachment",
+								async run() {
+									const path = ${JSON.stringify(join(dir, "value.txt"))};
+									await Bun.write(path, "42");
+									return pluginResponse("42", [{ name: "Fixture", path, contentType: "text/plain" }]);
+								},
+							}),
+						] };
+					},
+				});
 			`,
 			);
 			const config = await resolveConfig(
 				{ plugins: [{ id: "fixture", entry }] },
 				dir,
 			);
-			return createSessionPlugins(config, {}, async () => {});
+			return createSessionPlugins(config, async () => {});
 		},
 	);
 });

@@ -21,6 +21,8 @@ import {
 } from "../subscribe.ts";
 import {
 	argvPageCommand,
+	argvSessionCommand,
+	argvSessionPageCommand,
 	callerPath,
 	parsedPageCommand,
 	positionals,
@@ -98,7 +100,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	benchmark: argvPageCommand({
+	benchmark: argvSessionCommand({
 		description: "Measure command latency",
 		usage: `boathook [--json] --session NAME benchmark [--iterations N]
 
@@ -171,7 +173,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	security: argvPageCommand({
+	security: argvSessionPageCommand({
 		description: "Run security audit (headers, cookies, mixed content)",
 		usage: `boathook [--json] --session NAME security
 
@@ -199,6 +201,7 @@ Examples:
 			),
 	}),
 	responsive: argvPageCommand({
+		exclusive: true,
 		description: "Capture screenshots across viewport breakpoints",
 		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
 
@@ -287,7 +290,7 @@ Flags:
 				executionDeadline,
 			),
 	}),
-	compliance: argvPageCommand({
+	compliance: argvSessionPageCommand({
 		description: "Run cookie consent and privacy compliance audit",
 		usage: `boathook [--json] --session NAME compliance [url] [--standard <gdpr|ccpa|eprivacy>]
 

@@ -25,10 +25,11 @@ import { handleText } from "../text.ts";
 import { handleTitle } from "../title.ts";
 import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
-import { handleViewport } from "../viewport.ts";
+import { handleViewport, parseViewportArgs } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
 	argvPageCommand,
+	argvSessionPageCommand,
 	callerPath,
 	optionFlags,
 	parsedPageCommand,
@@ -43,6 +44,10 @@ const locatorFlags = {
 
 export const pageCommands = {
 	goto: parsedPageCommand({
+		exclusive: ({ args }) =>
+			["--viewport", "--device", "--preset"].some((flag) =>
+				args.includes(flag),
+			),
 		description: "Navigate to URL, return page title",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
@@ -85,14 +90,7 @@ export const pageCommands = {
 		}),
 		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
-		run: async ({
-			page,
-			request,
-			identity,
-			activeTabState,
-			managedTabs,
-			input: { options },
-		}) => {
+		run: async ({ page, request, identity, input: { options } }) => {
 			const snapshot = identity && {
 				tabId: identity.id,
 				snapshotId: `s-${crypto.randomUUID()}`,
@@ -106,14 +104,12 @@ export const pageCommands = {
 				json: request.json,
 				identity: snapshot,
 			});
-			managedTabs.setSnapshotId(
-				activeTabState,
-				response.ok ? snapshot?.snapshotId : undefined,
-			);
+			if (identity)
+				identity.snapshotId = response.ok ? snapshot?.snapshotId : undefined;
 			return response;
 		},
 	}),
-	run: argvPageCommand({
+	run: argvSessionPageCommand({
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
@@ -211,6 +207,10 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 			}),
 	}),
 	viewport: argvPageCommand({
+		exclusive: ({ args }) => {
+			const viewport = parseViewportArgs(args);
+			return "action" in viewport && viewport.action === "set";
+		},
 		description: "Get or set browser viewport size",
 		usage: `boathook --session NAME viewport                  Show current viewport size
 boathook --session NAME viewport <width> <height>  Set viewport (e.g. 320 568)
@@ -244,7 +244,7 @@ Examples:
 		freeform: true,
 		run: ({ page, request }) => handleEval(page, request.args),
 	}),
-	"page-eval": argvPageCommand({
+	"page-eval": argvSessionPageCommand({
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 

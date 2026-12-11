@@ -6,7 +6,6 @@ import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 
 const repo = resolve(import.meta.dir, "../..");
 const launcher =
@@ -111,29 +110,32 @@ try {
 	await Bun.write(
 		peer,
 		`
-export default {
-  name: "network-peer", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
-  hooks: {
-    async prepareContext({ capabilities }) {
-      await capabilities.networkRules.replace([{
+import { definePlugin } from ${JSON.stringify(Bun.resolveSync("@boathook/plugin-sdk", repo))};
+export default definePlugin({
+  name: "network-peer", version: "1.0.0",
+  create({ command }) {
+    let rules;
+    return {
+      async prepareContext({ capabilities, url, onDispose }) {
+        rules = capabilities.networkRules;
+        onDispose(() => Bun.write(${JSON.stringify(cleanupMarker)}, new URL(url).pathname));
+        await rules.replace([{
         condition: { resourceTypes: ["main_frame", "xmlhttprequest", "websocket"] },
         action: { type: "modifyHeaders", requestHeaders: [
           { header: "x-qa-peer", operation: "set", value: "peer" },
         ] },
-      }]);
-    },
-    async cleanup({ url }) {
-      await Bun.write(${JSON.stringify(cleanupMarker)}, new URL(url).pathname);
-    },
+        }]);
+      },
+      commands: [command.session({
+        name: "clear", summary: "Clear this plugin's rules",
+        async run() {
+          await rules.replace([]);
+          return true;
+        },
+      })],
+    };
   },
-  commands: [{
-    name: "clear", summary: "Clear this plugin's rules", scope: "session",
-    async handler({ capabilities }) {
-      await capabilities.networkRules.replace([]);
-      return { ok: true, data: "true" };
-    },
-  }],
-};
+});
 `,
 	);
 	await Bun.write(

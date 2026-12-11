@@ -2,10 +2,11 @@ import {
 	type BoathookPlugin,
 	CommandError,
 	isCommandError,
-	type PluginCapabilities,
 	type PluginCommand,
 	type PluginConfig,
-	type PluginSessionContext,
+	type PluginExecution,
+	type PluginInstance,
+	type PluginPage,
 	pluginError,
 	pluginResponse,
 } from "@boathook/plugin-sdk";
@@ -20,38 +21,36 @@ import {
 } from "../config/session.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { isFlowReporter } from "../flows/reporters.ts";
-import {
-	pluginInfoCommand,
-	type Request,
-	runtimeConfigCommand,
-} from "../ipc/protocol.ts";
+import { type Request, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import { loadProductPlugin, validateRuntimeOptions } from "./modules.ts";
 
 const savedOptions = z.json().optional();
+const neverAborted = new AbortController().signal;
 
 type PluginInvocation = {
-	sessionContext: BrowserContext;
 	request: Request;
 	executionDeadline?: number;
 	signal?: AbortSignal;
 };
-type PagePluginInvocation = PluginInvocation & { page: Page };
-type SessionPluginCommand = { timeoutExempt?: boolean } & (
+type SessionPluginCommand =
 	| {
 			scope: "session";
 			run: (invocation: PluginInvocation) => Promise<Response>;
 	  }
 	| {
 			scope: "page";
-			run: (invocation: PagePluginInvocation) => Promise<Response>;
-	  }
-);
-type LoadedPlugin = { plugin: BoathookPlugin; state: PluginSessionContext };
-type BrowserPluginCapabilities = Omit<PluginCapabilities, "networkRules"> & {
-	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
+			run: (invocation: PluginInvocation & { page: Page }) => Promise<Response>;
+	  };
+type LoadedPlugin = {
+	plugin: BoathookPlugin;
+	instance: PluginInstance;
+	options: unknown;
 };
+type Cleanup = () => void | Promise<void>;
+type ConfigEdit = Parameters<PluginConfig["change"]>[0];
 
 export type SessionPluginHost = Awaited<
 	ReturnType<typeof createSessionPlugins>
@@ -61,69 +60,249 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-async function runPluginHandler(id: string, run: () => Promise<Response>) {
+function commandExecution({
+	executionDeadline,
+	signal,
+}: PluginInvocation): PluginExecution {
+	return Object.freeze({
+		signal: signal ?? neverAborted,
+		remainingMs: () =>
+			executionDeadline === undefined
+				? undefined
+				: Math.max(0, executionDeadline - performance.now()),
+	});
+}
+
+function assertCanCommit(execution: PluginExecution): void {
+	execution.signal.throwIfAborted();
+	if (execution.remainingMs() === 0)
+		throw new CommandError(
+			"COMMAND_NOT_STARTED",
+			"插件配置更新超时，未提交。",
+			3,
+		);
+}
+
+async function runPluginCommand(
+	id: string,
+	run: () => Promise<Response>,
+): Promise<Response> {
 	try {
 		return await run();
 	} catch (error) {
 		if (isCommandError(error)) return pluginError(error);
-		return {
-			ok: false as const,
-			error: `Plugin '${id}' error: ${errorMessage(error)}`,
-		};
+		return { ok: false, error: `插件 ${id} 执行失败。${errorMessage(error)}` };
 	}
+}
+
+function bindPage(page: Page): PluginPage {
+	return Object.freeze<PluginPage>({
+		url: () => page.url(),
+		title: () => page.title(),
+		evaluate<Result, Arg>(
+			...args: Parameters<typeof page.evaluate<Result, Arg>>
+		) {
+			return page.evaluate<Result, Arg>(...args);
+		},
+		async evaluateHandle<Result, Arg>(
+			...args: Parameters<typeof page.evaluateHandle<Result, Arg>>
+		) {
+			const handle = await page.evaluateHandle<Result, Arg>(...args);
+			return Object.freeze({
+				dispose: () => handle.dispose(),
+				asElement() {
+					const element = handle.asElement();
+					return (
+						element &&
+						Object.freeze({
+							boundingBox: () => element.boundingBox(),
+							dispose: () => element.dispose(),
+						})
+					);
+				},
+			});
+		},
+		screenshot: (options) => page.screenshot({ ...options, mask: undefined }),
+		mouse: Object.freeze<PluginPage["mouse"]>({
+			click: (...args) => page.mouse.click(...args),
+			dblclick: (...args) => page.mouse.dblclick(...args),
+			down: (...args) => page.mouse.down(...args),
+			move: (...args) => page.mouse.move(...args),
+			up: (...args) => page.mouse.up(...args),
+			wheel: (...args) => page.mouse.wheel(...args),
+		}),
+		keyboard: Object.freeze<PluginPage["keyboard"]>({
+			down: (...args) => page.keyboard.down(...args),
+			insertText: (...args) => page.keyboard.insertText(...args),
+			press: (...args) => page.keyboard.press(...args),
+			type: (...args) => page.keyboard.type(...args),
+			up: (...args) => page.keyboard.up(...args),
+		}),
+	});
 }
 
 export async function createSessionPlugins(
 	initialConfig: SessionConfig,
-	commandConfig: PluginConfig,
 	persistConfig: (config: SessionConfig) => Promise<void>,
 ) {
 	let applied = initialConfig;
-	let url: string | undefined;
 	let rollbackFailed: string | undefined;
+	let updating: Promise<void> | undefined;
+	let closing = false;
+	const logger = createLogger();
 	const plugins = new Map<string, LoadedPlugin>();
 	const commands = new Map<string, SessionPluginCommand>();
+	const pageFacades = new WeakMap<Page, PluginPage>();
+	const pages = new Map<
+		Page,
+		{ ready: Promise<void>; dispose: () => Promise<void> }
+	>();
+	const pageWork = new Set<Promise<void>>();
+	const contextResources = new AsyncDisposableStack();
 	const info: SessionPluginManifest[] = [];
 	const customReporters = new CustomReporterRegistry();
 
-	function commandContext(
-		{ sessionContext, request, executionDeadline, signal }: PluginInvocation,
-		state: PluginSessionContext,
+	function pageFacade(rawPage: Page): PluginPage {
+		let page = pageFacades.get(rawPage);
+		if (!page) {
+			page = bindPage(rawPage);
+			pageFacades.set(rawPage, page);
+		}
+		return page;
+	}
+
+	function pageOperation(run: () => Promise<void>): Promise<void> {
+		if (updating) return updating.then(() => pageOperation(run));
+		const operation = Promise.resolve().then(run);
+		pageWork.add(operation);
+		return operation.finally(() => pageWork.delete(operation));
+	}
+
+	function registerDisposal(
+		resources: AsyncDisposableStack,
+		plugin: string,
+		tab?: string,
 	) {
-		return {
-			...state,
-			context: sessionContext,
-			config: commandConfig,
-			args: request.args,
-			executionDeadline,
-			signal,
-			request: {
-				session: request.session,
-				json: request.json,
-				timeout: request.timeout,
-			},
+		return (dispose: Cleanup) => {
+			resources.defer(async () => {
+				try {
+					await dispose();
+				} catch (error) {
+					logger.warn("插件资源释放失败。", {
+						plugin,
+						stage: "dispose",
+						tab,
+						error: errorMessage(error),
+					});
+				}
+			});
 		};
 	}
 
-	function pageCommandContext(
-		invocation: PagePluginInvocation,
-		state: PluginSessionContext,
+	async function prepare(
+		plugin: string,
+		stage: "prepareContext" | "preparePage",
+		run: () => void | Promise<void>,
+		tab?: string,
 	) {
-		return { ...commandContext(invocation, state), page: invocation.page };
+		const startedAt = performance.now();
+		try {
+			await run();
+		} catch (error) {
+			const target = tab ? `（标签页 ${tab}）` : "";
+			throw new CommandError(
+				isCommandError(error) ? error.code : "PLUGIN_PREPARE_FAILED",
+				`插件 ${plugin} 的 ${stage}${target} 失败。${errorMessage(error)}`,
+				isCommandError(error) ? error.exitCode : 1,
+			);
+		} finally {
+			logger.debug("插件准备阶段结束。", {
+				plugin,
+				stage,
+				tab,
+				durationMs: Math.round(performance.now() - startedAt),
+			});
+		}
+	}
+
+	function preparePage(rawPage: Page, tab?: string): Promise<void> {
+		const registered = pages.get(rawPage);
+		if (registered) return registered.ready;
+		function assertOpen(): void {
+			if (closing || rawPage.isClosed())
+				throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
+		}
+		assertOpen();
+		const resources = new AsyncDisposableStack();
+		const ready = pageOperation(async () => {
+			try {
+				assertOpen();
+				const page = pageFacade(rawPage);
+				for (const [id, { instance }] of plugins) {
+					const hook = instance.preparePage;
+					if (!hook) continue;
+					await prepare(
+						id,
+						"preparePage",
+						() =>
+							hook({
+								page,
+								rawPage,
+								onDispose: registerDisposal(resources, id, tab),
+							}),
+						tab,
+					);
+					assertOpen();
+				}
+			} catch (error) {
+				const closed = rawPage.isClosed();
+				await resources.disposeAsync();
+				if (closed && (!isCommandError(error) || error.code !== "TAB_GONE"))
+					throw new CommandError("TAB_GONE", errorMessage(error));
+				throw error;
+			}
+		});
+		let disposing: Promise<void> | undefined;
+		function dispose(): Promise<void> {
+			disposing ??= pageOperation(async () => {
+				await ready.catch(() => {});
+				await resources.disposeAsync();
+			}).finally(() => {
+				rawPage.off("close", onClose);
+				pages.delete(rawPage);
+			});
+			return disposing;
+		}
+		function onClose(): void {
+			void dispose();
+		}
+		pages.set(rawPage, { ready, dispose });
+		rawPage.once("close", onClose);
+		return ready;
 	}
 
 	async function saveOptions(
-		{ plugin, state }: LoadedPlugin,
-		context: BrowserContext,
-		value: unknown,
-	): Promise<void> {
-		const candidate = savedOptions.safeParse(value);
+		loaded: LoadedPlugin,
+		edit: ConfigEdit,
+		execution: PluginExecution,
+	): Promise<Response> {
+		const { plugin, instance, options: previous } = loaded;
+		if (rollbackFailed)
+			throw new CommandError(
+				"RESTART_REQUIRED",
+				"上一次配置回滚未完成，请重启会话。",
+			);
+		assertCanCommit(execution);
+		const spec = applied.plugins.find(({ id }) => id === plugin.name);
+		const result = edit(structuredClone(spec?.options));
+		const candidate = savedOptions.safeParse(result.options);
 		if (!candidate.success)
 			throw new CommandError(
 				"INVALID_PLUGIN_OPTIONS",
 				`插件 ${plugin.name} 需要返回可保存为 JSON 的配置。`,
 			);
-		const options = validateRuntimeOptions(plugin, candidate.data);
+		const response = pluginResponse(result.data);
+		const nextOptions = validateRuntimeOptions(plugin, candidate.data);
 		const { revision: _revision, ...config } = applied;
 		const next = revisionConfig({
 			...config,
@@ -131,24 +310,32 @@ export async function createSessionPlugins(
 				spec.id === plugin.name ? { ...spec, options: candidate.data } : spec,
 			),
 		});
-		const update = plugin.hooks?.updateOptions;
-		if (!update)
-			throw new Error(`插件 ${plugin.name} 缺少 updateOptions 钩子。`);
-		let undo: () => Promise<void>;
+		const gate = Promise.withResolvers<void>();
+		updating = gate.promise;
+		const rollback = new AsyncDisposableStack();
 		try {
-			undo = await update({ ...state, url, context, options });
-		} catch (error) {
-			if (isCommandError(error) && error.code === "CONFIG_ROLLBACK_FAILED")
-				rollbackFailed = plugin.name;
-			throw error;
-		}
-		try {
+			await Promise.allSettled(pageWork);
+			assertCanCommit(execution);
+			await instance.applyOptions?.({
+				previous: structuredClone(previous),
+				next: structuredClone(nextOptions),
+				execution,
+				onRollback: (undo) => rollback.defer(undo),
+			});
+			assertCanCommit(execution);
 			await persistConfig(next);
+			applied = next;
+			loaded.options = nextOptions;
+			return response;
 		} catch (error) {
 			try {
-				await undo();
-			} catch {
+				await rollback.disposeAsync();
+			} catch (rollbackError) {
 				rollbackFailed = plugin.name;
+				logger.error("插件配置回滚失败。", {
+					plugin: plugin.name,
+					error: errorMessage(rollbackError),
+				});
 				throw new CommandError(
 					"CONFIG_ROLLBACK_FAILED",
 					`插件 ${plugin.name} 的配置恢复未完成，请重启会话。`,
@@ -156,72 +343,73 @@ export async function createSessionPlugins(
 				);
 			}
 			throw error;
+		} finally {
+			updating = undefined;
+			gate.resolve();
 		}
-		applied = next;
-		state.options = options;
 	}
 
 	function registerCommand(loaded: LoadedPlugin, command: PluginCommand) {
-		const { plugin, state } = loaded;
-		const { scope, timeoutExempt } = command;
+		const { plugin } = loaded;
 		const name = [plugin.name, ...commandWords(command)].join(":");
-		if (scope === "page") {
-			const { handler } = command;
+		if (command.scope === "page") {
 			commands.set(name, {
-				scope,
-				timeoutExempt,
+				scope: "page",
 				run: (invocation) =>
-					runPluginHandler(plugin.name, () =>
-						handler(pageCommandContext(invocation, state)),
+					runPluginCommand(plugin.name, async () =>
+						pluginResponse(
+							await command.handler(invocation.request.args, {
+								page: pageFacade(invocation.page),
+								execution: commandExecution(invocation),
+							}),
+						),
 					),
 			});
 			return;
 		}
-		const { configure, handler } = command;
 		commands.set(name, {
-			scope,
-			timeoutExempt,
-			async run(invocation) {
-				if (handler)
-					return runPluginHandler(plugin.name, () =>
-						handler(commandContext(invocation, state)),
-					);
-				try {
-					if (rollbackFailed)
-						throw new CommandError(
-							"RESTART_REQUIRED",
-							"上一次配置回滚未完成，请重启会话。",
-						);
-					const spec = applied.plugins.find(({ id }) => id === plugin.name);
-					const result = await configure(
-						invocation.request.args,
-						structuredClone(spec?.options),
-					);
-					const response = pluginResponse(result.data);
-					await saveOptions(loaded, invocation.sessionContext, result.options);
-					return response;
-				} catch (error) {
-					return pluginError(error);
-				}
-			},
+			scope: "session",
+			run: (invocation) =>
+				runPluginCommand(plugin.name, async () => {
+					const edits = new Map<symbol, ConfigEdit>();
+					const execution = commandExecution(invocation);
+					const result = await command.handler(invocation.request.args, {
+						execution,
+						config: Object.freeze<PluginConfig>({
+							current: structuredClone(loaded.options),
+							change(edit) {
+								const change = Symbol();
+								edits.set(change, edit);
+								return change;
+							},
+						}),
+					});
+					const edit =
+						typeof result === "symbol" ? edits.get(result) : undefined;
+					return edit
+						? saveOptions(loaded, edit, execution)
+						: pluginResponse(result);
+				}),
 		});
 	}
 
 	for (const spec of enabledPluginSpecs(initialConfig)) {
-		const { plugin, manifest } = await loadProductPlugin(spec.entry, spec.id);
+		const { plugin, instance, manifest } = await loadProductPlugin(
+			spec.entry,
+			spec.id,
+		);
 		if (plugins.has(spec.id))
 			throw new CommandError("INVALID_PLUGIN", `插件 ${spec.id} 重复。`);
-		const state: PluginSessionContext = {
+		const loaded = {
+			plugin,
+			instance,
 			options: validateRuntimeOptions(plugin, spec.options),
-			sessionState: {},
-			capabilities: {},
 		};
-		const loaded = { plugin, state };
 		plugins.set(spec.id, loaded);
 		info.push({ ...manifest, entry: spec.entry, source: spec.source });
-		for (const command of plugin.commands ?? [])
+		for (const command of instance.commands ?? [])
 			registerCommand(loaded, command);
-		for (const reporter of plugin.reporters ?? []) {
+		for (const reporter of instance.reporters ?? []) {
 			if (isFlowReporter(reporter.name) || customReporters.has(reporter.name))
 				throw new CommandError(
 					"INVALID_PLUGIN",
@@ -230,12 +418,6 @@ export async function createSessionPlugins(
 			customReporters.register(reporter);
 		}
 	}
-	commands.set(pluginInfoCommand, {
-		scope: "session",
-		async run() {
-			return jsonResponse(info);
-		},
-	});
 	commands.set(runtimeConfigCommand, {
 		scope: "session",
 		async run({
@@ -252,81 +434,38 @@ export async function createSessionPlugins(
 	});
 	return {
 		command: (name: string) => commands.get(name),
+		manifests: Object.freeze(info),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,
-		async initialize(entryUrl?: string) {
-			url = entryUrl;
-			const errors: string[] = [];
-			for (const { plugin, state } of plugins.values()) {
-				try {
-					await plugin.hooks?.init?.({ ...state, url, config: commandConfig });
-				} catch (error) {
-					errors.push(
-						`Plugin '${plugin.name}': init hook failed: ${errorMessage(error)}`,
-					);
-				}
-			}
-			if (errors.length)
-				throw new CommandError("PLUGIN_INIT_FAILED", errors.join("\n"), 1);
-		},
 		async prepareContext(
 			context: BrowserContext,
-			capabilities: BrowserPluginCapabilities = {},
+			url?: string,
+			networkRules?: Pick<NetworkRuleStore, "forPlugin">,
 		) {
-			for (const [id, { plugin, state }] of plugins) {
-				state.capabilities = {
-					networkRules: capabilities.networkRules?.forPlugin(id),
-					networkObservation: capabilities.networkObservation,
-				};
-				await plugin.hooks?.prepareContext?.({ ...state, url, context });
-			}
-		},
-		async preparePage(page: Page) {
-			for (const { plugin, state } of plugins.values())
-				await plugin.hooks?.preparePage?.({ ...state, url, page });
-		},
-		async beforeCommand(invocation: PagePluginInvocation) {
-			for (const { plugin, state } of plugins.values()) {
-				const hook = plugin.hooks?.beforeCommand;
+			for (const [id, { instance, options }] of plugins) {
+				const hook = instance.prepareContext;
 				if (!hook) continue;
-				try {
-					const response = await hook({
-						...pageCommandContext(invocation, state),
-						command: invocation.request.cmd,
-					});
-					if (response) return response;
-				} catch (error) {
-					return {
-						ok: false as const,
-						error: `Plugin '${plugin.name}' beforeCommand hook failed: ${errorMessage(error)}`,
-					};
-				}
+				await prepare(id, "prepareContext", () =>
+					hook({
+						context,
+						url,
+						options: structuredClone(options),
+						capabilities: { networkRules: networkRules?.forPlugin(id) },
+						onDispose: registerDisposal(contextResources, id),
+					}),
+				);
 			}
 		},
-		async afterCommand(invocation: PagePluginInvocation, response: Response) {
-			const observed = Object.freeze({ ...response });
-			for (const { plugin, state } of plugins.values()) {
-				const hook = plugin.hooks?.afterCommand;
-				if (!hook) continue;
-				try {
-					await hook({
-						...pageCommandContext(invocation, state),
-						command: invocation.request.cmd,
-						response: observed,
-					});
-				} catch {
-					// A failing observer does not suppress later hooks.
-				}
-			}
-		},
+		preparePage: [...plugins.values()].some(
+			({ instance }) => instance.preparePage,
+		)
+			? preparePage
+			: undefined,
 		async cleanup() {
-			for (const { plugin, state } of plugins.values()) {
-				try {
-					await plugin.hooks?.cleanup?.({ ...state, url });
-				} catch {
-					// Continue shutting down after an individual hook fails.
-				}
-			}
+			closing = true;
+			await updating;
+			for (const { dispose } of [...pages.values()].reverse()) await dispose();
+			await contextResources.disposeAsync();
 		},
 	};
 }

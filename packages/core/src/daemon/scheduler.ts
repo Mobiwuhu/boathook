@@ -6,46 +6,82 @@ type CommandExecution = {
 	signal: AbortSignal;
 };
 
+export type ExecuteCommand = (
+	command: string,
+	run: (execution: CommandExecution) => Promise<Response>,
+	timeout?: number,
+) => Promise<Response>;
+
+export type Scheduled<Run> =
+	| { run: Run }
+	| { bind: () => { tab: object; run: Run } };
+
+type RunRequest = (execute: ExecuteCommand) => Promise<void>;
+type BoundRequest = { tab: object; run: RunRequest };
+
+type PendingRequest = {
+	work: Scheduled<RunRequest>;
+	bound?: BoundRequest;
+	result: PromiseWithResolvers<boolean>;
+	deadline?: number;
+	timer?: ReturnType<typeof setTimeout>;
+	unsubscribe?: () => void;
+};
+
+type RequestActivity = {
+	cancellation: AbortController;
+	operation?: { command: string; startedAt: number; settled: Promise<void> };
+};
+type ActiveRequest = { activity: RequestActivity; settled: Promise<void> };
+
 export function notStarted(): CommandFailure {
 	return {
 		ok: false,
 		code: "COMMAND_NOT_STARTED",
-		error: "等待会话空闲超时，命令尚未执行。",
+		error: "等待命令开始超时，操作尚未执行。",
 		exitCode: 3,
 	};
 }
 
 export class CommandScheduler {
-	private queue = Promise.resolve();
-	private active?: {
-		command: string;
-		startedAt: number;
-		cancellation: AbortController;
-		settled: Promise<void>;
-	};
-	private runningRequest?: Promise<void>;
+	private readonly pending = new Set<PendingRequest>();
+	private readonly active = new Map<object | undefined, ActiveRequest>();
 
 	constructor(private readonly onSettled: () => void) {}
 
 	get busy(): boolean {
-		return this.runningRequest !== undefined;
+		return this.active.size > 0;
 	}
 
 	get activeCommand() {
-		if (!this.active) return undefined;
-		const { command, startedAt } = this.active;
+		let oldest: RequestActivity["operation"];
+		for (const { activity } of this.active.values()) {
+			const { operation } = activity;
+			if (operation && (!oldest || operation.startedAt < oldest.startedAt))
+				oldest = operation;
+		}
+		if (!oldest) return undefined;
+		const { command, startedAt } = oldest;
 		return { command, elapsedMs: Math.floor(performance.now() - startedAt) };
 	}
 
-	cancelActive(): void {
-		this.active?.cancellation.abort();
+	cancelAll(): void {
+		for (const request of this.pending) {
+			this.dequeue(request);
+			request.result.resolve(false);
+		}
+		for (const { activity } of this.active.values())
+			activity.cancellation.abort();
 	}
 
-	async waitForActiveRequest(timeout: number): Promise<boolean> {
-		const request = this.runningRequest;
-		if (!request) return true;
+	async waitForActiveRequests(timeout: number): Promise<boolean> {
+		if (!this.busy) return true;
+		const settled = Array.from(
+			this.active.values(),
+			(request) => request.settled,
+		);
 		try {
-			await withTimeout(() => request, timeout);
+			await withTimeout(() => Promise.all(settled), timeout);
 			return true;
 		} catch (error) {
 			if (!(error instanceof CommandTimeout)) throw error;
@@ -53,52 +89,106 @@ export class CommandScheduler {
 		}
 	}
 
-	enqueue(run: () => Promise<void>, timeout?: number): Promise<boolean> {
-		const result = Promise.withResolvers<boolean>();
-		const deadline =
-			timeout === undefined ? undefined : performance.now() + timeout;
-		const timer =
-			timeout === undefined
-				? undefined
-				: setTimeout(() => result.resolve(false), timeout);
-		this.queue = this.queue.then(async () => {
-			if (timer) clearTimeout(timer);
-			if (deadline !== undefined && performance.now() >= deadline) {
-				result.resolve(false);
-				return;
-			}
-			this.runningRequest = Promise.resolve()
-				.then(run)
-				.then(() => result.resolve(true), result.reject)
-				// A timed-out request can still own an active operation.
-				.then(() => this.active?.settled);
-			try {
-				await this.runningRequest;
-			} finally {
-				this.runningRequest = undefined;
-				this.onSettled();
-			}
-		});
-		return result.promise;
+	enqueue(
+		work: Scheduled<RunRequest>,
+		timeout?: number,
+		closed?: AbortSignal,
+	): Promise<boolean> {
+		if (closed?.aborted) return Promise.resolve(false);
+		const request: PendingRequest = {
+			work,
+			result: Promise.withResolvers<boolean>(),
+		};
+		const remove = () => {
+			this.dequeue(request);
+			request.result.resolve(false);
+			this.drainQueue();
+		};
+		if (timeout !== undefined) {
+			request.deadline = performance.now() + timeout;
+			request.timer = setTimeout(remove, timeout);
+		}
+		if (closed) {
+			closed.addEventListener("abort", remove, { once: true });
+			request.unsubscribe = () => closed.removeEventListener("abort", remove);
+		}
+		this.pending.add(request);
+		this.drainQueue();
+		return request.result.promise;
 	}
 
-	async execute(
+	private dequeue(request: PendingRequest): void {
+		this.pending.delete(request);
+		clearTimeout(request.timer);
+		request.unsubscribe?.();
+	}
+
+	private drainQueue(): void {
+		if (this.active.has(undefined)) return;
+		for (const request of this.pending) {
+			if (
+				request.deadline !== undefined &&
+				performance.now() >= request.deadline
+			) {
+				this.dequeue(request);
+				request.result.resolve(false);
+				continue;
+			}
+			// An exclusive request also blocks selector resolution for later work.
+			const { work } = request;
+			if ("run" in work) {
+				if (this.active.size === 0) this.start(request, work.run);
+				break;
+			}
+			try {
+				request.bound ??= work.bind();
+				const { tab, run } = request.bound;
+				if (!this.active.has(tab)) this.start(request, run, tab);
+			} catch (error) {
+				this.dequeue(request);
+				request.result.reject(error);
+			}
+		}
+	}
+
+	private start(request: PendingRequest, run: RunRequest, tab?: object): void {
+		this.dequeue(request);
+		const activity: RequestActivity = { cancellation: new AbortController() };
+		const settled = Promise.resolve()
+			.then(() =>
+				run((command, run, timeout) =>
+					this.execute(activity, command, run, timeout),
+				),
+			)
+			.then(() => request.result.resolve(true), request.result.reject)
+			// A timed-out request retains its lane through operation cleanup.
+			.then(() => activity.operation?.settled)
+			.finally(() => {
+				this.active.delete(tab);
+				this.onSettled();
+				this.drainQueue();
+			});
+		this.active.set(tab, { activity, settled });
+	}
+
+	private async execute(
+		activity: RequestActivity,
 		command: string,
 		run: (execution: CommandExecution) => Promise<Response>,
 		timeout?: number,
 	): Promise<Response> {
-		const cancellation = new AbortController();
+		const { cancellation } = activity;
 		const start = (executionDeadline?: number) => {
-			const operation = Promise.resolve().then(() =>
-				run({ executionDeadline, signal: cancellation.signal }),
-			);
+			const operation = Promise.resolve().then(() => {
+				cancellation.signal.throwIfAborted();
+				return run({ executionDeadline, signal: cancellation.signal });
+			});
 			const release = () => {
-				this.active = undefined;
+				delete activity.operation;
 			};
-			this.active = {
+			activity.operation = {
 				command,
 				startedAt: performance.now(),
-				cancellation,
 				settled: operation.then(release, release),
 			};
 			return operation;

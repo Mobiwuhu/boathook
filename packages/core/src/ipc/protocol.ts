@@ -11,6 +11,7 @@ export type Request = {
 	cmd: string;
 	args: string[];
 	cwd?: string;
+	space?: string;
 	tab?: string;
 	snapshotId?: string;
 	timeout?: number;
@@ -76,6 +77,7 @@ function parseCommandRequest(obj: Record<string, unknown>): Request {
 		cmd: obj.cmd,
 		args: obj.args as string[],
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
+		...(typeof obj.space === "string" && { space: obj.space }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
 		timeout: common.timeout,

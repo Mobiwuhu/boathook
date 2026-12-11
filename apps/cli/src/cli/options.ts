@@ -9,7 +9,8 @@ import { z } from "incur";
 export const globalOptions = z.object({
 	tab: z.string().min(1).optional().describe("目标标签页 ID"),
 	snapshotId: z.string().min(1).optional().describe("元素编号所属的快照 ID"),
-	session: profileNameSchema.optional().describe("目标会话"),
+	session: z.string().min(1).optional().describe("目标会话 NAME[:SPACE]"),
+	space: profileNameSchema.optional().describe("本次命令的目标 Space"),
 	template: profileNameSchema.optional().describe("要操作的模板登录草稿"),
 	timeout: z
 		.number()

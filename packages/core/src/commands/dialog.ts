@@ -1,77 +1,44 @@
-import type { Dialog, Page } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
+import type {
+	DialogAnswer,
+	PageDialogs,
+	PendingDialog,
+} from "../browser/dialogs.ts";
+import type { Request, Response } from "../ipc/protocol.ts";
 
-export type DialogState = {
-	pending: Dialog | null;
-	autoMode: "accept" | "dismiss" | "none";
-};
-
-export function createDialogState(): DialogState {
-	return { pending: null, autoMode: "none" };
+export function readDialogInput({
+	cmd,
+	args: [action, text],
+}: Request): "status" | DialogAnswer | undefined {
+	if (cmd !== "dialog") return;
+	if (action === "status") return "status";
+	if (action === "accept") return { action, text };
+	if (action === "dismiss") return { action };
 }
 
-export function attachDialogListener(page: Page, state: DialogState): void {
-	page.on("dialog", async (dialog) => {
-		try {
-			if (state.autoMode === "accept") {
-				await dialog.accept();
-			} else if (state.autoMode === "dismiss") {
-				await dialog.dismiss();
-			} else {
-				state.pending = dialog;
-			}
-		} catch {
-			// Dialog may have been dismissed already
-		}
-	});
+export function dialogStatus(dialogs: PageDialogs): Response {
+	const { pending, autoMode } = dialogs;
+	return {
+		ok: true,
+		data: pending
+			? `Pending ${pending.type} dialog: "${pending.message}"`
+			: `No pending dialog. Auto-mode: ${autoMode}`,
+	};
 }
 
-export async function handleDialog(
-	state: DialogState,
-	args: string[],
+export async function answerDialog(
+	pending: PendingDialog | undefined,
+	answer: DialogAnswer,
 ): Promise<Response> {
+	const result = pending?.answer(answer);
+	if (!pending || !result) return { ok: false, error: "No pending dialog." };
+	await result;
+	const outcome = answer.action === "accept" ? "accepted" : "dismissed";
+	return { ok: true, data: `Dialog ${outcome}: "${pending.message}"` };
+}
+
+export function configureDialogs(state: PageDialogs, args: string[]): Response {
 	const subcommand = args[0];
-
-	if (!subcommand) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME dialog <accept|dismiss|status|auto-accept|auto-dismiss|auto-off>",
-		};
-	}
-
 	switch (subcommand) {
-		case "accept": {
-			if (!state.pending) {
-				return { ok: false, error: "No pending dialog." };
-			}
-			const text = args[1];
-			await state.pending.accept(text);
-			const msg = state.pending.message();
-			state.pending = null;
-			return { ok: true, data: `Dialog accepted: "${msg}"` };
-		}
-		case "dismiss": {
-			if (!state.pending) {
-				return { ok: false, error: "No pending dialog." };
-			}
-			const msg = state.pending.message();
-			await state.pending.dismiss();
-			state.pending = null;
-			return { ok: true, data: `Dialog dismissed: "${msg}"` };
-		}
-		case "status": {
-			if (state.pending) {
-				return {
-					ok: true,
-					data: `Pending ${state.pending.type()} dialog: "${state.pending.message()}"`,
-				};
-			}
-			return {
-				ok: true,
-				data: `No pending dialog. Auto-mode: ${state.autoMode}`,
-			};
-		}
 		case "auto-accept":
 			state.autoMode = "accept";
 			return { ok: true, data: "Dialog auto-mode set to accept." };
@@ -84,7 +51,8 @@ export async function handleDialog(
 		default:
 			return {
 				ok: false,
-				error: `Unknown dialog subcommand: ${subcommand}. Use accept, dismiss, status, auto-accept, auto-dismiss, or auto-off.`,
+				error:
+					"Usage: boathook --session NAME dialog <accept|dismiss|status|auto-accept|auto-dismiss|auto-off>",
 			};
 	}
 }

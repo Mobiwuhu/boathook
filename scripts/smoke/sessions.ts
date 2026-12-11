@@ -21,7 +21,10 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import {
+	type CommandAttachment,
+	PLUGIN_API_VERSION,
+} from "@boathook/plugin-sdk";
 import {
 	describePlugin,
 	pluginManifestFile,
@@ -32,6 +35,10 @@ import {
 } from "../../packages/core/src/runtime/process-identity.ts";
 
 const repo = resolve(import.meta.dir, "../..");
+const sdkImport = JSON.stringify(
+	fileURLToPath(import.meta.resolve("@boathook/plugin-sdk")),
+);
+const incurImport = JSON.stringify(Bun.resolveSync("incur", repo));
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
 const renamedTemplate = "renamed-template".padEnd(64, "t");
@@ -215,6 +222,7 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.ok((await run("help", "help")).includes("boathook help [COMMAND]"));
 	assert.match(await run("help", "version"), /boathook version/);
 	assert.match(await run("help", "plugin"), /boathook plugin install SOURCE/);
+	assert.match(await run("help", "space"), /space close/);
 	const flowHelp = await run("help", "flow");
 	assert.ok(flowHelp.includes("flow init <template> [name] [--force]"));
 	assert.match(flowHelp, /login-smoke/);
@@ -267,6 +275,7 @@ async function checkOfflineQueries(): Promise<void> {
 		"plugin disable",
 		"restart",
 		"session rename",
+		"space",
 		"stop",
 		"template rename",
 	]) {
@@ -1432,11 +1441,23 @@ async function checkTabs() {
 	);
 	await run(...session, "run", script);
 	await run(...session, "benchmark", "--iterations", "1");
+	const stillManaged = JSON.parse(
+		await run("--json", ...session, "tab", "list"),
+	).data;
+	assert.equal(stillManaged.length, 2);
+	await run(
+		...session,
+		"tab",
+		"new",
+		"data:text/html,<title>Managed tab</title>",
+	);
 	const opened = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
 	).data;
 	assert.equal(opened.length, 3);
-	assert(opened.some(({ title }: { title: string }) => title === "Script tab"));
+	assert(
+		opened.some(({ title }: { title: string }) => title === "Managed tab"),
+	);
 	await run("stop", "qb");
 	await run("start", "qb");
 	const popupTarget = [...session, "--tab", popup.tabId];
@@ -1448,6 +1469,508 @@ async function checkTabs() {
 	assert.equal(remaining.length, 2);
 	assert(
 		!remaining.some(({ tabId }: { tabId: string }) => tabId === popup.tabId),
+	);
+}
+
+async function checkSpaces(fixtureUrl: string) {
+	const name = "spaces-qa";
+	sessions.add(name);
+	const scope = ["--session", name];
+	const ai = [...scope, "--space", "ai"];
+	const shorthand = ["--session", `${name}:ai`];
+	const accountUrl = new URL("/account", fixtureUrl).href;
+	const parkedUrl = new URL("/parked", fixtureUrl).href;
+	const notesUrl = new URL("/notes", fixtureUrl).href;
+	const listSpaces = async () =>
+		JSON.parse(await run("--json", ...scope, "space", "list")).data;
+	const listTabs = async (target = scope) =>
+		JSON.parse(await run("--json", ...target, "tab", "list")).data as Array<{
+			tabId: string;
+			url: string;
+			active: boolean;
+		}>;
+
+	await run("start", name, "--url", new URL("/test-login", fixtureUrl).href);
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", target: `${name}:default`, active: true, tabCount: 1 },
+	]);
+	const [account] = await listTabs();
+	await run(...scope, "tab", "new", parkedUrl);
+	const [, parked] = await listTabs();
+	await run(...scope, "tab", "switch", "1");
+
+	const created = JSON.parse(
+		await run("--json", ...scope, "space", "new", "ai"),
+	);
+	assert.equal(created.data.target, `${name}:ai`);
+	assert.equal(await run(...scope, "url"), accountUrl);
+	assert.equal(await run(...ai, "url"), "about:blank");
+	await run(...shorthand, "goto", accountUrl);
+	assert.equal(await run(...shorthand, "--space", "ai", "title"), "Signed in");
+	await run(...ai, "tab", "new", notesUrl);
+	const [aiAccount, notes] = await listTabs(ai);
+	await run(...ai, "tab", "switch", "1");
+	assert.equal(await run(...shorthand, "url"), accountUrl);
+	await run(...ai, "tab", "switch", notes.tabId);
+	assert.equal(await run(...shorthand, "url"), notesUrl);
+	assert.equal(await run(...scope, "url"), accountUrl);
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", target: `${name}:default`, active: true, tabCount: 2 },
+		{ name: "ai", target: `${name}:ai`, active: false, tabCount: 2 },
+	]);
+	const flow = join(scratch, "space-target.json");
+	await writeFile(
+		flow,
+		JSON.stringify({
+			steps: [{ cmd: "assert", args: ["url-contains", "/notes"] }],
+		}),
+	);
+	const receipt = JSON.parse(await run("--json", ...shorthand, "flow", flow));
+	assert.equal(receipt.data.status, "passed");
+	await writeFile(flow, JSON.stringify({ steps: [{ cmd: "wipe" }] }));
+	const scopedWipe = await command(["--json", ...shorthand, "flow", flow]);
+	assert.equal(
+		JSON.parse(scopedWipe.out).data.steps[0].response.code,
+		"INVALID_SPACE_TARGET",
+	);
+	for (const { args, code } of [
+		{
+			args: [...shorthand, "--space", "default", "url"],
+			code: "INVALID_ARGUMENTS",
+		},
+		{ args: [...scope, "--space", "missing", "url"], code: "SPACE_NOT_FOUND" },
+		{ args: [...ai, "wipe"], code: "INVALID_SPACE_TARGET" },
+		{
+			args: [...ai, "--tab", parked.tabId, "title"],
+			code: "SPACE_TAB_MISMATCH",
+		},
+		{
+			args: [...ai, "tab", "switch", parked.tabId],
+			code: "SPACE_TAB_MISMATCH",
+		},
+		{
+			args: ["--session", `${name}:invalid/name`, "url"],
+			code: "INVALID_ARGUMENTS",
+		},
+	]) {
+		const rejected = await command(["--json", ...args]);
+		assert.equal(rejected.code, 2, rejected.out);
+		assert.equal(JSON.parse(rejected.out).error.code, code);
+	}
+	assert.equal(await run(...ai, "url"), notesUrl);
+
+	await run(...scope, "space", "switch", "ai");
+	assert.equal(await run(...scope, "url"), accountUrl);
+	assert.equal(await run(...ai, "url"), notesUrl);
+	assert.equal(await run(...scope, "--tab", notes.tabId, "url"), notesUrl);
+	await run(
+		...scope,
+		"--tab",
+		parked.tabId,
+		"page-eval",
+		`const popup = page.waitForEvent("popup");
+		await page.getByRole("button", { name: "Open popup" }).click();
+		await (await popup).waitForLoadState("domcontentloaded"); return true;`,
+	);
+	assert.deepEqual(
+		(await listTabs(ai)).map(({ tabId }) => tabId),
+		[aiAccount.tabId, notes.tabId],
+	);
+	await run(...scope, "space", "switch", "default");
+	assert.equal(await run(...scope, "url"), accountUrl);
+	const defaultTabs = await listTabs();
+	assert.deepEqual(
+		defaultTabs.map(({ url }) => url),
+		[accountUrl, parkedUrl, new URL("/popup", fixtureUrl).href],
+	);
+	assert.equal(defaultTabs.find(({ active }) => active)?.tabId, account.tabId);
+	await run(...scope, "space", "switch", "ai");
+
+	for (const { args, code } of [
+		{ args: ["close", "default"], code: "SPACE_RESERVED" },
+		{ args: ["close"], code: "INVALID_ARGUMENTS" },
+		{ args: ["new", "default"], code: "SPACE_RESERVED" },
+		{ args: ["switch", "missing"], code: "SPACE_NOT_FOUND" },
+	]) {
+		const rejected = await command(["--json", ...scope, "space", ...args]);
+		assert.equal(rejected.code, 2, rejected.out);
+		assert.equal(JSON.parse(rejected.out).error.code, code);
+	}
+	const savedSpaces = await listSpaces();
+	const savedTabs = await listTabs(ai);
+	await run("stop", name);
+	await run("start", name);
+	assert.deepEqual(await listSpaces(), savedSpaces);
+	assert.deepEqual(await listTabs(), defaultTabs);
+	assert.deepEqual(await listTabs(ai), savedTabs);
+	assert.equal(await run(...scope, "url"), accountUrl);
+	assert.equal(await run(...ai, "url"), notesUrl);
+
+	assert.match(
+		await run(...scope, "space", "new", "scratch"),
+		/spaces-qa:scratch/,
+	);
+	await run(...scope, "space", "close", "scratch");
+	assert.equal(await run(...ai, "url"), notesUrl);
+	await run(...scope, "space", "close", "ai");
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", target: `${name}:default`, active: true, tabCount: 3 },
+	]);
+	assert.deepEqual(await listTabs(), defaultTabs);
+	assert.equal(await run(...scope, "title"), "Signed in");
+	const closed = await command([
+		"--json",
+		...scope,
+		"--tab",
+		notes.tabId,
+		"url",
+	]);
+	assert.equal(JSON.parse(closed.out).error.code, "TAB_GONE");
+	const missingSpace = await command(["--json", ...ai, "url"]);
+	assert.equal(JSON.parse(missingSpace.out).error.code, "SPACE_NOT_FOUND");
+	await run("stop", name);
+	await run("start", name);
+	assert.deepEqual(await listTabs(), defaultTabs);
+	assert.deepEqual(await listSpaces(), [
+		{ name: "default", target: `${name}:default`, active: true, tabCount: 3 },
+	]);
+	console.log(
+		"PASS: Spaces share sign-in, route tabs, restore selection, and preserve default on close",
+	);
+}
+
+async function checkTabExecution() {
+	const name = "tab-execution";
+	sessions.add(name);
+	const scope = ["--session", name];
+	const ai = [...scope, "--space", "ai"];
+	const pluginId = "tab-fixture";
+	const plugin = ["plugin", pluginId];
+	const sessionLabel = [...plugin, "label"];
+	const gates = new Map<
+		string,
+		{ entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
+	>();
+	const requests: ReturnType<typeof command>[] = [];
+	const site = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			const { pathname } = new URL(request.url);
+			if (pathname === "/tab-data") return new Response("origin");
+			const gate = gates.get(pathname);
+			if (gate) {
+				gate.entered.resolve();
+				await gate.release.promise;
+				return new Response("released");
+			}
+			return new Response(
+				`<title>Ready</title>
+				<button onclick="document.title = 'Clicked'">Finish</button>
+				<button id="prompt" onclick="document.title = prompt('Tab prompt') ?? 'Dismissed'">Ask</button>`,
+				{ headers: { "Content-Type": "text/html;charset=utf-8" } },
+			);
+		},
+	});
+
+	function gatedCommand(path: string, args: string[]) {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		gates.set(path, { entered, release });
+		const result = command(["--json", ...args]);
+		requests.push(result);
+		return {
+			started: Promise.race([
+				entered.promise,
+				result.then((receipt) => assert.fail(JSON.stringify(receipt))),
+			]),
+			release: release.resolve,
+			result,
+		};
+	}
+
+	function hold(
+		target: string[],
+		label: string,
+		timeout = "15000",
+		guarded = false,
+	) {
+		const path = `/hold/${encodeURIComponent(label)}`;
+		return gatedCommand(path, [
+			...target,
+			"--timeout",
+			timeout,
+			...plugin,
+			"hold",
+			new URL(path, site.url).href,
+			label,
+			...(guarded ? ["--guarded"] : []),
+		]);
+	}
+
+	try {
+		const entry = join(scratch, "tab-fixture.ts");
+		await writeFile(
+			entry,
+			`import { definePlugin } from ${sdkImport};
+			import { z } from ${incurImport};
+			export default definePlugin({
+				name: ${JSON.stringify(pluginId)}, version: "0.1.0",
+				optionsSchema: z.object({ label: z.string().default("tab fixture") }),
+				create({ command }) {
+					return { commands: [
+						command.page({
+							name: "hold", summary: "Wait inside the selected tab",
+							args: z.object({ url: z.string(), title: z.string() }),
+							flags: z.object({ guarded: z.boolean().default(false) }),
+							async run({ page, input, execution }) {
+								await page.evaluate(async (url) => { await fetch(url); }, input.url);
+								if (input.guarded) execution.signal.throwIfAborted();
+								await page.evaluate((title) => { document.title = title; }, input.title);
+								return input.title;
+							},
+						}),
+						command.page({
+							name: "title", summary: "Read the selected title",
+							run: ({ page }) => page.title(),
+						}),
+						command.session({
+							name: "label", summary: "Read the session label",
+							run: ({ config }) => config.current.label,
+						}),
+					] };
+				},
+			});`,
+		);
+		await run(
+			"start",
+			name,
+			"--config-json",
+			JSON.stringify({
+				url: site.url.href,
+				plugins: [{ id: pluginId, entry }],
+			}),
+		);
+		await run(...scope, "tab", "new", site.url.href);
+		const [firstTab, secondTab] = JSON.parse(
+			await run("--json", ...scope, "tab", "list"),
+		).data;
+		const left = [...scope, "--tab", firstTab.tabId];
+		const right = [...scope, "--tab", secondTab.tabId];
+		await run(...scope, "tab", "switch", firstTab.tabId);
+		await run(...scope, "space", "new", "ai");
+		await run(...ai, "goto", site.url.href);
+		const first = hold(left, "first finished");
+		await first.started;
+		const { data: snapshot } = JSON.parse(
+			await run("--json", ...right, "--timeout", "2500", "snapshot", "-i"),
+		);
+		const finish = snapshot.nodes.find(
+			({ name }: { name: string }) => name === "Finish",
+		);
+		assert(finish?.ref);
+		await run(
+			...right,
+			"--timeout",
+			"2500",
+			"--snapshot-id",
+			snapshot.snapshotId,
+			"click",
+			finish.ref,
+		);
+		assert.equal(
+			JSON.parse(await run(...right, "--timeout", "2500", ...plugin, "title")),
+			"Clicked",
+		);
+		const queued = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"400",
+			...plugin,
+			"title",
+		]);
+		assert.equal(JSON.parse(queued.out).error.code, "COMMAND_NOT_STARTED");
+		const exclusive = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"400",
+			...sessionLabel,
+		]);
+		assert.equal(JSON.parse(exclusive.out).error.code, "COMMAND_NOT_STARTED");
+		assert.equal(await run(...ai, "--timeout", "2500", "title"), "Ready");
+		first.release();
+		assert.equal((await first.result).code, 0);
+		assert.match(
+			await run(...scope, "--timeout", "2500", "space", "list"),
+			/tab-execution:ai/,
+		);
+		assert.equal(await run(...scope, "title"), "first finished");
+		assert.equal(
+			JSON.parse(await run(...scope, ...sessionLabel)),
+			"tab fixture",
+		);
+
+		const cleanup = hold(left, "cleanup finished", "4000");
+		await cleanup.started;
+		const timeout = await cleanup.result;
+		assert.equal(JSON.parse(timeout.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+		const stillQueued = await command([
+			"--json",
+			...left,
+			"--timeout",
+			"400",
+			"title",
+		]);
+		assert.equal(JSON.parse(stillQueued.out).error.code, "COMMAND_NOT_STARTED");
+		const close = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"400",
+			"space",
+			"close",
+			"ai",
+		]);
+		assert.equal(JSON.parse(close.out).error.code, "COMMAND_NOT_STARTED");
+		cleanup.release();
+		assert.equal(await run(...scope, "title"), "cleanup finished");
+
+		const guarded = hold(left, "Ran after deadline", "2500", true);
+		await guarded.started;
+		assert.equal(
+			JSON.parse((await guarded.result).out).error.code,
+			"COMMAND_OUTCOME_UNKNOWN",
+		);
+		guarded.release();
+		assert.equal(await run(...left, "title"), "cleanup finished");
+
+		await run(...right, "dialog", "auto-dismiss");
+		const promptFlow = join(scratch, "prompt-flow.json");
+		await Bun.write(
+			promptFlow,
+			JSON.stringify({
+				steps: [
+					{
+						cmd: "click",
+						args: ["--selector", "#prompt"],
+					},
+					{ cmd: "title" },
+				],
+			}),
+		);
+		const prompt = command([...left, "--timeout", "8000", "flow", promptFlow]);
+		requests.push(prompt);
+		const dialogDeadline = performance.now() + 5000;
+		while (
+			!(await run(...left, "--timeout", "1500", "dialog", "status")).includes(
+				'Pending prompt dialog: "Tab prompt"',
+			)
+		) {
+			assert(performance.now() < dialogDeadline, "Tab prompt did not appear");
+			await Bun.sleep(25);
+		}
+		assert.equal(
+			await run(...right, "dialog", "status"),
+			"No pending dialog. Auto-mode: dismiss",
+		);
+		const switchTab = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"400",
+			"tab",
+			"switch",
+			secondTab.tabId,
+		]);
+		assert.equal(JSON.parse(switchTab.out).error.code, "COMMAND_NOT_STARTED");
+		const otherTab = await command(["--json", ...right, "dialog", "accept"]);
+		assert.notEqual(otherTab.code, 0, otherTab.out);
+		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
+		await run(...left, "dialog", "accept", "From own tab");
+		assert.equal((await prompt).code, 0);
+		assert.equal(await run(...left, "title"), "From own tab");
+		assert.equal(await run(...scope, "title"), "From own tab");
+		const timeoutFlow = join(scratch, "prompt-timeout.json");
+		await Bun.write(
+			timeoutFlow,
+			JSON.stringify({
+				steps: [
+					{
+						cmd: "eval",
+						args: [
+							'document.title = confirm("Wait for answer") ? "Accepted" : "Timed-out dialog dismissed"',
+						],
+					},
+					{ cmd: "eval", args: ['document.title = "Unexpected next step"'] },
+				],
+			}),
+		);
+		const abandoned = await command([
+			"--json",
+			...left,
+			"--timeout",
+			"1000",
+			"flow",
+			timeoutFlow,
+		]);
+		assert.equal(
+			JSON.parse(abandoned.out).error.code,
+			"COMMAND_OUTCOME_UNKNOWN",
+		);
+		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
+
+		const pattern = "**/tab-data";
+		const addIntercept = (target: string[], body: string) =>
+			run(...target, "intercept", "add", pattern, "--body", body);
+		const fetchBody = (target: string[]) =>
+			run(
+				...target,
+				"eval",
+				"fetch('/tab-data').then(response => response.text())",
+			);
+		await addIntercept(left, "Mocked in first tab");
+		assert.equal(
+			await run(...right, "intercept", "list"),
+			"No intercept rules.",
+		);
+		assert.equal(await fetchBody(right), "origin");
+		await addIntercept(right, "Mocked in second tab");
+		assert.deepEqual(await Promise.all([fetchBody(left), fetchBody(right)]), [
+			"Mocked in first tab",
+			"Mocked in second tab",
+		]);
+		await run(...left, "intercept", "clear");
+		assert.deepEqual(await Promise.all([fetchBody(left), fetchBody(right)]), [
+			"origin",
+			"Mocked in second tab",
+		]);
+
+		const leftOnStop = hold(left, "stopped default");
+		const rightOnStop = hold(ai, "stopped ai");
+		await Promise.all([leftOnStop.started, rightOnStop.started]);
+		const stopping = command(["--json", "stop", name]);
+		requests.push(stopping);
+		const deadline = performance.now() + 3000;
+		while (
+			JSON.parse(await run("--json", "status", name)).data.state === "running"
+		) {
+			assert(performance.now() < deadline, "stop did not close admission");
+			await Bun.sleep(25);
+		}
+		leftOnStop.release();
+		assert.equal((await leftOnStop.result).code, 0);
+		rightOnStop.release();
+		assert.equal((await rightOnStop.result).code, 0);
+		assert.equal((await stopping).code, 0);
+	} finally {
+		for (const { release } of gates.values()) release.resolve();
+		await Promise.allSettled(requests);
+		site.stop(true);
+	}
+	console.log(
+		"PASS: page commands overlap across tabs, session commands wait, deadlines retain the lane, and tabs own dialogs and intercepts",
 	);
 }
 
@@ -1990,90 +2513,93 @@ async function checkPlugin(url: string) {
 	const cleanupReceipt = join(scratch, "fixture-cleanup.txt");
 	const imports = join(scratch, "fixture-imports.txt");
 	await writeFile(
-		join(scratch, "observer-plugin.ts"),
-		`export default {
-			name: "observer", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
-			hooks: {
-				async beforeCommand({ sessionState }) { sessionState.label = "observer"; },
-				async afterCommand({ command }) { if (command === "title") throw new Error("observer failed"); },
-			},
-		};`,
-	);
-	await writeFile(
 		join(scratch, "fixture-plugin.ts"),
 		`import { appendFileSync } from "node:fs";
+		import { definePlugin } from ${sdkImport};
+		import { z } from ${incurImport};
 		appendFileSync(${JSON.stringify(imports)}, String(process.pid) + ${JSON.stringify("\n")});
- export default {
-			name: "fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
-			validateRuntime(options) { if (options.fail) throw new Error("candidate rejected"); },
-			hooks: {
-				async init({ options, sessionState }) {
-					Object.assign(sessionState, { label: options.label, before: 0, after: 0 });
-				},
-				async prepareContext({ context, options, url, capabilities, sessionState }) {
-					sessionState.ready = true;
-					sessionState.capabilities = capabilities;
-					await context.addInitScript(({ label, url }) => {
-						window.bcContext = label;
-						window.bcEntry = url;
-					}, { label: options.label, url });
-				},
-				async preparePage({ page }) {
-					await page.addInitScript(() => { window.bcPage = "page prepared"; });
-				},
-				async beforeCommand({ command, sessionState }) {
-					if (command === "title") sessionState.before++;
-				},
-				async afterCommand({ command, sessionState }) {
-					if (command === "title") sessionState.after++;
-				},
-				async cleanup({ sessionState }) {
-					await Bun.write(${JSON.stringify(cleanupReceipt)}, String(sessionState.before));
-				},
+		export default definePlugin({
+			name: "fixture", version: "0.1.0",
+			optionsSchema: z.strictObject({ label: z.string() }),
+			create({ command }) {
+				const visits = new Map();
+				let disposed = 0;
+				let preparedLabel;
+				let hasNetworkRules;
+				return {
+					async prepareContext({ context, options, url, capabilities, onDispose }) {
+						preparedLabel = options.label;
+						hasNetworkRules = Boolean(capabilities.networkRules);
+						onDispose(async () => { await Bun.write(${JSON.stringify(cleanupReceipt)}, preparedLabel); });
+						await context.addInitScript(({ label, url }) => {
+							window.bcContext = label;
+							window.bcEntry = url;
+						}, { label: options.label, url });
+					},
+					async preparePage({ page, rawPage, onDispose }) {
+						visits.set(page, 0);
+						onDispose(() => { visits.delete(page); disposed++; });
+						await rawPage.addInitScript(() => { window.bcPage = "page prepared"; });
+					},
+					commands: [
+						command.page({
+							name: "show page", summary: "Read the title",
+							async run({ page }) {
+								if (!visits.has(page)) throw new Error("Page identity changed after preparation");
+								visits.set(page, visits.get(page) + 1);
+								return page.title();
+							},
+						}),
+						command.page({
+							name: "visits", summary: "Count reads of the prepared page",
+							run: ({ page }) => visits.get(page),
+						}),
+						command.session({
+							name: "state", summary: "Read prepared session data",
+							run: ({ config }) => ({ label: config.current.label, preparedLabel, hasNetworkRules }),
+						}),
+						command.session({
+							name: "page stats", summary: "Count prepared and disposed pages",
+							run: () => ({ open: visits.size, disposed }),
+						}),
+					],
+				};
 			},
-			commands: [{
-				name: "show page", scope: "page", summary: "Read the title", usage: "boathook plugin fixture show page",
-				async handler({ page }) { return { ok: true, data: await page.title() }; },
-			}, {
-				name: "scope", scope: "session", summary: "Read plugin state", usage: "boathook plugin fixture scope",
-				async handler({ sessionState, capabilities, options }) {
-					const { label, before, after, ready } = sessionState;
-					const shared = sessionState.capabilities === capabilities
-						&& Boolean(capabilities?.networkRules) && label === options.label;
-					return { ok: true, format: "json", data: { label, before, after, ready, shared } };
-				},
-			}],
-		};`,
+		});`,
 	);
 	await writeFile(
 		join(scratch, "report-plugin.ts"),
-		`import { callerPath, defineCommand } from ${JSON.stringify(join(repo, "packages/plugin-sdk/src/index.ts"))};
-		import { z } from ${JSON.stringify(Bun.resolveSync("incur", repo))};
+		`import { callerPath, definePlugin } from ${sdkImport};
+		import { z } from ${incurImport};
 		const reportFile = callerPath().meta({ id: "ReportFile" });
-		export default {
-			name: "report", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
-			commands: [defineCommand({
-				name: "export", scope: "session", summary: "Select a report format",
-				usage: "boathook --session NAME plugin report export --format xml|json",
-				flags: z.object({ format: z.enum(["xml", "json"]) }),
-				run: ({ input }) => ({ format: input.options.format }),
-			}), defineCommand({
-				name: "file paths", scope: "session", summary: "Inspect caller-relative paths",
-				args: z.object({ source: reportFile, label: z.string() }),
-				flags: z.object({ outputFile: reportFile }),
-				run: async ({ input }) => ({
-					source: input.args.source,
-					content: await Bun.file(input.args.source).text(),
-					label: input.args.label,
-					output: input.options.outputFile,
-				}),
-			})],
-		};`,
+		export default definePlugin({
+			name: "report", version: "0.1.0",
+			create({ command }) {
+				return { commands: [
+					command.session({
+						name: "export", summary: "Select a report format",
+						usage: "boathook --session NAME plugin report export --format xml|json",
+						flags: z.object({ format: z.enum(["xml", "json"]) }),
+						run: ({ input }) => ({ format: input.format }),
+					}),
+					command.session({
+						name: "file paths", summary: "Inspect caller-relative paths",
+						args: z.object({ source: reportFile, label: z.string() }),
+						flags: z.object({ outputFile: reportFile }),
+						run: async ({ input }) => ({
+							source: input.source,
+							content: await Bun.file(input.source).text(),
+							label: input.label,
+							output: input.outputFile,
+						}),
+					}),
+				] };
+			},
+		});`,
 	);
 	const settings = {
 		url,
 		plugins: [
-			{ id: "observer", entry: "./observer-plugin.ts" },
 			{ id: "report", entry: "./report-plugin.ts" },
 			{
 				id: "fixture",
@@ -2109,7 +2635,7 @@ async function checkPlugin(url: string) {
 		invalid,
 	]);
 	assert.notEqual(rejected.code, 0);
-	assert.match(rejected.out, /candidate rejected/);
+	assert.equal(JSON.parse(rejected.out).error.code, "INVALID_PLUGIN_OPTIONS");
 	const afterRestart = JSON.parse(
 		await run("--json", "status", "with-plugin"),
 	).data;
@@ -2171,11 +2697,10 @@ async function checkPlugin(url: string) {
 	const discovered = JSON.parse(
 		await run("--json", ...scoped, "--llms-full"),
 	).data;
-	assert.equal(
-		discovered.commands.find(
+	assert(
+		discovered.commands.some(
 			({ name }: { name: string }) => name === "plugin fixture show page",
-		)?.scope,
-		"page",
+		),
 	);
 	const stale = await command([
 		"--json",
@@ -2190,33 +2715,32 @@ async function checkPlugin(url: string) {
 	assert.equal(stale.code, 2, stale.out);
 	assert.equal(JSON.parse(stale.out).command, "plugin fixture show page");
 	assert.equal(JSON.parse(stale.out).error.code, "STALE_REF");
-	async function scope(session: string) {
+	async function fixtureCommand(session: string, ...args: string[]) {
 		return JSON.parse(
-			await run("--json", "--session", session, "plugin", "fixture", "scope"),
+			await run("--json", "--session", session, "plugin", "fixture", ...args),
 		).data;
 	}
 	assert.equal(
-		await run(...scoped, "plugin", "fixture", "show", "page"),
+		await fixtureCommand("with-plugin", "show", "page"),
 		"context prepared/page prepared",
 	);
+	assert.equal(await fixtureCommand("with-plugin", "visits"), 1);
 	await run(...scoped, "tab", "new", url);
 	assert.equal(await run(...scoped, "title"), "context prepared/page prepared");
-	await run(...scoped, "title");
+	assert.equal(await fixtureCommand("with-plugin", "visits"), 0);
 	const observed = {
 		label: "context prepared",
-		before: 2,
-		after: 2,
-		ready: true,
-		shared: true,
+		preparedLabel: "context prepared",
+		hasNetworkRules: true,
 	};
-	assert.deepEqual(await scope("with-plugin"), observed);
+	assert.deepEqual(await fixtureCommand("with-plugin", "state"), observed);
 	const flow = join(scratch, "plugin-flow.json");
 	await Bun.write(
 		flow,
 		JSON.stringify({
 			variables: ["id"],
 			steps: [
-				{ cmd: "plugin", args: ["{{id}}", "scope"] },
+				{ cmd: "plugin", args: ["{{id}}", "state"] },
 				{ cmd: "plugin", args: ["{{id}}", "show", "page"] },
 			],
 		}),
@@ -2232,24 +2756,25 @@ async function checkPlugin(url: string) {
 
 	sessions.add("with-plugin-peer");
 	await run("start", "with-plugin-peer", "--config-json", config);
-	assert.deepEqual(await scope("with-plugin-peer"), {
-		...observed,
-		before: 0,
-		after: 0,
+	assert.deepEqual(await fixtureCommand("with-plugin-peer", "state"), observed);
+	assert.equal(await fixtureCommand("with-plugin-peer", "visits"), 0);
+	await run("--session", "with-plugin-peer", "tab", "new", url);
+	assert.deepEqual(await fixtureCommand("with-plugin-peer", "page", "stats"), {
+		open: 2,
+		disposed: 0,
 	});
-	await run("--session", "with-plugin-peer", "title");
-	assert.deepEqual(await scope("with-plugin-peer"), {
-		...observed,
-		before: 1,
-		after: 1,
+	await run("--session", "with-plugin-peer", "tab", "close");
+	assert.deepEqual(await fixtureCommand("with-plugin-peer", "page", "stats"), {
+		open: 1,
+		disposed: 1,
 	});
-	assert.deepEqual(await scope("with-plugin"), observed);
+	assert.equal(await fixtureCommand("with-plugin", "visits"), 1);
 	const enabled = JSON.parse(
 		await run("--json", ...scoped, "plugin", "ls"),
 	).data;
 	assert.deepEqual(
 		enabled.map(({ id }: { id: string }) => id),
-		["observer", "report", "fixture"],
+		["report", "fixture"],
 	);
 	const isolated = JSON.parse(
 		await run("--json", "--session", "qb", "plugin", "ls"),
@@ -2264,12 +2789,9 @@ async function checkPlugin(url: string) {
 		await run("--json", "restart", "with-plugin", "--config-json", nextConfig),
 	).data;
 	assert.equal(restarted.activeUrl, nextUrl);
-	assert.equal(await Bun.file(cleanupReceipt).text(), "2");
-	assert.deepEqual(await scope("with-plugin"), {
-		...observed,
-		before: 0,
-		after: 0,
-	});
+	assert.equal(await Bun.file(cleanupReceipt).text(), "context prepared");
+	assert.deepEqual(await fixtureCommand("with-plugin", "state"), observed);
+	assert.equal(await fixtureCommand("with-plugin", "visits"), 0);
 	assert.equal(
 		await run(...scoped, "eval", "document.body.dataset.entry"),
 		nextUrl,
@@ -2282,44 +2804,72 @@ async function checkPlugin(url: string) {
 		tabs.map(({ tabId }: { tabId: string }) => tabId),
 		oldTabs.map(({ tabId }: { tabId: string }) => tabId),
 	);
+	console.log(
+		"PASS: plugin preparation binds stable pages, releases closed tabs, and isolates session instances",
+	);
 }
 
 async function checkRollback(url: string) {
 	const name = "rollback-test";
 	const entry = join(scratch, "rollback-plugin.ts");
 	const cleanupReceipt = join(scratch, "rollback-cleanup.jsonl");
+	const pageCleanupReceipt = join(scratch, "rollback-page-cleanup.txt");
 	await writeFile(
 		entry,
 		String.raw`
 		import { appendFile } from "node:fs/promises";
-		let value;
-	export default { name: "rollback-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
-			hooks: {
-				async init({ options }) {
-					if (options.value === "fail-init") throw Error("test restart init failure");
-					value = options.value;
-				},
-				async prepareContext({ context, options, sessionState }) {
-					sessionState.browser = context.browser();
-					if (options.value === "fail-context") throw Error("test restart context failure");
-				},
-				async cleanup({ options, sessionState }) {
-					const receipt = { value: options.value, connected: sessionState.browser?.isConnected() ?? false };
-					await appendFile(${JSON.stringify(cleanupReceipt)}, JSON.stringify(receipt) + "\n");
-				},
-				async updateOptions({ options }) {
-					if (options.value === "reject") throw Error("test update rejection");
-					const previous = value;
-					value = options.value;
-					return async () => { value = previous; };
-				}
+		import { definePlugin } from ${sdkImport};
+		import { z } from ${incurImport};
+		export default definePlugin({
+			name: "rollback-fixture", version: "0.1.0",
+			optionsSchema: z.object({ value: z.string() }),
+			create({ command }) {
+				let context;
+				let value;
+				const pageValues = new Map();
+				return {
+					prepareContext({ context: browserContext, options, onDispose }) {
+						context = browserContext;
+						value = options.value;
+						onDispose(async () => {
+							const receipt = { value, connected: context.browser()?.isConnected() ?? false };
+							await appendFile(${JSON.stringify(cleanupReceipt)}, JSON.stringify(receipt) + "\n");
+						});
+						if (value === "fail-context") throw Error("test restart context failure");
+					},
+					preparePage({ page, onDispose }) {
+						const preparedValue = value;
+						pageValues.set(page, preparedValue);
+						onDispose(async () => {
+							pageValues.delete(page);
+							if (preparedValue === "fail-page") {
+								await appendFile(${JSON.stringify(pageCleanupReceipt)}, preparedValue + "\n");
+							}
+						});
+						if (preparedValue === "fail-page") throw Error("test restart page failure");
+					},
+					async applyOptions({ previous, next, onRollback }) {
+						onRollback(() => { value = previous.value; });
+						value = next.value;
+						if (value === "reject") throw Error("test update rejection");
+						if (value === "reject-popup") {
+							const popup = context.waitForEvent("page", { timeout: 5_000 });
+							await context.pages()[0].evaluate(() => { window.open("/popup?config-rollback"); });
+							await (await popup).waitForLoadState("domcontentloaded");
+							throw Error("test popup update rejection");
+						}
+					},
+					commands: [
+						command.session({ name: "value", summary: "Read value", run: () => value }),
+						command.session({
+							name: "set", summary: "Set value", args: z.object({ value: z.string() }),
+							run: ({ config, input }) => config.change(() => ({ options: { value: input.value }, data: input.value })),
+						}),
+						command.page({ name: "prepared", summary: "Read page preparation value", run: ({ page }) => pageValues.get(page) }),
+					],
+				};
 			},
-			commands: [{ name: "value", scope: "session", summary: "Read value", usage: "value",
-				async handler() { return { ok: true, format: "json", data: value }; }
-			}, { name: "set", scope: "session", summary: "Set value", usage: "set VALUE",
-				async configure([value]) { return { options: { value }, data: value }; }
-			}],
-		};`,
+		});`,
 	);
 	const config = JSON.stringify({
 		url,
@@ -2345,6 +2895,41 @@ async function checkRollback(url: string) {
 	assert.match(failed.out, /test update rejection/);
 	assert.equal(await value(), "saved");
 	assert.equal(await Bun.file(saved.path).text(), persisted);
+	const rejectedPopup = await command([
+		"--json",
+		...plugin,
+		"set",
+		"reject-popup",
+	]);
+	assert.notEqual(rejectedPopup.code, 0);
+	assert.match(rejectedPopup.out, /test popup update rejection/);
+	assert.equal(await value(), "saved");
+	assert.equal(await Bun.file(saved.path).text(), persisted);
+	const popup = JSON.parse(
+		await run("--json", ...scoped, "tab", "list"),
+	).data.find(({ url }: { url: string }) =>
+		url.endsWith("/popup?config-rollback"),
+	);
+	assert(
+		popup,
+		"Popup opened during the rejected change must remain available",
+	);
+	const prepared = JSON.parse(
+		await run(
+			"--json",
+			...scoped,
+			"--tab",
+			popup.tabId,
+			"plugin",
+			"rollback-fixture",
+			"prepared",
+		),
+	).data;
+	assert.equal(prepared, "saved");
+	await run(...scoped, "tab", "close", popup.tabId);
+	console.log(
+		"PASS: a popup opened during an update prepares after rollback using the committed options",
+	);
 	await run("restart", name);
 	assert.equal(await value(), "saved");
 
@@ -2404,9 +2989,9 @@ async function checkRollback(url: string) {
 			"kept",
 		);
 	}
-	for (const [phase, code, connected] of [
-		["fail-init", "PLUGIN_INIT_FAILED", false],
-		["fail-context", "START_FAILED", true],
+	for (const [phase, stage] of [
+		["fail-page", "preparePage"],
+		["fail-context", "prepareContext"],
 	] as const) {
 		const badRestart = await command([
 			"--json",
@@ -2417,11 +3002,15 @@ async function checkRollback(url: string) {
 		]);
 		assert.equal(badRestart.code, 1, badRestart.out);
 		const { error } = JSON.parse(badRestart.out);
-		assert.equal(error.code, code);
+		assert.equal(error.code, "PLUGIN_PREPARE_FAILED");
+		assert.match(error.message, new RegExp(stage));
 		assert.match(error.message, /已用原配置恢复会话/);
-		assert.deepEqual(await receipts(phase), [{ value: phase, connected }]);
+		assert.deepEqual(await receipts(phase), [
+			{ value: phase, connected: true },
+		]);
 		await assertRecovered();
 	}
+	assert.equal(await Bun.file(pageCleanupReceipt).text(), "fail-page\n");
 	console.log(
 		"PASS: takeover failures clean plugins once and restore the previous session",
 	);
@@ -2494,7 +3083,7 @@ async function checkRollback(url: string) {
 		"--config-json",
 		failureConfig("fail-context"),
 	]);
-	assert.equal(JSON.parse(failedStart.out).error.code, "START_FAILED");
+	assert.equal(JSON.parse(failedStart.out).error.code, "PLUGIN_PREPARE_FAILED");
 	await assertRuntimeRemoved(name, socketPath);
 	assert.deepEqual(await receipts("fail-context"), [
 		{ value: "fail-context", connected: true },
@@ -2542,8 +3131,13 @@ async function checkInstalledPlugin(url: string) {
 	const importTrace = join(scratch, "installed-plugin-imports.txt");
 	const directory = join(scratch, "fixture-package");
 	await mkdir(directory);
+	const sdkEntry = join(scratch, "installed-sdk.ts");
+	await writeFile(
+		sdkEntry,
+		`export * from ${sdkImport}; export { z } from ${incurImport};`,
+	);
 	const sdkBuild = await Bun.build({
-		entrypoints: [fileURLToPath(import.meta.resolve("@boathook/plugin-sdk"))],
+		entrypoints: [sdkEntry],
 		outdir: directory,
 		naming: "sdk.js",
 		target: "bun",
@@ -2553,6 +3147,10 @@ async function checkInstalledPlugin(url: string) {
 		name: "Canvas evidence",
 		path: join(scratch, "failed-plugin.png"),
 		contentType: "image/png",
+	};
+	const paintedEvidence = {
+		...evidence,
+		path: join(scratch, "passed-plugin.png"),
 	};
 	await writeFile(
 		join(directory, "package.json"),
@@ -2573,34 +3171,44 @@ async function checkInstalledPlugin(url: string) {
 		`
 		import { appendFileSync } from "node:fs";
 		import { prefix } from "./probe.js";
-		import { CommandError, defineCommand } from "./sdk.js";
+		import { CommandError, definePlugin, pluginResponse, z } from "./sdk.js";
 		appendFileSync(${JSON.stringify(importTrace)}, "loaded ");
-		export default {
-			name: "installed-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
-			commands: [
-				{ name: "title", scope: "page", summary: "Read the title", usage: "plugin installed-fixture title",
-					async handler({ page, options }) { return { ok: true, data: prefix + ": " + options.label + ": " + await page.title() }; }
-				},
-				{ name: "canvas assert", scope: "page", summary: "Assert that the canvas node is rendered",
-					async handler({ page }) {
-						const painted = await page.evaluate(() =>
-							document.querySelector('#diagram')?.getContext('2d')?.getImageData(8, 8, 1, 1).data[3] === 255
-						);
-						return painted ? { ok: true, format: "json", data: { painted } }
-							: { ok: false, error: "Canvas node was not rendered" };
-					}
-				},
-				defineCommand({
-					name: "fail-with-evidence", scope: "page", summary: "Capture evidence before failing",
-					async run({ page, attach }) {
-						const evidence = ${JSON.stringify(evidence)};
-						await page.screenshot({ path: evidence.path });
-						attach(evidence);
-						throw new CommandError("FIXTURE_ASSERTION_FAILED", "Expected failure with evidence");
-					},
-				}),
-			]
-		};`,
+		export default definePlugin({
+			name: "installed-fixture", version: "0.1.0",
+			optionsSchema: z.object({ label: z.string().default("default label") }),
+			create({ command }) {
+				let label;
+				return {
+					prepareContext({ options }) { label = options.label; },
+					commands: [
+						command.page({
+							name: "title", summary: "Read the title", usage: "plugin installed-fixture title",
+							async run({ page }) { return prefix + ": " + label + ": " + await page.title(); },
+						}),
+						command.page({
+							name: "canvas assert", summary: "Assert that the canvas node is rendered",
+							async run({ page }) {
+								const painted = await page.evaluate(() =>
+									document.querySelector('#diagram')?.getContext('2d')?.getImageData(8, 8, 1, 1).data[3] === 255
+								);
+								if (!painted) throw new Error("Canvas node was not rendered");
+								const evidence = ${JSON.stringify(paintedEvidence)};
+								await page.screenshot({ path: evidence.path });
+								return pluginResponse({ painted }, [evidence]);
+							},
+						}),
+						command.page({
+							name: "fail-with-evidence", summary: "Capture evidence before failing",
+							async run({ page }) {
+								const evidence = ${JSON.stringify(evidence)};
+								await page.screenshot({ path: evidence.path });
+								throw new CommandError("FIXTURE_ASSERTION_FAILED", "Expected failure with evidence", 2, [evidence]);
+							},
+						}),
+					],
+				};
+			},
+		});`,
 	);
 	const { default: plugin } = await import(entry);
 	await writeFile(
@@ -2621,6 +3229,7 @@ async function checkInstalledPlugin(url: string) {
 	const missingEntry = {
 		id: "stale-fixture",
 		version: "0.1.0",
+		apiVersion: PLUGIN_API_VERSION,
 		entry: join(scratch, "missing-plugin.js"),
 		source: "stale-fixture",
 		commands: [],
@@ -2638,14 +3247,16 @@ async function checkInstalledPlugin(url: string) {
 		help.commands.map(({ path }: { path: string[] }) => path),
 		[["title"]],
 	);
-	assert.equal(help.commands[0].scope, "page");
+	assert.equal(help.apiVersion, PLUGIN_API_VERSION);
+	assert.equal(help.optionsSchema.properties.label.default, "default label");
 	assert.equal(await Bun.file(importTrace).text(), beforeInstall);
 	const name = "global-plugin";
 	const other = "additional-fixture";
 	const otherEntry = join(scratch, `${other}.ts`);
 	await writeFile(
 		otherEntry,
-		`export default { name: "additional-fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION} };`,
+		`import { definePlugin } from ${sdkImport};
+		export default definePlugin({ name: "additional-fixture", version: "0.1.0", create: () => ({}) });`,
 	);
 	const disabled = "disabled-fixture";
 	const options = { label: "preview" };
@@ -2727,9 +3338,21 @@ async function checkInstalledPlugin(url: string) {
 	const titleCommand = [...scoped, "plugin", installed.id, "title"];
 	assert.deepEqual(await listedIds(), [installed.id, other]);
 	assert.equal(
-		await run(...titleCommand),
+		JSON.parse(await run(...titleCommand)),
 		"Bundled dependency: preview: Smoke ready",
 	);
+	const pluginSpace = ["--session", `${name}:plugin-test`];
+	await run(...scoped, "space", "new", "plugin-test");
+	await run(...pluginSpace, "eval", 'document.title = "Space plugin page"');
+	assert.match(
+		await complete("bash", ...pluginSpace, "plugin", installed.id, "ti"),
+		/^title$/,
+	);
+	assert.equal(
+		JSON.parse(await run(...pluginSpace, "plugin", installed.id, "title")),
+		"Bundled dependency: preview: Space plugin page",
+	);
+	await run(...scoped, "space", "close", "plugin-test");
 	await run(...scoped, "tab", "new", new URL("/retained-tab", url).href);
 	const savedTabs = await tabs();
 	const failed = await command([
@@ -2770,7 +3393,7 @@ async function checkInstalledPlugin(url: string) {
 	assert.deepEqual(activated, { ...deactivated, enabled: true });
 	assert.deepEqual(await tabs(), savedTabs);
 	assert.equal(
-		await run(...titleCommand),
+		JSON.parse(await run(...titleCommand)),
 		"Bundled dependency: preview: Smoke ready",
 	);
 	await run("stop", name);
@@ -2787,11 +3410,11 @@ async function checkInstalledPlugin(url: string) {
 	assert.equal((await status()).state, "stopped");
 	await run("start", name);
 	assert.equal(
-		await run(...titleCommand),
+		JSON.parse(await run(...titleCommand)),
 		"Bundled dependency: preview: Smoke ready",
 	);
 	assert.deepEqual(await tabs(), savedTabs);
-	await checkCanvasFlow(name, installed.id, url);
+	await checkCanvasFlow(name, installed.id, url, paintedEvidence);
 	const pluginStep = ["plugin", installed.id, "fail-with-evidence"];
 	const failedCommand = await command(["--json", ...scoped, ...pluginStep]);
 	assert.equal(failedCommand.code, 2, failedCommand.out + failedCommand.err);
@@ -2837,7 +3460,12 @@ async function checkInstalledPlugin(url: string) {
 	);
 }
 
-async function checkCanvasFlow(enabled: string, plugin: string, url: string) {
+async function checkCanvasFlow(
+	enabled: string,
+	plugin: string,
+	url: string,
+	evidence: CommandAttachment,
+) {
 	const disabled = "canvas-control";
 	sessions.add(disabled);
 	await run("start", disabled, "--url", url);
@@ -2883,6 +3511,8 @@ async function checkCanvasFlow(enabled: string, plugin: string, url: string) {
 	);
 	assert.equal(data.status, "passed");
 	assert.deepEqual(data.steps[1].response.data, { painted: true });
+	assert.deepEqual(data.steps[1].attachments, [evidence]);
+	assert((await lstat(evidence.path)).size > 0);
 	assert((await lstat(screenshot)).size > 0);
 
 	const uncreated = join(scratch, "canvas-disabled.png");
@@ -2942,6 +3572,8 @@ try {
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await checkSpaces(fixture.url.href);
+	await checkTabExecution();
 	await checkTabRestoreAfterOutage();
 	console.log(
 		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
