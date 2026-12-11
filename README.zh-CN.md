@@ -62,9 +62,11 @@ boathook --session qa space close ai
 
 `--space NAME` 和 `--session SESSION:SPACE` 都为本次命令选定该组的选中页。只传会话名时使用 `default`。`--tab ID` 可以指定会话内的某个标签页，同时指定 Space 时会校验该页归属。Flow 步骤继承入口的 Space。`tab switch` 更新组内供 CLI 操作的选中页。`space switch` 将该组的选中页切到 Chrome 前台。
 
-页面命令和页面插件在提交时绑定标签。同一标签依次执行，前一条命令超时后也会等它收尾。不同标签可以并行，包括同一个 Space 里的不同页。目标页在执行前关闭时返回 `TAB_GONE`。页面动作等待弹窗时，可对来源页执行 `dialog accept` 或 `dialog dismiss` 来继续。
+页面命令和页面插件在前面的会话独占操作结束后选页，本次执行期间固定目标。同一页依次执行，即使命令超时也要等它收尾。不同页可以并行，包括同一个 Space 内的不同页。目标页在执行前关闭时返回 `TAB_GONE`。
 
-脚本、Flow、会话级插件命令和共享浏览器资源变更在会话内独占执行。启停与共享配置变更使用会话名。用 `tab new` 新建受管标签，受管标签打开的弹窗继承来源页的 Space。
+脚本、Flow、会话级插件命令和共享浏览器资源变更在会话内独占执行。Flow 的每一步在这次执行中选页，切页步骤可以改变后续步骤的目标。外部标签和 Space 命令等 Flow 收尾后再执行。启停与共享配置变更使用会话名。用 `tab new` 新建受管标签，受管标签打开的弹窗继承来源页的 Space。
+
+用 `dialog status` 查看正在等待应答的原生对话框。页面操作等待应答时，在同一标签执行 `dialog accept` 或 `dialog dismiss`，原操作就能继续。执行超时时，boathook 关闭这次操作等待的对话框并等清理结束。页面已有后台弹出的对话框时，新页面操作会返回 `DIALOG_PENDING`。
 
 `space close NAME` 关闭指定 Space 中的标签页并删除该组。关闭当前 Space 时，回到 `default` 上次选中的页。`default` 始终保留。重开会话会恢复标签页分组、地址和选中位置。
 

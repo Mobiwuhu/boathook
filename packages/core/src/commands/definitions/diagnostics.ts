@@ -201,7 +201,7 @@ Examples:
 			),
 	}),
 	responsive: argvPageCommand({
-		schedule: "session",
+		exclusive: true,
 		description: "Capture screenshots across viewport breakpoints",
 		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
 

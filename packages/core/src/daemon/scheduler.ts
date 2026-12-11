@@ -12,12 +12,16 @@ export type ExecuteCommand = (
 	timeout?: number,
 ) => Promise<Response>;
 
-export const controlLane = Symbol("control lane");
-export type CommandLane = object | typeof controlLane;
+export type Scheduled<Run> =
+	| { run: Run }
+	| { bind: () => { tab: object; run: Run } };
+
+type RunRequest = (execute: ExecuteCommand) => Promise<void>;
+type BoundRequest = { tab: object; run: RunRequest };
 
 type PendingRequest = {
-	lane?: CommandLane;
-	run: (execute: ExecuteCommand) => Promise<void>;
+	work: Scheduled<RunRequest>;
+	bound?: BoundRequest;
 	result: PromiseWithResolvers<boolean>;
 	deadline?: number;
 	timer?: ReturnType<typeof setTimeout>;
@@ -42,22 +46,16 @@ export function notStarted(): CommandFailure {
 export class CommandScheduler {
 	private readonly pending = new Set<PendingRequest>();
 	private readonly active = new Map<object | undefined, ActiveRequest>();
-	private readonly controls = new Set<ActiveRequest>();
 
 	constructor(private readonly onSettled: () => void) {}
 
 	get busy(): boolean {
-		return this.active.size > 0 || this.controls.size > 0;
-	}
-
-	private *activeRequests() {
-		yield* this.active.values();
-		yield* this.controls;
+		return this.active.size > 0;
 	}
 
 	get activeCommand() {
 		let oldest: RequestActivity["operation"];
-		for (const { activity } of this.activeRequests()) {
+		for (const { activity } of this.active.values()) {
 			const { operation } = activity;
 			if (operation && (!oldest || operation.startedAt < oldest.startedAt))
 				oldest = operation;
@@ -72,14 +70,14 @@ export class CommandScheduler {
 			this.dequeue(request);
 			request.result.resolve(false);
 		}
-		for (const { activity } of this.activeRequests())
+		for (const { activity } of this.active.values())
 			activity.cancellation.abort();
 	}
 
 	async waitForActiveRequests(timeout: number): Promise<boolean> {
 		if (!this.busy) return true;
 		const settled = Array.from(
-			this.activeRequests(),
+			this.active.values(),
 			(request) => request.settled,
 		);
 		try {
@@ -92,15 +90,13 @@ export class CommandScheduler {
 	}
 
 	enqueue(
-		run: PendingRequest["run"],
+		work: Scheduled<RunRequest>,
 		timeout?: number,
-		lane?: CommandLane,
 		closed?: AbortSignal,
 	): Promise<boolean> {
 		if (closed?.aborted) return Promise.resolve(false);
 		const request: PendingRequest = {
-			lane,
-			run,
+			work,
 			result: Promise.withResolvers<boolean>(),
 		};
 		const remove = () => {
@@ -116,12 +112,8 @@ export class CommandScheduler {
 			closed.addEventListener("abort", remove, { once: true });
 			request.unsubscribe = () => closed.removeEventListener("abort", remove);
 		}
-		if (lane === controlLane) {
-			this.start(request);
-		} else {
-			this.pending.add(request);
-			this.drainQueue();
-		}
+		this.pending.add(request);
+		this.drainQueue();
 		return request.result.promise;
 	}
 
@@ -142,23 +134,29 @@ export class CommandScheduler {
 				request.result.resolve(false);
 				continue;
 			}
-			// An exclusive request waits for earlier lanes and blocks later work.
-			if (request.lane === undefined) {
-				if (this.active.size === 0) this.start(request);
+			// An exclusive request also blocks selector resolution for later work.
+			const { work } = request;
+			if ("run" in work) {
+				if (this.active.size === 0) this.start(request, work.run);
 				break;
 			}
-			if (request.lane !== controlLane && !this.active.has(request.lane))
-				this.start(request);
+			try {
+				request.bound ??= work.bind();
+				const { tab, run } = request.bound;
+				if (!this.active.has(tab)) this.start(request, run, tab);
+			} catch (error) {
+				this.dequeue(request);
+				request.result.reject(error);
+			}
 		}
 	}
 
-	private start(request: PendingRequest): void {
+	private start(request: PendingRequest, run: RunRequest, tab?: object): void {
 		this.dequeue(request);
-		const { lane } = request;
 		const activity: RequestActivity = { cancellation: new AbortController() };
 		const settled = Promise.resolve()
 			.then(() =>
-				request.run((command, run, timeout) =>
+				run((command, run, timeout) =>
 					this.execute(activity, command, run, timeout),
 				),
 			)
@@ -166,14 +164,11 @@ export class CommandScheduler {
 			// A timed-out request retains its lane through operation cleanup.
 			.then(() => activity.operation?.settled)
 			.finally(() => {
-				if (lane === controlLane) this.controls.delete(active);
-				else this.active.delete(lane);
+				this.active.delete(tab);
 				this.onSettled();
 				this.drainQueue();
 			});
-		const active = { activity, settled };
-		if (lane === controlLane) this.controls.add(active);
-		else this.active.set(lane, active);
+		this.active.set(tab, { activity, settled });
 	}
 
 	private async execute(

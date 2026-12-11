@@ -29,7 +29,7 @@ export const commandDescriptions = Object.entries(commands).map(
 	([name, command]) => ({
 		name,
 		description: command.description,
-		scope: command.scope,
+		scope: command.scope === "query" ? "session" : command.scope,
 		target: command.target,
 		usage: commandUsage(name, command),
 		flags: Object.keys(command.options?.shape ?? {}),

@@ -373,7 +373,7 @@ Examples:
 		run: ({ page, request }) => handleDo(page, request.args),
 	}),
 	vrt: argvPageCommand({
-		schedule: "session",
+		exclusive: true,
 		description: "Visual regression testing workflow",
 		usage: `boathook --session NAME vrt <init|baseline|check|update|list>
 

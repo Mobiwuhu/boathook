@@ -1665,7 +1665,9 @@ async function checkTabExecution() {
 				return new Response("released");
 			}
 			return new Response(
-				`<title>Ready</title><button onclick="document.title = 'Clicked'">Finish</button>`,
+				`<title>Ready</title>
+				<button onclick="document.title = 'Clicked'">Finish</button>
+				<button id="prompt" onclick="document.title = prompt('Tab prompt') ?? 'Dismissed'">Ask</button>`,
 				{ headers: { "Content-Type": "text/html;charset=utf-8" } },
 			);
 		},
@@ -1798,12 +1800,12 @@ async function checkTabExecution() {
 		]);
 		assert.equal(JSON.parse(exclusive.out).error.code, "COMMAND_NOT_STARTED");
 		assert.equal(await run(...ai, "--timeout", "2500", "title"), "Ready");
+		first.release();
+		assert.equal((await first.result).code, 0);
 		assert.match(
 			await run(...scope, "--timeout", "2500", "space", "list"),
 			/tab-execution:ai/,
 		);
-		first.release();
-		assert.equal((await first.result).code, 0);
 		assert.equal(await run(...scope, "title"), "first finished");
 		assert.equal(
 			JSON.parse(await run(...scope, ...sessionLabel)),
@@ -1845,13 +1847,20 @@ async function checkTabExecution() {
 		assert.equal(await run(...left, "title"), "cleanup finished");
 
 		await run(...right, "dialog", "auto-dismiss");
-		const prompt = command([
-			...left,
-			"--timeout",
-			"8000",
-			"eval",
-			'document.title = prompt("Tab prompt") ?? "Dismissed"',
-		]);
+		const promptFlow = join(scratch, "prompt-flow.json");
+		await Bun.write(
+			promptFlow,
+			JSON.stringify({
+				steps: [
+					{
+						cmd: "click",
+						args: ["--selector", "#prompt"],
+					},
+					{ cmd: "title" },
+				],
+			}),
+		);
+		const prompt = command([...left, "--timeout", "8000", "flow", promptFlow]);
 		requests.push(prompt);
 		const dialogDeadline = performance.now() + 5000;
 		while (
@@ -1866,16 +1875,51 @@ async function checkTabExecution() {
 			await run(...right, "dialog", "status"),
 			"No pending dialog. Auto-mode: dismiss",
 		);
-		const listed = JSON.parse(
-			await run("--json", ...scope, "--timeout", "1500", "tab", "list"),
-		).data;
-		assert.equal(listed[0].title, "(dialog open)");
+		const switchTab = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"400",
+			"tab",
+			"switch",
+			secondTab.tabId,
+		]);
+		assert.equal(JSON.parse(switchTab.out).error.code, "COMMAND_NOT_STARTED");
 		const otherTab = await command(["--json", ...right, "dialog", "accept"]);
 		assert.notEqual(otherTab.code, 0, otherTab.out);
 		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
 		await run(...left, "dialog", "accept", "From own tab");
 		assert.equal((await prompt).code, 0);
 		assert.equal(await run(...left, "title"), "From own tab");
+		assert.equal(await run(...scope, "title"), "From own tab");
+		const timeoutFlow = join(scratch, "prompt-timeout.json");
+		await Bun.write(
+			timeoutFlow,
+			JSON.stringify({
+				steps: [
+					{
+						cmd: "eval",
+						args: [
+							'document.title = confirm("Wait for answer") ? "Accepted" : "Timed-out dialog dismissed"',
+						],
+					},
+					{ cmd: "eval", args: ['document.title = "Unexpected next step"'] },
+				],
+			}),
+		);
+		const abandoned = await command([
+			"--json",
+			...left,
+			"--timeout",
+			"1000",
+			"flow",
+			timeoutFlow,
+		]);
+		assert.equal(
+			JSON.parse(abandoned.out).error.code,
+			"COMMAND_OUTCOME_UNKNOWN",
+		);
+		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
 
 		const pattern = "**/tab-data";
 		const addIntercept = (target: string[], body: string) =>

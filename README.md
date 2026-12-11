@@ -62,9 +62,11 @@ boathook --session qa space close ai
 
 Use `--space NAME` or `--session SESSION:SPACE` to target that Space's selected tab for a command. A session name alone targets `default`. Use `--tab ID` to target a specific tab in the session. When you supply both a Space and a tab ID, the tab must belong to that Space. Flow steps inherit the entry Space. `tab switch` sets the selected tab for CLI commands. `space switch` brings a Space's selected tab to the front in Chrome.
 
-Page commands and page plugins bind to a tab when submitted. Commands on the same tab run in order, including any cleanup after a timeout. Commands on different tabs can run in parallel, even within one Space. If the selected page closes before execution, the command returns `TAB_GONE`. Use `dialog accept` or `dialog dismiss` on the tab that opened a dialog to resume a blocked action.
+Page commands and page plugins resolve their tab after earlier exclusive session operations finish. The tab stays fixed for that command. Commands on the same tab run in order through cleanup, including after a timeout. Different tabs can run in parallel, even within one Space. If a bound tab closes before execution, the command returns `TAB_GONE`.
 
-Scripts, Flows, session-scoped plugin commands, and changes to shared browser resources run exclusively in the session. Use the session name for lifecycle commands and shared configuration changes. Use `tab new` to open a managed tab. Popups from managed tabs join their opener's Space.
+Scripts, Flows, session-scoped plugin commands, and changes to shared browser resources run exclusively in the session. Each Flow step resolves its target within that execution, so a step can change the selected tab used by later steps. External tab and Space commands wait until the Flow finishes. Use the session name for lifecycle commands and shared configuration changes. Use `tab new` to open a managed tab. Popups from managed tabs join their opener's Space.
+
+Use `dialog status` to inspect a pending dialog. While a page operation waits for an answer, `dialog accept` or `dialog dismiss` on that tab resumes the same operation. If its execution times out, boathook dismisses its pending dialog and waits for cleanup. A page operation that starts with an unanswered background dialog returns `DIALOG_PENDING`.
 
 `space close NAME` closes that Space's tabs and removes it. Closing the active Space returns to the last selected tab in `default`. The session always keeps `default`. Restarting restores the Spaces, their tab URLs, and the selected Space and tab.
 

@@ -77,6 +77,17 @@
 			}
 		},
 		{
+			"name": "scheduler-depends-on-execution-protocol",
+			"severity": "error",
+			"from": {
+				"path": "^packages/core/src/daemon/scheduler[.]ts$"
+			},
+			"to": {
+				"path": "^packages/core/src/",
+				"pathNot": "^packages/core/src/(?:ipc|runtime)/"
+			}
+		},
+		{
 			"name": "browser-does-not-depend-on-commands",
 			"severity": "error",
 			"from": {

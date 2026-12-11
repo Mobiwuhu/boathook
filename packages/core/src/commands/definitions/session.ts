@@ -6,7 +6,7 @@ import {
 } from "../../session/name.ts";
 import { handleAuthState } from "../auth-state.ts";
 import { handleCookies } from "../cookies.ts";
-import { handleDialog } from "../dialog.ts";
+import { configureDialogs } from "../dialog.ts";
 import { handleFrame } from "../frame.ts";
 import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
@@ -16,7 +16,6 @@ import { handleStorage } from "../storage.ts";
 import {
 	handleTab,
 	selectTabTarget,
-	tabSchedule,
 	tabSubcommands,
 	tabUsage,
 } from "../tab.ts";
@@ -27,6 +26,7 @@ import {
 	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
+	parsedQueryCommand,
 	parsedSessionCommand,
 	positionals,
 } from "./definition.ts";
@@ -62,10 +62,9 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			target: z.string().optional(),
 		}),
 		subcommands: tabSubcommands,
-		schedule: tabSchedule,
 		selectTarget: selectTabTarget,
-		run: ({ request, managedTabs, space, targetTab }) =>
-			handleTab(managedTabs, request, { space, tab: targetTab }),
+		run: ({ request, managedTabs, space, targetTab, signal }) =>
+			handleTab(managedTabs, request, { space, tab: targetTab }, signal),
 	}),
 	space: parsedSessionCommand({
 		description: "Manage named groups of tabs",
@@ -75,8 +74,6 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			name: profileNameSchema.optional(),
 		}),
 		subcommands: spaceSubcommands,
-		schedule: ({ args: [action] }) =>
-			action === "list" ? "control" : undefined,
 		selectTarget(tabs, { args: [action, name] }, space) {
 			requireWholeSession(space);
 			return {
@@ -102,7 +99,6 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			handleWipe(sessionContext, managedTabs),
 	}),
 	dialog: argvPageCommand({
-		schedule: "control",
 		keepsSnapshot: true,
 		description: "Handle browser dialogs (alert, confirm, prompt)",
 		usage: `boathook --session NAME dialog accept [text]      Accept pending dialog (optional input text)
@@ -122,7 +118,7 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 			"auto-off",
 		],
 		run: ({ request, activeTabState }) =>
-			handleDialog(activeTabState.dialogState, request.args),
+			configureDialogs(activeTabState.dialogs, request.args),
 	}),
 	frame: argvPageCommand({
 		description: "Navigate and inspect iframes",
@@ -244,11 +240,9 @@ Examples:
 		subcommands: ["on", "off"],
 		run: ({ page, request }) => handleOffline(page, request.args),
 	}),
-	status: parsedSessionCommand({
-		schedule: "control",
+	status: parsedQueryCommand({
 		description: "Inspect a running session",
 		usage: "boathook status NAME",
-		timeoutExempt: true,
 		run: async ({ readStatus }) =>
 			readStatus
 				? readStatus()

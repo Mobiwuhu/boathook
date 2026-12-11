@@ -17,7 +17,6 @@ export type SessionCommandServices = {
 	config: CommandConfig | null;
 	stealthOpts?: StealthOpts;
 	proxyConfig?: BrowserContextOptions["proxy"];
-	readStatus?: () => Promise<Response>;
 	managedTabs: ManagedTabs;
 	customReporters?: CustomReporterRegistry;
 	videoState: ReturnType<typeof createVideoState>;
@@ -47,7 +46,7 @@ type PageInvocation = Pick<
 	identity: TabState["identity"];
 };
 type SessionPageInvocation = SessionInvocation & PageInvocation;
-type Schedule = "control" | "session";
+type PublishedState = { readStatus?: () => Promise<Response> };
 export type CommandTarget = { space: TabSpace; tab?: TabState };
 type SelectTarget = (
 	tabs: ManagedTabs,
@@ -64,7 +63,7 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
-	schedule?: Schedule | ((request: Request) => Schedule | undefined);
+	exclusive?: boolean | ((request: Request) => boolean);
 };
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
@@ -85,7 +84,15 @@ type SessionPageCommand = Command<SessionPageInvocation> & {
 	scope: "session";
 	target: "page";
 };
-export type BuiltinCommand = PageCommand | SessionCommand | SessionPageCommand;
+type QueryCommand = Command<PublishedState> & {
+	scope: "query";
+	target?: never;
+};
+export type BuiltinCommand =
+	| PageCommand
+	| SessionCommand
+	| SessionPageCommand
+	| QueryCommand;
 
 type ArgvCommand<Context> = CommandMetadata & {
 	run: Run<Context>;
@@ -141,7 +148,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
-	| "schedule"
+	| "exclusive"
 	| "subcommands"
 > & {
 	args?: Args;
@@ -260,6 +267,12 @@ export function parsedSessionPageCommand<
 	definition: ParsedCommand<SessionPageInvocation, Args, Options>,
 ): SessionPageCommand {
 	return { ...parsedCommand(definition), scope: "session", target: "page" };
+}
+
+export function parsedQueryCommand(
+	definition: ParsedCommand<PublishedState, undefined, undefined>,
+): QueryCommand {
+	return { ...parsedCommand(definition), scope: "query" };
 }
 
 export function commandUsage(name: string, command: BuiltinCommand): string {

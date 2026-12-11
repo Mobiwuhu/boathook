@@ -22,7 +22,7 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import { writeRecord } from "../storage/files.ts";
-import { type CommandAdmission, createSessionCommands } from "./commands.ts";
+import { createSessionCommands, type RunCommand } from "./commands.ts";
 import {
 	CommandScheduler,
 	type ExecuteCommand,
@@ -206,7 +206,7 @@ export async function startServer(
 
 	async function handleConnection(
 		request: Request,
-		admission: CommandAdmission,
+		run: RunCommand,
 		execute: ExecuteCommand,
 	): Promise<Response> {
 		idleTimer?.reset();
@@ -247,8 +247,7 @@ export async function startServer(
 
 			const response = await execute(
 				request.cmd,
-				({ executionDeadline, signal }) =>
-					commands.run(request, admission, executionDeadline, signal),
+				({ executionDeadline, signal }) => run(executionDeadline, signal),
 				commands.deadline(request),
 			).catch(pluginError);
 			logCommandCompletion(response);
@@ -291,24 +290,32 @@ export async function startServer(
 				});
 				return;
 			}
-			const admission = commands.admit(request);
-			async function runRequest(execute: ExecuteCommand) {
-				if (!connection.isOpen()) return;
-				if (!canAcceptCommands()) {
-					await connection.send(serialiseResponse(notStarted()));
-					return;
-				}
-				await connection.send(
-					serialiseResponse(
-						await handleConnection(request, admission, execute),
-					),
-				);
+			const plan = commands.plan(request);
+			if ("response" in plan) {
+				idleTimer?.reset();
+				await connection.send(serialiseResponse(await plan.response));
+				return;
 			}
+			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
+				if (!connection.isOpen()) return;
+				const response = canAcceptCommands()
+					? await handleConnection(request, run, execute)
+					: notStarted();
+				await connection.send(serialiseResponse(response));
+			};
+			const work =
+				"bind" in plan
+					? {
+							bind: () => {
+								const { tab, run } = plan.bind();
+								return { tab, run: serve(run) };
+							},
+						}
+					: { run: serve(plan.run) };
 			if (
 				!(await scheduler.enqueue(
-					runRequest,
+					work,
 					request.queueTimeout,
-					admission.lane,
 					connection.closed,
 				))
 			)

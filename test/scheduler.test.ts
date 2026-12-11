@@ -1,9 +1,13 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	CommandScheduler,
-	controlLane,
+	type ExecuteCommand,
 } from "../packages/core/src/daemon/scheduler.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
+
+function onTab(tab: object, run: (execute: ExecuteCommand) => Promise<void>) {
+	return { bind: () => ({ tab, run }) };
+}
 
 describe("command scheduler", () => {
 	test("keeps a completed operation busy until its reply is sent", async () => {
@@ -11,13 +15,15 @@ describe("command scheduler", () => {
 		const scheduler = new CommandScheduler(settled);
 		const replying = Promise.withResolvers<void>();
 		const sent = Promise.withResolvers<void>();
-		const request = scheduler.enqueue(async (execute) => {
-			await execute("title", async () => ({
-				ok: true,
-				data: "done",
-			}));
-			replying.resolve();
-			await sent.promise;
+		const request = scheduler.enqueue({
+			async run(execute) {
+				await execute("title", async () => ({
+					ok: true,
+					data: "done",
+				}));
+				replying.resolve();
+				await sent.promise;
+			},
 		});
 		await replying.promise;
 		try {
@@ -40,7 +46,7 @@ describe("command scheduler", () => {
 		let response: Response | undefined;
 		const aborted = mock(() => {});
 		const first = scheduler.enqueue(
-			async (execute) => {
+			onTab(lane, async (execute) => {
 				response = await execute(
 					"run",
 					({ signal }) => {
@@ -49,20 +55,23 @@ describe("command scheduler", () => {
 					},
 					20,
 				);
-			},
-			undefined,
-			lane,
+			}),
 		);
 		await first;
 		expect(response).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
 		const next = mock(async () => {});
-		const second = scheduler.enqueue(next, undefined, lane);
+		const second = scheduler.enqueue(onTab(lane, next));
 		try {
 			expect(aborted).toHaveBeenCalledTimes(1);
 			expect(scheduler.activeCommand?.command).toBe("run");
 			expect(scheduler.activeCommand?.elapsedMs).toBeGreaterThanOrEqual(0);
 			expect(scheduler.busy).toBe(true);
-			expect(await scheduler.enqueue(async () => {}, 20, {})).toBe(true);
+			expect(
+				await scheduler.enqueue(
+					onTab({}, async () => {}),
+					20,
+				),
+			).toBe(true);
 			expect(await scheduler.waitForActiveRequests(20)).toBe(false);
 			expect(next).not.toHaveBeenCalled();
 		} finally {
@@ -78,37 +87,41 @@ describe("command scheduler", () => {
 	test("expires queued work without running it after the active request", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
-		const first = scheduler.enqueue(() => release.promise);
+		const first = scheduler.enqueue({ run: () => release.promise });
 		const expired = mock(async () => {});
 		try {
-			expect(await scheduler.enqueue(expired, 20)).toBe(false);
+			expect(await scheduler.enqueue({ run: expired }, 20)).toBe(false);
 		} finally {
 			release.resolve();
 			await first;
 		}
-		expect(await scheduler.enqueue(async () => {})).toBe(true);
+		expect(await scheduler.enqueue({ async run() {} })).toBe(true);
 		expect(expired).not.toHaveBeenCalled();
 	});
 
 	test("releases rejected operations and failed replies for the next request", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		await expect(
-			scheduler.enqueue(async (execute) => {
-				await execute("title", async () => {
-					throw new Error("operation failed");
-				});
+			scheduler.enqueue({
+				async run(execute) {
+					await execute("title", async () => {
+						throw new Error("operation failed");
+					});
+				},
 			}),
 		).rejects.toThrow("operation failed");
 		await expect(
-			scheduler.enqueue(async (execute) => {
-				await execute("title", async () => ({
-					ok: true,
-					data: "done",
-				}));
-				throw new Error("reply failed");
+			scheduler.enqueue({
+				async run(execute) {
+					await execute("title", async () => ({
+						ok: true,
+						data: "done",
+					}));
+					throw new Error("reply failed");
+				},
 			}),
 		).rejects.toThrow("reply failed");
-		expect(await scheduler.enqueue(async () => {})).toBe(true);
+		expect(await scheduler.enqueue({ async run() {} })).toBe(true);
 		await scheduler.waitForActiveRequests(1000);
 		expect(scheduler.busy).toBe(false);
 	});
@@ -120,29 +133,23 @@ describe("command scheduler", () => {
 		const releaseExclusive = Promise.withResolvers<void>();
 		const exclusiveStarted = Promise.withResolvers<void>();
 		const order: string[] = [];
-		const first = scheduler.enqueue(
-			() => releaseFirst.promise,
-			undefined,
-			lane,
-		);
+		const first = scheduler.enqueue(onTab(lane, () => releaseFirst.promise));
 		const sameLane = scheduler.enqueue(
-			async () => {
+			onTab(lane, async () => {
 				order.push("same lane");
-			},
-			undefined,
-			lane,
+			}),
 		);
-		const exclusive = scheduler.enqueue(async () => {
-			order.push("exclusive");
-			exclusiveStarted.resolve();
-			await releaseExclusive.promise;
+		const exclusive = scheduler.enqueue({
+			async run() {
+				order.push("exclusive");
+				exclusiveStarted.resolve();
+				await releaseExclusive.promise;
+			},
 		});
 		const otherLane = scheduler.enqueue(
-			async () => {
+			onTab({}, async () => {
 				order.push("other lane");
-			},
-			undefined,
-			{},
+			}),
 		);
 
 		releaseFirst.resolve();
@@ -159,10 +166,13 @@ describe("command scheduler", () => {
 	test("expires an exclusive request and unblocks idle lanes", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
-		const first = scheduler.enqueue(() => release.promise, undefined, {});
+		const first = scheduler.enqueue(onTab({}, () => release.promise));
 		const exclusive = mock(async () => {});
-		const expired = scheduler.enqueue(exclusive, 20);
-		const otherLane = scheduler.enqueue(async () => {}, 1000, {});
+		const expired = scheduler.enqueue({ run: exclusive }, 20);
+		const otherLane = scheduler.enqueue(
+			onTab({}, async () => {}),
+			1000,
+		);
 		try {
 			expect(await expired).toBe(false);
 			expect(await otherLane).toBe(true);
@@ -176,17 +186,16 @@ describe("command scheduler", () => {
 	test("removes a disconnected exclusive request and unblocks another tab", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
-		const first = scheduler.enqueue(() => release.promise, undefined, {});
+		const first = scheduler.enqueue(onTab({}, () => release.promise));
 		const connection = new AbortController();
 		const exclusive = mock(async () => {});
 		const abandoned = scheduler.enqueue(
-			exclusive,
-			undefined,
+			{ run: exclusive },
 			undefined,
 			connection.signal,
 		);
 		const otherTab = mock(async () => {});
-		const other = scheduler.enqueue(otherTab, 1000, {});
+		const other = scheduler.enqueue(onTab({}, otherTab), 1000);
 		try {
 			await Promise.resolve();
 			expect(otherTab).not.toHaveBeenCalled();
@@ -200,31 +209,21 @@ describe("command scheduler", () => {
 		}
 	});
 
-	test("tracks control work that runs during an exclusive request", async () => {
+	test("defers tab binding behind an exclusive request", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
-		const exclusive = scheduler.enqueue(() => release.promise);
-		const control = Promise.withResolvers<void>();
-		const started = Promise.withResolvers<void>();
-		const reply = scheduler.enqueue(
-			async () => {
-				started.resolve();
-				await control.promise;
-			},
-			undefined,
-			controlLane,
-		);
+		const exclusive = scheduler.enqueue({ run: () => release.promise });
+		const bind = mock(() => ({ tab: {}, run: async () => {} }));
+		const expired = scheduler.enqueue({ bind }, 20);
+		const queued = scheduler.enqueue({ bind });
 		try {
-			await started.promise;
-			release.resolve();
-			await exclusive;
-			expect(await scheduler.waitForActiveRequests(20)).toBe(false);
+			expect(await expired).toBe(false);
+			expect(bind).not.toHaveBeenCalled();
 		} finally {
 			release.resolve();
-			control.resolve();
-			await reply;
+			await Promise.all([exclusive, queued]);
 		}
-		expect(await scheduler.waitForActiveRequests(1000)).toBe(true);
+		expect(bind).toHaveBeenCalledTimes(1);
 	});
 
 	test("cancels every active request and drops queued requests", async () => {
@@ -239,19 +238,17 @@ describe("command scheduler", () => {
 		];
 		const commands = releases.map((release, index) =>
 			scheduler.enqueue(
-				async (execute) => {
+				onTab({}, async (execute) => {
 					await execute(String(index), ({ signal }) => {
 						started[index].resolve(signal);
 						return release.promise;
 					});
-				},
-				undefined,
-				{},
+				}),
 			),
 		);
 		const signals = await Promise.all(started.map(({ promise }) => promise));
 		const pending = mock(async () => {});
-		const queued = scheduler.enqueue(pending);
+		const queued = scheduler.enqueue({ run: pending });
 		try {
 			expect(scheduler.activeCommand?.command).toBe("0");
 			scheduler.cancelAll();

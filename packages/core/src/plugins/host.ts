@@ -21,11 +21,7 @@ import {
 } from "../config/session.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { isFlowReporter } from "../flows/reporters.ts";
-import {
-	pluginInfoCommand,
-	type Request,
-	runtimeConfigCommand,
-} from "../ipc/protocol.ts";
+import { type Request, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
@@ -42,12 +38,10 @@ type PluginInvocation = {
 type SessionPluginCommand =
 	| {
 			scope: "session";
-			schedule?: "control";
 			run: (invocation: PluginInvocation) => Promise<Response>;
 	  }
 	| {
 			scope: "page";
-			schedule?: never;
 			run: (invocation: PluginInvocation & { page: Page }) => Promise<Response>;
 	  };
 type LoadedPlugin = {
@@ -424,14 +418,6 @@ export async function createSessionPlugins(
 			customReporters.register(reporter);
 		}
 	}
-	commands.set(pluginInfoCommand, {
-		scope: "session",
-		// The CLI reads these fixed manifests before it can submit a command.
-		schedule: "control",
-		async run() {
-			return jsonResponse(info);
-		},
-	});
 	commands.set(runtimeConfigCommand, {
 		scope: "session",
 		async run({
@@ -448,6 +434,7 @@ export async function createSessionPlugins(
 	});
 	return {
 		command: (name: string) => commands.get(name),
+		manifests: Object.freeze(info),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,
 		async prepareContext(

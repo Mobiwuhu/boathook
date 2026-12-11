@@ -453,7 +453,7 @@ describe("Space closure", () => {
 	});
 });
 
-test("admitted page, Flow, and close requests keep the original Space identity", async () => {
+test("bound page commands and running Flows keep the original Space identity", async () => {
 	const page = mockPage();
 	const newPages = [mockPage(), mockPage()];
 	const context = {
@@ -467,23 +467,24 @@ test("admitted page, Flow, and close requests keep the original Space identity",
 		() => {},
 	);
 	await commands.restore();
-	const execute = (request: Request) =>
-		commands.run(request, commands.admit(request));
+	const execute = (request: Request) => {
+		const plan = commands.plan(request);
+		if ("response" in plan) return plan.response;
+		return ("bind" in plan ? plan.bind() : plan).run();
+	};
 	const create = { cmd: "space", args: ["new", "ai"] };
 	const close = { cmd: "space", args: ["close", "ai"] };
 	await execute(create);
 	await execute({ cmd: "space", args: ["switch", "ai"] });
 	const title = { cmd: "title", args: [], space: "ai" };
-	const admittedTitle = commands.admit(title);
-	const admittedClose = commands.admit(close);
+	const titlePlan = commands.plan(title);
+	if (!("bind" in titlePlan)) throw new Error("Missing page binding");
+	const admittedTitle = titlePlan.bind();
 	const runtime = commands.flowRuntime({ cmd: "flow", args: [], space: "ai" });
 	await execute(close);
 	await execute(create);
-	expect(await commands.run(title, admittedTitle)).toMatchObject({
+	expect(await admittedTitle.run()).toMatchObject({
 		code: "TAB_GONE",
-	});
-	await expect(commands.run(close, admittedClose)).rejects.toMatchObject({
-		code: "SPACE_NOT_FOUND",
 	});
 	await expect(runtime.execute(title)).rejects.toMatchObject({
 		code: "SPACE_NOT_FOUND",
@@ -504,7 +505,7 @@ test("creates a Space without changing the selected Space or front page", async 
 	expect(opened.bringToFront).not.toHaveBeenCalled();
 });
 
-test("admitted commands keep their tab when the Space selection changes", async () => {
+test("bound commands keep their tab when the Space selection changes", async () => {
 	const first = mockPage({ title: async () => "First tab" });
 	const second = mockPage({ title: async () => "Second tab" });
 	const context = {
@@ -518,13 +519,17 @@ test("admitted commands keep their tab when the Space selection changes", async 
 	);
 	await commands.restore();
 	const title = { cmd: "title", args: [] };
-	const waiting = commands.admit(title);
+	const titlePlan = commands.plan(title);
+	if (!("bind" in titlePlan)) throw new Error("Missing page binding");
+	const waiting = titlePlan.bind();
 	const chooseSecond = { cmd: "tab", args: ["switch", "2"] };
-	await commands.run(chooseSecond, commands.admit(chooseSecond));
-	expect(await commands.run(title, waiting)).toMatchObject({
+	const switchPlan = commands.plan(chooseSecond);
+	if (!("run" in switchPlan)) throw new Error("Missing session operation");
+	await switchPlan.run();
+	expect(await waiting.run()).toMatchObject({
 		data: "First tab",
 	});
-	expect(await commands.run(title, commands.admit(title))).toMatchObject({
+	expect(await titlePlan.bind().run()).toMatchObject({
 		data: "Second tab",
 	});
 });

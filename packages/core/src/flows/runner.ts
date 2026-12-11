@@ -14,7 +14,7 @@ import { interpolateVars } from "./variables.ts";
 export type StepResult = ReporterStep & { response?: Response };
 
 export type FlowRuntime = {
-	page: () => Promise<Page>;
+	usePage: <T>(read: (page: Page) => Promise<T>) => Promise<T>;
 	execute: (step: FlowCommand) => Promise<Response>;
 	signal?: AbortSignal;
 };
@@ -127,9 +127,8 @@ export async function runFlow(
 
 	async function shouldRun(condition: FlowCondition) {
 		runtime.signal?.throwIfAborted();
-		return evaluateFlowCondition(
-			await runtime.page(),
-			interpolateStep(condition, vars),
+		return runtime.usePage((page) =>
+			evaluateFlowCondition(page, interpolateStep(condition, vars)),
 		);
 	}
 

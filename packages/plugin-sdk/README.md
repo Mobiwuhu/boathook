@@ -55,7 +55,7 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 `create({ command })` runs synchronously once for this plugin in each running session. Keep shared state in its closure. Packaging calls the same factory to discover commands. Browser setup belongs in lifecycle hooks.
 
-- `command.page({ name, summary, args, flags, run })` gives `run` a `{ page, input, execution }` object. boathook binds the tab when the command enters the queue. The same tab runs commands in order through cleanup. Different tabs can run commands concurrently.
+- `command.page({ name, summary, args, flags, run })` gives `run` a `{ page, input, execution }` object. boathook binds the tab after earlier exclusive session operations finish. The same tab runs commands in order through cleanup. Different tabs can run commands concurrently.
 - `command.session({ name, summary, args, flags, run })` gives `run` a `{ config, input, execution }` object. It runs exclusively in the session and works with any number of tabs. `config.current` is the committed configuration with schema defaults. Return `config.change(saved => ({ options, data }))` to submit new options and success data.
 - `input` combines the parsed fields from `args` and `flags`. Give each field a unique name. `callerPath()` resolves a file path relative to the invoking CLI. Use `z.array(callerPath())` for lists.
 - `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure. Flow reporters can read attachments from each step result.

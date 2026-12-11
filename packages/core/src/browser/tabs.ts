@@ -1,6 +1,6 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { BrowserContext, Dialog, Page, Route } from "playwright";
+import type { BrowserContext, Page, Route } from "playwright";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	DEFAULT_SPACE,
@@ -8,6 +8,7 @@ import {
 	type TabSnapshot,
 } from "../session/tab-state.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
+import { PageDialogs } from "./dialogs.ts";
 import { clearRefs, createRefState, markStale, type RefState } from "./refs.ts";
 
 export type NetworkEntry = {
@@ -15,11 +16,6 @@ export type NetworkEntry = {
 	method: string;
 	url: string;
 	timestamp: number;
-};
-
-export type DialogState = {
-	pending: Dialog | null;
-	autoMode: "accept" | "dismiss" | "none";
 };
 
 type InterceptRule = {
@@ -30,7 +26,7 @@ type InterceptRule = {
 
 type PageState = {
 	readonly page: Page;
-	readonly dialogState: DialogState;
+	readonly dialogs: PageDialogs;
 	readonly interceptState: Map<string, InterceptRule>;
 };
 
@@ -42,19 +38,9 @@ export type TabState = PageState & {
 };
 
 function createPageState(page: Page): PageState {
-	const dialogState: DialogState = { pending: null, autoMode: "none" };
-	page.on("dialog", (dialog) => {
-		const { autoMode } = dialogState;
-		if (autoMode === "none") {
-			dialogState.pending = dialog;
-			return;
-		}
-		const response = autoMode === "accept" ? dialog.accept() : dialog.dismiss();
-		void response.catch(() => {});
-	});
 	return {
 		page,
-		dialogState,
+		dialogs: new PageDialogs(page),
 		interceptState: new Map(),
 	};
 }
@@ -191,7 +177,7 @@ export class ManagedTabs {
 	async switchSpace(space: TabSpace): Promise<void> {
 		this.assertSpaceOpen(space);
 		const { page } = await this.selectedOrOpenTab(space);
-		await this.ready(page);
+		await this.registered.get(page)?.ready;
 		this.assertSpaceOpen(space);
 		await page.bringToFront();
 		this.assertSpaceOpen(space);
@@ -330,8 +316,8 @@ export class ManagedTabs {
 			get page() {
 				return this.current.page;
 			},
-			get dialogState() {
-				return this.current.dialogState;
+			get dialogs() {
+				return this.current.dialogs;
 			},
 			get interceptState() {
 				return this.current.interceptState;
@@ -449,8 +435,19 @@ export class ManagedTabs {
 		}
 	}
 
-	async ready(page: Page): Promise<void> {
-		await this.registered.get(page)?.ready;
+	async usePage<T>(
+		page: Page,
+		signal: AbortSignal | undefined,
+		run: () => Promise<T>,
+	): Promise<T> {
+		const entry = this.registered.get(page);
+		if (!entry || page.isClosed())
+			throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。", 2);
+		return entry.state.dialogs.during(signal, async () => {
+			await entry.ready;
+			signal?.throwIfAborted();
+			return run();
+		});
 	}
 
 	private watchNavigation(page: Page, tab: TabState): void {

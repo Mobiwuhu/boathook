@@ -103,7 +103,7 @@ model {
           绑定标签页，按标签页或会话分派命令。
         '
         description '
-          入队时绑定实际标签页，Flow 步骤继承入口目标。同页顺序执行到操作和清理结束，不同页的动作可以并行。访问共享 BrowserContext 或配置的命令在会话内独占。弹窗应答可以解除本页动作的等待。Scheduler 跟踪活动操作和取消信号。
+          会话队列决定何时绑定实际标签页。到达独占操作时，等待前面的页面操作收尾，后续请求的选页也等待。Flow 从选页到清理占用一次会话执行权，各步在该执行权内选页。同页串行，异页可并行。状态查询读取已发布的信息，应答交付给已有的浏览器等待。Scheduler 管理执行顺序、截止时间和取消。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/scheduler.ts 'Queue and deadlines'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
@@ -121,7 +121,7 @@ model {
           管理 Space、标签页和元素引用。
         '
         description '
-          在同一个 BrowserContext 中维护标签页归属和每组的选中页。省略目标时使用保留组 default。浏览器展示可以在组之间切换。会话检查点保存分组、选中位置和可恢复的 URL。每页独立维护引用、弹窗、拦截和诊断缓冲区。
+          在同一个 BrowserContext 中维护标签页归属和每组的选中页。省略目标时使用保留组 default。浏览器展示可以在组之间切换。会话检查点保存分组、选中位置和可恢复的 URL。每页独立维护引用、拦截和诊断缓冲区，并提供本页的浏览器应答入口。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -135,6 +135,18 @@ model {
             'packages/core/src/browser/refs.ts',
             'packages/core/src/browser/cdp-console.ts'
           ]
+        }
+      }
+
+      page-input = component 'Page input' {
+        technology 'Patchright Dialog'
+        summary '将应答交给持有浏览器等待的页面操作。'
+        description '
+          页面将原生弹窗登记为一次性等待。应答只能提交给选中的 Page 上对应的等待。页面操作拥有执行期间出现的等待，取消时会处理剩余弹窗并等待实际清理。弹窗自动应答策略通过会话命令队列修改。
+        '
+        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/dialogs.ts 'Pending browser input and disposal'
+        metadata {
+          sources ['packages/core/src/browser/dialogs.ts']
         }
       }
 
@@ -168,7 +180,7 @@ model {
           编排步骤，把回执和附件交给报告器。
         '
         description '
-          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。Runner 处理变量和条件，经 Command runtime 执行每一步。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
+          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。Runner 处理变量和条件，通过宿主给出的步骤接口在同一次会话执行内选页、运行命令。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/loader.ts 'Flow discovery and loading'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/runner.ts 'Step execution'
@@ -378,6 +390,25 @@ model {
     }
   }
 
+  boathook.daemon.execution -> boathook.daemon.page-input '查看待应答状态并提交本页输入' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.tabs -> boathook.daemon.page-input '为实际 Page 管理等待和清理' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.page-input -> chrome '接收原生对话框并交付应答' {
+    technology 'Patchright'
+    style {
+      line dashed
+    }
+  }
+
   boathook.daemon.execution -> boathook.daemon.builtins '解析并调用内置命令' {
     style {
       line solid
@@ -402,7 +433,7 @@ model {
     }
   }
 
-  boathook.daemon.flows -> boathook.daemon.execution '提交步骤并取得回执' {
+  boathook.daemon.flows -> boathook.daemon.execution '在已有执行权内运行步骤和条件' {
     style {
       line solid
     }

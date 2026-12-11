@@ -7,7 +7,6 @@ import type { CommandTarget } from "./definitions/definition.ts";
 type TabAction = {
 	usage: string;
 	description: string;
-	schedule?: "control";
 } & (
 	| {
 			target?: undefined;
@@ -15,7 +14,7 @@ type TabAction = {
 				tabs: ManagedTabs,
 				space: TabSpace,
 				argument: string | undefined,
-				json: boolean,
+				options: { json: boolean; signal?: AbortSignal },
 			) => Promise<Response>;
 	  }
 	| {
@@ -30,10 +29,9 @@ type TabAction = {
 
 const tabActions: Readonly<Record<string, TabAction>> = {
 	list: {
-		schedule: "control",
 		usage: "",
 		description: "List open tabs in the selected Space",
-		run: (tabs, space, _target, json) => handleList(tabs, space, json),
+		run: (tabs, space, _target, { json }) => handleList(tabs, space, json),
 	},
 	new: {
 		usage: " [url]",
@@ -41,7 +39,6 @@ const tabActions: Readonly<Record<string, TabAction>> = {
 		run: handleNew,
 	},
 	switch: {
-		schedule: "control",
 		usage: " [index|tabId]",
 		description: "Select a tab for commands by 1-based index, ID, or --tab",
 		target: "required",
@@ -66,10 +63,6 @@ export const tabUsage = Object.entries(tabActions)
 
 function tabAction(name: string | undefined): TabAction | undefined {
 	return name && Object.hasOwn(tabActions, name) ? tabActions[name] : undefined;
-}
-
-export function tabSchedule({ args: [name] }: Request) {
-	return tabAction(name)?.schedule;
 }
 
 export function selectTabTarget(
@@ -101,6 +94,7 @@ export async function handleTab(
 	tabs: ManagedTabs,
 	{ args: [name, argument], json }: Request,
 	{ space, tab }: CommandTarget,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	const action = tabAction(name);
 	if (!action) return { ok: false, error: tabUsage };
@@ -108,7 +102,7 @@ export async function handleTab(
 		if (!tab) throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
 		return action.run(tabs, space, tab);
 	}
-	return action.run(tabs, space, argument, json ?? false);
+	return action.run(tabs, space, argument, { json: json ?? false, signal });
 }
 
 type TabTarget = { ok: true; tab: TabState } | CommandFailure;
@@ -175,13 +169,14 @@ async function handleList(
 }
 
 function tabTitle(tab: TabState): string | Promise<string> {
-	return tab.dialogState.pending ? "(dialog open)" : tab.page.title();
+	return tab.dialogs.pending ? "(dialog open)" : tab.page.title();
 }
 
 async function handleNew(
 	tabs: ManagedTabs,
 	space: TabSpace,
 	url: string | undefined,
+	{ signal }: { signal?: AbortSignal },
 ): Promise<Response> {
 	try {
 		const tabState = await tabs.newTab(space);
@@ -192,10 +187,12 @@ async function handleNew(
 			: String(index);
 
 		if (url) {
-			await tabState.page.goto(url, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
+			await tabs.usePage(tabState.page, signal, () =>
+				tabState.page.goto(url, {
+					waitUntil: "domcontentloaded",
+					timeout: 30_000,
+				}),
+			);
 			return {
 				ok: true,
 				data: `Opened tab ${label}: ${url}`,
@@ -250,7 +247,7 @@ async function handleClose(
 	const activeTab = tabs.find(undefined, space);
 	if (!activeTab)
 		return { ok: true, data: `Closed tab ${closedDisplayIndex}.` };
-	const title = await activeTab.page.title();
+	const title = await tabTitle(activeTab);
 
 	return {
 		ok: true,

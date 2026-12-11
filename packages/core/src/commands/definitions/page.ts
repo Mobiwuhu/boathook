@@ -44,10 +44,10 @@ const locatorFlags = {
 
 export const pageCommands = {
 	goto: parsedPageCommand({
-		schedule: ({ args }) =>
-			["--viewport", "--device", "--preset"].some((flag) => args.includes(flag))
-				? "session"
-				: undefined,
+		exclusive: ({ args }) =>
+			["--viewport", "--device", "--preset"].some((flag) =>
+				args.includes(flag),
+			),
 		description: "Navigate to URL, return page title",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
@@ -207,11 +207,9 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 			}),
 	}),
 	viewport: argvPageCommand({
-		schedule: ({ args }) => {
+		exclusive: ({ args }) => {
 			const viewport = parseViewportArgs(args);
-			return "action" in viewport && viewport.action === "set"
-				? "session"
-				: undefined;
+			return "action" in viewport && viewport.action === "set";
 		},
 		description: "Get or set browser viewport size",
 		usage: `boathook --session NAME viewport                  Show current viewport size

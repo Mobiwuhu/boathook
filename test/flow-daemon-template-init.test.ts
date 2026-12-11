@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -30,7 +31,10 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		goto: mock(() => Promise.resolve()),
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
+		bringToFront: mock(() => Promise.resolve()),
 		on: mock(() => {}),
+		once: mock(() => {}),
+		isClosed: () => false,
 		mainFrame: mock(() => ({})),
 		url: mock(() => "https://example.com"),
 		...overrides,
@@ -169,6 +173,235 @@ test("flow deadline keeps the queue occupied until the timed-out step settles", 
 		expect(title).toHaveBeenCalledTimes(1);
 	} finally {
 		released.resolve();
+		await shutdown();
+	}
+});
+
+test("Flow owns selection until it finishes and queued commands bind afterwards", async () => {
+	const paths = testPaths();
+	const flow = join(paths.dir, "selection.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({
+			steps: [
+				{ cmd: "tab", args: ["switch", "2"] },
+				{ cmd: "eval", args: ["wait"] },
+				{ cmd: "tab", args: ["switch", "1"] },
+			],
+		}),
+	);
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const first = mockPage({ title: async () => "First tab" });
+	const second = mockPage({
+		title: async () => "Second tab",
+		async evaluate() {
+			entered.resolve();
+			await release.promise;
+			return "released";
+		},
+	});
+	const context = mockContext({ pages: () => [first, second] });
+	const { shutdown } = await startServer(
+		mockDeps(first, { context }),
+		paths,
+		async () => {},
+	);
+	const send = (request: Record<string, unknown>) =>
+		sendSocketRequest<Response>(paths.socketPath, request);
+	const running = send({ cmd: "flow", args: [flow] });
+	await entered.promise;
+	const waiting = send({ cmd: "title", args: [] });
+	try {
+		const attempts = await Promise.all([
+			send({ cmd: "tab", args: ["switch", "1"], queueTimeout: 40 }),
+			send({ cmd: "dialog", args: ["auto-accept"], queueTimeout: 40 }),
+		]);
+		for (const receipt of attempts)
+			expect(receipt).toMatchObject({ ok: false, code: "COMMAND_NOT_STARTED" });
+		expect(await send({ cmd: "dialog", args: ["status"] })).toMatchObject({
+			ok: true,
+			data: "No pending dialog. Auto-mode: none",
+		});
+		release.resolve();
+		expect(await running).toMatchObject({ ok: true });
+		expect(await waiting).toMatchObject({ ok: true, data: "First tab" });
+	} finally {
+		release.resolve();
+		await Promise.allSettled([running, waiting]);
+		await shutdown();
+	}
+});
+
+function pageEvents(overrides: Record<string, unknown> = {}) {
+	const events = new EventEmitter();
+	return {
+		page: mockPage({
+			on: events.on.bind(events),
+			once: events.once.bind(events),
+			...overrides,
+		}),
+		open: (
+			message: string,
+			{
+				accept,
+				dismiss,
+			}: {
+				accept?: (text?: string) => Promise<void>;
+				dismiss?: () => Promise<void>;
+			},
+		) =>
+			events.emit("dialog", {
+				message: () => message,
+				type: () => "prompt",
+				accept,
+				dismiss,
+			}),
+	};
+}
+
+test("an answer resumes only its waiting Page and the Flow owns reply cleanup", async () => {
+	const paths = testPaths();
+	const flow = join(paths.dir, "prompt.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({ steps: [{ cmd: "eval", args: ["prompt"] }] }),
+	);
+	const opened = Promise.withResolvers<void>();
+	const written = Promise.withResolvers<string | undefined>();
+	const finishReply = Promise.withResolvers<void>();
+	const left = pageEvents({
+		async evaluate() {
+			left.open("Flow prompt", {
+				async accept(text) {
+					written.resolve(text);
+					await finishReply.promise;
+				},
+			});
+			opened.resolve();
+			return written.promise;
+		},
+	});
+	const right = pageEvents();
+	const { shutdown } = await startServer(
+		mockDeps(left.page, {
+			context: mockContext({ newPage: async () => right.page }),
+		}),
+		paths,
+		async () => {},
+	);
+	const send = (request: Record<string, unknown>) =>
+		sendSocketRequest<Response>(paths.socketPath, request);
+	const rightAnswer = mock(async () => {});
+	const requests: Promise<Response>[] = [];
+	try {
+		expect(await send({ cmd: "space", args: ["new", "right"] })).toMatchObject({
+			ok: true,
+		});
+		right.open("Idle prompt", { accept: rightAnswer });
+		const running = send({ cmd: "flow", args: [flow] });
+		requests.push(running);
+		await opened.promise;
+		expect(await send({ cmd: "dialog", args: ["status"] })).toMatchObject({
+			ok: true,
+			data: 'Pending prompt dialog: "Flow prompt"',
+		});
+		expect(
+			await send({
+				cmd: "dialog",
+				args: ["accept"],
+				space: "right",
+				queueTimeout: 40,
+			}),
+		).toMatchObject({
+			ok: false,
+			code: "COMMAND_NOT_STARTED",
+		});
+		expect(rightAnswer).not.toHaveBeenCalled();
+		const reply = send({ cmd: "dialog", args: ["accept", "answer"] });
+		requests.push(reply);
+		expect(await written.promise).toBe("answer");
+		expect(await send({ cmd: "dialog", args: ["accept"] })).toMatchObject({
+			ok: false,
+			error: "No pending dialog.",
+		});
+		expect(
+			await send({ cmd: "title", args: [], queueTimeout: 40 }),
+		).toMatchObject({
+			ok: false,
+			code: "COMMAND_NOT_STARTED",
+		});
+		finishReply.resolve();
+		expect(await reply).toMatchObject({ ok: true });
+		expect(await running).toMatchObject({ ok: true });
+		expect(
+			await send({ cmd: "dialog", args: ["accept"], space: "right" }),
+		).toMatchObject({ ok: true });
+		expect(rightAnswer).toHaveBeenCalledTimes(1);
+	} finally {
+		written.resolve(undefined);
+		finishReply.resolve();
+		await Promise.allSettled(requests);
+		await shutdown();
+	}
+});
+
+test("a timed-out Flow dismisses its dialog and waits for browser cleanup", async () => {
+	const paths = testPaths();
+	const flow = join(paths.dir, "abandoned-prompt.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({
+			steps: [{ cmd: "eval", args: ["prompt"] }, { cmd: "title" }],
+		}),
+	);
+	const dismissed = Promise.withResolvers<void>();
+	const cleanup = Promise.withResolvers<void>();
+	const title = mock(async () => "Ready");
+	const { page, open } = pageEvents({
+		title,
+		async evaluate() {
+			open("Prompt before timeout", {
+				async dismiss() {
+					dismissed.resolve();
+					await cleanup.promise;
+				},
+			});
+			await dismissed.promise;
+			return "dismissed";
+		},
+	});
+	const { shutdown } = await startServer(mockDeps(page), paths, async () => {});
+	const send = (request: Record<string, unknown>) =>
+		sendSocketRequest<Response>(paths.socketPath, request);
+	try {
+		expect(
+			await send({ cmd: "flow", args: [flow], timeout: 150 }),
+		).toMatchObject({
+			ok: false,
+			code: "COMMAND_OUTCOME_UNKNOWN",
+		});
+		await dismissed.promise;
+		expect(
+			await send({ cmd: "title", args: [], queueTimeout: 40 }),
+		).toMatchObject({
+			ok: false,
+			code: "COMMAND_NOT_STARTED",
+		});
+		expect(title).not.toHaveBeenCalled();
+		cleanup.resolve();
+		expect(await send({ cmd: "title", args: [] })).toMatchObject({
+			ok: true,
+			data: "Ready",
+		});
+		expect(title).toHaveBeenCalledTimes(1);
+		expect(await send({ cmd: "dialog", args: ["status"] })).toMatchObject({
+			ok: true,
+			data: "No pending dialog. Auto-mode: none",
+		});
+	} finally {
+		dismissed.resolve();
+		cleanup.resolve();
 		await shutdown();
 	}
 });
