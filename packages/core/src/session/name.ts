@@ -14,3 +14,11 @@ export function parseProfileName(name: string): string {
 		throw new CommandError("INVALID_ARGUMENTS", nameRequirement);
 	return name;
 }
+
+export function requireWholeSession(space?: string): void {
+	if (space !== undefined)
+		throw new CommandError(
+			"INVALID_SPACE_TARGET",
+			"该命令作用于整个会话。请用 --session NAME 选择会话。",
+		);
+}

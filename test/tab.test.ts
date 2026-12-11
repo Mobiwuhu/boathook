@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
 import { handleTab } from "../packages/core/src/commands/tab.ts";
+import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
+import type { Request } from "../packages/core/src/ipc/protocol.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -27,7 +29,15 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 
 async function createTabs(
 	pageCount = 1,
-	{ activeIndex = 0, newPage = mockPage({ url: () => "about:blank" }) } = {},
+	{
+		activeIndex = 0,
+		newPage = mockPage({ url: () => "about:blank" }),
+		prepare,
+	}: {
+		activeIndex?: number;
+		newPage?: Page;
+		prepare?: (page: Page) => Promise<void>;
+	} = {},
 ) {
 	const pages = Array.from({ length: pageCount }, (_, index) =>
 		mockPage({
@@ -42,7 +52,7 @@ async function createTabs(
 			on() {},
 			newPage: async () => newPage,
 		} as unknown as BrowserContext,
-		{ attach() {}, changed, error() {} },
+		{ attach() {}, changed, prepare, error() {} },
 	);
 	await tabs.restore(pages[0]);
 	const active = tabs.find(activeIndex);
@@ -321,11 +331,12 @@ describe("Space closure", () => {
 		const recording = mockPage();
 		const { tabs } = await createTabs(1, { newPage: original });
 		await tabs.newSpace("recording");
-		const tab = tabs.find();
+		const space = tabs.requireSpace("recording");
+		const tab = tabs.find(undefined, space);
 		if (!tab) throw new Error("Missing recording tab");
 		expect(tabs.replacePage(tab, recording)).toBe(true);
 
-		await tabs.closeSpace("recording");
+		await tabs.closeSpace(space);
 
 		expect(original.close).toHaveBeenCalledTimes(1);
 		expect(recording.close).toHaveBeenCalledTimes(1);
@@ -334,12 +345,15 @@ describe("Space closure", () => {
 		]);
 	});
 
-	async function setupSpaces(newPages: Page[], attach = (_page: Page) => {}) {
+	async function setupSpaces(
+		newPages: (Page | Promise<Page>)[],
+		attach = (_page: Page) => {},
+	) {
 		const first = mockPage();
 		const context = Object.assign(new EventEmitter(), {
 			pages: () => [first],
 			async newPage() {
-				const page = newPages.shift();
+				const page = await newPages.shift();
 				if (!page) throw new Error("Missing fixture page");
 				this.emit("page", page);
 				return page;
@@ -367,15 +381,19 @@ describe("Space closure", () => {
 			}),
 		});
 		const { tabs } = await setupSpaces([other, surviving]);
-		await tabs.newTab();
-		await expect(tabs.closeSpace("ai")).rejects.toThrow("close failed");
+		const defaultPage = tabs.find()?.page;
+		const space = tabs.requireSpace("ai");
+		await tabs.switchSpace(space);
+		await tabs.newTab(space);
+		await expect(tabs.closeSpace(space)).rejects.toThrow("close failed");
+		expect(defaultPage?.bringToFront).toHaveBeenCalledTimes(2);
 		expect(other.close).toHaveBeenCalledTimes(1);
 		expect(tabs.listSpaces()).toEqual([
 			{ name: "default", active: true, tabCount: 1 },
 			{ name: "ai", active: false, tabCount: 1 },
 		]);
-		expect(tabs.list("ai")[0]?.page).toBe(surviving);
-		await tabs.closeSpace("ai");
+		expect(tabs.list(space)[0]?.page).toBe(surviving);
+		await tabs.closeSpace(space);
 		expect(tabs.listSpaces()).toEqual([
 			{ name: "default", active: true, tabCount: 1 },
 		]);
@@ -390,7 +408,7 @@ describe("Space closure", () => {
 			if (page === popup) attached.resolve();
 		});
 		context.emit("page", popup);
-		await tabs.closeSpace("ai");
+		await tabs.closeSpace(tabs.requireSpace("ai"));
 		opener.resolve(opened);
 		await attached.promise;
 		expect(tabs.listSpaces()).toEqual([
@@ -398,16 +416,92 @@ describe("Space closure", () => {
 		]);
 		expect(tabs.list().some(({ page }) => page === popup)).toBe(true);
 	});
+
+	test("opens one blank page when closing the active Space while switching to an empty default", async () => {
+		const blank = mockPage({ url: () => "about:blank" });
+		const opening = Promise.withResolvers<Page>();
+		const { tabs } = await setupSpaces([
+			mockPage(),
+			opening.promise,
+			mockPage(),
+		]);
+		const original = tabs.find();
+		if (!original) throw new Error("Missing default tab");
+		await tabs.close(original);
+		const space = tabs.requireSpace("ai");
+		await tabs.switchSpace(space);
+		const closing = tabs.closeSpace(space);
+		const switching = tabs.switchSpace(tabs.requireSpace("default"));
+		opening.resolve(blank);
+		await Promise.all([closing, switching]);
+		expect(tabs.find()?.page).toBe(blank);
+		expect(tabs.listSpaces()).toEqual([
+			{ name: "default", active: true, tabCount: 1 },
+		]);
+	});
 });
 
-test("removes a new Space when its page cannot be focused and closes", async () => {
-	const opened = mockPage({
-		bringToFront: mock(async () => {
-			throw new Error("could not focus");
-		}),
+test("admitted page, Flow, and close requests keep the original Space identity", async () => {
+	const page = mockPage();
+	const newPages = [mockPage(), mockPage()];
+	const context = {
+		pages: () => [page],
+		on() {},
+		newPage: async () => newPages.shift(),
+	} as unknown as BrowserContext;
+	const commands = createSessionCommands(
+		{ sessionName: "qa", page, context, config: null },
+		undefined,
+		() => {},
+	);
+	await commands.restore();
+	const execute = (request: Request) =>
+		commands.run(request, commands.admit(request).space);
+	const create = { cmd: "space", args: ["new", "ai"] };
+	const close = { cmd: "space", args: ["close", "ai"] };
+	await execute(create);
+	await execute({ cmd: "space", args: ["switch", "ai"] });
+	const title = { cmd: "title", args: [] };
+	const queued = [title, close].map((request) => ({
+		request,
+		...commands.admit(request),
+	}));
+	const runtime = commands.flowRuntime({ cmd: "flow", args: [] });
+	await runtime.execute(close);
+	await runtime.execute(create);
+	for (const { request, space } of queued) {
+		await expect(commands.run(request, space)).rejects.toMatchObject({
+			code: "SPACE_NOT_FOUND",
+		});
+	}
+	await expect(runtime.execute(title)).rejects.toMatchObject({
+		code: "SPACE_NOT_FOUND",
 	});
+	expect(await execute({ ...title, space: "ai" })).toEqual({
+		ok: true,
+		data: "Example Page",
+	});
+});
+
+test("creates a Space without changing the selected Space or front page", async () => {
+	const opened = mockPage();
 	const { tabs } = await createTabs(1, { newPage: opened });
-	await expect(tabs.newSpace("ai")).rejects.toThrow("could not focus");
+	const previous = tabs.find()?.page;
+	await tabs.newSpace("ai");
+	expect(tabs.find()?.page).toBe(previous);
+	expect(previous?.bringToFront).toHaveBeenCalledTimes(1);
+	expect(opened.bringToFront).not.toHaveBeenCalled();
+});
+
+test("removes a new Space when preparing its page fails and closes", async () => {
+	const opened = mockPage();
+	const { tabs } = await createTabs(1, {
+		newPage: opened,
+		prepare: async (page) => {
+			if (page === opened) throw new Error("could not prepare");
+		},
+	});
+	await expect(tabs.newSpace("ai")).rejects.toThrow("could not prepare");
 	expect(opened.close).toHaveBeenCalledTimes(1);
 	expect(tabs.listSpaces()).toEqual([
 		{ name: "default", active: true, tabCount: 1 },

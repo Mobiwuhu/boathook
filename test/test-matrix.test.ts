@@ -84,7 +84,7 @@ function createDefaultContext() {
 let projectDir: string;
 async function createRuntime(context: BrowserContext, page: Page) {
 	const commands = createSessionCommands(
-		{ context, page, config: BASE_CONFIG },
+		{ sessionName: "qa", context, page, config: BASE_CONFIG },
 		undefined,
 		() => {},
 	);

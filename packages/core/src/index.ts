@@ -21,7 +21,11 @@ export type { PluginManifest } from "./plugins/manifest.ts";
 export { loadProductPlugin } from "./plugins/modules.ts";
 export { chromeExecutable } from "./runtime/executables.ts";
 export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
-export { parseProfileName, profileNameSchema } from "./session/name.ts";
+export {
+	parseProfileName,
+	profileNameSchema,
+	requireWholeSession,
+} from "./session/name.ts";
 export { DEFAULT_SESSION_IDLE_SECONDS } from "./session/process.ts";
 export {
 	inspectSessionConfig,

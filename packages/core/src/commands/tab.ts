@@ -1,4 +1,4 @@
-import type { ManagedTabs, TabState } from "../browser/tabs.ts";
+import type { ManagedTabs, TabSpace, TabState } from "../browser/tabs.ts";
 import type { CommandFailure, Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -10,25 +10,30 @@ type TabAction = {
 			target?: undefined;
 			run: (
 				tabs: ManagedTabs,
+				space: TabSpace,
 				argument: string | undefined,
 				json: boolean,
 			) => Promise<Response>;
 	  }
 	| {
 			target: "required" | "active";
-			run: (tabs: ManagedTabs, tab: TabState) => Promise<Response>;
+			run: (
+				tabs: ManagedTabs,
+				space: TabSpace,
+				tab: TabState,
+			) => Promise<Response>;
 	  }
 );
 
 const tabActions: Readonly<Record<string, TabAction>> = {
 	list: {
 		usage: "",
-		description: "List open tabs in the current Space",
-		run: (tabs, _target, json) => handleList(tabs, json),
+		description: "List open tabs in the selected Space",
+		run: (tabs, space, _target, json) => handleList(tabs, space, json),
 	},
 	new: {
 		usage: " [url]",
-		description: "Open a new tab in the current Space",
+		description: "Open a new tab in the selected Space",
 		run: handleNew,
 	},
 	switch: {
@@ -54,10 +59,17 @@ export const tabUsage = Object.entries(tabActions)
 	)
 	.join("\n");
 
+export function tabTarget([action, argument]: string[], tab?: string) {
+	if (tab !== undefined) return tab;
+	if ((action === "switch" || action === "close") && argument?.startsWith("t-"))
+		return argument;
+}
+
 export async function handleTab(
 	tabs: ManagedTabs,
 	args: string[],
 	request: Pick<Request, "tab" | "snapshotId" | "json"> = {},
+	space = tabs.selectSpace(undefined, tabTarget(args, request.tab)),
 ): Promise<Response> {
 	const [subcommand, argument] = args;
 	const action =
@@ -68,24 +80,26 @@ export async function handleTab(
 	if (action.target) {
 		const target = resolveTabActionTarget(
 			tabs,
+			space,
 			argument,
 			request,
 			action.target,
 		);
 		if (!target.ok) return target;
-		return action.run(tabs, target.tab);
+		return action.run(tabs, space, target.tab);
 	}
 	if (request.tab || request.snapshotId) {
-		const target = tabs.resolve(request);
+		const target = tabs.resolve(request, space);
 		if (!target.ok) return target;
 	}
-	return action.run(tabs, argument, request.json ?? false);
+	return action.run(tabs, space, argument, request.json ?? false);
 }
 
 type TabTarget = { ok: true; tab: TabState } | CommandFailure;
 
 function resolveTabActionTarget(
 	tabs: ManagedTabs,
+	space: TabSpace,
 	argument: string | undefined,
 	request: Pick<Request, "tab" | "snapshotId">,
 	target: "required" | "active",
@@ -98,16 +112,16 @@ function resolveTabActionTarget(
 				exitCode: 2,
 				error: "Select a tab by index, ID, or --tab to switch to it.",
 			};
-		return tabs.resolve(request);
+		return tabs.resolve(request, space);
 	}
 	const index = /^\d+$/.test(argument) ? Number(argument) - 1 : -1;
-	const tab = tabs.find(argument.startsWith("t-") ? argument : index);
+	const tab = tabs.find(argument.startsWith("t-") ? argument : index, space);
 	if (!tab)
 		return {
 			ok: false,
 			code: "INVALID_ARGUMENTS",
 			exitCode: 2,
-			error: `Invalid tab index or ID: ${argument}. Open tabs: 1–${tabs.list().length}.`,
+			error: `Invalid tab index or ID: ${argument}. Open tabs: 1–${tabs.list(space).length}.`,
 		};
 	if (request.tab && tab.identity?.id !== request.tab)
 		return {
@@ -116,13 +130,17 @@ function resolveTabActionTarget(
 			exitCode: 2,
 			error: "The tab argument and --tab must select the same tab.",
 		};
-	return tabs.resolve(request, tab);
+	return tabs.resolve(request, space, tab);
 }
 
-async function handleList(tabs: ManagedTabs, json: boolean): Promise<Response> {
-	const activeTab = tabs.find();
+async function handleList(
+	tabs: ManagedTabs,
+	space: TabSpace,
+	json: boolean,
+): Promise<Response> {
+	const activeTab = tabs.find(undefined, space);
 	const entries = await Promise.all(
-		tabs.list().map(async (tab, index) => ({
+		tabs.list(space).map(async (tab, index) => ({
 			index: index + 1,
 			tabId: tab.identity?.id,
 			active: tab === activeTab,
@@ -142,10 +160,11 @@ async function handleList(tabs: ManagedTabs, json: boolean): Promise<Response> {
 
 async function handleNew(
 	tabs: ManagedTabs,
+	space: TabSpace,
 	url: string | undefined,
 ): Promise<Response> {
 	try {
-		const tabState = await tabs.newTab();
+		const tabState = await tabs.newTab(space);
 		const index = tabs.activate(tabState) + 1;
 
 		const label = tabState.identity
@@ -175,6 +194,7 @@ async function handleNew(
 
 async function handleSwitch(
 	tabs: ManagedTabs,
+	_space: TabSpace,
 	tab: TabState,
 ): Promise<Response> {
 	const index = (await tabs.focus(tab)) + 1;
@@ -190,6 +210,7 @@ async function handleSwitch(
 
 async function handleClose(
 	tabs: ManagedTabs,
+	space: TabSpace,
 	closedTab: TabState,
 ): Promise<Response> {
 	if (tabs.tabCountFor(closedTab) === 1) {
@@ -204,7 +225,7 @@ async function handleClose(
 
 	await tabs.close(closedTab);
 
-	const activeTab = tabs.find();
+	const activeTab = tabs.find(undefined, space);
 	if (!activeTab)
 		return { ok: true, data: `Closed tab ${closedDisplayIndex}.` };
 	const title = await activeTab.page.title();

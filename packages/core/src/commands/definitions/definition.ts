@@ -1,7 +1,7 @@
 import { Errors, Parser, z } from "incur";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../../browser/stealth.ts";
-import type { ManagedTabs, TabState } from "../../browser/tabs.ts";
+import type { ManagedTabs, TabSpace, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
@@ -14,6 +14,7 @@ import type { createTraceState } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
 export type SessionCommandServices = {
+	sessionName: string;
 	sessionContext: BrowserContext;
 	config: CommandConfig | null;
 	stealthOpts?: StealthOpts;
@@ -31,6 +32,7 @@ export type SessionCommandServices = {
 };
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;
+	space: TabSpace;
 	executionDeadline?: number;
 	signal?: AbortSignal;
 	flowRuntime: FlowRuntime;
@@ -53,6 +55,7 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
+	concurrent?: boolean;
 };
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
@@ -115,6 +118,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
+	| "concurrent"
 	| "subcommands"
 > & {
 	args?: Args;

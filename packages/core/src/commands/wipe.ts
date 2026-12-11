@@ -12,11 +12,14 @@ export async function handleWipe(
 	tabs: ManagedTabs,
 ): Promise<Response> {
 	const warnings: string[] = [];
+	const defaultSpace = tabs.requireSpace(DEFAULT_SPACE);
+	const [initialTab, ...otherTabs] = tabs.list(defaultSpace);
+	const first = initialTab ?? (await tabs.newTab(defaultSpace));
 
 	for (const { name } of tabs.listSpaces()) {
 		if (name === DEFAULT_SPACE) continue;
 		try {
-			await tabs.closeSpace(name);
+			await tabs.closeSpace(tabs.requireSpace(name));
 		} catch (err) {
 			warnings.push(
 				`Failed to close Space ${name}: ${err instanceof Error ? err.message : String(err)}`,
@@ -24,7 +27,6 @@ export async function handleWipe(
 		}
 	}
 
-	const [first, ...otherTabs] = tabs.list(DEFAULT_SPACE);
 	for (const tab of otherTabs.reverse()) {
 		try {
 			await tabs.close(tab);
@@ -34,11 +36,11 @@ export async function handleWipe(
 			);
 		}
 	}
-	if (first) tabs.activate(first);
+	tabs.activate(first);
 
-	const page = first?.page;
+	const { page } = first;
 	try {
-		await page?.goto("about:blank");
+		await page.goto("about:blank");
 	} catch (err) {
 		warnings.push(
 			`Failed to navigate to about:blank: ${err instanceof Error ? err.message : String(err)}`,
@@ -54,7 +56,7 @@ export async function handleWipe(
 	}
 
 	try {
-		await page?.evaluate(() => {
+		await page.evaluate(() => {
 			try {
 				localStorage.clear();
 			} catch {}

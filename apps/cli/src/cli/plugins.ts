@@ -3,6 +3,7 @@ import {
 	installPlugin,
 	type PluginManifest,
 	preparePluginInvocation,
+	requireWholeSession,
 	sessionPluginManifests,
 	sessionRequest,
 	setSessionPluginEnabled,
@@ -54,6 +55,7 @@ function showHelp(
 
 export async function runPluginCommand({
 	session,
+	space,
 	args,
 	json,
 	timeout,
@@ -62,6 +64,7 @@ export async function runPluginCommand({
 	onCommand,
 }: {
 	session?: string;
+	space?: string;
 	args: string[];
 	json: boolean;
 	timeout?: number;
@@ -91,6 +94,7 @@ export async function runPluginCommand({
 		return;
 	}
 	if (id === "install") {
+		requireWholeSession(space);
 		const [source] = path;
 		if (!source || path.length !== 1 || session)
 			throw new CommandError(
@@ -113,6 +117,7 @@ export async function runPluginCommand({
 			});
 			return;
 		}
+		requireWholeSession(space);
 		const [plugin] = path;
 		if (!plugin || path.length !== 1)
 			throw new CommandError("INVALID_ARGUMENTS", definition.usage, 2);
@@ -137,6 +142,7 @@ export async function runPluginCommand({
 	const help = !path.length || path[0] === "help" || path.some(isHelp);
 	const helpPath =
 		path[0] === "help" ? path.slice(1) : path.filter((word) => !isHelp(word));
+	if (id === "ls") requireWholeSession(space);
 	if (!session) {
 		const installed = await installedPlugins();
 		if (id === "ls") {
@@ -198,6 +204,7 @@ export async function runPluginCommand({
 		cmd,
 		args: prepared,
 		timeout,
+		space,
 		tab,
 		snapshotId,
 		json: true,

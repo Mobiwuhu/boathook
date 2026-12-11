@@ -50,6 +50,7 @@ Built-in templates: smoke, login-smoke.`,
 			}),
 	}),
 	assert: argvPageCommand({
+		concurrent: true,
 		description: "Assert a condition (PASS/FAIL)",
 		usage: `boathook [--json] --session NAME assert <type> <args...>
 
@@ -111,6 +112,7 @@ Pages are defined in the session configuration.`,
 			),
 	}),
 	form: argvPageCommand({
+		concurrent: true,
 		description: "Bulk fill form fields in one command",
 		usage: `boathook --session NAME form --data '{"field":"value",...}' [--auto-snapshot]
 

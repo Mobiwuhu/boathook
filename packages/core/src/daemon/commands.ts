@@ -2,12 +2,13 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { withRefState } from "../browser/refs.ts";
-import { ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { ManagedTabs, type TabSpace, type TabState } from "../browser/tabs.ts";
 import { builtinCommand } from "../commands/catalog.ts";
 import type { SessionCommandServices } from "../commands/definitions/definition.ts";
 import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
 import { createInterceptState } from "../commands/intercept.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
+import { tabTarget } from "../commands/tab.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import type { FlowCommand } from "../config/schema.ts";
@@ -21,6 +22,7 @@ import {
 	resolveTimeout,
 	withTimeout,
 } from "../runtime/timeout.ts";
+import { parseProfileName, requireWholeSession } from "../session/name.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 
 function attachPageDiagnostics(page: Page, tabState: TabState): void {
@@ -52,7 +54,7 @@ export function createSessionCommands(
 	options: ServerOptions | undefined,
 	scheduleSessionStatePersist: () => void,
 ) {
-	const { context, config, stealthOpts, proxyConfig } = deps;
+	const { sessionName, context, config, stealthOpts, proxyConfig } = deps;
 	const logger = createLogger();
 
 	// Per-context trace state so each BrowserContext has isolated tracing.
@@ -123,6 +125,7 @@ export function createSessionCommands(
 	});
 
 	const services: SessionCommandServices = {
+		sessionName,
 		sessionContext: context,
 		config,
 		stealthOpts,
@@ -137,6 +140,47 @@ export function createSessionCommands(
 		getScratchPage,
 	};
 
+	function selectSpace(
+		request: Request,
+		inherited?: TabSpace,
+	): TabSpace | undefined {
+		const { cmd, args, tab } = request;
+		const [action, name] = args;
+		const space =
+			request.space === undefined ? undefined : parseProfileName(request.space);
+		const scope = builtinCommand(cmd)?.scope ?? plugins?.command(cmd)?.scope;
+		const targetsSpace = scope === "page" || cmd === "tab" || cmd === "flow";
+		if (!targetsSpace) requireWholeSession(space);
+		if (
+			cmd === "space" &&
+			(action === "close" || action === "switch") &&
+			name !== undefined
+		)
+			return managedTabs.requireSpace(parseProfileName(name));
+		if (!targetsSpace) return undefined;
+		if (inherited) managedTabs.assertSpaceOpen(inherited);
+		return managedTabs.selectSpace(
+			space ?? inherited?.name,
+			cmd === "tab" ? tabTarget(args, tab) : tab,
+		);
+	}
+
+	function canOverlap(request: Request): boolean {
+		const {
+			cmd,
+			args: [action],
+		} = request;
+		if (cmd === "space")
+			return (
+				action === "close" ||
+				(action === "switch" && !plugins?.hasPagePreparation)
+			);
+		if (cmd === "tab") return action !== "new" || !plugins?.hasPagePreparation;
+		return (
+			builtinCommand(cmd)?.concurrent === true && !plugins?.hasCommandHooks
+		);
+	}
+
 	async function prepareStep(
 		step: FlowCommand,
 		outer: Request,
@@ -146,6 +190,7 @@ export function createSessionCommands(
 		const target = {
 			cwd,
 			session: outer.session,
+			space: outer.space,
 			tab: step.tab ?? outer.tab,
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			timeout: step.timeout ?? outer.timeout,
@@ -174,6 +219,7 @@ export function createSessionCommands(
 
 	function flowRuntime(
 		outer: Request,
+		space = selectSpace(outer) ?? managedTabs.selectSpace(),
 		deadline?: number,
 		signal?: AbortSignal,
 	): FlowRuntime {
@@ -190,7 +236,8 @@ export function createSessionCommands(
 			signal,
 			page: async () => {
 				checkDeadline();
-				const target = managedTabs.resolve({ tab: outer.tab });
+				managedTabs.assertSpaceOpen(space);
+				const target = managedTabs.resolve({ tab: outer.tab }, space);
 				if (!target.ok)
 					throw new CommandError(
 						target.code ?? "TAB_GONE",
@@ -206,12 +253,13 @@ export function createSessionCommands(
 				checkDeadline();
 				const request = await prepareStep(step, outer);
 				checkDeadline();
+				const targetSpace = selectSpace(request, space);
 				if (
 					!step.timeout ||
 					(deadline !== undefined &&
 						deadline - performance.now() <= step.timeout)
 				)
-					return run(request, deadline, signal);
+					return run(request, targetSpace, deadline, signal);
 
 				const timer = new AbortController();
 				const stepSignal = signal
@@ -220,7 +268,7 @@ export function createSessionCommands(
 				let running: Promise<Response> | undefined;
 				try {
 					return await withTimeout((stepDeadline) => {
-						running = run(request, stepDeadline, stepSignal);
+						running = run(request, targetSpace, stepDeadline, stepSignal);
 						return running;
 					}, step.timeout);
 				} catch (error) {
@@ -243,20 +291,24 @@ export function createSessionCommands(
 
 	async function run(
 		request: Request,
+		space = managedTabs.selectSpace(),
 		executionDeadline?: number,
 		signal?: AbortSignal,
 	): Promise<Response> {
 		signal?.throwIfAborted();
+		managedTabs.assertSpaceOpen(space);
 		const definition = builtinCommand(request.cmd);
 		const invocation = {
 			...services,
 			request,
+			space,
 			executionDeadline,
 			signal,
-			flowRuntime: flowRuntime(request, executionDeadline, signal),
+			flowRuntime: flowRuntime(request, space, executionDeadline, signal),
 			async isolatedFlowRuntime(roleContext: BrowserContext, rolePage: Page) {
 				const isolated = createSessionCommands(
 					{
+						sessionName,
 						page: rolePage,
 						context: roleContext,
 						config,
@@ -268,7 +320,13 @@ export function createSessionCommands(
 				);
 				await isolated.restore();
 				return isolated.flowRuntime(
-					{ ...request, tab: undefined, snapshotId: undefined },
+					{
+						...request,
+						space: undefined,
+						tab: undefined,
+						snapshotId: undefined,
+					},
+					undefined,
 					executionDeadline,
 					signal,
 				);
@@ -288,7 +346,7 @@ export function createSessionCommands(
 		const runPage = prepared?.run ?? pluginCommand?.run;
 		if (!runPage)
 			return { ok: false, error: `Unknown command: ${request.cmd}` };
-		const target = managedTabs.resolve(request);
+		const target = managedTabs.resolve(request, space);
 		if (!target.ok) return target;
 		const activeTabState = target.tab;
 		const { page, identity } = activeTabState;
@@ -312,6 +370,10 @@ export function createSessionCommands(
 	return {
 		flowRuntime,
 		run,
+		admit(request: Request) {
+			const space = selectSpace(request);
+			return { space, lane: canOverlap(request) ? space : undefined };
+		},
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
 		snapshot: () => managedTabs.snapshot(),
 		clearMemory: (allowRefClear: boolean) =>

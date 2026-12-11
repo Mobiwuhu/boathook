@@ -59,6 +59,7 @@ function mockDeps(
 	overrides: Partial<ServerDeps> = {},
 ): ServerDeps {
 	return {
+		sessionName: "qa",
 		page,
 		context: mockContext(),
 		config: null,

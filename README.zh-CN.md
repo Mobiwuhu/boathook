@@ -32,13 +32,13 @@ boathook stop qa
 boathook start qa
 ```
 
-会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
+会话名、Space 名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
 
 新会话默认空闲 24 小时后关闭。空闲关闭和 `stop` 都会保存浏览器资料和标签页地址，用同一个名字启动即可恢复。默认状态目录为 `~/.boathook`。可以设置 `BOATHOOK_STATE_DIR` 隔离运行数据，用 `BOATHOOK_CHROME_EXECUTABLE` 为新会话选定 Chrome。
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
-`stop` 会请求取消当前命令，并给它几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
+`stop` 会请求取消所有正在执行的命令，并给它们几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
 
 站点暂时无法打开时，下次启动还会尝试恢复保存的地址。
 
@@ -46,17 +46,23 @@ boathook start qa
 
 ## 用 Space 管理标签页分组
 
-新会话自动进入保留的 `default` Space。同一会话里的所有 Space 共用 Chrome profile、登录态和插件配置。
+新会话自动进入保留的 `default` Space。每个 Space 各有一组标签页和一个选中页。同一会话里的所有 Space 共用 Chrome profile、登录态和插件配置。
 
 ```bash
 boathook --session qa space new ai
-boathook --session qa goto https://example.org
+boathook --session qa --space ai goto https://example.org
+boathook --session qa:ai snapshot -i
+boathook --session qa --space default tab list
 boathook --session qa space list
-boathook --session qa space switch default
+boathook --session qa space switch ai
 boathook --session qa space close ai
 ```
 
-`space new` 创建一张空白页并切入新 Space。`space list` 显示每组的标签页数量，用 `*` 标记当前组。`tab list`、`tab new` 和标签页序号作用于当前 Space。用 `--tab ID` 可以指定会话内任意一页。
+`space new` 在后台新建一张空白页，并返回 `qa:ai` 这样的目标。JSON 回执中的 `data.target` 返回同一个值。`space list` 列出目标和标签页数量，用 `*` 标记共享当前 Space。
+
+`--space NAME` 和 `--session SESSION:SPACE` 都只为本次命令选定 Space，标签页命令和页面插件也使用该目标。Flow 步骤继承入口的 Space。显式指定 Space 时，标签页 ID 必须属于该组。省略 Space 时，`--tab ID` 可以指定会话内任意标签页。只传会话名时使用共享当前 Space，通过 `space switch` 切换。
+
+多个 Agent 可以显式指定不同 Space，并行执行 `goto`、`snapshot`、`click` 等页面命令。同一 Space 依次执行命令，超时后也会等操作清理完成。脚本、Flow、插件命令和访问共享资源的命令在会话内独占执行。插件注册了命令钩子时，页面命令也在会话内独占执行。启停与共享配置变更使用会话名。
 
 `space close NAME` 关闭指定 Space 中的标签页并删除该组。关闭当前 Space 时，回到 `default` 上次选中的页。`default` 始终保留。重开会话会恢复标签页分组、地址和选中位置。
 

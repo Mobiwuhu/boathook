@@ -51,8 +51,8 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			target: z.string().optional(),
 		}),
 		subcommands: tabSubcommands,
-		run: ({ request, managedTabs }) =>
-			handleTab(managedTabs, request.args, request),
+		run: ({ request, managedTabs, space }) =>
+			handleTab(managedTabs, request.args, request, space),
 	}),
 	space: parsedSessionCommand({
 		description: "Manage named groups of tabs",
@@ -62,10 +62,14 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			name: profileNameSchema.optional(),
 		}),
 		subcommands: spaceSubcommands,
-		run: ({ request, managedTabs, input }) =>
-			handleSpace(managedTabs, input.args, request.json ?? false),
+		run: ({ request, managedTabs, input, sessionName, space }) =>
+			handleSpace(managedTabs, input.args, {
+				sessionName,
+				space,
+				json: request.json ?? false,
+			}),
 	}),
-	wipe: argvPageCommand({
+	wipe: argvSessionCommand({
 		description: "Clear all session data",
 		usage:
 			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra Spaces and tabs, and buffers without stopping the daemon.",
@@ -93,6 +97,7 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 		run: ({ request, dialogState }) => handleDialog(dialogState, request.args),
 	}),
 	frame: argvPageCommand({
+		concurrent: true,
 		description: "Navigate and inspect iframes",
 		usage: `boathook --session NAME frame list                 List all frames
 boathook --session NAME frame switch <target>     Switch to frame by index, name, or URL substring
@@ -146,6 +151,7 @@ Flags:
 			}),
 	}),
 	storage: argvPageCommand({
+		concurrent: true,
 		description: "Inspect localStorage or sessionStorage",
 		usage: `boathook [--json] --session NAME storage local      Show localStorage entries
 boathook [--json] --session NAME storage session  Show sessionStorage entries

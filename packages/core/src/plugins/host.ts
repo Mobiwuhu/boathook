@@ -250,7 +250,12 @@ export async function createSessionPlugins(
 			}
 		},
 	});
+	const hooks = Array.from(plugins.values(), ({ plugin }) => plugin.hooks);
 	return {
+		hasCommandHooks: hooks.some(
+			(hook) => hook?.beforeCommand || hook?.afterCommand,
+		),
+		hasPagePreparation: hooks.some((hook) => hook?.preparePage),
 		command: (name: string) => commands.get(name),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,

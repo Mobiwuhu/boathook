@@ -143,6 +143,7 @@ export async function runSessionDaemon(): Promise<void> {
 		startup.signal.throwIfAborted();
 		daemon = await startServer(
 			{
+				sessionName: record.name,
 				page,
 				context,
 				config,
