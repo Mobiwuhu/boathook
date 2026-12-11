@@ -149,7 +149,7 @@ export function createSessionCommands(
 		const policy =
 			typeof schedule === "function" ? schedule(request) : schedule;
 		let selection: CommandTarget;
-		if (command?.scope === "page" || command?.target === "page") {
+		if (command?.scope === "page" || definition?.target === "page") {
 			if (inherited) managedTabs.assertSpaceOpen(inherited);
 			const space = managedTabs.selectSpace(
 				explicitSpace ?? inherited?.name,
@@ -377,7 +377,7 @@ export function createSessionCommands(
 		const pluginCommand = definition
 			? undefined
 			: plugins?.command(request.cmd);
-		if (pluginCommand?.scope === "session" && pluginCommand.target !== "page")
+		if (pluginCommand?.scope === "session")
 			return pluginCommand.run(invocation);
 		const runPage = prepared?.run ?? pluginCommand?.run;
 		if (!runPage)
@@ -393,17 +393,8 @@ export function createSessionCommands(
 		checkDeadline();
 		const readyFailure = validateTarget(activeTabState, page);
 		if (readyFailure) return readyFailure;
-		const hookResponse = await plugins?.beforeCommand(pageInvocation);
-		checkDeadline();
-		if (hookResponse) return hookResponse;
-		const hookFailure = validateTarget(activeTabState, page);
-		if (hookFailure) return hookFailure;
 		try {
-			const response = await withRefState(identity?.refs, () =>
-				runPage(pageInvocation),
-			);
-			await plugins?.afterCommand(pageInvocation, response);
-			return response;
+			return await withRefState(identity?.refs, () => runPage(pageInvocation));
 		} finally {
 			scheduleSessionStatePersist();
 			if (!definition?.keepsSnapshot) managedTabs.setSnapshotId(activeTabState);
@@ -419,11 +410,7 @@ export function createSessionCommands(
 		clearMemory: (allowRefClear: boolean) =>
 			managedTabs.clearMemory(allowRefClear),
 		deadline(request: Request) {
-			if (
-				builtinCommand(request.cmd)?.timeoutExempt ||
-				plugins?.command(request.cmd)?.timeoutExempt
-			)
-				return undefined;
+			if (builtinCommand(request.cmd)?.timeoutExempt) return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);
 		},
 	};

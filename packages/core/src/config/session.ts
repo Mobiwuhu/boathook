@@ -4,7 +4,7 @@ import { z } from "incur";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
 import { pluginIdSchema } from "../plugins/manifest.ts";
 import {
-	loadProductPlugin,
+	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
 import { createLogger } from "../runtime/logger.ts";
@@ -227,7 +227,7 @@ export async function validateConfigPlugins(
 	await requireLoginCheckFile(config.login);
 	await Promise.all(
 		enabledPluginSpecs(config).map(async ({ entry, id, options }) => {
-			const { plugin } = await loadProductPlugin(entry, id);
+			const plugin = await importProductPlugin(entry, id);
 			validateRuntimeOptions(plugin, options);
 		}),
 	);

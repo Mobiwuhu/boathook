@@ -1,12 +1,7 @@
 /// <reference types="chrome-types" />
 
 import type { z } from "incur";
-import type {
-	BrowserContext,
-	CDPSession,
-	ElementHandle,
-	Page,
-} from "patchright-core";
+import type { BrowserContext, ElementHandle, Page } from "patchright-core";
 
 export type CommandAttachment = Readonly<{
 	name: string;
@@ -59,40 +54,6 @@ export type CustomReporter = {
 	render: (ctx: ReporterRenderContext) => string;
 };
 
-export type PluginConfig = Readonly<Record<string, unknown>>;
-
-export type PluginSessionContext<Options = unknown> = {
-	/** Parsed runtime options for this plugin in the session. */
-	options: Options;
-	capabilities: PluginCapabilities;
-	/** State shared by this plugin's commands and hooks within one session. */
-	sessionState: Record<string, unknown>;
-};
-
-type CommandInvocation = {
-	/** Command arguments (excluding the command name itself). */
-	args: string[];
-	/** Command deadline on the daemon's performance.now() clock, unset for exempt commands. */
-	executionDeadline?: number;
-	/** Aborted when the command exceeds its execution deadline. */
-	signal?: AbortSignal;
-	/** Request-level metadata. */
-	request: { session?: string; json?: boolean; timeout?: number };
-};
-
-/** Context bag passed to a session command handler. */
-export type SessionCommandContext<Options = unknown> = CommandInvocation &
-	PluginSessionContext<Options> & {
-		/** The browser context for the session. */
-		context: BrowserContext;
-		/** Read-only view of the configuration available to the session. */
-		config: PluginConfig | null;
-	};
-
-/** A session command that also uses the selected tab. */
-export type SessionPageCommandContext<Options = unknown> =
-	SessionCommandContext<Options> & { page: Page };
-
 export type PluginElement = Pick<ElementHandle, "boundingBox" | "dispose">;
 export type PluginHandle = {
 	asElement(): PluginElement | null;
@@ -125,134 +86,92 @@ export type PluginPage = Readonly<
 	}
 >;
 
-/** Context bag for a page command and its command hooks. */
-export type CommandContext<Options = unknown> = CommandInvocation & {
-	/** Snapshot of this plugin's parsed options for this invocation. */
-	options: Options;
-	/** The tab selected for this invocation. */
-	page: PluginPage;
-};
+export type PluginExecution = Readonly<{
+	signal: AbortSignal;
+	/** Time left in the daemon's execution budget, or undefined if unbounded. */
+	remainingMs(): number | undefined;
+}>;
 
-export type CommandScope = "session" | "page";
-
-type PluginCommandMetadata = {
-	/** Command name within this plugin. */
-	name: string;
-	/** One-line summary shown in plugin help. */
-	summary: string;
-	/** Optional usage override for generated command help. */
-	usage?: string;
-	/** If true, this command is exempt from the global timeout. */
-	timeoutExempt?: boolean;
-	/** Argument and flag declarations for help and parsing. */
-	input?: { args?: z.ZodObject; flags?: z.ZodObject };
-};
-
-/** A compiled command contributed by a plugin. Use defineCommand to declare one. */
-export type PluginCommand<
-	Options = unknown,
-	StoredOptions = unknown,
-> = PluginCommandMetadata &
-	(
-		| {
-				scope: "page";
-				target?: never;
-				handler: (ctx: CommandContext<Options>) => Promise<Response>;
-				configure?: never;
-		  }
-		| {
-				scope: "session";
-				target: "page";
-				handler: (ctx: SessionPageCommandContext<Options>) => Promise<Response>;
-				configure?: never;
-		  }
-		| {
-				scope: "session";
-				target?: never;
-				handler: (ctx: SessionCommandContext<Options>) => Promise<Response>;
-				configure?: never;
-		  }
-		| {
-				scope: "session";
-				target?: never;
-				handler?: never;
-				/** Compute the next saved JSON. The host applies and persists it. */
-				configure: (
-					argv: string[],
-					storedOptions: StoredOptions | undefined,
-				) => Promise<ConfigCommandResult<StoredOptions>>;
-		  }
-	);
-
-export type ConfigCommandResult<StoredOptions = unknown> = {
-	data: unknown;
-	options: StoredOptions | undefined;
-};
-export type NetworkObservation = {
-	/** Create a protocol session for observing on-the-wire page requests. */
-	open(page: Page): Promise<CDPSession>;
-};
-export type PluginCapabilities = {
-	networkRules?: NetworkRules;
-	networkObservation?: NetworkObservation;
-};
-export type PluginEnvironment<Options = unknown> =
-	PluginSessionContext<Options> & {
-		url?: string;
-	};
-
-/** Lifecycle hooks a plugin can register. */
-export type PluginHooks<Options = unknown> = {
-	/** Called once when the plugin is loaded at daemon startup. */
-	init?: (
-		context: PluginEnvironment<Options> & { config: PluginConfig | null },
-	) => Promise<void>;
-	/** Prepare browser-wide rules before the first navigation. */
-	prepareContext?: (
-		context: PluginEnvironment<Options> & { context: BrowserContext },
-	) => Promise<void>;
-	/** Prepare a managed tab before opening or restoring its URL. */
-	preparePage?: (
-		context: PluginEnvironment<Options> & { page: Page },
-	) => Promise<void>;
-	/** Apply new options and return an undo operation. Signal CONFIG_ROLLBACK_FAILED if recovery fails. */
-	updateOptions?: (
-		context: PluginEnvironment<Options> & { context: BrowserContext },
-	) => Promise<() => Promise<void>>;
-	/** Called before a command dispatched to a selected page. Return a Response to short-circuit. */
-	beforeCommand?: (
-		context: CommandContext<Options> & { command: string },
-		// biome-ignore lint/suspicious/noConfusingVoidType: handlers may return nothing
-	) => Promise<Response | void>;
-	/** Observe the result of a command dispatched to a selected page. */
-	afterCommand?: (
-		context: CommandContext<Options> & {
-			command: string;
-			response: Readonly<Response>;
+export type PluginConfig<Options = unknown, Stored = unknown> = Readonly<{
+	current: Options extends object ? Readonly<Options> : Options;
+	/** Return the request from run to commit the edited options. */
+	change(
+		edit: (saved: Stored | undefined) => {
+			options: Stored | undefined;
+			data: unknown;
 		},
-	) => Promise<void>;
-	/** Called on daemon shutdown. */
-	cleanup?: (environment: PluginEnvironment<Options>) => Promise<void>;
+	): symbol;
+}>;
+
+type PageInvocation = { page: PluginPage; execution: PluginExecution };
+type SessionInvocation<Options, Stored> = {
+	config: PluginConfig<Options, Stored>;
+	execution: PluginExecution;
 };
 
-export const PLUGIN_API_VERSION = 4;
+export type PageCommandContext<Input = unknown> = PageInvocation & {
+	input: Input;
+};
+export type SessionCommandContext<
+	Input = unknown,
+	Options = unknown,
+	Stored = unknown,
+> = SessionInvocation<Options, Stored> & { input: Input };
 
-/** The plugin definition — default-export this from your plugin file. */
-export type BoathookPlugin<Options = unknown, StoredOptions = unknown> = {
-	/** Unique plugin name. */
+export type PluginCommand<Options = unknown, Stored = unknown> = {
 	name: string;
-	/** Semver version string. */
+	summary: string;
+	usage?: string;
+	input: { args?: z.ZodObject; flags?: z.ZodObject };
+} & (
+	| {
+			scope: "page";
+			handler: (argv: string[], context: PageInvocation) => unknown;
+	  }
+	| {
+			scope: "session";
+			handler: (
+				argv: string[],
+				context: SessionInvocation<Options, Stored>,
+			) => unknown;
+	  }
+);
+
+type RegisterCleanup = (cleanup: () => void | Promise<void>) => void;
+
+export type PluginInstance<Options = unknown, Stored = unknown> = {
+	commands?: readonly PluginCommand<Options, Stored>[];
+	reporters?: readonly CustomReporter[];
+	/** Install context-wide behavior before the host navigates any page. */
+	prepareContext?(context: {
+		context: BrowserContext;
+		options: Options;
+		url?: string;
+		capabilities: { networkRules?: NetworkRules };
+		onDispose: RegisterCleanup;
+	}): void | Promise<void>;
+	/** Prepare a managed page before commands may use it. */
+	preparePage?(context: {
+		page: PluginPage;
+		rawPage: Page;
+		onDispose: RegisterCleanup;
+	}): void | Promise<void>;
+	/** Apply options to live resources. Register undo operations as resources change. */
+	applyOptions?(context: {
+		previous: Options;
+		next: Options;
+		execution: PluginExecution;
+		onRollback: RegisterCleanup;
+	}): void | Promise<void>;
+};
+
+export const PLUGIN_API_VERSION = 5;
+
+/** The default export produced by definePlugin. */
+export type BoathookPlugin = {
+	name: string;
 	version: string;
-	/** boathook plugin API version. */
 	apiVersion: typeof PLUGIN_API_VERSION;
-	/** Validate and normalize the options supplied to this plugin. */
 	optionsSchema?: z.ZodType;
-	/** Check whether these options are supported before changing a session. */
-	validateRuntime?: (options: Options) => void;
-	/** Commands contributed by this plugin. */
-	commands?: PluginCommand<Options, StoredOptions>[];
-	/** Custom flow reporters contributed by this plugin. */
-	reporters?: CustomReporter[];
-	/** Lifecycle hooks. */
-	hooks?: PluginHooks<Options>;
+	create(): PluginInstance;
 };

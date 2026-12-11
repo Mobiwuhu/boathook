@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { callerPath, defineCommand, definePlugin } from "@boathook/plugin-sdk";
+import { callerPath, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "incur";
 import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
@@ -8,7 +8,7 @@ import {
 	resolveCallerPaths,
 } from "../packages/core/src/commands/prepare.ts";
 
-test("named plugin schemas preserve caller paths in handler and configure input", async () => {
+test("named plugin schemas preserve caller paths in flattened input", async () => {
 	const file = callerPath().meta({ id: "File/Path~Test" });
 	const args = z.object({
 		label: z.string(),
@@ -17,56 +17,44 @@ test("named plugin schemas preserve caller paths in handler and configure input"
 	const flags = z
 		.object({ outputFile: file.optional(), verbose: z.boolean().optional() })
 		.meta({ id: "FileFlagsTest" });
-	const read = defineCommand({
-		name: "read",
-		summary: "Read files",
-		args,
-		flags,
-		scope: "session",
-		run: ({ input }) => input,
-	});
-	const save = defineCommand({
-		name: "save",
-		summary: "Save files",
-		args,
-		flags,
-		configure: ({ input }) => ({ options: input, data: input }),
-	});
-	if (read.scope !== "session") throw new Error("Expected a session command");
 	const plugin = definePlugin({
 		name: "named-files",
 		version: "1.0.0",
-		commands: [read, save],
-	});
-	const expected = {
-		args: { label: "./label", files: ["/caller/a", "/caller/b"] },
-		options: { outputFile: "/caller/out", verbose: true },
-	};
-	for (const entry of describePlugin(plugin).commands) {
-		const argv = resolveCallerPaths(
-			["--verbose", "./label", "a", "b", "--output-file=out"],
-			{ ...entry, plugin: true },
-			"/caller",
-		);
-		if (entry.updatesConfig) {
-			expect(await save.configure(argv, undefined)).toEqual({
-				options: expected,
-				data: expected,
-			});
-		} else {
-			expect(
-				await read.handler({
-					args: argv,
-					context: {} as never,
-					config: null,
-					request: {},
-					capabilities: {},
-					sessionState: {},
-					options: {},
+		create: ({ command }) => ({
+			commands: [
+				command.session({
+					name: "read",
+					summary: "Read files",
+					args,
+					flags,
+					run: ({ input }) => input,
 				}),
-			).toMatchObject({ ok: true, data: expected });
-		}
-	}
+			],
+		}),
+	});
+	const instance = plugin.create();
+	const [read] = instance.commands ?? [];
+	if (read?.scope !== "session") throw new Error("Expected a session command");
+	const [entry] = describePlugin(plugin, instance).commands;
+	const argv = resolveCallerPaths(
+		["--verbose", "./label", "a", "b", "--output-file=out"],
+		{ ...entry, plugin: true },
+		"/caller",
+	);
+	expect(
+		await read.handler(argv, {
+			config: { current: undefined, change: () => Symbol() },
+			execution: {
+				signal: new AbortController().signal,
+				remainingMs: () => undefined,
+			},
+		}),
+	).toEqual({
+		label: "./label",
+		files: ["/caller/a", "/caller/b"],
+		outputFile: "/caller/out",
+		verbose: true,
+	});
 });
 
 test("parsed commands pass variadic operands to handlers and reject excess fixed operands", async () => {

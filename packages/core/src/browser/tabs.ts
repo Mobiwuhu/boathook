@@ -61,7 +61,7 @@ function createPageState(page: Page): PageState {
 
 type TabEvents = {
 	attach: (tab: TabState) => void;
-	prepare?: (page: Page) => Promise<void>;
+	prepare?: (page: Page, tabId?: string) => Promise<void>;
 	changed: () => void;
 	error: (error: unknown) => void;
 };
@@ -343,7 +343,9 @@ export class ManagedTabs {
 				refs: createRefState(),
 			},
 		};
-		const ready = Promise.resolve().then(() => this.events.prepare?.(page));
+		const ready = Promise.resolve().then(() =>
+			this.events.prepare?.(page, tab.identity?.id),
+		);
 		const entry = { tab, state: tab.current, ready };
 		space.tabs.push(tab);
 		this.attach(page, entry);

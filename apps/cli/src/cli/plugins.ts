@@ -162,11 +162,8 @@ export async function runPluginCommand({
 					"PLUGIN_NOT_INSTALLED",
 					`找不到插件 ${id}，请安装它或用 --session NAME 查看会话中的插件。`,
 				);
-			showHelp(
-				{ id, version: plugin.version, commands: plugin.commands },
-				helpPath,
-				json,
-			);
+			const { entry: _entry, source: _source, ...manifest } = plugin;
+			showHelp(manifest, helpPath, json);
 			return;
 		}
 		throw new CommandError(

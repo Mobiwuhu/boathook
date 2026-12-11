@@ -2,11 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	defineCommand,
-	definePlugin,
-	PLUGIN_API_VERSION,
-} from "@boathook/plugin-sdk";
+import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "incur";
 import {
@@ -63,7 +59,14 @@ test("an installed plugin ID can only be updated from its package source", async
 				},
 			}),
 		);
-		return { id, source, entry, version, commands: [] };
+		return {
+			id,
+			source,
+			entry,
+			version,
+			apiVersion: PLUGIN_API_VERSION,
+			commands: [],
+		};
 	}
 	const recordInstalledPlugin = (plugin: Awaited<ReturnType<typeof fixture>>) =>
 		withPluginCatalogLock(() => writeInstalledPlugin(plugin));
@@ -162,7 +165,7 @@ test("installation collects only unused published packages", async () => {
 		await Bun.write(
 			join(source, "index.js"),
 			`await globalThis.boathookPluginImportGate?.();
-			export default ${JSON.stringify(definition)};`,
+		export default { ...${JSON.stringify(definition)}, create: () => ({}) };`,
 		);
 		await writeRecord(join(source, "boathook.plugin.json"), {
 			id: definition.name,
@@ -266,7 +269,7 @@ test("installation uses the static manifest and activation rejects drift", async
 			join(source, "index.js"),
 			`
 			await Bun.write(${JSON.stringify(trace)}, "loaded");
-			export default { name: "sample.fixture", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION} };
+			export default { name: "sample.fixture", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION}, create: () => ({}) };
 		`,
 		);
 		await writeRecord(join(source, "boathook.plugin.json"), {
@@ -278,8 +281,6 @@ test("installation uses the static manifest and activation rejects drift", async
 					path: ["stale"],
 					summary: "Stale help",
 					usage: "stale",
-					scope: "session",
-					updatesConfig: false,
 				},
 			],
 		});
@@ -295,27 +296,31 @@ test("installation uses the static manifest and activation rejects drift", async
 	});
 });
 
-test("plugin manifests describe the input accepted by the command, including scope", () => {
+test("plugin manifests describe CLI input and startup configuration", () => {
 	const manifest = describePlugin(
 		definePlugin({
 			name: "sample.report",
 			version: "1.0.0",
-			commands: [
-				defineCommand({
-					name: "report",
-					summary: "Read a report",
-					scope: "session",
-					args: z.object({
-						limit: z.string().regex(/^\d+$/).transform(Number),
+			optionsSchema: z.object({ label: z.string().default("demo") }),
+			create: ({ command }) => ({
+				commands: [
+					command.session({
+						name: "report",
+						summary: "Read a report",
+						args: z.object({
+							limit: z.string().regex(/^\d+$/).transform(Number),
+						}),
+						run: ({ input }) => input.limit,
 					}),
-					run: ({ input }) => input.args.limit,
-				}),
-			],
+				],
+			}),
 		}),
 	);
 	expect(manifest.commands[0]).toMatchObject({
-		scope: "session",
 		usage: "boathook --session NAME plugin sample.report report <limit>",
 		args: { properties: { limit: { type: "string", pattern: "^\\d+$" } } },
+	});
+	expect(manifest?.optionsSchema).toMatchObject({
+		properties: { label: { default: "demo" } },
 	});
 });

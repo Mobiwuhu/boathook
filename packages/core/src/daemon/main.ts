@@ -70,7 +70,7 @@ export async function runSessionDaemon(): Promise<void> {
 	const proxyConfig = proxy?.enabled ? proxy : undefined;
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);
-		return createSessionPlugins(record.config, config, (config) =>
+		return createSessionPlugins(record.config, (config) =>
 			writeRecord(paths.sessionPath, { ...record, config }),
 		);
 	})().catch((error: unknown) => {
@@ -112,8 +112,6 @@ export async function runSessionDaemon(): Promise<void> {
 	try {
 		startup.signal.throwIfAborted();
 		resources.defer(plugins.cleanup);
-		await plugins.initialize(navigation.pluginUrl);
-		startup.signal.throwIfAborted();
 		browser = await launchChrome({
 			instanceArgument: instanceArgument(paths.socketPath, id),
 			profilePath: paths.profilePath,
@@ -136,10 +134,7 @@ export async function runSessionDaemon(): Promise<void> {
 			if (!connection.isConnected()) onDisconnect();
 		}
 		startup.signal.throwIfAborted();
-		await plugins.prepareContext(context, {
-			networkRules,
-			networkObservation: { open: (page) => context.newCDPSession(page) },
-		});
+		await plugins.prepareContext(context, navigation.pluginUrl, networkRules);
 		startup.signal.throwIfAborted();
 		daemon = await startServer(
 			{

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import {
 	checkNpmArchive,
 	npmArchiveName,
@@ -76,7 +77,8 @@ async function checkNpmPackages(
 		[
 			process.execPath,
 			"-e",
-			'import { defineCommand } from "@boathook/plugin-sdk"; if (typeof defineCommand !== "function") process.exit(1)',
+			`import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+			if (typeof definePlugin !== "function" || PLUGIN_API_VERSION !== ${PLUGIN_API_VERSION}) process.exit(1);`,
 		],
 		project,
 	);

@@ -205,10 +205,10 @@ model {
       plugins = component 'Plugin host' {
         technology '@boathook/plugin-sdk'
         summary '
-          加载启用的插件、hooks 和已保存配置。
+          为各启用插件创建会话实例并提交配置。
         '
         description '
-          在会话内管理插件加载、命令查找和共享配置。页面命令获得已绑定的页面能力，会话命令获得 BrowserContext。SDK 的 attach 将插件证据加入命令回执。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
+          每个启用的插件在本会话中有一个实例，所有 Space 共用该实例。页面命令获得稳定的页面句柄，会话命令读取已提交的配置。BrowserContext 和原始 Page 由准备钩子获得。配置变更等待在途的页面准备，应用并保存后才公布。失败时倒序执行已登记的撤回操作。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
@@ -384,7 +384,13 @@ model {
     }
   }
 
-  boathook.daemon.execution -> boathook.daemon.plugins '调用插件命令和 hooks' {
+  boathook.daemon.execution -> boathook.daemon.plugins '执行绑定页或会话的插件命令' {
+    style {
+      line solid
+    }
+  }
+
+  boathook.daemon.tabs -> boathook.daemon.plugins '准备页面并在关闭时释放资源' {
     style {
       line solid
     }
@@ -431,9 +437,9 @@ model {
   boathook.daemon.plugins -> boathook.storage '保存已生效的插件配置' {
     technology 'Filesystem'
     description '
-      Daemon 提供写入 session.json 的回调。写入失败时调用插件的 undo 函数。
+      Daemon 提供原子写入 session.json 的回调。写入成功后更新会话快照。
     '
-    link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/registry.ts 'Options commit'
+    link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Options commit'
     style {
       line dashed
     }

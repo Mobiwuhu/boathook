@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import type { ServerDeps } from "../../packages/core/src/daemon/execute.ts";
 import {
@@ -129,18 +128,23 @@ describe("integration: timeout", () => {
 		await Bun.write(
 			entry,
 			`
-			export const probe = { prepare: async (_page) => {}, receivedDeadline: undefined };
-			export default {
-				name: "probe", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
-				hooks: { async preparePage({ page }) { await probe.prepare(page); } },
-				commands: [{
-					name: "deadline", scope: "page", summary: "Read the deadline",
-					async handler({ executionDeadline }) {
-						probe.receivedDeadline = executionDeadline;
-						return { ok: true, data: "done" };
-					},
-				}],
-			};
+			import { definePlugin } from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
+			export const probe = { prepare: async (_page) => {}, runs: 0 };
+			export default definePlugin({
+				name: "probe", version: "1.0.0",
+				create({ command }) {
+					return {
+						preparePage({ rawPage }) { return probe.prepare(rawPage); },
+						commands: [command.page({
+							name: "deadline", summary: "Read the remaining budget",
+							run({ execution }) {
+								probe.runs++;
+								return execution.remainingMs();
+							},
+						})],
+					};
+				},
+			});
 		`,
 		);
 		const { probe } = await import(entry);
@@ -150,7 +154,7 @@ describe("integration: timeout", () => {
 			{ plugins: [{ id: "probe", entry }] },
 			config.dir,
 		);
-		const plugins = await createSessionPlugins(settings, {}, async () => {});
+		const plugins = await createSessionPlugins(settings, async () => {});
 		const { shutdown } = await startServer(
 			mockDeps(page, { context }),
 			config,
@@ -188,7 +192,7 @@ describe("integration: timeout", () => {
 			).toMatchObject({
 				ok: true,
 			});
-			expect(probe.receivedDeadline).toBeUndefined();
+			expect(probe.runs).toBe(0);
 		} finally {
 			ready.resolve();
 			await shutdown();

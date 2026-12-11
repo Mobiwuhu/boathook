@@ -1,8 +1,11 @@
+import type { CommandAttachment } from "./types.ts";
+
 export class CommandError extends Error {
 	constructor(
 		readonly code: string,
 		message: string,
 		readonly exitCode = 2,
+		readonly attachments?: readonly CommandAttachment[],
 	) {
 		super(message);
 	}
