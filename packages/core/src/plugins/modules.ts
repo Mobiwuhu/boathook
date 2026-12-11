@@ -118,6 +118,14 @@ function validatePluginCommand(
 	if (obj.configure && obj.scope !== "session") {
 		return `Plugin '${pluginName}': configuration command '${obj.name}' requires session scope.`;
 	}
+	if (
+		obj.target !== undefined &&
+		(obj.target !== "page" ||
+			obj.scope !== "session" ||
+			typeof obj.handler !== "function")
+	) {
+		return `Plugin '${pluginName}': command '${obj.name}' may specify target 'page' only with a session handler.`;
+	}
 
 	return null;
 }

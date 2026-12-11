@@ -8,7 +8,13 @@ import { handleScreenshot } from "../screenshot.ts";
 import { handleScreenshots } from "../screenshots.ts";
 import { handleTrace } from "../trace.ts";
 import { handleVideo } from "../video.ts";
-import { argvPageCommand, callerPath, positionals } from "./definition.ts";
+import {
+	argvPageCommand,
+	argvSessionCommand,
+	argvSessionPageCommand,
+	callerPath,
+	positionals,
+} from "./definition.ts";
 
 export const artifactsCommands = {
 	screenshot: argvPageCommand({
@@ -47,7 +53,7 @@ If no path given, saves to the session artifacts/exports directory with a timest
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
-	trace: argvPageCommand({
+	trace: argvSessionCommand({
 		description: "Record, view, and manage Playwright traces",
 		usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
 boathook --session NAME trace stop [--out <path>]                   Stop and save trace
@@ -87,7 +93,7 @@ Flags:
 					config?.artifacts?.retention?.default,
 			}),
 	}),
-	screenshots: argvPageCommand({
+	screenshots: argvSessionCommand({
 		description: "Manage screenshot files",
 		usage: `boathook --session NAME screenshots list                    List all screenshots
 boathook --session NAME screenshots clean [--older-than <duration>] [--dry-run]   Delete screenshots
@@ -109,7 +115,7 @@ Automatic retention can also be set in the session configuration:
 		timeoutExempt: true,
 		run: ({ request }) => handleScreenshots(request.args),
 	}),
-	report: argvPageCommand({
+	report: argvSessionCommand({
 		description: "Generate an HTML QA report",
 		usage: `boathook --session NAME report --out <path> [--title <title>] [--screenshots <dir>]
 
@@ -126,7 +132,7 @@ Flags:
 		timeoutExempt: true,
 		run: ({ request }) => handleReport(request.args),
 	}),
-	replay: argvPageCommand({
+	replay: argvSessionCommand({
 		description: "Generate interactive session replay HTML",
 		usage: `boathook --session NAME replay [--out <path>]     Generate replay from screenshots
 boathook --session NAME replay list               List available replay recordings
@@ -145,7 +151,7 @@ Keyboard shortcuts in the viewer:
 		timeoutExempt: true,
 		run: ({ request }) => handleReplay(request.args),
 	}),
-	video: argvPageCommand({
+	video: argvSessionPageCommand({
 		description: "Record browser session as video",
 		usage: `boathook --session NAME video start [--size <WxH>]               Start recording the active tab
 boathook --session NAME video stop [--out <path>]                 Stop and save the video file
@@ -197,7 +203,7 @@ On stop, the video is saved as WebM and the original page is restored.`,
 					config?.artifacts?.retention?.default,
 			}),
 	}),
-	record: argvPageCommand({
+	record: argvSessionPageCommand({
 		description: "Record browser interactions as a flow JSON file",
 		usage: `boathook --session NAME record <subcommand> [args]
 

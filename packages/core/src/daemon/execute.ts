@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { StealthOpts } from "../browser/stealth.ts";
-import type { TabSpace } from "../browser/tabs.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
@@ -23,7 +22,7 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import { writeRecord } from "../storage/files.ts";
-import { createSessionCommands } from "./commands.ts";
+import { type CommandAdmission, createSessionCommands } from "./commands.ts";
 import {
 	CommandScheduler,
 	type ExecuteCommand,
@@ -207,7 +206,7 @@ export async function startServer(
 
 	async function handleConnection(
 		request: Request,
-		space: TabSpace | undefined,
+		admission: CommandAdmission,
 		execute: ExecuteCommand,
 	): Promise<Response> {
 		idleTimer?.reset();
@@ -249,7 +248,7 @@ export async function startServer(
 			const response = await execute(
 				request.cmd,
 				({ executionDeadline, signal }) =>
-					commands.run(request, space, executionDeadline, signal),
+					commands.run(request, admission, executionDeadline, signal),
 				commands.deadline(request),
 			).catch(pluginError);
 			logCommandCompletion(response);
@@ -292,7 +291,7 @@ export async function startServer(
 				});
 				return;
 			}
-			const { space, lane } = commands.admit(request);
+			const admission = commands.admit(request);
 			async function runRequest(execute: ExecuteCommand) {
 				if (!connection.isOpen()) return;
 				if (!canAcceptCommands()) {
@@ -300,10 +299,19 @@ export async function startServer(
 					return;
 				}
 				await connection.send(
-					serialiseResponse(await handleConnection(request, space, execute)),
+					serialiseResponse(
+						await handleConnection(request, admission, execute),
+					),
 				);
 			}
-			if (!(await scheduler.enqueue(runRequest, request.queueTimeout, lane)))
+			if (
+				!(await scheduler.enqueue(
+					runRequest,
+					request.queueTimeout,
+					admission.lane,
+					connection.closed,
+				))
+			)
 				await connection.send(serialiseResponse(notStarted()));
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));

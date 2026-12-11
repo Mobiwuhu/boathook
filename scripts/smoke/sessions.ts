@@ -1434,11 +1434,23 @@ async function checkTabs() {
 	);
 	await run(...session, "run", script);
 	await run(...session, "benchmark", "--iterations", "1");
+	const stillManaged = JSON.parse(
+		await run("--json", ...session, "tab", "list"),
+	).data;
+	assert.equal(stillManaged.length, 2);
+	await run(
+		...session,
+		"tab",
+		"new",
+		"data:text/html,<title>Managed tab</title>",
+	);
 	const opened = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
 	).data;
 	assert.equal(opened.length, 3);
-	assert(opened.some(({ title }: { title: string }) => title === "Script tab"));
+	assert(
+		opened.some(({ title }: { title: string }) => title === "Managed tab"),
+	);
 	await run("stop", "qb");
 	await run("start", "qb");
 	const popupTarget = [...session, "--tab", popup.tabId];
@@ -1541,6 +1553,9 @@ async function checkSpaces(fixtureUrl: string) {
 	assert.equal(await run(...ai, "url"), notesUrl);
 
 	await run(...scope, "space", "switch", "ai");
+	assert.equal(await run(...scope, "url"), accountUrl);
+	assert.equal(await run(...ai, "url"), notesUrl);
+	assert.equal(await run(...scope, "--tab", notes.tabId, "url"), notesUrl);
 	await run(
 		...scope,
 		"--tab",
@@ -1550,9 +1565,8 @@ async function checkSpaces(fixtureUrl: string) {
 		await page.getByRole("button", { name: "Open popup" }).click();
 		await (await popup).waitForLoadState("domcontentloaded"); return true;`,
 	);
-	assert.equal(await run(...scope, "url"), notesUrl);
 	assert.deepEqual(
-		(await listTabs()).map(({ tabId }) => tabId),
+		(await listTabs(ai)).map(({ tabId }) => tabId),
 		[aiAccount.tabId, notes.tabId],
 	);
 	await run(...scope, "space", "switch", "default");
@@ -1564,7 +1578,6 @@ async function checkSpaces(fixtureUrl: string) {
 	);
 	assert.equal(defaultTabs.find(({ active }) => active)?.tabId, account.tabId);
 	await run(...scope, "space", "switch", "ai");
-	assert.equal(await run(...scope, "url"), notesUrl);
 
 	for (const { args, code } of [
 		{ args: ["close", "default"], code: "SPACE_RESERVED" },
@@ -1577,19 +1590,21 @@ async function checkSpaces(fixtureUrl: string) {
 		assert.equal(JSON.parse(rejected.out).error.code, code);
 	}
 	const savedSpaces = await listSpaces();
-	const savedTabs = await listTabs();
+	const savedTabs = await listTabs(ai);
 	await run("stop", name);
 	await run("start", name);
 	assert.deepEqual(await listSpaces(), savedSpaces);
-	assert.deepEqual(await listTabs(), savedTabs);
-	assert.equal(await run(...scope, "url"), notesUrl);
+	assert.deepEqual(await listTabs(), defaultTabs);
+	assert.deepEqual(await listTabs(ai), savedTabs);
+	assert.equal(await run(...scope, "url"), accountUrl);
+	assert.equal(await run(...ai, "url"), notesUrl);
 
 	assert.match(
 		await run(...scope, "space", "new", "scratch"),
 		/spaces-qa:scratch/,
 	);
 	await run(...scope, "space", "close", "scratch");
-	assert.equal(await run(...scope, "url"), notesUrl);
+	assert.equal(await run(...ai, "url"), notesUrl);
 	await run(...scope, "space", "close", "ai");
 	assert.deepEqual(await listSpaces(), [
 		{ name: "default", target: `${name}:default`, active: true, tabCount: 3 },
@@ -1606,25 +1621,6 @@ async function checkSpaces(fixtureUrl: string) {
 	assert.equal(JSON.parse(closed.out).error.code, "TAB_GONE");
 	const missingSpace = await command(["--json", ...ai, "url"]);
 	assert.equal(JSON.parse(missingSpace.out).error.code, "SPACE_NOT_FOUND");
-	await run(...scope, "space", "new", "ai");
-	await run(...scope, "space", "switch", "ai");
-	await writeFile(
-		flow,
-		JSON.stringify({
-			steps: [
-				{ cmd: "space", args: ["close", "ai"] },
-				{ cmd: "space", args: ["new", "ai"] },
-				{ cmd: "url" },
-			],
-		}),
-	);
-	const replaced = await command(["--json", ...scope, "flow", flow]);
-	assert.equal(
-		JSON.parse(replaced.out).data.steps[2].response.code,
-		"SPACE_NOT_FOUND",
-	);
-	assert.equal(await run(...ai, "url"), "about:blank");
-	await run(...scope, "space", "close", "ai");
 	await run("stop", name);
 	await run("start", name);
 	assert.deepEqual(await listTabs(), defaultTabs);
@@ -1636,11 +1632,16 @@ async function checkSpaces(fixtureUrl: string) {
 	);
 }
 
-async function checkSpaceQueues() {
-	const name = "spaces-queues";
+async function checkTabExecution() {
+	const name = "tab-execution";
 	sessions.add(name);
 	const scope = ["--session", name];
-	const target = (space: string) => [...scope, "--space", space];
+	const ai = [...scope, "--space", "ai"];
+	const pluginId = "tab-fixture";
+	const plugin = ["plugin", pluginId];
+	const sessionPage = [...plugin, "session", "title"];
+	const hookPath = "/hold/before-command";
+	const lateEval = 'document.title = "Ran after deadline"';
 	const gates = new Map<
 		string,
 		{ entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
@@ -1650,7 +1651,9 @@ async function checkSpaceQueues() {
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
-			const gate = gates.get(new URL(request.url).pathname);
+			const { pathname } = new URL(request.url);
+			if (pathname === "/tab-data") return new Response("origin");
+			const gate = gates.get(pathname);
 			if (gate) {
 				gate.entered.resolve();
 				await gate.release.promise;
@@ -1663,20 +1666,11 @@ async function checkSpaceQueues() {
 		},
 	});
 
-	function hold(space: string, label: string, timeout = "15000") {
-		const path = `/hold/${encodeURIComponent(label)}`;
+	function gatedCommand(path: string, args: string[]) {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		gates.set(path, { entered, release });
-		const href = new URL(path, site.url).href;
-		const result = command([
-			"--json",
-			...target(space),
-			"--timeout",
-			timeout,
-			"eval",
-			`fetch(${JSON.stringify(href)}).then(() => document.title = ${JSON.stringify(label)})`,
-		]);
+		const result = command(["--json", ...args]);
 		requests.push(result);
 		return {
 			started: Promise.race([
@@ -1688,28 +1682,81 @@ async function checkSpaceQueues() {
 		};
 	}
 
+	function hold(target: string[], label: string, timeout = "15000") {
+		const path = `/hold/${encodeURIComponent(label)}`;
+		return gatedCommand(path, [
+			...target,
+			"--timeout",
+			timeout,
+			...plugin,
+			"hold",
+			new URL(path, site.url).href,
+			label,
+		]);
+	}
+
 	try {
-		await run("start", name, "--url", site.url.href);
+		const entry = join(scratch, "tab-fixture.ts");
+		await writeFile(
+			entry,
+			`export default {
+				name: ${JSON.stringify(pluginId)}, version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
+				hooks: {
+					async beforeCommand({ command, args }) {
+						if (command === "eval" && args[0] === ${JSON.stringify(lateEval)})
+							await fetch(${JSON.stringify(new URL(hookPath, site.url).href)});
+					},
+				},
+				commands: [{
+					name: "hold", scope: "page", summary: "Wait inside the selected tab", usage: "plugin tab-fixture hold URL TITLE",
+					async handler({ page, args: [url, title] }) {
+						await page.evaluate(async ({ url, title }) => {
+							await fetch(url);
+							document.title = title;
+						}, { url, title });
+						return { ok: true, data: title };
+					},
+				}, {
+					name: "title", scope: "page", summary: "Read the selected title", usage: "plugin tab-fixture title",
+					async handler({ page }) { return { ok: true, data: await page.title() }; },
+				}, {
+					name: "session title", scope: "session", target: "page", summary: "Read the selected title with session access", usage: "plugin tab-fixture session title",
+					async handler({ context, page }) {
+						if (!context.pages().includes(page)) throw new Error("Missing session page");
+						return { ok: true, data: await page.title() };
+					},
+				}],
+			};`,
+		);
+		await run(
+			"start",
+			name,
+			"--config-json",
+			JSON.stringify({
+				url: site.url.href,
+				plugins: [{ id: pluginId, entry }],
+			}),
+		);
+		await run(...scope, "tab", "new", site.url.href);
+		const [firstTab, secondTab] = JSON.parse(
+			await run("--json", ...scope, "tab", "list"),
+		).data;
+		const left = [...scope, "--tab", firstTab.tabId];
+		const right = [...scope, "--tab", secondTab.tabId];
+		await run(...scope, "tab", "switch", firstTab.tabId);
 		await run(...scope, "space", "new", "ai");
-		await run(...target("ai"), "goto", site.url.href);
-		const first = hold("default", "first finished");
+		await run(...ai, "goto", site.url.href);
+		const first = hold(left, "first finished");
 		await first.started;
 		const { data: snapshot } = JSON.parse(
-			await run(
-				"--json",
-				...target("ai"),
-				"--timeout",
-				"2500",
-				"snapshot",
-				"-i",
-			),
+			await run("--json", ...right, "--timeout", "2500", "snapshot", "-i"),
 		);
 		const finish = snapshot.nodes.find(
 			({ name }: { name: string }) => name === "Finish",
 		);
 		assert(finish?.ref);
 		await run(
-			...target("ai"),
+			...right,
 			"--timeout",
 			"2500",
 			"--snapshot-id",
@@ -1717,53 +1764,139 @@ async function checkSpaceQueues() {
 			"click",
 			finish.ref,
 		);
-		assert.equal(await run(...target("ai"), "title"), "Clicked");
+		assert.equal(
+			await run(...right, "--timeout", "2500", ...plugin, "title"),
+			"Clicked",
+		);
 		const queued = await command([
-			"--json",
-			...target("default"),
-			"--timeout",
-			"400",
-			"title",
-		]);
-		assert.equal(JSON.parse(queued.out).error.code, "COMMAND_NOT_STARTED");
-		const wipe = await command([
 			"--json",
 			...scope,
 			"--timeout",
 			"400",
-			"wipe",
+			...plugin,
+			"title",
 		]);
-		assert.equal(JSON.parse(wipe.out).error.code, "COMMAND_NOT_STARTED");
-		assert.equal(
-			await run(...target("ai"), "--timeout", "2500", "title"),
-			"Clicked",
+		assert.equal(JSON.parse(queued.out).error.code, "COMMAND_NOT_STARTED");
+		const exclusive = await command([
+			"--json",
+			...right,
+			"--timeout",
+			"400",
+			...sessionPage,
+		]);
+		assert.equal(JSON.parse(exclusive.out).error.code, "COMMAND_NOT_STARTED");
+		assert.equal(await run(...ai, "--timeout", "2500", "title"), "Ready");
+		assert.match(
+			await run(...scope, "--timeout", "2500", "space", "list"),
+			/tab-execution:ai/,
 		);
 		first.release();
 		assert.equal((await first.result).code, 0);
-		assert.equal(await run(...target("default"), "title"), "first finished");
+		assert.equal(await run(...scope, "title"), "first finished");
+		assert.equal(await run(...right, ...sessionPage), "Clicked");
 
-		await run(...scope, "space", "switch", "ai");
-		const cleanup = hold("default", "cleanup finished", "4000");
+		const cleanup = hold(left, "cleanup finished", "4000");
 		await cleanup.started;
 		const timeout = await cleanup.result;
 		assert.equal(JSON.parse(timeout.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
 		const stillQueued = await command([
 			"--json",
-			...target("default"),
+			...left,
 			"--timeout",
 			"400",
 			"title",
 		]);
 		assert.equal(JSON.parse(stillQueued.out).error.code, "COMMAND_NOT_STARTED");
-		await run(...scope, "--timeout", "2500", "space", "close", "ai");
+		const close = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"400",
+			"space",
+			"close",
+			"ai",
+		]);
+		assert.equal(JSON.parse(close.out).error.code, "COMMAND_NOT_STARTED");
 		cleanup.release();
 		assert.equal(await run(...scope, "title"), "cleanup finished");
 
-		await run(...scope, "space", "new", "ai");
-		await run(...target("ai"), "goto", site.url.href);
-		const left = hold("default", "stopped default");
-		const right = hold("ai", "stopped ai");
-		await Promise.all([left.started, right.started]);
+		const hooked = gatedCommand(hookPath, [
+			...left,
+			"--timeout",
+			"2500",
+			"eval",
+			lateEval,
+		]);
+		await hooked.started;
+		assert.equal(
+			JSON.parse((await hooked.result).out).error.code,
+			"COMMAND_OUTCOME_UNKNOWN",
+		);
+		hooked.release();
+		assert.equal(await run(...left, "title"), "cleanup finished");
+
+		await run(...right, "dialog", "auto-dismiss");
+		const prompt = command([
+			...left,
+			"--timeout",
+			"8000",
+			"eval",
+			'document.title = prompt("Tab prompt") ?? "Dismissed"',
+		]);
+		requests.push(prompt);
+		const dialogDeadline = performance.now() + 5000;
+		while (
+			!(await run(...left, "--timeout", "1500", "dialog", "status")).includes(
+				'Pending prompt dialog: "Tab prompt"',
+			)
+		) {
+			assert(performance.now() < dialogDeadline, "Tab prompt did not appear");
+			await Bun.sleep(25);
+		}
+		assert.equal(
+			await run(...right, "dialog", "status"),
+			"No pending dialog. Auto-mode: dismiss",
+		);
+		const listed = JSON.parse(
+			await run("--json", ...scope, "--timeout", "1500", "tab", "list"),
+		).data;
+		assert.equal(listed[0].title, "(dialog open)");
+		const otherTab = await command(["--json", ...right, "dialog", "accept"]);
+		assert.notEqual(otherTab.code, 0, otherTab.out);
+		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
+		await run(...left, "dialog", "accept", "From own tab");
+		assert.equal((await prompt).code, 0);
+		assert.equal(await run(...left, "title"), "From own tab");
+
+		const pattern = "**/tab-data";
+		const addIntercept = (target: string[], body: string) =>
+			run(...target, "intercept", "add", pattern, "--body", body);
+		const fetchBody = (target: string[]) =>
+			run(
+				...target,
+				"eval",
+				"fetch('/tab-data').then(response => response.text())",
+			);
+		await addIntercept(left, "Mocked in first tab");
+		assert.equal(
+			await run(...right, "intercept", "list"),
+			"No intercept rules.",
+		);
+		assert.equal(await fetchBody(right), "origin");
+		await addIntercept(right, "Mocked in second tab");
+		assert.deepEqual(await Promise.all([fetchBody(left), fetchBody(right)]), [
+			"Mocked in first tab",
+			"Mocked in second tab",
+		]);
+		await run(...left, "intercept", "clear");
+		assert.deepEqual(await Promise.all([fetchBody(left), fetchBody(right)]), [
+			"origin",
+			"Mocked in second tab",
+		]);
+
+		const leftOnStop = hold(left, "stopped default");
+		const rightOnStop = hold(ai, "stopped ai");
+		await Promise.all([leftOnStop.started, rightOnStop.started]);
 		const stopping = command(["--json", "stop", name]);
 		requests.push(stopping);
 		const deadline = performance.now() + 3000;
@@ -1773,10 +1906,10 @@ async function checkSpaceQueues() {
 			assert(performance.now() < deadline, "stop did not close admission");
 			await Bun.sleep(25);
 		}
-		left.release();
-		assert.equal((await left.result).code, 0);
-		right.release();
-		assert.equal((await right.result).code, 0);
+		leftOnStop.release();
+		assert.equal((await leftOnStop.result).code, 0);
+		rightOnStop.release();
+		assert.equal((await rightOnStop.result).code, 0);
 		assert.equal((await stopping).code, 0);
 	} finally {
 		for (const { release } of gates.values()) release.resolve();
@@ -1784,7 +1917,7 @@ async function checkSpaceQueues() {
 		site.stop(true);
 	}
 	console.log(
-		"PASS: Space queues overlap, retain timeout cleanup, close independently, and drain on stop",
+		"PASS: tab-scoped plugins overlap, command hooks honor deadlines, and tabs own dialogs and intercepts",
 	);
 }
 
@@ -2331,7 +2464,7 @@ async function checkPlugin(url: string) {
 		`export default {
 			name: "observer", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			hooks: {
-				async beforeCommand({ sessionState }) { sessionState.label = "observer"; },
+				async init({ sessionState }) { sessionState.label = "observer"; },
 				async afterCommand({ command }) { if (command === "title") throw new Error("observer failed"); },
 			},
 		};`,
@@ -2340,12 +2473,21 @@ async function checkPlugin(url: string) {
 		join(scratch, "fixture-plugin.ts"),
 		`import { appendFileSync } from "node:fs";
 		appendFileSync(${JSON.stringify(imports)}, String(process.pid) + ${JSON.stringify("\n")});
- export default {
+		const countsByPage = new WeakMap();
+		function counts(page) {
+			let state = countsByPage.get(page);
+			if (!state) {
+				state = { before: 0, after: 0 };
+				countsByPage.set(page, state);
+			}
+			return state;
+		}
+		export default {
 			name: "fixture", version: "0.1.0", apiVersion: ${PLUGIN_API_VERSION},
 			validateRuntime(options) { if (options.fail) throw new Error("candidate rejected"); },
 			hooks: {
 				async init({ options, sessionState }) {
-					Object.assign(sessionState, { label: options.label, before: 0, after: 0 });
+					sessionState.label = options.label;
 				},
 				async prepareContext({ context, options, url, capabilities, sessionState }) {
 					sessionState.ready = true;
@@ -2358,26 +2500,29 @@ async function checkPlugin(url: string) {
 				async preparePage({ page }) {
 					await page.addInitScript(() => { window.bcPage = "page prepared"; });
 				},
-				async beforeCommand({ command, sessionState }) {
-					if (command === "title") sessionState.before++;
+				async beforeCommand({ command, page }) {
+					if (command === "title") counts(page).before++;
 				},
-				async afterCommand({ command, sessionState }) {
-					if (command === "title") sessionState.after++;
+				async afterCommand({ command, page }) {
+					if (command === "title") counts(page).after++;
 				},
 				async cleanup({ sessionState }) {
-					await Bun.write(${JSON.stringify(cleanupReceipt)}, String(sessionState.before));
+					await Bun.write(${JSON.stringify(cleanupReceipt)}, sessionState.label);
 				},
 			},
 			commands: [{
 				name: "show page", scope: "page", summary: "Read the title", usage: "boathook plugin fixture show page",
 				async handler({ page }) { return { ok: true, data: await page.title() }; },
 			}, {
+				name: "hooks", scope: "page", summary: "Read the tab's hook counts", usage: "boathook plugin fixture hooks",
+				async handler({ page }) { return { ok: true, format: "json", data: counts(page) }; },
+			}, {
 				name: "scope", scope: "session", summary: "Read plugin state", usage: "boathook plugin fixture scope",
 				async handler({ sessionState, capabilities, options }) {
-					const { label, before, after, ready } = sessionState;
+					const { label, ready } = sessionState;
 					const shared = sessionState.capabilities === capabilities
 						&& Boolean(capabilities?.networkRules) && label === options.label;
-					return { ok: true, format: "json", data: { label, before, after, ready, shared } };
+					return { ok: true, format: "json", data: { label, ready, shared } };
 				},
 			}],
 		};`,
@@ -2532,6 +2677,11 @@ async function checkPlugin(url: string) {
 			await run("--json", "--session", session, "plugin", "fixture", "scope"),
 		).data;
 	}
+	async function hookCounts(session: string) {
+		return JSON.parse(
+			await run("--json", "--session", session, "plugin", "fixture", "hooks"),
+		).data;
+	}
 	assert.equal(
 		await run(...scoped, "plugin", "fixture", "show", "page"),
 		"context prepared/page prepared",
@@ -2541,12 +2691,11 @@ async function checkPlugin(url: string) {
 	await run(...scoped, "title");
 	const observed = {
 		label: "context prepared",
-		before: 2,
-		after: 2,
 		ready: true,
 		shared: true,
 	};
 	assert.deepEqual(await scope("with-plugin"), observed);
+	assert.deepEqual(await hookCounts("with-plugin"), { before: 2, after: 2 });
 	const flow = join(scratch, "plugin-flow.json");
 	await Bun.write(
 		flow,
@@ -2569,18 +2718,17 @@ async function checkPlugin(url: string) {
 
 	sessions.add("with-plugin-peer");
 	await run("start", "with-plugin-peer", "--config-json", config);
-	assert.deepEqual(await scope("with-plugin-peer"), {
-		...observed,
+	assert.deepEqual(await scope("with-plugin-peer"), observed);
+	assert.deepEqual(await hookCounts("with-plugin-peer"), {
 		before: 0,
 		after: 0,
 	});
 	await run("--session", "with-plugin-peer", "title");
-	assert.deepEqual(await scope("with-plugin-peer"), {
-		...observed,
+	assert.deepEqual(await hookCounts("with-plugin-peer"), {
 		before: 1,
 		after: 1,
 	});
-	assert.deepEqual(await scope("with-plugin"), observed);
+	assert.deepEqual(await hookCounts("with-plugin"), { before: 2, after: 2 });
 	const enabled = JSON.parse(
 		await run("--json", ...scoped, "plugin", "ls"),
 	).data;
@@ -2601,12 +2749,9 @@ async function checkPlugin(url: string) {
 		await run("--json", "restart", "with-plugin", "--config-json", nextConfig),
 	).data;
 	assert.equal(restarted.activeUrl, nextUrl);
-	assert.equal(await Bun.file(cleanupReceipt).text(), "2");
-	assert.deepEqual(await scope("with-plugin"), {
-		...observed,
-		before: 0,
-		after: 0,
-	});
+	assert.equal(await Bun.file(cleanupReceipt).text(), "context prepared");
+	assert.deepEqual(await scope("with-plugin"), observed);
+	assert.deepEqual(await hookCounts("with-plugin"), { before: 0, after: 0 });
 	assert.equal(
 		await run(...scoped, "eval", "document.body.dataset.entry"),
 		nextUrl,
@@ -3292,7 +3437,7 @@ try {
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
 	await checkSpaces(fixture.url.href);
-	await checkSpaceQueues();
+	await checkTabExecution();
 	await checkTabRestoreAfterOutage();
 	console.log(
 		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",

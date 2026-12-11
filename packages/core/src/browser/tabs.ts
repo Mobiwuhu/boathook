@@ -1,6 +1,6 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { BrowserContext, Page } from "playwright";
+import type { BrowserContext, Dialog, Page, Route } from "playwright";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	DEFAULT_SPACE,
@@ -17,19 +17,45 @@ export type NetworkEntry = {
 	timestamp: number;
 };
 
-export type TabState = {
+export type DialogState = {
+	pending: Dialog | null;
+	autoMode: "accept" | "dismiss" | "none";
+};
+
+type InterceptRule = {
+	status: number;
+	contentType: string;
+	handler: (route: Route) => Promise<void>;
+};
+
+type PageState = {
 	readonly page: Page;
+	readonly dialogState: DialogState;
+	readonly interceptState: Map<string, InterceptRule>;
+};
+
+export type TabState = PageState & {
 	consoleBuffer: ConsoleBuffer;
 	networkBuffer: RingBuffer<NetworkEntry>;
 	identity?: { id: string; snapshotId?: string; refs: RefState };
 	selectedFrameIndex?: number;
 };
 
-export function createTabState(page: Page): TabState {
+function createPageState(page: Page): PageState {
+	const dialogState: DialogState = { pending: null, autoMode: "none" };
+	page.on("dialog", (dialog) => {
+		const { autoMode } = dialogState;
+		if (autoMode === "none") {
+			dialogState.pending = dialog;
+			return;
+		}
+		const response = autoMode === "accept" ? dialog.accept() : dialog.dismiss();
+		void response.catch(() => {});
+	});
 	return {
 		page,
-		consoleBuffer: new ConsoleBuffer(),
-		networkBuffer: new RingBuffer(500),
+		dialogState,
+		interceptState: new Map(),
 	};
 }
 
@@ -47,11 +73,15 @@ export type TabSpace = {
 	openingTab?: Promise<ManagedTab>;
 };
 type ManagedTab = TabState & {
-	page: Page;
+	current: PageState;
 	space: TabSpace;
 	originalPage?: Page;
 };
-type RegisteredTab = { tab: ManagedTab; ready: Promise<void> };
+type RegisteredTab = {
+	tab: ManagedTab;
+	state: PageState;
+	ready: Promise<void>;
+};
 type TabSelection = { tab?: string; snapshotId?: string };
 
 function createSpace(name: string): TabSpace {
@@ -61,24 +91,24 @@ function createSpace(name: string): TabSpace {
 export class ManagedTabs {
 	private readonly defaultSpace = createSpace(DEFAULT_SPACE);
 	private readonly spaces = new Map([[DEFAULT_SPACE, this.defaultSpace]]);
-	private activeSpace = this.defaultSpace;
+	private visibleSpace = this.defaultSpace;
 	private readonly registered = new WeakMap<Page, RegisteredTab>();
+	private readonly owners = new WeakMap<Page, TabSpace>();
+	private readonly closingSpaces = new WeakSet<TabSpace>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
-	private readonly scratch = new WeakSet<Page>();
-	private readonly opening = new Set<Promise<unknown>>();
 
 	constructor(
 		private readonly context: BrowserContext,
 		private readonly events: TabEvents,
 	) {}
 
-	list(space = this.activeSpace): readonly TabState[] {
+	list(space = this.defaultSpace): readonly TabState[] {
 		return space.tabs.slice();
 	}
 
 	find(
 		target?: string | number,
-		space = this.activeSpace,
+		space = this.defaultSpace,
 	): TabState | undefined {
 		return typeof target === "string"
 			? space.tabs.find(({ identity }) => identity?.id === target)
@@ -88,7 +118,7 @@ export class ManagedTabs {
 	listSpaces() {
 		return Array.from(this.spaces.values(), (space) => ({
 			name: space.name,
-			active: space === this.activeSpace,
+			active: space === this.visibleSpace,
 			tabCount: space.tabs.length,
 		}));
 	}
@@ -106,8 +136,14 @@ export class ManagedTabs {
 		return space;
 	}
 
+	private isSpaceOpen(space: TabSpace): boolean {
+		return (
+			this.spaces.get(space.name) === space && !this.closingSpaces.has(space)
+		);
+	}
+
 	assertSpaceOpen(space: TabSpace): void {
-		if (this.spaces.get(space.name) !== space)
+		if (!this.isSpaceOpen(space))
 			throw new CommandError(
 				"SPACE_NOT_FOUND",
 				`命令选定的 Space ${space.name} 已关闭，请重新选择。`,
@@ -127,7 +163,7 @@ export class ManagedTabs {
 				return space;
 			}
 		}
-		return explicit ?? this.activeSpace;
+		return explicit ?? this.defaultSpace;
 	}
 
 	async newSpace(name: string): Promise<void> {
@@ -138,13 +174,14 @@ export class ManagedTabs {
 				"SPACE_EXISTS",
 				`Space ${name} 已存在。请用 space switch ${name} 切换。`,
 			);
-		const previousPage = this.find()?.page;
+		const previousPage = this.find(undefined, this.visibleSpace)?.page;
 		const space = createSpace(name);
 		this.spaces.set(name, space);
 		try {
 			await this.openTab(space);
 		} catch (error) {
-			if (space.tabs.length === 0) this.spaces.delete(name);
+			if (space.tabs.length === 0 && this.spaces.get(name) === space)
+				this.spaces.delete(name);
 			this.events.changed();
 			throw error;
 		}
@@ -153,8 +190,12 @@ export class ManagedTabs {
 
 	async switchSpace(space: TabSpace): Promise<void> {
 		this.assertSpaceOpen(space);
-		await this.focus(await this.selectedOrOpenTab(space));
-		this.activeSpace = space;
+		const { page } = await this.selectedOrOpenTab(space);
+		await this.ready(page);
+		this.assertSpaceOpen(space);
+		await page.bringToFront();
+		this.assertSpaceOpen(space);
+		this.visibleSpace = space;
 		this.events.changed();
 	}
 
@@ -165,34 +206,40 @@ export class ManagedTabs {
 				"SPACE_RESERVED",
 				"default 是保留 Space，无法关闭。",
 			);
-		if (space === this.activeSpace) {
-			this.activeSpace = this.defaultSpace;
-			this.events.changed();
-			await this.selectedOrOpenTab(this.defaultSpace).catch(this.events.error);
-			if (this.activeSpace === this.defaultSpace)
-				await this.bringToFront(this.find()?.page);
-		}
-		const results = await Promise.allSettled(
-			this.list(space).map((tab) => this.close(tab)),
-		);
-		for (const result of results) {
-			if (result.status === "rejected") throw result.reason;
-		}
-		if (space.tabs.length > 0)
-			throw new CommandError(
-				"SPACE_BUSY",
-				`Space ${space.name} 仍有标签页，请重试 space close ${space.name}。`,
+		this.closingSpaces.add(space);
+		try {
+			if (space === this.visibleSpace) {
+				this.visibleSpace = this.defaultSpace;
+				this.events.changed();
+				await this.selectedOrOpenTab(this.defaultSpace).catch(
+					this.events.error,
+				);
+				if (this.visibleSpace === this.defaultSpace)
+					await this.bringToFront(this.find()?.page);
+			}
+			const results = await Promise.allSettled(
+				this.list(space).map((tab) => this.close(tab)),
 			);
-		this.spaces.delete(space.name);
-		this.events.changed();
+			for (const result of results) {
+				if (result.status === "rejected") throw result.reason;
+			}
+			this.spaces.delete(space.name);
+			this.events.changed();
+		} finally {
+			this.closingSpaces.delete(space);
+		}
 	}
 
 	resolve(
 		request: TabSelection,
-		space = this.activeSpace,
-		tab = this.find(request.tab, space),
+		space = this.defaultSpace,
+		tab: TabState | null | undefined = this.find(request.tab, space),
 	): { ok: true; tab: TabState } | CommandFailure {
-		if (!tab)
+		if (
+			!tab ||
+			this.managedTab(tab)?.space !== space ||
+			!this.isSpaceOpen(space)
+		)
 			return {
 				ok: false,
 				error: "找不到标签页，请用 tab list 查看。",
@@ -220,7 +267,7 @@ export class ManagedTabs {
 
 	private managedTab(tab: TabState): ManagedTab | undefined {
 		const managed = this.registered.get(tab.page)?.tab;
-		return managed === tab ? managed : undefined;
+		return managed === tab && !tab.page.isClosed() ? managed : undefined;
 	}
 
 	activate(tab: TabState): number {
@@ -231,15 +278,6 @@ export class ManagedTabs {
 			managed.space.activeTabIndex = index;
 			this.events.changed();
 		}
-		return index;
-	}
-
-	async focus(tab: TabState): Promise<number> {
-		await this.ready(tab.page);
-		await tab.page.bringToFront();
-		const index = this.activate(tab);
-		if (index < 0)
-			throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
 		return index;
 	}
 
@@ -256,6 +294,7 @@ export class ManagedTabs {
 		const { space } = tab;
 		const index = space.tabs.indexOf(tab);
 		if (index < 0) return;
+		this.registered.delete(tab.page);
 		space.tabs.splice(index, 1);
 		if (index < space.activeTabIndex) space.activeTabIndex--;
 		space.activeTabIndex = Math.max(
@@ -285,13 +324,27 @@ export class ManagedTabs {
 	private register(page: Page, space: TabSpace, id?: string): RegisteredTab {
 		const previous = this.registered.get(page);
 		if (previous) return previous;
-		const tab = { ...createTabState(page), space };
-		tab.identity = {
-			id: id ?? `t-${crypto.randomUUID().slice(0, 8)}`,
-			refs: createRefState(),
+		const tab: ManagedTab = {
+			space,
+			current: createPageState(page),
+			get page() {
+				return this.current.page;
+			},
+			get dialogState() {
+				return this.current.dialogState;
+			},
+			get interceptState() {
+				return this.current.interceptState;
+			},
+			consoleBuffer: new ConsoleBuffer(),
+			networkBuffer: new RingBuffer(500),
+			identity: {
+				id: id ?? `t-${crypto.randomUUID().slice(0, 8)}`,
+				refs: createRefState(),
+			},
 		};
 		const ready = Promise.resolve().then(() => this.events.prepare?.(page));
-		const entry = { tab, ready };
+		const entry = { tab, state: tab.current, ready };
 		space.tabs.push(tab);
 		this.attach(page, entry);
 		this.events.changed();
@@ -304,6 +357,7 @@ export class ManagedTabs {
 	private attach(page: Page, entry: RegisteredTab): void {
 		const { tab } = entry;
 		this.registered.set(page, entry);
+		this.owners.set(page, tab.space);
 		this.events.attach(tab);
 		this.watchNavigation(page, tab);
 		page.once("close", () => {
@@ -314,56 +368,36 @@ export class ManagedTabs {
 
 	replacePage(target: TabState, page: Page): boolean {
 		const tab = this.managedTab(target);
-		if (!tab || !tab.space.tabs.includes(tab) || page.isClosed()) return false;
+		if (!tab || !this.isSpaceOpen(tab.space) || page.isClosed()) return false;
 		const registered = this.registered.get(page);
 		if (registered && registered.tab !== tab) return false;
 		if (tab.page === page) return true;
 		if (registered) delete tab.originalPage;
 		else tab.originalPage = tab.page;
-		tab.page = page;
+		tab.current = registered?.state ?? createPageState(page);
 		delete tab.selectedFrameIndex;
 		if (tab.identity) clearRefs(tab.identity.refs);
 		this.setSnapshotId(tab);
-		if (!registered) this.attach(page, { tab, ready: Promise.resolve() });
+		if (!registered)
+			this.attach(page, { tab, state: tab.current, ready: Promise.resolve() });
 		this.events.changed();
 		return true;
 	}
 
 	private async observe(page: Page): Promise<void> {
-		const spaceAtOpen = this.activeSpace;
-		// Explicitly opened pages get their owner before the page event registers them.
-		if (this.opening.size > 0) await Promise.allSettled(this.opening);
-		if (this.scratch.has(page) || this.registered.has(page) || page.isClosed())
-			return;
 		const opener = await page.opener();
-		const space =
-			(opener && this.registered.get(opener)?.tab.space) || spaceAtOpen;
-		if (!page.isClosed())
-			this.register(
-				page,
-				this.spaces.get(space.name) === space ? space : this.activeSpace,
-			);
-	}
-
-	private async openPage<Result>(
-		accept: (page: Page) => Result,
-	): Promise<Result> {
-		const opening = Promise.resolve().then(async () =>
-			accept(await this.context.newPage()),
-		);
-		this.opening.add(opening);
-		try {
-			return await opening;
-		} finally {
-			this.opening.delete(opening);
+		const space = opener && this.owners.get(opener);
+		if (!space || page.isClosed() || this.registered.has(page)) return;
+		if (!this.isSpaceOpen(space)) {
+			this.owners.set(page, space);
+			await page.close();
+			return;
 		}
+		this.register(page, space);
 	}
 
 	async newScratchPage(): Promise<Page> {
-		const page = await this.openPage((opened) => {
-			this.scratch.add(opened);
-			return opened;
-		});
+		const page = await this.context.newPage();
 		try {
 			await this.events.prepare?.(page);
 			return page;
@@ -373,7 +407,7 @@ export class ManagedTabs {
 		}
 	}
 
-	newTab(space = this.activeSpace): Promise<TabState> {
+	newTab(space = this.defaultSpace): Promise<TabState> {
 		return space.tabs.length
 			? this.openTab(space)
 			: this.selectedOrOpenTab(space);
@@ -394,13 +428,17 @@ export class ManagedTabs {
 	}
 
 	private async openTab(space: TabSpace, id?: string): Promise<ManagedTab> {
-		const { tab, ready } = await this.openPage((page) => {
-			if (page.isClosed()) throw new Error("新标签页已关闭，请重新创建。");
-			return this.register(page, space, id);
-		});
-		const { page } = tab;
+		this.assertSpaceOpen(space);
+		const page = await this.context.newPage();
+		if (!this.isSpaceOpen(space)) {
+			await page.close().catch(this.events.error);
+			throw this.spaceNotFound(space.name);
+		}
+		if (page.isClosed()) throw new Error("新标签页已关闭，请重新创建。");
+		const { tab, ready } = this.register(page, space, id);
 		try {
 			await ready;
+			this.assertSpaceOpen(space);
 			if (page.isClosed()) throw new Error("新标签页已关闭，请重新创建。");
 			return tab;
 		} catch (error) {
@@ -435,7 +473,7 @@ export class ManagedTabs {
 		return {
 			version: 1,
 			...group(this.defaultSpace),
-			activeSpace: this.activeSpace.name,
+			activeSpace: this.visibleSpace.name,
 			spaces: Array.from(this.spaces.values())
 				.filter((space) => space !== this.defaultSpace)
 				.map((space) => ({ name: space.name, ...group(space) })),
@@ -477,8 +515,8 @@ export class ManagedTabs {
 		}
 		for (const page of existing)
 			await this.register(page, this.defaultSpace).ready;
-		this.activeSpace = this.requireSpace(plan.activeSpace);
-		const activeTab = this.find();
+		this.visibleSpace = this.requireSpace(plan.activeSpace);
+		const activeTab = this.find(undefined, this.visibleSpace);
 		for (const { url, tab } of targets) {
 			if (url === "about:blank" && tab.page.url() === url) continue;
 			try {
@@ -492,6 +530,6 @@ export class ManagedTabs {
 				this.events.error(error);
 			}
 		}
-		await this.find()?.page.bringToFront();
+		await activeTab?.page.bringToFront();
 	}
 }

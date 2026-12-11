@@ -1,30 +1,5 @@
-import type { Dialog, Page } from "playwright";
+import type { DialogState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-
-export type DialogState = {
-	pending: Dialog | null;
-	autoMode: "accept" | "dismiss" | "none";
-};
-
-export function createDialogState(): DialogState {
-	return { pending: null, autoMode: "none" };
-}
-
-export function attachDialogListener(page: Page, state: DialogState): void {
-	page.on("dialog", async (dialog) => {
-		try {
-			if (state.autoMode === "accept") {
-				await dialog.accept();
-			} else if (state.autoMode === "dismiss") {
-				await dialog.dismiss();
-			} else {
-				state.pending = dialog;
-			}
-		} catch {
-			// Dialog may have been dismissed already
-		}
-	});
-}
 
 export async function handleDialog(
 	state: DialogState,
@@ -41,23 +16,19 @@ export async function handleDialog(
 	}
 
 	switch (subcommand) {
-		case "accept": {
-			if (!state.pending) {
-				return { ok: false, error: "No pending dialog." };
-			}
-			const text = args[1];
-			await state.pending.accept(text);
-			const msg = state.pending.message();
-			state.pending = null;
-			return { ok: true, data: `Dialog accepted: "${msg}"` };
-		}
+		case "accept":
 		case "dismiss": {
-			if (!state.pending) {
+			const dialog = state.pending;
+			if (!dialog) {
 				return { ok: false, error: "No pending dialog." };
 			}
-			const msg = state.pending.message();
-			await state.pending.dismiss();
 			state.pending = null;
+			const msg = dialog.message();
+			if (subcommand === "accept") {
+				await dialog.accept(args[1]);
+				return { ok: true, data: `Dialog accepted: "${msg}"` };
+			}
+			await dialog.dismiss();
 			return { ok: true, data: `Dialog dismissed: "${msg}"` };
 		}
 		case "status": {

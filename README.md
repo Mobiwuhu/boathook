@@ -58,11 +58,13 @@ boathook --session qa space switch ai
 boathook --session qa space close ai
 ```
 
-`space new` creates a blank tab in the background and prints a target such as `qa:ai`. The JSON response provides the same value in `data.target`. `space list` shows targets and tab counts. `*` marks the shared current Space.
+`space new` creates a blank tab in the background and prints a target such as `qa:ai`. The JSON response provides the same value in `data.target`. `space list` shows targets and tab counts. `*` marks the Space selected for display.
 
-Use `--space NAME` or `--session SESSION:SPACE` to select a Space for one command, including tab commands and page plugins. Flow steps inherit the entry Space. With an explicit Space, the tab ID must belong to that Space. Without a Space target, `--tab ID` can address any tab in the session. A bare session name uses the shared current Space, and `space switch` changes it.
+Use `--space NAME` or `--session SESSION:SPACE` to target that Space's selected tab for a command. A session name alone targets `default`. Use `--tab ID` to target a specific tab in the session. When you supply both a Space and a tab ID, the tab must belong to that Space. Flow steps inherit the entry Space. `tab switch` sets the selected tab for CLI commands. `space switch` brings a Space's selected tab to the front in Chrome.
 
-Agents can use explicit targets to run commands such as `goto`, `snapshot`, and `click` in parallel across Spaces. Each Space runs its commands in order and waits for timed-out work to settle before starting the next command. Scripts, Flows, plugin commands, and commands that access shared resources run exclusively in the session. Page commands also run exclusively when a plugin registers command hooks. Run lifecycle commands and shared configuration changes with the session name.
+Page commands and page plugins bind to a tab when submitted. Commands on the same tab run in order, including any cleanup after a timeout. Commands on different tabs can run in parallel, even within one Space. If the selected page closes before execution, the command returns `TAB_GONE`. Use `dialog accept` or `dialog dismiss` on the tab that opened a dialog to resume a blocked action.
+
+Scripts, Flows, session-scoped plugin commands, and changes to shared browser resources run exclusively in the session. Use the session name for lifecycle commands and shared configuration changes. Use `tab new` to open a managed tab. Popups from managed tabs join their opener's Space.
 
 `space close NAME` closes that Space's tabs and removes it. Closing the active Space returns to the last selected tab in `default`. The session always keeps `default`. Restarting restores the Spaces, their tab URLs, and the selected Space and tab.
 

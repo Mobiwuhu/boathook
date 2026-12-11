@@ -5,10 +5,11 @@ import { jsonResponse, type Response } from "../ipc/result.ts";
 export const spaceSubcommands = ["list", "new", "switch", "close"] as const;
 export const spaceUsage = `boathook [--json] --session NAME space list      List Spaces and tab counts
 boathook --session NAME space new <name>        Create a Space in the background
-boathook --session NAME space switch <name>     Switch to an existing Space
+boathook --session NAME space switch <name>     Bring an existing Space to the front
 boathook --session NAME space close <name>      Close a Space and its tabs
 
-The default Space is reserved and always available.`;
+The default Space is reserved and is the target when only --session NAME is used.
+To run commands in another Space, use --space NAME or --session SESSION:SPACE.`;
 
 export async function handleSpace(
 	tabs: ManagedTabs,

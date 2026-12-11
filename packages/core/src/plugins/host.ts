@@ -1,10 +1,12 @@
 import {
 	type BoathookPlugin,
+	type CommandContext,
 	CommandError,
 	isCommandError,
 	type PluginCapabilities,
 	type PluginCommand,
 	type PluginConfig,
+	type PluginPage,
 	type PluginSessionContext,
 	pluginError,
 	pluginResponse,
@@ -38,13 +40,23 @@ type PluginInvocation = {
 	signal?: AbortSignal;
 };
 type PagePluginInvocation = PluginInvocation & { page: Page };
-type SessionPluginCommand = { timeoutExempt?: boolean } & (
+type SessionPluginCommand = {
+	timeoutExempt?: boolean;
+	schedule?: "control";
+} & (
 	| {
 			scope: "session";
+			target?: never;
 			run: (invocation: PluginInvocation) => Promise<Response>;
 	  }
 	| {
+			scope: "session";
+			target: "page";
+			run: (invocation: PagePluginInvocation) => Promise<Response>;
+	  }
+	| {
 			scope: "page";
+			target?: never;
 			run: (invocation: PagePluginInvocation) => Promise<Response>;
 	  }
 );
@@ -73,6 +85,52 @@ async function runPluginHandler(id: string, run: () => Promise<Response>) {
 	}
 }
 
+function bindPage(page: Page): PluginPage {
+	return Object.freeze<PluginPage>({
+		url: () => page.url(),
+		title: () => page.title(),
+		evaluate<Result, Arg>(
+			...args: Parameters<typeof page.evaluate<Result, Arg>>
+		) {
+			return page.evaluate<Result, Arg>(...args);
+		},
+		async evaluateHandle<Result, Arg>(
+			...args: Parameters<typeof page.evaluateHandle<Result, Arg>>
+		) {
+			const handle = await page.evaluateHandle<Result, Arg>(...args);
+			return Object.freeze({
+				dispose: () => handle.dispose(),
+				asElement() {
+					const element = handle.asElement();
+					return (
+						element &&
+						Object.freeze({
+							boundingBox: () => element.boundingBox(),
+							dispose: () => element.dispose(),
+						})
+					);
+				},
+			});
+		},
+		screenshot: (options) => page.screenshot({ ...options, mask: undefined }),
+		mouse: Object.freeze<PluginPage["mouse"]>({
+			click: (...args) => page.mouse.click(...args),
+			dblclick: (...args) => page.mouse.dblclick(...args),
+			down: (...args) => page.mouse.down(...args),
+			move: (...args) => page.mouse.move(...args),
+			up: (...args) => page.mouse.up(...args),
+			wheel: (...args) => page.mouse.wheel(...args),
+		}),
+		keyboard: Object.freeze<PluginPage["keyboard"]>({
+			down: (...args) => page.keyboard.down(...args),
+			insertText: (...args) => page.keyboard.insertText(...args),
+			press: (...args) => page.keyboard.press(...args),
+			type: (...args) => page.keyboard.type(...args),
+			up: (...args) => page.keyboard.up(...args),
+		}),
+	});
+}
+
 export async function createSessionPlugins(
 	initialConfig: SessionConfig,
 	commandConfig: PluginConfig,
@@ -83,18 +141,17 @@ export async function createSessionPlugins(
 	let rollbackFailed: string | undefined;
 	const plugins = new Map<string, LoadedPlugin>();
 	const commands = new Map<string, SessionPluginCommand>();
+	const pageFacades = new WeakMap<Page, PluginPage>();
 	const info: SessionPluginManifest[] = [];
 	const customReporters = new CustomReporterRegistry();
 
-	function commandContext(
-		{ sessionContext, request, executionDeadline, signal }: PluginInvocation,
-		state: PluginSessionContext,
-	) {
+	function commandMetadata({
+		request,
+		executionDeadline,
+		signal,
+	}: PluginInvocation) {
 		return {
-			...state,
-			context: sessionContext,
-			config: commandConfig,
-			args: request.args,
+			args: [...request.args],
 			executionDeadline,
 			signal,
 			request: {
@@ -105,11 +162,33 @@ export async function createSessionPlugins(
 		};
 	}
 
+	function commandContext(
+		invocation: PluginInvocation,
+		state: PluginSessionContext,
+	) {
+		return {
+			...commandMetadata(invocation),
+			...state,
+			context: invocation.sessionContext,
+			config: commandConfig,
+		};
+	}
+
 	function pageCommandContext(
 		invocation: PagePluginInvocation,
 		state: PluginSessionContext,
-	) {
-		return { ...commandContext(invocation, state), page: invocation.page };
+	): CommandContext {
+		const { page } = invocation;
+		let facade = pageFacades.get(page);
+		if (!facade) {
+			facade = bindPage(page);
+			pageFacades.set(page, facade);
+		}
+		return {
+			...commandMetadata(invocation),
+			options: structuredClone(state.options),
+			page: facade,
+		};
 	}
 
 	async function saveOptions(
@@ -163,7 +242,7 @@ export async function createSessionPlugins(
 
 	function registerCommand(loaded: LoadedPlugin, command: PluginCommand) {
 		const { plugin, state } = loaded;
-		const { scope, timeoutExempt } = command;
+		const { scope, target, timeoutExempt } = command;
 		const name = [plugin.name, ...commandWords(command)].join(":");
 		if (scope === "page") {
 			const { handler } = command;
@@ -173,6 +252,22 @@ export async function createSessionPlugins(
 				run: (invocation) =>
 					runPluginHandler(plugin.name, () =>
 						handler(pageCommandContext(invocation, state)),
+					),
+			});
+			return;
+		}
+		if (target === "page") {
+			const { handler } = command;
+			commands.set(name, {
+				scope,
+				target,
+				timeoutExempt,
+				run: (invocation) =>
+					runPluginHandler(plugin.name, () =>
+						handler({
+							...commandContext(invocation, state),
+							page: invocation.page,
+						}),
 					),
 			});
 			return;
@@ -232,6 +327,8 @@ export async function createSessionPlugins(
 	}
 	commands.set(pluginInfoCommand, {
 		scope: "session",
+		// The CLI reads these fixed manifests before it can submit a command.
+		schedule: "control",
 		async run() {
 			return jsonResponse(info);
 		},
@@ -250,12 +347,7 @@ export async function createSessionPlugins(
 			}
 		},
 	});
-	const hooks = Array.from(plugins.values(), ({ plugin }) => plugin.hooks);
 	return {
-		hasCommandHooks: hooks.some(
-			(hook) => hook?.beforeCommand || hook?.afterCommand,
-		),
-		hasPagePreparation: hooks.some((hook) => hook?.preparePage),
 		command: (name: string) => commands.get(name),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,
@@ -294,6 +386,7 @@ export async function createSessionPlugins(
 			for (const { plugin, state } of plugins.values()) {
 				const hook = plugin.hooks?.beforeCommand;
 				if (!hook) continue;
+				invocation.signal?.throwIfAborted();
 				try {
 					const response = await hook({
 						...pageCommandContext(invocation, state),

@@ -58,11 +58,13 @@ boathook --session qa space switch ai
 boathook --session qa space close ai
 ```
 
-`space new` 在后台新建一张空白页，并返回 `qa:ai` 这样的目标。JSON 回执中的 `data.target` 返回同一个值。`space list` 列出目标和标签页数量，用 `*` 标记共享当前 Space。
+`space new` 在后台新建一张空白页，并返回 `qa:ai` 这样的目标。JSON 回执中的 `data.target` 返回同一个值。`space list` 列出目标和标签页数量，用 `*` 标记上次切到前台的 Space。
 
-`--space NAME` 和 `--session SESSION:SPACE` 都只为本次命令选定 Space，标签页命令和页面插件也使用该目标。Flow 步骤继承入口的 Space。显式指定 Space 时，标签页 ID 必须属于该组。省略 Space 时，`--tab ID` 可以指定会话内任意标签页。只传会话名时使用共享当前 Space，通过 `space switch` 切换。
+`--space NAME` 和 `--session SESSION:SPACE` 都为本次命令选定该组的选中页。只传会话名时使用 `default`。`--tab ID` 可以指定会话内的某个标签页，同时指定 Space 时会校验该页归属。Flow 步骤继承入口的 Space。`tab switch` 更新组内供 CLI 操作的选中页。`space switch` 将该组的选中页切到 Chrome 前台。
 
-多个 Agent 可以显式指定不同 Space，并行执行 `goto`、`snapshot`、`click` 等页面命令。同一 Space 依次执行命令，超时后也会等操作清理完成。脚本、Flow、插件命令和访问共享资源的命令在会话内独占执行。插件注册了命令钩子时，页面命令也在会话内独占执行。启停与共享配置变更使用会话名。
+页面命令和页面插件在提交时绑定标签。同一标签依次执行，前一条命令超时后也会等它收尾。不同标签可以并行，包括同一个 Space 里的不同页。目标页在执行前关闭时返回 `TAB_GONE`。页面动作等待弹窗时，可对来源页执行 `dialog accept` 或 `dialog dismiss` 来继续。
+
+脚本、Flow、会话级插件命令和共享浏览器资源变更在会话内独占执行。启停与共享配置变更使用会话名。用 `tab new` 新建受管标签，受管标签打开的弹窗继承来源页的 Space。
 
 `space close NAME` 关闭指定 Space 中的标签页并删除该组。关闭当前 Space 时，回到 `default` 上次选中的页。`default` 始终保留。重开会话会恢复标签页分组、地址和选中位置。
 

@@ -11,6 +11,7 @@ import {
 	type PluginCommand,
 	type Response,
 	type SessionCommandContext,
+	type SessionPageCommandContext,
 } from "./types.ts";
 
 /** Resolve a CLI file argument against the caller's working directory. */
@@ -78,11 +79,21 @@ type RunInput<Input> = {
 type RunAction<Input, Options> =
 	| {
 			scope: "page";
+			target?: never;
 			run: (context: CommandContext<Options> & RunInput<Input>) => unknown;
 			configure?: never;
 	  }
 	| {
 			scope: "session";
+			target: "page";
+			run: (
+				context: SessionPageCommandContext<Options> & RunInput<Input>,
+			) => unknown;
+			configure?: never;
+	  }
+	| {
+			scope: "session";
+			target?: never;
 			run: (
 				context: SessionCommandContext<Options> & RunInput<Input>,
 			) => unknown;
@@ -91,6 +102,7 @@ type RunAction<Input, Options> =
 
 type ConfigureAction<Input, Stored> = {
 	scope?: never;
+	target?: never;
 	run?: never;
 	configure: (context: {
 		input: Input;
@@ -154,7 +166,7 @@ ${usage ?? name}`,
 			);
 		}
 	}
-	function wrap<Context extends SessionCommandContext<Options>>(
+	function wrap<Context extends { args: string[] }>(
 		run: (
 			context: Context & RunInput<Parser.parse.ReturnType<Args, Flags>>,
 		) => unknown,
@@ -184,8 +196,8 @@ ${usage ?? name}`,
 		timeoutExempt,
 		input: { args, flags },
 	};
-	const { configure, run, scope } = command;
-	if (configure && !run && scope === undefined) {
+	const { configure, run, scope, target } = command;
+	if (configure && !run && scope === undefined && target === undefined) {
 		return {
 			...metadata,
 			scope: "session",
@@ -194,8 +206,14 @@ ${usage ?? name}`,
 		};
 	}
 	if (run && !configure) {
-		if (scope === "page") return { ...metadata, scope, handler: wrap(run) };
-		if (scope === "session") return { ...metadata, scope, handler: wrap(run) };
+		if (scope === "page" && target === undefined)
+			return { ...metadata, scope, handler: wrap(run) };
+		if (scope === "session") {
+			if (target === "page")
+				return { ...metadata, scope, target, handler: wrap(run) };
+			if (target === undefined)
+				return { ...metadata, scope, handler: wrap(run) };
+		}
 	}
 	throw new Error(
 		`Plugin command ${name} requires one scoped run handler or one configure handler.`,

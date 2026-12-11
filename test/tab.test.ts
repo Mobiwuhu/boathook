@@ -2,9 +2,13 @@ import { describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
-import { handleTab } from "../packages/core/src/commands/tab.ts";
+import {
+	handleTab as runTabAction,
+	selectTabTarget,
+} from "../packages/core/src/commands/tab.ts";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
 import type { Request } from "../packages/core/src/ipc/protocol.ts";
 import { startTestServer } from "./support/session-server.ts";
@@ -23,8 +27,18 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		on: mock(() => {}),
 		once: mock(() => {}),
 		isClosed: () => false,
+		opener: mock(async () => null),
 		...overrides,
 	} as unknown as Page;
+}
+
+async function handleTab(tabs: ManagedTabs, args: string[]) {
+	const request = { cmd: "tab", args };
+	try {
+		return await runTabAction(tabs, request, selectTabTarget(tabs, request));
+	} catch (error) {
+		return pluginError(error);
+	}
 }
 
 async function createTabs(
@@ -234,14 +248,14 @@ describe("tab command", () => {
 					snapshotId,
 				});
 				expect(switched).toMatchObject({ ok: true });
-				expect(first.bringToFront).toHaveBeenCalledTimes(1);
+				expect(first.bringToFront).not.toHaveBeenCalled();
 				const switchedBack = await sendSocketRequest(socketPath, {
 					cmd: "tab",
 					args: ["switch"],
 					tab: secondTab.tabId,
 				});
 				expect(switchedBack).toMatchObject({ ok: true });
-				expect(second.bringToFront).toHaveBeenCalledTimes(1);
+				expect(second.bringToFront).not.toHaveBeenCalled();
 				const conflicting = await sendSocketRequest(socketPath, {
 					cmd: "tab",
 					args: ["close", "2"],
@@ -345,10 +359,7 @@ describe("Space closure", () => {
 		]);
 	});
 
-	async function setupSpaces(
-		newPages: (Page | Promise<Page>)[],
-		attach = (_page: Page) => {},
-	) {
+	async function setupSpaces(newPages: (Page | Promise<Page>)[]) {
 		const first = mockPage();
 		const context = Object.assign(new EventEmitter(), {
 			pages: () => [first],
@@ -360,7 +371,7 @@ describe("Space closure", () => {
 			},
 		});
 		const tabs = new ManagedTabs(context as unknown as BrowserContext, {
-			attach: (tab) => attach(tab.page),
+			attach() {},
 			changed() {},
 			error() {},
 		});
@@ -399,22 +410,23 @@ describe("Space closure", () => {
 		]);
 	});
 
-	test("registers a popup when its opener's Space closes during observation", async () => {
+	test("closes a late popup with its original Space", async () => {
 		const opener = Promise.withResolvers<Page>();
-		const attached = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
 		const opened = mockPage();
-		const popup = mockPage({ opener: () => opener.promise });
-		const { tabs, context } = await setupSpaces([opened], (page) => {
-			if (page === popup) attached.resolve();
+		const popup = mockPage({
+			opener: () => opener.promise,
+			close: async () => closed.resolve(),
 		});
+		const { tabs, context } = await setupSpaces([opened]);
 		context.emit("page", popup);
 		await tabs.closeSpace(tabs.requireSpace("ai"));
 		opener.resolve(opened);
-		await attached.promise;
+		await closed.promise;
 		expect(tabs.listSpaces()).toEqual([
-			{ name: "default", active: true, tabCount: 2 },
+			{ name: "default", active: true, tabCount: 1 },
 		]);
-		expect(tabs.list().some(({ page }) => page === popup)).toBe(true);
+		expect(tabs.list().some(({ page }) => page === popup)).toBe(false);
 	});
 
 	test("opens one blank page when closing the active Space while switching to an empty default", async () => {
@@ -456,28 +468,27 @@ test("admitted page, Flow, and close requests keep the original Space identity",
 	);
 	await commands.restore();
 	const execute = (request: Request) =>
-		commands.run(request, commands.admit(request).space);
+		commands.run(request, commands.admit(request));
 	const create = { cmd: "space", args: ["new", "ai"] };
 	const close = { cmd: "space", args: ["close", "ai"] };
 	await execute(create);
 	await execute({ cmd: "space", args: ["switch", "ai"] });
-	const title = { cmd: "title", args: [] };
-	const queued = [title, close].map((request) => ({
-		request,
-		...commands.admit(request),
-	}));
-	const runtime = commands.flowRuntime({ cmd: "flow", args: [] });
-	await runtime.execute(close);
-	await runtime.execute(create);
-	for (const { request, space } of queued) {
-		await expect(commands.run(request, space)).rejects.toMatchObject({
-			code: "SPACE_NOT_FOUND",
-		});
-	}
+	const title = { cmd: "title", args: [], space: "ai" };
+	const admittedTitle = commands.admit(title);
+	const admittedClose = commands.admit(close);
+	const runtime = commands.flowRuntime({ cmd: "flow", args: [], space: "ai" });
+	await execute(close);
+	await execute(create);
+	expect(await commands.run(title, admittedTitle)).toMatchObject({
+		code: "TAB_GONE",
+	});
+	await expect(commands.run(close, admittedClose)).rejects.toMatchObject({
+		code: "SPACE_NOT_FOUND",
+	});
 	await expect(runtime.execute(title)).rejects.toMatchObject({
 		code: "SPACE_NOT_FOUND",
 	});
-	expect(await execute({ ...title, space: "ai" })).toEqual({
+	expect(await execute(title)).toEqual({
 		ok: true,
 		data: "Example Page",
 	});
@@ -491,6 +502,31 @@ test("creates a Space without changing the selected Space or front page", async 
 	expect(tabs.find()?.page).toBe(previous);
 	expect(previous?.bringToFront).toHaveBeenCalledTimes(1);
 	expect(opened.bringToFront).not.toHaveBeenCalled();
+});
+
+test("admitted commands keep their tab when the Space selection changes", async () => {
+	const first = mockPage({ title: async () => "First tab" });
+	const second = mockPage({ title: async () => "Second tab" });
+	const context = {
+		pages: () => [first, second],
+		on() {},
+	} as unknown as BrowserContext;
+	const commands = createSessionCommands(
+		{ sessionName: "qa", page: first, context, config: null },
+		undefined,
+		() => {},
+	);
+	await commands.restore();
+	const title = { cmd: "title", args: [] };
+	const waiting = commands.admit(title);
+	const chooseSecond = { cmd: "tab", args: ["switch", "2"] };
+	await commands.run(chooseSecond, commands.admit(chooseSecond));
+	expect(await commands.run(title, waiting)).toMatchObject({
+		data: "First tab",
+	});
+	expect(await commands.run(title, commands.admit(title))).toMatchObject({
+		data: "Second tab",
+	});
 });
 
 test("removes a new Space when preparing its page fails and closes", async () => {

@@ -1,7 +1,12 @@
 /// <reference types="chrome-types" />
 
 import type { z } from "incur";
-import type { BrowserContext, CDPSession, Page } from "patchright-core";
+import type {
+	BrowserContext,
+	CDPSession,
+	ElementHandle,
+	Page,
+} from "patchright-core";
 
 export type CommandAttachment = Readonly<{
 	name: string;
@@ -64,29 +69,69 @@ export type PluginSessionContext<Options = unknown> = {
 	sessionState: Record<string, unknown>;
 };
 
+type CommandInvocation = {
+	/** Command arguments (excluding the command name itself). */
+	args: string[];
+	/** Command deadline on the daemon's performance.now() clock, unset for exempt commands. */
+	executionDeadline?: number;
+	/** Aborted when the command exceeds its execution deadline. */
+	signal?: AbortSignal;
+	/** Request-level metadata. */
+	request: { session?: string; json?: boolean; timeout?: number };
+};
+
 /** Context bag passed to a session command handler. */
-export type SessionCommandContext<Options = unknown> =
+export type SessionCommandContext<Options = unknown> = CommandInvocation &
 	PluginSessionContext<Options> & {
 		/** The browser context for the session. */
 		context: BrowserContext;
 		/** Read-only view of the configuration available to the session. */
 		config: PluginConfig | null;
-		/** Command arguments (excluding the command name itself). */
-		args: string[];
-		/** Command deadline on the daemon's performance.now() clock, unset for exempt commands. */
-		executionDeadline?: number;
-		/** Aborted when the command exceeds its execution deadline. */
-		signal?: AbortSignal;
-		/** Request-level metadata. */
-		request: { session?: string; json?: boolean; timeout?: number };
 	};
 
+/** A session command that also uses the selected tab. */
+export type SessionPageCommandContext<Options = unknown> =
+	SessionCommandContext<Options> & { page: Page };
+
+export type PluginElement = Pick<ElementHandle, "boundingBox" | "dispose">;
+export type PluginHandle = {
+	asElement(): PluginElement | null;
+	dispose(): Promise<void>;
+};
+
+declare const playwrightPage: Page;
+
+/** Operations bound to one managed tab. */
+export type PluginPage = Readonly<
+	Pick<Page, "url" | "title" | "evaluate"> & {
+		evaluateHandle<Result, Arg>(
+			...args: Parameters<typeof playwrightPage.evaluateHandle<Result, Arg>>
+		): Promise<PluginHandle>;
+		evaluateHandle<Result>(
+			...args: Parameters<typeof playwrightPage.evaluateHandle<Result>>
+		): Promise<PluginHandle>;
+		screenshot(
+			options?: Omit<NonNullable<Parameters<Page["screenshot"]>[0]>, "mask">,
+		): ReturnType<Page["screenshot"]>;
+		mouse: Readonly<
+			Pick<
+				Page["mouse"],
+				"click" | "dblclick" | "down" | "move" | "up" | "wheel"
+			>
+		>;
+		keyboard: Readonly<
+			Pick<Page["keyboard"], "down" | "insertText" | "press" | "type" | "up">
+		>;
+	}
+>;
+
 /** Context bag for a page command and its command hooks. */
-export type CommandContext<Options = unknown> =
-	SessionCommandContext<Options> & {
-		/** The selected Playwright page for the command. */
-		page: Page;
-	};
+export type CommandContext<Options = unknown> = CommandInvocation & {
+	/** Snapshot of this plugin's parsed options for this invocation. */
+	options: Options;
+	/** The tab selected for this invocation. */
+	page: PluginPage;
+};
 
 export type CommandScope = "session" | "page";
 
@@ -111,16 +156,25 @@ export type PluginCommand<
 	(
 		| {
 				scope: "page";
+				target?: never;
 				handler: (ctx: CommandContext<Options>) => Promise<Response>;
 				configure?: never;
 		  }
 		| {
 				scope: "session";
+				target: "page";
+				handler: (ctx: SessionPageCommandContext<Options>) => Promise<Response>;
+				configure?: never;
+		  }
+		| {
+				scope: "session";
+				target?: never;
 				handler: (ctx: SessionCommandContext<Options>) => Promise<Response>;
 				configure?: never;
 		  }
 		| {
 				scope: "session";
+				target?: never;
 				handler?: never;
 				/** Compute the next saved JSON. The host applies and persists it. */
 				configure: (
@@ -181,7 +235,7 @@ export type PluginHooks<Options = unknown> = {
 	cleanup?: (environment: PluginEnvironment<Options>) => Promise<void>;
 };
 
-export const PLUGIN_API_VERSION = 3;
+export const PLUGIN_API_VERSION = 4;
 
 /** The plugin definition — default-export this from your plugin file. */
 export type BoathookPlugin<Options = unknown, StoredOptions = unknown> = {

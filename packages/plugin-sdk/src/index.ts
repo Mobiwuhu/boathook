@@ -29,12 +29,16 @@ export type {
 	PluginCapabilities,
 	PluginCommand,
 	PluginConfig,
+	PluginElement,
 	PluginEnvironment,
+	PluginHandle,
 	PluginHooks,
+	PluginPage,
 	PluginSessionContext,
 	ReporterRenderContext,
 	Response,
 	SessionCommandContext,
+	SessionPageCommandContext,
 	StepResult,
 } from "./plugin/types.ts";
 export { PLUGIN_API_VERSION } from "./plugin/types.ts";

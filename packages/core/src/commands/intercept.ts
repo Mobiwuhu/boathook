@@ -1,25 +1,10 @@
-import type { Page } from "playwright";
+import type { Route } from "playwright";
+import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
-export type InterceptState = {
-	rules: Map<string, InterceptRule>;
-};
-
-export type InterceptRule = {
-	pattern: string;
-	status: number;
-	body: string;
-	contentType: string;
-};
-
-export function createInterceptState(): InterceptState {
-	return { rules: new Map() };
-}
-
 export async function handleIntercept(
-	page: Page,
+	{ page, interceptState: rules }: TabState,
 	args: string[],
-	state: InterceptState,
 ): Promise<Response> {
 	const subcommand = args[0];
 
@@ -67,25 +52,17 @@ export async function handleIntercept(
 				}
 			}
 
-			// Remove existing handler for this pattern before adding
-			if (state.rules.has(pattern)) {
-				await page.unroute(pattern);
+			const existing = rules.get(pattern);
+			if (existing) {
+				await page.unroute(pattern, existing.handler);
+				rules.delete(pattern);
 			}
 
-			const rule: InterceptRule = { pattern, status, body, contentType };
-			state.rules.set(pattern, rule);
-
-			await page.route(pattern, (route) => {
-				// Fulfillment can fail if the request was cancelled (e.g. the
-				// page navigated away) — swallow to avoid unhandled rejections.
-				route
-					.fulfill({
-						status: rule.status,
-						body: rule.body,
-						contentType: rule.contentType,
-					})
-					.catch(() => {});
-			});
+			// Requests can be cancelled during navigation or page closure.
+			const handler = (route: Route) =>
+				route.fulfill({ status, body, contentType }).catch(() => {});
+			await page.route(pattern, handler);
+			rules.set(pattern, { status, contentType, handler });
 
 			return {
 				ok: true,
@@ -102,15 +79,16 @@ export async function handleIntercept(
 				};
 			}
 
-			if (!state.rules.has(pattern)) {
+			const rule = rules.get(pattern);
+			if (!rule) {
 				return {
 					ok: false,
 					error: `No intercept rule for: ${pattern}`,
 				};
 			}
 
-			state.rules.delete(pattern);
-			await page.unroute(pattern);
+			await page.unroute(pattern, rule.handler);
+			rules.delete(pattern);
 
 			return {
 				ok: true,
@@ -118,20 +96,20 @@ export async function handleIntercept(
 			};
 		}
 		case "list": {
-			if (state.rules.size === 0) {
+			if (rules.size === 0) {
 				return { ok: true, data: "No intercept rules." };
 			}
 			const lines: string[] = [];
-			for (const [pattern, rule] of state.rules) {
+			for (const [pattern, rule] of rules) {
 				lines.push(`  ${pattern} -> ${rule.status} (${rule.contentType})`);
 			}
 			return { ok: true, data: lines.join("\n") };
 		}
 		case "clear": {
-			for (const pattern of state.rules.keys()) {
-				await page.unroute(pattern);
+			for (const [pattern, rule] of rules) {
+				await page.unroute(pattern, rule.handler);
+				rules.delete(pattern);
 			}
-			state.rules.clear();
 			return { ok: true, data: "All intercept rules cleared." };
 		}
 		default:

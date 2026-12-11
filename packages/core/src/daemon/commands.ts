@@ -4,11 +4,11 @@ import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { withRefState } from "../browser/refs.ts";
 import { ManagedTabs, type TabSpace, type TabState } from "../browser/tabs.ts";
 import { builtinCommand } from "../commands/catalog.ts";
-import type { SessionCommandServices } from "../commands/definitions/definition.ts";
-import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
-import { createInterceptState } from "../commands/intercept.ts";
+import type {
+	CommandTarget,
+	SessionCommandServices,
+} from "../commands/definitions/definition.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
-import { tabTarget } from "../commands/tab.ts";
 import { createTraceState } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import type { FlowCommand } from "../config/schema.ts";
@@ -24,6 +24,13 @@ import {
 } from "../runtime/timeout.ts";
 import { parseProfileName, requireWholeSession } from "../session/name.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
+import { type CommandLane, controlLane } from "./scheduler.ts";
+
+export type CommandAdmission = {
+	space: TabSpace;
+	target?: { tab: TabState; page: Page };
+	lane?: CommandLane;
+};
 
 function attachPageDiagnostics(page: Page, tabState: TabState): void {
 	// Patchright omits Runtime.enable on its own session. Enable it in a
@@ -109,15 +116,10 @@ export function createSessionCommands(
 		}
 	}
 
-	const dialogState = createDialogState();
-	const interceptState = createInterceptState();
 	const plugins = options?.plugins;
 
 	const managedTabs = new ManagedTabs(context, {
-		attach(tab) {
-			attachPageDiagnostics(tab.page, tab);
-			attachDialogListener(tab.page, dialogState);
-		},
+		attach: (tab) => attachPageDiagnostics(tab.page, tab),
 		prepare: plugins?.preparePage,
 		changed: scheduleSessionStatePersist,
 		error: (error) =>
@@ -133,52 +135,60 @@ export function createSessionCommands(
 		readStatus: options?.readStatus,
 		managedTabs,
 		customReporters: plugins?.customReporters,
-		dialogState,
-		interceptState,
 		videoState,
 		getTraceState,
 		getScratchPage,
 	};
 
-	function selectSpace(
-		request: Request,
-		inherited?: TabSpace,
-	): TabSpace | undefined {
-		const { cmd, args, tab } = request;
-		const [action, name] = args;
-		const space =
+	function admit(request: Request, inherited?: TabSpace): CommandAdmission {
+		const definition = builtinCommand(request.cmd);
+		const command = definition ?? plugins?.command(request.cmd);
+		const explicitSpace =
 			request.space === undefined ? undefined : parseProfileName(request.space);
-		const scope = builtinCommand(cmd)?.scope ?? plugins?.command(cmd)?.scope;
-		const targetsSpace = scope === "page" || cmd === "tab" || cmd === "flow";
-		if (!targetsSpace) requireWholeSession(space);
-		if (
-			cmd === "space" &&
-			(action === "close" || action === "switch") &&
-			name !== undefined
-		)
-			return managedTabs.requireSpace(parseProfileName(name));
-		if (!targetsSpace) return undefined;
-		if (inherited) managedTabs.assertSpaceOpen(inherited);
-		return managedTabs.selectSpace(
-			space ?? inherited?.name,
-			cmd === "tab" ? tabTarget(args, tab) : tab,
-		);
-	}
-
-	function canOverlap(request: Request): boolean {
-		const {
-			cmd,
-			args: [action],
-		} = request;
-		if (cmd === "space")
-			return (
-				action === "close" ||
-				(action === "switch" && !plugins?.hasPagePreparation)
+		const schedule = command?.schedule;
+		const policy =
+			typeof schedule === "function" ? schedule(request) : schedule;
+		let selection: CommandTarget;
+		if (command?.scope === "page" || command?.target === "page") {
+			if (inherited) managedTabs.assertSpaceOpen(inherited);
+			const space = managedTabs.selectSpace(
+				explicitSpace ?? inherited?.name,
+				request.tab,
 			);
-		if (cmd === "tab") return action !== "new" || !plugins?.hasPagePreparation;
-		return (
-			builtinCommand(cmd)?.concurrent === true && !plugins?.hasCommandHooks
-		);
+			const resolved = managedTabs.resolve({ tab: request.tab }, space);
+			if (!resolved.ok)
+				throw new CommandError(
+					resolved.code ?? "TAB_GONE",
+					resolved.error,
+					resolved.exitCode,
+				);
+			selection = { space, tab: resolved.tab };
+		} else if (
+			definition?.scope === "session" &&
+			definition.target !== "page" &&
+			definition.selectTarget
+		) {
+			selection = definition.selectTarget(
+				managedTabs,
+				request,
+				explicitSpace,
+				inherited,
+			);
+		} else {
+			requireWholeSession(explicitSpace);
+			selection = { space: managedTabs.selectSpace() };
+		}
+		const { space, tab } = selection;
+		return {
+			space,
+			target: tab && { tab, page: tab.page },
+			lane:
+				policy === "control"
+					? controlLane
+					: command?.scope === "page" && policy !== "session"
+						? tab
+						: undefined,
+		};
 	}
 
 	async function prepareStep(
@@ -219,7 +229,7 @@ export function createSessionCommands(
 
 	function flowRuntime(
 		outer: Request,
-		space = selectSpace(outer) ?? managedTabs.selectSpace(),
+		space = managedTabs.selectSpace(outer.space, outer.tab),
 		deadline?: number,
 		signal?: AbortSignal,
 	): FlowRuntime {
@@ -253,13 +263,13 @@ export function createSessionCommands(
 				checkDeadline();
 				const request = await prepareStep(step, outer);
 				checkDeadline();
-				const targetSpace = selectSpace(request, space);
+				const admission = admit(request, space);
 				if (
 					!step.timeout ||
 					(deadline !== undefined &&
 						deadline - performance.now() <= step.timeout)
 				)
-					return run(request, targetSpace, deadline, signal);
+					return run(request, admission, deadline, signal);
 
 				const timer = new AbortController();
 				const stepSignal = signal
@@ -268,7 +278,7 @@ export function createSessionCommands(
 				let running: Promise<Response> | undefined;
 				try {
 					return await withTimeout((stepDeadline) => {
-						running = run(request, targetSpace, stepDeadline, stepSignal);
+						running = run(request, admission, stepDeadline, stepSignal);
 						return running;
 					}, step.timeout);
 				} catch (error) {
@@ -291,17 +301,43 @@ export function createSessionCommands(
 
 	async function run(
 		request: Request,
-		space = managedTabs.selectSpace(),
+		{ space, target, lane }: CommandAdmission,
 		executionDeadline?: number,
 		signal?: AbortSignal,
 	): Promise<Response> {
-		signal?.throwIfAborted();
-		managedTabs.assertSpaceOpen(space);
+		function checkDeadline() {
+			signal?.throwIfAborted();
+			if (
+				executionDeadline !== undefined &&
+				performance.now() >= executionDeadline
+			)
+				throw new CommandError(
+					"COMMAND_NOT_STARTED",
+					"命令准备超时，操作尚未执行。",
+					3,
+				);
+		}
+		function validateTarget(tab: TabState, page: Page) {
+			const resolved = managedTabs.resolve(
+				request,
+				space,
+				tab.page === page ? tab : null,
+			);
+			return resolved.ok ? undefined : resolved;
+		}
+		checkDeadline();
+		if (target) {
+			const failure = validateTarget(target.tab, target.page);
+			if (failure) return failure;
+		} else {
+			managedTabs.assertSpaceOpen(space);
+		}
 		const definition = builtinCommand(request.cmd);
 		const invocation = {
 			...services,
 			request,
 			space,
+			targetTab: target?.tab,
 			executionDeadline,
 			signal,
 			flowRuntime: flowRuntime(request, space, executionDeadline, signal),
@@ -332,7 +368,7 @@ export function createSessionCommands(
 				);
 			},
 		};
-		if (definition?.scope === "session") {
+		if (definition?.scope === "session" && definition.target !== "page") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			return prepared.ok ? prepared.run(invocation) : prepared;
 		}
@@ -341,20 +377,27 @@ export function createSessionCommands(
 		const pluginCommand = definition
 			? undefined
 			: plugins?.command(request.cmd);
-		if (pluginCommand?.scope === "session")
+		if (pluginCommand?.scope === "session" && pluginCommand.target !== "page")
 			return pluginCommand.run(invocation);
 		const runPage = prepared?.run ?? pluginCommand?.run;
 		if (!runPage)
 			return { ok: false, error: `Unknown command: ${request.cmd}` };
-		const target = managedTabs.resolve(request, space);
-		if (!target.ok) return target;
-		const activeTabState = target.tab;
-		const { page, identity } = activeTabState;
-		await managedTabs.ready(page);
-
+		if (!target)
+			throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
+		const { tab: activeTabState, page } = target;
+		const { identity } = activeTabState;
 		const pageInvocation = { ...invocation, page, activeTabState, identity };
+		if (lane === controlLane) return runPage(pageInvocation);
+
+		await managedTabs.ready(page);
+		checkDeadline();
+		const readyFailure = validateTarget(activeTabState, page);
+		if (readyFailure) return readyFailure;
 		const hookResponse = await plugins?.beforeCommand(pageInvocation);
+		checkDeadline();
 		if (hookResponse) return hookResponse;
+		const hookFailure = validateTarget(activeTabState, page);
+		if (hookFailure) return hookFailure;
 		try {
 			const response = await withRefState(identity?.refs, () =>
 				runPage(pageInvocation),
@@ -370,10 +413,7 @@ export function createSessionCommands(
 	return {
 		flowRuntime,
 		run,
-		admit(request: Request) {
-			const space = selectSpace(request);
-			return { space, lane: canOverlap(request) ? space : undefined };
-		},
+		admit,
 		restore: () => managedTabs.restore(deps.page, options?.navigation),
 		snapshot: () => managedTabs.snapshot(),
 		clearMemory: (allowRefClear: boolean) =>

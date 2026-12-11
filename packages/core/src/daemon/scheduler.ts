@@ -12,44 +12,52 @@ export type ExecuteCommand = (
 	timeout?: number,
 ) => Promise<Response>;
 
+export const controlLane = Symbol("control lane");
+export type CommandLane = object | typeof controlLane;
+
 type PendingRequest = {
-	lane?: object;
+	lane?: CommandLane;
 	run: (execute: ExecuteCommand) => Promise<void>;
 	result: PromiseWithResolvers<boolean>;
 	deadline?: number;
 	timer?: ReturnType<typeof setTimeout>;
+	unsubscribe?: () => void;
 };
 
 type RequestActivity = {
 	cancellation: AbortController;
 	operation?: { command: string; startedAt: number; settled: Promise<void> };
 };
+type ActiveRequest = { activity: RequestActivity; settled: Promise<void> };
 
 export function notStarted(): CommandFailure {
 	return {
 		ok: false,
 		code: "COMMAND_NOT_STARTED",
-		error: "等待会话空闲超时，命令尚未执行。",
+		error: "等待命令开始超时，操作尚未执行。",
 		exitCode: 3,
 	};
 }
 
 export class CommandScheduler {
 	private readonly pending = new Set<PendingRequest>();
-	private readonly active = new Map<
-		object | undefined,
-		{ activity: RequestActivity; settled: Promise<void> }
-	>();
+	private readonly active = new Map<object | undefined, ActiveRequest>();
+	private readonly controls = new Set<ActiveRequest>();
 
 	constructor(private readonly onSettled: () => void) {}
 
 	get busy(): boolean {
-		return this.active.size > 0;
+		return this.active.size > 0 || this.controls.size > 0;
+	}
+
+	private *activeRequests() {
+		yield* this.active.values();
+		yield* this.controls;
 	}
 
 	get activeCommand() {
 		let oldest: RequestActivity["operation"];
-		for (const { activity } of this.active.values()) {
+		for (const { activity } of this.activeRequests()) {
 			const { operation } = activity;
 			if (operation && (!oldest || operation.startedAt < oldest.startedAt))
 				oldest = operation;
@@ -64,13 +72,16 @@ export class CommandScheduler {
 			this.dequeue(request);
 			request.result.resolve(false);
 		}
-		for (const { activity } of this.active.values())
+		for (const { activity } of this.activeRequests())
 			activity.cancellation.abort();
 	}
 
 	async waitForActiveRequests(timeout: number): Promise<boolean> {
 		if (!this.busy) return true;
-		const settled = [...this.active.values()].map((request) => request.settled);
+		const settled = Array.from(
+			this.activeRequests(),
+			(request) => request.settled,
+		);
 		try {
 			await withTimeout(() => Promise.all(settled), timeout);
 			return true;
@@ -83,29 +94,41 @@ export class CommandScheduler {
 	enqueue(
 		run: PendingRequest["run"],
 		timeout?: number,
-		lane?: object,
+		lane?: CommandLane,
+		closed?: AbortSignal,
 	): Promise<boolean> {
+		if (closed?.aborted) return Promise.resolve(false);
 		const request: PendingRequest = {
 			lane,
 			run,
 			result: Promise.withResolvers<boolean>(),
 		};
+		const remove = () => {
+			this.dequeue(request);
+			request.result.resolve(false);
+			this.drainQueue();
+		};
 		if (timeout !== undefined) {
 			request.deadline = performance.now() + timeout;
-			request.timer = setTimeout(() => {
-				this.dequeue(request);
-				request.result.resolve(false);
-				this.drainQueue();
-			}, timeout);
+			request.timer = setTimeout(remove, timeout);
 		}
-		this.pending.add(request);
-		this.drainQueue();
+		if (closed) {
+			closed.addEventListener("abort", remove, { once: true });
+			request.unsubscribe = () => closed.removeEventListener("abort", remove);
+		}
+		if (lane === controlLane) {
+			this.start(request);
+		} else {
+			this.pending.add(request);
+			this.drainQueue();
+		}
 		return request.result.promise;
 	}
 
 	private dequeue(request: PendingRequest): void {
 		this.pending.delete(request);
 		clearTimeout(request.timer);
+		request.unsubscribe?.();
 	}
 
 	private drainQueue(): void {
@@ -121,15 +144,17 @@ export class CommandScheduler {
 			}
 			// An exclusive request waits for earlier lanes and blocks later work.
 			if (request.lane === undefined) {
-				if (!this.busy) this.start(request);
+				if (this.active.size === 0) this.start(request);
 				break;
 			}
-			if (!this.active.has(request.lane)) this.start(request);
+			if (request.lane !== controlLane && !this.active.has(request.lane))
+				this.start(request);
 		}
 	}
 
 	private start(request: PendingRequest): void {
 		this.dequeue(request);
+		const { lane } = request;
 		const activity: RequestActivity = { cancellation: new AbortController() };
 		const settled = Promise.resolve()
 			.then(() =>
@@ -141,11 +166,14 @@ export class CommandScheduler {
 			// A timed-out request retains its lane through operation cleanup.
 			.then(() => activity.operation?.settled)
 			.finally(() => {
-				this.active.delete(request.lane);
+				if (lane === controlLane) this.controls.delete(active);
+				else this.active.delete(lane);
 				this.onSettled();
 				this.drainQueue();
 			});
-		this.active.set(request.lane, { activity, settled });
+		const active = { activity, settled };
+		if (lane === controlLane) this.controls.add(active);
+		else this.active.set(lane, active);
 	}
 
 	private async execute(

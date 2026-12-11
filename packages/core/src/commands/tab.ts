@@ -1,10 +1,13 @@
+import { CommandError } from "@boathook/plugin-sdk";
 import type { ManagedTabs, TabSpace, TabState } from "../browser/tabs.ts";
 import type { CommandFailure, Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import type { CommandTarget } from "./definitions/definition.ts";
 
 type TabAction = {
 	usage: string;
 	description: string;
+	schedule?: "control";
 } & (
 	| {
 			target?: undefined;
@@ -27,6 +30,7 @@ type TabAction = {
 
 const tabActions: Readonly<Record<string, TabAction>> = {
 	list: {
+		schedule: "control",
 		usage: "",
 		description: "List open tabs in the selected Space",
 		run: (tabs, space, _target, json) => handleList(tabs, space, json),
@@ -37,8 +41,9 @@ const tabActions: Readonly<Record<string, TabAction>> = {
 		run: handleNew,
 	},
 	switch: {
+		schedule: "control",
 		usage: " [index|tabId]",
-		description: "Switch to a tab by 1-based index, ID, or --tab",
+		description: "Select a tab for commands by 1-based index, ID, or --tab",
 		target: "required",
 		run: handleSwitch,
 	},
@@ -59,40 +64,51 @@ export const tabUsage = Object.entries(tabActions)
 	)
 	.join("\n");
 
-export function tabTarget([action, argument]: string[], tab?: string) {
-	if (tab !== undefined) return tab;
-	if ((action === "switch" || action === "close") && argument?.startsWith("t-"))
-		return argument;
+function tabAction(name: string | undefined): TabAction | undefined {
+	return name && Object.hasOwn(tabActions, name) ? tabActions[name] : undefined;
+}
+
+export function tabSchedule({ args: [name] }: Request) {
+	return tabAction(name)?.schedule;
+}
+
+export function selectTabTarget(
+	tabs: ManagedTabs,
+	{ args: [name, argument], tab, snapshotId }: Request,
+	explicitSpace?: string,
+	inherited?: TabSpace,
+): CommandTarget {
+	if (inherited) tabs.assertSpaceOpen(inherited);
+	const action = tabAction(name);
+	const id =
+		tab ??
+		(action?.target && argument?.startsWith("t-") ? argument : undefined);
+	const space = tabs.selectSpace(explicitSpace ?? inherited?.name, id);
+	if (!action?.target && !tab && !snapshotId) return { space };
+	const target = action?.target
+		? resolveTabActionTarget(tabs, space, argument, { tab }, action.target)
+		: tabs.resolve({ tab }, space);
+	if (!target.ok)
+		throw new CommandError(
+			target.code ?? "TAB_GONE",
+			target.error,
+			target.exitCode,
+		);
+	return { space, tab: target.tab };
 }
 
 export async function handleTab(
 	tabs: ManagedTabs,
-	args: string[],
-	request: Pick<Request, "tab" | "snapshotId" | "json"> = {},
-	space = tabs.selectSpace(undefined, tabTarget(args, request.tab)),
+	{ args: [name, argument], json }: Request,
+	{ space, tab }: CommandTarget,
 ): Promise<Response> {
-	const [subcommand, argument] = args;
-	const action =
-		subcommand && Object.hasOwn(tabActions, subcommand)
-			? tabActions[subcommand]
-			: undefined;
+	const action = tabAction(name);
 	if (!action) return { ok: false, error: tabUsage };
 	if (action.target) {
-		const target = resolveTabActionTarget(
-			tabs,
-			space,
-			argument,
-			request,
-			action.target,
-		);
-		if (!target.ok) return target;
-		return action.run(tabs, space, target.tab);
+		if (!tab) throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
+		return action.run(tabs, space, tab);
 	}
-	if (request.tab || request.snapshotId) {
-		const target = tabs.resolve(request, space);
-		if (!target.ok) return target;
-	}
-	return action.run(tabs, space, argument, request.json ?? false);
+	return action.run(tabs, space, argument, json ?? false);
 }
 
 type TabTarget = { ok: true; tab: TabState } | CommandFailure;
@@ -144,7 +160,7 @@ async function handleList(
 			index: index + 1,
 			tabId: tab.identity?.id,
 			active: tab === activeTab,
-			title: await tab.page.title(),
+			title: await tabTitle(tab),
 			url: tab.page.url(),
 		})),
 	);
@@ -156,6 +172,10 @@ async function handleList(
 		})
 		.join("\n");
 	return { ok: true, data };
+}
+
+function tabTitle(tab: TabState): string | Promise<string> {
+	return tab.dialogState.pending ? "(dialog open)" : tab.page.title();
 }
 
 async function handleNew(
@@ -197,9 +217,11 @@ async function handleSwitch(
 	_space: TabSpace,
 	tab: TabState,
 ): Promise<Response> {
-	const index = (await tabs.focus(tab)) + 1;
+	const index = tabs.activate(tab) + 1;
+	if (index === 0)
+		throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
 
-	const title = await tab.page.title();
+	const title = await tabTitle(tab);
 	const url = tab.page.url();
 
 	return {

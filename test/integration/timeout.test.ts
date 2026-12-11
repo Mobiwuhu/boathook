@@ -113,10 +113,14 @@ describe("integration: timeout", () => {
 		}
 	});
 
-	test("a plugin receives the original deadline after waiting for its tab", async () => {
+	test("does not dispatch a plugin command after its tab preparation times out", async () => {
 		const config = testPaths();
 		const page = mockPage();
-		const target = mockPage({ once: mock(() => {}), isClosed: () => false });
+		const target = mockPage({
+			once: mock(() => {}),
+			isClosed: () => false,
+			opener: async () => page,
+		});
 		const contextEvents = new EventEmitter();
 		const context = mockContext({ on: contextEvents.on.bind(contextEvents) });
 		const ready = Promise.withResolvers<void>();
@@ -174,16 +178,17 @@ describe("integration: timeout", () => {
 				ok: false,
 				code: "COMMAND_OUTCOME_UNKNOWN",
 			});
-			const readyAt = performance.now();
 			ready.resolve();
 			expect(
-				await sendCommand(config.socketPath, "tab", ["list"]),
+				await sendSocketRequest(config.socketPath, {
+					cmd: "title",
+					args: [],
+					tab: tabs[1]?.tabId,
+				}),
 			).toMatchObject({
 				ok: true,
 			});
-			if (probe.receivedDeadline === undefined)
-				throw new Error("Missing plugin deadline");
-			expect(probe.receivedDeadline).toBeLessThanOrEqual(readyAt);
+			expect(probe.receivedDeadline).toBeUndefined();
 		} finally {
 			ready.resolve();
 			await shutdown();

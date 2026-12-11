@@ -105,6 +105,7 @@ async function run(argv: string[]): Promise<void> {
 							`Global options before the command: ${globalFlags.join(" ")}`,
 							"Use --session NAME for a session or --template NAME for a template login draft.",
 							"Target a Space with --session NAME:SPACE or --session NAME --space SPACE.",
+							"A session name alone selects the default Space. Use --tab ID to select a particular tab.",
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(

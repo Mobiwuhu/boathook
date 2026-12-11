@@ -22,7 +22,7 @@ async function invokeSessionPlugin(
 	args: string[] = [],
 ) {
 	const command = host.command(name);
-	if (command?.scope !== "session")
+	if (command?.scope !== "session" || command.target !== undefined)
 		throw new Error(`Missing test command ${name}`);
 	return command.run({
 		sessionContext: context,
@@ -323,6 +323,18 @@ describe("validatePlugin", () => {
 			message: "requires session scope",
 		},
 		{
+			command: { scope: "page", target: "page", handler: async () => ({}) },
+			message: "only with a session handler",
+		},
+		{
+			command: {
+				scope: "session",
+				target: "page",
+				configure: async () => ({}),
+			},
+			message: "only with a session handler",
+		},
+		{
 			command: {
 				scope: "session",
 				handler: async () => ({}),
@@ -350,8 +362,11 @@ describe("validatePlugin", () => {
 
 describe("session plugin host", () => {
 	let root: string;
-	const page = {} as Page;
 	const context = {} as BrowserContext;
+	const page = {
+		context: () => context,
+		title: async () => "Selected",
+	} as Page;
 	const invocation = {
 		sessionContext: context,
 		page,
@@ -384,30 +399,43 @@ describe("session plugin host", () => {
 		return createSessionPlugins(config, {}, async () => {});
 	}
 
-	test("shares plugin state across lifecycle and command scopes, isolated by plugin and session", async () => {
+	test("binds page handlers and hooks to the selected tab and snapshots their input", async () => {
 		const definition = `
+			optionsSchema: z.object({ label: z.object({ text: z.string() }).default({ text: "saved" }) }),
 			hooks: {
 				async init({ sessionState, url }) { sessionState.url = url; },
 				async prepareContext({ sessionState, capabilities }) {
 					sessionState.rules = Boolean(capabilities.networkRules);
 				},
-				async preparePage({ sessionState }) { sessionState.ready = true; },
-				async beforeCommand({ sessionState }) { sessionState.before = true; },
-				async afterCommand({ sessionState }) { sessionState.after = true; },
+				async preparePage({ sessionState, page }) { sessionState.ready = Boolean(page.context()); },
+				async beforeCommand(context) {
+					calls.push(context);
+					context.options.label.text = "changed";
+					context.args.push("extra");
+				},
+				async afterCommand(context) { calls.push(context); },
 			},
 			commands: [
 				{ name: "record", scope: "page", summary: "Record command input",
-					async handler({ sessionState, args }) {
-						sessionState.input = args[0];
-						return { ok: true, data: "recorded" };
+					async handler(context) {
+						calls.push(context);
+						const { page, options, args } = context;
+						return { ok: true, data: [await page.title(), options.label.text, ...args].join(" " ) };
 					},
 				},
 				{ name: "read", scope: "session", summary: "Read state",
 					async handler({ sessionState }) { return { ok: true, format: "json", data: sessionState }; },
 				},
+				{ name: "selected", scope: "session", target: "page", summary: "Read privileged state",
+					async handler({ page, context, options }) {
+						return { ok: true, data: (page.context() === context ? await page.title() : "") + " " + options.label.text };
+					},
+				},
 			],`;
-		const first = writePlugin("first", definition);
-		const second = writePlugin("second", definition);
+		const exports = `import { z } from ${JSON.stringify(import.meta.resolve("incur"))};
+			export const calls = [];`;
+		const first = writePlugin("first", definition, exports);
+		const second = writePlugin("second", definition, exports);
 		const host = await createHost(first, second);
 		await host.initialize("https://example.com/");
 		const forPlugin = mock(() => ({ replace: async () => {} }));
@@ -417,24 +445,50 @@ describe("session plugin host", () => {
 		if (command?.scope !== "page") throw new Error("Missing page command");
 		const call = {
 			...invocation,
+			executionDeadline: performance.now() + 1_000,
+			signal: new AbortController().signal,
 			request: { cmd: "first:record", args: ["one"] },
 		};
 		await host.beforeCommand(call);
 		const response = await command.run(call);
 		await host.afterCommand(call, response);
-		expect(response).toEqual({ ok: true, data: "recorded" });
+		expect(response).toEqual({ ok: true, data: "Selected saved one" });
+		const { calls } = await import(first.entry);
+		expect(calls).toHaveLength(3);
+		const facade = calls[0].page;
+		expect(facade).not.toBe(page);
+		expect("context" in facade).toBe(false);
+		for (const invocation of calls) {
+			expect(invocation.page).toBe(facade);
+			expect(invocation.executionDeadline).toBe(call.executionDeadline);
+			expect(invocation.signal).toBe(call.signal);
+			for (const field of ["context", "config", "sessionState", "capabilities"])
+				expect(field in invocation).toBe(false);
+		}
+		const targeted = host.command("first:selected");
+		if (targeted?.target !== "page")
+			throw new Error("Missing session page command");
+		expect(await targeted.run(call)).toEqual({
+			ok: true,
+			data: "Selected saved",
+		});
+		expect(host.manifest("first")?.commands).toContainEqual(
+			expect.objectContaining({
+				path: ["selected"],
+				scope: "session",
+				target: "page",
+			}),
+		);
 		expect(forPlugin.mock.calls).toEqual([["first"], ["second"]]);
 		const state = {
 			url: "https://example.com/",
 			rules: true,
 			ready: true,
-			before: true,
-			after: true,
 		};
 		expect(
 			await invokeSessionPlugin(host, context, "first:read"),
 		).toMatchObject({
-			data: { ...state, input: "one" },
+			data: state,
 		});
 		const secondState = await invokeSessionPlugin(host, context, "second:read");
 		expect(secondState.ok && secondState.data).toEqual(state);

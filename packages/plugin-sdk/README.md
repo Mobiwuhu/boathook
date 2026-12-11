@@ -48,6 +48,8 @@ boathook --json --session page-info-demo plugin page-info capture
 
 - Default-export `definePlugin()` with a unique `name` and package `version`. The helper supplies the plugin API version.
 - Use `defineCommand()` to declare a command, its argument and option schemas, and its handler. boathook uses the same declarations for CLI help and validation.
+- A `scope: "page"` handler operates on a `PluginPage` bound to the selected tab. Page commands run in order on one tab and can run concurrently across tabs. The facade provides evaluation, screenshots, mouse and keyboard input. Page command hooks receive the same facade and each invocation receives its own snapshot of parsed plugin options. Use structured-cloneable values in those options and use the facade as a `WeakMap` key for per-tab plugin state.
+- A `scope: "session"` handler runs exclusively and can use the browser context, shared plugin state and session capabilities. Add `target: "page"` when the handler also needs the raw Playwright page for the selected tab. The caller can select that tab with `--space` or `--tab`.
 - Use `callerPath()` for file arguments and options that handlers should receive as absolute paths relative to the invoking CLI's working directory. Mark list items with `z.array(callerPath())`.
 - Call `attach()` after writing a file. Receipts include registered attachments when the handler returns or throws. Keep the file available for consumers of the receipt and report.
 - Update custom Flow reporters to read each step's `result.attachments` in place of `result.screenshotPath`.
@@ -55,7 +57,7 @@ boathook --json --session page-info-demo plugin page-info capture
 - Use the command context's `signal` to cancel work and finish cleanup when a command times out or the session shuts down.
 - Throw a `CommandError` to give callers a stable error code and a readable message.
 
-Include the plugin entry and `boathook.plugin.json` at the package root. Generate the manifest at build time with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can install with `boathook plugin install PACKAGE` and enable by ID in a session.
+Plugin API 4 introduces the `PluginPage` context. Rebuild plugin packages with an SDK that declares API 4. Include the plugin entry and `boathook.plugin.json` at the package root. Generate the manifest at build time with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can install with `boathook plugin install PACKAGE` and enable by ID in a session.
 
 ## License
 

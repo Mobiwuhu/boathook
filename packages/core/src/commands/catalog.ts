@@ -30,6 +30,7 @@ export const commandDescriptions = Object.entries(commands).map(
 		name,
 		description: command.description,
 		scope: command.scope,
+		target: command.target,
 		usage: commandUsage(name, command),
 		flags: Object.keys(command.options?.shape ?? {}),
 		subcommands: command.subcommands,

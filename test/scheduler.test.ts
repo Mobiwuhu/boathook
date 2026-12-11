@@ -1,5 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
-import { CommandScheduler } from "../packages/core/src/daemon/scheduler.ts";
+import {
+	CommandScheduler,
+	controlLane,
+} from "../packages/core/src/daemon/scheduler.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
 
 describe("command scheduler", () => {
@@ -168,6 +171,60 @@ describe("command scheduler", () => {
 			release.resolve();
 			await first;
 		}
+	});
+
+	test("removes a disconnected exclusive request and unblocks another tab", async () => {
+		const scheduler = new CommandScheduler(() => {});
+		const release = Promise.withResolvers<void>();
+		const first = scheduler.enqueue(() => release.promise, undefined, {});
+		const connection = new AbortController();
+		const exclusive = mock(async () => {});
+		const abandoned = scheduler.enqueue(
+			exclusive,
+			undefined,
+			undefined,
+			connection.signal,
+		);
+		const otherTab = mock(async () => {});
+		const other = scheduler.enqueue(otherTab, 1000, {});
+		try {
+			await Promise.resolve();
+			expect(otherTab).not.toHaveBeenCalled();
+			connection.abort();
+			expect(await abandoned).toBe(false);
+			expect(await other).toBe(true);
+			expect(exclusive).not.toHaveBeenCalled();
+		} finally {
+			release.resolve();
+			await first;
+		}
+	});
+
+	test("tracks control work that runs during an exclusive request", async () => {
+		const scheduler = new CommandScheduler(() => {});
+		const release = Promise.withResolvers<void>();
+		const exclusive = scheduler.enqueue(() => release.promise);
+		const control = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		const reply = scheduler.enqueue(
+			async () => {
+				started.resolve();
+				await control.promise;
+			},
+			undefined,
+			controlLane,
+		);
+		try {
+			await started.promise;
+			release.resolve();
+			await exclusive;
+			expect(await scheduler.waitForActiveRequests(20)).toBe(false);
+		} finally {
+			release.resolve();
+			control.resolve();
+			await reply;
+		}
+		expect(await scheduler.waitForActiveRequests(1000)).toBe(true);
 	});
 
 	test("cancels every active request and drops queued requests", async () => {

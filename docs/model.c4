@@ -100,10 +100,10 @@ model {
       execution = component 'Command runtime' {
         technology 'TypeScript'
         summary '
-          识别命令，按 Space 或会话排队和分派。
+          绑定标签页，按标签页或会话分派命令。
         '
         description '
-          入队时固定 Space 身份，Flow 步骤继承入口目标。每个 Space 按请求顺序执行到操作和清理结束。只访问各自标签页的命令可以并行。访问共享 BrowserContext 或插件配置的命令等候各组排空并独占运行。Scheduler 跟踪所有活动命令及其取消信号。
+          入队时绑定实际标签页，Flow 步骤继承入口目标。同页顺序执行到操作和清理结束，不同页的动作可以并行。访问共享 BrowserContext 或配置的命令在会话内独占。弹窗应答可以解除本页动作的等待。Scheduler 跟踪活动操作和取消信号。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/scheduler.ts 'Queue and deadlines'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
@@ -121,7 +121,7 @@ model {
           管理 Space、标签页和元素引用。
         '
         description '
-          在同一个 BrowserContext 中维护标签页分组、当前 Space 和每组的选中页。保留组 default 随会话创建。解析显式 Space 及标签页归属，省略目标时使用共享当前组。会话检查点保存分组、选中位置和可恢复的 URL。每页独立维护元素引用、console 和 network 缓冲区。
+          在同一个 BrowserContext 中维护标签页归属和每组的选中页。省略目标时使用保留组 default。浏览器展示可以在组之间切换。会话检查点保存分组、选中位置和可恢复的 URL。每页独立维护引用、弹窗、拦截和诊断缓冲区。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -208,7 +208,7 @@ model {
           加载启用的插件、hooks 和已保存配置。
         '
         description '
-          在一个会话对象中管理插件加载、命令查找、hooks、options 和 sessionState。Command runtime 提供已选定的 Page 或 BrowserContext。SDK 的 attach 将插件证据加入成功或失败的命令回执。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
+          在会话内管理插件加载、命令查找和共享配置。页面命令获得已绑定的页面能力，会话命令获得 BrowserContext。SDK 的 attach 将插件证据加入命令回执。配置先应用到浏览器，再保存到会话记录，写入失败时调用 undo hook 回滚。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
@@ -372,7 +372,7 @@ model {
     }
   }
 
-  boathook.daemon.execution -> boathook.daemon.tabs '固定 Space 并解析标签页和快照' {
+  boathook.daemon.execution -> boathook.daemon.tabs '绑定目标标签页并校验快照归属' {
     style {
       line solid
     }

@@ -7,9 +7,7 @@ import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
-import type { createDialogState } from "../dialog.ts";
 import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
-import type { createInterceptState } from "../intercept.ts";
 import type { createTraceState } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
@@ -22,8 +20,6 @@ export type SessionCommandServices = {
 	readStatus?: () => Promise<Response>;
 	managedTabs: ManagedTabs;
 	customReporters?: CustomReporterRegistry;
-	dialogState: ReturnType<typeof createDialogState>;
-	interceptState: ReturnType<typeof createInterceptState>;
 	videoState: ReturnType<typeof createVideoState>;
 	getTraceState: (
 		context: BrowserContext,
@@ -33,6 +29,7 @@ export type SessionCommandServices = {
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;
 	space: TabSpace;
+	targetTab?: TabState;
 	executionDeadline?: number;
 	signal?: AbortSignal;
 	flowRuntime: FlowRuntime;
@@ -41,11 +38,23 @@ export type SessionInvocation = SessionCommandServices & {
 		page: Page,
 	) => Promise<FlowRuntime>;
 };
-type PageInvocation = SessionInvocation & {
+type PageInvocation = Pick<
+	SessionInvocation,
+	"config" | "request" | "executionDeadline" | "signal"
+> & {
 	page: Page;
 	activeTabState: TabState;
 	identity: TabState["identity"];
 };
+type SessionPageInvocation = SessionInvocation & PageInvocation;
+type Schedule = "control" | "session";
+export type CommandTarget = { space: TabSpace; tab?: TabState };
+type SelectTarget = (
+	tabs: ManagedTabs,
+	request: Request,
+	space: string | undefined,
+	inherited?: TabSpace,
+) => CommandTarget;
 type CommandMetadata = {
 	description: string;
 	usage?: string;
@@ -55,7 +64,7 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
-	concurrent?: boolean;
+	schedule?: Schedule | ((request: Request) => Schedule | undefined);
 };
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
@@ -65,11 +74,18 @@ type Command<Context> = CommandMetadata & {
 };
 type PageCommand = Command<PageInvocation> & {
 	scope: "page";
+	target?: never;
 };
 type SessionCommand = Command<SessionInvocation> & {
 	scope: "session";
+	target?: never;
+	selectTarget?: SelectTarget;
 };
-export type BuiltinCommand = PageCommand | SessionCommand;
+type SessionPageCommand = Command<SessionPageInvocation> & {
+	scope: "session";
+	target: "page";
+};
+export type BuiltinCommand = PageCommand | SessionCommand | SessionPageCommand;
 
 type ArgvCommand<Context> = CommandMetadata & {
 	run: Run<Context>;
@@ -105,9 +121,16 @@ export function argvPageCommand(
 }
 
 export function argvSessionCommand(
-	definition: ArgvCommand<SessionInvocation>,
+	definition: ArgvCommand<SessionInvocation> & { selectTarget?: SelectTarget },
 ): SessionCommand {
-	return { ...argvCommand(definition), scope: "session" };
+	const { selectTarget, ...command } = definition;
+	return { ...argvCommand(command), scope: "session", selectTarget };
+}
+
+export function argvSessionPageCommand(
+	definition: ArgvCommand<SessionPageInvocation>,
+): SessionPageCommand {
+	return { ...argvCommand(definition), scope: "session", target: "page" };
 }
 
 type Schema = z.ZodObject | undefined;
@@ -118,7 +141,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
-	| "concurrent"
+	| "schedule"
 	| "subcommands"
 > & {
 	args?: Args;
@@ -217,8 +240,26 @@ export function parsedPageCommand<
 export function parsedSessionCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->(definition: ParsedCommand<SessionInvocation, Args, Options>): SessionCommand {
-	return { ...parsedCommand(definition), scope: "session" };
+>(
+	definition: ParsedCommand<SessionInvocation, Args, Options> & {
+		selectTarget?: SelectTarget;
+	},
+): SessionCommand {
+	const { selectTarget, ...command } = definition;
+	return {
+		...parsedCommand<SessionInvocation, Args, Options>(command),
+		scope: "session",
+		selectTarget,
+	};
+}
+
+export function parsedSessionPageCommand<
+	Args extends Schema = undefined,
+	Options extends Schema = undefined,
+>(
+	definition: ParsedCommand<SessionPageInvocation, Args, Options>,
+): SessionPageCommand {
+	return { ...parsedCommand(definition), scope: "session", target: "page" };
 }
 
 export function commandUsage(name: string, command: BuiltinCommand): string {
