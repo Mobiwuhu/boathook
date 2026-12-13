@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import type { ServerDeps } from "../../packages/core/src/daemon/execute.ts";
 import {
@@ -37,6 +36,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		on: mock(() => {}),
+		opener: mock(() => Promise.resolve(null)),
 		mainFrame: mock(() => ({})),
 		url: mock(() => "https://example.com"),
 		...overrides,
@@ -58,6 +58,7 @@ function mockDeps(
 	overrides: Partial<ServerDeps> = {},
 ): ServerDeps {
 	return {
+		sessionName: "qa",
 		page,
 		context: mockContext(),
 		config: null,
@@ -111,40 +112,53 @@ describe("integration: timeout", () => {
 		}
 	});
 
-	test("a plugin receives the original deadline after waiting for its tab", async () => {
+	test("does not dispatch a plugin command after its tab preparation times out", async () => {
 		const config = testPaths();
 		const page = mockPage();
-		const target = mockPage({ once: mock(() => {}), isClosed: () => false });
 		const contextEvents = new EventEmitter();
 		const context = mockContext({ on: contextEvents.on.bind(contextEvents) });
+		const target = mockPage({
+			once: mock(() => {}),
+			off: mock(() => {}),
+			isClosed: () => false,
+			context: () => context,
+			close: async () => {},
+			opener: async () => page,
+			url: () => "https://example.com/preparing",
+		});
 		const ready = Promise.withResolvers<void>();
 		const command = "probe:deadline";
 		const entry = join(config.dir, "probe.ts");
 		await Bun.write(
 			entry,
 			`
-			export const probe = { prepare: async (_page) => {}, receivedDeadline: undefined };
-			export default {
-				name: "probe", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
-				hooks: { async preparePage({ page }) { await probe.prepare(page); } },
-				commands: [{
-					name: "deadline", scope: "page", summary: "Read the deadline",
-					async handler({ executionDeadline }) {
-						probe.receivedDeadline = executionDeadline;
-						return { ok: true, data: "done" };
-					},
-				}],
-			};
+			import { definePlugin } from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
+			export const probe = { prepare: async (_page) => {}, runs: 0 };
+			export default definePlugin({
+				name: "probe", version: "1.0.0",
+				create({ command }) {
+					return {
+						preparePage({ rawPage }) { return probe.prepare(rawPage); },
+						commands: [command.page({
+							name: "deadline", summary: "Read the remaining budget",
+							run({ execution }) {
+								probe.runs++;
+								return execution.remainingMs();
+							},
+						})],
+					};
+				},
+			});
 		`,
 		);
 		const { probe } = await import(entry);
-		probe.prepare = (tab: typeof target) =>
-			tab === target ? ready.promise : Promise.resolve();
+		probe.prepare = (tab: { url(): string }) =>
+			tab.url().endsWith("/preparing") ? ready.promise : Promise.resolve();
 		const settings = await resolveConfig(
 			{ plugins: [{ id: "probe", entry }] },
 			config.dir,
 		);
-		const plugins = await createSessionPlugins(settings, {}, async () => {});
+		const plugins = await createSessionPlugins(settings, async () => {});
 		const { shutdown } = await startServer(
 			mockDeps(page, { context }),
 			config,
@@ -172,16 +186,17 @@ describe("integration: timeout", () => {
 				ok: false,
 				code: "COMMAND_OUTCOME_UNKNOWN",
 			});
-			const readyAt = performance.now();
 			ready.resolve();
 			expect(
-				await sendCommand(config.socketPath, "tab", ["list"]),
+				await sendSocketRequest(config.socketPath, {
+					cmd: "title",
+					args: [],
+					tab: tabs[1]?.tabId,
+				}),
 			).toMatchObject({
 				ok: true,
 			});
-			if (probe.receivedDeadline === undefined)
-				throw new Error("Missing plugin deadline");
-			expect(probe.receivedDeadline).toBeLessThanOrEqual(readyAt);
+			expect(probe.runs).toBe(0);
 		} finally {
 			ready.resolve();
 			await shutdown();
@@ -285,12 +300,16 @@ describe("integration: timeout", () => {
 			mockDeps(page, { config: { environments: {}, timeout: 1 } }),
 			config,
 			async () => {},
-			{ onExit: () => {} },
+			{ statePath: join(config.dir, "tabs.json") },
 		);
 
 		try {
 			const response = await sendCommand(config.socketPath, shutdownCommand);
-			expect(response).toEqual({ ok: true, data: "Daemon stopped." });
+			expect(response).toEqual({
+				ok: true,
+				format: "json",
+				data: { checkpoint: "saved" },
+			});
 		} finally {
 			// Wait for the shutdown request to finish cleaning up.
 			try {
@@ -326,7 +345,8 @@ describe("integration: timeout", () => {
 			rmSync(statePath, { recursive: true });
 			expect(await sendCommand(config.socketPath, shutdownCommand)).toEqual({
 				ok: true,
-				data: "Daemon stopped.",
+				format: "json",
+				data: { checkpoint: "saved" },
 			});
 			expect(await Bun.file(statePath).json()).toMatchObject({
 				tabs: [{ url: "https://example.com" }],

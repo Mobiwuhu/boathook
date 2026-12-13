@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { assertUpgradeCompatibility } from "../packages/core/src/session/upgrade-compatibility.ts";
 
 type RunningSession = { name: string; state: "running"; pid: number };
 type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
@@ -115,21 +116,29 @@ async function stopForUpgrade() {
 				session.state === "unknown"
 			)
 				throw new Error("无法确认当前会话状态。");
+			let receipt: unknown;
 			if (session.state === "running") {
 				if (session.pid !== pid)
 					throw new Error(`会话 ${name} 已重开，请重新确认升级。`);
-				await previousCommand("stop", name);
+				receipt = await previousCommand("stop", name);
 			}
 			stopped.push(name);
+			if (
+				receipt &&
+				typeof receipt === "object" &&
+				"checkpoint" in receipt &&
+				receipt.checkpoint === "retained"
+			)
+				throw new Error("会话已退出并保留了上次保存的标签页，请确认后重试。");
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			const pending = current
 				.filter(({ name }) => !stopped.includes(name))
 				.map(({ name }) => name);
 			throw new Error(
-				"无法停止会话 " +
+				"会话 " +
 					name +
-					"，已保留旧版。" +
+					" 未完成正常关停，已保留旧版。" +
 					message +
 					"\n已停止：" +
 					(stopped.join("、") || "无") +
@@ -141,7 +150,8 @@ async function stopForUpgrade() {
 }
 
 try {
-	await stopForUpgrade();
+	await assertUpgradeCompatibility();
+	if (mode !== "--inspect") await stopForUpgrade();
 } catch (error) {
 	console.error(error instanceof Error ? error.message : String(error));
 	process.exitCode = 1;

@@ -71,8 +71,9 @@ esac
 cd -- "$package_dir"
 [[ -f manifest.json && -x bin/boathook ]] || fail '请先解压完整的 boathook 发行包。'
 run_bun() { BUN_BE_BUN=1 ./bin/boathook "$@"; }
-verify_release_chrome() {
+verify_release_runtime() {
   [[ -x "$1/chrome/chrome" ]] || fail "发行版 Chrome 不可执行，请检查 $1/chrome/chrome。"
+  [[ -x "$1/browsers/$ffmpeg_dir/$ffmpeg_exe" ]] || fail "发行版 FFmpeg 不可执行，请检查 $1/browsers/$ffmpeg_dir/$ffmpeg_exe。"
   env -u BOATHOOK_CHROME_EXECUTABLE -u BUN_BE_BUN "$1/bin/boathook" --json doctor
 }
 tools=(curl unzip "${checksum_command[0]}" "${lock_command[0]}")
@@ -93,23 +94,35 @@ manifest_text=$(run_bun -e '
   console.log(m.chrome.directory);
   console.log(m.bun);
   console.log(m.plugins.map(({ id }) => id).join(", ") || "无");
+  console.log(m.ffmpeg.url);
+  console.log(m.ffmpeg.sha256);
+  console.log(m.ffmpeg.directory);
+  console.log(m.ffmpeg.executable);
 ') || fail '无法读取发行清单，请检查平台和架构。'
 manifest=()
 while IFS= read -r line; do manifest+=("$line"); done <<< "$manifest_text"
-[[ ${#manifest[@]} -eq 8 && ${manifest[0]} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
-  ${manifest[4]} =~ ^[0-9a-f]{64}$ && ${manifest[5]} =~ ^chrome-(linux64|mac-arm64|mac-x64)$ ]] ||
+[[ ${#manifest[@]} -eq 12 && ${manifest[0]} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+  ${manifest[4]} =~ ^[0-9a-f]{64}$ && ${manifest[5]} =~ ^chrome-(linux64|mac-arm64|mac-x64)$ &&
+  ${manifest[9]} =~ ^[0-9a-f]{64}$ && ${manifest[10]} =~ ^ffmpeg-[0-9]+$ &&
+  ${manifest[11]} =~ ^ffmpeg-(linux|mac)$ ]] ||
   fail '发行清单无效，请重新获取发行包。'
 [[ ${manifest[1]} == "$platform" ]] || fail '发行包与此机器的平台或架构不匹配。'
 
 version=${manifest[0]}
+ffmpeg_dir=${manifest[10]}
+ffmpeg_exe=${manifest[11]}
 resolve_install_paths
 release="$store/releases/$version"
 printf 'boathook %s → %s\n' "$version" "$release"
 printf '命令入口 %s\n' "$entry"
 printf '内置 Bun %s\n' "${manifest[6]}"
 printf 'Chrome for Testing %s\n%s\nSHA-256 %s\n' "${manifest[2]}" "${manifest[3]}" "${manifest[4]}"
+printf 'FFmpeg %s\n%s\nSHA-256 %s\n' "${ffmpeg_dir#ffmpeg-}" "${manifest[8]}" "${manifest[9]}"
 printf '可按 ID 启用的插件 %s\n' "${manifest[7]}"
-[[ ${1-} != --dry-run ]] || exit 0
+if [[ ${1-} == --dry-run ]]; then
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "" --inspect
+  exit 0
+fi
 
 mkdir -p -- "$store/releases"
 exec 9>"$store/releases/.install.lock"
@@ -118,7 +131,7 @@ check_command_entry
 if [[ -d $release ]]; then
   cmp -s core-checksums.txt "$release/core-checksums.txt" || fail "已有不同内容的同版本核心 $release，请使用独立安装目录。"
   (cd -- "$release" && "${checksum_command[@]}" --check --quiet core-checksums.txt) || fail '已有发行版本校验失败，请检查对应的安装目录。'
-  verify_release_chrome "$release"
+  verify_release_runtime "$release"
 else
   stage=$(mktemp -d "$store/releases/.install-$version.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
@@ -132,6 +145,12 @@ else
   unzip -q "$archive" -d "$stage"
   mv -- "$stage/${manifest[5]}" "$stage/chrome"
   if [[ $archive == "$stage/chrome.zip" ]]; then rm -- "$archive"; fi
+  curl -fsSL --retry 2 --max-time 45 --output "$stage/ffmpeg.zip" "${manifest[8]}" || fail 'FFmpeg 下载失败，请检查网络后重试。'
+  read -r actual _ < <("${checksum_command[@]}" -- "$stage/ffmpeg.zip")
+  [[ $actual == "${manifest[9]}" ]] || fail 'FFmpeg ZIP 校验失败，请重新下载。'
+  mkdir -p -- "$stage/browsers/$ffmpeg_dir"
+  unzip -q "$stage/ffmpeg.zip" -d "$stage/browsers/$ffmpeg_dir"
+  rm -- "$stage/ffmpeg.zip"
   if [[ $platform == linux-x64 ]]; then
     ldd "$stage/chrome/chrome" > "$stage/libs.txt" || fail '无法读取 Chrome 的系统依赖，请检查 Linux 运行环境。'
     if grep -F 'not found' "$stage/libs.txt" >&2; then fail 'Chrome 缺少上述系统库，请安装后重新运行。'; fi
@@ -146,7 +165,7 @@ MAC_CHROME_LAUNCHER
     chmod 755 "$stage/chrome/chrome"
   fi
   cp -R -- bin licenses scripts install.sh core-checksums.txt manifest.json "$stage/"
-  verify_release_chrome "$stage"
+  verify_release_runtime "$stage"
   run_bun -e 'import { renameSync } from "node:fs"; renameSync(process.argv[1], process.argv[2]);' "$stage" "$release"
   trap - EXIT
 fi
@@ -160,8 +179,11 @@ if [[ -L $entry ]]; then
       previous="$release/bin/boathook"
       upgrade_mode=--check-stopped
     fi
-    BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.ts "$previous" "$upgrade_mode"
+    BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" "$upgrade_mode"
   fi
+fi
+if [[ -z $previous ]]; then
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "" --inspect
 fi
 BOATHOOK_STATE_DIR="$store" run_bun -e '
   const { plugins } = await Bun.file("manifest.json").json();
@@ -183,7 +205,7 @@ BOATHOOK_STATE_DIR="$store" run_bun -e '
   }
 ' "$release/bin/boathook"
 if [[ -n $previous ]]; then
-  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.ts "$previous" --check-stopped
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" --check-stopped
 fi
 link_command_entry "$release/bin/boathook"
 printf '安装完成。运行 %s --version 检查命令入口。\n' "$entry"

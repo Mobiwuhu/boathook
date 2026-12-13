@@ -1,15 +1,14 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, Page } from "playwright";
 import { handleTestMatrix } from "../packages/core/src/commands/test-matrix.ts";
 import {
 	type CommandConfig,
 	TRUST_PROJECT_CONFIG_ENV,
 } from "../packages/core/src/config/schema.ts";
-import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
 import { CustomReporterRegistry } from "../packages/core/src/flows/custom-reporter.ts";
+import type { FlowRuntime } from "../packages/core/src/flows/runner.ts";
 
 const TEST_USER_ENV = "BOATHOOK_TEST_MATRIX_USER";
 const TEST_PASS_ENV = "BOATHOOK_TEST_MATRIX_PASS";
@@ -31,65 +30,20 @@ const BASE_CONFIG: CommandConfig = {
 	},
 };
 
-function createMockRolePage() {
-	return {
-		goto: mock(async () => null),
-		getByRole: mock(() => ({
-			fill: mock(async () => {}),
-			click: mock(async () => {}),
-			first: () => ({
-				isVisible: mock(async () => true),
-				innerText: mock(async () => ""),
-			}),
-			count: mock(async () => 1),
-		})),
-		getByLabel: mock(() => ({ or: (locator: unknown) => locator })),
-		waitForURL: mock(async () => null),
-		url: mock(() => "https://example.com/dashboard"),
-		on: mock(() => {}),
-		once: mock(() => {}),
-		isClosed: () => false,
-		title: mock(async () => "Dashboard"),
-		evaluate: mock(async () => null),
-		innerText: mock(async () => ""),
-		locator: mock(() => ({
-			first: () => ({
-				isVisible: mock(async () => true),
-				innerText: mock(async () => ""),
-			}),
-			count: mock(async () => 1),
-			innerText: mock(async () => ""),
-		})),
-	} as any;
-}
-
-function createDefaultContext() {
-	const browser = {
-		newContext: mock(async () => {
-			const page = createMockRolePage();
-			return {
-				newPage: mock(async () => page),
-				pages: () => [page],
-				on: mock(() => {}),
-				close: mock(async () => {}),
-			};
-		}),
-	};
-
-	return {
-		browser: () => browser,
-	} as any;
-}
-
 let projectDir: string;
-async function createRuntime(context: BrowserContext, page: Page) {
-	const commands = createSessionCommands(
-		{ context, page, config: BASE_CONFIG },
-		undefined,
-		() => {},
-	);
-	await commands.restore();
-	return commands.flowRuntime({ cmd: "test-matrix", args: [] });
+
+function runRole<T>(
+	_environment: string,
+	run: (runtime: FlowRuntime) => Promise<T>,
+) {
+	return run({
+		async execute() {
+			return { ok: true, data: "Dashboard" };
+		},
+		async usePage() {
+			throw new Error("Reporter fixture does not use browser conditions.");
+		},
+	});
 }
 
 describe("handleTestMatrix reporter support", () => {
@@ -115,8 +69,7 @@ describe("handleTestMatrix reporter support", () => {
 
 			["--roles", "admin,viewer", "--flow", "smoke", "--reporter", "csv"],
 
-			createDefaultContext(),
-			{ createRuntime },
+			{ runRole },
 		);
 
 		expect(result.ok).toBe(false);
@@ -140,8 +93,7 @@ describe("handleTestMatrix reporter support", () => {
 
 				["--roles", "admin,viewer", "--flow", "smoke", "--reporter", "tap"],
 
-				createDefaultContext(),
-				{ createRuntime },
+				{ runRole },
 			);
 
 			expect(result.ok).toBe(true);
@@ -189,8 +141,7 @@ describe("handleTestMatrix reporter support", () => {
 					"browser=chrome",
 				],
 
-				createDefaultContext(),
-				{ createRuntime },
+				{ runRole },
 			);
 
 			expect(result.ok).toBe(true);
@@ -242,8 +193,7 @@ describe("handleTestMatrix reporter support", () => {
 					"teamcity",
 				],
 
-				createDefaultContext(),
-				{ createRuntime, customReporters: reporters },
+				{ runRole, customReporters: reporters },
 			);
 
 			expect(result).toEqual({

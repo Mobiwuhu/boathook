@@ -1,10 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { Parser } from "incur";
+import type { Page } from "playwright";
 import type { ConsoleEntry } from "../packages/core/src/browser/cdp-console.ts";
-import type { NetworkEntry } from "../packages/core/src/browser/tabs.ts";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
-import type { HealthcheckDeps } from "../packages/core/src/commands/healthcheck.ts";
 import {
 	handleHealthcheck,
 	healthcheckOptions,
@@ -84,7 +83,7 @@ describe("healthcheck command arguments", () => {
 
 describe("handleHealthcheck — validation", () => {
 	test("returns error when no config", async () => {
-		const result = await handleHealthcheck(null, null as any, {}, null as any);
+		const result = await handleHealthcheck(null, {}, { page: mockPage() });
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("session configuration");
@@ -97,9 +96,8 @@ describe("handleHealthcheck — validation", () => {
 		};
 		const result = await handleHealthcheck(
 			configNoHc,
-			null as any,
 			{},
-			null as any,
+			{ page: mockPage() },
 		);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -132,9 +130,8 @@ test("a repeated webhook sends the report to the first destination", async () =>
 		);
 		const result = await handleHealthcheck(
 			singlePageConfig({ screenshot: false }),
-			mockPage(),
 			options,
-			makeDeps(),
+			{ page: mockPage(), ...makeDeps() },
 		);
 		expect(result.ok).toBe(true);
 		expect(await sent.promise).toBe("/first");
@@ -143,11 +140,8 @@ test("a repeated webhook sends the report to the first destination", async () =>
 	}
 });
 
-function makeDeps(): HealthcheckDeps {
-	return {
-		consoleBuffer: new RingBuffer<ConsoleEntry>(),
-		networkBuffer: new RingBuffer<NetworkEntry>(),
-	};
+function makeDeps() {
+	return { consoleBuffer: new RingBuffer<ConsoleEntry>() };
 }
 
 function makeConsoleEntry(overrides: Partial<ConsoleEntry> = {}): ConsoleEntry {
@@ -245,25 +239,23 @@ describe("handleHealthcheck — successful navigation", () => {
 			["--parallel", "--concurrency", "2", "--no-screenshots"],
 			{ options: healthcheckOptions },
 		).options;
-		const context = {
-			async newPage() {
+		const result = await handleHealthcheck(BASE_CONFIG, options, {
+			async withScratchPage<T>(run: (page: Page) => Promise<T>): Promise<T> {
 				active++;
 				peak = Math.max(peak, active);
-				return {
-					goto: async (url: string) => checked.push(url),
-					close: async () => {
-						active--;
-					},
-				};
+				try {
+					return await run(
+						mockPage({
+							gotoFn: async (url) => {
+								checked.push(url);
+							},
+						}),
+					);
+				} finally {
+					active--;
+				}
 			},
-		};
-		const result = await handleHealthcheck(
-			BASE_CONFIG,
-			mockPage(),
-			options,
-			null,
-			context as unknown as import("playwright").BrowserContext,
-		);
+		});
 		expect(result.ok).toBe(true);
 		expect(checked).toEqual(
 			BASE_CONFIG.healthcheck?.pages.map(({ url }) => url),
@@ -277,7 +269,7 @@ describe("handleHealthcheck — successful navigation", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		expect(page.goto).toHaveBeenCalledTimes(1);
@@ -292,7 +284,7 @@ describe("handleHealthcheck — successful navigation", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -315,7 +307,7 @@ describe("handleHealthcheck — navigation failure", () => {
 		});
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -332,7 +324,7 @@ describe("handleHealthcheck — navigation failure", () => {
 		});
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -349,10 +341,9 @@ describe("handleHealthcheck — screenshots", () => {
 
 		const result = await handleHealthcheck(
 			config,
-			page,
 			Parser.parse(["--no-screenshots"], { options: healthcheckOptions })
 				.options,
-			deps,
+			{ page, ...deps },
 		);
 
 		expect(result.ok).toBe(true);
@@ -364,7 +355,7 @@ describe("handleHealthcheck — screenshots", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		expect(page.screenshot).not.toHaveBeenCalled();
@@ -375,7 +366,7 @@ describe("handleHealthcheck — screenshots", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		expect(page.screenshot).toHaveBeenCalledTimes(1);
@@ -398,7 +389,7 @@ describe("handleHealthcheck — screenshots", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		expect(page.screenshot).toHaveBeenCalledTimes(1);
@@ -418,7 +409,7 @@ describe("handleHealthcheck — console errors", () => {
 			deps.consoleBuffer.push(makeConsoleEntry());
 		});
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		// Page should PASS — console errors are warnings by default
 		expect(result.ok).toBe(true);
@@ -440,7 +431,7 @@ describe("handleHealthcheck — console errors", () => {
 			deps.consoleBuffer.push(makeConsoleEntry());
 		});
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		// Page should FAIL — console checking was explicitly opted into
 		expect(result.ok).toBe(false);
@@ -463,7 +454,7 @@ describe("handleHealthcheck — console errors", () => {
 			);
 		});
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		// Page should FAIL — console checking was explicitly opted into
 		expect(result.ok).toBe(false);
@@ -478,7 +469,7 @@ describe("handleHealthcheck — console errors", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 	});
@@ -493,7 +484,7 @@ describe("handleHealthcheck — console errors", () => {
 
 		// The drain before navigation should clear this, and no new errors appear
 		// after navigation, so the page should pass.
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 	});
@@ -503,7 +494,7 @@ describe("handleHealthcheck — console errors", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -516,7 +507,7 @@ describe("handleHealthcheck — console errors", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -533,7 +524,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage({ bodyText: "Welcome to the dashboard" });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -548,7 +539,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage({ bodyText: "Welcome to the dashboard" });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -564,7 +555,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage({ currentUrl: "https://example.com/dashboard" });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 	});
@@ -576,7 +567,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage({ currentUrl: "https://example.com/dashboard" });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -591,7 +582,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage({ visibleSelectors: new Set(["#main-content"]) });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -606,7 +597,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage({ visibleSelectors: new Set() });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -629,7 +620,7 @@ describe("handleHealthcheck — assertions", () => {
 		});
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		// textContains passes, urlContains fails, visible passes => overall fail
 		expect(result.ok).toBe(false);
@@ -644,7 +635,7 @@ describe("handleHealthcheck — assertions", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -672,7 +663,6 @@ describe("handleHealthcheck — variable interpolation", () => {
 
 		const result = await handleHealthcheck(
 			config,
-			page,
 			Parser.parse(
 				[
 					"--var",
@@ -682,7 +672,7 @@ describe("handleHealthcheck — variable interpolation", () => {
 				],
 				{ options: healthcheckOptions },
 			).options,
-			deps,
+			{ page, ...deps },
 		);
 
 		expect(result.ok).toBe(true);
@@ -708,7 +698,7 @@ describe("handleHealthcheck — variable interpolation", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const _result = await handleHealthcheck(config, page, {}, deps);
+		const _result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		// Unresolved template is passed through as-is
 		expect(page.goto).toHaveBeenCalledTimes(1);
@@ -723,7 +713,6 @@ describe("handleHealthcheck — report formatting", () => {
 
 		const result = await handleHealthcheck(
 			config,
-			page,
 			Parser.parse(
 				[
 					"--reporter",
@@ -735,7 +724,7 @@ describe("handleHealthcheck — report formatting", () => {
 				],
 				{ options: healthcheckOptions },
 			).options,
-			deps,
+			{ page, ...deps },
 		);
 
 		expect(result.ok).toBe(true);
@@ -754,7 +743,7 @@ describe("handleHealthcheck — report formatting", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -770,7 +759,7 @@ describe("handleHealthcheck — report formatting", () => {
 		const page = mockPage({ bodyText: "Hello" });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -794,7 +783,7 @@ describe("handleHealthcheck — report formatting", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -817,7 +806,7 @@ describe("handleHealthcheck — report formatting", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -843,7 +832,7 @@ describe("handleHealthcheck — report formatting", () => {
 		const page = mockPage({ bodyText: "Hello world" });
 		const deps = makeDeps();
 
-		const result = await handleHealthcheck(config, page, {}, deps);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -857,7 +846,7 @@ describe("handleHealthcheck — null deps", () => {
 		const config = singlePageConfig();
 		const page = mockPage();
 
-		const result = await handleHealthcheck(config, page, {}, null);
+		const result = await handleHealthcheck(config, {}, { page });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {

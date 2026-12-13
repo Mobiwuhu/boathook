@@ -14,7 +14,10 @@ import {
 } from "../config/session.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
-import { compiledExecutable } from "../runtime/executables.ts";
+import {
+	compiledExecutable,
+	releaseDirectory,
+} from "../runtime/executables.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
@@ -46,7 +49,7 @@ import {
 	type SessionRecord,
 	writeRecord,
 } from "./store.ts";
-import { readTabSnapshot } from "./tab-state.ts";
+import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 
 const daemonPrepareTimeoutMs = 30_000;
@@ -98,13 +101,13 @@ async function inspect(
 		throw error;
 	});
 	const { config, ...session } = record;
-	const snapshot = readTabSnapshot(paths.statePath);
 	return {
 		...session,
-		activeUrl: snapshot?.tabs[snapshot.activeTabIndex]?.url,
+		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
 		state: active === undefined ? "unknown" : active ? "running" : "stopped",
 		pid: active?.pid,
+		...(active?.restartRequired && { restartRequired: true }),
 		...(includeActiveCommand &&
 			active?.activeCommand && { activeCommand: active.activeCommand }),
 	} as const;
@@ -150,6 +153,14 @@ async function launch(
 ): Promise<void> {
 	const id = randomUUID();
 	const args = compiledExecutable ? [] : [Bun.main];
+	const release = releaseDirectory();
+	const browsersPath = release && join(release, "browsers");
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		BOATHOOK_ARTIFACT_DIR: paths.artifactsPath,
+	};
+	if (browsersPath && existsSync(browsersPath))
+		env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
 	const log = openSync(paths.logPath, "a", 0o600);
 	const prepared = Promise.withResolvers<StartupResult>();
 	const ready = Promise.withResolvers<StartupResult>();
@@ -167,7 +178,7 @@ async function launch(
 				stdin: new TextEncoder().encode(JSON.stringify({ id, record })),
 				stdout: log,
 				stderr: log,
-				env: { ...process.env, BOATHOOK_ARTIFACT_DIR: paths.artifactsPath },
+				env,
 				ipc(message: StartupResult) {
 					if (!message.ok || message.phase === "prepared")
 						prepared.resolve(message);
@@ -444,18 +455,25 @@ export function setSessionPluginEnabled(
 }
 
 export async function stopSession(name: string) {
-	return withStoppedSession(name, inspect);
+	return withStoppedSession(name, async (paths, record, receipt) => ({
+		...(await inspect(paths, record)),
+		...receipt,
+	}));
 }
 
 export async function withStoppedSession<T>(
 	name: string,
-	action: (paths: SessionPaths, record: SessionRecord) => Promise<T>,
+	action: (
+		paths: SessionPaths,
+		record: SessionRecord,
+		receipt: Awaited<ReturnType<typeof stopRunning>>,
+	) => Promise<T>,
 ): Promise<T> {
 	const paths = sessionPaths(name);
 	await requireSession(paths, name);
 	return withSessionLock(paths, async () => {
-		await stopRunning(paths);
-		return action(paths, await requireSession(paths, name));
+		const receipt = await stopRunning(paths);
+		return action(paths, await requireSession(paths, name), receipt);
 	});
 }
 

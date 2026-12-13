@@ -2,12 +2,20 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { handleRecord } from "../packages/core/src/commands/record/handler.ts";
+import type { Page } from "playwright";
+import { createRecordHandler } from "../packages/core/src/commands/record/handler.ts";
 import {
 	buildTarget,
 	convertToFlowSteps,
+	createRecorder,
 	deduplicateSteps,
 	getInjectedScript,
+	replaceBaseUrl,
+} from "../packages/core/src/commands/record/recorder.ts";
+
+const recorder = createRecorder();
+const record = createRecordHandler(recorder);
+const {
 	getRecorderNonce,
 	getStepCount,
 	isPaused,
@@ -15,11 +23,14 @@ import {
 	parseRecordedEventPayload,
 	pauseSession,
 	pushEvent,
-	replaceBaseUrl,
 	resumeSession,
 	startSession,
 	stopSession,
-} from "../packages/core/src/commands/record/recorder.ts";
+} = recorder;
+
+function handleRecord(page: Page, args: string[]) {
+	return record(args, (run) => run(page, async (observe) => observe()));
+}
 
 // --- recorder.ts unit tests ---
 
@@ -430,10 +441,22 @@ describe("handleRecord", () => {
 		return {
 			exposeFunction: mock(async (name: string, fn: AnyFn) => {
 				exposedFunctions[name] = fn;
+				return {
+					dispose: async () => {
+						delete exposedFunctions[name];
+					},
+				};
 			}),
 			addInitScript: mock(async (script: string) => {
 				initScripts.push(script);
+				return {
+					dispose: async () => {
+						initScripts.splice(initScripts.indexOf(script), 1);
+					},
+				};
 			}),
+			isClosed: () => false,
+			frames: () => [],
 			evaluate: mock(async (script: string) => {
 				evaluatedScripts.push(script as string);
 			}),
@@ -443,6 +466,10 @@ describe("handleRecord", () => {
 			on: mock((event: string, fn: AnyFn) => {
 				if (!listeners[event]) listeners[event] = [];
 				listeners[event].push(fn);
+			}),
+			off: mock((event: string, fn: AnyFn) => {
+				listeners[event] =
+					listeners[event]?.filter((listener) => listener !== fn) ?? [];
 			}),
 			_exposed: exposedFunctions,
 			_initScripts: initScripts,

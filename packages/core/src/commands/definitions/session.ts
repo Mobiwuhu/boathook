@@ -1,25 +1,33 @@
 import { z } from "incur";
 import { handleAuthState } from "../auth-state.ts";
 import { handleCookies } from "../cookies.ts";
-import { handleDialog } from "../dialog.ts";
+import { configureDialogs } from "../dialog.ts";
 import { handleFrame } from "../frame.ts";
 import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
-import { handleTab, tabSubcommands, tabUsage } from "../tab.ts";
+import {
+	handleTab,
+	tabArgs,
+	tabOptions,
+	tabSubcommands,
+	tabUsage,
+} from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
 import {
+	argvContextCommand,
 	argvPageCommand,
-	argvSessionCommand,
+	argvSessionPageCommand,
 	callerPath,
-	parsedSessionCommand,
+	optionFlags,
+	parsedQueryCommand,
 	positionals,
 } from "./definition.ts";
 
 export const sessionCommands = {
-	"auth-state": argvPageCommand({
+	"auth-state": argvSessionPageCommand({
 		description: "Save or load auth state",
 		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
 boathook --session NAME auth-state load <path>   Load cookies and localStorage from file`,
@@ -41,25 +49,24 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 
 		run: ({ page, request, config }) => handleLogin(config, page, request.args),
 	}),
-	tab: argvSessionCommand({
+	tab: argvContextCommand({
 		description: "Manage browser tabs",
 		usage: tabUsage,
-		args: z.object({
-			action: z.enum(tabSubcommands),
-			target: z.string().optional(),
-		}),
+		args: tabArgs,
+		options: optionFlags(tabOptions),
 		subcommands: tabSubcommands,
-		run: ({ request, managedTabs }) =>
-			handleTab(managedTabs, request.args, request),
+		run: ({ request, tabs, tabPage, signal, executionDeadline }) =>
+			handleTab(tabs, tabPage, request, signal, executionDeadline),
 	}),
-	wipe: argvPageCommand({
+	wipe: argvContextCommand({
 		description: "Clear all session data",
 		usage:
-			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, tabs, and buffers without stopping the daemon.",
-		run: ({ sessionContext, managedTabs }) =>
-			handleWipe(sessionContext, managedTabs),
+			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra tabs, and buffers without stopping the daemon.",
+		run: ({ sessionContext, tabs, tabPage, signal }) =>
+			handleWipe(sessionContext, tabs, tabPage, signal),
 	}),
 	dialog: argvPageCommand({
+		keepsSnapshot: true,
 		description: "Handle browser dialogs (alert, confirm, prompt)",
 		usage: `boathook --session NAME dialog accept [text]      Accept pending dialog (optional input text)
 boathook --session NAME dialog dismiss            Dismiss pending dialog
@@ -77,7 +84,8 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 			"auto-dismiss",
 			"auto-off",
 		],
-		run: ({ request, dialogState }) => handleDialog(dialogState, request.args),
+		run: ({ request, activeTabState }) =>
+			configureDialogs(activeTabState.dialogs, request.args),
 	}),
 	frame: argvPageCommand({
 		description: "Navigate and inspect iframes",
@@ -114,10 +122,15 @@ Examples:
 		}),
 
 		subcommands: ["add", "remove", "list", "clear"],
-		run: ({ page, request, interceptState }) =>
-			handleIntercept(page, request.args, interceptState),
+		run: ({ page, request, activeTabState, withPageLifetime }) =>
+			withPageLifetime(() =>
+				handleIntercept(
+					{ page, interceptState: activeTabState.interceptState },
+					request.args,
+				),
+			),
 	}),
-	cookies: argvPageCommand({
+	cookies: argvContextCommand({
 		description: "Inspect browser cookies",
 		usage: `boathook [--json] --session NAME cookies [--domain <domain>]
 
@@ -199,10 +212,9 @@ Examples:
 		subcommands: ["on", "off"],
 		run: ({ page, request }) => handleOffline(page, request.args),
 	}),
-	status: parsedSessionCommand({
+	status: parsedQueryCommand({
 		description: "Inspect a running session",
 		usage: "boathook status NAME",
-		timeoutExempt: true,
 		run: async ({ readStatus }) =>
 			readStatus
 				? readStatus()

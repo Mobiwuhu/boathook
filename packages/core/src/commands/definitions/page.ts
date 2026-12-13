@@ -29,6 +29,7 @@ import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
 	argvPageCommand,
+	argvSessionPageCommand,
 	callerPath,
 	optionFlags,
 	parsedPageCommand,
@@ -43,6 +44,8 @@ const locatorFlags = {
 
 export const pageCommands = {
 	goto: parsedPageCommand({
+		exclusive: ({ options }) =>
+			Boolean(options.viewport || options.device || options.preset),
 		description: "Navigate to URL, return page title",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
@@ -85,14 +88,7 @@ export const pageCommands = {
 		}),
 		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
-		run: async ({
-			page,
-			request,
-			identity,
-			activeTabState,
-			managedTabs,
-			input: { options },
-		}) => {
+		run: async ({ page, request, identity, input: { options } }) => {
 			const snapshot = identity && {
 				tabId: identity.id,
 				snapshotId: `s-${crypto.randomUUID()}`,
@@ -106,14 +102,12 @@ export const pageCommands = {
 				json: request.json,
 				identity: snapshot,
 			});
-			managedTabs.setSnapshotId(
-				activeTabState,
-				response.ok ? snapshot?.snapshotId : undefined,
-			);
+			if (identity)
+				identity.snapshotId = response.ok ? snapshot?.snapshotId : undefined;
 			return response;
 		},
 	}),
-	run: argvPageCommand({
+	run: argvSessionPageCommand({
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
@@ -210,7 +204,9 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
 	}),
-	viewport: argvPageCommand({
+	viewport: parsedPageCommand({
+		exclusive: ({ args, options }) =>
+			Boolean(args.size || options.device || options.preset),
 		description: "Get or set browser viewport size",
 		usage: `boathook --session NAME viewport                  Show current viewport size
 boathook --session NAME viewport <width> <height>  Set viewport (e.g. 320 568)
@@ -219,13 +215,14 @@ boathook --session NAME viewport <WxH>            Set viewport (e.g. 320x568)
 Flags:
   --device <name>    Use a Playwright device (e.g. "iPhone SE", "iPad (gen 7)")
   --preset <name>    Use a preset: mobile (375x667), tablet (768x1024), desktop (1440x900)`,
-		args: positionals("size?"),
+		args: positionals("size?", "height?"),
 		options: z.object({
-			"--device": z.string().optional(),
-			"--preset": z.string().optional(),
+			device: z.string().optional(),
+			preset: z.string().optional(),
 		}),
 
-		run: ({ page, request }) => handleViewport(page, request.args),
+		run: ({ page, input }) =>
+			handleViewport(page, { ...input.args, ...input.options }),
 	}),
 	eval: argvPageCommand({
 		description: "Run JavaScript in the page context",
@@ -244,7 +241,7 @@ Examples:
 		freeform: true,
 		run: ({ page, request }) => handleEval(page, request.args),
 	}),
-	"page-eval": argvPageCommand({
+	"page-eval": argvSessionPageCommand({
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 

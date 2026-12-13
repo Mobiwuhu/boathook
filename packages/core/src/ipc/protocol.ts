@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { z } from "incur";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
@@ -6,6 +7,10 @@ export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
 export const instanceCommand = "boathook:instance";
+export const shutdownReceiptSchema = z.object({
+	checkpoint: z.enum(["saved", "retained"]),
+});
+export type ShutdownReceipt = z.infer<typeof shutdownReceiptSchema>;
 
 export type Request = {
 	cmd: string;

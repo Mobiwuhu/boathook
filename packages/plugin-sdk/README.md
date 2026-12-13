@@ -9,30 +9,37 @@ Write TypeScript plugins for the boathook browser automation CLI. A plugin can a
 Add the SDK to your plugin project.
 
 ```bash
-bun add @boathook/plugin-sdk
+bun add @boathook/plugin-sdk incur
 ```
 
 Save this plugin as `page-info.ts` in your project. The `capture` command saves a screenshot and returns the active tab's title.
 
 ```ts
-import { defineCommand, definePlugin } from "@boathook/plugin-sdk";
+import { callerPath, definePlugin, pluginResponse } from "@boathook/plugin-sdk";
+import { z } from "incur";
 
 export default definePlugin({
   name: "page-info",
   version: "0.1.0",
-  commands: [
-    defineCommand({
-      name: "capture",
-      summary: "Capture the active tab",
-      scope: "page",
-      async run({ page, attach }) {
-        const path = "page-info.png";
-        await page.screenshot({ path });
-        attach({ name: "Page screenshot", path, contentType: "image/png" });
-        return { title: await page.title() };
-      },
-    }),
-  ],
+  create({ command }) {
+    return {
+      commands: [
+        command.page({
+          name: "capture",
+          summary: "Capture the selected tab",
+          args: z.object({ path: callerPath() }),
+          flags: z.object({ fullPage: z.boolean().default(false) }),
+          async run({ page, input }) {
+            const { path, fullPage } = input;
+            await page.screenshot({ path, fullPage });
+            return pluginResponse({ title: await page.title() }, [
+              { name: "Page screenshot", path, contentType: "image/png" },
+            ]);
+          },
+        }),
+      ],
+    };
+  },
 });
 ```
 
@@ -41,21 +48,27 @@ With the boathook CLI on your PATH, run these commands from the project director
 ```bash
 boathook start page-info-demo --url https://example.com \
   --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
-boathook --json --session page-info-demo plugin page-info capture
+boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
 
 ## Plugin API
 
-- Default-export `definePlugin()` with a unique `name` and package `version`. The helper supplies the plugin API version.
-- Use `defineCommand()` to declare a command, its argument and option schemas, and its handler. boathook uses the same declarations for CLI help and validation.
-- Use `callerPath()` for file arguments and options that handlers should receive as absolute paths relative to the invoking CLI's working directory. Mark list items with `z.array(callerPath())`.
-- Call `attach()` after writing a file. Receipts include registered attachments when the handler returns or throws. Keep the file available for consumers of the receipt and report.
-- Update custom Flow reporters to read each step's `result.attachments` in place of `result.screenshotPath`.
-- Use `prepareContext` for session-wide setup or `preparePage` to prepare each managed tab before navigation.
-- Use the command context's `signal` to cancel work and finish cleanup when a command times out or the session shuts down.
-- Throw a `CommandError` to give callers a stable error code and a readable message.
+`create({ command })` runs synchronously once for this plugin in each running session. Keep shared state in its closure. Packaging calls the same factory to discover commands. Browser setup belongs in lifecycle hooks.
 
-Include the plugin entry and `boathook.plugin.json` at the package root. Generate the manifest at build time with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can install with `boathook plugin install PACKAGE` and enable by ID in a session.
+- `command.page({ name, summary, args, flags, run })` gives `run` a `{ page, input, execution }` object. boathook binds the tab after earlier exclusive session operations finish. The same tab runs commands in order through cleanup. Different tabs can run commands concurrently.
+- `command.session({ name, summary, args, flags, run })` gives `run` a `{ config, input, execution }` object. It runs exclusively in the session and works with any number of tabs. `config.current` is the committed configuration with schema defaults. Return `config.change(saved => ({ options, data }))` to submit new options and success data.
+- `input` combines the parsed fields from `args` and `flags`. Give each field a unique name. `callerPath()` resolves a file path relative to the invoking CLI. Use `z.array(callerPath())` for lists.
+- `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure. Flow reporters can read attachments from each step result.
+
+## Lifecycle
+
+- `prepareContext({ context, options, url, capabilities, onDispose })` receives the Playwright BrowserContext before boathook navigates. Register routes here to cover popups' first requests. `capabilities.networkRules` provides the session's rule interface for this plugin when available.
+- `preparePage({ page, rawPage, onDispose })` prepares a managed tab. Use `rawPage` for observation and the stable `page` handle as the key for per-tab state. Register resource cleanup with `onDispose`. Page resources release on closure or failed preparation. Context resources release before Chrome closes.
+- `applyOptions({ previous, next, execution, onRollback })` applies validated options to live resources. Register undo callbacks with `onRollback`. boathook waits for in-flight page preparation, applies the options, and saves them. On failure it runs undo callbacks in reverse order. Pages opened during the update prepare against the final configuration.
+
+## Packaging
+
+Build with plugin API 5. Include the entry and `boathook.plugin.json` in the npm package. Generate the manifest with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can run `boathook plugin install PACKAGE` and read the command and startup configuration schemas with `boathook --json plugin ID help`.
 
 ## License
 

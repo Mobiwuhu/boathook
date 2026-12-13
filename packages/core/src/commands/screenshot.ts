@@ -1,37 +1,17 @@
 import { mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
+	defaultArtifactPath,
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const MAX_HEIGHT = 16_384;
-
-function generateDefaultPath(defaultDir?: string): string {
-	const dir = defaultDir ?? artifactDirectory("screenshots");
-	mkdirSync(dir, { recursive: true });
-
-	const now = new Date();
-	const pad = (n: number, len = 2) => String(n).padStart(len, "0");
-	const timestamp = [
-		now.getFullYear(),
-		pad(now.getMonth() + 1),
-		pad(now.getDate()),
-		"-",
-		pad(now.getHours()),
-		pad(now.getMinutes()),
-		pad(now.getSeconds()),
-		"-",
-		pad(now.getMilliseconds(), 3),
-	].join("");
-
-	return join(dir, `screenshot-${timestamp}.png`);
-}
 
 function parseArgs(args: string[]): {
 	path?: string;
@@ -117,7 +97,9 @@ export async function handleScreenshot(
 		return { ok: false, error: parsed.error };
 	}
 
-	const outPath = parsed.path ?? generateDefaultPath(options?.defaultDir);
+	const directory = options?.defaultDir ?? artifactDirectory("screenshots");
+	const outPath =
+		parsed.path ?? defaultArtifactPath(directory, "screenshot", "png");
 	const attachments: CommandAttachment[] = [];
 
 	try {
@@ -158,7 +140,7 @@ export async function handleScreenshot(
 			contentType: Bun.file(outPath).type,
 		});
 		applyArtifactRetention(
-			options?.defaultDir ?? artifactDirectory("screenshots"),
+			directory,
 			SCREENSHOT_ARTIFACT_KIND,
 			options?.retention,
 		);

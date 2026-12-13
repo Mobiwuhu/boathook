@@ -1,7 +1,7 @@
 /**
  * Recording session manager — captures browser interactions as flow JSON.
  *
- * Maintains module-level state for the active recording session,
+ * Maintains state for a recording in one browser session,
  * accumulates steps, deduplicates rapid keystrokes, and exports
  * valid FlowConfig JSON.
  */
@@ -140,96 +140,137 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 	return steps;
 }
 
-// ---- Module-level recording state ----
-
-let recording = false;
-let paused = false;
-let rawSteps: RawStep[] = [];
-let flowName = "recorded-flow";
-let outputPath = "";
-let detectedBaseUrl = "";
-let recordNonce = "";
-
 const MAX_RECORDED_EVENT_BYTES = 16 * 1024;
 const MAX_RECORDED_STRING_LENGTH = 4096;
 const RECORDED_EVENT_TYPES = new Set(["click", "fill", "select", "navigation"]);
 
-export function isRecording(): boolean {
-	return recording;
-}
+export function createRecorder() {
+	let recording = false;
+	let paused = false;
+	let rawSteps: RawStep[] = [];
+	let flowName = "recorded-flow";
+	let outputPath = "";
+	let detectedBaseUrl = "";
+	let recordNonce = "";
 
-export function isPaused(): boolean {
-	return paused;
-}
-
-export function startSession(name: string, output: string): void {
-	recording = true;
-	paused = false;
-	rawSteps = [];
-	flowName = name || "recorded-flow";
-	outputPath = output;
-	detectedBaseUrl = "";
-	recordNonce = randomUUID();
-}
-
-export function stopSession(): {
-	config: FlowConfig;
-	outputPath: string;
-} {
-	const deduplicated = deduplicateSteps(rawSteps);
-	let steps = convertToFlowSteps(deduplicated);
-
-	if (detectedBaseUrl) {
-		steps = replaceBaseUrl(steps, detectedBaseUrl);
+	function isRecording(): boolean {
+		return recording;
 	}
 
-	const config: FlowConfig = {
-		description: flowName,
-		...(detectedBaseUrl && { variables: ["base_url"] }),
-		steps,
-	};
+	function isPaused(): boolean {
+		return paused;
+	}
 
-	const result = { config, outputPath };
+	function startSession(name: string, output: string): void {
+		recording = true;
+		paused = false;
+		rawSteps = [];
+		flowName = name || "recorded-flow";
+		outputPath = output;
+		detectedBaseUrl = "";
+		recordNonce = randomUUID();
+	}
 
-	// Reset state
-	recording = false;
-	paused = false;
-	rawSteps = [];
-	recordNonce = "";
+	function stopSession(): {
+		config: FlowConfig;
+		outputPath: string;
+	} {
+		const deduplicated = deduplicateSteps(rawSteps);
+		let steps = convertToFlowSteps(deduplicated);
 
-	return result;
-}
-
-export function pauseSession(): void {
-	paused = true;
-}
-
-export function resumeSession(): void {
-	paused = false;
-}
-
-export function pushEvent(event: RecordedEvent): void {
-	if (!recording || paused) return;
-
-	// Detect base URL from first navigation
-	if (event.type === "navigation" && event.url && !detectedBaseUrl) {
-		try {
-			const parsed = new URL(event.url);
-			detectedBaseUrl = `${parsed.protocol}//${parsed.host}`;
-		} catch {
-			// ignore invalid URLs
+		if (detectedBaseUrl) {
+			steps = replaceBaseUrl(steps, detectedBaseUrl);
 		}
+
+		const config: FlowConfig = {
+			description: flowName,
+			...(detectedBaseUrl && { variables: ["base_url"] }),
+			steps,
+		};
+
+		const result = { config, outputPath };
+
+		// Reset state
+		recording = false;
+		paused = false;
+		rawSteps = [];
+		recordNonce = "";
+
+		return result;
 	}
 
-	rawSteps.push({ event });
-}
+	function pauseSession(): void {
+		paused = true;
+	}
 
-export function getStepCount(): number {
-	return rawSteps.length;
-}
+	function resumeSession(): void {
+		paused = false;
+	}
 
-export function getRecorderNonce(): string {
-	return recordNonce;
+	function pushEvent(event: RecordedEvent): void {
+		if (!recording || paused) return;
+
+		// Detect base URL from first navigation
+		if (event.type === "navigation" && event.url && !detectedBaseUrl) {
+			try {
+				const parsed = new URL(event.url);
+				detectedBaseUrl = `${parsed.protocol}//${parsed.host}`;
+			} catch {
+				// ignore invalid URLs
+			}
+		}
+
+		rawSteps.push({ event });
+	}
+
+	function getStepCount(): number {
+		return rawSteps.length;
+	}
+
+	function getRecorderNonce(): string {
+		return recordNonce;
+	}
+
+	function parseRecordedEventPayload(raw: string): RecordedEvent | null {
+		if (
+			!recordNonce ||
+			typeof raw !== "string" ||
+			raw.length > MAX_RECORDED_EVENT_BYTES
+		) {
+			return null;
+		}
+
+		let payload: unknown;
+		try {
+			payload = JSON.parse(raw);
+		} catch {
+			return null;
+		}
+		if (
+			typeof payload !== "object" ||
+			payload === null ||
+			Array.isArray(payload)
+		) {
+			return null;
+		}
+
+		const envelope = payload as Record<string, unknown>;
+		if (envelope.nonce !== recordNonce) return null;
+		return validateRecordedEvent(envelope.event);
+	}
+
+	return {
+		isRecording,
+		isPaused,
+		startSession,
+		stopSession,
+		pauseSession,
+		resumeSession,
+		pushEvent,
+		getStepCount,
+		getRecorderNonce,
+		parseRecordedEventPayload,
+	};
 }
 
 function safeString(value: unknown): string | undefined {
@@ -294,44 +335,20 @@ function validateRecordedEvent(value: unknown): RecordedEvent | null {
 	return event;
 }
 
-export function parseRecordedEventPayload(raw: string): RecordedEvent | null {
-	if (
-		!recordNonce ||
-		typeof raw !== "string" ||
-		raw.length > MAX_RECORDED_EVENT_BYTES
-	) {
-		return null;
-	}
-
-	let payload: unknown;
-	try {
-		payload = JSON.parse(raw);
-	} catch {
-		return null;
-	}
-	if (
-		typeof payload !== "object" ||
-		payload === null ||
-		Array.isArray(payload)
-	) {
-		return null;
-	}
-
-	const envelope = payload as Record<string, unknown>;
-	if (envelope.nonce !== recordNonce) return null;
-	return validateRecordedEvent(envelope.event);
-}
-
 /**
  * Returns the JavaScript to inject into the page that captures user interactions
  * and forwards them via the exposed __boathookRecordEvent function.
  */
-export function getInjectedScript(nonce = recordNonce): string {
+export const stopInjectedScript = "window.__boathookStopRecorder?.()";
+
+export function getInjectedScript(nonce = ""): string {
 	const encodedNonce = JSON.stringify(nonce);
 	return `
 (function() {
-	if (window.__boathookRecorderAttached) return;
-	window.__boathookRecorderAttached = true;
+	window.__boathookStopRecorder?.();
+	const controller = new AbortController();
+	window.__boathookStopRecorder = () => controller.abort();
+	const listen = { capture: true, signal: controller.signal };
 	const nonce = ${encodedNonce};
 
 	function getTargetInfo(el) {
@@ -403,7 +420,7 @@ export function getInjectedScript(nonce = recordNonce): string {
 				timestamp: Date.now()
 			});
 		} catch(err) {}
-	}, true);
+	}, listen);
 
 	// Input/change handler for fills
 	document.addEventListener('input', function(e) {
@@ -420,7 +437,7 @@ export function getInjectedScript(nonce = recordNonce): string {
 				});
 			} catch(err) {}
 		}
-	}, true);
+	}, listen);
 
 	// Select change handler
 	document.addEventListener('change', function(e) {
@@ -434,7 +451,7 @@ export function getInjectedScript(nonce = recordNonce): string {
 				timestamp: Date.now()
 			});
 		} catch(err) {}
-	}, true);
+	}, listen);
 })();
 `;
 }

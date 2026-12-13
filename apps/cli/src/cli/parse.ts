@@ -1,3 +1,4 @@
+import { parseProfileName } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Parser, type z } from "incur";
 import { globalOptionSpecs, globalOptions } from "./options.ts";
@@ -52,12 +53,13 @@ export function parseArgs(argv: string[]): ParsedArgs {
 	try {
 		const end = globalArgsEnd(argv);
 		const { parsed } = Parser.parseGlobals(argv.slice(0, end), globalOptions);
-		const { json, format, ...target } = parsed;
-		if (target.session && target.template)
+		const { json, format, session: selected, ...target } = parsed;
+		if (selected && target.template)
 			throw new Error("请选择 --session NAME 或 --template NAME 中的一个。");
 		const [cmd = "help", ...args] = argv.slice(end);
 		const options = {
 			...target,
+			session: selected === undefined ? undefined : parseProfileName(selected),
 			json: selectsJson({ json, format }),
 		};
 		if (/^(?:https?:\/\/|file:\/\/|about:)/i.test(cmd))

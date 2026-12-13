@@ -12,7 +12,7 @@ boathook 是面向开发者和 Agent 的 Chrome 自动化命令行工具。每�
 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh | bash -s -- --latest'
 ```
 
-安装器把 `boathook` 放到 `~/.local/bin`，并下载发行版指定的 Chrome for Testing。Bun 已内置于 boathook 可执行文件。重复运行会复用已经安装的同版本文件。如果已经下载发行包，解压后运行 `bash install.sh`。
+安装器把 `boathook` 放到 `~/.local/bin`，并下载发行版指定的 Chrome for Testing 和 FFmpeg。Bun 已内置于 boathook 可执行文件。重复运行会复用已经安装的同版本文件。如果已经下载发行包，解压后运行 `bash install.sh`。
 
 从源码安装时，请使用 `.bun-version` 指定的 Bun 版本，然后在仓库中运行 `bash setup.sh`。如果想用已安装的 Chrome，在运行 `setup.sh` 前把 `BOATHOOK_CHROME_EXECUTABLE` 设为它的可执行文件路径。也可以用已安装的 Chrome 在仓库中编译并检查可执行文件。
 
@@ -38,11 +38,34 @@ boathook start qa
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
-`stop` 会请求取消当前命令，并给它几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
+`stop` 会通知正在执行的命令取消，给它们几秒钟收尾，并在确认 Chrome 释放浏览器资料后返回。JSON 回执的 `checkpoint` 为 `saved` 时，表示本次停止已保存标签页。为 `retained` 时，重开会恢复最后一次成功保存的标签页。用 `boathook start NAME` 重开会话，或用 `boathook restart NAME` 一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
 
 站点暂时无法打开时，下次启动还会尝试恢复保存的地址。
 
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。
+
+## 命名与选择标签页
+
+同一会话的标签页共用 Chrome profile、登录态和插件配置。给标签页命名后，多个调用者可以各自指定目标页。
+
+```bash
+boathook --session qa tab new https://example.org/chat --name codem
+boathook --session qa tab new https://example.org/plan --name wbs
+boathook --session qa --tab codem snapshot -i
+boathook --session qa --tab wbs tab switch
+boathook --session qa --tab codem tab rename chat
+boathook --json --session qa tab list
+```
+
+标签页名称可选，在会话内唯一，沿用会话名的字符规则并区分大小写。`t-` 前缀留给生成的 ID，纯数字用于选择标签页序号。`tab list` 显示从 1 起算的序号、ID、名称、网页标题、URL 和当前页标记。
+
+用 `--tab NAME` 或 `--tab ID` 为本次命令选页。daemon 收到请求时把名称解析成稳定 ID。省略 `--tab` 时，命令可以执行后才读取当前页。`tab new` 和 `tab switch` 更新 CLI 当前页。改名保留 ID，固定的目标页关闭后，尚未执行的命令返回 `TAB_GONE`。
+
+同页命令按顺序执行到清理结束，异页可以并行。脚本、Flow、标签页管理和共享配置变更在会话内独占执行。Flow 步骤可以只为本步选页，也可以用 `tab switch` 更新当前页。受管页打开的弹窗登记为会话中的未命名标签页。
+
+用 `dialog status` 查看正在等待应答的原生对话框。页面操作等待应答时，在同一标签执行 `dialog accept` 或 `dialog dismiss`，原操作就能继续。执行超时时，boathook 关闭这次操作等待的对话框并等清理结束。页面命令会等已有对话框处理完毕，再发出浏览器操作。
+
+`tab close` 默认关闭当前页，也可以用序号、ID 或全局 `--tab` 选页。关闭当前页后，按列表顺序切到下一页。当关闭的是末尾时，选中前一页。重开会话会恢复标签页 ID、名称、地址和当前选择。空会话重开后继续保持空白，直到新建标签页或在启动时明确传入 URL。
 
 ## 升级已安装的版本
 
@@ -53,7 +76,9 @@ boathook upgrade
 
 在 Linux x86-64 上，`upgrade` 从发行包记录的 GitHub 仓库检查最新稳定版。在 macOS 上，下载安装脚本后，在终端运行 `bash install.sh --latest`。
 
-安装器先校验新版并检查 Chrome，再列出当前状态目录中仍在运行的会话。确认后，安装器用旧版 CLI 正常停止这些会话，全部退出后切换入口。任一会话关闭失败时，入口仍指向旧版。用 `boathook start NAME` 可以重开已停止的会话，沿用原浏览器资料和标签页地址。
+安装器校验发行包、Chrome、已保存的标签页文件和各会话当前使用的插件入口。在询问是否停止会话前，安装器列出与目标版本不兼容的会话。也可以在解压发行包后，用 `bash install.sh --dry-run` 检查选定状态目录的兼容性。
+
+确认后，安装器用旧版 CLI 停止这些会话，在会话保存并退出后切换入口。兼容性检查或会话关停失败时，入口保留旧版。用 `boathook start NAME` 重开已停止的会话，继续使用原浏览器资料和标签页地址。
 
 无人值守时，给 `boathook upgrade` 或安装脚本传入 `--yes`，明确授权停止会话。
 
@@ -132,9 +157,16 @@ bun run test:network
 
 最后两条命令使用编译版 CLI、Chrome、独立 profile 和本地测试服务。网络测试还需要 OpenSSL。仓库的复用型 GitHub Action 位于 `.github/actions/boathook`，接收 JSON 数组形式的命令参数。
 
+安装 Java 和 TLC 后，可以复跑选页、命令顺序和浏览器清理的有界模型检查。`parallel` 输出两张 Tab 的浏览器调用同时在途的一条轨迹。 [TLC 发行包](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) · [会话模型](test/model/SessionControl.tla)
+
+~~~sh
+BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh
+BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh parallel
+~~~
+
 ## 架构
 
-软件地图展示一个会话 daemon 内的组件，以及它与 CLI、Chrome 和本地状态目录的连接。点开组件可查看职责、约束和源码入口。[模型](docs/model.c4) · [视图](docs/views.c4)
+软件地图展示进程与持久化、命令如何获得 Tab 或 Session 执行权，以及页面和插件如何准备与释放资源。新增页面命令沿用运行时的选页、截止时间和清理机制。会话命令可提交共享配置。Flow 复用同一套命令入口，持有会话执行权直到最后一步完成收尾。 [模型](docs/model.c4) · [视图](docs/views.c4)
 
 调整组件边界、状态归属或依赖关系时，先修改模型并预览，再实现代码。评审时一并检查模型与实现是否一致。
 

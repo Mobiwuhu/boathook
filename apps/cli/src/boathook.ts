@@ -94,6 +94,7 @@ async function run(argv: string[]): Promise<void> {
 							"boathook [global options] <command>",
 							`Global options before the command: ${globalFlags.join(" ")}`,
 							"Use --session NAME for a session or --template NAME for a template login draft.",
+							"Use --tab NAME or --tab ID to select a tab for this command.",
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(

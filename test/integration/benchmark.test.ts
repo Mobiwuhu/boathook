@@ -156,6 +156,11 @@ describe("integration: benchmark", () => {
 			detach: mock(() => Promise.resolve()),
 		};
 
+		const tempPage = mockPage();
+		const context = mockContext({
+			newPage: mock(() => Promise.resolve(tempPage)),
+			newCDPSession: mock(() => Promise.resolve(cdpSession)),
+		});
 		const page = mockPage({
 			goto: mock((url: string) => {
 				// Trim history forward on new navigation (browser behaviour)
@@ -174,19 +179,11 @@ describe("integration: benchmark", () => {
 				return Promise.resolve(`Title: ${url}`);
 			}),
 			url: mock(() => history[currentIndex] ?? "about:blank"),
-			context: mock(() => ({
-				newCDPSession: mock(() => Promise.resolve(cdpSession)),
-			})),
-		});
-
-		// The context's newPage returns a separate temp page for benchmark
-		const tempPage = mockPage();
-		const ctx = mockContext({
-			newPage: mock(() => Promise.resolve(tempPage)),
+			context: mock(() => context),
 		});
 
 		const { shutdown } = await startServer(
-			{ page, context: ctx, config: null },
+			{ page, context, config: null },
 			config,
 			async () => {},
 		);

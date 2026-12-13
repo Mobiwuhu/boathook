@@ -1,28 +1,60 @@
 views {
+  view processes of boathook {
+    title 'boathook · 进程与持久化'
+    description 'CLI 发出请求。每个 Session 由 daemon 管理自己的 Chrome 和 profile。'
+    include boathook.cli, boathook.daemon, boathook.storage, chrome
+    include boathook.cli -> boathook.daemon with { title '发送命令、监督启停' }
+    include boathook.daemon -> chrome with { title '驱动浏览器' technology 'Patchright · CDP' }
+    include boathook.daemon -> boathook.storage with { title '写入会话和 Tab 检查点' }
+    autoLayout TopBottom 48 48
+  }
+
   view index of boathook.daemon {
-    title 'boathook 软件地图 · Component Diagram'
+    title 'boathook · 选页、准入与执行'
     description '
-      C4 Level 3 · 每个命名会话由一个 Bun daemon 管理
+      状态查询直接读取已发布状态。同页操作顺序执行，异页可并行。Flow 持有会话执行权，浏览器执行层按实际 Page 交付等待和应答。
     '
 
     include
-      boathook.cli,
-      boathook.daemon,
-      boathook.daemon.*,
-      boathook.storage,
-      chrome
+      boathook.daemon.socket,
+      boathook.daemon.execution,
+      boathook.daemon.observations,
+      boathook.daemon.scheduler,
+      boathook.daemon.tabs,
+      boathook.daemon.operations,
+      boathook.daemon.page-input,
+      boathook.daemon.flows
 
-    exclude
-      boathook.cli -> boathook.storage,
-      chrome -> boathook.storage,
-      boathook.daemon.lifecycle -> boathook.daemon.tabs,
-      boathook.daemon.lifecycle -> boathook.daemon.socket,
-      boathook.daemon.tabs -> chrome
+    exclude boathook.daemon.operations -> boathook.daemon.tabs,
+      boathook.daemon.tabs -> boathook.daemon.page-input,
+      boathook.daemon.execution -> boathook.daemon.page-input
 
     style boathook.daemon {
       border dashed
       opacity 12%
     }
     autoLayout TopBottom 52 58
+  }
+
+  view lifecycle of boathook.daemon {
+    title 'boathook · 页面与插件生命周期'
+    description '先准备 Context，再登记并准备 Page。页面关闭时统一清理插件与取证资源。'
+    include
+      boathook.daemon.lifecycle,
+      boathook.daemon.tabs,
+      boathook.daemon.plugins,
+      boathook.daemon.operations,
+      boathook.daemon.browser,
+      boathook.daemon.network-rules
+    exclude boathook.daemon.operations -> boathook.daemon.tabs
+    autoLayout TopBottom 44 44
+  }
+
+  view roles of boathook.daemon {
+    title 'boathook · 角色矩阵的隔离边界'
+    description '矩阵持有主会话执行权。每个角色在独立 Chrome profile 内复用命令运行时和插件准备流程。'
+    include boathook.daemon.execution, boathook.daemon.roles, boathook.daemon.browser, chrome
+    exclude boathook.daemon.execution -> chrome
+    autoLayout TopBottom 44 44
   }
 }

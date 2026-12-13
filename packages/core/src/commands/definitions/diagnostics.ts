@@ -20,7 +20,9 @@ import {
 	SUBSCRIBE_MAX_CAPTURE_SECONDS,
 } from "../subscribe.ts";
 import {
+	argvContextCommand,
 	argvPageCommand,
+	argvSessionPageCommand,
 	callerPath,
 	parsedPageCommand,
 	positionals,
@@ -98,7 +100,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	benchmark: argvPageCommand({
+	benchmark: argvContextCommand({
 		description: "Measure command latency",
 		usage: `boathook [--json] --session NAME benchmark [--iterations N]
 
@@ -108,16 +110,20 @@ Flags:
 		options: z.object({ "--iterations": z.string().optional() }),
 
 		timeoutExempt: true,
-		run: async ({ request, sessionContext, getScratchPage }) =>
-			handleBenchmark(
-				{
-					context: sessionContext,
-					scratchPage: await getScratchPage(sessionContext),
-				},
-				request.args,
-				{
-					json: request.json,
-				},
+		run: ({ request, sessionContext, withScratchPage }) =>
+			withScratchPage(
+				(scratchPage) =>
+					handleBenchmark(
+						{
+							context: sessionContext,
+							scratchPage,
+						},
+						request.args,
+						{
+							json: request.json,
+						},
+					),
+				{ reuse: true },
 			),
 	}),
 	download: argvPageCommand({
@@ -171,7 +177,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	security: argvPageCommand({
+	security: argvSessionPageCommand({
 		description: "Run security audit (headers, cookies, mixed content)",
 		usage: `boathook [--json] --session NAME security
 
@@ -199,6 +205,7 @@ Examples:
 			),
 	}),
 	responsive: argvPageCommand({
+		exclusive: true,
 		description: "Capture screenshots across viewport breakpoints",
 		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
 
@@ -287,7 +294,7 @@ Flags:
 				executionDeadline,
 			),
 	}),
-	compliance: argvPageCommand({
+	compliance: argvSessionPageCommand({
 		description: "Run cookie consent and privacy compliance audit",
 		usage: `boathook [--json] --session NAME compliance [url] [--standard <gdpr|ccpa|eprivacy>]
 
@@ -306,13 +313,20 @@ Examples:
 			"--check": z.string().optional(),
 		}),
 
-		run: ({ page, request, activeTabState, sessionContext }) =>
+		run: ({
+			page,
+			request,
+			activeTabState,
+			sessionContext,
+			withTemporaryContext,
+		}) =>
 			handleCompliance(
 				page,
 				request.args,
 				{
 					context: sessionContext,
 					networkBuffer: activeTabState.networkBuffer,
+					withTemporaryContext,
 				},
 				{ json: request.json },
 			),

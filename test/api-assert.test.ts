@@ -41,7 +41,7 @@ test("a failed API assertion stops a JSON flow", async () => {
 		},
 		{},
 		{
-			page: async () => page,
+			usePage: (read) => read(page),
 			execute: (step) => handleApiAssert(page, step.args ?? [], { json: true }),
 		},
 	);

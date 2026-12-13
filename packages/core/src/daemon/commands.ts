@@ -1,19 +1,33 @@
 import { CommandError } from "@boathook/plugin-sdk";
-import type { BrowserContext, Page } from "playwright";
+import type { Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
+import { BrowserOperations } from "../browser/operations.ts";
 import { withRefState } from "../browser/refs.ts";
 import { ManagedTabs, type TabState } from "../browser/tabs.ts";
-import { builtinCommand } from "../commands/catalog.ts";
-import type { SessionCommandServices } from "../commands/definitions/definition.ts";
-import { attachDialogListener, createDialogState } from "../commands/dialog.ts";
-import { createInterceptState } from "../commands/intercept.ts";
+import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
+import type {
+	PageInvocation,
+	SessionInvocation,
+} from "../commands/definitions/definition.ts";
+import {
+	answerDialog,
+	dialogStatus,
+	readDialogInput,
+} from "../commands/dialog.ts";
+import { handleLogin } from "../commands/login.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
-import { createTraceState } from "../commands/trace.ts";
+import { createRecordHandler } from "../commands/record/handler.ts";
+import { createTraceRecorder } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import type { FlowCommand } from "../config/schema.ts";
 import type { FlowRuntime } from "../flows/runner.ts";
-import type { Request } from "../ipc/protocol.ts";
-import type { Response } from "../ipc/result.ts";
+import {
+	pluginInfoCommand,
+	type Request,
+	runtimeConfigCommand,
+} from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { createSessionPlugins } from "../plugins/host.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
@@ -22,13 +36,24 @@ import {
 	withTimeout,
 } from "../runtime/timeout.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
+import { withRoleBrowser } from "./roles.ts";
+import type { CommandExecution, Scheduled } from "./scheduler.ts";
 
-function attachPageDiagnostics(page: Page, tabState: TabState): void {
-	// Patchright omits Runtime.enable on its own session. Enable it in a
-	// separate CDP session to capture user-triggered console messages.
-	attachCDPConsoleCapture(page, tabState.consoleBuffer).catch(() => {
+export type RunCommand = (execution: CommandExecution) => Promise<Response>;
+type CommandPlan =
+	| (Scheduled<RunCommand> & {
+			handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
+	  })
+	| { response: Response | Promise<Response> };
+
+function attachPageDiagnostics(
+	{ consoleBuffer, networkBuffer }: TabState,
+	page: Page,
+): void {
+	// Patchright omits Runtime.enable on its own session.
+	attachCDPConsoleCapture(page, consoleBuffer).catch(() => {
 		page.on("console", (msg) => {
-			tabState.consoleBuffer.push({
+			consoleBuffer.push({
 				level: msg.type(),
 				text: msg.text(),
 				location: msg.location(),
@@ -36,9 +61,8 @@ function attachPageDiagnostics(page: Page, tabState: TabState): void {
 			});
 		});
 	});
-
 	page.on("response", (response) => {
-		tabState.networkBuffer.push({
+		networkBuffer.push({
 			status: response.status(),
 			method: response.request().method(),
 			url: response.url(),
@@ -47,95 +71,316 @@ function attachPageDiagnostics(page: Page, tabState: TabState): void {
 	});
 }
 
+function checkBudget({ executionDeadline, signal }: CommandExecution): void {
+	signal.throwIfAborted();
+	if (executionDeadline !== undefined && performance.now() >= executionDeadline)
+		throw new CommandError(
+			"COMMAND_NOT_STARTED",
+			"命令准备超时，操作尚未执行。",
+			3,
+		);
+}
+
+async function withStepBudget(
+	execution: CommandExecution,
+	timeout: number | undefined,
+	run: RunCommand,
+): Promise<Response> {
+	checkBudget(execution);
+	if (
+		!timeout ||
+		(execution.executionDeadline !== undefined &&
+			execution.executionDeadline - performance.now() <= timeout)
+	)
+		return run(execution);
+	const cancellation = new AbortController();
+	const signal = AbortSignal.any([execution.signal, cancellation.signal]);
+	let running: Promise<Response> | undefined;
+	try {
+		return await withTimeout((executionDeadline) => {
+			running = run({ executionDeadline, signal });
+			return running;
+		}, timeout);
+	} catch (error) {
+		if (!(error instanceof CommandTimeout)) throw error;
+		cancellation.abort(error);
+		await running?.catch(() => {});
+		return {
+			ok: false,
+			code: "COMMAND_OUTCOME_UNKNOWN",
+			error: `步骤执行超过 ${timeout} 毫秒。请先检查会话状态再决定是否重试。`,
+			exitCode: 3,
+		};
+	}
+}
+
 export function createSessionCommands(
 	deps: ServerDeps,
 	options: ServerOptions | undefined,
-	scheduleSessionStatePersist: () => void,
+	onTabsChanged: () => void,
 ) {
-	const { context, config, stealthOpts, proxyConfig } = deps;
+	const { context, config, proxyConfig } = deps;
+	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
-
-	// Per-context trace state so each BrowserContext has isolated tracing.
-	// WeakMap so closed contexts (e.g. isolated sessions) can be collected.
-	const traceStates = new WeakMap<
-		BrowserContext,
-		ReturnType<typeof createTraceState>
-	>();
-	function getTraceState(ctx: BrowserContext) {
-		let state = traceStates.get(ctx);
-		if (!state) {
-			state = createTraceState();
-			traceStates.set(ctx, state);
-		}
-		return state;
-	}
-
-	const videoState = createVideoState();
-
-	// Cache the in-flight promise (not the resolved page) so concurrent
-	// callers share one page instead of racing to create and leak extras.
-	const scratchPages = new Map<BrowserContext, Promise<Page>>();
-	async function getScratchPage(targetContext: BrowserContext): Promise<Page> {
-		const pending = scratchPages.get(targetContext);
-		if (pending) {
-			try {
-				const existing = await pending;
-				if (typeof existing.isClosed !== "function" || !existing.isClosed()) {
-					return existing;
-				}
-			} catch {
-				// Creation failed — fall through and retry below
-			}
-		}
-		const creating = (async () => {
-			const scratchPage = await managedTabs.newScratchPage();
-			scratchPage.on("close", () => {
-				if (scratchPages.get(targetContext) === creating) {
-					scratchPages.delete(targetContext);
+	const trace = createTraceRecorder({
+		retention:
+			config?.artifacts?.retention?.traces ??
+			config?.artifacts?.retention?.default,
+	});
+	const videos = createVideoState({
+		retention:
+			config?.artifacts?.retention?.videos ??
+			config?.artifacts?.retention?.default,
+	});
+	const browser = new BrowserOperations(context, {
+		adoptPage: (page): Promise<void> => tabs.adopt(page),
+		newScratchPage: (): Promise<Page> => tabs.newScratchPage(),
+		closePage: (page, closeOptions): Promise<void> =>
+			tabs.closePage(page, closeOptions),
+	});
+	const tabs = new ManagedTabs(context, {
+		attach: attachPageDiagnostics,
+		onPage: (page, dialogs) => browser.attach(page, dialogs),
+		prepare: plugins?.preparePage,
+		async beforeClose(page) {
+			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
+		},
+		afterClose(page) {
+			return browser.lifecycle(page, async () => {
+				try {
+					await videos.interrupt(browser.expose(page));
+				} finally {
+					await plugins?.disposePage(page);
 				}
 			});
-			return scratchPage;
-		})();
-		scratchPages.set(targetContext, creating);
-		try {
-			return await creating;
-		} catch (err) {
-			if (scratchPages.get(targetContext) === creating) {
-				scratchPages.delete(targetContext);
-			}
-			throw err;
-		}
-	}
-
-	const dialogState = createDialogState();
-	const interceptState = createInterceptState();
-	const plugins = options?.plugins;
-
-	const managedTabs = new ManagedTabs(context, {
-		attach(tab) {
-			attachPageDiagnostics(tab.page, tab);
-			attachDialogListener(tab.page, dialogState);
 		},
-		prepare: plugins?.preparePage,
-		changed: scheduleSessionStatePersist,
+		changed: onTabsChanged,
 		error: (error) =>
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
-
-	const services: SessionCommandServices = {
-		sessionContext: context,
+	const services = {
 		config,
-		stealthOpts,
-		proxyConfig,
-		readStatus: options?.readStatus,
-		managedTabs,
 		customReporters: plugins?.customReporters,
-		dialogState,
-		interceptState,
-		videoState,
-		getTraceState,
-		getScratchPage,
+		videoState: videos,
+		trace,
+		record: createRecordHandler(),
 	};
+
+	function resolveTab(selector: Pick<Request, "tab" | "snapshotId">): TabState {
+		const result = tabs.resolve(selector);
+		if (result.ok) return result.tab;
+		throw new CommandError(
+			result.code ?? "TAB_GONE",
+			result.error,
+			result.exitCode,
+		);
+	}
+
+	function onTab(
+		request: Request,
+		bind: (tab: TabState) => RunCommand,
+	): Scheduled<RunCommand> {
+		return {
+			select: () => resolveTab({ tab: request.tab }).identity.id,
+			bind: (id) => bind(resolveTab({ tab: id })),
+		};
+	}
+
+	async function usePage<T>(
+		tab: TabState,
+		request: Request,
+		execution: CommandExecution,
+		keepsSnapshot: boolean,
+		run: (page: PageInvocation) => T | Promise<T>,
+	): Promise<T> {
+		checkBudget(execution);
+		const page = tabs.page(tab);
+		await tabs.ready(page);
+		checkBudget(execution);
+		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
+		try {
+			return await withRefState(tab.identity.refs, () =>
+				run({
+					page: browser.expose(page),
+					activeTabState: tab,
+					identity: tab.identity,
+					withPageLifetime: (run) => browser.withPageLifetime(page, run),
+					request,
+					config,
+					...execution,
+				}),
+			);
+		} finally {
+			onTabsChanged();
+			if (!keepsSnapshot) tabs.setSnapshotId(tab);
+		}
+	}
+
+	function sessionInvocation(
+		request: Request,
+		execution: CommandExecution,
+		keepsSnapshot: boolean,
+	): SessionInvocation {
+		const useSelected = <T>(run: (tab: TabState) => Promise<T>) => {
+			checkBudget(execution);
+			return run(resolveTab({ tab: request.tab }));
+		};
+		return {
+			...services,
+			...execution,
+			request,
+			withPage: (run) =>
+				useSelected((tab) =>
+					browser.run(tabs.page(tab), execution.signal, (signal) =>
+						usePage(tab, request, { ...execution, signal }, keepsSnapshot, run),
+					),
+				),
+			withContext: (run) => {
+				checkBudget(execution);
+				return browser.run(context, execution.signal, (signal) =>
+					run({
+						sessionContext: browser.expose(context),
+						signal,
+						tabs,
+						tabPage: (tab) => browser.expose(tabs.page(tab)),
+						withScratchPage: (use, scratch) =>
+							browser.withScratchPage(use, scratch),
+						withTemporaryContext: (use) =>
+							browser.withTemporaryContext({ proxy: proxyConfig }, use),
+						withPage: (read) =>
+							useSelected((tab) =>
+								usePage(
+									tab,
+									request,
+									{ ...execution, signal },
+									keepsSnapshot,
+									read,
+								),
+							),
+					}),
+				);
+			},
+			flowRuntime: flowRuntime(request, execution),
+			runRole: (environment, run) =>
+				runRole(request, execution, environment, run),
+		};
+	}
+
+	function prepare(request: Request): CommandPlan {
+		const selected = selectBuiltinCommand(request.cmd, request.args);
+		if (selected?.failure) return { response: selected.failure };
+		const definition = selected?.definition;
+		if (selected) request = { ...request, args: selected.args };
+		if (request.cmd === pluginInfoCommand && plugins)
+			return { response: jsonResponse(plugins.manifests) };
+		if (request.cmd === runtimeConfigCommand && plugins)
+			return { response: plugins.inspectConfiguration(request.args[0]) };
+		if (definition?.scope === "query") {
+			const prepared = definition.prepare(request.cmd, request.args);
+			return {
+				response: prepared.ok
+					? prepared.run({
+							readStatus: options?.readStatus,
+							traceStartedAt: trace.startedAt,
+						})
+					: prepared,
+			};
+		}
+		const pinned = { ...request, tab: tabs.pin(request.tab) };
+		if (definition?.scope === "session") {
+			const prepared = definition.prepare(request.cmd, request.args);
+			if (!prepared.ok) return { response: prepared };
+			return {
+				async run(execution) {
+					checkBudget(execution);
+					return prepared.run(
+						sessionInvocation(pinned, execution, !!definition.keepsSnapshot),
+					);
+				},
+			};
+		}
+		if (definition) {
+			const prepared = definition.prepare(request.cmd, request.args);
+			if (!prepared.ok) return { response: prepared };
+			const dialog = readDialogInput(pinned);
+			if (dialog) {
+				const tab = resolveTab(pinned);
+				if (dialog === "status") return { response: dialogStatus(tab.dialogs) };
+				const pending = tab.dialogs.pending;
+				if (!pending || pending.owned)
+					return { response: answerDialog(pending, dialog) };
+				const reply = () => answerDialog(pending, dialog);
+				return {
+					...onTab(
+						{ ...pinned, tab: tab.identity.id },
+						() => async (execution) => {
+							checkBudget(execution);
+							return reply();
+						},
+					),
+					handoff: { ownership: pending.ownership, reply },
+				};
+			}
+			const bind =
+				(tab: TabState): RunCommand =>
+				(execution) =>
+					browser.run(tabs.page(tab), execution.signal, (signal) =>
+						usePage(
+							tab,
+							pinned,
+							{ ...execution, signal },
+							!!definition.keepsSnapshot,
+							prepared.run,
+						),
+					);
+			return prepared.exclusive
+				? { run: (execution) => bind(resolveTab(pinned))(execution) }
+				: onTab(pinned, bind);
+		}
+		const plugin = plugins?.command(pinned.cmd);
+		if (!plugin)
+			return {
+				response: { ok: false, error: `Unknown command: ${pinned.cmd}` },
+			};
+		if (plugin.scope === "session")
+			return {
+				run: (execution) => {
+					checkBudget(execution);
+					return browser.run(context, execution.signal, (signal) =>
+						plugin.run({ request: pinned, ...execution, signal }),
+					);
+				},
+			};
+		return onTab(
+			pinned,
+			(tab) => (execution) =>
+				browser.run(tabs.page(tab), execution.signal, (signal) =>
+					usePage(tab, pinned, { ...execution, signal }, false, () =>
+						plugin.run({
+							request: pinned,
+							...execution,
+							signal,
+							page: tabs.page(tab),
+						}),
+					),
+				),
+		);
+	}
+
+	function plan(request: Request): CommandPlan {
+		const prepared = prepare(request);
+		if ("response" in prepared || prepared.handoff) return prepared;
+		const admit =
+			(run: RunCommand): RunCommand =>
+			(execution) => {
+				plugins?.requireHealthyConfiguration();
+				checkBudget(execution);
+				return run(execution);
+			};
+		return "select" in prepared
+			? { select: prepared.select, bind: (id) => admit(prepared.bind(id)) }
+			: { run: admit(prepared.run) };
+	}
 
 	async function prepareStep(
 		step: FlowCommand,
@@ -143,25 +388,23 @@ export function createSessionCommands(
 	): Promise<Request> {
 		const { cmd, args = [] } = step;
 		const cwd = outer.cwd ?? config?.projectDir ?? process.cwd();
-		const target = {
+		const input = {
 			cwd,
-			session: outer.session,
 			tab: step.tab ?? outer.tab,
 			snapshotId: step.snapshotId ?? outer.snapshotId,
-			timeout: step.timeout ?? outer.timeout,
 			json: step.json ?? outer.json,
 		};
 		if (cmd === "plugin") {
 			const [id, ...words] = args;
-			const plugin = id && plugins?.manifest(id);
-			if (!plugin)
+			const manifest = id && plugins?.manifest(id);
+			if (!manifest)
 				throw new CommandError(
 					"PLUGIN_NOT_ENABLED",
 					`此会话未启用插件 ${id ?? ""}。`,
 					2,
 				);
-			const invocation = preparePluginInvocation(plugin, words, cwd);
-			return { ...target, cmd: invocation.cmd, args: invocation.args };
+			const invocation = preparePluginInvocation(manifest, words, cwd);
+			return { ...input, cmd: invocation.cmd, args: invocation.args };
 		}
 		if (!builtinCommand(cmd) || cmd === "flow" || cmd === "test-matrix")
 			throw new CommandError(
@@ -169,159 +412,108 @@ export function createSessionCommands(
 				`Flow cannot invoke '${cmd}'.`,
 				2,
 			);
-		return { ...target, cmd, args: await prepareCommandArgs(cmd, args, cwd) };
+		return { ...input, cmd, args: await prepareCommandArgs(cmd, args, cwd) };
 	}
 
 	function flowRuntime(
 		outer: Request,
-		deadline?: number,
-		signal?: AbortSignal,
+		execution: CommandExecution,
 	): FlowRuntime {
-		function checkDeadline() {
-			signal?.throwIfAborted();
-			if (deadline !== undefined && performance.now() >= deadline)
-				throw new CommandError(
-					"COMMAND_NOT_STARTED",
-					"流程已超时，该步骤尚未开始。",
-					3,
-				);
-		}
 		return {
-			signal,
-			page: async () => {
-				checkDeadline();
-				const target = managedTabs.resolve({ tab: outer.tab });
-				if (!target.ok)
-					throw new CommandError(
-						target.code ?? "TAB_GONE",
-						target.error,
-						target.exitCode ?? 2,
-					);
-				const { page } = target.tab;
-				await managedTabs.ready(page);
-				checkDeadline();
-				return page;
+			signal: execution.signal,
+			usePage: async (read) => {
+				plugins?.requireHealthyConfiguration();
+				checkBudget(execution);
+				const tab = resolveTab(outer);
+				return browser.run(tabs.page(tab), execution.signal, (signal) =>
+					usePage(tab, outer, { ...execution, signal }, true, ({ page }) =>
+						read(page),
+					),
+				);
 			},
-			async execute(step) {
-				checkDeadline();
-				const request = await prepareStep(step, outer);
-				checkDeadline();
-				if (
-					!step.timeout ||
-					(deadline !== undefined &&
-						deadline - performance.now() <= step.timeout)
-				)
-					return run(request, deadline, signal);
-
-				const timer = new AbortController();
-				const stepSignal = signal
-					? AbortSignal.any([signal, timer.signal])
-					: timer.signal;
-				let running: Promise<Response> | undefined;
-				try {
-					return await withTimeout((stepDeadline) => {
-						running = run(request, stepDeadline, stepSignal);
-						return running;
-					}, step.timeout);
-				} catch (error) {
-					if (!(error instanceof CommandTimeout)) throw error;
-					timer.abort(error);
-					await running?.catch(() => {});
-					return {
-						ok: false,
-						code: "COMMAND_OUTCOME_UNKNOWN",
-						error:
-							"命令执行超过 " +
-							step.timeout +
-							" 毫秒。请先检查会话状态再决定是否重试。",
-						exitCode: 3,
-					};
-				}
-			},
+			execute: (step) =>
+				withStepBudget(execution, step.timeout, async (budget) => {
+					const request = await prepareStep(step, outer);
+					checkBudget(budget);
+					const planned = plan(request);
+					if ("response" in planned) return planned.response;
+					const run =
+						"select" in planned ? planned.bind(planned.select()) : planned.run;
+					return run(budget);
+				}),
 		};
 	}
 
-	async function run(
+	async function runRole<T>(
 		request: Request,
-		executionDeadline?: number,
-		signal?: AbortSignal,
-	): Promise<Response> {
-		signal?.throwIfAborted();
-		const definition = builtinCommand(request.cmd);
-		const invocation = {
-			...services,
-			request,
-			executionDeadline,
-			signal,
-			flowRuntime: flowRuntime(request, executionDeadline, signal),
-			async isolatedFlowRuntime(roleContext: BrowserContext, rolePage: Page) {
-				const isolated = createSessionCommands(
-					{
-						page: rolePage,
-						context: roleContext,
-						config,
-						stealthOpts,
-						proxyConfig,
-					},
-					undefined,
-					() => {},
-				);
-				await isolated.restore();
-				return isolated.flowRuntime(
-					{ ...request, tab: undefined, snapshotId: undefined },
-					executionDeadline,
-					signal,
-				);
-			},
-		};
-		if (definition?.scope === "session") {
-			const prepared = definition.prepare(request.cmd, request.args);
-			return prepared.ok ? prepared.run(invocation) : prepared;
-		}
-		const prepared = definition?.prepare(request.cmd, request.args);
-		if (prepared && !prepared.ok) return prepared;
-		const pluginCommand = definition
-			? undefined
-			: plugins?.command(request.cmd);
-		if (pluginCommand?.scope === "session")
-			return pluginCommand.run(invocation);
-		const runPage = prepared?.run ?? pluginCommand?.run;
-		if (!runPage)
-			return { ok: false, error: `Unknown command: ${request.cmd}` };
-		const target = managedTabs.resolve(request);
-		if (!target.ok) return target;
-		const activeTabState = target.tab;
-		const { page, identity } = activeTabState;
-		await managedTabs.ready(page);
-
-		const pageInvocation = { ...invocation, page, activeTabState, identity };
-		const hookResponse = await plugins?.beforeCommand(pageInvocation);
-		if (hookResponse) return hookResponse;
-		try {
-			const response = await withRefState(identity?.refs, () =>
-				runPage(pageInvocation),
+		execution: CommandExecution,
+		environment: string,
+		run: (runtime: FlowRuntime) => Promise<T>,
+	): Promise<T> {
+		checkBudget(execution);
+		return withRoleBrowser(proxyConfig, execution.signal, async (role) => {
+			const rolePlugins =
+				plugins &&
+				(await createSessionPlugins(plugins.configuration(), async () => {}));
+			const isolated = createSessionCommands(
+				{ ...deps, ...role },
+				{
+					plugins: rolePlugins,
+					networkRules: role.networkRules,
+					pluginUrl: config?.environments?.[environment]?.loginUrl,
+				},
+				() => {},
 			);
-			await plugins?.afterCommand(pageInvocation, response);
-			return response;
-		} finally {
-			scheduleSessionStatePersist();
-			if (!definition?.keepsSnapshot) managedTabs.setSnapshotId(activeTabState);
-		}
+			try {
+				await isolated.restore();
+				checkBudget(execution);
+				const login = await isolated.login(environment, execution);
+				if (!login.ok) throw new Error(`Login failed: ${login.error}`);
+				return await run(
+					isolated.flowRuntime(
+						{ ...request, tab: undefined, snapshotId: undefined },
+						execution,
+					),
+				);
+			} finally {
+				try {
+					await isolated.close();
+				} finally {
+					await rolePlugins?.cleanup();
+				}
+			}
+		});
 	}
 
 	return {
+		plan,
 		flowRuntime,
-		run,
-		restore: () => managedTabs.restore(deps.page, options?.navigation),
-		snapshot: () => managedTabs.snapshot(),
-		clearMemory: (allowRefClear: boolean) =>
-			managedTabs.clearMemory(allowRefClear),
+		async restore() {
+			await plugins?.prepareContext(
+				context,
+				options?.pluginUrl ?? navigation?.pluginUrl,
+				networkRules,
+				browser,
+			);
+			await tabs.restore(deps.page, navigation);
+		},
+		close: () =>
+			browser.lifecycle(context, async () => {
+				try {
+					await videos.finish();
+				} finally {
+					await tabs.closeAll();
+				}
+			}),
+		login(environment: string, execution: CommandExecution) {
+			return browser.run(context, execution.signal, () =>
+				handleLogin(config, browser.expose(deps.page), ["--env", environment]),
+			);
+		},
+		snapshot: () => tabs.snapshot(),
+		clearMemory: (allowRefClear: boolean) => tabs.clearMemory(allowRefClear),
 		deadline(request: Request) {
-			if (
-				builtinCommand(request.cmd)?.timeoutExempt ||
-				plugins?.command(request.cmd)?.timeoutExempt
-			)
-				return undefined;
+			if (builtinCommand(request.cmd)?.timeoutExempt) return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);
 		},
 	};

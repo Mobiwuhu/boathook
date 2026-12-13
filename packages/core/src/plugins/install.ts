@@ -98,10 +98,7 @@ export async function installPlugin(source: string) {
 			stage,
 			packageName,
 		).catch(() => null);
-		if (
-			!installedManifest ||
-			installedManifest.commands.some(({ scope }) => !scope)
-		)
+		if (!installedManifest)
 			throw new CommandError(
 				"INVALID_PLUGIN_MANIFEST",
 				`插件包 ${packageName} 需要包含有效的 ${pluginManifestFile}。`,

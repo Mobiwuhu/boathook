@@ -53,12 +53,13 @@ boathook is a CLI for browser automation in named, persistent sessions. Use `boa
 - **Session workflow:** Use `boathook help tab` for tab selection and `README.md` for session and template examples.
 - **Architecture:** Keep only LikeC4 sources in `docs/`. Before changing component boundaries, state ownership or dependencies, update `docs/model.c4` and preview the daemon component view. Update `docs/views.c4` if its scope or presentation changes. Validate from the repository root with `bun x --bun likec4@1.61.1 validate --max-warnings 0 .` and review the model with the implementation.
 - **Independent checkout:** The product repository supplies build and verification inputs. Use `bun run test:integration` and `bun run test:network` to verify the compiled CLI.
+- **Session execution:** Keep target selection in the tab registry, admission in the scheduler, and browser-call completion in the browser runtime. Flow steps use the supplied `FlowRuntime` interface. When changing these boundaries, update the relevant CLI regression and replay `test/model/check.sh` for selection, ordering, or ownership changes.
 
 ### Plugins
 
 The startup JSON selects the plugins for each session. The public hooks and invocation types live in `packages/plugin-sdk/src/plugin/types.ts`.
 
-- **Types:** `@boathook/plugin-sdk` provides `BoathookPlugin`, `PluginCommand`, `CommandContext` and `PluginHooks`.
-- `packages/core/src/plugins/host.ts` owns plugin commands, lifecycle hooks, runtime options, and per-plugin session state. `packages/core/src/plugins/modules.ts` validates plugin exports and manifests.
+- Declare plugins with `definePlugin`. Register commands with `command.page` or `command.session` in the factory. Keep live state and resource cleanup in the session instance.
+- `packages/core/src/plugins/host.ts` owns plugin lifecycle, command dispatch, and configuration commits. `packages/core/src/plugins/modules.ts` validates plugin exports and manifests.
 - **Session configuration:** Pass `--config-json JSON` when starting. Plugin configuration commands apply and save new options to the target session. Keep one authoritative configuration in the session record.
 - **Plugin API and examples:** See `packages/plugin-sdk/` and `packages/headers/`.

@@ -12,7 +12,7 @@ Install the latest stable release on Linux x86-64 or macOS (Apple Silicon and In
 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh | bash -s -- --latest'
 ```
 
-The installer puts `boathook` in `~/.local/bin` and downloads the Chrome for Testing version pinned in the release. Bun is built into the boathook executable. Running the command again reuses the installed files for the same version. To install from a downloaded archive, unpack it and run `bash install.sh`.
+The installer puts `boathook` in `~/.local/bin` and downloads the pinned versions of Chrome for Testing and FFmpeg. Bun is built into the boathook executable. Running the command again reuses the installed files for the same version. To install from a downloaded archive, unpack it and run `bash install.sh`.
 
 To install from a source checkout, use the Bun version in `.bun-version` and run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` to the path of an installed Chrome before running `setup.sh` to use that browser. To build and check the executable in the checkout, use an installed Chrome and run these commands.
 
@@ -38,11 +38,34 @@ New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop
 
 Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
 
-`stop` asks the active command to cancel and gives it a few seconds to finish. For a stuck session, run `boathook stop NAME` followed by `boathook start NAME` to restore the last saved tabs. `boathook restart NAME` combines both steps. If a tab checkpoint write fails during a regular stop, the session stays open so you can retry.
+`stop` cancels active commands and gives them a few seconds to finish. It returns after checking that Chrome has released the profile. The JSON result includes a `checkpoint` of `saved` when the stop recorded the current tabs, or `retained` when recovery relies on the last successful save. Use `boathook start NAME` to reopen a stopped session. `boathook restart NAME` combines both steps. If a regular stop fails to write the tab checkpoint, the session stays open so you can retry.
 
 A saved tab whose page is unavailable keeps its URL for the next start.
 
 Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result.
+
+## Name and target tabs
+
+Tabs in a session share its Chrome profile, sign-in state, and plugin configuration. Give two tabs names so two callers can target their own pages.
+
+```bash
+boathook --session qa tab new https://example.org/chat --name codem
+boathook --session qa tab new https://example.org/plan --name wbs
+boathook --session qa --tab codem snapshot -i
+boathook --session qa --tab wbs tab switch
+boathook --session qa --tab codem tab rename chat
+boathook --json --session qa tab list
+```
+
+Tab names are optional and unique within the session. They follow the session name rules and are case-sensitive. The `t-` prefix is reserved for generated IDs. Pure numbers are reserved for tab positions. `tab list` shows the 1-based position, ID, optional name, title, URL, and current tab.
+
+Use `--tab NAME` or `--tab ID` to target a page for one command. The daemon resolves an explicit name when it receives the request. Without `--tab`, the daemon selects the current tab when the command can run. `tab new` and `tab switch` set the CLI's current tab. Renaming a tab preserves its ID. If a pinned tab closes before execution, the command returns `TAB_GONE`.
+
+Commands on one tab run in order through cleanup. Commands on different tabs can run in parallel. Scripts, Flows, tab management, and changes to shared configuration take an exclusive turn in the session. A Flow step can select a tab for that step or change the current tab with `tab switch`. Popups from managed pages join the session as unnamed tabs.
+
+Use `dialog status` to inspect a pending dialog. While a page operation waits for an answer, `dialog accept` or `dialog dismiss` on that tab resumes the same operation. If its execution times out, boathook dismisses its pending dialog and waits for cleanup. A page command waits for an existing dialog before sending browser actions.
+
+Use `tab close` to close the current tab, or pass a position, ID, or global `--tab` to choose a specific one. Closing the current tab selects the next tab in list order or the preceding one when the closed tab was last. Session restart restores tab IDs, names, URLs, and the current selection. A session with zero tabs stays empty until you open a tab or start with an explicit URL.
 
 ## Upgrade an installation
 
@@ -53,7 +76,9 @@ boathook upgrade
 
 On Linux x86-64, `upgrade` checks the latest stable release from the recorded GitHub repository. On macOS, download the installer and run `bash install.sh --latest` from a terminal.
 
-The installer verifies the release and checks Chrome before asking to stop running sessions in the installation's state directory. After you confirm, it stops each session with the previous CLI, then switches the command to the new release. If a session fails to stop, the command still points to the previous release. Run `boathook start NAME` to reopen a stopped session with its saved profile and tab URLs.
+The installer verifies the release and checks Chrome, saved tab files, and the plugin entries each session uses. It lists incompatible sessions before asking to stop running sessions. From an extracted release, `bash install.sh --dry-run` runs the compatibility check against the selected state directory.
+
+After you confirm, the installer stops each session with the previous CLI and switches the command after the sessions have stopped and saved their state. Compatibility or shutdown errors keep the previous release active. Run `boathook start NAME` to reopen a stopped session with its saved profile and tab URLs.
 
 For an unattended upgrade, pass `--yes` to `boathook upgrade` or to the installer to authorize stopping sessions.
 
@@ -132,9 +157,16 @@ bun run test:network
 
 The last two commands run the built CLI with Chrome, isolated profiles, and local test servers. The network suite also uses OpenSSL. The repository's composite GitHub Action lives in `.github/actions/boathook` and accepts command arguments as a JSON array.
 
+With Java and TLC installed, replay the bounded model for tab selection, command ordering, and browser cleanup. The `parallel` scenario prints a trace with two tabs executing browser calls at the same time. [TLC release](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) · [Session model](test/model/SessionControl.tla)
+
+~~~sh
+BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh
+BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh parallel
+~~~
+
 ## Architecture
 
-The software map shows the components of one session daemon and its connections to the CLI, Chrome and local state. Open a component to see its responsibilities, invariants and source files. [Model](docs/model.c4) · [View](docs/views.c4)
+The software map shows the process and storage boundaries, how a command gets access to a tab or the session, and how managed pages and plugins prepare and release their resources. A page command inherits tab selection, deadlines, and cleanup from the runtime. A session command can update shared configuration. Flows reuse the same command path while holding the session until their last step settles. [Model](docs/model.c4) · [Views](docs/views.c4)
 
 Update the model before changing a component boundary, state ownership or a dependency. Preview the proposed components and relationships before implementing the change. Review the model and implementation together.
 

@@ -22,6 +22,7 @@ async function setup(pages = [mockPage()]) {
 		pages: () => pages,
 		on() {},
 	} as unknown as BrowserContext;
+	for (const page of context.pages()) page.context = () => context;
 	const tabs = new ManagedTabs(context, {
 		attach() {},
 		changed() {},
@@ -29,7 +30,12 @@ async function setup(pages = [mockPage()]) {
 	});
 	const page = pages[0];
 	await tabs.restore(page as unknown as Page);
-	return { clearCookies, page, tabs, wipe: () => handleWipe(context, tabs) };
+	return {
+		clearCookies,
+		page,
+		tabs,
+		wipe: () => handleWipe(context, tabs, (tab) => tabs.page(tab)),
+	};
 }
 
 describe("handleWipe", () => {
@@ -91,7 +97,7 @@ describe("handleWipe", () => {
 		expect(extra.close).toHaveBeenCalled();
 		expect(first.close).not.toHaveBeenCalled();
 		expect(tabs.list()).toHaveLength(1);
-		expect(tabs.find()?.page).toBe(first);
+		expect(tabs.find()).toBe(tabs.list()[0]);
 	});
 
 	test("reports partial success if clearing storage fails", async () => {

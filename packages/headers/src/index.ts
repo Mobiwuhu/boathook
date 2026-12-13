@@ -1,11 +1,11 @@
 import { validateHeaderName, validateHeaderValue } from "node:http";
-import type { BrowserContext, CDPSession, Page } from "@boathook/plugin-sdk";
 import {
+	type BrowserContext,
+	type CDPSession,
 	CommandError,
-	defineCommand,
+	type CommandInput,
 	definePlugin,
-	type NetworkObservation,
-	type PluginCapabilities,
+	type NetworkRules,
 } from "@boathook/plugin-sdk";
 import { compileSafePattern, RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
@@ -21,7 +21,10 @@ const optionsSchema = z
 		scope: z.union([z.literal("all"), scopeSchema]).default("all"),
 		set: z.record(z.string(), z.string()).default({}),
 	})
-	.transform(normalizeOptions);
+	.transform(normalizeOptions)
+	.check(({ value: { set, scope } }) => {
+		compileHeaderRules(set, scope);
+	});
 type Options = z.infer<typeof optionsSchema>;
 type Transport = "http" | "ws";
 type Evidence = {
@@ -30,16 +33,18 @@ type Evidence = {
 	host: string;
 	matched: boolean;
 };
-const states = new WeakMap<
-	BrowserContext,
-	{
-		options: Options;
-		version: number;
-		evidence: RingBuffer<Evidence>;
-		matches: (host: string) => boolean;
-	}
->();
-const prepared = new WeakMap<Page, Promise<void>>();
+type HeaderVersion = {
+	options: Options;
+	version: number;
+	matches: (host: string) => boolean;
+};
+
+type RecordEvidence = (
+	transport: Transport,
+	url: string,
+	version: HeaderVersion,
+	matched: boolean,
+) => void;
 
 function hostname(input: string): string {
 	try {
@@ -92,12 +97,6 @@ function normalizeOptions(options: {
 	};
 }
 
-function stateFor(context: BrowserContext) {
-	const state = states.get(context);
-	if (!state) throw new Error("会话的请求头配置尚未准备好。");
-	return state;
-}
-
 function describe(options: Options, version?: number) {
 	return { scope: options.scope, names: Object.keys(options.set), version };
 }
@@ -112,8 +111,9 @@ function scopeMatcher(scope: Options["scope"]): (host: string) => boolean {
 
 async function apply(
 	options: Options,
-	{ networkRules }: PluginCapabilities,
-): Promise<(host: string) => boolean> {
+	version: number,
+	networkRules: NetworkRules | undefined,
+): Promise<HeaderVersion> {
 	const { scope, set } = options;
 	const matches = scopeMatcher(scope);
 	const rules = compileHeaderRules(set, scope);
@@ -125,21 +125,7 @@ async function apply(
 			"当前会话无法修改 HTTP 和 WebSocket 请求头。请使用随发行包提供的 Chrome。",
 		);
 	}
-	return matches;
-}
-
-function record(
-	context: BrowserContext,
-	transport: Transport,
-	url: string,
-	version: number,
-	matched: boolean,
-): void {
-	const state = stateFor(context);
-	if (state.version !== version) return;
-	const host = hostname(url);
-	if (!state.matches(host)) return;
-	state.evidence.push({ version, transport, host, matched });
+	return { options, version, matches };
 }
 
 function matchesHeaders(
@@ -154,9 +140,13 @@ function matchesHeaders(
 	);
 }
 
-function watchHttp(context: BrowserContext, cdp: CDPSession): void {
-	type Hop = { url: string; version: number; preflight: boolean };
-	type Comparison = { version: number; matched: boolean };
+function watchHttp(
+	cdp: CDPSession,
+	current: () => HeaderVersion,
+	record: RecordEvidence,
+): void {
+	type Hop = { url: string; version: HeaderVersion; preflight: boolean };
+	type Comparison = { version: HeaderVersion; matched: boolean };
 	type Pending = { active?: Hop; sent: Hop[]; comparisons: Comparison[] };
 	const requests = new Map<string, Pending>();
 	function requestFor(id: string): Pending {
@@ -182,7 +172,7 @@ function watchHttp(context: BrowserContext, cdp: CDPSession): void {
 				hop.version === comparison.version &&
 				/^https?:/.test(hop.url)
 			) {
-				record(context, "http", hop.url, hop.version, comparison.matched);
+				record("http", hop.url, hop.version, comparison.matched);
 			}
 		}
 	}
@@ -198,17 +188,17 @@ function watchHttp(context: BrowserContext, cdp: CDPSession): void {
 			if (redirectResponse) finishHop(pending, redirectHasExtraInfo);
 			pending.active = {
 				url: request.url,
-				version: stateFor(context).version,
+				version: current(),
 				preflight: type === "Preflight",
 			};
 		},
 	);
 	cdp.on("Network.requestWillBeSentExtraInfo", ({ requestId, headers }) => {
 		const pending = requestFor(requestId);
-		const { version, options } = stateFor(context);
+		const version = current();
 		pending.comparisons.push({
 			version,
-			matched: matchesHeaders(options, headers),
+			matched: matchesHeaders(version.options, headers),
 		});
 		recordCompleted(pending);
 		if (!pending.active && !pending.sent.length && !pending.comparisons.length)
@@ -226,67 +216,32 @@ function watchHttp(context: BrowserContext, cdp: CDPSession): void {
 	);
 }
 
-function watchPage(page: Page, observation: NetworkObservation): Promise<void> {
-	const previous = prepared.get(page);
-	if (previous) return previous;
-	const pending = (async () => {
-		const context = page.context();
-		const cdp = await observation.open(page);
-		watchHttp(context, cdp);
-		const urls = new Map<string, string>();
-		cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
-			if (urls.size >= 500) urls.delete(urls.keys().next().value ?? "");
-			urls.set(requestId, url);
-		});
-		cdp.on("Network.webSocketClosed", ({ requestId }) =>
-			urls.delete(requestId),
-		);
-		cdp.on(
-			"Network.webSocketWillSendHandshakeRequest",
-			({ requestId, request }) => {
-				const url = urls.get(requestId);
-				if (url) {
-					const { version, options } = stateFor(context);
-					record(
-						context,
-						"ws",
-						url,
-						version,
-						matchesHeaders(options, request.headers),
-					);
-				}
-			},
-		);
-		await cdp.send("Network.enable");
-	})();
-	prepared.set(page, pending);
-	return pending;
-}
-
-function mutate<
-	Args extends z.ZodObject | undefined = undefined,
-	Flags extends z.ZodObject | undefined = undefined,
->(
-	name: string,
-	summary: string,
-	usage: string,
-	input: { args?: Args; flags?: Flags },
-	change: (
-		options: Options,
-		input: import("incur").Parser.parse.ReturnType<Args, Flags>,
-	) => Options,
-) {
-	return defineCommand<Args, Flags, unknown, z.input<typeof optionsSchema>>({
-		name,
-		summary,
-		usage: `boathook --session NAME plugin headers ${usage}`,
-		...input,
-		configure({ input, storedOptions }) {
-			const current = optionsSchema.parse(storedOptions ?? {});
-			const next = optionsSchema.parse(change(current, input));
-			return { data: describe(next), options: next };
-		},
+function watchWebSocket(
+	cdp: CDPSession,
+	current: () => HeaderVersion,
+	record: RecordEvidence,
+): void {
+	const urls = new Map<string, string>();
+	cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
+		if (urls.size >= 500) urls.delete(urls.keys().next().value ?? "");
+		urls.set(requestId, url);
 	});
+	cdp.on("Network.webSocketClosed", ({ requestId }) => urls.delete(requestId));
+	cdp.on(
+		"Network.webSocketWillSendHandshakeRequest",
+		({ requestId, request }) => {
+			const url = urls.get(requestId);
+			if (url) {
+				const version = current();
+				record(
+					"ws",
+					url,
+					version,
+					matchesHeaders(version.options, request.headers),
+				);
+			}
+		},
+	);
 }
 
 function parseHeaderPairs(headers: string[]): Record<string, string> {
@@ -303,185 +258,232 @@ function parseHeaderPairs(headers: string[]): Record<string, string> {
 	);
 }
 
-const read = (name: "list" | "scope list") =>
-	defineCommand({
-		name,
-		summary: "查看请求头名称、作用域及生效版本",
-		usage: `boathook --session NAME plugin headers ${name}`,
-		scope: "session",
-		run: ({ context, capabilities }) => {
-			const { options, version } = stateFor(context);
-			return {
-				...describe(options, version),
-				capabilities: {
-					networkRules: Boolean(capabilities.networkRules),
-					networkObservation: Boolean(capabilities.networkObservation),
-				},
-			};
-		},
-	});
-
 const headerName = z.string().describe("请求头名称");
 const scopeFlags = z.object({
 	host: z.array(z.string()).optional(),
 	regex: z.array(z.string()).optional(),
 });
-const scopeCommands = ["add", "remove"].map((action) =>
-	mutate(
-		`scope ${action}`,
-		"修改请求目标域名条件",
-		`scope ${action} [--host HOST] [--regex PATTERN]`,
-		{ flags: scopeFlags },
-		(options, { options: flags }) => {
-			const hosts = (flags.host ?? []).map(hostname);
-			const hostRegex = flags.regex ?? [];
-			if (!hosts.length && !hostRegex.length)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					"请提供 --host HOST 或 --regex PATTERN。",
-				);
-			if (action === "remove" && options.scope === "all") return options;
-			const before =
-				options.scope === "all" ? { hosts: [], hostRegex: [] } : options.scope;
-			return {
-				...options,
-				scope: {
-					hosts:
-						action === "add"
-							? [...before.hosts, ...hosts]
-							: before.hosts.filter((host) => !hosts.includes(host)),
-					hostRegex:
-						action === "add"
-							? [...before.hostRegex, ...hostRegex]
-							: before.hostRegex.filter((regex) => !hostRegex.includes(regex)),
-				},
-			};
-		},
-	),
-);
 
 export default definePlugin({
 	name: "headers",
 	version,
 	optionsSchema,
-	validateRuntime({ set, scope }) {
-		compileHeaderRules(set, scope);
-	},
-	hooks: {
-		async prepareContext({ context, options, capabilities }) {
-			const matches = await apply(options, capabilities);
-			states.set(context, {
-				options,
-				version: 1,
-				evidence: new RingBuffer(500),
-				matches,
+	create({ command }) {
+		let context: BrowserContext;
+		let networkRules: NetworkRules | undefined;
+		let live: HeaderVersion;
+		const evidence = new RingBuffer<Evidence>(500);
+
+		function record(
+			transport: Transport,
+			url: string,
+			version: HeaderVersion,
+			matched: boolean,
+		): void {
+			if (live !== version) return;
+			const host = hostname(url);
+			if (version.matches(host))
+				evidence.push({ version: version.version, transport, host, matched });
+		}
+
+		function mutate<
+			Args extends z.ZodObject | undefined = undefined,
+			Flags extends z.ZodObject | undefined = undefined,
+		>(
+			name: string,
+			summary: string,
+			usage: string,
+			input: { args?: Args; flags?: Flags },
+			change: (options: Options, input: CommandInput<Args, Flags>) => Options,
+		) {
+			return command.session({
+				name,
+				summary,
+				usage: `boathook --session NAME plugin headers ${usage}`,
+				...input,
+				run({ config, input }) {
+					const next = optionsSchema.parse(change(config.current, input));
+					return config.change(() => ({ options: next, data: describe(next) }));
+				},
 			});
-		},
-		async preparePage({ page, capabilities: { networkObservation } }) {
-			if (networkObservation) await watchPage(page, networkObservation);
-		},
-		async updateOptions({ context, options, capabilities }) {
-			const state = stateFor(context);
-			const { options: previous, version } = state;
-			state.matches = await apply(options, capabilities);
-			state.options = options;
-			state.version++;
-			return async () => {
-				state.matches = await apply(previous, capabilities);
-				state.options = previous;
-				state.version = version;
-				state.evidence.clear();
-			};
-		},
-	},
-	commands: [
-		read("list"),
-		read("scope list"),
-		mutate(
-			"replace",
-			"替换整组请求头",
-			"replace --header NAME=VALUE [--header NAME=VALUE ...]",
-			{ flags: z.object({ header: z.array(z.string()).min(1) }) },
-			(options, { options: { header } }) => ({
-				...options,
-				set: parseHeaderPairs(header),
-			}),
-		),
-		mutate(
-			"set",
-			"设置请求头覆盖值",
-			"set NAME VALUE",
-			{ args: z.object({ name: headerName, value: z.string() }) },
-			(options, { args }) => ({
-				...options,
-				set: { ...options.set, [args.name.toLowerCase()]: args.value },
-			}),
-		),
-		mutate(
-			"remove",
-			"移除请求头覆盖值",
-			"remove NAME",
-			{ args: z.object({ name: headerName }) },
-			(options, { args }) => ({
-				...options,
-				set: Object.fromEntries(
-					Object.entries(options.set).filter(
-						([key]) => key !== args.name.toLowerCase(),
-					),
-				),
-			}),
-		),
-		...scopeCommands,
-		mutate("scope all", "恢复全局作用域", "scope all", {}, (options) => ({
-			...options,
-			scope: "all",
-		})),
-		defineCommand({
-			name: "verify",
-			summary: "检查当前版本的实际浏览器请求",
-			usage:
-				"boathook --session NAME plugin headers verify [--transport http|ws] [--host HOST]",
-			flags: z.object({
-				transport: z.enum(["http", "ws"]).optional(),
-				host: z.string().optional(),
-			}),
-			scope: "session",
-			run({ input: { options }, context, capabilities }) {
-				if (!capabilities.networkObservation)
-					throw new CommandError(
-						"NETWORK_OBSERVATION_UNAVAILABLE",
-						"当前会话无法观测请求头，请使用随发行包提供的 Chrome。",
-					);
-				const { version, evidence } = stateFor(context);
-				const host = options.host && hostname(options.host);
-				const observed = evidence.peek(
-					(item) =>
-						item.version === version &&
-						(!host || item.host === host) &&
-						(!options.transport || item.transport === options.transport),
-				);
-				const required = options.transport
-					? [options.transport]
-					: ["http", "ws"];
-				if (
-					!required.every((type) =>
-						observed.some(({ transport }) => transport === type),
-					)
-				) {
-					throw new CommandError(
-						"INSUFFICIENT_EVIDENCE",
-						"请在当前页触发所需 HTTP 请求或新建 WebSocket 后重试。",
-						4,
-					);
-				}
-				if (observed.some(({ matched }) => !matched))
-					throw new CommandError(
-						"HEADER_MISMATCH",
-						"观察到请求头与当前规则不一致，请重试并核对目标域。",
-						4,
-					);
-				return { version, observed };
+		}
+
+		const read = (name: "list" | "scope list") =>
+			command.session({
+				name,
+				summary: "查看请求头名称、作用域及生效版本",
+				usage: `boathook --session NAME plugin headers ${name}`,
+				run({ config }) {
+					return {
+						...describe(config.current, live.version),
+						capabilities: {
+							networkRules: Boolean(networkRules),
+							networkObservation: true,
+						},
+					};
+				},
+			});
+
+		const scopeCommands = ["add", "remove"].map((action) =>
+			mutate(
+				`scope ${action}`,
+				"修改请求目标域名条件",
+				`scope ${action} [--host HOST] [--regex PATTERN]`,
+				{ flags: scopeFlags },
+				(options, { host, regex }) => {
+					const hosts = (host ?? []).map(hostname);
+					const hostRegex = regex ?? [];
+					if (!hosts.length && !hostRegex.length)
+						throw new CommandError(
+							"INVALID_ARGUMENTS",
+							"请提供 --host HOST 或 --regex PATTERN。",
+						);
+					if (action === "remove" && options.scope === "all") return options;
+					const before =
+						options.scope === "all"
+							? { hosts: [], hostRegex: [] }
+							: options.scope;
+					return {
+						...options,
+						scope: {
+							hosts:
+								action === "add"
+									? [...before.hosts, ...hosts]
+									: before.hosts.filter((host) => !hosts.includes(host)),
+							hostRegex:
+								action === "add"
+									? [...before.hostRegex, ...hostRegex]
+									: before.hostRegex.filter(
+											(regex) => !hostRegex.includes(regex),
+										),
+						},
+					};
+				},
+			),
+		);
+
+		return {
+			async prepareContext({
+				context: browserContext,
+				options,
+				capabilities,
+				onDispose,
+			}) {
+				context = browserContext;
+				networkRules = capabilities.networkRules;
+				live = await apply(options, 1, networkRules);
+				onDispose(() => {
+					if (context.browser()?.isConnected())
+						return networkRules?.replace([]);
+				});
 			},
-		}),
-	],
+			async preparePage({ rawPage, onDispose }) {
+				const cdp = await context.newCDPSession(rawPage);
+				onDispose(async () => {
+					try {
+						await cdp.detach();
+					} catch (error) {
+						if (!rawPage.isClosed()) throw error;
+					}
+				});
+				const current = () => live;
+				watchHttp(cdp, current, record);
+				watchWebSocket(cdp, current, record);
+				await cdp.send("Network.enable");
+			},
+			async applyOptions({ previous, next, execution, onRollback }) {
+				execution.signal.throwIfAborted();
+				const { version } = live;
+				onRollback(async () => {
+					live = await apply(previous, version, networkRules);
+					evidence.clear();
+				});
+				live = await apply(next, version + 1, networkRules);
+			},
+			commands: [
+				read("list"),
+				read("scope list"),
+				mutate(
+					"replace",
+					"替换整组请求头",
+					"replace --header NAME=VALUE [--header NAME=VALUE ...]",
+					{ flags: z.object({ header: z.array(z.string()).min(1) }) },
+					(options, { header }) => ({
+						...options,
+						set: parseHeaderPairs(header),
+					}),
+				),
+				mutate(
+					"set",
+					"设置请求头覆盖值",
+					"set NAME VALUE",
+					{ args: z.object({ name: headerName, value: z.string() }) },
+					(options, { name, value }) => ({
+						...options,
+						set: { ...options.set, [name.toLowerCase()]: value },
+					}),
+				),
+				mutate(
+					"remove",
+					"移除请求头覆盖值",
+					"remove NAME",
+					{ args: z.object({ name: headerName }) },
+					(options, { name }) => ({
+						...options,
+						set: Object.fromEntries(
+							Object.entries(options.set).filter(
+								([key]) => key !== name.toLowerCase(),
+							),
+						),
+					}),
+				),
+				...scopeCommands,
+				mutate("scope all", "恢复全局作用域", "scope all", {}, (options) => ({
+					...options,
+					scope: "all",
+				})),
+				command.session({
+					name: "verify",
+					summary: "检查当前版本的实际浏览器请求",
+					usage:
+						"boathook --session NAME plugin headers verify [--transport http|ws] [--host HOST]",
+					flags: z.object({
+						transport: z.enum(["http", "ws"]).optional(),
+						host: z.string().optional(),
+					}),
+					run({ input }) {
+						const { version } = live;
+						const host = input.host && hostname(input.host);
+						const observed = evidence.peek(
+							(item) =>
+								item.version === version &&
+								(!host || item.host === host) &&
+								(!input.transport || item.transport === input.transport),
+						);
+						const required = input.transport
+							? [input.transport]
+							: ["http", "ws"];
+						if (
+							!required.every((type) =>
+								observed.some(({ transport }) => transport === type),
+							)
+						) {
+							throw new CommandError(
+								"INSUFFICIENT_EVIDENCE",
+								"请在当前页触发所需 HTTP 请求或新建 WebSocket 后重试。",
+								4,
+							);
+						}
+						if (observed.some(({ matched }) => !matched))
+							throw new CommandError(
+								"HEADER_MISMATCH",
+								"观察到请求头与当前规则不一致，请重试并核对目标域。",
+								4,
+							);
+						return { version, observed };
+					},
+				}),
+			],
+		};
+	},
 });

@@ -1,8 +1,4 @@
-import {
-	CommandError,
-	defineCommand,
-	definePlugin,
-} from "@boathook/plugin-sdk";
+import { CommandError, definePlugin } from "@boathook/plugin-sdk";
 
 // From the repository root:
 // boathook start qa --url https://example.com --config-json '{"plugins":[{"id":"timing","entry":"./examples/plugin-example.ts"}]}'
@@ -10,65 +6,51 @@ import {
 export default definePlugin({
 	name: "timing",
 	version: "1.0.0",
+	create({ command }) {
+		return {
+			commands: [
+				command.page({
+					name: "timing",
+					summary: "Show page load timing metrics",
+					async run({ page }) {
+						const url = page.url();
+						if (url === "about:blank")
+							throw new CommandError(
+								"NAVIGATION_TIMING_UNAVAILABLE",
+								"Navigate to a page first.",
+							);
 
-	commands: [
-		defineCommand({
-			name: "timing",
-			summary: "Show page load timing metrics",
-			scope: "page",
-			async run({ page }) {
-				const url = page.url();
-				if (url === "about:blank")
-					throw new CommandError(
-						"NAVIGATION_TIMING_UNAVAILABLE",
-						"Navigate to a page first.",
-					);
+						const timing = await page.evaluate(() => {
+							const [navigation] = performance.getEntriesByType(
+								"navigation",
+							) as PerformanceNavigationTiming[];
+							if (!navigation) return null;
+							return {
+								ttfb: Math.round(
+									navigation.responseStart - navigation.requestStart,
+								),
+								domContentLoaded: Math.round(
+									navigation.domContentLoadedEventEnd - navigation.startTime,
+								),
+								load: Math.round(
+									navigation.loadEventEnd - navigation.startTime,
+								),
+								domInteractive: Math.round(
+									navigation.domInteractive - navigation.startTime,
+								),
+								transferSize: navigation.transferSize,
+							};
+						});
 
-				const timing = await page.evaluate(() => {
-					const [navigation] = performance.getEntriesByType(
-						"navigation",
-					) as PerformanceNavigationTiming[];
-					if (!navigation) return null;
-					return {
-						ttfb: Math.round(
-							navigation.responseStart - navigation.requestStart,
-						),
-						domContentLoaded: Math.round(
-							navigation.domContentLoadedEventEnd - navigation.startTime,
-						),
-						load: Math.round(navigation.loadEventEnd - navigation.startTime),
-						domInteractive: Math.round(
-							navigation.domInteractive - navigation.startTime,
-						),
-						transferSize: navigation.transferSize,
-					};
-				});
-
-				if (!timing)
-					throw new CommandError(
-						"NAVIGATION_TIMING_UNAVAILABLE",
-						"No navigation timing data available.",
-					);
-				return { url, ...timing };
-			},
-		}),
-	],
-
-	hooks: {
-		async init({ config }) {
-			console.error(
-				`[timing plugin] Loaded${config ? " (config found)" : " (no config)"}`,
-			);
-		},
-
-		async beforeCommand({ command, sessionState }) {
-			const history = (sessionState.history ?? []) as string[];
-			history.push(`${command} @ ${new Date().toISOString()}`);
-			sessionState.history = history;
-		},
-
-		async cleanup() {
-			console.error("[timing plugin] Shutting down");
-		},
+						if (!timing)
+							throw new CommandError(
+								"NAVIGATION_TIMING_UNAVAILABLE",
+								"No navigation timing data available.",
+							);
+						return { url, ...timing };
+					},
+				}),
+			],
+		};
 	},
 });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
 import { socketListening } from "../packages/core/src/ipc/client.ts";
 import {
+	instanceCommand,
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
@@ -54,6 +56,7 @@ function mockDeps(
 	overrides: Partial<ServerDeps> = {},
 ): ServerDeps {
 	return {
+		sessionName: "qa",
 		page,
 		context: mockContext(),
 		config: null,
@@ -494,7 +497,7 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("accepts commands while publishing the running session", async () => {
+	test("admits commands only after publishing the running session", async () => {
 		const config = testPaths();
 		let response: Response | undefined;
 		const { shutdown } = await startServer(
@@ -508,7 +511,14 @@ describe("daemon server", () => {
 			},
 		);
 		try {
-			expect(response).toEqual({ ok: true, data: "Mock Title" });
+			expect(response).toMatchObject({
+				ok: false,
+				code: "COMMAND_NOT_STARTED",
+			});
+			expect(await sendCommand(config.socketPath, "title")).toEqual({
+				ok: true,
+				data: "Mock Title",
+			});
 		} finally {
 			await shutdown();
 		}
@@ -592,16 +602,65 @@ describe("daemon server", () => {
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		const exitCb = mock(() => {});
+		const statePath = join(config.dir, "tabs.json");
 		await startServer(mockDeps(page), config, shutdownCb, {
 			onExit: exitCb,
+			statePath,
 		});
 
 		const response = await sendCommand(config.socketPath, shutdownCommand);
-		expect(response).toEqual({ ok: true, data: "Daemon stopped." });
+		expect(response).toEqual({
+			ok: true,
+			format: "json",
+			data: { checkpoint: "saved" },
+		});
+		expect(shutdownCb).toHaveBeenCalled();
+		expect(await Bun.file(statePath).json()).toMatchObject({
+			tabs: [{ url: "https://example.com" }],
+		});
 
 		await waitUntilCalled(exitCb);
-		expect(shutdownCb).toHaveBeenCalled();
 		expect(existsSync(config.socketPath)).toBe(false);
+	});
+
+	test("reports a shutdown failure after resource cleanup settles", async () => {
+		const config = testPaths();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const exit = mock(() => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {
+				entered.resolve();
+				await release.promise;
+				throw new Error("fixture cleanup failed");
+			},
+			{ onExit: exit },
+		);
+		let finished = false;
+		const receipt = sendCommand(config.socketPath, shutdownCommand).then(
+			(response) => {
+				finished = true;
+				return response;
+			},
+		);
+		try {
+			await entered.promise;
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: false,
+				code: "COMMAND_NOT_STARTED",
+			});
+			expect(finished).toBe(false);
+			release.resolve();
+			expect(await receipt).toMatchObject({ ok: false, code: "STOP_FAILED" });
+			await waitUntilCalled(exit);
+			expect(exit).toHaveBeenCalledWith(1);
+		} finally {
+			release.resolve();
+			await receipt.catch(() => {});
+			await shutdown();
+		}
 	});
 
 	test("shutdown makes the server unreachable after shutdown completes", async () => {
@@ -644,9 +703,7 @@ describe("daemon server", () => {
 		// At least one must succeed with the shutdown response
 		const successes = results.filter(
 			(r): r is PromiseFulfilledResult<Response> =>
-				r.status === "fulfilled" &&
-				r.value.ok === true &&
-				r.value.data === "Daemon stopped.",
+				r.status === "fulfilled" && r.value.ok === true,
 		);
 		expect(successes.length).toBeGreaterThanOrEqual(1);
 
@@ -680,6 +737,12 @@ describe("daemon server", () => {
 		try {
 			await entered.promise;
 			expect(await socketListening(config.socketPath)).toBe(true);
+			expect(
+				await sendCommand(config.socketPath, instanceCommand),
+			).toMatchObject({
+				ok: true,
+				data: { pid: process.pid, socketPath: config.socketPath },
+			});
 			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
 				ok: false,
 				code: "COMMAND_NOT_STARTED",
@@ -838,13 +901,13 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("lists session tabs without a page and validates an explicit tab ID", async () => {
+	test("lists an empty session and rejects switching to a missing tab", async () => {
 		const config = testPaths();
-		let onClose: (() => void) | undefined;
+		const events = new EventEmitter();
+		let closed = false;
 		const page = mockPage({
-			once(event: string, listener: () => void) {
-				if (event === "close") onClose = listener;
-			},
+			once: events.once.bind(events),
+			isClosed: () => closed,
 		});
 		const { shutdown } = await startServer(
 			mockDeps(page),
@@ -852,8 +915,8 @@ describe("daemon server", () => {
 			async () => {},
 		);
 		try {
-			expect(onClose).toBeDefined();
-			onClose?.();
+			closed = true;
+			expect(events.emit("close")).toBe(true);
 			expect(await sendCommand(config.socketPath, "tab", ["list"])).toEqual({
 				ok: true,
 				data: "",
@@ -861,7 +924,7 @@ describe("daemon server", () => {
 			expect(
 				await sendRawRequest(config.socketPath, {
 					cmd: "tab",
-					args: ["list"],
+					args: ["switch"],
 					tab: "t-missing",
 				}),
 			).toMatchObject({ ok: false, code: "TAB_GONE" });
@@ -1258,12 +1321,12 @@ describe("daemon server", () => {
 		};
 		const page = mockPage({
 			goBack: mock(() => Promise.resolve()),
-			context: () => ({
-				newCDPSession: mock(() => Promise.resolve(cdpClient)),
-			}),
+		});
+		const context = mockContext({
+			newCDPSession: mock(() => Promise.resolve(cdpClient)),
 		});
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(page, { context }),
 			config,
 			async () => {},
 		);
@@ -1284,12 +1347,12 @@ describe("daemon server", () => {
 		};
 		const page = mockPage({
 			goForward: mock(() => Promise.resolve()),
-			context: () => ({
-				newCDPSession: mock(() => Promise.resolve(cdpClient)),
-			}),
+		});
+		const context = mockContext({
+			newCDPSession: mock(() => Promise.resolve(cdpClient)),
 		});
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(page, { context }),
 			config,
 			async () => {},
 		);

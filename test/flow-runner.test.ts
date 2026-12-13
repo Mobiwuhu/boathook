@@ -34,7 +34,7 @@ test("interpolates arguments once and executes only the selected branches", asyn
 		flow,
 		{ url: "https://example.test/open", path: "/open" },
 		{
-			page: async () => ({ url: () => url }) as Page,
+			usePage: (read) => read({ url: () => url } as Page),
 			async execute(step) {
 				commands.push(step);
 				if (step.cmd === "goto") url = step.args?.[0] ?? url;
@@ -79,7 +79,7 @@ test("a failed action stops by default and keeps all earlier responses", async (
 		attachments,
 	};
 	const runtime = {
-		page: async () => {
+		usePage: async () => {
 			throw new Error("No condition needs a page.");
 		},
 		async execute({ cmd }: FlowCommand): Promise<Response> {
@@ -114,7 +114,7 @@ test("an uncertain outcome stops subsequent commands even with continue-on-error
 		{ steps: [{ cmd: "wait" }, { cmd: "goto" }] },
 		{},
 		{
-			page: async () => {
+			usePage: async () => {
 				throw new Error("No condition needs a page.");
 			},
 			execute: async () => response,
@@ -139,7 +139,7 @@ test("cancellation prevents the next step while retaining finished output", asyn
 		},
 		{},
 		{
-			page: async () => {
+			usePage: async () => {
 				throw new Error("No condition needs a page.");
 			},
 			signal: abort.signal,

@@ -1,125 +1,189 @@
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { BrowserContext, Page } from "playwright";
+import type { Page } from "playwright";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
 	cleanArtifacts,
+	defaultArtifactPath,
 	formatArtifactBytes,
 	listArtifactFiles,
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 
-export type VideoState = {
-	recording?: {
-		startedAt: number;
-		context: BrowserContext;
-		page: Page;
-		directory: string;
-		restorePage: () => void;
-	};
+export const videoUsage = `boathook --session NAME [--tab TAB] video start [--size <WxH>]
+boathook --session NAME video stop [--out <path>]
+boathook --session NAME video status
+boathook --session NAME video list
+boathook --session NAME video clean [--older-than <duration>] [--dry-run]
+
+Record the selected tab to WebM. Closing the tab through boathook or stopping
+the session saves an active recording to the session artifacts/videos directory.
+
+Flags:
+  --size <WxH>   Video resolution (default: current viewport or 1280x720)
+  --out <path>   Output path for the video file (default: the session artifacts/videos directory)
+  --older-than   Delete only videos older than the given duration
+  --dry-run      Preview cleanup candidates without deleting them`;
+
+type Size = { width: number; height: number };
+type SavedVideo = { path: string; elapsed: number; sizeBytes: number };
+type Recording = {
+	page: Page;
+	startedAt: number;
+	staging: string;
+	started: ReturnType<Page["screencast"]["start"]>;
+	finishing?: Promise<SavedVideo>;
 };
 
-export function createVideoState(): VideoState {
-	return {};
-}
-
-const VIDEOS_DIR = artifactDirectory("videos");
-
-function generateDefaultVideoPath(videosDir = VIDEOS_DIR): string {
-	mkdirSync(videosDir, { recursive: true });
-
-	const now = new Date();
-	const pad = (n: number, len = 2) => String(n).padStart(len, "0");
-	const timestamp = [
-		now.getFullYear(),
-		pad(now.getMonth() + 1),
-		pad(now.getDate()),
-		"-",
-		pad(now.getHours()),
-		pad(now.getMinutes()),
-		pad(now.getSeconds()),
-	].join("");
-
-	return join(videosDir, `video-${timestamp}.webm`);
-}
-
-/** List video files sorted newest-first. */
-export function listVideoFiles(): {
-	name: string;
-	path: string;
-	mtime: Date;
-	sizeBytes: number;
-}[] {
-	return listArtifactFiles(VIDEOS_DIR, VIDEO_ARTIFACT_KIND).map((entry) => ({
-		name: entry.name,
-		path: entry.path,
-		mtime: new Date(entry.mtimeMs),
-		sizeBytes: entry.sizeBytes,
-	}));
-}
-
-function parseSize(sizeStr: string): { width: number; height: number } | null {
-	const match = sizeStr.match(/^(\d+)x(\d+)$/);
-	if (!match?.[1] || !match[2]) return null;
-	return {
-		width: Number.parseInt(match[1], 10),
-		height: Number.parseInt(match[2], 10),
-	};
-}
-
-type VideoDeps = {
-	replacePage: (page: Page) => boolean;
-	stealthOpts?: { userAgent?: string };
-	proxyConfig?: {
-		server: string;
-		bypass?: string;
-		username?: string;
-		password?: string;
-	};
-	videosDir?: string;
+export function createVideoState({
+	directory = artifactDirectory("videos"),
+	retention,
+}: {
+	directory?: string;
 	retention?: string;
-};
+} = {}) {
+	let recording: Recording | undefined;
+	let interrupted = false;
+
+	async function release(current: Recording): Promise<void> {
+		try {
+			await rm(current.staging, { recursive: true, force: true });
+		} finally {
+			if (recording === current) recording = undefined;
+		}
+	}
+
+	async function start(page: Page, size: Size): Promise<void> {
+		if (recording)
+			throw new Error(
+				"Video recording already in progress. Stop it first with 'boathook --session NAME video stop'.",
+			);
+
+		const staging = join(directory, `.recording-${randomUUID()}`);
+		const current = {
+			page,
+			startedAt: Date.now(),
+			staging,
+			started: page.screencast.start({
+				path: join(staging, "recording.webm"),
+				size,
+			}),
+		};
+		recording = current;
+		interrupted = false;
+		try {
+			await current.started;
+		} catch (error) {
+			await release(current);
+			throw error;
+		}
+	}
+
+	async function save(current: Recording, path: string): Promise<SavedVideo> {
+		await mkdir(dirname(path), { recursive: true });
+		try {
+			const capture = await current.started;
+			await capture.dispose();
+			const staged = Bun.file(join(current.staging, "recording.webm"));
+			if (!(await staged.exists()) || staged.size === 0)
+				throw new Error("The recording did not produce a video file.");
+			const sizeBytes = await Bun.write(path, staged);
+			applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
+			return {
+				path,
+				elapsed: Math.floor((Date.now() - current.startedAt) / 1000),
+				sizeBytes,
+			};
+		} finally {
+			await release(current);
+		}
+	}
+
+	async function finish(
+		page?: Page,
+		out?: string,
+	): Promise<SavedVideo | undefined> {
+		const current = recording;
+		if (!current || (page && current.page !== page)) return;
+		if (current.finishing) return current.finishing;
+
+		const path = out ?? defaultArtifactPath(directory, "video", "webm");
+		const finishing = save(current, path);
+		current.finishing = finishing;
+		try {
+			return await finishing;
+		} catch (error) {
+			delete current.finishing;
+			throw error;
+		}
+	}
+
+	async function interrupt(page: Page): Promise<void> {
+		const current = recording;
+		if (current?.page !== page) return;
+		if (current.finishing) {
+			try {
+				await current.finishing;
+				return;
+			} catch {
+				// A manually closed page can disappear before Screencast saves its file.
+			}
+		}
+		if (recording && recording !== current) return;
+		interrupted = true;
+		await release(current);
+	}
+
+	return {
+		directory,
+		start,
+		finish,
+		interrupt,
+		status() {
+			if (recording) {
+				const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
+				return `Video recording in progress (${elapsed}s elapsed)`;
+			}
+			return interrupted
+				? "Video recording interrupted because its tab closed."
+				: "No video recording active.";
+		},
+	};
+}
+
+function parseSize(value: string): Size | undefined {
+	const match = /^(\d+)x(\d+)$/.exec(value);
+	if (!match) return;
+	const width = Number(match[1]);
+	const height = Number(match[2]);
+	if (
+		Number.isSafeInteger(width) &&
+		Number.isSafeInteger(height) &&
+		width > 0 &&
+		height > 0
+	)
+		return { width, height };
+}
 
 export async function handleVideo(
-	context: BrowserContext,
-	videoState: VideoState,
-	page: Page,
+	video: ReturnType<typeof createVideoState>,
 	args: string[],
-	deps: VideoDeps,
+	resources: {
+		withPage: (run: (page: Page) => Promise<Response>) => Promise<Response>;
+		withContext: (run: () => Promise<Response>) => Promise<Response>;
+	},
 ): Promise<Response> {
-	const videosDir = deps.videosDir ?? VIDEOS_DIR;
-	const { recording } = videoState;
-
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME video start [--size <WxH>]\n       boathook --session NAME video stop [--out <path>]\n       boathook --session NAME video status\n       boathook --session NAME video list\n       boathook --session NAME video clean [--older-than <duration>] [--dry-run]",
-		};
-	}
-
 	const subcommand = args[0];
+	if (!subcommand) return { ok: false, error: `Usage: ${videoUsage}` };
 
-	if (subcommand === "status") {
-		if (recording) {
-			const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
-			return {
-				ok: true,
-				data: `Video recording in progress (${elapsed}s elapsed)`,
-			};
-		}
-		return { ok: true, data: "No video recording active." };
-	}
+	if (subcommand === "status") return { ok: true, data: video.status() };
 
 	if (subcommand === "list") {
-		const videos = listArtifactFiles(videosDir, VIDEO_ARTIFACT_KIND);
-		if (videos.length === 0) {
-			return { ok: true, data: "No videos found." };
-		}
-
+		const videos = listArtifactFiles(video.directory, VIDEO_ARTIFACT_KIND);
+		if (videos.length === 0) return { ok: true, data: "No videos found." };
 		const lines = videos.map(
 			(v) =>
 				`${v.name}  ${formatArtifactBytes(v.sizeBytes)}  ${new Date(v.mtimeMs).toISOString().replace("T", " ").slice(0, 19)}`,
@@ -132,200 +196,66 @@ export async function handleVideo(
 
 	if (subcommand === "clean") {
 		return cleanArtifacts(args.slice(1), {
-			dir: videosDir,
+			dir: video.directory,
 			kind: VIDEO_ARTIFACT_KIND,
 		});
 	}
 
 	if (subcommand === "start") {
-		if (recording) {
+		const index = args.indexOf("--size");
+		const value = index < 0 ? undefined : args[index + 1];
+		const parsedSize = value === undefined ? undefined : parseSize(value);
+		if (index >= 0 && !parsedSize) {
 			return {
 				ok: false,
-				error:
-					"Video recording already in progress. Stop it first with 'boathook --session NAME video stop'.",
+				error: `Invalid size format: '${value ?? ""}'. Expected WxH (e.g. 1280x720).`,
 			};
 		}
-
-		// Parse --size flag
-		let size: { width: number; height: number } | undefined;
-		for (let i = 1; i < args.length; i++) {
-			const value = args[i + 1];
-			if (args[i] === "--size" && value !== undefined) {
-				const parsed = parseSize(value);
-				if (!parsed) {
-					return {
-						ok: false,
-						error: `Invalid size format: '${args[i + 1]}'. Expected WxH (e.g. 1280x720).`,
-					};
-				}
-				size = parsed;
-				break;
-			}
-		}
-
-		// Default size: current viewport or 1280x720
-		if (!size) {
-			size = page.viewportSize() ?? { width: 1280, height: 720 };
-		}
-
-		const browser = context.browser();
-		if (!browser) {
-			return {
-				ok: false,
-				error:
-					"Browser instance not available. Cannot create recording context.",
-			};
-		}
-
-		// Create temp dir for Playwright's raw video output
-		const videoDir = join(tmpdir(), `boathook-video-${Date.now()}`);
-		mkdirSync(videoDir, { recursive: true });
-
-		let recordingContext: BrowserContext | undefined;
-		try {
-			const contextOpts: Record<string, unknown> = {
-				recordVideo: { dir: videoDir, size },
-				viewport: size,
-			};
-			if (deps.stealthOpts?.userAgent) {
-				contextOpts.userAgent = deps.stealthOpts.userAgent;
-			}
-			if (deps.proxyConfig) {
-				contextOpts.proxy = deps.proxyConfig;
-			}
-
-			recordingContext = await browser.newContext(contextOpts);
-
-			// Copy cookies from the current context
+		return resources.withPage(async (page) => {
+			const size = parsedSize ??
+				page.viewportSize() ?? { width: 1280, height: 720 };
 			try {
-				const cookies = await context.cookies();
-				if (cookies.length > 0) {
-					await recordingContext.addCookies(cookies);
-				}
-			} catch {
-				// Cookie copy is best-effort
+				await video.start(page, size);
+				return {
+					ok: true,
+					data: `Video recording started (${size.width}x${size.height}). Use 'boathook --session NAME video stop --out video.webm' to save.`,
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return {
+					ok: false,
+					error: `Failed to start video recording: ${message}`,
+				};
 			}
-
-			const recordingPage = await recordingContext.newPage();
-
-			// Navigate to the current URL
-			const currentUrl = page.url();
-			if (currentUrl && currentUrl !== "about:blank") {
-				await recordingPage.goto(currentUrl, {
-					waitUntil: "domcontentloaded",
-				});
-			}
-
-			if (!deps.replacePage(recordingPage)) {
-				throw new Error("The recording page or its tab has closed.");
-			}
-			videoState.recording = {
-				startedAt: Date.now(),
-				context: recordingContext,
-				page: recordingPage,
-				directory: videoDir,
-				restorePage: () => deps.replacePage(page),
-			};
-
-			return {
-				ok: true,
-				data: `Video recording started (${size.width}x${size.height}). Use 'boathook --session NAME video stop --out video.webm' to save.`,
-			};
-		} catch (err) {
-			// Close recording context if it was created
-			try {
-				await recordingContext?.close();
-			} catch {
-				// Best effort
-			}
-			// Clean up temp dir on failure
-			try {
-				rmSync(videoDir, { recursive: true, force: true });
-			} catch {
-				// Best effort
-			}
-			const message = err instanceof Error ? err.message : String(err);
-			return {
-				ok: false,
-				error: `Failed to start video recording: ${message}`,
-			};
-		}
+		});
 	}
 
 	if (subcommand === "stop") {
-		if (!recording) {
-			return {
-				ok: false,
-				error:
-					"No video recording in progress. Start one with 'boathook --session NAME video start'.",
-			};
-		}
-
-		// Parse --out flag
-		let outPath: string | undefined;
-		for (let i = 1; i < args.length; i++) {
-			if (args[i] === "--out" && i + 1 < args.length) {
-				outPath = args[i + 1];
-				break;
-			}
-		}
-
-		const savePath = outPath ?? generateDefaultVideoPath(videosDir);
-
-		// Ensure output directory exists
-		try {
-			mkdirSync(dirname(savePath), { recursive: true });
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return {
-				ok: false,
-				error: `Failed to prepare output directory: ${message}`,
-			};
-		}
-
-		try {
-			// Restore original page before closing recording context
-			recording.restorePage();
-			const video = recording.page.video();
-
-			// Close recording context — this finalises the video file
-			await recording.context.close();
-
-			// Save video to desired path
-			await video?.saveAs(savePath);
-
-			const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
-
-			// Clean up temp dir
+		const index = args.indexOf("--out");
+		const out = index < 0 ? undefined : args[index + 1];
+		if (index >= 0 && !out)
+			return { ok: false, error: "Missing path for --out." };
+		return resources.withContext(async () => {
 			try {
-				rmSync(recording.directory, { recursive: true, force: true });
-			} catch {
-				// Best effort
-			}
-
-			if (!existsSync(savePath)) {
+				const file = await video.finish(undefined, out);
+				return file
+					? {
+							ok: true,
+							data: `Video saved to ${file.path} (${file.elapsed}s, ${formatArtifactBytes(file.sizeBytes)})`,
+						}
+					: {
+							ok: false,
+							error:
+								"No video recording in progress. Start one with 'boathook --session NAME video start'.",
+						};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
 				return {
 					ok: false,
-					error: `Video recording stopped but file was not created at ${savePath}`,
+					error: `Failed to stop video recording: ${message}`,
 				};
 			}
-
-			const st = statSync(savePath);
-			applyArtifactRetention(videosDir, VIDEO_ARTIFACT_KIND, deps.retention);
-			return {
-				ok: true,
-				data: `Video saved to ${savePath} (${elapsed}s, ${formatArtifactBytes(st.size)})`,
-			};
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return {
-				ok: false,
-				error: `Failed to stop video recording: ${message}`,
-			};
-		} finally {
-			// Always reset state so a new recording can be started
-			delete videoState.recording;
-		}
+		});
 	}
 
 	return {

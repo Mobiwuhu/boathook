@@ -16,8 +16,9 @@ import { handleWatch } from "../watch.ts";
 import {
 	argvPageCommand,
 	argvSessionCommand,
+	argvSessionPageCommand,
 	callerPath,
-	parsedPageCommand,
+	parsedContextCommand,
 	parsedSessionCommand,
 	positionals,
 } from "./definition.ts";
@@ -72,7 +73,7 @@ Flags:
 		run: ({ page, request, config }) =>
 			handleAssert(config, page, request.args),
 	}),
-	healthcheck: parsedPageCommand({
+	healthcheck: parsedContextCommand({
 		description: "Run healthcheck across configured pages",
 		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
 
@@ -89,26 +90,12 @@ Pages are defined in the session configuration.`,
 		options: healthcheckOptions,
 		negated: ["screenshots"],
 
-		run: ({
-			page,
-			input,
-			activeTabState,
-			sessionContext,
-			config,
-			managedTabs,
-		}) =>
-			handleHealthcheck(
-				config,
-				page,
-				input.options,
-				{
-					consoleBuffer: activeTabState.consoleBuffer,
-					networkBuffer: activeTabState.networkBuffer,
-					newScratchPage: () =>
-						managedTabs?.newScratchPage() ?? sessionContext.newPage(),
-				},
-				sessionContext,
-			),
+		run: ({ input: { options }, config, signal, withPage, withScratchPage }) =>
+			options.parallel
+				? handleHealthcheck(config, options, { withScratchPage }, signal)
+				: withPage(({ page, activeTabState: { consoleBuffer } }) =>
+						handleHealthcheck(config, options, { page, consoleBuffer }, signal),
+					),
 	}),
 	form: argvPageCommand({
 		description: "Bulk fill form fields in one command",
@@ -131,7 +118,7 @@ Examples:
 
 		run: ({ page, request }) => handleForm(page, request.args),
 	}),
-	"test-matrix": argvPageCommand({
+	"test-matrix": argvSessionCommand({
 		description: "Run same flow across multiple roles in parallel",
 		usage: `boathook --session NAME test-matrix --roles <role1,role2,...> --flow <flow-name> [--env <env>] [--reporter <format>] [--junit-property key=value ...]
 
@@ -159,21 +146,11 @@ Examples:
 		}),
 
 		timeoutExempt: true,
-		run: ({
-			request,
-			sessionContext,
-			config,
-			customReporters,
-			stealthOpts,
-			proxyConfig,
-			isolatedFlowRuntime,
-		}) =>
-			handleTestMatrix(config, request.args, sessionContext, {
-				stealthOpts,
-				proxy: proxyConfig,
+		run: ({ request, config, customReporters, runRole }) =>
+			handleTestMatrix(config, request.args, {
 				customReporters,
 				cwd: request.cwd,
-				createRuntime: isolatedFlowRuntime,
+				runRole,
 			}),
 	}),
 	"assert-ai": argvPageCommand({
@@ -209,7 +186,7 @@ Examples:
 
 		run: ({ page, request }) => handleAssertAi(page, request.args),
 	}),
-	diff: argvPageCommand({
+	diff: argvSessionPageCommand({
 		description: "Visual diff between two deployments",
 		usage: `boathook --session NAME diff --baseline <url> --current <url> [--flow <name>] [--threshold <n>]
 
@@ -243,19 +220,23 @@ Examples:
 			activeTabState,
 			sessionContext,
 			config,
-			getScratchPage,
+			withScratchPage,
 		}) =>
-			handleDiff(
-				config,
-				page,
-				request.args,
-				{
-					consoleBuffer: activeTabState.consoleBuffer,
-					networkBuffer: activeTabState.networkBuffer,
-					scratchPage: await getScratchPage(sessionContext),
-					cwd: request.cwd,
-				},
-				sessionContext,
+			withScratchPage(
+				(scratchPage) =>
+					handleDiff(
+						config,
+						page,
+						request.args,
+						{
+							consoleBuffer: activeTabState.consoleBuffer,
+							networkBuffer: activeTabState.networkBuffer,
+							scratchPage,
+							cwd: request.cwd,
+						},
+						sessionContext,
+					),
+				{ reuse: true },
 			),
 	}),
 	"flow-share": argvSessionCommand({
@@ -370,6 +351,7 @@ Examples:
 		run: ({ page, request }) => handleDo(page, request.args),
 	}),
 	vrt: argvPageCommand({
+		exclusive: true,
 		description: "Visual regression testing workflow",
 		usage: `boathook --session NAME vrt <init|baseline|check|update|list>
 
@@ -420,7 +402,7 @@ Watches a flow file for changes and re-runs it automatically.`,
 		timeoutExempt: true,
 		run: ({ page, request }) => handleWatch(page, request.args),
 	}),
-	dev: argvPageCommand({
+	dev: argvSessionPageCommand({
 		description: "Manage dev server lifecycle",
 		usage: `boathook --session NAME dev <start|stop|status> [--flow <name>]
 

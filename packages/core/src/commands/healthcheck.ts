@@ -1,11 +1,9 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
-import type { BrowserContext, Page } from "playwright";
-import { artifactDirectory } from "../artifacts/store.ts";
+import type { Page } from "playwright";
+import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import type { ConsoleEntry } from "../browser/cdp-console.ts";
-import type { NetworkEntry } from "../browser/tabs.ts";
 import type {
 	AssertCondition,
 	CommandConfig,
@@ -26,11 +24,9 @@ import { jsonResponse } from "../ipc/result.ts";
 import { evaluateAssertCondition } from "./assert.ts";
 import { formatConsoleEntries } from "./console.ts";
 
-export type HealthcheckDeps = {
-	consoleBuffer: RingBuffer<ConsoleEntry>;
-	networkBuffer: RingBuffer<NetworkEntry>;
-	newScratchPage?: () => Promise<Page>;
-};
+type HealthcheckBrowser =
+	| { page: Page; consoleBuffer?: RingBuffer<ConsoleEntry> }
+	| { withScratchPage: <T>(run: (page: Page) => Promise<T>) => Promise<T> };
 
 const keyValue = z
 	.string()
@@ -78,22 +74,7 @@ function generateHealthcheckScreenshotPath(pageName: string): string {
 	const dir = artifactDirectory("screenshots");
 	mkdirSync(dir, { recursive: true });
 
-	const now = new Date();
-	const pad = (n: number, len = 2) => String(n).padStart(len, "0");
-	const timestamp = [
-		now.getFullYear(),
-		pad(now.getMonth() + 1),
-		pad(now.getDate()),
-		"-",
-		pad(now.getHours()),
-		pad(now.getMinutes()),
-		pad(now.getSeconds()),
-		"-",
-		pad(now.getMilliseconds(), 3),
-	].join("");
-
-	const slug = slugify(pageName);
-	return join(dir, `healthcheck-${slug}-${timestamp}.png`);
+	return defaultArtifactPath(dir, `healthcheck-${slugify(pageName)}`, "png");
 }
 
 type PageResult = {
@@ -109,10 +90,9 @@ type PageResult = {
 
 export async function handleHealthcheck(
 	config: CommandConfig | null,
-	page: Page,
 	options: z.output<typeof healthcheckOptions>,
-	deps: HealthcheckDeps | null,
-	context?: BrowserContext,
+	browser: HealthcheckBrowser,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	if (!config) {
 		return {
@@ -132,7 +112,6 @@ export async function handleHealthcheck(
 
 	const {
 		screenshots = true,
-		parallel,
 		concurrency = 5,
 		reporter,
 		webhook: [webhook] = [],
@@ -140,7 +119,6 @@ export async function handleHealthcheck(
 	const vars = Object.fromEntries(options.var ?? []);
 	const startTime = Date.now();
 	const results: PageResult[] = [];
-	const allScreenshots: string[] = [];
 
 	/**
 	 * Check a single page — used by both sequential and parallel modes.
@@ -149,6 +127,7 @@ export async function handleHealthcheck(
 		checkPageInstance: Page,
 		pageConfig: HealthcheckPage,
 	): Promise<PageResult> {
+		signal?.throwIfAborted();
 		const url = interpolateVars(pageConfig.url, vars);
 		const name = pageConfig.name ?? url.replace(/^https?:\/\/[^/]+/, "");
 		const shouldScreenshot = screenshots && pageConfig.screenshot !== false;
@@ -169,6 +148,7 @@ export async function handleHealthcheck(
 				timeout: 30_000,
 			});
 		} catch (err) {
+			signal?.throwIfAborted();
 			const message = err instanceof Error ? err.message : String(err);
 			result.passed = false;
 			result.error = `Navigation failed: ${message}`;
@@ -211,58 +191,31 @@ export async function handleHealthcheck(
 		return result;
 	}
 
-	if (parallel && context) {
-		// Parallel mode: check pages concurrently using separate pages
-		const chunks: (typeof pages)[] = [];
-		for (let i = 0; i < pages.length; i += concurrency) {
-			chunks.push(pages.slice(i, i + concurrency));
-		}
-
-		for (const chunk of chunks) {
-			const parallelPages: Array<{ page: Page; config: HealthcheckPage }> = [];
-			try {
-				// Create a new page for each item in the chunk
-				for (const config of chunk) {
-					const page = await (deps?.newScratchPage?.() ?? context.newPage());
-					parallelPages.push({ page, config });
-				}
-
-				const chunkResults = await Promise.all(
-					parallelPages.map(({ page, config }) => checkPage(page, config)),
-				);
-
-				for (const result of chunkResults) {
-					results.push(result);
-					if (result.screenshotPath) {
-						allScreenshots.push(result.screenshotPath);
-					}
-				}
-			} finally {
-				// Close the temporary pages
-				for (const { page } of parallelPages) {
-					try {
-						await page.close();
-					} catch {
-						// Ignore close errors
-					}
-				}
+	if ("withScratchPage" in browser) {
+		for (let offset = 0; offset < pages.length; offset += concurrency) {
+			signal?.throwIfAborted();
+			const batch = pages.slice(offset, offset + concurrency);
+			const checked = await Promise.allSettled(
+				batch.map((config) =>
+					browser.withScratchPage((page) => checkPage(page, config)),
+				),
+			);
+			for (const result of checked) {
+				if (result.status === "rejected") throw result.reason;
+				results.push(result.value);
 			}
 		}
 	} else {
-		// Sequential mode (original behavior)
+		const { page, consoleBuffer } = browser;
 		for (const pageConfig of pages) {
-			// Drain console buffer before navigation
-			if (deps) {
-				deps.consoleBuffer.drain();
-			}
+			consoleBuffer?.drain();
 
 			const result = await checkPage(page, pageConfig);
 
-			// Check console (only works in sequential mode with shared buffer)
-			if (deps) {
+			if (consoleBuffer) {
 				const consoleLevel = pageConfig.console ?? "error";
 				await new Promise((resolve) => setTimeout(resolve, 200));
-				const entries = deps.consoleBuffer.drain(
+				const entries = consoleBuffer.drain(
 					(entry) => entry.level === consoleLevel,
 				);
 				if (entries.length > 0) {
@@ -282,11 +235,9 @@ export async function handleHealthcheck(
 			}
 
 			results.push(result);
-			if (result.screenshotPath) {
-				allScreenshots.push(result.screenshotPath);
-			}
 		}
 	}
+	signal?.throwIfAborted();
 
 	const passedCount = results.filter((r) => r.passed).length;
 	const totalCount = results.length;
@@ -317,7 +268,10 @@ export async function handleHealthcheck(
 		return allPassed ? { ok: true, data: md } : { ok: false, error: md };
 	}
 
-	const report = formatHealthcheckReport(results, allScreenshots);
+	const screenshotsToReport = results.flatMap(({ screenshotPath }) =>
+		screenshotPath ? [screenshotPath] : [],
+	);
+	const report = formatHealthcheckReport(results, screenshotsToReport);
 
 	if (allPassed) {
 		return { ok: true, data: report };

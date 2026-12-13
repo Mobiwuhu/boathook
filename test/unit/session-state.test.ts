@@ -27,13 +27,19 @@ afterEach(() => {
 
 test("restores the saved tabs and active tab for a session", async () => {
 	const tabs = [
-		{ id: "t-a", url: "https://example.com" },
-		{ id: "t-b", url: "https://example.test" },
+		{ id: "t-a", name: "chat", url: "https://example.com" },
+		{ id: "t-b", name: "plan", url: "https://example.test" },
 	];
-	await writeRecord(stateFile, { version: 1, tabs, activeTabIndex: 1 });
+	await writeRecord(stateFile, { version: 2, tabs, activeTabId: "t-b" });
 	const plan = planNavigation(stateFile, undefined, false);
 	expect(plan.tabs).toEqual(tabs);
-	expect(plan.activeTabIndex).toBe(1);
+	expect(plan.activeTabId).toBe("t-b");
+	const override = planNavigation(stateFile, "https://example.org", true);
+	expect(override.tabs).toEqual([
+		tabs[0],
+		{ ...tabs[1], url: "https://example.org" },
+	]);
+	expect(override.activeTabId).toBe("t-b");
 });
 
 test("backs up corrupt tab state before using the session entry URL", () => {
@@ -45,7 +51,21 @@ test("backs up corrupt tab state before using the session entry URL", () => {
 		),
 	).toBe(true);
 	const plan = planNavigation(stateFile, "https://example.com", false);
-	expect(plan.tabs).toEqual([{ url: "https://example.com" }]);
+	expect(plan.activeTabId).toMatch(/^t-/);
+	expect(plan.tabs).toEqual([
+		{ id: plan.activeTabId, url: "https://example.com" },
+	]);
+});
+
+test("keeps an empty session empty on restart unless an entry URL is requested", async () => {
+	await writeRecord(stateFile, { version: 2, tabs: [] });
+	const saved = planNavigation(stateFile, "https://example.com", false);
+	expect(saved.tabs).toEqual([]);
+	expect(saved.activeTabId).toBeUndefined();
+	const override = planNavigation(stateFile, "https://example.com", true);
+	expect(override.tabs).toEqual([
+		{ id: override.activeTabId, url: "https://example.com" },
+	]);
 });
 
 test("restores the source directory if the rename cannot update its record", async () => {

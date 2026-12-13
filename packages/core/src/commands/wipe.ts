@@ -1,6 +1,7 @@
-import type { BrowserContext } from "playwright";
-import type { ManagedTabs } from "../browser/tabs.ts";
+import type { BrowserContext, Page } from "playwright";
+import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import type { TabRegistry } from "./tab.ts";
 
 /**
  * Clear all session data without killing the daemon.
@@ -8,12 +9,16 @@ import type { Response } from "../ipc/protocol.ts";
  */
 export async function handleWipe(
 	context: BrowserContext,
-	tabs: ManagedTabs,
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	const warnings: string[] = [];
+	const [initialTab, ...otherTabs] = tabs.list();
+	const first = initialTab ?? (await tabs.newTab());
 
-	const [first, ...otherTabs] = tabs.list();
 	for (const tab of otherTabs.reverse()) {
+		signal?.throwIfAborted();
 		try {
 			await tabs.close(tab);
 		} catch (err) {
@@ -22,11 +27,12 @@ export async function handleWipe(
 			);
 		}
 	}
-	if (first) tabs.activate(first);
+	signal?.throwIfAborted();
+	tabs.activate(first);
 
-	const page = tabs.find()?.page;
+	const page = pageFor(first);
 	try {
-		await page?.goto("about:blank");
+		await page.goto("about:blank");
 	} catch (err) {
 		warnings.push(
 			`Failed to navigate to about:blank: ${err instanceof Error ? err.message : String(err)}`,
@@ -42,7 +48,7 @@ export async function handleWipe(
 	}
 
 	try {
-		await page?.evaluate(() => {
+		await page.evaluate(() => {
 			try {
 				localStorage.clear();
 			} catch {}

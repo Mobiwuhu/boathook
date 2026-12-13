@@ -1,13 +1,14 @@
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts/store.ts";
+import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 export async function handlePdf(page: Page, args: string[]): Promise<Response> {
 	try {
 		const outputPath =
-			args[0] || join(artifactDirectory("exports"), `page-${Date.now()}.pdf`);
+			args[0] ||
+			defaultArtifactPath(artifactDirectory("exports"), "page", "pdf");
 
 		// Ensure directory exists
 		const dir = dirname(outputPath);
@@ -17,7 +18,17 @@ export async function handlePdf(page: Page, args: string[]): Promise<Response> {
 
 		await page.pdf({ path: outputPath });
 
-		return { ok: true, data: `PDF saved to ${outputPath}` };
+		return {
+			ok: true,
+			data: `PDF saved to ${outputPath}`,
+			attachments: [
+				{
+					name: "PDF",
+					path: resolve(outputPath),
+					contentType: "application/pdf",
+				},
+			],
+		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: message };

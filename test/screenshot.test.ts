@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	mock,
+	setSystemTime,
+	test,
+} from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
@@ -7,6 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { handlePdf } from "../packages/core/src/commands/pdf.ts";
 import { handleScreenshot } from "../packages/core/src/commands/screenshot.ts";
 
 const TEST_DIR = join(import.meta.dir, ".tmp-screenshot");
@@ -59,12 +68,73 @@ describe("screenshot command", () => {
 
 	test("full-page screenshot with auto-generated path", async () => {
 		const page = mockPage();
-		const res = await handleScreenshot(page, []);
+		const res = await handleScreenshot(page, [], { defaultDir: TEST_DIR });
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			expect(res.data).toMatch(/\.png$/);
 			expect(res.data).toContain("screenshot-");
+		}
+	});
+
+	test("concurrent default screenshots retain their own captures at the same time", async () => {
+		setSystemTime(new Date("2026-01-01T00:00:00Z"));
+		try {
+			const results = await Promise.all(
+				["first", "second"].map((capture) =>
+					handleScreenshot(
+						mockPage({
+							screenshot: ({ path }: { path: string }) =>
+								Bun.write(path, capture),
+						}),
+						["--viewport"],
+						{ defaultDir: TEST_DIR },
+					),
+				),
+			);
+			const captures = await Promise.all(
+				results.map(async (result) => {
+					expect(result.ok).toBe(true);
+					const path = result.attachments?.[0]?.path;
+					if (!path) throw new Error("Missing screenshot attachment");
+					return Bun.file(path).text();
+				}),
+			);
+			expect(captures).toEqual(["first", "second"]);
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	test("concurrent default PDFs retain their own captures at the same time", async () => {
+		const previous = process.env.BOATHOOK_ARTIFACT_DIR;
+		process.env.BOATHOOK_ARTIFACT_DIR = TEST_DIR;
+		setSystemTime(new Date("2026-01-01T00:00:00Z"));
+		try {
+			const results = await Promise.all(
+				["first", "second"].map((capture) =>
+					handlePdf(
+						mockPage({
+							pdf: ({ path }: { path: string }) => Bun.write(path, capture),
+						}),
+						[],
+					),
+				),
+			);
+			const captures = await Promise.all(
+				results.map(async (result) => {
+					expect(result.ok).toBe(true);
+					const attachment = result.attachments?.[0];
+					expect(attachment?.contentType).toBe("application/pdf");
+					if (!attachment) throw new Error("Missing PDF attachment");
+					return Bun.file(attachment.path).text();
+				}),
+			);
+			expect(captures).toEqual(["first", "second"]);
+		} finally {
+			setSystemTime();
+			if (previous === undefined) delete process.env.BOATHOOK_ARTIFACT_DIR;
+			else process.env.BOATHOOK_ARTIFACT_DIR = previous;
 		}
 	});
 

@@ -1,5 +1,22 @@
 import { describe, expect, mock, test } from "bun:test";
-import { handleViewport } from "../packages/core/src/commands/viewport.ts";
+import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+
+function handleViewport(page: PageInvocation["page"], argv: string[]) {
+	const prepared = pageCommands.viewport.prepare("viewport", argv);
+	return prepared.ok ? prepared.run({ page } as PageInvocation) : prepared;
+}
+
+test("viewport reads run on the selected tab and writes are session exclusive", () => {
+	expect(pageCommands.viewport.prepare("viewport", [])).toMatchObject({
+		ok: true,
+		exclusive: false,
+	});
+	expect(pageCommands.viewport.prepare("viewport", ["320x568"])).toMatchObject({
+		ok: true,
+		exclusive: true,
+	});
+});
 
 function mockPage(
 	viewport: { width: number; height: number } | null = {
@@ -110,7 +127,7 @@ describe("viewport command", () => {
 
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
-				expect(res.error).toContain("Missing value for --device");
+				expect(res.error).toContain("device");
 			}
 		});
 	});
@@ -177,7 +194,7 @@ describe("viewport command", () => {
 
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
-				expect(res.error).toContain("Missing value for --preset");
+				expect(res.error).toContain("preset");
 			}
 		});
 	});
@@ -207,10 +224,7 @@ describe("viewport command", () => {
 			const page = mockPage();
 			const res = await handleViewport(page, ["320", "-1"]);
 
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("must be positive integers");
-			}
+			expect(res).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
 		});
 
 		test("rejects width only without height", async () => {

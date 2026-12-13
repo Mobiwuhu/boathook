@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-	getCurrentThrottle,
-	handleThrottle,
-} from "../packages/core/src/commands/throttle.ts";
+import { handleThrottle } from "../packages/core/src/commands/throttle.ts";
 
 // We cannot call CDP in unit tests, so we test the pure-logic paths:
 // argument validation, preset resolution, status formatting, and flag parsing.
@@ -105,14 +102,6 @@ describe("throttle", () => {
 			// so it should enter the custom branch
 			expect(result.ok).toBe(false);
 			expect((result as any).error).toContain("Chromium");
-		});
-	});
-
-	describe("status formatting", () => {
-		test("getCurrentThrottle returns null initially", () => {
-			// After module load with no throttle applied, should be null
-			const throttle = getCurrentThrottle();
-			expect(throttle).toBeNull();
 		});
 	});
 
@@ -263,6 +252,12 @@ describe("throttle", () => {
 			} as any;
 
 			await handleThrottle(page, ["wifi"]);
+			const otherPage = { ...page };
+			expect(await handleThrottle(otherPage, ["status"])).toEqual({
+				ok: true,
+				data: "Throttle: off",
+			});
+			await handleThrottle(otherPage, ["off"]);
 
 			const status = await handleThrottle(page, ["status"]);
 			expect(status.ok).toBe(true);

@@ -10,9 +10,20 @@ describe("parseArgs", () => {
 		expect(parseArgs(["--session", name, "title"]).session).toBe(name);
 	});
 
+	test("preserves a tab name for the daemon to resolve", () => {
+		expect(
+			parseArgs(["--session", "qa", "--tab", "codem", "title"]),
+		).toMatchObject({
+			session: "qa",
+			tab: "codem",
+			cmd: "title",
+		});
+	});
+
 	test.each([
 		"q".repeat(65),
 		"qa/team",
+		"qa:ai",
 		".hidden",
 		"中文",
 	])("rejects an invalid session name in global options: %s", (name) => {

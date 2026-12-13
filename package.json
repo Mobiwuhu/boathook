@@ -41,7 +41,7 @@
 		"typescript": "catalog:"
 	},
 	"patchedDependencies": {
-		"patchright-core@1.58.2": "patches/patchright-core@1.58.2.patch"
+		"patchright-core@1.59.4": "patches/patchright-core@1.59.4.patch"
 	},
 	"workspaces": {
 		"packages": [
@@ -64,9 +64,9 @@
 			"incur": "0.9.0",
 			"lefthook": "^2.1.4",
 			"npm-package-arg": "14.0.0",
-			"patchright-core": "1.58.2",
-			"playwright": "npm:patchright@1.58.2",
-			"playwright-core": "npm:patchright-core@1.58.2",
+			"patchright-core": "1.59.4",
+			"playwright": "npm:patchright@1.59.4",
+			"playwright-core": "npm:patchright-core@1.59.4",
 			"proper-lockfile": "4.1.2",
 			"typescript": "^5",
 			"write-file-atomic": "6.0.0"

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
-import type { StealthOpts } from "../browser/stealth.ts";
+import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
 	type Request,
 	type Response,
+	type ShutdownReceipt,
 	serialiseResponse,
 	shutdownCommand,
 } from "../ipc/protocol.ts";
@@ -20,18 +22,21 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import { writeRecord } from "../storage/files.ts";
-import { createSessionCommands } from "./commands.ts";
-import { dispatchRequest } from "./dispatch.ts";
-import { CommandScheduler, notStarted } from "./scheduler.ts";
+import { createSessionCommands, type RunCommand } from "./commands.ts";
+import {
+	CommandScheduler,
+	type ExecuteCommand,
+	notStarted,
+} from "./scheduler.ts";
 import { readSocketRequest, type SessionSocket } from "./server.ts";
 
 export type ServerDeps = {
+	sessionName: string;
 	page: Page;
 	context: BrowserContext;
 	config: CommandConfig | null;
-	stealthOpts?: StealthOpts;
 	token?: string;
-	/** Resolved proxy config for propagation to isolated contexts. */
+	/** Resolved proxy config for isolated role browsers. */
 	proxyConfig?: BrowserContextOptions["proxy"];
 };
 
@@ -46,9 +51,16 @@ export type ServerOptions = {
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
+	pluginUrl?: string;
+	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
 	plugins?: SessionPluginHost;
 	readStatus?: () => Promise<Response>;
 };
+
+type ShutdownSettlement =
+	| ShutdownReceipt
+	| { error: CommandError; retry: true }
+	| { error: CommandError; exitCode: number };
 
 export async function startServer(
 	deps: ServerDeps,
@@ -57,7 +69,7 @@ export async function startServer(
 		instance: ProcessRecord;
 		idleTimeoutMs: number;
 	},
-	onShutdown: () => Promise<void>,
+	onShutdown: (drained: boolean) => Promise<void>,
 	options?: ServerOptions,
 ) {
 	const { context, token } = deps;
@@ -77,7 +89,7 @@ export async function startServer(
 	const scheduler = new CommandScheduler(() => {
 		if (canAcceptCommands()) {
 			idleTimer?.reset();
-			runMemoryPressureMitigation(true);
+			runMemoryPressureMitigation(!scheduler.busy);
 		}
 	});
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,13 +97,11 @@ export async function startServer(
 
 	startupSignal?.throwIfAborted();
 
-	const commands = createSessionCommands(
-		deps,
-		options,
-		scheduleSessionStatePersist,
-	);
+	const commands = createSessionCommands(deps, options, () => {
+		scheduleSessionStatePersist();
+		scheduler.targetsChanged();
+	});
 	await commands.restore();
-	startupSignal?.throwIfAborted();
 
 	function persistTabState(): Promise<void> {
 		if (!statePath) return Promise.resolve();
@@ -135,22 +145,67 @@ export async function startServer(
 		}
 	}
 
-	async function closeServer(waitForActive: boolean): Promise<boolean> {
-		acceptingCommands = false;
-		scheduler.cancelActive();
+	async function drainCommands(waitForActive: boolean): Promise<boolean> {
+		scheduler.cancelAll();
 		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
 			persistTimer = undefined;
 		}
 		const drained =
-			!waitForActive || (await scheduler.waitForActiveRequest(stopDrainMs));
+			!waitForActive || (await scheduler.waitForActiveRequests(stopDrainMs));
 		if (!drained)
 			logger.warn("会话关停等待当前命令超时。", { timeoutMs: stopDrainMs });
 		return drained;
 	}
 
-	type AcknowledgeStop = (response: Response) => Promise<void>;
+	async function settleShutdown(
+		saveTabs: boolean,
+		exitCode: number,
+		canRetry: boolean,
+	): Promise<ShutdownSettlement> {
+		const drained = await drainCommands(saveTabs);
+		const graceful = saveTabs && drained;
+		let checkpoint: ShutdownReceipt["checkpoint"] = "retained";
+		let failure: CommandError | undefined;
+		if (graceful && statePath && context.browser?.()?.isConnected() !== false) {
+			try {
+				await persistTabState();
+				checkpoint = "saved";
+			} catch {
+				failure = new CommandError(
+					"STOP_FAILED",
+					"保存标签页失败。请检查会话目录和 daemon.log 后重试。",
+				);
+				if (canRetry) return { error: failure, retry: true };
+			}
+		}
+		try {
+			try {
+				await persistInFlight;
+				if (graceful) await commands.close();
+			} finally {
+				await onShutdown(graceful);
+			}
+		} catch (error) {
+			logger.error("会话关闭失败。", { error: String(error) });
+			return {
+				error: new CommandError(
+					"STOP_FAILED",
+					"会话清理失败。请查看 daemon.log。",
+				),
+				exitCode: 1,
+			};
+		}
+		if (failure || exitCode !== 0) {
+			return {
+				error: failure ?? new CommandError("STOP_FAILED", "会话关闭失败。"),
+				exitCode: exitCode || 1,
+			};
+		}
+		return { checkpoint };
+	}
+
 	let shutdownPromise: Promise<void> | undefined;
 	function shutdown({
 		saveTabs = true,
@@ -159,46 +214,40 @@ export async function startServer(
 	}: {
 		saveTabs?: boolean;
 		exitCode?: number;
-		acknowledge?: AcknowledgeStop;
+		acknowledge?: (response: Response) => Promise<void>;
 	} = {}) {
 		if (shutdownPromise) return shutdownPromise;
-		shutdownPromise = (async () => {
-			const drained = await closeServer(saveTabs);
-			if (saveTabs && drained && context.browser?.()?.isConnected() !== false) {
-				try {
-					await persistTabState();
-				} catch {
-					if (acknowledge) {
-						shutdownPromise = undefined;
-						acceptingCommands = true;
-						idleTimer?.reset();
-						await acknowledge({
-							ok: false,
-							code: "STOP_FAILED",
-							error: "保存标签页失败。请检查会话目录和 daemon.log 后重试。",
-						});
-						return;
-					}
-					exitCode = 1;
+		acceptingCommands = false;
+		shutdownPromise = Promise.resolve()
+			.then(() => settleShutdown(saveTabs, exitCode, acknowledge !== undefined))
+			.then(async (settlement) => {
+				const retry = "retry" in settlement;
+				if (retry) {
+					shutdownPromise = undefined;
+					acceptingCommands = true;
+					idleTimer?.reset();
 				}
-			}
-			try {
 				try {
-					await acknowledge?.({ ok: true, data: "Daemon stopped." });
-					await persistInFlight;
+					await acknowledge?.(
+						"error" in settlement
+							? pluginError(settlement.error)
+							: jsonResponse(settlement),
+					);
 				} finally {
-					await onShutdown();
+					if (!retry)
+						options?.onExit?.(
+							"exitCode" in settlement ? settlement.exitCode : 0,
+						);
 				}
-			} catch (error) {
-				logger.error("会话关闭失败。", { error: String(error) });
-				exitCode = 1;
-			}
-			options?.onExit?.(exitCode);
-		})();
+			});
 		return shutdownPromise;
 	}
 
-	async function handleConnection(parsedRequest: Request): Promise<Response> {
+	async function handleConnection(
+		request: Request,
+		run: RunCommand,
+		execute: ExecuteCommand,
+	): Promise<Response> {
 		idleTimer?.reset();
 		runMemoryPressureMitigation(false);
 
@@ -206,7 +255,7 @@ export async function startServer(
 			const traceId = randomUUID();
 			const startedAt = Date.now();
 			const startCpu = process.cpuUsage();
-			const requestLabel = parsedRequest.cmd;
+			const requestLabel = request.cmd;
 			logger.debug("Command received", {
 				traceId,
 				cmd: requestLabel,
@@ -235,83 +284,122 @@ export async function startServer(
 				});
 			};
 
-			const response = await dispatchRequest(parsedRequest, (request) => {
-				if (!canAcceptCommands()) return Promise.resolve(notStarted());
-				return scheduler.execute(
-					request.cmd,
-					({ executionDeadline, signal }) =>
-						commands.run(request, executionDeadline, signal),
-					commands.deadline(request),
-				);
-			});
+			const response = await execute(
+				request.cmd,
+				run,
+				commands.deadline(request),
+			).catch(pluginError);
 			logCommandCompletion(response);
 			return response;
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { ok: false, error: message };
+		} catch (error) {
+			return pluginError(error);
 		}
 	}
 
+	startupSignal?.throwIfAborted();
+	await persistTabState();
+	startupSignal?.throwIfAborted();
+	await options?.publish?.();
+	startupSignal?.throwIfAborted();
+	acceptingCommands = true;
 	lifecycle.socket.serve(async (line, connection) => {
-		if (!canAcceptCommands()) {
-			await connection.send(serialiseResponse(notStarted()));
-			return;
-		}
 		try {
 			const request = readSocketRequest(line, token);
-			// A busy command queue must not hide the identity of a live instance.
+			const queueDeadline =
+				request.queueTimeout === undefined
+					? undefined
+					: performance.now() + request.queueTimeout;
+			if (request.session !== undefined)
+				throw new CommandError(
+					"INVALID_SESSION_TARGET",
+					"请在 CLI 中用 --session NAME 选择受管会话。",
+				);
+			// Instance identity stays available until the socket releases the profile.
 			if (request.cmd === instanceCommand) {
 				connection.end(
 					serialiseResponse(
 						jsonResponse({
 							...lifecycle.instance,
 							activeCommand: scheduler.activeCommand,
+							...(options?.plugins?.restartRequired && {
+								restartRequired: true,
+							}),
 						}),
 					),
 				);
 				return;
 			}
-			if (request.cmd === shutdownCommand && request.session === undefined) {
+			if (!canAcceptCommands()) {
+				await connection.send(serialiseResponse(notStarted()));
+				return;
+			}
+			if (request.cmd === shutdownCommand) {
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
 				});
 				return;
 			}
-			async function runRequest() {
-				if (!connection.isOpen()) return;
-				if (!canAcceptCommands()) {
-					await connection.send(serialiseResponse(notStarted()));
-					return;
-				}
-				await connection.send(
-					serialiseResponse(await handleConnection(request)),
-				);
+			const plan = commands.plan(request);
+			if ("response" in plan) {
+				idleTimer?.reset();
+				await connection.send(serialiseResponse(await plan.response));
+				return;
 			}
-			if (!(await scheduler.enqueue(runRequest, request.queueTimeout)))
-				await connection.send(serialiseResponse(notStarted()));
+			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
+				if (!connection.isOpen()) return;
+				const response = canAcceptCommands()
+					? await handleConnection(request, run, execute)
+					: notStarted();
+				await connection.send(serialiseResponse(response));
+			};
+			const work =
+				"select" in plan
+					? {
+							select: plan.select,
+							bind: (tabId: string) => serve(plan.bind(tabId)),
+						}
+					: { run: serve(plan.run) };
+			const handoff = plan.handoff;
+			const delegated = handoff && new AbortController();
+			const closed = delegated
+				? AbortSignal.any([connection.closed, delegated.signal])
+				: connection.closed;
+			let answering: Promise<void> | undefined;
+			function onOwnership() {
+				if (
+					!handoff ||
+					!canAcceptCommands() ||
+					closed.aborted ||
+					(queueDeadline !== undefined && performance.now() >= queueDeadline)
+				)
+					return;
+				// Transfer this exact reply to the operation that now owns its wait.
+				answering = handoff
+					.reply()
+					.catch(pluginError)
+					.then((response) => connection.send(serialiseResponse(response)));
+				delegated?.abort();
+			}
+			handoff?.ownership.addEventListener("abort", onOwnership, { once: true });
+			try {
+				const started = await scheduler.enqueue(
+					work,
+					queueDeadline === undefined
+						? undefined
+						: Math.max(0, queueDeadline - performance.now()),
+					closed,
+				);
+				if (answering) await answering;
+				else if (!started)
+					await connection.send(serialiseResponse(notStarted()));
+			} finally {
+				handoff?.ownership.removeEventListener("abort", onOwnership);
+			}
 		} catch (error) {
-			await connection.send(
-				serialiseResponse({
-					ok: false,
-					error: error instanceof Error ? error.message : String(error),
-				}),
-			);
+			await connection.send(serialiseResponse(pluginError(error)));
 		}
 	});
-	try {
-		startupSignal?.throwIfAborted();
-		void persistTabState();
-		await persistInFlight;
-		startupSignal?.throwIfAborted();
-		acceptingCommands = true;
-		await options?.publish?.();
-		startupSignal?.throwIfAborted();
-	} catch (error) {
-		await closeServer(context.browser?.()?.isConnected() !== false);
-		await persistInFlight;
-		throw error;
-	}
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
 			if (scheduler.busy) idleTimer?.reset();

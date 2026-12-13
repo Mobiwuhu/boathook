@@ -89,11 +89,10 @@ export async function describeCommands({
 		: undefined;
 	const plugins = activePlugins ?? [...(await installedPlugins()).values()];
 	const pluginCommands = plugins.flatMap(({ id, commands }) =>
-		commands.map(({ path, summary, usage, args, flags, scope }) => ({
+		commands.map(({ path, summary, usage, args, flags }) => ({
 			name: ["plugin", id, ...path].join(" "),
 			description: summary,
 			usage,
-			scope,
 			schema: { args, options: flags },
 		})),
 	);

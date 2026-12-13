@@ -21,6 +21,7 @@ FROM oven/bun:${BUN_VERSION}-debian AS runtime
 WORKDIR /work
 USER root
 # Use the same patched browser dependency as the compiled CLI.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/boathook-browsers
 RUN --mount=from=deps,source=/app,target=/app bun /app/node_modules/playwright/cli.js install chrome --with-deps
 COPY --from=build /app/dist/boathook /usr/local/bin/boathook
 USER bun

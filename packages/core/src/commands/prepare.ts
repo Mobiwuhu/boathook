@@ -1,16 +1,12 @@
 import { resolve } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Errors, Parser, type z } from "incur";
-import { commandDescriptions } from "./catalog.ts";
+import { inputSchema, selectBuiltinCommand } from "./catalog.ts";
 import { scriptArguments, scriptOptions } from "./run.ts";
 
 function longFlag(name: string): string {
 	return `--${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
-
-const commandSchemas = new Map(
-	commandDescriptions.map(({ name, schema }) => [name, schema]),
-);
 
 type Schema = z.core.JSONSchema.JSONSchema;
 type Field = Schema | boolean | undefined;
@@ -157,14 +153,15 @@ export async function prepareCommandArgs(
 	readStdin?: () => Promise<string>,
 ): Promise<string[]> {
 	if (command !== "run") {
-		const schema = commandSchemas.get(command);
-		return schema
-			? resolveCallerPaths(
-					argv,
-					{ args: schema.args, flags: schema.options },
-					cwd,
-				)
-			: argv;
+		const resolved = selectBuiltinCommand(command, argv);
+		if (!resolved?.definition) return argv;
+		const schema = inputSchema(resolved.definition);
+		const operands = resolveCallerPaths(
+			resolved.args,
+			{ args: schema.args, flags: schema.options },
+			cwd,
+		);
+		return resolved.action ? [resolved.action, ...operands] : operands;
 	}
 	const separator = argv.indexOf("--");
 	try {

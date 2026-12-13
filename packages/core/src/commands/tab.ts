@@ -1,217 +1,215 @@
+import { CommandError } from "@boathook/plugin-sdk";
+import { Errors, Parser, z } from "incur";
+import type { Page } from "playwright";
 import type { ManagedTabs, TabState } from "../browser/tabs.ts";
-import type { CommandFailure, Request, Response } from "../ipc/protocol.ts";
+import type { Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
+import { isTabId } from "../session/name.ts";
 
-type TabAction = {
-	usage: string;
-	description: string;
-} & (
-	| {
-			target?: undefined;
-			run: (
-				tabs: ManagedTabs,
-				argument: string | undefined,
-				json: boolean,
-			) => Promise<Response>;
-	  }
-	| {
-			target: "required" | "active";
-			run: (tabs: ManagedTabs, tab: TabState) => Promise<Response>;
-	  }
-);
+export type TabRegistry = Pick<
+	ManagedTabs,
+	| "activate"
+	| "clearMemory"
+	| "close"
+	| "find"
+	| "indexOf"
+	| "list"
+	| "newTab"
+	| "rename"
+	| "resolve"
+>;
 
-const tabActions: Readonly<Record<string, TabAction>> = {
-	list: {
-		usage: "",
-		description: "List open tabs",
-		run: (tabs, _target, json) => handleList(tabs, json),
-	},
-	new: {
-		usage: " [url]",
-		description: "Open a new tab",
-		run: handleNew,
-	},
-	switch: {
-		usage: " [index|tabId]",
-		description: "Switch to a tab by 1-based index, ID, or --tab",
-		target: "required",
-		run: handleSwitch,
-	},
-	close: {
-		usage: " [index|tabId]",
-		description:
-			"Close a tab by 1-based index, ID, or --tab (defaults to active)",
-		target: "active",
-		run: handleClose,
-	},
-};
+export const tabSubcommands = [
+	"list",
+	"new",
+	"rename",
+	"switch",
+	"close",
+] as const;
+export const tabArgs = z.object({
+	action: z.enum(tabSubcommands),
+	value: z.string().optional(),
+});
+export const tabOptions = z.object({ name: z.string().optional() });
 
-export const tabSubcommands = Object.keys(tabActions);
-export const tabUsage = Object.entries(tabActions)
-	.map(
-		([name, { usage, description }]) =>
-			`boathook --session NAME tab ${name}${usage}    ${description}`,
-	)
-	.join("\n");
+export const tabUsage = `boathook --session NAME tab list                       List tabs and mark the current one
+boathook --session NAME tab new [url] [--name NAME]     Open a tab and set it as current
+boathook --session NAME [--tab TAB] tab rename NAME     Name the selected or current tab
+boathook --session NAME [--tab TAB] tab switch [index|tabId]  Set the current tab
+boathook --session NAME [--tab TAB] tab close [index|tabId]   Close the selected or current tab
+
+TAB is a tab name or ID. Tab positions start at 1.`;
+
+const tabOperands = tabArgs.safeExtend({
+	extraPositionals: z
+		.array(z.never({ error: "Unexpected positional arguments." }))
+		.optional(),
+});
+
+function invalidArguments(message: string): CommandError {
+	return new CommandError("INVALID_ARGUMENTS", message, 2);
+}
 
 export async function handleTab(
-	tabs: ManagedTabs,
-	args: string[],
-	request: Pick<Request, "tab" | "snapshotId" | "json"> = {},
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
+	request: Request,
+	signal?: AbortSignal,
+	deadline?: number,
 ): Promise<Response> {
-	const [subcommand, argument] = args;
-	const action =
-		subcommand && Object.hasOwn(tabActions, subcommand)
-			? tabActions[subcommand]
-			: undefined;
-	if (!action) return { ok: false, error: tabUsage };
-	if (action.target) {
-		const target = resolveTabActionTarget(
-			tabs,
-			argument,
-			request,
-			action.target,
+	let input: Parser.parse.ReturnType<typeof tabOperands, typeof tabOptions>;
+	try {
+		input = Parser.parse(request.args, {
+			args: tabOperands,
+			options: tabOptions,
+		});
+	} catch (error) {
+		const message =
+			error instanceof Errors.BaseError ? error.shortMessage : String(error);
+		throw invalidArguments(`${message}\n${tabUsage}`);
+	}
+	const { action, value } = input.args;
+	const { name } = input.options;
+	if (name !== undefined && action !== "new")
+		throw invalidArguments(
+			"Use --name with tab new. Use tab rename NAME to change a name.",
 		);
-		if (!target.ok) return target;
-		return action.run(tabs, target.tab);
-	}
-	if (request.tab || request.snapshotId) {
-		const target = tabs.resolve(request);
-		if (!target.ok) return target;
-	}
-	return action.run(tabs, argument, request.json ?? false);
-}
 
-type TabTarget = { ok: true; tab: TabState } | CommandFailure;
-
-function resolveTabActionTarget(
-	tabs: ManagedTabs,
-	argument: string | undefined,
-	request: Pick<Request, "tab" | "snapshotId">,
-	target: "required" | "active",
-): TabTarget {
-	if (argument === undefined) {
-		if (target === "required" && !request.tab)
-			return {
-				ok: false,
-				code: "INVALID_ARGUMENTS",
-				exitCode: 2,
-				error: "Select a tab by index, ID, or --tab to switch to it.",
-			};
-		return tabs.resolve(request);
+	signal?.throwIfAborted();
+	if (action === "list") {
+		if (value !== undefined)
+			throw invalidArguments("Use tab list without a positional argument.");
+		return handleList(tabs, pageFor, request.json ?? false);
 	}
-	const index = /^\d+$/.test(argument) ? Number(argument) - 1 : -1;
-	const tab = tabs.find(argument.startsWith("t-") ? argument : index);
-	if (!tab)
+	if (action === "new")
+		return handleNew(tabs, pageFor, value, name, signal, deadline);
+	if (action === "rename") {
+		if (value === undefined)
+			throw invalidArguments("Use tab rename NAME to name a tab.");
+		const selected = resolveTabTarget(tabs, request, undefined);
+		tabs.rename(selected, value);
 		return {
-			ok: false,
-			code: "INVALID_ARGUMENTS",
-			exitCode: 2,
-			error: `Invalid tab index or ID: ${argument}. Open tabs: 1–${tabs.list().length}.`,
+			ok: true,
+			data: `Renamed tab ${selected.identity.id} to ${selected.name}.`,
 		};
-	if (request.tab && tab.identity?.id !== request.tab)
-		return {
-			ok: false,
-			code: "INVALID_ARGUMENTS",
-			exitCode: 2,
-			error: "The tab argument and --tab must select the same tab.",
-		};
-	return tabs.resolve(request, tab);
-}
+	}
+	if (action === "switch" && value === undefined && request.tab === undefined)
+		throw invalidArguments(
+			"Select a tab by index, ID, or --tab to switch to it.",
+		);
 
-async function handleList(tabs: ManagedTabs, json: boolean): Promise<Response> {
+	const selected = resolveTabTarget(tabs, request, value);
+	if (action === "switch") {
+		const index = tabs.activate(selected) + 1;
+		const page = pageFor(selected);
+		return {
+			ok: true,
+			data: `Switched to tab ${index}: "${await tabTitle(selected, page)}" (${page.url()})`,
+		};
+	}
+
+	const index = tabs.indexOf(selected) + 1;
+	await tabs.close(selected);
 	const activeTab = tabs.find();
-	const entries = await Promise.all(
-		tabs.list().map(async (tab, index) => ({
-			index: index + 1,
-			tabId: tab.identity?.id,
-			active: tab === activeTab,
-			title: await tab.page.title(),
-			url: tab.page.url(),
-		})),
+	const data = `Closed tab ${index}.`;
+	if (!activeTab || signal?.aborted) return { ok: true, data };
+	return {
+		ok: true,
+		data: `${data} Active tab is now ${tabs.indexOf(activeTab) + 1}: "${await tabTitle(activeTab, pageFor(activeTab))}"`,
+	};
+}
+
+function resolveTabTarget(
+	tabs: TabRegistry,
+	request: Pick<Request, "tab" | "snapshotId">,
+	argument: string | undefined,
+): TabState {
+	let id = argument;
+	if (argument !== undefined && !isTabId(argument)) {
+		const index = /^\d+$/.test(argument) ? Number(argument) - 1 : -1;
+		id = tabs.find(index)?.identity.id;
+		if (id === undefined)
+			throw invalidArguments(
+				`Invalid tab index or ID: ${argument}. Open tabs: 1–${tabs.list().length}.`,
+			);
+	}
+	if (id !== undefined && request.tab !== undefined && id !== request.tab)
+		throw invalidArguments(
+			"The tab argument and --tab must select the same tab.",
+		);
+	const resolved = tabs.resolve({
+		tab: id ?? request.tab,
+		snapshotId: request.snapshotId,
+	});
+	if (!resolved.ok)
+		throw new CommandError(
+			resolved.code ?? "TAB_GONE",
+			resolved.error,
+			resolved.exitCode,
+		);
+	return resolved.tab;
+}
+
+async function handleList(
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
+	json: boolean,
+): Promise<Response> {
+	const activeTab = tabs.find();
+	const outcomes = await Promise.allSettled(
+		tabs.list().map(async (tab, index) => {
+			const page = pageFor(tab);
+			return {
+				index: index + 1,
+				tabId: tab.identity.id,
+				name: tab.name,
+				active: tab === activeTab,
+				title: await tabTitle(tab, page),
+				url: page.url(),
+			};
+		}),
 	);
+	const entries = outcomes.map((outcome) => {
+		if (outcome.status === "rejected") throw outcome.reason;
+		return outcome.value;
+	});
 	if (json) return jsonResponse(entries);
-	const data = entries
-		.map(({ index, tabId, active, title, url }) => {
-			const marker = active ? " [active]" : "";
-			return `  ${index}.${tabId ? ` ${tabId}` : ""}${marker} "${title}" (${url})`;
-		})
-		.join("\n");
-	return { ok: true, data };
+	return {
+		ok: true,
+		data: entries
+			.map(({ index, tabId, name, active, title, url }) => {
+				const label = name ? `${name} (${tabId})` : tabId;
+				const marker = active ? " [active]" : "";
+				return `  ${index}. ${label}${marker} "${title}" (${url})`;
+			})
+			.join("\n"),
+	};
+}
+
+function tabTitle(tab: TabState, page: Page): string | Promise<string> {
+	return tab.dialogs.pending ? "(dialog open)" : page.title();
 }
 
 async function handleNew(
-	tabs: ManagedTabs,
-	url: string | undefined,
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
+	url?: string,
+	name?: string,
+	signal?: AbortSignal,
+	deadline?: number,
 ): Promise<Response> {
-	try {
-		const tabState = await tabs.newTab();
-		const index = tabs.activate(tabState) + 1;
-
-		const label = tabState.identity
-			? `${index} (${tabState.identity.id})`
-			: String(index);
-
-		if (url) {
-			await tabState.page.goto(url, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
-			return {
-				ok: true,
-				data: `Opened tab ${label}: ${url}`,
-			};
-		}
-
-		return {
-			ok: true,
-			data: `Opened tab ${label} (blank)`,
-		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
-	}
-}
-
-async function handleSwitch(
-	tabs: ManagedTabs,
-	tab: TabState,
-): Promise<Response> {
-	await tab.page.bringToFront();
+	const tab = await tabs.newTab(name);
+	signal?.throwIfAborted();
 	const index = tabs.activate(tab) + 1;
-
-	const title = await tab.page.title();
-	const url = tab.page.url();
-
-	return {
-		ok: true,
-		data: `Switched to tab ${index}: "${title}" (${url})`,
-	};
-}
-
-async function handleClose(
-	tabs: ManagedTabs,
-	closedTab: TabState,
-): Promise<Response> {
-	if (tabs.list().length === 1) {
-		return {
-			ok: false,
-			error:
-				"Cannot close the only open tab. Use 'boathook stop NAME' to stop the daemon.",
-		};
-	}
-
-	const closedDisplayIndex = tabs.indexOf(closedTab) + 1;
-
-	await tabs.close(closedTab);
-
-	const activeTab = tabs.find();
-	if (!activeTab)
-		return { ok: true, data: `Closed tab ${closedDisplayIndex}.` };
-	const title = await activeTab.page.title();
-
-	return {
-		ok: true,
-		data: `Closed tab ${closedDisplayIndex}. Active tab is now ${tabs.indexOf(activeTab) + 1}: "${title}"`,
-	};
+	const label = `${index} (${tab.name ?? tab.identity.id})`;
+	if (!url) return { ok: true, data: `Opened tab ${label} (blank)` };
+	await pageFor(tab).goto(url, {
+		waitUntil: "domcontentloaded",
+		timeout:
+			deadline === undefined
+				? DEFAULT_TIMEOUT_MS
+				: Math.max(1, deadline - performance.now()),
+	});
+	return { ok: true, data: `Opened tab ${label}: ${url}` };
 }

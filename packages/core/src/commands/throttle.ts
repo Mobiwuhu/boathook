@@ -32,17 +32,15 @@ const PRESETS: Record<string, ThrottlePreset> = {
 	},
 };
 
-// Module-level state for current throttle
-let currentThrottle: {
-	preset?: string;
-	download: number;
-	upload: number;
-	latency: number;
-} | null = null;
-
-export function getCurrentThrottle() {
-	return currentThrottle;
-}
+const throttleByPage = new WeakMap<
+	Page,
+	{
+		preset?: string;
+		download: number;
+		upload: number;
+		latency: number;
+	}
+>();
 
 export async function handleThrottle(
 	page: Page,
@@ -59,6 +57,7 @@ export async function handleThrottle(
 	const sub = args[0];
 
 	if (sub === "status") {
+		const currentThrottle = throttleByPage.get(page);
 		if (!currentThrottle) return { ok: true, data: "Throttle: off" };
 		const dl = Math.round(currentThrottle.download / 1024);
 		const ul = Math.round(currentThrottle.upload / 1024);
@@ -82,7 +81,7 @@ export async function handleThrottle(
 				latency: 0,
 			});
 			await cdp.detach();
-			currentThrottle = null;
+			throttleByPage.delete(page);
 			return { ok: true, data: "Throttle: disabled" };
 		} catch (err) {
 			if (cdp) await cdp.detach().catch(() => {});
@@ -138,7 +137,7 @@ export async function handleThrottle(
 			latency,
 		});
 		await cdp.detach();
-		currentThrottle = { preset: presetName, download, upload, latency };
+		throttleByPage.set(page, { preset: presetName, download, upload, latency });
 		const dl = Math.round(download / 1024);
 		const ul = Math.round(upload / 1024);
 		return {

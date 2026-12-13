@@ -70,7 +70,7 @@ export async function runSessionDaemon(): Promise<void> {
 	const proxyConfig = proxy?.enabled ? proxy : undefined;
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);
-		return createSessionPlugins(record.config, config, (config) =>
+		return createSessionPlugins(record.config, (config) =>
 			writeRecord(paths.sessionPath, { ...record, config }),
 		);
 	})().catch((error: unknown) => {
@@ -102,18 +102,23 @@ export async function runSessionDaemon(): Promise<void> {
 	});
 	resources.defer(socket.close);
 	resources.defer(() => cleanupToken(paths.tokenPath));
-	resources.defer(() => rm(paths.processPath, { force: true }));
 	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
+	let browserClosed = false;
 	resources.defer(async () => {
-		if (browser) await closeProfileBrowser(browser.context, paths.profilePath);
+		// Recovery needs the instance marker while the profile's Chrome may still exist.
+		if (!browser || browserClosed) await rm(paths.processPath, { force: true });
 	});
+	async function closeBrowser() {
+		if (!browser || browserClosed) return;
+		await closeProfileBrowser(browser.context, paths.profilePath);
+		browserClosed = true;
+	}
+	resources.defer(closeBrowser);
 	const release = () => resources.disposeAsync();
 
 	try {
 		startup.signal.throwIfAborted();
 		resources.defer(plugins.cleanup);
-		await plugins.initialize(navigation.pluginUrl);
-		startup.signal.throwIfAborted();
 		browser = await launchChrome({
 			instanceArgument: instanceArgument(paths.socketPath, id),
 			profilePath: paths.profilePath,
@@ -122,7 +127,7 @@ export async function runSessionDaemon(): Promise<void> {
 			extensionDirectory: join(paths.run, "network-extension"),
 			proxy: proxyConfig,
 		});
-		const { context, page, networkRules, stealth } = browser;
+		const { context, page, networkRules } = browser;
 		const connection = context.browser();
 		const onDisconnect = () => {
 			logger.error("Chrome 已断开，正在关闭会话。");
@@ -136,22 +141,23 @@ export async function runSessionDaemon(): Promise<void> {
 			if (!connection.isConnected()) onDisconnect();
 		}
 		startup.signal.throwIfAborted();
-		await plugins.prepareContext(context, {
-			networkRules,
-			networkObservation: { open: (page) => context.newCDPSession(page) },
-		});
-		startup.signal.throwIfAborted();
 		daemon = await startServer(
 			{
+				sessionName: record.name,
 				page,
 				context,
 				config,
-				stealthOpts: stealth,
 				token: generateToken(paths.tokenPath),
 				proxyConfig,
 			},
 			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
-			release,
+			async (drained) => {
+				try {
+					if (!drained) await closeBrowser();
+				} finally {
+					await release();
+				}
+			},
 			{
 				startupSignal: startup.signal,
 				onExit: (exitCode) => process.exit(exitCode),
@@ -162,6 +168,7 @@ export async function runSessionDaemon(): Promise<void> {
 				},
 				statePath: paths.statePath,
 				navigation,
+				networkRules,
 				plugins,
 				readStatus: async () =>
 					jsonResponse(

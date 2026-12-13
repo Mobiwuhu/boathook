@@ -1,0 +1,346 @@
+import { expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import type { BrowserContext, Page, Response } from "playwright";
+import { PageDialogs } from "../../packages/core/src/browser/dialogs.ts";
+import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
+
+function browserPage(context: BrowserContext, methods: Partial<Page> = {}) {
+	const events = new EventEmitter();
+	const page = Object.assign(events, {
+		context: () => context,
+		mainFrame: () => undefined,
+		isClosed: () => false,
+		...methods,
+	}) as unknown as Page;
+	return { page, events, dialogs: new PageDialogs(page) };
+}
+
+test("a released browser view cannot dispatch and an outstanding call keeps its lease", async () => {
+	const context = {} as BrowserContext;
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const evaluate = mock(async () => {
+		entered.resolve();
+		await release.promise;
+	});
+	const left = browserPage(context, {
+		async evaluate<Result>() {
+			await evaluate();
+			return undefined as Result;
+		},
+	});
+	const right = browserPage(context, {
+		evaluate: async () => "right" as never,
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(left.page, left.dialogs);
+	operations.attach(right.page, right.dialogs);
+	const a = operations.expose(left.page);
+	const b = operations.expose(right.page);
+	const resume = Promise.withResolvers<void>();
+	let late: Promise<unknown> | undefined;
+	let finished = false;
+	const running = operations
+		.run(left.page, undefined, () => {
+			void a.evaluate(() => undefined);
+			late = resume.promise.then(() => a.evaluate(() => undefined));
+		})
+		.then(() => {
+			finished = true;
+		});
+	try {
+		await entered.promise;
+		await operations.run(right.page, undefined, async () => {
+			await expect(a.evaluate(() => undefined)).rejects.toMatchObject({
+				code: "BROWSER_OPERATION_SCOPE",
+			});
+			expect(await b.evaluate(() => "right")).toBe("right");
+		});
+		expect(finished).toBe(false);
+		await expect(a.evaluate(() => undefined)).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_ENDED",
+		});
+		expect(evaluate).toHaveBeenCalledTimes(1);
+	} finally {
+		release.resolve();
+		await running;
+	}
+	await operations.run(left.page, undefined, async () => {
+		resume.resolve();
+		await expect(late).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_ENDED",
+		});
+	});
+	expect(evaluate).toHaveBeenCalledTimes(1);
+});
+
+test("the clock exposed by a Page can only be used by Context work", async () => {
+	const pause = mock(() => {});
+	class Clock {
+		async pauseAt() {
+			pause();
+		}
+	}
+	const clock = new Clock() as unknown as BrowserContext["clock"];
+	const context = { clock } as BrowserContext;
+	const { page, dialogs } = browserPage(context, { clock });
+	const operations = new BrowserOperations(context);
+	operations.attach(page, dialogs);
+	const exposed = operations.expose(page);
+	const shared = operations.expose(context);
+	expect(exposed.clock).toBe(shared.clock);
+	await operations.run(page, undefined, async () => {
+		await expect(exposed.clock.pauseAt(0)).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_SCOPE",
+		});
+	});
+	await operations.run(context, undefined, () => exposed.clock.pauseAt(0));
+	expect(pause).toHaveBeenCalledTimes(1);
+});
+
+test("browser-initiated page close joins the owning operation through disposal", async () => {
+	const context = {} as BrowserContext;
+	const closed = Promise.withResolvers<void>();
+	const dispose = Promise.withResolvers<void>();
+	const tab = browserPage(context, {
+		async evaluate<Result>() {
+			tab.events.emit("close");
+			closed.resolve();
+			return undefined as Result;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(tab.page, tab.dialogs);
+	tab.events.once("close", () => {
+		void operations.lifecycle(tab.page, () => dispose.promise);
+	});
+	const page = operations.expose(tab.page);
+	const running = operations.run(tab.page, undefined, () =>
+		page.evaluate(() => window.close()),
+	);
+	try {
+		await closed.promise;
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		await expect(
+			operations.run(context, undefined, () => undefined),
+		).rejects.toThrow("Overlapping browser operations");
+	} finally {
+		dispose.resolve();
+		await running;
+	}
+	await operations.run(context, undefined, () => undefined);
+});
+
+test("a Context owns a newly enrolled Page's dialog until the answer settles", async () => {
+	const context = {} as BrowserContext;
+	const opened = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<string | undefined>();
+	const settled = Promise.withResolvers<void>();
+	const tab = browserPage(context, {
+		async evaluate<Result>() {
+			tab.events.emit("dialog", {
+				type: () => "prompt",
+				message: () => "Second Page",
+				async accept(text: string) {
+					answer.resolve(text);
+					await settled.promise;
+				},
+			});
+			opened.resolve();
+			return (await answer.promise) as Result;
+		},
+	});
+	context.newPage = async () => tab.page;
+	const operations = new BrowserOperations(context, {
+		adoptPage(page) {
+			operations.attach(page, tab.dialogs);
+		},
+	});
+	const exposed = operations.expose(context);
+	let finished = false;
+	const running = operations
+		.run(context, undefined, async () => {
+			const page = await exposed.newPage();
+			expect(page).toBe(operations.expose(tab.page));
+			return page.evaluate(() => "Second Page");
+		})
+		.then((result) => {
+			finished = true;
+			return result;
+		});
+	try {
+		await opened.promise;
+		const pending = tab.dialogs.pending;
+		expect(pending?.owned).toBe(true);
+		const reply = pending?.answer({ action: "accept", text: "accepted" });
+		expect(pending?.answer({ action: "dismiss" })).toBeUndefined();
+		await answer.promise;
+		expect(finished).toBe(false);
+		settled.resolve();
+		await reply;
+		expect(await running).toBe("accepted");
+	} finally {
+		answer.resolve(undefined);
+		settled.resolve();
+		await running;
+	}
+});
+
+test.each([
+	"page",
+	"context",
+])("%s work claims an idle dialog and waits before dispatch", async (resource) => {
+	const context = {} as BrowserContext;
+	const answered = Promise.withResolvers<void>();
+	const settle = Promise.withResolvers<void>();
+	const evaluate = mock(() => {});
+	const tab = browserPage(context, {
+		async evaluate<Result>() {
+			evaluate();
+			return 83 as Result;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(tab.page, tab.dialogs);
+	const exposed = operations.expose(tab.page);
+	tab.events.emit("dialog", {
+		type: () => "confirm",
+		message: () => "Opened before admission",
+		async accept() {
+			answered.resolve();
+			await settle.promise;
+		},
+	});
+	const pending = tab.dialogs.pending;
+	if (!pending) throw new Error("The idle dialog was not observed");
+	expect(pending.owned).toBe(false);
+	const running = operations.run(
+		resource === "page" ? tab.page : context,
+		undefined,
+		() => exposed.evaluate(() => 83),
+	);
+	try {
+		expect(pending.ownership.aborted).toBe(true);
+		expect(pending.owned).toBe(true);
+		const answer = pending.answer({ action: "accept" });
+		await answered.promise;
+		expect(evaluate).not.toHaveBeenCalled();
+		settle.resolve();
+		await answer;
+		expect(await running).toBe(83);
+	} finally {
+		settle.resolve();
+		await running;
+	}
+});
+
+test("cancellation blocks new browser actions, dismisses owned dialogs and waits for cleanup", async () => {
+	const context = {} as BrowserContext;
+	const entered = Promise.withResolvers<void>();
+	const dismissed = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const tab = browserPage(context, {
+		async evaluate<Result>() {
+			tab.events.emit("dialog", {
+				type: () => "confirm",
+				message: () => "Cancel",
+				async dismiss() {
+					dismissed.resolve();
+					await finish.promise;
+				},
+			});
+			entered.resolve();
+			return (await dismissed.promise) as Result;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(tab.page, tab.dialogs);
+	const page = operations.expose(tab.page);
+	const controller = new AbortController();
+	let returned = false;
+	const running = operations
+		.run(tab.page, controller.signal, async () => {
+			await page.evaluate(() => undefined);
+			await expect(page.evaluate(() => undefined)).rejects.toMatchObject({
+				name: "AbortError",
+			});
+		})
+		.then(() => {
+			returned = true;
+		});
+	try {
+		await entered.promise;
+		controller.abort();
+		await dismissed.promise;
+		expect(returned).toBe(false);
+	} finally {
+		finish.resolve();
+		await running;
+	}
+});
+
+test("removing exposed Page listeners preserves runtime observations", async () => {
+	const context = {} as BrowserContext;
+	const { page, events, dialogs } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	operations.attach(page, dialogs);
+	const exposed = operations.expose(page);
+	const witness = mock(() => {});
+	const prepared = mock(() => {});
+	await operations.lifecycle(page, () => {
+		exposed.on("dialog", prepared);
+	});
+	await operations.run(page, undefined, async () => {
+		exposed.on("dialog", witness);
+		exposed.on("close", witness);
+		exposed.off("close", witness);
+		await exposed.removeAllListeners("dialog", { behavior: "wait" });
+	});
+	const dialog = { type: () => "alert", message: () => "Still observed" };
+	events.emit("dialog", dialog);
+	expect(dialogs.pending?.message).toBe("Still observed");
+	events.emit("close");
+	expect(dialogs.pending).toBeUndefined();
+	expect(witness).not.toHaveBeenCalled();
+	expect(prepared).toHaveBeenCalledTimes(1);
+});
+
+test("a detached Playwright wait can inspect its response while the operation drains", async () => {
+	class BrowserResponse {
+		url() {
+			return "https://example.com/result";
+		}
+	}
+	const context = {} as BrowserContext;
+	const entered = Promise.withResolvers<void>();
+	const respond = Promise.withResolvers<void>();
+	const { page, dialogs } = browserPage(context, {
+		waitForResponse: (async (
+			predicate: (response: Response) => Promise<boolean>,
+		) => {
+			entered.resolve();
+			await respond.promise;
+			const response = new BrowserResponse() as unknown as Response;
+			expect(await predicate(response)).toBe(true);
+			return response;
+		}) as Page["waitForResponse"],
+		async evaluate<Result>() {
+			return true as Result;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(page, dialogs);
+	const exposed = operations.expose(page);
+	let waited: Promise<Response> | undefined;
+	const running = operations.run(page, undefined, () => {
+		waited = exposed.waitForResponse(async (response) => {
+			await expect(exposed.evaluate(() => true)).rejects.toMatchObject({
+				code: "BROWSER_OPERATION_ENDED",
+			});
+			return response.url().endsWith("/result");
+		});
+	});
+	await entered.promise;
+	respond.resolve();
+	await Promise.all([running, waited]);
+});

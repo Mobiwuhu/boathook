@@ -1,16 +1,11 @@
 import { z } from "incur";
-import { readTabSnapshot } from "./tab-state.ts";
+import { newTabId } from "./name.ts";
+import { readTabSnapshot, tabSnapshotSchema } from "./tab-state.ts";
 
-export const navigationSchema = z
-	.object({
-		tabs: z
-			.array(z.object({ id: z.string().optional(), url: z.string() }))
-			.min(1),
-		activeTabIndex: z.number().int().nonnegative(),
-		requireActiveNavigation: z.boolean(),
-		pluginUrl: z.string().optional(),
-	})
-	.refine(({ tabs, activeTabIndex }) => activeTabIndex < tabs.length);
+export const navigationSchema = tabSnapshotSchema.safeExtend({
+	requireActiveNavigation: z.boolean(),
+	pluginUrl: z.string().optional(),
+});
 
 export type NavigationPlan = z.infer<typeof navigationSchema>;
 
@@ -20,26 +15,26 @@ export function planNavigation(
 	useEntry: boolean,
 ): NavigationPlan {
 	const saved = readTabSnapshot(statePath);
-	if (!saved?.tabs.length) {
-		return {
-			tabs: [{ url: entryUrl ?? "about:blank" }],
-			activeTabIndex: 0,
-			requireActiveNavigation: true,
-			pluginUrl: entryUrl,
-		};
-	}
-	const { activeTabIndex } = saved;
-	const tabs = saved.tabs.map((tab, index) =>
-		useEntry && entryUrl && index === activeTabIndex
-			? { ...tab, url: entryUrl }
-			: tab,
-	);
-	const activeUrl = tabs[activeTabIndex]?.url;
+	if (saved && saved.tabs.length === 0 && !useEntry)
+		return { ...saved, requireActiveNavigation: false, pluginUrl: entryUrl };
+	const activeTab = saved?.tabs.find(({ id }) => id === saved.activeTabId);
+	const activeTabId = activeTab?.id ?? newTabId();
+	const activeUrl =
+		(useEntry ? entryUrl : undefined) ??
+		activeTab?.url ??
+		entryUrl ??
+		"about:blank";
+	const tabs =
+		activeTab && saved
+			? saved.tabs.map((tab) =>
+					tab === activeTab ? { ...tab, url: activeUrl } : tab,
+				)
+			: [{ id: activeTabId, url: activeUrl }];
 	return {
+		version: 2,
 		tabs,
-		activeTabIndex,
-		requireActiveNavigation: useEntry,
-		pluginUrl:
-			activeUrl && URL.parse(activeUrl)?.hostname ? activeUrl : entryUrl,
+		activeTabId,
+		requireActiveNavigation: useEntry || !activeTab,
+		pluginUrl: URL.parse(activeUrl)?.hostname ? activeUrl : entryUrl,
 	};
 }
