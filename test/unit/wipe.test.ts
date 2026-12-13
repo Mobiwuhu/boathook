@@ -22,6 +22,7 @@ async function setup(pages = [mockPage()]) {
 		pages: () => pages,
 		on() {},
 	} as unknown as BrowserContext;
+	for (const page of context.pages()) page.context = () => context;
 	const tabs = new ManagedTabs(context, {
 		attach() {},
 		changed() {},

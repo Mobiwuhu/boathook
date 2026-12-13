@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import {
 	type ServerDeps,
 	type ServerOptions,
@@ -6,9 +6,12 @@ import {
 } from "../../packages/core/src/daemon/execute.ts";
 import { openSessionSocket } from "../../packages/core/src/daemon/server.ts";
 
-function preparePage(page: Page): Page {
+function preparePage(page: Page, context: BrowserContext): Page {
+	page.context ??= () => context;
 	page.once ??= (() => page) as Page["once"];
+	page.off ??= (() => page) as Page["off"];
 	page.isClosed ??= () => false;
+	page.close ??= async () => {};
 	return page;
 }
 
@@ -19,12 +22,14 @@ export async function startTestServer(
 	options?: ServerOptions,
 ): ReturnType<typeof startServer> {
 	const { page, context } = deps;
-	preparePage(page);
+	preparePage(page, context);
 	context.pages ??= () => [page];
+	for (const existing of context.pages()) preparePage(existing, context);
 	context.on ??= (() => context) as typeof context.on;
 	const openPage = context.newPage;
 	if (openPage)
-		context.newPage = async () => preparePage(await openPage.call(context));
+		context.newPage = async () =>
+			preparePage(await openPage.call(context), context);
 	const socket = await openSessionSocket(socketPath);
 	const instance = { id: crypto.randomUUID(), pid: process.pid, socketPath };
 	try {

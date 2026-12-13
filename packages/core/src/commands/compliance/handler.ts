@@ -9,6 +9,9 @@ import { classifyCookie, classifyDomain } from "./trackers.ts";
 export type ComplianceDeps = {
 	context: BrowserContext;
 	networkBuffer: RingBuffer<NetworkEntry>;
+	withTemporaryContext: <T>(
+		run: (context: BrowserContext) => Promise<T>,
+	) => Promise<T>;
 };
 
 type ComplianceCheck = {
@@ -44,288 +47,271 @@ export async function handleCompliance(
 		};
 	}
 
-	// Navigate to URL if provided
 	const targetUrl = args.find((a) => a.startsWith("http"));
-
-	// When a URL is given, audit it in a fresh browser context to avoid
-	// polluted state (existing cookies, storage) from the current session.
-	// Without a URL, audit the current page in its own context — a fresh
-	// context would have none of the page's cookies.
-	const browser = deps.context.browser();
-	const freshContext = browser && targetUrl ? await browser.newContext() : null;
-	const auditContext = freshContext ?? deps.context;
-	let auditPage = page;
-
-	// Requests captured for the fresh-context page; the session network
-	// buffer only sees the main session's tabs.
-	const capturedRequests: string[] = [];
-
-	if (freshContext) {
-		auditPage = await freshContext.newPage();
-		auditPage.on("request", (req) => {
-			capturedRequests.push(req.url());
-		});
-	}
-
 	try {
-		if (targetUrl) {
+		if (!targetUrl) {
+			return await audit(
+				page,
+				deps.context,
+				() => deps.networkBuffer.peek().map(({ url }) => url),
+				standard,
+				jsonOutput,
+			);
+		}
+		return await deps.withTemporaryContext(async (context) => {
+			const auditPage = await context.newPage();
+			const requests: string[] = [];
+			auditPage.on("request", (request) => requests.push(request.url()));
 			await auditPage.goto(targetUrl, {
 				waitUntil: "networkidle",
 				timeout: 30_000,
 			});
-		}
-
-		const pageUrl = auditPage.url();
-		const checks: ComplianceCheck[] = [];
-
-		// 1. Pre-consent cookie audit
-		const cookies = await auditContext.cookies(pageUrl);
-		const trackerCookies: {
-			name: string;
-			tracker: string;
-			category: string;
-		}[] = [];
-		const essentialCookies: string[] = [];
-
-		for (const cookie of cookies) {
-			const classified = classifyCookie(cookie.name);
-			if (classified) {
-				trackerCookies.push({
-					name: cookie.name,
-					tracker: classified.tracker,
-					category: classified.category,
-				});
-			} else {
-				essentialCookies.push(cookie.name);
-			}
-		}
-
-		if (trackerCookies.length > 0) {
-			checks.push({
-				category: "Pre-Consent Cookies",
-				name: "Tracking cookies",
-				status: "fail",
-				details: `${trackerCookies.length} tracking cookie(s) found: ${trackerCookies.map((c) => `${c.name} (${c.tracker})`).join(", ")}`,
-			});
-		} else {
-			checks.push({
-				category: "Pre-Consent Cookies",
-				name: "Tracking cookies",
-				status: "pass",
-				details: `${cookies.length} cookies found, none are known trackers`,
-			});
-		}
-
-		// 2. Consent banner detection
-		const bannerInfo = await auditPage.evaluate(() => {
-			// Check for common consent banner markers
-			const markers = [
-				"#onetrust-banner-sdk",
-				"#CybotCookiebotDialog",
-				"#cookie-consent",
-				"#cookieConsent",
-				"[data-cookieconsent]",
-				".cookie-banner",
-				".cookie-consent",
-				"#gdpr-consent",
-				".cc-banner",
-			];
-
-			for (const selector of markers) {
-				const el = document.querySelector(selector);
-				if (el && (el as HTMLElement).offsetParent !== null) {
-					return {
-						found: true,
-						selector,
-						hasRejectAll: false,
-						hasAcceptAll: false,
-					};
-				}
-			}
-
-			// Fallback: look for dialog-like elements with cookie text
-			const dialogs = document.querySelectorAll(
-				'[role="dialog"], [role="alertdialog"], [class*="cookie"], [class*="consent"], [id*="cookie"], [id*="consent"]',
-			);
-			for (const dialog of dialogs) {
-				const text = (dialog as HTMLElement).innerText?.toLowerCase() ?? "";
-				if (
-					text.includes("cookie") ||
-					text.includes("consent") ||
-					text.includes("privacy")
-				) {
-					// Check for accept/reject buttons
-					const buttons = dialog.querySelectorAll("button, a[role='button']");
-					let hasAccept = false;
-					let hasReject = false;
-					for (const btn of buttons) {
-						const btnText = (btn as HTMLElement).innerText?.toLowerCase() ?? "";
-						if (
-							btnText.includes("accept") ||
-							btnText.includes("agree") ||
-							btnText.includes("allow")
-						)
-							hasAccept = true;
-						if (
-							btnText.includes("reject") ||
-							btnText.includes("decline") ||
-							btnText.includes("deny")
-						)
-							hasReject = true;
-					}
-					return {
-						found: true,
-						selector: "text-match",
-						hasAcceptAll: hasAccept,
-						hasRejectAll: hasReject,
-					};
-				}
-			}
-
-			return {
-				found: false,
-				selector: null,
-				hasAcceptAll: false,
-				hasRejectAll: false,
-			};
+			return audit(auditPage, context, () => requests, standard, jsonOutput);
 		});
-
-		if (bannerInfo.found) {
-			checks.push({
-				category: "Consent Banner",
-				name: "Banner present",
-				status: "pass",
-				details: `Consent banner detected (${bannerInfo.selector})`,
-			});
-
-			if (!bannerInfo.hasRejectAll && standard === "gdpr") {
-				checks.push({
-					category: "Consent Banner",
-					name: "Reject All option",
-					status: "fail",
-					details: 'GDPR requires a "Reject All" option with equal prominence',
-				});
-			} else if (bannerInfo.hasRejectAll) {
-				checks.push({
-					category: "Consent Banner",
-					name: "Reject All option",
-					status: "pass",
-				});
-			}
-		} else {
-			checks.push({
-				category: "Consent Banner",
-				name: "Banner present",
-				status: standard === "gdpr" ? "fail" : "warn",
-				details: "No cookie consent banner detected",
-			});
-		}
-
-		// 3. Third-party tracker detection
-		const requestUrls = freshContext
-			? capturedRequests
-			: deps.networkBuffer.peek().map((entry) => entry.url);
-		const trackerRequests: {
-			url: string;
-			tracker: string;
-			category: string;
-		}[] = [];
-
-		for (const url of requestUrls) {
-			const classified = classifyDomain(url);
-			if (classified) {
-				trackerRequests.push({
-					url,
-					tracker: classified.tracker,
-					category: classified.category,
-				});
-			}
-		}
-
-		if (trackerRequests.length > 0) {
-			// Deduplicate by tracker name
-			const unique = [
-				...new Map(trackerRequests.map((t) => [t.tracker, t])).values(),
-			];
-			checks.push({
-				category: "Third-Party Trackers",
-				name: "Tracker requests",
-				status: "fail",
-				details: `${unique.length} tracker(s) detected: ${unique.map((t) => `${t.tracker} (${t.category})`).join(", ")}`,
-			});
-		} else {
-			checks.push({
-				category: "Third-Party Trackers",
-				name: "Tracker requests",
-				status: "pass",
-				details: "No known third-party trackers detected",
-			});
-		}
-
-		// 4. Privacy policy link
-		const privacyLinks = await auditPage.evaluate(() => {
-			const links = document.querySelectorAll("a");
-			const found: { text: string; href: string }[] = [];
-			for (const link of links) {
-				const text = (link as HTMLElement).innerText?.toLowerCase() ?? "";
-				const href = (link as HTMLAnchorElement).href ?? "";
-				if (
-					text.includes("privacy") ||
-					text.includes("cookie policy") ||
-					href.includes("/privacy") ||
-					href.includes("/cookie")
-				) {
-					found.push({ text: text.trim().slice(0, 50), href });
-				}
-			}
-			return found;
-		});
-
-		if (privacyLinks.length > 0) {
-			checks.push({
-				category: "Privacy Policy",
-				name: "Policy link",
-				status: "pass",
-				details: `Found: ${privacyLinks.map((l) => l.text || l.href).join(", ")}`,
-			});
-		} else {
-			checks.push({
-				category: "Privacy Policy",
-				name: "Policy link",
-				status: "fail",
-				details: "No privacy policy or cookie policy link found",
-			});
-		}
-
-		const violations = checks.filter((c) => c.status === "fail").length;
-		const report: ComplianceReport = {
-			url: pageUrl,
-			standard: standard.toUpperCase(),
-			checks,
-			violations,
-		};
-
-		// Close the fresh context now that auditing is complete
-		if (freshContext) {
-			await freshContext.close();
-		}
-
-		if (jsonOutput) {
-			return jsonResponse(report);
-		}
-
-		return { ok: true, data: formatComplianceReport(report) };
-	} catch (err) {
-		// Ensure the fresh context is closed even on error
-		if (freshContext) {
-			await freshContext.close().catch(() => {});
-		}
-		const message = err instanceof Error ? err.message : String(err);
-		return {
-			ok: false,
-			error: `Compliance audit failed: ${message}`,
-		};
+	} catch (error) {
+		return { ok: false, error: String(error) };
 	}
+}
+
+async function audit(
+	auditPage: Page,
+	auditContext: BrowserContext,
+	requestUrls: () => string[],
+	standard: string,
+	jsonOutput: boolean,
+): Promise<Response> {
+	const pageUrl = auditPage.url();
+	const checks: ComplianceCheck[] = [];
+
+	// 1. Pre-consent cookie audit
+	const cookies = await auditContext.cookies(pageUrl);
+	const trackerCookies: {
+		name: string;
+		tracker: string;
+		category: string;
+	}[] = [];
+	const essentialCookies: string[] = [];
+
+	for (const cookie of cookies) {
+		const classified = classifyCookie(cookie.name);
+		if (classified) {
+			trackerCookies.push({
+				name: cookie.name,
+				tracker: classified.tracker,
+				category: classified.category,
+			});
+		} else {
+			essentialCookies.push(cookie.name);
+		}
+	}
+
+	if (trackerCookies.length > 0) {
+		checks.push({
+			category: "Pre-Consent Cookies",
+			name: "Tracking cookies",
+			status: "fail",
+			details: `${trackerCookies.length} tracking cookie(s) found: ${trackerCookies.map((c) => `${c.name} (${c.tracker})`).join(", ")}`,
+		});
+	} else {
+		checks.push({
+			category: "Pre-Consent Cookies",
+			name: "Tracking cookies",
+			status: "pass",
+			details: `${cookies.length} cookies found, none are known trackers`,
+		});
+	}
+
+	// 2. Consent banner detection
+	const bannerInfo = await auditPage.evaluate(() => {
+		// Check for common consent banner markers
+		const markers = [
+			"#onetrust-banner-sdk",
+			"#CybotCookiebotDialog",
+			"#cookie-consent",
+			"#cookieConsent",
+			"[data-cookieconsent]",
+			".cookie-banner",
+			".cookie-consent",
+			"#gdpr-consent",
+			".cc-banner",
+		];
+
+		for (const selector of markers) {
+			const el = document.querySelector(selector);
+			if (el && (el as HTMLElement).offsetParent !== null) {
+				return {
+					found: true,
+					selector,
+					hasRejectAll: false,
+					hasAcceptAll: false,
+				};
+			}
+		}
+
+		// Fallback: look for dialog-like elements with cookie text
+		const dialogs = document.querySelectorAll(
+			'[role="dialog"], [role="alertdialog"], [class*="cookie"], [class*="consent"], [id*="cookie"], [id*="consent"]',
+		);
+		for (const dialog of dialogs) {
+			const text = (dialog as HTMLElement).innerText?.toLowerCase() ?? "";
+			if (
+				text.includes("cookie") ||
+				text.includes("consent") ||
+				text.includes("privacy")
+			) {
+				// Check for accept/reject buttons
+				const buttons = dialog.querySelectorAll("button, a[role='button']");
+				let hasAccept = false;
+				let hasReject = false;
+				for (const btn of buttons) {
+					const btnText = (btn as HTMLElement).innerText?.toLowerCase() ?? "";
+					if (
+						btnText.includes("accept") ||
+						btnText.includes("agree") ||
+						btnText.includes("allow")
+					)
+						hasAccept = true;
+					if (
+						btnText.includes("reject") ||
+						btnText.includes("decline") ||
+						btnText.includes("deny")
+					)
+						hasReject = true;
+				}
+				return {
+					found: true,
+					selector: "text-match",
+					hasAcceptAll: hasAccept,
+					hasRejectAll: hasReject,
+				};
+			}
+		}
+
+		return {
+			found: false,
+			selector: null,
+			hasAcceptAll: false,
+			hasRejectAll: false,
+		};
+	});
+
+	if (bannerInfo.found) {
+		checks.push({
+			category: "Consent Banner",
+			name: "Banner present",
+			status: "pass",
+			details: `Consent banner detected (${bannerInfo.selector})`,
+		});
+
+		if (!bannerInfo.hasRejectAll && standard === "gdpr") {
+			checks.push({
+				category: "Consent Banner",
+				name: "Reject All option",
+				status: "fail",
+				details: 'GDPR requires a "Reject All" option with equal prominence',
+			});
+		} else if (bannerInfo.hasRejectAll) {
+			checks.push({
+				category: "Consent Banner",
+				name: "Reject All option",
+				status: "pass",
+			});
+		}
+	} else {
+		checks.push({
+			category: "Consent Banner",
+			name: "Banner present",
+			status: standard === "gdpr" ? "fail" : "warn",
+			details: "No cookie consent banner detected",
+		});
+	}
+
+	// 3. Third-party tracker detection
+	const trackerRequests: {
+		url: string;
+		tracker: string;
+		category: string;
+	}[] = [];
+
+	for (const url of requestUrls()) {
+		const classified = classifyDomain(url);
+		if (classified) {
+			trackerRequests.push({
+				url,
+				tracker: classified.tracker,
+				category: classified.category,
+			});
+		}
+	}
+
+	if (trackerRequests.length > 0) {
+		// Deduplicate by tracker name
+		const unique = [
+			...new Map(trackerRequests.map((t) => [t.tracker, t])).values(),
+		];
+		checks.push({
+			category: "Third-Party Trackers",
+			name: "Tracker requests",
+			status: "fail",
+			details: `${unique.length} tracker(s) detected: ${unique.map((t) => `${t.tracker} (${t.category})`).join(", ")}`,
+		});
+	} else {
+		checks.push({
+			category: "Third-Party Trackers",
+			name: "Tracker requests",
+			status: "pass",
+			details: "No known third-party trackers detected",
+		});
+	}
+
+	// 4. Privacy policy link
+	const privacyLinks = await auditPage.evaluate(() => {
+		const links = document.querySelectorAll("a");
+		const found: { text: string; href: string }[] = [];
+		for (const link of links) {
+			const text = (link as HTMLElement).innerText?.toLowerCase() ?? "";
+			const href = (link as HTMLAnchorElement).href ?? "";
+			if (
+				text.includes("privacy") ||
+				text.includes("cookie policy") ||
+				href.includes("/privacy") ||
+				href.includes("/cookie")
+			) {
+				found.push({ text: text.trim().slice(0, 50), href });
+			}
+		}
+		return found;
+	});
+
+	if (privacyLinks.length > 0) {
+		checks.push({
+			category: "Privacy Policy",
+			name: "Policy link",
+			status: "pass",
+			details: `Found: ${privacyLinks.map((l) => l.text || l.href).join(", ")}`,
+		});
+	} else {
+		checks.push({
+			category: "Privacy Policy",
+			name: "Policy link",
+			status: "fail",
+			details: "No privacy policy or cookie policy link found",
+		});
+	}
+
+	const violations = checks.filter((c) => c.status === "fail").length;
+	const report: ComplianceReport = {
+		url: pageUrl,
+		standard: standard.toUpperCase(),
+		checks,
+		violations,
+	};
+
+	if (jsonOutput) {
+		return jsonResponse(report);
+	}
+
+	return { ok: true, data: formatComplianceReport(report) };
 }
 
 function formatComplianceReport(report: ComplianceReport): string {

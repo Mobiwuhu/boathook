@@ -1,17 +1,16 @@
 import { z } from "incur";
 import { handleDocCapture } from "../doc-capture.ts";
 import { handlePdf } from "../pdf.ts";
-import { handleRecord } from "../record/handler.ts";
 import { handleReplay } from "../replay.ts";
 import { handleReport } from "../report.ts";
 import { handleScreenshot } from "../screenshot.ts";
 import { handleScreenshots } from "../screenshots.ts";
 import { handleTrace } from "../trace.ts";
-import { handleVideo } from "../video.ts";
+import { handleVideo, videoUsage } from "../video.ts";
 import {
+	argvContextCommand,
 	argvPageCommand,
 	argvSessionCommand,
-	argvSessionPageCommand,
 	callerPath,
 	positionals,
 } from "./definition.ts";
@@ -53,7 +52,7 @@ If no path given, saves to the session artifacts/exports directory with a timest
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
-	trace: argvSessionCommand({
+	trace: argvContextCommand({
 		description: "Record, view, and manage Playwright traces",
 		usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
 boathook --session NAME trace stop [--out <path>]                   Stop and save trace
@@ -86,8 +85,8 @@ Flags:
 
 		subcommands: ["start", "stop", "status", "list", "view", "clean"],
 		timeoutExempt: true,
-		run: ({ request, sessionContext, config, getTraceState }) =>
-			handleTrace(sessionContext, getTraceState(sessionContext), request.args, {
+		run: ({ request, sessionContext, config, traceState }) =>
+			handleTrace(sessionContext, traceState, request.args, {
 				retention:
 					config?.artifacts?.retention?.traces ??
 					config?.artifacts?.retention?.default,
@@ -151,26 +150,10 @@ Keyboard shortcuts in the viewer:
 		timeoutExempt: true,
 		run: ({ request }) => handleReplay(request.args),
 	}),
-	video: argvSessionPageCommand({
-		description: "Record browser session as video",
-		usage: `boathook --session NAME video start [--size <WxH>]               Start recording the active tab
-boathook --session NAME video stop [--out <path>]                 Stop and save the video file
-boathook --session NAME video status                              Check recording status
-boathook --session NAME video list                                List saved videos
-boathook --session NAME video clean [--older-than <duration>] [--dry-run]  Delete saved videos
-
-Flags:
-  --size <WxH>   Video resolution (default: current viewport or 1280x720)
-  --out <path>   Output path for the video file (default: the session artifacts/videos directory)
-  --older-than   Delete only videos older than the given duration
-  --dry-run      Preview cleanup candidates without deleting them
-
-When recording starts, a new browser context is created with video capture
-enabled. Cookies are copied from the current session. The recording page
-replaces the selected tab and captures subsequent activity in that tab.
-
-On stop, the video is saved as WebM and the original page is restored.`,
-		args: positionals("action", "target?"),
+	video: argvSessionCommand({
+		description: "Record a tab as WebM and manage saved videos",
+		usage: videoUsage,
+		args: positionals("action"),
 		options: z.object({
 			"--size": z.string().optional(),
 			"--out": callerPath("stop").optional(),
@@ -180,30 +163,13 @@ On stop, the video is saved as WebM and the original page is restored.`,
 
 		subcommands: ["start", "stop", "status", "list", "clean"],
 		timeoutExempt: true,
-		run: ({
-			request,
-			page,
-			activeTabState,
-			sessionContext,
-			config,
-			videoState,
-			managedTabs,
-			stealthOpts,
-			proxyConfig,
-		}) =>
-			handleVideo(sessionContext, videoState, page, request.args, {
-				replacePage: (replacement) =>
-					managedTabs.replacePage(activeTabState, replacement),
-				stealthOpts: stealthOpts
-					? { userAgent: stealthOpts.userAgent }
-					: undefined,
-				proxyConfig,
-				retention:
-					config?.artifacts?.retention?.videos ??
-					config?.artifacts?.retention?.default,
+		run: ({ request, videoState, withPage, withContext }) =>
+			handleVideo(videoState, request.args, {
+				withPage: (run) => withPage(({ page }) => run(page)),
+				withContext,
 			}),
 	}),
-	record: argvSessionPageCommand({
+	record: argvSessionCommand({
 		description: "Record browser interactions as a flow JSON file",
 		usage: `boathook --session NAME record <subcommand> [args]
 
@@ -233,7 +199,10 @@ Examples:
 
 		subcommands: ["start", "stop", "pause", "resume"],
 		timeoutExempt: true,
-		run: ({ page, request }) => handleRecord(page, request.args),
+		run: ({ record, request, withPage }) =>
+			record(request.args, (run) =>
+				withPage(({ page, withPageLifetime }) => run(page, withPageLifetime)),
+			),
 	}),
 	"doc-capture": argvPageCommand({
 		description: "Capture annotated screenshots for documentation",

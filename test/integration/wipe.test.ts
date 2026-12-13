@@ -149,9 +149,11 @@ describe("integration: wipe", () => {
 	test("wipe keeps a tab that failed to close in the list and checkpoint", async () => {
 		const paths = testPaths();
 		const first = mockPage({ url: () => "https://example.com/first" });
+		const close = mock(async () => {});
+		close.mockRejectedValueOnce(new Error("close failed"));
 		const second = mockPage({
 			url: () => "https://example.com/still-open",
-			close: mock(() => Promise.reject(new Error("close failed"))),
+			close,
 		});
 		const statePath = join(paths.dir, "tabs.json");
 		const { shutdown } = await startServer(
@@ -173,15 +175,22 @@ describe("integration: wipe", () => {
 			);
 			const wipe = await sendCommand(paths.socketPath, "wipe");
 			expect(wipe.ok && wipe.data).toContain("close failed");
-			const listed = await sendSocketRequest<Response>(paths.socketPath, {
-				cmd: "tab",
-				args: ["list"],
-				json: true,
-			});
+			const listed = await sendSocketRequest<{ data: { tabId: string }[] }>(
+				paths.socketPath,
+				{
+					cmd: "tab",
+					args: ["list"],
+					json: true,
+				},
+			);
 			expect(listed).toMatchObject({
 				ok: true,
 				data: [
-					{ url: "https://example.com/first", active: true },
+					{
+						url: "https://example.com/first",
+						active: true,
+						tabId: expect.any(String),
+					},
 					{ url: "https://example.com/still-open", active: false },
 				],
 			});
@@ -191,7 +200,8 @@ describe("integration: wipe", () => {
 				ok: true,
 			});
 			expect(await Bun.file(statePath).json()).toMatchObject({
-				activeTabIndex: 0,
+				version: 2,
+				activeTabId: listed.data[0].tabId,
 				tabs: [
 					{ url: "https://example.com/first" },
 					{ url: "https://example.com/still-open" },

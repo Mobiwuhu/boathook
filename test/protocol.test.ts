@@ -80,9 +80,11 @@ describe("parseRequest", () => {
 		expect(result).toEqual(req("tab", ["list"]));
 	});
 
-	test("parses a Space target without an in-daemon session field", () => {
-		const result = parseRequest('{"cmd":"tab","args":["list"],"space":"ai"}');
-		expect(result).toEqual(req("tab", ["list"], { space: "ai" }));
+	test("parses a tab name without an in-daemon session field", () => {
+		const result = parseRequest(
+			'{"cmd":"tab","args":["switch"],"tab":"codem"}',
+		);
+		expect(result).toEqual(req("tab", ["switch"], { tab: "codem" }));
 	});
 
 	test("parses request with session field", () => {

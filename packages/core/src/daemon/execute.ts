@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
-import type { StealthOpts } from "../browser/stealth.ts";
+import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
@@ -13,7 +13,6 @@ import {
 import { jsonResponse } from "../ipc/result.ts";
 import type { SessionPluginHost } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { requireWholeSession } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	createIdleTimer,
@@ -35,9 +34,8 @@ export type ServerDeps = {
 	page: Page;
 	context: BrowserContext;
 	config: CommandConfig | null;
-	stealthOpts?: StealthOpts;
 	token?: string;
-	/** Resolved proxy config for propagation to isolated contexts. */
+	/** Resolved proxy config for isolated role browsers. */
 	proxyConfig?: BrowserContextOptions["proxy"];
 };
 
@@ -52,6 +50,8 @@ export type ServerOptions = {
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
+	pluginUrl?: string;
+	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
 	plugins?: SessionPluginHost;
 	readStatus?: () => Promise<Response>;
 };
@@ -63,7 +63,7 @@ export async function startServer(
 		instance: ProcessRecord;
 		idleTimeoutMs: number;
 	},
-	onShutdown: () => Promise<void>,
+	onShutdown: (drained: boolean) => Promise<void>,
 	options?: ServerOptions,
 ) {
 	const { context, token } = deps;
@@ -91,11 +91,10 @@ export async function startServer(
 
 	startupSignal?.throwIfAborted();
 
-	const commands = createSessionCommands(
-		deps,
-		options,
-		scheduleSessionStatePersist,
-	);
+	const commands = createSessionCommands(deps, options, () => {
+		scheduleSessionStatePersist();
+		scheduler.targetsChanged();
+	});
 	await commands.restore();
 	startupSignal?.throwIfAborted();
 
@@ -192,8 +191,9 @@ export async function startServer(
 				try {
 					await acknowledge?.({ ok: true, data: "Daemon stopped." });
 					await persistInFlight;
+					if (saveTabs && drained) await commands.close();
 				} finally {
-					await onShutdown();
+					await onShutdown(saveTabs && drained);
 				}
 			} catch (error) {
 				logger.error("会话关闭失败。", { error: String(error) });
@@ -247,7 +247,7 @@ export async function startServer(
 
 			const response = await execute(
 				request.cmd,
-				({ executionDeadline, signal }) => run(executionDeadline, signal),
+				run,
 				commands.deadline(request),
 			).catch(pluginError);
 			logCommandCompletion(response);
@@ -264,6 +264,10 @@ export async function startServer(
 		}
 		try {
 			const request = readSocketRequest(line, token);
+			const queueDeadline =
+				request.queueTimeout === undefined
+					? undefined
+					: performance.now() + request.queueTimeout;
 			if (request.session !== undefined)
 				throw new CommandError(
 					"INVALID_SESSION_TARGET",
@@ -271,7 +275,6 @@ export async function startServer(
 				);
 			// A busy command queue must not hide the identity of a live instance.
 			if (request.cmd === instanceCommand) {
-				requireWholeSession(request.space);
 				connection.end(
 					serialiseResponse(
 						jsonResponse({
@@ -283,7 +286,6 @@ export async function startServer(
 				return;
 			}
 			if (request.cmd === shutdownCommand) {
-				requireWholeSession(request.space);
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
@@ -304,22 +306,48 @@ export async function startServer(
 				await connection.send(serialiseResponse(response));
 			};
 			const work =
-				"bind" in plan
+				"select" in plan
 					? {
-							bind: () => {
-								const { tab, run } = plan.bind();
-								return { tab, run: serve(run) };
-							},
+							select: plan.select,
+							bind: (tabId: string) => serve(plan.bind(tabId)),
 						}
 					: { run: serve(plan.run) };
-			if (
-				!(await scheduler.enqueue(
+			const handoff = plan.handoff;
+			const delegated = handoff && new AbortController();
+			const closed = delegated
+				? AbortSignal.any([connection.closed, delegated.signal])
+				: connection.closed;
+			let answering: Promise<void> | undefined;
+			function onOwnership() {
+				if (
+					!handoff ||
+					!canAcceptCommands() ||
+					closed.aborted ||
+					(queueDeadline !== undefined && performance.now() >= queueDeadline)
+				)
+					return;
+				// Transfer this exact reply to the operation that now owns its wait.
+				answering = handoff
+					.reply()
+					.catch(pluginError)
+					.then((response) => connection.send(serialiseResponse(response)));
+				delegated?.abort();
+			}
+			handoff?.ownership.addEventListener("abort", onOwnership, { once: true });
+			try {
+				const started = await scheduler.enqueue(
 					work,
-					request.queueTimeout,
-					connection.closed,
-				))
-			)
-				await connection.send(serialiseResponse(notStarted()));
+					queueDeadline === undefined
+						? undefined
+						: Math.max(0, queueDeadline - performance.now()),
+					closed,
+				);
+				if (answering) await answering;
+				else if (!started)
+					await connection.send(serialiseResponse(notStarted()));
+			} finally {
+				handoff?.ownership.removeEventListener("abort", onOwnership);
+			}
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));
 		}

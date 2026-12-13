@@ -1,17 +1,11 @@
 import { z } from "incur";
-import {
-	DEFAULT_SPACE,
-	readTabSnapshot,
-	selectedTabGroup,
-	tabGroupsSchema,
-} from "./tab-state.ts";
+import { newTabId } from "./name.ts";
+import { readTabSnapshot, tabSnapshotSchema } from "./tab-state.ts";
 
-export const navigationSchema = tabGroupsSchema
-	.safeExtend({
-		requireActiveNavigation: z.boolean(),
-		pluginUrl: z.string().optional(),
-	})
-	.refine((state) => selectedTabGroup(state).tabs.length > 0);
+export const navigationSchema = tabSnapshotSchema.safeExtend({
+	requireActiveNavigation: z.boolean(),
+	pluginUrl: z.string().optional(),
+});
 
 export type NavigationPlan = z.infer<typeof navigationSchema>;
 
@@ -20,22 +14,26 @@ export function planNavigation(
 	entryUrl: string | undefined,
 	useEntry: boolean,
 ): NavigationPlan {
-	const saved = readTabSnapshot(statePath) ?? {
-		activeSpace: DEFAULT_SPACE,
-		activeTabIndex: 0,
-		tabs: [],
-		spaces: [],
-	};
-	const { tabs, activeTabIndex } = selectedTabGroup(saved);
-	const activeTab = tabs[activeTabIndex];
+	const saved = readTabSnapshot(statePath);
+	if (saved && saved.tabs.length === 0 && !useEntry)
+		return { ...saved, requireActiveNavigation: false, pluginUrl: entryUrl };
+	const activeTab = saved?.tabs.find(({ id }) => id === saved.activeTabId);
+	const activeTabId = activeTab?.id ?? newTabId();
 	const activeUrl =
 		(useEntry ? entryUrl : undefined) ??
 		activeTab?.url ??
 		entryUrl ??
 		"about:blank";
-	tabs[activeTabIndex] = { ...activeTab, url: activeUrl };
+	const tabs =
+		activeTab && saved
+			? saved.tabs.map((tab) =>
+					tab === activeTab ? { ...tab, url: activeUrl } : tab,
+				)
+			: [{ id: activeTabId, url: activeUrl }];
 	return {
-		...saved,
+		version: 2,
+		tabs,
+		activeTabId,
 		requireActiveNavigation: useEntry || !activeTab,
 		pluginUrl: URL.parse(activeUrl)?.hostname ? activeUrl : entryUrl,
 	};

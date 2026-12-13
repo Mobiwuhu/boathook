@@ -1,7 +1,7 @@
 import type { CommandFailure, Response } from "../ipc/protocol.ts";
 import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
 
-type CommandExecution = {
+export type CommandExecution = {
 	executionDeadline?: number;
 	signal: AbortSignal;
 };
@@ -14,14 +14,12 @@ export type ExecuteCommand = (
 
 export type Scheduled<Run> =
 	| { run: Run }
-	| { bind: () => { tab: object; run: Run } };
+	| { select: () => string; bind: (tabId: string) => Run };
 
 type RunRequest = (execute: ExecuteCommand) => Promise<void>;
-type BoundRequest = { tab: object; run: RunRequest };
 
 type PendingRequest = {
 	work: Scheduled<RunRequest>;
-	bound?: BoundRequest;
 	result: PromiseWithResolvers<boolean>;
 	deadline?: number;
 	timer?: ReturnType<typeof setTimeout>;
@@ -45,7 +43,7 @@ export function notStarted(): CommandFailure {
 
 export class CommandScheduler {
 	private readonly pending = new Set<PendingRequest>();
-	private readonly active = new Map<object | undefined, ActiveRequest>();
+	private readonly active = new Map<string | undefined, ActiveRequest>();
 
 	constructor(private readonly onSettled: () => void) {}
 
@@ -123,6 +121,10 @@ export class CommandScheduler {
 		request.unsubscribe?.();
 	}
 
+	targetsChanged(): void {
+		this.drainQueue();
+	}
+
 	private drainQueue(): void {
 		if (this.active.has(undefined)) return;
 		for (const request of this.pending) {
@@ -141,9 +143,8 @@ export class CommandScheduler {
 				break;
 			}
 			try {
-				request.bound ??= work.bind();
-				const { tab, run } = request.bound;
-				if (!this.active.has(tab)) this.start(request, run, tab);
+				const tab = work.select();
+				if (!this.active.has(tab)) this.start(request, work.bind(tab), tab);
 			} catch (error) {
 				this.dequeue(request);
 				request.result.reject(error);
@@ -151,7 +152,7 @@ export class CommandScheduler {
 		}
 	}
 
-	private start(request: PendingRequest, run: RunRequest, tab?: object): void {
+	private start(request: PendingRequest, run: RunRequest, tab?: string): void {
 		this.dequeue(request);
 		const activity: RequestActivity = { cancellation: new AbortController() };
 		const settled = Promise.resolve()

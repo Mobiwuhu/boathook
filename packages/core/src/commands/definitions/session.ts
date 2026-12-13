@@ -1,9 +1,4 @@
 import { z } from "incur";
-import {
-	parseProfileName,
-	profileNameSchema,
-	requireWholeSession,
-} from "../../session/name.ts";
 import { handleAuthState } from "../auth-state.ts";
 import { handleCookies } from "../cookies.ts";
 import { configureDialogs } from "../dialog.ts";
@@ -11,23 +6,24 @@ import { handleFrame } from "../frame.ts";
 import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
-import { handleSpace, spaceSubcommands, spaceUsage } from "../space.ts";
 import { handleStorage } from "../storage.ts";
 import {
 	handleTab,
-	selectTabTarget,
+	tabArgs,
+	tabOptions,
 	tabSubcommands,
 	tabUsage,
 } from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
 import {
+	argvContextCommand,
 	argvPageCommand,
 	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
+	optionFlags,
 	parsedQueryCommand,
-	parsedSessionCommand,
 	positionals,
 } from "./definition.ts";
 
@@ -57,46 +53,20 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 	tab: argvSessionCommand({
 		description: "Manage browser tabs",
 		usage: tabUsage,
-		args: z.object({
-			action: z.enum(tabSubcommands),
-			target: z.string().optional(),
-		}),
+		args: tabArgs,
+		options: optionFlags(tabOptions),
 		subcommands: tabSubcommands,
-		selectTarget: selectTabTarget,
-		run: ({ request, managedTabs, space, targetTab, signal }) =>
-			handleTab(managedTabs, request, { space, tab: targetTab }, signal),
-	}),
-	space: parsedSessionCommand({
-		description: "Manage named groups of tabs",
-		usage: spaceUsage,
-		args: z.object({
-			action: z.enum(spaceSubcommands),
-			name: profileNameSchema.optional(),
-		}),
-		subcommands: spaceSubcommands,
-		selectTarget(tabs, { args: [action, name] }, space) {
-			requireWholeSession(space);
-			return {
-				space: tabs.selectSpace(
-					(action === "close" || action === "switch") && name !== undefined
-						? parseProfileName(name)
-						: undefined,
-				),
-			};
-		},
-		run: ({ request, managedTabs, input, sessionName, space }) =>
-			handleSpace(managedTabs, input.args, {
-				sessionName,
-				space,
-				json: request.json ?? false,
-			}),
+		run: ({ request, managedTabs, withContext, signal, executionDeadline }) =>
+			withContext(() =>
+				handleTab(managedTabs, request, signal, executionDeadline),
+			),
 	}),
 	wipe: argvSessionCommand({
 		description: "Clear all session data",
 		usage:
-			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra Spaces and tabs, and buffers without stopping the daemon.",
-		run: ({ sessionContext, managedTabs }) =>
-			handleWipe(sessionContext, managedTabs),
+			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra tabs, and buffers without stopping the daemon.",
+		run: ({ withContext, managedTabs }) =>
+			withContext((context) => handleWipe(context, managedTabs)),
 	}),
 	dialog: argvPageCommand({
 		keepsSnapshot: true,
@@ -155,10 +125,15 @@ Examples:
 		}),
 
 		subcommands: ["add", "remove", "list", "clear"],
-		run: ({ request, activeTabState }) =>
-			handleIntercept(activeTabState, request.args),
+		run: ({ page, request, activeTabState, withPageLifetime }) =>
+			withPageLifetime(() =>
+				handleIntercept(
+					{ page, interceptState: activeTabState.interceptState },
+					request.args,
+				),
+			),
 	}),
-	cookies: argvSessionCommand({
+	cookies: argvContextCommand({
 		description: "Inspect browser cookies",
 		usage: `boathook [--json] --session NAME cookies [--domain <domain>]
 

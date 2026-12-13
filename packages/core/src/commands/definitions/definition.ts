@@ -1,59 +1,56 @@
 import { Errors, Parser, z } from "incur";
-import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
-import type { StealthOpts } from "../../browser/stealth.ts";
-import type { ManagedTabs, TabSpace, TabState } from "../../browser/tabs.ts";
+import type { BrowserContext, Page } from "playwright";
+import type { ManagedTabs, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
 import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
+import type { createRecordHandler } from "../record/handler.ts";
 import type { createTraceState } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
 export type SessionCommandServices = {
 	sessionName: string;
-	sessionContext: BrowserContext;
 	config: CommandConfig | null;
-	stealthOpts?: StealthOpts;
-	proxyConfig?: BrowserContextOptions["proxy"];
 	managedTabs: ManagedTabs;
 	customReporters?: CustomReporterRegistry;
 	videoState: ReturnType<typeof createVideoState>;
-	getTraceState: (
-		context: BrowserContext,
-	) => ReturnType<typeof createTraceState>;
-	getScratchPage: (context: BrowserContext) => Promise<Page>;
+	traceState: ReturnType<typeof createTraceState>;
+	record: ReturnType<typeof createRecordHandler>;
+	getScratchPage: () => Promise<Page>;
+	withTemporaryContext: <T>(
+		run: (context: BrowserContext) => Promise<T>,
+	) => Promise<T>;
 };
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;
-	space: TabSpace;
-	targetTab?: TabState;
 	executionDeadline?: number;
 	signal?: AbortSignal;
+	withPage: UsePage;
+	withContext: <T>(
+		run: (context: BrowserContext, usePage: UsePage) => T | Promise<T>,
+	) => Promise<T>;
 	flowRuntime: FlowRuntime;
-	isolatedFlowRuntime: (
-		context: BrowserContext,
-		page: Page,
-	) => Promise<FlowRuntime>;
+	runRole: <T>(
+		environment: string,
+		run: (runtime: FlowRuntime) => Promise<T>,
+	) => Promise<T>;
 };
-type PageInvocation = Pick<
+export type PageInvocation = Pick<
 	SessionInvocation,
 	"config" | "request" | "executionDeadline" | "signal"
 > & {
 	page: Page;
 	activeTabState: TabState;
 	identity: TabState["identity"];
+	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };
-type SessionPageInvocation = SessionInvocation & PageInvocation;
+type UsePage = <T>(run: (page: PageInvocation) => T | Promise<T>) => Promise<T>;
+type ContextInvocation = SessionInvocation & { sessionContext: BrowserContext };
+type SessionPageInvocation = ContextInvocation & PageInvocation;
 type PublishedState = { readStatus?: () => Promise<Response> };
-export type CommandTarget = { space: TabSpace; tab?: TabState };
-type SelectTarget = (
-	tabs: ManagedTabs,
-	request: Request,
-	space: string | undefined,
-	inherited?: TabSpace,
-) => CommandTarget;
 type CommandMetadata = {
 	description: string;
 	usage?: string;
@@ -73,26 +70,14 @@ type Command<Context> = CommandMetadata & {
 };
 type PageCommand = Command<PageInvocation> & {
 	scope: "page";
-	target?: never;
 };
 type SessionCommand = Command<SessionInvocation> & {
 	scope: "session";
-	target?: never;
-	selectTarget?: SelectTarget;
-};
-type SessionPageCommand = Command<SessionPageInvocation> & {
-	scope: "session";
-	target: "page";
 };
 type QueryCommand = Command<PublishedState> & {
 	scope: "query";
-	target?: never;
 };
-export type BuiltinCommand =
-	| PageCommand
-	| SessionCommand
-	| SessionPageCommand
-	| QueryCommand;
+export type BuiltinCommand = PageCommand | SessionCommand | QueryCommand;
 
 type ArgvCommand<Context> = CommandMetadata & {
 	run: Run<Context>;
@@ -128,16 +113,33 @@ export function argvPageCommand(
 }
 
 export function argvSessionCommand(
-	definition: ArgvCommand<SessionInvocation> & { selectTarget?: SelectTarget },
+	definition: ArgvCommand<SessionInvocation>,
 ): SessionCommand {
-	const { selectTarget, ...command } = definition;
-	return { ...argvCommand(command), scope: "session", selectTarget };
+	return { ...argvCommand(definition), scope: "session" };
 }
 
-export function argvSessionPageCommand(
-	definition: ArgvCommand<SessionPageInvocation>,
-): SessionPageCommand {
-	return { ...argvCommand(definition), scope: "session", target: "page" };
+export function argvContextCommand({
+	run,
+	...definition
+}: ArgvCommand<ContextInvocation>): SessionCommand {
+	return argvSessionCommand({
+		...definition,
+		run: (invocation) =>
+			invocation.withContext((sessionContext, withPage) =>
+				run({ ...invocation, sessionContext, withPage }),
+			),
+	});
+}
+
+export function argvSessionPageCommand({
+	run,
+	...definition
+}: ArgvCommand<SessionPageInvocation>): SessionCommand {
+	return argvContextCommand({
+		...definition,
+		run: (invocation) =>
+			invocation.withPage((page) => run({ ...invocation, ...page })),
+	});
 }
 
 type Schema = z.ZodObject | undefined;
@@ -247,26 +249,24 @@ export function parsedPageCommand<
 export function parsedSessionCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->(
-	definition: ParsedCommand<SessionInvocation, Args, Options> & {
-		selectTarget?: SelectTarget;
-	},
-): SessionCommand {
-	const { selectTarget, ...command } = definition;
-	return {
-		...parsedCommand<SessionInvocation, Args, Options>(command),
-		scope: "session",
-		selectTarget,
-	};
+>(definition: ParsedCommand<SessionInvocation, Args, Options>): SessionCommand {
+	return { ...parsedCommand(definition), scope: "session" };
 }
 
 export function parsedSessionPageCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->(
-	definition: ParsedCommand<SessionPageInvocation, Args, Options>,
-): SessionPageCommand {
-	return { ...parsedCommand(definition), scope: "session", target: "page" };
+>({
+	run,
+	...definition
+}: ParsedCommand<SessionPageInvocation, Args, Options>): SessionCommand {
+	return parsedSessionCommand<Args, Options>({
+		...definition,
+		run: (invocation) =>
+			invocation.withContext((sessionContext, withPage) =>
+				withPage((page) => run({ ...invocation, ...page, sessionContext })),
+			),
+	});
 }
 
 export function parsedQueryCommand(

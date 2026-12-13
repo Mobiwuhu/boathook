@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -839,13 +840,13 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("lists session tabs without a page and validates an explicit tab ID", async () => {
+	test("lists an empty session and rejects switching to a missing tab", async () => {
 		const config = testPaths();
-		let onClose: (() => void) | undefined;
+		const events = new EventEmitter();
+		let closed = false;
 		const page = mockPage({
-			once(event: string, listener: () => void) {
-				if (event === "close") onClose = listener;
-			},
+			once: events.once.bind(events),
+			isClosed: () => closed,
 		});
 		const { shutdown } = await startServer(
 			mockDeps(page),
@@ -853,8 +854,8 @@ describe("daemon server", () => {
 			async () => {},
 		);
 		try {
-			expect(onClose).toBeDefined();
-			onClose?.();
+			closed = true;
+			expect(events.emit("close")).toBe(true);
 			expect(await sendCommand(config.socketPath, "tab", ["list"])).toEqual({
 				ok: true,
 				data: "",
@@ -862,7 +863,7 @@ describe("daemon server", () => {
 			expect(
 				await sendRawRequest(config.socketPath, {
 					cmd: "tab",
-					args: ["list"],
+					args: ["switch"],
 					tab: "t-missing",
 				}),
 			).toMatchObject({ ok: false, code: "TAB_GONE" });
@@ -1259,12 +1260,12 @@ describe("daemon server", () => {
 		};
 		const page = mockPage({
 			goBack: mock(() => Promise.resolve()),
-			context: () => ({
-				newCDPSession: mock(() => Promise.resolve(cdpClient)),
-			}),
+		});
+		const context = mockContext({
+			newCDPSession: mock(() => Promise.resolve(cdpClient)),
 		});
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(page, { context }),
 			config,
 			async () => {},
 		);
@@ -1285,12 +1286,12 @@ describe("daemon server", () => {
 		};
 		const page = mockPage({
 			goForward: mock(() => Promise.resolve()),
-			context: () => ({
-				newCDPSession: mock(() => Promise.resolve(cdpClient)),
-			}),
+		});
+		const context = mockContext({
+			newCDPSession: mock(() => Promise.resolve(cdpClient)),
 		});
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(page, { context }),
 			config,
 			async () => {},
 		);

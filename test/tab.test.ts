@@ -5,12 +5,7 @@ import { join } from "node:path";
 import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
-import {
-	handleTab as runTabAction,
-	selectTabTarget,
-} from "../packages/core/src/commands/tab.ts";
-import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
-import type { Request } from "../packages/core/src/ipc/protocol.ts";
+import { handleTab as runTabAction } from "../packages/core/src/commands/tab.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -32,10 +27,9 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 	} as unknown as Page;
 }
 
-async function handleTab(tabs: ManagedTabs, args: string[]) {
-	const request = { cmd: "tab", args };
+async function handleTab(tabs: ManagedTabs, args: string[], tab?: string) {
 	try {
-		return await runTabAction(tabs, request, selectTabTarget(tabs, request));
+		return await runTabAction(tabs, { cmd: "tab", args, tab: tabs.pin(tab) });
 	} catch (error) {
 		return pluginError(error);
 	}
@@ -45,7 +39,7 @@ async function createTabs(
 	pageCount = 1,
 	{
 		activeIndex = 0,
-		newPage = mockPage({ url: () => "about:blank" }),
+		newPage,
 		prepare,
 	}: {
 		activeIndex?: number;
@@ -60,20 +54,30 @@ async function createTabs(
 		}),
 	);
 	const changed = mock(() => {});
-	const tabs = new ManagedTabs(
-		{
-			pages: () => pages,
-			on() {},
-			newPage: async () => newPage,
-		} as unknown as BrowserContext,
-		{ attach() {}, changed, prepare, error() {} },
-	);
+	const context = {
+		pages: () => pages,
+		on() {},
+		newPage: mock(async () =>
+			withContext(newPage ?? mockPage({ url: () => "about:blank" })),
+		),
+	} as unknown as BrowserContext;
+	function withContext(page: Page) {
+		page.context = () => context;
+		return page;
+	}
+	for (const page of pages) withContext(page);
+	const tabs = new ManagedTabs(context, {
+		attach() {},
+		changed,
+		prepare,
+		error() {},
+	});
 	await tabs.restore(pages[0]);
 	const active = tabs.find(activeIndex);
 	if (!active) throw new Error("Missing fixture tab");
 	tabs.activate(active);
 	changed.mockClear();
-	return { tabs, changed };
+	return { tabs, changed, context };
 }
 
 describe("tab command", () => {
@@ -131,7 +135,7 @@ describe("tab command", () => {
 				expect(res.data).toContain("blank");
 			}
 			expect(tabs.list()).toHaveLength(2);
-			expect(tabs.snapshot().activeTabIndex).toBe(1);
+			expect(tabs.snapshot().activeTabId).toBe(tabs.find(1)?.identity.id);
 			expect(changed).toHaveBeenCalled();
 		});
 
@@ -157,7 +161,7 @@ describe("tab command", () => {
 
 			const res = await handleTab(tabs, ["switch", "2"]);
 			expect(res.ok).toBe(true);
-			expect(tabs.snapshot().activeTabIndex).toBe(1);
+			expect(tabs.snapshot().activeTabId).toBe(tabs.find(1)?.identity.id);
 			expect(changed).toHaveBeenCalled();
 			if (res.ok) {
 				expect(res.data).toContain("tab 2");
@@ -303,14 +307,14 @@ describe("tab command", () => {
 			expect(tabs.list()).toHaveLength(2);
 		});
 
-		test("rejects closing the last tab", async () => {
+		test("leaves the session with no current tab after closing the last one", async () => {
 			const { tabs } = await createTabs(1);
 
 			const res = await handleTab(tabs, ["close"]);
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("Cannot close the only open tab");
-			}
+			expect(res).toEqual({ ok: true, data: "Closed tab 1." });
+			expect(tabs.list()).toHaveLength(0);
+			expect(tabs.snapshot().activeTabId).toBeUndefined();
+			expect(tabs.resolve({})).toMatchObject({ ok: false, code: "TAB_GONE" });
 		});
 
 		test("adjusts active index when closing tab before active", async () => {
@@ -318,7 +322,7 @@ describe("tab command", () => {
 
 			const res = await handleTab(tabs, ["close", "1"]);
 			expect(res.ok).toBe(true);
-			expect(tabs.snapshot().activeTabIndex).toBe(1);
+			expect(tabs.snapshot().activeTabId).toBe(tabs.find(1)?.identity.id);
 		});
 
 		test("closing first tab with it active switches to new tab 1", async () => {
@@ -326,7 +330,7 @@ describe("tab command", () => {
 
 			const res = await handleTab(tabs, ["close", "1"]);
 			expect(res.ok).toBe(true);
-			expect(tabs.snapshot().activeTabIndex).toBe(0);
+			expect(tabs.snapshot().activeTabId).toBe(tabs.find(0)?.identity.id);
 			expect(tabs.list()).toHaveLength(1);
 		});
 
@@ -339,212 +343,139 @@ describe("tab command", () => {
 	});
 });
 
-describe("Space closure", () => {
-	test("closes the original page when a tab is recording in a replacement page", async () => {
-		const original = mockPage();
-		const recording = mockPage();
-		const { tabs } = await createTabs(1, { newPage: original });
-		await tabs.newSpace("recording");
-		const space = tabs.requireSpace("recording");
-		const tab = tabs.find(undefined, space);
-		if (!tab) throw new Error("Missing recording tab");
-		expect(tabs.replacePage(tab, recording)).toBe(true);
-
-		await tabs.closeSpace(space);
-
-		expect(original.close).toHaveBeenCalledTimes(1);
-		expect(recording.close).toHaveBeenCalledTimes(1);
-		expect(tabs.listSpaces()).toEqual([
-			{ name: "default", active: true, tabCount: 1 },
-		]);
+describe("named tab registration", () => {
+	test("a pinned ID survives renaming and expires when the tab closes", async () => {
+		const { tabs } = await createTabs();
+		expect(await handleTab(tabs, ["new", "--name", "codem"])).toMatchObject({
+			ok: true,
+		});
+		const original = tabs.find();
+		const pinned = tabs.pin("codem");
+		expect(await handleTab(tabs, ["rename", "chat"], "codem")).toMatchObject({
+			ok: true,
+		});
+		expect(tabs.resolve({ tab: pinned })).toEqual({ ok: true, tab: original });
+		expect(tabs.pin("chat")).toBe(pinned);
+		expect(await handleTab(tabs, ["close"], "chat")).toMatchObject({
+			ok: true,
+		});
+		expect(await handleTab(tabs, ["new", "--name", "chat"])).toMatchObject({
+			ok: true,
+		});
+		expect(tabs.pin("chat")).not.toBe(pinned);
+		expect(tabs.resolve({ tab: pinned })).toMatchObject({
+			ok: false,
+			code: "TAB_GONE",
+		});
 	});
 
-	async function setupSpaces(newPages: (Page | Promise<Page>)[]) {
-		const first = mockPage();
-		const context = Object.assign(new EventEmitter(), {
-			pages: () => [first],
-			async newPage() {
-				const page = await newPages.shift();
-				if (!page) throw new Error("Missing fixture page");
-				this.emit("page", page);
-				return page;
-			},
+	test("validates names before opening Chrome pages", async () => {
+		const { tabs, context } = await createTabs();
+		expect(await handleTab(tabs, ["rename", "codem"])).toMatchObject({
+			ok: true,
 		});
-		const tabs = new ManagedTabs(context as unknown as BrowserContext, {
+		expect(await handleTab(tabs, ["new", "--name", "codem"])).toMatchObject({
+			code: "TAB_NAME_TAKEN",
+		});
+		for (const name of ["12", "t-id", "invalid/name"])
+			expect(await handleTab(tabs, ["new", "--name", name])).toMatchObject({
+				code: "INVALID_ARGUMENTS",
+			});
+		expect(context.newPage).not.toHaveBeenCalled();
+		expect(await handleTab(tabs, ["close"], "missing")).toMatchObject({
+			code: "TAB_NOT_FOUND",
+		});
+	});
+
+	test("runs page preparation once for popups, managed pages, and scratch pages", async () => {
+		const first = mockPage();
+		const popup = mockPage({ opener: async () => first });
+		const scratch = mockPage();
+		const events = new EventEmitter();
+		const context = Object.assign(events, {
+			pages: () => [first],
+			newPage: async () => scratch,
+		}) as unknown as BrowserContext;
+		for (const page of [first, popup, scratch]) page.context = () => context;
+		const popupPrepared = Promise.withResolvers<void>();
+		const prepare = mock(async (page: Page) => {
+			if (page === popup) popupPrepared.resolve();
+		});
+		const onPage = mock(() => {});
+		const tabs = new ManagedTabs(context, {
 			attach() {},
+			onPage,
+			prepare,
 			changed() {},
 			error() {},
 		});
 		await tabs.restore(first);
-		await tabs.newSpace("ai");
-		return { tabs, context };
-	}
+		events.emit("page", popup);
+		await popupPrepared.promise;
+		await tabs.adopt(popup);
+		await tabs.newScratchPage();
+		expect(tabs.list().map(({ page }) => page)).toEqual([first, popup]);
+		expect(tabs.find()?.page).toBe(first);
+		expect(prepare).toHaveBeenCalledTimes(3);
+		expect(onPage).toHaveBeenCalledTimes(3);
+	});
 
-	test("keeps tabs that failed to close available for retry", async () => {
-		const close = mock(async () => {});
-		close.mockRejectedValueOnce(new Error("close failed"));
-		const surviving = mockPage({ close });
+	test("joins concurrent closure through page cleanup", async () => {
 		const events = new EventEmitter();
-		const other = mockPage({
+		const page = mockPage({
 			once: events.once.bind(events),
 			close: mock(async () => {
 				events.emit("close");
 			}),
 		});
-		const { tabs } = await setupSpaces([other, surviving]);
-		const defaultPage = tabs.find()?.page;
-		const space = tabs.requireSpace("ai");
-		await tabs.switchSpace(space);
-		await tabs.newTab(space);
-		await expect(tabs.closeSpace(space)).rejects.toThrow("close failed");
-		expect(defaultPage?.bringToFront).toHaveBeenCalledTimes(2);
-		expect(other.close).toHaveBeenCalledTimes(1);
-		expect(tabs.listSpaces()).toEqual([
-			{ name: "default", active: true, tabCount: 1 },
-			{ name: "ai", active: false, tabCount: 1 },
-		]);
-		expect(tabs.list(space)[0]?.page).toBe(surviving);
-		await tabs.closeSpace(space);
-		expect(tabs.listSpaces()).toEqual([
-			{ name: "default", active: true, tabCount: 1 },
-		]);
-	});
-
-	test("closes a late popup with its original Space", async () => {
-		const opener = Promise.withResolvers<Page>();
-		const closed = Promise.withResolvers<void>();
-		const opened = mockPage();
-		const popup = mockPage({
-			opener: () => opener.promise,
-			close: async () => closed.resolve(),
+		const context = {
+			on() {},
+			pages: () => [page],
+		} as unknown as BrowserContext;
+		page.context = () => context;
+		const finishing = Promise.withResolvers<void>();
+		const released = Promise.withResolvers<void>();
+		const beforeClose = mock(async () => {});
+		const afterClose = mock(async () => {
+			finishing.resolve();
+			await released.promise;
 		});
-		const { tabs, context } = await setupSpaces([opened]);
-		context.emit("page", popup);
-		await tabs.closeSpace(tabs.requireSpace("ai"));
-		opener.resolve(opened);
-		await closed.promise;
-		expect(tabs.listSpaces()).toEqual([
-			{ name: "default", active: true, tabCount: 1 },
-		]);
-		expect(tabs.list().some(({ page }) => page === popup)).toBe(false);
+		const tabs = new ManagedTabs(context, {
+			attach() {},
+			beforeClose,
+			afterClose,
+			changed() {},
+			error() {},
+		});
+		await tabs.restore(page);
+		const closing = tabs.closePage(page, { reason: "test close" });
+		await finishing.promise;
+		const finished = mock(() => {});
+		const second = tabs.closePage(page).then(finished);
+		await Promise.resolve();
+		expect(finished).not.toHaveBeenCalled();
+		expect(tabs.list()).toHaveLength(0);
+		expect(page.close).toHaveBeenCalledWith({ reason: "test close" });
+		released.resolve();
+		await Promise.all([closing, second]);
+		expect(page.close).toHaveBeenCalledTimes(1);
+		expect(beforeClose).toHaveBeenCalledTimes(1);
+		expect(afterClose).toHaveBeenCalledTimes(1);
 	});
 
-	test("opens one blank page when closing the active Space while switching to an empty default", async () => {
-		const blank = mockPage({ url: () => "about:blank" });
-		const opening = Promise.withResolvers<Page>();
-		const { tabs } = await setupSpaces([
-			mockPage(),
-			opening.promise,
-			mockPage(),
-		]);
-		const original = tabs.find();
-		if (!original) throw new Error("Missing default tab");
-		await tabs.close(original);
-		const space = tabs.requireSpace("ai");
-		await tabs.switchSpace(space);
-		const closing = tabs.closeSpace(space);
-		const switching = tabs.switchSpace(tabs.requireSpace("default"));
-		opening.resolve(blank);
-		await Promise.all([closing, switching]);
-		expect(tabs.find()?.page).toBe(blank);
-		expect(tabs.listSpaces()).toEqual([
-			{ name: "default", active: true, tabCount: 1 },
-		]);
+	test("releases the name and closes the page when preparation fails", async () => {
+		const opened = mockPage();
+		const { tabs } = await createTabs(1, {
+			newPage: opened,
+			prepare: async (page) => {
+				if (page === opened) throw new Error("could not prepare");
+			},
+		});
+		await expect(tabs.newTab("codem")).rejects.toThrow("could not prepare");
+		expect(opened.close).toHaveBeenCalledTimes(1);
+		expect(tabs.list()).toHaveLength(1);
+		expect(() => tabs.pin("codem")).toThrow(
+			expect.objectContaining({ code: "TAB_NOT_FOUND" }),
+		);
 	});
-});
-
-test("bound page commands and running Flows keep the original Space identity", async () => {
-	const page = mockPage();
-	const newPages = [mockPage(), mockPage()];
-	const context = {
-		pages: () => [page],
-		on() {},
-		newPage: async () => newPages.shift(),
-	} as unknown as BrowserContext;
-	const commands = createSessionCommands(
-		{ sessionName: "qa", page, context, config: null },
-		undefined,
-		() => {},
-	);
-	await commands.restore();
-	const execute = (request: Request) => {
-		const plan = commands.plan(request);
-		if ("response" in plan) return plan.response;
-		return ("bind" in plan ? plan.bind() : plan).run();
-	};
-	const create = { cmd: "space", args: ["new", "ai"] };
-	const close = { cmd: "space", args: ["close", "ai"] };
-	await execute(create);
-	await execute({ cmd: "space", args: ["switch", "ai"] });
-	const title = { cmd: "title", args: [], space: "ai" };
-	const titlePlan = commands.plan(title);
-	if (!("bind" in titlePlan)) throw new Error("Missing page binding");
-	const admittedTitle = titlePlan.bind();
-	const runtime = commands.flowRuntime({ cmd: "flow", args: [], space: "ai" });
-	await execute(close);
-	await execute(create);
-	expect(await admittedTitle.run()).toMatchObject({
-		code: "TAB_GONE",
-	});
-	await expect(runtime.execute(title)).rejects.toMatchObject({
-		code: "SPACE_NOT_FOUND",
-	});
-	expect(await execute(title)).toEqual({
-		ok: true,
-		data: "Example Page",
-	});
-});
-
-test("creates a Space without changing the selected Space or front page", async () => {
-	const opened = mockPage();
-	const { tabs } = await createTabs(1, { newPage: opened });
-	const previous = tabs.find()?.page;
-	await tabs.newSpace("ai");
-	expect(tabs.find()?.page).toBe(previous);
-	expect(previous?.bringToFront).toHaveBeenCalledTimes(1);
-	expect(opened.bringToFront).not.toHaveBeenCalled();
-});
-
-test("bound commands keep their tab when the Space selection changes", async () => {
-	const first = mockPage({ title: async () => "First tab" });
-	const second = mockPage({ title: async () => "Second tab" });
-	const context = {
-		pages: () => [first, second],
-		on() {},
-	} as unknown as BrowserContext;
-	const commands = createSessionCommands(
-		{ sessionName: "qa", page: first, context, config: null },
-		undefined,
-		() => {},
-	);
-	await commands.restore();
-	const title = { cmd: "title", args: [] };
-	const titlePlan = commands.plan(title);
-	if (!("bind" in titlePlan)) throw new Error("Missing page binding");
-	const waiting = titlePlan.bind();
-	const chooseSecond = { cmd: "tab", args: ["switch", "2"] };
-	const switchPlan = commands.plan(chooseSecond);
-	if (!("run" in switchPlan)) throw new Error("Missing session operation");
-	await switchPlan.run();
-	expect(await waiting.run()).toMatchObject({
-		data: "First tab",
-	});
-	expect(await titlePlan.bind().run()).toMatchObject({
-		data: "Second tab",
-	});
-});
-
-test("removes a new Space when preparing its page fails and closes", async () => {
-	const opened = mockPage();
-	const { tabs } = await createTabs(1, {
-		newPage: opened,
-		prepare: async (page) => {
-			if (page === opened) throw new Error("could not prepare");
-		},
-	});
-	await expect(tabs.newSpace("ai")).rejects.toThrow("could not prepare");
-	expect(opened.close).toHaveBeenCalledTimes(1);
-	expect(tabs.listSpaces()).toEqual([
-		{ name: "default", active: true, tabCount: 1 },
-	]);
 });

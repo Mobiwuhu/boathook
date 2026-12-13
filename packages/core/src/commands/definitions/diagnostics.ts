@@ -20,8 +20,8 @@ import {
 	SUBSCRIBE_MAX_CAPTURE_SECONDS,
 } from "../subscribe.ts";
 import {
+	argvContextCommand,
 	argvPageCommand,
-	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
 	parsedPageCommand,
@@ -100,7 +100,7 @@ Examples:
 				json: request.json,
 			}),
 	}),
-	benchmark: argvSessionCommand({
+	benchmark: argvContextCommand({
 		description: "Measure command latency",
 		usage: `boathook [--json] --session NAME benchmark [--iterations N]
 
@@ -114,7 +114,7 @@ Flags:
 			handleBenchmark(
 				{
 					context: sessionContext,
-					scratchPage: await getScratchPage(sessionContext),
+					scratchPage: await getScratchPage(),
 				},
 				request.args,
 				{
@@ -309,13 +309,20 @@ Examples:
 			"--check": z.string().optional(),
 		}),
 
-		run: ({ page, request, activeTabState, sessionContext }) =>
+		run: ({
+			page,
+			request,
+			activeTabState,
+			sessionContext,
+			withTemporaryContext,
+		}) =>
 			handleCompliance(
 				page,
 				request.args,
 				{
 					context: sessionContext,
 					networkBuffer: activeTabState.networkBuffer,
+					withTemporaryContext,
 				},
 				{ json: request.json },
 			),

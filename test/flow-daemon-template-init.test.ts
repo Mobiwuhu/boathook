@@ -3,8 +3,13 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import type { Page } from "playwright";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
-import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
+import {
+	type ServerDeps,
+	startServer as startDaemon,
+} from "../packages/core/src/daemon/execute.ts";
+import type { SessionSocket } from "../packages/core/src/daemon/server.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import {
@@ -32,6 +37,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		bringToFront: mock(() => Promise.resolve()),
+		close: mock(async () => {}),
 		on: mock(() => {}),
 		once: mock(() => {}),
 		isClosed: () => false,
@@ -295,14 +301,21 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 	const rightAnswer = mock(async () => {});
 	const requests: Promise<Response>[] = [];
 	try {
-		expect(await send({ cmd: "space", args: ["new", "right"] })).toMatchObject({
+		expect(await send({ cmd: "tab", args: ["rename", "left"] })).toMatchObject({
+			ok: true,
+		});
+		expect(
+			await send({ cmd: "tab", args: ["new", "--name", "right"] }),
+		).toMatchObject({
 			ok: true,
 		});
 		right.open("Idle prompt", { accept: rightAnswer });
-		const running = send({ cmd: "flow", args: [flow] });
+		const running = send({ cmd: "flow", args: [flow], tab: "left" });
 		requests.push(running);
 		await opened.promise;
-		expect(await send({ cmd: "dialog", args: ["status"] })).toMatchObject({
+		expect(
+			await send({ cmd: "dialog", args: ["status"], tab: "left" }),
+		).toMatchObject({
 			ok: true,
 			data: 'Pending prompt dialog: "Flow prompt"',
 		});
@@ -310,7 +323,7 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 			await send({
 				cmd: "dialog",
 				args: ["accept"],
-				space: "right",
+				tab: "right",
 				queueTimeout: 40,
 			}),
 		).toMatchObject({
@@ -318,10 +331,16 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 			code: "COMMAND_NOT_STARTED",
 		});
 		expect(rightAnswer).not.toHaveBeenCalled();
-		const reply = send({ cmd: "dialog", args: ["accept", "answer"] });
+		const reply = send({
+			cmd: "dialog",
+			args: ["accept", "answer"],
+			tab: "left",
+		});
 		requests.push(reply);
 		expect(await written.promise).toBe("answer");
-		expect(await send({ cmd: "dialog", args: ["accept"] })).toMatchObject({
+		expect(
+			await send({ cmd: "dialog", args: ["accept"], tab: "left" }),
+		).toMatchObject({
 			ok: false,
 			error: "No pending dialog.",
 		});
@@ -335,7 +354,7 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 		expect(await reply).toMatchObject({ ok: true });
 		expect(await running).toMatchObject({ ok: true });
 		expect(
-			await send({ cmd: "dialog", args: ["accept"], space: "right" }),
+			await send({ cmd: "dialog", args: ["accept"], tab: "right" }),
 		).toMatchObject({ ok: true });
 		expect(rightAnswer).toHaveBeenCalledTimes(1);
 	} finally {
@@ -402,6 +421,119 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 	} finally {
 		dismissed.resolve();
 		cleanup.resolve();
+		await shutdown();
+	}
+});
+
+test.each([
+	{
+		action: "renames a tab",
+		steps: [{ cmd: "tab", args: ["rename", "chat"] }],
+		name: "chat",
+		queued: { ok: true, data: "Original" },
+		current: "Original",
+	},
+	{
+		action: "closes and reopens a same-named tab",
+		steps: [
+			{ cmd: "tab", args: ["close"] },
+			{ cmd: "tab", args: ["new", "--name", "codem"] },
+		],
+		name: "codem",
+		queued: { ok: false, code: "TAB_GONE" },
+		current: "Replacement",
+	},
+])("keeps the submitted tab identity when a Flow $action", async ({
+	steps,
+	name,
+	queued,
+	current,
+}) => {
+	const paths = testPaths();
+	const flow = join(paths.dir, "rename.json");
+	await Bun.write(
+		flow,
+		JSON.stringify({ steps: [{ cmd: "eval", args: ["wait"] }, ...steps] }),
+	);
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const original = mockPage({
+		title: async () => "Original",
+		async evaluate() {
+			entered.resolve();
+			await release.promise;
+			return "released";
+		},
+	}) as Page;
+	const replacement = mockPage({ title: async () => "Replacement" }) as Page;
+	const context = mockContext({
+		pages: () => [original],
+		on() {},
+		newPage: async () => replacement,
+	});
+	for (const page of [original, replacement]) page.context = () => context;
+
+	type Receive = Parameters<SessionSocket["serve"]>[0];
+	let receive: Receive | undefined;
+	const { shutdown } = await startDaemon(
+		mockDeps(original as never, { context }),
+		{
+			socket: {
+				serve: (handler) => {
+					receive = handler;
+				},
+				close() {},
+			},
+			instance: {
+				id: "fixture",
+				pid: process.pid,
+				socketPath: paths.socketPath,
+			},
+			idleTimeoutMs: 60_000,
+		},
+		async () => {},
+	);
+	const submit = (request: Record<string, unknown>): Promise<Response> => {
+		if (!receive) throw new Error("Daemon did not install a request handler");
+		const reply = Promise.withResolvers<Response>();
+		const complete = (line: string) => reply.resolve(JSON.parse(line));
+		void receive(JSON.stringify(request), {
+			closed: new AbortController().signal,
+			isOpen: () => true,
+			async send(line) {
+				complete(line);
+			},
+			end: complete,
+		}).catch(reply.reject);
+		return reply.promise;
+	};
+	const requests: Promise<Response>[] = [];
+	try {
+		expect(
+			await submit({ cmd: "tab", args: ["rename", "codem"] }),
+		).toMatchObject({ ok: true });
+		const running = submit({ cmd: "flow", args: [flow] });
+		requests.push(running);
+		await Promise.race([
+			entered.promise,
+			running.then((result) => {
+				throw new Error(
+					`Flow exited before its gate: ${JSON.stringify(result)}`,
+				);
+			}),
+		]);
+		const pending = submit({ cmd: "title", args: [], tab: "codem" });
+		requests.push(pending);
+		release.resolve();
+		expect(await running).toMatchObject({ ok: true });
+		expect(await pending).toMatchObject(queued);
+		expect(await submit({ cmd: "title", args: [], tab: name })).toMatchObject({
+			ok: true,
+			data: current,
+		});
+	} finally {
+		release.resolve();
+		await Promise.allSettled(requests);
 		await shutdown();
 	}
 });

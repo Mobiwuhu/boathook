@@ -1,5 +1,3 @@
-import type { BrowserContext, BrowserContextOptions, Page } from "playwright";
-import { applyStealthScripts, type StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { resolveFlow } from "../flows/loader.ts";
@@ -13,14 +11,15 @@ import { type FlowRuntime, runFlow, type StepResult } from "../flows/runner.ts";
 import { parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { commandText } from "../ipc/result.ts";
-import { configuredLoginError, handleLogin } from "./login.ts";
+import { configuredLoginError } from "./login.ts";
 
 type TestMatrixOptions = {
-	stealthOpts?: StealthOpts;
-	proxy?: BrowserContextOptions["proxy"];
 	customReporters?: CustomReporterRegistry;
 	cwd?: string;
-	createRuntime: (context: BrowserContext, page: Page) => Promise<FlowRuntime>;
+	runRole: <T>(
+		environment: string,
+		run: (runtime: FlowRuntime) => Promise<T>,
+	) => Promise<T>;
 };
 
 type RoleResult = {
@@ -42,14 +41,7 @@ type RoleResult = {
 export async function handleTestMatrix(
 	config: CommandConfig | null,
 	args: string[],
-	context: BrowserContext,
-	{
-		stealthOpts,
-		proxy,
-		customReporters,
-		cwd,
-		createRuntime,
-	}: TestMatrixOptions,
+	{ customReporters, cwd, runRole }: TestMatrixOptions,
 ): Promise<Response> {
 	if (!config) {
 		return {
@@ -161,45 +153,12 @@ export async function handleTestMatrix(
 	if (error) return { ok: false, error };
 	const startTime = Date.now();
 
-	// Run each role in a separate isolated browser context in parallel
-	const browser = context.browser();
-	if (!browser) {
-		return { ok: false, error: "Browser not available for matrix testing." };
-	}
-
 	const promises = roleEnvironments.map(
 		async ({ role, envKey }): Promise<RoleResult> => {
-			let isolatedContext: BrowserContext | undefined;
 			try {
-				// Create isolated context for this role
-				isolatedContext = await browser.newContext({
-					viewport: { width: 1440, height: 900 },
-					userAgent: stealthOpts?.userAgent,
-					proxy,
-				});
-				if (stealthOpts) {
-					await applyStealthScripts(isolatedContext, stealthOpts);
-				}
-
-				const rolePage = await isolatedContext.newPage();
-
-				// Log in with this role's environment
-				const loginResult = await handleLogin(config, rolePage, [
-					"--env",
-					envKey,
-				]);
-				if (!loginResult.ok) {
-					return {
-						role,
-						results: [],
-						error: `Login failed for role '${role}': ${loginResult.error}`,
-					};
-				}
-
-				const runtime = await createRuntime(isolatedContext, rolePage);
-				const { results, completed } = await runFlow(flow, vars, runtime, {
-					continueOnError: true,
-				});
+				const { results, completed } = await runRole(envKey, (runtime) =>
+					runFlow(flow, vars, runtime, { continueOnError: true }),
+				);
 				return {
 					role,
 					results,
@@ -215,14 +174,6 @@ export async function handleTestMatrix(
 					results: [],
 					error: message,
 				};
-			} finally {
-				if (isolatedContext) {
-					try {
-						await isolatedContext.close();
-					} catch {
-						// Ignore close errors
-					}
-				}
 			}
 		},
 	);

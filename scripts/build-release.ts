@@ -27,14 +27,32 @@ const chromeBuilds = {
 	"linux-x64": {
 		platform: "linux64",
 		sha256: "8aac35011c18f6e2d10696154af89a5728ac2ddd6dc6fad24ffdf243c3fcfd5a",
+		ffmpeg: {
+			archive: "ffmpeg-linux.zip",
+			executable: "ffmpeg-linux",
+			sha256:
+				"ebc74fc5b94830176a3c2914ae96bd8bc7f6a91f4f33890230f84a172ee61ccc",
+		},
 	},
 	"darwin-arm64": {
 		platform: "mac-arm64",
 		sha256: "930e2a2c15addbaca1fe9b07bfa520667bced556d7988707186819cb4279ef3b",
+		ffmpeg: {
+			archive: "ffmpeg-mac-arm64.zip",
+			executable: "ffmpeg-mac",
+			sha256:
+				"7d77eb0d44b59acc4065faa2476c0df1a242cc904c346f820626818c953c5277",
+		},
 	},
 	"darwin-x64": {
 		platform: "mac-x64",
 		sha256: "4e12e2b8a297a2eb79c16258e46961c73f8aa2fa6be6b1d3cdbb553fb5d4ef1c",
+		ffmpeg: {
+			archive: "ffmpeg-mac.zip",
+			executable: "ffmpeg-mac",
+			sha256:
+				"17ed15a2fa60d3c74181befcb2bdf7c9bb288d19b2a3b9893b94b63f2ce260e4",
+		},
 	},
 };
 const releasePlatform = `${process.platform}-${process.arch}`;
@@ -49,6 +67,14 @@ const chrome = {
 	url: `https://storage.googleapis.com/chrome-for-testing-public/${chromeVersion}/${chromeBuild.platform}/${chromeDirectory}.zip`,
 	sha256: chromeBuild.sha256,
 	directory: chromeDirectory,
+};
+// Patchright 1.59.4 resolves FFmpeg through its Playwright browser registry.
+const ffmpegRevision = "1011";
+const ffmpeg = {
+	url: `https://cdn.playwright.dev/builds/ffmpeg/${ffmpegRevision}/${chromeBuild.ffmpeg.archive}`,
+	sha256: chromeBuild.ffmpeg.sha256,
+	directory: `ffmpeg-${ffmpegRevision}`,
+	executable: chromeBuild.ffmpeg.executable,
 };
 const executables = ["bin/boathook", "install.sh"];
 const installerScripts = [
@@ -174,6 +200,7 @@ async function writeArchive(
 				repository,
 				bun: Bun.version,
 				chrome,
+				ffmpeg,
 				files,
 				plugins,
 			},

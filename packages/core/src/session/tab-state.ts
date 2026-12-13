@@ -1,43 +1,39 @@
 import { copyFileSync, readFileSync } from "node:fs";
 import { z } from "incur";
-import { profileNameSchema } from "./name.ts";
+import { tabNameSchema } from "./name.ts";
 
-export const DEFAULT_SPACE = "default";
+const savedTabSchema = z.object({
+	id: z.string().regex(/^t-[A-Za-z0-9-]+$/),
+	name: tabNameSchema.optional(),
+	url: z.string(),
+});
 
-const tabGroupSchema = z
+export const tabSnapshotSchema = z
 	.object({
-		activeTabIndex: z.number().int().nonnegative(),
-		tabs: z.array(z.object({ url: z.string(), id: z.string().optional() })),
+		version: z.literal(2),
+		activeTabId: z.string().optional(),
+		tabs: z.array(savedTabSchema),
 	})
-	.refine(
-		({ activeTabIndex, tabs }) => activeTabIndex < Math.max(1, tabs.length),
-	);
-
-export const tabGroupsSchema = tabGroupSchema
-	.safeExtend({
-		activeSpace: profileNameSchema.default(DEFAULT_SPACE),
-		spaces: z
-			.array(tabGroupSchema.safeExtend({ name: profileNameSchema }))
-			.default([]),
-	})
-	.refine(({ activeSpace, spaces }) => {
-		const names = new Set([DEFAULT_SPACE, ...spaces.map(({ name }) => name)]);
-		return names.size === spaces.length + 1 && names.has(activeSpace);
+	.refine(({ activeTabId, tabs }) => {
+		const ids = new Set(tabs.map(({ id }) => id));
+		const names = tabs.flatMap(({ name }) =>
+			name === undefined ? [] : [name],
+		);
+		return (
+			ids.size === tabs.length &&
+			new Set(names).size === names.length &&
+			(tabs.length
+				? activeTabId !== undefined && ids.has(activeTabId)
+				: activeTabId === undefined)
+		);
 	});
 
-const tabsSchema = tabGroupsSchema.safeExtend({ version: z.literal(1) });
-
-type TabGroups = z.infer<typeof tabGroupsSchema>;
-export type TabGroupSnapshot = z.infer<typeof tabGroupSchema>;
-export type TabSnapshot = z.infer<typeof tabsSchema>;
-
-export function selectedTabGroup(state: TabGroups): TabGroupSnapshot {
-	return state.spaces.find(({ name }) => name === state.activeSpace) ?? state;
-}
+export type SavedTab = z.infer<typeof savedTabSchema>;
+export type TabSnapshot = z.infer<typeof tabSnapshotSchema>;
 
 export function readTabSnapshot(path: string): TabSnapshot | null {
 	try {
-		return tabsSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+		return tabSnapshotSchema.parse(JSON.parse(readFileSync(path, "utf8")));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
 			try {
@@ -52,7 +48,5 @@ export function readTabSnapshot(path: string): TabSnapshot | null {
 
 export function readActiveTabUrl(path: string): string | undefined {
 	const snapshot = readTabSnapshot(path);
-	if (!snapshot) return undefined;
-	const { tabs, activeTabIndex } = selectedTabGroup(snapshot);
-	return tabs[activeTabIndex]?.url;
+	return snapshot?.tabs.find(({ id }) => id === snapshot.activeTabId)?.url;
 }

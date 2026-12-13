@@ -13,6 +13,7 @@ import {
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
+import type { BrowserOperations } from "../browser/operations.ts";
 import {
 	enabledPluginSpecs,
 	inspectConfig,
@@ -149,6 +150,8 @@ export async function createSessionPlugins(
 	let rollbackFailed: string | undefined;
 	let updating: Promise<void> | undefined;
 	let closing = false;
+	let operations: BrowserOperations | undefined;
+	let preparedContext: BrowserContext | undefined;
 	const logger = createLogger();
 	const plugins = new Map<string, LoadedPlugin>();
 	const commands = new Map<string, SessionPluginCommand>();
@@ -162,10 +165,20 @@ export async function createSessionPlugins(
 	const info: SessionPluginManifest[] = [];
 	const customReporters = new CustomReporterRegistry();
 
+	function browser(): BrowserOperations {
+		if (!operations) throw new Error("Plugin browser context is not prepared.");
+		return operations;
+	}
+	function browserContext(): BrowserContext {
+		if (!preparedContext)
+			throw new Error("Plugin browser context is not prepared.");
+		return preparedContext;
+	}
+
 	function pageFacade(rawPage: Page): PluginPage {
 		let page = pageFacades.get(rawPage);
 		if (!page) {
-			page = bindPage(rawPage);
+			page = bindPage(browser().expose(rawPage));
 			pageFacades.set(rawPage, page);
 		}
 		return page;
@@ -245,18 +258,20 @@ export async function createSessionPlugins(
 						id,
 						"preparePage",
 						() =>
-							hook({
-								page,
-								rawPage,
-								onDispose: registerDisposal(resources, id, tab),
-							}),
+							browser().lifecycle(rawPage, () =>
+								hook({
+									page,
+									rawPage: browser().expose(rawPage),
+									onDispose: registerDisposal(resources, id, tab),
+								}),
+							),
 						tab,
 					);
 					assertOpen();
 				}
 			} catch (error) {
 				const closed = rawPage.isClosed();
-				await resources.disposeAsync();
+				await browser().lifecycle(rawPage, () => resources.disposeAsync());
 				if (closed && (!isCommandError(error) || error.code !== "TAB_GONE"))
 					throw new CommandError("TAB_GONE", errorMessage(error));
 				throw error;
@@ -266,7 +281,7 @@ export async function createSessionPlugins(
 		function dispose(): Promise<void> {
 			disposing ??= pageOperation(async () => {
 				await ready.catch(() => {});
-				await resources.disposeAsync();
+				await browser().lifecycle(rawPage, () => resources.disposeAsync());
 			}).finally(() => {
 				rawPage.off("close", onClose);
 				pages.delete(rawPage);
@@ -316,12 +331,14 @@ export async function createSessionPlugins(
 		try {
 			await Promise.allSettled(pageWork);
 			assertCanCommit(execution);
-			await instance.applyOptions?.({
-				previous: structuredClone(previous),
-				next: structuredClone(nextOptions),
-				execution,
-				onRollback: (undo) => rollback.defer(undo),
-			});
+			await browser().lifecycle(browserContext(), () =>
+				instance.applyOptions?.({
+					previous: structuredClone(previous),
+					next: structuredClone(nextOptions),
+					execution,
+					onRollback: (undo) => rollback.defer(undo),
+				}),
+			);
 			assertCanCommit(execution);
 			await persistConfig(next);
 			applied = next;
@@ -329,7 +346,9 @@ export async function createSessionPlugins(
 			return response;
 		} catch (error) {
 			try {
-				await rollback.disposeAsync();
+				await browser().lifecycle(browserContext(), () =>
+					rollback.disposeAsync(),
+				);
 			} catch (rollbackError) {
 				rollbackFailed = plugin.name;
 				logger.error("插件配置回滚失败。", {
@@ -434,25 +453,31 @@ export async function createSessionPlugins(
 	});
 	return {
 		command: (name: string) => commands.get(name),
+		configuration: () => structuredClone(applied),
 		manifests: Object.freeze(info),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,
 		async prepareContext(
 			context: BrowserContext,
-			url?: string,
-			networkRules?: Pick<NetworkRuleStore, "forPlugin">,
+			url: string | undefined,
+			networkRules: Pick<NetworkRuleStore, "forPlugin"> | undefined,
+			browserOperations: BrowserOperations,
 		) {
+			operations = browserOperations;
+			preparedContext = context;
 			for (const [id, { instance, options }] of plugins) {
 				const hook = instance.prepareContext;
 				if (!hook) continue;
 				await prepare(id, "prepareContext", () =>
-					hook({
-						context,
-						url,
-						options: structuredClone(options),
-						capabilities: { networkRules: networkRules?.forPlugin(id) },
-						onDispose: registerDisposal(contextResources, id),
-					}),
+					browserOperations.lifecycle(context, () =>
+						hook({
+							context: browserOperations.expose(context),
+							url,
+							options: structuredClone(options),
+							capabilities: { networkRules: networkRules?.forPlugin(id) },
+							onDispose: registerDisposal(contextResources, id),
+						}),
+					),
 				);
 			}
 		},
@@ -461,11 +486,17 @@ export async function createSessionPlugins(
 		)
 			? preparePage
 			: undefined,
+		async disposePage(page: Page) {
+			await pages.get(page)?.dispose();
+		},
 		async cleanup() {
 			closing = true;
 			await updating;
 			for (const { dispose } of [...pages.values()].reverse()) await dispose();
-			await contextResources.disposeAsync();
+			if (preparedContext)
+				await browser().lifecycle(preparedContext, () =>
+					contextResources.disposeAsync(),
+				);
 		},
 	};
 }

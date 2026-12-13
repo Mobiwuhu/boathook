@@ -18,6 +18,7 @@ delete env.BOATHOOK_SESSION;
 delete env.BUN_BE_BUN;
 env.BOATHOOK_STATE_DIR = join(storage, "state");
 env.BOATHOOK_BIN_DIR = join(storage, "bin");
+env.PLAYWRIGHT_BROWSERS_PATH = join(storage, "empty-browser-cache");
 const binary = join(env.BOATHOOK_BIN_DIR, "boathook");
 const npmDirectory = process.env.BOATHOOK_SMOKE_NPM_DIR;
 const releaseDirectoryName = `boathook-${process.platform}-${process.arch}`;
@@ -184,6 +185,23 @@ try {
 				selected.map(({ id }) => id),
 			);
 			await run([binary, "--session", "qa", "snapshot", "-i"]);
+			const video = join(storage, "release-smoke.webm");
+			const trace = join(storage, "release-smoke.zip");
+			const scope = [binary, "--session", "qa"];
+			await run([...scope, "trace", "start", "--screenshots"]);
+			await run([...scope, "video", "start", "--size", "640x480"]);
+			const html = "<title>Release smoke</title><h1>Recording Chrome</h1>";
+			await run([
+				...scope,
+				"goto",
+				`data:text/html,${encodeURIComponent(html)}`,
+			]);
+			await run([...scope, "video", "stop", "--out", video]);
+			await run([...scope, "trace", "stop", "--out", trace]);
+			const header = await Bun.file(video).slice(0, 4).arrayBuffer();
+			assert.deepEqual([...new Uint8Array(header)], [0x1a, 0x45, 0xdf, 0xa3]);
+			const events = await run(["unzip", "-p", trace, "trace.trace"]);
+			assert.match(events, /"type":"screencast-frame"/);
 		} finally {
 			await run([binary, "stop", "qa"]);
 		}

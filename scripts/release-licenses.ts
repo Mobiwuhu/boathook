@@ -26,9 +26,10 @@ const mplSources = new Map([
 		"https://github.com/dequelabs/axe-core-npm/archive/66a3106a704e1d446f23cb151f96363425f42d02.tar.gz",
 	],
 ]);
+const patchedPatchrightCore = "patchright-core@v1.59.4";
 const patchrightPackages = new Set([
-	"patchright@1.58.2",
-	"patchright-core@1.58.2",
+	"patchright@v1.59.4",
+	patchedPatchrightCore,
 ]);
 const licenseName = /^(?:licen[cs]e|copying)(?:[.-]|$)/i;
 const noticeName = /^(?:notice|third[-_ ]?party[-_ ]?notices?)(?:[.-]|$)/i;
@@ -83,7 +84,7 @@ export async function writeBundleLicenses(
 				path: join(packageDir, "README.md"),
 			});
 		} else if (patchrightPackages.has(id)) {
-			// These packages ship third-party notices. Add the Playwright 1.58.2 license and notice.
+			// These packages ship third-party notices. Add the Playwright license and notice.
 			for (const name of ["LICENSE.txt", "NOTICE.txt"]) {
 				documents.push({
 					name,
@@ -105,8 +106,8 @@ export async function writeBundleLicenses(
 		}
 		if (source) links.push(`[Corresponding source](${source})`);
 		const change =
-			id === "patchright-core@1.58.2"
-				? " boathook modifies `lib/server/utils/nodePlatform.js` for standalone executables."
+			id === patchedPatchrightCore
+				? " boathook modifies `lib/server/utils/nodePlatform.js` for standalone executables and `lib/server/videoRecorder.js` to size shared screencast frames."
 				: "";
 		entries.set(
 			id,

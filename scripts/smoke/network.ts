@@ -3,9 +3,13 @@
 // BOATHOOK_SMOKE_CHROME selects a Chrome executable. All traffic is loopback.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import {
+	inspectProcess,
+	instanceArgument,
+} from "../../packages/core/src/runtime/process-identity.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const launcher =
@@ -14,7 +18,6 @@ const scratch = await mkdtemp(join(tmpdir(), "bc-network-smoke-"));
 const probe = join(scratch, "probe.ts");
 const peer = join(scratch, "network-peer.ts");
 const cleanupMarker = join(scratch, "peer-cleanup.txt");
-const disconnect = join(scratch, "disconnect.ts");
 const env = {
 	...process.env,
 	BOATHOOK_STATE_DIR: join(scratch, "state"),
@@ -338,10 +341,6 @@ export default async ({ page, context, input }) => {
 		"PASS: first navigation, HTTP/HTTPS/WS/WSS scope, header replacement, saved session options, atomic failure, shared plugin rules, and session reopen",
 	);
 
-	await Bun.write(
-		disconnect,
-		"export default ({ context }) => context.browser().close();",
-	);
 	const { path: qbConfig, socketPath } = await session(
 		"qb",
 		"config",
@@ -354,7 +353,17 @@ export default async ({ page, context, input }) => {
 		basename(dirname(qbConfig)),
 	);
 	const tabsBeforeDisconnect = await Bun.file(tabsPath).text();
-	await command("--session", "qb", "run", disconnect);
+	const instance = await Bun.file(join(runtime, "process.json")).json();
+	const lock = await readlink(
+		join(dirname(qbConfig), "profile", "SingletonLock"),
+	);
+	const chromePid = Number(lock.match(/-(\d+)$/)?.[1]);
+	assert(
+		inspectProcess(chromePid)?.hasArgument(
+			instanceArgument(socketPath, instance.id),
+		),
+	);
+	process.kill(chromePid, "SIGTERM");
 	const deadline = performance.now() + 5_000;
 	while (existsSync(socketPath)) {
 		assert(

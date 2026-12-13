@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type NetworkRules, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import {
 	createSessionPlugins,
@@ -14,6 +15,13 @@ import { loadProductPlugin } from "../packages/core/src/plugins/modules.ts";
 
 let root: string;
 const context = {} as BrowserContext;
+
+function prepareHost(
+	host: SessionPluginHost,
+	operations = new BrowserOperations(context),
+) {
+	return host.prepareContext(context, undefined, undefined, operations);
+}
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "boathook-plugin-test-"));
@@ -108,7 +116,7 @@ test.each([
 		expect(next.plugins[0]?.options).toEqual({ value: "00705" });
 		if (outcome !== "saved") throw new Error("cannot write session");
 	});
-	await host.prepareContext(context);
+	await prepareHost(host);
 	const update = await invokeSession(host, "fixture:append", ["05"]);
 	if (outcome === "saved")
 		expect(update).toMatchObject({ ok: true, data: "00705" });
@@ -164,7 +172,7 @@ test("waits for previously started page preparation before applying options", as
 	const host = await createSessionPlugins(config, async () => {
 		events.push("persist");
 	});
-	await host.prepareContext(context);
+	await prepareHost(host);
 	const preparation = host.preparePage?.(testPage("active").rawPage);
 	await started.promise;
 	const update = invokeSession(host, "fixture:update");
@@ -203,6 +211,8 @@ test("gives each plugin instance stable page handles and disposes a closed page"
 	const host = await createSessionPlugins(config, async () => {});
 	const separateHost = await createSessionPlugins(config, async () => {});
 	const { rawPage, close } = testPage("Selected");
+	const operations = new BrowserOperations(context);
+	await prepareHost(host, operations);
 	await host.preparePage?.(rawPage);
 	const command = host.command("fixture:record");
 	if (command?.scope !== "page") throw new Error("Missing page command");
@@ -211,7 +221,9 @@ test("gives each plugin instance stable page handles and disposes a closed page"
 		executionDeadline: performance.now() + 1_000,
 		request: { cmd: "fixture:record", args: ["one", "--verbose"] },
 	};
-	expect(await command.run(call)).toMatchObject({
+	expect(
+		await operations.run(rawPage, undefined, () => command.run(call)),
+	).toMatchObject({
 		ok: true,
 		data: {
 			title: "Selected",
@@ -260,7 +272,7 @@ test.each([
 	const { released, started, proceed } = await import(plugin.entry);
 	const host = await createSessionPlugins(config, async () => {});
 	const { rawPage, close } = testPage("selected");
-	await host.prepareContext(context);
+	await prepareHost(host);
 	const ready = host.preparePage?.(rawPage, "t-selected");
 	await started.promise;
 	if (closes) close();
@@ -292,6 +304,7 @@ test.each([
 		context,
 		undefined,
 		networkRules ? { forPlugin: () => ({ replace }) } : undefined,
+		new BrowserOperations(context),
 	);
 	const list = await invokeSession(host, "headers:list");
 	expect(list).toMatchObject({
@@ -331,7 +344,7 @@ test("requires network rules to start with configured request headers", async ()
 		root,
 	);
 	const host = await createSessionPlugins(config, async () => {});
-	await expect(host.prepareContext(context)).rejects.toMatchObject({
+	await expect(prepareHost(host)).rejects.toMatchObject({
 		code: "NETWORK_RULES_UNAVAILABLE",
 	});
 });

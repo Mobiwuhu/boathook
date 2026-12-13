@@ -103,7 +103,7 @@ async function prepareUserAgent(
 }
 
 type BrowserOptions = {
-	instanceArgument: string;
+	instanceArgument?: string;
 	profilePath: string;
 	executablePath?: string;
 	headless: boolean;
@@ -136,10 +136,11 @@ export async function launchChrome(options: BrowserOptions) {
 		args: [
 			...stealthArgs(stealth.userAgent),
 			"--enable-unsafe-extension-debugging",
-			instanceArgument,
+			...(instanceArgument ? [instanceArgument] : []),
 		],
 		ignoreDefaultArgs: [
 			"--enable-automation",
+			"--disable-extensions",
 			"--disable-popup-blocking",
 			"--disable-component-update",
 			"--disable-default-apps",

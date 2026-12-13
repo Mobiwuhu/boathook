@@ -14,7 +14,10 @@ import {
 } from "../config/session.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
-import { compiledExecutable } from "../runtime/executables.ts";
+import {
+	compiledExecutable,
+	releaseDirectory,
+} from "../runtime/executables.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
@@ -149,6 +152,14 @@ async function launch(
 ): Promise<void> {
 	const id = randomUUID();
 	const args = compiledExecutable ? [] : [Bun.main];
+	const release = releaseDirectory();
+	const browsersPath = release && join(release, "browsers");
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		BOATHOOK_ARTIFACT_DIR: paths.artifactsPath,
+	};
+	if (browsersPath && existsSync(browsersPath))
+		env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
 	const log = openSync(paths.logPath, "a", 0o600);
 	const prepared = Promise.withResolvers<StartupResult>();
 	const ready = Promise.withResolvers<StartupResult>();
@@ -166,7 +177,7 @@ async function launch(
 				stdin: new TextEncoder().encode(JSON.stringify({ id, record })),
 				stdout: log,
 				stderr: log,
-				env: { ...process.env, BOATHOOK_ARTIFACT_DIR: paths.artifactsPath },
+				env,
 				ipc(message: StartupResult) {
 					if (!message.ok || message.phase === "prepared")
 						prepared.resolve(message);

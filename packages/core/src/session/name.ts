@@ -15,10 +15,28 @@ export function parseProfileName(name: string): string {
 	return name;
 }
 
-export function requireWholeSession(space?: string): void {
-	if (space !== undefined)
+const tabIdPrefix = "t-";
+const tabNameRequirement = "标签页名称不能全为数字，也不能以 t- 开头。";
+export const tabNameSchema = profileNameSchema.refine(
+	(name) => !isTabId(name) && !/^\d+$/.test(name),
+	tabNameRequirement,
+);
+
+export function isTabId(selector: string): boolean {
+	return selector.startsWith(tabIdPrefix);
+}
+
+export function newTabId(): string {
+	return `${tabIdPrefix}${crypto.randomUUID()}`;
+}
+
+export function parseTabName(name: string): string {
+	const result = tabNameSchema.safeParse(name);
+	if (!result.success)
 		throw new CommandError(
-			"INVALID_SPACE_TARGET",
-			"该命令作用于整个会话。请用 --session NAME 选择会话。",
+			"INVALID_ARGUMENTS",
+			result.error.issues[0]?.message ?? tabNameRequirement,
+			2,
 		);
+	return result.data;
 }

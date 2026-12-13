@@ -120,7 +120,7 @@ export async function runSessionDaemon(): Promise<void> {
 			extensionDirectory: join(paths.run, "network-extension"),
 			proxy: proxyConfig,
 		});
-		const { context, page, networkRules, stealth } = browser;
+		const { context, page, networkRules } = browser;
 		const connection = context.browser();
 		const onDisconnect = () => {
 			logger.error("Chrome 已断开，正在关闭会话。");
@@ -134,20 +134,24 @@ export async function runSessionDaemon(): Promise<void> {
 			if (!connection.isConnected()) onDisconnect();
 		}
 		startup.signal.throwIfAborted();
-		await plugins.prepareContext(context, navigation.pluginUrl, networkRules);
-		startup.signal.throwIfAborted();
 		daemon = await startServer(
 			{
 				sessionName: record.name,
 				page,
 				context,
 				config,
-				stealthOpts: stealth,
 				token: generateToken(paths.tokenPath),
 				proxyConfig,
 			},
 			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
-			release,
+			async (drained) => {
+				try {
+					if (!drained) await closeProfileBrowser(context, paths.profilePath);
+				} finally {
+					if (!drained) browser = undefined;
+					await release();
+				}
+			},
 			{
 				startupSignal: startup.signal,
 				onExit: (exitCode) => process.exit(exitCode),
@@ -158,6 +162,7 @@ export async function runSessionDaemon(): Promise<void> {
 				},
 				statePath: paths.statePath,
 				navigation,
+				networkRules,
 				plugins,
 				readStatus: async () =>
 					jsonResponse(

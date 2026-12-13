@@ -42,9 +42,6 @@ Built-in templates: smoke, login-smoke.`,
 		subcommands: ["list", "init"],
 		args: flowArguments,
 		options: flowOptions,
-		selectTarget: (tabs, request, space) => ({
-			space: tabs.selectSpace(space, request.tab),
-		}),
 		run: ({ request, config, customReporters, input, flowRuntime }) =>
 			handleFlow(input.args, input.options, flowRuntime, {
 				projectDir: config?.projectDir,
@@ -162,21 +159,11 @@ Examples:
 		}),
 
 		timeoutExempt: true,
-		run: ({
-			request,
-			sessionContext,
-			config,
-			customReporters,
-			stealthOpts,
-			proxyConfig,
-			isolatedFlowRuntime,
-		}) =>
-			handleTestMatrix(config, request.args, sessionContext, {
-				stealthOpts,
-				proxy: proxyConfig,
+		run: ({ request, config, customReporters, runRole }) =>
+			handleTestMatrix(config, request.args, {
 				customReporters,
 				cwd: request.cwd,
-				createRuntime: isolatedFlowRuntime,
+				runRole,
 			}),
 	}),
 	"assert-ai": argvPageCommand({
@@ -255,7 +242,7 @@ Examples:
 				{
 					consoleBuffer: activeTabState.consoleBuffer,
 					networkBuffer: activeTabState.networkBuffer,
-					scratchPage: await getScratchPage(sessionContext),
+					scratchPage: await getScratchPage(),
 					cwd: request.cwd,
 				},
 				sessionContext,

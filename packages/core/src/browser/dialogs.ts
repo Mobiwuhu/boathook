@@ -1,21 +1,20 @@
-import { CommandError } from "@boathook/plugin-sdk";
 import type { Dialog, Page } from "playwright";
 
 export type DialogAnswer =
 	| { action: "accept"; text?: string }
 	| { action: "dismiss" };
 
+type DialogOwner = { ownDialog: (pending: PendingDialog) => void };
+
 export class PendingDialog {
 	readonly type: string;
 	readonly message: string;
 	readonly settled: Promise<void>;
 	private readonly input = Promise.withResolvers<DialogAnswer | undefined>();
+	private readonly admission = new AbortController();
 	private answered = false;
 
-	constructor(
-		dialog: Dialog,
-		readonly owned: boolean,
-	) {
+	constructor(dialog: Dialog) {
 		this.type = dialog.type();
 		this.message = dialog.message();
 		this.settled = this.input.promise.then((answer) => {
@@ -28,6 +27,20 @@ export class PendingDialog {
 		return !this.answered;
 	}
 
+	get owned(): boolean {
+		return this.admission.signal.aborted;
+	}
+
+	get ownership(): AbortSignal {
+		return this.admission.signal;
+	}
+
+	claim(owner: DialogOwner): void {
+		if (this.owned || this.answered) return;
+		owner.ownDialog(this);
+		this.admission.abort();
+	}
+
 	answer(answer?: DialogAnswer): Promise<void> | undefined {
 		if (this.answered) return;
 		this.answered = true;
@@ -36,15 +49,14 @@ export class PendingDialog {
 	}
 }
 
-type PageOperation = { dialogs: Set<PendingDialog>; cancelled: boolean };
-
 export class PageDialogs {
 	autoMode: DialogAnswer["action"] | "none" = "none";
+	private readonly observed = new WeakMap<Dialog, PendingDialog>();
 	private current?: PendingDialog;
-	private operation?: PageOperation;
+	private owner?: () => DialogOwner | undefined;
 
 	constructor(page: Page) {
-		page.on("dialog", (dialog) => this.open(dialog));
+		page.on("dialog", (dialog) => this.capture(dialog));
 		page.once("close", () => this.current?.answer());
 	}
 
@@ -52,54 +64,27 @@ export class PageDialogs {
 		return this.current?.waiting ? this.current : undefined;
 	}
 
-	private open(dialog: Dialog): void {
-		const operation = this.operation;
-		const pending = new PendingDialog(dialog, operation !== undefined);
+	get blocking(): Promise<void> | undefined {
+		return this.current?.settled;
+	}
+
+	attach(owner: () => DialogOwner | undefined): void {
+		this.owner = owner;
+	}
+
+	capture(dialog: Dialog): PendingDialog {
+		const observed = this.observed.get(dialog);
+		if (observed) return observed;
+		const owner = this.owner?.();
+		const pending = new PendingDialog(dialog);
+		this.observed.set(dialog, pending);
 		this.current = pending;
-		operation?.dialogs.add(pending);
+		if (owner) pending.claim(owner);
 		const settled = () => {
-			operation?.dialogs.delete(pending);
 			if (this.current === pending) this.current = undefined;
 		};
 		void pending.settled.then(settled, settled);
-		if (operation?.cancelled) pending.answer({ action: "dismiss" });
-		else if (this.autoMode !== "none")
-			pending.answer({ action: this.autoMode });
-	}
-
-	async during<T>(
-		signal: AbortSignal | undefined,
-		run: () => Promise<T>,
-	): Promise<T> {
-		signal?.throwIfAborted();
-		if (this.pending)
-			throw new CommandError(
-				"DIALOG_PENDING",
-				"This tab is waiting for a dialog answer. Use dialog accept or dialog dismiss.",
-			);
-		const operation: PageOperation = { dialogs: new Set(), cancelled: false };
-		this.operation = operation;
-		const cancel = () => {
-			operation.cancelled = true;
-			for (const dialog of operation.dialogs)
-				dialog.answer({ action: "dismiss" });
-		};
-		const drain = async () => {
-			while (operation.dialogs.size)
-				await Promise.allSettled(
-					Array.from(operation.dialogs, (dialog) => dialog.settled),
-				);
-		};
-		signal?.addEventListener("abort", cancel, { once: true });
-		try {
-			const result = await run();
-			await drain();
-			return result;
-		} finally {
-			cancel();
-			await drain();
-			signal?.removeEventListener("abort", cancel);
-			this.operation = undefined;
-		}
+		if (this.autoMode !== "none") pending.answer({ action: this.autoMode });
+		return pending;
 	}
 }

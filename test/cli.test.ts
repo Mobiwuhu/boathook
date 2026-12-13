@@ -10,35 +10,20 @@ describe("parseArgs", () => {
 		expect(parseArgs(["--session", name, "title"]).session).toBe(name);
 	});
 
-	test("normalizes the two Space selectors to the same target", () => {
-		const explicit = parseArgs(["--session", "qa", "--space", "ai", "title"]);
-		expect(explicit).toMatchObject({
+	test("preserves a tab name for the daemon to resolve", () => {
+		expect(
+			parseArgs(["--session", "qa", "--tab", "codem", "title"]),
+		).toMatchObject({
 			session: "qa",
-			space: "ai",
+			tab: "codem",
 			cmd: "title",
 		});
-		expect(parseArgs(["--session=qa:ai", "title"])).toEqual(explicit);
-		expect(parseArgs(["--session", "qa:ai", "--space", "ai", "title"])).toEqual(
-			explicit,
-		);
-	});
-
-	test.each([
-		{ options: ["--session=qa:ai", "--space=default"] },
-		{ options: ["--session=qa:"] },
-		{ options: ["--session=:ai"] },
-		{ options: ["--session=qa:ai:notes"] },
-		{ options: ["--session=qa:ai/notes"] },
-		{ options: ["--session=qa", "--space=.ai"] },
-	])("rejects invalid or conflicting Space selectors %p", ({ options }) => {
-		expect(() => parseArgs([...options, "title"])).toThrow(
-			expect.objectContaining({ code: "INVALID_ARGUMENTS", exitCode: 2 }),
-		);
 	});
 
 	test.each([
 		"q".repeat(65),
 		"qa/team",
+		"qa:ai",
 		".hidden",
 		"中文",
 	])("rejects an invalid session name in global options: %s", (name) => {

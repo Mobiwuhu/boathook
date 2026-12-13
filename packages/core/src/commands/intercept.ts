@@ -3,7 +3,7 @@ import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 export async function handleIntercept(
-	{ page, interceptState: rules }: TabState,
+	{ page, interceptState: rules }: Pick<TabState, "page" | "interceptState">,
 	args: string[],
 ): Promise<Response> {
 	const subcommand = args[0];

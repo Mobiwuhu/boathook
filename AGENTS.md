@@ -53,6 +53,7 @@ boathook is a CLI for browser automation in named, persistent sessions. Use `boa
 - **Session workflow:** Use `boathook help tab` for tab selection and `README.md` for session and template examples.
 - **Architecture:** Keep only LikeC4 sources in `docs/`. Before changing component boundaries, state ownership or dependencies, update `docs/model.c4` and preview the daemon component view. Update `docs/views.c4` if its scope or presentation changes. Validate from the repository root with `bun x --bun likec4@1.61.1 validate --max-warnings 0 .` and review the model with the implementation.
 - **Independent checkout:** The product repository supplies build and verification inputs. Use `bun run test:integration` and `bun run test:network` to verify the compiled CLI.
+- **Session execution:** Keep target selection in the tab registry, admission in the scheduler, and browser-call completion in the browser runtime. Flow steps use the supplied `FlowRuntime` interface. When changing these boundaries, update the relevant CLI regression and replay `test/model/check.sh` for selection, ordering, or ownership changes.
 
 ### Plugins
 

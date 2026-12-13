@@ -16,7 +16,6 @@ export type CommandDescription = {
 	name: string;
 	description: string;
 	scope?: "session" | "page";
-	target?: "page";
 	usage?: string;
 	flags?: string[];
 	subcommands?: readonly string[];

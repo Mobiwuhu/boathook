@@ -12,7 +12,7 @@ boathook 是面向开发者和 Agent 的 Chrome 自动化命令行工具。每�
 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh | bash -s -- --latest'
 ```
 
-安装器把 `boathook` 放到 `~/.local/bin`，并下载发行版指定的 Chrome for Testing。Bun 已内置于 boathook 可执行文件。重复运行会复用已经安装的同版本文件。如果已经下载发行包，解压后运行 `bash install.sh`。
+安装器把 `boathook` 放到 `~/.local/bin`，并下载发行版指定的 Chrome for Testing 和 FFmpeg。Bun 已内置于 boathook 可执行文件。重复运行会复用已经安装的同版本文件。如果已经下载发行包，解压后运行 `bash install.sh`。
 
 从源码安装时，请使用 `.bun-version` 指定的 Bun 版本，然后在仓库中运行 `bash setup.sh`。如果想用已安装的 Chrome，在运行 `setup.sh` 前把 `BOATHOOK_CHROME_EXECUTABLE` 设为它的可执行文件路径。也可以用已安装的 Chrome 在仓库中编译并检查可执行文件。
 
@@ -32,7 +32,7 @@ boathook stop qa
 boathook start qa
 ```
 
-会话名、Space 名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
+会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。
 
 新会话默认空闲 24 小时后关闭。空闲关闭和 `stop` 都会保存浏览器资料和标签页地址，用同一个名字启动即可恢复。默认状态目录为 `~/.boathook`。可以设置 `BOATHOOK_STATE_DIR` 隔离运行数据，用 `BOATHOOK_CHROME_EXECUTABLE` 为新会话选定 Chrome。
 
@@ -44,31 +44,28 @@ boathook start qa
 
 用 `boathook --help` 查看命令列表，用 `boathook help snapshot` 查看单个页面命令的参数。Agent 可以用 `boathook --json --llms-full` 获取命令目录。把 `--json` 放在命令前以获取结构化结果。
 
-## 用 Space 管理标签页分组
+## 命名与选择标签页
 
-新会话自动进入保留的 `default` Space。每个 Space 各有一组标签页和一个选中页。同一会话里的所有 Space 共用 Chrome profile、登录态和插件配置。
+同一会话的标签页共用 Chrome profile、登录态和插件配置。给标签页命名后，多个调用者可以各自指定目标页。
 
 ```bash
-boathook --session qa space new ai
-boathook --session qa --space ai goto https://example.org
-boathook --session qa:ai snapshot -i
-boathook --session qa --space default tab list
-boathook --session qa space list
-boathook --session qa space switch ai
-boathook --session qa space close ai
+boathook --session qa tab new https://example.org/chat --name codem
+boathook --session qa tab new https://example.org/plan --name wbs
+boathook --session qa --tab codem snapshot -i
+boathook --session qa --tab wbs tab switch
+boathook --session qa --tab codem tab rename chat
+boathook --json --session qa tab list
 ```
 
-`space new` 在后台新建一张空白页，并返回 `qa:ai` 这样的目标。JSON 回执中的 `data.target` 返回同一个值。`space list` 列出目标和标签页数量，用 `*` 标记上次切到前台的 Space。
+标签页名称可选，在会话内唯一，沿用会话名的字符规则并区分大小写。`t-` 前缀留给生成的 ID，纯数字用于选择标签页序号。`tab list` 显示从 1 起算的序号、ID、名称、网页标题、URL 和当前页标记。
 
-`--space NAME` 和 `--session SESSION:SPACE` 都为本次命令选定该组的选中页。只传会话名时使用 `default`。`--tab ID` 可以指定会话内的某个标签页，同时指定 Space 时会校验该页归属。Flow 步骤继承入口的 Space。`tab switch` 更新组内供 CLI 操作的选中页。`space switch` 将该组的选中页切到 Chrome 前台。
+用 `--tab NAME` 或 `--tab ID` 为本次命令选页。daemon 收到请求时把名称解析成稳定 ID。省略 `--tab` 时，命令可以执行后才读取当前页。`tab new` 和 `tab switch` 更新 CLI 当前页。改名保留 ID，固定的目标页关闭后，尚未执行的命令返回 `TAB_GONE`。
 
-页面命令和页面插件在前面的会话独占操作结束后选页，本次执行期间固定目标。同一页依次执行，即使命令超时也要等它收尾。不同页可以并行，包括同一个 Space 内的不同页。目标页在执行前关闭时返回 `TAB_GONE`。
+同页命令按顺序执行到清理结束，异页可以并行。脚本、Flow、标签页管理和共享配置变更在会话内独占执行。Flow 步骤可以只为本步选页，也可以用 `tab switch` 更新当前页。受管页打开的弹窗登记为会话中的未命名标签页。
 
-脚本、Flow、会话级插件命令和共享浏览器资源变更在会话内独占执行。Flow 的每一步在这次执行中选页，切页步骤可以改变后续步骤的目标。外部标签和 Space 命令等 Flow 收尾后再执行。启停与共享配置变更使用会话名。用 `tab new` 新建受管标签，受管标签打开的弹窗继承来源页的 Space。
+用 `dialog status` 查看正在等待应答的原生对话框。页面操作等待应答时，在同一标签执行 `dialog accept` 或 `dialog dismiss`，原操作就能继续。执行超时时，boathook 关闭这次操作等待的对话框并等清理结束。页面命令会等已有对话框处理完毕，再发出浏览器操作。
 
-用 `dialog status` 查看正在等待应答的原生对话框。页面操作等待应答时，在同一标签执行 `dialog accept` 或 `dialog dismiss`，原操作就能继续。执行超时时，boathook 关闭这次操作等待的对话框并等清理结束。页面已有后台弹出的对话框时，新页面操作会返回 `DIALOG_PENDING`。
-
-`space close NAME` 关闭指定 Space 中的标签页并删除该组。关闭当前 Space 时，回到 `default` 上次选中的页。`default` 始终保留。重开会话会恢复标签页分组、地址和选中位置。
+`tab close` 默认关闭当前页，也可以用序号、ID 或全局 `--tab` 选页。关闭当前页后，按列表顺序切到下一页。当关闭的是末尾时，选中前一页。重开会话会恢复标签页 ID、名称、地址和当前选择。空会话重开后继续保持空白，直到新建标签页或在启动时明确传入 URL。
 
 ## 升级已安装的版本
 
@@ -158,9 +155,16 @@ bun run test:network
 
 最后两条命令使用编译版 CLI、Chrome、独立 profile 和本地测试服务。网络测试还需要 OpenSSL。仓库的复用型 GitHub Action 位于 `.github/actions/boathook`，接收 JSON 数组形式的命令参数。
 
+安装 Java 和 TLC 后，可以复跑选页、命令顺序和浏览器清理的有界模型检查。`parallel` 输出两张 Tab 的浏览器调用同时在途的一条轨迹。 [TLC 发行包](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) · [会话模型](test/model/SessionControl.tla)
+
+~~~sh
+BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh
+BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh parallel
+~~~
+
 ## 架构
 
-软件地图展示一个会话 daemon 内的组件，以及它与 CLI、Chrome 和本地状态目录的连接。点开组件可查看职责、约束和源码入口。[模型](docs/model.c4) · [视图](docs/views.c4)
+软件地图展示进程与持久化、命令如何获得 Tab 或 Session 执行权，以及页面和插件如何准备与释放资源。新增页面命令沿用运行时的选页、截止时间和清理机制。会话命令可提交共享配置。Flow 复用同一套命令入口，持有会话执行权直到最后一步完成收尾。 [模型](docs/model.c4) · [视图](docs/views.c4)
 
 调整组件边界、状态归属或依赖关系时，先修改模型并预览，再实现代码。评审时一并检查模型与实现是否一致。
 

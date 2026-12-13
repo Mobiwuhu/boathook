@@ -14,6 +14,7 @@ command -v bun >/dev/null || fail "请安装 Bun $bun_version 后重试。"
 bun install --frozen-lockfile
 if [[ -n ${BOATHOOK_CHROME_EXECUTABLE:-} ]]; then
   [[ -x $BOATHOOK_CHROME_EXECUTABLE ]] || fail 'BOATHOOK_CHROME_EXECUTABLE 必须指向可执行的 Chrome。'
+  bun ./node_modules/playwright/cli.js install ffmpeg
 else
   chrome_args=(install chrome)
   if [[ $(uname -s) == Linux ]]; then chrome_args+=(--with-deps); fi

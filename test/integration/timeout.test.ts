@@ -115,13 +115,17 @@ describe("integration: timeout", () => {
 	test("does not dispatch a plugin command after its tab preparation times out", async () => {
 		const config = testPaths();
 		const page = mockPage();
-		const target = mockPage({
-			once: mock(() => {}),
-			isClosed: () => false,
-			opener: async () => page,
-		});
 		const contextEvents = new EventEmitter();
 		const context = mockContext({ on: contextEvents.on.bind(contextEvents) });
+		const target = mockPage({
+			once: mock(() => {}),
+			off: mock(() => {}),
+			isClosed: () => false,
+			context: () => context,
+			close: async () => {},
+			opener: async () => page,
+			url: () => "https://example.com/preparing",
+		});
 		const ready = Promise.withResolvers<void>();
 		const command = "probe:deadline";
 		const entry = join(config.dir, "probe.ts");
@@ -148,8 +152,8 @@ describe("integration: timeout", () => {
 		`,
 		);
 		const { probe } = await import(entry);
-		probe.prepare = (tab: typeof target) =>
-			tab === target ? ready.promise : Promise.resolve();
+		probe.prepare = (tab: { url(): string }) =>
+			tab.url().endsWith("/preparing") ? ready.promise : Promise.resolve();
 		const settings = await resolveConfig(
 			{ plugins: [{ id: "probe", entry }] },
 			config.dir,

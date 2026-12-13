@@ -5,8 +5,8 @@ import {
 } from "../packages/core/src/daemon/scheduler.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
 
-function onTab(tab: object, run: (execute: ExecuteCommand) => Promise<void>) {
-	return { bind: () => ({ tab, run }) };
+function onTab(tab: string, run: (execute: ExecuteCommand) => Promise<void>) {
+	return { select: () => tab, bind: () => run };
 }
 
 describe("command scheduler", () => {
@@ -41,7 +41,7 @@ describe("command scheduler", () => {
 
 	test("a timed-out operation owns the queue until it actually settles", async () => {
 		const scheduler = new CommandScheduler(() => {});
-		const lane = {};
+		const lane = "same-tab";
 		const operation = Promise.withResolvers<Response>();
 		let response: Response | undefined;
 		const aborted = mock(() => {});
@@ -68,7 +68,7 @@ describe("command scheduler", () => {
 			expect(scheduler.busy).toBe(true);
 			expect(
 				await scheduler.enqueue(
-					onTab({}, async () => {}),
+					onTab(crypto.randomUUID(), async () => {}),
 					20,
 				),
 			).toBe(true);
@@ -128,7 +128,7 @@ describe("command scheduler", () => {
 
 	test("drains earlier lanes before an exclusive request and holds later work", async () => {
 		const scheduler = new CommandScheduler(() => {});
-		const lane = {};
+		const lane = "same-tab";
 		const releaseFirst = Promise.withResolvers<void>();
 		const releaseExclusive = Promise.withResolvers<void>();
 		const exclusiveStarted = Promise.withResolvers<void>();
@@ -147,7 +147,7 @@ describe("command scheduler", () => {
 			},
 		});
 		const otherLane = scheduler.enqueue(
-			onTab({}, async () => {
+			onTab(crypto.randomUUID(), async () => {
 				order.push("other lane");
 			}),
 		);
@@ -166,11 +166,13 @@ describe("command scheduler", () => {
 	test("expires an exclusive request and unblocks idle lanes", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
-		const first = scheduler.enqueue(onTab({}, () => release.promise));
+		const first = scheduler.enqueue(
+			onTab(crypto.randomUUID(), () => release.promise),
+		);
 		const exclusive = mock(async () => {});
 		const expired = scheduler.enqueue({ run: exclusive }, 20);
 		const otherLane = scheduler.enqueue(
-			onTab({}, async () => {}),
+			onTab(crypto.randomUUID(), async () => {}),
 			1000,
 		);
 		try {
@@ -186,7 +188,9 @@ describe("command scheduler", () => {
 	test("removes a disconnected exclusive request and unblocks another tab", async () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
-		const first = scheduler.enqueue(onTab({}, () => release.promise));
+		const first = scheduler.enqueue(
+			onTab(crypto.randomUUID(), () => release.promise),
+		);
 		const connection = new AbortController();
 		const exclusive = mock(async () => {});
 		const abandoned = scheduler.enqueue(
@@ -195,7 +199,7 @@ describe("command scheduler", () => {
 			connection.signal,
 		);
 		const otherTab = mock(async () => {});
-		const other = scheduler.enqueue(onTab({}, otherTab), 1000);
+		const other = scheduler.enqueue(onTab(crypto.randomUUID(), otherTab), 1000);
 		try {
 			await Promise.resolve();
 			expect(otherTab).not.toHaveBeenCalled();
@@ -213,17 +217,38 @@ describe("command scheduler", () => {
 		const scheduler = new CommandScheduler(() => {});
 		const release = Promise.withResolvers<void>();
 		const exclusive = scheduler.enqueue({ run: () => release.promise });
-		const bind = mock(() => ({ tab: {}, run: async () => {} }));
-		const expired = scheduler.enqueue({ bind }, 20);
-		const queued = scheduler.enqueue({ bind });
+		const select = mock(() => "tab");
+		const bind = mock(() => async () => {});
+		const expired = scheduler.enqueue({ select, bind }, 20);
+		const queued = scheduler.enqueue({ select, bind });
 		try {
 			expect(await expired).toBe(false);
+			expect(select).not.toHaveBeenCalled();
 			expect(bind).not.toHaveBeenCalled();
 		} finally {
 			release.resolve();
 			await Promise.all([exclusive, queued]);
 		}
 		expect(bind).toHaveBeenCalledTimes(1);
+	});
+
+	test("binds implicit work to the current tab when it can be admitted", async () => {
+		const scheduler = new CommandScheduler(() => {});
+		const release = Promise.withResolvers<void>();
+		const first = scheduler.enqueue(onTab("A", () => release.promise));
+		let current = "A";
+		const bind = mock(() => async () => {});
+		const next = scheduler.enqueue({ select: () => current, bind });
+		try {
+			expect(bind).not.toHaveBeenCalled();
+			current = "B";
+			scheduler.targetsChanged();
+			expect(await next).toBe(true);
+			expect(bind).toHaveBeenCalledWith("B");
+		} finally {
+			release.resolve();
+			await first;
+		}
 	});
 
 	test("cancels every active request and drops queued requests", async () => {
@@ -238,7 +263,7 @@ describe("command scheduler", () => {
 		];
 		const commands = releases.map((release, index) =>
 			scheduler.enqueue(
-				onTab({}, async (execute) => {
+				onTab(crypto.randomUUID(), async (execute) => {
 					await execute(String(index), ({ signal }) => {
 						started[index].resolve(signal);
 						return release.promise;

@@ -24,7 +24,6 @@ export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
 export {
 	parseProfileName,
 	profileNameSchema,
-	requireWholeSession,
 } from "./session/name.ts";
 export { DEFAULT_SESSION_IDLE_SECONDS } from "./session/process.ts";
 export {

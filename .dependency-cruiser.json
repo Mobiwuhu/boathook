@@ -88,13 +88,23 @@
 			}
 		},
 		{
-			"name": "browser-does-not-depend-on-commands",
+			"name": "browser-does-not-depend-on-command-orchestration",
 			"severity": "error",
 			"from": {
 				"path": "^packages/core/src/browser/"
 			},
 			"to": {
-				"path": "^packages/core/src/commands/"
+				"path": "^packages/core/src/(?:commands|daemon|flows|plugins)/"
+			}
+		},
+		{
+			"name": "flows-use-runtime-interface",
+			"severity": "error",
+			"from": {
+				"path": "^packages/core/src/flows/"
+			},
+			"to": {
+				"path": "^packages/core/src/(?:browser|commands|daemon|plugins)/"
 			}
 		}
 	],
