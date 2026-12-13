@@ -127,11 +127,22 @@ test.each([
 		});
 	else
 		expect(update).toMatchObject({ ok: false, code: "CONFIG_ROLLBACK_FAILED" });
-	if (outcome === "rollback-failed")
+	expect(host.restartRequired).toBe(outcome === "rollback-failed");
+	if (outcome === "rollback-failed") {
+		expect(host.requireHealthyConfiguration).toThrow("请重启会话");
+		expect(host.inspectConfiguration(plugin.id)).toMatchObject({
+			ok: true,
+			data: {
+				restartRequired: true,
+				rollbackFailed: [plugin.id],
+				plugin: { options: { value: "007" } },
+			},
+		});
 		expect(await invokeSession(host, "fixture:append", ["06"])).toMatchObject({
 			ok: false,
 			code: "RESTART_REQUIRED",
 		});
+	}
 	expect(config.plugins[0]?.options).toEqual({ value: "007" });
 	expect(await invokeSession(host, "fixture:read")).toMatchObject({
 		ok: true,
@@ -241,6 +252,7 @@ test("gives each plugin instance stable page handles and disposes a closed page"
 		data: { pages: 1, label: "saved" },
 	});
 	close();
+	await host.disposePage(rawPage);
 	await host.cleanup();
 	expect(await invokeSession(host, "fixture:inspect")).toMatchObject({
 		data: { pages: 0 },
@@ -286,6 +298,32 @@ test.each([
 	expect(released).toEqual(["second", "first"]);
 	await host.cleanup();
 	expect(released).toEqual(["second", "first", "context"]);
+});
+
+test("reports a disposal failure after releasing the remaining plugin resources", async () => {
+	const plugin = fixture(
+		`create() {
+			return {
+				prepareContext({ onDispose }) { onDispose(() => { released.push("context"); }); },
+				async preparePage({ page, onDispose }) {
+					const title = await page.title();
+					onDispose(() => {
+						released.push(title);
+						if (title === "broken") throw new Error("cannot release page");
+					});
+				},
+			};
+		}`,
+		"export const released = [];",
+	);
+	const config = await resolveConfig({ plugins: [plugin] }, root);
+	const { released } = await import(plugin.entry);
+	const host = await createSessionPlugins(config, async () => {});
+	await prepareHost(host);
+	await host.preparePage?.(testPage("first").rawPage);
+	await host.preparePage?.(testPage("broken").rawPage);
+	await expect(host.cleanup()).rejects.toThrow("插件 fixture 的资源释放失败");
+	expect(released).toEqual(["broken", "first", "context"]);
 });
 
 test.each([

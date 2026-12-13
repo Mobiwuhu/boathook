@@ -300,12 +300,16 @@ describe("integration: timeout", () => {
 			mockDeps(page, { config: { environments: {}, timeout: 1 } }),
 			config,
 			async () => {},
-			{ onExit: () => {} },
+			{ statePath: join(config.dir, "tabs.json") },
 		);
 
 		try {
 			const response = await sendCommand(config.socketPath, shutdownCommand);
-			expect(response).toEqual({ ok: true, data: "Daemon stopped." });
+			expect(response).toEqual({
+				ok: true,
+				format: "json",
+				data: { checkpoint: "saved" },
+			});
 		} finally {
 			// Wait for the shutdown request to finish cleaning up.
 			try {
@@ -341,7 +345,8 @@ describe("integration: timeout", () => {
 			rmSync(statePath, { recursive: true });
 			expect(await sendCommand(config.socketPath, shutdownCommand)).toEqual({
 				ok: true,
-				data: "Daemon stopped.",
+				format: "json",
+				data: { checkpoint: "saved" },
 			});
 			expect(await Bun.file(statePath).json()).toMatchObject({
 				tabs: [{ url: "https://example.com" }],

@@ -25,7 +25,7 @@ import { handleText } from "../text.ts";
 import { handleTitle } from "../title.ts";
 import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
-import { handleViewport, parseViewportArgs } from "../viewport.ts";
+import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
 	argvPageCommand,
@@ -44,10 +44,8 @@ const locatorFlags = {
 
 export const pageCommands = {
 	goto: parsedPageCommand({
-		exclusive: ({ args }) =>
-			["--viewport", "--device", "--preset"].some((flag) =>
-				args.includes(flag),
-			),
+		exclusive: ({ options }) =>
+			Boolean(options.viewport || options.device || options.preset),
 		description: "Navigate to URL, return page title",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
@@ -206,11 +204,9 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
 	}),
-	viewport: argvPageCommand({
-		exclusive: ({ args }) => {
-			const viewport = parseViewportArgs(args);
-			return "action" in viewport && viewport.action === "set";
-		},
+	viewport: parsedPageCommand({
+		exclusive: ({ args, options }) =>
+			Boolean(args.size || options.device || options.preset),
 		description: "Get or set browser viewport size",
 		usage: `boathook --session NAME viewport                  Show current viewport size
 boathook --session NAME viewport <width> <height>  Set viewport (e.g. 320 568)
@@ -219,13 +215,14 @@ boathook --session NAME viewport <WxH>            Set viewport (e.g. 320x568)
 Flags:
   --device <name>    Use a Playwright device (e.g. "iPhone SE", "iPad (gen 7)")
   --preset <name>    Use a preset: mobile (375x667), tablet (768x1024), desktop (1440x900)`,
-		args: positionals("size?"),
+		args: positionals("size?", "height?"),
 		options: z.object({
-			"--device": z.string().optional(),
-			"--preset": z.string().optional(),
+			device: z.string().optional(),
+			preset: z.string().optional(),
 		}),
 
-		run: ({ page, request }) => handleViewport(page, request.args),
+		run: ({ page, input }) =>
+			handleViewport(page, { ...input.args, ...input.options }),
 	}),
 	eval: argvPageCommand({
 		description: "Run JavaScript in the page context",

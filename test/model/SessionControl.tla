@@ -12,6 +12,7 @@ TabNames == {"codem", "wbs", "chat"}
 Requests == IF Scenario \in {"wait", "effects"} THEN {"flow", "left"} ELSE {"flow", "left", "right"}
 Slots == IF Scenario = "effects" THEN 1..2 ELSE {1}
 DialogNumbers == 1..2
+UsesInFlight == {"preparing", "dispatched", "settling"}
 Terminals == {"done", "notStarted", "pageGone", "nameNotFound"}
 Phases == {"new", "queued", "running", "draining"} \union Terminals
 MaxSteps(r) == IF r = "flow" THEN 2 ELSE 1
@@ -20,8 +21,8 @@ Conflicts(a, b) == Covers(a, b) \/ Covers(b, a)
 
 VARIABLE s
 
-EmptyWork(number) == [number |-> number, uses |-> None, returned |-> FALSE,
-                      calls |-> [slot \in Slots |-> [page |-> None, pending |-> FALSE]],
+EmptyWork(number) == [number |-> number, resource |-> None, returned |-> FALSE,
+                      calls |-> [slot \in Slots |-> [page |-> None, phase |-> None]],
                       cleaned |-> FALSE]
 EmptyWait == [owner |-> None, work |-> 0, phase |-> None]
 RequestState == [phase |-> "new", target |-> None, alias |-> None,
@@ -39,9 +40,11 @@ Init ==
 Phase(r) == s.request[r].phase
 Held(r) == s.request[r].held
 Work(r) == s.request[r].work
+Call(r, slot) == Work(r).calls[slot]
 Active == {r \in Requests: Phase(r) \in {"running", "draining"}}
 Queued == {r \in Requests: Phase(r) = "queued"}
-HasWork(r) == Work(r).uses # None
+HasWork(r) == Work(r).resource # None
+UsesPage(r, p) == \E slot \in Slots: Call(r, slot).page = p /\ Call(r, slot).phase \in UsesInFlight
 Position(r) == CHOOSE i \in 1..Len(s.order): s.order[i] = r
 Earlier(q, r) == Position(q) < Position(r)
 HasWait(p, phase) == \E number \in DialogNumbers: s.wait[p][number].phase = phase
@@ -114,6 +117,11 @@ Open(r) ==
     /\ Named("codem") = {} \/ Fault = "duplicateName"
     /\ s' = [s EXCEPT !.created = @ \union {"C"}, !.open = @ \union {"C"},
                       !.names["C"] = "codem", !.selected = "C"]
+Claim(wait, r, number) ==
+    IF wait.phase = "waiting" /\ wait.owner = None
+    THEN [wait EXCEPT !.owner = r, !.work = number]
+    ELSE wait
+
 BeginWork(r, resource) ==
     /\ Phase(r) = "running"
     /\ ~HasWork(r)
@@ -121,12 +129,10 @@ BeginWork(r, resource) ==
     /\ resource \in s.open \union {Context}
     /\ Covers(Held(r), resource)
     /\ LET number == Work(r).number + 1 IN
-       s' = [s EXCEPT !.request[r].work = [EmptyWork(number) EXCEPT !.uses = resource],
-                     !.wait = [p \in Pages |-> [dialog \in DialogNumbers |->
-                         LET wait == s.wait[p][dialog] IN
-                         IF Covers(resource, p) /\ wait.phase = "waiting"
-                         THEN [wait EXCEPT !.owner = r, !.work = number]
-                         ELSE wait]]]
+       s' = [s EXCEPT !.request[r].work = [EmptyWork(number) EXCEPT !.resource = resource],
+                     !.wait = IF Fault = "eagerContext" /\ resource = Context
+                              THEN [p \in Pages |-> [d \in DialogNumbers |-> Claim(s.wait[p][d], r, number)]]
+                              ELSE @]
 
 Start(r) ==
     IF Held(r) = Context
@@ -142,13 +148,19 @@ Authorized(caller, owner, number, p) ==
     /\ ~Work(owner).returned
     /\ ~Work(owner).cleaned
     /\ p \in s.open
-    /\ Covers(Work(owner).uses, p)
+    /\ Covers(Work(owner).resource, p)
 
-Dispatch(caller, owner, number, p, slot) ==
+BeginPageUse(caller, owner, number, p, slot) ==
     /\ Authorized(caller, owner, number, p)
-    /\ Work(owner).calls[slot].page = None
-    /\ ~PageWaits(p)
-    /\ s' = [s EXCEPT !.request[owner].work.calls[slot] = [page |-> p, pending |-> TRUE]]
+    /\ Call(owner, slot).page = None
+    /\ s' = [s EXCEPT !.request[owner].work.calls[slot] = [page |-> p, phase |-> "preparing"],
+                     !.wait[p] = [d \in DialogNumbers |-> Claim(s.wait[p][d], owner, number)]]
+
+Dispatch(r, slot) ==
+    /\ Phase(r) = "running"
+    /\ Call(r, slot).phase = "preparing"
+    /\ LET p == Call(r, slot).page IN p \in s.open /\ ~PageWaits(p)
+    /\ s' = [s EXCEPT !.request[r].work.calls[slot].phase = "dispatched"]
 
 RawDispatch(caller, owner, p) ==
     /\ Fault = "crossPage"
@@ -169,13 +181,20 @@ Return(r, number) ==
     /\ Work(r).number = number
     /\ ~Work(r).returned
     /\ s' = [s EXCEPT !.request[r].work.returned = TRUE]
+OwnedWaits(r) == {p \in Pages: \E d \in DialogNumbers: s.wait[p][d].owner = r}
 CallSettled(r, number, slot) ==
     /\ HasWork(r)
     /\ Work(r).number = number
-    /\ Work(r).calls[slot].pending
-    /\ s' = [s EXCEPT !.request[r].work.calls[slot].pending = FALSE]
-NoLiveCalls(r) == \A slot \in Slots: ~Work(r).calls[slot].pending
-OwnedWaits(r) == {p \in Pages: \E number \in DialogNumbers: s.wait[p][number].owner = r}
+    /\ Call(r, slot).phase = "dispatched"
+    /\ s' = [s EXCEPT !.request[r].work.calls[slot].phase =
+                   IF Call(r, slot).page \in OwnedWaits(r) THEN "settling" ELSE "done"]
+FinishPageUse(r, slot) ==
+    /\ LET call == Call(r, slot) IN
+       /\ call.page \notin OwnedWaits(r)
+       /\ \/ call.phase = "settling"
+          \/ call.phase = "preparing" /\ (Phase(r) = "draining" \/ call.page \notin s.open)
+    /\ s' = [s EXCEPT !.request[r].work.calls[slot].phase = "done"]
+NoLiveCalls(r) == \A slot \in Slots: Call(r, slot).phase \notin UsesInFlight
 CleanupSettled(r, number) ==
     /\ r \in Active
     /\ HasWork(r)
@@ -199,7 +218,7 @@ ExecutionTimeout(r) ==
     /\ Phase(r) = "running"
     /\ s' = [s EXCEPT !.request[r].phase = "draining"]
 
-WorkingOn(p) == {r \in Active: HasWork(r) /\ Covers(Work(r).uses, p)}
+WorkingOn(p) == {r \in Active: UsesPage(r, p)}
 DialogOpened(p) ==
     /\ Scenario = "wait"
     /\ p \in s.open
@@ -266,6 +285,7 @@ Service ==
     \/ \E r \in Requests: \E k \in 1..MaxSteps(r):
           Return(r, k) \/ CleanupSettled(r, k) \/ RetireWork(r, k)
           \/ (\E slot \in Slots: CallSettled(r, k, slot))
+    \/ \E r \in Requests, slot \in Slots: FinishPageUse(r, slot)
     \/ \E r \in Requests: Start(r)
     \/ \E p \in Pages, k \in DialogNumbers: DismissOnTimeout(p, k) \/ DialogSettled(p, k)
     \/ ContextClosed
@@ -277,7 +297,8 @@ Next ==
     \/ \E p \in Pages, k \in DialogNumbers: Reply(p, k)
     \/ \E r \in Requests, p \in Pages: Select(r, p)
     \/ \E r, owner \in Requests, p \in Pages, slot \in Slots:
-          \E k \in 1..MaxSteps(owner): Dispatch(r, owner, k, p, slot)
+          \E k \in 1..MaxSteps(owner): BeginPageUse(r, owner, k, p, slot)
+    \/ \E r \in Requests, slot \in Slots: Dispatch(r, slot)
     \/ \E r, owner \in Requests, p \in Pages: RawDispatch(r, owner, p)
     \/ \E r \in Requests, p \in Pages: DetachedDispatch(r, p)
     \/ \E p \in Pages: DialogOpened(p) \/ Close(p)
@@ -299,8 +320,9 @@ TypeOK ==
            /\ Held(r) \in Pages \union {Context, None}
            /\ s.request[r].target \in Pages \union {Context, Selected, None}
            /\ Work(r).number \in 0..MaxSteps(r)
-           /\ Work(r).uses \in Pages \union {Context, None}
-           /\ Work(r).calls \in [Slots -> [page: Pages \union {None}, pending: BOOLEAN]]
+           /\ Work(r).resource \in Pages \union {Context, None}
+           /\ Work(r).calls \in [Slots -> [page: Pages \union {None}, phase: UsesInFlight \union {None, "done"}]]
+           /\ \A slot \in Slots: (Call(r, slot).page = None) <=> (Call(r, slot).phase = None)
     /\ s.seen \in [Pages -> 0..2]
     /\ \A p \in Pages, number \in DialogNumbers:
            s.wait[p][number].phase \in {None, "waiting", "answering", "idleAnswering"}
@@ -314,11 +336,10 @@ UniqueTabNames == \A name \in TabNames: Cardinality(Named(name)) <= 1
 PinnedActive == \A r \in Active:
     s.request[r].target # Selected => Held(r) = s.request[r].target
 WorkCoverage == \A r \in Requests:
-    /\ HasWork(r) => r \in Active /\ Covers(Held(r), Work(r).uses)
-    /\ \A slot \in Slots: Work(r).calls[slot].pending =>
+    /\ HasWork(r) => r \in Active /\ Covers(Held(r), Work(r).resource)
+    /\ \A slot \in Slots: Call(r, slot).phase \in UsesInFlight =>
         /\ HasWork(r)
-        /\ Work(r).calls[slot].page # None
-        /\ Covers(Work(r).uses, Work(r).calls[slot].page)
+        /\ Covers(Work(r).resource, Call(r, slot).page)
 WaitCoverage == \A p \in Pages, number \in DialogNumbers:
     LET wait == s.wait[p][number] IN
     /\ wait.phase # None => p \in s.open
@@ -326,11 +347,17 @@ WaitCoverage == \A p \in Pages, number \in DialogNumbers:
            /\ wait.owner \in Active
            /\ HasWork(wait.owner)
            /\ Work(wait.owner).number = wait.work
-           /\ Covers(Work(wait.owner).uses, p)
+           /\ UsesPage(wait.owner, p)
     /\ wait.phase = "idleAnswering" => \A r \in Active: ~Covers(Held(r), p)
 NoUnownedDispatch == ~s.unauthorized
 NoOrphanedCall == s.detached = None \/ (s.detached \in Active /\ HasWork(s.detached))
-NoParallelCalls == \A r, q \in Active: r # q => (NoLiveCalls(r) \/ NoLiveCalls(q))
+HasDispatchedCall(r) == \E slot \in Slots: Call(r, slot).phase = "dispatched"
+NoParallelCalls == \A r, q \in Active: r # q => ~(HasDispatchedCall(r) /\ HasDispatchedCall(q))
+NoFlowReplyOnB ==
+    ~( /\ Held("flow") = Context
+       /\ "left" \in Queued /\ Target("left") = "A"
+       /\ \E slot \in Slots: Call("flow", slot) = [page |-> "B", phase |-> "preparing"]
+       /\ \E d \in DialogNumbers: s.wait["B"][d].phase = "answering" /\ s.wait["B"][d].owner = "flow")
 FencedShutdown ==
     /\ s.shutdown # "open" => Queued = {} /\ \A r \in Active: Phase(r) = "draining"
     /\ s.shutdown = "closed" => Active = {} /\ s.open = {}

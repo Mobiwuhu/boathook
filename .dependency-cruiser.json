@@ -98,6 +98,16 @@
 			}
 		},
 		{
+			"name": "queries-only-use-published-state",
+			"severity": "error",
+			"from": {
+				"path": "^packages/core/src/commands/queries[.]ts$"
+			},
+			"to": {
+				"pathNot": "^packages/core/src/ipc/"
+			}
+		},
+		{
 			"name": "flows-use-runtime-interface",
 			"severity": "error",
 			"from": {

@@ -102,11 +102,18 @@ export async function runSessionDaemon(): Promise<void> {
 	});
 	resources.defer(socket.close);
 	resources.defer(() => cleanupToken(paths.tokenPath));
-	resources.defer(() => rm(paths.processPath, { force: true }));
 	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
+	let browserClosed = false;
 	resources.defer(async () => {
-		if (browser) await closeProfileBrowser(browser.context, paths.profilePath);
+		// Recovery needs the instance marker while the profile's Chrome may still exist.
+		if (!browser || browserClosed) await rm(paths.processPath, { force: true });
 	});
+	async function closeBrowser() {
+		if (!browser || browserClosed) return;
+		await closeProfileBrowser(browser.context, paths.profilePath);
+		browserClosed = true;
+	}
+	resources.defer(closeBrowser);
 	const release = () => resources.disposeAsync();
 
 	try {
@@ -146,9 +153,8 @@ export async function runSessionDaemon(): Promise<void> {
 			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
 			async (drained) => {
 				try {
-					if (!drained) await closeProfileBrowser(context, paths.profilePath);
+					if (!drained) await closeBrowser();
 				} finally {
-					if (!drained) browser = undefined;
 					await release();
 				}
 			},

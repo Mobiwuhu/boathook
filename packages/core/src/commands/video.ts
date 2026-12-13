@@ -6,6 +6,7 @@ import {
 	applyArtifactRetention,
 	artifactDirectory,
 	cleanArtifacts,
+	defaultArtifactPath,
 	formatArtifactBytes,
 	listArtifactFiles,
 	VIDEO_ARTIFACT_KIND,
@@ -109,10 +110,7 @@ export function createVideoState({
 		if (!current || (page && current.page !== page)) return;
 		if (current.finishing) return current.finishing;
 
-		const timestamp = new Date().toISOString().replaceAll(":", "-");
-		const path =
-			out ??
-			join(directory, `video-${timestamp}-${randomUUID().slice(0, 8)}.webm`);
+		const path = out ?? defaultArtifactPath(directory, "video", "webm");
 		const finishing = save(current, path);
 		current.finishing = finishing;
 		try {

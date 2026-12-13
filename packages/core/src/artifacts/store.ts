@@ -10,6 +10,18 @@ export function artifactDirectory(kind: string): string {
 	);
 }
 
+export function defaultArtifactPath(
+	directory: string,
+	prefix: string,
+	extension: string,
+): string {
+	const timestamp = new Date().toISOString().replaceAll(":", "-");
+	return join(
+		directory,
+		`${prefix}-${timestamp}-${crypto.randomUUID()}.${extension}`,
+	);
+}
+
 type ArtifactKind = {
 	singular: string;
 	plural: string;

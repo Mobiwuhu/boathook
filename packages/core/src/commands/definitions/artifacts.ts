@@ -1,18 +1,23 @@
 import { z } from "incur";
 import { handleDocCapture } from "../doc-capture.ts";
 import { handlePdf } from "../pdf.ts";
+import { traceStatus } from "../queries.ts";
 import { handleReplay } from "../replay.ts";
 import { handleReport } from "../report.ts";
 import { handleScreenshot } from "../screenshot.ts";
 import { handleScreenshots } from "../screenshots.ts";
-import { handleTrace } from "../trace.ts";
+import { cleanTraces, listTraces, viewTrace } from "../trace.ts";
 import { handleVideo, videoUsage } from "../video.ts";
 import {
 	argvContextCommand,
 	argvPageCommand,
 	argvSessionCommand,
 	callerPath,
+	parsedContextCommand,
+	parsedQueryCommand,
+	parsedSessionCommand,
 	positionals,
+	sessionCommandGroup,
 } from "./definition.ts";
 
 export const artifactsCommands = {
@@ -52,9 +57,10 @@ If no path given, saves to the session artifacts/exports directory with a timest
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
-	trace: argvContextCommand({
-		description: "Record, view, and manage Playwright traces",
-		usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
+	trace: sessionCommandGroup(
+		{
+			description: "Record, view, and manage Playwright traces",
+			usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
 boathook --session NAME trace stop [--out <path>]                   Stop and save trace
 boathook --session NAME trace view [<path>] [--latest] [--port <n>] Open trace in viewer
 boathook --session NAME trace list                                  List saved traces
@@ -69,29 +75,52 @@ Flags:
   --port <n>      Serve trace viewer on a specific port
   --older-than    Delete only traces older than the given duration
   --dry-run       Preview cleanup candidates without deleting them`,
-		args: z.object({
-			action: z.string(),
-			target: callerPath("view").optional(),
-		}),
-		options: z.object({
-			"--screenshots": z.boolean().optional(),
-			"--snapshots": z.boolean().optional(),
-			"--out": callerPath("stop").optional(),
-			"--port": z.string().optional(),
-			"--latest": z.boolean().optional(),
-			"--older-than": z.string().optional(),
-			"--dry-run": z.boolean().optional(),
-		}),
-
-		subcommands: ["start", "stop", "status", "list", "view", "clean"],
-		timeoutExempt: true,
-		run: ({ request, sessionContext, config, traceState }) =>
-			handleTrace(sessionContext, traceState, request.args, {
-				retention:
-					config?.artifacts?.retention?.traces ??
-					config?.artifacts?.retention?.default,
+			timeoutExempt: true,
+		},
+		{
+			start: parsedContextCommand({
+				description: "Start recording a trace",
+				options: z.object({
+					screenshots: z.boolean().optional(),
+					snapshots: z.boolean().optional(),
+				}),
+				run: ({ sessionContext, trace, input }) =>
+					trace.start(sessionContext.tracing, input.options),
 			}),
-	}),
+			stop: parsedContextCommand({
+				description: "Stop recording and save the trace",
+				options: z.object({ out: callerPath().optional() }),
+				run: ({ sessionContext, trace, input }) =>
+					trace.stop(sessionContext.tracing, input.options.out),
+			}),
+			status: parsedQueryCommand({
+				description: "Read the last published trace recording state",
+				run: traceStatus,
+			}),
+			list: parsedSessionCommand({
+				description: "List saved traces",
+				run: () => listTraces(),
+			}),
+			view: parsedSessionCommand({
+				description: "Open a saved trace in the viewer",
+				args: z.object({ target: callerPath().optional() }),
+				options: z.object({
+					latest: z.boolean().optional(),
+					port: z.string().optional(),
+				}),
+				run: ({ input }) =>
+					viewTrace({ path: input.args.target, ...input.options }),
+			}),
+			clean: argvSessionCommand({
+				description: "Delete saved traces",
+				options: z.object({
+					"--older-than": z.string().optional(),
+					"--dry-run": z.boolean().optional(),
+				}),
+				run: ({ request }) => cleanTraces(request.args),
+			}),
+		},
+	),
 	screenshots: argvSessionCommand({
 		description: "Manage screenshot files",
 		usage: `boathook --session NAME screenshots list                    List all screenshots
@@ -169,7 +198,7 @@ Keyboard shortcuts in the viewer:
 				withContext,
 			}),
 	}),
-	record: argvSessionCommand({
+	record: argvContextCommand({
 		description: "Record browser interactions as a flow JSON file",
 		usage: `boathook --session NAME record <subcommand> [args]
 

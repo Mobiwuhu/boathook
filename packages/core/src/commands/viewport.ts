@@ -12,33 +12,19 @@ export type ViewportParsedArgs =
 	| { action: "set"; width: number; height: number; label?: string }
 	| { error: string };
 
-export function parseViewportArgs(args: string[]): ViewportParsedArgs {
-	let device: string | undefined;
-	let preset: string | undefined;
-	const positional: string[] = [];
+type ViewportInput = {
+	size?: string;
+	height?: string;
+	device?: string;
+	preset?: string;
+};
 
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--device") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { error: "Missing value for --device." };
-			}
-			device = next;
-			i++;
-		} else if (arg === "--preset") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { error: "Missing value for --preset." };
-			}
-			preset = next;
-			i++;
-		} else if (!arg.startsWith("--")) {
-			positional.push(arg);
-		}
-	}
-
+function resolveViewport({
+	size,
+	height: heightArg,
+	device,
+	preset,
+}: ViewportInput): ViewportParsedArgs {
 	if (device && preset) {
 		return { error: "--device and --preset are mutually exclusive." };
 	}
@@ -65,14 +51,13 @@ export function parseViewportArgs(args: string[]): ViewportParsedArgs {
 		return { action: "set", ...size, label: preset };
 	}
 
-	if (positional.length === 0) {
+	if (size === undefined) {
 		return { action: "show" };
 	}
 
 	// Try WxH format
-	const [first, second] = positional;
-	if (first !== undefined && second === undefined) {
-		const match = first.match(/^(\d+)[xX](\d+)$/);
+	if (heightArg === undefined) {
+		const match = size.match(/^(\d+)[xX](\d+)$/);
 		if (match) {
 			const width = Number(match[1]);
 			const height = Number(match[2]);
@@ -84,8 +69,8 @@ export function parseViewportArgs(args: string[]): ViewportParsedArgs {
 		return { error: "Expected WxH format or separate width and height." };
 	}
 
-	const width = Number(positional[0]);
-	const height = Number(positional[1]);
+	const width = Number(size);
+	const height = Number(heightArg);
 
 	if (
 		!Number.isInteger(width) ||
@@ -101,9 +86,9 @@ export function parseViewportArgs(args: string[]): ViewportParsedArgs {
 
 export async function handleViewport(
 	page: Page,
-	args: string[],
+	input: ViewportInput,
 ): Promise<Response> {
-	const parsed = parseViewportArgs(args);
+	const parsed = resolveViewport(input);
 
 	if ("error" in parsed) {
 		return { ok: false, error: parsed.error };

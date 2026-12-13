@@ -21,6 +21,15 @@ check() {
       scenario=queue
       violation=NoParallelCalls
       ;;
+    flow-dialog)
+      scenario=wait
+      violation=NoFlowReplyOnB
+      ;;
+    eager-context)
+      scenario=wait
+      fault=eagerContext
+      violation=WaitCoverage
+      ;;
     rebind-name)
       scenario=names
       fault=rebindName
@@ -49,7 +58,7 @@ check() {
   {
     printf 'CONSTANTS\n  Scenario = "%s"\n  Fault = "%s"\n\n' "$scenario" "$fault"
     cat "$model_dir/SessionControl.cfg"
-    if [ "$name" = parallel ]; then
+    if [ -n "$violation" ] && [ "$fault" = none ]; then
       printf 'INVARIANT %s\n' "$violation"
     fi
   } > "$config"
@@ -80,7 +89,7 @@ check() {
 
 requested=${1:-all}
 if [ "$requested" = all ]; then
-  for scenario_name in queue names effects wait parallel rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in queue names effects wait parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
 else

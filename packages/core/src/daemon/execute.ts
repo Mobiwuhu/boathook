@@ -7,6 +7,7 @@ import {
 	instanceCommand,
 	type Request,
 	type Response,
+	type ShutdownReceipt,
 	serialiseResponse,
 	shutdownCommand,
 } from "../ipc/protocol.ts";
@@ -56,6 +57,11 @@ export type ServerOptions = {
 	readStatus?: () => Promise<Response>;
 };
 
+type ShutdownSettlement =
+	| ShutdownReceipt
+	| { error: CommandError; retry: true }
+	| { error: CommandError; exitCode: number };
+
 export async function startServer(
 	deps: ServerDeps,
 	lifecycle: {
@@ -96,7 +102,6 @@ export async function startServer(
 		scheduler.targetsChanged();
 	});
 	await commands.restore();
-	startupSignal?.throwIfAborted();
 
 	function persistTabState(): Promise<void> {
 		if (!statePath) return Promise.resolve();
@@ -140,8 +145,7 @@ export async function startServer(
 		}
 	}
 
-	async function closeServer(waitForActive: boolean): Promise<boolean> {
-		acceptingCommands = false;
+	async function drainCommands(waitForActive: boolean): Promise<boolean> {
 		scheduler.cancelAll();
 		idleTimer?.clear();
 		if (persistTimer) {
@@ -155,7 +159,53 @@ export async function startServer(
 		return drained;
 	}
 
-	type AcknowledgeStop = (response: Response) => Promise<void>;
+	async function settleShutdown(
+		saveTabs: boolean,
+		exitCode: number,
+		canRetry: boolean,
+	): Promise<ShutdownSettlement> {
+		const drained = await drainCommands(saveTabs);
+		const graceful = saveTabs && drained;
+		let checkpoint: ShutdownReceipt["checkpoint"] = "retained";
+		let failure: CommandError | undefined;
+		if (graceful && statePath && context.browser?.()?.isConnected() !== false) {
+			try {
+				await persistTabState();
+				checkpoint = "saved";
+			} catch {
+				failure = new CommandError(
+					"STOP_FAILED",
+					"保存标签页失败。请检查会话目录和 daemon.log 后重试。",
+				);
+				if (canRetry) return { error: failure, retry: true };
+			}
+		}
+		try {
+			try {
+				await persistInFlight;
+				if (graceful) await commands.close();
+			} finally {
+				await onShutdown(graceful);
+			}
+		} catch (error) {
+			logger.error("会话关闭失败。", { error: String(error) });
+			return {
+				error: new CommandError(
+					"STOP_FAILED",
+					"会话清理失败。请查看 daemon.log。",
+				),
+				exitCode: 1,
+			};
+		}
+		if (failure || exitCode !== 0) {
+			return {
+				error: failure ?? new CommandError("STOP_FAILED", "会话关闭失败。"),
+				exitCode: exitCode || 1,
+			};
+		}
+		return { checkpoint };
+	}
+
 	let shutdownPromise: Promise<void> | undefined;
 	function shutdown({
 		saveTabs = true,
@@ -164,43 +214,32 @@ export async function startServer(
 	}: {
 		saveTabs?: boolean;
 		exitCode?: number;
-		acknowledge?: AcknowledgeStop;
+		acknowledge?: (response: Response) => Promise<void>;
 	} = {}) {
 		if (shutdownPromise) return shutdownPromise;
-		shutdownPromise = (async () => {
-			const drained = await closeServer(saveTabs);
-			if (saveTabs && drained && context.browser?.()?.isConnected() !== false) {
-				try {
-					await persistTabState();
-				} catch {
-					if (acknowledge) {
-						shutdownPromise = undefined;
-						acceptingCommands = true;
-						idleTimer?.reset();
-						await acknowledge({
-							ok: false,
-							code: "STOP_FAILED",
-							error: "保存标签页失败。请检查会话目录和 daemon.log 后重试。",
-						});
-						return;
-					}
-					exitCode = 1;
+		acceptingCommands = false;
+		shutdownPromise = Promise.resolve()
+			.then(() => settleShutdown(saveTabs, exitCode, acknowledge !== undefined))
+			.then(async (settlement) => {
+				const retry = "retry" in settlement;
+				if (retry) {
+					shutdownPromise = undefined;
+					acceptingCommands = true;
+					idleTimer?.reset();
 				}
-			}
-			try {
 				try {
-					await acknowledge?.({ ok: true, data: "Daemon stopped." });
-					await persistInFlight;
-					if (saveTabs && drained) await commands.close();
+					await acknowledge?.(
+						"error" in settlement
+							? pluginError(settlement.error)
+							: jsonResponse(settlement),
+					);
 				} finally {
-					await onShutdown(saveTabs && drained);
+					if (!retry)
+						options?.onExit?.(
+							"exitCode" in settlement ? settlement.exitCode : 0,
+						);
 				}
-			} catch (error) {
-				logger.error("会话关闭失败。", { error: String(error) });
-				exitCode = 1;
-			}
-			options?.onExit?.(exitCode);
-		})();
+			});
 		return shutdownPromise;
 	}
 
@@ -257,11 +296,13 @@ export async function startServer(
 		}
 	}
 
+	startupSignal?.throwIfAborted();
+	await persistTabState();
+	startupSignal?.throwIfAborted();
+	await options?.publish?.();
+	startupSignal?.throwIfAborted();
+	acceptingCommands = true;
 	lifecycle.socket.serve(async (line, connection) => {
-		if (!canAcceptCommands()) {
-			await connection.send(serialiseResponse(notStarted()));
-			return;
-		}
 		try {
 			const request = readSocketRequest(line, token);
 			const queueDeadline =
@@ -273,16 +314,23 @@ export async function startServer(
 					"INVALID_SESSION_TARGET",
 					"请在 CLI 中用 --session NAME 选择受管会话。",
 				);
-			// A busy command queue must not hide the identity of a live instance.
+			// Instance identity stays available until the socket releases the profile.
 			if (request.cmd === instanceCommand) {
 				connection.end(
 					serialiseResponse(
 						jsonResponse({
 							...lifecycle.instance,
 							activeCommand: scheduler.activeCommand,
+							...(options?.plugins?.restartRequired && {
+								restartRequired: true,
+							}),
 						}),
 					),
 				);
+				return;
+			}
+			if (!canAcceptCommands()) {
+				await connection.send(serialiseResponse(notStarted()));
 				return;
 			}
 			if (request.cmd === shutdownCommand) {
@@ -352,19 +400,6 @@ export async function startServer(
 			await connection.send(serialiseResponse(pluginError(error)));
 		}
 	});
-	try {
-		startupSignal?.throwIfAborted();
-		void persistTabState();
-		await persistInFlight;
-		startupSignal?.throwIfAborted();
-		acceptingCommands = true;
-		await options?.publish?.();
-		startupSignal?.throwIfAborted();
-	} catch (error) {
-		await closeServer(context.browser?.()?.isConnected() !== false);
-		await persistInFlight;
-		throw error;
-	}
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
 			if (scheduler.busy) idleTimer?.reset();

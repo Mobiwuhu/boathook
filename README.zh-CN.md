@@ -38,7 +38,7 @@ boathook start qa
 
 用 `boathook session rename OLD NEW` 为已停止的会话改名，再用 `boathook start NEW` 恢复原有资料、配置和标签页。
 
-`stop` 会请求取消所有正在执行的命令，并给它们几秒钟完成。会话卡住时，先执行 `boathook stop NAME`，再执行 `boathook start NAME`，可恢复最近保存的标签页。`boathook restart NAME` 可以一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
+`stop` 会通知正在执行的命令取消，给它们几秒钟收尾，并在确认 Chrome 释放浏览器资料后返回。JSON 回执的 `checkpoint` 为 `saved` 时，表示本次停止已保存标签页。为 `retained` 时，重开会恢复最后一次成功保存的标签页。用 `boathook start NAME` 重开会话，或用 `boathook restart NAME` 一次完成这两步。正常关停遇到标签页状态写入失败时，会话会保持运行，修复后可重试。
 
 站点暂时无法打开时，下次启动还会尝试恢复保存的地址。
 
@@ -76,7 +76,9 @@ boathook upgrade
 
 在 Linux x86-64 上，`upgrade` 从发行包记录的 GitHub 仓库检查最新稳定版。在 macOS 上，下载安装脚本后，在终端运行 `bash install.sh --latest`。
 
-安装器先校验新版并检查 Chrome，再列出当前状态目录中仍在运行的会话。确认后，安装器用旧版 CLI 正常停止这些会话，全部退出后切换入口。任一会话关闭失败时，入口仍指向旧版。用 `boathook start NAME` 可以重开已停止的会话，沿用原浏览器资料和标签页地址。
+安装器校验发行包、Chrome、已保存的标签页文件和各会话当前使用的插件入口。在询问是否停止会话前，安装器列出与目标版本不兼容的会话。也可以在解压发行包后，用 `bash install.sh --dry-run` 检查选定状态目录的兼容性。
+
+确认后，安装器用旧版 CLI 停止这些会话，在会话保存并退出后切换入口。兼容性检查或会话关停失败时，入口保留旧版。用 `boathook start NAME` 重开已停止的会话，继续使用原浏览器资料和标签页地址。
 
 无人值守时，给 `boathook upgrade` 或安装脚本传入 `--yes`，明确授权停止会话。
 

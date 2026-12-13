@@ -1,8 +1,27 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubRelease, remoteArchive } from "../apps/cli/src/cli/upgrade.ts";
+import { namedId } from "../packages/core/src/session/paths.ts";
+
+function prepareUpgrade(previous: string, scratch: string) {
+	return Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "../scripts/install-upgrade.ts"),
+			previous,
+			"--yes",
+		],
+		{
+			cwd: scratch,
+			env: { ...process.env, BOATHOOK_STATE_DIR: join(scratch, "state") },
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+}
 
 test("uses the Linux archive and SHA-256 from the configured GitHub Release", async () => {
 	const checksum = "a".repeat(64);
@@ -68,20 +87,99 @@ esac
 `,
 		);
 		await chmod(previous, 0o700);
-		const receipt = Bun.spawnSync(
-			[
-				process.execPath,
-				join(import.meta.dir, "../scripts/install-upgrade.ts"),
-				previous,
-				"--yes",
-			],
-			{ cwd: scratch, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-		);
+		const receipt = prepareUpgrade(previous, scratch);
 		expect(receipt.exitCode).toBe(1);
 		expect(receipt.stderr.toString()).toContain("qa-next 已重开");
 		expect((await Bun.file(join(scratch, "stopped")).text()).trim()).toBe(
 			"qa-first",
 		);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("reports the saved Tab format and pinned plugin API before any session stops", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-compatibility-"));
+	try {
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			`#!/bin/sh
+case "$2:$3" in
+  ls:) echo '{"ok":true,"data":[{"name":"qa-tabs","state":"running","pid":1111}]}' ;;
+  status:qa-tabs) echo '{"ok":true,"data":{"name":"qa-tabs","state":"running","pid":1111}}' ;;
+  stop:qa-tabs) touch stopped; echo '{"ok":true}' ;;
+  *) exit 2 ;;
+esac
+`,
+		);
+		await chmod(previous, 0o700);
+		const state = join(scratch, "state");
+		const plugin = join(scratch, "pinned.mjs");
+		await Bun.write(
+			plugin,
+			'export default { name: "pinned", version: "1.0.0", apiVersion: 3 };',
+		);
+		const tabs = join(state, "sessions", namedId("qa-tabs"));
+		const plugins = join(state, "sessions", namedId("qa-plugin"));
+		for (const [directory, name, entries] of [
+			[tabs, "qa-tabs", []],
+			[plugins, "qa-plugin", [{ id: "pinned", entry: plugin, enabled: true }]],
+		] as const) {
+			await Bun.write(
+				join(directory, "session.json"),
+				JSON.stringify({
+					name,
+					headed: false,
+					idleTimeout: 0,
+					config: {
+						projectDir: scratch,
+						commands: {},
+						revision: "saved",
+						plugins: entries,
+					},
+				}),
+			);
+		}
+		const checkpoint = JSON.stringify({
+			version: 1,
+			activeTabIndex: 0,
+			tabs: [{ url: "about:blank" }, { url: "https://example.com/" }],
+		});
+		await Bun.write(join(tabs, "tabs.json"), checkpoint);
+
+		const receipt = prepareUpgrade(previous, scratch);
+		const error = receipt.stderr.toString();
+		expect(receipt.exitCode).toBe(1);
+		expect(error).toMatch(/qa-tabs.*标签页.*1.*2/);
+		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 5/);
+		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
+		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
+		expect((await readdir(tabs)).sort()).toEqual(["session.json", "tabs.json"]);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("requires a fresh checkpoint from a session stopped for upgrade", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-checkpoint-"));
+	try {
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			`#!/bin/sh
+case "$2:$3" in
+  ls:) echo '{"ok":true,"data":[{"name":"qa","state":"running","pid":1111}]}' ;;
+  status:qa) echo '{"ok":true,"data":{"name":"qa","state":"running","pid":1111}}' ;;
+  stop:qa) echo '{"ok":true,"data":{"name":"qa","state":"stopped","checkpoint":"retained"}}' ;;
+  *) exit 2 ;;
+esac
+`,
+		);
+		await chmod(previous, 0o700);
+		const receipt = prepareUpgrade(previous, scratch);
+		expect(receipt.exitCode).toBe(1);
+		expect(receipt.stderr.toString()).toContain("保留了上次保存的标签页");
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

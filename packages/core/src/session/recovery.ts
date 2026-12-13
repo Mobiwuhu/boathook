@@ -3,7 +3,11 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
 import { sendPayload, socketListening } from "../ipc/client.ts";
-import { shutdownCommand } from "../ipc/protocol.ts";
+import {
+	type ShutdownReceipt,
+	shutdownCommand,
+	shutdownReceiptSchema,
+} from "../ipc/protocol.ts";
 import {
 	inspectProcess,
 	instanceArgument,
@@ -13,8 +17,8 @@ import type { SessionPaths } from "./paths.ts";
 import { stopDrainMs } from "./process.ts";
 import { profileInUse, readSessionProcess } from "./request.ts";
 
-const stopReplyMs = stopDrainMs + 1_000;
 const cleanupGraceMs = 5_000;
+const stopReplyMs = stopDrainMs + cleanupGraceMs + 1_000;
 const terminationMs = 2_000;
 
 function shutdownBusy() {
@@ -125,8 +129,11 @@ async function stopOwnedProcesses(
 	return interrupted;
 }
 
-export async function stopRunning(paths: SessionPaths): Promise<boolean> {
+export async function stopRunning(
+	paths: SessionPaths,
+): Promise<ShutdownReceipt | undefined> {
 	const owners = await sessionOwners(paths);
+	const hadOwner = Boolean(owners.daemon() || owners.chrome());
 	const token = readToken(paths.tokenPath);
 	const response = token
 		? await sendPayload(
@@ -138,10 +145,15 @@ export async function stopRunning(paths: SessionPaths): Promise<boolean> {
 	if (response && !response.ok && response.code !== "COMMAND_NOT_STARTED")
 		throw new CommandError("STOP_FAILED", response.error, 1);
 
-	const acknowledged = response?.ok === true;
-	const interrupted = await stopOwnedProcesses(owners, acknowledged);
+	const receipt = response?.ok
+		? shutdownReceiptSchema.parse(response.data)
+		: undefined;
+	const interrupted = await stopOwnedProcesses(owners, receipt !== undefined);
 	await clearAbandonedSocket(paths.socketPath);
 	await rm(paths.processPath, { force: true });
 	await rm(paths.tokenPath, { force: true });
-	return acknowledged || interrupted;
+	return (
+		receipt ??
+		(hadOwner || interrupted ? { checkpoint: "retained" } : undefined)
+	);
 }

@@ -107,6 +107,7 @@ async function inspect(
 		config: { path: paths.sessionPath, ...configSummary(config) },
 		state: active === undefined ? "unknown" : active ? "running" : "stopped",
 		pid: active?.pid,
+		...(active?.restartRequired && { restartRequired: true }),
 		...(includeActiveCommand &&
 			active?.activeCommand && { activeCommand: active.activeCommand }),
 	} as const;
@@ -454,18 +455,25 @@ export function setSessionPluginEnabled(
 }
 
 export async function stopSession(name: string) {
-	return withStoppedSession(name, inspect);
+	return withStoppedSession(name, async (paths, record, receipt) => ({
+		...(await inspect(paths, record)),
+		...receipt,
+	}));
 }
 
 export async function withStoppedSession<T>(
 	name: string,
-	action: (paths: SessionPaths, record: SessionRecord) => Promise<T>,
+	action: (
+		paths: SessionPaths,
+		record: SessionRecord,
+		receipt: Awaited<ReturnType<typeof stopRunning>>,
+	) => Promise<T>,
 ): Promise<T> {
 	const paths = sessionPaths(name);
 	await requireSession(paths, name);
 	return withSessionLock(paths, async () => {
-		await stopRunning(paths);
-		return action(paths, await requireSession(paths, name));
+		const receipt = await stopRunning(paths);
+		return action(paths, await requireSession(paths, name), receipt);
 	});
 }
 

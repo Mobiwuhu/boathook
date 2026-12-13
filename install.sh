@@ -119,7 +119,10 @@ printf '内置 Bun %s\n' "${manifest[6]}"
 printf 'Chrome for Testing %s\n%s\nSHA-256 %s\n' "${manifest[2]}" "${manifest[3]}" "${manifest[4]}"
 printf 'FFmpeg %s\n%s\nSHA-256 %s\n' "${ffmpeg_dir#ffmpeg-}" "${manifest[8]}" "${manifest[9]}"
 printf '可按 ID 启用的插件 %s\n' "${manifest[7]}"
-[[ ${1-} != --dry-run ]] || exit 0
+if [[ ${1-} == --dry-run ]]; then
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "" --inspect
+  exit 0
+fi
 
 mkdir -p -- "$store/releases"
 exec 9>"$store/releases/.install.lock"
@@ -176,8 +179,11 @@ if [[ -L $entry ]]; then
       previous="$release/bin/boathook"
       upgrade_mode=--check-stopped
     fi
-    BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.ts "$previous" "$upgrade_mode"
+    BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" "$upgrade_mode"
   fi
+fi
+if [[ -z $previous ]]; then
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "" --inspect
 fi
 BOATHOOK_STATE_DIR="$store" run_bun -e '
   const { plugins } = await Bun.file("manifest.json").json();
@@ -199,7 +205,7 @@ BOATHOOK_STATE_DIR="$store" run_bun -e '
   }
 ' "$release/bin/boathook"
 if [[ -n $previous ]]; then
-  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.ts "$previous" --check-stopped
+  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" --check-stopped
 fi
 link_command_entry "$release/bin/boathook"
 printf '安装完成。运行 %s --version 检查命令入口。\n' "$entry"

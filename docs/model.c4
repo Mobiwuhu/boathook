@@ -21,7 +21,7 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        解析命令，将会话名和可选的 Tab 名称或 ID 发送给 daemon，并格式化回执。Session supervisor 持有会话锁，协商启动并监督关停。确认 profile 释放后，下次启动从已写入的标签状态恢复。
+        解析命令，将会话名和可选的 Tab 名称或 ID 发送给 daemon，并格式化回执。Session supervisor 持有会话锁，协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/supervisor.ts 'Session supervisor'
@@ -66,7 +66,7 @@ model {
           协调启动、保存标签页状态和关停。
         '
         description '
-          组装会话依赖，发布就绪状态并负责资源清理。关停请求绕开命令队列，先停止接收命令，再请求取消正在运行的操作。操作在宽限期内结束时可写入新检查点。宽限期耗尽后保留已落盘的检查点。
+          组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停先停止准入，再取消和结算已运行的请求。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
@@ -103,13 +103,24 @@ model {
           解析输入，在提交时把标签名解析为稳定 ID。
         '
         description '
-          内置命令与插件命令形成执行计划。单页计划在准入时绑定实际 Page，省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
+          内置命令与插件命令形成执行计划。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
           sources [
             'packages/core/src/daemon/commands.ts'
           ]
+        }
+      }
+
+      observations = component '会话状态查询' {
+        technology 'TypeScript · 状态快照'
+        summary '读取已发布的录制和会话状态。'
+        description '
+          查询处理器以已发布的值生成回执。录制开始或停止确认后发布录制状态。查询可以在 Flow 等待其页面输入时完成。
+        '
+        metadata {
+          sources ['packages/core/src/commands/queries.ts']
         }
       }
 
@@ -131,7 +142,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、恢复页和弹窗统一登记。每页维护引用、拦截和诊断状态。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。命令处理器取得标签状态和受管 Page 句柄，实际 Page 由登记模块持有。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -148,9 +159,9 @@ model {
 
       operations = component '浏览器执行边界' {
         technology 'TypeScript · Patchright'
-        summary '按 Page 或 Context 执行，并跟踪浏览器调用和清理。'
+        summary '派发实际的浏览器调用，记录对应 Page 的等待。'
         description '
-          命令和钩子使用稳定的 Playwright 包装对象。派发时校验 Page 或 Context 的归属。命令返回后关闭新调用入口，并追踪已派发的调用、原生等待和清理到结算。Chrome 主动关页时，该页的释放也随在途操作收尾。
+          调用实际使用 Page 时登记该页的工作，并在截止时间内派发。具名 Tab、临时诊断页和隔离 Context 通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。命令返回后追踪已派发的调用、Page 等待和清理到结算。
         '
         metadata {
           sources [
@@ -223,7 +234,7 @@ model {
           管理取证文件路径和保留期限。
         '
         description '
-          为截图、trace 和录像提供默认路径及保留策略。取证命令按这些路径写入文件，也可使用调用方指定的位置。
+          为取证命令分配唯一的默认产物路径并应用保留策略。操作完成后，回执返回写入的文件，调用方也可以指定输出路径。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/artifacts/store.ts 'Artifact paths and retention'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/trace.ts 'Trace artifact client'
@@ -254,7 +265,7 @@ model {
           为各启用插件创建会话实例并提交配置。
         '
         description '
-          每个启用的插件在本会话中有一个实例。页面命令使用绑定页的操作接口，会话命令读取已提交的配置。准备钩子安装 Context 与 Page 资源。配置变更等待在途准备，应用并保存后才公布，失败时执行撤回。
+          每个启用的插件在本会话中有一个实例。页面命令使用绑定页的操作接口，会话命令读取已提交的配置。准备钩子安装 Context 与 Page 资源。配置变更应用并保存后才公布，失败时执行撤回。撤回失败由会话运行时报告并约束命令准入。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
@@ -378,6 +389,10 @@ model {
   }
 
   boathook.daemon.execution -> boathook.daemon.scheduler '提交执行计划并等待准入' {
+    style { line solid }
+  }
+
+  boathook.daemon.execution -> boathook.daemon.observations '读取已发布状态并返回' {
     style { line solid }
   }
 

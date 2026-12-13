@@ -19,7 +19,6 @@ import { handleWipe } from "../wipe.ts";
 import {
 	argvContextCommand,
 	argvPageCommand,
-	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
 	optionFlags,
@@ -50,23 +49,21 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 
 		run: ({ page, request, config }) => handleLogin(config, page, request.args),
 	}),
-	tab: argvSessionCommand({
+	tab: argvContextCommand({
 		description: "Manage browser tabs",
 		usage: tabUsage,
 		args: tabArgs,
 		options: optionFlags(tabOptions),
 		subcommands: tabSubcommands,
-		run: ({ request, managedTabs, withContext, signal, executionDeadline }) =>
-			withContext(() =>
-				handleTab(managedTabs, request, signal, executionDeadline),
-			),
+		run: ({ request, tabs, tabPage, signal, executionDeadline }) =>
+			handleTab(tabs, tabPage, request, signal, executionDeadline),
 	}),
-	wipe: argvSessionCommand({
+	wipe: argvContextCommand({
 		description: "Clear all session data",
 		usage:
 			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra tabs, and buffers without stopping the daemon.",
-		run: ({ withContext, managedTabs }) =>
-			withContext((context) => handleWipe(context, managedTabs)),
+		run: ({ sessionContext, tabs, tabPage, signal }) =>
+			handleWipe(sessionContext, tabs, tabPage, signal),
 	}),
 	dialog: argvPageCommand({
 		keepsSnapshot: true,

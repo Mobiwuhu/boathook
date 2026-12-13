@@ -45,7 +45,9 @@ export async function importProductPlugin(entry: string, id?: string) {
 	if (value.apiVersion !== PLUGIN_API_VERSION)
 		throw new CommandError(
 			"PLUGIN_API_UNSUPPORTED",
-			`插件 ${value.name} 必须使用 API ${PLUGIN_API_VERSION}。`,
+			typeof value.apiVersion === "number"
+				? `插件 ${value.name} 使用 API ${value.apiVersion}，目标版本需要 API ${PLUGIN_API_VERSION}。`
+				: `插件 ${value.name} 的 API 版本无效，目标版本需要 API ${PLUGIN_API_VERSION}。`,
 		);
 	if (
 		typeof value.create !== "function" ||

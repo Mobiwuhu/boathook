@@ -110,16 +110,20 @@ Flags:
 		options: z.object({ "--iterations": z.string().optional() }),
 
 		timeoutExempt: true,
-		run: async ({ request, sessionContext, getScratchPage }) =>
-			handleBenchmark(
-				{
-					context: sessionContext,
-					scratchPage: await getScratchPage(),
-				},
-				request.args,
-				{
-					json: request.json,
-				},
+		run: ({ request, sessionContext, withScratchPage }) =>
+			withScratchPage(
+				(scratchPage) =>
+					handleBenchmark(
+						{
+							context: sessionContext,
+							scratchPage,
+						},
+						request.args,
+						{
+							json: request.json,
+						},
+					),
+				{ reuse: true },
 			),
 	}),
 	download: argvPageCommand({

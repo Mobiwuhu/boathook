@@ -29,7 +29,11 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 
 async function handleTab(tabs: ManagedTabs, args: string[], tab?: string) {
 	try {
-		return await runTabAction(tabs, { cmd: "tab", args, tab: tabs.pin(tab) });
+		return await runTabAction(tabs, (tab) => tabs.page(tab), {
+			cmd: "tab",
+			args,
+			tab: tabs.pin(tab),
+		});
 	} catch (error) {
 		return pluginError(error);
 	}
@@ -414,8 +418,8 @@ describe("named tab registration", () => {
 		await popupPrepared.promise;
 		await tabs.adopt(popup);
 		await tabs.newScratchPage();
-		expect(tabs.list().map(({ page }) => page)).toEqual([first, popup]);
-		expect(tabs.find()?.page).toBe(first);
+		expect(tabs.list().map((tab) => tabs.page(tab))).toEqual([first, popup]);
+		expect(tabs.find()).toBe(tabs.list()[0]);
 		expect(prepare).toHaveBeenCalledTimes(3);
 		expect(onPage).toHaveBeenCalledTimes(3);
 	});

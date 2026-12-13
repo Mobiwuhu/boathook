@@ -38,7 +38,7 @@ New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop
 
 Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
 
-`stop` asks all active commands to cancel and gives them a few seconds to finish. For a stuck session, run `boathook stop NAME` followed by `boathook start NAME` to restore the last saved tabs. `boathook restart NAME` combines both steps. If a tab checkpoint write fails during a regular stop, the session stays open so you can retry.
+`stop` cancels active commands and gives them a few seconds to finish. It returns after checking that Chrome has released the profile. The JSON result includes a `checkpoint` of `saved` when the stop recorded the current tabs, or `retained` when recovery relies on the last successful save. Use `boathook start NAME` to reopen a stopped session. `boathook restart NAME` combines both steps. If a regular stop fails to write the tab checkpoint, the session stays open so you can retry.
 
 A saved tab whose page is unavailable keeps its URL for the next start.
 
@@ -76,7 +76,9 @@ boathook upgrade
 
 On Linux x86-64, `upgrade` checks the latest stable release from the recorded GitHub repository. On macOS, download the installer and run `bash install.sh --latest` from a terminal.
 
-The installer verifies the release and checks Chrome before asking to stop running sessions in the installation's state directory. After you confirm, it stops each session with the previous CLI, then switches the command to the new release. If a session fails to stop, the command still points to the previous release. Run `boathook start NAME` to reopen a stopped session with its saved profile and tab URLs.
+The installer verifies the release and checks Chrome, saved tab files, and the plugin entries each session uses. It lists incompatible sessions before asking to stop running sessions. From an extracted release, `bash install.sh --dry-run` runs the compatibility check against the selected state directory.
+
+After you confirm, the installer stops each session with the previous CLI and switches the command after the sessions have stopped and saved their state. Compatibility or shutdown errors keep the previous release active. Run `boathook start NAME` to reopen a stopped session with its saved profile and tab URLs.
 
 For an unattended upgrade, pass `--yes` to `boathook upgrade` or to the installer to authorize stopping sessions.
 

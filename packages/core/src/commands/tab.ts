@@ -1,10 +1,24 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import { Errors, Parser, z } from "incur";
+import type { Page } from "playwright";
 import type { ManagedTabs, TabState } from "../browser/tabs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { isTabId } from "../session/name.ts";
+
+export type TabRegistry = Pick<
+	ManagedTabs,
+	| "activate"
+	| "clearMemory"
+	| "close"
+	| "find"
+	| "indexOf"
+	| "list"
+	| "newTab"
+	| "rename"
+	| "resolve"
+>;
 
 export const tabSubcommands = [
 	"list",
@@ -38,7 +52,8 @@ function invalidArguments(message: string): CommandError {
 }
 
 export async function handleTab(
-	tabs: ManagedTabs,
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
 	request: Request,
 	signal?: AbortSignal,
 	deadline?: number,
@@ -65,9 +80,10 @@ export async function handleTab(
 	if (action === "list") {
 		if (value !== undefined)
 			throw invalidArguments("Use tab list without a positional argument.");
-		return handleList(tabs, request.json ?? false);
+		return handleList(tabs, pageFor, request.json ?? false);
 	}
-	if (action === "new") return handleNew(tabs, value, name, signal, deadline);
+	if (action === "new")
+		return handleNew(tabs, pageFor, value, name, signal, deadline);
 	if (action === "rename") {
 		if (value === undefined)
 			throw invalidArguments("Use tab rename NAME to name a tab.");
@@ -86,9 +102,10 @@ export async function handleTab(
 	const selected = resolveTabTarget(tabs, request, value);
 	if (action === "switch") {
 		const index = tabs.activate(selected) + 1;
+		const page = pageFor(selected);
 		return {
 			ok: true,
-			data: `Switched to tab ${index}: "${await tabTitle(selected)}" (${selected.page.url()})`,
+			data: `Switched to tab ${index}: "${await tabTitle(selected, page)}" (${page.url()})`,
 		};
 	}
 
@@ -99,12 +116,12 @@ export async function handleTab(
 	if (!activeTab || signal?.aborted) return { ok: true, data };
 	return {
 		ok: true,
-		data: `${data} Active tab is now ${tabs.indexOf(activeTab) + 1}: "${await tabTitle(activeTab)}"`,
+		data: `${data} Active tab is now ${tabs.indexOf(activeTab) + 1}: "${await tabTitle(activeTab, pageFor(activeTab))}"`,
 	};
 }
 
 function resolveTabTarget(
-	tabs: ManagedTabs,
+	tabs: TabRegistry,
 	request: Pick<Request, "tab" | "snapshotId">,
 	argument: string | undefined,
 ): TabState {
@@ -134,17 +151,24 @@ function resolveTabTarget(
 	return resolved.tab;
 }
 
-async function handleList(tabs: ManagedTabs, json: boolean): Promise<Response> {
+async function handleList(
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
+	json: boolean,
+): Promise<Response> {
 	const activeTab = tabs.find();
 	const outcomes = await Promise.allSettled(
-		tabs.list().map(async (tab, index) => ({
-			index: index + 1,
-			tabId: tab.identity.id,
-			name: tab.name,
-			active: tab === activeTab,
-			title: await tabTitle(tab),
-			url: tab.page.url(),
-		})),
+		tabs.list().map(async (tab, index) => {
+			const page = pageFor(tab);
+			return {
+				index: index + 1,
+				tabId: tab.identity.id,
+				name: tab.name,
+				active: tab === activeTab,
+				title: await tabTitle(tab, page),
+				url: page.url(),
+			};
+		}),
 	);
 	const entries = outcomes.map((outcome) => {
 		if (outcome.status === "rejected") throw outcome.reason;
@@ -163,12 +187,13 @@ async function handleList(tabs: ManagedTabs, json: boolean): Promise<Response> {
 	};
 }
 
-function tabTitle(tab: TabState): string | Promise<string> {
-	return tab.dialogs.pending ? "(dialog open)" : tab.page.title();
+function tabTitle(tab: TabState, page: Page): string | Promise<string> {
+	return tab.dialogs.pending ? "(dialog open)" : page.title();
 }
 
 async function handleNew(
-	tabs: ManagedTabs,
+	tabs: TabRegistry,
+	pageFor: (tab: TabState) => Page,
 	url?: string,
 	name?: string,
 	signal?: AbortSignal,
@@ -179,7 +204,7 @@ async function handleNew(
 	const index = tabs.activate(tab) + 1;
 	const label = `${index} (${tab.name ?? tab.identity.id})`;
 	if (!url) return { ok: true, data: `Opened tab ${label} (blank)` };
-	await tab.page.goto(url, {
+	await pageFor(tab).goto(url, {
 		waitUntil: "domcontentloaded",
 		timeout:
 			deadline === undefined

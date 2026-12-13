@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommandError } from "@boathook/plugin-sdk";
 import type {
+	Browser,
 	BrowserContext,
 	Dialog,
 	Page,
@@ -30,25 +31,14 @@ class Operation {
 	track<T>(invoke: () => T): T {
 		const receipt = Promise.withResolvers<void>();
 		this.pending.add(receipt.promise);
-		const settled = () => {
+		return onSettlement(invoke, () => {
 			this.pending.delete(receipt.promise);
 			receipt.resolve();
-		};
-		try {
-			const result = invoke();
-			if (isPromise(result))
-				void Promise.resolve(result).then(settled, settled);
-			else settled();
-			return result;
-		} catch (error) {
-			settled();
-			throw error;
-		}
+		});
 	}
 
 	ownDialog(pending: PendingDialog): void {
 		this.dialogs.add(pending);
-		this.track(() => pending.settled);
 		const settled = () => this.dialogs.delete(pending);
 		void pending.settled.then(settled, settled);
 		if (this.cancelled) pending.answer({ action: "dismiss" });
@@ -61,6 +51,42 @@ class Operation {
 
 	async drain(): Promise<void> {
 		while (this.pending.size) await Promise.all(this.pending);
+	}
+}
+
+class PageUse {
+	private pending = 0;
+
+	constructor(
+		readonly operation: Operation,
+		private readonly release: () => void,
+	) {}
+
+	track<T>(invoke: () => T): T {
+		this.pending++;
+		return this.operation.track(() =>
+			onSettlement(invoke, () => {
+				this.pending--;
+				if (this.pending === 0) this.release();
+			}),
+		);
+	}
+
+	ownDialog(dialog: PendingDialog): void {
+		this.track(() => dialog.settled);
+		this.operation.ownDialog(dialog);
+	}
+}
+
+function onSettlement<T>(invoke: () => T, settled: () => void): T {
+	try {
+		const result = invoke();
+		if (isPromise(result)) void Promise.resolve(result).then(settled, settled);
+		else settled();
+		return result;
+	} catch (error) {
+		settled();
+		throw error;
 	}
 }
 
@@ -112,6 +138,7 @@ const cleanupMethods = new Set([
 ]);
 const modalSafeMethods = new Set([
 	...cleanupMethods,
+	"close",
 	"url",
 	"type",
 	"message",
@@ -142,24 +169,23 @@ const observationMethods = new Set([
 
 type PageLifecycle = {
 	adoptPage?: (page: Page) => void | Promise<void>;
+	newScratchPage?: () => Promise<Page>;
 	closePage?: (page: Page, options?: { reason?: string }) => Promise<void>;
 };
 
-function requiresDialogAnswer(): CommandError {
-	return new CommandError(
-		"DIALOG_PENDING",
-		"This tab is waiting for a dialog answer. Use dialog accept or dialog dismiss.",
-	);
-}
+type BrowserExecution = {
+	operation: Operation;
+	observationOnly?: boolean;
+	persistentPage?: Page;
+};
 
 export class BrowserOperations {
-	private readonly current = new AsyncLocalStorage<{
-		operation: Operation;
-		observationOnly?: boolean;
-	}>();
+	private readonly current = new AsyncLocalStorage<BrowserExecution>();
 	private readonly active = new Map<Resource, Operation>();
+	private readonly pageUses = new Map<Page, PageUse>();
 	private readonly dialogs = new Map<Page, PageDialogs>();
 	private readonly adopted = new WeakMap<Page, Promise<void>>();
+	private scratch?: Page;
 	private readonly views = new PlaywrightViews(
 		(value, fallback) => this.resourceFor(value, fallback),
 		(method, resource, args) => this.call(method, resource, args),
@@ -172,14 +198,10 @@ export class BrowserOperations {
 
 	attach(page: Page, dialogs: PageDialogs): void {
 		this.dialogs.set(page, dialogs);
-		dialogs.attach(() => this.owner(page));
+		dialogs.attach(() => this.pageUses.get(page));
 		page.once("close", () => this.dialogs.delete(page));
-		const owner = this.owner(page);
+		const owner = this.pageUses.get(page);
 		if (owner) dialogs.pending?.claim(owner);
-	}
-
-	private owner(page: Page): Operation | undefined {
-		return this.active.get(page) ?? this.active.get(this.context);
 	}
 
 	async run<T>(
@@ -188,8 +210,11 @@ export class BrowserOperations {
 		invoke: (signal: AbortSignal) => T,
 	): Promise<Awaited<T>> {
 		signal?.throwIfAborted();
-		const page = resource === this.context ? undefined : (resource as Page);
-		if (page ? this.owner(page) : this.active.size) {
+		const conflicts =
+			resource === this.context
+				? this.active.size > 0
+				: this.active.has(resource) || this.active.has(this.context);
+		if (conflicts) {
 			throw new Error("Overlapping browser operations for the same resource");
 		}
 		const cancellation = new AbortController();
@@ -200,16 +225,7 @@ export class BrowserOperations {
 		};
 		signal?.addEventListener("abort", cancel, { once: true });
 		this.active.set(resource, operation);
-		if (page) this.dialogs.get(page)?.pending?.claim(operation);
-		else
-			for (const dialogs of this.dialogs.values())
-				dialogs.pending?.claim(operation);
 		try {
-			if (page && this.dialogs.get(page)?.blocking)
-				return await this.execute(operation, async () => {
-					await this.waitForDialogs(page, cancellation.signal);
-					return invoke(cancellation.signal);
-				});
 			return await this.execute(operation, () => invoke(cancellation.signal));
 		} finally {
 			signal?.removeEventListener("abort", cancel);
@@ -222,9 +238,12 @@ export class BrowserOperations {
 		invoke: () => T,
 		affected: Resource = resource,
 	): Promise<Awaited<T>> {
-		const owner = this.active.get(affected) ?? this.active.get(this.context);
 		const run = () =>
 			this.execute(new Operation(resource, undefined, true), invoke);
+		const owner =
+			affected === this.context
+				? this.current.getStore()?.operation
+				: this.pageUses.get(affected as Page);
 		return owner ? owner.track(run) : run();
 	}
 
@@ -251,6 +270,58 @@ export class BrowserOperations {
 
 	expose<T extends Resource>(resource: T): T {
 		return this.views.wrap(resource, resource) as T;
+	}
+
+	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
+		const execution = this.authorize(page, "on");
+		return execution.operation.track(() =>
+			Promise.resolve(
+				this.current.run({ ...execution, persistentPage: page }, run),
+			),
+		);
+	}
+
+	async withScratchPage<T>(
+		run: (page: Page) => Promise<T>,
+		{ reuse = false }: { reuse?: boolean } = {},
+	): Promise<T> {
+		const { operation } = this.authorize(this.context, "newPage");
+		const { newScratchPage, closePage } = this.pages;
+		if (!newScratchPage || !closePage)
+			throw new Error("Scratch pages require managed browser pages.");
+		return operation.track(async () => {
+			const page =
+				reuse && this.scratch && !this.scratch.isClosed()
+					? this.scratch
+					: await newScratchPage();
+			if (reuse) this.scratch = page;
+			try {
+				operation.signal?.throwIfAborted();
+				return await run(this.expose(page));
+			} finally {
+				if (!reuse) await closePage(page);
+			}
+		});
+	}
+
+	async withTemporaryContext<T>(
+		options: Parameters<Browser["newContext"]>[0],
+		run: (context: BrowserContext) => Promise<T>,
+	): Promise<T> {
+		const { operation } = this.authorize(this.context, "newContext");
+		const chrome = this.context.browser();
+		if (!chrome) throw new Error("The session browser is unavailable.");
+		return operation.track(async () => {
+			const context = await chrome.newContext(options);
+			try {
+				const browser = new BrowserOperations(context);
+				return await browser.run(context, operation.signal, () =>
+					run(browser.expose(context)),
+				);
+			} finally {
+				await context.close();
+			}
+		});
 	}
 
 	private pageFor(value: object): Page | undefined {
@@ -284,7 +355,7 @@ export class BrowserOperations {
 		return this.pageFor(value) ?? fallback;
 	}
 
-	private authorize(resource: Resource, method: string): Operation {
+	private authorize(resource: Resource, method: string): BrowserExecution {
 		const execution = this.current.getStore();
 		if (
 			!execution ||
@@ -311,7 +382,7 @@ export class BrowserOperations {
 			);
 		if (!execution.observationOnly && !cleanupMethods.has(method))
 			operation.signal?.throwIfAborted();
-		return operation;
+		return execution;
 	}
 
 	private ready(page: Page): Promise<void> | undefined {
@@ -324,17 +395,19 @@ export class BrowserOperations {
 		return ready;
 	}
 
-	private async waitForDialogs(
-		page: Page,
-		signal?: AbortSignal,
-	): Promise<void> {
-		for (
-			let blocking = this.dialogs.get(page)?.blocking;
-			blocking;
-			blocking = this.dialogs.get(page)?.blocking
-		)
-			await blocking;
-		signal?.throwIfAborted();
+	private usePage<T>(page: Page, operation: Operation, invoke: () => T): T {
+		let use = this.pageUses.get(page);
+		if (use && use.operation !== operation)
+			throw new Error("Overlapping work on the same browser page");
+		if (!use) {
+			use = new PageUse(operation, () => this.pageUses.delete(page));
+			this.pageUses.set(page, use);
+		}
+		const owned = use;
+		return owned.track(() => {
+			this.dialogs.get(page)?.pending?.claim(owned);
+			return invoke();
+		});
 	}
 
 	private call(
@@ -343,6 +416,7 @@ export class BrowserOperations {
 		args: unknown[],
 	): unknown {
 		const { target, name, invoke } = method;
+		const asynchronous = invoke.constructor.name === "AsyncFunction";
 		try {
 			if (
 				"contexts" in target &&
@@ -362,28 +436,13 @@ export class BrowserOperations {
 					: undefined;
 			if (attachment && typeof attachment === "object")
 				resource = this.views.resource(attachment, resource);
-			const operation = this.authorize(resource, name);
+			const execution = this.authorize(resource, name);
+			const { operation } = execution;
 			const input = this.views.arguments(args, (argument) =>
 				this.authorize(argument, name),
 			);
-			return operation.track(() => {
-				const dispatch = () => this.invoke(operation, method, resource, input);
-				const page = resource === this.context ? undefined : (resource as Page);
-				let result: unknown;
-				if (
-					page &&
-					!operation.lifecycle &&
-					!modalSafeMethods.has(name) &&
-					invoke.constructor.name === "AsyncFunction"
-				) {
-					result = (async () => {
-						await this.ready(page);
-						await this.waitForDialogs(page, operation.signal);
-						return dispatch();
-					})();
-				} else {
-					result = dispatch();
-				}
+			const dispatch = () => {
+				const result = this.invoke(execution, method, resource, input);
 				if (!isPromise(result)) return this.views.wrap(result, resource);
 				return Promise.resolve(result).then(async (value) => {
 					if (!operation.lifecycle && value && typeof value === "object") {
@@ -392,9 +451,25 @@ export class BrowserOperations {
 					}
 					return this.views.wrap(value, resource);
 				});
+			};
+			if (
+				resource === this.context ||
+				operation.lifecycle ||
+				modalSafeMethods.has(name) ||
+				!asynchronous
+			)
+				return operation.track(dispatch);
+			const page = resource as Page;
+			return this.usePage(page, operation, async () => {
+				await this.ready(page);
+				const dialogs = this.dialogs.get(page);
+				for (let wait = dialogs?.blocking; wait; wait = dialogs?.blocking)
+					await wait;
+				operation.signal?.throwIfAborted();
+				return dispatch();
 			});
 		} catch (error) {
-			if (invoke.constructor.name !== "AsyncFunction") throw error;
+			if (!asynchronous) throw error;
 			const rejected = Promise.reject(error);
 			void rejected.catch(() => {});
 			return rejected;
@@ -402,12 +477,15 @@ export class BrowserOperations {
 	}
 
 	private invoke(
-		operation: Operation,
+		execution: BrowserExecution,
 		method: BrowserMethod,
 		resource: Resource,
 		args: unknown[],
 	): unknown {
 		const { target, name, invoke, listeners } = method;
+		const { operation } = execution;
+		const persistent =
+			operation.lifecycle || execution.persistentPage === resource;
 		if (target === this.context && name === "close")
 			throw new CommandError(
 				"BROWSER_OPERATION_SCOPE",
@@ -419,13 +497,9 @@ export class BrowserOperations {
 				"Only the browser can emit its events.",
 			);
 		if (name === "removeAllListeners")
-			return listeners.clear(target, args[0], args[1], operation.lifecycle);
+			return listeners.clear(target, args[0], args[1], persistent);
 		if (name === "off" || name === "removeListener") {
-			const wrapped = listeners.off(
-				args[0],
-				args[1] as Callback,
-				operation.lifecycle,
-			);
+			const wrapped = listeners.off(args[0], args[1] as Callback, persistent);
 			return wrapped
 				? Reflect.apply(invoke, target, [args[0], wrapped])
 				: target;
@@ -444,12 +518,6 @@ export class BrowserOperations {
 				return dialogs.capture(target).answer(answer) ?? Promise.resolve();
 			}
 			if (
-				dialogs?.blocking &&
-				!operation.lifecycle &&
-				!modalSafeMethods.has(name)
-			)
-				throw requiresDialogAnswer();
-			if (
 				target === resource &&
 				name === "close" &&
 				!operation.lifecycle &&
@@ -464,16 +532,18 @@ export class BrowserOperations {
 				return this.pages.closePage(resource as Page, options);
 			}
 		}
-		this.bindCallbacks(operation, method, resource, args);
+		this.bindCallbacks(execution, method, resource, args, persistent);
 		return Reflect.apply(invoke, target, args);
 	}
 
 	private bindCallbacks(
-		operation: Operation,
+		execution: BrowserExecution,
 		{ target, name: method, listeners, handlers }: BrowserMethod,
 		resource: Resource,
 		args: unknown[],
+		persistent: boolean,
 	): void {
+		const { operation } = execution;
 		const bind =
 			(
 				callback: Callback,
@@ -503,14 +573,16 @@ export class BrowserOperations {
 				if (role === "predicate") {
 					// An already dispatched wait may still need to inspect its event.
 					const observationOnly =
-						!operation.accepting || operation.signal?.aborted;
+						execution.observationOnly ||
+						!operation.accepting ||
+						operation.signal?.aborted;
 					return operation.track(() =>
-						this.current.run({ operation, observationOnly }, call),
+						this.current.run({ ...execution, observationOnly }, call),
 					);
 				}
 				if (operation.accepting)
-					return operation.track(() => this.current.run({ operation }, call));
-				if (operation.lifecycle) {
+					return operation.track(() => this.current.run(execution, call));
+				if (persistent) {
 					const page =
 						resource !== this.context
 							? (resource as Page)
@@ -536,7 +608,7 @@ export class BrowserOperations {
 				args[1] = listeners.add(args[0], callback, bind(callback, "listener"), {
 					once,
 					prepend,
-					lifecycle: operation.lifecycle,
+					lifecycle: persistent,
 				});
 			} else if (handlerMethods.has(method)) {
 				const wrapped = bind(callback, "handler");

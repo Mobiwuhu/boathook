@@ -22,7 +22,7 @@ import {
 } from "../config/session.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { isFlowReporter } from "../flows/reporters.ts";
-import { type Request, runtimeConfigCommand } from "../ipc/protocol.ts";
+import type { Request } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
@@ -175,6 +175,14 @@ export async function createSessionPlugins(
 		return preparedContext;
 	}
 
+	function requireHealthyConfiguration(): void {
+		if (rollbackFailed)
+			throw new CommandError(
+				"RESTART_REQUIRED",
+				`插件 ${rollbackFailed} 的配置恢复未完成，请重启会话。`,
+			);
+	}
+
 	function pageFacade(rawPage: Page): PluginPage {
 		let page = pageFacades.get(rawPage);
 		if (!page) {
@@ -207,6 +215,7 @@ export async function createSessionPlugins(
 						tab,
 						error: errorMessage(error),
 					});
+					throw new Error(`插件 ${plugin} 的资源释放失败。`, { cause: error });
 				}
 			});
 		};
@@ -271,7 +280,9 @@ export async function createSessionPlugins(
 				}
 			} catch (error) {
 				const closed = rawPage.isClosed();
-				await browser().lifecycle(rawPage, () => resources.disposeAsync());
+				await browser()
+					.lifecycle(rawPage, () => resources.disposeAsync())
+					.catch(() => {});
 				if (closed && (!isCommandError(error) || error.code !== "TAB_GONE"))
 					throw new CommandError("TAB_GONE", errorMessage(error));
 				throw error;
@@ -282,17 +293,10 @@ export async function createSessionPlugins(
 			disposing ??= pageOperation(async () => {
 				await ready.catch(() => {});
 				await browser().lifecycle(rawPage, () => resources.disposeAsync());
-			}).finally(() => {
-				rawPage.off("close", onClose);
-				pages.delete(rawPage);
-			});
+			}).finally(() => pages.delete(rawPage));
 			return disposing;
 		}
-		function onClose(): void {
-			void dispose();
-		}
 		pages.set(rawPage, { ready, dispose });
-		rawPage.once("close", onClose);
 		return ready;
 	}
 
@@ -302,11 +306,7 @@ export async function createSessionPlugins(
 		execution: PluginExecution,
 	): Promise<Response> {
 		const { plugin, instance, options: previous } = loaded;
-		if (rollbackFailed)
-			throw new CommandError(
-				"RESTART_REQUIRED",
-				"上一次配置回滚未完成，请重启会话。",
-			);
+		requireHealthyConfiguration();
 		assertCanCommit(execution);
 		const spec = applied.plugins.find(({ id }) => id === plugin.name);
 		const result = edit(structuredClone(spec?.options));
@@ -437,23 +437,20 @@ export async function createSessionPlugins(
 			customReporters.register(reporter);
 		}
 	}
-	commands.set(runtimeConfigCommand, {
-		scope: "session",
-		async run({
-			request: {
-				args: [id],
-			},
-		}) {
+	return {
+		command: (name: string) => commands.get(name),
+		configuration: () => structuredClone(applied),
+		inspectConfiguration(id?: string): Response {
 			try {
 				return jsonResponse(inspectConfig(applied, id, rollbackFailed));
 			} catch (error) {
 				return pluginError(error);
 			}
 		},
-	});
-	return {
-		command: (name: string) => commands.get(name),
-		configuration: () => structuredClone(applied),
+		get restartRequired() {
+			return rollbackFailed !== undefined;
+		},
+		requireHealthyConfiguration,
 		manifests: Object.freeze(info),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
 		customReporters,
@@ -492,11 +489,14 @@ export async function createSessionPlugins(
 		async cleanup() {
 			closing = true;
 			await updating;
-			for (const { dispose } of [...pages.values()].reverse()) await dispose();
-			if (preparedContext)
-				await browser().lifecycle(preparedContext, () =>
-					contextResources.disposeAsync(),
+			const resources = new AsyncDisposableStack();
+			const context = preparedContext;
+			if (context)
+				resources.defer(() =>
+					browser().lifecycle(context, () => contextResources.disposeAsync()),
 				);
+			for (const { dispose } of pages.values()) resources.defer(dispose);
+			await resources.disposeAsync();
 		},
 	};
 }

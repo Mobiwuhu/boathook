@@ -22,7 +22,6 @@ type InterceptRule = {
 };
 
 export type TabState = {
-	readonly page: Page;
 	readonly dialogs: PageDialogs;
 	readonly identity: {
 		readonly id: string;
@@ -37,7 +36,7 @@ export type TabState = {
 };
 
 type TabEvents = {
-	attach: (tab: TabState) => void;
+	attach: (tab: TabState, page: Page) => void;
 	onPage?: (page: Page, dialogs: PageDialogs) => void;
 	prepare?: (page: Page, tabId?: string) => Promise<void>;
 	beforeClose?: (page: Page) => Promise<void>;
@@ -64,6 +63,7 @@ export class ManagedTabs {
 	private readonly tabs: TabState[] = [];
 	private activeTabId?: string;
 	private readonly pages = new Map<Page, RegisteredPage>();
+	private readonly tabPages = new WeakMap<TabState, Page>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
 	private closing = false;
 
@@ -83,7 +83,13 @@ export class ManagedTabs {
 				: this.tabs.find(
 						({ identity }) => identity.id === (target ?? this.activeTabId),
 					);
-		return tab && this.isOpen(tab.page) ? tab : undefined;
+		return tab && this.isOpen(this.page(tab)) ? tab : undefined;
+	}
+
+	page(tab: TabState): Page {
+		const page = this.tabPages.get(tab);
+		if (!page) throw tabGone();
+		return page;
 	}
 
 	pin(selector?: string): string | undefined {
@@ -130,7 +136,7 @@ export class ManagedTabs {
 
 	activate(tab: TabState): number {
 		const index = this.indexOf(tab);
-		if (index < 0 || !this.isOpen(tab.page)) throw tabGone();
+		if (index < 0 || !this.isOpen(this.page(tab))) throw tabGone();
 		this.activeTabId = tab.identity.id;
 		this.events.changed();
 		return index;
@@ -147,7 +153,7 @@ export class ManagedTabs {
 	}
 
 	rename(tab: TabState, name: string): void {
-		if (this.indexOf(tab) < 0 || !this.isOpen(tab.page)) throw tabGone();
+		if (this.indexOf(tab) < 0 || !this.isOpen(this.page(tab))) throw tabGone();
 		this.checkName(name, tab);
 		tab.name = name;
 		this.events.changed();
@@ -216,7 +222,6 @@ export class ManagedTabs {
 		if (page.isClosed()) throw tabGone();
 		const dialogs = new PageDialogs(page);
 		const tab: TabState | undefined = saved && {
-			page,
 			dialogs,
 			identity: { id: saved.id, refs: createRefState() },
 			name: saved.name,
@@ -232,10 +237,11 @@ export class ManagedTabs {
 		page.once("close", () => this.release(entry));
 		this.events.onPage?.(page, dialogs);
 		if (tab) {
+			this.tabPages.set(tab, page);
 			this.tabs.push(tab);
 			this.activeTabId ??= tab.identity.id;
-			this.events.attach(tab);
-			this.watchNavigation(tab);
+			this.events.attach(tab, page);
+			this.watchNavigation(tab, page);
 			this.events.changed();
 		}
 		return entry;
@@ -253,7 +259,7 @@ export class ManagedTabs {
 	}
 
 	close(tab: TabState): Promise<void> {
-		return this.closePage(tab.page);
+		return this.closePage(this.page(tab));
 	}
 
 	async closePage(page: Page, options?: CloseOptions): Promise<void> {
@@ -281,9 +287,12 @@ export class ManagedTabs {
 			.then(async () => {
 				const { page } = entry;
 				await entry.ready.catch(() => {});
-				if (!page.isClosed()) await this.events.beforeClose?.(page);
-				if (!page.isClosed()) await page.close(options);
-				await this.release(entry);
+				try {
+					if (!page.isClosed()) await this.events.beforeClose?.(page);
+				} finally {
+					if (!page.isClosed()) await page.close(options);
+					await this.release(entry);
+				}
 			})
 			.finally(() => {
 				entry.closing = undefined;
@@ -336,8 +345,7 @@ export class ManagedTabs {
 		}
 	}
 
-	private watchNavigation(tab: TabState): void {
-		const { page } = tab;
+	private watchNavigation(tab: TabState, page: Page): void {
 		page.on("framenavigated", (frame) => {
 			if (frame !== page.mainFrame()) return;
 			markStale(tab.identity.refs);
@@ -355,7 +363,7 @@ export class ManagedTabs {
 			tabs: this.tabs.map((tab) => ({
 				id: tab.identity.id,
 				name: tab.name,
-				url: this.pendingRestoreUrls.get(tab) ?? tab.page.url(),
+				url: this.pendingRestoreUrls.get(tab) ?? this.page(tab).url(),
 			})),
 		};
 	}
@@ -384,9 +392,10 @@ export class ManagedTabs {
 		const activeTab = this.find(plan.activeTabId);
 		if (activeTab) this.activate(activeTab);
 		for (const { url, tab } of targets) {
-			if (url === "about:blank" && tab.page.url() === url) continue;
+			const page = this.page(tab);
+			if (url === "about:blank" && page.url() === url) continue;
 			try {
-				await tab.page.goto(url, {
+				await page.goto(url, {
 					waitUntil: "domcontentloaded",
 					timeout: 30_000,
 				});
@@ -396,6 +405,6 @@ export class ManagedTabs {
 				this.events.error(error);
 			}
 		}
-		await activeTab?.page.bringToFront();
+		if (activeTab) await this.page(activeTab).bringToFront();
 	}
 }

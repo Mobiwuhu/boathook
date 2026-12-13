@@ -89,6 +89,8 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			state: string;
 			pendingTemplateDraft?: string;
 			activeCommand?: { command: string; elapsedMs: number };
+			restartRequired?: boolean;
+			checkpoint?: "saved" | "retained";
 		},
 	>(command: string, name: string | undefined, action: () => Promise<T>) {
 		try {
@@ -98,6 +100,9 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 				const { command, elapsedMs } = data.activeCommand;
 				text += `\n正在执行 ${command}，已运行 ${elapsedMs} 毫秒。`;
 			}
+			if (data.restartRequired) text += "\n该会话的配置需要重启后恢复。";
+			if (data.checkpoint === "retained")
+				text += "\n重开时会恢复最后一次成功保存的标签页状态。";
 			if (data.pendingTemplateDraft)
 				text += `\n已使用模板 ${data.pendingTemplateDraft} 的已保存版本。继续待保存的登录草稿请执行 boathook template login ${data.pendingTemplateDraft}。`;
 			writeResult(command, data, {

@@ -12,12 +12,13 @@ views {
   view index of boathook.daemon {
     title 'boathook · 选页、准入与执行'
     description '
-      每个命名会话由一个 Bun daemon 管理。同页顺序执行，异页可并行，Flow 持有会话执行权。
+      状态查询直接读取已发布状态。同页操作顺序执行，异页可并行。Flow 持有会话执行权，浏览器执行层按实际 Page 交付等待和应答。
     '
 
     include
       boathook.daemon.socket,
       boathook.daemon.execution,
+      boathook.daemon.observations,
       boathook.daemon.scheduler,
       boathook.daemon.tabs,
       boathook.daemon.operations,

@@ -1,10 +1,10 @@
 import { CommandError } from "@boathook/plugin-sdk";
-import type { BrowserContext, Page } from "playwright";
+import type { Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { withRefState } from "../browser/refs.ts";
 import { ManagedTabs, type TabState } from "../browser/tabs.ts";
-import { builtinCommand } from "../commands/catalog.ts";
+import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
 	PageInvocation,
 	SessionInvocation,
@@ -17,11 +17,15 @@ import {
 import { handleLogin } from "../commands/login.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
-import { createTraceState } from "../commands/trace.ts";
+import { createTraceRecorder } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import type { FlowCommand } from "../config/schema.ts";
 import type { FlowRuntime } from "../flows/runner.ts";
-import { pluginInfoCommand, type Request } from "../ipc/protocol.ts";
+import {
+	pluginInfoCommand,
+	type Request,
+	runtimeConfigCommand,
+} from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
@@ -42,11 +46,10 @@ type CommandPlan =
 	  })
 	| { response: Response | Promise<Response> };
 
-function attachPageDiagnostics({
-	page,
-	consoleBuffer,
-	networkBuffer,
-}: TabState): void {
+function attachPageDiagnostics(
+	{ consoleBuffer, networkBuffer }: TabState,
+	page: Page,
+): void {
 	// Patchright omits Runtime.enable on its own session.
 	attachCDPConsoleCapture(page, consoleBuffer).catch(() => {
 		page.on("console", (msg) => {
@@ -116,10 +119,14 @@ export function createSessionCommands(
 	options: ServerOptions | undefined,
 	onTabsChanged: () => void,
 ) {
-	const { sessionName, context, config, proxyConfig } = deps;
+	const { context, config, proxyConfig } = deps;
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
-	const traces = createTraceState();
+	const trace = createTraceRecorder({
+		retention:
+			config?.artifacts?.retention?.traces ??
+			config?.artifacts?.retention?.default,
+	});
 	const videos = createVideoState({
 		retention:
 			config?.artifacts?.retention?.videos ??
@@ -127,6 +134,7 @@ export function createSessionCommands(
 	});
 	const browser = new BrowserOperations(context, {
 		adoptPage: (page): Promise<void> => tabs.adopt(page),
+		newScratchPage: (): Promise<Page> => tabs.newScratchPage(),
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
@@ -135,11 +143,7 @@ export function createSessionCommands(
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
 		prepare: plugins?.preparePage,
 		async beforeClose(page) {
-			await browser
-				.lifecycle(page, () => videos.finish(browser.expose(page)))
-				.catch((error: unknown) =>
-					logger.warn("Failed to save tab recording", { error: String(error) }),
-				);
+			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
 		},
 		afterClose(page) {
 			return browser.lifecycle(page, async () => {
@@ -154,32 +158,12 @@ export function createSessionCommands(
 		error: (error) =>
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
-	let scratch: Page | undefined;
-
 	const services = {
-		sessionName,
 		config,
-		managedTabs: tabs,
 		customReporters: plugins?.customReporters,
 		videoState: videos,
-		traceState: traces,
+		trace,
 		record: createRecordHandler(),
-		async getScratchPage() {
-			if (!scratch || scratch.isClosed()) scratch = await tabs.newScratchPage();
-			return browser.expose(scratch);
-		},
-		async withTemporaryContext<T>(
-			run: (context: BrowserContext) => Promise<T>,
-		) {
-			const chrome = context.browser();
-			if (!chrome) throw new Error("The session browser is unavailable.");
-			const temporary = await chrome.newContext({ proxy: proxyConfig });
-			try {
-				return await run(temporary);
-			} finally {
-				await temporary.close();
-			}
-		},
 	};
 
 	function resolveTab(selector: Pick<Request, "tab" | "snapshotId">): TabState {
@@ -210,16 +194,17 @@ export function createSessionCommands(
 		run: (page: PageInvocation) => T | Promise<T>,
 	): Promise<T> {
 		checkBudget(execution);
-		await tabs.ready(tab.page);
+		const page = tabs.page(tab);
+		await tabs.ready(page);
 		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
 		try {
 			return await withRefState(tab.identity.refs, () =>
 				run({
-					page: browser.expose(tab.page),
+					page: browser.expose(page),
 					activeTabState: tab,
 					identity: tab.identity,
-					withPageLifetime: (run) => browser.lifecycle(tab.page, run),
+					withPageLifetime: (run) => browser.withPageLifetime(page, run),
 					request,
 					config,
 					...execution,
@@ -246,24 +231,33 @@ export function createSessionCommands(
 			request,
 			withPage: (run) =>
 				useSelected((tab) =>
-					browser.run(tab.page, execution.signal, (signal) =>
+					browser.run(tabs.page(tab), execution.signal, (signal) =>
 						usePage(tab, request, { ...execution, signal }, keepsSnapshot, run),
 					),
 				),
 			withContext: (run) => {
 				checkBudget(execution);
 				return browser.run(context, execution.signal, (signal) =>
-					run(browser.expose(context), (read) =>
-						useSelected((tab) =>
-							usePage(
-								tab,
-								request,
-								{ ...execution, signal },
-								keepsSnapshot,
-								read,
+					run({
+						sessionContext: browser.expose(context),
+						signal,
+						tabs,
+						tabPage: (tab) => browser.expose(tabs.page(tab)),
+						withScratchPage: (use, scratch) =>
+							browser.withScratchPage(use, scratch),
+						withTemporaryContext: (use) =>
+							browser.withTemporaryContext({ proxy: proxyConfig }, use),
+						withPage: (read) =>
+							useSelected((tab) =>
+								usePage(
+									tab,
+									request,
+									{ ...execution, signal },
+									keepsSnapshot,
+									read,
+								),
 							),
-						),
-					),
+					}),
 				);
 			},
 			flowRuntime: flowRuntime(request, execution),
@@ -272,15 +266,23 @@ export function createSessionCommands(
 		};
 	}
 
-	function plan(request: Request): CommandPlan {
-		const definition = builtinCommand(request.cmd);
+	function prepare(request: Request): CommandPlan {
+		const selected = selectBuiltinCommand(request.cmd, request.args);
+		if (selected?.failure) return { response: selected.failure };
+		const definition = selected?.definition;
+		if (selected) request = { ...request, args: selected.args };
 		if (request.cmd === pluginInfoCommand && plugins)
 			return { response: jsonResponse(plugins.manifests) };
+		if (request.cmd === runtimeConfigCommand && plugins)
+			return { response: plugins.inspectConfiguration(request.args[0]) };
 		if (definition?.scope === "query") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			return {
 				response: prepared.ok
-					? prepared.run({ readStatus: options?.readStatus })
+					? prepared.run({
+							readStatus: options?.readStatus,
+							traceStartedAt: trace.startedAt,
+						})
 					: prepared,
 			};
 		}
@@ -322,7 +324,7 @@ export function createSessionCommands(
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					browser.run(tab.page, execution.signal, (signal) =>
+					browser.run(tabs.page(tab), execution.signal, (signal) =>
 						usePage(
 							tab,
 							pinned,
@@ -331,8 +333,7 @@ export function createSessionCommands(
 							prepared.run,
 						),
 					);
-			const { exclusive } = definition;
-			return (typeof exclusive === "function" ? exclusive(pinned) : exclusive)
+			return prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
 		}
@@ -353,17 +354,32 @@ export function createSessionCommands(
 		return onTab(
 			pinned,
 			(tab) => (execution) =>
-				browser.run(tab.page, execution.signal, (signal) =>
+				browser.run(tabs.page(tab), execution.signal, (signal) =>
 					usePage(tab, pinned, { ...execution, signal }, false, () =>
 						plugin.run({
 							request: pinned,
 							...execution,
 							signal,
-							page: tab.page,
+							page: tabs.page(tab),
 						}),
 					),
 				),
 		);
+	}
+
+	function plan(request: Request): CommandPlan {
+		const prepared = prepare(request);
+		if ("response" in prepared || prepared.handoff) return prepared;
+		const admit =
+			(run: RunCommand): RunCommand =>
+			(execution) => {
+				plugins?.requireHealthyConfiguration();
+				checkBudget(execution);
+				return run(execution);
+			};
+		return "select" in prepared
+			? { select: prepared.select, bind: (id) => admit(prepared.bind(id)) }
+			: { run: admit(prepared.run) };
 	}
 
 	async function prepareStep(
@@ -406,9 +422,10 @@ export function createSessionCommands(
 		return {
 			signal: execution.signal,
 			usePage: async (read) => {
+				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
 				const tab = resolveTab(outer);
-				return browser.run(tab.page, execution.signal, (signal) =>
+				return browser.run(tabs.page(tab), execution.signal, (signal) =>
 					usePage(tab, outer, { ...execution, signal }, true, ({ page }) =>
 						read(page),
 					),
@@ -484,10 +501,6 @@ export function createSessionCommands(
 			browser.lifecycle(context, async () => {
 				try {
 					await videos.finish();
-				} catch (error) {
-					logger.warn("Failed to save session recording", {
-						error: String(error),
-					});
 				} finally {
 					await tabs.closeAll();
 				}

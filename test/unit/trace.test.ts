@@ -1,281 +1,208 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import {
 	existsSync,
-	mkdirSync,
+	mkdtempSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { selectBuiltinCommand } from "../../packages/core/src/commands/catalog.ts";
+import { traceStatus } from "../../packages/core/src/commands/queries.ts";
 import {
-	createTraceState,
-	handleTrace,
-	listTraceFiles,
-	type SpawnFn,
+	cleanTraces,
+	createTraceRecorder,
+	listTraces,
+	viewTrace,
 } from "../../packages/core/src/commands/trace.ts";
 
-// Stub BrowserContext with just enough for trace tests
-function mockContext(opts?: {
-	startFail?: boolean;
-	stopFail?: boolean;
-	stopNoFile?: boolean;
-}) {
-	return {
-		tracing: {
-			start: opts?.startFail
-				? mock(() => Promise.reject(new Error("start failed")))
-				: mock(() => Promise.resolve()),
-			stop: opts?.stopFail
-				? mock(() => Promise.reject(new Error("stop failed")))
-				: mock(({ path }: { path: string }) => {
-						if (!opts?.stopNoFile) {
-							mkdirSync(join(path, ".."), { recursive: true });
-							writeFileSync(path, "fake-trace");
-						}
-						return Promise.resolve();
-					}),
-		},
-	} as never;
+const fixtures: string[] = [];
+function fixtureDirectory(): string {
+	const dir = mkdtempSync(join(tmpdir(), "boathook-trace-"));
+	fixtures.push(dir);
+	return dir;
+}
+afterEach(() => {
+	for (const dir of fixtures.splice(0))
+		rmSync(dir, { recursive: true, force: true });
+});
+
+function recordingStatus(recorder: ReturnType<typeof createTraceRecorder>) {
+	return traceStatus({ traceStartedAt: recorder.startedAt });
 }
 
-function noopSpawn(): SpawnFn {
-	return mock((_cmd: string, _args: string[]) => ({ pid: 12345 }));
-}
-
-describe("trace subcommand routing", () => {
-	test("returns usage when no args", async () => {
-		const result = await handleTrace(mockContext(), createTraceState(), []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage:");
-			expect(result.error).toContain("trace view");
+describe("trace command routing", () => {
+	test("reports usage for missing or unknown subcommands", () => {
+		for (const args of [[], ["foobar"]]) {
+			const result = selectBuiltinCommand("trace", args);
+			expect(result?.failure?.error).toContain("trace view");
 		}
+		expect(selectBuiltinCommand("trace", ["foobar"])?.failure?.error).toContain(
+			"Unknown trace subcommand",
+		);
 	});
 
-	test("returns error for unknown subcommand", async () => {
-		const result = await handleTrace(mockContext(), createTraceState(), [
-			"foobar",
-		]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown trace subcommand");
-			expect(result.error).toContain("view");
-			expect(result.error).toContain("list");
-		}
+	test("selects a published-state query for status", () => {
+		expect(selectBuiltinCommand("trace", ["status"])?.definition?.scope).toBe(
+			"query",
+		);
 	});
 });
 
-describe("trace list", () => {
-	test("returns message when no traces exist", async () => {
-		const result = await handleTrace(mockContext(), createTraceState(), [
-			"list",
-		]);
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			// Either "No traces found" or lists traces from user's machine
-			expect(typeof result.data).toBe("string");
-		}
-	});
-});
-
-describe("trace clean", () => {
-	test("supports dry-run cleanup for old traces", async () => {
-		const tracesDir = join(tmpdir(), `boathook-traces-clean-${Date.now()}`);
-		mkdirSync(tracesDir, { recursive: true });
-		const oldPath = join(tracesDir, "old-trace.zip");
-		const newPath = join(tracesDir, "new-trace.zip");
-		writeFileSync(oldPath, "old-trace");
-		writeFileSync(newPath, "new-trace");
-		const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
-		utimesSync(oldPath, oldTime, oldTime);
-
-		const result = await handleTrace(
-			mockContext(),
-			createTraceState(),
-			["clean", "--older-than", "1h", "--dry-run"],
-			{
-				tracesDir,
-			},
-		);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Would delete 1 trace");
-			expect(result.data).toContain("old-trace.zip");
-		}
-		expect(existsSync(oldPath)).toBe(true);
-		expect(existsSync(newPath)).toBe(true);
-
-		rmSync(tracesDir, { recursive: true, force: true });
-	});
-});
-
-describe("trace view", () => {
-	test("returns error when no path and no --latest", async () => {
-		const result = await handleTrace(mockContext(), createTraceState(), [
-			"view",
-		]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Provide a trace file path");
-		}
-	});
-
-	test("returns error when file does not exist", async () => {
-		const result = await handleTrace(mockContext(), createTraceState(), [
-			"view",
-			"/tmp/nonexistent-trace-12345.zip",
-		]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Trace file not found");
-		}
-	});
-
-	test("launches viewer for existing file", async () => {
-		const tmpFile = join(tmpdir(), `test-trace-${Date.now()}.zip`);
-		writeFileSync(tmpFile, "fake-trace-data");
-
-		const spawn = noopSpawn();
-		const result = await handleTrace(
-			mockContext(),
-			createTraceState(),
-			["view", tmpFile],
-			{ spawn },
-		);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Trace viewer opened");
-			expect(result.data).toContain("PID: 12345");
-		}
-
-		expect(spawn).toHaveBeenCalledTimes(1);
-
-		// Clean up
-		rmSync(tmpFile, { force: true });
-	});
-
-	test("passes --port to spawn args", async () => {
-		const tmpFile = join(tmpdir(), `test-trace-port-${Date.now()}.zip`);
-		writeFileSync(tmpFile, "fake-trace-data");
-
-		const spawn = noopSpawn();
-		const result = await handleTrace(
-			mockContext(),
-			createTraceState(),
-			["view", tmpFile, "--port", "9300"],
-			{ spawn },
-		);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Serving on port 9300");
-		}
-
-		// Verify spawn was called with port args
-		const spawnArgs = (spawn as ReturnType<typeof mock>).mock.calls[0];
-		const allArgs = spawnArgs?.[1] as string[];
-		expect(allArgs).toContain("--port");
-		expect(allArgs).toContain("9300");
-
-		rmSync(tmpFile, { force: true });
-	});
-
-	test("returns error when spawn fails", async () => {
-		const tmpFile = join(tmpdir(), `test-trace-fail-${Date.now()}.zip`);
-		writeFileSync(tmpFile, "fake-trace-data");
-
-		const failSpawn: SpawnFn = () => {
-			throw new Error("spawn failed");
+describe("trace recorder", () => {
+	test("publishes recording state only after the browser confirms each change", async () => {
+		const started = Promise.withResolvers<void>();
+		const stopped = Promise.withResolvers<void>();
+		const dir = fixtureDirectory();
+		const recorder = createTraceRecorder({ tracesDir: dir });
+		const tracing = {
+			start: mock(() => started.promise),
+			stop: mock(async ({ path }: { path?: string }) => {
+				await stopped.promise;
+				if (!path) throw new Error("Missing trace output path");
+				writeFileSync(path, "trace");
+			}),
 		};
-
-		const result = await handleTrace(
-			mockContext(),
-			createTraceState(),
-			["view", tmpFile],
-			{ spawn: failSpawn },
-		);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Failed to launch trace viewer");
-		}
-
-		rmSync(tmpFile, { force: true });
-	});
-});
-
-describe("trace stop output", () => {
-	test("stop message references boathook --session NAME trace view", async () => {
-		const tmpDir = join(tmpdir(), `boathook-trace-test-${Date.now()}`);
-		mkdirSync(tmpDir, { recursive: true });
-		const outPath = join(tmpDir, "trace.zip");
-
-		const state = createTraceState();
-		state.recording = true;
-		state.startedAt = Date.now() - 5000;
-
-		const result = await handleTrace(mockContext(), state, [
-			"stop",
-			"--out",
-			outPath,
-		]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("boathook --session NAME trace view");
-			expect(result.data).not.toContain("npx playwright");
-		}
-
-		rmSync(tmpDir, { recursive: true, force: true });
+		const starting = recorder.start(tracing, { screenshots: true });
+		expect(recordingStatus(recorder)).toMatchObject({
+			data: "No trace recording active.",
+		});
+		started.resolve();
+		expect(await starting).toMatchObject({ ok: true });
+		expect(tracing.start).toHaveBeenCalledWith({
+			screenshots: true,
+			snapshots: false,
+		});
+		const stopping = recorder.stop(tracing, join(dir, "result.zip"));
+		expect(recordingStatus(recorder)).toMatchObject({
+			data: expect.stringContaining("Trace recording in progress"),
+		});
+		stopped.resolve();
+		expect(await stopping).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("boathook --session NAME trace view"),
+			attachments: [
+				{
+					name: "Trace",
+					path: join(dir, "result.zip"),
+					contentType: "application/zip",
+				},
+			],
+		});
+		expect(recordingStatus(recorder)).toMatchObject({
+			data: "No trace recording active.",
+		});
 	});
 
-	test("stop applies retention cleanup after saving", async () => {
-		const tracesDir = join(tmpdir(), `boathook-trace-retention-${Date.now()}`);
-		mkdirSync(tracesDir, { recursive: true });
+	test("keeps the published state when a trace change fails", async () => {
+		const recorder = createTraceRecorder({ tracesDir: fixtureDirectory() });
+		const fail = async () => {
+			throw new Error("trace operation failed");
+		};
+		expect(await recorder.start({ start: fail }, {})).toMatchObject({
+			ok: false,
+		});
+		expect(recorder.startedAt).toBeUndefined();
+		await recorder.start({ start: async () => {} }, {});
+		expect(await recorder.stop({ stop: fail })).toMatchObject({ ok: false });
+		expect(recorder.startedAt).toBeDefined();
+	});
+
+	test("applies retention after saving a trace", async () => {
+		const tracesDir = fixtureDirectory();
 		const oldPath = join(tracesDir, "old.zip");
 		writeFileSync(oldPath, "old-trace");
 		const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
 		utimesSync(oldPath, oldTime, oldTime);
-
 		const outPath = join(tracesDir, "new.zip");
-		const state = createTraceState();
-		state.recording = true;
-		state.startedAt = Date.now() - 5000;
-
-		const result = await handleTrace(
-			mockContext(),
-			state,
-			["stop", "--out", outPath],
+		const recorder = createTraceRecorder({ tracesDir, retention: "1h" });
+		await recorder.start({ start: async () => {} }, {});
+		const result = await recorder.stop(
 			{
-				tracesDir,
-				retention: "1h",
+				stop: async ({ path }) => {
+					if (!path) throw new Error("Missing trace output path");
+					writeFileSync(path, "new-trace");
+				},
 			},
+			outPath,
 		);
-
 		expect(result.ok).toBe(true);
 		expect(existsSync(outPath)).toBe(true);
 		expect(existsSync(oldPath)).toBe(false);
-
-		rmSync(tracesDir, { recursive: true, force: true });
 	});
 });
 
-describe("listTraceFiles", () => {
-	test("returns an array", () => {
-		const files = listTraceFiles();
-		expect(Array.isArray(files)).toBe(true);
+describe("saved traces", () => {
+	test("lists ZIP files and can dry-run cleanup of old traces", () => {
+		const tracesDir = fixtureDirectory();
+		expect(listTraces(tracesDir)).toEqual({
+			ok: true,
+			data: "No traces found.",
+		});
+		const oldPath = join(tracesDir, "old-trace.zip");
+		const newPath = join(tracesDir, "new-trace.zip");
+		writeFileSync(oldPath, "old-trace");
+		writeFileSync(newPath, "new-trace");
+		writeFileSync(join(tracesDir, "note.txt"), "ignore");
+		const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		utimesSync(oldPath, oldTime, oldTime);
+		expect(listTraces(tracesDir)).toMatchObject({
+			data: expect.stringMatching(
+				/2 trace\(s\):\nnew-trace\.zip.*\nold-trace\.zip/,
+			),
+		});
+		expect(
+			cleanTraces(["--older-than", "1h", "--dry-run"], tracesDir),
+		).toMatchObject({ data: expect.stringContaining("Would delete 1 trace") });
+		expect(existsSync(oldPath)).toBe(true);
+		expect(existsSync(newPath)).toBe(true);
 	});
 
-	test("each entry has required fields", () => {
-		const files = listTraceFiles();
-		for (const f of files) {
-			expect(typeof f.name).toBe("string");
-			expect(typeof f.path).toBe("string");
-			expect(f.mtime).toBeInstanceOf(Date);
-			expect(typeof f.sizeBytes).toBe("number");
-		}
+	test("requires a trace path or a saved trace", () => {
+		const tracesDir = fixtureDirectory();
+		expect(viewTrace({})).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Provide a trace file path"),
+		});
+		expect(viewTrace({ path: join(tracesDir, "missing.zip") })).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Trace file not found"),
+		});
+		expect(viewTrace({ latest: true }, { tracesDir })).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("No trace files found"),
+		});
+	});
+
+	test("opens a saved trace in the viewer with the requested port", () => {
+		const tracesDir = fixtureDirectory();
+		const path = join(tracesDir, "recorded.zip");
+		writeFileSync(path, "trace");
+		const spawn = mock((_cmd: string, _args: string[]) => ({ pid: 12345 }));
+		expect(
+			viewTrace({ latest: true, port: "9300" }, { tracesDir, spawn }),
+		).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("(PID: 12345)"),
+		});
+		expect(spawn.mock.calls[0]?.[1].slice(-3)).toEqual([
+			"--port",
+			"9300",
+			path,
+		]);
+		expect(
+			viewTrace(
+				{ path },
+				{
+					spawn: () => {
+						throw new Error("spawn failed");
+					},
+				},
+			),
+		).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Failed to launch trace viewer"),
+		});
 	});
 });

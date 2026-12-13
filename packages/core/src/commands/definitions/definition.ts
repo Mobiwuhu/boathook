@@ -1,28 +1,24 @@
 import { Errors, Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import type { ManagedTabs, TabState } from "../../browser/tabs.ts";
+import type { TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
 import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
+import type { PublishedState } from "../queries.ts";
 import type { createRecordHandler } from "../record/handler.ts";
-import type { createTraceState } from "../trace.ts";
+import type { TabRegistry } from "../tab.ts";
+import type { createTraceRecorder } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
-export type SessionCommandServices = {
-	sessionName: string;
+type SessionCommandServices = {
 	config: CommandConfig | null;
-	managedTabs: ManagedTabs;
 	customReporters?: CustomReporterRegistry;
 	videoState: ReturnType<typeof createVideoState>;
-	traceState: ReturnType<typeof createTraceState>;
+	trace: ReturnType<typeof createTraceRecorder>;
 	record: ReturnType<typeof createRecordHandler>;
-	getScratchPage: () => Promise<Page>;
-	withTemporaryContext: <T>(
-		run: (context: BrowserContext) => Promise<T>,
-	) => Promise<T>;
 };
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;
@@ -30,7 +26,7 @@ export type SessionInvocation = SessionCommandServices & {
 	signal?: AbortSignal;
 	withPage: UsePage;
 	withContext: <T>(
-		run: (context: BrowserContext, usePage: UsePage) => T | Promise<T>,
+		run: (context: BrowserInvocation) => T | Promise<T>,
 	) => Promise<T>;
 	flowRuntime: FlowRuntime;
 	runRole: <T>(
@@ -48,9 +44,22 @@ export type PageInvocation = Pick<
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };
 type UsePage = <T>(run: (page: PageInvocation) => T | Promise<T>) => Promise<T>;
-type ContextInvocation = SessionInvocation & { sessionContext: BrowserContext };
+type BrowserInvocation = {
+	sessionContext: BrowserContext;
+	signal: AbortSignal;
+	tabs: TabRegistry;
+	tabPage: (tab: TabState) => Page;
+	withPage: UsePage;
+	withScratchPage: <T>(
+		run: (page: Page) => Promise<T>,
+		options?: { reuse?: boolean },
+	) => Promise<T>;
+	withTemporaryContext: <T>(
+		run: (context: BrowserContext) => Promise<T>,
+	) => Promise<T>;
+};
+type ContextInvocation = SessionInvocation & BrowserInvocation;
 type SessionPageInvocation = ContextInvocation & PageInvocation;
-type PublishedState = { readStatus?: () => Promise<Response> };
 type CommandMetadata = {
 	description: string;
 	usage?: string;
@@ -60,11 +69,12 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
-	exclusive?: boolean | ((request: Request) => boolean);
 };
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
-type Prepared<Context> = { ok: true; run: Run<Context> } | CommandFailure;
+type Prepared<Context> =
+	| { ok: true; exclusive?: boolean; run: Run<Context> }
+	| CommandFailure;
 type Command<Context> = CommandMetadata & {
 	prepare: (name: string, argv: string[]) => Prepared<Context>;
 };
@@ -79,9 +89,31 @@ type QueryCommand = Command<PublishedState> & {
 };
 export type BuiltinCommand = PageCommand | SessionCommand | QueryCommand;
 
+export function sessionCommandGroup(
+	metadata: Pick<CommandMetadata, "description" | "usage" | "timeoutExempt">,
+	actions: Record<string, BuiltinCommand>,
+) {
+	const subcommands = Object.keys(actions);
+	const definitions = Object.values(actions);
+	return {
+		...metadata,
+		scope: "session" as const,
+		actions,
+		subcommands,
+		args: z.object({
+			action: z.enum(subcommands),
+			...Object.assign({}, ...definitions.map((action) => action.args?.shape)),
+		}),
+		options: z.object(
+			Object.assign({}, ...definitions.map((action) => action.options?.shape)),
+		),
+	};
+}
+
 type ArgvCommand<Context> = CommandMetadata & {
 	run: Run<Context>;
 	freeform?: boolean;
+	exclusive?: boolean;
 };
 
 function invalidArguments(error: string): CommandFailure {
@@ -91,6 +123,7 @@ function invalidArguments(error: string): CommandFailure {
 function argvCommand<Context>({
 	run,
 	freeform,
+	exclusive,
 	...metadata
 }: ArgvCommand<Context>): Command<Context> {
 	return {
@@ -101,7 +134,7 @@ function argvCommand<Context>({
 				: checkUnknownFlags(argv, Object.keys(metadata.options?.shape ?? {}));
 			return unknown.length
 				? invalidArguments(unknownFlagsError(name, unknown))
-				: { ok: true, run };
+				: { ok: true, run, exclusive };
 		},
 	};
 }
@@ -125,9 +158,7 @@ export function argvContextCommand({
 	return argvSessionCommand({
 		...definition,
 		run: (invocation) =>
-			invocation.withContext((sessionContext, withPage) =>
-				run({ ...invocation, sessionContext, withPage }),
-			),
+			invocation.withContext((context) => run({ ...invocation, ...context })),
 	});
 }
 
@@ -150,13 +181,13 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
-	| "exclusive"
 	| "subcommands"
 > & {
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
 	negated?: readonly string[];
+	exclusive?: (input: Parser.parse.ReturnType<Args, Options>) => boolean;
 	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
 };
 
@@ -192,6 +223,7 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	options,
 	alias,
 	negated,
+	exclusive,
 	run,
 	...metadata
 }: ParsedCommand<Context, Args, Options>): Command<Context> {
@@ -223,7 +255,11 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 					args: parsed.args as Parser.parse.ReturnType<Args, Options>["args"],
 					options: parsed.options,
 				};
-				return { ok: true, run: (context) => run({ ...context, input }) };
+				return {
+					ok: true,
+					exclusive: exclusive?.(input),
+					run: (context) => run({ ...context, input }),
+				};
 			} catch (error) {
 				const message =
 					error instanceof Errors.BaseError
@@ -253,19 +289,17 @@ export function parsedSessionCommand<
 	return { ...parsedCommand(definition), scope: "session" };
 }
 
-export function parsedSessionPageCommand<
+export function parsedContextCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
 >({
 	run,
 	...definition
-}: ParsedCommand<SessionPageInvocation, Args, Options>): SessionCommand {
+}: ParsedCommand<ContextInvocation, Args, Options>): SessionCommand {
 	return parsedSessionCommand<Args, Options>({
 		...definition,
 		run: (invocation) =>
-			invocation.withContext((sessionContext, withPage) =>
-				withPage((page) => run({ ...invocation, ...page, sessionContext })),
-			),
+			invocation.withContext((context) => run({ ...invocation, ...context })),
 	});
 }
 
@@ -275,7 +309,7 @@ export function parsedQueryCommand(
 	return { ...parsedCommand(definition), scope: "query" };
 }
 
-export function commandUsage(name: string, command: BuiltinCommand): string {
+export function commandUsage(name: string, command: CommandMetadata): string {
 	if (command.usage) return command.usage;
 	const argumentsHelp = Object.entries(command.args?.shape ?? {}).map(
 		([key, schema]) => (schema.isOptional() ? `[${key}]` : `<${key}>`),

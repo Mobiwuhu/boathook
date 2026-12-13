@@ -77,10 +77,8 @@ const ffmpeg = {
 	executable: chromeBuild.ffmpeg.executable,
 };
 const executables = ["bin/boathook", "install.sh"];
-const installerScripts = [
-	"scripts/install-entry.sh",
-	"scripts/install-upgrade.ts",
-];
+const installerShell = "scripts/install-entry.sh";
+const installerUpgrade = "scripts/install-upgrade.js";
 type PackagedPlugin = { id: string; version: string; file: string };
 
 async function run(args: string[], cwd = repo): Promise<void> {
@@ -252,9 +250,14 @@ try {
 	await Promise.all([
 		copyFile(binary, join(directory, "bin/boathook")),
 		copyFile(join(repo, "install.sh"), join(directory, "install.sh")),
-		...installerScripts.map((path) =>
-			copyFile(join(repo, path), join(directory, path)),
-		),
+		copyFile(join(repo, installerShell), join(directory, installerShell)),
+		run([
+			process.execPath,
+			"build",
+			"scripts/install-upgrade.ts",
+			"--target=bun",
+			`--outfile=${join(directory, installerUpgrade)}`,
+		]),
 		copyFile(join(repo, "LICENSE"), join(licenses, "MIT.txt")),
 	]);
 	const license = await fetch(
@@ -267,7 +270,8 @@ try {
 	for (const file of executables) await chmod(join(directory, file), 0o755);
 	const coreFiles = [
 		...executables,
-		...installerScripts,
+		installerShell,
+		installerUpgrade,
 		...["MIT.txt", "Bun.txt", ...licenseFiles].map((path) =>
 			join("licenses", path),
 		),

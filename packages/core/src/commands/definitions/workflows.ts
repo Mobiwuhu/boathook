@@ -18,8 +18,8 @@ import {
 	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
+	parsedContextCommand,
 	parsedSessionCommand,
-	parsedSessionPageCommand,
 	positionals,
 } from "./definition.ts";
 
@@ -73,7 +73,7 @@ Flags:
 		run: ({ page, request, config }) =>
 			handleAssert(config, page, request.args),
 	}),
-	healthcheck: parsedSessionPageCommand({
+	healthcheck: parsedContextCommand({
 		description: "Run healthcheck across configured pages",
 		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
 
@@ -90,25 +90,12 @@ Pages are defined in the session configuration.`,
 		options: healthcheckOptions,
 		negated: ["screenshots"],
 
-		run: ({
-			page,
-			input,
-			activeTabState,
-			sessionContext,
-			config,
-			managedTabs,
-		}) =>
-			handleHealthcheck(
-				config,
-				page,
-				input.options,
-				{
-					consoleBuffer: activeTabState.consoleBuffer,
-					networkBuffer: activeTabState.networkBuffer,
-					newScratchPage: () => managedTabs.newScratchPage(),
-				},
-				sessionContext,
-			),
+		run: ({ input: { options }, config, signal, withPage, withScratchPage }) =>
+			options.parallel
+				? handleHealthcheck(config, options, { withScratchPage }, signal)
+				: withPage(({ page, activeTabState: { consoleBuffer } }) =>
+						handleHealthcheck(config, options, { page, consoleBuffer }, signal),
+					),
 	}),
 	form: argvPageCommand({
 		description: "Bulk fill form fields in one command",
@@ -233,19 +220,23 @@ Examples:
 			activeTabState,
 			sessionContext,
 			config,
-			getScratchPage,
+			withScratchPage,
 		}) =>
-			handleDiff(
-				config,
-				page,
-				request.args,
-				{
-					consoleBuffer: activeTabState.consoleBuffer,
-					networkBuffer: activeTabState.networkBuffer,
-					scratchPage: await getScratchPage(),
-					cwd: request.cwd,
-				},
-				sessionContext,
+			withScratchPage(
+				(scratchPage) =>
+					handleDiff(
+						config,
+						page,
+						request.args,
+						{
+							consoleBuffer: activeTabState.consoleBuffer,
+							networkBuffer: activeTabState.networkBuffer,
+							scratchPage,
+							cwd: request.cwd,
+						},
+						sessionContext,
+					),
+				{ reuse: true },
 			),
 	}),
 	"flow-share": argvSessionCommand({
