@@ -1613,32 +1613,51 @@ async function checkPageResources(url: string) {
 	const fetchMock =
 		'fetch("/mock-response").then((response) => response.text())';
 	async function recordThroughDialog(...args: string[]) {
-		await run(
-			...first,
-			"eval",
-			'void setTimeout(() => alert("Recording dialog"), 400)',
-		);
-		const deadline = performance.now() + 5_000;
-		while (
-			!(await run(...first, "dialog", "status")).includes("Recording dialog")
-		) {
-			assert(performance.now() < deadline, "the recording dialog did not open");
-			await Bun.sleep(25);
-		}
-		const recordingCommand = command(["--json", ...args]);
-		while (
-			JSON.parse(await run("--json", "status", name)).data.activeCommand
-				?.command !== "record"
-		) {
-			assert(
-				performance.now() < deadline,
-				"recording did not reach the dialog",
+		const openDialog = Promise.withResolvers<void>();
+		drainResponse = async () => {
+			await openDialog.promise;
+			return new Response(null, { status: 204 });
+		};
+		try {
+			// Chrome can defer dialogs from background tabs until they are visible.
+			await run(
+				...first,
+				"page-eval",
+				`await page.bringToFront();
+				await page.evaluate(() => {
+					void fetch("/drain", { cache: "no-store" }).then(() => alert("Recording dialog"));
+				});`,
 			);
-			await Bun.sleep(25);
+			openDialog.resolve();
+			const dialogDeadline = performance.now() + 5_000;
+			while (
+				!(await run(...first, "dialog", "status")).includes("Recording dialog")
+			) {
+				assert(
+					performance.now() < dialogDeadline,
+					"the recording dialog did not open",
+				);
+				await Bun.sleep(25);
+			}
+			const recordingCommand = command(["--json", ...args]);
+			const recordingDeadline = performance.now() + 5_000;
+			while (
+				JSON.parse(await run("--json", "status", name)).data.activeCommand
+					?.command !== "record"
+			) {
+				assert(
+					performance.now() < recordingDeadline,
+					"recording did not reach the dialog",
+				);
+				await Bun.sleep(25);
+			}
+			await run(...first, "--timeout", "2000", "dialog", "dismiss");
+			const result = await recordingCommand;
+			assert.equal(result.code, 0, JSON.stringify(result));
+		} finally {
+			openDialog.resolve();
+			drainResponse = undefined;
 		}
-		await run(...first, "--timeout", "2000", "dialog", "dismiss");
-		const result = await recordingCommand;
-		assert.equal(result.code, 0, JSON.stringify(result));
 	}
 	await run("start", name, "--url", pageUrl);
 	await run(...scope, "tab", "rename", "first");
@@ -1657,6 +1676,7 @@ async function checkPageResources(url: string) {
 	assert.notEqual(await run(...second, "eval", fetchMock), "first tab");
 	await run(...second, "click", "--name", "Run check");
 	await recordThroughDialog(...second, "record", "stop");
+	assert.equal(await run(...scope, "url"), otherUrl);
 	const { steps } = await Bun.file(recording).json();
 	assert.deepEqual(steps, [{ cmd: "click", args: ["--name", "Run check"] }]);
 	await run(...first, "intercept", "remove", "**/mock-response");
