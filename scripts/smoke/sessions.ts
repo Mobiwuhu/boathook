@@ -1740,7 +1740,11 @@ async function checkTabExecution() {
 	const sessionLabel = [...plugin, "label"];
 	const gates = new Map<
 		string,
-		{ entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
+		{
+			entered: PromiseWithResolvers<void>;
+			release: PromiseWithResolvers<void>;
+			cancelled?: PromiseWithResolvers<void>;
+		}
 	>();
 	const requests: ReturnType<typeof command>[] = [];
 	const site = Bun.serve({
@@ -1750,6 +1754,10 @@ async function checkTabExecution() {
 			const { pathname } = new URL(request.url);
 			if (pathname === "/tab-data") return new Response("origin");
 			const gate = gates.get(pathname);
+			if (request.method === "POST" && gate?.cancelled) {
+				gate.cancelled.resolve();
+				return new Response(null, { status: 204 });
+			}
 			if (gate) {
 				gate.entered.resolve();
 				await gate.release.promise;
@@ -1767,7 +1775,8 @@ async function checkTabExecution() {
 	function gatedCommand(path: string, args: string[]) {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		gates.set(path, { entered, release });
+		const cancelled = Promise.withResolvers<void>();
+		gates.set(path, { entered, release, cancelled });
 		const result = command(["--json", ...args]);
 		requests.push(result);
 		return {
@@ -1775,6 +1784,7 @@ async function checkTabExecution() {
 				entered.promise,
 				result.then((receipt) => assert.fail(JSON.stringify(receipt))),
 			]),
+			cancelled: cancelled.promise,
 			release: release.resolve,
 			result,
 		};
@@ -1816,6 +1826,9 @@ async function checkTabExecution() {
 							args: z.object({ url: z.string(), title: z.string() }),
 							flags: z.object({ guarded: z.boolean().default(false) }),
 							async run({ page, input, execution }) {
+								execution.signal.addEventListener("abort", () => {
+									void fetch(input.url, { method: "POST" }).catch(console.error);
+								}, { once: true });
 								await page.evaluate(async (url) => { await fetch(url); }, input.url);
 								if (input.guarded) execution.signal.throwIfAborted();
 								await page.evaluate((title) => { document.title = title; }, input.title);
@@ -2246,16 +2259,24 @@ async function checkTabExecution() {
 		await Promise.all([leftOnStop.started, rightOnStop.started]);
 		const stopping = command(["--json", "stop", name]);
 		requests.push(stopping);
-		const deadline = performance.now() + 3000;
-		while (true) {
-			const probe = await command(["--json", ...scope, "trace", "status"]);
-			if (probe.code !== 0) {
-				assert.equal(JSON.parse(probe.out).error.code, "COMMAND_NOT_STARTED");
-				break;
-			}
-			assert(performance.now() < deadline, "stop did not close admission");
-			await Bun.sleep(25);
-		}
+		// The stop CLI may still be starting. Observe both cancellations while
+		// the browser calls are held, then check admission during shutdown.
+		const earlyExit = await Promise.race([
+			Promise.all([leftOnStop.cancelled, rightOnStop.cancelled]).then(
+				() => undefined,
+			),
+			stopping,
+			leftOnStop.result,
+			rightOnStop.result,
+		]);
+		assert.equal(
+			earlyExit,
+			undefined,
+			"A command finished before both tabs received cancellation",
+		);
+		const probe = await command(["--json", ...scope, "trace", "status"]);
+		assert.notEqual(probe.code, 0, probe.out);
+		assert.equal(JSON.parse(probe.out).error.code, "COMMAND_NOT_STARTED");
 		assert.equal(
 			JSON.parse(await run("--json", "status", name)).data.state,
 			"running",
