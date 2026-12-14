@@ -133,6 +133,26 @@ Use `flow init smoke` to scaffold a file and `flow list` to find saved flows. In
 
 Use `--json` to read an `attachments` array in command receipts, including failures that already produced evidence. Screenshots, traces and plugin evidence use entries with `name`, `path` and `contentType`. Flow JSON includes the attachments for each step. JUnit includes file references in the step's `<system-out>`.
 
+## Chrome launch arguments
+
+On first install, both the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) if it is missing. They preserve existing files. Reinstalls and upgrades leave your settings alone.
+
+```json
+{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
+```
+
+This disables Chrome’s local network access checks for every site in new sessions. For untrusted sites, set `browser.chrome.args` to `[]` in the file or use the `plain` example below.
+
+```bash
+boathook config validate --config-json '{}'
+boathook start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook start plain --config-json '{"browser":{"chrome":{"args":[]}}}'
+```
+
+The session array replaces the entire local array. Omit it to inherit local defaults, or pass `[]` to opt out. The main browser and temporary role browsers use the same saved settings. Reopening a session keeps its snapshot. To refresh defaults, run `boathook restart NAME --config-json ...` with the full session JSON, including any plugins, and omit `browser.chrome.args`.
+
+Use one trusted `--flag` or `--flag=value` per entry. boathook passes these to Patchright in order. Chrome resolves repeated switches, so a switch such as `--disable-features` may override upstream defaults. Keep credentials out of flags. They appear in process arguments and session files. boathook manages the profile, debugging connection, instance identity, headless mode, user agent and proxy.
+
 ## Session configuration and plugins
 
 Install optional plugins with `boathook plugin install SPEC`, then select them for a session with `--plugin ID` or startup JSON. Use `plugin enable` or `plugin disable` with `--session NAME` to change which plugins load. Plugin configuration commands apply and save their changes to a running session. [Example plugin](examples/plugin-example.ts)

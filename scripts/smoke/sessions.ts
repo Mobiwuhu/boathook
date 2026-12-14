@@ -854,6 +854,42 @@ async function checkFlow(): Promise<void> {
 	);
 }
 
+async function checkChromeArgs() {
+	const name = "chrome-args";
+	sessions.add(name);
+	const local = join(state, "config.json");
+	const flags = (args: string[]) =>
+		JSON.stringify({ browser: { chrome: { args } } });
+	const readArgs = () =>
+		run(
+			"--session",
+			name,
+			"page-eval",
+			'page.locator("#command_line").innerText()',
+		);
+	await writeFile(local, flags(["--boathook-test-local"]));
+	try {
+		await run(
+			"start",
+			name,
+			"--url",
+			"chrome://version",
+			"--config-json",
+			"{}",
+		);
+		assert.match(await readArgs(), /--boathook-test-local/);
+		await writeFile(local, flags(["--boathook-test-changed"]));
+		await run("restart", name);
+		assert.match(await readArgs(), /--boathook-test-local/);
+		await run("restart", name, "--config-json", flags([]));
+		assert.doesNotMatch(await readArgs(), /--boathook-test-/);
+		await run("stop", name);
+	} finally {
+		await rm(local, { force: true });
+	}
+	console.log("PASS: local Chrome args, session snapshot and opt-out");
+}
+
 async function checkCommandConfig(url: string): Promise<void> {
 	const name = "configured";
 	const dir = join(scratch, "configured-project");
@@ -872,6 +908,8 @@ async function checkCommandConfig(url: string): Promise<void> {
 						name: "verify", summary: "Verify role Page and storage ownership",
 						async run({ page }) {
 							if (!prepared.has(page)) throw new Error("Role Page was not prepared");
+							const size = await page.evaluate(() => getComputedStyle(document.documentElement).fontSize);
+							if (size !== "23px") throw new Error("Missing role Chrome argument");
 							const isolated = await page.evaluate(() => {
 								const previous = localStorage.getItem("role-isolation");
 								localStorage.setItem("role-isolation", "role");
@@ -891,6 +929,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	};
 	const settings = {
 		url,
+		browser: { chrome: { args: ["--blink-settings=defaultFontSize=23"] } },
 		plugins: [{ id: "roles", entry: rolePlugin }],
 		timeout: 60_000,
 		healthcheck: { pages: [healthcheckPage] },
@@ -3868,6 +3907,7 @@ try {
 	await checkDispatch();
 	await checkPaths();
 	await checkFlow();
+	await checkChromeArgs();
 	await checkCommandConfig(fixture.url.href);
 	await checkEventCapture();
 	await checkRun();

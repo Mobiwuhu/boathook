@@ -12,15 +12,87 @@ import {
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
 
+const originalState = process.env.BOATHOOK_STATE_DIR;
 let root: string;
 beforeEach(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), "boathook-config-")));
+	process.env.BOATHOOK_STATE_DIR = root;
 });
 afterEach(async () => {
+	if (originalState === undefined) delete process.env.BOATHOOK_STATE_DIR;
+	else process.env.BOATHOOK_STATE_DIR = originalState;
 	await rm(root, { recursive: true, force: true });
 });
 
 describe("session configuration", () => {
+	test("resolves Chrome args once, independently of plugin and proxy settings", async () => {
+		const local = join(root, "config.json");
+		const resolve = (browser: object = {}) =>
+			resolveConfig(parseConfigJson(JSON.stringify({ browser })), root);
+		const empty = await resolve();
+		expect(empty.chrome).toBeUndefined();
+		const args = ["--disable-features=First,Second", "--window-size=800,600"];
+		await Bun.write(local, JSON.stringify({ browser: { chrome: { args } } }));
+		const inherited = await resolve({
+			proxy: { server: "http://127.0.0.1:8123" },
+		});
+		expect(inherited.chrome?.args).toEqual(args);
+		expect(inherited.proxy?.enabled).toBe(true);
+		const override = await resolve({
+			chrome: { args: ["--disable-features=Other"] },
+		});
+		expect(override.chrome?.args).toEqual(["--disable-features=Other"]);
+		expect((await resolve({ chrome: { args: [] } })).chrome?.args).toEqual([]);
+		expect((await resolve()).revision).not.toBe(empty.revision);
+		expect((await resolve()).revision).toEqual(
+			(await resolve({ chrome: { args } })).revision,
+		);
+		expect(
+			sessionConfigSchema.parse(JSON.parse(JSON.stringify(inherited))),
+		).toEqual(inherited);
+		expect(JSON.stringify(inspectConfig(override))).not.toContain(
+			"--disable-features",
+		);
+	});
+
+	test("rejects invalid local defaults before starting a browser", async () => {
+		for (const raw of [
+			"{",
+			'{"plugins":[]}',
+			'{"browser":{"chrome":{"args":["--user-data-dir=bad"]}}}',
+		]) {
+			await Bun.write(join(root, "config.json"), raw);
+			await expect(resolveConfig({ plugins: [] }, root)).rejects.toMatchObject({
+				code: "INVALID_CONFIG",
+				message: expect.stringContaining("config.json"),
+			});
+		}
+	});
+
+	test("rejects malformed and managed Chrome switches", () => {
+		for (const arg of [
+			"--",
+			"https://example.com",
+			"--a --b",
+			"--x=one\ntwo",
+			"--flag=\0",
+			"--user-data-dir=/tmp",
+			"--profile-directory=X",
+			"--boathook-instance=abc",
+			"--remote-debugging-pipe",
+			"--remote-debugging-port=0",
+			"--headless",
+			"--proxy-server=bad",
+			"--user-agent=bad",
+		]) {
+			expect(() =>
+				parseConfigJson(
+					JSON.stringify({ browser: { chrome: { args: [arg] } } }),
+				),
+			).toThrow("browser.chrome.args");
+		}
+	});
+
 	test("rejects malformed JSON", () => {
 		expect(() => parseConfigJson("invalid JSON")).toThrow(
 			"请输入有效的配置 JSON",

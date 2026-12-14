@@ -110,6 +110,9 @@ try {
 	assert(Bun.semver.order(to, from) > 0);
 
 	await run(["bash", join(before, "install.sh")]);
+	const config = join(state, "config.json");
+	const custom = '{"browser":{"chrome":{"args":[]}}}';
+	await Bun.write(config, custom);
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));
 	await run([binary, "start", "qa", "--url", page.url.href]);
@@ -202,43 +205,40 @@ try {
 
 	await run([binary, "start", "qa-busy", "--url", page.url.href]);
 	started.add("qa-busy");
-	const busyPid = (await status("qa-busy")).pid;
 	const occupied = join(scratch, "occupied");
-	const releaseCommand = join(scratch, "release-command");
-	const busy = run([
-		binary,
-		"--session",
-		"qa-busy",
-		"page-eval",
-		"await Bun.write(" +
-			JSON.stringify(occupied) +
-			', "started");\n' +
-			"while (!(await Bun.file(" +
-			JSON.stringify(releaseCommand) +
-			").exists())) await Bun.sleep(20);",
-	]);
-	try {
-		const deadline = performance.now() + 5_000;
-		while (!(await Bun.file(occupied).exists())) {
-			assert(performance.now() < deadline, "Busy test command failed to start");
-			await Bun.sleep(20);
-		}
-		const refused = JSON.parse(
-			await run([binary, "--json", "upgrade", "--archive", next, "--yes"], {
-				success: false,
-			}),
-		);
-		assert.equal(refused.error.code, "UPGRADE_INSTALL_FAILED");
-		assert.match(refused.error.message, /已停止：qa\n尚未确认停止：qa-busy/);
-		assert.equal(await readlink(binary), previous);
-		assert.equal((await status("qa")).state, "stopped");
-		assert.equal((await status("qa-busy")).pid, busyPid);
-	} finally {
-		await Bun.write(releaseCommand, "done");
-		await busy;
+	const busy = run(
+		[
+			binary,
+			"--json",
+			"--session",
+			"qa-busy",
+			"--timeout",
+			"60000",
+			"page-eval",
+			`await Bun.write(${JSON.stringify(occupied)}, "started"); await new Promise(() => {});`,
+		],
+		{ success: false },
+	);
+	const deadline = performance.now() + 5_000;
+	while (!(await Bun.file(occupied).exists())) {
+		assert(performance.now() < deadline, "Busy test command failed to start");
+		await Bun.sleep(20);
 	}
+	const [failure, disconnected] = await Promise.all([
+		run([binary, "--json", "upgrade", "--archive", next, "--yes"], {
+			success: false,
+		}),
+		busy,
+	]);
+	const refused = JSON.parse(failure);
+	assert.equal(refused.error.code, "UPGRADE_INSTALL_FAILED");
+	assert.match(refused.error.message, /保留了上次保存的标签页/);
+	assert.equal(JSON.parse(disconnected).error.code, "SESSION_DISCONNECTED");
+	assert.equal(await readlink(binary), previous);
+	assert.equal((await status("qa")).state, "stopped");
+	assert.equal((await status("qa-busy")).state, "stopped");
 	console.log(
-		"PASS: a busy session blocks activation and identifies sessions already stopped",
+		"PASS: a stuck command retains the last checkpoint and blocks activation until retry",
 	);
 
 	const updated = JSON.parse(
@@ -247,6 +247,7 @@ try {
 	assert.equal(updated.data.state, "upgraded");
 	assert.equal(updated.data.fromVersion, from);
 	assert.equal(updated.data.toVersion, to);
+	assert.equal(await Bun.file(config).text(), custom);
 	const release = join(state, "releases", to);
 	assert.equal(await readlink(binary), join(release, "bin/boathook"));
 	const doctor = JSON.parse(await run([binary, "--json", "doctor"])).data;

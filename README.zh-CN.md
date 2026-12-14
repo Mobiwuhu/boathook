@@ -133,6 +133,26 @@ boathook --session qa flow check \
 
 用 `--json` 查看命令回执里的 `attachments`。截图、trace 和插件证据均包含 `name`、`path` 和 `contentType`。命令失败时，已生成的附件也随回执返回。Flow JSON 按步骤记录附件，JUnit 在每个步骤的 `<system-out>` 中记录文件引用。
 
+## Chrome 启动参数
+
+首次安装时，发行包安装器和 `setup.sh` 会自动创建 `~/.boathook/config.json`。指定状态目录时使用 `$BOATHOOK_STATE_DIR/config.json`。已有文件原样保留，重装和升级也会保留用户设置。
+
+```json
+{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
+```
+
+这会关闭新会话中所有站点的 Chrome 本地网络访问检查。访问不可信站点时，把文件中的 `browser.chrome.args` 设为 `[]`，或按下方 `plain` 示例仅对单个会话取消该设置。
+
+```bash
+boathook config validate --config-json '{}'
+boathook start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook start plain --config-json '{"browser":{"chrome":{"args":[]}}}'
+```
+
+会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值，传 `[]` 可取消继承。主浏览器和临时角色浏览器共用保存的设置。重开会话沿用已保存的配置。要重新读取本机默认值，用 `boathook restart NAME --config-json ...` 提交包含插件在内的完整会话 JSON，并省略 `browser.chrome.args`。
+
+每项只传一个可信的 `--flag` 或 `--flag=value`。boathook 按顺序交给 Patchright，由 Chrome 处理同名开关。`--disable-features` 等开关可能覆盖上游默认值。进程参数和会话文件里会出现参数值，请勿传入凭据。浏览器资料、调试连接、实例标识、无头模式、用户代理和代理服务器由 boathook 管理。
+
 ## 会话配置与插件
 
 用 `boathook plugin install SPEC` 安装可选插件，再用 `--plugin ID` 或启动 JSON 为会话选择插件。运行 `--session NAME plugin enable` 或 `plugin disable` 可以切换该会话加载的插件。插件配置命令会应用并保存运行中会话的选项。[插件示例](examples/plugin-example.ts)

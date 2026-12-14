@@ -19,10 +19,21 @@ check_command_entry() {
   fi
 }
 
+initialize_browser_config() (
+  local config="$store/config.json" tmp
+  if [[ -e $config || -L $config ]]; then return; fi
+  tmp=$(mktemp "$store/.config.json.XXXXXX")
+  trap 'rm -- "$tmp"' EXIT
+  printf '%s\n' '{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}' > "$tmp"
+  ln -- "$tmp" "$config"
+  printf '已创建 %s。新会话默认关闭 Chrome 本地网络访问检查。\n' "$config"
+)
+
 link_command_entry() {
   check_command_entry
   mkdir -p -- "$entry_dir"
   if [[ ! -L $entry ]]; then
+    initialize_browser_config
     ln -s -- "$1" "$entry"
     return
   fi

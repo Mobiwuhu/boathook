@@ -1,13 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContextOptions } from "playwright";
 import { closeProfileBrowser } from "../browser/close.ts";
-import { launchChrome } from "../browser/launch.ts";
+import { type BrowserSettings, launchChrome } from "../browser/launch.ts";
 import { chromeExecutable } from "../runtime/executables.ts";
 
 export async function withRoleBrowser<T>(
-	proxy: BrowserContextOptions["proxy"],
+	settings: BrowserSettings,
 	signal: AbortSignal,
 	run: (browser: Awaited<ReturnType<typeof launchChrome>>) => Promise<T>,
 ): Promise<T> {
@@ -22,7 +21,7 @@ export async function withRoleBrowser<T>(
 		extensionDirectory: join(directory, "network-extension"),
 		executablePath: chromeExecutable(),
 		headless: true,
-		proxy,
+		...settings,
 	});
 	let closing: Promise<void> | undefined;
 	const close = () =>
