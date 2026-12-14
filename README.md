@@ -1,210 +1,258 @@
-# boathook
+<h1 align="center">
+  <img src="assets/readme/boathook.svg" width="100%" alt="boathook — one Chrome session named qa with two tabs, home and docs">
+</h1>
 
-English · [简体中文](README.zh-CN.md)
+<div align="center">
 
-boathook runs named Chrome sessions for people and agents. Each session keeps its own browser profile and can be controlled from a new terminal. Page commands, TypeScript scripts, and plugins share the same session.
+[简体中文](README.zh-CN.md) · [Install](#quick-start) · [Tabs](#name-and-target-tabs) · [Flows](#run-a-flow) · [Plugins](#session-configuration-and-plugins)
 
-## Install and open a session
+</div>
 
-Install the latest stable release on Linux x86-64 or macOS (Apple Silicon and Intel).
+**boathook** is a Chrome automation CLI for developers and AI agents. Start a session in one terminal and target its tabs by name from another. Shell commands and Playwright scripts share the same browser. Each session has its own profile.
 
-```bash
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh | bash -s -- --latest'
-```
+## Quick start
 
-The installer puts `boathook` in `~/.local/bin` and downloads the pinned versions of Chrome for Testing and FFmpeg. Bun is built into the boathook executable. Running the command again reuses the installed files for the same version. To install from a downloaded archive, unpack it and run `bash install.sh`.
-
-To install from a source checkout, use the Bun version in `.bun-version` and run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` to the path of an installed Chrome before running `setup.sh` to use that browser. To build and check the executable in the checkout, use an installed Chrome and run these commands.
+Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The CLI includes Bun.
 
 ```bash
-bun install --frozen-lockfile
-bun run build
-./dist/boathook --json doctor
+bash -o pipefail -c '
+  curl -fsSL https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh |
+    bash -s -- --latest
+'
 ```
 
-The commands below assume `boathook` is on PATH. Start a session, inspect the interactive elements, and use the element references in the snapshot to click or fill fields.
+> **Local network access** · A fresh install disables Chrome’s local network access checks for all sites in new sessions. [Restore the checks](#chrome-launch-arguments) before visiting untrusted sites.
+
+Add `~/.local/bin` to your `PATH` if needed. Open a page and list its interactive elements.
 
 ```bash
-boathook start qa --url https://example.com
-boathook --session qa snapshot -i
-boathook --session qa screenshot
-boathook stop qa
-boathook start qa
+boathook start qa \
+  --url https://example.com
+boathook --session qa snapshot
 ```
 
-Session and template names accept 1–64 ASCII characters. Start with a letter or digit. The remaining characters may also include `.`, `-` and `_`.
+```text
+[page] "Example Domain"
 
-New sessions stay open for up to 24 hours of inactivity. Idle shutdown and `stop` save the profile and tab URLs. Start the same name to restore them. The default state directory is `~/.boathook`. Set `BOATHOOK_STATE_DIR` for isolated runs and `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions.
+@e1 [link] "Learn more"
+```
 
-Use `boathook session rename OLD NEW` on a stopped session, then run `boathook start NEW` to restore its profile, configuration, and tabs.
-
-`stop` cancels active commands and gives them a few seconds to finish. It returns after checking that Chrome has released the profile. The JSON result includes a `checkpoint` of `saved` when the stop recorded the current tabs, or `retained` when recovery relies on the last successful save. Use `boathook start NAME` to reopen a stopped session. `boathook restart NAME` combines both steps. If a regular stop fails to write the tab checkpoint, the session stays open so you can retry.
-
-A saved tab whose page is unavailable keeps its URL for the next start.
-
-Run `boathook --help` for available commands and `boathook help snapshot` for a page command's arguments. Agents can inspect the catalog with `boathook --json --llms-full`. Put global options such as `--json` before the command to receive a structured result.
+Check the link with `boathook --session qa assert visible @e1`. References like `@e1` work with `click` and `fill` too. Take a fresh snapshot after navigation. Add `-i` to include named structural elements.
 
 ## Name and target tabs
 
-Tabs in a session share its Chrome profile, sign-in state, and plugin configuration. Give two tabs names so two callers can target their own pages.
+With `example.com` still open, name its tab `home`. Opening `docs` makes it the current tab.
 
 ```bash
-boathook --session qa tab new https://example.org/chat --name codem
-boathook --session qa tab new https://example.org/plan --name wbs
-boathook --session qa --tab codem snapshot -i
-boathook --session qa --tab wbs tab switch
-boathook --session qa --tab codem tab rename chat
-boathook --json --session qa tab list
+boathook --session qa tab rename home
+boathook --session qa tab new \
+  https://docs.github.com --name docs
+
+boathook --session qa --tab home title
+# Example Domain
+
+boathook --session qa title
+# GitHub Docs
 ```
 
-Tab names are optional and unique within the session. They follow the session name rules and are case-sensitive. The `t-` prefix is reserved for generated IDs. Pure numbers are reserved for tab positions. `tab list` shows the 1-based position, ID, optional name, title, URL, and current tab.
+**`--tab` targets one command.** Reading the title of `home` leaves `docs` selected. Omit `--tab` to use the current tab. To change the current tab for later commands, run `boathook --session qa --tab home tab switch`.
 
-Use `--tab NAME` or `--tab ID` to target a page for one command. The daemon resolves an explicit name when it receives the request. Without `--tab`, the daemon selects the current tab when the command can run. `tab new` and `tab switch` set the CLI's current tab. Renaming a tab preserves its ID. If a pinned tab closes before execution, the command returns `TAB_GONE`.
+Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
 
-Commands on one tab run in order through cleanup. Commands on different tabs can run in parallel. Scripts, Flows, tab management, and changes to shared configuration take an exclusive turn in the session. A Flow step can select a tab for that step or change the current tab with `tab switch`. Popups from managed pages join the session as unnamed tabs.
+### Resume a session
 
-Use `dialog status` to inspect a pending dialog. While a page operation waits for an answer, `dialog accept` or `dialog dismiss` on that tab resumes the same operation. If its execution times out, boathook dismisses its pending dialog and waits for cleanup. A page command waits for an existing dialog before sending browser actions.
-
-Use `tab close` to close the current tab, or pass a position, ID, or global `--tab` to choose a specific one. Closing the current tab selects the next tab in list order or the preceding one when the closed tab was last. Session restart restores tab IDs, names, URLs, and the current selection. A session with zero tabs stays empty until you open a tab or start with an explicit URL.
-
-## Upgrade an installation
+Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
 
 ```bash
-boathook upgrade --check
-boathook upgrade
+boathook stop qa
+boathook start qa
+boathook --session qa tab list
 ```
 
-On Linux x86-64, `upgrade` checks the latest stable release from the recorded GitHub repository. On macOS, download the installer and run `bash install.sh --latest` from a terminal.
+<details>
+<summary>Names, popups, and dialogs</summary>
 
-The installer verifies the release and checks Chrome, saved tab files, and the plugin entries each session uses. It lists incompatible sessions before asking to stop running sessions. From an extracted release, `bash install.sh --dry-run` runs the compatibility check against the selected state directory.
+- Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Numbers alone select positions. The `t-` prefix is reserved for IDs.
+- `tab list` shows positions starting at 1, IDs, names, titles, URLs, and the current tab. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
+- Popups join as unnamed tabs. `tab close` closes the current tab unless you specify a position, ID, or global `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
+- For a native dialog, run `dialog status`, then `dialog accept` or `dialog dismiss` on the same tab from another terminal. A waiting operation resumes after the answer. On timeout, boathook dismisses the operation’s pending dialog and waits for cleanup.
 
-After you confirm, the installer stops each session with the previous CLI and switches the command after the sessions have stopped and saved their state. Compatibility or shutdown errors keep the previous release active. Run `boathook start NAME` to reopen a stopped session with its saved profile and tab URLs.
+</details>
 
-For an unattended upgrade, pass `--yes` to `boathook upgrade` or to the installer to authorize stopping sessions.
+<details>
+<summary>Storage, shutdown, and recovery</summary>
 
-Use `boathook upgrade --repo OWNER/REPO` to specify the source repository, or `boathook upgrade --archive ./boathook-linux-x64-0.2.0.tar.gz` to upgrade from a local release. Run `boathook --json upgrade --check` to report the installed and available versions without installing.
+- State lives in `~/.boathook`. Set `BOATHOOK_STATE_DIR` to isolate runs or `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions.
+- `boathook status qa` shows the active command and elapsed time. `boathook restart qa` stops and reopens the session. Use `boathook session rename OLD NEW` while stopped, then `boathook start NEW`.
+- `stop` cancels active commands, allows time for cleanup, and checks that Chrome released the profile. In JSON, `checkpoint` is `saved` for a fresh tab list or `retained` for the last successful save. If a normal stop cannot write the checkpoint, the session stays open for a retry. Unreachable URLs remain available for the next start.
 
-## Templates and scripts
+</details>
 
-Open a login draft by template name. Complete sign-in in the draft, then save it for new sessions.
+## Reuse a login
+
+Replace the URL with your sign-in page. Complete sign-in in the template draft and verify the account before saving it.
 
 ```bash
-boathook template login work --url https://staging.example.com/
+boathook template login work \
+  --url https://staging.example.com/
 boathook --template work snapshot -i
-# After signing in and checking the account
+# After signing in
 boathook template save work
-```
-
-To add a site later, run `boathook template login work --url https://support.example.com/` and save after sign-in. To resume an unfinished draft, run `boathook template login work`. The first URL stays the default entry.
-
-Each successful save replaces the previous template snapshot. Sessions that already copied the template keep their own profiles.
-
-Use `boathook template rename OLD NEW` to rename an existing login template.
-
-```bash
 boathook start regression --template work
-boathook --json --session regression run ./check.ts --input-json '{"case":"smoke"}'
 ```
 
-The script exports a default function that receives `{ page, context, input, args, signal }`. It can use Playwright APIs and import project dependencies. Pass `signal` to operations that support cancellation. While a command is running, `boathook status qa` shows its name and elapsed time in milliseconds.
+A new session copies the template once. Saving a new version leaves existing sessions alone. Treat saved profiles as credentials.
+
+Use `boathook template login work` to resume a draft, or add `--url` to sign in to another site and save again. The first URL stays the default. Rename a saved template with `boathook template rename OLD NEW`.
 
 ## Run a flow
 
-Save reusable steps in the project's `flows/check.json`. Use the same command and arguments you would pass on the CLI.
+Save these steps in `flows/check.json` in the project where you started `qa`. The flow opens a URL, checks for a visible heading, and captures the page.
 
 ```json
 {
-  "variables": ["url", "expected"],
+  "variables": ["url"],
   "steps": [
     { "cmd": "goto", "args": ["{{url}}"] },
-    { "cmd": "assert", "args": ["text-contains", "{{expected}}"] }
+    { "cmd": "assert", "args": ["visible", "h1"] },
+    { "cmd": "screenshot" }
   ]
 }
 ```
 
 ```bash
 boathook --session qa flow check \
-  --var url=https://example.com/ --var 'expected=Example Domain'
+  --var url=https://docs.github.com
 ```
 
-To run a file directly, use `flow ./check.json`. For a plugin step, add `{ "cmd": "plugin", "args": ["headers", "list"] }` to a flow whose session has `headers` enabled.
+Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts command arguments as a JSON array.
 
-Use `flow init smoke` to scaffold a file and `flow list` to find saved flows. In CI, redirect `--reporter junit` to an XML file. A failed step produces a report and a nonzero exit code. See `boathook help flow` for all options.
+Use `flow ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
-Use `--json` to read an `attachments` array in command receipts, including failures that already produced evidence. Screenshots, traces and plugin evidence use entries with `name`, `path` and `contentType`. Flow JSON includes the attachments for each step. JUnit includes file references in the step's `<system-out>`.
+### Run TypeScript on the current page
 
-## Chrome launch arguments
+For custom checks, save this as `links.ts`. The script uses the live Playwright page in `qa`.
 
-On first install, both the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) if it is missing. They preserve existing files. Reinstalls and upgrades leave your settings alone.
+```ts
+export default async function ({ page }) {
+  return page.getByRole("link").count()
+}
+```
+
+```bash
+boathook --json --session qa \
+  run ./links.ts
+boathook --json --session qa \
+  screenshot page.png
+```
+
+Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass data with `--input-json` and forward `signal` to cancellable operations.
+
+For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
+
+## Session configuration and plugins
+
+Plugins are optional. Use [headers](packages/headers/README.md) to set a request header for one session. Without a host filter it applies to all hosts in that session.
+
+```bash
+boathook plugin install @boathook/headers
+boathook start preview --plugin headers
+boathook --session preview \
+  plugin headers set x-debug-mode preview
+boathook --session preview \
+  plugin headers list
+```
+
+Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+
+### Chrome launch arguments
+
+On first install, the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) if missing. Reinstalls and upgrades preserve it.
 
 ```json
 {"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
 ```
 
-This disables Chrome’s local network access checks for every site in new sessions. For untrusted sites, set `browser.chrome.args` to `[]` in the file or use the `plain` example below.
+To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` in that file for future sessions, or override it for one new session.
+
+```bash
+boathook start plain --config-json \
+  '{"browser":{"chrome":{"args":[]}}}'
+```
+
+<details>
+<summary>Override flags or refresh a saved configuration</summary>
+
+A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook restart NAME --config-json ...` with the full session JSON, including plugins, and omit `browser.chrome.args`.
 
 ```bash
 boathook config validate --config-json '{}'
 boathook start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
-boathook start plain --config-json '{"browser":{"chrome":{"args":[]}}}'
 ```
 
-The session array replaces the entire local array. Omit it to inherit local defaults, or pass `[]` to opt out. The main browser and temporary role browsers use the same saved settings. Reopening a session keeps its snapshot. To refresh defaults, run `boathook restart NAME --config-json ...` with the full session JSON, including any plugins, and omit `browser.chrome.args`.
+Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Patchright in order. Chrome handles repeated switches, so `--disable-features` can override upstream defaults. Keep secrets out of flags. They appear in process arguments and session files. boathook manages the profile, debugging connection, instance identity, headless mode, user agent, and proxy.
 
-Use one trusted `--flag` or `--flag=value` per entry. boathook passes these to Patchright in order. Chrome resolves repeated switches, so a switch such as `--disable-features` may override upstream defaults. Keep credentials out of flags. They appear in process arguments and session files. boathook manages the profile, debugging connection, instance identity, headless mode, user agent and proxy.
+</details>
 
-## Session configuration and plugins
+## Upgrade an installation
 
-Install optional plugins with `boathook plugin install SPEC`, then select them for a session with `--plugin ID` or startup JSON. Use `plugin enable` or `plugin disable` with `--session NAME` to change which plugins load. Plugin configuration commands apply and save their changes to a running session. [Example plugin](examples/plugin-example.ts)
+On Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. On macOS, download [install.sh](https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh) and run `bash install.sh --latest` in a terminal.
 
-The example uses the `headers` plugin included in releases built with `--with-plugins`.
+The installer checks compatibility before asking to stop running sessions. It switches versions after the old CLI saves and stops them. If validation or shutdown fails, the previous version stays active. Reopen each session with `boathook start NAME`.
 
-~~~bash
-boathook start qa-headers --plugin headers
-boathook --session qa-headers plugin headers set x-debug-mode preview
-boathook --json --session qa-headers config inspect
-~~~
+<details>
+<summary>Archives, preflight checks, and unattended upgrades</summary>
 
-## Verify a checkout
+- In an extracted release, run `bash install.sh --dry-run` to check Chrome, saved tabs, and plugin entries. Use `bash install.sh` to install. Reinstalling the same version reuses existing files.
+- On Linux, `boathook --json upgrade --check` reports installed and available versions. Use `--repo OWNER/REPO` to change the release source or `--archive PATH` for a local release.
+- Pass `--yes` to the installer or `boathook upgrade` only when it is safe to stop all running sessions.
+
+</details>
+
+## Development
+
+Use the Bun version in [`.bun-version`](.bun-version). For a source install, run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` first to use an existing Chrome installation.
+
+<details>
+<summary>Build, test, and check the session model</summary>
+
+### Verify a checkout
 
 ```bash
+bun install --frozen-lockfile
 bun run check
 bun test
 bun run build
+./dist/boathook --json doctor
 bun run test:integration
 bun run test:network
 ```
 
-The last two commands run the built CLI with Chrome, isolated profiles, and local test servers. The network suite also uses OpenSSL. The repository's composite GitHub Action lives in `.github/actions/boathook` and accepts command arguments as a JSON array.
+The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 
-With Java and TLC installed, replay the bounded model for tab selection, command ordering, and browser cleanup. The `parallel` scenario prints a trace with two tabs executing browser calls at the same time. [TLC release](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) · [Session model](test/model/SessionControl.tla)
+With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs.
 
-~~~sh
-BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh
-BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar sh test/model/check.sh parallel
-~~~
+```bash
+export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
+sh test/model/check.sh
+sh test/model/check.sh parallel
+```
 
-## Architecture
+</details>
 
-The software map shows the process and storage boundaries, how a command gets access to a tab or the session, and how managed pages and plugins prepare and release their resources. A page command inherits tab selection, deadlines, and cleanup from the runtime. A session command can update shared configuration. Flows reuse the same command path while holding the session until their last step settles. [Model](docs/model.c4) · [Views](docs/views.c4)
+### Architecture
 
-Update the model before changing a component boundary, state ownership or a dependency. Preview the proposed components and relationships before implementing the change. Review the model and implementation together.
+The [software map](docs/model.c4) and its [views](docs/views.c4) trace a command from the CLI to a tab, including session storage and plugin lifecycles. Update and preview the model before changing component boundaries, ownership, or dependencies.
 
 ```bash
 bun x --bun likec4@1.61.1 validate --max-warnings 0 .
 bun x --bun likec4@1.61.1 start .
 ```
 
-## Release versioning
+### Release versioning
 
-Use Conventional Commits on changes that land on `main`.
-
-- `fix(scope): description` bumps patch, and `feat(scope): description` bumps minor.
-- A `!` before the colon or a `BREAKING CHANGE:` footer bumps major, including from `0.x` to `1.0.0`.
-- Maintenance commits such as `chore`, `docs`, `test`, `ci`, and `refactor` trigger a release only when marked as breaking.
-
-After `main` passes CI, the release workflow applies the highest bump since the previous release to the CLI and both npm packages. It skips batches with no release-worthy commits. When squashing a PR, preserve its Conventional Commit type and any breaking marker or footer in the commit that lands on `main`. [Release workflow](.github/workflows/release.yml)
+After CI passes on `main`, the [release workflow](.github/workflows/release.yml) applies the largest Conventional Commits bump since the last release to the CLI and both npm packages. `fix` bumps patch, `feat` bumps minor, and `!` or a `BREAKING CHANGE:` footer bumps major, including from `0.x`. Maintenance-only changes skip release unless marked breaking. Preserve the type and breaking markers when squashing.
 
 ## License
 
-boathook is distributed under the MIT License. [MIT License](LICENSE)
+boathook is distributed under the [MIT License](LICENSE).
