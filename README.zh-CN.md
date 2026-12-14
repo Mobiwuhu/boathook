@@ -135,11 +135,13 @@ boathook --session qa flow check \
 
 ## Chrome 启动参数
 
-为新会话设置本机默认值时，把以下 JSON 写入 `~/.boathook/config.json`。指定状态目录时使用 `$BOATHOOK_STATE_DIR/config.json`。该文件可选，只接受 `browser.chrome.args`。
+首次安装时，发行包安装器和 `setup.sh` 会自动创建 `~/.boathook/config.json`。指定状态目录时使用 `$BOATHOOK_STATE_DIR/config.json`。已有文件原样保留，重装和升级也会保留用户设置。
 
 ```json
-{"browser":{"chrome":{"args":["--window-size=1440,900"]}}}
+{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
 ```
+
+这会关闭新会话中所有站点的 Chrome 本地网络访问检查。访问不可信站点时，把文件中的 `browser.chrome.args` 设为 `[]`，或按下方 `plain` 示例仅对单个会话取消该设置。
 
 ```bash
 boathook config validate --config-json '{}'

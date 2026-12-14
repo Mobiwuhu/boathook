@@ -135,11 +135,13 @@ Use `--json` to read an `attachments` array in command receipts, including failu
 
 ## Chrome launch arguments
 
-To give new sessions local defaults, put this JSON in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). The file is optional and accepts only `browser.chrome.args`.
+On first install, both the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) if it is missing. They preserve existing files. Reinstalls and upgrades leave your settings alone.
 
 ```json
-{"browser":{"chrome":{"args":["--window-size=1440,900"]}}}
+{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
 ```
+
+This disables Chrome’s local network access checks for every site in new sessions. For untrusted sites, set `browser.chrome.args` to `[]` in the file or use the `plain` example below.
 
 ```bash
 boathook config validate --config-json '{}'

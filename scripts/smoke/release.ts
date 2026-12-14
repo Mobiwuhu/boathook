@@ -20,6 +20,7 @@ env.BOATHOOK_STATE_DIR = join(storage, "state");
 env.BOATHOOK_BIN_DIR = join(storage, "bin");
 env.PLAYWRIGHT_BROWSERS_PATH = join(storage, "empty-browser-cache");
 const binary = join(env.BOATHOOK_BIN_DIR, "boathook");
+const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
 const npmDirectory = process.env.BOATHOOK_SMOKE_NPM_DIR;
 const releaseDirectoryName = `boathook-${process.platform}-${process.arch}`;
 
@@ -118,7 +119,16 @@ try {
 			);
 		}
 		await run(["bash", "install.sh", "--dry-run"], release);
+		if (index === 0) assert.equal(await Bun.file(localConfig).exists(), false);
 		await run(["bash", "install.sh"], release);
+		if (index === 0) {
+			assert.deepEqual(await Bun.file(localConfig).json(), {
+				browser: {
+					chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+				},
+			});
+			assert.equal((await stat(localConfig)).mode & 0o777, 0o600);
+		}
 		const installedRelease = join(env.BOATHOOK_STATE_DIR, "releases", version);
 		assert.deepEqual(await readdir(join(installedRelease, "bin")), [
 			"boathook",
@@ -129,7 +139,10 @@ try {
 				async (file) => (await stat(join(installedRelease, file))).ino,
 			),
 		);
+		const custom = '{"browser":{"chrome":{"args":[]}}}';
+		await Bun.write(localConfig, custom);
 		await run(["bash", "install.sh"], release);
+		assert.equal(await Bun.file(localConfig).text(), custom);
 		assert.deepEqual(
 			await Promise.all(
 				runtimeFiles.map(

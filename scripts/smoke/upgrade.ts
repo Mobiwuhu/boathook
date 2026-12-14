@@ -110,6 +110,9 @@ try {
 	assert(Bun.semver.order(to, from) > 0);
 
 	await run(["bash", join(before, "install.sh")]);
+	const config = join(state, "config.json");
+	const custom = '{"browser":{"chrome":{"args":[]}}}';
+	await Bun.write(config, custom);
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));
 	await run([binary, "start", "qa", "--url", page.url.href]);
@@ -247,6 +250,7 @@ try {
 	assert.equal(updated.data.state, "upgraded");
 	assert.equal(updated.data.fromVersion, from);
 	assert.equal(updated.data.toVersion, to);
+	assert.equal(await Bun.file(config).text(), custom);
 	const release = join(state, "releases", to);
 	assert.equal(await readlink(binary), join(release, "bin/boathook"));
 	const doctor = JSON.parse(await run([binary, "--json", "doctor"])).data;
