@@ -102,12 +102,16 @@ async function prepareUserAgent(
 	context.on("page", applyUAOverride);
 }
 
-type BrowserOptions = {
+export type BrowserSettings = {
+	proxy?: BrowserContextOptions["proxy"];
+	args?: string[];
+};
+
+type BrowserOptions = BrowserSettings & {
 	instanceArgument?: string;
 	profilePath: string;
 	executablePath?: string;
 	headless: boolean;
-	proxy?: BrowserContextOptions["proxy"];
 	extensionDirectory: string;
 };
 
@@ -134,6 +138,7 @@ export async function launchChrome(options: BrowserOptions) {
 		proxy,
 		viewport: { width: 1440, height: 900 },
 		args: [
+			...(options.args ?? []),
 			...stealthArgs(stealth.userAgent),
 			"--enable-unsafe-extension-debugging",
 			...(instanceArgument ? [instanceArgument] : []),

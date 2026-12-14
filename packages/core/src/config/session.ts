@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
@@ -8,6 +8,8 @@ import {
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { readJson } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
 const pluginSchema = z.strictObject({
@@ -29,10 +31,46 @@ export const loginSchema = z.strictObject({
 });
 export type LoginCheck = z.infer<typeof loginSchema>;
 
+const chromeArg = z
+	.string()
+	.regex(
+		/^--[a-zA-Z0-9][a-zA-Z0-9_-]*(?:=.*)?$/,
+		"请用 --flag 或 --flag=value，每项只传一个参数。",
+	)
+	.refine((arg) => !arg.includes("\0"), "启动参数不能包含空字符。")
+	.refine(
+		(arg) =>
+			!/^--(?:user-data-dir|profile-directory|remote-debugging-[\w-]+|boathook-instance|headless|user-agent|proxy-server|proxy-bypass-list)(?:=|$)/i.test(
+				arg,
+			),
+		"此参数由 boathook 管理。",
+	);
+const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
+const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
+const localConfigSchema = z.strictObject({
+	browser: browserDefaults.optional(),
+});
+
+export async function readLocalBrowserDefaults() {
+	const path = join(stateRoot(), "config.json");
+	try {
+		return (await readJson(path, localConfigSchema))?.browser;
+	} catch (error) {
+		const detail =
+			error instanceof z.ZodError
+				? z.prettifyError(error)
+				: ((error as NodeJS.ErrnoException).code ?? "请输入有效的 JSON。");
+		throw new CommandError(
+			"INVALID_CONFIG",
+			`无法读取本机配置 ${path}。\n${detail}`,
+		);
+	}
+}
+
 export const configInputSchema = z.strictObject({
 	...commandSettingsSchema.shape,
 	url: z.string().url().optional(),
-	browser: z.strictObject({ proxy: proxySchema.optional() }).optional(),
+	browser: browserDefaults.extend({ proxy: proxySchema.optional() }).optional(),
 	login: loginSchema.optional(),
 	plugins: z.array(pluginSchema).default([]),
 });
@@ -50,6 +88,7 @@ const configSchema = z.strictObject({
 	projectDir: z.string(),
 	url: z.string().optional(),
 	proxy: proxySchema.optional(),
+	chrome: chromeSchema.optional(),
 	login: loginSchema.optional(),
 	commands: commandSettingsSchema,
 	plugins: z.array(savedPluginSchema),
@@ -115,6 +154,7 @@ export async function resolveConfig(
 	projectDir = process.cwd(),
 ): Promise<SessionConfig> {
 	const { plugins: declared, url, browser, login, ...commands } = input;
+	const chrome = browser?.chrome ?? (await readLocalBrowserDefaults())?.chrome;
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
 	const installed = declared.some(({ enabled, entry }) => enabled && !entry)
@@ -141,6 +181,7 @@ export async function resolveConfig(
 		projectDir,
 		...(url !== undefined && { url }),
 		...(browser?.proxy && { proxy: browser.proxy }),
+		...(chrome && { chrome }),
 		...(login && {
 			login: { ...login, check: resolve(projectDir, login.check) },
 		}),

@@ -65,9 +65,12 @@ export async function runSessionDaemon(): Promise<void> {
 	const paths = sessionPaths(record.name);
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
-	const { projectDir, commands, proxy } = record.config;
+	const { projectDir, commands, proxy, chrome } = record.config;
 	const config: CommandConfig = { ...commands, projectDir };
-	const proxyConfig = proxy?.enabled ? proxy : undefined;
+	const browserSettings = {
+		proxy: proxy?.enabled ? proxy : undefined,
+		args: chrome?.args,
+	};
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);
 		return createSessionPlugins(record.config, (config) =>
@@ -125,7 +128,7 @@ export async function runSessionDaemon(): Promise<void> {
 			headless: !record.headed,
 			executablePath: chromeExecutable(),
 			extensionDirectory: join(paths.run, "network-extension"),
-			proxy: proxyConfig,
+			...browserSettings,
 		});
 		const { context, page, networkRules } = browser;
 		const connection = context.browser();
@@ -148,7 +151,7 @@ export async function runSessionDaemon(): Promise<void> {
 				context,
 				config,
 				token: generateToken(paths.tokenPath),
-				proxyConfig,
+				browserSettings,
 			},
 			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
 			async (drained) => {

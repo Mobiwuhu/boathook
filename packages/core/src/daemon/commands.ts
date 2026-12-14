@@ -119,7 +119,7 @@ export function createSessionCommands(
 	options: ServerOptions | undefined,
 	onTabsChanged: () => void,
 ) {
-	const { context, config, proxyConfig } = deps;
+	const { context, config, browserSettings = {} } = deps;
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
 	const trace = createTraceRecorder({
@@ -246,7 +246,10 @@ export function createSessionCommands(
 						withScratchPage: (use, scratch) =>
 							browser.withScratchPage(use, scratch),
 						withTemporaryContext: (use) =>
-							browser.withTemporaryContext({ proxy: proxyConfig }, use),
+							browser.withTemporaryContext(
+								{ proxy: browserSettings.proxy },
+								use,
+							),
 						withPage: (read) =>
 							useSelected((tab) =>
 								usePage(
@@ -451,7 +454,7 @@ export function createSessionCommands(
 		run: (runtime: FlowRuntime) => Promise<T>,
 	): Promise<T> {
 		checkBudget(execution);
-		return withRoleBrowser(proxyConfig, execution.signal, async (role) => {
+		return withRoleBrowser(browserSettings, execution.signal, async (role) => {
 			const rolePlugins =
 				plugins &&
 				(await createSessionPlugins(plugins.configuration(), async () => {}));
