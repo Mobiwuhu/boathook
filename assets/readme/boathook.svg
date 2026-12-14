@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">boathook</title>
+  <desc id="desc">In the qa Chrome session, the home tab has the title Example Domain and the docs tab has the title GitHub Docs.</desc>
+  <defs>
+    <clipPath id="edge"><rect width="1200" height="320" rx="24"/></clipPath>
+    <path id="soundings" d="M-96 130C-14 130 62 150 97 203S114 285 204 296S345 266 417 335"/>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="1200" height="320" fill="#082333"/>
+    <g fill="none" stroke="#296076" stroke-width="2" opacity=".55">
+      <use href="#soundings" transform="translate(0 0)"/>
+      <use href="#soundings" transform="translate(-14 15)"/>
+      <use href="#soundings" transform="translate(-28 30)"/>
+      <use href="#soundings" transform="translate(-42 45)"/>
+      <use href="#soundings" transform="translate(-56 60)"/>
+      <use href="#soundings" transform="translate(-70 75)"/>
+      <use href="#soundings" transform="translate(-84 90)"/>
+      <use href="#soundings" transform="translate(-98 105)"/>
+      <g transform="translate(1200 320) rotate(180)">
+        <use href="#soundings" transform="translate(-50 14)"/>
+        <use href="#soundings" transform="translate(-64 29)"/>
+        <use href="#soundings" transform="translate(-78 44)"/>
+        <use href="#soundings" transform="translate(-92 59)"/>
+        <use href="#soundings" transform="translate(-106 74)"/>
+        <use href="#soundings" transform="translate(-120 89)"/>
+      </g>
+    </g>
+  </g>
+  <g id="prompt-hook" fill="none" stroke="#5CEAC9" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" transform="translate(68 66)">
+    <path d="M12 16 43 42 12 68C12 123 87 123 87 69V33"/>
+    <circle cx="87" cy="17" r="15"/>
+  </g>
+  <g id="wordmark" transform="translate(208 84) scale(.84)" fill="none" stroke="#F3F8F5" stroke-width="16" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M0 0V61"/>
+    <circle cx="26" cy="61" r="26"/>
+    <circle cx="104" cy="61" r="26"/>
+    <circle cx="182" cy="61" r="26"/>
+    <path d="M208 61V86 M250 12V68Q250 89 272 86 M232 35H270 M300 0V86 M300 60C300 27 349 25 349 60V86"/>
+    <circle cx="401" cy="61" r="26"/>
+    <circle cx="479" cy="61" r="26"/>
+    <path d="M531 0V86 M531 67 574 36 M550 53 578 86"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="36" font-weight="600" fill="#5CEAC9">
+    <text x="200" y="237">--session qa</text>
+    <text x="834" y="84">--tab home</text>
+    <text x="834" y="215" fill="#FFBC80">--tab docs</text>
+  </g>
+  <g id="tab-routing" fill="none" stroke-width="4">
+    <path d="M493 225H720Q754 225 754 191V100Q754 72 782 72H805" stroke="#5CEAC9"/>
+    <path d="M720 225Q743 225 754 214T782 203H805" stroke="#FFBC80"/>
+    <circle cx="493" cy="225" r="6" fill="#082333" stroke="#5CEAC9"/>
+    <circle cx="805" cy="72" r="7" fill="#5CEAC9"/>
+    <circle cx="805" cy="203" r="7" fill="#FFBC80"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="37" font-weight="500" fill="#F3F8F5">
+    <text x="834" y="132">Example Domain</text>
+    <text x="834" y="263">GitHub Docs</text>
+  </g>
+</svg>
