@@ -492,7 +492,10 @@ describe("daemon server", () => {
 			const response = await sendCommand(config.socketPath, "goto", [
 				"https://example.com",
 			]);
-			expect(response).toEqual({ ok: true, data: "Mock Title" });
+			expect(response).toEqual({
+				ok: true,
+				data: "Mock Title\nURL https://example.com",
+			});
 			expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 				waitUntil: "domcontentloaded",
 				timeout: 30_000,
@@ -1049,7 +1052,8 @@ describe("daemon server", () => {
 	test("validates goto's URL and viewport option before navigating", async () => {
 		const config = testPaths();
 		const goto = mock(() => Promise.resolve());
-		const { deps } = displayDeps({ goto });
+		const finalUrl = "https://example.com/landing";
+		const { deps } = displayDeps({ goto, url: () => finalUrl });
 		const { shutdown } = await startServer(deps, config, async () => {});
 		try {
 			const url = "https://example.com";
@@ -1069,7 +1073,10 @@ describe("daemon server", () => {
 					"640x480",
 					url,
 				]),
-			).toMatchObject({ ok: true, data: "Mock Title [640x480]" });
+			).toMatchObject({
+				ok: true,
+				data: `Mock Title [640x480]\nURL ${finalUrl}`,
+			});
 			expect(goto).toHaveBeenCalledWith(url, expect.any(Object));
 		} finally {
 			await shutdown();

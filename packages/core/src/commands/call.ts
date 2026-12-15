@@ -8,6 +8,7 @@ import type { WireRequest } from "../ipc/protocol.ts";
 import type { PluginManifest } from "../plugins/manifest.ts";
 import { commandDescriptions, commandLeaves } from "./catalog.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
+import { evalArguments } from "./eval.ts";
 import { unknownFlagsError } from "./flags.ts";
 
 type FlowCommand = Pick<WireRequest, "command" | "input">;
@@ -247,6 +248,14 @@ export function commandOperands(
 				return invalid(`Missing ${field}.`);
 		}
 	}
+	if (command === "eval")
+		return {
+			cmd: "eval",
+			args: evalArguments(args, {
+				stdin: input.stdin === true,
+				base64: typeof input.base64 === "string" ? input.base64 : undefined,
+			}),
+		};
 	// Preserve every positional literally, including empty strings and flag-like text.
 	if (contract.syntax === "locator" || contract.syntax === "delimited")
 		return { cmd: cmd as string, args: [...prefix, ...options, "--", ...args] };

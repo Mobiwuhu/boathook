@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,8 +12,7 @@ import {
 let testDir: string;
 
 beforeEach(() => {
-	testDir = join(tmpdir(), `boathook-flow-loader-test-${Date.now()}`);
-	mkdirSync(testDir, { recursive: true });
+	testDir = mkdtempSync(join(tmpdir(), "boathook-flow-loader-test-"));
 });
 
 afterEach(() => {

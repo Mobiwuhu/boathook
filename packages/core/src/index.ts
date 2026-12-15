@@ -4,6 +4,7 @@ export {
 	commandDescriptions,
 } from "./commands/catalog.ts";
 export { handleDevices } from "./commands/devices.ts";
+export { EVAL_SOURCE_LIMIT } from "./commands/eval.ts";
 export { prepareCommandArgs } from "./commands/prepare.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {

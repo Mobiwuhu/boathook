@@ -89,6 +89,25 @@ boathook --session qa throttle off
 
 `responsive` loads the current URL or `--url` in a temporary page. `vrt baseline` and `vrt check` also use temporary pages, leaving the selected document and viewport untouched. Repeat ad hoc `--url` values when checking baselines.
 
+### Navigate, read and evaluate a page
+
+Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
+
+`read` extracts rendered content from the selected document, preferring a main region or article and skipping navigation, sidebars and hidden content. `--outline` reports headings at their HTML levels. `--filter` matches literal text without case sensitivity and retains the headings of matching passages. Output is capped at 50,000 UTF-16 code units. JSON includes the document URL and title, content, limit and truncation status.
+
+`eval` accepts one source through a positional expression, standard input, or Base64. Use `--stdin` for multiline input at the terminal and `--base64` for a UTF-8 expression encoded as Base64. The decoded source can be at most 128 KiB. Flow accepts `input.expression` or `input.base64`.
+
+```bash
+boathook --json --session qa goto https://example.com/guide
+boathook --session qa read
+boathook --session qa read --outline --filter install
+boathook --session qa eval --stdin <<'JS'
+const headings = [...document.querySelectorAll('h1, h2')];
+headings.map(heading => heading.textContent);
+JS
+boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
+```
+
 ### Inspect requests and page errors
 
 `network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. Filters combine, and the status filter accepts an exact code, class or range. Use the returned ID with `network request` to inspect metadata. Query values and sensitive headers are redacted. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history. `errors` lists uncaught page exceptions without draining history. `errors --clear` returns and clears those exceptions. The action observation window stays independent.

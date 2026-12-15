@@ -5,6 +5,7 @@ export type Harness = {
 	run: (...args: string[]) => Promise<string>;
 	command: (
 		args: string[],
+		stdin?: string | Uint8Array,
 	) => Promise<{ code: number; out: string; err: string }>;
 	sessions: Set<string>;
 	scratch: string;

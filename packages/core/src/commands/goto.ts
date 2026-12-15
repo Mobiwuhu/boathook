@@ -1,6 +1,6 @@
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import type { Display } from "../browser/display.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { describeDisplay } from "./viewport.ts";
 
 function trimSnippet(text: string): string {
@@ -76,16 +76,35 @@ async function cdnBlockDiagnostic(
 	return lines.join("\n");
 }
 
+async function redirectChain(response?: PlaywrightResponse | null) {
+	const redirects: { url: string; status: number | null }[] = [];
+	let request = response?.request().redirectedFrom();
+	while (request) {
+		const intermediate = await request.response().catch(() => null);
+		redirects.push({
+			url: request.url(),
+			status: intermediate?.status() ?? null,
+		});
+		request = request.redirectedFrom();
+	}
+	return redirects.reverse();
+}
+
 export async function handleGoto(
 	page: Page,
 	url: string,
 	display?: Display,
+	json?: boolean,
 ): Promise<Response> {
 	if (!url)
 		return { ok: false, error: "Usage: boathook --session NAME goto <url>" };
-	function navigationError(error: string): Response {
+	function navigationError(
+		error: string,
+		code = "NAVIGATION_FAILED",
+	): Response {
 		return {
 			ok: false,
+			code,
 			error: display
 				? `Display ${describeDisplay(display)} applied. Navigation failed: ${error}`
 				: error,
@@ -137,22 +156,36 @@ export async function handleGoto(
 			// Injection may fail on some pages (e.g., about:blank)
 		}
 
-		const title = await page.title();
-
-		if (navigationResponse) {
-			const blockDiagnostic = await cdnBlockDiagnostic(
-				page,
-				navigationResponse,
-				title,
-			);
-			if (blockDiagnostic) {
-				return navigationError(blockDiagnostic);
+		const title = await page.title().catch(() => "");
+		const finalUrl = page.url();
+		const status = navigationResponse?.status() ?? null;
+		const redirected = await redirectChain(navigationResponse);
+		const receipt = {
+			url: finalUrl,
+			title,
+			status,
+			redirects: redirected,
+			...(display && { display: describeDisplay(display) }),
+		};
+		if (navigationResponse && status === 403) {
+			const blocked = await cdnBlockDiagnostic(page, navigationResponse, title);
+			if (blocked) {
+				const error = navigationError(blocked, "HTTP_ACCESS_BLOCKED");
+				return error.ok || !json
+					? error
+					: { ...error, report: jsonResponse(receipt) };
 			}
 		}
-
+		if (json) return jsonResponse(receipt);
+		const lines = [
+			display ? `${title} [${describeDisplay(display)}]` : title,
+			`URL ${finalUrl}`,
+			...(status === null ? [] : [`HTTP ${status}`]),
+			...redirected.map((hop) => `Redirect ${hop.status ?? ""} ${hop.url}`),
+		];
 		return {
 			ok: true,
-			data: display ? `${title} [${describeDisplay(display)}]` : title,
+			data: lines.filter(Boolean).join("\n"),
 		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);

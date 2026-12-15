@@ -89,6 +89,25 @@ boathook --session qa throttle off
 
 `responsive` 在临时页加载当前网址或 `--url` 指定的网址。`vrt baseline` 和 `vrt check` 同样使用临时页，保留原页的文档和视口。用 `--url` 临时指定基线网址时，检查时也要传入相同的网址。
 
+### 导航、读正文和执行表达式
+
+启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
+
+`read` 提取所选文档的已渲染正文，优先选取主区域或文章，并跳过导航、边栏和隐藏内容。`--outline` 按 HTML 层级显示标题。`--filter` 按字面内容忽略大小写过滤段落，并保留匹配段落所在的标题。输出上限为 50,000 个 UTF-16 码元。JSON 包含文档地址、标题、正文、上限和截断状态。
+
+`eval` 从位置参数、标准输入或 Base64 中选择一种表达式来源。终端用 `--stdin` 输入多行 JavaScript，或用 `--base64` 传入 Base64 编码的 UTF-8 表达式。解码后的源码最多 128 KiB。Flow 使用 `input.expression` 或 `input.base64`。
+
+```bash
+boathook --json --session qa goto https://example.com/guide
+boathook --session qa read
+boathook --session qa read --outline --filter install
+boathook --session qa eval --stdin <<'JS'
+const headings = [...document.querySelectorAll('h1, h2')];
+headings.map(heading => heading.textContent);
+JS
+boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
+```
+
 ### 查看请求和页面异常
 
 `network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。`errors` 可重复查看未捕获的页面异常，`errors --clear` 返回并清空异常历史。动作观察窗口独立记录。

@@ -10,6 +10,7 @@ import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
+import { handleRead } from "../read.ts";
 import { handleReload } from "../reload.ts";
 import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
 import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
@@ -47,7 +48,8 @@ export const pageCommands = {
 		plan: ({ options }) => ({
 			exclusive: Boolean(options.viewport || options.device || options.preset),
 		}),
-		description: "Navigate to URL, return page title",
+		description:
+			"Navigate to a URL and report title, final URL, HTTP status and redirects",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
 			viewport: z
@@ -66,19 +68,38 @@ export const pageCommands = {
 				.optional()
 				.describe("Use the mobile, tablet, or desktop preset"),
 		}),
-		run: async ({ page, environment, input }) => {
+		run: async ({ page, environment, input, request }) => {
 			const { device, preset, viewport } = input.options;
 			if (!device && !preset && !viewport)
-				return handleGoto(page, input.args.url);
+				return handleGoto(page, input.args.url, undefined, request.json);
 			const display = resolveViewport({ size: viewport, device, preset });
 			await environment.setDisplay(display);
-			return handleGoto(page, input.args.url, display);
+			return handleGoto(page, input.args.url, display, request.json);
 		},
 	}),
 	text: parsedPageCommand({
 		description: "Return visible text content",
 		keepsSnapshot: true,
 		run: ({ target }) => handleText(target()),
+	}),
+	read: parsedPageCommand({
+		description: "Read the rendered document’s main content or headings",
+		usage: "boathook --session NAME read [--outline] [--filter <text>]",
+		options: z.object({
+			outline: z
+				.boolean()
+				.optional()
+				.describe("Render headings at their original levels"),
+			filter: z
+				.string()
+				.trim()
+				.min(1)
+				.optional()
+				.describe("Keep passages with this literal text and their headings"),
+		}),
+		keepsSnapshot: true,
+		run: ({ target, input, request }) =>
+			handleRead(target(), input.options, request.json),
 	}),
 	snapshot: parsedPageCommand({
 		description:
@@ -264,15 +285,28 @@ Flags:
 	eval: argvPageCommand({
 		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
+boathook --session NAME eval --stdin
+boathook --session NAME eval --base64 <encoded>
 
 Evaluates an expression in the selected frame. Use page-eval for the whole Page.
+Choose one source. Standard input and Base64 must be UTF-8 and at most 128 KiB when decoded.
 
 Examples:
   boathook --session NAME eval "document.title"
   boathook --session NAME eval "document.querySelector('h1').textContent"
   boathook --session NAME eval "window.innerWidth"
   boathook --session NAME eval "getComputedStyle(document.body).backgroundColor"`,
-		args: positionals("expression+"),
+		args: z.object({ expression: z.array(z.string()).optional() }),
+		options: z.object({
+			"--stdin": z
+				.boolean()
+				.optional()
+				.describe("Read the expression from standard input (CLI only)"),
+			"--base64": z
+				.string()
+				.optional()
+				.describe("Decode a Base64 UTF-8 expression"),
+		}),
 
 		syntax: "expression",
 		run: ({ target, request }) => handleEval(target(), request.args),

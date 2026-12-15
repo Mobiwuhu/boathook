@@ -1,5 +1,11 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -7,14 +13,18 @@ import {
 	sanitizeCaptureFilename,
 } from "../packages/core/src/commands/doc-capture.ts";
 
-const TEST_DIR = join(tmpdir(), "boathook-doc-capture-test");
+let testDir: string;
+
+beforeEach(() => {
+	testDir = mkdtempSync(join(tmpdir(), "boathook-doc-capture-test-"));
+});
 
 afterEach(() => {
-	rmSync(TEST_DIR, { recursive: true, force: true });
+	rmSync(testDir, { recursive: true, force: true });
 });
 
 function writeFlow(name: string, flow: unknown): string {
-	const dir = join(TEST_DIR, name);
+	const dir = join(testDir, name);
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, "flow.json");
 	writeFileSync(path, JSON.stringify(flow));
@@ -63,7 +73,7 @@ describe("handleDocCapture", () => {
 			name: "docs",
 			steps: [{ capture: { filename: "01 Homepage", alt: "Homepage" } }],
 		});
-		const outDir = join(TEST_DIR, "out");
+		const outDir = join(testDir, "out");
 		const page = mockPage();
 
 		const response = await handleDocCapture(
@@ -89,7 +99,7 @@ describe("handleDocCapture", () => {
 			name: "docs",
 			steps: [{ capture: { filename: "../../public/owned" } }],
 		});
-		const outDir = join(TEST_DIR, "out");
+		const outDir = join(testDir, "out");
 		const outsidePath = resolve(outDir, "../../public/owned.png");
 		const page = mockPage();
 

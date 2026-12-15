@@ -48,6 +48,7 @@ import { checkFind } from "./find.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkImages } from "./images.ts";
 import { checkKeyboard } from "./keyboard.ts";
+import { checkNavigation } from "./navigation.ts";
 import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
@@ -163,14 +164,17 @@ const fixture = Bun.serve({
 
 async function command(
 	args: string[],
-	stdin?: string,
+	stdin?: string | Uint8Array,
 	cwd = scratch,
 	envOverrides = {},
 ) {
 	const proc = Bun.spawn([binary, ...args], {
 		cwd,
 		env: { ...env, ...envOverrides },
-		stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
+		stdin:
+			typeof stdin === "string"
+				? new TextEncoder().encode(stdin)
+				: (stdin ?? "ignore"),
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -4462,6 +4466,7 @@ try {
 	await checkImages({ run, command, sessions, scratch });
 	await checkNetworkCommands({ run, command, sessions, scratch });
 	await checkStorage({ run, command, sessions, scratch });
+	await checkNavigation({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();
