@@ -38,7 +38,7 @@ views {
 
   view lifecycle of boathook.daemon {
     title 'boathook · 页面与插件生命周期'
-    description '先准备 Context，再登记并准备 Page。页面关闭时统一清理插件与取证资源。'
+    description '先准备 Context，再登记并准备 Page。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'
     include
       boathook.daemon.lifecycle,
       boathook.daemon.tabs,

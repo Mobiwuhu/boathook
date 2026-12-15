@@ -267,15 +267,10 @@ export class ManagedTabs {
 		if (entry) await this.finishClose(entry, options);
 	}
 
-	async closeAll(): Promise<void> {
+	// Closing the last window can terminate headed Chrome before plugin teardown.
+	// During session shutdown the context owns all remaining pages.
+	stopRegistration(): void {
 		this.closing = true;
-		const results = await Promise.allSettled(
-			Array.from(this.pages.values(), (entry) => this.finishClose(entry)),
-		);
-		const errors = results.flatMap((result) =>
-			result.status === "rejected" ? [result.reason] : [],
-		);
-		if (errors.length) throw new AggregateError(errors, "释放会话页面失败。");
 	}
 
 	private finishClose(

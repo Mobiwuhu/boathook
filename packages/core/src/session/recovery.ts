@@ -4,8 +4,10 @@ import { profileBrowserProcess } from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
 import { sendPayload, socketListening } from "../ipc/client.ts";
 import {
+	type ShutdownFailure,
 	type ShutdownReceipt,
 	shutdownCommand,
+	shutdownFailureSchema,
 	shutdownReceiptSchema,
 } from "../ipc/protocol.ts";
 import {
@@ -129,6 +131,15 @@ async function stopOwnedProcesses(
 	return interrupted;
 }
 
+export class SessionStopError extends CommandError {
+	constructor(
+		message: string,
+		readonly data: ShutdownFailure & { state: "stopped" },
+	) {
+		super("STOP_FAILED", `会话已停止（${data.checkpoint}）。${message}`, 1);
+	}
+}
+
 export async function stopRunning(
 	paths: SessionPaths,
 ): Promise<ShutdownReceipt | undefined> {
@@ -142,16 +153,35 @@ export async function stopRunning(
 				stopReplyMs,
 			).catch(() => undefined)
 		: undefined;
-	if (response && !response.ok && response.code !== "COMMAND_NOT_STARTED")
+	// A failed checkpoint keeps the daemon alive for a retry. A disposal
+	// report means teardown ran, so verify profile release before reporting it.
+	const failure =
+		response && !response.ok && response.report?.format === "json"
+			? {
+					message: response.error,
+					data: shutdownFailureSchema.parse(response.report.data),
+				}
+			: undefined;
+	if (
+		response &&
+		!response.ok &&
+		!failure &&
+		response.code !== "COMMAND_NOT_STARTED"
+	)
 		throw new CommandError("STOP_FAILED", response.error, 1);
 
 	const receipt = response?.ok
 		? shutdownReceiptSchema.parse(response.data)
 		: undefined;
-	const interrupted = await stopOwnedProcesses(owners, receipt !== undefined);
+	const interrupted = await stopOwnedProcesses(owners, !!(receipt || failure));
 	await clearAbandonedSocket(paths.socketPath);
 	await rm(paths.processPath, { force: true });
 	await rm(paths.tokenPath, { force: true });
+	if (failure)
+		throw new SessionStopError(failure.message, {
+			...failure.data,
+			state: "stopped",
+		});
 	return (
 		receipt ??
 		(hadOwner || interrupted ? { checkpoint: "retained" } : undefined)

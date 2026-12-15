@@ -2,6 +2,7 @@ import {
 	type CommandSuccess,
 	commandText,
 	type Response,
+	SessionStopError,
 } from "@boathook/core";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 
@@ -76,7 +77,7 @@ export function writeError(
 				ok: false,
 				command,
 				session,
-				data: options?.data,
+				data: error instanceof SessionStopError ? error.data : options?.data,
 				attachments: options?.attachments,
 				error: { code, message, fieldErrors: options?.fieldErrors },
 			})}\n`,

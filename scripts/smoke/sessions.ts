@@ -3156,7 +3156,10 @@ async function checkPlugin(url: string) {
 					async prepareContext({ context, options, url, capabilities, onDispose }) {
 						preparedLabel = options.label;
 						hasNetworkRules = Boolean(capabilities.networkRules);
-						onDispose(async () => { await Bun.write(${JSON.stringify(cleanupReceipt)}, preparedLabel); });
+						onDispose(async () => {
+							if (visits.size || !context.pages().length) throw new Error("Expected page cleanup before context teardown with Chrome still open");
+							await Bun.write(${JSON.stringify(cleanupReceipt)}, preparedLabel);
+						});
 						await context.addInitScript(({ label, url }) => {
 							window.bcContext = label;
 							window.bcEntry = url;
@@ -3438,6 +3441,59 @@ async function checkPlugin(url: string) {
 	);
 	console.log(
 		"PASS: plugin preparation binds stable pages, releases closed tabs, and isolates session instances",
+	);
+}
+
+async function checkDisposalFailures(url: string) {
+	const name = "disposal-failures";
+	sessions.add(name);
+	const plugins = await Promise.all(
+		["first", "second"].map(async (id) => {
+			const entry = join(scratch, `${id}-dispose.ts`);
+			await writeFile(
+				entry,
+				`import { definePlugin } from ${sdkImport};
+			export default definePlugin({name: "${id}", version:"1.0.0", create() {
+				return {${id === "first" ? "preparePage" : "prepareContext"}({onDispose}) {
+					onDispose(async () => {throw new Error("private-reason");});
+				}};
+			}});`,
+			);
+			return { id, entry };
+		}),
+	);
+	await run(
+		"session",
+		"start",
+		name,
+		"--url",
+		url,
+		"--config-json",
+		JSON.stringify({ plugins }),
+	);
+	const stopped = await command(["--json", "session", "stop", name]);
+	assert.equal(stopped.code, 1, stopped.out);
+	const { error, data } = JSON.parse(stopped.out);
+	assert.equal(error.code, "STOP_FAILED");
+	assert(!stopped.out.includes("private-reason"));
+	assert.equal(data.state, "stopped");
+	assert.equal(data.checkpoint, "saved");
+	assert.match(data.issues[0].tab, /^t-/);
+	assert.deepEqual(data.issues, [
+		{
+			code: "PLUGIN_DISPOSE_FAILED",
+			plugin: "first",
+			scope: "page",
+			tab: data.issues[0].tab,
+		},
+		{ code: "PLUGIN_DISPOSE_FAILED", plugin: "second", scope: "context" },
+	]);
+	assert.equal(
+		JSON.parse(await run("--json", "session", "status", name)).data.state,
+		"stopped",
+	);
+	console.log(
+		"PASS: failed plugin disposal identifies both owners and confirms profile release",
 	);
 }
 
@@ -4276,6 +4332,7 @@ try {
 	await checkImportedTemplate(fixture.url.href);
 	await checkMultiSiteDraft(fixture.url.href);
 	await checkPlugin(fixture.url.href);
+	await checkDisposalFailures(fixture.url.href);
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();

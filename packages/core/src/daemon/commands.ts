@@ -610,14 +610,10 @@ export function createSessionCommands(
 			);
 			await tabs.restore(deps.page, navigation);
 		},
-		close: () =>
-			browser.lifecycle(context, async () => {
-				try {
-					await videos.finish();
-				} finally {
-					await tabs.closeAll();
-				}
-			}),
+		close() {
+			tabs.stopRegistration();
+			return browser.lifecycle(context, () => videos.finish());
+		},
 		login(environment: string, execution: CommandExecution) {
 			return browser.run(context, execution.signal, () =>
 				handleLogin(config, browser.expose(deps.page), ["--env", environment]),

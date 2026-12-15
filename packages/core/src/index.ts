@@ -35,6 +35,7 @@ export {
 	sessionPluginManifests,
 	validateStartupConfig,
 } from "./session/queries.ts";
+export { SessionStopError } from "./session/recovery.ts";
 export { sessionCommand, sessionRequest } from "./session/request.ts";
 export {
 	listSessions,
