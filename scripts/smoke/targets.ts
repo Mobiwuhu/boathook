@@ -10,12 +10,12 @@ type Harness = {
 	scratch: string;
 };
 
-function serve(html: string) {
+function serve(html: string, child: string) {
 	return Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: () =>
-			new Response(html, {
+		fetch: (request) =>
+			new Response(new URL(request.url).pathname === "/child" ? child : html, {
 				headers: { "Content-Type": "text/html;charset=utf-8" },
 			}),
 	});
@@ -44,18 +44,18 @@ export async function checkTargets({
 		return file;
 	};
 	const button = `<button class="act" onclick="this.dataset.clicked='yes'">Save</button>`;
-	const child = serve(
+	// A sandbox without allow-same-origin creates an opaque origin even on
+	// loopback. This keeps the cross-origin DOM boundary without relying on
+	// permission for a second local network origin in headless Chrome.
+	const parent = serve(
+		`<title>Parent</title><p id="only-parent">Parent information</p>` +
+			button +
+			`<iframe id="before" name="before"></iframe><iframe id="child" name="child" sandbox="allow-scripts" src="/child"></iframe>`,
 		`<title>Child</title><main id="only-child">Child information</main>` +
 			button +
 			`<iframe id="nested" name="list" srcdoc="<title>Nested</title><button>Nested only</button>"></iframe>`,
 	);
-	const parent = serve(
-		`<title>Parent</title><p id="only-parent">Parent information</p>` +
-			button +
-			`<iframe id="before" name="before"></iframe><iframe id="child" name="child" src="` +
-			child.url.href +
-			`"></iframe>`,
-	);
+	const childURL = new URL("/child", parent.url).href;
 	try {
 		await run("session", "start", name, "--url", parent.url.href);
 		const first = (await data("tab", "list"))[0].tabId;
@@ -65,9 +65,16 @@ export async function checkTargets({
 			"page-eval",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached',timeout:10000})`,
 		);
+		assert.equal(
+			await cli(
+				"eval",
+				"document.querySelector('#child').contentDocument === null",
+			),
+			"true",
+		);
 		const loaded = await data("frame", "list");
 		assert.ok(
-			loaded.some((row: { url: string }) => row.url === child.url.href),
+			loaded.some((row: { url: string }) => row.url === childURL),
 			JSON.stringify(loaded),
 		);
 		const initial = await data("snapshot");
@@ -101,7 +108,7 @@ export async function checkTargets({
 			["http://"],
 		])
 			await fail("frame", "switch", ...args);
-		await cli("frame", "switch", child.url.href);
+		await cli("frame", "switch", childURL);
 		assert.equal(await cli("eval", "document.title"), "Child");
 		assert.match(await fail("click", buttons[1].ref), /Unknown ref|stale/i);
 		await cli("frame", "switch", "list");
@@ -109,7 +116,7 @@ export async function checkTargets({
 		await cli("frame", "main");
 		await cli("frame", "switch", "--selector", "#child");
 		assert.equal(await cli("eval", "document.title"), "Child");
-		assert.equal(await cli("eval", "location.href"), child.url.href);
+		assert.equal(await cli("eval", "location.href"), childURL);
 		assert.equal(await cli("page-eval", "page.title()"), "Parent");
 		await cli(
 			"page-eval",
@@ -245,7 +252,7 @@ export async function checkTargets({
 		);
 	} finally {
 		parent.stop(true);
-		child.stop(true);
+
 		await run("session", "stop", name);
 	}
 }
