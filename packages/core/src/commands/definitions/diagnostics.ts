@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { positiveDurationMs } from "../../runtime/duration.ts";
 import { handleA11y } from "../a11y/handler.ts";
 import { handleApiAssert as handleApiAssertCmd } from "../api-assert.ts";
 import { handleBenchmark } from "../benchmark.ts";
@@ -7,7 +8,7 @@ import { handleConsole } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
 import { handleDownload } from "../download.ts";
 import { handleI18n } from "../i18n.ts";
-import { handleMonitor, showStatus } from "../monitor.ts";
+import { runMonitorChecks, showHistory, showStatus } from "../monitor.ts";
 import { handleNetwork } from "../network.ts";
 import { handlePerf } from "../perf.ts";
 import { handleResponsive } from "../responsive.ts";
@@ -25,8 +26,10 @@ import {
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	inspectCommand,
 	parsedPageCommand,
 	positionals,
+	sessionCommandGroup,
 } from "./definition.ts";
 
 export const diagnosticsCommands = {
@@ -452,34 +455,44 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	monitor: argvPageCommand({
-		description: "Scheduled site monitoring with alerts",
-		usage: `boathook --session NAME monitor <check|history|status> [--config monitor.json]
-
-Subcommands:
-  check                Run all site checks once
-  history [--last 24h] View recent check history
-  status               Show monitor configuration
+	monitor: sessionCommandGroup(
+		{
+			description: "Scheduled site monitoring with alerts",
+			usage: `boathook --session NAME monitor check [--config monitor.json]
+boathook --session NAME monitor history [--last 24h] [--site NAME]
+boathook --session NAME monitor status [--config monitor.json]
 
 Flags:
   --config <path>      Monitor config file (default: monitor.json)
-  --last <duration>    Filter history (e.g., 24h, 7d)
+  --last <duration>    Filter by elapsed time (e.g., 30m, 24h, 7d)
   --site <name>        Filter by site name
   --json (global)      Format monitor results as JSON`,
-		...argvActions({
-			check: { options: z.object({ "--config": callerPath().optional() }) },
-			history: {
+			timeoutExempt: true,
+		},
+		{
+			check: parsedPageCommand({
+				description: "Run all site checks once",
+				options: z.object({ config: callerPath().optional() }),
+				run: ({ page, request, input }) =>
+					runMonitorChecks(
+						page,
+						request.json ?? false,
+						input.options.config ?? "monitor.json",
+					),
+			}),
+			history: inspectCommand({
+				description: "View recent check history",
 				options: z.object({
-					"--last": z.string().optional(),
-					"--site": z.string().optional(),
+					last: positiveDurationMs.optional(),
+					site: z.string().optional(),
 				}),
-			},
-			status: {
-				inspect: ({ request }) => showStatus(request.args[2] ?? "monitor.json"),
-				options: z.object({ "--config": callerPath().optional() }),
-			},
-		}),
-		timeoutExempt: true,
-		run: ({ page, request }) => handleMonitor(page, request.args, request.json),
-	}),
+				run: ({ input, request }) => showHistory(input.options, request.json),
+			}),
+			status: inspectCommand({
+				description: "Show monitor configuration",
+				options: z.object({ config: callerPath().optional() }),
+				run: ({ input }) => showStatus(input.options.config ?? "monitor.json"),
+			}),
+		},
+	),
 };

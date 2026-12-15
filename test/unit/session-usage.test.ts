@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { positiveDurationMs } from "../../packages/core/src/runtime/duration.ts";
 import {
 	createUsageClock,
 	isIdle,
@@ -61,8 +62,10 @@ test("unknown history is never inferred from file timestamps", async () => {
 });
 
 test("the inclusive cutoff excludes active, uncertain, unknown and newer sessions", () => {
-	const now = Date.parse("2026-03-12T08:00:00.000Z");
-	const cutoff = now - 7 * 86400000;
+	const now = Date.parse("2026-03-12T04:00:00.000-04:00");
+	const cutoff = now - positiveDurationMs.parse("7d");
+	expect(cutoff).toBe(Date.parse("2026-03-05T03:00:00.000-05:00"));
+	expect(cutoff).toBe(now - positiveDurationMs.parse("168h"));
 	const session = {
 		lastUsedAt: new Date(cutoff).toISOString(),
 		state: "running",

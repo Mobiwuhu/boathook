@@ -26,6 +26,7 @@ model {
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/supervisor.ts 'Session supervisor'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/runtime/duration.ts 'Elapsed durations for idle and history filters and artifact retention'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/recovery.ts 'Bounded shutdown and recovery'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/template-workflow.ts 'Template draft workflow'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/templates.ts 'Template save and reclamation'
@@ -37,6 +38,7 @@ model {
           'apps/cli/src/boathook.ts',
           'packages/core/src/config/session.ts',
           'packages/core/src/session/supervisor.ts',
+          'packages/core/src/runtime/duration.ts',
           'packages/core/src/session/recovery.ts',
           'packages/core/src/session/template-workflow.ts',
           'packages/core/src/session/templates.ts',
@@ -192,7 +194,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 提供内置命令和参数声明。页面 handler 使用绑定 Page 执行导航、快照和交互。run 脚本使用会话执行权内的 Page 和 Context。截图和 trace 在命令回执中提供结构化的附件信息。
+          Command catalog 提供内置命令和参数声明。页面 handler 使用绑定 Page 执行导航、快照和交互。run 脚本使用会话执行权内的 Page 和 Context。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -205,6 +207,7 @@ model {
             'packages/core/src/commands/definitions/page.ts',
             'packages/core/src/commands/run.ts',
             'packages/core/src/commands/definitions/diagnostics.ts',
+            'packages/core/src/runtime/duration.ts',
             'packages/core/src/commands/definitions/artifacts.ts'
           ]
         }

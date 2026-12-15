@@ -98,6 +98,8 @@ boathook --json session list --idle 7d
 
 `LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. A flow counts once, including cleanup. Plugin inspections such as `plugin headers list` leave the timestamp intact.
 
+Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle`, `--older-than` and `monitor history --last`. A day is always 24 elapsed hours, even across daylight saving changes.
+
 `--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
 
 ## Reuse a login

@@ -1,4 +1,3 @@
-export { parseRetentionDuration } from "./artifacts/store.ts";
 export { commandCall } from "./commands/call.ts";
 export {
 	BUILTIN_COMMANDS,
@@ -23,6 +22,7 @@ export { installPlugin } from "./plugins/install.ts";
 export { preparePluginInvocation } from "./plugins/invocation.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { loadProductPlugin } from "./plugins/modules.ts";
+export { positiveDurationMs } from "./runtime/duration.ts";
 export { chromeExecutable } from "./runtime/executables.ts";
 export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
 export {

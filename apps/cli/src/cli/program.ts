@@ -2,7 +2,7 @@ import {
 	DEFAULT_SESSION_IDLE_SECONDS,
 	handleDevices,
 	listSessions,
-	parseRetentionDuration,
+	positiveDurationMs,
 	profileNameSchema,
 	removeSession,
 	renameSession,
@@ -78,30 +78,12 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 	});
 	const listOptions = z.object({
 		running: z.boolean().optional().describe("仅显示运行中的会话"),
-		idle: z
-			.string()
+		idle: positiveDurationMs
 			.optional()
 			.describe("仅显示达到空闲时长的会话，例如 7d、24h 或 30m"),
 	});
 	async function printList({ running, idle }: z.infer<typeof listOptions>) {
-		const idleMs =
-			idle === undefined ? undefined : parseRetentionDuration(idle);
-		if (
-			idleMs !== undefined &&
-			(idleMs === null || idleMs <= 0 || !Number.isSafeInteger(idleMs))
-		) {
-			writeError(
-				"session list",
-				new CommandError(
-					"INVALID_ARGUMENTS",
-					"Use a positive duration such as 30m, 24h or 7d.",
-					2,
-				),
-				json,
-			);
-			return;
-		}
-		const sessions = await listSessions(Boolean(running), idleMs);
+		const sessions = await listSessions(Boolean(running), idle);
 		const lines = sessions.map(({ name, state, lastUsedAt }) =>
 			[name, state, lastUsedAt ?? "-"].join("\t"),
 		);

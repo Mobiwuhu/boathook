@@ -382,7 +382,18 @@ async function checkSessions(url: string) {
 	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
 	assert.match(await run("session", "status", "qa"), /LAST USED/);
 	await run("--session", "qa", "tab", "list");
+	const history = await run(
+		"--json",
+		"--session",
+		"qa",
+		"monitor",
+		"history",
+		"--last",
+		"7d",
+	);
+	assert.deepEqual(JSON.parse(history).data, []);
 	for (const argv of [
+		["monitor", "history", "--last", "7"],
 		["tab", "rename"],
 		["tab", "rename", "t-reserved"],
 		["tab", "missing"],
@@ -395,6 +406,17 @@ async function checkSessions(url: string) {
 		assert.equal(rejected.code, 2, rejected.out);
 	}
 	assert.equal((await inventory()).lastUsedAt, first.lastUsedAt);
+	for (const value of ["0d", "7", "1.5d", "999999999999d"]) {
+		const rejected = await command([
+			"--json",
+			"session",
+			"list",
+			"--idle",
+			value,
+		]);
+		assert.equal(rejected.code, 2, rejected.out);
+		assert.equal(JSON.parse(rejected.out).error.code, "INVALID_ARGUMENTS");
+	}
 	await run("--session", "qa", "title");
 	assert.ok((await inventory()).lastUsedAt > first.lastUsedAt);
 	assert.deepEqual(

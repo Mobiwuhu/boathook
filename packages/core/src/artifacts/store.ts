@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { durationMs } from "../runtime/duration.ts";
 import { stateRoot } from "../storage/paths.ts";
 
 export function artifactDirectory(kind: string): string {
@@ -65,23 +66,6 @@ function isArtifactFile(filepath: string, kind: ArtifactKind): boolean {
 	}
 }
 
-export function parseRetentionDuration(duration: string): number | null {
-	const [, amount, unit] = duration.match(/^(\d+)([dhm])$/) ?? [];
-	if (amount === undefined) return null;
-	const value = Number.parseInt(amount, 10);
-
-	switch (unit) {
-		case "d":
-			return value * 24 * 60 * 60 * 1000;
-		case "h":
-			return value * 60 * 60 * 1000;
-		case "m":
-			return value * 60 * 1000;
-		default:
-			return null;
-	}
-}
-
 export function formatArtifactBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -112,15 +96,17 @@ export function listArtifactFiles(
 function resolveCutoff(duration: string | undefined): number | null | Response {
 	if (!duration) return null;
 
-	const parsed = parseRetentionDuration(duration);
-	if (parsed === null) {
+	const parsed = durationMs.safeParse(duration);
+	if (!parsed.success) {
 		return {
 			ok: false,
+			code: "INVALID_ARGUMENTS",
+			exitCode: 2,
 			error: `Invalid duration format: "${duration}". Use formats like "7d", "24h", "30m".`,
 		};
 	}
 
-	return Date.now() - parsed;
+	return Date.now() - parsed.data;
 }
 
 export function cleanArtifacts(

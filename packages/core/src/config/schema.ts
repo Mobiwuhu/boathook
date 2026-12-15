@@ -1,6 +1,6 @@
 import { z } from "incur";
-import { parseRetentionDuration } from "../artifacts/store.ts";
 import { callSchema } from "../ipc/protocol.ts";
+import { durationMs } from "../runtime/duration.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 
 export const TRUST_PROJECT_CONFIG_ENV = "BOATHOOK_TRUST_PROJECT_CONFIG";
@@ -58,7 +58,7 @@ export type HealthcheckPage = z.infer<typeof healthcheckPageSchema>;
 const retentionDuration = z
 	.string()
 	.refine(
-		(value) => parseRetentionDuration(value) !== null,
+		(value) => durationMs.safeParse(value).success,
 		"Use a duration like 7d, 24h, or 30m.",
 	)
 	.optional();
