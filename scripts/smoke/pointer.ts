@@ -381,11 +381,17 @@ export async function checkPointer({
 			"160",
 		);
 		const drag = await events();
-		assert.ok(
-			drag.filter(
-				(event) => event.type === "pointermove" && event.buttons === 1,
-			).length >= 7,
+		assert.equal(
+			drag.some((event) => event.type === "dragstart"),
+			false,
+			JSON.stringify(drag),
 		);
+		const dragMoves = drag.filter(
+			(event) => event.type === "pointermove" && event.buttons === 1,
+		);
+		assert.equal(dragMoves.length, 8, JSON.stringify(drag));
+		assert.ok(dragMoves.every((event) => event.trusted));
+		assert.equal(dragMoves.at(-1)?.id, "drop");
 		assert.ok(
 			drag.some(
 				(event) =>

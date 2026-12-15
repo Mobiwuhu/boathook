@@ -8,7 +8,8 @@
     button, a { display: block; padding: 4px; margin: 4px 0 4px 10px; width: fit-content; }
     #mouse-area { position: absolute; left: 20px; top: 160px; width: 460px; height: 220px; background: #eee; }
     #child { position: absolute; left: 495px; top: 160px; width: 260px; height: 180px; border: 0; }
-    #drag, #drop { position: absolute; top: 420px; width: 90px; height: 55px; background: #ddd; }
+    /* Repeated pointer drags must not start a native drag of text selected by the first drag. */
+    #drag, #drop { user-select: none; position: absolute; top: 420px; width: 90px; height: 55px; background: #ddd; }
     #drag { left: 30px; }
     #drop { left: 320px; }
     #drag-html, #drop-html { position: absolute; top: 490px; width: 90px; height: 55px; background: #ddd; }
