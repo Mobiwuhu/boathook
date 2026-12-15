@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Harness } from "./targets.ts";
+import { flattenSnapshot, type Harness } from "./targets.ts";
 
 export async function checkDom({ run, command, sessions, scratch }: Harness) {
 	const name = "dom-read";
@@ -23,7 +23,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 					: `<!doctype html><body>
  <input id="live" aria-label="Field" value="old"><textarea id="note"></textarea>
  <select id="list"><option value="v">Display</option></select>
- <input id="pwd" aria-label="Confidential" type="password" value="fixture-secret"><input id="otp" autocomplete="one-time-code" value="fixture-otp">
+ <label id="verify-label">One-time verification code</label><input id="verification" aria-labelledby="verify-label" value="fixture-demo"><input id="pwd" aria-label="Confidential" type="password" value="fixture-secret"><input id="otp" autocomplete="one-time-code" value="fixture-otp">
  <input id="payment" autocomplete="section-a cc-number" value="fixture-payment"><input id="file" type="file"><input id="hidden" type="hidden" value="fixture-hidden">
  <section id="block" style="color:rgb(10,20,30)" data-empty=""><b>Visible</b><span hidden>Hidden</span></section>
  <span id="empty"></span><div style="color:rgb(5,6,7)"><span id="inherited">I</span></div>
@@ -49,7 +49,14 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		);
 		assert.deepEqual(await data("get", "value", "#note"), { value: "" });
 		assert.deepEqual(await data("get", "value", "#list"), { value: "v" });
-		for (const selector of ["#pwd", "#otp", "#payment", "#file", "#hidden"]) {
+		for (const selector of [
+			"#pwd",
+			"#otp",
+			"#payment",
+			"#file",
+			"#hidden",
+			"#verification",
+		]) {
 			assert.deepEqual(await data("get", "value", selector), {
 				value: null,
 				redacted: true,
@@ -87,7 +94,19 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			await data("extract", "select", "#pwd,#live,#payment", "--attr", "VALUE"),
 			["old", "[redacted]", "[redacted]"],
 		);
-		const secret = (await data("snapshot", "-i")).nodes.find(
+		assert.deepEqual(await data("get", "attr", "#verification", "value"), {
+			value: null,
+			redacted: true,
+		});
+		assert.deepEqual(
+			await data("extract", "select", "#verification", "--attr", "value"),
+			["[redacted]"],
+		);
+		assert.doesNotMatch(
+			await cli("snapshot"),
+			/fixture-(demo|otp|secret|payment|hidden)/,
+		);
+		const secret = flattenSnapshot((await data("snapshot", "-i")).nodes).find(
 			(node: { name: string }) => node.name === "Confidential",
 		);
 		assert.ok(secret?.ref);
@@ -189,7 +208,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		);
 		const outline = `[...document.querySelectorAll('#mark,#other')].map(el=>[getComputedStyle(el).outline,el.getAnimations().length])`;
 		const before = await data("eval", outline);
-		const refMark = (await data("snapshot", "-i")).nodes.find(
+		const refMark = flattenSnapshot((await data("snapshot", "-i")).nodes).find(
 			(n: { name: string }) => n.name === "Mark",
 		).ref;
 		await cli("highlight", refMark);
@@ -225,7 +244,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		await cli("frame", "main");
 		await cli("frame", "switch", "--selector", "#frame");
 		const snapshot = await data("snapshot", "-i");
-		const ref = snapshot.nodes.find(
+		const ref = flattenSnapshot(snapshot.nodes).find(
 			(n: { name: string }) => n.name === "Field",
 		).ref;
 		assert.equal(await cli("get", "value", ref), "child");

@@ -76,28 +76,56 @@ export const pageCommands = {
 		run: ({ target }) => handleText(target()),
 	}),
 	snapshot: parsedPageCommand({
-		description: "Show page elements with refs",
-		details: "Default mode shows only interactive elements.",
+		description:
+			"Show the selected document's accessibility tree and element refs",
+		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls]
+
+  -i, --interactive   Keep interactive elements, headings, status and dialog context
+  -s, --selector CSS  Show a single subtree in the selected document
+  -d, --depth N       Limit displayed nesting, with root nodes at depth 0
+  -c, --compact       Remove unnamed grouping containers while keeping their contents
+  -u, --urls          Show resolved HTTP(S) link destinations without credentials, queries or fragments
+
+A visible modal limits the default view. Explicit background scopes are read-only.
+Each successful snapshot replaces the previous snapshot refs in this tab.`,
 		options: z.object({
-			inclusive: z
-				.boolean()
-				.optional()
-				.describe("Include structural nodes with names"),
-			full: z.boolean().optional().describe("Include all nodes in the tree"),
+			interactive: z.boolean().optional(),
+			selector: z.string().trim().min(1).optional(),
+			depth: z
+				.string()
+				.regex(/^\d+$/)
+				.refine((value) => Number.isSafeInteger(Number(value)))
+				.optional(),
+			compact: z.boolean().optional(),
+			urls: z.boolean().optional(),
 		}),
-		alias: { inclusive: "i", full: "f" },
+		alias: {
+			interactive: "i",
+			selector: "s",
+			depth: "d",
+			compact: "c",
+			urls: "u",
+		},
 		keepsSnapshot: true,
-		run: async ({ target, request, identity, input: { options } }) => {
-			return handleSnapshot(target(), {
-				mode: options.full
-					? "full"
-					: options.inclusive
-						? "inclusive"
-						: "default",
+		run: ({
+			target,
+			request,
+			identity,
+			signal,
+			executionDeadline,
+			input: { options },
+		}) =>
+			handleSnapshot(target(), {
+				...options,
+				depth: options.depth === undefined ? undefined : Number(options.depth),
+				budgetMs:
+					executionDeadline === undefined
+						? undefined
+						: executionDeadline - performance.now(),
 				json: request.json,
 				identity,
-			});
-		},
+				signal,
+			}),
 	}),
 	run: argvSessionPageCommand({
 		description: "Run a project script on the active page",

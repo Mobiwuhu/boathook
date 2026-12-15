@@ -330,12 +330,18 @@ export function optionFlags(
 ) {
 	return z.object(
 		Object.fromEntries(
-			Object.entries(options?.shape ?? {}).map(([key, schema]) => [
-				flagName(key, alias?.[key], negated?.includes(key)),
-				alias?.[key]
-					? schema.meta({ ...schema.meta(), inputName: key })
-					: schema,
-			]),
+			Object.entries(options?.shape ?? {}).flatMap(([key, schema]) => {
+				const short = alias?.[key];
+				const inverse = negated?.includes(key);
+				const entries = [
+					[
+						flagName(key, short, inverse),
+						short ? schema.meta({ ...schema.meta(), inputName: key }) : schema,
+					] as const,
+				];
+				if (short) entries.push([flagName(key, undefined, inverse), schema]);
+				return entries;
+			}),
 		),
 	);
 }

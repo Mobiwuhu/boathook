@@ -62,7 +62,7 @@ export function createTemplateProgram(json: boolean) {
 								: await readConfigJson(options.configJson),
 						),
 					({ name, state }) =>
-						`${name}\t${state}\n查看登录页  boathook --draft ${name} snapshot -i\n核对身份后保存  boathook template save ${name}`,
+						`${name}\t${state}\n查看登录页  boathook --draft ${name} snapshot\n核对身份后保存  boathook template save ${name}`,
 				),
 		}),
 		local("template status", {

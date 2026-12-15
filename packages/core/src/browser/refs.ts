@@ -15,6 +15,13 @@ export type AccessibilityNode = {
 	children?: AccessibilityNode[];
 	level?: number;
 	value?: string;
+	hint?: string;
+	url?: string;
+	checked?: boolean | "mixed";
+	selected?: boolean;
+	disabled?: boolean;
+	expanded?: boolean;
+	truncated?: boolean;
 	/** Extra attributes from the aria snapshot (e.g., "selected", "placeholder") */
 	attrs?: Record<string, string>;
 };
@@ -28,7 +35,7 @@ export type RefEntry = {
 	totalMatches: number;
 };
 
-export type SnapshotMode = "default" | "inclusive" | "full";
+export type SnapshotMode = "default" | "interactive";
 
 const INTERACTIVE_ROLES = new Set([
 	"link",
@@ -43,23 +50,19 @@ const INTERACTIVE_ROLES = new Set([
 	"spinbutton",
 	"switch",
 	"menuitem",
+	"menuitemcheckbox",
+	"menuitemradio",
+	"treeitem",
 	"option",
 	"tab",
 ]);
 
-const STRUCTURAL_ROLES = new Set([
+const INTERACTIVE_CONTEXT = new Set([
 	"heading",
-	"paragraph",
-	"list",
-	"listitem",
-	"img",
-	"image",
-	"table",
-	"cell",
-	"row",
-	"columnheader",
-	"rowheader",
-	"text",
+	"dialog",
+	"alertdialog",
+	"alert",
+	"status",
 ]);
 
 // Driver refs identify original nodes inside one document. Public refs are
@@ -134,10 +137,6 @@ export function isInteractive(role: string): boolean {
 	return INTERACTIVE_ROLES.has(role);
 }
 
-export function isStructural(role: string): boolean {
-	return STRUCTURAL_ROLES.has(role);
-}
-
 /**
  * Parse Playwright's ariaSnapshot YAML-like output into AccessibilityNode tree.
  *
@@ -197,7 +196,7 @@ function parseLine(content: string): AccessibilityNode | null {
 	// or: role "name" [attrs]
 	// or: role "name"
 	const match = content.match(
-		/^(\w+)(?:\s+"((?:[^"\\]|\\.)*)")?((?:\s+\[[^\]]*\])*)(?::\s*(.*))?$/,
+		/^([\w-]+)(?:\s+"((?:[^"\\]|\\.)*)")?((?:\s+\[[^\]]*\])*)(?::\s*(.*))?$/,
 	);
 	if (!match) return null;
 
@@ -242,15 +241,14 @@ function parseLine(content: string): AccessibilityNode | null {
 
 export function shouldIncludeNode(node: AccessibilityNode, mode: SnapshotMode) {
 	return (
-		mode === "full" ||
-		(node.name !== "" &&
-			(isInteractive(node.role) ||
-				(mode === "inclusive" && isStructural(node.role))))
+		mode === "default" ||
+		isInteractive(node.role) ||
+		INTERACTIVE_CONTEXT.has(node.role)
 	);
 }
 
 /**
- * Assign refs to the named nodes included in the published view.
+ * Assign refs to the displayed, driver-linked nodes.
  * Build the new index off to the side. Only driver-linked nodes are actionable.
  */
 export function indexRefs(
@@ -267,7 +265,7 @@ export function indexRefs(
 	function walk(node: AccessibilityNode): void {
 		if (
 			shouldIncludeNode(node, mode) &&
-			node.name &&
+			(node.name || isInteractive(node.role)) &&
 			/^(?:f\d+)?e\d+$/.test(node.attrs?.ref ?? "")
 		) {
 			entries.push(node);
@@ -331,7 +329,13 @@ export function publishRefs(
 // Delay publication until the title, tree, bindings and response are complete.
 export async function captureSnapshot<T>(
 	root: DocumentRoot,
-	mode: SnapshotMode,
+	options: {
+		source: Locator;
+		timeout: number;
+		scope: unknown;
+		blocked: boolean;
+		project: (nodes: AccessibilityNode[]) => Promise<AccessibilityNode[]>;
+	},
 	render: (
 		title: string,
 		nodes: AccessibilityNode[],
@@ -349,18 +353,24 @@ export async function captureSnapshot<T>(
 	const documents: DocumentHandle[] = [];
 	try {
 		documents.push(await root.evaluateHandle(() => ({ doc: document })));
-		const raw = await root.locator("body").ariaSnapshot({ mode: "ai" });
-		const nodes = parseAriaSnapshot(raw);
+		const raw = await options.source.ariaSnapshot({
+			mode: "ai",
+			timeout: options.timeout,
+		});
+		const parsed = parseAriaSnapshot(raw);
+		const nodes = await options.project(parsed);
 		const nodeRefs = new WeakMap<AccessibilityNode, string>();
-		const refs = indexRefs(nodes, mode, nodeRefs);
-		const frames = new Set<string>();
+		const refs = options.blocked
+			? new Map<string, RefEntry>()
+			: indexRefs(nodes, "default", nodeRefs);
+		const seenFrames = new Set<string>();
 		for (const { driverRef } of refs.values()) {
 			const frame = driverRef.match(/^f\d+/)?.[0];
-			if (!frame || frames.has(frame)) continue;
-			frames.add(frame);
+			if (frame && !seenFrames.has(frame)) seenFrames.add(frame);
+			else continue;
 			const element = await root
 				.locator(`aria-ref=${driverRef}`)
-				.elementHandle({ timeout: 1500 });
+				.elementHandle({ timeout: Math.min(1500, options.timeout) });
 			if (!element)
 				throw new Error(
 					"Child frame changed during snapshot. Run snapshot again.",
@@ -377,14 +387,19 @@ export async function captureSnapshot<T>(
 		if (state.navigation !== revision)
 			throw new Error("Document changed during snapshot. Run snapshot again.");
 		scopedRefs.getStore()?.signal?.throwIfAborted();
-		// Compare the source tree before assigning fresh public tokens. Never keep
-		// field contents or a second copy of the tree in the tab.
+		// The signature covers this view, without holding a copy of its contents.
 		const signature = Bun.hash.wyhash(
-			JSON.stringify([
-				mode,
-				title,
-				raw.replace(/ (?:\[active\] )?\[ref=(?:f\d+)?e\d+\]/g, ""),
-			]),
+			JSON.stringify(
+				[
+					options.scope,
+					title,
+					Bun.hash
+						.wyhash(raw.replace(/ (?:\[active\] )?\[ref=(?:f\d+)?e\d+\]/g, ""))
+						.toString(),
+					nodes,
+				],
+				(key, value) => (key === "attrs" ? undefined : value),
+			),
 		);
 		const value = render(title, nodes, refs, nodeRefs, {
 			revision: state.generation + 1,

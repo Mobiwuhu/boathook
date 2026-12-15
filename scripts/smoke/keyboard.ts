@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Harness } from "./targets.ts";
+import { flattenSnapshot, type Harness } from "./targets.ts";
 
 const markup = `<!doctype html>
 <input id="name" class="duplicate" value="old" aria-label="Name">
@@ -42,7 +42,6 @@ type RecordedEvent = [
 	detail: string | null,
 	time: number,
 ];
-type SnapshotNode = { name: string; ref?: string; children?: SnapshotNode[] };
 
 export async function checkKeyboard({
 	run,
@@ -89,11 +88,10 @@ export async function checkKeyboard({
 		);
 	const checked = () => evaluate("document.getElementById('agree').checked");
 	const getRef = async (accessibleName: string) => {
-		const nodes: SnapshotNode[] = [...(await data("snapshot", "-f")).nodes];
-		for (const node of nodes) {
-			if (node.name === accessibleName && node.ref) return node.ref;
-			if (node.children) nodes.push(...node.children);
-		}
+		const node = flattenSnapshot((await data("snapshot")).nodes).find(
+			(node) => node.name === accessibleName && node.ref,
+		);
+		if (node) return node.ref;
 		assert.fail(accessibleName);
 	};
 	const server = Bun.serve({

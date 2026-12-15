@@ -309,7 +309,10 @@ describe("tab command", () => {
 			const snapshotPage = () =>
 				mockPage({
 					evaluateHandle: async () => documentFixture(),
-					locator: () => ({ ariaSnapshot: async () => '- button "Fixture"' }),
+					locator: () => ({
+						ariaSnapshot: async () => '- button "Fixture"',
+						evaluateAll: async () => -1,
+					}),
 				});
 			const first = snapshotPage();
 			const second = snapshotPage();

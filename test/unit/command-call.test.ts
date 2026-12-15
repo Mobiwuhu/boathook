@@ -52,7 +52,7 @@ test("every published browser path has a unique callable leaf", () => {
 test("terminal spelling and named input agree without smuggling options into positionals", () => {
 	for (const [words, command, input] of [
 		[["tab", "rename", "home"], "tab rename", { name: "home" }],
-		[["snapshot", "-i"], "snapshot", { inclusive: true }],
+		[["snapshot", "-i"], "snapshot", { interactive: true }],
 		[["wait", "250"], "wait", { target: "250" }],
 		[
 			["wait", "#ready", "--state", "attached"],

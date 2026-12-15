@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Harness } from "./targets.ts";
+import { flattenSnapshot, type Harness } from "./targets.ts";
 
 export async function checkObservations({
 	run,
@@ -112,14 +112,12 @@ export async function checkObservations({
 		assert.equal(steps[2].response.data.observation, undefined);
 		await cli("frame", "switch", "--selector", "iframe");
 		const child = await observed("click", "button");
-		assert.equal(child.snapshot.nodes[0].name, "Done");
-		assert.doesNotMatch(JSON.stringify(child.snapshot), /Saved/);
-		await cli(
-			"--snapshot-id",
-			child.snapshot.snapshotId,
-			"click",
-			child.snapshot.nodes[0].ref,
+		const done = flattenSnapshot(child.snapshot.nodes).find(
+			(node) => node.name === "Done",
 		);
+		assert(done?.ref);
+		assert.doesNotMatch(JSON.stringify(child.snapshot), /Saved/);
+		await cli("--snapshot-id", child.snapshot.snapshotId, "click", done.ref);
 		await cli("frame", "main");
 		console.log(
 			"PASS: observation isolates requests, errors and frame refs, with independent CLI, JSON and Flow timeouts and no action replay",
@@ -129,11 +127,11 @@ export async function checkObservations({
 			"--data",
 			JSON.stringify({ Name: "example" }),
 		);
-		const field = JSON.stringify(form.snapshot).match(
-			/"name":"Name","ref":"([^"]+)"/,
+		const field = flattenSnapshot(form.snapshot.nodes).find(
+			(node) => node.name === "Name",
 		);
-		assert(field?.[1]);
-		await observed("hover", field[1]);
+		assert(field?.ref);
+		await observed("hover", field.ref);
 		await observed("select", "#channel", "Two");
 		await observed("press", "Tab");
 		await observed("scroll", "top");
@@ -147,11 +145,11 @@ export async function checkObservations({
 			"Saved",
 			"--exact",
 		);
-		const upload = JSON.stringify(found.snapshot).match(
-			/"name":"Upload","ref":"([^"]+)"/,
+		const upload = flattenSnapshot(found.snapshot.nodes).find(
+			(node) => node.name === "Upload",
 		);
-		assert(upload?.[1], JSON.stringify(found.snapshot));
-		await observed("upload", upload[1], flow);
+		assert(upload?.ref, JSON.stringify(found.snapshot));
+		await observed("upload", upload.ref, flow);
 		assert.equal(
 			await cli(
 				"eval",

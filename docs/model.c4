@@ -146,7 +146,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。每页在准备时绑定 CDP，保存本页设备、限速和截图几何，关闭即释放。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。快照验证完成后一次发布，失败则释放本次句柄。按页采集本次动作的请求与异常，不消费诊断记录。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。每页在准备时绑定 CDP，保存本页设备、限速和截图几何，关闭即释放。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。默认在当前可见模态框内生成快照，显式查看受阻背景时不发布背景引用。快照验证完成后一次发布，失败则释放本次句柄。按页采集本次动作的请求与异常，不消费诊断记录。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -157,7 +157,7 @@ model {
             'packages/core/src/browser/tabs.ts', 'packages/core/src/browser/environment.ts',
             'packages/core/src/browser/display.ts', 'packages/core/src/browser/capture.ts', 'packages/core/src/browser/touch.ts',
             'packages/core/src/browser/openings.ts', 'packages/core/src/browser/activity.ts',
-            'packages/core/src/browser/refs.ts', 'packages/core/src/browser/downloads.ts',
+            'packages/core/src/browser/refs.ts', 'packages/core/src/browser/snapshot-scope.ts', 'packages/core/src/browser/downloads.ts',
             'packages/core/src/browser/cdp-console.ts'
           ]
         }
@@ -210,6 +210,7 @@ model {
             'packages/core/src/commands/definitions/input.ts', 'packages/core/src/commands/keyboard.ts', 'packages/core/src/commands/pointer.ts',
             'packages/core/src/commands/definitions/dom.ts', 'packages/core/src/commands/definitions/find.ts',
             'packages/core/src/commands/wait.ts', 'packages/core/src/commands/download.ts',
+            'packages/core/src/commands/snapshot.ts', 'packages/core/src/commands/dom-read.ts',
             'packages/core/src/commands/run.ts',
             'packages/core/src/commands/definitions/diagnostics.ts',
             'packages/core/src/runtime/duration.ts',

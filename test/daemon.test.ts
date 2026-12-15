@@ -411,6 +411,7 @@ describe("daemon server", () => {
 		const page = mockPage({
 			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
+				evaluateAll: async () => -1,
 				ariaSnapshot,
 			})),
 		});

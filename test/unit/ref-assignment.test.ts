@@ -50,7 +50,7 @@ describe("ref assignment — deterministic ordering", () => {
 });
 
 describe("ref assignment — element filtering", () => {
-	test("default mode: only interactive elements get refs", () => {
+	test("interactive mode: only interactive elements and heading context get refs", () => {
 		clearRefs();
 		const nodes = [
 			makeNode("heading", "Title"),
@@ -63,16 +63,16 @@ describe("ref assignment — element filtering", () => {
 			makeNode("listitem", "Item 1"),
 		];
 
-		const refs = assignRefs(nodes, "default");
+		const refs = assignRefs(nodes, "interactive");
 
-		expect(refs.size).toBe(5);
+		expect(refs.size).toBe(6);
 		const roles = [...refs.values()].map((r) => r.role);
 		expect(roles).toContain("button");
 		expect(roles).toContain("link");
 		expect(roles).toContain("textbox");
 		expect(roles).toContain("checkbox");
 		expect(roles).toContain("radio");
-		expect(roles).not.toContain("heading");
+		expect(roles).toContain("heading");
 		expect(roles).not.toContain("paragraph");
 		expect(roles).not.toContain("listitem");
 	});
@@ -99,10 +99,15 @@ describe("ref assignment — edge cases", () => {
 
 		const refs = assignRefs(tree, "default");
 
-		expect(refs.size).toBe(3);
-		expect(refs.get("@e1")?.name).toBe("Deep1");
-		expect(refs.get("@e2")?.name).toBe("Deep2");
-		expect(refs.get("@e3")?.name).toBe("Top");
+		expect([...refs.values()].map((ref) => ref.name)).toEqual([
+			"Main",
+			"S1",
+			"D1",
+			"Deep1",
+			"S2",
+			"Deep2",
+			"Top",
+		]);
 	});
 
 	test("special characters in element names are preserved", () => {
@@ -123,10 +128,9 @@ describe("ref assignment — edge cases", () => {
 		expect(refs.get("@e4")?.name).toBe("日本語");
 	});
 
-	test("tree with only non-interactive elements returns empty refs", () => {
+	test("interactive mode skips a tree of prose and list items", () => {
 		clearRefs();
 		const nodes = [
-			makeNode("heading", "Title"),
 			makeNode("paragraph", "Some text"),
 			makeNode("list", "Items", [
 				makeNode("listitem", "Item 1"),
@@ -134,7 +138,7 @@ describe("ref assignment — edge cases", () => {
 			]),
 		];
 
-		const refs = assignRefs(nodes, "default");
+		const refs = assignRefs(nodes, "interactive");
 		expect(refs.size).toBe(0);
 	});
 
@@ -142,7 +146,7 @@ describe("ref assignment — edge cases", () => {
 		clearRefs();
 		const tree: AccessibilityNode = makeNode("WebArea", "Page");
 		const refs = assignRefs(tree, "default");
-		expect(refs.size).toBe(0);
+		expect(refs.get("@e1")?.name).toBe("Page");
 	});
 
 	test("all interactive roles are assigned refs", () => {

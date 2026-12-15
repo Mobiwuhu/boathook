@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Harness } from "./targets.ts";
+import { flattenSnapshot, type Harness } from "./targets.ts";
 
 const html = `<!doctype html>
 <style>
@@ -71,17 +71,10 @@ export async function checkScroll({
 		);
 	};
 	const snapshotRef = async (accessibleName: string): Promise<string> => {
-		const snapshot = await data("snapshot", "-f");
-		type SnapshotNode = {
-			name: string;
-			ref?: string;
-			children?: SnapshotNode[];
-		};
-		const nodes: SnapshotNode[] = [...snapshot.nodes];
-		for (const node of nodes) {
-			if (node.name === accessibleName && node.ref) return node.ref;
-			if (node.children) nodes.push(...node.children);
-		}
+		const snapshot = await data("snapshot");
+		const nodes = flattenSnapshot(snapshot.nodes);
+		const node = nodes.find((node) => node.name === accessibleName && node.ref);
+		if (node) return node.ref;
 		assert.fail(JSON.stringify({ accessibleName, nodes }));
 	};
 	const server = Bun.serve({

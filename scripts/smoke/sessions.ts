@@ -45,7 +45,8 @@ import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
-import { checkPluginFrames, checkTargets } from "./targets.ts";
+import { checkSnapshot } from "./snapshot.ts";
+import { checkPluginFrames, checkTargets, flattenSnapshot } from "./targets.ts";
 import { checkWait } from "./wait.ts";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -309,7 +310,12 @@ async function checkOfflineQueries(): Promise<void> {
 		({ name }: { name: string }) => name === "snapshot",
 	);
 	assert.equal(snapshot.schema.options.properties["-i"].type, "boolean");
-	assert.equal(snapshot.schema.options.properties["-f"].type, "boolean");
+	assert.equal(
+		snapshot.schema.options.properties["--interactive"].type,
+		"boolean",
+	);
+	assert.equal(snapshot.schema.options.properties["--selector"].type, "string");
+	assert.equal(snapshot.schema.options.properties["-f"], undefined);
 	for (const name of [
 		"click",
 		"snapshot",
@@ -1770,14 +1776,14 @@ async function checkTabs() {
 		await run("--json", ...one, "snapshot", "-i"),
 	);
 	assert.equal(snapshot.tabId, first.tabId);
-	const button = snapshot.nodes.find(
+	const button = flattenSnapshot(snapshot.nodes).find(
 		({ name }: { name: string }) => name === "Run check",
 	);
 	assert(button?.ref);
 	const { nodes } = JSON.parse(
 		await run("--json", ...two, "snapshot", "-i"),
 	).data;
-	const duplicates = nodes.filter(
+	const duplicates = flattenSnapshot(nodes).filter(
 		({ name }: { name: string }) => name === "Other",
 	);
 	assert.equal(duplicates.length, 2);
@@ -2203,7 +2209,7 @@ async function checkTabExecution() {
 		const { data: snapshot } = JSON.parse(
 			await run("--json", ...right, "--timeout", "2500", "snapshot", "-i"),
 		);
-		const finish = snapshot.nodes.find(
+		const finish = flattenSnapshot(snapshot.nodes).find(
 			({ name }: { name: string }) => name === "Finish",
 		);
 		assert(finish?.ref);
@@ -4433,6 +4439,7 @@ try {
 	await checkScroll({ run, command, sessions, scratch });
 	await checkKeyboard({ run, command, sessions, scratch });
 	await checkPointer({ run, command, sessions, scratch });
+	await checkSnapshot({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

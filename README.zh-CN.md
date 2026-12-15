@@ -23,12 +23,12 @@ bash -o pipefail -c '
 
 > **本地网络访问** · 首次安装后，新会话默认对所有站点关闭本地网络访问检查。访问不可信站点前，请先[恢复检查](#chrome-启动参数)。
 
-默认安装目录是 `~/.local/bin`。确保它在 `PATH` 中，然后打开网页，查看可交互的元素。
+默认安装目录是 `~/.local/bin`。确保它在 `PATH` 中，然后打开网页，查看无障碍树。
 
 ```bash
 boathook session start qa \
   --url https://example.com
-boathook --session qa snapshot
+boathook --session qa snapshot --selector a
 ```
 
 ```text
@@ -37,7 +37,9 @@ boathook --session qa snapshot
 @e1 [link] "Learn more"
 ```
 
-请使用实际快照返回的引用。以上面的结果为例，运行 `boathook --session qa assert visible @e1` 可以检查链接是否可见。元素换序或仅改变网址锚点后，引用仍指向原节点。刷新、节点被替换或切帧后，需要重新获取快照。每次成功获取快照都会替换该标签页的旧引用。`-i` 包含有名称的结构节点，`-f` 展示驱动返回的完整树。
+请使用实际快照返回的引用。以上面的结果为例，运行 `boathook --session qa assert visible @e1` 可以检查链接是否可见。元素换序或仅改变网址锚点后，引用仍指向原节点。刷新、节点被替换或切帧后，需要重新获取快照。每次成功获取快照都会替换该标签页的旧引用。
+
+默认显示无障碍树。`-i` 或 `--interactive` 保留控件、标题、状态和对话框。`--selector CSS` 将范围限定为当前帧内唯一匹配的元素。`--depth N` 限制显示深度，根节点从 0 算起。`--compact` 隐去无名分组并保留其中的内容。`--urls` 显示解析后的 HTTP(S) 链接目标，省去凭据、查询参数和锚点。可见模态框打开时，默认范围跟随模态框。显式选择背景范围时，只能查看内容，结果不含引用。
 
 ## 命名与选择标签页
 
@@ -119,7 +121,7 @@ boathook --session qa highlight '#submit'
 boathook --session qa frame list
 boathook --session qa frame switch --selector '#checkout'
 boathook --session qa eval 'document.title'
-boathook --session qa snapshot -i
+boathook --session qa snapshot
 boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
@@ -312,7 +314,7 @@ boathook --json session list --idle 7d
 ```bash
 boathook template login work \
   --url https://staging.example.com/
-boathook --draft work snapshot -i
+boathook --draft work snapshot
 # 完成登录后再继续
 boathook template save work
 boathook session start regression --template work

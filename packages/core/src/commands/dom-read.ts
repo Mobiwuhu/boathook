@@ -35,6 +35,7 @@ export async function singleElement(
 
 type Field =
 	| { kind: "value" }
+	| { kind: "preview"; limit: number }
 	| { kind: "attribute"; name: string }
 	| { kind: "attributes" };
 
@@ -48,12 +49,42 @@ export function readFields(locator: Locator, field: Field) {
 					el instanceof HTMLInputElement ||
 					el instanceof HTMLTextAreaElement ||
 					el instanceof HTMLSelectElement;
-				const sensitive =
-					control &&
-					(["password", "hidden", "file"].includes(el.type) ||
-						/(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S+)(?:\s|$)/i.test(
-							el.autocomplete,
-						));
+				const editable = el instanceof HTMLElement && el.isContentEditable;
+				if (field.kind === "preview" && !control && !editable) return null;
+				const privateField = () => {
+					if (control && ["password", "hidden", "file"].includes(el.type))
+						return true;
+					const tree = el.getRootNode();
+					const ids =
+						el.getAttribute("aria-labelledby")?.trim().split(/\s+/) ?? [];
+					const labelledBy =
+						tree instanceof Document || tree instanceof ShadowRoot
+							? ids.map((id) => tree.getElementById(id)?.textContent)
+							: [];
+					const labels = control
+						? Array.from(el.labels ?? [], (label) => label.textContent)
+						: [];
+					const attributes = [
+						"id",
+						"name",
+						"autocomplete",
+						"aria-label",
+						"placeholder",
+					].map((name) => el.getAttribute(name));
+					return /password|secret|token|credential|\botp\b|one[- ]time|cc-|card.?number|credit.?card|cvv|cvc|\bpin\b|authorization|session.?id|api.?key|security.?code|密码|验证码|信用卡号/i.test(
+						[...attributes, ...labels, ...labelledBy].join(" "),
+					);
+				};
+				const sensitive = (control || editable) && privateField();
+				if (field.kind === "preview") {
+					if (sensitive) return null;
+					const value = control
+						? el.value
+						: el instanceof HTMLElement
+							? el.innerText
+							: "";
+					return { value: value.slice(0, field.limit) };
+				}
 				if (field.kind === "attributes") {
 					return {
 						value: Array.from(

@@ -1,0 +1,276 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import type { Harness } from "./targets.ts";
+
+type Node = {
+	role: string;
+	name: string;
+	ref?: string;
+	hint?: string;
+	checked?: boolean;
+	selected?: boolean;
+	expanded?: boolean;
+	disabled?: boolean;
+	value?: string;
+	url?: string;
+	truncated?: boolean;
+	children?: Node[];
+};
+function flatten(nodes: Node[]): Node[] {
+	return nodes.flatMap((node) => [node, ...flatten(node.children ?? [])]);
+}
+function byName(nodes: Node[], name: string) {
+	const found = nodes.find((node) => node.name === name);
+	assert.ok(found, JSON.stringify({ name, nodes }));
+	return found;
+}
+
+export async function checkSnapshot({
+	run,
+	command,
+	sessions,
+	scratch,
+}: Harness) {
+	const name = "snapshot-fixture";
+	sessions.add(name);
+	const fixture = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			const { pathname } = new URL(request.url);
+			const html =
+				pathname === "/frames/nested"
+					? '<title>Nested</title><div id="nested"><a href="next?token=hidden#secret">Nested destination</a><button onclick="this.dataset.clicked=1">Nested action</button></div>'
+					: pathname === "/child"
+						? '<title>Child</title><main id="child"><p>Child only text</p><iframe sandbox="allow-scripts" src="/frames/nested"></iframe></main>'
+						: `<!doctype html><title>Snapshot fixture</title>
+						<style>dialog,[role=dialog]{position:fixed;left:50px;top:50px;width:180px;height:100px}[role=dialog]{background:white}[data-top]{z-index:20}</style>
+						<main id="region"><h1>Fixture heading</h1><p>Visible prose</p><div role="group"><button id="anon" data-testid="icon-action" onclick="this.dataset.clicked=1"><svg width="20" height="20"><circle r="5" /></svg></button></div>
+						<table aria-label="Orders"><tr id="first"><td>Order 42</td><td><button id="edit42" onclick="this.dataset.clicked=1">Edit</button></td></tr><tr id="second"><td>Order 83</td><td><button id="edit83" onclick="this.dataset.clicked=1">Edit</button></td></tr></table>
+						<input aria-label="Ordinary" value="before"><input aria-label="Secret control" type="password" value="password-demo"><input aria-label="Card" autocomplete="cc-number" value="credit-card-demo">
+						<label id="verify">One-time verification code</label><input aria-labelledby="verify" value="otp-demo">
+						<input type="checkbox" id="check" aria-label="Checked setting"><select aria-label="Choice"><option>First</option><option selected>Second</option></select>
+						<button id="disabled" disabled>Disabled button</button><button id="expand" aria-expanded="false" onclick="this.setAttribute('aria-expanded','true')">Expand button</button>
+						<a href="/dest?token=sensitive-url#section">Destination</a><a role="link">No href</a><a href="https://sample:password@127.0.0.1/path?bad=1">With credentials</a>
+						<iframe src="/child" name="child"></iframe></main><aside id="background"><button id="outside" onclick="this.dataset.clicked=1">Background action</button></aside>
+						<dialog id="dialog" aria-label="Blocking dialog"><button id="close" onclick="this.closest('dialog').close()">Close dialog</button></dialog>
+						<div role="dialog" aria-modal="true" aria-label="Lower modal" id="lower" hidden><button>Low action</button></div>
+						<div role="dialog" aria-modal="true" aria-label="Top modal" id="top" data-top hidden><button>Top action</button></div>`;
+			return new Response(html, { headers: { "content-type": "text/html" } });
+		},
+	});
+	const scope = ["--session", name];
+	const cli = (...args: string[]) => run(...scope, ...args);
+	const json = async (...args: string[]) =>
+		JSON.parse(await run("--json", ...scope, ...args)).data;
+	const read = async (...args: string[]) => {
+		const { nodes, ...metadata } = await json("snapshot", ...args);
+		return { nodes: flatten(nodes), tree: nodes as Node[], ...metadata };
+	};
+	const fail = async (...args: string[]) => {
+		const reply = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"1400",
+			...args,
+		]);
+		assert.notEqual(reply.code, 0, JSON.stringify({ args, ...reply }));
+		return JSON.parse(reply.out).error;
+	};
+	try {
+		await run("session", "start", name, "--url", fixture.url.href);
+		await cli(
+			"page-eval",
+			"page.frameLocator('iframe').frameLocator('iframe').getByRole('button').waitFor({ state: 'attached' })",
+		);
+		const initial = await read();
+		byName(initial.nodes, "Visible prose");
+		assert.equal(byName(initial.nodes, "Ordinary").value, "before");
+		assert.equal(byName(initial.nodes, "Secret control").value, undefined);
+		assert.equal(byName(initial.nodes, "Card").value, undefined);
+		assert.equal(byName(initial.nodes, "Disabled button").disabled, true);
+		assert.equal(byName(initial.nodes, "Expand button").expanded, false);
+		assert.equal(byName(initial.nodes, "Checked setting").checked, false);
+		assert.equal(byName(initial.nodes, "First").selected, false);
+		assert.equal(byName(initial.nodes, "Second").selected, true);
+		assert.equal(byName(initial.nodes, "Destination").url, undefined);
+		assert.doesNotMatch(
+			JSON.stringify(initial),
+			/password-demo|credit-card-demo|otp-demo/,
+		);
+		const anonymous = initial.nodes.find(
+			(node: Node) =>
+				node.role === "button" &&
+				!node.name &&
+				node.hint?.includes("icon-action"),
+		);
+		assert.ok(anonymous?.ref, JSON.stringify(initial));
+		await cli("click", anonymous.ref);
+		assert.equal(
+			await cli("eval", "document.querySelector('#anon').dataset.clicked"),
+			"1",
+		);
+		const reorder = initial.nodes.find(
+			(node: Node) => node.name === "Edit" && node.hint?.includes("Order 42"),
+		);
+		assert.ok(reorder?.ref, JSON.stringify(initial));
+		await cli(
+			"eval",
+			"const row = document.querySelector('#second'); row.parentElement.prepend(row)",
+		);
+		await cli("click", reorder.ref);
+		assert.equal(
+			await cli("eval", "document.querySelector('#edit42').dataset.clicked"),
+			"1",
+		);
+		assert.equal(
+			await cli(
+				"eval",
+				"Boolean(document.querySelector('#edit83').dataset.clicked)",
+			),
+			"false",
+		);
+
+		const interactive = await read("-i");
+		byName(interactive.nodes, "Fixture heading");
+		assert.ok(
+			!interactive.nodes.some((node: Node) => node.name === "Visible prose"),
+		);
+		await fail("click", reorder.ref);
+		await fail("snapshot", "--selector", "#missing");
+		await cli(
+			"click",
+			byName(interactive.nodes, "Expand button").ref as string,
+		);
+		await cli("click", "#check");
+		await cli("fill", "#region input[aria-label=Ordinary]", "after");
+		await cli("select", "#region select", "First", "--by", "label");
+		const links = await read("--selector", "#region", "--urls");
+		assert.ok(
+			!links.nodes.some((node: Node) => node.name === "Background action"),
+		);
+		assert.equal(
+			byName(links.nodes, "Destination").url,
+			new URL("/dest", fixture.url).href,
+		);
+		assert.equal(
+			byName(links.nodes, "With credentials").url,
+			"https://127.0.0.1/path",
+		);
+		assert.equal(byName(links.nodes, "No href").url, undefined);
+		assert.equal(
+			byName(links.nodes, "Nested destination").url,
+			new URL("/frames/next", fixture.url).href,
+		);
+		assert.equal(byName(links.nodes, "Expand button").expanded, true);
+		assert.equal(byName(links.nodes, "Checked setting").checked, true);
+		assert.equal(byName(links.nodes, "Ordinary").value, "after");
+		assert.equal(byName(links.nodes, "First").selected, true);
+		assert.doesNotMatch(
+			JSON.stringify(links),
+			/sensitive-url|token=hidden|sample:password|#secret/,
+		);
+		const depth = await read("-s", "#region", "-d", "0");
+		assert.equal(depth.tree.length, 1);
+		assert.equal(depth.tree[0]?.truncated, true);
+		assert.equal(depth.nodes.length, 1);
+		await fail("click", byName(links.nodes, "Nested action").ref as string);
+		const compact = await read("-s", "#region", "-c", "-u");
+		byName(compact.nodes, "Visible prose");
+		assert.ok(
+			!compact.nodes.some((node: Node) => !node.name && node.role === "group"),
+		);
+		await cli("click", byName(compact.nodes, "Nested action").ref as string);
+		await cli("frame", "switch", "child");
+		const child = await read("--selector", "#child");
+		assert.ok(
+			!child.nodes.some((node: Node) => node.name === "Fixture heading"),
+		);
+		await fail("click", byName(compact.nodes, "Nested action").ref as string);
+		await cli("frame", "switch", "--selector", "iframe");
+		assert.equal(
+			await cli("eval", "document.querySelector('button').dataset.clicked"),
+			"1",
+		);
+		await cli("frame", "main");
+
+		await cli("eval", "document.querySelector('#dialog').showModal()");
+		const modal = await read();
+		assert.ok(byName(modal.nodes, "Close dialog").ref);
+		assert.ok(
+			!modal.nodes.some((node: Node) => node.name === "Background action"),
+		);
+		const background = await read("--selector", "#background");
+		assert.equal(background.blockedByModal, true);
+		assert.equal(byName(background.nodes, "Background action").ref, undefined);
+		assert.match(
+			await cli("snapshot", "--selector", "#background"),
+			/blocked by modal/i,
+		);
+		await fail("click", "#outside");
+		const modalAgain = await read("--selector", "#dialog");
+		await cli("click", byName(modalAgain.nodes, "Close dialog").ref as string);
+		await cli(
+			"eval",
+			"document.querySelector('#lower').hidden=false;document.querySelector('#top').hidden=false",
+		);
+		const stacked = await read("--interactive");
+		byName(stacked.nodes, "Top action");
+		assert.ok(!stacked.nodes.some((node: Node) => node.name === "Low action"));
+		await cli(
+			"eval",
+			"document.querySelector('#top').style.opacity='0';document.querySelector('#lower').hidden=true",
+		);
+		byName((await read()).nodes, "Background action");
+
+		const flow = join(scratch, "snapshot.flow.json");
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [
+					{
+						command: "snapshot",
+						input: {
+							selector: "#region",
+							depth: 1,
+							compact: true,
+							urls: true,
+							interactive: true,
+						},
+					},
+				],
+			}),
+		);
+		assert.equal((await json("flow", "run", flow)).summary.passed, 1);
+		for (const args of [
+			["--depth", "-1"],
+			["--depth", "1.5"],
+			["--selector", "button"],
+			["--interactive", "-i"],
+			["--depth", "2", "-d", "3"],
+			["extra"],
+			["-f"],
+		])
+			await fail("snapshot", ...args);
+		const schema = JSON.parse(await run("--json", "help", "snapshot")).data
+			.commands[0];
+		assert.deepEqual(schema.flags, [
+			"-i",
+			"--interactive",
+			"-s",
+			"--selector",
+			"-d",
+			"--depth",
+			"-c",
+			"--compact",
+			"-u",
+			"--urls",
+		]);
+		console.log(
+			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal and Flow",
+		);
+	} finally {
+		fixture.stop(true);
+	}
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { Harness } from "./targets.ts";
+import { flattenSnapshot, type Harness } from "./targets.ts";
 
 export async function checkDownload({
 	run,
@@ -136,7 +136,7 @@ export async function checkDownload({
 			"alpha.txt",
 		);
 		await cli("frame", "switch", "--selector", "#frame");
-		const ref = (await data("snapshot", "-i")).nodes.find(
+		const ref = flattenSnapshot((await data("snapshot", "-i")).nodes).find(
 			(n: { name: string }) => n.name === "Alpha",
 		).ref;
 		assert.equal(

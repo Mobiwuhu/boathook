@@ -23,12 +23,12 @@ bash -o pipefail -c '
 
 > **Local network access** · A fresh install disables Chrome’s local network access checks for all sites in new sessions. [Restore the checks](#chrome-launch-arguments) before visiting untrusted sites.
 
-Add `~/.local/bin` to your `PATH` if needed. Open a page and list its interactive elements.
+Add `~/.local/bin` to your `PATH` if needed. Open a page and inspect the accessibility tree.
 
 ```bash
 boathook session start qa \
   --url https://example.com
-boathook --session qa snapshot
+boathook --session qa snapshot --selector a
 ```
 
 ```text
@@ -37,7 +37,9 @@ boathook --session qa snapshot
 @e1 [link] "Learn more"
 ```
 
-Use the ref printed in your snapshot. For example, `boathook --session qa assert visible @e1` checks the link above. A ref follows the original node if the page reorders elements or changes only the URL fragment. Get a new snapshot after a reload, node replacement or frame switch. Each new snapshot replaces the previous refs for that tab. Add `-i` for named structural elements or `-f` for the full driver tree.
+Use the ref printed in your snapshot. For example, `boathook --session qa assert visible @e1` checks the link above. A ref follows the original node if the page reorders elements or changes only the URL fragment. Get a new snapshot after a reload, node replacement or frame switch. Each new snapshot replaces the previous refs for that tab.
+
+The default view shows the accessibility tree. Use `-i` or `--interactive` for controls, headings, status and dialogs. `--selector CSS` scopes the tree to a unique element in the selected frame. `--depth N` limits the displayed depth starting at 0. `--compact` removes unnamed grouping containers while keeping their contents. `--urls` adds resolved HTTP(S) link destinations without credentials, queries or fragments. The default scope follows a visible modal. Explicit background scopes are read-only and have no refs.
 
 ## Name and target tabs
 
@@ -119,7 +121,7 @@ Each tab remembers its selected frame while it is open. Use `frame list` to see 
 boathook --session qa frame list
 boathook --session qa frame switch --selector '#checkout'
 boathook --session qa eval 'document.title'
-boathook --session qa snapshot -i
+boathook --session qa snapshot
 boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
@@ -312,7 +314,7 @@ Replace the URL with your sign-in page. Complete sign-in in the template draft a
 ```bash
 boathook template login work \
   --url https://staging.example.com/
-boathook --draft work snapshot -i
+boathook --draft work snapshot
 # After signing in
 boathook template save work
 boathook session start regression --template work

@@ -8,7 +8,7 @@ import type { CommandExecution } from "./scheduler.ts";
 async function snapshot({ target, identity }: PageInvocation) {
 	const root = target();
 	const response = await handleSnapshot(root, {
-		mode: "full",
+		values: false,
 		json: true,
 		identity,
 	});

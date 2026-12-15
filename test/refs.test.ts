@@ -92,17 +92,18 @@ describe("assignRefs", () => {
 		expect(refs.get("@e3")?.role).toBe("textbox");
 	});
 
-	test("skips non-interactive elements", () => {
+	test("interactive mode skips prose and keeps heading context", () => {
 		const nodes = [
 			makeNode("heading", "Title"),
 			makeNode("paragraph", "Some text"),
 			makeNode("button", "Click me"),
 		];
 
-		const refs = assignRefs(nodes, "default");
+		const refs = assignRefs(nodes, "interactive");
 
-		expect(refs.size).toBe(1);
-		expect(refs.get("@e1")?.role).toBe("button");
+		expect(refs.size).toBe(2);
+		expect(refs.get("@e1")?.role).toBe("heading");
+		expect(refs.get("@e2")?.role).toBe("button");
 	});
 
 	test("walks tree depth-first for nested nodes", () => {
@@ -116,9 +117,10 @@ describe("assignRefs", () => {
 
 		const refs = assignRefs(nodes, "default");
 
-		expect(refs.get("@e1")?.name).toBe("Home");
-		expect(refs.get("@e2")?.name).toBe("About");
-		expect(refs.get("@e3")?.name).toBe("Submit");
+		expect(refs.get("@e1")?.name).toBe("Nav");
+		expect(refs.get("@e2")?.name).toBe("Home");
+		expect(refs.get("@e3")?.name).toBe("About");
+		expect(refs.get("@e4")?.name).toBe("Submit");
 	});
 
 	test("increments generation on each call", () => {
@@ -146,13 +148,13 @@ describe("assignRefs", () => {
 		expect(isStale()).toBe(false);
 	});
 
-	test("skips unnamed elements", () => {
+	test("assigns original-node refs to unnamed interactive controls", () => {
 		const nodes = [makeNode("button", ""), makeNode("button", "Valid")];
 
 		const refs = assignRefs(nodes, "default");
 
-		expect(refs.size).toBe(1);
-		expect(refs.get("@e1")?.name).toBe("Valid");
+		expect(refs.size).toBe(2);
+		expect(refs.get("@e2")?.name).toBe("Valid");
 	});
 
 	test("handles duplicate role+name by tracking count", () => {

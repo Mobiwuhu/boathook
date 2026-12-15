@@ -17,8 +17,9 @@ function mockPage(ariaOutput: string) {
 	);
 	return {
 		evaluateHandle: async () => documentFixture(),
-		locator: mock((_selector: string) => ({
+		locator: mock((selector: string) => ({
 			ariaSnapshot: mock(async () => linked),
+			evaluateAll: async () => (selector.startsWith("aria-ref=") ? [] : -1),
 		})),
 		title: mock(async () => "Test Page"),
 	} as never;
@@ -42,29 +43,29 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("skips non-interactive elements in default mode", async () => {
+	test("interactive mode keeps headings and omits prose", async () => {
 		clearRefs();
 		const page = mockPage(
 			`- heading "Title" [level=1]\n- paragraph: Some text\n- button "OK"`,
 		);
 
-		const result = await handleSnapshot(page);
+		const result = await handleSnapshot(page, { interactive: true });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			expect(result.data).not.toContain("heading");
+			expect(result.data).toContain("heading");
 			expect(result.data).not.toContain("paragraph");
 			expect(result.data).toContain('@e1 [button] "OK"');
 		}
 	});
 
-	test("shows structural elements without driver bindings as text in -i mode", async () => {
+	test("default shows structural elements without driver bindings", async () => {
 		clearRefs();
 		const page = mockPage(
 			`- heading "Dashboard" [level=1]\n- paragraph: Welcome back.\n- button "Create"`,
 		);
 
-		const result = await handleSnapshot(page, { mode: "inclusive" });
+		const result = await handleSnapshot(page);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -74,11 +75,12 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("full snapshots include generic containers and nested driver refs", async () => {
+	test("default snapshots include generic containers and nested driver refs", async () => {
+		clearRefs();
 		const page = mockPage(
 			'- navigation "Main" [ref=e2]:\n  - generic [ref=e4]:\n    - link "Home" [ref=e5]',
 		);
-		const result = await handleSnapshot(page, { mode: "full" });
+		const result = await handleSnapshot(page);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("[navigation]");
@@ -134,7 +136,7 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("skips unnamed elements in default mode", async () => {
+	test("shows unnamed controls in default mode", async () => {
 		clearRefs();
 		const page = mockPage(`- button ""\n- button "Valid"`);
 
@@ -143,11 +145,11 @@ describe("handleSnapshot", () => {
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Valid");
-			// The unnamed button should not appear
+			// The unnamed button remains in the display.
 			const buttonLines = result.data
 				.split("\n")
 				.filter((l: string) => l.includes("[button]"));
-			expect(buttonLines.length).toBe(1);
+			expect(buttonLines.length).toBe(2);
 		}
 	});
 
@@ -173,7 +175,7 @@ describe("handleSnapshot", () => {
 		const page = mockPage(`- heading "Title" [level=1]\n- button "OK"`);
 
 		const result = await handleSnapshot(page, {
-			mode: "inclusive",
+			interactive: true,
 			json: true,
 		});
 
@@ -185,15 +187,16 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("full and inclusive views use the same original nodes and omit refs for unbound nodes", async () => {
+	test("default and compact views use the same original nodes and omit refs for unbound nodes", async () => {
+		clearRefs();
 		const page = mockPage(
 			'- generic [ref=e1]:\n  - heading "Welcome" [level=1] [ref=e2]\n  - button "Submit" [active] [ref=e3]\n  - button "No driver ID" [disabled]',
 		);
-		const full = await handleSnapshot(page, { mode: "full" });
-		const inclusive = await handleSnapshot(page, { mode: "inclusive" });
+		const full = await handleSnapshot(page);
+		const compact = await handleSnapshot(page, { compact: true });
 		expect(full.ok && full.data).toContain("[generic]");
-		expect(inclusive.ok && inclusive.data).not.toContain("[generic]");
-		for (const result of [full, inclusive]) {
+		expect(compact.ok && compact.data).not.toContain("[generic]");
+		for (const result of [full, compact]) {
 			expect(result.ok && result.data).toContain(
 				'@e1 [heading, level=1] "Welcome"',
 			);
@@ -222,6 +225,7 @@ describe("handleSnapshot", () => {
 		const page = {
 			evaluateHandle: async () => documentFixture(),
 			locator: mock((_s: string) => ({
+				evaluateAll: async () => -1,
 				ariaSnapshot: mock(() =>
 					Promise.reject(new Error("Accessibility not available")),
 				),

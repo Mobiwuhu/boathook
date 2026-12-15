@@ -10,6 +10,20 @@ export type Harness = {
 	scratch: string;
 };
 
+type SnapshotNode = {
+	role: string;
+	name: string;
+	ref: string;
+	children?: SnapshotNode[];
+};
+
+export function flattenSnapshot(nodes: SnapshotNode[]): SnapshotNode[] {
+	return nodes.flatMap((node) => [
+		node,
+		...flattenSnapshot(node.children ?? []),
+	]);
+}
+
 function serve(html: string, child: string) {
 	return Bun.serve({
 		hostname: "127.0.0.1",
@@ -78,7 +92,7 @@ export async function checkTargets({
 			JSON.stringify(loaded),
 		);
 		const initial = await data("snapshot");
-		const buttons = initial.nodes.filter(
+		const buttons = flattenSnapshot(initial.nodes).filter(
 			(node: { name: string }) => node.name === "Save",
 		);
 		assert.equal(buttons.length, 2);
@@ -147,7 +161,7 @@ export async function checkTargets({
 		assert.equal(selected[0].name, "child");
 		assert.match(await cli("frame", "list"), /\[selected\] child/);
 		assert.match(await cli("text"), /Child information/);
-		assert.doesNotMatch(await cli("snapshot", "-i"), /Parent information/);
+		assert.doesNotMatch(await cli("snapshot"), /Parent information/);
 		assert.match(await cli("html", "#only-child"), /Child information/);
 		const crop = (...args: string[]) => [
 			"screenshot",
@@ -160,7 +174,7 @@ export async function checkTargets({
 			"eval",
 			"document.querySelector('.act').style.cssText='position:absolute;left:10px;top:50px;width:103px;height:35px'",
 		);
-		const childRef = (await data("snapshot", "-i")).nodes.find(
+		const childRef = flattenSnapshot((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Save",
 		).ref;
 		for (const selector of [".act", childRef]) {
@@ -186,9 +200,9 @@ export async function checkTargets({
 		await cli("frame", "switch", "--selector", "#nested");
 		assert.equal(await cli("eval", "document.title"), "Nested");
 		await cli("frame", "switch", String(selected[0].index));
-		const source = await data("snapshot");
+		const source = await data("snapshot", "-i");
 		await cli("tab", "new", parent.url.href);
-		const destination = await data("snapshot");
+		const destination = await data("snapshot", "-i");
 		assert.notEqual(source.nodes[0].ref, destination.nodes[0].ref);
 		assert.match(await fail("click", source.nodes[0].ref), /Unknown ref/);
 		assert.equal(await cli("eval", "document.title"), "Parent");
@@ -266,8 +280,9 @@ export async function checkTargets({
 			"eval",
 			`document.body.innerHTML='<button id="a">Save</button><button id="b">Save</button>';document.body.onclick=event=>document.body.dataset.hit=event.target.id`,
 		);
-		const original = await data("snapshot");
+		const original = await data("snapshot", "--selector", "#a");
 		const ref = original.nodes[0].ref;
+		assert.ok(ref);
 		await cli("eval", `document.body.prepend(document.getElementById('b'))`);
 		await cli("click", ref);
 		assert.equal(await cli("eval", "document.body.dataset.hit"), "a");
@@ -282,7 +297,7 @@ export async function checkTargets({
 		);
 		assert.match(await fail("click", ref), /stale|replaced/i);
 		assert.equal(await cli("eval", "document.body.dataset.hit"), "none");
-		const beforeRefresh = await data("snapshot");
+		const beforeRefresh = await data("snapshot", "--selector", "#b");
 		assert.match(await fail("click", ref), /Unknown ref/);
 		await cli("reload");
 		assert.match(await fail("click", beforeRefresh.nodes[0].ref), /stale/i);
@@ -294,7 +309,7 @@ export async function checkTargets({
 			"eval",
 			`document.body.innerHTML='<button role="combobox" aria-label="Language" onclick="this.dataset.clicked=1">Language</button><div id="overlay" style="position:fixed;inset:0" onclick="this.dataset.clicked=1"></div>'`,
 		);
-		const combo = (await data("snapshot")).nodes.find(
+		const combo = flattenSnapshot((await data("snapshot")).nodes).find(
 			(node: { role: string }) => node.role === "combobox",
 		);
 		assert.ok(combo?.ref);
@@ -380,7 +395,7 @@ export async function checkTargets({
 		await setBody(
 			`<input id="short" maxlength="3" value="old" aria-label="Code"><input id="note" value="seed" aria-label="Note"><input id="rewrite" oninput="this.value='x'"><button id="bad">Wrong</button>`,
 		);
-		const field = (await data("snapshot")).nodes.find(
+		const field = flattenSnapshot((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Code",
 		).ref;
 		for (const args of [
@@ -428,7 +443,7 @@ export async function checkTargets({
    <button id="combo" role="combobox" aria-expanded="false" aria-controls="choices" onclick="this.setAttribute('aria-expanded','true');document.getElementById('choices').hidden=false">Choose</button>
    <div role="listbox" id="choices" hidden><div id="cx" role="option" data-value="x" aria-label="Choice">Hold</div><div role="option" id="cy" data-value="y">Choice</div><div role="option" aria-disabled="true" id="cz" data-value="z">Disabled</div></div>
    <div role="listbox"><div id="unrelated" role="option" data-value="y">Choice</div></div>`);
-		const selectRef = (await data("snapshot")).nodes.find(
+		const selectRef = flattenSnapshot((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Country",
 		).ref;
 		for (const args of [
@@ -527,7 +542,7 @@ export async function checkTargets({
 		await setBody(
 			`<table aria-label="Report" id="ta"><tr><td>A</td></tr></table><table aria-label="Report" id="tb"><tr><td>B</td></tr></table>`,
 		);
-		const table = (await data("snapshot", "-i")).nodes.find(
+		const table = flattenSnapshot((await data("snapshot")).nodes).find(
 			(node: { role: string }) => node.role === "table",
 		).ref;
 		assert.ok(table);

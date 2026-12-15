@@ -11,9 +11,9 @@ test("help explains flags mentioned in the synopsis and does not repeat hand-wri
 		commandDescriptions.map((command) => [command.name, commandHelp(command)]),
 	);
 	expect(help.get("snapshot")).toContain(
-		"-i  Include structural nodes with names",
+		"-i, --interactive   Keep interactive elements",
 	);
-	expect(help.get("snapshot")).toContain("-f  Include all nodes in the tree");
+	expect(help.get("snapshot")).toContain("-d, --depth N");
 	expect(help.get("goto")).toContain(
 		"--preset  Use the mobile, tablet, or desktop preset",
 	);
@@ -36,12 +36,25 @@ test("each daemon command advertises its input and help", () => {
 	}
 });
 
-test("snapshot advertises its two short boolean flags", () => {
+test("snapshot advertises the same inputs through long and short flags", () => {
 	const snapshot = commandDescriptions.find(({ name }) => name === "snapshot");
-	expect(snapshot?.flags).toEqual(["-i", "-f"]);
+	expect(snapshot?.flags).toEqual([
+		"-i",
+		"--interactive",
+		"-s",
+		"--selector",
+		"-d",
+		"--depth",
+		"-c",
+		"--compact",
+		"-u",
+		"--urls",
+	]);
 	expect(snapshot?.schema.options.properties).toMatchObject({
 		"-i": { type: "boolean" },
-		"-f": { type: "boolean" },
+		"--interactive": { type: "boolean" },
+		"--selector": { type: "string" },
+		"--depth": { type: "string" },
 	});
 });
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Harness } from "./targets.ts";
+import { flattenSnapshot, type Harness } from "./targets.ts";
 
 export async function checkDialogs({ run, command, sessions }: Harness) {
 	const name = "sequential-dialogs";
@@ -156,7 +156,7 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		}
 		await cli("dialog", "auto-off");
 		await cli("frame", "switch", "--selector", "#panel");
-		const selected = (await data("snapshot")).nodes.find(
+		const selected = flattenSnapshot((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Submit",
 		);
 		assert.ok(selected?.ref);
@@ -177,7 +177,9 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		const retry = await data("snapshot");
 		assert.equal(retry.tabId, opened.activeTabId);
 		assert.equal(retry.revision, 1);
-		assert.equal(retry.nodes[0].name, "Continue");
+		assert.ok(
+			flattenSnapshot(retry.nodes).some((node) => node.name === "Continue"),
+		);
 		assert.equal(opened.action.tabId, confirmation.tabId);
 		assert.notEqual(opened.activeTabId, confirmation.tabId);
 		assert.deepEqual(opened.openedTabIds, [opened.activeTabId]);
