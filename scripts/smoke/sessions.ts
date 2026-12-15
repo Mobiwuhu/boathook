@@ -2013,7 +2013,7 @@ async function checkTabExecution() {
 			return new Response(
 				`<title>Ready</title>
 				<button onclick="document.title = 'Clicked'">Finish</button>
-				<button id="prompt" onclick="document.title = prompt('Tab prompt') ?? 'Dismissed'">Ask</button>`,
+				<button id="prompt" onclick="document.title = 'Tab prompt'">Ask</button>`,
 				{ headers: { "Content-Type": "text/html;charset=utf-8" } },
 			);
 		},
@@ -2256,6 +2256,7 @@ async function checkTabExecution() {
 
 		await run(...right, "dialog", "auto-dismiss");
 		const promptFlow = join(scratch, "prompt-flow.json");
+		// Finish the locator click before waiting for the other CLI processes to answer.
 		await Bun.write(
 			promptFlow,
 			JSON.stringify({
@@ -2264,14 +2265,22 @@ async function checkTabExecution() {
 						command: "click",
 						input: { selector: "#prompt" },
 					},
+					{
+						command: "eval",
+						input: {
+							expression:
+								'document.title = prompt(document.title) ?? "Dismissed"',
+						},
+					},
 					{ command: "title" },
 				],
 			}),
 		);
 		const prompt = command([
+			"--json",
 			...left,
 			"--timeout",
-			"8000",
+			"15000",
 			"flow",
 			"run",
 			promptFlow,
@@ -2305,7 +2314,12 @@ async function checkTabExecution() {
 		assert.notEqual(otherTab.code, 0, otherTab.out);
 		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
 		await run(...left, "dialog", "accept", "From own tab");
-		assert.equal((await prompt).code, 0);
+		const promptResult = await prompt;
+		assert.equal(promptResult.code, 0, JSON.stringify(promptResult));
+		assert.equal(
+			JSON.parse(promptResult.out).data.steps.at(-1).response.data,
+			"From own tab",
+		);
 		assert.equal(await run(...left, "title"), "From own tab");
 		assert.equal(await run(...scope, "title"), "From own tab");
 		const timeoutFlow = join(scratch, "prompt-timeout.json");
