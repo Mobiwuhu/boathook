@@ -129,6 +129,7 @@ export async function listTabs(
 				index: index + 1,
 				tabId: tab.identity.id,
 				name: tab.name,
+				openerTabId: tab.openerTabId,
 				active: tab === activeTab,
 				title: await tabTitle(tab, page),
 				url: page.url(),
@@ -143,10 +144,11 @@ export async function listTabs(
 	return {
 		ok: true,
 		data: entries
-			.map(({ index, tabId, name, active, title, url }) => {
+			.map(({ index, tabId, name, active, title, url, openerTabId }) => {
 				const label = name ? `${name} (${tabId})` : tabId;
 				const marker = active ? " [active]" : "";
-				return `  ${index}. ${label}${marker} "${title}" (${url})`;
+				const opener = openerTabId ? ` [opened by ${openerTabId}]` : "";
+				return `  ${index}. ${label}${marker}${opener} "${title}" (${url})`;
 			})
 			.join("\n"),
 	};

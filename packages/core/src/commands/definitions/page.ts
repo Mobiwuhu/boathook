@@ -42,6 +42,7 @@ import {
 	invalidArguments,
 	optionFlags,
 	type PageCommand,
+	type PageInvocation,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
@@ -62,6 +63,7 @@ function locatorCommand<O extends z.ZodObject>(
 		options: O;
 		run: (input: {
 			page: DocumentRoot;
+			activate: PageInvocation["activate"];
 			locator: Locator;
 			target: string;
 			values: string[];
@@ -107,10 +109,11 @@ function locatorCommand<O extends z.ZodObject>(
 					return invalidArguments("Cannot disambiguate an element reference.");
 				return {
 					ok: true,
-					run: ({ target, request }) => {
+					run: ({ target, request, activate }) => {
 						const page = target();
 						return locatorAction(page, action, address, options, (locator) =>
 							spec.run({
+								activate,
 								page,
 								locator,
 								target: address,
@@ -214,8 +217,8 @@ export const pageCommands = {
 			near: z.string().optional(),
 			autoSnapshot: z.boolean().optional(),
 		}),
-		run: ({ page, locator, target, options }) =>
-			handleClick(page, locator, target, options),
+		run: ({ page, locator, target, options, activate }) =>
+			activate(() => handleClick(page, locator, target, options)),
 	}),
 	find: sessionCommandGroup(
 		{
@@ -237,17 +240,19 @@ export const pageCommands = {
 					name: z.string().min(1).optional(),
 					exact: z.boolean().optional(),
 				}),
-				run: ({ target, input: { args, options } }) => {
+				run: ({ target, activate, input: { args, options } }) => {
 					if (options.exact && !options.name)
 						return { ok: false, error: "--exact requires --name." };
 					const page = target();
 					const role = args.role.toLowerCase() as Parameters<
 						Page["getByRole"]
 					>[0];
-					return handleClick(
-						page,
-						page.getByRole(role, options),
-						options.name ?? role,
+					return activate(() =>
+						handleClick(
+							page,
+							page.getByRole(role, options),
+							options.name ?? role,
+						),
 					);
 				},
 			}),

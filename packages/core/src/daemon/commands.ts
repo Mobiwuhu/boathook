@@ -1,6 +1,7 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
+import { watchOpenings } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
@@ -32,7 +33,7 @@ import {
 	runtimeConfigCommand,
 	type WireRequest,
 } from "../ipc/protocol.ts";
-import { jsonResponse, type Response } from "../ipc/result.ts";
+import { commandText, jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
@@ -53,12 +54,10 @@ type CommandPlan =
 	  })
 	| { response: Response | Promise<Response> };
 
-function attachPageDiagnostics(
-	{ consoleBuffer, networkBuffer }: TabState,
-	page: Page,
-): void {
+async function attachPageDiagnostics(tab: TabState, page: Page): Promise<void> {
+	const { consoleBuffer, networkBuffer } = tab;
 	// Patchright omits Runtime.enable on its own session.
-	attachCDPConsoleCapture(page, consoleBuffer).catch(() => {
+	const capture = attachCDPConsoleCapture(page, consoleBuffer).catch(() => {
 		page.on("console", (msg) => {
 			consoleBuffer.push({
 				level: msg.type(),
@@ -76,6 +75,9 @@ function attachPageDiagnostics(
 			timestamp: Date.now(),
 		});
 	});
+	const client = await capture;
+	// Unsupported targets remain listed by opener, without changing selection.
+	if (client) await watchOpenings(client, tab).catch(() => {});
 }
 
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {
@@ -193,6 +195,34 @@ export function createSessionCommands(
 		};
 	}
 
+	async function activate(
+		tab: TabState,
+		request: Request,
+		execution: CommandExecution,
+		run: () => Promise<Response>,
+	): Promise<Response> {
+		const { value, opened } = await tabs.trackActivation(
+			tab,
+			request.tab !== undefined,
+			execution.signal,
+			execution.executionDeadline,
+			run,
+		);
+		if (!value.ok || !opened) return value;
+		const tabId = tab.identity.id;
+		if (request.json)
+			return jsonResponse({
+				action: { tabId, status: "completed" },
+				result: value.data,
+				...opened,
+			});
+		const ids = opened.openedTabIds.join(", ") || "not yet registered";
+		return {
+			ok: true,
+			data: `${commandText(value)}\nFrom ${tabId}. Opened: ${ids}. Current: ${opened.activeTabId ?? "none"}.`,
+		};
+	}
+
 	async function usePage<T>(
 		tab: TabState,
 		request: Request,
@@ -216,6 +246,7 @@ export function createSessionCommands(
 						page: exposed,
 						activeTabState: tab,
 						target: () => documentRoot(exposed, tab),
+						activate: (run) => activate(tab, request, execution, run),
 						identity: tab.identity,
 						withPageLifetime: (run) => browser.withPageLifetime(page, run),
 						request,

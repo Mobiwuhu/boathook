@@ -107,7 +107,7 @@ model {
           解析输入，在提交时把标签名解析为稳定 ID。
         '
         description '
-          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
+          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。回执区分发起动作的标签、打开的标签和当前标签。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
@@ -146,7 +146,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。会话统一分配引用编号。快照验证完成后一次发布，失败则释放本次句柄。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。会话统一分配引用编号。快照验证完成后一次发布，失败则释放本次句柄。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -155,6 +155,7 @@ model {
         metadata {
           sources [
             'packages/core/src/browser/tabs.ts',
+            'packages/core/src/browser/openings.ts',
             'packages/core/src/browser/refs.ts',
             'packages/core/src/browser/cdp-console.ts'
           ]

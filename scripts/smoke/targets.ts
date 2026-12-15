@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-type Harness = {
+export type Harness = {
 	run: (...args: string[]) => Promise<string>;
 	command: (
 		args: string[],

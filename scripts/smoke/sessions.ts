@@ -33,6 +33,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { checkOpenings } from "./openings.ts";
 import { checkPluginFrames, checkTargets } from "./targets.ts";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -4353,6 +4354,7 @@ try {
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
 	await checkTargets({ run, command, sessions, scratch });
+	await checkOpenings({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

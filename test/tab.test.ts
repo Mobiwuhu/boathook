@@ -92,6 +92,86 @@ async function createTabs(
 }
 
 describe("tab command", () => {
+	for (const scenario of [
+		"unique",
+		"pinned",
+		"reselected",
+		"cancelled",
+		"not ready",
+		"failed preparation",
+		"background",
+		"closed",
+		"failed action",
+		"two popups",
+	]) {
+		test(`popup selection: ${scenario}`, async () => {
+			const { tabs } = await createTabs(3);
+			const [source, child, other] = tabs.list();
+			const signal = new AbortController();
+			const events = new EventEmitter();
+			const page = mockPage({
+				on: events.on.bind(events),
+				once: events.once.bind(events),
+				off: events.off.bind(events),
+			});
+			const prepare = Promise.withResolvers<void>();
+			const { opened } = await tabs.trackActivation(
+				source,
+				scenario === "pinned",
+				signal.signal,
+				scenario === "not ready" ? performance.now() : undefined,
+				async () => {
+					const openings = source.openings;
+					if (!openings) throw new Error("No active input");
+					openings.clicked();
+					openings.intent(scenario !== "background");
+					openings.opened(child.identity.id, page, prepare.promise);
+					if (scenario === "reselected") {
+						tabs.activate(other);
+						tabs.activate(source);
+					}
+					if (scenario === "cancelled") signal.abort();
+					if (scenario === "closed") await tabs.close(child);
+					if (scenario === "two popups") {
+						openings.intent(true);
+						openings.opened(other.identity.id, page, Promise.resolve());
+					}
+					if (scenario === "failed preparation")
+						prepare.reject(new Error("fixture"));
+					else if (scenario !== "not ready") prepare.resolve();
+					return { ok: scenario !== "failed action" };
+				},
+			);
+			prepare.resolve();
+			const expected = scenario === "unique" ? child : source;
+			expect(opened?.activeTabId).toBe(expected.identity.id);
+			expect(opened?.openedTabIds).toEqual(
+				scenario === "two popups"
+					? [child.identity.id, other.identity.id]
+					: [child.identity.id],
+			);
+			expect(tabs.find()).toBe(expected);
+			expect(source.openings).toBeUndefined();
+			expect(events.eventNames()).toEqual([]);
+			expect(tabs.page(child).bringToFront).not.toHaveBeenCalled();
+		});
+	}
+	test("a failed click cannot leave an opener for an unrelated page", async () => {
+		const { tabs } = await createTabs();
+		const [source] = tabs.list();
+		await expect(
+			tabs.trackActivation(
+				source,
+				false,
+				new AbortController().signal,
+				undefined,
+				async () => {
+					throw new Error("click failure");
+				},
+			),
+		).rejects.toThrow("click failure");
+		expect(source.openings).toBeUndefined();
+	});
 	test("closing a tab retires the selected frame and published document handles", async () => {
 		const { tabs } = await createTabs(2);
 		const tab = tabs.find();

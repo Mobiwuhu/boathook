@@ -6,6 +6,7 @@ import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
+import { Openings } from "./openings.ts";
 import { clearRefs, createRefState, type RefState } from "./refs.ts";
 
 export type NetworkEntry = {
@@ -33,6 +34,8 @@ export type TabState = {
 	readonly networkBuffer: RingBuffer<NetworkEntry>;
 	name?: string;
 	selectedFrame?: Frame;
+	openerTabId?: string;
+	openings?: Openings;
 };
 
 export type DocumentRoot = Page | Frame;
@@ -51,7 +54,7 @@ export function documentRoot(page: Page, tab: TabState): DocumentRoot {
 }
 
 type TabEvents = {
-	attach: (tab: TabState, page: Page) => void;
+	attach: (tab: TabState, page: Page) => void | Promise<void>;
 	onPage?: (page: Page, dialogs: PageDialogs) => void;
 	prepare?: (page: Page, tabId?: string) => Promise<void>;
 	beforeClose?: (page: Page) => Promise<void>;
@@ -77,6 +80,7 @@ function tabGone(): CommandError {
 export class ManagedTabs {
 	private readonly tabs: TabState[] = [];
 	private activeTabId?: string;
+	private selection = 0;
 	private readonly pages = new Map<Page, RegisteredPage>();
 	private readonly tabPages = new WeakMap<TabState, Page>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
@@ -152,9 +156,47 @@ export class ManagedTabs {
 	activate(tab: TabState): number {
 		const index = this.indexOf(tab);
 		if (index < 0 || !this.isOpen(this.page(tab))) throw tabGone();
+		this.selection++;
 		this.activeTabId = tab.identity.id;
 		this.events.changed();
 		return index;
+	}
+
+	async trackActivation<T extends { ok: boolean }>(
+		tab: TabState,
+		explicit: boolean,
+		signal: AbortSignal,
+		deadline: number | undefined,
+		run: () => Promise<T>,
+	) {
+		const selection = this.selection;
+		const openings = new Openings();
+		tab.openings = openings;
+		try {
+			const value = await run();
+			const result = await openings.finish(signal, deadline);
+			if (!result) return { value };
+			const next = result.candidate && this.find(result.candidate);
+			if (
+				next &&
+				value.ok &&
+				!explicit &&
+				!signal.aborted &&
+				this.selection === selection &&
+				this.find() === tab
+			)
+				this.activate(next);
+			return {
+				value,
+				opened: {
+					openedTabIds: result.openedTabIds,
+					activeTabId: this.find()?.identity.id,
+				},
+			};
+		} finally {
+			tab.openings = undefined;
+			openings.dispose();
+		}
 	}
 
 	private checkName(name: string, ownTab?: TabState): void {
@@ -211,9 +253,12 @@ export class ManagedTabs {
 			await page.close().catch(this.events.error);
 			throw tabGone();
 		}
-		const entry = this.register(page, saved);
+		return this.prepare(this.register(page, saved));
+	}
+
+	private async prepare(entry: RegisteredPage) {
 		try {
-			await this.ready(page);
+			await this.ready(entry.page);
 			return entry;
 		} catch (error) {
 			await this.finishClose(entry).catch(this.events.error);
@@ -244,9 +289,10 @@ export class ManagedTabs {
 			consoleBuffer: new ConsoleBuffer(),
 			networkBuffer: new RingBuffer(500),
 		};
-		const ready = Promise.resolve().then(() =>
-			this.events.prepare?.(page, saved?.id),
-		);
+		const ready = Promise.resolve().then(async () => {
+			if (tab) await this.events.attach(tab, page);
+			await this.events.prepare?.(page, saved?.id);
+		});
 		const entry = { page, tab, ready };
 		this.pages.set(page, entry);
 		page.once("close", () => this.release(entry));
@@ -255,7 +301,6 @@ export class ManagedTabs {
 			this.tabPages.set(tab, page);
 			this.tabs.push(tab);
 			this.activeTabId ??= tab.identity.id;
-			this.events.attach(tab, page);
 			this.watchNavigation(tab, page);
 			this.events.changed();
 		}
@@ -265,12 +310,19 @@ export class ManagedTabs {
 	private async observe(page: Page): Promise<void> {
 		const opener = await page.opener();
 		const parent = opener && this.pages.get(opener);
-		if (!parent || this.closing || this.pages.has(page) || page.isClosed())
-			return;
-		await this.openPage(
-			page,
-			parent.tab ? { id: newTabId(), url: page.url() } : undefined,
-		);
+		if (!parent || this.closing || page.isClosed()) return;
+		const existing = this.pages.get(page);
+		const entry =
+			existing ??
+			this.register(
+				page,
+				parent.tab ? { id: newTabId(), url: page.url() } : undefined,
+			);
+		if (parent.tab && entry.tab) {
+			entry.tab.openerTabId = parent.tab.identity.id;
+			parent.tab.openings?.opened(entry.tab.identity.id, page, entry.ready);
+		}
+		if (!existing) await this.prepare(entry);
 	}
 
 	close(tab: TabState): Promise<void> {

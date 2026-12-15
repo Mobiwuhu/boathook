@@ -42,6 +42,7 @@ export type PageInvocation = Pick<
 	page: Page;
 	activeTabState: TabState;
 	target: () => DocumentRoot;
+	activate: (run: () => Promise<Response>) => Promise<Response>;
 	identity: TabState["identity"];
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };

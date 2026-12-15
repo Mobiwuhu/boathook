@@ -104,7 +104,9 @@ boathook --session qa tab list
 
 - Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Positions are for display only. The `t-` prefix is reserved for IDs.
 - `tab list` shows positions starting at 1, IDs, names, titles, URLs, and the current tab. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
-- Popups join as unnamed tabs. `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
+- Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` or `find role` on the current tab follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
+- The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. CLI selection is independent of window focus.
+- `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
 - For a native dialog, run `dialog status`, then `dialog accept` or `dialog dismiss` on the same tab from another terminal. A waiting operation resumes after the answer. On timeout, boathook dismisses the operation’s pending dialog and waits for cleanup.
 
 </details>
