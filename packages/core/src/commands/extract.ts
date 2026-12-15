@@ -1,9 +1,10 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Locator } from "playwright";
-import { refLocator, resolveRef } from "../browser/refs.ts";
+import { refLocator, resolveLocator, resolveRef } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { readFields } from "./dom-read.ts";
 import { flagValue } from "./flags.ts";
 
 function parseFilter(args: string[]): string | null {
@@ -329,19 +330,20 @@ async function extractSelect(
 ): Promise<Response> {
 	const attrName = parseAttr(args);
 
-	const elements = await page.evaluate(
-		({ sel, attr }) => {
-			const els = document.querySelectorAll(sel);
-			return Array.from(els).map((el) => {
-				const htmlEl = el as HTMLElement;
-				if (attr) {
-					return el.getAttribute(attr) ?? "";
-				}
-				return htmlEl.innerText?.trim() ?? el.textContent?.trim() ?? "";
-			});
-		},
-		{ sel: selector, attr: attrName },
-	);
+	const match = resolveLocator(page, selector);
+	if ("error" in match) return { ok: false, error: match.error };
+	const elements = attrName
+		? (
+				await readFields(match.locator, { kind: "attribute", name: attrName })
+			).map((item) => (item?.redacted ? "[redacted]" : (item?.value ?? "")))
+		: await match.locator.evaluateAll((els) =>
+				els.map(
+					(el) =>
+						(el as HTMLElement).innerText?.trim() ??
+						el.textContent?.trim() ??
+						"",
+				),
+			);
 
 	if (jsonOutput) {
 		return jsonResponse(elements);

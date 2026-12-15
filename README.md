@@ -94,6 +94,23 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 
 `screenshot take` captures the whole tab. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
 
+### Read and highlight elements
+
+Use one CSS match or a current snapshot reference in the selected frame. If a selector matches multiple elements, narrow it down or use `element-count` and `extract select` to inspect the collection. Both commands search open shadow roots.
+
+```bash
+boathook --json --session qa get value '#email'
+boathook --session qa get attr '#email' value
+boathook --session qa get styles '#submit' color
+boathook --session qa get box '#submit'
+boathook --session qa is enabled '#submit'
+boathook --session qa highlight '#submit'
+```
+
+`get text` reads rendered text. `get html` returns inner HTML and `html` includes the element itself. HTML can include private data. `get value` reads the current control value. `get attr` reads an attribute, preserving the difference between an empty string and a missing attribute (`null` in JSON). Use `attr @e1` to list all attributes. Value reads and value attributes mask passwords, hidden and file inputs, one-time codes and payment fields. For a masked field, `get` returns `value: null` and `redacted: true` in JSON.
+
+`get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error. `highlight` shows an outline for two seconds and allows clicks.
+
 ### Work inside a frame
 
 Each tab remembers its selected frame while it is open. Use `frame list` to see the selection. Pick a frame by index, name, unique URL substring or an iframe selector in the selected document.

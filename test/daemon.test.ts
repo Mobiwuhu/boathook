@@ -1425,10 +1425,7 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "attr", [
-				".btn",
-				"class",
-			]);
+			const response = await sendCommand(config.socketPath, "attr", [".btn"]);
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
 				expect(response.error).toContain("@");

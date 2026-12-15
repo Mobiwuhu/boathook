@@ -94,6 +94,23 @@ boathook --session qa viewport set 640 480 2
 
 `screenshot take` 默认截取整个标签页。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
 
+### 读取和高亮元素
+
+在选中的帧中，使用唯一匹配的 CSS 选择器或当前快照引用。匹配多个元素时请缩小范围，或使用 `element-count` 计数、`extract select` 批量提取。两条命令均可搜索开放的 Shadow DOM。
+
+```bash
+boathook --json --session qa get value '#email'
+boathook --session qa get attr '#email' value
+boathook --session qa get styles '#submit' color
+boathook --session qa get box '#submit'
+boathook --session qa is enabled '#submit'
+boathook --session qa highlight '#submit'
+```
+
+`get text` 读取渲染文字。`get html` 返回内部 HTML，`html` 还包含元素本身。原始 HTML 可能包含隐私数据。`get value` 读取控件当前值。`get attr` 读取指定属性，JSON 区分空字符串和缺失属性（`null`）。`attr @e1` 列出全部属性。读取控件值和 `value` 属性时会遮蔽密码、隐藏和文件输入框，以及标记为验证码或支付信息的字段。此时 `get` 的 JSON 返回 `value: null` 和 `redacted: true`。
+
+`get box` 返回相对主视口的 CSS 像素坐标，已计入子帧偏移，另附帧序号和设备像素比。`get styles` 省略属性名时返回全部计算样式。`is visible`、`is enabled` 和 `is checked` 返回布尔值。隐藏元素的可见性为 `false`，找不到元素则报错。`highlight` 显示两秒轮廓，期间仍可点击。
+
 ### 在子帧内操作
 
 每个标签页分别记住当前选中的帧。运行 `frame list` 查看当前选择。可以按序号、名称、唯一匹配的网址片段选帧，也可以在当前文档中用选择器指定 iframe。

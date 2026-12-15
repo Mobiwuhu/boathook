@@ -211,7 +211,11 @@ describe("handleExtract", () => {
 
 	test("extract select returns matching elements", async () => {
 		const page = {
-			evaluate: mock(() => Promise.resolve(["Item 1", "Item 2", "Item 3"])),
+			locator: () => ({
+				evaluateAll: mock(() =>
+					Promise.resolve(["Item 1", "Item 2", "Item 3"]),
+				),
+			}),
 		} as never;
 
 		const result = await handleExtract(page, ["select", ".item"]);
@@ -224,7 +228,11 @@ describe("handleExtract", () => {
 
 	test("extract select returns attribute values with --attr", async () => {
 		const page = {
-			evaluate: mock(() => Promise.resolve(["/page1", "/page2"])),
+			locator: () => ({
+				evaluateAll: mock(() =>
+					Promise.resolve([{ value: "/page1" }, { value: "/page2" }]),
+				),
+			}),
 		} as never;
 
 		const result = await handleExtract(page, [

@@ -45,6 +45,7 @@ import {
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
+import { domCommands } from "./dom.ts";
 
 const locatorOptions = z.object({
 	name: z.string().min(1).optional(),
@@ -133,6 +134,7 @@ function locatorCommand<O extends z.ZodObject>(
 }
 
 export const pageCommands = {
+	...domCommands,
 	goto: parsedPageCommand({
 		effect: "change",
 		exclusive: ({ options }) =>
@@ -455,16 +457,10 @@ Flags:
 		run: ({ page, request }) => handleReload(page, request.args),
 	}),
 	attr: argvPageCommand({
-		description: "Read element attributes by ref",
-		usage: `boathook --session NAME attr <@ref> [attribute]
-
-Examples:
-  boathook --session NAME attr @e1 href              Get a single attribute value
-  boathook --session NAME attr @e1 aria-current      Check ARIA attributes
-  boathook --session NAME attr @e1 class             Get class list
-  boathook --session NAME attr @e1                   Show all attributes as key=value pairs`,
-		args: positionals("ref", "attribute?"),
-
+		description:
+			"List all attributes on a snapshot ref. Use get attr for one attribute.",
+		usage: "boathook --session NAME attr <@ref>",
+		args: positionals("ref"),
 		keepsSnapshot: true,
 		run: ({ target, request }) => handleAttr(target(), request.args),
 	}),
@@ -506,7 +502,8 @@ Returns the number of elements matching the selector.`,
 		args: positionals("target"),
 
 		keepsSnapshot: true,
-		run: ({ target, request }) => handleElementCount(target(), request.args),
+		run: ({ target, request }) =>
+			handleElementCount(target(), request.args, request.json),
 	}),
 	gesture: argvPageCommand({
 		effect: "change",

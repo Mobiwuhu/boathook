@@ -35,6 +35,7 @@ import {
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
+import { checkDom } from "./dom.ts";
 import { checkEnvironment } from "./environment.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkObservations } from "./observations.ts";
@@ -4418,6 +4419,7 @@ try {
 	await checkEnvironment({ run, command, sessions, scratch });
 	await checkDisplay({ run, command, sessions, scratch });
 	await checkImagePoints(scratch);
+	await checkDom({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();
