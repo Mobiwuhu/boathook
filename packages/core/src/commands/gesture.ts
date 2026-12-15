@@ -1,331 +1,81 @@
-import type { Page } from "playwright";
+import { setTimeout as sleep } from "node:timers/promises";
 import { measure } from "../browser/display.ts";
-import { refLocator, resolveRef } from "../browser/refs.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { flagValue } from "./flags.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import type { PageInvocation } from "./definitions/definition.ts";
+import { singleElement } from "./dom-read.ts";
 
-export async function handleGesture(
-	page: Page,
-	args: string[],
+type Touch =
+	| { kind: "tap" | "double-tap"; target: string }
+	| { kind: "long-press"; target: string; duration: number }
+	| {
+			kind: "swipe";
+			target?: string;
+			direction: "left" | "right" | "up" | "down";
+			distance: number;
+			steps: number;
+	  };
+
+async function touchPoint(ctx: PageInvocation, selector?: string) {
+	if (!selector) {
+		const { visual } = await measure(ctx.page);
+		return { x: visual.x + visual.width / 2, y: visual.y + visual.height / 2 };
+	}
+	const locator = await singleElement(ctx.target(), selector);
+	const node = await locator.elementHandle({
+		timeout: browserTimeout(ctx.executionDeadline),
+	});
+	if (!node) throw new Error("The touch target disappeared.");
+	try {
+		// Use the same live node for hit testing and the viewport-relative box.
+		// An explicit position also rejects a center point covered by another node.
+		await node.scrollIntoViewIfNeeded({
+			timeout: browserTimeout(ctx.executionDeadline),
+		});
+		const position = await node.evaluate((el) => ({
+			x: el.clientWidth / 2,
+			y: el.clientHeight / 2,
+		}));
+		await node.click({
+			trial: true,
+			position,
+			timeout: browserTimeout(ctx.executionDeadline),
+		});
+		const box = await node.boundingBox();
+		if (!box) throw new Error("The touch target has no visible box.");
+		return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+	} finally {
+		await node.dispose().catch(() => {});
+	}
+}
+
+// Chromium accepts native touch input even when a desktop page advertises
+// zero touch points. Never replay a failed touch sequence with the mouse.
+export async function handleTouch(
+	ctx: PageInvocation,
+	action: Touch,
 ): Promise<Response> {
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error: `Usage: boathook --session NAME gesture <type> [args]
-
-Types:
-  swipe <direction> [@ref]   Swipe left/right/up/down
-  long-press <@ref>          Long press an element
-  double-tap <@ref>          Double tap an element
-  drag <@ref> --to <@ref>    Drag element to another
-
-Flags:
-  --speed <fast|slow>    Swipe speed (default: normal)
-  --duration <ms>        Long press duration (default: 500)
-  --distance <px>        Swipe distance (default: 200)`,
-		};
+	const { environment, signal, executionDeadline } = ctx;
+	const start = await touchPoint(ctx, action.target);
+	const end = { ...start };
+	if (action.kind === "swipe") {
+		const { direction, distance } = action;
+		if (direction === "left" || direction === "right")
+			end.x += direction === "left" ? -distance : distance;
+		else end.y += direction === "up" ? -distance : distance;
 	}
-
-	const gestureType = args[0];
-	const subArgs = args.slice(1);
-
-	switch (gestureType) {
-		case "swipe":
-			return handleSwipe(page, subArgs);
-		case "long-press":
-			return handleLongPress(page, subArgs);
-		case "double-tap":
-			return handleDoubleTap(page, subArgs);
-		case "drag":
-			return handleDrag(page, subArgs);
-		default:
-			return {
-				ok: false,
-				error: `Unknown gesture type: "${gestureType}". Use: swipe, long-press, double-tap, drag`,
-			};
+	browserTimeout(executionDeadline);
+	await environment.touch({
+		start,
+		move: action.kind === "swipe" ? { end, steps: action.steps } : undefined,
+		hold: action.kind === "long-press" ? action.duration : undefined,
+	});
+	if (action.kind === "double-tap") {
+		await sleep(80, undefined, { signal });
+		browserTimeout(executionDeadline);
+		await environment.touch({ start });
 	}
-}
-
-async function handleSwipe(page: Page, args: string[]): Promise<Response> {
-	const direction = args[0];
-	if (!direction || !["left", "right", "up", "down"].includes(direction)) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME gesture swipe <left|right|up|down> [@ref] [--distance N]",
-		};
-	}
-
-	const distance = Number.parseInt(flagValue(args, "--distance") ?? "200", 10);
-
-	const speedIdx = args.indexOf("--speed");
-	const speed =
-		speedIdx !== -1 && speedIdx + 1 < args.length
-			? args[speedIdx + 1]
-			: "normal";
-
-	const steps = speed === "slow" ? 20 : speed === "fast" ? 5 : 10;
-
-	// Get start position (center of viewport or element)
-	let startX: number;
-	let startY: number;
-
-	const refArg = args.find((a) => a.startsWith("@"));
-	if (refArg) {
-		const resolved = resolveRef(refArg);
-		if ("error" in resolved) {
-			return { ok: false, error: resolved.error };
-		}
-		const locator = refLocator(page, resolved);
-		const box = await locator.boundingBox();
-		if (!box) {
-			return { ok: false, error: `Could not find bounding box for ${refArg}` };
-		}
-		startX = box.x + box.width / 2;
-		startY = box.y + box.height / 2;
-	} else {
-		const { visual } = await measure(page);
-		startX = visual.x + visual.width / 2;
-		startY = visual.y + visual.height / 2;
-	}
-
-	let endX = startX;
-	let endY = startY;
-
-	switch (direction) {
-		case "left":
-			endX = startX - distance;
-			break;
-		case "right":
-			endX = startX + distance;
-			break;
-		case "up":
-			endY = startY - distance;
-			break;
-		case "down":
-			endY = startY + distance;
-			break;
-	}
-
-	try {
-		// Emit proper touch events via CDP for accurate mobile simulation
-		let cdp: Awaited<
-			ReturnType<ReturnType<typeof page.context>["newCDPSession"]>
-		> | null = null;
-		try {
-			cdp = await page.context().newCDPSession(page);
-			// Touch start
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchStart",
-				touchPoints: [{ x: startX, y: startY }],
-			});
-
-			// Interpolate touch move events
-			for (let i = 1; i <= steps; i++) {
-				const progress = i / steps;
-				const x = startX + (endX - startX) * progress;
-				const y = startY + (endY - startY) * progress;
-				await cdp.send("Input.dispatchTouchEvent", {
-					type: "touchMove",
-					touchPoints: [{ x, y }],
-				});
-			}
-
-			// Touch end
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchEnd",
-				touchPoints: [],
-			});
-			await cdp.detach();
-		} catch {
-			// Fallback to mouse events for non-Chromium browsers
-			if (cdp) await cdp.detach().catch(() => {});
-			await page.mouse.move(startX, startY);
-			await page.mouse.down();
-			await page.mouse.move(endX, endY, { steps });
-			await page.mouse.up();
-		}
-
-		return {
-			ok: true,
-			data: `Swiped ${direction} from (${Math.round(startX)},${Math.round(startY)}) to (${Math.round(endX)},${Math.round(endY)})`,
-		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Swipe failed: ${message}` };
-	}
-}
-
-async function handleLongPress(page: Page, args: string[]): Promise<Response> {
-	const ref = args[0];
-	if (!ref || !ref.startsWith("@")) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME gesture long-press <@ref> [--duration ms]",
-		};
-	}
-
-	const duration = Number.parseInt(flagValue(args, "--duration") ?? "500", 10);
-
-	const resolved = resolveRef(ref);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	try {
-		const locator = refLocator(page, resolved);
-		const box = await locator.boundingBox();
-		if (!box) {
-			return { ok: false, error: `Could not find bounding box for ${ref}` };
-		}
-
-		const x = box.x + box.width / 2;
-		const y = box.y + box.height / 2;
-
-		// Use CDP touch events for proper mobile simulation
-		let cdp: Awaited<
-			ReturnType<ReturnType<typeof page.context>["newCDPSession"]>
-		> | null = null;
-		try {
-			cdp = await page.context().newCDPSession(page);
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchStart",
-				touchPoints: [{ x, y }],
-			});
-			await new Promise((r) => setTimeout(r, duration));
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchEnd",
-				touchPoints: [],
-			});
-			await cdp.detach();
-		} catch {
-			// Fallback to mouse events for non-Chromium browsers
-			if (cdp) await cdp.detach().catch(() => {});
-			await page.mouse.move(x, y);
-			await page.mouse.down();
-			await new Promise((r) => setTimeout(r, duration));
-			await page.mouse.up();
-		}
-
-		return {
-			ok: true,
-			data: `Long pressed ${ref} [${resolved.role}] "${resolved.name}" for ${duration}ms`,
-		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Long press failed: ${message}` };
-	}
-}
-
-async function handleDoubleTap(page: Page, args: string[]): Promise<Response> {
-	const ref = args[0];
-	if (!ref || !ref.startsWith("@")) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME gesture double-tap <@ref>",
-		};
-	}
-
-	const resolved = resolveRef(ref);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	try {
-		const locator = refLocator(page, resolved);
-
-		const box = await locator.boundingBox();
-		if (!box) {
-			return { ok: false, error: `Could not find bounding box for ${ref}` };
-		}
-
-		const x = box.x + box.width / 2;
-		const y = box.y + box.height / 2;
-
-		// Use CDP touch events for proper double-tap simulation
-		let cdp: Awaited<
-			ReturnType<ReturnType<typeof page.context>["newCDPSession"]>
-		> | null = null;
-		try {
-			cdp = await page.context().newCDPSession(page);
-			// First tap
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchStart",
-				touchPoints: [{ x, y }],
-			});
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchEnd",
-				touchPoints: [],
-			});
-			// Brief pause between taps
-			await new Promise((r) => setTimeout(r, 50));
-			// Second tap
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchStart",
-				touchPoints: [{ x, y }],
-			});
-			await cdp.send("Input.dispatchTouchEvent", {
-				type: "touchEnd",
-				touchPoints: [],
-			});
-			await cdp.detach();
-		} catch {
-			// Fallback to Playwright dblclick for non-Chromium
-			if (cdp) await cdp.detach().catch(() => {});
-			await locator.dblclick({ timeout: 10_000 });
-		}
-
-		return {
-			ok: true,
-			data: `Double tapped ${ref} [${resolved.role}] "${resolved.name}"`,
-		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Double tap failed: ${message}` };
-	}
-}
-
-async function handleDrag(page: Page, args: string[]): Promise<Response> {
-	const sourceRef = args[0];
-	if (!sourceRef || !sourceRef.startsWith("@")) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME gesture drag <@ref> --to <@ref>",
-		};
-	}
-
-	const targetRef = flagValue(args, "--to");
-
-	if (!targetRef || !targetRef.startsWith("@")) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME gesture drag <@ref> --to <@ref>",
-		};
-	}
-
-	const source = resolveRef(sourceRef);
-	if ("error" in source) {
-		return { ok: false, error: source.error };
-	}
-
-	const target = resolveRef(targetRef);
-	if ("error" in target) {
-		return { ok: false, error: target.error };
-	}
-
-	try {
-		const srcLocator = refLocator(page, source);
-		const tgtLocator = refLocator(page, target);
-
-		await srcLocator.dragTo(tgtLocator, { timeout: 10_000 });
-
-		return {
-			ok: true,
-			data: `Dragged ${sourceRef} "${source.name}" to ${targetRef} "${target.name}"`,
-		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Drag failed: ${message}` };
-	}
+	return ctx.request.json
+		? jsonResponse({ ...action, start, end })
+		: { ok: true, data: `Touch ${action.kind} at (${start.x}, ${start.y})` };
 }

@@ -1,11 +1,32 @@
+import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
 import { resolveLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
 
+const textRoles = ["textbox", "searchbox", "combobox", "spinbutton"] as const;
+const checkedRoles = [
+	"checkbox",
+	"radio",
+	"switch",
+	"menuitemcheckbox",
+	"menuitemradio",
+] as const;
 const roles = {
 	click: ["button", "link", "menuitem", "tab"],
-	fill: ["textbox", "searchbox", "combobox", "spinbutton"],
+	fill: textRoles,
+	type: textRoles,
+	focus: [
+		...textRoles,
+		...checkedRoles,
+		"button",
+		"link",
+		"menuitem",
+		"tab",
+		"listbox",
+	],
+	check: checkedRoles,
+	uncheck: checkedRoles,
 	select: ["combobox", "listbox"],
 } as const;
 export type Action = keyof typeof roles;
@@ -64,6 +85,7 @@ export async function locatorAction(
 		// Keep Playwright's strictness and actionability checks on the final operation.
 		return await run(locator);
 	} catch (err) {
+		if (err instanceof CommandError) return pluginError(err);
 		return {
 			ok: false,
 			error: err instanceof Error ? err.message : String(err),

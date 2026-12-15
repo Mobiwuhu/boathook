@@ -41,6 +41,7 @@ import { createSessionPlugins } from "../plugins/host.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
+	browserTimeout,
 	CommandTimeout,
 	resolveTimeout,
 	withTimeout,
@@ -225,6 +226,35 @@ export function createSessionCommands(
 	): Promise<Response> {
 		const activity =
 			request.observe && definition.effect ? new PageActivity(tab) : undefined;
+		let linkedTab: TabState | undefined;
+		async function openLinkedTab(url: string) {
+			checkBudget(execution);
+			const newTab = await tabs.newTab();
+			try {
+				const destination = tabs.page(newTab);
+				const finalUrl = await browser.run(
+					destination,
+					execution.signal,
+					async () => {
+						const page = browser.expose(destination);
+						await page.goto(url, {
+							waitUntil: "domcontentloaded",
+							timeout: browserTimeout(execution.executionDeadline),
+						});
+						return page.url();
+					},
+				);
+				checkBudget(execution);
+				newTab.openerTabId = tab.identity.id;
+				if (request.tab === undefined && tabs.find() === tab)
+					tabs.activate(newTab);
+				linkedTab = newTab;
+				return finalUrl;
+			} catch (error) {
+				await tabs.close(newTab);
+				throw error;
+			}
+		}
 		try {
 			const invoke = () =>
 				browser.run(
@@ -236,7 +266,7 @@ export function createSessionCommands(
 							request,
 							{ ...execution, signal },
 							!!definition.keepsSnapshot,
-							run,
+							(invocation) => run({ ...invocation, openLinkedTab }),
 						),
 					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
 				);
@@ -250,8 +280,8 @@ export function createSessionCommands(
 							invoke,
 						)
 					: { value: await invoke() };
-			if (!value.ok || (!opened && !activity)) return value;
-			const target = followed ?? tab;
+			if (!value.ok || (!opened && !linkedTab && !activity)) return value;
+			const target = linkedTab ?? followed ?? tab;
 			const observation =
 				activity &&
 				(await observe(
@@ -271,7 +301,9 @@ export function createSessionCommands(
 				));
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
-				openedTabIds: opened?.openedTabIds,
+				openedTabIds: linkedTab
+					? [linkedTab.identity.id]
+					: opened?.openedTabIds,
 				activeTabId: tabs.find()?.identity.id,
 				observation,
 			});

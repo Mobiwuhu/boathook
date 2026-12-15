@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Pointer source</title>
+  <style>
+    body { min-height: 650px; margin: 0; }
+    button, a { display: block; padding: 4px; margin: 4px 0 4px 10px; width: fit-content; }
+    #mouse-area { position: absolute; left: 20px; top: 160px; width: 460px; height: 220px; background: #eee; }
+    #child { position: absolute; left: 495px; top: 160px; width: 260px; height: 180px; border: 0; }
+    #drag, #drop { position: absolute; top: 420px; width: 90px; height: 55px; background: #ddd; }
+    #drag { left: 30px; }
+    #drop { left: 320px; }
+    #drag-html, #drop-html { position: absolute; top: 490px; width: 90px; height: 55px; background: #ddd; }
+    #drag-html { left: 30px; }
+    #drop-html { left: 320px; }
+    #cover { position: absolute; inset: 0; }
+  </style>
+</head>
+<body>
+  <button id="button" type="button">Action button</button>
+  <a id="link" href="/destination" onclick="document.body.dataset.linkClicked='yes'">Destination link</a>
+  <button id="middle-popup" type="button">Middle-click popup</button>
+  <a id="hidden-link" href="/destination" style="display: none">Hidden link</a>
+  <a id="empty-link">Missing link</a>
+  <a id="non-http" href="javascript:void(0)">Non-HTTP link</a>
+  <a id="failed-link" href="/broken">Broken link</a>
+  <div id="mouse-area"></div>
+  <iframe id="child" title="Pointer child" sandbox="allow-scripts" src="/frame"></iframe>
+  <div id="drag" role="button">Source</div>
+  <div id="drop" role="button">Target</div>
+  <div id="drag-html" draggable="true">HTML source</div>
+  <div id="drop-html">HTML target</div>
+  <div id="missing-drop" hidden></div>
+  <div id="cover" hidden></div>
+  <script>
+    document.documentElement.dataset.pointerEvents = "[]";
+    document.getElementById('middle-popup').addEventListener('auxclick', (event) => {
+      if (event.button === 1) window.open('/destination');
+    });
+    for (const type of ['touchstart','touchend','touchcancel','pointermove', 'pointerdown', 'pointerup', 'click', 'dblclick', 'contextmenu', 'auxclick', 'wheel', 'keydown', 'keyup', 'dragstart', 'dragover', 'drop', 'dragend']) {
+      document.addEventListener(type, (event) => {
+        const events = JSON.parse(document.documentElement.dataset.pointerEvents);
+        events.push({ type, pointer:event.pointerType, id: event.target.id, x: event.clientX, y: event.clientY, dx: event.deltaX, dy: event.deltaY, button: event.button, buttons: event.buttons, shift: event.shiftKey, alt: event.altKey, ctrl: event.ctrlKey, key: event.key, trusted: event.isTrusted, time: performance.now() });
+        document.documentElement.dataset.pointerEvents = JSON.stringify(events);
+        if (type === 'contextmenu' || type === 'wheel' || (type === 'dragover' && event.target.id === 'drop-html')) event.preventDefault();
+        if (type === 'dragstart') event.dataTransfer.setData('text/plain', 'pointer fixture');
+      });
+    }
+  </script>
+</body>
+</html>

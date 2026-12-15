@@ -1,32 +1,18 @@
-import { parseCommandInput } from "@boathook/plugin-sdk";
-import { type Parser, z } from "incur";
-import type { Locator } from "playwright";
-import type { DocumentRoot } from "../../browser/tabs.ts";
-import type { Response } from "../../ipc/result.ts";
+import { z } from "incur";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
-import { handleClick } from "../click.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
 import { handleExtract } from "../extract.ts";
-import { handleFill } from "../fill.ts";
-import { handleGesture } from "../gesture.ts";
 import { handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
-import { handleHover } from "../hover.ts";
 import { handleHtml } from "../html.ts";
-import {
-	type Action,
-	locatorAction,
-	type TargetOptions,
-} from "../locator-actions.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
 import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
 import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
-import { handleSelect } from "../select.ts";
 import { handleSnapshot } from "../snapshot.ts";
 import { handleText } from "../text.ts";
 import { handleTitle } from "../title.ts";
@@ -41,99 +27,13 @@ import {
 	callerPath,
 	invalidArguments,
 	optionFlags,
-	type PageCommand,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
 import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
-
-const locatorOptions = z.object({
-	name: z.string().min(1).optional(),
-	selector: z.string().min(1).optional(),
-	exact: z.boolean().optional(),
-	index: z.string().optional(),
-});
-function locatorCommand<O extends z.ZodObject>(
-	action: Action,
-	spec: {
-		description: string;
-		usage: string;
-		args: z.ZodObject;
-		options: O;
-		run: (input: {
-			page: DocumentRoot;
-			deadline?: number;
-			locator: Locator;
-			target: string;
-			values: string[];
-			options: Parser.parse.ReturnType<undefined, O>["options"];
-			json: boolean;
-		}) => Promise<Response>;
-	},
-): PageCommand {
-	return {
-		scope: "page",
-		effect: action === "click" ? "activate" : "change",
-		syntax: "locator",
-		description: spec.description,
-		usage: spec.usage,
-		args: spec.args,
-		options: optionFlags(spec.options),
-		prepare(_name, argv) {
-			const end = argv.indexOf("--");
-			if (end < 0) return invalidArguments("Missing target operands.");
-			try {
-				const { options } = parseCommandInput<undefined, O>(
-					argv.slice(0, end),
-					undefined,
-					spec.options,
-				);
-				const { name, selector, exact, index, near } = options as TargetOptions;
-				const values = argv.slice(end + 1);
-				const address = name ?? selector ?? values.shift();
-				if (!address?.trim())
-					return invalidArguments("Provide a non-empty target.");
-				if (exact && !name) return invalidArguments("--exact requires --name.");
-				if (
-					index !== undefined &&
-					(!/^[0-9]+$/.test(index) || !Number.isSafeInteger(Number(index)))
-				)
-					return invalidArguments("--index requires a zero-based integer.");
-				if (near !== undefined && !near.trim())
-					return invalidArguments("Provide non-empty --near text.");
-				if (
-					!name &&
-					address.startsWith("@") &&
-					(near !== undefined || index !== undefined)
-				)
-					return invalidArguments("Cannot disambiguate an element reference.");
-				return {
-					ok: true,
-					run: ({ target, request, executionDeadline }) => {
-						const page = target();
-						return locatorAction(page, action, address, options, (locator) =>
-							spec.run({
-								deadline: executionDeadline,
-								page,
-								locator,
-								target: address,
-								values,
-								options,
-								json: !!request.json,
-							}),
-						);
-					},
-				};
-			} catch (err) {
-				return invalidArguments(
-					err instanceof Error ? err.message : String(err),
-				);
-			}
-		},
-	};
-}
+import { inputCommands } from "./input.ts";
 
 export const pageCommands = {
 	...domCommands,
@@ -209,52 +109,8 @@ export const pageCommands = {
 		run: ({ page, sessionContext, request, signal }) =>
 			handleRun(page, sessionContext, request.args, signal),
 	}),
-	click: locatorCommand("click", {
-		description:
-			"Click one element by reference, CSS selector or accessible name",
-		usage:
-			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT]",
-		args: positionals("ref?"),
-		options: locatorOptions.extend({
-			near: z.string().optional(),
-		}),
-		run: ({ page, locator, target, options, deadline }) =>
-			handleClick(page, locator, target, { near: options.near, deadline }),
-	}),
+	...inputCommands,
 	find: findCommands,
-	hover: argvPageCommand({
-		effect: "change",
-		description: "Hover over an element by ref",
-		usage: `boathook --session NAME hover <@ref> [--duration <ms>]
-
-Flags:
-  --duration <ms>   Hold the hover for the given duration (useful for delayed tooltips)`,
-		args: positionals("ref"),
-		options: z.object({ "--duration": z.string().optional() }),
-
-		run: ({ target, request }) => handleHover(target(), request.args),
-	}),
-	fill: locatorCommand("fill", {
-		description:
-			"Replace one field's contents. An empty string clears the field.",
-		usage:
-			"boathook --session NAME fill <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--] <value>",
-		args: positionals("ref?", "value"),
-		options: locatorOptions,
-		run: ({ locator, values, json }) =>
-			handleFill(locator, values[0] as string, json),
-	}),
-	select: locatorCommand("select", {
-		description: "Choose unique options by value or exact label",
-		usage:
-			"boathook --session NAME select <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--by value|label] [--] <option...>",
-		args: positionals("ref?", "option+"),
-		options: locatorOptions.extend({
-			by: z.enum(["value", "label"]).optional(),
-		}),
-		run: ({ locator, values, options }) =>
-			handleSelect(locator, values, options.by),
-	}),
 	scroll: parsedPageCommand({
 		syntax: "delimited",
 		effect: "change",
@@ -575,31 +431,6 @@ Returns the number of elements matching the selector.`,
 		keepsSnapshot: true,
 		run: ({ target, request }) =>
 			handleElementCount(target(), request.args, request.json),
-	}),
-	gesture: argvPageCommand({
-		effect: "change",
-		description: "Perform touch gestures",
-		usage: `boathook --session NAME gesture <type> [args]
-
-Types:
-  swipe <direction> [@ref]     Swipe left/right/up/down
-  long-press <@ref>            Long press an element
-  double-tap <@ref>            Double tap an element
-  drag <@ref> --to <@ref>      Drag element to another
-
-Flags:
-  --speed <fast|slow>    Swipe speed
-  --duration <ms>        Long press duration (default: 500)
-  --distance <px>        Swipe distance (default: 200)`,
-		args: positionals("type", "operands*"),
-		options: z.object({
-			"--speed": z.string().optional(),
-			"--duration": z.string().optional(),
-			"--distance": z.string().optional(),
-			"--to": z.string().optional(),
-		}),
-
-		run: ({ page, request }) => handleGesture(page, request.args),
 	}),
 	extract: argvPageCommand({
 		description: "Extract structured data from the page",

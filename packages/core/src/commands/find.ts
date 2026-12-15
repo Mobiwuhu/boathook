@@ -4,6 +4,8 @@ import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 import { handleClick } from "./click.ts";
 import { handleFill } from "./fill.ts";
+import { handleHover } from "./hover.ts";
+import { handleCheck } from "./keyboard.ts";
 
 export const findActions = ["click", "fill", "check", "hover", "text"] as const;
 type FindAction = (typeof findActions)[number];
@@ -23,11 +25,9 @@ export async function handleFind(
 		case "fill":
 			return handleFill(locator, value ?? "", json);
 		case "check":
-			await locator.check({ timeout });
-			return { ok: true, data: `Checked ${target}` };
+			return handleCheck(locator, true, { deadline, json });
 		case "hover":
-			await locator.hover({ timeout });
-			return { ok: true, data: `Hovered ${target}` };
+			return handleHover(locator, target, deadline);
 		case "text": {
 			const text = await locator.innerText({ timeout });
 			return json ? jsonResponse({ text }) : { ok: true, data: text };

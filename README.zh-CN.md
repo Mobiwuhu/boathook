@@ -169,6 +169,46 @@ boathook --session qa select '#country' --by value US
 
 用 `""` 清空输入框。输入以短横线开头的字面值时，在值前加 `--`。填写回执只报告长度，不回显输入值。JSON 中的 `data.warning` 会区分长度截断 `value_truncated`、页面改写 `value_changed` 和无法回读 `value_unverified`。下拉框默认匹配值或完整标签。标签重名且对应不同值时，用 `--by value` 指定唯一值。只按标签匹配可用 `--by label`。
 
+### 点击、拖拽和滚轮
+
+```bash
+boathook --session qa dblclick '#row'
+boathook --session qa click '#menu' --button right --modifiers Shift
+boathook --session qa click '#details' --new-tab
+boathook --session qa gesture drag '#card' --to '#lane' --human
+boathook --session qa hover '#save' --duration 250
+boathook --session qa tap '#save'
+boathook --session qa mouse move 160 240 --steps 8 --duration 120
+boathook --session qa mouse wheel -80 20
+```
+
+用 `hover --duration` 控制悬停时长。`tap` 发送真实触摸事件，失败时不会改用鼠标点击。`gesture drag SOURCE --to TARGET` 两端都能用 CSS 或快照引用。
+
+点击和拖拽在当前选中的帧中查找元素。鼠标坐标以标签页顶层视口为基准，单位为 CSS 像素。滚轮在鼠标当前位置派发，参数依次为纵向和横向像素，默认值为 100 和 0。
+
+点击和双击的 `--button` 支持 `left`、`middle`、`right`、`back` 和 `forward`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。`--human` 或 `--input-mode smooth` 为本次操作设置移动路径。用 `--steps`（1–240 步）和 `--duration`（毫秒）调整移动。拖拽失败时会释放按下的鼠标键。
+
+`click --new-tab` 在链接所在文档中解析 HTTP(S) 地址，直接打开受管标签页，跳过点击事件。JSON 回执包含新标签页 ID。在 `click` 前加全局参数 `--tab NAME` 可保留当前选中的标签页。
+
+### 输入文本与设置勾选状态
+
+```bash
+boathook --json --session qa focus '#name'
+boathook --session qa type '#name' --delay 30 'abc'
+boathook --session qa type '#name' --clear -- '--literal'
+boathook --session qa keyboard type 'hello'
+boathook --session qa keyboard inserttext '中文'
+boathook --json --session qa check '#agree'
+boathook --json --session qa uncheck '#agree'
+boathook --session qa select '#many' a b --by value
+```
+
+`focus` 验证获得键盘焦点的元素，并在 JSON 中返回焦点所在文档。和 `fill`、`select` 一样，`focus`、`type`、`check` 和 `uncheck` 接受选中帧内的 CSS 选择器或快照引用。`type` 默认在字段末尾追加。`--clear` 会先清空字段，`--delay` 按毫秒设置字符间隔。以短横线开头的文本放在 `--` 后面。
+
+`keyboard type` 向当前焦点逐字输入，Chrome 能通过按键输入的字符会产生键盘事件。`keyboard inserttext` 一次插入整段 Unicode 文本，且不产生键盘事件。两个命令都接受一个文本参数。`check` 和 `uncheck` 返回实际勾选状态 `checked` 和是否发生变化 `changed`。控件已处于目标状态时，重复执行不会触发点击。多选下拉框将每个值作为单独的参数传入。所有选项校验通过后才会修改选中值。
+
+Flow 步骤沿用相同入口，例如 `{"command":"type","input":{"selector":"#name","text":"abc","delay":30}}` 和 `{"command":"keyboard inserttext","input":{"text":"中文"}}`。
+
 ### 按页面语义定位元素
 
 `find` 使用当前选中的文档。默认动作是 `click`，也可指定 `fill VALUE`、`check`、`hover` 或 `text`。语义定位要求唯一命中。

@@ -2,12 +2,14 @@ import type { ElementHandle, Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
+import { type ClickInput, clickInput } from "./pointer.ts";
 
-async function clickNearest(
+async function withNearest(
 	page: DocumentRoot,
 	locator: Locator,
 	near: string,
-	deadline?: number,
+	deadline: number | undefined,
+	perform: (element: ElementHandle) => Promise<Response>,
 ) {
 	const anchor = page.getByText(near);
 	const box = await anchor.boundingBox({
@@ -34,7 +36,7 @@ async function clickNearest(
 			}
 		}
 		if (!best) throw new Error("No unique visible match near the anchor.");
-		await best.click({ timeout: browserTimeout(deadline) });
+		return await perform(best);
 	} finally {
 		await Promise.all(
 			candidates.map((candidate) => candidate.dispose().catch(() => {})),
@@ -42,14 +44,50 @@ async function clickNearest(
 	}
 }
 
+type ActivationOptions = {
+	near?: string;
+	deadline?: number;
+	input?: ClickInput;
+	double?: boolean;
+	openLinkedTab?: (url: string) => Promise<string>;
+};
+
+function linkUrl(node: Element): string {
+	const href = node.getAttribute("href");
+	const url = href?.trim() ? URL.parse(href, node.baseURI) : null;
+	if (!url || (url.protocol !== "http:" && url.protocol !== "https:"))
+		throw new Error("The target must have an HTTP or HTTPS href.");
+	return url.href;
+}
+
 export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near, deadline }: { near?: string; deadline?: number } = {},
+	{ near, deadline, input, double, openLinkedTab }: ActivationOptions = {},
 ): Promise<Response> {
-	if (near !== undefined) await clickNearest(page, locator, near, deadline);
-	else await locator.click({ timeout: browserTimeout(deadline) });
-	const data = `Clicked ${target}`;
-	return { ok: true, data };
+	const activate = async (element: Locator | ElementHandle) => {
+		const timeout = browserTimeout(deadline);
+		if (openLinkedTab) {
+			const href =
+				"ownerFrame" in element
+					? await element.evaluate(linkUrl)
+					: await element.evaluate(linkUrl, undefined, { timeout });
+			const url = await openLinkedTab(href);
+			return { ok: true as const, data: `Opened link ${url}` };
+		}
+		const driverOptions = { timeout, ...(input && clickInput(input)) };
+		if (double)
+			await element.dblclick(
+				driverOptions as Parameters<Locator["dblclick"]>[0],
+			);
+		else await element.click(driverOptions as Parameters<Locator["click"]>[0]);
+		return {
+			ok: true as const,
+			data: (double ? "Double-clicked " : "Clicked ") + target,
+		};
+	};
+	return near === undefined
+		? activate(locator)
+		: withNearest(page, locator, near, deadline, activate);
 }

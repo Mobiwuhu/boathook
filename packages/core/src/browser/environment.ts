@@ -11,6 +11,7 @@ import {
 	prepareDisplay,
 } from "./display.ts";
 import type { StealthOpts } from "./stealth.ts";
+import { type TouchContact, touchContact } from "./touch.ts";
 
 export type Throttle = {
 	preset?: string;
@@ -156,6 +157,8 @@ export class BrowserEnvironment {
 		if (!target)
 			throw new CommandError("TAB_GONE", "Page environment is unavailable.");
 		return {
+			touch: (contact: TouchContact) =>
+				touchContact(connected(target), contact, signal),
 			capture: (options: CaptureOptions) => {
 				connected(target);
 				return target.images.take(page, options, signal);

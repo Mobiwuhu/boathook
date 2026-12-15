@@ -31,6 +31,190 @@ diff --git a/lib/server/videoRecorder.js b/lib/server/videoRecorder.js
      args.push(this._outputFile);
      const { launchedProcess, gracefullyClose } = await (0, import_processLauncher.launchProcess)({
        command: this._ffmpegPath,
+diff --git a/lib/protocol/validator.js b/lib/protocol/validator.js
+--- a/lib/protocol/validator.js
++++ b/lib/protocol/validator.js
+@@ -1459,7 +1459,10 @@
+ import_validatorPrimitives.scheme.PageMouseMoveParams = (0, import_validatorPrimitives.tObject)({
+   x: import_validatorPrimitives.tFloat,
+   y: import_validatorPrimitives.tFloat,
+-  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
++  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
++  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
++  timeout: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
+ });
+ import_validatorPrimitives.scheme.PageMouseMoveResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+ import_validatorPrimitives.scheme.PageMouseDownParams = (0, import_validatorPrimitives.tObject)({
+@@ -1709,11 +1712,13 @@
+   modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
+   position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
+   delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
+-  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle"])),
++  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle", "back", "forward"])),
+   clickCount: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
+   timeout: import_validatorPrimitives.tFloat,
+   trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
+-  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
++  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
++  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
+ });
+ import_validatorPrimitives.scheme.FrameClickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+ import_validatorPrimitives.scheme.FrameContentParams = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+@@ -1729,7 +1734,9 @@
+   sourcePosition: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
+   targetPosition: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
+   strict: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
+-  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
++  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
++  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
+ });
+ import_validatorPrimitives.scheme.FrameDragAndDropResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+ import_validatorPrimitives.scheme.FrameDblclickParams = (0, import_validatorPrimitives.tObject)({
+@@ -1739,10 +1746,12 @@
+   modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
+   position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
+   delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
+-  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle"])),
++  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle", "back", "forward"])),
+   timeout: import_validatorPrimitives.tFloat,
+   trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
+-  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
++  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
++  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
+ });
+ import_validatorPrimitives.scheme.FrameDblclickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+ import_validatorPrimitives.scheme.FrameDispatchEventParams = (0, import_validatorPrimitives.tObject)({
+@@ -2168,11 +2177,13 @@
+   modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
+   position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
+   delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
+-  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle"])),
++  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle", "back", "forward"])),
+   clickCount: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
+   timeout: import_validatorPrimitives.tFloat,
+   trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
+-  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
++  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
++  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
+ });
+ import_validatorPrimitives.scheme.ElementHandleClickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+ import_validatorPrimitives.scheme.ElementHandleContentFrameParams = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+@@ -2184,10 +2195,12 @@
+   modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
+   position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
+   delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
+-  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle"])),
++  button: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tEnum)(["left", "right", "middle", "back", "forward"])),
+   timeout: import_validatorPrimitives.tFloat,
+   trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
+-  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
++  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
++  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
+ });
+ import_validatorPrimitives.scheme.ElementHandleDblclickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
+ import_validatorPrimitives.scheme.ElementHandleDispatchEventParams = (0, import_validatorPrimitives.tObject)({
+diff --git a/lib/server/input.js b/lib/server/input.js
+--- a/lib/server/input.js
++++ b/lib/server/input.js
+@@ -183,16 +183,24 @@
+     await this.move(progress, x, y, options);
+   }
+   async move(progress, x, y, options = {}) {
+-    const { steps = 1 } = options;
++    const { steps = 1, motionDuration = 0, eased } = options;
+     const fromX = this._x;
+     const fromY = this._y;
+-    this._x = x;
+-    this._y = y;
++    const start = performance.now();
+     for (let i = 1; i <= steps; i++) {
+-      const middleX = fromX + (x - fromX) * (i / steps);
+-      const middleY = fromY + (y - fromY) * (i / steps);
+-      await this._raw.move(progress, middleX, middleY, this._lastButton, this._buttons, this._keyboard._modifiers(), !!options.forClick);
+-    }
++      const progressFraction = i / steps;
++      const delay = motionDuration * progressFraction - (performance.now() - start);
++      if (delay > 0)
++        await progress.wait(delay);
++      const fraction = eased ? progressFraction * progressFraction * (3 - 2 * progressFraction) : progressFraction;
++      this._x = fromX + (x - fromX) * fraction;
++      this._y = fromY + (y - fromY) * fraction;
++      await this._raw.move(progress, this._x, this._y, this._lastButton, this._buttons, this._keyboard._modifiers(), !!options.forClick);
++    }
++  }
++  async cancelDrag(progress) {
++    await this._raw.cancelDrag?.(progress);
++    await this.up(progress);
+   }
+   async apiDown(progress, options = {}) {
+     progress.metadata.point = this.currentPoint();
+@@ -222,9 +230,10 @@
+     await this.click(progress, x, y, options);
+   }
+   async click(progress, x, y, options = {}) {
+-    const { delay = null, clickCount = 1, steps } = options;
++    const { delay = null, clickCount = 1, steps, motionDuration, eased } = options;
++    const movement = { forClick: true, steps, motionDuration, eased };
+     if (delay) {
+-      await this.move(progress, x, y, { forClick: true, steps });
++      await this.move(progress, x, y, movement);
+       for (let cc = 1; cc <= clickCount; ++cc) {
+         await this.down(progress, { ...options, clickCount: cc });
+         await progress.wait(delay);
+@@ -234,8 +243,8 @@
+       }
+     } else {
+       const promises = [];
+-      const movePromise = this.move(progress, x, y, { forClick: true, steps });
+-      if (steps !== void 0 && steps > 1)
++      const movePromise = this.move(progress, x, y, movement);
++      if (motionDuration || (steps !== void 0 && steps > 1))
+         await movePromise;
+       else
+         promises.push(movePromise);
+diff --git a/lib/server/dom.js b/lib/server/dom.js
+--- a/lib/server/dom.js
++++ b/lib/server/dom.js
+@@ -41,6 +41,7 @@
+ var import_fs = __toESM(require("fs"));
+ var js = __toESM(require("./javascript"));
+ var import_utils = require("../utils");
++var import_progress = require("./progress");
+ var import_fileUploadUtils = require("./fileUploadUtils");
+ var rawInjectedScriptSource = __toESM(require("../generated/injectedScriptSource"));
+ class NonRecoverableDOMError extends Error {
+@@ -397,13 +398,18 @@
+     const actionResult = await this._page.frameManager.waitForSignalsCreatedBy(progress, options.waitAfter === true, async () => {
+       if (options.__testHookBeforePointerAction)
+         await progress.race(options.__testHookBeforePointerAction());
+-      let restoreModifiers;
+-      if (options && options.modifiers)
+-        restoreModifiers = await this._page.keyboard.ensureModifiers(progress, options.modifiers);
+-      progress.log(`  performing ${actionName} action`);
+-      await action(point);
+-      if (restoreModifiers)
+-        await this._page.keyboard.ensureModifiers(progress, restoreModifiers);
++      const restoreModifiers = options.modifiers && Array.from(this._page.keyboard._modifiers());
++      try {
++        if (restoreModifiers)
++          await this._page.keyboard.ensureModifiers(progress, options.modifiers);
++        progress.log(`  performing ${actionName} action`);
++        await action(point);
++      } finally {
++        if (restoreModifiers && !this._page.isClosed()) {
++          await import_progress.ProgressController.runInternalTask((cleanup) =>
++            this._page.keyboard.ensureModifiers(cleanup, restoreModifiers), 1000);
++        }
++      }
+       if (hitTargetInterceptionHandle) {
+         const stopHitTargetInterception = this._frame.raceAgainstEvaluationStallingEvents(() => {
+           return hitTargetInterceptionHandle.evaluate((h) => h.stop());
 diff --git a/lib/server/frameSelectors.js b/lib/server/frameSelectors.js
 --- a/lib/server/frameSelectors.js
 +++ b/lib/server/frameSelectors.js
@@ -46,7 +230,63 @@ diff --git a/lib/server/frameSelectors.js b/lib/server/frameSelectors.js
 diff --git a/lib/server/frames.js b/lib/server/frames.js
 --- a/lib/server/frames.js
 +++ b/lib/server/frames.js
-@@ -1804,7 +1804,7 @@
+@@ -1028,26 +1028,35 @@
+     return dom.assertDone(await this._retryWithProgressIfNotConnected(progress, selector, options, (handle) => handle._dblclick(progress, options)));
+   }
+   async dragAndDrop(progress, source, target, options) {
+-    dom.assertDone(await this._retryWithProgressIfNotConnected(progress, source, options, async (handle) => {
+-      return handle._retryPointerAction(progress, "move and down", false, async (point) => {
+-        await this._page.mouse.move(progress, point.x, point.y);
+-        await this._page.mouse.down(progress);
+-      }, {
+-        ...options,
+-        waitAfter: "disabled",
+-        position: options.sourcePosition
+-      });
+-    }));
+-    dom.assertDone(await this._retryWithProgressIfNotConnected(progress, target, { ...options, performActionPreChecks: false }, async (handle) => {
+-      return handle._retryPointerAction(progress, "move and up", false, async (point) => {
+-        await this._page.mouse.move(progress, point.x, point.y, { steps: options.steps });
+-        await this._page.mouse.up(progress);
+-      }, {
+-        ...options,
+-        waitAfter: "disabled",
+-        position: options.targetPosition
+-      });
+-    }));
++    let pressed = false;
++    try {
++      dom.assertDone(await this._retryWithProgressIfNotConnected(progress, source, options, async (handle) => {
++        return handle._retryPointerAction(progress, "move and down", false, async (point) => {
++          await this._page.mouse.move(progress, point.x, point.y);
++          pressed = true;
++          await this._page.mouse.down(progress);
++        }, {
++          ...options,
++          waitAfter: "disabled",
++          position: options.sourcePosition
++        });
++      }));
++      dom.assertDone(await this._retryWithProgressIfNotConnected(progress, target, { ...options, performActionPreChecks: false }, async (handle) => {
++        return handle._retryPointerAction(progress, "move and up", false, async (point) => {
++          await this._page.mouse.move(progress, point.x, point.y, { steps: options.steps, motionDuration: options.motionDuration, eased: options.eased });
++          await this._page.mouse.up(progress);
++          pressed = false;
++        }, {
++          ...options,
++          waitAfter: "disabled",
++          position: options.targetPosition
++        });
++      }));
++    } finally {
++      if (pressed && !this._page.isClosed()) {
++        await import_progress.ProgressController.runInternalTask((cleanup) => this._page.mouse.cancelDrag(cleanup), 1000);
++      }
++    }
+   }
+   async tap(progress, selector, options) {
+     if (!this._page.browserContext._options.hasTouch)
+@@ -1804,7 +1813,7 @@
          const partNth = Number(part.body);
          if (currentScopingElements.length == 0)
            return [];
@@ -55,3 +295,30 @@ diff --git a/lib/server/frames.js b/lib/server/frames.js
            if (parsed.capture !== void 0)
              throw new Error("Can't query n-th element in a request with the capture.");
            return [];
+diff --git a/lib/server/chromium/crInput.js b/lib/server/chromium/crInput.js
+--- a/lib/server/chromium/crInput.js
++++ b/lib/server/chromium/crInput.js
+@@ -146,6 +146,9 @@
+       clickCount
+     }));
+   }
++  async cancelDrag(progress) {
++    await progress.race(this._dragManager.cancelDrag());
++  }
+   async wheel(progress, x, y, buttons, modifiers, deltaX, deltaY) {
+     await progress.race(this._client.send("Input.dispatchMouseEvent", {
+       type: "mouseWheel",
+diff --git a/lib/server/chromium/crProtocolHelper.js b/lib/server/chromium/crProtocolHelper.js
+--- a/lib/server/chromium/crProtocolHelper.js
++++ b/lib/server/chromium/crProtocolHelper.js
+@@ -130,6 +130,10 @@
+     mask |= 2;
+   if (buttons.has("middle"))
+     mask |= 4;
++  if (buttons.has("back"))
++    mask |= 8;
++  if (buttons.has("forward"))
++    mask |= 16;
+   return mask;
+ }
+ // Annotate the CommonJS export names for ESM import in node:

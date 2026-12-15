@@ -7,7 +7,6 @@ import {
 import { handleClick } from "../packages/core/src/commands/click.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 import { handleFill } from "../packages/core/src/commands/fill.ts";
-import { handleHover } from "../packages/core/src/commands/hover.ts";
 import { locatorAction } from "../packages/core/src/commands/locator-actions.ts";
 import { handlePress } from "../packages/core/src/commands/press.ts";
 import { chooseOptions } from "../packages/core/src/commands/select.ts";
@@ -351,112 +350,53 @@ describe("handlePress", () => {
 	});
 });
 
-describe("handleHover", () => {
-	test("hovers a resolved ref and returns confirmation", async () => {
+describe("hover", () => {
+	async function hover(args: string[]) {
+		const prepared = pageCommands.hover.prepare("hover", args);
+		if (!prepared.ok) return prepared;
+		return prepared.run({ target: mockPage, request: {} } as never);
+	}
+	test.each([
+		"@e1",
+		"button",
+		"#button",
+	])("hovers the unique target %s and holds for a requested duration", async (target) => {
 		clearRefs();
 		assignRefs(
 			makeTree({ role: "button", name: "Menu", children: [] }),
 			"default",
 		);
-		const page = mockPage();
-
-		const result = await handleHover(page, ["@e1"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Hovered");
-			expect(result.data).toContain("@e1");
-			expect(result.data).toContain("Menu");
-		}
+		const result = await hover([target, "--duration", "1"]);
+		expect(result).toMatchObject({
+			ok: true,
+			data: `Hovered ${target} (held 1ms)`,
+		});
 	});
-
-	test("returns error when ref arg is missing", async () => {
-		clearRefs();
-		const page = mockPage();
-
-		const result = await handleHover(page, []);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
-
-	test("returns error when ref does not start with @", async () => {
-		clearRefs();
-		const page = mockPage();
-
-		const result = await handleHover(page, ["e1"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("@");
-		}
-	});
-
-	test("returns error for unknown ref", async () => {
+	test("does not target a node with an unknown or stale reference", async () => {
 		clearRefs();
 		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
+			makeTree({ role: "button", name: "Menu", children: [] }),
 			"default",
 		);
-		const page = mockPage();
-
-		const result = await handleHover(page, ["@e99"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown ref");
-		}
-	});
-
-	test("returns stale error after navigation", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
+		expect(await hover(["@e99"])).toMatchObject({
+			ok: false,
+			code: "STALE_REF",
+		});
 		markStale();
-		const page = mockPage();
-
-		const result = await handleHover(page, ["@e1"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("stale");
-		}
+		expect(await hover(["@e1"])).toMatchObject({
+			ok: false,
+			code: "STALE_REF",
+		});
 	});
-
-	test("passes duration option when --duration flag is provided", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "link", name: "Info", children: [] }),
-			"default",
-		);
-		const page = mockPage();
-
-		const result = await handleHover(page, ["@e1", "--duration", "2000"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Hovered");
-			expect(result.data).toContain("2000ms");
-		}
-	});
-
-	test("returns error for invalid duration value", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
-		const page = mockPage();
-
-		const result = await handleHover(page, ["@e1", "--duration", "abc"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("duration");
-		}
+	test.each([
+		[[]],
+		[["#x", "--duration", "abc"]],
+		[["#x", "--duration", "0"]],
+		[["#x", "--duration", "Infinity"]],
+	])("rejects invalid inputs %j", async (args) => {
+		expect(await hover(args)).toMatchObject({
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+		});
 	});
 });

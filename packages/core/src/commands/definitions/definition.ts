@@ -44,6 +44,7 @@ export type PageInvocation = Pick<
 	activeTabState: TabState;
 	environment: PageEnvironment;
 	target: () => DocumentRoot;
+	openLinkedTab?: (url: string) => Promise<string>;
 	identity: TabState["identity"];
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };

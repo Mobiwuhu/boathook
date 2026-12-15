@@ -169,6 +169,46 @@ boathook --session qa select '#country' --by value US
 
 Pass `""` to clear a field. Use `--` before literal text that starts with a dash. A fill receipt reports lengths without echoing the input. Check `data.warning` for `value_truncated`, `value_changed` or `value_unverified` in JSON output. Selection matches a value or an exact label. When a label denotes multiple values, use `--by value`. Use `--by label` to restrict matching to labels.
 
+### Click, drag, and scroll
+
+```bash
+boathook --session qa dblclick '#row'
+boathook --session qa click '#menu' --button right --modifiers Shift
+boathook --session qa click '#details' --new-tab
+boathook --session qa gesture drag '#card' --to '#lane' --human
+boathook --session qa hover '#save' --duration 250
+boathook --session qa tap '#save'
+boathook --session qa mouse move 160 240 --steps 8 --duration 120
+boathook --session qa mouse wheel -80 20
+```
+
+Use `hover --duration` to hold over an element. `tap` sends a native touch. `gesture drag SOURCE --to TARGET` accepts CSS selectors and snapshot references at either end. A failed touch is never retried as a mouse click.
+
+Clicks and drags resolve targets in the selected frame. Mouse coordinates use CSS pixels relative to the top-level tab viewport. Wheel deltas are vertical then horizontal, in pixels, and default to 100 and 0. The wheel is dispatched at the mouse's current position.
+
+Click and double-click accept `--button` with `left`, `middle`, `right`, `back`, or `forward`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. `--human` or `--input-mode smooth` sets pointer motion for that command. Use `--steps` (1–240) and `--duration` (milliseconds) to tune motion. Cleanup releases the held button if a drag fails.
+
+`click --new-tab` resolves the link's HTTP(S) URL in its document and opens a managed tab without dispatching a click. Its JSON receipt includes the new tab ID. Add the global `--tab NAME` before `click` to keep the existing selection.
+
+### Type text and set checkable controls
+
+```bash
+boathook --json --session qa focus '#name'
+boathook --session qa type '#name' --delay 30 'abc'
+boathook --session qa type '#name' --clear -- '--literal'
+boathook --session qa keyboard type 'hello'
+boathook --session qa keyboard inserttext '中文'
+boathook --json --session qa check '#agree'
+boathook --json --session qa uncheck '#agree'
+boathook --session qa select '#many' a b --by value
+```
+
+`focus` verifies which element has keyboard focus and reports its document in JSON. Like `fill` and `select`, `focus`, `type`, `check` and `uncheck` accept a CSS selector or snapshot reference in the selected frame. `type` appends at the end of the field. Use `--clear` to replace its contents and `--delay` to set the interval between characters in milliseconds. Pass text that starts with a dash after `--`.
+
+`keyboard type` uses the current keyboard focus and generates key events for characters Chrome can type as keys. `keyboard inserttext` inserts a whole Unicode string in one operation, without key events. Both accept one text argument. `check` and `uncheck` return the resulting `checked` state and whether it `changed`. Repeating the same command on an already matching control sends no click. For a multi-select, pass each option as a separate argument. All requested values must resolve before any option changes.
+
+Flow steps use the same paths. For example, use `{"command":"type","input":{"selector":"#name","text":"abc","delay":30}}` and `{"command":"keyboard inserttext","input":{"text":"中文"}}`.
+
 ### Find elements by what the page exposes
 
 Use `find` in the selected document. The action defaults to `click`. Use `fill VALUE`, `check`, `hover`, or `text` to perform a different action. Semantic locators require one match.

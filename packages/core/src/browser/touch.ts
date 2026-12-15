@@ -1,0 +1,51 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { CDPSession } from "playwright";
+
+type Point = { x: number; y: number };
+export type TouchContact = {
+	start: Point;
+	move?: { end: Point; steps: number };
+	hold?: number;
+};
+
+// Keep the last release inside the owning page. Once an operation has been
+// cancelled its general-purpose browser objects cannot send new CDP commands.
+export async function touchContact(
+	client: CDPSession,
+	{ start, move, hold }: TouchContact,
+	signal?: AbortSignal,
+) {
+	signal?.throwIfAborted();
+	try {
+		await client.send("Input.dispatchTouchEvent", {
+			type: "touchStart",
+			touchPoints: [start],
+		});
+		if (move) {
+			for (let i = 1; i <= move.steps; i++) {
+				signal?.throwIfAborted();
+				const fraction = i / move.steps;
+				const x = start.x + (move.end.x - start.x) * fraction;
+				const y = start.y + (move.end.y - start.y) * fraction;
+				await client.send("Input.dispatchTouchEvent", {
+					type: "touchMove",
+					touchPoints: [{ x, y }],
+				});
+			}
+		}
+		if (hold) await sleep(hold, undefined, { signal });
+		signal?.throwIfAborted();
+		await client.send("Input.dispatchTouchEvent", {
+			type: "touchEnd",
+			touchPoints: [],
+		});
+	} catch (error) {
+		await client
+			.send("Input.dispatchTouchEvent", {
+				type: "touchCancel",
+				touchPoints: [],
+			})
+			.catch(() => {});
+		throw error;
+	}
+}
