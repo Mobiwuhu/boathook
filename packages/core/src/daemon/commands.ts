@@ -220,7 +220,7 @@ export function createSessionCommands(
 		tab: TabState,
 		request: Request,
 		execution: CommandExecution,
-		definition: PageCommand,
+		definition: Pick<PageCommand, "effect" | "keepsSnapshot">,
 		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
 		const activity =
@@ -513,7 +513,13 @@ export function createSessionCommands(
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					runPage(tab, pinned, execution, definition, prepared.run);
+					runPage(
+						tab,
+						pinned,
+						execution,
+						prepared.behavior ?? definition,
+						prepared.run,
+					);
 			return prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);

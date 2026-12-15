@@ -1,6 +1,6 @@
 import { parseCommandInput } from "@boathook/plugin-sdk";
 import { type Parser, z } from "incur";
-import type { Locator, Page } from "playwright";
+import type { Locator } from "playwright";
 import type { DocumentRoot } from "../../browser/tabs.ts";
 import type { Response } from "../../ipc/result.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
@@ -24,7 +24,7 @@ import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
 import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
-import { handleScroll } from "../scroll.ts";
+import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
 import { handleSelect } from "../select.ts";
 import { handleSnapshot } from "../snapshot.ts";
 import { handleText } from "../text.ts";
@@ -32,7 +32,7 @@ import { handleTitle } from "../title.ts";
 import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
 import { describeDisplay, getViewport, resolveViewport } from "../viewport.ts";
-import { handleWait } from "../wait.ts";
+import { handleWait, waitArguments, waitOptions } from "../wait.ts";
 import {
 	argvActions,
 	argvPageCommand,
@@ -46,6 +46,7 @@ import {
 	sessionCommandGroup,
 } from "./definition.ts";
 import { domCommands } from "./dom.ts";
+import { findCommands } from "./find.ts";
 
 const locatorOptions = z.object({
 	name: z.string().min(1).optional(),
@@ -137,8 +138,9 @@ export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
 		effect: "change",
-		exclusive: ({ options }) =>
-			Boolean(options.viewport || options.device || options.preset),
+		plan: ({ options }) => ({
+			exclusive: Boolean(options.viewport || options.device || options.preset),
+		}),
 		description: "Navigate to URL, return page title",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
@@ -218,44 +220,7 @@ export const pageCommands = {
 		run: ({ page, locator, target, options, deadline }) =>
 			handleClick(page, locator, target, { near: options.near, deadline }),
 	}),
-	find: sessionCommandGroup(
-		{
-			description: "Locate an element and act on it",
-			usage:
-				"boathook --session NAME find role ROLE [click] [--name NAME] [--exact]",
-		},
-		{
-			role: parsedPageCommand({
-				effect: "activate",
-				description:
-					"Click the unique element matching an accessible role and optional name",
-				usage:
-					"boathook --session NAME find role ROLE [click] [--name NAME] [--exact]",
-				args: z.object({
-					role: z.string().min(1),
-					action: z.literal("click").optional(),
-				}),
-				options: z.object({
-					name: z.string().min(1).optional(),
-					exact: z.boolean().optional(),
-				}),
-				run: ({ target, executionDeadline, input: { args, options } }) => {
-					if (options.exact && !options.name)
-						return { ok: false, error: "--exact requires --name." };
-					const page = target();
-					const role = args.role.toLowerCase() as Parameters<
-						Page["getByRole"]
-					>[0];
-					return handleClick(
-						page,
-						page.getByRole(role, options),
-						options.name ?? role,
-						{ deadline: executionDeadline },
-					);
-				},
-			}),
-		},
-	),
+	find: findCommands,
 	hover: argvPageCommand({
 		effect: "change",
 		description: "Hover over an element by ref",
@@ -289,18 +254,71 @@ Flags:
 		run: ({ locator, values, options }) =>
 			handleSelect(locator, values, options.by),
 	}),
-	scroll: argvPageCommand({
+	scroll: parsedPageCommand({
+		syntax: "delimited",
 		effect: "change",
-		description: "Scroll the page or an element into view",
-		usage: `boathook --session NAME scroll down               Scroll down one viewport height
-boathook --session NAME scroll up                 Scroll up one viewport height
-boathook --session NAME scroll top                Scroll to top of page
-boathook --session NAME scroll bottom             Scroll to bottom of page
-boathook --session NAME scroll <@ref>             Scroll element into view
-boathook --session NAME scroll <x> <y>            Scroll to coordinates`,
-		args: positionals("target", "y?"),
+		description:
+			"Scroll the selected frame or a container and report actual movement",
+		usage: `boathook --session NAME scroll [up|down|left|right] [distance] [--selector CSS_OR_REF]
+boathook --session NAME scroll <top|bottom>
+boathook --session NAME scroll <x> <y>
 
-		run: ({ target, request }) => handleScroll(target(), request.args),
+Distances and coordinates are in CSS pixels. Without a distance, up and down
+scroll the frame by one viewport height. Bare scroll, left, right, and an
+explicit container default to 300 pixels.`,
+		args: z.object({
+			target: z
+				.string()
+				.optional()
+				.describe("Direction, top, bottom, or the horizontal coordinate"),
+			distanceOrY: z
+				.string()
+				.optional()
+				.describe("Relative distance in CSS pixels or the vertical coordinate"),
+		}),
+		options: z.object({
+			selector: z
+				.string()
+				.optional()
+				.describe(
+					"Scroll only this container in the selected frame, addressed by CSS or @ref",
+				),
+		}),
+		run: ({ target, request, executionDeadline, input }) => {
+			const { selector } = input.options;
+			const { target: destination, distanceOrY: value } = input.args;
+			let operation: ReturnType<typeof parseScroll>;
+			try {
+				if (selector?.trim() === "")
+					return invalidArguments("Provide a non-empty --selector.");
+				operation = parseScroll(destination, value, selector);
+			} catch (error) {
+				return invalidArguments(
+					error instanceof Error ? error.message : String(error),
+				);
+			}
+			return handleScroll(target(), operation, {
+				selector,
+				deadline: executionDeadline,
+				json: request.json,
+			});
+		},
+	}),
+	scrollintoview: parsedPageCommand({
+		effect: "change",
+		description:
+			"Scroll a CSS selector or element reference into view in the selected frame",
+		args: z.object({
+			target: z
+				.string()
+				.refine((value) => value.trim() !== "", "Provide a non-empty target.")
+				.describe("CSS selector or @ref"),
+		}),
+		run: ({ target, request, input, executionDeadline }) =>
+			handleScrollIntoView(target(), input.args.target, {
+				deadline: executionDeadline,
+				json: request.json,
+			}),
 	}),
 	press: argvPageCommand({
 		effect: "change",
@@ -345,10 +363,10 @@ Flags:
 			}),
 			set: parsedPageCommand({
 				description: "Set the viewport size",
-				exclusive: ({ args, options }) => {
+				plan: ({ args, options }) => {
 					if (!args.size && !options.device && !options.preset)
 						throw new Error("Specify size, --device or --preset.");
-					return true;
+					return { exclusive: true };
 				},
 				args: positionals("size?", "height?", "scale?"),
 				options: z.object({
@@ -400,34 +418,37 @@ Examples:
 		syntax: "expression",
 		run: ({ page, request }) => handlePageEval(page, request.args),
 	}),
-	wait: argvPageCommand({
-		description: "Wait for a condition before proceeding",
-		usage: `boathook --session NAME wait url <substring>        Wait until URL contains substring
-boathook --session NAME wait url-pattern <regex>  Wait until URL matches a regular expression
-boathook --session NAME wait text <string>          Wait until page text contains string
-boathook --session NAME wait visible <selector|@ref>    Wait until element is visible
-boathook --session NAME wait hidden <selector|@ref>     Wait until element disappears
-boathook --session NAME wait network-idle           Wait until no pending network requests
-boathook --session NAME wait delay <ms>                   Wait for a fixed delay (last resort)
+	wait: parsedPageCommand({
+		description:
+			"Wait for a condition in the selected document or a fixed duration",
+		usage: `boathook --session NAME wait <selector|@ref> [--state visible|hidden|attached|detached]
+boathook --session NAME wait <ms>
+boathook --session NAME wait --text <text>
+boathook --session NAME wait --url <pattern> [--url-match glob|substring|regex]
+boathook --session NAME wait --load <load|domcontentloaded|networkidle>
+boathook --session NAME wait --fn <expression>
 
-Set --timeout before the command to change the deadline. Polls at 100ms intervals.`,
-		...argvActions({
-			url: { args: positionals("substring") },
-			"url-pattern": { args: positionals("regex") },
-			text: { args: positionals("text") },
-			visible: { args: positionals("selector") },
-			hidden: { args: positionals("selector") },
-			"network-idle": {},
-			delay: { args: z.object({ ms: z.string().regex(/^[1-9]\d*$/) }) },
-		}),
-		run: ({ target, request, config, executionDeadline, signal }) =>
+Choose one mode. --state only applies to selectors and defaults to visible.
+--text matches a case-sensitive substring of visible body text.
+--url uses a glob if the pattern contains *, otherwise a literal substring.
+Glob matches the whole URL and * spans any characters. Use --url-match to
+choose an explicit mode. Regex uses JavaScript regular expression source.
+--load checks the selected document's current load state. Use networkidle
+only when the page is expected to become quiet.
+--fn waits for a truthy synchronous JavaScript expression in the selected frame.
+Set global --timeout before wait to change the execution budget.`,
+		args: waitArguments,
+		options: waitOptions,
+		run: ({ target, request, config, executionDeadline, signal, input }) =>
 			handleWait(
-				target(),
-				request.args,
+				target,
+				input.args.target,
+				input.options,
 				executionDeadline === undefined
 					? resolveTimeout(request.timeout, config?.timeout)
 					: Math.max(1, executionDeadline - performance.now()),
 				signal,
+				!!request.json,
 			),
 	}),
 	url: parsedPageCommand({

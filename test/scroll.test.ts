@@ -1,174 +1,152 @@
 import { describe, expect, mock, test } from "bun:test";
+import { clearRefs, markStale } from "../packages/core/src/browser/refs.ts";
+import type { DocumentRoot } from "../packages/core/src/browser/tabs.ts";
 import {
-	type AccessibilityNode,
-	clearRefs,
-	markStale,
-} from "../packages/core/src/browser/refs.ts";
-import { handleScroll } from "../packages/core/src/commands/scroll.ts";
+	handleScroll,
+	handleScrollIntoView,
+	parseScroll,
+} from "../packages/core/src/commands/scroll.ts";
 import { assignRefs } from "./support/refs.ts";
 
-function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
-	return { role: "WebArea", name: "Page", children };
-}
+describe("scroll input", () => {
+	test("parses directions and CSS-pixel distances", () => {
+		expect(parseScroll("down", "300")).toEqual({
+			kind: "relative",
+			horizontal: 0,
+			vertical: 1,
+			amount: 300,
+		});
+		expect(parseScroll("up", "5.5")).toEqual({
+			kind: "relative",
+			horizontal: 0,
+			vertical: -1,
+			amount: 5.5,
+		});
+		expect(parseScroll("right", "0")).toEqual({
+			kind: "relative",
+			horizontal: 1,
+			vertical: 0,
+			amount: 0,
+		});
+		expect(parseScroll("left", "45")).toEqual({
+			kind: "relative",
+			horizontal: -1,
+			vertical: 0,
+			amount: 45,
+		});
+	});
 
-function mockPage(viewportHeight = 900) {
+	test("keeps a viewport for explicit up/down and uses 300 for new forms", () => {
+		expect(parseScroll("down")).toHaveProperty("amount", undefined);
+		expect(parseScroll("up")).toHaveProperty("amount", undefined);
+		expect(parseScroll()).toHaveProperty("amount", 300);
+		expect(parseScroll("right")).toHaveProperty("amount", 300);
+		expect(parseScroll("up", undefined, "#pane")).toHaveProperty("amount", 300);
+	});
+
+	test("preserves coordinates and top/bottom", () => {
+		expect(parseScroll("-20.5", "450")).toEqual({
+			kind: "coordinates",
+			x: -20.5,
+			y: 450,
+		});
+		expect(parseScroll("top")).toEqual({ kind: "top" });
+		expect(parseScroll("bottom")).toEqual({ kind: "bottom" });
+	});
+
+	test("rejects malformed destinations, distances and conflicts", () => {
+		for (const [target, value] of [
+			["down", "-1"],
+			["right", "NaN"],
+			["left", "Infinity"],
+			["up", ""],
+			["top", "30"],
+			["bottom", "1"],
+			["30"],
+			["", "50"],
+			["-Infinity", "50"],
+			["30", "hi"],
+			["sideways", "1"],
+		])
+			expect(() => parseScroll(target, value)).toThrow();
+		expect(() => parseScroll("@e1")).toThrow("scrollintoview");
+		expect(() => parseScroll("top", undefined, "#pane")).toThrow("--selector");
+		expect(() => parseScroll("1", "2", "#pane")).toThrow("--selector");
+	});
+});
+
+function mockPage() {
+	const movement = { scrolled: false, x: 0, y: 0, atBoundary: true };
+	const evaluate = mock((..._args: unknown[]) => Promise.resolve(movement));
+	const scrollIntoViewIfNeeded = mock((..._args: unknown[]) =>
+		Promise.resolve(),
+	);
+	const locator = mock((_target: string) => ({
+		evaluate,
+		scrollIntoViewIfNeeded,
+	}));
 	return {
-		viewportSize: mock(() => ({ width: 1440, height: 123 })),
-		evaluate: mock((_fn: unknown, _arg?: unknown) =>
-			Promise.resolve({ visual: { height: viewportHeight } }),
-		),
-		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
-			nth: mock((_n: number) => ({
-				scrollIntoViewIfNeeded: mock(() => Promise.resolve()),
-			})),
-			scrollIntoViewIfNeeded: mock(() => Promise.resolve()),
-		})),
-	} as never;
+		page: { locator } as unknown as DocumentRoot,
+		locator,
+		evaluate,
+		scrollIntoViewIfNeeded,
+		movement,
+	};
 }
 
-describe("handleScroll", () => {
-	test("returns error when no args given", async () => {
-		const result = await handleScroll(mockPage(), []);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
+test("scroll selects one surface and returns the measured result", async () => {
+	const { page, locator, evaluate, movement } = mockPage();
+	const operation = parseScroll("right", "90", "#pane");
+	expect(
+		await handleScroll(page, operation, { selector: "#pane", json: true }),
+	).toEqual({ ok: true, format: "json", data: movement });
+	expect(locator.mock.calls).toEqual([["#pane"]]);
+	expect(evaluate.mock.calls[0]?.[1]).toEqual({
+		operation,
+		useDocument: false,
 	});
 
-	test("returns error for unknown subcommand", async () => {
-		const result = await handleScroll(mockPage(), ["sideways"]);
+	await handleScroll(page, operation);
+	expect(locator.mock.calls[1]).toEqual([":root"]);
+	expect(evaluate.mock.calls[1]?.[1]).toEqual({ operation, useDocument: true });
+});
 
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown scroll target");
-		}
-	});
-
-	test("scrolls down one viewport height", async () => {
-		const page = mockPage(900);
-
-		const result = await handleScroll(page, ["down"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("down");
-			expect(result.data).toContain("900");
-		}
-	});
-
-	test("scrolls up one viewport height", async () => {
-		const page = mockPage(900);
-
-		const result = await handleScroll(page, ["up"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("up");
-			expect(result.data).toContain("900");
-		}
-	});
-
-	test("scrolls to top", async () => {
-		const result = await handleScroll(mockPage(), ["top"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("top");
-		}
-	});
-
-	test("scrolls to bottom", async () => {
-		const result = await handleScroll(mockPage(), ["bottom"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("bottom");
-		}
-	});
-
-	test("scrolls element into view by ref", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "Submit", children: [] }),
-			"default",
-		);
-		const page = mockPage();
-
-		const result = await handleScroll(page, ["@e1"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("@e1");
-			expect(result.data).toContain("into view");
-		}
-	});
-
-	test("returns error for unknown ref", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
-
-		const result = await handleScroll(mockPage(), ["@e99"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown ref");
-		}
-	});
-
-	test("returns stale error after navigation", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
+test("scrollintoview resolves a snapshot ref and passes the remaining budget", async () => {
+	clearRefs();
+	assignRefs(
+		{
+			role: "WebArea",
+			name: "Page",
+			children: [{ role: "button", name: "Submit", children: [] }],
+		},
+		"default",
+	);
+	const { page, locator, scrollIntoViewIfNeeded } = mockPage();
+	try {
+		expect(
+			await handleScrollIntoView(page, "@e1", {
+				deadline: performance.now() + 1000,
+				json: true,
+			}),
+		).toEqual({ ok: true, format: "json", data: { scrolled: "@e1" } });
+		expect(locator.mock.calls[0]?.[0]).toStartWith("aria-ref=");
+		const timeout = (
+			scrollIntoViewIfNeeded.mock.calls[0]?.[0] as { timeout: number }
+		).timeout;
+		expect(timeout).toBeGreaterThan(0);
+		expect(timeout).toBeLessThan(1000);
+		expect(await handleScrollIntoView(page, "@e999")).toMatchObject({
+			ok: false,
+			code: "STALE_REF",
+			error: expect.stringContaining("Unknown ref"),
+		});
 		markStale();
-
-		const result = await handleScroll(mockPage(), ["@e1"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("stale");
-		}
-	});
-
-	test("scrolls to x,y coordinates", async () => {
-		const result = await handleScroll(mockPage(), ["0", "500"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("0");
-			expect(result.data).toContain("500");
-		}
-	});
-
-	test("returns error for non-numeric coordinates", async () => {
-		const result = await handleScroll(mockPage(), ["abc", "500"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown scroll target");
-		}
-	});
-
-	test("returns error when only x coordinate given", async () => {
-		const result = await handleScroll(mockPage(), ["100"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown scroll target");
-		}
-	});
-
-	test("returns error when y coordinate is not a number", async () => {
-		const result = await handleScroll(mockPage(), ["100", "abc"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("must be numbers");
-		}
-	});
+		expect(await handleScrollIntoView(page, "@e1")).toMatchObject({
+			ok: false,
+			code: "STALE_REF",
+			error: expect.stringContaining("stale"),
+		});
+	} finally {
+		clearRefs();
+	}
 });

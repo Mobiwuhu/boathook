@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Finder page title</title>
+</head>
+<body>
+  <span id="accessible-name">Save</span>
+  <button type="button" id="draft">Save draft</button>
+  <button type="button" id="save" aria-labelledby="accessible-name">Other caption</button>
+  <button type="button" id="literal">click</button>
+  <button type="button" id="hidden-match" hidden>Visible match</button>
+  <button type="button" id="visible-match">Visible match</button>
+  <button type="button" id="repeated-first" class="repeated">Repeated words<span hidden>Invisible details</span></button>
+  <button type="button" id="repeated-second" class="repeated">Repeated words<span hidden>Second invisible details</span></button>
+  <input id="email" value="Seed"><label for="email">User Email</label>
+  <input id="email-repeat"><label for="email-repeat">User Email (repeat)</label>
+  <input id="search" placeholder="Search here">
+  <img id="logo" alt="Company Logo" width="36" height="24">
+  <img id="logo-variant" alt="Company Logo Wide" width="36" height="24">
+  <button type="button" id="tooltip" title="Custom Tooltip">Caption</button>
+  <button type="button" id="one" data-testid="one">First item</button>
+  <button type="button" id="two" data-testid="two">Second item</button>
+  <label><input id="consent" type="checkbox">Allow updates</label>
+  <iframe id="child" title="Find child frame" srcdoc="<!doctype html><title>Find child</title><button type='button' id='child-only' onclick='document.body.dataset.hit=this.id'>Child only</button><button type='button' id='child-visible'>Visible match</button>"></iframe>
+  <script>
+    document.body.addEventListener('click', (event) => {
+      document.body.dataset.hit = event.target.id;
+      document.body.dataset.trusted = String(event.isTrusted);
+      const count = Number(event.target.dataset.clicks || 0);
+      event.target.dataset.clicks = String(count + 1);
+    });
+    document.body.addEventListener('pointerover', (event) => {
+      document.body.dataset.hover = event.target.id;
+    });
+  </script>
+</body>
+</html>

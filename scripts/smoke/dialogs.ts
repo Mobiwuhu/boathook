@@ -173,7 +173,7 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		assert.equal(opened.action.status, "completed");
 		assert.equal(opened.observation.tabId, opened.activeTabId);
 		assert.equal(opened.observation.status, "failed", JSON.stringify(opened));
-		await cli("wait", "visible", "button");
+		await cli("wait", "button");
 		const retry = await data("snapshot");
 		assert.equal(retry.tabId, opened.activeTabId);
 		assert.equal(retry.revision, 1);

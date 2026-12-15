@@ -31,3 +31,27 @@ diff --git a/lib/server/videoRecorder.js b/lib/server/videoRecorder.js
      args.push(this._outputFile);
      const { launchedProcess, gracefullyClose } = await (0, import_processLauncher.launchProcess)({
        command: this._ffmpegPath,
+diff --git a/lib/server/frameSelectors.js b/lib/server/frameSelectors.js
+--- a/lib/server/frameSelectors.js
++++ b/lib/server/frameSelectors.js
+@@ -174,7 +174,7 @@
+         const partNth = Number(part.body);
+         if (currentScopingElements.length == 0)
+           return [];
+-        if (partNth > currentScopingElements.length - 1 || partNth < -(currentScopingElements.length - 1)) {
++        if (partNth > currentScopingElements.length - 1 || partNth < -currentScopingElements.length) {
+           if (parsed.capture !== void 0)
+             throw new Error("Can't query n-th element in a request with the capture.");
+           return [];
+diff --git a/lib/server/frames.js b/lib/server/frames.js
+--- a/lib/server/frames.js
++++ b/lib/server/frames.js
+@@ -1804,7 +1804,7 @@
+         const partNth = Number(part.body);
+         if (currentScopingElements.length == 0)
+           return [];
+-        if (partNth > currentScopingElements.length - 1 || partNth < -(currentScopingElements.length - 1)) {
++        if (partNth > currentScopingElements.length - 1 || partNth < -currentScopingElements.length) {
+           if (parsed.capture !== void 0)
+             throw new Error("Can't query n-th element in a request with the capture.");
+           return [];

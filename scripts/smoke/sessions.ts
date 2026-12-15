@@ -37,10 +37,13 @@ import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
 import { checkDom } from "./dom.ts";
 import { checkEnvironment } from "./environment.ts";
+import { checkFind } from "./find.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
+import { checkScroll } from "./scroll.ts";
 import { checkPluginFrames, checkTargets } from "./targets.ts";
+import { checkWait } from "./wait.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const sdkImport = JSON.stringify(
@@ -435,7 +438,8 @@ async function checkSessions(url: string) {
 		["tab", "missing"],
 		["i18n", "check-keys"],
 		["i18n", "check-keys", "--pattern", "x"],
-		["wait", "50"],
+		["wait", "delay", "50"],
+		["wait", "#status", "--state", "unknown"],
 		["viewport"],
 	]) {
 		const rejected = await command(["--json", "--session", "qa", ...argv]);
@@ -4420,6 +4424,9 @@ try {
 	await checkDisplay({ run, command, sessions, scratch });
 	await checkImagePoints(scratch);
 	await checkDom({ run, command, sessions, scratch });
+	await checkFind({ run, command, sessions, scratch });
+	await checkWait({ run, command, sessions, scratch });
+	await checkScroll({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

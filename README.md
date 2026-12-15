@@ -120,11 +120,25 @@ boathook --session qa frame list
 boathook --session qa frame switch --selector '#checkout'
 boathook --session qa eval 'document.title'
 boathook --session qa snapshot -i
-boathook --session qa wait visible '#submit'
+boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
 
 DOM actions, element waits and flow conditions use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run`, `page-eval` and plugins use the whole tab.
+
+### Wait for a page condition
+
+Choose one wait mode. A selector accepts visible, hidden, attached or detached, and defaults to visible. An absent element satisfies hidden and detached. Text checks a case-sensitive substring of visible body text. URL checks a literal substring unless it contains an asterisk, which matches any characters in a whole-URL glob. Set `--url-match substring` to search for a literal asterisk or `--url-match regex` to use JavaScript regex source. Load waits observe the selected document’s current state. `--fn` evaluates a synchronous expression in the selected document’s main world. Use `networkidle` on pages that become quiet. Set global `--timeout` before `wait` to change its execution budget.
+
+```bash
+boathook --session qa wait '#summary' --state attached
+boathook --session qa wait '#spinner' --state detached
+boathook --session qa wait --text 'Welcome back'
+boathook --session qa wait --url '**/dashboard'
+boathook --session qa wait --load domcontentloaded
+boathook --session qa wait --fn 'window.appReady === true'
+boathook --session qa wait 250
+```
 
 ### Target one element
 
@@ -140,6 +154,42 @@ boathook --session qa select '#country' --by value US
 `--exact` distinguishes “Save” from “Save draft”. An ambiguous write fails. Choose a unique selector or give `--index N` (zero-based) for repeated matches. A reference tracks the original node through reordering and same-document history changes. Take another snapshot after a reload or node replacement.
 
 Pass `""` to clear a field. Use `--` before literal text that starts with a dash. A fill receipt reports lengths without echoing the input. Check `data.warning` for `value_truncated`, `value_changed` or `value_unverified` in JSON output. Selection matches a value or an exact label. When a label denotes multiple values, use `--by value`. Use `--by label` to restrict matching to labels.
+
+### Find elements by what the page exposes
+
+Use `find` in the selected document. The action defaults to `click`. Use `fill VALUE`, `check`, `hover`, or `text` to perform a different action. Semantic locators require one match.
+
+```bash
+boathook --session qa find role heading text --name 'Order summary' --exact
+boathook --session qa find text 'Sign In' click --exact
+boathook --session qa find label Email fill 'user@example.org' --exact
+boathook --session qa find placeholder 'Search…' fill 'query'
+boathook --session qa find alt 'Company logo' click
+boathook --session qa find title 'More information' hover
+boathook --session qa find testid submit-button click
+boathook --session qa find first '.result' text
+boathook --session qa find nth 1 '.result' hover
+boathook --session qa find last '.result' click
+```
+
+Role names are case-insensitive. The accessible name supplied with `--name` matches a case-insensitive substring by default. Visible `text` and associated `label` use case-sensitive substring matching. Add `--exact` to match a complete name, text or label. Placeholder, alt, title and test ID already match the complete value, including case. `find title` uses the element's `title` attribute.
+
+`first`, `nth` and `last` choose from CSS matches in the selected document. `nth` starts at 0. Negative indexes count from the end. These locators also accept a current snapshot reference. In JSON output the `text` action returns `data.text`.
+
+### Scroll a page or container
+
+```bash
+boathook --json --session qa scroll down 300
+boathook --json --session qa scroll right 90 --selector '#pane'
+boathook --session qa scroll bottom
+boathook --session qa scroll 40 250
+boathook --session qa scrollintoview '#footer'
+boathook --session qa scrollintoview @e123
+```
+
+Relative scrolling uses CSS pixels in the selected frame. `scroll up` and `scroll down` without a distance move one viewport height. Bare `scroll` scrolls down 300 pixels. Horizontal or container scrolling also defaults to 300 pixels. With `--selector`, only the matching container scrolls. The selector accepts CSS or an element reference. JSON returns signed displacements `x` and `y`, whether anything moved (`scrolled`), and whether the requested direction reached an edge (`atBoundary`). At the edge, repeating the same scroll gives zero displacement. `top` and `bottom` also reset horizontal position.
+
+Use `scrollintoview` with a CSS selector or a reference from `snapshot` to bring the element into view through its containing scroll areas. Both commands take effect before the next command reads the page. In a Flow, use `{"command":"scroll","input":{"target":"right","distanceOrY":90,"selector":"#pane"}}` and `{"command":"scrollintoview","input":{"target":"#footer"}}`.
 
 ### Observe the result of a page action
 

@@ -16,7 +16,7 @@ const AVAILABLE_COMMANDS = `Available boathook commands:
 - assert text-contains <text> — Assert page contains text
 - assert url-contains <text> — Assert URL contains text
 - assert visible <selector> — Assert element visible
-- wait <condition> — Wait for condition
+- wait <selector|ms|--text TEXT|--url PATTERN|--load STATE|--fn EXPR> — Wait for a condition
 - back/forward/reload — Navigation
 - login --env <name> — Log in using configured environment
 `;

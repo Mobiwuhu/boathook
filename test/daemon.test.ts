@@ -1405,10 +1405,7 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "wait", [
-				"delay",
-				"50",
-			]);
+			const response = await sendCommand(config.socketPath, "wait", ["50"]);
 			expect(response.ok).toBe(true);
 		} finally {
 			await shutdown();

@@ -120,11 +120,25 @@ boathook --session qa frame list
 boathook --session qa frame switch --selector '#checkout'
 boathook --session qa eval 'document.title'
 boathook --session qa snapshot -i
-boathook --session qa wait visible '#submit'
+boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
 
 DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run`、`page-eval` 和插件仍使用整个标签页。
+
+### 等待页面条件
+
+每次选择一种等待方式。选择器状态可用 visible、hidden、attached 或 detached，默认为 visible。元素不存在时，hidden 和 detached 均满足。文本按区分大小写的可见正文子串匹配。URL 默认按字面子串匹配，含星号时按整条 URL 的 glob 匹配，星号可跨任意字符。用 `--url-match substring` 匹配字面星号，用 `--url-match regex` 匹配 JavaScript 正则源。加载状态等待针对选中文档的当前状态。`--fn` 在选中文档的主世界求值同步表达式。对于会进入网络空闲的页面，可用 `networkidle`。在 `wait` 前设置全局 `--timeout` 可调整执行预算。
+
+```bash
+boathook --session qa wait '#summary' --state attached
+boathook --session qa wait '#spinner' --state detached
+boathook --session qa wait --text 'Welcome back'
+boathook --session qa wait --url '**/dashboard'
+boathook --session qa wait --load domcontentloaded
+boathook --session qa wait --fn 'window.appReady === true'
+boathook --session qa wait 250
+```
 
 ### 精确操作一个元素
 
@@ -140,6 +154,42 @@ boathook --session qa select '#country' --by value US
 `--exact` 能区分 “Save” 和 “Save draft”。多个元素同时命中时会拒绝写入。请改用唯一选择器，或用从 0 开始的 `--index N` 指定目标。元素换序和同文档历史变化后，引用仍指向原节点。刷新页面或替换节点后需要重新获取快照。
 
 用 `""` 清空输入框。输入以短横线开头的字面值时，在值前加 `--`。填写回执只报告长度，不回显输入值。JSON 中的 `data.warning` 会区分长度截断 `value_truncated`、页面改写 `value_changed` 和无法回读 `value_unverified`。下拉框默认匹配值或完整标签。标签重名且对应不同值时，用 `--by value` 指定唯一值。只按标签匹配可用 `--by label`。
+
+### 按页面语义定位元素
+
+`find` 使用当前选中的文档。默认动作是 `click`，也可指定 `fill VALUE`、`check`、`hover` 或 `text`。语义定位要求唯一命中。
+
+```bash
+boathook --session qa find role heading text --name 'Order summary' --exact
+boathook --session qa find text 'Sign In' click --exact
+boathook --session qa find label Email fill 'user@example.org' --exact
+boathook --session qa find placeholder 'Search…' fill 'query'
+boathook --session qa find alt 'Company logo' click
+boathook --session qa find title 'More information' hover
+boathook --session qa find testid submit-button click
+boathook --session qa find first '.result' text
+boathook --session qa find nth 1 '.result' hover
+boathook --session qa find last '.result' click
+```
+
+角色名不区分大小写。通过 `--name` 指定的无障碍名称默认按子串匹配，不区分大小写。可见正文 `text` 和关联标签 `label` 默认按区分大小写的子串匹配。加 `--exact` 可匹配完全相同的名称、正文或标签。占位提示、替代文本、元素标题和测试标识默认完整匹配并区分大小写。`find title` 使用元素的 `title` 属性。
+
+`first`、`nth` 和 `last` 在选中文档的 CSS 匹配结果中选取元素。`nth` 从 0 开始，负数从末尾倒数。这三个入口也接受当前快照中的引用。启用 JSON 输出时，`text` 动作返回 `data.text`。
+
+### 滚动页面或容器
+
+```bash
+boathook --json --session qa scroll down 300
+boathook --json --session qa scroll right 90 --selector '#pane'
+boathook --session qa scroll bottom
+boathook --session qa scroll 40 250
+boathook --session qa scrollintoview '#footer'
+boathook --session qa scrollintoview @e123
+```
+
+相对滚动在选中帧内执行，距离以 CSS 像素计。省略距离时，`scroll up` 和 `scroll down` 移动一屏高度。直接执行 `scroll` 向下滚动 300 像素，横向滚动和指定容器时也默认移动 300 像素。`--selector` 接受 CSS 选择器或元素引用，只滚动命中的容器。JSON 返回带符号的实际位移 `x` 和 `y`、是否发生位移 `scrolled`，以及指定方向是否已到边界 `atBoundary`。到达边界后，重复滚动返回零位移。`top` 和 `bottom` 同时将水平位置归零。
+
+用 `scrollintoview` 将目标通过所在的滚动区域移入视口，支持 CSS 选择器及 `snapshot` 中的元素引用。下一条命令读取的位置已经更新。在 Flow 中可以使用 `{"command":"scroll","input":{"target":"right","distanceOrY":90,"selector":"#pane"}}` 和 `{"command":"scrollintoview","input":{"target":"#footer"}}`。
 
 ### 观察页面操作的结果
 

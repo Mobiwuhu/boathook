@@ -53,7 +53,17 @@ test("terminal spelling and named input agree without smuggling options into pos
 	for (const [words, command, input] of [
 		[["tab", "rename", "home"], "tab rename", { name: "home" }],
 		[["snapshot", "-i"], "snapshot", { inclusive: true }],
-		[["wait", "delay", "250"], "wait delay", { ms: "250" }],
+		[["wait", "250"], "wait", { target: "250" }],
+		[
+			["wait", "#ready", "--state", "attached"],
+			"wait",
+			{ target: "#ready", state: "attached" },
+		],
+		[
+			["wait", "--url", "**/dashboard", "--url-match", "glob"],
+			"wait",
+			{ url: "**/dashboard", urlMatch: "glob" },
+		],
 		[["flow", "run", "list"], "flow run", { target: "list" }],
 		[
 			["fill", "--name", "Email", "--", "--example"],

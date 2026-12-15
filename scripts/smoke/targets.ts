@@ -174,9 +174,9 @@ export async function checkTargets({
 			await fail(...crop("--selector", "#only-parent")),
 			/No element/,
 		);
-		await cli("wait", "visible", "#only-child");
-		await cli("wait", "hidden", "#only-parent");
-		await fail("wait", "hidden", "[");
+		await cli("wait", "#only-child");
+		await cli("wait", "#only-parent", "--state", "hidden");
+		await fail("wait", "[", "--state", "hidden");
 		await fail("assert", "not-visible", "[");
 		await cli("click", "--selector", ".act");
 		assert.equal(
@@ -247,7 +247,7 @@ export async function checkTargets({
 			),
 			"0",
 		);
-		assert.match(await fail("wait", "hidden", ".act"), /detached/i);
+		assert.match(await fail("wait", ".act", "--state", "hidden"), /detached/i);
 		assert.match(await fail(...crop("--selector", ".act")), /detached/i);
 		assert.equal((await data(...crop("--viewport"))).kind, "viewport");
 		assert.equal(
@@ -566,7 +566,7 @@ export async function checkPluginFrames(
 				`page.frameLocator('#embedded').locator('input').waitFor({state:'attached'})`,
 			);
 			await run(...tab, "frame", "switch", "--selector", "#embedded");
-			await run(...tab, "wait", "visible", "input");
+			await run(...tab, "wait", "input");
 			assert.equal(await run(...tab, "eval", "document.title"), `Frame${i}`);
 			const { data } = JSON.parse(await run("--json", ...tab, "snapshot"));
 			const [input, button] = data.nodes;

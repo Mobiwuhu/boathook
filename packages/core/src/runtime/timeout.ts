@@ -1,6 +1,15 @@
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
+// Leave time for a browser diagnostic before the outer command deadline.
+// A zero Playwright timeout disables its timer, so an expired call must fail.
+export function browserTimeout(deadline?: number) {
+	if (deadline === undefined) return DEFAULT_TIMEOUT_MS;
+	const remaining = deadline - performance.now();
+	if (remaining <= 0) throw new CommandTimeout(0);
+	return Math.max(1, Math.floor(remaining - Math.min(250, remaining / 10)));
+}
+
 export class CommandTimeout extends Error {
 	constructor(ms: number) {
 		super(`Command timed out after ${ms}ms`);

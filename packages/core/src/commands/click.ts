@@ -1,18 +1,7 @@
 import type { ElementHandle, Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
-import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
-
-// A native prompt holds the original click open until another CLI answers it.
-// Keep that time inside the command (or Flow step) budget, including --near.
-function clickTimeout(deadline?: number) {
-	if (deadline === undefined) return DEFAULT_TIMEOUT_MS;
-	// Let Playwright report a blocked target before the outer deadline can
-	// turn its diagnostic into an indeterminate command outcome.
-	const remaining = deadline - performance.now();
-	const reply = Math.min(250, remaining / 10);
-	return Math.max(1, Math.floor(remaining - reply));
-}
+import { browserTimeout } from "../runtime/timeout.ts";
 
 async function clickNearest(
 	page: DocumentRoot,
@@ -22,7 +11,7 @@ async function clickNearest(
 ) {
 	const anchor = page.getByText(near);
 	const box = await anchor.boundingBox({
-		timeout: Math.min(5000, clickTimeout(deadline)),
+		timeout: Math.min(5000, browserTimeout(deadline)),
 	});
 	if (!box) throw new Error("The --near anchor must be visible.");
 	const x = box.x + box.width / 2,
@@ -45,7 +34,7 @@ async function clickNearest(
 			}
 		}
 		if (!best) throw new Error("No unique visible match near the anchor.");
-		await best.click({ timeout: clickTimeout(deadline) });
+		await best.click({ timeout: browserTimeout(deadline) });
 	} finally {
 		await Promise.all(
 			candidates.map((candidate) => candidate.dispose().catch(() => {})),
@@ -60,7 +49,7 @@ export async function handleClick(
 	{ near, deadline }: { near?: string; deadline?: number } = {},
 ): Promise<Response> {
 	if (near !== undefined) await clickNearest(page, locator, near, deadline);
-	else await locator.click({ timeout: clickTimeout(deadline) });
+	else await locator.click({ timeout: browserTimeout(deadline) });
 	const data = `Clicked ${target}`;
 	return { ok: true, data };
 }

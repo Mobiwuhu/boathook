@@ -127,7 +127,7 @@ export async function checkOpenings({
 			JSON.stringify({
 				steps: [
 					{ command: "click", input: { selector: "a" } },
-					{ command: "wait visible", input: { selector: "p" } },
+					{ command: "wait", input: { target: "p" } },
 				],
 			}),
 		);

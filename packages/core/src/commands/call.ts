@@ -79,7 +79,8 @@ export function commandCall(
 			if (
 				!plugin &&
 				command.syntax !== "script" &&
-				command.syntax !== "locator"
+				command.syntax !== "locator" &&
+				command.syntax !== "delimited"
 			)
 				return invalid("Unexpected -- separator.");
 			if (command.syntax === "script") input.args = argv.slice(i + 1);
@@ -206,7 +207,8 @@ export function commandOperands(
 			if (
 				String(item).startsWith("--") &&
 				contract.syntax !== "expression" &&
-				contract.syntax !== "locator"
+				contract.syntax !== "locator" &&
+				contract.syntax !== "delimited"
 			)
 				return invalid(`Invalid argument: ${key}`);
 			args.push(String(item));
@@ -235,9 +237,10 @@ export function commandOperands(
 			if (value === undefined || (Array.isArray(value) && value.length === 0))
 				return invalid(`Missing ${field}.`);
 		}
-		// Preserve every positional literally, including empty strings and flag-like text.
-		return { cmd: cmd as string, args: [...prefix, ...options, "--", ...args] };
 	}
+	// Preserve every positional literally, including empty strings and flag-like text.
+	if (contract.syntax === "locator" || contract.syntax === "delimited")
+		return { cmd: cmd as string, args: [...prefix, ...options, "--", ...args] };
 	if (contract.syntax === "expression" && !args.length)
 		return invalid("Missing expression.");
 	const operands = [...args, ...options];

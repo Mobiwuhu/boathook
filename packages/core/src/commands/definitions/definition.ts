@@ -85,7 +85,7 @@ type ActionInput = {
 	args?: z.ZodObject;
 	options?: z.ZodObject;
 };
-export type OperandSyntax = "script" | "expression" | "locator";
+export type OperandSyntax = "script" | "expression" | "locator" | "delimited";
 type CommandMetadata = {
 	syntax?: OperandSyntax;
 
@@ -101,11 +101,14 @@ type CommandMetadata = {
 	effect?: "activate" | "change";
 };
 
+type PageBehavior = Pick<CommandMetadata, "effect" | "keepsSnapshot">;
+
 type Run<Context> = (context: Context) => Response | Promise<Response>;
 type Prepared<Context> =
 	| {
 			ok: true;
 			exclusive?: boolean;
+			behavior?: PageBehavior;
 			inspect?: Run<Inventory>;
 			inspectPage?: Run<PageInventory>;
 			run: Run<Context>;
@@ -300,12 +303,16 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "keepsSnapshot"
 	| "effect"
 	| "subcommands"
+	| "syntax"
 > & {
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
 	negated?: readonly string[];
-	exclusive?: (input: Parser.parse.ReturnType<Args, Options>) => boolean;
+	plan?: (input: Parser.parse.ReturnType<Args, Options>) => {
+		exclusive?: boolean;
+		behavior?: PageBehavior;
+	};
 	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
 };
 
@@ -343,7 +350,7 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	options,
 	alias,
 	negated,
-	exclusive,
+	plan,
 	run,
 	...metadata
 }: ParsedCommand<Context, Args, Options>): Command<Context> {
@@ -354,18 +361,40 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 		options: flags,
 		prepare(name, argv) {
 			try {
-				const unknown = checkUnknownFlags(argv, Object.keys(flags.shape));
+				const boundary =
+					metadata.syntax === "delimited" ? argv.indexOf("--") : -1;
+				const head = boundary < 0 ? argv : argv.slice(0, boundary);
+				const unknown = checkUnknownFlags(head, Object.keys(flags.shape));
 				if (unknown.length)
 					return invalidArguments(unknownFlagsError(name, unknown));
-				const input = parseCommandInput<Args, Options>(
-					argv,
-					args,
-					options,
-					alias,
-				);
+				let input: Parser.parse.ReturnType<Args, Options>;
+				if (boundary < 0) {
+					input = parseCommandInput<Args, Options>(argv, args, options, alias);
+				} else {
+					// Only options reach the flag parser. The delimiter protects literal
+					// positionals such as negative indexes and text that starts with --.
+					const operands = argv.slice(boundary + 1);
+					const keys = Object.keys(args?.shape ?? {});
+					if (operands.length > keys.length)
+						return invalidArguments("Unexpected positional arguments.");
+					const named = Object.fromEntries(
+						operands.map((value, index) => [keys[index], value]),
+					);
+					input = {
+						args: args?.parse(named) ?? {},
+						options: parseCommandInput<undefined, Options>(
+							head,
+							undefined,
+							options,
+							alias,
+						).options,
+					} as Parser.parse.ReturnType<Args, Options>;
+				}
+				const { exclusive, behavior } = plan?.(input) ?? {};
 				return {
 					ok: true,
-					exclusive: exclusive?.(input),
+					exclusive,
+					behavior,
 					run: (context) => run({ ...context, input }),
 				};
 			} catch (error) {
