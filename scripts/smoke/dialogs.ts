@@ -37,6 +37,20 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		const left = (await data("tab", "list"))[0].tabId;
 		await cli("tab", "new", fixture.url.href, "--name", "right");
 		const side = ["--tab", left];
+		// Syntax errors need no live dialog. Keep unrelated CLI startup time
+		// outside the pending action; stale and racing replies still use real IDs.
+		for (const args of [
+			["accept", "a", "b"],
+			["dismiss", "a"],
+			["accept", "--dialog-id"],
+			["status", "--action-id"],
+			["accept", "--dialog-id", "unused", "--dialog-id", "unused"],
+			["status", "--action-id", "unused", "--action-id", "unused"],
+		])
+			assert.equal(
+				(await error(...side, "dialog", ...args)).code,
+				"INVALID_ARGUMENTS",
+			);
 		const first = await data(...side, "click", "#go");
 		assert.equal(first.tabId, left);
 		assert.equal(first.waitingForDialog, true);
@@ -60,15 +74,6 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 			(await error("dialog", "dismiss", "--dialog-id", first.dialogId)).code,
 			"STALE_DIALOG",
 		);
-		for (const args of [
-			["accept", "a", "b"],
-			["dismiss", "a"],
-			["accept", "--dialog-id"],
-			["status", "--action-id"],
-			["accept", "--dialog-id", first.dialogId, "--dialog-id", first.dialogId],
-			["status", "--action-id", first.actionId, "--action-id", first.actionId],
-		])
-			await error(...side, "dialog", ...args);
 		const attempts = await Promise.all(
 			["accept", "accept"].map((action) =>
 				command([

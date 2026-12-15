@@ -1,14 +1,26 @@
 import type { ElementHandle, Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
+import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
+
+// A native prompt holds the original click open until another CLI answers it.
+// Keep that time inside the command (or Flow step) budget, including --near.
+function clickTimeout(deadline?: number) {
+	return deadline === undefined
+		? DEFAULT_TIMEOUT_MS
+		: Math.max(1, Math.ceil(deadline - performance.now()));
+}
 
 async function clickNearest(
 	page: DocumentRoot,
 	locator: Locator,
 	near: string,
+	deadline?: number,
 ) {
 	const anchor = page.getByText(near);
-	const box = await anchor.boundingBox({ timeout: 5000 });
+	const box = await anchor.boundingBox({
+		timeout: Math.min(5000, clickTimeout(deadline)),
+	});
 	if (!box) throw new Error("The --near anchor must be visible.");
 	const x = box.x + box.width / 2,
 		y = box.y + box.height / 2;
@@ -30,7 +42,7 @@ async function clickNearest(
 			}
 		}
 		if (!best) throw new Error("No unique visible match near the anchor.");
-		await best.click({ timeout: 10000 });
+		await best.click({ timeout: clickTimeout(deadline) });
 	} finally {
 		await Promise.all(
 			candidates.map((candidate) => candidate.dispose().catch(() => {})),
@@ -42,10 +54,10 @@ export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near }: { near?: string } = {},
+	{ near, deadline }: { near?: string; deadline?: number } = {},
 ): Promise<Response> {
-	if (near !== undefined) await clickNearest(page, locator, near);
-	else await locator.click({ timeout: 10_000 });
+	if (near !== undefined) await clickNearest(page, locator, near, deadline);
+	else await locator.click({ timeout: clickTimeout(deadline) });
 	const data = `Clicked ${target}`;
 	return { ok: true, data };
 }

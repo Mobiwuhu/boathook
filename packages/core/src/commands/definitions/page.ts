@@ -61,7 +61,7 @@ function locatorCommand<O extends z.ZodObject>(
 		options: O;
 		run: (input: {
 			page: DocumentRoot;
-
+			deadline?: number;
 			locator: Locator;
 			target: string;
 			values: string[];
@@ -108,10 +108,11 @@ function locatorCommand<O extends z.ZodObject>(
 					return invalidArguments("Cannot disambiguate an element reference.");
 				return {
 					ok: true,
-					run: ({ target, request }) => {
+					run: ({ target, request, executionDeadline }) => {
 						const page = target();
 						return locatorAction(page, action, address, options, (locator) =>
 							spec.run({
+								deadline: executionDeadline,
 								page,
 								locator,
 								target: address,
@@ -205,8 +206,8 @@ export const pageCommands = {
 		options: locatorOptions.extend({
 			near: z.string().optional(),
 		}),
-		run: ({ page, locator, target, options }) =>
-			handleClick(page, locator, target, options),
+		run: ({ page, locator, target, options, deadline }) =>
+			handleClick(page, locator, target, { near: options.near, deadline }),
 	}),
 	find: sessionCommandGroup(
 		{
@@ -229,7 +230,7 @@ export const pageCommands = {
 					name: z.string().min(1).optional(),
 					exact: z.boolean().optional(),
 				}),
-				run: ({ target, input: { args, options } }) => {
+				run: ({ target, executionDeadline, input: { args, options } }) => {
 					if (options.exact && !options.name)
 						return { ok: false, error: "--exact requires --name." };
 					const page = target();
@@ -240,6 +241,7 @@ export const pageCommands = {
 						page,
 						page.getByRole(role, options),
 						options.name ?? role,
+						{ deadline: executionDeadline },
 					);
 				},
 			}),

@@ -44,6 +44,44 @@ function mockPage() {
 
 describe("strict action targets", () => {
 	test.each([
+		500, 45000,
+	])("click, nearest and role actions borrow the remaining %i ms including dialog handoff", async (ms) => {
+		const click = mock(async (_options: { timeout: number }) => {});
+		const boundingBox = async () => ({ x: 0, y: 0, width: 20, height: 20 });
+		const locator = {
+			click,
+			boundingBox,
+			elementHandles: async () => [
+				{ click, boundingBox, dispose: async () => {} },
+			],
+		};
+		const target = () => ({
+			locator: () => locator,
+			getByText: () => locator,
+			getByRole: () => locator,
+		});
+		for (const prepared of [
+			pageCommands.click.prepare("click", ["--", "#go"]),
+			pageCommands.click.prepare("click", ["--near", "Title", "--", "#go"]),
+			pageCommands.find.actions.role.prepare("find role", ["button", "click"]),
+		]) {
+			if (!prepared.ok) throw new Error(prepared.error);
+			const executionDeadline = performance.now() + ms;
+			const res = await prepared.run({
+				target,
+				request: {},
+				executionDeadline,
+			} as never);
+			expect(res.ok).toBe(true);
+			const budget = click.mock.calls.at(-1)?.[0].timeout;
+			expect(budget).toBeGreaterThanOrEqual(
+				Math.max(1, executionDeadline - performance.now()),
+			);
+			expect(budget).toBeLessThanOrEqual(ms);
+		}
+		expect(click).toHaveBeenCalledTimes(3);
+	});
+	test.each([
 		"combobox",
 		"button",
 	])("clicks a %s only by its original driver identity without force", async (role) => {
@@ -57,7 +95,7 @@ describe("strict action targets", () => {
 		);
 		expect(result).toEqual({ ok: true, data: "Clicked @e1" });
 		expect(locate).toHaveBeenCalledWith("aria-ref=e2");
-		expect(click).toHaveBeenCalledWith({ timeout: 10000 });
+		expect(click).toHaveBeenCalledWith({ timeout: 30_000 });
 	});
 	test.each([
 		"click",
