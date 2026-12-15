@@ -199,7 +199,10 @@ describe("convertToFlowSteps", () => {
 			},
 		]);
 		expect(steps).toEqual([
-			{ command: "select", input: { name: "Country", option: "US" } },
+			{
+				command: "select",
+				input: { name: "Country", option: "US", by: "value" },
+			},
 		]);
 	});
 

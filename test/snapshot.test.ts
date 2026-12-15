@@ -58,7 +58,7 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("includes structural elements without refs in -i mode", async () => {
+	test("shows structural elements without driver bindings as text in -i mode", async () => {
 		clearRefs();
 		const page = mockPage(
 			`- heading "Dashboard" [level=1]\n- paragraph: Welcome back.\n- button "Create"`,
@@ -83,9 +83,10 @@ describe("handleSnapshot", () => {
 		if (result.ok) {
 			expect(result.data).toContain("[navigation]");
 			expect(result.data).toContain("[generic]");
-			expect(result.data).toContain('    @e1 [link] "Home"');
+			expect(result.data).toContain('    @e2 [link] "Home"');
 		}
-		expect(getRefs().get("@e1")?.driverRef).toBe("e5");
+		expect(getRefs().get("@e1")?.driverRef).toBe("e2");
+		expect(getRefs().get("@e2")?.driverRef).toBe("e5");
 	});
 	test("populates ref registry", async () => {
 		clearRefs();
@@ -194,12 +195,12 @@ describe("handleSnapshot", () => {
 		expect(inclusive.ok && inclusive.data).not.toContain("[generic]");
 		for (const result of [full, inclusive]) {
 			expect(result.ok && result.data).toContain(
-				'[heading, level=1] "Welcome"',
+				'@e1 [heading, level=1] "Welcome"',
 			);
-			expect(result.ok && result.data).toContain('@e1 [button] "Submit"');
-			expect(result.ok && result.data).not.toContain("@e2");
+			expect(result.ok && result.data).toContain('@e2 [button] "Submit"');
+			expect(result.ok && result.data).not.toContain("@e3");
 		}
-		expect(getRefs().get("@e1")?.driverRef).toBe("e3");
+		expect(getRefs().get("@e2")?.driverRef).toBe("e3");
 	});
 	test("a failed snapshot releases the new handle and leaves the previous publication intact", async () => {
 		const dispose = mock(async () => {});

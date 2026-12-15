@@ -92,6 +92,21 @@ async function createTabs(
 }
 
 describe("tab command", () => {
+	test("closing a tab retires the selected frame and published document handles", async () => {
+		const { tabs } = await createTabs(2);
+		const tab = tabs.find();
+		if (!tab) throw new Error("missing tab");
+		tab.selectedFrame = {} as never;
+		tab.identity.snapshotId = "s-test";
+		const refs = tab.identity.refs;
+		refs.documents.push(documentFixture() as never);
+		await tabs.close(tab);
+		expect(tab.selectedFrame).toBeUndefined();
+		expect(tab.identity.snapshotId).toBeUndefined();
+		expect(tab.identity.refs).not.toBe(refs);
+		expect(tab.identity.refs.documents).toHaveLength(0);
+		expect(tabs.find()?.identity.id).not.toBe(tab.identity.id);
+	});
 	test("returns error when no subcommand provided", async () => {
 		const { tabs } = await createTabs();
 		const res = await handleTab(tabs, []);

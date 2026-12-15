@@ -234,13 +234,22 @@ function parseLine(content: string): AccessibilityNode | null {
 	return node;
 }
 
+export function shouldIncludeNode(node: AccessibilityNode, mode: SnapshotMode) {
+	return (
+		mode === "full" ||
+		(node.name !== "" &&
+			(isInteractive(node.role) ||
+				(mode === "inclusive" && isStructural(node.role))))
+	);
+}
+
 /**
- * Assign refs to interactive elements found in the accessibility tree.
+ * Assign refs to the named nodes included in the published view.
  * Build the new index off to the side. Only driver-linked nodes are actionable.
  */
 export function indexRefs(
 	tree: AccessibilityNode | AccessibilityNode[],
-	_mode: SnapshotMode,
+	mode: SnapshotMode,
 	nodeRefs?: WeakMap<AccessibilityNode, string>,
 ): Map<string, RefEntry> {
 	const newRefs = new Map<string, RefEntry>();
@@ -248,10 +257,10 @@ export function indexRefs(
 
 	const nodes = Array.isArray(tree) ? tree : (tree.children ?? [tree]);
 
-	// Collect all interactive elements depth-first
+	// Collect eligible nodes in display order
 	function walk(node: AccessibilityNode): void {
 		if (
-			isInteractive(node.role) &&
+			shouldIncludeNode(node, mode) &&
 			node.name &&
 			/^(?:f\d+)?e\d+$/.test(node.attrs?.ref ?? "")
 		) {

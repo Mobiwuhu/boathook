@@ -1,75 +1,31 @@
 import { describe, expect, mock, test } from "bun:test";
 import { handleForm } from "../packages/core/src/commands/form.ts";
 
-/**
- * Creates a mock Page that simulates Playwright locator methods.
- *
- * `fields` maps accessible names → { role, tagName }.
- * `labels` maps label text → { tagName }.
- * `placeholders` maps placeholder text → { tagName }.
- *
- * getByRole matches when role AND name both match a field entry.
- * getByLabel matches when the label text matches a labels entry.
- * getByPlaceholder matches when the placeholder text matches a placeholders entry.
- */
 function mockFormPage(
-	fields: Record<string, { role: string; tagName?: string }> = {},
-	labels: Record<string, { tagName?: string }> = {},
-	placeholders: Record<string, { tagName?: string }> = {},
+	fields: Record<string, { role: string }> = {},
+	labels: Record<string, { tagName: string }> = {},
+	placeholders: Record<string, { tagName: string }> = {},
 ) {
+	const match = (found: boolean) => ({
+		found,
+		or(other: { found: boolean }) {
+			return match(found || other.found);
+		},
+		count: async () => Number(found),
+		setChecked: mock(async () => {}),
+		evaluate: async () => false,
+		elementHandle: async () => ({
+			fill: mock(async () => {}),
+			evaluate: async () => ({ actualLength: 0 }),
+			dispose: async () => {},
+		}),
+	});
 	return {
-		getByRole: mock((role: string, opts?: { name?: string }) => {
-			const name = opts?.name;
-			// Find a field whose accessible name matches AND whose role matches
-			const match =
-				name &&
-				Object.entries(fields).find(
-					([fieldName, f]) =>
-						f.role === role && fieldName.toLowerCase() === name.toLowerCase(),
-				);
-			return {
-				count: mock(() => Promise.resolve(match ? 1 : 0)),
-				first: mock(() => ({
-					fill: mock(() => Promise.resolve()),
-					selectOption: mock(() => Promise.resolve()),
-					check: mock(() => Promise.resolve()),
-					uncheck: mock(() => Promise.resolve()),
-					evaluate: mock(() =>
-						Promise.resolve(match ? (match[1].tagName ?? "input") : "input"),
-					),
-				})),
-			};
-		}),
-		getByLabel: mock((label: string) => {
-			const match = Object.entries(labels).find(
-				([l]) => l.toLowerCase() === label.toLowerCase(),
-			);
-			return {
-				count: mock(() => Promise.resolve(match ? 1 : 0)),
-				first: mock(() => ({
-					fill: mock(() => Promise.resolve()),
-					selectOption: mock(() => Promise.resolve()),
-					evaluate: mock(() =>
-						Promise.resolve(match ? (match[1].tagName ?? "input") : "input"),
-					),
-				})),
-			};
-		}),
-		getByPlaceholder: mock((placeholder: string) => {
-			const match = Object.entries(placeholders).find(
-				([p]) => p.toLowerCase() === placeholder.toLowerCase(),
-			);
-			return {
-				count: mock(() => Promise.resolve(match ? 1 : 0)),
-				first: mock(() => ({
-					fill: mock(() => Promise.resolve()),
-					selectOption: mock(() => Promise.resolve()),
-					evaluate: mock(() =>
-						Promise.resolve(match ? (match[1].tagName ?? "input") : "input"),
-					),
-				})),
-			};
-		}),
+		getByRole: (role: string, { name }: { name: string }) =>
+			match(fields[name]?.role === role),
+		getByLabel: (name: string) => match(Object.hasOwn(labels, name)),
+		getByPlaceholder: (name: string) =>
+			match(Object.hasOwn(placeholders, name)),
 	} as never;
 }
 
@@ -115,7 +71,8 @@ describe("handleForm", () => {
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Username");
-			expect(result.data).toContain("textbox");
+			expect(result.data).not.toContain("testuser");
+			expect(result.data).toContain("Filled");
 		}
 	});
 
@@ -125,7 +82,7 @@ describe("handleForm", () => {
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Subscribe");
-			expect(result.data).toContain("checkbox");
+			expect(result.data).toContain("true");
 		}
 	});
 
@@ -135,7 +92,7 @@ describe("handleForm", () => {
 		const page = mockFormPage({}, { Email: { tagName: "input" } });
 		const result = await handleForm(page, ["--data", '{"Email":"a@b.com"}']);
 		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("by label");
+		if (result.ok) expect(result.data).not.toContain("a@b.com");
 	});
 
 	// ── Key normalisation: trailing colon ────────────────────────────
@@ -149,7 +106,7 @@ describe("handleForm", () => {
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Username:");
-			expect(result.data).toContain("textbox");
+			expect(result.data).toContain("Filled");
 		}
 	});
 
@@ -159,7 +116,7 @@ describe("handleForm", () => {
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Remember me:");
-			expect(result.data).toContain("checkbox");
+			expect(result.data).toContain("true");
 		}
 	});
 
@@ -169,7 +126,7 @@ describe("handleForm", () => {
 		const page = mockFormPage({ Email: { role: "textbox" } });
 		const result = await handleForm(page, ["--data", '{" Email ":"a@b.com"}']);
 		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("textbox");
+		if (result.ok) expect(result.data).toContain("Filled");
 	});
 
 	// ── Placeholder fallback ─────────────────────────────────────────
@@ -185,7 +142,7 @@ describe("handleForm", () => {
 			'{"Enter your email":"a@b.com"}',
 		]);
 		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("by placeholder");
+		if (result.ok) expect(result.data).toContain("Filled");
 	});
 
 	test("fills via getByPlaceholder for normalised key", async () => {
@@ -195,7 +152,7 @@ describe("handleForm", () => {
 			'{"Search here:":"query"}',
 		]);
 		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("by placeholder");
+		if (result.ok) expect(result.data).toContain("Filled");
 	});
 
 	// ── Error when nothing matches ───────────────────────────────────

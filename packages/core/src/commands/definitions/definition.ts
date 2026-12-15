@@ -110,7 +110,7 @@ type Prepared<Context> =
 type Command<Context> = CommandMetadata & {
 	prepare: (name: string, argv: string[]) => Prepared<Context>;
 };
-type PageCommand = Command<PageInvocation> & {
+export type PageCommand = Command<PageInvocation> & {
 	scope: "page";
 };
 type SessionCommand = Command<SessionInvocation> & {
@@ -162,7 +162,7 @@ type ArgvCommand<Context> = CommandMetadata & {
 	exclusive?: boolean;
 };
 
-function invalidArguments(error: string): CommandFailure {
+export function invalidArguments(error: string): CommandFailure {
 	return { ok: false, code: "INVALID_ARGUMENTS", exitCode: 2, error };
 }
 

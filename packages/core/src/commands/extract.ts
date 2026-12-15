@@ -1,5 +1,6 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import { resolveRef } from "../browser/refs.ts";
+import type { Locator } from "playwright";
+import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -88,93 +89,76 @@ async function extractTable(
 ): Promise<Response> {
 	const csv = args.includes("--csv");
 
-	// Resolve @ref if needed
-	let selector = selectorArg;
-	let nthIndex = 0;
+	let locator: Locator;
 	if (selectorArg.startsWith("@")) {
-		const resolved = resolveRef(selectorArg);
-		if ("error" in resolved) {
-			return { ok: false, error: resolved.error };
-		}
-		if (resolved.role !== "table") {
+		const ref = resolveRef(selectorArg);
+		if ("error" in ref) return { ok: false, error: ref.error };
+		if (ref.role !== "table")
 			return {
 				ok: false,
-				error: `Ref ${selectorArg} points to a "${resolved.role}" element, not a table.`,
+				error: `Ref ${selectorArg} points to a "${ref.role}" element, not a table.`,
 			};
+		locator = refLocator(page, ref);
+	} else locator = page.locator(selectorArg);
+	const tableData = await locator.evaluateAll(([table]) => {
+		if (!table) return null;
+		const headers: string[] = [];
+		const rows: string[][] = [];
+
+		const ths = table.querySelectorAll("thead th, thead td, tr:first-child th");
+		if (ths.length > 0) {
+			for (const th of ths) {
+				headers.push(
+					(th as HTMLElement).innerText?.trim() ?? th.textContent?.trim() ?? "",
+				);
+			}
 		}
-		// Target this specific table by its 0-based document-order index
-		selector = "table";
-		nthIndex = resolved.nthMatch;
-	}
 
-	const tableData = await page.evaluate(
-		({ sel, index }) => {
-			const table = document.querySelectorAll(sel)[index];
-			if (!table) return null;
+		// Select body rows, excluding any inside thead
+		const hasTbody = table.querySelector("tbody");
+		const allRows = hasTbody
+			? table.querySelectorAll("tbody tr")
+			: table.querySelectorAll("tr");
+		let bodyRows = Array.from(allRows).filter((tr) => !tr.closest("thead"));
+		// Skip first row if it's header-like (all th cells) and headers were already captured
+		const firstBodyRow = bodyRows[0];
+		if (
+			headers.length > 0 &&
+			firstBodyRow &&
+			firstBodyRow.querySelectorAll("th").length > 0 &&
+			firstBodyRow.querySelectorAll("td").length === 0
+		) {
+			bodyRows = bodyRows.slice(1);
+		}
 
-			const headers: string[] = [];
-			const rows: string[][] = [];
-
-			const ths = table.querySelectorAll(
-				"thead th, thead td, tr:first-child th",
-			);
-			if (ths.length > 0) {
-				for (const th of ths) {
-					headers.push(
-						(th as HTMLElement).innerText?.trim() ??
-							th.textContent?.trim() ??
-							"",
-					);
-				}
+		for (const bodyRow of bodyRows) {
+			const cells = bodyRow.querySelectorAll("td, th");
+			const row: string[] = [];
+			for (const cell of cells) {
+				row.push(
+					(cell as HTMLElement).innerText?.trim() ??
+						cell.textContent?.trim() ??
+						"",
+				);
 			}
-
-			// Select body rows, excluding any inside thead
-			const hasTbody = table.querySelector("tbody");
-			const allRows = hasTbody
-				? table.querySelectorAll("tbody tr")
-				: table.querySelectorAll("tr");
-			let bodyRows = Array.from(allRows).filter((tr) => !tr.closest("thead"));
-			// Skip first row if it's header-like (all th cells) and headers were already captured
-			const firstBodyRow = bodyRows[0];
-			if (
-				headers.length > 0 &&
-				firstBodyRow &&
-				firstBodyRow.querySelectorAll("th").length > 0 &&
-				firstBodyRow.querySelectorAll("td").length === 0
-			) {
-				bodyRows = bodyRows.slice(1);
+			if (row.length > 0) {
+				rows.push(row);
 			}
+		}
 
-			for (const bodyRow of bodyRows) {
-				const cells = bodyRow.querySelectorAll("td, th");
-				const row: string[] = [];
-				for (const cell of cells) {
-					row.push(
-						(cell as HTMLElement).innerText?.trim() ??
-							cell.textContent?.trim() ??
-							"",
-					);
-				}
-				if (row.length > 0) {
-					rows.push(row);
-				}
+		// If no headers found, use column indices
+		const firstRow = rows[0];
+		if (headers.length === 0 && firstRow) {
+			for (let i = 0; i < firstRow.length; i++) {
+				headers.push(`col${i + 1}`);
 			}
+		}
 
-			// If no headers found, use column indices
-			const firstRow = rows[0];
-			if (headers.length === 0 && firstRow) {
-				for (let i = 0; i < firstRow.length; i++) {
-					headers.push(`col${i + 1}`);
-				}
-			}
-
-			return { headers, rows };
-		},
-		{ sel: selector, index: nthIndex },
-	);
+		return { headers, rows };
+	});
 
 	if (!tableData) {
-		return { ok: false, error: `No table found matching "${selector}".` };
+		return { ok: false, error: `No table found matching "${selectorArg}".` };
 	}
 
 	if (jsonOutput) {

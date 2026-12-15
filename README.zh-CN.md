@@ -74,6 +74,21 @@ boathook --session qa frame main
 
 DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run`、`page-eval` 和插件仍使用整个标签页。
 
+### 精确操作一个元素
+
+可以用 CSS 选择器、最近一次快照中的引用或无障碍名称指定元素。下面以包含保存按钮、邮箱输入框和国家下拉框的页面为例。
+
+```bash
+boathook --session qa find role button click --name Save --exact
+boathook --session qa fill '#email' ""
+boathook --json --session qa fill --name Email --exact 'user@example.org'
+boathook --session qa select '#country' --by value US
+```
+
+`--exact` 能区分 “Save” 和 “Save draft”。多个元素同时命中时会拒绝写入。请改用唯一选择器，或用从 0 开始的 `--index N` 指定目标。元素换序和同文档历史变化后，引用仍指向原节点。刷新页面或替换节点后需要重新获取快照。
+
+用 `""` 清空输入框。输入以短横线开头的字面值时，在值前加 `--`。填写回执只报告长度，不回显输入值。JSON 中的 `data.warning` 会区分长度截断 `value_truncated`、页面改写 `value_changed` 和无法回读 `value_unverified`。下拉框默认匹配值或完整标签。标签重名且对应不同值时，用 `--by value` 指定唯一值。只按标签匹配可用 `--by label`。
+
 ### 恢复会话
 
 关掉终端后，Chrome 仍在运行。会话默认空闲 24 小时后关闭，也可以手动执行 `session stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。

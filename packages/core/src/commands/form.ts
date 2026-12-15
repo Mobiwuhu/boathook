@@ -1,28 +1,17 @@
 import type { DocumentRoot } from "../browser/tabs.ts";
 
 import type { Response } from "../ipc/protocol.ts";
+import { handleFill } from "./fill.ts";
+import { namedLocator } from "./locator-actions.ts";
+import { handleSelect } from "./select.ts";
 import { handleSnapshot } from "./snapshot.ts";
-
-const FILLABLE_ROLES = ["textbox", "searchbox", "spinbutton", "combobox"];
-const SELECTABLE_ROLES = ["combobox", "listbox"];
-const CHECKABLE_ROLES = ["checkbox", "radio", "switch"];
 
 /** Strip trailing colons/punctuation and trim whitespace so users can write
  *  keys like "Username:" or " Email " and still match the accessible name. */
 function normaliseKey(key: string): string {
-	return key.replace(/[:]+$/, "").trim();
+	return key.trim().replace(/:+$/, "").trim();
 }
 
-/**
- * Bulk form fill: fill multiple fields in one command.
- *
- * Usage:
- *   boathook --session NAME form @formRef --data '{"email":"test@example.com","password":"secret"}'
- *   boathook --session NAME form --data '{"email":"test@example.com","password":"secret"}'
- *
- * Matches field names/labels to data keys using Playwright's role-based locators.
- * Supports text inputs, selects, checkboxes, and radio buttons.
- */
 export async function handleForm(
 	page: DocumentRoot,
 	args: string[],
@@ -30,7 +19,6 @@ export async function handleForm(
 	// Parse --data flag
 	let dataStr: string | undefined;
 	let autoSnapshot = false;
-	const positional: string[] = [];
 
 	const unknownFlags: string[] = [];
 	for (let i = 0; i < args.length; i++) {
@@ -44,7 +32,7 @@ export async function handleForm(
 		} else if (arg.startsWith("--")) {
 			unknownFlags.push(arg);
 		} else {
-			positional.push(arg);
+			return { ok: false, error: "Unexpected form argument." };
 		}
 	}
 
@@ -83,113 +71,46 @@ export async function handleForm(
 
 	const filled: string[] = [];
 	const errors: string[] = [];
-
 	for (const [fieldName, value] of Object.entries(data)) {
-		const matchName = normaliseKey(fieldName);
+		const name = normaliseKey(fieldName);
+		if (!name || (typeof value !== "boolean" && typeof value !== "string")) {
+			errors.push(
+				`${fieldName}: expected a field name and a string or boolean`,
+			);
+			continue;
+		}
 		try {
+			const field =
+				typeof value === "boolean"
+					? namedLocator(page, ["checkbox", "radio", "switch"], name)
+					: namedLocator(
+							page,
+							["textbox", "searchbox", "spinbutton", "combobox", "listbox"],
+							name,
+						)
+							.or(page.getByLabel(name))
+							.or(page.getByPlaceholder(name));
+			if (!(await field.count()))
+				throw new Error("no matching form field found");
 			if (typeof value === "boolean") {
-				// Handle checkbox/switch/radio
-				let checked = false;
-				for (const role of CHECKABLE_ROLES) {
-					const locator = page.getByRole(
-						role as Parameters<DocumentRoot["getByRole"]>[0],
-						{ name: matchName },
-					);
-					if ((await locator.count()) > 0) {
-						if (value) {
-							await locator.first().check({ timeout: 5_000 });
-						} else if (role !== "radio") {
-							// Radio buttons cannot be unchecked
-							await locator.first().uncheck({ timeout: 5_000 });
-						}
-						filled.push(`${fieldName}: ${value} (${role})`);
-						checked = true;
-						break;
-					}
-				}
-				if (!checked) {
-					errors.push(
-						`${fieldName}: no checkbox/switch/radio found with this label`,
-					);
-				}
+				await field.setChecked(value, { timeout: 5000 });
+				filled.push(`${fieldName}: ${value}`);
 				continue;
 			}
-
-			// Try fillable roles first (text inputs)
-			let fieldFilled = false;
-			for (const role of FILLABLE_ROLES) {
-				const locator = page.getByRole(
-					role as Parameters<DocumentRoot["getByRole"]>[0],
-					{ name: matchName },
-				);
-				if ((await locator.count()) > 0) {
-					await locator.first().fill(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (${role})`);
-					fieldFilled = true;
-					break;
-				}
-			}
-
-			if (fieldFilled) continue;
-
-			// Try selectable roles (dropdowns)
-			for (const role of SELECTABLE_ROLES) {
-				const locator = page.getByRole(
-					role as Parameters<DocumentRoot["getByRole"]>[0],
-					{ name: matchName },
-				);
-				if ((await locator.count()) > 0) {
-					await locator.first().selectOption(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (${role})`);
-					fieldFilled = true;
-					break;
-				}
-			}
-
-			if (fieldFilled) continue;
-
-			// Try by label as fallback
-			const labelLocator = page.getByLabel(matchName);
-			if ((await labelLocator.count()) > 0) {
-				const tagName = await labelLocator
-					.first()
-					.evaluate((el) => el.tagName.toLowerCase());
-				if (tagName === "select") {
-					await labelLocator
-						.first()
-						.selectOption(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (select by label)`);
-				} else {
-					await labelLocator.first().fill(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (by label)`);
-				}
-				continue;
-			}
-
-			// Try by placeholder as final fallback
-			const placeholderLocator = page.getByPlaceholder(matchName);
-			if ((await placeholderLocator.count()) > 0) {
-				const tagName = await placeholderLocator
-					.first()
-					.evaluate((el) => el.tagName.toLowerCase());
-				if (tagName === "select") {
-					await placeholderLocator
-						.first()
-						.selectOption(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (select by placeholder)`);
-				} else {
-					await placeholderLocator
-						.first()
-						.fill(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (by placeholder)`);
-				}
-				continue;
-			}
-
-			errors.push(`${fieldName}: no matching form field found`);
+			const menu = await field.evaluate(
+				(el) =>
+					el instanceof HTMLSelectElement ||
+					el.matches('[role="listbox"], [role="combobox"]:not(input)'),
+			);
+			const result = menu
+				? await handleSelect(field, [value])
+				: await handleFill(field, value);
+			if (!result.ok) throw new Error(result.error);
+			filled.push(`${fieldName}: ${result.data}`);
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			errors.push(`${fieldName}: ${message}`);
+			errors.push(
+				`${fieldName}: ${err instanceof Error ? err.message : String(err)}`,
+			);
 		}
 	}
 

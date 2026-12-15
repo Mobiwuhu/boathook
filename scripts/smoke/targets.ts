@@ -96,6 +96,24 @@ export async function checkTargets({
 			`page.frameLocator('#child').locator('.act').evaluate(button=>button.removeAttribute('data-clicked'))`,
 		);
 
+		// Loading a new document in the existing iframe must also invalidate
+		// references captured from a whole-tab snapshot, even at the same URL.
+		await cli(
+			"page-eval",
+			`page.frame({ name: 'child' }).goto(${JSON.stringify(childURL)}).then(()=>true)`,
+		);
+		await cli(
+			"page-eval",
+			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached'})`,
+		);
+		assert.match(await fail("click", buttons[1].ref), /stale/i);
+		assert.equal(
+			await cli(
+				"page-eval",
+				`page.frameLocator('#child').locator('[data-clicked]').count()`,
+			),
+			"0",
+		);
 		for (const args of [
 			[],
 			["child", "1"],
@@ -190,9 +208,20 @@ export async function checkTargets({
 		assert.equal(await cli("eval", "document.body.dataset.flow"), "yes");
 		await cli(
 			"page-eval",
-			`page.evaluate(()=>document.querySelector('#child').remove())`,
+			`page.evaluate(()=>{const frame=document.querySelector('#child');frame.replaceWith(frame.cloneNode(true))})`,
+		);
+		await cli(
+			"page-eval",
+			`page.frameLocator('#child').locator('.act').waitFor({state:'attached'})`,
 		);
 		assert.match(await fail("click", "--selector", ".act"), /detached/i);
+		assert.equal(
+			await cli(
+				"page-eval",
+				`page.frameLocator('#child').locator('[data-clicked]').count()`,
+			),
+			"0",
+		);
 		assert.match(await fail("wait", "hidden", ".act"), /detached/i);
 		assert.equal(
 			(await data("frame", "list")).some(
@@ -250,9 +279,295 @@ export async function checkTargets({
 		console.log(
 			"PASS: an overlay blocks a combobox ref without receiving the click",
 		);
+		const setBody = async (html: string) =>
+			cli(
+				"eval",
+				`document.body.innerHTML=${JSON.stringify(html)};document.body.dataset.hit='none';document.body.onclick=e=>document.body.dataset.hit=e.target.id`,
+			);
+		const hit = () => cli("eval", "document.body.dataset.hit");
+		const value = (id: string) =>
+			cli("eval", `[document.getElementById('${id}').value]`).then(
+				(raw) => JSON.parse(raw)[0],
+			);
+		await setBody(
+			`<button id="first">Save draft</button><button id="second">Save</button><button id="third">click</button>`,
+		);
+		for (const args of [
+			["click"],
+			["click", "button", "extra"],
+			["click", "button"],
+			["click", "--name", "Save"],
+			["click", "--name", "Save", "--selector", "#first"],
+			["click", "button", "--index", "1", "--near", "Save"],
+			["click", "button", "--index", "-1"],
+			["click", "button", "--index", "0", "--index", "1"],
+			["find", "role"],
+			["find", "role", "button", "click", "click"],
+			["find", "role", "button", "click", "--name", "Save"],
+			["find", "role", "button", "click", "--name", "Save", "--name", "click"],
+			["find", "role", "button", "--exact"],
+			[
+				"find",
+				"role",
+				"button",
+				"click",
+				"--name",
+				"Save",
+				"--exact",
+				"--exact",
+			],
+		])
+			await fail(...args);
+		assert.equal(await hit(), "none");
+		await cli("find", "role", "button", "click", "--name", "Save", "--exact");
+		assert.equal(await hit(), "second");
+		await cli("click", "#first");
+		assert.equal(await hit(), "first");
+		await cli("find", "role", "BUTTON", "--name", "click", "--exact");
+		assert.equal(await hit(), "third");
+		await cli("click", "--name", "Save", "--exact");
+		assert.equal(await hit(), "second");
+		await cli("click", "button", "--near", "click");
+		assert.equal(await hit(), "third");
+		await fail("click", "button", "--near", "Save");
+		assert.equal(await hit(), "third");
+		await cli("click", "button", "--index", "0");
+		assert.equal(await hit(), "first");
+		await cli("click", "--name", "Save", "--index", "1");
+		assert.equal(await hit(), "second");
+		await cli(
+			"eval",
+			`document.body.insertAdjacentHTML('beforeend','<a href="#dup">Save</a>')`,
+		);
+		await fail("click", "--name", "Save", "--exact");
+		assert.equal(await hit(), "second");
+		await cli(
+			"eval",
+			`document.body.insertAdjacentHTML('beforeend','<button>Save</button>');document.body.dataset.hit='none'`,
+		);
+		await fail("find", "role", "button", "click", "--name", "Save", "--exact");
+		assert.equal(await hit(), "none");
+		console.log(
+			"PASS: exact role and name matching, direct CSS and explicit index, no writes for ambiguous or invalid targets",
+		);
+		await setBody(
+			`<input id="short" maxlength="3" value="old" aria-label="Code"><input id="note" value="seed" aria-label="Note"><input id="rewrite" oninput="this.value='x'"><button id="bad">Wrong</button>`,
+		);
+		const field = (await data("snapshot")).nodes.find(
+			(node: { name: string }) => node.name === "Code",
+		).ref;
+		for (const args of [
+			[field],
+			["--name", "Code"],
+			["--selector", "#short"],
+			["#short", "a", "b"],
+			["#short", "--index", "0", "--index", "1", "extra"],
+			["input", "unsafe"],
+		])
+			await fail("fill", ...args);
+		assert.equal(await value("short"), "old");
+		assert.deepEqual(await data("fill", field, ""), {
+			requestedLength: 0,
+			actualLength: 0,
+		});
+		assert.equal(await value("short"), "");
+		assert.deepEqual(await data("fill", field, "12345"), {
+			requestedLength: 5,
+			actualLength: 3,
+			warning: "value_truncated",
+		});
+		assert.equal(await value("short"), "123");
+		const receipt = await cli("fill", "--selector", "#short", "sensitive");
+		assert.match(receipt, /value_truncated.*9.*3/);
+		assert.doesNotMatch(receipt, /sensitive/);
+		assert.doesNotMatch(await fail("fill", "#bad", "sensitive"), /sensitive/);
+		assert.equal(
+			(await data("fill", "#rewrite", "sensitive")).warning,
+			"value_changed",
+		);
+		await cli("fill", "--name", "Note", "--exact", "--", "--by");
+		assert.equal(await value("note"), "--by");
+		await cli("fill", "#note", "");
+		assert.equal(await value("note"), "");
+		await cli("fill", "#note", "click");
+		assert.equal(await value("note"), "click");
+		await cli("fill", "--selector", "#note", "");
+		assert.equal(await value("note"), "");
+		console.log(
+			"PASS: empty, missing, literal and sensitive fill values, readback separates maxlength truncation from page rewrites",
+		);
+		await setBody(`<select id="native" aria-label="Country"><option value="none">Unset</option><option value="x">Choice</option><option value="y">Choice</option><option value="Choice">Other</option><option disabled value="z">Disabled</option><option value="--by">New&nbsp; York</option></select>
+   <select id="many" multiple><option value="a">A</option><option value="b">B</option></select>
+   <button id="combo" role="combobox" aria-expanded="false" aria-controls="choices" onclick="this.setAttribute('aria-expanded','true');document.getElementById('choices').hidden=false">Choose</button>
+   <div role="listbox" id="choices" hidden><div id="cx" role="option" data-value="x" aria-label="Choice">Hold</div><div role="option" id="cy" data-value="y">Choice</div><div role="option" aria-disabled="true" id="cz" data-value="z">Disabled</div></div>
+   <div role="listbox"><div id="unrelated" role="option" data-value="y">Choice</div></div>`);
+		const selectRef = (await data("snapshot")).nodes.find(
+			(node: { name: string }) => node.name === "Country",
+		).ref;
+		for (const args of [
+			[selectRef],
+			["#native", "--by", "label"],
+			["#native", "xx"],
+			["#native", "x", "y"],
+			["#native", "z"],
+			["#native", "x", "--by", "id"],
+			["#native", "x", "--by", "value", "--by", "label"],
+		])
+			await fail("select", ...args);
+		assert.match(await fail("select", selectRef, "Choice"), /ambiguous/);
+		assert.match(
+			await fail("select", "--selector", "#native", "Choice", "--by", "label"),
+			/ambiguous/,
+		);
+		assert.equal(await value("native"), "none");
+		await cli("select", selectRef, "--by", "value", "y");
+		assert.equal(await value("native"), "y");
+		await cli(
+			"select",
+			"--name",
+			"Country",
+			"--exact",
+			"Choice",
+			"--by",
+			"value",
+		);
+		assert.equal(await value("native"), "Choice");
+		await cli("select", "#native", "New York", "--by", "label");
+		assert.equal(await value("native"), "--by");
+		await cli("select", "#native", "--by", "value", "--", "--by");
+		await fail("select", "#many", "a", "invalid");
+		assert.equal(await value("many"), "");
+		await cli("select", "#many", "--by", "value", "a", "b");
+		assert.equal(await cli("element-count", "#many option:checked"), "2");
+		assert.match(
+			await fail("select", "#combo", "--by", "label", "Choice"),
+			/ambiguous/,
+		);
+		assert.equal(await hit(), "combo");
+		assert.match(
+			await fail("select", "#combo", "--by", "value", "z"),
+			/disabled/,
+		);
+		assert.equal(await hit(), "combo");
+		await cli("select", "#combo", "y", "--by", "value");
+		assert.equal(await hit(), "cy");
+		console.log(
+			"PASS: ambiguous native and custom options, explicit value/label, disabled and unrelated options, multi-select preflight",
+		);
+		await setBody(
+			`<input id="flow" aria-label="Field" value="old"><button id="draft">Save draft</button><button id="save">Save</button><select id="s"><option>other</option><option>select</option></select>`,
+		);
+		await cli(
+			"flow",
+			"run",
+			await flow([
+				{ command: "fill", input: { selector: "#flow", value: "" } },
+				{
+					command: "select",
+					input: { selector: "#s", by: "value", option: "select" },
+				},
+				{
+					command: "find role",
+					input: { role: "button", action: "click", name: "Save", exact: true },
+				},
+			]),
+		);
+		assert.equal(await value("flow"), "");
+		assert.equal(await value("s"), "select");
+		assert.equal(await hit(), "save");
+		console.log(
+			"PASS: named Flow inputs use the same target, fill, select and find role semantics",
+		);
+		await setBody(
+			`<input id="mail" aria-label="Email" maxlength="3"><select id="menu" aria-label="Channel"><option>other</option><option>web</option></select><input type="checkbox" aria-label="Test">`,
+		);
+		const formResult = await cli(
+			"form",
+			"--data",
+			JSON.stringify({ Email: "private", Channel: "web", Test: true }),
+		);
+		assert.doesNotMatch(formResult, /private/);
+		assert.match(formResult, /value_truncated/);
+		assert.equal(await value("mail"), "pri");
+		assert.equal(await value("menu"), "web");
+		assert.equal(await cli("element-count", "input:checked"), "1");
+		await cli(
+			"eval",
+			`document.body.insertAdjacentHTML('beforeend','<input aria-label="Email">')`,
+		);
+		await fail("form", "--data", JSON.stringify({ Email: "other" }));
+		assert.equal(await value("mail"), "pri");
+		await setBody(
+			`<table aria-label="Report" id="ta"><tr><td>A</td></tr></table><table aria-label="Report" id="tb"><tr><td>B</td></tr></table>`,
+		);
+		const table = (await data("snapshot", "-i")).nodes.find(
+			(node: { role: string }) => node.role === "table",
+		).ref;
+		assert.ok(table);
+		await cli("eval", `document.body.prepend(document.getElementById('tb'))`);
+		assert.deepEqual(await data("extract", "table", table), [{ col1: "A" }]);
+		await cli("eval", `document.getElementById('ta').remove()`);
+		await fail("extract", "table", table);
+		console.log(
+			"PASS: form rejects ambiguous fields and hides values, table extraction follows the original node",
+		);
 	} finally {
 		parent.stop(true);
 
 		await run("session", "stop", name);
 	}
+}
+
+export async function checkPluginFrames(
+	run: Harness["run"],
+	left: string[],
+	right: string[],
+	plugin: string[],
+) {
+	const sides = [left, right];
+	await Promise.all(
+		sides.map(async (tab, i) => {
+			const field = `<input aria-label="Code"><button onclick="document.title=document.querySelector('input').value">Go</button>`;
+			await run(
+				...tab,
+				"eval",
+				`document.body.insertAdjacentHTML('beforeend','<button id="probe" style="position:fixed;inset:0 auto auto 0;width:50px;height:50px" onclick="this.dataset.clicked=1">Top</button><iframe id="embedded"></iframe>'); document.querySelector('#embedded').srcdoc=${JSON.stringify(`<title>Frame${i}</title>${field}`)}`,
+			);
+			await run(
+				...tab,
+				"page-eval",
+				`page.frameLocator('#embedded').locator('input').waitFor({state:'attached'})`,
+			);
+			await run(...tab, "frame", "switch", "--selector", "#embedded");
+			await run(...tab, "wait", "visible", "input");
+			assert.equal(await run(...tab, "eval", "document.title"), `Frame${i}`);
+			const { data } = JSON.parse(await run("--json", ...tab, "snapshot"));
+			const [input, button] = data.nodes;
+			assert.equal(input.name, "Code");
+			assert.equal(button.name, "Go");
+			await run(...tab, "fill", input.ref, `done${i}`);
+			await run(...tab, "click", button.ref);
+			assert.equal(await run(...tab, "eval", "document.title"), `done${i}`);
+			assert.equal(JSON.parse(await run(...tab, ...plugin, "title")), "Ready");
+		}),
+	);
+	await run(...left, "frame", "main");
+	assert.equal(await run(...right, "eval", "document.title"), "done1");
+	await run(
+		...right,
+		"page-eval",
+		`page.locator('#embedded').evaluate(el=>el.remove())`,
+	);
+	assert.equal(JSON.parse(await run(...right, ...plugin, "probe")), "1");
+	assert.equal(await run(...left, "element-count", "[data-clicked]"), "0");
+	await run(...right, "frame", "main");
+	for (const tab of sides)
+		await run(
+			...tab,
+			"eval",
+			`document.querySelector('#probe').remove();document.querySelector('#embedded')?.remove();true`,
+		);
+	console.log(
+		"PASS: concurrent frame targets are tab-local, API 6 plugins retain page coordinates after frame detachment",
+	);
 }

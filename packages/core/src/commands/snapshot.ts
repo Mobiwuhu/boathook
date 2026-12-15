@@ -1,33 +1,15 @@
 import {
 	type AccessibilityNode,
 	captureSnapshot,
-	isInteractive,
-	isStructural,
 	type RefEntry,
 	type SnapshotMode,
+	shouldIncludeNode,
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
 const MAX_OUTPUT_LENGTH = 10_000;
-
-function shouldIncludeNode(
-	node: AccessibilityNode,
-	mode: SnapshotMode,
-): boolean {
-	if (mode === "full") return true;
-
-	if (isInteractive(node.role)) {
-		return node.name !== "";
-	}
-
-	if (mode === "inclusive") {
-		return isStructural(node.role) && node.name !== "";
-	}
-
-	return false;
-}
 
 type JsonNode = {
 	role: string;
@@ -85,34 +67,18 @@ function formatTree(
 		}
 
 		const indent = "  ".repeat(depth);
-		const interactive = isInteractive(node.role);
-
-		let line: string;
-
-		if (interactive && node.name) {
-			const matchingRef = nodeRefs.get(node);
-			if (matchingRef) {
-				const entry = refMap.get(matchingRef);
-				const dupSuffix =
-					entry && entry.totalMatches > 1
-						? ` (${entry.nthMatch + 1} of ${entry.totalMatches})`
-						: "";
-				line = `${indent}${matchingRef} [${node.role}] "${node.name}"${dupSuffix}`;
-			} else {
-				line = `${indent}[${node.role}] "${node.name}"`;
-			}
-		} else {
-			let roleDisplay = node.role;
-			if (node.role === "heading" && node.level) {
-				roleDisplay = `heading, level=${node.level}`;
-			}
-			if (node.name) {
-				line = `${indent}[${roleDisplay}] "${node.name}"`;
-			} else {
-				line = `${indent}[${roleDisplay}]`;
-			}
-		}
-
+		const ref = nodeRefs.get(node);
+		const entry = ref ? refMap.get(ref) : undefined;
+		const role =
+			node.role === "heading" && node.level
+				? `heading, level=${node.level}`
+				: node.role;
+		const duplicate =
+			entry && entry.totalMatches > 1
+				? ` (${entry.nthMatch + 1} of ${entry.totalMatches})`
+				: "";
+		const name = node.name ? ` "${node.name}"` : "";
+		const line = `${indent}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}`;
 		lines.push(line);
 
 		if (node.children) {

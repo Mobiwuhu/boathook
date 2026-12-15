@@ -33,7 +33,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
-import { checkTargets } from "./targets.ts";
+import { checkPluginFrames, checkTargets } from "./targets.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const sdkImport = JSON.stringify(
@@ -2098,7 +2098,11 @@ async function checkTabExecution() {
 							run: ({ page }) => page.title(),
 						}),
 						command.page({
-							name: "remember", summary: "Remember this page",
+							name:"probe",summary:"Click in the original page coordinate system",
+       async run({page}){await page.mouse.click(20,20);return page.evaluate(()=>document.getElementById("probe").dataset.clicked);},
+      }),
+      command.page({
+       name: "remember", summary: "Remember this page",
 							run: ({ page }) => { savedPage = page; },
 						}),
 						command.page({
@@ -2147,6 +2151,7 @@ async function checkTabExecution() {
 		const left = [...scope, "--tab", "codem"];
 		const right = [...scope, "--tab", "wbs"];
 		await run(...scope, "--tab", firstTab.tabId, "tab", "switch");
+		await checkPluginFrames(run, left, right, plugin);
 		const first = hold(left, "first finished");
 		await first.started;
 		const { data: snapshot } = JSON.parse(

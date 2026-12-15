@@ -74,6 +74,21 @@ boathook --session qa frame main
 
 DOM actions, element waits and flow conditions use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run`, `page-eval` and plugins use the whole tab.
 
+### Target one element
+
+Use a CSS selector, a reference from the latest snapshot, or an accessible name. These examples assume a page with a Save button, an email field and a country selector.
+
+```bash
+boathook --session qa find role button click --name Save --exact
+boathook --session qa fill '#email' ""
+boathook --json --session qa fill --name Email --exact 'user@example.org'
+boathook --session qa select '#country' --by value US
+```
+
+`--exact` distinguishes “Save” from “Save draft”. An ambiguous write fails. Choose a unique selector or give `--index N` (zero-based) for repeated matches. A reference tracks the original node through reordering and same-document history changes. Take another snapshot after a reload or node replacement.
+
+Pass `""` to clear a field. Use `--` before literal text that starts with a dash. A fill receipt reports lengths without echoing the input. Check `data.warning` for `value_truncated`, `value_changed` or `value_unverified` in JSON output. Selection matches a value or an exact label. When a label denotes multiple values, use `--by value`. Use `--by label` to restrict matching to labels.
+
 ### Resume a session
 
 Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.

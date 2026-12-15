@@ -1,4 +1,8 @@
-import { z } from "incur";
+import { parseCommandInput } from "@boathook/plugin-sdk";
+import { type Parser, z } from "incur";
+import type { Locator, Page } from "playwright";
+import type { DocumentRoot } from "../../browser/tabs.ts";
+import type { Response } from "../../ipc/result.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { handleBack } from "../back.ts";
@@ -12,7 +16,11 @@ import { handleGesture } from "../gesture.ts";
 import { handleGoto } from "../goto.ts";
 import { handleHover } from "../hover.ts";
 import { handleHtml } from "../html.ts";
-import { locatorAction } from "../locator-actions.ts";
+import {
+	type Action,
+	locatorAction,
+	type TargetOptions,
+} from "../locator-actions.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
@@ -31,17 +39,96 @@ import {
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	invalidArguments,
 	optionFlags,
+	type PageCommand,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
 
-const locatorFlags = {
-	"--name": z.string().optional(),
-	"--selector": z.string().optional(),
-	"--index": z.string().optional(),
-};
+const locatorOptions = z.object({
+	name: z.string().min(1).optional(),
+	selector: z.string().min(1).optional(),
+	exact: z.boolean().optional(),
+	index: z.string().optional(),
+});
+function locatorCommand<O extends z.ZodObject>(
+	action: Action,
+	spec: {
+		description: string;
+		usage: string;
+		args: z.ZodObject;
+		options: O;
+		run: (input: {
+			page: DocumentRoot;
+			locator: Locator;
+			target: string;
+			values: string[];
+			options: Parser.parse.ReturnType<undefined, O>["options"];
+			json: boolean;
+		}) => Promise<Response>;
+	},
+): PageCommand {
+	return {
+		scope: "page",
+		syntax: "locator",
+		description: spec.description,
+		usage: spec.usage,
+		args: spec.args,
+		options: optionFlags(spec.options),
+		prepare(_name, argv) {
+			const end = argv.indexOf("--");
+			if (end < 0) return invalidArguments("Missing target operands.");
+			try {
+				const { options } = parseCommandInput<undefined, O>(
+					argv.slice(0, end),
+					undefined,
+					spec.options,
+				);
+				const { name, selector, exact, index, near } = options as TargetOptions;
+				const values = argv.slice(end + 1);
+				const address = name ?? selector ?? values.shift();
+				if (!address?.trim())
+					return invalidArguments("Provide a non-empty target.");
+				if (exact && !name) return invalidArguments("--exact requires --name.");
+				if (
+					index !== undefined &&
+					(!/^[0-9]+$/.test(index) || !Number.isSafeInteger(Number(index)))
+				)
+					return invalidArguments("--index requires a zero-based integer.");
+				if (near !== undefined && !near.trim())
+					return invalidArguments("Provide non-empty --near text.");
+				if (
+					!name &&
+					address.startsWith("@") &&
+					(near !== undefined || index !== undefined)
+				)
+					return invalidArguments("Cannot disambiguate an element reference.");
+				return {
+					ok: true,
+					run: ({ target, request }) => {
+						const page = target();
+						return locatorAction(page, action, address, options, (locator) =>
+							spec.run({
+								page,
+								locator,
+								target: address,
+								values,
+								options,
+								json: !!request.json,
+							}),
+						);
+					},
+				};
+			} catch (err) {
+				return invalidArguments(
+					err instanceof Error ? err.message : String(err),
+				);
+			}
+		},
+	};
+}
 
 export const pageCommands = {
 	goto: parsedPageCommand({
@@ -117,23 +204,55 @@ export const pageCommands = {
 		run: ({ page, sessionContext, request, signal }) =>
 			handleRun(page, sessionContext, request.args, signal),
 	}),
-	click: argvPageCommand({
-		syntax: "locator",
-		description: "Click an element by ref, accessible name, or selector",
+	click: locatorCommand("click", {
+		description:
+			"Click one element by reference, CSS selector or accessible name",
 		usage:
-			"boathook --session NAME click <@ref | --name NAME | --selector SELECTOR> [--index N | --near TEXT] [--auto-snapshot]",
+			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--auto-snapshot]",
 		args: positionals("ref?"),
-		options: z.object({
-			...locatorFlags,
-			"--near": z.string().optional(),
-			"--auto-snapshot": z.boolean().optional(),
+		options: locatorOptions.extend({
+			near: z.string().optional(),
+			autoSnapshot: z.boolean().optional(),
 		}),
-		run: ({ target, request }) =>
-			locatorAction(target(), "click", request.args) ??
-			handleClick(target(), request.args, {
-				autoSnapshot: request.args.includes("--auto-snapshot"),
-			}),
+		run: ({ page, locator, target, options }) =>
+			handleClick(page, locator, target, options),
 	}),
+	find: sessionCommandGroup(
+		{
+			description: "Locate an element and act on it",
+			usage:
+				"boathook --session NAME find role ROLE [click] [--name NAME] [--exact]",
+		},
+		{
+			role: parsedPageCommand({
+				description:
+					"Click the unique element matching an accessible role and optional name",
+				usage:
+					"boathook --session NAME find role ROLE [click] [--name NAME] [--exact]",
+				args: z.object({
+					role: z.string().min(1),
+					action: z.literal("click").optional(),
+				}),
+				options: z.object({
+					name: z.string().min(1).optional(),
+					exact: z.boolean().optional(),
+				}),
+				run: ({ target, input: { args, options } }) => {
+					if (options.exact && !options.name)
+						return { ok: false, error: "--exact requires --name." };
+					const page = target();
+					const role = args.role.toLowerCase() as Parameters<
+						Page["getByRole"]
+					>[0];
+					return handleClick(
+						page,
+						page.getByRole(role, options),
+						options.name ?? role,
+					);
+				},
+			}),
+		},
+	),
 	hover: argvPageCommand({
 		description: "Hover over an element by ref",
 		usage: `boathook --session NAME hover <@ref> [--duration <ms>]
@@ -145,28 +264,26 @@ Flags:
 
 		run: ({ target, request }) => handleHover(target(), request.args),
 	}),
-	fill: argvPageCommand({
-		description: "Fill an input by ref, accessible name, or selector",
-		usage:
-			"boathook --session NAME fill <@ref | --name NAME | --selector SELECTOR> [--index N] <value>",
-		args: positionals("ref", "value+"),
-		options: z.object(locatorFlags),
-		syntax: "locator",
-		run: ({ target, request }) =>
-			locatorAction(target(), "fill", request.args) ??
-			handleFill(target(), request.args),
-	}),
-	select: argvPageCommand({
+	fill: locatorCommand("fill", {
 		description:
-			"Select a dropdown option by ref, accessible name, or selector",
+			"Replace one field's contents. An empty string clears the field.",
 		usage:
-			"boathook --session NAME select <@ref | --name NAME | --selector SELECTOR> [--index N] <option>",
-		args: positionals("ref", "option+"),
-		options: z.object(locatorFlags),
-		syntax: "locator",
-		run: ({ target, request }) =>
-			locatorAction(target(), "select", request.args) ??
-			handleSelect(target(), request.args),
+			"boathook --session NAME fill <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--] <value>",
+		args: positionals("ref?", "value"),
+		options: locatorOptions,
+		run: ({ locator, values, json }) =>
+			handleFill(locator, values[0] as string, json),
+	}),
+	select: locatorCommand("select", {
+		description: "Choose unique options by value or exact label",
+		usage:
+			"boathook --session NAME select <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--by value|label] [--] <option...>",
+		args: positionals("ref?", "option+"),
+		options: locatorOptions.extend({
+			by: z.enum(["value", "label"]).optional(),
+		}),
+		run: ({ locator, values, options }) =>
+			handleSelect(locator, values, options.by),
 	}),
 	scroll: argvPageCommand({
 		description: "Scroll the page or an element into view",

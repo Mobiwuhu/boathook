@@ -68,7 +68,7 @@ async function run(argv: string[]): Promise<void> {
 				"A tab selector requires a browser command.",
 				2,
 			);
-		if (!help && cmd !== "run" && cmd !== "plugin" && separator !== -1)
+		if (!help && !daemonCommand && cmd !== "plugin" && separator !== -1)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
 				"Unexpected -- separator.",

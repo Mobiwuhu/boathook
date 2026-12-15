@@ -332,6 +332,11 @@ export class ManagedTabs {
 	}
 
 	private remove(tab: TabState): void {
+		// The browser has released the document contexts. Drop local references
+		// without issuing further driver calls from the close event.
+		tab.selectedFrame = undefined;
+		tab.identity.snapshotId = undefined;
+		tab.identity.refs = createRefState();
 		const index = this.indexOf(tab);
 		this.tabs.splice(index, 1);
 		if (tab.identity.id === this.activeTabId)

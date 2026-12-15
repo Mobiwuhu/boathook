@@ -1,57 +1,63 @@
-import { refLocator, resolveRef } from "../browser/refs.ts";
-import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
-
-const FILLABLE_ROLES = new Set([
-	"textbox",
-	"searchbox",
-	"spinbutton",
-	"combobox",
-]);
+import type { Locator } from "playwright";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 export async function handleFill(
-	page: DocumentRoot,
-	args: string[],
+	locator: Locator,
+	value: string,
+	json = false,
 ): Promise<Response> {
-	const ref = args[0];
-	if (!ref || !ref.startsWith("@")) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME fill <@ref> <value>",
-		};
-	}
-
-	const value = args.slice(1).join(" ");
-	if (!value) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME fill <@ref> <value>",
-		};
-	}
-
-	const resolved = resolveRef(ref);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	if (!FILLABLE_ROLES.has(resolved.role)) {
-		return {
-			ok: false,
-			error: `${ref} is a [${resolved.role}], not a fillable element.`,
-		};
-	}
-
+	// Pin the field through the readback. A re-render may replace the selector.
+	const field = await locator.elementHandle({ timeout: 10000 });
+	if (!field) return { ok: false, error: "Field not found." };
 	try {
-		const locator = refLocator(page, resolved);
-
-		await locator.fill(value, { timeout: 10_000 });
-
+		try {
+			await field.fill(value, { timeout: 10000 });
+		} catch {
+			// Driver errors include the entire fill argument, even for passwords.
+			return {
+				ok: false,
+				error:
+					"Fill failed. Check that the field is visible, enabled and editable.",
+			};
+		}
+		const result = await field
+			.evaluate((node, expected) => {
+				const el = node instanceof HTMLLabelElement ? node.control : node;
+				if (!el?.isConnected) return null;
+				const input =
+					el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+				const actual = input ? el.value : (el.textContent ?? "");
+				const limit = input ? el.maxLength : -1;
+				const truncated =
+					limit >= 0 &&
+					expected.length > limit &&
+					actual.length <= limit &&
+					expected.startsWith(actual) &&
+					(actual.length === limit ||
+						(actual.length === limit - 1 &&
+							(expected.codePointAt(actual.length) ?? 0) > 0xffff));
+				const warning =
+					actual === expected
+						? undefined
+						: truncated
+							? "value_truncated"
+							: "value_changed";
+				return { actualLength: actual.length, warning };
+			}, value)
+			.catch(() => null);
+		const warning = result ? result.warning : "value_unverified";
+		const lengths = {
+			requestedLength: value.length,
+			actualLength: result?.actualLength ?? null,
+		};
+		if (json) return jsonResponse({ ...lengths, ...(warning && { warning }) });
 		return {
 			ok: true,
-			data: `Filled ${ref} [${resolved.role}] "${resolved.name}" with "${value}"`,
+			data: warning
+				? `Filled (${warning}, requested ${value.length}, actual ${lengths.actualLength ?? "unknown"})`
+				: "Filled",
 		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+	} finally {
+		await field.dispose().catch(() => {});
 	}
 }

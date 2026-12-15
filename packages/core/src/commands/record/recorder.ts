@@ -137,8 +137,10 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 				event.target,
 			),
 		};
-		if (event.type !== "click")
-			input[event.type === "select" ? "option" : "value"] = event.value ?? "";
+		if (event.type === "select") {
+			input.option = event.value ?? "";
+			input.by = "value";
+		} else if (event.type === "fill") input.value = event.value ?? "";
 		steps.push({ command: event.type, input });
 	}
 

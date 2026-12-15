@@ -76,6 +76,12 @@ export function commandCall(
 	for (let i = 0; i < argv.length; i++) {
 		const word = argv[i] as string;
 		if (word === "--") {
+			if (
+				!plugin &&
+				command.syntax !== "script" &&
+				command.syntax !== "locator"
+			)
+				return invalid("Unexpected -- separator.");
 			if (command.syntax === "script") input.args = argv.slice(i + 1);
 			else args.push(...argv.slice(i + 1));
 			break;
@@ -215,31 +221,26 @@ export function commandOperands(
 			`Unknown input for ${command}: ${[...remaining].join(", ")}`,
 		);
 	const [cmd, ...prefix] = command.split(" ");
-	const locator = input.name !== undefined || input.selector !== undefined;
 	if (contract.syntax === "locator") {
 		if (
 			[input.name, input.selector, input.ref].filter(
 				(value) => value !== undefined,
 			).length !== 1
 		)
-			return invalid("Provide exactly one ref, --name or --selector.");
-		if (
-			(input.near !== undefined && input.index !== undefined) ||
-			(!locator && input.index !== undefined)
-		)
-			return invalid("Invalid locator options.");
-		if (
-			!args.length &&
-			Object.keys(contract.schema.args?.properties ?? {}).length > 1
-		)
-			return invalid("Missing value.");
+			return invalid("Provide exactly one target, --name or --selector.");
+		if (input.near !== undefined && input.index !== undefined)
+			return invalid("Choose --near or --index.");
+		for (const field of contract.schema.args?.required ?? []) {
+			const value = input[field];
+			if (value === undefined || (Array.isArray(value) && value.length === 0))
+				return invalid(`Missing ${field}.`);
+		}
+		// Preserve every positional literally, including empty strings and flag-like text.
+		return { cmd: cmd as string, args: [...prefix, ...options, "--", ...args] };
 	}
 	if (contract.syntax === "expression" && !args.length)
 		return invalid("Missing expression.");
-	const operands =
-		locator && contract.syntax === "locator"
-			? [...options, ...(args.length ? ["--", ...args] : [])]
-			: [...args, ...options];
+	const operands = [...args, ...options];
 	return plugin
 		? { cmd: prefix.join(":"), args: operands }
 		: { cmd: cmd as string, args: [...prefix, ...operands] };

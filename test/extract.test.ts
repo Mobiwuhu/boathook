@@ -96,15 +96,17 @@ describe("handleExtract", () => {
 
 	test("extract table returns table data", async () => {
 		const page = {
-			evaluate: mock(() =>
-				Promise.resolve({
-					headers: ["Name", "Value"],
-					rows: [
-						["key1", "val1"],
-						["key2", "val2"],
-					],
-				}),
-			),
+			locator: () => ({
+				evaluateAll: mock(() =>
+					Promise.resolve({
+						headers: ["Name", "Value"],
+						rows: [
+							["key1", "val1"],
+							["key2", "val2"],
+						],
+					}),
+				),
+			}),
 		} as never;
 
 		const result = await handleExtract(page, ["table", "table.data"]);
@@ -118,12 +120,14 @@ describe("handleExtract", () => {
 
 	test("extract table returns JSON when requested", async () => {
 		const page = {
-			evaluate: mock(() =>
-				Promise.resolve({
-					headers: ["Name", "Value"],
-					rows: [["key1", "val1"]],
-				}),
-			),
+			locator: () => ({
+				evaluateAll: mock(() =>
+					Promise.resolve({
+						headers: ["Name", "Value"],
+						rows: [["key1", "val1"]],
+					}),
+				),
+			}),
 		} as never;
 
 		const result = await handleExtract(page, ["table"], { json: true });
@@ -137,7 +141,7 @@ describe("handleExtract", () => {
 
 	test("extract table returns error when no table found", async () => {
 		const page = {
-			evaluate: mock(() => Promise.resolve(null)),
+			locator: () => ({ evaluateAll: mock(() => Promise.resolve(null)) }),
 		} as never;
 
 		const result = await handleExtract(page, ["table", ".nonexistent"]);

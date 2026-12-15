@@ -58,7 +58,7 @@ test("terminal spelling and named input agree without smuggling options into pos
 		[
 			["fill", "--name", "Email", "--", "--example"],
 			"fill",
-			{ name: "Email", value: ["--example"] },
+			{ name: "Email", value: "--example" },
 		],
 		[
 			["run", "demo.ts", "--", "--json", "two words"],
@@ -80,4 +80,59 @@ test("terminal spelling and named input agree without smuggling options into pos
 		commandCall(["tab", "new", "--name", "one", "--name", "two"]),
 	).toThrow();
 	expect(() => commandCall(["tab", "missing"])).toThrow();
+});
+
+test("action operands keep option order separate from literal values and refs", () => {
+	for (const [words, expected] of [
+		[
+			["fill", "@e3", ""],
+			["--", "@e3", ""],
+		],
+		[
+			["fill", "#a", "--", "--name"],
+			["--", "#a", "--name"],
+		],
+		[
+			["select", "#a", "one", "two", "--by", "label"],
+			["--by", "label", "--", "#a", "one", "two"],
+		],
+		[
+			["select", "--selector", "#a", "--by", "value", "--", "--by"],
+			["--selector", "#a", "--by", "value", "--", "--by"],
+		],
+	] as [string[], string[]][])
+		expect(commandOperands(commandCall(words)).args).toEqual(expected);
+	expect(
+		commandCall([
+			"find",
+			"role",
+			"button",
+			"click",
+			"--name",
+			"click",
+			"--exact",
+		]),
+	).toEqual({
+		command: "find role",
+		input: { role: "button", action: "click", name: "click", exact: true },
+	});
+});
+test("invalid action inputs fail before a browser command runs", () => {
+	for (const words of [
+		["fill", "@e1"],
+		["fill", "--name", "Email"],
+		["fill", "#x", "a", "b"],
+		["select", "#s"],
+		["select", "#s", "a", "--by", "label", "--by", "value"],
+		["click", "#x", "--near", "Text", "--index", "0"],
+		["click", "--name", "Name", "--selector", "#x"],
+		["goto", "--", "home"],
+	])
+		expect(() => commandOperands(commandCall(words))).toThrow();
+	for (const input of [
+		{ ref: "@e2", selector: "#x", value: "v" },
+		{ ref: "@e1", value: ["a", "b"] },
+		{ selector: "#x" },
+	])
+		expect(() => commandOperands({ command: "fill", input })).toThrow();
 });
