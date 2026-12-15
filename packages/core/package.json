@@ -10,6 +10,7 @@
 		"@axe-core/playwright": "catalog:",
 		"@boathook/plugin-sdk": "workspace:*",
 		"incur": "catalog:",
+		"ms": "catalog:",
 		"npm-package-arg": "catalog:",
 		"playwright": "catalog:",
 		"playwright-core": "catalog:",
@@ -17,6 +18,7 @@
 		"write-file-atomic": "catalog:"
 	},
 	"devDependencies": {
+		"@types/ms": "catalog:",
 		"@types/npm-package-arg": "catalog:",
 		"@types/proper-lockfile": "catalog:",
 		"@types/write-file-atomic": "catalog:"

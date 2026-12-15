@@ -1,26 +1,45 @@
+import { indexCommands } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { artifactsCommands } from "./definitions/artifacts.ts";
-import { type BuiltinCommand, commandUsage } from "./definitions/definition.ts";
+import {
+	type BuiltinCommand,
+	commandUsage,
+	type sessionCommandGroup,
+} from "./definitions/definition.ts";
 import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
 import { sessionCommands } from "./definitions/session.ts";
 import { workflowsCommands } from "./definitions/workflows.ts";
 
-const commands = {
-	...pageCommands,
-	...sessionCommands,
-	...workflowsCommands,
-	...diagnosticsCommands,
-	...artifactsCommands,
-};
-
-export type Command = keyof typeof commands;
+const resources = [
+	pageCommands,
+	sessionCommands,
+	workflowsCommands,
+	diagnosticsCommands,
+	artifactsCommands,
+];
+type CatalogEntry = BuiltinCommand | ReturnType<typeof sessionCommandGroup>;
+const roots = indexCommands(
+	resources.flatMap((resource) =>
+		Object.entries<CatalogEntry>(resource).map(([name, definition]) => ({
+			name,
+			definition,
+		})),
+	),
+);
+const commands = Array.from(
+	roots.values(),
+	({ name, definition }) => [name, definition] as const,
+);
+// Flow steps can inspect their enclosing session. The CLI owns the named
+// session status command and also supports stopped sessions.
+const publishedCommands = commands.filter(([name]) => name !== "status");
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
-	Object.keys(commands),
+	publishedCommands.map(([name]) => name),
 );
 
 export function builtinCommand(name: string) {
-	return Object.hasOwn(commands, name) ? commands[name as Command] : undefined;
+	return roots.get(name)?.definition;
 }
 
 export function selectBuiltinCommand(name: string, args: string[]) {
@@ -55,11 +74,9 @@ function commandSchema(command: { args?: z.ZodObject; options?: z.ZodObject }) {
 	};
 }
 
-const inputSchemas = new Map<
-	BuiltinCommand,
-	ReturnType<typeof commandSchema>
->();
-export function inputSchema(definition: BuiltinCommand) {
+type Input = Pick<BuiltinCommand, "args" | "options">;
+const inputSchemas = new Map<Input, ReturnType<typeof commandSchema>>();
+export function inputSchema(definition: Input) {
 	const cached = inputSchemas.get(definition);
 	if (cached) return cached;
 	const schema = commandSchema(definition);
@@ -67,15 +84,57 @@ export function inputSchema(definition: BuiltinCommand) {
 	return schema;
 }
 
-export const commandDescriptions = Object.entries(commands).map(
-	([name, command]) => ({
-		name,
-		description: command.description,
-		scope: command.scope === "query" ? "session" : command.scope,
-		usage: commandUsage(name, command),
-		flags: Object.keys(command.options?.shape ?? {}),
-		subcommands: command.subcommands,
-		schema:
-			"actions" in command ? commandSchema(command) : inputSchema(command),
-	}),
-);
+function describeActions(name: string, command: CatalogEntry) {
+	const inputs: Record<string, Input | BuiltinCommand> | undefined =
+		"actions" in command ? command.actions : command.actionInputs;
+	if (!inputs) return;
+	const lines = command.usage
+		?.split("\n")
+		.filter((line) => line.startsWith("boathook "));
+	return Object.fromEntries(
+		Object.entries(inputs).map(([action, definition]) => {
+			const path = [name, action].join(" ");
+			const scope =
+				"scope" in definition
+					? definition.scope
+					: "inspect" in definition || "inspectPage" in definition
+						? ("inspect" as const)
+						: command.scope;
+			const description =
+				"description" in definition
+					? definition.description
+					: command.description;
+			const synopsis = lines?.find(
+				(line) => line.includes(` ${path} `) || line.endsWith(` ${path}`),
+			);
+			const usage =
+				("usage" in definition ? definition.usage : undefined) ??
+				synopsis ??
+				commandUsage(path, { ...definition, description });
+			return [
+				action,
+				{
+					name: path,
+					syntax: "syntax" in definition ? definition.syntax : undefined,
+					description,
+					usage,
+					scope: scope === "query" ? "session" : scope,
+					flags: Object.keys(definition.options?.shape ?? {}),
+					schema: inputSchema(definition),
+				} as const,
+			];
+		}),
+	);
+}
+
+export const commandDescriptions = publishedCommands.map(([name, command]) => ({
+	name,
+	description: command.description,
+	syntax: command.syntax,
+	scope: command.scope === "query" ? "session" : command.scope,
+	usage: commandUsage(name, command),
+	flags: Object.keys(command.options?.shape ?? {}),
+	subcommands: command.subcommands,
+	actions: describeActions(name, command),
+	schema: inputSchema(command),
+}));

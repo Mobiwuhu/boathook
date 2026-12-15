@@ -38,7 +38,7 @@ type PluginInvocation = {
 };
 type SessionPluginCommand =
 	| {
-			scope: "session";
+			scope: "session" | "inspect";
 			run: (invocation: PluginInvocation) => Promise<Response>;
 	  }
 	| {
@@ -154,7 +154,7 @@ export async function createSessionPlugins(
 	let preparedContext: BrowserContext | undefined;
 	const logger = createLogger();
 	const plugins = new Map<string, LoadedPlugin>();
-	const commands = new Map<string, SessionPluginCommand>();
+	const commands = new Map<string, (argv: string[]) => SessionPluginCommand>();
 	const pageFacades = new WeakMap<Page, PluginPage>();
 	const pages = new Map<
 		Page,
@@ -371,44 +371,64 @@ export async function createSessionPlugins(
 	function registerCommand(loaded: LoadedPlugin, command: PluginCommand) {
 		const { plugin } = loaded;
 		const name = [plugin.name, ...commandWords(command)].join(":");
-		if (command.scope === "page") {
-			commands.set(name, {
-				scope: "page",
-				run: (invocation) =>
-					runPluginCommand(plugin.name, async () =>
-						pluginResponse(
-							await command.handler(invocation.request.args, {
-								page: pageFacade(invocation.page),
-								execution: commandExecution(invocation),
-							}),
+		commands.set(name, (argv) => {
+			if (command.scope === "page") {
+				const run = command.prepare(argv);
+				return {
+					scope: "page",
+					run: (invocation) =>
+						runPluginCommand(plugin.name, async () =>
+							pluginResponse(
+								await run({
+									page: pageFacade(invocation.page),
+									execution: commandExecution(invocation),
+								}),
+							),
 						),
-					),
-			});
-			return;
-		}
-		commands.set(name, {
-			scope: "session",
-			run: (invocation) =>
-				runPluginCommand(plugin.name, async () => {
-					const edits = new Map<symbol, ConfigEdit>();
-					const execution = commandExecution(invocation);
-					const result = await command.handler(invocation.request.args, {
-						execution,
-						config: Object.freeze<PluginConfig>({
-							current: structuredClone(loaded.options),
-							change(edit) {
-								const change = Symbol();
-								edits.set(change, edit);
-								return change;
-							},
-						}),
-					});
-					const edit =
-						typeof result === "symbol" ? edits.get(result) : undefined;
-					return edit
-						? saveOptions(loaded, edit, execution)
-						: pluginResponse(result);
-				}),
+				};
+			}
+			if (command.scope === "inspect") {
+				const run = command.prepare(argv);
+				return {
+					scope: "inspect",
+					run: (invocation) =>
+						runPluginCommand(plugin.name, async () =>
+							pluginResponse(
+								await run({
+									execution: commandExecution(invocation),
+									config: Object.freeze({
+										current: structuredClone(loaded.options),
+									}),
+								}),
+							),
+						),
+				};
+			}
+			const run = command.prepare(argv);
+			return {
+				scope: "session",
+				run: (invocation) =>
+					runPluginCommand(plugin.name, async () => {
+						const edits = new Map<symbol, ConfigEdit>();
+						const execution = commandExecution(invocation);
+						const result = await run({
+							execution,
+							config: Object.freeze<PluginConfig>({
+								current: structuredClone(loaded.options),
+								change(edit) {
+									const change = Symbol();
+									edits.set(change, edit);
+									return change;
+								},
+							}),
+						});
+						const edit =
+							typeof result === "symbol" ? edits.get(result) : undefined;
+						return edit
+							? saveOptions(loaded, edit, execution)
+							: pluginResponse(result);
+					}),
+			};
 		});
 	}
 
@@ -438,7 +458,7 @@ export async function createSessionPlugins(
 		}
 	}
 	return {
-		command: (name: string) => commands.get(name),
+		prepare: (name: string, argv: string[]) => commands.get(name)?.(argv),
 		configuration: () => structuredClone(applied),
 		inspectConfiguration(id?: string): Response {
 			try {

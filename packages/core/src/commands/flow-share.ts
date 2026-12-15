@@ -4,7 +4,6 @@ import type { FlowConfig } from "../config/schema.ts";
 import {
 	isValidFlowName,
 	loadFlowFile,
-	loadFlowsFromDirectories,
 	parseFlow,
 	resolveFlow,
 } from "../flows/loader.ts";
@@ -75,19 +74,8 @@ export async function handleFlowShare(
 ): Promise<Response> {
 	const [action, target, ...extra] = args;
 	try {
-		if (action === "list" && target === undefined) {
-			const { flows, errors } = loadFlowsFromDirectories([
-				{ path: sharedFlowsDirectory(), type: "global" },
-			]);
-			return {
-				ok: true,
-				data:
-					[...Object.keys(flows), ...errors].join("\n") ||
-					"No shared flows installed.",
-			};
-		}
 		if (!target || extra.length)
-			return { ok: false, error: "Run 'boathook help flow-share' for usage." };
+			return { ok: false, error: "Run 'boathook help flow' for usage." };
 		if (action === "install") return await fromGitHub(target, signal);
 		if (action === "import") {
 			const source = resolve(cwd, target);
@@ -105,7 +93,7 @@ export async function handleFlowShare(
 				? await saveFlow(join(cwd, `${name}.json`), flow)
 				: await installFlow(name, flow);
 		}
-		return { ok: false, error: "Run 'boathook help flow-share' for usage." };
+		return { ok: false, error: "Run 'boathook help flow' for usage." };
 	} catch (error) {
 		return {
 			ok: false,

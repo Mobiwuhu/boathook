@@ -54,7 +54,7 @@ function parseFlags(args: string[]): DownloadFlags {
 	for (let i = 1; i < args.length; i++) {
 		const arg = args[i];
 		const next = args[i + 1];
-		if (arg === "--save-to" && next) {
+		if (arg === "--out" && next) {
 			flags.saveTo = next;
 			i++;
 		} else if (arg === "--expect-type" && next) {
@@ -89,7 +89,7 @@ export async function handleDownload(
 		return {
 			ok: false,
 			error:
-				"Usage: boathook --session NAME download wait [--save-to <path>] [--expect-type <mime>] [--expect-min-size <bytes>] [--expect-max-size <bytes>]",
+				"Usage: boathook --session NAME download wait [--out <path>] [--expect-type <mime>] [--expect-min-size <bytes>] [--expect-max-size <bytes>]",
 		};
 	}
 

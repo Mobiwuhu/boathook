@@ -57,7 +57,7 @@ export async function handleVrt(
 		case "update":
 			return vrtUpdate(subArgs);
 		case "list":
-			return vrtList();
+			return vrtList(options?.json ?? false);
 		default:
 			return {
 				ok: false,
@@ -410,10 +410,11 @@ function vrtUpdate(args: string[]): Response {
 	};
 }
 
-function vrtList(): Response {
+export function vrtList(json: boolean): Response {
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
 
 	if (!existsSync(baselinesDir)) {
+		if (json) return jsonResponse([]);
 		return {
 			ok: true,
 			data: "No baselines directory found. Run 'boathook --session NAME vrt init' first.",
@@ -422,6 +423,10 @@ function vrtList(): Response {
 
 	const files = readdirSync(baselinesDir).filter((f) => f.endsWith(".png"));
 
+	if (json)
+		return jsonResponse(
+			files.map((name) => ({ name, path: join(baselinesDir, name) })),
+		);
 	if (files.length === 0) {
 		return { ok: true, data: "No baseline screenshots found." };
 	}

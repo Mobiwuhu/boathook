@@ -10,7 +10,7 @@ export const globalOptions = z.object({
 	tab: z.string().min(1).optional().describe("目标标签页名称或 ID"),
 	snapshotId: z.string().min(1).optional().describe("元素编号所属的快照 ID"),
 	session: z.string().min(1).optional().describe("目标会话名称"),
-	template: profileNameSchema.optional().describe("要操作的模板登录草稿"),
+	draft: profileNameSchema.optional().describe("要操作的模板登录草稿"),
 	timeout: z
 		.number()
 		.int()
@@ -19,7 +19,6 @@ export const globalOptions = z.object({
 		.optional()
 		.describe("命令超时毫秒数"),
 	json: z.boolean().optional().describe("输出 JSON 回执"),
-	format: z.enum(["json", "text"]).optional().describe("输出格式"),
 });
 
 export function longFlag(name: string): string {
@@ -35,14 +34,8 @@ export const globalOptionSpecs = Object.entries(globalOptions.shape).map(
 );
 export const globalFlags = globalOptionSpecs.map(({ flag }) => flag);
 
-export function selectSession(positional?: string, explicit?: string): string {
-	if (positional && explicit && positional !== explicit) {
-		throw new CommandError(
-			"INVALID_SESSION",
-			"位置参数和 --session 必须指向同一个会话。",
-		);
-	}
-	const name = positional ?? explicit ?? process.env.BOATHOOK_SESSION;
+export function selectSession(explicit?: string): string {
+	const name = explicit ?? process.env.BOATHOOK_SESSION;
 	if (!name)
 		throw new CommandError(
 			"SESSION_REQUIRED",

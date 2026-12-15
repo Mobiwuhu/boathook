@@ -14,6 +14,7 @@ import type { Response } from "../packages/core/src/ipc/protocol.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
+	socketCall,
 	socketTestDirectory,
 } from "./support/socket-command.ts";
 
@@ -76,7 +77,7 @@ function sendCommand(
 ): Promise<Response> {
 	return new Promise((resolve, reject) => {
 		const client = connect(socketPath, () => {
-			client.write(`${JSON.stringify({ cmd, args })}\n`);
+			client.write(`${JSON.stringify(socketCall({ cmd, args }))}\n`);
 		});
 
 		let buffer = "";
@@ -147,7 +148,7 @@ test("flow deadline keeps the queue occupied until the timed-out step settles", 
 	const flow = join(paths.dir, "deadline.json");
 	await Bun.write(
 		flow,
-		JSON.stringify({ steps: [{ cmd: "title" }, { cmd: "title" }] }),
+		JSON.stringify({ steps: [{ command: "title" }, { command: "title" }] }),
 	);
 	const released = Promise.withResolvers<void>();
 	const title = mock(async () => {
@@ -159,7 +160,7 @@ test("flow deadline keeps the queue occupied until the timed-out step settles", 
 	try {
 		const timedOut = await sendSocketRequest(paths.socketPath, {
 			cmd: "flow",
-			args: [flow, "--continue-on-error"],
+			args: ["run", flow, "--continue-on-error"],
 			timeout: 60,
 		});
 		expect(timedOut).toMatchObject({
@@ -190,9 +191,9 @@ test("Flow owns selection until it finishes and queued commands bind afterwards"
 		flow,
 		JSON.stringify({
 			steps: [
-				{ cmd: "tab", args: ["switch", "2"] },
-				{ cmd: "eval", args: ["wait"] },
-				{ cmd: "tab", args: ["switch", "1"] },
+				{ command: "tab switch", tab: "second" },
+				{ command: "eval", input: { expression: "wait" } },
+				{ command: "tab switch", tab: "first" },
 			],
 		}),
 	);
@@ -215,12 +216,24 @@ test("Flow owns selection until it finishes and queued commands bind afterwards"
 	);
 	const send = (request: Record<string, unknown>) =>
 		sendSocketRequest<Response>(paths.socketPath, request);
-	const running = send({ cmd: "flow", args: [flow] });
+	const listed = await sendSocketRequest<{ data: { tabId: string }[] }>(
+		paths.socketPath,
+		{ cmd: "tab", args: ["list"], json: true },
+	);
+	for (const [i, name] of ["first", "second"].entries())
+		expect(
+			await send({
+				cmd: "tab",
+				args: ["rename", name],
+				tab: listed.data[i]?.tabId,
+			}),
+		).toMatchObject({ ok: true });
+	const running = send({ cmd: "flow", args: ["run", flow] });
 	await entered.promise;
 	const waiting = send({ cmd: "title", args: [] });
 	try {
 		const attempts = await Promise.all([
-			send({ cmd: "tab", args: ["switch", "1"], queueTimeout: 40 }),
+			send({ cmd: "tab", args: ["switch"], tab: "first", queueTimeout: 40 }),
 			send({ cmd: "dialog", args: ["auto-accept"], queueTimeout: 40 }),
 		]);
 		for (const receipt of attempts)
@@ -271,7 +284,9 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 	const flow = join(paths.dir, "prompt.json");
 	await Bun.write(
 		flow,
-		JSON.stringify({ steps: [{ cmd: "eval", args: ["prompt"] }] }),
+		JSON.stringify({
+			steps: [{ command: "eval", input: { expression: "prompt" } }],
+		}),
 	);
 	const opened = Promise.withResolvers<void>();
 	const written = Promise.withResolvers<string | undefined>();
@@ -310,7 +325,7 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 			ok: true,
 		});
 		right.open("Idle prompt", { accept: rightAnswer });
-		const running = send({ cmd: "flow", args: [flow], tab: "left" });
+		const running = send({ cmd: "flow", args: ["run", flow], tab: "left" });
 		requests.push(running);
 		await opened.promise;
 		expect(
@@ -371,7 +386,10 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 	await Bun.write(
 		flow,
 		JSON.stringify({
-			steps: [{ cmd: "eval", args: ["prompt"] }, { cmd: "title" }],
+			steps: [
+				{ command: "eval", input: { expression: "prompt" } },
+				{ command: "title" },
+			],
 		}),
 	);
 	const dismissed = Promise.withResolvers<void>();
@@ -395,7 +413,7 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 		sendSocketRequest<Response>(paths.socketPath, request);
 	try {
 		expect(
-			await send({ cmd: "flow", args: [flow], timeout: 150 }),
+			await send({ cmd: "flow", args: ["run", flow], timeout: 150 }),
 		).toMatchObject({
 			ok: false,
 			code: "COMMAND_OUTCOME_UNKNOWN",
@@ -428,7 +446,7 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 test.each([
 	{
 		action: "renames a tab",
-		steps: [{ cmd: "tab", args: ["rename", "chat"] }],
+		steps: [{ command: "tab rename", input: { name: "chat" } }],
 		name: "chat",
 		queued: { ok: true, data: "Original" },
 		current: "Original",
@@ -436,8 +454,8 @@ test.each([
 	{
 		action: "closes and reopens a same-named tab",
 		steps: [
-			{ cmd: "tab", args: ["close"] },
-			{ cmd: "tab", args: ["new", "--name", "codem"] },
+			{ command: "tab close" },
+			{ command: "tab new", input: { name: "codem" } },
 		],
 		name: "codem",
 		queued: { ok: false, code: "TAB_GONE" },
@@ -453,7 +471,9 @@ test.each([
 	const flow = join(paths.dir, "rename.json");
 	await Bun.write(
 		flow,
-		JSON.stringify({ steps: [{ cmd: "eval", args: ["wait"] }, ...steps] }),
+		JSON.stringify({
+			steps: [{ command: "eval", input: { expression: "wait" } }, ...steps],
+		}),
 	);
 	const entered = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
@@ -497,7 +517,7 @@ test.each([
 		if (!receive) throw new Error("Daemon did not install a request handler");
 		const reply = Promise.withResolvers<Response>();
 		const complete = (line: string) => reply.resolve(JSON.parse(line));
-		void receive(JSON.stringify(request), {
+		void receive(JSON.stringify(socketCall(request)), {
 			closed: new AbortController().signal,
 			isOpen: () => true,
 			async send(line) {
@@ -512,7 +532,7 @@ test.each([
 		expect(
 			await submit({ cmd: "tab", args: ["rename", "codem"] }),
 		).toMatchObject({ ok: true });
-		const running = submit({ cmd: "flow", args: [flow] });
+		const running = submit({ cmd: "flow", args: ["run", flow] });
 		requests.push(running);
 		await Promise.race([
 			entered.promise,

@@ -23,9 +23,9 @@ test("generates a GitHub Actions workflow in a clean project", async () => {
 	expect(config).toContain("uses: actions/checkout@v4");
 	expect(config).toContain('curl -fLsS "$BOATHOOK_RELEASE_URL"');
 	expect(config).toContain("boathook-linux-x64/install.sh");
-	expect(config).toContain("boathook start qa --url");
+	expect(config).toContain("boathook session start qa --url");
 	expect(config).toContain("boathook --session qa snapshot -i");
-	expect(config).toContain('boathook" stop qa');
+	expect(config).toContain('boathook" session stop qa');
 });
 
 test("replaces an existing workflow only with force", async () => {

@@ -18,9 +18,9 @@ const welcomeUrl = fixtureUrl("welcome.html");
 const testPageUrl = fixtureUrl("test-page.html");
 
 const flowFile = createFlowFile(outDir, "warm-flow.json", [
-	{ cmd: "goto", args: [registerUrl] },
-	{ cmd: "snapshot", args: [] },
-	{ cmd: "text", args: [] },
+	{ command: "goto", input: { url: registerUrl } },
+	{ command: "snapshot" },
+	{ command: "text" },
 ]);
 
 await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
@@ -47,7 +47,7 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	const snapshotCached = await run(["--json", "snapshot"]);
 	assertSuccess(snapshotCached, "cached snapshot");
 
-	const flowRun = await run(["--json", "flow", flowFile]);
+	const flowRun = await run(["--json", "flow", "run", flowFile]);
 	assertSuccess(flowRun, "flow warm path");
 
 	const report = {

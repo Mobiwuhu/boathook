@@ -14,12 +14,18 @@ export {
 	pluginResponse,
 } from "./plugin/command.ts";
 export { CommandError, isCommandError } from "./plugin/errors.ts";
+export {
+	indexCommands,
+	matchCommand,
+	parseCommandInput,
+} from "./plugin/input.ts";
 export type {
 	BoathookPlugin,
 	CommandAttachment,
 	CommandFailure,
 	CommandSuccess,
 	CustomReporter,
+	InspectionContext,
 	JsonSuccess,
 	NetworkRule,
 	NetworkRules,

@@ -89,10 +89,14 @@ function validateInstance(
 				!object(command) ||
 				typeof command.name !== "string" ||
 				typeof command.summary !== "string" ||
-				typeof command.handler !== "function" ||
-				(command.scope !== "page" && command.scope !== "session")
+				typeof command.prepare !== "function" ||
+				(command.scope !== "page" &&
+					command.scope !== "session" &&
+					command.scope !== "inspect")
 			)
-				invalid("包含无效命令，请使用 command.page 或 command.session 声明");
+				invalid(
+					"包含无效命令，请使用 command.page、command.session 或 command.inspect 声明",
+				);
 			const words = commandWords({ name: command.name });
 			const key = words.join(":");
 			if (

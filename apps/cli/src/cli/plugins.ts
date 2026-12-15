@@ -1,8 +1,7 @@
 import {
+	commandCall,
 	installedPlugins,
 	installPlugin,
-	type PluginManifest,
-	preparePluginInvocation,
 	sessionPluginManifests,
 	sessionRequest,
 	setSessionPluginEnabled,
@@ -20,37 +19,6 @@ export const pluginSwitches = {
 		usage: "boathook --session NAME plugin disable ID",
 	},
 } as const;
-
-function matchesPath(words: string[], prefix: string[]): boolean {
-	return prefix.every((word, index) => word === words[index]);
-}
-
-function showHelp(
-	plugin: PluginManifest,
-	path: string[],
-	json: boolean,
-	session?: string,
-): void {
-	const commands = plugin.commands.filter(({ path: words }) =>
-		matchesPath(words, path),
-	);
-	if (path.length && commands.length === 0)
-		throw new CommandError(
-			"PLUGIN_COMMAND_NOT_FOUND",
-			`找不到该子命令，请查看 plugin ${plugin.id} help。`,
-		);
-	writeResult(
-		`plugin ${plugin.id} help`,
-		{ ...plugin, commands },
-		{
-			json,
-			session,
-			text: commands
-				.map(({ usage, summary }) => `${usage}\n  ${summary}`)
-				.join("\n"),
-		},
-	);
-}
 
 export async function runPluginCommand({
 	session,
@@ -70,29 +38,15 @@ export async function runPluginCommand({
 	onCommand?: (command: string) => void;
 }): Promise<void> {
 	const [id, ...path] = args;
-	if (!id || id === "--help" || id === "-h" || id === "help") {
-		writeResult(
-			"plugin help",
-			{
-				commands: [
-					"ls",
-					"install SOURCE",
-					"enable ID",
-					"disable ID",
-					"ID help",
-					"ID COMMAND",
-				],
-			},
-			{
-				json,
-				text: "boathook plugin ls | install SOURCE | ID help\nboathook --session NAME plugin ls | enable ID | disable ID | ID COMMAND",
-			},
+	if (!id || (id === "list" && path.length))
+		throw new CommandError(
+			"INVALID_ARGUMENTS",
+			"Use boathook help plugin for usage.",
+			2,
 		);
-		return;
-	}
 	if (id === "install") {
 		const [source] = path;
-		if (!source || path.length !== 1 || session)
+		if (!source || source.startsWith("-") || path.length !== 1 || session)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
 				"请使用 boathook plugin install SOURCE。",
@@ -100,19 +54,10 @@ export async function runPluginCommand({
 		writeResult("plugin install", await installPlugin(source), { json });
 		return;
 	}
-	const isHelp = (word: string) => word === "--help" || word === "-h";
 	if (id === "enable" || id === "disable") {
 		const command = `plugin ${id}`;
 		onCommand?.(command);
 		const definition = pluginSwitches[id];
-		if (path.some(isHelp)) {
-			writeResult(command, definition, {
-				json,
-				session,
-				text: definition.usage,
-			});
-			return;
-		}
 		const [plugin] = path;
 		if (!plugin || path.length !== 1)
 			throw new CommandError("INVALID_ARGUMENTS", definition.usage, 2);
@@ -134,30 +79,16 @@ export async function runPluginCommand({
 		});
 		return;
 	}
-	const help = !path.length || path[0] === "help" || path.some(isHelp);
-	const helpPath =
-		path[0] === "help" ? path.slice(1) : path.filter((word) => !isHelp(word));
 	if (!session) {
 		const installed = await installedPlugins();
-		if (id === "ls") {
+		if (id === "list") {
 			writeResult(
-				"plugin ls",
+				"plugin list",
 				[...installed.values()].map(
 					({ commands: _commands, ...plugin }) => plugin,
 				),
 				{ json },
 			);
-			return;
-		}
-		if (help) {
-			const plugin = installed.get(id);
-			if (!plugin)
-				throw new CommandError(
-					"PLUGIN_NOT_INSTALLED",
-					`找不到插件 ${id}，请安装它或用 --session NAME 查看会话中的插件。`,
-				);
-			const { entry: _entry, source: _source, ...manifest } = plugin;
-			showHelp(manifest, helpPath, json);
 			return;
 		}
 		throw new CommandError(
@@ -167,9 +98,9 @@ export async function runPluginCommand({
 	}
 
 	const plugins = await sessionPluginManifests(session, timeout);
-	if (id === "ls") {
+	if (id === "list") {
 		writeResult(
-			"plugin ls",
+			"plugin list",
 			plugins.map(({ commands: _commands, ...plugin }) => plugin),
 			{ json, session },
 		);
@@ -181,19 +112,12 @@ export async function runPluginCommand({
 			"PLUGIN_NOT_ENABLED",
 			`会话 ${session} 未启用插件 ${id}。`,
 		);
-	if (help) {
-		showHelp(plugin, helpPath, json, session);
-		return;
-	}
-	const {
-		name,
-		cmd,
-		args: prepared,
-	} = preparePluginInvocation(plugin, path, process.cwd());
+	const call = commandCall(["plugin", id, ...path], plugin);
+	const name = call.command;
 	onCommand?.(name);
 	const result = await sessionRequest(session, {
-		cmd,
-		args: prepared,
+		...call,
+		cwd: process.cwd(),
 		timeout,
 		tab,
 		snapshotId,

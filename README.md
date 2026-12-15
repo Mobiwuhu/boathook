@@ -26,7 +26,7 @@ bash -o pipefail -c '
 Add `~/.local/bin` to your `PATH` if needed. Open a page and list its interactive elements.
 
 ```bash
-boathook start qa \
+boathook session start qa \
   --url https://example.com
 boathook --session qa snapshot
 ```
@@ -61,20 +61,20 @@ Tabs share sign-in state and plugins. Commands on different tabs can run in para
 
 ### Resume a session
 
-Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
+Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
 
 ```bash
-boathook stop qa
-boathook start qa
+boathook session stop qa
+boathook session start qa
 boathook --session qa tab list
 ```
 
 <details>
 <summary>Names, popups, and dialogs</summary>
 
-- Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Numbers alone select positions. The `t-` prefix is reserved for IDs.
+- Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Positions are for display only. The `t-` prefix is reserved for IDs.
 - `tab list` shows positions starting at 1, IDs, names, titles, URLs, and the current tab. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
-- Popups join as unnamed tabs. `tab close` closes the current tab unless you specify a position, ID, or global `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
+- Popups join as unnamed tabs. `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
 - For a native dialog, run `dialog status`, then `dialog accept` or `dialog dismiss` on the same tab from another terminal. A waiting operation resumes after the answer. On timeout, boathook dismisses the operation’s pending dialog and waits for cleanup.
 
 </details>
@@ -83,10 +83,24 @@ boathook --session qa tab list
 <summary>Storage, shutdown, and recovery</summary>
 
 - State lives in `~/.boathook`. Set `BOATHOOK_STATE_DIR` to isolate runs or `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions.
-- `boathook status qa` shows the active command and elapsed time. `boathook restart qa` stops and reopens the session. Use `boathook session rename OLD NEW` while stopped, then `boathook start NEW`.
-- `stop` cancels active commands, allows time for cleanup, and checks that Chrome released the profile. In JSON, `checkpoint` is `saved` for a fresh tab list or `retained` for the last successful save. If a normal stop cannot write the checkpoint, the session stays open for a retry. Unreachable URLs remain available for the next start.
+- `boathook session status qa` shows the active command and elapsed time. `boathook session restart qa` stops and reopens the session. Use `boathook session rename OLD NEW` while stopped, then `boathook session start NEW`.
+- `session stop` cancels active commands, allows time for cleanup, and checks that Chrome released the profile. In JSON, `checkpoint` is `saved` for a fresh tab list or `retained` for the last successful save. If a normal stop cannot write the checkpoint, the session stays open for a retry. Unreachable URLs remain available for the next start.
 
 </details>
+
+## Find idle sessions
+
+```bash
+boathook session list
+boathook session status qa
+boathook --json session list --idle 7d
+```
+
+`LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. A flow counts once, including cleanup. Plugin inspections such as `plugin headers list` leave the timestamp intact.
+
+Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle`, `--older-than` and `monitor history --last`. A day is always 24 elapsed hours, even across daylight saving changes.
+
+`--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
 
 ## Reuse a login
 
@@ -95,10 +109,10 @@ Replace the URL with your sign-in page. Complete sign-in in the template draft a
 ```bash
 boathook template login work \
   --url https://staging.example.com/
-boathook --template work snapshot -i
+boathook --draft work snapshot -i
 # After signing in
 boathook template save work
-boathook start regression --template work
+boathook session start regression --template work
 ```
 
 A new session copies the template once. Saving a new version leaves existing sessions alone. Treat saved profiles as credentials.
@@ -113,21 +127,21 @@ Save these steps in `flows/check.json` in the project where you started `qa`. Th
 {
   "variables": ["url"],
   "steps": [
-    { "cmd": "goto", "args": ["{{url}}"] },
-    { "cmd": "assert", "args": ["visible", "h1"] },
-    { "cmd": "screenshot" }
+    { "command": "goto", "input": { "url": "{{url}}" } },
+    { "command": "assert", "input": { "type": "visible", "operands": ["h1"] } },
+    { "command": "screenshot take" }
   ]
 }
 ```
 
 ```bash
-boathook --session qa flow check \
+boathook --session qa flow run check \
   --var url=https://docs.github.com
 ```
 
 Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts command arguments as a JSON array.
 
-Use `flow ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
+Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
 ### Run TypeScript on the current page
 
@@ -143,7 +157,7 @@ export default async function ({ page }) {
 boathook --json --session qa \
   run ./links.ts
 boathook --json --session qa \
-  screenshot page.png
+  screenshot take --out page.png
 ```
 
 Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass data with `--input-json` and forward `signal` to cancellable operations.
@@ -156,7 +170,7 @@ Plugins are optional. Use [headers](packages/headers/README.md) to set a request
 
 ```bash
 boathook plugin install @boathook/headers
-boathook start preview --plugin headers
+boathook session start preview --plugin headers
 boathook --session preview \
   plugin headers set x-debug-mode preview
 boathook --session preview \
@@ -176,18 +190,18 @@ On first install, the release installer and `setup.sh` create `~/.boathook/confi
 To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` in that file for future sessions, or override it for one new session.
 
 ```bash
-boathook start plain --config-json \
+boathook session start plain --config-json \
   '{"browser":{"chrome":{"args":[]}}}'
 ```
 
 <details>
 <summary>Override flags or refresh a saved configuration</summary>
 
-A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook restart NAME --config-json ...` with the full session JSON, including plugins, and omit `browser.chrome.args`.
+A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config-json ...` with the full session JSON, including plugins, and omit `browser.chrome.args`.
 
 ```bash
 boathook config validate --config-json '{}'
-boathook start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook session start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
 ```
 
 Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Patchright in order. Chrome handles repeated switches, so `--disable-features` can override upstream defaults. Keep secrets out of flags. They appear in process arguments and session files. boathook manages the profile, debugging connection, instance identity, headless mode, user agent, and proxy.
@@ -198,7 +212,7 @@ Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Pa
 
 On Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. On macOS, download [install.sh](https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh) and run `bash install.sh --latest` in a terminal.
 
-The installer checks compatibility before asking to stop running sessions. It switches versions after the old CLI saves and stops them. If validation or shutdown fails, the previous version stays active. Reopen each session with `boathook start NAME`.
+The installer checks compatibility before asking to stop running sessions. It switches versions after the old CLI saves and stops them. If validation or shutdown fails, the previous version stays active. Reopen each session with `boathook session start NAME`.
 
 <details>
 <summary>Archives, preflight checks, and unattended upgrades</summary>

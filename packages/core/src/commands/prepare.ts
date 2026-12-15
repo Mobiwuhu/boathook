@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
-import { CommandError } from "@boathook/plugin-sdk";
-import { Errors, Parser, type z } from "incur";
+import { CommandError, parseCommandInput } from "@boathook/plugin-sdk";
+import { Errors, type z } from "incur";
 import { inputSchema, selectBuiltinCommand } from "./catalog.ts";
 import { scriptArguments, scriptOptions } from "./run.ts";
 
@@ -155,22 +155,27 @@ export async function prepareCommandArgs(
 	if (command !== "run") {
 		const resolved = selectBuiltinCommand(command, argv);
 		if (!resolved?.definition) return argv;
-		const schema = inputSchema(resolved.definition);
+		const first = resolved.args[0];
+		const inputs = resolved.definition.actionInputs;
+		const action =
+			first && inputs && Object.hasOwn(inputs, first)
+				? inputs[first]
+				: undefined;
+		const schema = inputSchema(action ?? resolved.definition);
 		const operands = resolveCallerPaths(
-			resolved.args,
+			action ? resolved.args.slice(1) : resolved.args,
 			{ args: schema.args, flags: schema.options },
 			cwd,
 		);
-		return resolved.action ? [resolved.action, ...operands] : operands;
+		const prefix = action ? first : resolved.action;
+		return prefix ? [prefix, ...operands] : operands;
 	}
 	const separator = argv.indexOf("--");
 	try {
-		const parsed = Parser.parse(
+		const parsed = parseCommandInput(
 			separator < 0 ? argv : argv.slice(0, separator),
-			{
-				args: scriptArguments,
-				options: scriptOptions,
-			},
+			scriptArguments,
+			scriptOptions,
 		);
 		return [
 			resolve(cwd, parsed.args.file),

@@ -3,14 +3,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
-import { handleFlow } from "../packages/core/src/commands/flow.ts";
+import { handleFlow, listFlows } from "../packages/core/src/commands/flow.ts";
 import type { FlowCommand } from "../packages/core/src/config/schema.ts";
 import type { Response } from "../packages/core/src/ipc/result.ts";
 
 let projectDir: string;
 const execute = mock(
-	async ({ cmd }: FlowCommand): Promise<Response> =>
-		cmd === "assert"
+	async ({ command }: FlowCommand): Promise<Response> =>
+		command === "assert"
 			? { ok: false, error: "Visible element missing" }
 			: { ok: true, data: "Result" },
 );
@@ -30,8 +30,8 @@ beforeEach(async () => {
 			description: "Page smoke test",
 			variables: ["url"],
 			steps: [
-				{ cmd: "goto", args: ["{{url}}"] },
-				{ cmd: "assert", args: ["visible", "main"] },
+				{ command: "goto", input: { url: "{{url}}" } },
+				{ command: "assert", input: { type: "visible", operands: ["main"] } },
 			],
 		}),
 	);
@@ -42,22 +42,20 @@ afterEach(async () => {
 });
 
 test("discovers project flow files and executes edits without a restart", async () => {
-	const listed = await handleFlow({ target: "list" }, {}, runtime, {
-		projectDir,
-	});
+	const listed = listFlows(projectDir);
 	expect(listed).toMatchObject({
 		ok: true,
 		data: expect.stringContaining("check — Page smoke test"),
 	});
 	await Bun.write(
 		join(projectDir, "flows", "check.json"),
-		JSON.stringify({ steps: [{ cmd: "url" }] }),
+		JSON.stringify({ steps: [{ command: "url" }] }),
 	);
 	const result = await handleFlow({ target: "check" }, {}, runtime, {
 		projectDir,
 	});
 	expect(result.ok).toBe(true);
-	expect(execute).toHaveBeenCalledWith({ cmd: "url" });
+	expect(execute).toHaveBeenCalledWith({ command: "url" });
 });
 
 test("requires variables before executing any step", async () => {
@@ -92,8 +90,8 @@ test("a failing JUnit report is retained as XML with a failed exit receipt", asy
 	expect(result.report.data).toContain('failures="1"');
 	expect(result.report.data).toContain('name="environment" value="ci"');
 	expect(execute).toHaveBeenCalledWith({
-		cmd: "goto",
-		args: ["https://example.test/?q=a=b"],
+		command: "goto",
+		input: { url: "https://example.test/?q=a=b" },
 	});
 });
 
@@ -125,7 +123,7 @@ test("JSON includes each result and the stopping decision", async () => {
 
 test("flow options use the command parser for validation", () => {
 	const prepare = (args: string[]) =>
-		workflowsCommands.flow.prepare("flow", args);
+		workflowsCommands.flow.actions.run.prepare("flow run", args);
 	expect(
 		prepare(["check", "--var", "name=", "--var", "url=https://example.test"])
 			.ok,

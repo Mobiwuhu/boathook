@@ -1,6 +1,7 @@
 import type { Page, Route } from "playwright";
 import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export async function handleIntercept(
 	{
@@ -8,6 +9,7 @@ export async function handleIntercept(
 		interceptState: rules,
 	}: Pick<TabState, "interceptState"> & { page: Page },
 	args: string[],
+	json = false,
 ): Promise<Response> {
 	const subcommand = args[0];
 
@@ -99,6 +101,14 @@ export async function handleIntercept(
 			};
 		}
 		case "list": {
+			if (json)
+				return jsonResponse(
+					Array.from(rules, ([pattern, rule]) => ({
+						pattern,
+						status: rule.status,
+						contentType: rule.contentType,
+					})),
+				);
 			if (rules.size === 0) {
 				return { ok: true, data: "No intercept rules." };
 			}

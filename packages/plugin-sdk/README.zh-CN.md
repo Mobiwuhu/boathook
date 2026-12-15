@@ -46,7 +46,7 @@ export default definePlugin({
 确认 `boathook` 已在 PATH 中，然后在项目目录运行下面的命令。JSON 回执中的 `data.title` 是页面标题，`attachments` 包含截图。
 
 ```bash
-boathook start page-info-demo --url https://example.com \
+boathook session start page-info-demo --url https://example.com \
   --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
@@ -56,6 +56,7 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 `create({ command })` 是同步工厂。每个运行中的会话为本插件调用一次，共享状态保存在闭包中。打包也会调用工厂收集命令声明，浏览器初始化放在生命周期钩子里。
 
 - `command.page({ name, summary, args, flags, run })` 将 `{ page, input, execution }` 交给 `run`。boathook 在前面的会话独占操作结束后绑定标签页。同一页按序执行至清理结束，不同页可以并行。
+- `command.inspect({ name, summary, args, flags, run })` 只提供 `input`、`execution` 和 `config.current` 副本。检查按会话顺序执行，不能改配置或访问页面，也不会更新 `LAST USED`。
 - `command.session({ name, summary, args, flags, run })` 将 `{ config, input, execution }` 交给 `run`。命令在会话内独占执行，零页时也可用。`config.current` 提供含默认值的已提交配置。返回 `config.change(saved => ({ options, data }))` 可提交新的配置和成功回执。
 - `input` 由解析后的 `args` 与 `flags` 合并而成，字段名必须唯一。文件参数用 `callerPath()` 按调用 CLI 时的目录解析相对路径。文件列表用 `z.array(callerPath())`。
 - 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。Flow 报告器可以从步骤回执读取附件。
@@ -68,7 +69,7 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 ## 打包
 
-用声明插件 API 5 的 SDK 构建插件。npm 包需包含入口和 `boathook.plugin.json`。用 `@boathook/plugin-sdk/manifest` 的 `describePlugin(plugin)` 生成清单。用户可用 `boathook plugin install PACKAGE` 安装，用 `boathook --json plugin ID help` 查询命令参数和启动配置 schema。
+用声明插件 API 6 的 SDK 构建插件。npm 包需包含入口和 `boathook.plugin.json`。用 `@boathook/plugin-sdk/manifest` 的 `describePlugin(plugin)` 生成清单。用户可用 `boathook plugin install PACKAGE` 安装，用 `boathook --json help plugin ID` 查询命令参数和启动配置 schema。
 
 ## 许可证
 

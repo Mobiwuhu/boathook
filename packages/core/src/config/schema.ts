@@ -1,5 +1,6 @@
 import { z } from "incur";
-import { parseRetentionDuration } from "../artifacts/store.ts";
+import { callSchema } from "../ipc/protocol.ts";
+import { durationMs } from "../runtime/duration.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 
 export const TRUST_PROJECT_CONFIG_ENV = "BOATHOOK_TRUST_PROJECT_CONFIG";
@@ -57,7 +58,7 @@ export type HealthcheckPage = z.infer<typeof healthcheckPageSchema>;
 const retentionDuration = z
 	.string()
 	.refine(
-		(value) => parseRetentionDuration(value) !== null,
+		(value) => durationMs.safeParse(value).success,
 		"Use a duration like 7d, 24h, or 30m.",
 	)
 	.optional();
@@ -83,8 +84,7 @@ const flowConditionSchema = z.union([
 export type FlowCondition = z.infer<typeof flowConditionSchema>;
 
 export const flowCommandSchema = z.strictObject({
-	cmd: z.string().regex(/^[a-z][a-z0-9-]*$/),
-	args: z.array(z.string()).optional(),
+	...callSchema.shape,
 	tab: z.string().min(1).optional(),
 	snapshotId: z.string().min(1).optional(),
 	timeout: z.number().int().positive().max(MAX_TIMEOUT_MS).optional(),

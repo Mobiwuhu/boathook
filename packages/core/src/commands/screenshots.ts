@@ -7,6 +7,7 @@ import {
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 const DEFAULT_SCREENSHOTS_DIR = artifactDirectory("screenshots");
 
@@ -22,20 +23,22 @@ function listScreenshots(dir: string): Response {
 	}
 
 	const lines = entries.map((entry) => {
-		const date = new Date(entry.mtimeMs)
-			.toISOString()
-			.replace("T", " ")
-			.slice(0, 19);
+		const date = new Date(entry.mtimeMs).toISOString();
 		return `${entry.name}  ${formatArtifactBytes(entry.sizeBytes)}  ${date}`;
 	});
 
 	return { ok: true, data: lines.join("\n") };
 }
 
-function cleanScreenshots(args: string[], dir: string): Response {
+function cleanScreenshots(
+	args: string[],
+	dir: string,
+	json: boolean,
+): Response {
 	return cleanArtifacts(args, {
 		dir,
 		kind: SCREENSHOT_ARTIFACT_KIND,
+		json,
 	});
 }
 
@@ -61,15 +64,27 @@ function countScreenshots(dir: string): Response {
 export async function handleScreenshots(
 	args: string[],
 	screenshotsDir?: string,
+	json = false,
 ): Promise<Response> {
 	const dir = screenshotsDir ?? DEFAULT_SCREENSHOTS_DIR;
 	const subcommand = args[0];
+	if (json && (subcommand === "list" || subcommand === "count")) {
+		const files = listArtifactFiles(dir, SCREENSHOT_ARTIFACT_KIND);
+		return jsonResponse(
+			subcommand === "list"
+				? files
+				: {
+						count: files.length,
+						sizeBytes: files.reduce((sum, f) => sum + f.sizeBytes, 0),
+					},
+		);
+	}
 
 	switch (subcommand) {
 		case "list":
 			return listScreenshots(dir);
 		case "clean":
-			return cleanScreenshots(args.slice(1), dir);
+			return cleanScreenshots(args.slice(1), dir, json);
 		case "count":
 			return countScreenshots(dir);
 		default:

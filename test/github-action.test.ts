@@ -12,8 +12,8 @@ describe("boathook GitHub Action", () => {
 
 	test("opens and cleans up an isolated session", () => {
 		expect(action).toContain("BOATHOOK_STATE_DIR=$(mktemp -d)");
-		expect(action).toContain("start qa");
+		expect(action).toContain("session start qa");
 		expect(action).toContain('"--session", "qa", ...args');
-		expect(action).toContain("stop qa");
+		expect(action).toContain("session stop qa");
 	});
 });

@@ -15,7 +15,7 @@ boathook plugin install @boathook/headers
 Enable the plugin when starting a session. This example sends `x-qa-mode: preview` to `example.com` from the first navigation.
 
 ```bash
-boathook start headers-demo --url https://example.com \
+boathook session start headers-demo --url https://example.com \
   --config-json '{
     "plugins": [{
       "id": "headers",
@@ -47,7 +47,7 @@ boathook --json --session headers-demo \
   plugin headers verify --transport http --host example.com
 ```
 
-Use `boathook --session headers-demo plugin headers help` to see the available commands, including `replace` for replacing the full set of headers and `scope` commands for editing the host filters.
+Use `boathook --session headers-demo help plugin headers` to see the available commands, including `replace` for replacing the full set of headers and `scope` commands for editing the host filters.
 
 ## License
 

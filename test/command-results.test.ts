@@ -50,17 +50,17 @@ test("a script with an invalid JSON result only fails its own flow step", async 
 			flow,
 			JSON.stringify({
 				steps: [
-					{ cmd: "title" },
-					{ cmd: "run", args: [file] },
-					{ cmd: "page-eval", args: ["({ count: 42n })"] },
-					{ cmd: "title" },
+					{ command: "title" },
+					{ command: "run", input: { file: file } },
+					{ command: "page-eval", input: { expression: "({ count: 42n })" } },
+					{ command: "title" },
 				],
 			}),
 		);
 		expect(
 			await sendSocketRequest(socketPath, {
 				cmd: "flow",
-				args: [flow, "--continue-on-error"],
+				args: ["run", flow, "--continue-on-error"],
 				json: true,
 			}),
 		).toMatchObject({

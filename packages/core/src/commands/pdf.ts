@@ -7,7 +7,7 @@ import type { Response } from "../ipc/protocol.ts";
 export async function handlePdf(page: Page, args: string[]): Promise<Response> {
 	try {
 		const outputPath =
-			args[0] ||
+			args[1] ||
 			defaultArtifactPath(artifactDirectory("exports"), "page", "pdf");
 
 		// Ensure directory exists

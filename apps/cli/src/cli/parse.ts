@@ -5,7 +5,7 @@ import { globalOptionSpecs, globalOptions } from "./options.ts";
 
 export type CommandTarget = Pick<
 	z.infer<typeof globalOptions>,
-	"session" | "template" | "tab" | "snapshotId" | "timeout"
+	"session" | "draft" | "tab" | "snapshotId" | "timeout"
 >;
 export type ParsedArgs = CommandTarget & {
 	cmd: string;
@@ -13,7 +13,8 @@ export type ParsedArgs = CommandTarget & {
 	json: boolean;
 };
 
-export function globalArgsEnd(argv: string[]): number {
+export function globalArgsEnd(argv: string[], validate = false): number {
+	const seen = new Set<string>();
 	let index = 0;
 	for (let token = argv[index]; token !== undefined; token = argv[index]) {
 		const flag = token.startsWith("--no-")
@@ -23,20 +24,20 @@ export function globalArgsEnd(argv: string[]): number {
 			({ name, flag: long }) => flag === long || flag === `--${name}`,
 		);
 		if (!option) break;
+		if (
+			validate &&
+			option.takesValue &&
+			(seen.has(option.name) || token.startsWith("--no-"))
+		)
+			throw new CommandError(
+				"INVALID_ARGUMENTS",
+				`Invalid or repeated global option: ${flag}`,
+				2,
+			);
+		seen.add(option.name);
 		index += option.takesValue && token === flag ? 2 : 1;
 	}
 	return index;
-}
-
-function selectsJson({
-	format,
-	json,
-}: {
-	format?: string;
-	json?: boolean | string;
-}): boolean {
-	if (format === "json" || format === "text") return format === "json";
-	return json === true || json === "true";
 }
 
 export function jsonForInvalidGlobalArgs(argv: string[]): boolean {
@@ -46,24 +47,22 @@ export function jsonForInvalidGlobalArgs(argv: string[]): boolean {
 	const { parsed } = Parser.parseGlobals(complete, globalOptions, undefined, {
 		validate: false,
 	});
-	return selectsJson(parsed);
+	return String(parsed.json) === "true";
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
 	try {
-		const end = globalArgsEnd(argv);
+		const end = globalArgsEnd(argv, true);
 		const { parsed } = Parser.parseGlobals(argv.slice(0, end), globalOptions);
-		const { json, format, session: selected, ...target } = parsed;
-		if (selected && target.template)
-			throw new Error("请选择 --session NAME 或 --template NAME 中的一个。");
+		const { json, session: selected, ...target } = parsed;
+		if (selected && target.draft)
+			throw new Error("请选择 --session NAME 或 --draft NAME 中的一个。");
 		const [cmd = "help", ...args] = argv.slice(end);
 		const options = {
 			...target,
 			session: selected === undefined ? undefined : parseProfileName(selected),
-			json: selectsJson({ json, format }),
+			json: json === true,
 		};
-		if (/^(?:https?:\/\/|file:\/\/|about:)/i.test(cmd))
-			return { cmd: "goto", args: [cmd, ...args], ...options };
 		return { cmd, args, ...options };
 	} catch (error) {
 		throw new CommandError(

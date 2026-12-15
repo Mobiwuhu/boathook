@@ -140,7 +140,7 @@ test("a live recorded address retains ownership until its listener exits", async
 	const listener = await listen(name, true, join(directory, "previous.sock"));
 	for (const operation of [
 		() => sessionStatus(name),
-		() => sessionRequest(name, { cmd: "title", args: [] }),
+		() => sessionRequest(name, { command: "title" }),
 		() => startSession(name, {}),
 		() => stopSession(name),
 		() => renameSession(name, "renamed"),
@@ -156,4 +156,28 @@ test("a live recorded address retains ownership until its listener exits", async
 		name: "renamed",
 		state: "stopped",
 	});
+});
+
+test("idle inventory uses the daemon snapshot while running and follows stopped sessions through rename", async () => {
+	const paths = sessionPaths("clock");
+	prepareSessionDirectories(paths);
+	await writeRecord(paths.sessionPath, {
+		name: "clock",
+		config: await resolveConfig(parseConfigJson("{}")),
+		headed: false,
+		idleTimeout: 60,
+	});
+	expect((await sessionStatus("clock")).lastUsedAt).toBeNull();
+	expect(await listSessions(false, 60000)).toEqual([]);
+	const lastUsedAt = "2019-12-31T23:59:59.999Z";
+	await writeRecord(paths.usagePath, { lastUsedAt });
+	expect((await listSessions(false, 60000)).map((s) => s.name)).toEqual([
+		"clock",
+	]);
+	expect(await listSessions(true, 60000)).toEqual([]);
+	await renameSession("clock", "renamed");
+	expect((await sessionStatus("renamed")).lastUsedAt).toBe(lastUsedAt);
+	const active = await listen("renamed");
+	expect(await listSessions(false, 60000)).toEqual([]);
+	active.close();
 });

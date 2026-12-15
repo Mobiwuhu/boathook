@@ -31,8 +31,8 @@ describe("loadFlowFile", () => {
 				description: "Checkout flow",
 				variables: ["base_url"],
 				steps: [
-					{ cmd: "goto", args: ["{{base_url}}/checkout"] },
-					{ cmd: "click", args: ["--name", "Place Order"] },
+					{ command: "goto", input: { url: "{{base_url}}/checkout" } },
+					{ command: "click", input: { name: "Place Order" } },
 				],
 			}),
 		);
@@ -50,7 +50,7 @@ describe("loadFlowFile", () => {
 		writeFileSync(
 			flowPath,
 			JSON.stringify({
-				steps: [{ cmd: "goto", args: ["https://example.com"] }],
+				steps: [{ command: "goto", input: { url: "https://example.com" } }],
 			}),
 		);
 
@@ -115,9 +115,12 @@ describe("loadFlowFile", () => {
 			JSON.stringify({
 				description: "Login page renders for unauthenticated users",
 				steps: [
-					{ cmd: "wipe" },
-					{ cmd: "goto", args: ["https://example.com/login"] },
-					{ cmd: "assert", args: ["text-contains", "Log in"] },
+					{ command: "wipe" },
+					{ command: "goto", input: { url: "https://example.com/login" } },
+					{
+						command: "assert",
+						input: { type: "text-contains", operands: ["Log in"] },
+					},
 				],
 			}),
 		);
@@ -132,7 +135,7 @@ describe("loadFlowFile", () => {
 		const flowPath = join(testDir, "conditional.json");
 		writeFileSync(
 			flowPath,
-			'{"steps":[{"if":{"condition":{"elementVisible":"#modal"},"then":[{"cmd":"click","args":["--name","Close"]}]}}]}',
+			'{"steps":[{"if":{"condition":{"elementVisible":"#modal"},"then":[{"command":"click","input":{"name":"Close"}}]}}]}',
 		);
 
 		const { flow, error } = loadFlowFile(flowPath);
@@ -184,13 +187,15 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "login.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/login"] }] }),
+			JSON.stringify({
+				steps: [{ command: "goto", input: { url: "/login" } }],
+			}),
 		);
 		writeFileSync(
 			join(flowsDir, "checkout.json"),
 			JSON.stringify({
 				description: "Checkout",
-				steps: [{ cmd: "goto", args: ["/checkout"] }],
+				steps: [{ command: "goto", input: { url: "/checkout" } }],
 			}),
 		);
 
@@ -208,7 +213,7 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "valid.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
+			JSON.stringify({ steps: [{ command: "goto", input: { url: "/page" } }] }),
 		);
 		writeFileSync(join(flowsDir, "readme.md"), "# Not a flow");
 		writeFileSync(join(flowsDir, "script.ts"), "console.log('hi')");
@@ -225,7 +230,7 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "my-flow-name.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
+			JSON.stringify({ steps: [{ command: "goto", input: { url: "/page" } }] }),
 		);
 
 		const { flows } = loadFlowsFromDirectories([
@@ -244,14 +249,14 @@ describe("loadFlowsFromDirectories", () => {
 			join(localDir, "smoke.json"),
 			JSON.stringify({
 				description: "Local smoke",
-				steps: [{ cmd: "goto", args: ["/local"] }],
+				steps: [{ command: "goto", input: { url: "/local" } }],
 			}),
 		);
 		writeFileSync(
 			join(globalDir, "smoke.json"),
 			JSON.stringify({
 				description: "Global smoke",
-				steps: [{ cmd: "goto", args: ["/global"] }],
+				steps: [{ command: "goto", input: { url: "/global" } }],
 			}),
 		);
 
@@ -267,12 +272,14 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, "good.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
+			JSON.stringify({ steps: [{ command: "goto", input: { url: "/page" } }] }),
 		);
 		writeFileSync(join(flowsDir, "bad.json"), "not json");
 		writeFileSync(
 			join(flowsDir, "also-good.json"),
-			JSON.stringify({ steps: [{ cmd: "click", args: ["--name", "Submit"] }] }),
+			JSON.stringify({
+				steps: [{ command: "click", input: { name: "Submit" } }],
+			}),
 		);
 
 		const { flows, errors } = loadFlowsFromDirectories([
@@ -292,11 +299,15 @@ describe("loadFlowsFromDirectories", () => {
 
 		writeFileSync(
 			join(localDir, "local-flow.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/local"] }] }),
+			JSON.stringify({
+				steps: [{ command: "goto", input: { url: "/local" } }],
+			}),
 		);
 		writeFileSync(
 			join(globalDir, "global-flow.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/global"] }] }),
+			JSON.stringify({
+				steps: [{ command: "goto", input: { url: "/global" } }],
+			}),
 		);
 
 		const { sources } = loadFlowsFromDirectories([
@@ -318,11 +329,11 @@ describe("loadFlowsFromDirectories", () => {
 		mkdirSync(flowsDir);
 		writeFileSync(
 			join(flowsDir, ".hidden.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
+			JSON.stringify({ steps: [{ command: "goto", input: { url: "/page" } }] }),
 		);
 		writeFileSync(
 			join(flowsDir, "valid.json"),
-			JSON.stringify({ steps: [{ cmd: "goto", args: ["/page"] }] }),
+			JSON.stringify({ steps: [{ command: "goto", input: { url: "/page" } }] }),
 		);
 
 		const { flows, errors } = loadFlowsFromDirectories([
@@ -347,7 +358,7 @@ describe("loadFlowsFromDirectories", () => {
 
 test("looks up project names and caller-relative paths", () => {
 	mkdirSync(join(testDir, "flows"));
-	const definition = { steps: [{ cmd: "title" }] };
+	const definition = { steps: [{ command: "title" }] };
 	writeFileSync(
 		join(testDir, "flows", "named.json"),
 		JSON.stringify(definition),

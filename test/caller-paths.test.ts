@@ -42,7 +42,7 @@ test("named plugin schemas preserve caller paths in flattened input", async () =
 		"/caller",
 	);
 	expect(
-		await read.handler(argv, {
+		await read.prepare(argv)({
 			config: { current: undefined, change: () => Symbol() },
 			execution: {
 				signal: new AbortController().signal,
@@ -125,10 +125,10 @@ test("plugin path metadata follows the action even with flags before it", () => 
 test("only path-valued subcommand operands use the caller directory", async () => {
 	const cwd = "/caller";
 	expect(
-		await prepareCommandArgs("flow-share", ["import", "team/flow"], cwd),
+		await prepareCommandArgs("flow", ["import", "team/flow"], cwd),
 	).toEqual(["import", "/caller/team/flow"]);
 	expect(
-		await prepareCommandArgs("flow-share", ["install", "team/flow"], cwd),
+		await prepareCommandArgs("flow", ["install", "team/flow"], cwd),
 	).toEqual(["install", "team/flow"]);
 	expect(
 		await prepareCommandArgs(

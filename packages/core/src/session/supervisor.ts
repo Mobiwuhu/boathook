@@ -51,6 +51,7 @@ import {
 } from "./store.ts";
 import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
+import { isIdle, readLastUsed } from "./usage.ts";
 
 const daemonPrepareTimeoutMs = 30_000;
 const browserStartTimeoutMs = 45_000;
@@ -103,6 +104,9 @@ async function inspect(
 	const { config, ...session } = record;
 	return {
 		...session,
+		lastUsedAt: active
+			? (active.lastUsedAt ?? null)
+			: await readLastUsed(paths.usagePath),
 		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
 		state: active === undefined ? "unknown" : active ? "running" : "stopped",
@@ -123,16 +127,22 @@ async function inspectStarted(
 	return inspect(paths, record);
 }
 
-export async function listSessions(onlyRunning: boolean) {
+export async function listSessions(onlyRunning: boolean, idleMs?: number) {
+	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
 	const records = await listSessionRecords();
 	const sessions = await Promise.all(
 		records.map((record) =>
-			inspect(sessionPaths(record.name), record, { allowUnknown: true }),
+			inspect(sessionPaths(record.name), record, {
+				allowUnknown: true,
+				includeActiveCommand: cutoff !== undefined,
+			}),
 		),
 	);
-	return onlyRunning
-		? sessions.filter(({ state }) => state === "running")
-		: sessions;
+	return sessions.filter(
+		(s) =>
+			(!onlyRunning || s.state === "running") &&
+			(cutoff === undefined || isIdle(s, cutoff)),
+	);
 }
 
 export async function sessionStatus(

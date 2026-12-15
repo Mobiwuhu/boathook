@@ -1,6 +1,7 @@
 import type { Frame, Page } from "playwright";
 import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export function getActiveFrame(page: Page, tabState: TabState): Frame {
 	if (tabState.selectedFrameIndex != null) {
@@ -16,6 +17,7 @@ export async function handleFrame(
 	page: Page,
 	args: string[],
 	tabState: TabState,
+	json = false,
 ): Promise<Response> {
 	const subcommand = args[0];
 
@@ -29,6 +31,16 @@ export async function handleFrame(
 	switch (subcommand) {
 		case "list": {
 			const frames = page.frames();
+			if (json)
+				return jsonResponse(
+					frames.map((frame, index) => ({
+						index,
+						name: frame.name(),
+						url: frame.url(),
+						main: frame === page.mainFrame(),
+						selected: tabState.selectedFrameIndex === index,
+					})),
+				);
 			const lines: string[] = [];
 			for (const [i, frame] of frames.entries()) {
 				const isMain = frame === page.mainFrame();

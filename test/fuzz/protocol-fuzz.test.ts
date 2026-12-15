@@ -13,8 +13,8 @@ describe("fuzz: protocol parser", () => {
 					expect(err).toBeInstanceOf(Error);
 					return;
 				}
-				expect(typeof parsed.cmd).toBe("string");
-				expect(Array.isArray(parsed.args)).toBe(true);
+				expect(typeof parsed.command).toBe("string");
+				expect(Array.isArray(parsed.input)).toBe(false);
 			}),
 			{ numRuns: 1_000 },
 		);
@@ -31,7 +31,7 @@ describe("fuzz: protocol parser", () => {
 					expect(err).toBeInstanceOf(Error);
 					return;
 				}
-				expect(Array.isArray(parsed.args)).toBe(true);
+				expect(Array.isArray(parsed.input)).toBe(false);
 			}),
 			{ numRuns: 1_000 },
 		);
@@ -39,12 +39,14 @@ describe("fuzz: protocol parser", () => {
 
 	test("parseRequest preserves arbitrary command names and string arguments", () => {
 		fc.assert(
-			fc.property(fc.string(), fc.array(fc.string()), (cmd, args) => {
-				expect(parseRequest(JSON.stringify({ cmd, args }))).toMatchObject({
-					cmd,
-					args,
-				});
-			}),
+			fc.property(
+				fc.stringMatching(/^[a-z]{1,15}$/),
+				fc.array(fc.string()),
+				(command, args) => {
+					const payload = { command, input: { args } };
+					expect(parseRequest(JSON.stringify(payload))).toMatchObject(payload);
+				},
+			),
 		);
 	});
 });

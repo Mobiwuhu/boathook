@@ -34,8 +34,8 @@ test("the daemon serves concurrent page queries over its Unix socket", async () 
 		try {
 			for (let i = 0; i < iterations; i++) {
 				const [title, address] = await Promise.all([
-					sendPayload(socketPath, { cmd: "title", args: [] }, 1_000),
-					sendPayload(socketPath, { cmd: "url", args: [] }, 1_000),
+					sendPayload(socketPath, { command: "title" }, 1_000),
+					sendPayload(socketPath, { command: "url" }, 1_000),
 				]);
 				expect(title).toEqual({ ok: true, data: "Stress page" });
 				expect(address).toEqual({ ok: true, data: url });

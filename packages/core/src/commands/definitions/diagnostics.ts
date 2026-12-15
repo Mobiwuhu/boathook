@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { positiveDurationMs } from "../../runtime/duration.ts";
 import { handleA11y } from "../a11y/handler.ts";
 import { handleApiAssert as handleApiAssertCmd } from "../api-assert.ts";
 import { handleBenchmark } from "../benchmark.ts";
@@ -7,7 +8,7 @@ import { handleConsole } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
 import { handleDownload } from "../download.ts";
 import { handleI18n } from "../i18n.ts";
-import { handleMonitor } from "../monitor.ts";
+import { runMonitorChecks, showHistory, showStatus } from "../monitor.ts";
 import { handleNetwork } from "../network.ts";
 import { handlePerf } from "../perf.ts";
 import { handleResponsive } from "../responsive.ts";
@@ -20,12 +21,15 @@ import {
 	SUBSCRIBE_MAX_CAPTURE_SECONDS,
 } from "../subscribe.ts";
 import {
+	argvActions,
 	argvContextCommand,
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	inspectCommand,
 	parsedPageCommand,
 	positionals,
+	sessionCommandGroup,
 } from "./definition.ts";
 
 export const diagnosticsCommands = {
@@ -128,11 +132,11 @@ Flags:
 	}),
 	download: argvPageCommand({
 		description: "Wait for and save file downloads with optional verification",
-		usage: `boathook --session NAME [--timeout <ms>] download wait [--save-to <path>]
+		usage: `boathook --session NAME [--timeout <ms>] download wait [--out <path>]
   [--expect-type <mime>] [--expect-min-size <bytes>] [--expect-max-size <bytes>]
 
 Flags:
-  --save-to <path>           Save downloaded file to this path
+  --out <path>           Save downloaded file to this path
   --timeout <ms>             Global wait timeout (default: 30000)
   --expect-type <mime>       Validate file MIME type (e.g. application/pdf)
   --expect-min-size <bytes>  Minimum file size in bytes
@@ -140,15 +144,16 @@ Flags:
 
 Response includes: filename, path, url, size, and MIME type.
 Returns an error if the download fails or validation checks do not pass.`,
-		args: positionals("action?"),
-		options: z.object({
-			"--save-to": callerPath("wait").optional(),
-			"--expect-type": z.string().optional(),
-			"--expect-min-size": z.string().optional(),
-			"--expect-max-size": z.string().optional(),
+		...argvActions({
+			wait: {
+				options: z.object({
+					"--out": callerPath().optional(),
+					"--expect-type": z.string().optional(),
+					"--expect-min-size": z.string().optional(),
+					"--expect-max-size": z.string().optional(),
+				}),
+			},
 		}),
-
-		subcommands: ["wait"],
 		run: ({ page, request }) =>
 			handleDownload(page, request.args, request.timeout),
 	}),
@@ -355,7 +360,7 @@ Note: Only run against applications you have permission to test.`,
 	}),
 	i18n: argvPageCommand({
 		description: "Multi-locale testing and translation checks",
-		usage: `boathook [--json] i18n [subcommand] --locales <en,fr,de,...> [--url <url>]
+		usage: `boathook [--json] --session NAME i18n locales --locales <en,fr,de,...> [--url <url>]
 
 Subcommands:
   check-keys --url <url> --pattern <regex>   Check for untranslated strings
@@ -366,14 +371,26 @@ Flags:
   --url <url>          URL to test
   --pattern <regex>    Regex for untranslated keys (default: UPPER_SNAKE_CASE)
   --json (global)  Output as JSON`,
-		args: positionals("action?"),
-		options: z.object({
-			"--locales": z.string().optional(),
-			"--url": z.string().optional(),
-			"--pattern": z.string().optional(),
-			"--locale": z.string().optional(),
+		...argvActions({
+			locales: {
+				options: z.object({
+					"--locales": z.string(),
+					"--url": z.string().optional(),
+				}),
+			},
+			"check-keys": {
+				options: z.object({
+					"--url": z.string(),
+					"--pattern": z.string(),
+				}),
+			},
+			"rtl-check": {
+				options: z.object({
+					"--url": z.string(),
+					"--locale": z.string(),
+				}),
+			},
 		}),
-
 		run: ({ page, request }) =>
 			handleI18n(page, request.args, {
 				json: request.json,
@@ -438,30 +455,44 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	monitor: argvPageCommand({
-		description: "Scheduled site monitoring with alerts",
-		usage: `boathook --session NAME monitor <check|history|status> [--config monitor.json]
-
-Subcommands:
-  check                Run all site checks once
-  history [--last 24h] View recent check history
-  status               Show monitor configuration
+	monitor: sessionCommandGroup(
+		{
+			description: "Scheduled site monitoring with alerts",
+			usage: `boathook --session NAME monitor check [--config monitor.json]
+boathook --session NAME monitor history [--last 24h] [--site NAME]
+boathook --session NAME monitor status [--config monitor.json]
 
 Flags:
   --config <path>      Monitor config file (default: monitor.json)
-  --last <duration>    Filter history (e.g., 24h, 7d)
+  --last <duration>    Filter by elapsed time (e.g., 30m, 24h, 7d)
   --site <name>        Filter by site name
-  --json               Format monitor results as JSON`,
-		args: positionals("action?"),
-		options: z.object({
-			"--config": callerPath().optional(),
-			"--last": z.string().optional(),
-			"--site": z.string().optional(),
-			"--json": z.boolean().optional(),
-		}),
-
-		subcommands: ["check", "history", "status"],
-		timeoutExempt: true,
-		run: ({ page, request }) => handleMonitor(page, request.args),
-	}),
+  --json (global)      Format monitor results as JSON`,
+			timeoutExempt: true,
+		},
+		{
+			check: parsedPageCommand({
+				description: "Run all site checks once",
+				options: z.object({ config: callerPath().optional() }),
+				run: ({ page, request, input }) =>
+					runMonitorChecks(
+						page,
+						request.json ?? false,
+						input.options.config ?? "monitor.json",
+					),
+			}),
+			history: inspectCommand({
+				description: "View recent check history",
+				options: z.object({
+					last: positiveDurationMs.optional(),
+					site: z.string().optional(),
+				}),
+				run: ({ input, request }) => showHistory(input.options, request.json),
+			}),
+			status: inspectCommand({
+				description: "Show monitor configuration",
+				options: z.object({ config: callerPath().optional() }),
+				run: ({ input }) => showStatus(input.options.config ?? "monitor.json"),
+			}),
+		},
+	),
 };

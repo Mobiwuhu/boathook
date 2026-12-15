@@ -4,7 +4,6 @@ import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
 
 type MonitorSite = {
 	name: string;
@@ -35,49 +34,9 @@ type CheckResult = {
 	checks: { type: string; passed: boolean; detail: string }[];
 };
 
-export async function handleMonitor(
+export async function runMonitorChecks(
 	page: Page,
-	args: string[],
-): Promise<Response> {
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error: `Usage: boathook --session NAME monitor <check|history|status> [--config monitor.json]
-
-Subcommands:
-  check                Run all site checks once
-  history [--last 24h] View recent check history
-  status               Show monitor configuration
-
-Flags:
-  --config <path>      Monitor configuration file (required for check)
-  --last <duration>    Filter history (e.g., 24h, 7d)
-  --site <name>        Filter by site name
-  --json               Output as JSON`,
-		};
-	}
-
-	const sub = args[0];
-	const configPath = flagValue(args, "--config") ?? "monitor.json";
-
-	switch (sub) {
-		case "check":
-			return runChecks(page, args, configPath);
-		case "history":
-			return showHistory(args);
-		case "status":
-			return showStatus(configPath);
-		default:
-			return {
-				ok: false,
-				error: `Unknown monitor subcommand: "${sub}". Use: check, history, status`,
-			};
-	}
-}
-
-async function runChecks(
-	page: Page,
-	args: string[],
+	jsonOutput: boolean,
 	configPath: string,
 ): Promise<Response> {
 	if (!existsSync(configPath)) {
@@ -87,7 +46,6 @@ async function runChecks(
 		};
 	}
 
-	const jsonOutput = args.includes("--json");
 	const config: MonitorConfig = JSON.parse(readFileSync(configPath, "utf-8"));
 
 	const historyFile =
@@ -228,31 +186,36 @@ async function runChecks(
 	return { ok: true, data: lines.join("\n") };
 }
 
-function showHistory(args: string[]): Response {
+export function showHistory(
+	{ last, site }: { last?: number; site?: string },
+	jsonOutput = false,
+): Response {
 	const historyFile = join(
 		artifactDirectory("monitor"),
 		"monitor-history.jsonl",
 	);
 
 	if (!existsSync(historyFile)) {
+		if (jsonOutput) return jsonResponse([]);
 		return {
 			ok: true,
 			data: "No monitoring history found.",
 		};
 	}
 
-	const siteFilter =
-		args.indexOf("--site") !== -1
-			? args[args.indexOf("--site") + 1]
-			: undefined;
-
+	const now = Date.now();
+	const cutoff = last === undefined ? undefined : now - last;
 	const lines = readFileSync(historyFile, "utf-8").trim().split("\n");
 	const entries: CheckResult[] = [];
 
 	for (const line of lines) {
 		try {
 			const entry = JSON.parse(line) as CheckResult;
-			if (siteFilter && entry.site !== siteFilter) continue;
+			if (site && entry.site !== site) continue;
+			if (cutoff !== undefined) {
+				const timestamp = Date.parse(entry.ts);
+				if (!(timestamp >= cutoff && timestamp <= now)) continue;
+			}
 			entries.push(entry);
 		} catch {
 			// skip malformed lines
@@ -261,14 +224,10 @@ function showHistory(args: string[]): Response {
 
 	// Show last 20 entries
 	const recent = entries.slice(-20);
+	if (jsonOutput) return jsonResponse(recent);
 
 	if (recent.length === 0) {
 		return { ok: true, data: "No matching history entries." };
-	}
-
-	const jsonOutput = args.includes("--json");
-	if (jsonOutput) {
-		return jsonResponse(recent);
 	}
 
 	const output = ["Recent Monitor History:"];
@@ -288,7 +247,7 @@ function showHistory(args: string[]): Response {
 	return { ok: true, data: output.join("\n") };
 }
 
-function showStatus(configPath: string): Response {
+export function showStatus(configPath: string): Response {
 	if (!existsSync(configPath)) {
 		return {
 			ok: true,

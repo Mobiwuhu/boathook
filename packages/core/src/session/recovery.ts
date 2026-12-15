@@ -138,7 +138,7 @@ export async function stopRunning(
 	const response = token
 		? await sendPayload(
 				paths.socketPath,
-				{ cmd: shutdownCommand, args: [], token },
+				{ command: shutdownCommand, token },
 				stopReplyMs,
 			).catch(() => undefined)
 		: undefined;

@@ -20,6 +20,7 @@ import { prepareSessionDirectories, sessionPaths } from "../session/paths.ts";
 import type { StartupResult } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { sessionStatus } from "../session/supervisor.ts";
+import { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { startServer } from "./execute.ts";
 import { openSessionSocket } from "./server.ts";
@@ -144,6 +145,7 @@ export async function runSessionDaemon(): Promise<void> {
 			if (!connection.isConnected()) onDisconnect();
 		}
 		startup.signal.throwIfAborted();
+		const usage = await createUsageClock(paths.usagePath);
 		daemon = await startServer(
 			{
 				sessionName: record.name,
@@ -164,9 +166,11 @@ export async function runSessionDaemon(): Promise<void> {
 			{
 				startupSignal: startup.signal,
 				onExit: (exitCode) => process.exit(exitCode),
+				usage,
 				async publish() {
 					await writeRecord(paths.sessionPath, record);
 					startup.signal.throwIfAborted();
+					usage.touch();
 					await writeRecord(paths.processPath, instance);
 				},
 				statePath: paths.statePath,

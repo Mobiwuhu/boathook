@@ -73,16 +73,19 @@ export function replaceBaseUrl(steps: FlowStep[], baseUrl: string): FlowStep[] {
 	const base = baseUrl.replace(/\/+$/, "");
 
 	return steps.map((step) => {
-		if ("cmd" in step && step.cmd === "goto") {
-			const [url, ...args] = step.args ?? [];
+		if ("command" in step && step.command === "goto") {
+			const url = step.input?.url;
 			if (
-				url &&
+				typeof url === "string" &&
 				(url === base ||
 					url.startsWith(`${base}/`) ||
 					url.startsWith(`${base}?`) ||
 					url.startsWith(`${base}#`))
 			) {
-				return { ...step, args: [url.replace(base, "{{base_url}}"), ...args] };
+				return {
+					...step,
+					input: { ...step.input, url: url.replace(base, "{{base_url}}") },
+				};
 			}
 		}
 		return step;
@@ -126,15 +129,17 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 		const { event } = raw;
 
 		if (event.type === "navigation") {
-			if (event.url) steps.push({ cmd: "goto", args: [event.url] });
+			if (event.url) steps.push({ command: "goto", input: { url: event.url } });
 			continue;
 		}
-		const args = [
-			isSelectorTarget(event.target) ? "--selector" : "--name",
-			buildTarget(event.target),
-		];
-		if (event.type !== "click") args.push("--", event.value ?? "");
-		steps.push({ cmd: event.type, args });
+		const input: Record<string, string> = {
+			[isSelectorTarget(event.target) ? "selector" : "name"]: buildTarget(
+				event.target,
+			),
+		};
+		if (event.type !== "click")
+			input[event.type === "select" ? "option" : "value"] = event.value ?? "";
+		steps.push({ command: event.type, input });
 	}
 
 	return steps;

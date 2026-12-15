@@ -233,21 +233,24 @@ async function checkOfflineQueries(): Promise<void> {
 			assert.ok(help.includes(format), format);
 		}
 	}
-	assert.match(await run("restart", "qa", "--help"), /--idle-timeout/);
+	assert.match(
+		await run("session", "restart", "qa", "--help"),
+		/--idle-timeout/,
+	);
 	assert.match(await run("help", "run"), /--input-json/);
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
 		assert.match(
 			await complete(shell, "session", "re"),
-			/^rename(?:[:\t\v]|$)/m,
+			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
 		);
 		assert.match(
-			await complete(shell, "restart", "qa", "--idle"),
+			await complete(shell, "session", "restart", "qa", "--idle"),
 			/--idle-timeout/,
 		);
 		assert.doesNotMatch(
-			await complete(shell, "session", "rm", "--"),
+			await complete(shell, "session", "remove", "--"),
 			/--idle-timeout/,
 		);
 		assert.match(
@@ -275,10 +278,10 @@ async function checkOfflineQueries(): Promise<void> {
 		"plugin install",
 		"plugin enable",
 		"plugin disable",
-		"restart",
+		"session restart",
 		"session rename",
 		"tab",
-		"stop",
+		"session stop",
 		"template rename",
 	]) {
 		assert(
@@ -295,17 +298,50 @@ async function checkOfflineQueries(): Promise<void> {
 			),
 		);
 	}
-	assert.deepEqual(JSON.parse(await run("--format=json", "ls")).data, []);
-	const lateFormat = await command(["ls", "--format", "json"]);
+	assert.deepEqual(JSON.parse(await run("--json", "session", "list")).data, []);
+	const lateFormat = await command(["session", "list", "--format", "json"]);
 	assert.equal(lateFormat.code, 2);
 	assert.match(lateFormat.err, /^INVALID_ARGUMENTS:/);
-	const missingName = await command(["--json", "start"]);
+	const missingName = await command(["--json", "session", "start"]);
 	assert.equal(missingName.code, 2);
-	assert.equal(JSON.parse(missingName.out).error.code, "VALIDATION_ERROR");
+	assert.equal(JSON.parse(missingName.out).error.code, "INVALID_ARGUMENTS");
+	for (const invalid of [
+		["ls"],
+		["session", "ls"],
+		["session", "list", "extra"],
+		["session", "list", "--idle", "0d"],
+		["session", "list", "--idle", "7"],
+		["--session", "missing", "session", "list"],
+		["template", "ls"],
+		["plugin", "list", "--typo"],
+		["tab", "typo", "--help"],
+		["help", "trace", "typo"],
+		["--format=json", "session", "list"],
+		["start", "qa"],
+		["status", "qa"],
+		["https://example.com"],
+	]) {
+		const result = await command(["--json", ...invalid]);
+		assert.notEqual(result.code, 0, invalid.join(" "));
+		assert.equal(JSON.parse(result.out).ok, false);
+	}
+	for (const path of [
+		["plugin", "install"],
+		["plugin", "list"],
+		["session", "remove"],
+		["screenshot", "clean"],
+		["trace", "stop"],
+		["tab", "list"],
+	]) {
+		const before = JSON.parse(await run("--json", "help", ...path)).data;
+		const after = JSON.parse(await run("--json", ...path, "--help")).data;
+		assert.deepEqual(before, after);
+		assert.equal(before.commands[0].name, path.join(" "));
+	}
 	const overlong = "a".repeat(65);
 	for (const args of [
-		["start", overlong],
-		["start", "qa", "--template", overlong],
+		["session", "start", overlong],
+		["session", "start", "qa", "--template", overlong],
 		["session", "rename", "qa", overlong],
 		["template", "rename", "baseline", overlong],
 		["template", "save", "baseline", "--from-session", overlong],
@@ -332,12 +368,106 @@ async function clickCheck(name: string, selector = "--session"): Promise<void> {
 
 async function checkSessions(url: string) {
 	const [one, two] = await Promise.all([
-		run("--json", "start", "qa", "--url", url),
-		run("--json", "start", "qa", "--url", url),
+		run("--json", "session", "start", "qa", "--url", url),
+		run("--json", "session", "start", "qa", "--url", url),
 	]);
 	const first = JSON.parse(one).data;
 	assert.equal(first.state, "running");
 	assert.equal(first.idleTimeout, defaultIdleSeconds);
+	assert.equal(new Date(first.lastUsedAt).toISOString(), first.lastUsedAt);
+	const inventory = async () =>
+		JSON.parse(await run("--json", "session", "list")).data.find(
+			(s: { name: string }) => s.name === "qa",
+		);
+	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
+	assert.match(await run("session", "status", "qa"), /LAST USED/);
+	await run("--session", "qa", "tab", "list");
+	const history = await run(
+		"--json",
+		"--session",
+		"qa",
+		"monitor",
+		"history",
+		"--last",
+		"7d",
+	);
+	assert.deepEqual(JSON.parse(history).data, []);
+	for (const argv of [
+		["monitor", "history", "--last", "7"],
+		["tab", "rename"],
+		["tab", "rename", "t-reserved"],
+		["tab", "missing"],
+		["i18n", "check-keys"],
+		["i18n", "check-keys", "--pattern", "x"],
+		["wait", "50"],
+		["viewport"],
+	]) {
+		const rejected = await command(["--json", "--session", "qa", ...argv]);
+		assert.equal(rejected.code, 2, rejected.out);
+	}
+	assert.equal((await inventory()).lastUsedAt, first.lastUsedAt);
+	for (const value of ["0d", "7", "1.5d", "999999999999d"]) {
+		const rejected = await command([
+			"--json",
+			"session",
+			"list",
+			"--idle",
+			value,
+		]);
+		assert.equal(rejected.code, 2, rejected.out);
+		assert.equal(JSON.parse(rejected.out).error.code, "INVALID_ARGUMENTS");
+	}
+	await run("--session", "qa", "title");
+	assert.ok((await inventory()).lastUsedAt > first.lastUsedAt);
+	assert.deepEqual(
+		JSON.parse(
+			await run("--json", "session", "list", "--running", "--idle", "7d"),
+		).data,
+		[],
+	);
+	for (const group of ["screenshot", "video", "trace"]) {
+		const unsafe = await command([
+			"--json",
+			"--session",
+			"qa",
+			group,
+			"clean",
+			"7d",
+			"--dry-run",
+		]);
+		assert.equal(JSON.parse(unsafe.out).error.code, "INVALID_ARGUMENTS");
+		const preview = JSON.parse(
+			await run(
+				"--json",
+				"--session",
+				"qa",
+				group,
+				"clean",
+				"--older-than",
+				"7d",
+				"--dry-run",
+			),
+		);
+		assert.equal(preview.data.dryRun, true);
+	}
+	for (const group of [
+		"tab",
+		"video",
+		"trace",
+		"screenshot",
+		"replay",
+		"flow",
+		"frame",
+		"intercept",
+		"vrt",
+	]) {
+		const inventory = JSON.parse(
+			await run("--json", "--session", "qa", group, "list"),
+		);
+		assert(Array.isArray(inventory.data), group);
+	}
+	for (const action of [["list"], ["search", "iphone"], ["info", "iPhone SE"]])
+		await run("--json", "devices", ...action);
 	assert.equal(first.pid, JSON.parse(two).data.pid);
 	console.log("PASS: concurrent starts share one daemon after slow navigation");
 	assert.equal(
@@ -346,13 +476,13 @@ async function checkSessions(url: string) {
 	);
 	await clickCheck("qa");
 	assert.equal(await run("--session", "qa", "title"), "Smoke clicked");
-	await run("start", "qb", "--url", url);
+	await run("session", "start", "qb", "--url", url);
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
 	process.kill(first.pid, "SIGSTOP");
 	try {
 		const [all, running] = await Promise.all([
-			run("--json", "ls"),
-			run("--json", "ls", "--running"),
+			run("--json", "session", "list"),
+			run("--json", "session", "list", "--running"),
 		]);
 		assert.deepEqual(
 			JSON.parse(all).data.map(
@@ -376,7 +506,7 @@ async function checkSessions(url: string) {
 		command(["--json", ...args], undefined, scratch, {
 			BOATHOOK_STATE_DIR: join(alias, basename(state)),
 		});
-	const statusViaAlias = await viaAlias("status", "qa");
+	const statusViaAlias = await viaAlias("session", "status", "qa");
 	assert.equal(
 		JSON.parse(statusViaAlias.out).data?.pid,
 		first.pid,
@@ -384,7 +514,7 @@ async function checkSessions(url: string) {
 	);
 	for (const args of [
 		["session", "rename", "qa", "moved"],
-		["session", "rm", "qa", "--yes"],
+		["session", "remove", "qa", "--yes"],
 	]) {
 		const rejected = await viaAlias(...args);
 		assert.equal(
@@ -393,7 +523,7 @@ async function checkSessions(url: string) {
 			rejected.out,
 		);
 	}
-	const stoppedViaAlias = await viaAlias("stop", "qa");
+	const stoppedViaAlias = await viaAlias("session", "stop", "qa");
 	assert.equal(
 		JSON.parse(stoppedViaAlias.out).data?.state,
 		"stopped",
@@ -405,24 +535,28 @@ async function checkSessions(url: string) {
 	console.log(
 		"PASS: session aliases share one daemon and a paused daemon only affects its own list entry",
 	);
-	await run("start", "qa");
+	await run("session", "start", "qa");
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
 	await writeFile(
 		join(scratch, "commands.json"),
 		JSON.stringify({
-			steps: [{ cmd: "title" }, { cmd: "url" }, { cmd: "status" }],
+			steps: [{ command: "title" }, { command: "url" }, { command: "status" }],
 		}),
 	);
 	const flow = JSON.parse(
-		await run("--json", "--session", "qa", "flow", "./commands.json"),
+		await run("--json", "--session", "qa", "flow", "run", "./commands.json"),
 	);
-	const status = JSON.parse(await run("--json", "status", "qa")).data;
+	const status = JSON.parse(
+		await run("--json", "session", "status", "qa"),
+	).data;
+	const during = flow.data.steps[2].response.data.lastUsedAt;
+	assert.ok(Date.parse(during) <= Date.parse(status.lastUsedAt));
 	assert.deepEqual(
 		flow.data.steps.map(
 			(item: { response: { data: unknown } }) => item.response.data,
 		),
-		["Smoke restored", url, status],
+		["Smoke restored", url, { ...status, lastUsedAt: during }],
 	);
 
 	const target = ["--session", "qa"];
@@ -439,14 +573,14 @@ async function checkSessions(url: string) {
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ cmd: "title" },
-				{ cmd: "run", args: [titleScript] },
-				{ cmd: "eval", args: ["42"] },
+				{ command: "title" },
+				{ command: "run", input: { file: titleScript } },
+				{ command: "eval", input: { expression: "42" } },
 			],
 		}),
 	);
 	const typed = JSON.parse(
-		await run("--json", ...target, "flow", flowPath),
+		await run("--json", ...target, "flow", "run", flowPath),
 	).data;
 	assert.deepEqual(
 		typed.steps.map(
@@ -460,9 +594,9 @@ async function checkSessions(url: string) {
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ cmd: "title" },
-				{ cmd: "run", args: [invalidScript] },
-				{ cmd: "run", args: [titleScript] },
+				{ command: "title" },
+				{ command: "run", input: { file: invalidScript } },
+				{ command: "run", input: { file: titleScript } },
 			],
 		}),
 	);
@@ -470,6 +604,7 @@ async function checkSessions(url: string) {
 		"--json",
 		...target,
 		"flow",
+		"run",
 		flowPath,
 		"--continue-on-error",
 	]);
@@ -490,7 +625,7 @@ async function checkSessions(url: string) {
 
 async function checkIdleShutdown(url: string) {
 	const restarted = JSON.parse(
-		await run("--json", "restart", "qa", "--idle-timeout", "2"),
+		await run("--json", "session", "restart", "qa", "--idle-timeout", "2"),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
 	const { socketPath } = JSON.parse(
@@ -508,11 +643,19 @@ async function checkIdleShutdown(url: string) {
 
 	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
-	const current = JSON.parse(await run("--json", "status", "qa")).data;
+	const current = JSON.parse(
+		await run("--json", "session", "status", "qa"),
+	).data;
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
 
-	await run("start", "qa", "--idle-timeout", String(defaultIdleSeconds));
+	await run(
+		"session",
+		"start",
+		"qa",
+		"--idle-timeout",
+		String(defaultIdleSeconds),
+	);
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 }
 
@@ -520,12 +663,12 @@ async function checkColdStart(url: string) {
 	const name = "cold-start";
 	sessions.add(name);
 	const scoped = ["--session", name];
-	await run("start", name, "--url", url, "--idle-timeout", "123");
+	await run("session", "start", name, "--url", url, "--idle-timeout", "123");
 	const runtime = runtimeFiles(name);
 	const previous = await Bun.file(runtime.process).json();
 	const token = await Bun.file(runtime.token).text();
 	await run(...scoped, "eval", 'localStorage.setItem("cold-start", "kept")');
-	await run("stop", name);
+	await run("session", "stop", name);
 
 	const unrelated = Bun.spawn(["sleep", "120"]);
 	try {
@@ -548,9 +691,9 @@ async function checkColdStart(url: string) {
 			const { value } = await listener.stdout.getReader().read();
 			assert.equal(new TextDecoder().decode(value).trim(), "bound");
 			const original = await lstat(previous.socketPath);
-			const busy = await command(["--json", "start", name]);
+			const busy = await command(["--json", "session", "start", name]);
 			assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
-			const stopped = await command(["--json", "stop", name]);
+			const stopped = await command(["--json", "session", "stop", name]);
 			assert.equal(JSON.parse(stopped.out).error.code, "SESSION_BUSY");
 			assert.equal((await lstat(previous.socketPath)).ino, original.ino);
 			assert.equal(unrelated.exitCode, null);
@@ -559,17 +702,25 @@ async function checkColdStart(url: string) {
 			await listener.exited;
 		}
 		assert.ok((await lstat(previous.socketPath)).isSocket());
-		const status = JSON.parse(await run("--json", "status", name)).data;
+		const status = JSON.parse(
+			await run("--json", "session", "status", name),
+		).data;
 		assert.equal(status.state, "stopped");
 		// A host can also lose the CLI while it holds the short-lived start lock.
 		await mkdir(join(dirname(runtime.process), "lock"));
 		const [one, two] = await Promise.all([
-			run("--json", "start", name),
-			run("--json", "start", name),
+			run("--json", "session", "start", name),
+			run("--json", "session", "start", name),
 		]);
 		const first = JSON.parse(one).data;
 		assert.equal(first.state, "running");
 		assert.equal(first.idleTimeout, 123);
+		for (const action of [
+			["list"],
+			["search", "iphone"],
+			["info", "iPhone SE"],
+		])
+			await run("--json", "devices", ...action);
 		assert.equal(first.pid, JSON.parse(two).data.pid);
 		assert.notEqual(first.pid, unrelated.pid);
 		assert.notEqual((await Bun.file(runtime.process).json()).id, previous.id);
@@ -583,7 +734,7 @@ async function checkColdStart(url: string) {
 			JSON.parse(await run("--json", ...scoped, "run", script)).data,
 			"kept",
 		);
-		await run("stop", name);
+		await run("session", "stop", name);
 		assert.equal(unrelated.exitCode, null);
 	} finally {
 		unrelated.kill();
@@ -606,14 +757,22 @@ async function checkDispatch() {
 			JSON.stringify({
 				steps: [
 					{
-						cmd: "eval",
-						args: ['document.body.dataset.rejected = "unexpected"'],
+						command: "eval",
+						input: {
+							expression: 'document.body.dataset.rejected = "unexpected"',
+						},
 					},
 					invalid,
 				],
 			}),
 		);
-		const result = await command(["--json", ...scoped, "flow", flowPath]);
+		const result = await command([
+			"--json",
+			...scoped,
+			"flow",
+			"run",
+			flowPath,
+		]);
 		assert.equal(result.code, 2, result.out);
 		assert.equal(JSON.parse(result.out).error.code, "INVALID_FLOW");
 	}
@@ -622,15 +781,23 @@ async function checkDispatch() {
 			flowPath,
 			JSON.stringify({
 				steps: [
-					{ cmd },
+					{ command: cmd },
 					{
-						cmd: "eval",
-						args: ['document.body.dataset.rejected = "unexpected"'],
+						command: "eval",
+						input: {
+							expression: 'document.body.dataset.rejected = "unexpected"',
+						},
 					},
 				],
 			}),
 		);
-		const result = await command(["--json", ...scoped, "flow", flowPath]);
+		const result = await command([
+			"--json",
+			...scoped,
+			"flow",
+			"run",
+			flowPath,
+		]);
 		assert.equal(result.code, 2, result.out);
 		assert.equal(
 			JSON.parse(result.out).data.steps[0].response.code,
@@ -651,9 +818,12 @@ async function checkDispatch() {
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ cmd: "title" },
-				{ cmd: "page-eval", args: [code], timeout: 250 },
-				{ cmd: "eval", args: ['document.body.dataset.next = "unexpected"'] },
+				{ command: "title" },
+				{ command: "page-eval", input: { expression: code }, timeout: 250 },
+				{
+					command: "eval",
+					input: { expression: 'document.body.dataset.next = "unexpected"' },
+				},
 			],
 		}),
 	);
@@ -661,6 +831,7 @@ async function checkDispatch() {
 		"--json",
 		...scoped,
 		"flow",
+		"run",
 		flowPath,
 		"--continue-on-error",
 	]);
@@ -708,7 +879,15 @@ async function checkPaths() {
 	const caller = await realpath(directory);
 	const scoped = ["--session", "qa"];
 	const screenshot = await command(
-		[...scoped, "screenshot", "--selector", "body", "relative.png"],
+		[
+			...scoped,
+			"screenshot",
+			"take",
+			"--selector",
+			"body",
+			"--out",
+			"relative.png",
+		],
 		undefined,
 		caller,
 	);
@@ -719,10 +898,11 @@ async function checkPaths() {
 		"body",
 		"--diff",
 		"relative.png",
+		"--out",
 		"actual.png",
 	];
 	const single = await command(
-		["--json", ...scoped, "screenshot", ...diffArgs],
+		["--json", ...scoped, "screenshot", "take", ...diffArgs],
 		undefined,
 		caller,
 	);
@@ -747,6 +927,8 @@ async function checkPaths() {
 			"--json",
 			...scoped,
 			"screenshot",
+			"take",
+			"--out",
 			"no-baseline.png",
 			"--diff",
 			"missing.png",
@@ -764,10 +946,17 @@ async function checkPaths() {
 	const flowFile = join(scratch, "paths.json");
 	await writeFile(
 		flowFile,
-		JSON.stringify({ steps: [{ cmd: "screenshot", args: diffArgs }] }),
+		JSON.stringify({
+			steps: [
+				{
+					command: "screenshot take",
+					input: { selector: "body", diff: "relative.png", out: "actual.png" },
+				},
+			],
+		}),
 	);
 	const flow = await command(
-		["--json", ...scoped, "flow", flowFile],
+		["--json", ...scoped, "flow", "run", flowFile],
 		undefined,
 		flowCaller,
 	);
@@ -800,7 +989,7 @@ async function checkPaths() {
 		},
 	]);
 	assert((await lstat(join(caller, "trace.zip"))).size > 0);
-	const ci = await command(["--json", "ci-init"], undefined, caller);
+	const ci = await command(["--json", "ci", "init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
 	assert.equal(
 		JSON.parse(ci.out).data.path,
@@ -816,7 +1005,14 @@ async function checkPaths() {
 async function checkFlow(): Promise<void> {
 	const scoped = ["--session", "qb"];
 	assert.match(await run(...scoped, "flow", "list"), /fixture/);
-	const output = await run(...scoped, "flow", "fixture", "--reporter", "json");
+	const output = await run(
+		...scoped,
+		"flow",
+		"run",
+		"fixture",
+		"--reporter",
+		"json",
+	);
 	const directory = join(
 		state,
 		"sessions",
@@ -832,12 +1028,18 @@ async function checkFlow(): Promise<void> {
 	await Bun.write(
 		failure,
 		JSON.stringify({
-			steps: [{ cmd: "assert", args: ["visible", "#absent"] }],
+			steps: [
+				{
+					command: "assert",
+					input: { type: "visible", operands: ["#absent"] },
+				},
+			],
 		}),
 	);
 	const junit = await command([
 		...scoped,
 		"flow",
+		"run",
 		failure,
 		"--reporter",
 		"junit",
@@ -870,6 +1072,7 @@ async function checkChromeArgs() {
 	await writeFile(local, flags(["--boathook-test-local"]));
 	try {
 		await run(
+			"session",
 			"start",
 			name,
 			"--url",
@@ -879,11 +1082,11 @@ async function checkChromeArgs() {
 		);
 		assert.match(await readArgs(), /--boathook-test-local/);
 		await writeFile(local, flags(["--boathook-test-changed"]));
-		await run("restart", name);
+		await run("session", "restart", name);
 		assert.match(await readArgs(), /--boathook-test-local/);
-		await run("restart", name, "--config-json", flags([]));
+		await run("session", "restart", name, "--config-json", flags([]));
 		assert.doesNotMatch(await readArgs(), /--boathook-test-/);
-		await run("stop", name);
+		await run("session", "stop", name);
 	} finally {
 		await rm(local, { force: true });
 	}
@@ -954,9 +1157,12 @@ async function checkCommandConfig(url: string): Promise<void> {
 		),
 	};
 	for (const [name, step] of Object.entries({
-		local: { cmd: "assert", args: ["visible", "button"] },
-		"login-fixture": { cmd: "login", args: ["--env", "admin"] },
-		"signed-in-fixture": { cmd: "plugin", args: ["roles", "verify"] },
+		local: {
+			command: "assert",
+			input: { type: "visible", operands: ["button"] },
+		},
+		"login-fixture": { command: "login", input: { env: "admin" } },
+		"signed-in-fixture": { command: "plugin roles verify" },
 	})) {
 		await Bun.write(
 			join(dir, "flows", `${name}.json`),
@@ -975,7 +1181,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	assert.equal(validated.valid, true);
 	sessions.add(name);
 	const started = await command(
-		["start", name, "--config-json", "-"],
+		["session", "start", name, "--config-json", "-"],
 		JSON.stringify(settings),
 		dir,
 	);
@@ -987,7 +1193,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 		),
 	};
 	const unchanged = await command(
-		["start", name, "--config-json", JSON.stringify(equivalent)],
+		["session", "start", name, "--config-json", JSON.stringify(equivalent)],
 		undefined,
 		dir,
 	);
@@ -1007,13 +1213,17 @@ async function checkCommandConfig(url: string): Promise<void> {
 		/PASS: permission/,
 	);
 	assert.match(await run(...scoped, "flow", "list"), /local.*\[file:/);
-	assert.match(await run(...scoped, "flow", "local"), /1\/1 steps completed/);
+	assert.match(
+		await run(...scoped, "flow", "run", "local"),
+		/1\/1 steps completed/,
+	);
 	await run(...scoped, "flow", "init", "smoke", "generated");
 	assert.match(await run(...scoped, "flow", "list"), /generated.*\[file:/);
 	assert.match(
 		await run(
 			...scoped,
 			"flow",
+			"run",
 			"generated",
 			"--var",
 			`url=${url}`,
@@ -1024,7 +1234,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	);
 	for (const args of [
 		["login", "--env", "admin"],
-		["flow", "login-fixture"],
+		["flow", "run", "login-fixture"],
 		[
 			"test-matrix",
 			"--roles",
@@ -1050,29 +1260,29 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const expired = join(screenshots, "expired.png");
 	await Bun.write(expired, "old artifact");
 	await utimes(expired, new Date(0), new Date(0));
-	await run(...scoped, "screenshot", "--viewport");
+	await run(...scoped, "screenshot", "take", "--viewport");
 	assert.equal(await Bun.file(expired).exists(), false);
 
 	healthcheckPage.name = "Updated smoke page";
 	const next = JSON.stringify(settings);
 	const rejected = await command(
-		["--json", "start", name, "--config-json", next],
+		["--json", "session", "start", name, "--config-json", next],
 		undefined,
 		dir,
 	);
 	assert.equal(JSON.parse(rejected.out).error.code, "RESTART_REQUIRED");
 	assert.match(await healthcheck(), /Smoke page/);
 	const restarted = await command(
-		["restart", name, "--config-json", next],
+		["session", "restart", name, "--config-json", next],
 		undefined,
 		dir,
 	);
 	assert.equal(restarted.code, 0, restarted.out + restarted.err);
 	assert.match(await healthcheck(), /Updated smoke page/);
-	await run("stop", name);
+	await run("session", "stop", name);
 	env.BOATHOOK_TRUST_PROJECT_CONFIG = "1";
 	try {
-		await run("start", name);
+		await run("session", "start", name);
 	} finally {
 		env.BOATHOOK_TRUST_PROJECT_CONFIG = "0";
 	}
@@ -1083,7 +1293,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	);
 	assert.equal(await run(...scoped, "title"), "Smoke signed in");
 	assert.match(
-		await run(...scoped, "flow", "login-fixture"),
+		await run(...scoped, "flow", "run", "login-fixture"),
 		/1\/1 steps completed/,
 	);
 	await run(
@@ -1109,7 +1319,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	console.log(
 		"PASS: role matrix prepares the installed plugin with an isolated profile for each role",
 	);
-	await run("stop", name);
+	await run("session", "stop", name);
 	console.log(
 		"PASS: project settings reach browser commands and persist across restart and reopen",
 	);
@@ -1119,7 +1329,7 @@ async function checkEventCapture() {
 	const name = "event-capture";
 	const scoped = ["--session", name];
 	sessions.add(name);
-	await run("start", name, "--url", "about:blank");
+	await run("session", "start", name, "--url", "about:blank");
 	try {
 		await run(
 			...scoped,
@@ -1145,7 +1355,7 @@ async function checkEventCapture() {
 			}),
 		);
 	} finally {
-		await run("stop", name);
+		await run("session", "stop", name);
 	}
 	console.log(
 		"PASS: subscribe captures console events within the command deadline",
@@ -1219,14 +1429,18 @@ async function checkRun() {
 		JSON.stringify({
 			steps: [
 				{
-					cmd: "run",
-					args: [script, "--input-json", JSON.stringify(input), "--", "one"],
+					command: "run",
+					input: {
+						file: script,
+						inputJson: JSON.stringify(input),
+						args: ["one"],
+					},
 				},
 			],
 		}),
 	);
 	const { steps } = JSON.parse(
-		await run("--format=json", "--session=qa", "flow", flowFile),
+		await run("--json", "--session=qa", "flow", "run", flowFile),
 	).data;
 	assert.deepEqual(steps[0].response.data, {
 		...edited.data,
@@ -1253,10 +1467,22 @@ async function checkRun() {
 		if (inputArgs[1] === "-") continue;
 		await writeFile(
 			flowFile,
-			JSON.stringify({ steps: [{ cmd: "run", args }] }),
+			JSON.stringify({
+				steps: [
+					{
+						command: "run",
+						input: {
+							file: basename(script),
+							[inputArgs[0] === "--input" ? "input" : "inputJson"]:
+								inputArgs[1],
+							args: ["--json", "two words"],
+						},
+					},
+				],
+			}),
 		);
 		const grouped = await command(
-			["--json", "--session", "qa", "flow", `./${basename(flowFile)}`],
+			["--json", "--session", "qa", "flow", "run", `./${basename(flowFile)}`],
 			stdin,
 			dir,
 		);
@@ -1275,21 +1501,36 @@ async function checkRun() {
 		const direct = await command(["--json", "--session", "qa", "run", ...args]);
 		await writeFile(
 			flowFile,
-			JSON.stringify({ steps: [{ cmd: "run", args }] }),
+			JSON.stringify({
+				steps: [
+					{
+						command: "run",
+						input: {
+							file: script,
+							...(args[1] === "--unknown"
+								? { unknown: true }
+								: args.length === 2
+									? { inputJson: "" }
+									: args.length === 5
+										? { input: "-", inputJson: "null" }
+										: { inputJson: args[2] }),
+						},
+					},
+				],
+			}),
 		);
 		const grouped = await command([
 			"--json",
 			"--session",
 			"qa",
 			"flow",
+			"run",
 			flowFile,
 		]);
 		assert.equal(direct.code, 2, direct.out);
 		assert.equal(grouped.code, 2, grouped.out);
-		assert.deepEqual(JSON.parse(direct.out).error, {
-			code: JSON.parse(grouped.out).data.steps[0].response.code,
-			message: JSON.parse(grouped.out).data.steps[0].response.error,
-		});
+		assert.equal(JSON.parse(grouped.out).data.steps[0].response.ok, false);
+		assert.equal(JSON.parse(direct.out).ok, false);
 	}
 	console.log(
 		"PASS: direct run and flow steps share script input validation and trailing arguments",
@@ -1328,14 +1569,14 @@ async function checkForcedStop(url: string) {
 	const previousTabsPath = `${tabsPath}.previous`;
 	const runtime = runtimeFiles(name);
 	const secondUrl = new URL("/recovery-tab", url).href;
-	await run("start", name, "--url", url);
+	await run("session", "start", name, "--url", url);
 	await run(...scope, "eval", 'localStorage.setItem("recovery", "saved")');
 	await run(...scope, "tab", "new", secondUrl);
 	assert.equal(
-		JSON.parse(await run("--json", "stop", name)).data.checkpoint,
+		JSON.parse(await run("--json", "session", "stop", name)).data.checkpoint,
 		"saved",
 	);
-	await run("start", name);
+	await run("session", "start", name);
 
 	const published = await readFile(runtime.process, "utf8");
 	const token = await readFile(runtime.token, "utf8");
@@ -1343,8 +1584,8 @@ async function checkForcedStop(url: string) {
 	await mkdir(tabsPath);
 	try {
 		const attempts = await Promise.all([
-			command(["--json", "stop", name]),
-			command(["--json", "stop", name]),
+			command(["--json", "session", "stop", name]),
+			command(["--json", "session", "stop", name]),
 		]);
 		for (const attempt of attempts) {
 			assert.equal(
@@ -1360,8 +1601,8 @@ async function checkForcedStop(url: string) {
 		await rm(tabsPath, { recursive: true });
 		await rename(previousTabsPath, tabsPath);
 	}
-	await run("stop", name);
-	await run("start", name);
+	await run("session", "stop", name);
+	await run("session", "start", name);
 
 	const checkpoint = await readFile(tabsPath, "utf8");
 	const entered = join(scratch, "recovery-entered");
@@ -1399,7 +1640,7 @@ async function checkForcedStop(url: string) {
 	}
 	const stoppingAt = performance.now();
 	assert.equal(
-		JSON.parse(await run("--json", "stop", name)).data.checkpoint,
+		JSON.parse(await run("--json", "session", "stop", name)).data.checkpoint,
 		"retained",
 	);
 	assert(
@@ -1409,7 +1650,7 @@ async function checkForcedStop(url: string) {
 	assert.notEqual((await running).code, 0);
 	assert.equal(await readFile(cancelled, "utf8"), "AbortError");
 	assert.equal(await readFile(tabsPath, "utf8"), checkpoint);
-	await run("start", name);
+	await run("session", "start", name);
 	assert.equal(await run(...scope, "url"), secondUrl);
 
 	const instance = await Bun.file(runtime.process).json();
@@ -1425,7 +1666,7 @@ async function checkForcedStop(url: string) {
 	try {
 		for (const pid of paused) process.kill(pid, "SIGSTOP");
 		assert.equal(
-			JSON.parse(await run("--json", "stop", name)).data.checkpoint,
+			JSON.parse(await run("--json", "session", "stop", name)).data.checkpoint,
 			"retained",
 		);
 		for (const pid of paused)
@@ -1434,7 +1675,7 @@ async function checkForcedStop(url: string) {
 	} finally {
 		for (const pid of paused) if (owned(pid)) process.kill(pid, "SIGCONT");
 	}
-	await run("start", name);
+	await run("session", "start", name);
 	const tabs = JSON.parse(await run("--json", ...scope, "tab", "list")).data;
 	assert.deepEqual(
 		tabs.map(({ url }: { url: string }) => url),
@@ -1446,7 +1687,7 @@ async function checkForcedStop(url: string) {
 		"saved",
 	);
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
-	await run("stop", name);
+	await run("session", "stop", name);
 	console.log(
 		"PASS: stop retries failed checkpoints and reclaims a stuck command or frozen session from its saved tabs",
 	);
@@ -1501,8 +1742,8 @@ async function checkTabs() {
 		button.ref,
 	]);
 	assert.equal(JSON.parse(stale.out).error.code, "STALE_REF");
-	await run("stop", "qb");
-	await run("start", "qb");
+	await run("session", "stop", "qb");
+	await run("session", "start", "qb");
 	assert.equal(await run(...two, "title"), "Second tab");
 	await run(...one, "tab", "switch");
 	const switched = JSON.parse(await run("--json", ...session, "tab", "list"))
@@ -1554,8 +1795,8 @@ async function checkTabs() {
 	assert(
 		opened.some(({ title }: { title: string }) => title === "Managed tab"),
 	);
-	await run("stop", "qb");
-	await run("start", "qb");
+	await run("session", "stop", "qb");
+	await run("session", "start", "qb");
 	const popupTarget = [...session, "--tab", popup.tabId];
 	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
 	await run(...popupTarget, "page-eval", "page.close()");
@@ -1582,7 +1823,13 @@ async function checkNamedTabs(fixtureUrl: string) {
 			active: boolean;
 		}>;
 
-	await run("start", name, "--url", new URL("/test-login", fixtureUrl).href);
+	await run(
+		"session",
+		"start",
+		name,
+		"--url",
+		new URL("/test-login", fixtureUrl).href,
+	);
 	await run(...scope, "tab", "rename", "account");
 	await run(...scope, "tab", "new", accountUrl, "--name", "codem");
 	const [account, codem] = await listTabs();
@@ -1607,8 +1854,8 @@ async function checkNamedTabs(fixtureUrl: string) {
 	await run(...scope, "--tab", "codem", "tab", "rename", "chat");
 	await run(...scope, "--tab", "chat", "goto", notesUrl);
 	const saved = await listTabs();
-	await run("stop", name);
-	await run("start", name);
+	await run("session", "stop", name);
+	await run("session", "start", name);
 	assert.deepEqual(await listTabs(), saved);
 	assert.equal(await run(...scope, "title"), "Signed in");
 	assert.equal(await run(...scope, "--tab", "chat", "url"), notesUrl);
@@ -1630,8 +1877,8 @@ async function checkNamedTabs(fixtureUrl: string) {
 	await run(...scope, "--tab", "chat", "tab", "close");
 	assert.deepEqual(await listTabs(), []);
 	assert.match(await run(...scope, "video", "status"), /No video recording/);
-	await run("stop", name);
-	await run("start", name);
+	await run("session", "stop", name);
+	await run("session", "start", name);
 	assert.deepEqual(await listTabs(), []);
 	await run(...scope, "tab", "new", accountUrl, "--name", "chat");
 	assert.equal(await run(...scope, "--tab", "chat", "title"), "Signed in");
@@ -1681,8 +1928,8 @@ async function checkPageResources(url: string) {
 			const recordingCommand = command(["--json", ...args]);
 			const recordingDeadline = performance.now() + 5_000;
 			while (
-				JSON.parse(await run("--json", "status", name)).data.activeCommand
-					?.command !== "record"
+				JSON.parse(await run("--json", "session", "status", name)).data
+					.activeCommand?.command !== "record"
 			) {
 				assert(
 					performance.now() < recordingDeadline,
@@ -1698,7 +1945,7 @@ async function checkPageResources(url: string) {
 			drainResponse = undefined;
 		}
 	}
-	await run("start", name, "--url", pageUrl);
+	await run("session", "start", name, "--url", pageUrl);
 	await run(...scope, "tab", "rename", "first");
 	await run(
 		...first,
@@ -1709,7 +1956,7 @@ async function checkPageResources(url: string) {
 		"first tab",
 	);
 	assert.equal(await run(...first, "eval", fetchMock), "first tab");
-	await recordThroughDialog(...first, "record", "start", "--output", recording);
+	await recordThroughDialog(...first, "record", "start", "--out", recording);
 	await run(...first, "click", "--name", "Run check");
 	await run(...scope, "tab", "new", otherUrl, "--name", "second");
 	assert.notEqual(await run(...second, "eval", fetchMock), "first tab");
@@ -1717,7 +1964,7 @@ async function checkPageResources(url: string) {
 	await recordThroughDialog(...second, "record", "stop");
 	assert.equal(await run(...scope, "url"), otherUrl);
 	const { steps } = await Bun.file(recording).json();
-	assert.deepEqual(steps, [{ cmd: "click", args: ["--name", "Run check"] }]);
+	assert.deepEqual(steps, [{ command: "click", input: { name: "Run check" } }]);
 	await run(...first, "intercept", "remove", "**/mock-response");
 	assert.notEqual(await run(...first, "eval", fetchMock), "first tab");
 	const audit = JSON.parse(
@@ -1725,7 +1972,7 @@ async function checkPageResources(url: string) {
 	);
 	assert.equal(audit.data.url, otherUrl);
 	assert.equal(await run(...first, "url"), pageUrl);
-	await run("stop", name);
+	await run("session", "stop", name);
 	console.log(
 		"PASS: recording setup and cleanup own their page dialogs, interception stays on its page, and URL audit uses a fresh context",
 	);
@@ -1766,7 +2013,7 @@ async function checkTabExecution() {
 			return new Response(
 				`<title>Ready</title>
 				<button onclick="document.title = 'Clicked'">Finish</button>
-				<button id="prompt" onclick="document.title = prompt('Tab prompt') ?? 'Dismissed'">Ask</button>`,
+				<button id="prompt" onclick="document.title = 'Tab prompt'">Ask</button>`,
 				{ headers: { "Content-Type": "text/html;charset=utf-8" } },
 			);
 		},
@@ -1867,6 +2114,7 @@ async function checkTabExecution() {
 			});`,
 		);
 		await run(
+			"session",
 			"start",
 			name,
 			"--config-json",
@@ -1887,7 +2135,7 @@ async function checkTabExecution() {
 		).data;
 		const left = [...scope, "--tab", "codem"];
 		const right = [...scope, "--tab", "wbs"];
-		await run(...scope, "tab", "switch", firstTab.tabId);
+		await run(...scope, "--tab", firstTab.tabId, "tab", "switch");
 		const first = hold(left, "first finished");
 		await first.started;
 		const { data: snapshot } = JSON.parse(
@@ -1953,9 +2201,10 @@ async function checkTabExecution() {
 			...scope,
 			"--timeout",
 			"400",
+			"--tab",
+			"wbs",
 			"tab",
 			"close",
-			"wbs",
 		]);
 		assert.equal(JSON.parse(close.out).error.code, "COMMAND_NOT_STARTED");
 		cleanup.release();
@@ -2007,19 +2256,35 @@ async function checkTabExecution() {
 
 		await run(...right, "dialog", "auto-dismiss");
 		const promptFlow = join(scratch, "prompt-flow.json");
+		// Finish the locator click before waiting for the other CLI processes to answer.
 		await Bun.write(
 			promptFlow,
 			JSON.stringify({
 				steps: [
 					{
-						cmd: "click",
-						args: ["--selector", "#prompt"],
+						command: "click",
+						input: { selector: "#prompt" },
 					},
-					{ cmd: "title" },
+					{
+						command: "eval",
+						input: {
+							expression:
+								'document.title = prompt(document.title) ?? "Dismissed"',
+						},
+					},
+					{ command: "title" },
 				],
 			}),
 		);
-		const prompt = command([...left, "--timeout", "8000", "flow", promptFlow]);
+		const prompt = command([
+			"--json",
+			...left,
+			"--timeout",
+			"15000",
+			"flow",
+			"run",
+			promptFlow,
+		]);
 		requests.push(prompt);
 		const dialogDeadline = performance.now() + 5000;
 		while (
@@ -2039,16 +2304,22 @@ async function checkTabExecution() {
 			...scope,
 			"--timeout",
 			"400",
+			"--tab",
+			secondTab.tabId,
 			"tab",
 			"switch",
-			secondTab.tabId,
 		]);
 		assert.equal(JSON.parse(switchTab.out).error.code, "COMMAND_NOT_STARTED");
 		const otherTab = await command(["--json", ...right, "dialog", "accept"]);
 		assert.notEqual(otherTab.code, 0, otherTab.out);
 		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
 		await run(...left, "dialog", "accept", "From own tab");
-		assert.equal((await prompt).code, 0);
+		const promptResult = await prompt;
+		assert.equal(promptResult.code, 0, JSON.stringify(promptResult));
+		assert.equal(
+			JSON.parse(promptResult.out).data.steps.at(-1).response.data,
+			"From own tab",
+		);
 		assert.equal(await run(...left, "title"), "From own tab");
 		assert.equal(await run(...scope, "title"), "From own tab");
 		const timeoutFlow = join(scratch, "prompt-timeout.json");
@@ -2057,12 +2328,16 @@ async function checkTabExecution() {
 			JSON.stringify({
 				steps: [
 					{
-						cmd: "eval",
-						args: [
-							'document.title = confirm("Wait for answer") ? "Accepted" : "Timed-out dialog dismissed"',
-						],
+						command: "eval",
+						input: {
+							expression:
+								'document.title = confirm("Wait for answer") ? "Accepted" : "Timed-out dialog dismissed"',
+						},
 					},
-					{ cmd: "eval", args: ['document.title = "Unexpected next step"'] },
+					{
+						command: "eval",
+						input: { expression: 'document.title = "Unexpected next step"' },
+					},
 				],
 			}),
 		);
@@ -2072,6 +2347,7 @@ async function checkTabExecution() {
 			"--timeout",
 			"1000",
 			"flow",
+			"run",
 			timeoutFlow,
 		]);
 		assert.equal(
@@ -2106,9 +2382,10 @@ async function checkTabExecution() {
 			...scope,
 			"--timeout",
 			"400",
+			"--tab",
+			"wbs",
 			"tab",
 			"switch",
-			"wbs",
 		]);
 		assert.equal(
 			JSON.parse(blockedSwitch.out).error.code,
@@ -2144,8 +2421,11 @@ async function checkTabExecution() {
 		);
 		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
 		const titleFlow = join(scratch, "title-only-flow.json");
-		await Bun.write(titleFlow, JSON.stringify({ steps: [{ cmd: "title" }] }));
-		await run(...left, "--timeout", "2000", "flow", titleFlow);
+		await Bun.write(
+			titleFlow,
+			JSON.stringify({ steps: [{ command: "title" }] }),
+		);
+		await run(...left, "--timeout", "2000", "flow", "run", titleFlow);
 		assert.match(await run(...right, "dialog", "status"), /Idle WBS dialog/);
 		const waitingFlow = command([
 			"--json",
@@ -2153,13 +2433,14 @@ async function checkTabExecution() {
 			"--timeout",
 			"8000",
 			"flow",
+			"run",
 			titleFlow,
 		]);
 		requests.push(waitingFlow);
 		const flowDeadline = performance.now() + 3_000;
 		while (
-			JSON.parse(await run("--json", "status", name)).data.activeCommand
-				?.command !== "flow"
+			JSON.parse(await run("--json", "session", "status", name)).data
+				.activeCommand?.command !== "flow"
 		) {
 			assert(
 				performance.now() < flowDeadline,
@@ -2257,7 +2538,7 @@ async function checkTabExecution() {
 		const leftOnStop = hold(left, "stopped codem");
 		const rightOnStop = hold(right, "stopped wbs");
 		await Promise.all([leftOnStop.started, rightOnStop.started]);
-		const stopping = command(["--json", "stop", name]);
+		const stopping = command(["--json", "session", "stop", name]);
 		requests.push(stopping);
 		// The stop CLI may still be starting. Observe both cancellations while
 		// the browser calls are held, then check admission during shutdown.
@@ -2278,7 +2559,7 @@ async function checkTabExecution() {
 		assert.notEqual(probe.code, 0, probe.out);
 		assert.equal(JSON.parse(probe.out).error.code, "COMMAND_NOT_STARTED");
 		assert.equal(
-			JSON.parse(await run("--json", "status", name)).data.state,
+			JSON.parse(await run("--json", "session", "status", name)).data.state,
 			"running",
 		);
 		leftOnStop.release();
@@ -2321,23 +2602,23 @@ async function checkTabRestoreAfterOutage() {
 		}>;
 	sessions.add(name);
 	try {
-		await run("start", name, "--url", original);
+		await run("session", "start", name, "--url", original);
 		await run(...scope, "tab", "new", replaced);
 		const [first, second] = await tabs();
 		assert.equal(first.url, original);
 		assert.equal(second.url, replaced);
-		await run("stop", name);
+		await run("session", "stop", name);
 		await site.stop(true);
-		await run("start", name);
+		await run("session", "start", name);
 		assert.notEqual(
 			await run(...scope, "--tab", first.tabId, "title"),
 			"Restored site",
 		);
 		await run(...scope, "--tab", second.tabId, "goto", "about:blank");
-		await run("stop", name);
+		await run("session", "stop", name);
 		const recovered = serve(Number(port));
 		try {
-			await run("start", name);
+			await run("session", "start", name);
 			const [restored, blank] = await tabs();
 			assert.equal(restored.tabId, first.tabId);
 			assert.equal(restored.url, original);
@@ -2360,9 +2641,9 @@ async function checkTemplate(url: string) {
 	).data;
 	assert.equal(login.state, "in_progress");
 	sessions.add(login.loginSession);
-	await clickCheck("saved", "--template");
+	await clickCheck("saved", "--draft");
 	await run(
-		"--template",
+		"--draft",
 		"saved",
 		"eval",
 		'document.cookie = "boathook_import=fixture; Max-Age=3600; Path=/"',
@@ -2371,11 +2652,12 @@ async function checkTemplate(url: string) {
 		await run("--json", "template", "save", "saved"),
 	).data;
 	assert.equal(saved.state, "unchecked");
-	const listed = JSON.parse(await run("--json", "template", "ls")).data;
+	const listed = JSON.parse(await run("--json", "template", "list")).data;
 	assert.deepEqual(listed, [{ name: "saved", saved, draft: null }]);
 	sessions.add("derived");
 	const failed = await command([
 		"--json",
+		"session",
 		"start",
 		"derived",
 		"--template",
@@ -2384,7 +2666,12 @@ async function checkTemplate(url: string) {
 		'{"login":{"check":"./missing-check.ts"}}',
 	]);
 	assert.equal(JSON.parse(failed.out).error.code, "LOGIN_CHECK_NOT_FOUND");
-	const failedStatus = await command(["--json", "status", "derived"]);
+	const failedStatus = await command([
+		"--json",
+		"session",
+		"status",
+		"derived",
+	]);
 	assert.equal(JSON.parse(failedStatus.out).error.code, "SESSION_NOT_FOUND");
 	assert(
 		!(await Bun.file(
@@ -2394,6 +2681,7 @@ async function checkTemplate(url: string) {
 	const derived = JSON.parse(
 		await run(
 			"--json",
+			"session",
 			"start",
 			"derived",
 			"--template",
@@ -2407,9 +2695,9 @@ async function checkTemplate(url: string) {
 	assert.equal(derived.templateVersion, saved.version);
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
-	await run("stop", "derived");
+	await run("session", "stop", "derived");
 	await run("session", "reseed", "derived", "--template", "saved", "--yes");
-	await run("start", "derived");
+	await run("session", "start", "derived");
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
 	assert.equal(
 		await run("--session", "derived", "url"),
@@ -2424,7 +2712,7 @@ async function checkMultiSiteDraft(url: string) {
 	second.hostname = "localhost";
 	assert.notEqual(first.hostname, second.hostname);
 	const name = "multi-site";
-	const draft = ["--template", name];
+	const draft = ["--draft", name];
 	const ordinary = ["--session", name];
 	const login = ["template", "login", name];
 	const save = ["template", "save", name];
@@ -2438,11 +2726,18 @@ async function checkMultiSiteDraft(url: string) {
 	assert.equal(pending.saved, null);
 	assert.equal(pending.draft.loginSession, created.loginSession);
 	assert(
-		(await data("template", "ls")).some(
+		(await data("template", "list")).some(
 			(entry: { name: string }) => entry.name === name,
 		),
 	);
-	const early = await command(["--json", "start", name, "--template", name]);
+	const early = await command([
+		"--json",
+		"session",
+		"start",
+		name,
+		"--template",
+		name,
+	]);
 	assert.equal(JSON.parse(early.out).error.code, "TEMPLATE_NOT_SAVED");
 	await run(...draft, "goto", new URL("/test-login", first).href);
 	assert.equal(await run(...draft, "title"), "Signed in");
@@ -2455,7 +2750,7 @@ async function checkMultiSiteDraft(url: string) {
 	await run(...draft, "goto", new URL("/test-login", second).href);
 	await run(...draft, "tab", "new", first.href);
 	assert.equal(await run(...draft, "title"), "Signed in");
-	await run("stop", next.loginSession);
+	await run("session", "stop", next.loginSession);
 	const resumed = await data(...login);
 	assert.equal(resumed.loginSession, next.loginSession);
 	assert.equal(await run(...draft, "url"), first.href);
@@ -2464,7 +2759,7 @@ async function checkMultiSiteDraft(url: string) {
 	assert.equal((await data(...draft, "tab", "list")).length, 2);
 
 	sessions.add(name);
-	const before = await data("start", name, "--template", name);
+	const before = await data("session", "start", name, "--template", name);
 	assert.equal(before.templateVersion, original.version);
 	assert.equal(before.pendingTemplateDraft, name);
 	await run(...ordinary, "goto", second.href);
@@ -2501,15 +2796,15 @@ async function checkMultiSiteDraft(url: string) {
 	assert.equal((await data(...status)).draft, null);
 	const fresh = "multi-site-new";
 	sessions.add(fresh);
-	await run("start", fresh, "--template", name);
+	await run("session", "start", fresh, "--template", name);
 	assert.equal(await run("--session", fresh, "url"), first.href);
 	assert.equal(await run("--session", fresh, "title"), "Signed in");
 	await run("--session", fresh, "tab", "new", second.href);
 	assert.equal(await run("--session", fresh, "title"), "Signed in");
 	await run(...ordinary, "reload");
 	assert.equal(await run(...ordinary, "title"), "Guest");
-	await run("stop", fresh);
-	await run("stop", name);
+	await run("session", "stop", fresh);
+	await run("session", "stop", name);
 	console.log(
 		"PASS: two sites keep independent sign-ins across draft resume, save, and session reuse",
 	);
@@ -2527,12 +2822,12 @@ async function checkRenames(url: string, oldVersion: string) {
 		await run("--json", ...scoped, "tab", "list"),
 	).data;
 	assert.equal(originalTabs.length, 2);
-	const screenshot = await run(...scoped, "screenshot");
+	const screenshot = await run(...scoped, "screenshot", "take");
 	const image = await readFile(screenshot);
 	const busy = await command(["--json", "session", "rename", from, to]);
 	assert.equal(JSON.parse(busy.out).error.code, "SESSION_BUSY");
 	assert.equal(await run(...scoped, "url"), tabUrl);
-	const stopped = JSON.parse(await run("--json", "stop", from)).data;
+	const stopped = JSON.parse(await run("--json", "session", "stop", from)).data;
 	const conflict = await command(["--json", "session", "rename", from, "qb"]);
 	assert.equal(JSON.parse(conflict.out).error.code, "SESSION_EXISTS");
 	const renameArgs = ["--json", "session", "rename", from, to];
@@ -2546,7 +2841,7 @@ async function checkRenames(url: string, oldVersion: string) {
 	assert.equal(renamed.data.activeUrl, tabUrl);
 	assert.equal(renamed.data.config.revision, stopped.config.revision);
 	assert.equal(renamed.data.templateVersion, oldVersion);
-	assert.equal((await command(["status", from])).code, 2);
+	assert.equal((await command(["session", "status", from])).code, 2);
 	assert.deepEqual(
 		await readFile(
 			join(
@@ -2560,7 +2855,7 @@ async function checkRenames(url: string, oldVersion: string) {
 		),
 		image,
 	);
-	await run("start", to);
+	await run("session", "start", to);
 	assert.equal(await run(...newScope, "url"), tabUrl);
 	assert.equal(await run(...newScope, "title"), "Smoke restored");
 	assert.match(
@@ -2594,7 +2889,7 @@ async function checkRenames(url: string, oldVersion: string) {
 		renamedTemplate,
 	]);
 	assert.equal(JSON.parse(beforeCancel.out).error.code, "LOGIN_IN_PROGRESS");
-	await run("stop", pending.loginSession);
+	await run("session", "stop", pending.loginSession);
 	const pendingSession = await command([
 		"--json",
 		"session",
@@ -2609,7 +2904,7 @@ async function checkRenames(url: string, oldVersion: string) {
 	).data;
 	assert.deepEqual(template, { ...current, name: renamedTemplate });
 	assert.equal((await command(["template", "status", "saved"])).code, 2);
-	assert.deepEqual(JSON.parse(await run("--json", "template", "ls")).data, [
+	assert.deepEqual(JSON.parse(await run("--json", "template", "list")).data, [
 		{ name: renamedTemplate, saved: template, draft: null },
 	]);
 	const versions = await readdir(
@@ -2617,14 +2912,20 @@ async function checkRenames(url: string, oldVersion: string) {
 	);
 	assert.deepEqual(versions, [current.version]);
 	// Existing sessions keep their cloned profile and their original template provenance.
-	await run("stop", to);
-	await run("start", to);
+	await run("session", "stop", to);
+	await run("session", "start", to);
 	assert.equal(await run(...newScope, "title"), "Smoke restored");
-	await run("stop", to);
-	await run("session", "rm", to, "--yes");
-	assert.equal((await command(["status", to])).code, 2);
+	await run("session", "stop", to);
+	await run("session", "remove", to, "--yes");
+	assert.equal((await command(["session", "status", to])).code, 2);
 	sessions.add("renamed-template-derived");
-	await run("start", "renamed-template-derived", "--template", renamedTemplate);
+	await run(
+		"session",
+		"start",
+		"renamed-template-derived",
+		"--template",
+		renamedTemplate,
+	);
 	assert.match(
 		await run(
 			"--session",
@@ -2684,7 +2985,7 @@ async function checkVerifiedTemplate(url: string) {
 	const pending = await command(save);
 	assert.equal(JSON.parse(pending.out).error.code, "NEEDS_LOGIN");
 	await run("template", "login", "verified");
-	await clickCheck("verified", "--template");
+	await clickCheck("verified", "--draft");
 	assert.equal(
 		JSON.parse(await run("--json", "template", "status", "verified")).data.draft
 			.state,
@@ -2692,7 +2993,7 @@ async function checkVerifiedTemplate(url: string) {
 	);
 	const other = new URL(url);
 	other.hostname = "localhost";
-	await run("--template", "verified", "tab", "new", other.href);
+	await run("--draft", "verified", "tab", "new", other.href);
 	const entry = new URL("/verified-home", url).href;
 	const config = JSON.stringify({
 		login: { check: "./login-check.ts", input: { expected: "yes", entry } },
@@ -2704,6 +3005,7 @@ async function checkVerifiedTemplate(url: string) {
 	assert.equal(verified.url, entry);
 	sessions.add("verified-derived");
 	await run(
+		"session",
 		"start",
 		"verified-derived",
 		"--template",
@@ -2715,7 +3017,7 @@ async function checkVerifiedTemplate(url: string) {
 		await run("--session", "verified-derived", "title"),
 		"Smoke restored",
 	);
-	await run("template", "rm", "verified", "--yes");
+	await run("template", "remove", "verified", "--yes");
 	assert.equal(
 		await run("--session", "verified-derived", "title"),
 		"Smoke restored",
@@ -2801,14 +3103,14 @@ async function checkImportedTemplate(url: string) {
 
 	const session = "imported-derived";
 	sessions.add(session);
-	await run("start", session, "--template", "imported");
+	await run("session", "start", session, "--template", "imported");
 	assert.equal(await run("--session", session, "url"), url);
 	assert.equal(await run("--session", session, "title"), "Smoke restored");
 	assert.match(
 		await run("--session", session, "eval", "document.cookie"),
 		/boathook_import=fixture/,
 	);
-	await run("stop", session);
+	await run("session", "stop", session);
 
 	const rejected = await command([
 		"--json",
@@ -2934,10 +3236,10 @@ async function checkPlugin(url: string) {
 	};
 	const config = JSON.stringify(settings);
 	sessions.add("with-plugin");
-	await run("start", "with-plugin", "--config-json", config);
+	await run("session", "start", "with-plugin", "--config-json", config);
 	const bootImports = await readFile(imports, "utf8");
 	assert.equal(bootImports.trim().split("\n").length, 1);
-	await run("start", "with-plugin", "--config-json", config);
+	await run("session", "start", "with-plugin", "--config-json", config);
 	assert.equal(await readFile(imports, "utf8"), bootImports);
 	const invalid = JSON.stringify({
 		plugins: [
@@ -2949,10 +3251,11 @@ async function checkPlugin(url: string) {
 		],
 	});
 	const beforeRestart = JSON.parse(
-		await run("--json", "status", "with-plugin"),
+		await run("--json", "session", "status", "with-plugin"),
 	).data;
 	const rejected = await command([
 		"--json",
+		"session",
 		"restart",
 		"with-plugin",
 		"--config-json",
@@ -2961,7 +3264,7 @@ async function checkPlugin(url: string) {
 	assert.notEqual(rejected.code, 0);
 	assert.equal(JSON.parse(rejected.out).error.code, "INVALID_PLUGIN_OPTIONS");
 	const afterRestart = JSON.parse(
-		await run("--json", "status", "with-plugin"),
+		await run("--json", "session", "status", "with-plugin"),
 	).data;
 	assert.equal(afterRestart.pid, beforeRestart.pid);
 	assert.equal(afterRestart.state, "running");
@@ -2994,9 +3297,7 @@ async function checkPlugin(url: string) {
 		output: join(pathCaller, "report.json"),
 	});
 	assert.deepEqual(
-		JSON.parse(
-			await run(...scoped, "--format", "json", ...exportReport, "xml"),
-		),
+		JSON.parse(await run(...scoped, "--json", ...exportReport, "xml")),
 		{
 			ok: true,
 			command: "plugin report export",
@@ -3064,13 +3365,13 @@ async function checkPlugin(url: string) {
 		JSON.stringify({
 			variables: ["id"],
 			steps: [
-				{ cmd: "plugin", args: ["{{id}}", "state"] },
-				{ cmd: "plugin", args: ["{{id}}", "show", "page"] },
+				{ command: "plugin {{id}} state" },
+				{ command: "plugin {{id}} show page" },
 			],
 		}),
 	);
 	const flowResult = JSON.parse(
-		await run("--json", ...scoped, "flow", flow, "--var", "id=fixture"),
+		await run("--json", ...scoped, "flow", "run", flow, "--var", "id=fixture"),
 	).data;
 	assert.deepEqual(flowResult.steps[0].response.data, observed);
 	assert.equal(
@@ -3079,7 +3380,7 @@ async function checkPlugin(url: string) {
 	);
 
 	sessions.add("with-plugin-peer");
-	await run("start", "with-plugin-peer", "--config-json", config);
+	await run("session", "start", "with-plugin-peer", "--config-json", config);
 	assert.deepEqual(await fixtureCommand("with-plugin-peer", "state"), observed);
 	assert.equal(await fixtureCommand("with-plugin-peer", "visits"), 0);
 	await run("--session", "with-plugin-peer", "tab", "new", url);
@@ -3094,14 +3395,14 @@ async function checkPlugin(url: string) {
 	});
 	assert.equal(await fixtureCommand("with-plugin", "visits"), 1);
 	const enabled = JSON.parse(
-		await run("--json", ...scoped, "plugin", "ls"),
+		await run("--json", ...scoped, "plugin", "list"),
 	).data;
 	assert.deepEqual(
 		enabled.map(({ id }: { id: string }) => id),
 		["report", "fixture"],
 	);
 	const isolated = JSON.parse(
-		await run("--json", "--session", "qb", "plugin", "ls"),
+		await run("--json", "--session", "qb", "plugin", "list"),
 	).data;
 	assert.deepEqual(isolated, []);
 	const oldTabs = JSON.parse(
@@ -3110,7 +3411,14 @@ async function checkPlugin(url: string) {
 	const nextUrl = new URL("/updated-entry", url).href;
 	const nextConfig = JSON.stringify({ ...settings, url: nextUrl });
 	const restarted = JSON.parse(
-		await run("--json", "restart", "with-plugin", "--config-json", nextConfig),
+		await run(
+			"--json",
+			"session",
+			"restart",
+			"with-plugin",
+			"--config-json",
+			nextConfig,
+		),
 	).data;
 	assert.equal(restarted.activeUrl, nextUrl);
 	assert.equal(await Bun.file(cleanupReceipt).text(), "context prepared");
@@ -3203,7 +3511,7 @@ async function checkRollback(url: string) {
 		plugins: [{ id: "rollback-fixture", entry, options: { value: "old" } }],
 	});
 	sessions.add(name);
-	await run("start", name, "--config-json", config);
+	await run("session", "start", name, "--config-json", config);
 	const scoped = ["--session", name];
 	const plugin = [...scoped, "plugin", "rollback-fixture"];
 	const inspect = async () =>
@@ -3253,11 +3561,11 @@ async function checkRollback(url: string) {
 		),
 	).data;
 	assert.equal(prepared, "saved");
-	await run(...scoped, "tab", "close", popup.tabId);
+	await run(...scoped, "--tab", popup.tabId, "tab", "close");
 	console.log(
 		"PASS: a popup opened during an update prepares after rollback using the committed options",
 	);
-	await run("restart", name);
+	await run("session", "restart", name);
 	assert.equal(await value(), "saved");
 
 	await run(...scoped, "tab", "new", new URL("/saved-tab", url).href);
@@ -3277,6 +3585,7 @@ async function checkRollback(url: string) {
 	);
 	const preflight = await command([
 		"--json",
+		"session",
 		"restart",
 		name,
 		"--config-json",
@@ -3322,6 +3631,7 @@ async function checkRollback(url: string) {
 	] as const) {
 		const badRestart = await command([
 			"--json",
+			"session",
 			"restart",
 			name,
 			"--config-json",
@@ -3345,7 +3655,9 @@ async function checkRollback(url: string) {
 	const previousCleanup = await receipts("saved");
 	assert.equal(previousCleanup.length, 3);
 	assert(previousCleanup.every(({ connected }) => connected));
-	const running = JSON.parse(await run("--json", "status", name)).data;
+	const running = JSON.parse(
+		await run("--json", "session", "status", name),
+	).data;
 	const admitted = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	drainResponse = async () => {
@@ -3371,11 +3683,16 @@ async function checkRollback(url: string) {
 			admitted.promise,
 			inFlight.then((receipt) => assert.fail(JSON.stringify(receipt))),
 		]);
-		const active = JSON.parse(await run("--json", "status", name)).data;
+		const active = JSON.parse(
+			await run("--json", "session", "status", name),
+		).data;
 		assert.equal(active.pid, running.pid);
 		assert.equal(active.activeCommand.command, "run");
 		assert(Number.isInteger(active.activeCommand.elapsedMs));
-		assert.match(await run("status", name), /正在执行 run，已运行 [0-9]+ 毫秒/);
+		assert.match(
+			await run("session", "status", name),
+			/正在执行 run，已运行 [0-9]+ 毫秒/,
+		);
 		process.kill(running.pid, "SIGTERM");
 		await Bun.sleep(100);
 		release.resolve();
@@ -3404,6 +3721,7 @@ async function checkRollback(url: string) {
 	await writeFile(runtime.process, savedProcess, { mode: 0o600 });
 	const failedStart = await command([
 		"--json",
+		"session",
 		"start",
 		name,
 		"--config-json",
@@ -3415,7 +3733,7 @@ async function checkRollback(url: string) {
 		{ value: "fail-context", connected: true },
 		{ value: "fail-context", connected: true },
 	]);
-	await run("start", name);
+	await run("session", "start", name);
 	await assertRecovered();
 	console.log(
 		"PASS: failed startup removes runtime files and releases the profile",
@@ -3428,7 +3746,7 @@ async function checkRollback(url: string) {
 	const missingTab = await command(["--json", ...scoped, "title"]);
 	assert.equal(JSON.parse(missingTab.out).error.code, "TAB_GONE");
 	const enabled = JSON.parse(
-		await run("--json", ...scoped, "plugin", "ls"),
+		await run("--json", ...scoped, "plugin", "list"),
 	).data;
 	assert.equal(enabled[0].id, "rollback-fixture");
 	await run(...plugin, "set", "changed-without-page");
@@ -3454,8 +3772,11 @@ async function checkRollback(url: string) {
 		flow,
 		JSON.stringify({
 			steps: [
-				{ cmd: "plugin", args: ["rollback-fixture", "set", "reject-rollback"] },
-				{ cmd: "title" },
+				{
+					command: "plugin rollback-fixture set",
+					input: { value: "reject-rollback" },
+				},
+				{ command: "title" },
 			],
 		}),
 	);
@@ -3463,6 +3784,7 @@ async function checkRollback(url: string) {
 		"--json",
 		...scoped,
 		"flow",
+		"run",
 		flow,
 		"--continue-on-error",
 	]);
@@ -3477,13 +3799,15 @@ async function checkRollback(url: string) {
 		const blocked = await command(["--json", ...args]);
 		assert.equal(JSON.parse(blocked.out).error.code, "RESTART_REQUIRED");
 	}
-	const status = JSON.parse(await run("--json", "status", name)).data;
+	const status = JSON.parse(
+		await run("--json", "session", "status", name),
+	).data;
 	assert.equal(status.restartRequired, true);
 	const committed = await inspect();
 	assert.equal(committed.restartRequired, true);
 	assert.deepEqual(committed.rollbackFailed, ["rollback-fixture"]);
 	await run(...scoped, "trace", "status");
-	await run("restart", name);
+	await run("session", "restart", name);
 	assert.equal((await inspect()).restartRequired, false);
 	assert.equal(await value(), "changed-without-page");
 	assert.equal(await run(...scoped, "title"), "Smoke ready");
@@ -3606,18 +3930,21 @@ async function checkInstalledPlugin(url: string) {
 	const index = join(state, "plugins", "installed.json");
 	const records = await Bun.file(index).json();
 	await writeFile(index, JSON.stringify([...records, missingEntry]));
-	const listed = JSON.parse(await run("--json", "plugin", "ls")).data;
+	const listed = JSON.parse(await run("--json", "plugin", "list")).data;
 	assert(listed.some(({ id }: { id: string }) => id === "installed-fixture"));
 	assert(listed.some(({ id }: { id: string }) => id === missingEntry.id));
 	const help = JSON.parse(
-		await run("--json", "plugin", installed.id, "help", "title"),
+		await run("--json", "help", "plugin", installed.id, "title"),
 	).data;
 	assert.deepEqual(
-		help.commands.map(({ path }: { path: string[] }) => path),
-		[["title"]],
+		help.commands.map(({ name }: { name: string }) => name),
+		[`plugin ${installed.id} title`],
 	);
-	assert.equal(help.apiVersion, PLUGIN_API_VERSION);
-	assert.equal(help.optionsSchema.properties.label.default, "default label");
+	assert.equal(help.commands[0].plugin.apiVersion, PLUGIN_API_VERSION);
+	assert.equal(
+		help.commands[0].plugin.optionsSchema.properties.label.default,
+		"default label",
+	);
 	assert.equal(await Bun.file(importTrace).text(), beforeInstall);
 	const name = "global-plugin";
 	const other = "additional-fixture";
@@ -3633,6 +3960,7 @@ async function checkInstalledPlugin(url: string) {
 	const started = await command(
 		[
 			"--json",
+			"session",
 			"start",
 			name,
 			"--url",
@@ -3682,7 +4010,7 @@ async function checkInstalledPlugin(url: string) {
 		/^title$/,
 	);
 	const status = async () =>
-		JSON.parse(await run("--json", "status", name)).data;
+		JSON.parse(await run("--json", "session", "status", name)).data;
 	const configured = async () =>
 		JSON.parse(
 			await run(
@@ -3699,7 +4027,7 @@ async function checkInstalledPlugin(url: string) {
 			await run("--json", ...scoped, "plugin", operation, installed.id),
 		).data;
 	const listedIds = async () =>
-		JSON.parse(await run("--json", ...scoped, "plugin", "ls")).data.map(
+		JSON.parse(await run("--json", ...scoped, "plugin", "list")).data.map(
 			({ id }: { id: string }) => id,
 		);
 	const tabs = async () =>
@@ -3765,7 +4093,7 @@ async function checkInstalledPlugin(url: string) {
 		JSON.parse(await run(...titleCommand)),
 		"Bundled dependency: preview: Smoke ready",
 	);
-	await run("stop", name);
+	await run("session", "stop", name);
 	assert.deepEqual(await toggle("disable"), {
 		...deactivated,
 		state: "stopped",
@@ -3777,7 +4105,7 @@ async function checkInstalledPlugin(url: string) {
 		restarted: false,
 	});
 	assert.equal((await status()).state, "stopped");
-	await run("start", name);
+	await run("session", "start", name);
 	assert.equal(
 		JSON.parse(await run(...titleCommand)),
 		"Bundled dependency: preview: Smoke ready",
@@ -3796,10 +4124,10 @@ async function checkInstalledPlugin(url: string) {
 	await Bun.write(
 		flow,
 		JSON.stringify({
-			steps: [{ cmd: "plugin", args: pluginStep.slice(1) }],
+			steps: [{ command: pluginStep.join(" ") }],
 		}),
 	);
-	const failedFlow = await command(["--json", ...scoped, "flow", flow]);
+	const failedFlow = await command(["--json", ...scoped, "flow", "run", flow]);
 	assert.equal(failedFlow.code, 2, failedFlow.out + failedFlow.err);
 	const failedFlowReceipt = JSON.parse(failedFlow.out);
 	assert.deepEqual(failedFlowReceipt.attachments, [evidence]);
@@ -3808,7 +4136,14 @@ async function checkInstalledPlugin(url: string) {
 		failedFlowReceipt.data.steps[0].response.code,
 		"FIXTURE_ASSERTION_FAILED",
 	);
-	const junit = await command([...scoped, "flow", flow, "--reporter", "junit"]);
+	const junit = await command([
+		...scoped,
+		"flow",
+		"run",
+		flow,
+		"--reporter",
+		"junit",
+	]);
 	assert.equal(junit.code, 2, junit.out + junit.err);
 	assert(junit.out.includes(`[[ATTACHMENT|${evidence.path}]]`));
 	assert.match(junit.out, /failures="1"/);
@@ -3816,11 +4151,11 @@ async function checkInstalledPlugin(url: string) {
 	console.log(
 		"PASS: configured plugin keeps evidence on failure in CLI JSON, Flow JSON and JUnit",
 	);
-	await run("restart", name, "--config-json", "{}");
+	await run("session", "restart", name, "--config-json", "{}");
 	assert.deepEqual(await listedIds(), []);
 	await rename(installed.entry, `${installed.entry}.moved`);
 	assert.deepEqual(
-		JSON.parse(await run("--json", "plugin", installed.id, "help", "title"))
+		JSON.parse(await run("--json", "help", "plugin", installed.id, "title"))
 			.data,
 		help,
 	);
@@ -3837,7 +4172,7 @@ async function checkCanvasFlow(
 ) {
 	const disabled = "canvas-control";
 	sessions.add(disabled);
-	await run("start", disabled, "--url", url);
+	await run("session", "start", disabled, "--url", url);
 	const findCanvas = async (name: string) => {
 		const { commands } = JSON.parse(
 			await run("--json", "--session", name, "--llms-full"),
@@ -3858,9 +4193,9 @@ async function checkCanvasFlow(
 		JSON.stringify({
 			variables: ["url", "screenshot"],
 			steps: [
-				{ cmd: "goto", args: ["{{url}}"] },
-				{ cmd: "plugin", args: [plugin, "canvas", "assert"] },
-				{ cmd: "screenshot", args: ["{{screenshot}}"] },
+				{ command: "goto", input: { url: "{{url}}" } },
+				{ command: ["plugin", plugin, "canvas", "assert"].join(" ") },
+				{ command: "screenshot take", input: { out: "{{screenshot}}" } },
 			],
 		}),
 	);
@@ -3872,6 +4207,7 @@ async function checkCanvasFlow(
 			"--session",
 			enabled,
 			"flow",
+			"run",
 			"canvas-check",
 			...options,
 			"--var",
@@ -3890,6 +4226,7 @@ async function checkCanvasFlow(
 		"--session",
 		disabled,
 		"flow",
+		"run",
 		join(directory, filename),
 		...options,
 		"--var",
@@ -3903,7 +4240,7 @@ async function checkCanvasFlow(
 		JSON.parse(await run("--json", "--session", disabled, "snapshot")).ok,
 		true,
 	);
-	await run("stop", disabled);
+	await run("session", "stop", disabled);
 	console.log(
 		"PASS: a packaged plugin runs a Canvas assertion in the enabled session's Flow",
 	);
@@ -3917,8 +4254,8 @@ try {
 		join(flows, "fixture.json"),
 		JSON.stringify({
 			steps: [
-				{ cmd: "assert", args: ["visible", "button"] },
-				{ cmd: "screenshot" },
+				{ command: "assert", input: { type: "visible", operands: ["button"] } },
+				{ command: "screenshot take" },
 			],
 		}),
 	);
@@ -3961,7 +4298,7 @@ try {
 	throw error;
 } finally {
 	const stopped = await Promise.all(
-		[...sessions].map((name) => command(["--json", "stop", name])),
+		[...sessions].map((name) => command(["--json", "session", "stop", name])),
 	);
 	fixture.stop(true);
 	if (

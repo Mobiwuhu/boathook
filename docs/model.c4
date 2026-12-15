@@ -21,11 +21,12 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        解析命令，将会话名和可选的 Tab 名称或 ID 发送给 daemon，并格式化回执。创建会话或提交启动 JSON 时解析本机 Chrome 默认参数和会话覆盖值，将结果写入会话配置。Session supervisor 持有会话锁，协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
+        按完整路径注册命令，帮助、补全和 Agent 描述复用动作参数定义。插件命令来自安装或会话清单。设备资料在本机查询。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。将会话名和可选的 Tab 名称或 ID 发送给 daemon，并格式化回执。创建会话或提交启动 JSON 时解析本机 Chrome 默认参数和会话覆盖值，将结果写入会话配置。Session supervisor 持有会话锁，协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/supervisor.ts 'Session supervisor'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/runtime/duration.ts 'Elapsed durations for idle and history filters and artifact retention'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/recovery.ts 'Bounded shutdown and recovery'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/template-workflow.ts 'Template draft workflow'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/templates.ts 'Template save and reclamation'
@@ -37,6 +38,7 @@ model {
           'apps/cli/src/boathook.ts',
           'packages/core/src/config/session.ts',
           'packages/core/src/session/supervisor.ts',
+          'packages/core/src/runtime/duration.ts',
           'packages/core/src/session/recovery.ts',
           'packages/core/src/session/template-workflow.ts',
           'packages/core/src/session/templates.ts',
@@ -68,14 +70,14 @@ model {
           协调启动、保存标签页状态和关停。
         '
         description '
-          组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停先停止准入，再取消和结算已运行的请求。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
+          每个会话仅由本进程更新 usage.json，启动成功和浏览器操作起止时保留最大的 UTC 时间。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停先停止准入，再取消和结算已运行的请求。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
         metadata {
           sources [
             'packages/core/src/daemon/main.ts',
-            'packages/core/src/daemon/execute.ts'
+            'packages/core/src/daemon/execute.ts', 'packages/core/src/session/usage.ts'
           ]
         }
       }
@@ -105,12 +107,12 @@ model {
           解析输入，在提交时把标签名解析为稳定 ID。
         '
         description '
-          内置命令与插件命令形成执行计划。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
+          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
           sources [
-            'packages/core/src/daemon/commands.ts'
+            'packages/core/src/daemon/commands.ts', 'packages/core/src/commands/catalog.ts', 'packages/plugin-sdk/src/plugin/command.ts'
           ]
         }
       }
@@ -192,7 +194,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 提供内置命令和参数声明。页面 handler 使用绑定 Page 执行导航、快照和交互。run 脚本使用会话执行权内的 Page 和 Context。截图和 trace 在命令回执中提供结构化的附件信息。
+          Command catalog 提供内置命令和参数声明。页面 handler 使用绑定 Page 执行导航、快照和交互。run 脚本使用会话执行权内的 Page 和 Context。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -205,6 +207,7 @@ model {
             'packages/core/src/commands/definitions/page.ts',
             'packages/core/src/commands/run.ts',
             'packages/core/src/commands/definitions/diagnostics.ts',
+            'packages/core/src/runtime/duration.ts',
             'packages/core/src/commands/definitions/artifacts.ts'
           ]
         }
@@ -267,7 +270,7 @@ model {
           为各启用插件创建会话实例并提交配置。
         '
         description '
-          每个启用的插件在本会话中有一个实例。页面命令使用绑定页的操作接口，会话命令读取已提交的配置。准备钩子安装 Context 与 Page 资源。配置变更应用并保存后才公布，失败时执行撤回。撤回失败由会话运行时报告并约束命令准入。
+          每个启用的插件在本会话中有一个实例。API 6 区分页面操作、配置检查和会话操作。检查只能读取已提交的配置和剩余预算，会话操作可提交变更。准备钩子安装 Context 与 Page 资源。配置变更应用并保存后才公布，失败时执行撤回。撤回失败由会话运行时报告并约束命令准入。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'
@@ -326,7 +329,7 @@ model {
         保存本机启动参数、会话和 Chrome profile。
       '
       description '
-        默认目录为 ~/.boathook。首次安装命令入口时，发行包与源码安装器共用同一段逻辑创建 config.json，已有文件保持不变。CLI 读取其中的 browser.chrome.args 作为新会话默认值。会话记录、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
+        默认目录为 ~/.boathook。首次安装命令入口时，发行包与源码安装器共用同一段逻辑创建 config.json，已有文件保持不变。CLI 读取其中的 browser.chrome.args 作为新会话默认值。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'

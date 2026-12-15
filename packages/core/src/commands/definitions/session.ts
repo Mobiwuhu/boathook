@@ -7,21 +7,15 @@ import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
-import {
-	handleTab,
-	tabArgs,
-	tabOptions,
-	tabSubcommands,
-	tabUsage,
-} from "../tab.ts";
+import { tabCommands } from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
 import {
+	argvActions,
 	argvContextCommand,
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
-	optionFlags,
 	parsedQueryCommand,
 	positionals,
 } from "./definition.ts";
@@ -31,9 +25,10 @@ export const sessionCommands = {
 		description: "Save or load auth state",
 		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
 boathook --session NAME auth-state load <path>   Load cookies and localStorage from file`,
-		args: z.object({ action: z.string(), path: callerPath() }),
-
-		subcommands: ["save", "load"],
+		...argvActions({
+			save: { args: z.object({ path: callerPath() }) },
+			load: { args: z.object({ path: callerPath() }) },
+		}),
 		run: ({ page, request, sessionContext }) =>
 			handleAuthState(sessionContext, page, request.args),
 	}),
@@ -45,19 +40,11 @@ Flags:
   --env <environment>   Required. Environment name from the session configuration
 
 Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting the session.`,
-		options: z.object({ "--env": z.string().optional() }),
+		options: z.object({ "--env": z.string() }),
 
 		run: ({ page, request, config }) => handleLogin(config, page, request.args),
 	}),
-	tab: argvContextCommand({
-		description: "Manage browser tabs",
-		usage: tabUsage,
-		args: tabArgs,
-		options: optionFlags(tabOptions),
-		subcommands: tabSubcommands,
-		run: ({ request, tabs, tabPage, signal, executionDeadline }) =>
-			handleTab(tabs, tabPage, request, signal, executionDeadline),
-	}),
+	tab: tabCommands,
 	wipe: argvContextCommand({
 		description: "Clear all session data",
 		usage:
@@ -74,16 +61,14 @@ boathook --session NAME dialog status             Show pending dialog info and a
 boathook --session NAME dialog auto-accept        Automatically accept all future dialogs
 boathook --session NAME dialog auto-dismiss       Automatically dismiss all future dialogs
 boathook --session NAME dialog auto-off           Disable auto-mode (queue dialogs)`,
-		args: positionals("action", "text?"),
-
-		subcommands: [
-			"accept",
-			"dismiss",
-			"status",
-			"auto-accept",
-			"auto-dismiss",
-			"auto-off",
-		],
+		...argvActions({
+			accept: { args: positionals("text?") },
+			dismiss: {},
+			status: {},
+			"auto-accept": {},
+			"auto-dismiss": {},
+			"auto-off": {},
+		}),
 		run: ({ request, activeTabState }) =>
 			configureDialogs(activeTabState.dialogs, request.args),
 	}),
@@ -92,11 +77,13 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 		usage: `boathook --session NAME frame list                 List all frames
 boathook --session NAME frame switch <target>     Switch to frame by index, name, or URL substring
 boathook --session NAME frame main                Show main frame info`,
-		args: positionals("action", "target?"),
-
-		subcommands: ["list", "switch", "main"],
+		...argvActions({
+			list: { inspectPage: ({ listFrames }) => listFrames() },
+			switch: { args: positionals("target") },
+			main: {},
+		}),
 		run: ({ page, request, activeTabState }) =>
-			handleFrame(page, request.args, activeTabState),
+			handleFrame(page, request.args, activeTabState, request.json),
 	}),
 	intercept: argvPageCommand({
 		description: "Mock or block network requests",
@@ -114,19 +101,25 @@ Examples:
   boathook --session NAME intercept add "**/api/users" --body '{"users":[]}'
   boathook --session NAME intercept add "**/analytics/**" --status 204
   boathook --session NAME intercept clear`,
-		args: positionals("action", "pattern?"),
-		options: z.object({
-			"--status": z.string().optional(),
-			"--body": z.string().optional(),
-			"--content-type": z.string().optional(),
+		...argvActions({
+			add: {
+				args: positionals("pattern"),
+				options: z.object({
+					"--status": z.string().optional(),
+					"--body": z.string().optional(),
+					"--content-type": z.string().optional(),
+				}),
+			},
+			remove: { args: positionals("pattern") },
+			list: { inspectPage: ({ listIntercepts }) => listIntercepts() },
+			clear: {},
 		}),
-
-		subcommands: ["add", "remove", "list", "clear"],
 		run: ({ page, request, activeTabState, withPageLifetime }) =>
 			withPageLifetime(() =>
 				handleIntercept(
 					{ page, interceptState: activeTabState.interceptState },
 					request.args,
+					request.json,
 				),
 			),
 	}),
@@ -152,9 +145,7 @@ boathook [--json] --session NAME storage session  Show sessionStorage entries
 
 Flags:
   --json (global)  Output as JSON`,
-		args: positionals("kind?"),
-
-		subcommands: ["local", "session"],
+		...argvActions({ local: {}, session: {} }),
 		keepsSnapshot: true,
 		run: ({ page, request }) =>
 			handleStorage(page, request.args, {
@@ -207,14 +198,12 @@ When enabled, all network requests will fail as if the device has no connection.
 Examples:
   boathook --session NAME offline on     Enable offline mode
   boathook --session NAME offline off    Disable offline mode`,
-		args: positionals("state"),
-
-		subcommands: ["on", "off"],
+		...argvActions({ on: {}, off: {} }),
 		run: ({ page, request }) => handleOffline(page, request.args),
 	}),
 	status: parsedQueryCommand({
 		description: "Inspect a running session",
-		usage: "boathook status NAME",
+		usage: "boathook session status NAME",
 		run: async ({ readStatus }) =>
 			readStatus
 				? readStatus()

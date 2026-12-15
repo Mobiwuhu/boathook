@@ -6,28 +6,62 @@ import { handleCrawl } from "../crawl/handler.ts";
 import { handleDev } from "../dev.ts";
 import { handleDiff } from "../diff.ts";
 import { handleDo } from "../do.ts";
-import { flowArguments, flowOptions, handleFlow } from "../flow.ts";
+import {
+	flowArguments,
+	flowOptions,
+	handleFlow,
+	initFlowFromTemplate,
+	listFlows,
+} from "../flow.ts";
 import { handleFlowShare } from "../flow-share.ts";
 import { handleForm } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
 import { handleTestMatrix } from "../test-matrix.ts";
-import { handleVrt } from "../vrt.ts";
+import { handleVrt, vrtList } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
 import {
+	argvActions,
 	argvPageCommand,
 	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
+	inspectCommand,
 	parsedContextCommand,
 	parsedSessionCommand,
 	positionals,
+	sessionCommandGroup,
 } from "./definition.ts";
 
+function shareFlow(action: "export" | "import" | "publish" | "install") {
+	return parsedSessionCommand({
+		description: {
+			export: "Copy a flow to the current directory",
+			import: "Install a flow file globally",
+			publish: "Install a project flow globally",
+			install: "Install a flow from GitHub",
+		}[action],
+		args: z.object({
+			target: action === "import" ? callerPath() : z.string().min(1),
+		}),
+		run: ({ request, config, signal, input }) =>
+			handleFlowShare(
+				[action, input.args.target],
+				config?.projectDir,
+				request.cwd,
+				signal,
+			),
+	});
+}
 export const workflowsCommands = {
-	flow: parsedSessionCommand({
-		description: "Run, list, or scaffold reusable command flows",
-		usage: `boathook --session NAME flow <name|./file.json> [--var key=value ...] [--continue-on-error] [--reporter <format>] [--junit-property key=value ...] [--dry-run] [--stream] [--webhook <url>]
-boathook --session NAME flow list
+	flow: sessionCommandGroup(
+		{
+			description: "Run, list, or scaffold reusable command flows",
+			usage: `boathook --session NAME flow run <name|./file.json> [--var key=value ...] [--continue-on-error] [--reporter <format>] [--junit-property key=value ...] [--dry-run] [--stream] [--webhook <url>]
+boathook --session NAME flow list [--shared]
+boathook --session NAME flow export NAME
+boathook --session NAME flow import PATH
+boathook --session NAME flow install OWNER/REPO/FLOW
+boathook --session NAME flow publish NAME
 boathook --session NAME flow init <template> [name] [--force]
 
 Each step has a cmd and optional args, tab, snapshotId, timeout, and json.
@@ -39,17 +73,44 @@ Use --var key=value for {{key}} placeholders. Flows support if/else and while.
 Reporters: ${FLOW_REPORTER_HELP}, or a plugin-provided name.
 Use --stream for newline-delimited step receipts after execution.
 Built-in templates: smoke, login-smoke.`,
-		subcommands: ["list", "init"],
-		args: flowArguments,
-		options: flowOptions,
-		run: ({ request, config, customReporters, input, flowRuntime }) =>
-			handleFlow(input.args, input.options, flowRuntime, {
-				projectDir: config?.projectDir,
-				cwd: request.cwd,
-				json: request.json,
-				reporters: customReporters,
+		},
+		{
+			list: inspectCommand({
+				description: "List named flows",
+				options: z.object({ shared: z.boolean().optional() }),
+				run: ({ input, config, request }) =>
+					listFlows(config?.projectDir, request.json, input.options.shared),
 			}),
-	}),
+			init: parsedSessionCommand({
+				description: "Scaffold a reusable flow",
+				args: z.object({ template: z.string(), name: z.string().optional() }),
+				options: z.object({ force: z.boolean().optional() }),
+				run: ({ input, config }) =>
+					initFlowFromTemplate(
+						input.args.template,
+						input.args.name,
+						input.options.force,
+						config?.projectDir,
+					),
+			}),
+			export: shareFlow("export"),
+			import: shareFlow("import"),
+			publish: shareFlow("publish"),
+			install: shareFlow("install"),
+			run: parsedSessionCommand({
+				description: "Run a named flow or a JSON file",
+				args: flowArguments,
+				options: flowOptions,
+				run: ({ request, config, customReporters, input, flowRuntime }) =>
+					handleFlow(input.args, input.options, flowRuntime, {
+						projectDir: config?.projectDir,
+						cwd: request.cwd,
+						json: request.json,
+						reporters: customReporters,
+					}),
+			}),
+		},
+	),
 	assert: argvPageCommand({
 		description: "Assert a condition (PASS/FAIL)",
 		usage: `boathook [--json] --session NAME assert <type> <args...>
@@ -239,28 +300,6 @@ Examples:
 				{ reuse: true },
 			),
 	}),
-	"flow-share": argvSessionCommand({
-		description: "Export, import, and share flow definitions",
-		usage: `boathook --session NAME flow-share export <name>              Copy a flow JSON file to the current directory
-boathook --session NAME flow-share import <path>              Install a flow JSON file globally
-boathook --session NAME flow-share list                       List installed shared flows
-boathook --session NAME flow-share install <user/repo/flow>   Install from GitHub
-boathook --session NAME flow-share publish <name>             Install a named project flow globally
-
-Examples:
-  boathook --session NAME flow-share export checkout
-  boathook --session NAME flow-share import ./checkout.json
-  boathook --session NAME flow-share install acme/qa-flows/checkout
-  boathook --session NAME flow-share list`,
-		args: z.object({
-			action: z.string(),
-			target: callerPath("import").optional(),
-		}),
-
-		subcommands: ["export", "import", "list", "install", "publish"],
-		run: ({ request, config, signal }) =>
-			handleFlowShare(request.args, config?.projectDir, request.cwd, signal),
-	}),
 	crawl: argvPageCommand({
 		description: "Multi-page crawl and scrape pipeline",
 		usage: `boathook --session NAME crawl <url> [options]
@@ -275,7 +314,7 @@ Flags:
   --paginate <selector>    CSS selector for pagination element (click to advance)
   --max-pages <N>          Maximum pages to visit (default: 100)
   --rate-limit <N/s>       Max requests per second (e.g., 2/s)
-  --output <file>          Write JSON results to file
+  --out <file>          Write JSON results to file
   --include <pattern>      Only crawl URLs matching glob pattern (repeatable)
   --exclude <pattern>      Skip URLs matching glob pattern (repeatable)
   --same-origin            Only follow links to the same origin (default)
@@ -289,7 +328,7 @@ Examples:
   boathook --session NAME crawl https://example.com --depth 2 --extract links
   boathook --session NAME crawl https://example.com --depth 2 --allow-external
   boathook --session NAME crawl https://example.com --paginate ".next-page" --max-pages 10
-  boathook --session NAME crawl https://example.com --rate-limit 2/s --output results.json
+  boathook --session NAME crawl https://example.com --rate-limit 2/s --out results.json
   boathook --session NAME crawl https://example.com --include "*blog*" --exclude "*admin*"
   boathook --session NAME crawl https://example.com --depth 3 --dry-run`,
 		args: positionals("url"),
@@ -299,7 +338,7 @@ Examples:
 			"--paginate": z.string().optional(),
 			"--max-pages": z.string().optional(),
 			"--rate-limit": z.string().optional(),
-			"--output": callerPath().optional(),
+			"--out": callerPath().optional(),
 			"--include": z.string().optional(),
 			"--exclude": z.string().optional(),
 			"--same-origin": z.boolean().optional(),
@@ -377,15 +416,25 @@ Examples:
   boathook --session NAME vrt check --threshold 3
   boathook --session NAME vrt update --all
   boathook --session NAME vrt list`,
-		args: positionals("action", "name?"),
-		options: z.object({
-			"--url": z.string().optional(),
-			"--threshold": z.string().optional(),
-			"--all": z.boolean().optional(),
-			"--only": z.string().optional(),
+		...argvActions({
+			init: {},
+			baseline: {
+				options: z.object({ "--url": z.array(z.string()).optional() }),
+			},
+			check: {
+				options: z.object({
+					"--threshold": z.string().optional(),
+					"--url": z.array(z.string()).optional(),
+				}),
+			},
+			update: {
+				options: z.object({
+					"--all": z.boolean().optional(),
+					"--only": z.string().optional(),
+				}),
+			},
+			list: { inspect: ({ request }) => vrtList(request.json ?? false) },
 		}),
-
-		subcommands: ["init", "baseline", "check", "update", "list"],
 		run: ({ page, request }) =>
 			handleVrt(page, request.args, {
 				json: request.json,
@@ -402,9 +451,9 @@ Watches a flow file for changes and re-runs it automatically.`,
 		timeoutExempt: true,
 		run: ({ page, request }) => handleWatch(page, request.args),
 	}),
-	dev: argvSessionPageCommand({
+	dev: argvSessionCommand({
 		description: "Manage dev server lifecycle",
-		usage: `boathook --session NAME dev <start|stop|status> [--flow <name>]
+		usage: `boathook --session NAME dev <start|stop|status>
 
 Configure in the session configuration:
   { "devServer": { "command": "npm run dev", "url": "http://localhost:3000" } }
@@ -413,12 +462,13 @@ Subcommands:
   start    Start the dev server and wait for readiness
   stop     Stop the dev server
   status   Check if dev server is running`,
-		args: positionals("action"),
-		options: z.object({ "--flow": z.string().optional() }),
-
-		subcommands: ["start", "stop", "status"],
-		run: ({ page, request, config }) =>
-			handleDev(page, request.args, {
+		...argvActions({
+			start: {},
+			stop: {},
+			status: { inspect: ({ config }) => handleDev(["status"], { config }) },
+		}),
+		run: ({ request, config }) =>
+			handleDev(request.args, {
 				config,
 			}),
 	}),

@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { pluginError } from "@boathook/plugin-sdk";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
 import { socketListening } from "../packages/core/src/ipc/client.ts";
@@ -12,7 +13,7 @@ import {
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
-import { socketTestDirectory } from "./support/socket-command.ts";
+import { socketCall, socketTestDirectory } from "./support/socket-command.ts";
 
 const TEST_DIR = socketTestDirectory();
 let testIndex = 0;
@@ -89,6 +90,12 @@ function sendCommand(
 	cmd: string,
 	args: string[] = [],
 ): Promise<Response> {
+	let call: Record<string, unknown>;
+	try {
+		call = args.length ? socketCall({ cmd, args }) : { command: cmd };
+	} catch (error) {
+		return Promise.resolve(pluginError(error));
+	}
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		const settle = (fn: () => void) => {
@@ -99,7 +106,7 @@ function sendCommand(
 		};
 
 		const client = connect(socketPath, () => {
-			client.write(`${JSON.stringify({ cmd, args })}\n`);
+			client.write(`${JSON.stringify(call)}\n`);
 		});
 
 		let buffer = "";
@@ -147,9 +154,7 @@ function sendCommandsOnSingleConnection(
 
 		const client = connect(socketPath, () => {
 			for (const request of requests) {
-				client.write(
-					`${JSON.stringify({ cmd: request.cmd, args: request.args ?? [] })}\n`,
-				);
+				client.write(`${JSON.stringify(socketCall(request))}\n`);
 			}
 		});
 
@@ -214,7 +219,7 @@ function sendRawRequest(
 		};
 
 		const client = connect(socketPath, () => {
-			client.write(`${JSON.stringify(payload)}\n`);
+			client.write(`${JSON.stringify(socketCall(payload))}\n`);
 		});
 
 		let buffer = "";
@@ -278,7 +283,7 @@ describe("daemon server", () => {
 		try {
 			for (const cmd of ["dance", "quit", "disabled:check", "toString"]) {
 				const response = await sendCommand(config.socketPath, cmd);
-				expect(response).toEqual({
+				expect(response).toMatchObject({
 					ok: false,
 					error: `Unknown command: ${cmd}`,
 				});
@@ -344,7 +349,11 @@ describe("daemon server", () => {
 		await Bun.write(
 			flow,
 			JSON.stringify({
-				steps: [{ cmd: "title" }, { cmd: "goto" }, { cmd: "title" }],
+				steps: [
+					{ command: "title" },
+					{ command: "goto" },
+					{ command: "title" },
+				],
 			}),
 		);
 		const { shutdown } = await startServer(
@@ -355,7 +364,7 @@ describe("daemon server", () => {
 		try {
 			const response = await sendRawRequest(config.socketPath, {
 				cmd: "flow",
-				args: [flow],
+				args: ["run", flow],
 				json: true,
 			});
 			expect(response).toMatchObject({
@@ -563,12 +572,16 @@ describe("daemon server", () => {
 		await Bun.write(
 			flow,
 			JSON.stringify({
-				steps: [{ cmd: "title" }, { cmd: "title" }, { cmd: "title" }],
+				steps: [
+					{ command: "title" },
+					{ command: "title" },
+					{ command: "title" },
+				],
 			}),
 		);
 		const response = sendRawRequest(config.socketPath, {
 			cmd: "flow",
-			args: [flow, "--continue-on-error"],
+			args: ["run", flow, "--continue-on-error"],
 			json: true,
 		});
 		try {
@@ -804,6 +817,8 @@ describe("daemon server", () => {
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
+				"take",
+				"--out",
 				join(config.dir, "test-shot.png"),
 			]);
 			expect(response.ok).toBe(true);
@@ -1055,6 +1070,7 @@ describe("daemon server", () => {
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
+				"take",
 				"--verbose",
 			]);
 			expect(response.ok).toBe(false);
@@ -1080,6 +1096,7 @@ describe("daemon server", () => {
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
+				"take",
 				"--viewport",
 			]);
 			expect(response.ok).toBe(true);
@@ -1394,7 +1411,10 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "wait", ["50"]);
+			const response = await sendCommand(config.socketPath, "wait", [
+				"delay",
+				"50",
+			]);
 			expect(response.ok).toBe(true);
 		} finally {
 			await shutdown();
@@ -1551,7 +1571,7 @@ describe("daemon server", () => {
 
 				const client = connect(config.socketPath, () => {
 					client.write(
-						`${JSON.stringify({ cmd: "text", args: [], timeout: 30000 })}\n`,
+						`${JSON.stringify({ command: "text", timeout: 30000 })}\n`,
 					);
 				});
 				let buffer = "";

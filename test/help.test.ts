@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { BUILTIN_COMMANDS, commandDescriptions } from "@boathook/core";
-import { commandHelp } from "../apps/cli/src/cli/discovery.ts";
+import {
+	commandHelp,
+	describeCommands,
+	helpFor,
+} from "../apps/cli/src/cli/discovery.ts";
 
 test("help explains flags mentioned in the synopsis and does not repeat hand-written help", () => {
 	const help = new Map(
@@ -56,4 +60,32 @@ test("tab help and schema come from its session actions", () => {
 	});
 	for (const action of tab?.subcommands ?? [])
 		expect(tab?.usage).toContain(`tab ${action}`);
+});
+
+test("every published action has exact help, input schema and flags", async () => {
+	const commands = await describeCommands();
+	expect(new Set(commands.map((c) => c.name)).size).toBe(commands.length);
+	for (const parent of commands) {
+		for (const action of parent.subcommands ?? []) {
+			const path = [parent.name, action];
+			const query = helpFor(commands, "help", path);
+			expect(query).toEqual(helpFor(commands, parent.name, [action, "--help"]));
+			expect(query.matches).toHaveLength(1);
+			const leaf = query.matches[0];
+			expect(leaf?.name).toBe(path.join(" "));
+			expect(leaf?.usage).toContain(path.join(" "));
+			expect(leaf?.flags).toEqual(
+				Object.keys(leaf?.schema?.options?.properties ?? {}),
+			);
+		}
+	}
+	expect(helpFor(commands, "help", ["tab", "list"]).matches[0]?.flags).toEqual(
+		[],
+	);
+	expect(helpFor(commands, "help", ["tab", "new"]).matches[0]?.flags).toEqual([
+		"--name",
+	]);
+	expect(
+		helpFor(commands, "help", ["trace", "stop"]).matches[0]?.flags,
+	).toEqual(["--out"]);
 });

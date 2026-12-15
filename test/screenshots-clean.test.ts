@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { handleScreenshots } from "../packages/core/src/commands/screenshots.ts";
+import { durationMs } from "../packages/core/src/runtime/duration.ts";
 
 const TEST_DIR = join(import.meta.dir, ".tmp-screenshots-clean");
 
@@ -120,4 +121,25 @@ describe("screenshots clean (existing behaviour with dir override)", () => {
 		expect(existsSync(join(TEST_DIR, "old.png"))).toBe(false);
 		expect(existsSync(join(TEST_DIR, "new.png"))).toBe(true);
 	});
+});
+
+test("a positional duration, typo or duplicate filter never widens deletion", async () => {
+	const path = createScreenshot("keep.png", durationMs.parse("7d"));
+	for (const args of [
+		["7d"],
+		["--older-than"],
+		["--older-then", "7d"],
+		["--older-than", "1h", "--older-than", "7d"],
+		["--dry-run", "3h"],
+		["--older-than", "garbage"],
+		["--older-than", "7"],
+		["--older-than", "1.5d"],
+		["--older-than", "1s"],
+		["--older-than", "999999999999d"],
+	]) {
+		expect((await handleScreenshots(["clean", ...args], TEST_DIR)).ok).toBe(
+			false,
+		);
+		expect(existsSync(path)).toBe(true);
+	}
 });

@@ -12,6 +12,7 @@ import {
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export const videoUsage = `boathook --session NAME [--tab TAB] video start [--size <WxH>]
 boathook --session NAME video stop [--out <path>]
@@ -168,10 +169,24 @@ function parseSize(value: string): Size | undefined {
 		return { width, height };
 }
 
+export function listVideos(directory: string, json = false): Response {
+	const videos = listArtifactFiles(directory, VIDEO_ARTIFACT_KIND);
+	if (json) return jsonResponse(videos);
+	if (videos.length === 0) return { ok: true, data: "No videos found." };
+	const lines = videos.map(
+		(v) =>
+			`${v.name}  ${formatArtifactBytes(v.sizeBytes)}  ${new Date(v.mtimeMs).toISOString()}`,
+	);
+	return {
+		ok: true,
+		data: `${videos.length} video(s):\n${lines.join("\n")}`,
+	};
+}
 export async function handleVideo(
 	video: ReturnType<typeof createVideoState>,
 	args: string[],
 	resources: {
+		json?: boolean;
 		withPage: (run: (page: Page) => Promise<Response>) => Promise<Response>;
 		withContext: (run: () => Promise<Response>) => Promise<Response>;
 	},
@@ -181,23 +196,13 @@ export async function handleVideo(
 
 	if (subcommand === "status") return { ok: true, data: video.status() };
 
-	if (subcommand === "list") {
-		const videos = listArtifactFiles(video.directory, VIDEO_ARTIFACT_KIND);
-		if (videos.length === 0) return { ok: true, data: "No videos found." };
-		const lines = videos.map(
-			(v) =>
-				`${v.name}  ${formatArtifactBytes(v.sizeBytes)}  ${new Date(v.mtimeMs).toISOString().replace("T", " ").slice(0, 19)}`,
-		);
-		return {
-			ok: true,
-			data: `${videos.length} video(s):\n${lines.join("\n")}`,
-		};
-	}
+	if (subcommand === "list") return listVideos(video.directory, resources.json);
 
 	if (subcommand === "clean") {
 		return cleanArtifacts(args.slice(1), {
 			dir: video.directory,
 			kind: VIDEO_ARTIFACT_KIND,
+			json: resources.json,
 		});
 	}
 

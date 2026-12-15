@@ -3,7 +3,6 @@ import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { handleBack } from "../back.ts";
 import { handleClick } from "../click.ts";
-import { handleDevices } from "../devices.ts";
 import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
 import { handleExtract } from "../extract.ts";
@@ -28,12 +27,14 @@ import { handleUrl } from "../url.ts";
 import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
+	argvActions,
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
 	optionFlags,
 	parsedPageCommand,
 	positionals,
+	sessionCommandGroup,
 } from "./definition.ts";
 
 const locatorFlags = {
@@ -113,11 +114,12 @@ export const pageCommands = {
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
 		args: scriptArguments,
 		options: optionFlags(scriptOptions),
-		freeform: true,
+		syntax: "script",
 		run: ({ page, sessionContext, request, signal }) =>
 			handleRun(page, sessionContext, request.args, signal),
 	}),
 	click: argvPageCommand({
+		syntax: "locator",
 		description: "Click an element by ref, accessible name, or selector",
 		usage:
 			"boathook --session NAME click <@ref | --name NAME | --selector SELECTOR> [--index N | --near TEXT] [--auto-snapshot]",
@@ -150,7 +152,7 @@ Flags:
 			"boathook --session NAME fill <@ref | --name NAME | --selector SELECTOR> [--index N] <value>",
 		args: positionals("ref", "value+"),
 		options: z.object(locatorFlags),
-		freeform: true,
+		syntax: "locator",
 		run: ({ page, request }) =>
 			locatorAction(page, "fill", request.args) ??
 			handleFill(page, request.args),
@@ -162,7 +164,7 @@ Flags:
 			"boathook --session NAME select <@ref | --name NAME | --selector SELECTOR> [--index N] <option>",
 		args: positionals("ref", "option+"),
 		options: z.object(locatorFlags),
-		freeform: true,
+		syntax: "locator",
 		run: ({ page, request }) =>
 			locatorAction(page, "select", request.args) ??
 			handleSelect(page, request.args),
@@ -204,26 +206,40 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
 	}),
-	viewport: parsedPageCommand({
-		exclusive: ({ args, options }) =>
-			Boolean(args.size || options.device || options.preset),
-		description: "Get or set browser viewport size",
-		usage: `boathook --session NAME viewport                  Show current viewport size
-boathook --session NAME viewport <width> <height>  Set viewport (e.g. 320 568)
-boathook --session NAME viewport <WxH>            Set viewport (e.g. 320x568)
+	viewport: sessionCommandGroup(
+		{
+			description: "Get or set browser viewport size",
+			usage: `boathook --session NAME viewport get              Show current viewport size
+boathook --session NAME viewport set <width> <height>  Set viewport (e.g. 320 568)
+boathook --session NAME viewport set <WxH>            Set viewport (e.g. 320x568)
 
 Flags:
   --device <name>    Use a Playwright device (e.g. "iPhone SE", "iPad (gen 7)")
   --preset <name>    Use a preset: mobile (375x667), tablet (768x1024), desktop (1440x900)`,
-		args: positionals("size?", "height?"),
-		options: z.object({
-			device: z.string().optional(),
-			preset: z.string().optional(),
-		}),
+		},
+		{
+			get: parsedPageCommand({
+				description: "Show the current viewport",
+				run: ({ page }) => handleViewport(page, {}),
+			}),
+			set: parsedPageCommand({
+				description: "Set the viewport size",
+				exclusive: ({ args, options }) => {
+					if (!args.size && !options.device && !options.preset)
+						throw new Error("Specify size, --device or --preset.");
+					return true;
+				},
+				args: positionals("size?", "height?"),
+				options: z.object({
+					device: z.string().optional(),
+					preset: z.string().optional(),
+				}),
 
-		run: ({ page, input }) =>
-			handleViewport(page, { ...input.args, ...input.options }),
-	}),
+				run: ({ page, input }) =>
+					handleViewport(page, { ...input.args, ...input.options }),
+			}),
+		},
+	),
 	eval: argvPageCommand({
 		description: "Run JavaScript in the page context",
 		usage: `boathook --session NAME eval <expression>
@@ -238,7 +254,7 @@ Examples:
   boathook --session NAME eval "getComputedStyle(document.body).backgroundColor"`,
 		args: positionals("expression+"),
 
-		freeform: true,
+		syntax: "expression",
 		run: ({ page, request }) => handleEval(page, request.args),
 	}),
 	"page-eval": argvSessionPageCommand({
@@ -255,7 +271,7 @@ Examples:
   boathook --session NAME page-eval "await page.evaluate(() => document.title)"`,
 		args: positionals("expression+"),
 
-		freeform: true,
+		syntax: "expression",
 		run: ({ page, request }) => handlePageEval(page, request.args),
 	}),
 	wait: argvPageCommand({
@@ -266,19 +282,18 @@ boathook --session NAME wait text <string>          Wait until page text contain
 boathook --session NAME wait visible <selector|@ref>    Wait until element is visible
 boathook --session NAME wait hidden <selector|@ref>     Wait until element disappears
 boathook --session NAME wait network-idle           Wait until no pending network requests
-boathook --session NAME wait <ms>                   Wait for a fixed delay (last resort)
+boathook --session NAME wait delay <ms>                   Wait for a fixed delay (last resort)
 
 Set --timeout before the command to change the deadline. Polls at 100ms intervals.`,
-		args: positionals("condition", "operands*"),
-
-		subcommands: [
-			"url",
-			"url-pattern",
-			"text",
-			"visible",
-			"hidden",
-			"network-idle",
-		],
+		...argvActions({
+			url: { args: positionals("substring") },
+			"url-pattern": { args: positionals("regex") },
+			text: { args: positionals("text") },
+			visible: { args: positionals("selector") },
+			hidden: { args: positionals("selector") },
+			"network-idle": {},
+			delay: { args: z.object({ ms: z.string().regex(/^[1-9]\d*$/) }) },
+		}),
 		run: ({ page, request, config, executionDeadline, signal }) =>
 			handleWait(
 				page,
@@ -389,22 +404,6 @@ Flags:
 
 		run: ({ page, request }) => handleGesture(page, request.args),
 	}),
-	devices: argvPageCommand({
-		description: "List and search device profiles",
-		usage: `boathook --session NAME devices <subcommand>
-
-Subcommands:
-  list                  List all available device profiles
-  search <query>        Search by name (e.g., "iphone")
-  info <name>           Show device details
-
-Use with --device flag:
-  boathook --session NAME goto https://example.com --device "iPhone 15 Pro"`,
-		args: positionals("action", "query?"),
-
-		subcommands: ["list", "search", "info"],
-		run: ({ page, request }) => handleDevices(page, request.args),
-	}),
 	extract: argvPageCommand({
 		description: "Extract structured data from the page",
 		usage: `boathook [--json] --session NAME extract <subcommand> [args]
@@ -426,14 +425,18 @@ Examples:
   boathook --session NAME extract links --filter "example\\.com"
   boathook --json --session NAME extract meta
   boathook --session NAME extract select "h2" --attr id`,
-		args: positionals("action", "operands*"),
-		options: z.object({
-			"--filter": z.string().optional(),
-			"--attr": z.string().optional(),
-			"--csv": z.string().optional(),
+		...argvActions({
+			table: {
+				args: positionals("selector"),
+				options: z.object({ "--csv": z.boolean().optional() }),
+			},
+			links: { options: z.object({ "--filter": z.string().optional() }) },
+			meta: {},
+			select: {
+				args: positionals("selector"),
+				options: z.object({ "--attr": z.string().optional() }),
+			},
 		}),
-
-		subcommands: ["table", "links", "meta", "select"],
 		run: ({ page, request }) =>
 			handleExtract(page, request.args, {
 				json: request.json,

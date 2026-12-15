@@ -13,7 +13,7 @@ const qaSteps = [
 	'BOATHOOK_STATE_DIR="$(mktemp -d)"',
 	'export BOATHOOK_STATE_DIR BOATHOOK_BIN_DIR="$BOATHOOK_STATE_DIR/bin"',
 	"cleanup() {",
-	'  if [[ -x "$BOATHOOK_BIN_DIR/boathook" ]]; then "$BOATHOOK_BIN_DIR/boathook" stop qa || true; fi',
+	'  if [[ -x "$BOATHOOK_BIN_DIR/boathook" ]]; then "$BOATHOOK_BIN_DIR/boathook" session stop qa || true; fi',
 	'  rm -rf -- "$BOATHOOK_STATE_DIR"',
 	"}",
 	"trap cleanup EXIT",
@@ -21,7 +21,7 @@ const qaSteps = [
 	'tar -xzf "$BOATHOOK_STATE_DIR/release.tar.gz" -C "$BOATHOOK_STATE_DIR"',
 	'bash "$BOATHOOK_STATE_DIR/boathook-linux-x64/install.sh"',
 	'export PATH="$BOATHOOK_BIN_DIR:$PATH"',
-	`boathook start qa --url "\${BOATHOOK_QA_URL:-about:blank}"`,
+	`boathook session start qa --url "\${BOATHOOK_QA_URL:-about:blank}"`,
 	"boathook --session qa snapshot -i",
 ];
 

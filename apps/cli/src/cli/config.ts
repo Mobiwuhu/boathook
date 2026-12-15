@@ -3,7 +3,8 @@ import {
 	parseConfigJson,
 	validateStartupConfig,
 } from "@boathook/core";
-import { Cli, z } from "incur";
+import { z } from "incur";
+import { local } from "./local.ts";
 import { selectSession } from "./options.ts";
 import { writeError, writeResult } from "./output.ts";
 import type { CommandTarget } from "./parse.ts";
@@ -18,10 +19,8 @@ export async function readConfigJson(value: string) {
 }
 
 export function createConfigProgram(json: boolean, target: CommandTarget) {
-	return Cli.create("config", {
-		description: "校验 JSON 或查看会话保存的配置",
-	})
-		.command("validate", {
+	return [
+		local("config validate", {
 			description: "校验启动 JSON 和插件选项",
 			options: z.object({ configJson: configJsonOption }),
 			async run(c) {
@@ -37,8 +36,8 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 					writeError("config validate", error, json);
 				}
 			},
-		})
-		.command("inspect", {
+		}),
+		local("config inspect", {
 			description: "查看会话配置的位置、生效版本与插件",
 			options: z.object({
 				plugin: z.string().min(1).optional().describe("查看指定插件保存的选项"),
@@ -46,7 +45,7 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 			async run(c) {
 				let session: string | undefined;
 				try {
-					session = selectSession(undefined, target.session);
+					session = selectSession(target.session);
 					writeResult(
 						"config inspect",
 						await inspectSessionConfig(
@@ -60,5 +59,6 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 					writeError("config inspect", error, json, session);
 				}
 			},
-		});
+		}),
+	];
 }

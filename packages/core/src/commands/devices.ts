@@ -1,5 +1,6 @@
 import { devices as playwrightDevices } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 // Supplement Playwright's built-in devices with commonly searched aliases
 const DEVICE_ALIASES: Record<string, string> = {
@@ -19,13 +20,13 @@ const DEVICE_ALIASES: Record<string, string> = {
 };
 
 export async function handleDevices(
-	_page: unknown,
 	args: string[],
+	json = false,
 ): Promise<Response> {
 	if (args.length === 0) {
 		return {
 			ok: false,
-			error: `Usage: boathook --session NAME devices <subcommand>
+			error: `Usage: boathook devices <subcommand>
 
 Subcommands:
   list                  List all available device profiles
@@ -42,6 +43,7 @@ Use with --device flag:
 	switch (sub) {
 		case "list": {
 			const deviceNames = Object.keys(playwrightDevices).sort();
+			if (json) return jsonResponse(deviceNames.map((name) => ({ name })));
 			const lines = [`Available devices (${deviceNames.length}):`, ""];
 
 			// Group by category
@@ -122,8 +124,7 @@ Use with --device flag:
 			if (!query) {
 				return {
 					ok: false,
-					error:
-						'Usage: boathook --session NAME devices search <query> (e.g., "iphone")',
+					error: 'Usage: boathook devices search <query> (e.g., "iphone")',
 				};
 			}
 
@@ -166,8 +167,7 @@ Use with --device flag:
 			if (!name) {
 				return {
 					ok: false,
-					error:
-						'Usage: boathook --session NAME devices info <name> (e.g., "iPhone 15 Pro")',
+					error: 'Usage: boathook devices info <name> (e.g., "iPhone 15 Pro")',
 				};
 			}
 
@@ -185,7 +185,7 @@ Use with --device flag:
 			if (!device) {
 				return {
 					ok: false,
-					error: `Device "${name}" not found. Use "boathook --session NAME devices search ${name}" to find similar devices.`,
+					error: `Device "${name}" not found. Use "boathook devices search ${name}" to find similar devices.`,
 				};
 			}
 

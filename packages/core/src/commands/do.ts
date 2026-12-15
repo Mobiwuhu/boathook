@@ -76,7 +76,7 @@ Rules:
 ${env ? `- Available environment for login: ${env}` : ""}
 
 Example output:
-["goto https://example.com", "snapshot", "click @e1", "screenshot"]`;
+["goto https://example.com", "snapshot", "click @e1", "screenshot take"]`;
 }
 
 export function buildUserPrompt(

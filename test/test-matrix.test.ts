@@ -53,7 +53,7 @@ describe("handleTestMatrix reporter support", () => {
 		await Bun.write(
 			join(projectDir, "flows", "smoke.json"),
 			JSON.stringify({
-				steps: [{ cmd: "goto", args: ["https://example.com/app"] }],
+				steps: [{ command: "goto", input: { url: "https://example.com/app" } }],
 			}),
 		);
 		process.env[TRUST_PROJECT_CONFIG_ENV] = "1";

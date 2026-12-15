@@ -26,7 +26,7 @@ bash -o pipefail -c '
 默认安装目录是 `~/.local/bin`。确保它在 `PATH` 中，然后打开网页，查看可交互的元素。
 
 ```bash
-boathook start qa \
+boathook session start qa \
   --url https://example.com
 boathook --session qa snapshot
 ```
@@ -61,20 +61,20 @@ boathook --session qa title
 
 ### 恢复会话
 
-关掉终端后，Chrome 仍在运行。会话默认空闲 24 小时后关闭，也可以手动执行 `stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。
+关掉终端后，Chrome 仍在运行。会话默认空闲 24 小时后关闭，也可以手动执行 `session stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。
 
 ```bash
-boathook stop qa
-boathook start qa
+boathook session stop qa
+boathook session start qa
 boathook --session qa tab list
 ```
 
 <details>
 <summary>命名规则、弹出页和对话框</summary>
 
-- 会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。标签页名称沿用这些规则，区分大小写，在会话内唯一。纯数字留给序号，`t-` 前缀留给自动生成的 ID。
+- 会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。标签页名称沿用这些规则，区分大小写，在会话内唯一。序号仅用于展示，`t-` 前缀留给自动生成的 ID。
 - `tab list` 列出从 1 开始的序号、ID、名称、标题、网址和当前页标记。收到命令时，boathook 把 `--tab NAME` 解析为 ID。改名保留 ID，排队期间目标页关闭则返回 `TAB_GONE`。省略 `--tab` 时，轮到命令执行才确定当前页。
-- 网页弹出的新窗口会登记为未命名标签页。`tab close` 默认关闭当前页，也可以传入序号、ID，或用全局 `--tab` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
+- 网页弹出的新窗口会登记为未命名标签页。`tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
 - 遇到原生对话框时，在另一个终端对同一标签页运行 `dialog status`，再用 `dialog accept` 或 `dialog dismiss` 应答。等待中的操作会继续执行。操作超时后，boathook 会关闭该操作等待的对话框并等清理结束。
 
 </details>
@@ -83,10 +83,24 @@ boathook --session qa tab list
 <summary>存储、关停与异常恢复</summary>
 
 - 默认状态目录为 `~/.boathook`。设置 `BOATHOOK_STATE_DIR` 可以隔离运行数据，设置 `BOATHOOK_CHROME_EXECUTABLE` 可以为新会话指定 Chrome。
-- `boathook status qa` 显示当前命令和已运行时间。用 `boathook restart qa` 重启会话。改名时，先停止会话，执行 `boathook session rename OLD NEW`，再用 `boathook start NEW` 恢复。
-- `stop` 会取消正在执行的命令，留出收尾时间，并检查 Chrome 是否已释放用户资料。JSON 回执中 `checkpoint` 为 `saved` 表示已保存最新标签页，为 `retained` 表示沿用上次保存的结果。正常关停时若写入失败，会话会保持运行，方便重试。暂时无法打开的网址会保留到下次启动。
+- `boathook session status qa` 显示当前命令和已运行时间。用 `boathook session restart qa` 重启会话。改名时，先停止会话，执行 `boathook session rename OLD NEW`，再用 `boathook session start NEW` 恢复。
+- `session stop` 会取消正在执行的命令，留出收尾时间，并检查 Chrome 是否已释放用户资料。JSON 回执中 `checkpoint` 为 `saved` 表示已保存最新标签页，为 `retained` 表示沿用上次保存的结果。正常关停时若写入失败，会话会保持运行，方便重试。暂时无法打开的网址会保留到下次启动。
 
 </details>
+
+## 查找闲置会话
+
+```bash
+boathook session list
+boathook session status qa
+boathook --json session list --idle 7d
+```
+
+`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。 参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。Flow 按最外层任务计时，直到实际收尾。
+
+`--idle`、`--older-than` 和 `monitor history --last` 均接受整数分钟（`30m`）、小时（`24h`）或天（`7d`）。一天固定按 24 小时计算，跨夏令时切换也一样。
+
+`--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
 ## 复用登录态
 
@@ -95,10 +109,10 @@ boathook --session qa tab list
 ```bash
 boathook template login work \
   --url https://staging.example.com/
-boathook --template work snapshot -i
+boathook --draft work snapshot -i
 # 完成登录后再继续
 boathook template save work
-boathook start regression --template work
+boathook session start regression --template work
 ```
 
 新会话只在首次创建时复制模板。以后更新模板，已有会话仍使用各自的浏览器资料。请像保管凭据一样保管这些资料。
@@ -113,21 +127,21 @@ boathook start regression --template work
 {
   "variables": ["url"],
   "steps": [
-    { "cmd": "goto", "args": ["{{url}}"] },
-    { "cmd": "assert", "args": ["visible", "h1"] },
-    { "cmd": "screenshot" }
+    { "command": "goto", "input": { "url": "{{url}}" } },
+    { "command": "assert", "input": { "type": "visible", "operands": ["h1"] } },
+    { "command": "screenshot take" }
   ]
 }
 ```
 
 ```bash
-boathook --session qa flow check \
+boathook --session qa flow run check \
   --var url=https://docs.github.com
 ```
 
 在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。仓库的 [GitHub Action](.github/actions/boathook/action.yml) 接受 JSON 数组形式的命令参数。
 
-用 `flow ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
+用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
 
 ### 在当前页运行 TypeScript
 
@@ -143,7 +157,7 @@ export default async function ({ page }) {
 boathook --json --session qa \
   run ./links.ts
 boathook --json --session qa \
-  screenshot page.png
+  screenshot take --out page.png
 ```
 
 脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。用 `--input-json` 传入数据，把 `signal` 交给支持取消的操作。
@@ -156,7 +170,7 @@ Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等�
 
 ```bash
 boathook plugin install @boathook/headers
-boathook start preview --plugin headers
+boathook session start preview --plugin headers
 boathook --session preview \
   plugin headers set x-debug-mode preview
 boathook --session preview \
@@ -176,18 +190,18 @@ boathook --session preview \
 要保留 Chrome 的本地网络访问检查，把文件中的 `browser.chrome.args` 设为 `[]`，对之后创建的会话生效。也可以只为一个新会话取消默认参数。
 
 ```bash
-boathook start plain --config-json \
+boathook session start plain --config-json \
   '{"browser":{"chrome":{"args":[]}}}'
 ```
 
 <details>
 <summary>覆盖启动参数或刷新已保存的配置</summary>
 
-会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook restart NAME --config-json ...`，提交包含插件在内的完整配置并省略 `browser.chrome.args`。
+会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config-json ...`，提交包含插件在内的完整配置并省略 `browser.chrome.args`。
 
 ```bash
 boathook config validate --config-json '{}'
-boathook start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook session start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
 ```
 
 每项只填一个可信的 `--flag` 或 `--flag=value`。boathook 按顺序交给 Patchright，由 Chrome 处理重复开关。`--disable-features` 等开关可能覆盖上游默认值。参数会出现在进程和会话文件中，请勿传入凭据。用户资料、调试连接、实例标识、无头模式、用户代理和代理服务器由 boathook 管理。
@@ -198,7 +212,7 @@ boathook start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US
 
 在 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。在 macOS 上下载 [install.sh](https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh)，然后在终端运行 `bash install.sh --latest`。
 
-安装器先检查兼容性，再询问是否停止运行中的会话。旧版 CLI 保存并停止会话后，安装器才会切换版本。校验或关停失败时，旧版继续生效。用 `boathook start NAME` 逐个重开会话。
+安装器先检查兼容性，再询问是否停止运行中的会话。旧版 CLI 保存并停止会话后，安装器才会切换版本。校验或关停失败时，旧版继续生效。用 `boathook session start NAME` 逐个重开会话。
 
 <details>
 <summary>本地发行包、兼容性预检和无人值守升级</summary>

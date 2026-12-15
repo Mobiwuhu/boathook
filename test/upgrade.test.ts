@@ -69,7 +69,8 @@ test("keeps a replacement session running when its predecessor was approved for 
 			previous,
 			`#!/bin/sh
 case "$2:$3" in
-  ls:) echo '{"ok":true,"data":[{"name":"qa-first","state":"running","pid":1111},{"name":"qa-next","state":"running","pid":2222}]}' ;;
+  --llms-full:) echo '{"ok":true,"data":{"commands":[{"name":"status"},{"name":"stop"}]}}' ;;
+  session:list) echo '{"ok":true,"data":[{"name":"qa-first","state":"running","pid":1111},{"name":"qa-next","state":"running","pid":2222}]}' ;;
   status:qa-first) echo '{"ok":true,"data":{"name":"qa-first","state":"running","pid":1111}}' ;;
   status:qa-next)
     if [ -f stopped ]; then
@@ -106,7 +107,8 @@ test("reports the saved Tab format and pinned plugin API before any session stop
 			previous,
 			`#!/bin/sh
 case "$2:$3" in
-  ls:) echo '{"ok":true,"data":[{"name":"qa-tabs","state":"running","pid":1111}]}' ;;
+  --llms-full:) echo '{"ok":true,"data":{"commands":[{"name":"status"},{"name":"stop"}]}}' ;;
+  session:list) echo '{"ok":true,"data":[{"name":"qa-tabs","state":"running","pid":1111}]}' ;;
   status:qa-tabs) echo '{"ok":true,"data":{"name":"qa-tabs","state":"running","pid":1111}}' ;;
   stop:qa-tabs) touch stopped; echo '{"ok":true}' ;;
   *) exit 2 ;;
@@ -152,7 +154,7 @@ esac
 		const error = receipt.stderr.toString();
 		expect(receipt.exitCode).toBe(1);
 		expect(error).toMatch(/qa-tabs.*标签页.*1.*2/);
-		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 5/);
+		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
 		expect((await readdir(tabs)).sort()).toEqual(["session.json", "tabs.json"]);
@@ -169,9 +171,10 @@ test("requires a fresh checkpoint from a session stopped for upgrade", async () 
 			previous,
 			`#!/bin/sh
 case "$2:$3" in
-  ls:) echo '{"ok":true,"data":[{"name":"qa","state":"running","pid":1111}]}' ;;
-  status:qa) echo '{"ok":true,"data":{"name":"qa","state":"running","pid":1111}}' ;;
-  stop:qa) echo '{"ok":true,"data":{"name":"qa","state":"stopped","checkpoint":"retained"}}' ;;
+  --llms-full:) echo '{"ok":true,"data":{"commands":[{"name":"session status"},{"name":"session stop"}]}}' ;;
+  session:list) echo '{"ok":true,"data":[{"name":"qa","state":"running","pid":1111}]}' ;;
+  session:status) [ "$4" = "qa" ] || exit 2; echo '{"ok":true,"data":{"name":"qa","state":"running","pid":1111}}' ;;
+  session:stop) [ "$4" = "qa" ] || exit 2; echo '{"ok":true,"data":{"name":"qa","state":"stopped","checkpoint":"retained"}}' ;;
   *) exit 2 ;;
 esac
 `,

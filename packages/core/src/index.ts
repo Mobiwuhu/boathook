@@ -1,7 +1,9 @@
+export { commandCall } from "./commands/call.ts";
 export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,
 } from "./commands/catalog.ts";
+export { handleDevices } from "./commands/devices.ts";
 export { prepareCommandArgs } from "./commands/prepare.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
@@ -20,6 +22,7 @@ export { installPlugin } from "./plugins/install.ts";
 export { preparePluginInvocation } from "./plugins/invocation.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { loadProductPlugin } from "./plugins/modules.ts";
+export { positiveDurationMs } from "./runtime/duration.ts";
 export { chromeExecutable } from "./runtime/executables.ts";
 export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
 export {

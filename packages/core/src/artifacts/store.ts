@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
+import { durationMs } from "../runtime/duration.ts";
 import { stateRoot } from "../storage/paths.ts";
 
 export function artifactDirectory(kind: string): string {
@@ -64,23 +66,6 @@ function isArtifactFile(filepath: string, kind: ArtifactKind): boolean {
 	}
 }
 
-export function parseRetentionDuration(duration: string): number | null {
-	const [, amount, unit] = duration.match(/^(\d+)([dhm])$/) ?? [];
-	if (amount === undefined) return null;
-	const value = Number.parseInt(amount, 10);
-
-	switch (unit) {
-		case "d":
-			return value * 24 * 60 * 60 * 1000;
-		case "h":
-			return value * 60 * 60 * 1000;
-		case "m":
-			return value * 60 * 1000;
-		default:
-			return null;
-	}
-}
-
 export function formatArtifactBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -111,15 +96,17 @@ export function listArtifactFiles(
 function resolveCutoff(duration: string | undefined): number | null | Response {
 	if (!duration) return null;
 
-	const parsed = parseRetentionDuration(duration);
-	if (parsed === null) {
+	const parsed = durationMs.safeParse(duration);
+	if (!parsed.success) {
 		return {
 			ok: false,
+			code: "INVALID_ARGUMENTS",
+			exitCode: 2,
 			error: `Invalid duration format: "${duration}". Use formats like "7d", "24h", "30m".`,
 		};
 	}
 
-	return Date.now() - parsed;
+	return Date.now() - parsed.data;
 }
 
 export function cleanArtifacts(
@@ -127,22 +114,39 @@ export function cleanArtifacts(
 	options: {
 		dir: string;
 		kind: ArtifactKind;
+		json?: boolean;
 	},
 ): Response {
-	if (!existsSync(options.dir)) {
-		return { ok: true, data: `No ${options.kind.plural} directory found.` };
+	let duration: string | undefined;
+	let dryRun = false;
+	for (let i = 0; i < args.length; i++) {
+		const token = args[i];
+		if (token === "--dry-run" && !dryRun) dryRun = true;
+		else if (token === "--older-than" && duration === undefined) {
+			duration = args[++i];
+			if (!duration || duration.startsWith("-"))
+				return {
+					ok: false,
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+					error: "Missing duration value for --older-than",
+				};
+		} else
+			return {
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+				exitCode: 2,
+				error: "Expected clean [--older-than DURATION] [--dry-run].",
+			};
 	}
-
-	const olderThanIndex = args.indexOf("--older-than");
-	const duration = olderThanIndex !== -1 ? args[olderThanIndex + 1] : undefined;
-	if (olderThanIndex !== -1 && !duration) {
-		return { ok: false, error: "Missing duration value for --older-than" };
-	}
-
 	const cutoff = resolveCutoff(duration);
 	if (cutoff && typeof cutoff !== "number") return cutoff;
 
-	const dryRun = args.includes("--dry-run");
+	if (!options.json && !existsSync(options.dir))
+		return {
+			ok: true,
+			data: `No ${options.kind.plural} directory found.`,
+		};
 	const matched = listArtifactFiles(options.dir, options.kind).filter(
 		(entry) => (typeof cutoff === "number" ? entry.mtimeMs < cutoff : true),
 	);
@@ -151,6 +155,10 @@ export function cleanArtifacts(
 		for (const entry of matched) {
 			unlinkSync(entry.path);
 		}
+	}
+	if (options.json)
+		return jsonResponse({ dryRun, count: matched.length, files: matched });
+	if (!dryRun) {
 		return {
 			ok: true,
 			data: `Deleted ${matched.length} ${options.kind.singular}${matched.length === 1 ? "" : "s"}.`,

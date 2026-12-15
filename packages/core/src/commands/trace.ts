@@ -11,6 +11,7 @@ import {
 	TRACE_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import { bunCliEnv } from "../runtime/executables.ts";
 
 const tracesDirectory = artifactDirectory("traces");
@@ -125,12 +126,16 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-export function listTraces(tracesDir = tracesDirectory): Response {
+export function listTraces(
+	tracesDir = tracesDirectory,
+	json = false,
+): Response {
 	const traces = listArtifactFiles(tracesDir, TRACE_ARTIFACT_KIND);
+	if (json) return jsonResponse(traces);
 	if (!traces.length) return { ok: true, data: "No traces found." };
 	const lines = traces.map(
 		(trace) =>
-			`${trace.name}  ${formatArtifactBytes(trace.sizeBytes)}  ${new Date(trace.mtimeMs).toISOString().slice(0, 19).replace("T", " ")}`,
+			`${trace.name}  ${formatArtifactBytes(trace.sizeBytes)}  ${new Date(trace.mtimeMs).toISOString()}`,
 	);
 	return { ok: true, data: `${traces.length} trace(s):\n${lines.join("\n")}` };
 }
@@ -138,8 +143,13 @@ export function listTraces(tracesDir = tracesDirectory): Response {
 export function cleanTraces(
 	args: string[],
 	tracesDir = tracesDirectory,
+	json = false,
 ): Response {
-	return cleanArtifacts(args, { dir: tracesDir, kind: TRACE_ARTIFACT_KIND });
+	return cleanArtifacts(args, {
+		dir: tracesDir,
+		kind: TRACE_ARTIFACT_KIND,
+		json,
+	});
 }
 
 export type SpawnFn = (

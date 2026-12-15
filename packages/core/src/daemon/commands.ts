@@ -4,9 +4,11 @@ import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { withRefState } from "../browser/refs.ts";
 import { ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
 	PageInvocation,
+	RunInventory,
 	SessionInvocation,
 } from "../commands/definitions/definition.ts";
 import {
@@ -14,9 +16,12 @@ import {
 	dialogStatus,
 	readDialogInput,
 } from "../commands/dialog.ts";
+import { handleFrame } from "../commands/frame.ts";
+import { handleIntercept } from "../commands/intercept.ts";
 import { handleLogin } from "../commands/login.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
+import { listTabs } from "../commands/tab.ts";
 import { createTraceRecorder } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import type { FlowCommand } from "../config/schema.ts";
@@ -25,6 +30,7 @@ import {
 	pluginInfoCommand,
 	type Request,
 	runtimeConfigCommand,
+	type WireRequest,
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
@@ -42,6 +48,7 @@ import type { CommandExecution, Scheduled } from "./scheduler.ts";
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
 	| (Scheduled<RunCommand> & {
+			inspection?: true;
 			handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
 	  })
 	| { response: Response | Promise<Response> };
@@ -269,6 +276,28 @@ export function createSessionCommands(
 		};
 	}
 
+	function inspect(request: Request, read: RunInventory): CommandPlan {
+		return {
+			inspection: true,
+			run: async (execution) =>
+				read({
+					request,
+					config,
+					videoState: {
+						directory: videos.directory,
+						status: () => videos.status(),
+					},
+					listTabs: () =>
+						browser.run(context, execution.signal, () =>
+							listTabs(
+								tabs,
+								(tab) => browser.expose(tabs.page(tab)),
+								request.json ?? false,
+							),
+						),
+				}),
+		};
+	}
 	function prepare(request: Request): CommandPlan {
 		const selected = selectBuiltinCommand(request.cmd, request.args);
 		if (selected?.failure) return { response: selected.failure };
@@ -290,9 +319,16 @@ export function createSessionCommands(
 			};
 		}
 		const pinned = { ...request, tab: tabs.pin(request.tab) };
+		if (definition?.scope === "inspect") {
+			const prepared = definition.prepare(request.cmd, request.args);
+			return prepared.ok
+				? inspect(pinned, prepared.run)
+				: { response: prepared };
+		}
 		if (definition?.scope === "session") {
 			const prepared = definition.prepare(request.cmd, request.args);
 			if (!prepared.ok) return { response: prepared };
+			if (prepared.inspect) return inspect(pinned, prepared.inspect);
 			return {
 				async run(execution) {
 					checkBudget(execution);
@@ -305,6 +341,35 @@ export function createSessionCommands(
 		if (definition) {
 			const prepared = definition.prepare(request.cmd, request.args);
 			if (!prepared.ok) return { response: prepared };
+			if (prepared.inspect) return inspect(pinned, prepared.inspect);
+			const read = prepared.inspectPage;
+			if (read)
+				return {
+					inspection: true,
+					...onTab(
+						pinned,
+						(tab) => (execution) =>
+							browser.run(tabs.page(tab), execution.signal, (signal) =>
+								usePage(
+									tab,
+									pinned,
+									{ ...execution, signal },
+									true,
+									({ page }) =>
+										read({
+											listFrames: () =>
+												handleFrame(page, ["list"], tab, pinned.json),
+											listIntercepts: () =>
+												handleIntercept(
+													{ page, interceptState: tab.interceptState },
+													["list"],
+													pinned.json,
+												),
+										}),
+								),
+							),
+					),
+				};
 			const dialog = readDialogInput(pinned);
 			if (dialog) {
 				const tab = resolveTab(pinned);
@@ -340,12 +405,17 @@ export function createSessionCommands(
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
 		}
-		const plugin = plugins?.command(pinned.cmd);
+		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
 		if (!plugin)
 			return {
 				response: { ok: false, error: `Unknown command: ${pinned.cmd}` },
 			};
-		if (plugin.scope === "session")
+		if (plugin.scope === "inspect")
+			return {
+				inspection: true,
+				run: async (execution) => plugin.run({ request: pinned, ...execution }),
+			};
+		if (plugin.scope !== "page")
 			return {
 				run: (execution) => {
 					checkBudget(execution);
@@ -370,52 +440,91 @@ export function createSessionCommands(
 		);
 	}
 
-	function plan(request: Request): CommandPlan {
+	function markUsed() {
+		try {
+			options?.usage?.touch();
+		} catch (error) {
+			logger.warn("Cannot persist last use", { error: String(error) });
+		}
+	}
+	function plan(request: Request, nested = false): CommandPlan {
 		const prepared = prepare(request);
-		if ("response" in prepared || prepared.handoff) return prepared;
+		if ("response" in prepared) return prepared;
 		const admit =
 			(run: RunCommand): RunCommand =>
-			(execution) => {
+			async (execution) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
-				return run(execution);
+				if (nested || prepared.inspection) return run(execution);
+				markUsed();
+				try {
+					return await run(execution);
+				} finally {
+					markUsed();
+				}
 			};
 		return "select" in prepared
-			? { select: prepared.select, bind: (id) => admit(prepared.bind(id)) }
+			? {
+					handoff: prepared.handoff,
+					select: prepared.select,
+					bind: (id) => admit(prepared.bind(id)),
+				}
 			: { run: admit(prepared.run) };
 	}
 
+	async function decode({
+		command,
+		input,
+		...target
+	}: WireRequest): Promise<Request> {
+		if (command === pluginInfoCommand || command === runtimeConfigCommand)
+			return {
+				...target,
+				cmd: command,
+				args: typeof input?.id === "string" ? [input.id] : [],
+			};
+		const [root, id] = command.split(" ");
+		const manifest =
+			root === "plugin" && id ? plugins?.manifest(id) : undefined;
+		if (root === "plugin" && !manifest)
+			throw new CommandError(
+				"PLUGIN_NOT_ENABLED",
+				`Plugin not enabled: ${id}`,
+				2,
+			);
+		const { cmd, args } = commandOperands({ command, input }, manifest);
+		const cwd = target.cwd ?? config?.projectDir ?? process.cwd();
+		const prepared = manifest
+			? preparePluginInvocation(
+					manifest,
+					[...command.split(" ").slice(2), ...args],
+					cwd,
+				).args
+			: await prepareCommandArgs(cmd, args, cwd);
+		return { ...target, cmd, args: prepared };
+	}
 	async function prepareStep(
 		step: FlowCommand,
 		outer: Request,
 	): Promise<Request> {
-		const { cmd, args = [] } = step;
-		const cwd = outer.cwd ?? config?.projectDir ?? process.cwd();
-		const input = {
-			cwd,
+		const [root] = step.command.split(" ");
+		if (
+			!root ||
+			(root !== "plugin" &&
+				(!builtinCommand(root) || root === "flow" || root === "test-matrix"))
+		)
+			throw new CommandError(
+				"INVALID_FLOW_COMMAND",
+				`Flow cannot invoke '${step.command}'.`,
+				2,
+			);
+		return decode({
+			...step,
+			cwd: outer.cwd,
 			tab: step.tab ?? outer.tab,
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			json: step.json ?? outer.json,
-		};
-		if (cmd === "plugin") {
-			const [id, ...words] = args;
-			const manifest = id && plugins?.manifest(id);
-			if (!manifest)
-				throw new CommandError(
-					"PLUGIN_NOT_ENABLED",
-					`此会话未启用插件 ${id ?? ""}。`,
-					2,
-				);
-			const invocation = preparePluginInvocation(manifest, words, cwd);
-			return { ...input, cmd: invocation.cmd, args: invocation.args };
-		}
-		if (!builtinCommand(cmd) || cmd === "flow" || cmd === "test-matrix")
-			throw new CommandError(
-				"INVALID_FLOW_COMMAND",
-				`Flow cannot invoke '${cmd}'.`,
-				2,
-			);
-		return { ...input, cmd, args: await prepareCommandArgs(cmd, args, cwd) };
+		});
 	}
 
 	function flowRuntime(
@@ -438,7 +547,7 @@ export function createSessionCommands(
 				withStepBudget(execution, step.timeout, async (budget) => {
 					const request = await prepareStep(step, outer);
 					checkBudget(budget);
-					const planned = plan(request);
+					const planned = plan(request, true);
 					if ("response" in planned) return planned.response;
 					const run =
 						"select" in planned ? planned.bind(planned.select()) : planned.run;
@@ -490,6 +599,7 @@ export function createSessionCommands(
 
 	return {
 		plan,
+		decode,
 		flowRuntime,
 		async restore() {
 			await plugins?.prepareContext(

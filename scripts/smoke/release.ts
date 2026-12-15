@@ -141,7 +141,15 @@ try {
 		);
 		const custom = '{"browser":{"chrome":{"args":[]}}}';
 		await Bun.write(localConfig, custom);
+		const listPlugins = async () =>
+			JSON.parse(await run([binary, "--json", "plugin", "list"])).data;
+		const installed = await listPlugins();
 		await run(["bash", "install.sh"], release);
+		assert.deepEqual(
+			await listPlugins(),
+			installed,
+			"Reinstalling the same version must reuse installed plugin entries",
+		);
 		assert.equal(await Bun.file(localConfig).text(), custom);
 		assert.deepEqual(
 			await Promise.all(
@@ -158,9 +166,6 @@ try {
 		const doctor = JSON.parse(await run([binary, "--json", "doctor"]));
 		assert.equal(doctor.ok, true);
 		assert.equal(doctor.data.packageManager, await realpath(binary));
-		const installed = JSON.parse(
-			await run([binary, "--json", "plugin", "ls"]),
-		).data;
 		for (const { id, version, file } of plugins) {
 			const notice = await run([
 				"tar",
@@ -188,10 +193,10 @@ try {
 			selected.push({ id: "headers" });
 		}
 		const config = JSON.stringify({ plugins: selected });
-		await run([binary, "start", "qa", "--config-json", config]);
+		await run([binary, "session", "start", "qa", "--config-json", config]);
 		try {
 			const active = JSON.parse(
-				await run([binary, "--json", "--session", "qa", "plugin", "ls"]),
+				await run([binary, "--json", "--session", "qa", "plugin", "list"]),
 			).data;
 			assert.deepEqual(
 				active.map(({ id }: { id: string }) => id),
@@ -216,7 +221,7 @@ try {
 			const events = await run(["unzip", "-p", trace, "trace.trace"]);
 			assert.match(events, /"type":"screencast-frame"/);
 		} finally {
-			await run([binary, "stop", "qa"]);
+			await run([binary, "session", "stop", "qa"]);
 		}
 		console.log(
 			"PASS: installed " +

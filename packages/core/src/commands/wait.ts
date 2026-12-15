@@ -26,7 +26,7 @@ export async function handleWait(
 		return {
 			ok: false,
 			error:
-				"Usage: boathook --session NAME wait <url|url-pattern|text|visible|hidden|network-idle|ms>\n\nTypes:\n  url <substring>            Wait until URL contains substring\n  url-pattern <regex>        Wait until URL matches a regular expression\n  text <string>              Wait until page text contains string\n  visible <selector|@ref>    Wait until element is visible\n  hidden <selector|@ref>     Wait until element disappears\n  network-idle               Wait until no pending network requests\n  <ms>                       Wait for a fixed delay in milliseconds",
+				"Usage: boathook --session NAME wait <url|url-pattern|text|visible|hidden|network-idle|delay>\n\nTypes:\n  url <substring>            Wait until URL contains substring\n  url-pattern <regex>        Wait until URL matches a regular expression\n  text <string>              Wait until page text contains string\n  visible <selector|@ref>    Wait until element is visible\n  hidden <selector|@ref>     Wait until element disappears\n  network-idle               Wait until no pending network requests\n  delay <ms>                       Wait for a fixed delay in milliseconds",
 		};
 	}
 
@@ -51,18 +51,20 @@ export async function handleWait(
 				return await waitHidden(page, args.slice(1), deadline, pause);
 			case "network-idle":
 				return await waitNetworkIdle(page, timeoutMs);
-			default: {
-				// Try as numeric delay
-				const ms = Number(subcommand);
+			case "delay": {
+				const ms = Number(args[1]);
 				if (Number.isFinite(ms) && ms > 0) {
 					await sleep(Math.min(ms, timeoutMs), undefined, { signal });
 					return ms <= timeoutMs
 						? { ok: true, data: `Waited ${ms}ms` }
 						: timedOut("delay");
 				}
+				return { ok: false, error: "Usage: wait delay <ms>" };
+			}
+			default: {
 				return {
 					ok: false,
-					error: `Unknown wait type: '${subcommand}'. Valid types: url, url-pattern, text, visible, hidden, network-idle, <ms>`,
+					error: `Unknown wait type: '${subcommand}'. Valid types: url, url-pattern, text, visible, hidden, network-idle, delay`,
 				};
 			}
 		}

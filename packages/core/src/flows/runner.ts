@@ -33,11 +33,7 @@ function interpolateStep<T>(step: T, vars: Record<string, string>): T {
 }
 
 function stepDescription(step: FlowStep): string {
-	if ("cmd" in step) {
-		return step.cmd === "plugin" && step.args?.[0]
-			? `plugin ${step.args[0]}`
-			: step.cmd;
-	}
+	if ("command" in step) return step.command;
 	const [kind, condition] =
 		"if" in step ? ["if", step.if.condition] : ["while", step.while.condition];
 	const [name, value] = Object.entries(condition)[0] ?? [];
@@ -95,13 +91,13 @@ export function dryRunFlow(
 	function preview(steps: FlowStep[], indent: string) {
 		for (const step of steps) {
 			const description =
-				"cmd" in step
+				"command" in step
 					? [
-							step.cmd,
-							...(step.args?.map((arg) =>
-								JSON.stringify(interpolateVars(arg, vars)),
-							) ?? []),
-						].join(" ")
+							step.command,
+							step.input && JSON.stringify(interpolateStep(step.input, vars)),
+						]
+							.filter(Boolean)
+							.join(" ")
 					: interpolateVars(stepDescription(step), vars);
 			lines.push(indent + description);
 			if ("if" in step) {
@@ -166,7 +162,7 @@ export async function runFlow(
 	async function runSteps(steps: FlowStep[]): Promise<boolean> {
 		for (const raw of steps) {
 			if (runtime.signal?.aborted) return false;
-			const step = "cmd" in raw ? interpolateStep(raw, vars) : raw;
+			const step = "command" in raw ? interpolateStep(raw, vars) : raw;
 			try {
 				if (!(await perform(step))) return false;
 			} catch (error) {

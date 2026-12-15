@@ -22,6 +22,7 @@ import {
 	stopDrainMs,
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
+import type { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import {
@@ -48,6 +49,7 @@ export type ServerOptions = {
 	onExit?: (exitCode: number) => void;
 	startupSignal?: AbortSignal;
 	publish?: () => Promise<void>;
+	usage?: Awaited<ReturnType<typeof createUsageClock>>;
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
@@ -304,23 +306,24 @@ export async function startServer(
 	acceptingCommands = true;
 	lifecycle.socket.serve(async (line, connection) => {
 		try {
-			const request = readSocketRequest(line, token);
+			const wire = readSocketRequest(line, token);
 			const queueDeadline =
-				request.queueTimeout === undefined
+				wire.queueTimeout === undefined
 					? undefined
-					: performance.now() + request.queueTimeout;
-			if (request.session !== undefined)
+					: performance.now() + wire.queueTimeout;
+			if (wire.session !== undefined)
 				throw new CommandError(
 					"INVALID_SESSION_TARGET",
 					"请在 CLI 中用 --session NAME 选择受管会话。",
 				);
 			// Instance identity stays available until the socket releases the profile.
-			if (request.cmd === instanceCommand) {
+			if (wire.command === instanceCommand) {
 				connection.end(
 					serialiseResponse(
 						jsonResponse({
 							...lifecycle.instance,
 							activeCommand: scheduler.activeCommand,
+							lastUsedAt: options?.usage?.lastUsedAt,
 							...(options?.plugins?.restartRequired && {
 								restartRequired: true,
 							}),
@@ -333,13 +336,14 @@ export async function startServer(
 				await connection.send(serialiseResponse(notStarted()));
 				return;
 			}
-			if (request.cmd === shutdownCommand) {
+			if (wire.command === shutdownCommand) {
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
 				});
 				return;
 			}
+			const request = await commands.decode(wire);
 			const plan = commands.plan(request);
 			if ("response" in plan) {
 				idleTimer?.reset();

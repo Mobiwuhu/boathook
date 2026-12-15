@@ -32,8 +32,6 @@ import { commandText, jsonResponse, type Response } from "../ipc/result.ts";
 const assignment = z.string().regex(/^[^=]+=.*$/s, "Expected key=value.");
 export const flowArguments = z.object({
 	target: z.string().min(1),
-	template: z.string().optional(),
-	name: z.string().optional(),
 });
 export const flowOptions = z.object({
 	var: z.array(assignment).optional(),
@@ -42,7 +40,7 @@ export const flowOptions = z.object({
 	junitProperty: z.array(assignment).optional(),
 	dryRun: z.boolean().optional(),
 	stream: z.boolean().optional(),
-	force: z.boolean().optional(),
+
 	webhook: z.string().url().optional(),
 });
 
@@ -63,9 +61,7 @@ const FLOW_INIT_USAGE = `Usage: boathook --session NAME flow init <template> [na
 Available templates:
 ${formatFlowTemplateList()}`;
 
-const RESERVED_FLOW_SUBCOMMANDS = new Set(["init", "list"]);
-
-function initFlowFromTemplate(
+export function initFlowFromTemplate(
 	templateName: string | undefined,
 	flowName: string | undefined,
 	force: boolean | undefined,
@@ -84,12 +80,6 @@ function initFlowFromTemplate(
 	}
 
 	const resolvedFlowName = flowName ?? templateName;
-	if (RESERVED_FLOW_SUBCOMMANDS.has(resolvedFlowName)) {
-		return {
-			ok: false,
-			error: `Invalid flow name '${resolvedFlowName}'. 'init' and 'list' are reserved for flow subcommands.`,
-		};
-	}
 	if (!isValidFlowName(resolvedFlowName)) {
 		return {
 			ok: false,
@@ -136,10 +126,30 @@ function initFlowFromTemplate(
 	};
 }
 
-function listFlows(projectDir?: string): Response {
+export function listFlows(
+	projectDir?: string,
+	json = false,
+	shared = false,
+): Response {
 	const { flows, errors, sources } = loadFlowsFromDirectories(
-		discoverFlowDirectories(projectDir),
+		discoverFlowDirectories(shared ? undefined : projectDir),
 	);
+	if (json)
+		return jsonResponse(
+			Object.entries(flows).map(([name, flow]) => ({
+				name,
+				description: flow.description,
+				path: sources.get(name)?.path,
+				variables: flow.variables ?? [],
+			})),
+		);
+	if (shared)
+		return {
+			ok: true,
+			data:
+				[...Object.keys(flows), ...errors].join("\n") ||
+				"No shared flows installed.",
+		};
 	const lines: string[] = [];
 	for (const [name, flow] of Object.entries(flows)) {
 		const description = flow.description ? ` — ${flow.description}` : "";
@@ -158,7 +168,7 @@ function listFlows(projectDir?: string): Response {
 }
 
 export async function handleFlow(
-	{ target, template, name }: FlowArguments,
+	{ target }: FlowArguments,
 	options: FlowOptions,
 	runtime: FlowRuntime,
 	{
@@ -173,27 +183,8 @@ export async function handleFlow(
 		reporters?: CustomReporterRegistry;
 	},
 ): Promise<Response> {
-	const {
-		continueOnError,
-		dryRun,
-		force,
-		junitProperty,
-		reporter,
-		stream,
-		webhook,
-	} = options;
-	if (target === "init") {
-		return initFlowFromTemplate(template, name, force, projectDir);
-	}
-	if (template !== undefined || force)
-		return {
-			ok: false,
-			code: "INVALID_ARGUMENTS",
-			error: "Extra arguments and --force require flow init.",
-			exitCode: 2,
-		};
-	if (target === "list") return listFlows(projectDir);
-
+	const { continueOnError, dryRun, junitProperty, reporter, stream, webhook } =
+		options;
 	if (reporter && !isKnownFlowReporter(reporter, reporters)) {
 		return {
 			ok: false,

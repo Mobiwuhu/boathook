@@ -1,4 +1,3 @@
-import type { Page } from "playwright";
 import type { CommandConfig } from "../config/schema.ts";
 import type { Response } from "../ipc/protocol.ts";
 
@@ -29,14 +28,13 @@ async function checkUrl(url: string): Promise<boolean> {
 }
 
 export async function handleDev(
-	_page: Page,
 	args: string[],
 	options?: { config?: CommandConfig | null },
 ): Promise<Response> {
 	if (args.length === 0) {
 		return {
 			ok: false,
-			error: `Usage: boathook --session NAME dev <start|stop|status> [--flow <name>]
+			error: `Usage: boathook --session NAME dev <start|stop|status>
 
 Manages a dev server lifecycle.
 

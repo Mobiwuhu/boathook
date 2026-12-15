@@ -25,7 +25,7 @@ export async function handleI18n(
 	if (args.length === 0) {
 		return {
 			ok: false,
-			error: `Usage: boathook i18n [--url <url>] --locales <en,fr,de,...> [--pattern <regex>]
+			error: `Usage: boathook --session NAME i18n locales [--url <url>] --locales <en,fr,de,...>
 
 Check pages across multiple locales for translation and layout issues.
 
@@ -48,7 +48,7 @@ Flags:
 
 	const keyPattern = flagValue(args, "--pattern") ?? "[A-Z][A-Z_]+\\.[A-Z_]+";
 
-	if (sub === "check-keys" || sub === "check") {
+	if (sub === "check-keys") {
 		if (!targetUrl) {
 			return { ok: false, error: "Missing --url flag" };
 		}

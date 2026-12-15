@@ -55,7 +55,7 @@ describe("screenshot command", () => {
 	test("full-page screenshot with explicit path", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "test.png");
-		const res = await handleScreenshot(page, [outPath]);
+		const res = await handleScreenshot(page, ["--out", outPath]);
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
@@ -141,7 +141,7 @@ describe("screenshot command", () => {
 	test("viewport-only screenshot", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "viewport.png");
-		const res = await handleScreenshot(page, [outPath, "--viewport"]);
+		const res = await handleScreenshot(page, ["--out", outPath, "--viewport"]);
 
 		expect(res.ok).toBe(true);
 		expect(page.screenshot).toHaveBeenCalledWith(
@@ -162,6 +162,7 @@ describe("screenshot command", () => {
 
 		const outPath = join(TEST_DIR, "element.png");
 		const res = await handleScreenshot(page, [
+			"--out",
 			outPath,
 			"--selector",
 			".app-header",
@@ -219,7 +220,7 @@ describe("screenshot command", () => {
 	test("creates parent directories for output path", async () => {
 		const page = mockPage();
 		const deepPath = join(TEST_DIR, "deep", "nested", "dir", "shot.png");
-		const res = await handleScreenshot(page, [deepPath]);
+		const res = await handleScreenshot(page, ["--out", deepPath]);
 
 		expect(res.ok).toBe(true);
 		// Parent dir should have been created
@@ -231,7 +232,7 @@ describe("screenshot command", () => {
 			evaluate: mock(() => Promise.resolve(20_000)),
 		});
 		const outPath = join(TEST_DIR, "tall.png");
-		const res = await handleScreenshot(page, [outPath]);
+		const res = await handleScreenshot(page, ["--out", outPath]);
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
@@ -253,7 +254,7 @@ describe("screenshot command", () => {
 		utimesSync(oldPath, oldTime, oldTime);
 
 		const outPath = join(screenshotsDir, "new.png");
-		const res = await handleScreenshot(page, [outPath], {
+		const res = await handleScreenshot(page, ["--out", outPath], {
 			retention: "1h",
 			defaultDir: screenshotsDir,
 		});

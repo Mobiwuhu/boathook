@@ -86,8 +86,12 @@ export async function handleDiff(
 		const { flow, error } = resolveFlow(flowName, config?.projectDir, deps.cwd);
 		if (!flow) return { ok: false, error };
 		for (const step of flow.steps) {
-			if ("cmd" in step && step.cmd === "goto" && step.args?.[0]) {
-				flowPages.push(interpolateVars(step.args[0], vars));
+			if (
+				"command" in step &&
+				step.command === "goto" &&
+				typeof step.input?.url === "string"
+			) {
+				flowPages.push(interpolateVars(step.input.url, vars));
 			}
 		}
 	}
