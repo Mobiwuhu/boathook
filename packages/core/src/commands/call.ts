@@ -251,10 +251,7 @@ export function commandOperands(
 	if (command === "eval")
 		return {
 			cmd: "eval",
-			args: evalArguments(args, {
-				stdin: input.stdin === true,
-				base64: typeof input.base64 === "string" ? input.base64 : undefined,
-			}),
+			args: evalArguments(args, input.stdin === true),
 		};
 	// Preserve every positional literally, including empty strings and flag-like text.
 	if (contract.syntax === "locator" || contract.syntax === "delimited")

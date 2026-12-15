@@ -9,7 +9,7 @@ async function snapshot({ target, identity }: PageInvocation) {
 	const root = target();
 	const response = await handleSnapshot(root, {
 		values: false,
-		remember: false,
+		observation: true,
 		json: true,
 		identity,
 	});

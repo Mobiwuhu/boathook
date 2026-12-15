@@ -135,19 +135,3 @@ export async function networkDetail(
 			: "Unknown request ID for this tab.",
 	};
 }
-
-export function listErrors(
-	diagnostics: PageDiagnostics,
-	clear: boolean,
-	json?: boolean,
-): Response {
-	const errors = diagnostics.pageErrors(clear);
-	return json
-		? jsonResponse(errors)
-		: {
-				ok: true,
-				data:
-					errors.map(({ message }) => message).join(String.fromCharCode(10)) ||
-					"No uncaught page errors.",
-			};
-}

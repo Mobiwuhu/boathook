@@ -1,4 +1,4 @@
-import { CommandError, isCommandError } from "@boathook/plugin-sdk";
+import { isCommandError } from "@boathook/plugin-sdk";
 import type { Annotation } from "../artifacts/annotation.ts";
 import {
 	type AccessibilityNode,
@@ -7,25 +7,13 @@ import {
 	type RefEntry,
 	shouldIncludeNode,
 } from "../browser/refs.ts";
-import {
-	type SnapshotTree,
-	type SnapshotView,
-	viewKey,
-} from "../browser/snapshot-history.ts";
 import { snapshotScope } from "../browser/snapshot-scope.ts";
 import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 import { readFields } from "./dom-read.ts";
-import {
-	compareSnapshotTrees,
-	formatSnapshotChanges,
-	hasSnapshotChanges,
-	snapshotFields,
-	snapshotReferences,
-} from "./snapshot-diff.ts";
-import { readSnapshotFile } from "./snapshot-file.ts";
+import { snapshotFields } from "./snapshot-diff.ts";
 
 const MAX_OUTPUT_LENGTH = 10_000;
 const CHECKABLE = new Set([
@@ -58,12 +46,16 @@ const COMPACT_ROLES = new Set([
 	"presentation",
 ]);
 
+export type SnapshotView = {
+	interactive?: boolean;
+	selector?: string;
+	depth?: number;
+	compact?: boolean;
+	urls?: boolean;
+};
+
 type SnapshotOptions = SnapshotView & {
-	delta?: boolean;
-	full?: boolean;
-	compare?: boolean;
-	baselinePath?: string;
-	remember?: boolean;
+	observation?: boolean;
 	values?: boolean;
 	json?: boolean;
 	identity?: TabState["identity"];
@@ -351,7 +343,7 @@ type AnnotationRenderer = (
 	annotations: Annotation[],
 	version: { snapshotId: string; revision: number },
 	verify: () => Promise<void>,
-) => Promise<{ response: Response; publish: boolean }>;
+) => Promise<Response>;
 
 async function annotationsFor(
 	page: DocumentRoot,
@@ -382,53 +374,16 @@ export async function handleSnapshot(
 	annotate?: AnnotationRenderer,
 ): Promise<Response> {
 	try {
-		const state = options.identity?.refs;
-		const history = options.remember !== false ? state?.history : undefined;
-		const expectedNavigation = state?.navigation;
-		let view = snapshotView(options);
-		let baseline:
-			| (SnapshotTree & { view: SnapshotView; revision?: number })
-			| undefined =
-			options.delta && !options.full
-				? await history?.find(page, view)
-				: undefined;
-		if (options.compare) {
-			baseline = options.baselinePath
-				? await readSnapshotFile(options.baselinePath)
-				: await history?.find(page);
-			if (!baseline)
-				throw new CommandError(
-					"NO_BASELINE",
-					"Take a snapshot of this document or pass --baseline FILE.",
-					2,
-				);
-			const requested = Object.fromEntries(
-				Object.entries(view).filter(([, value]) => value !== undefined),
-			);
-			view = { ...baseline.view, ...requested };
-			if (viewKey(view) !== viewKey(baseline.view))
-				throw new CommandError(
-					"BASELINE_MISMATCH",
-					"Take a snapshot with the requested options before comparing it.",
-					2,
-				);
-		}
+		const expectedNavigation = options.identity?.refs.navigation;
+		const view = snapshotView(options);
 		const prepared = await prepareView(page, view, options);
 		const snapshot = options.identity && {
 			tabId: options.identity.id,
 			snapshotId: `s-${crypto.randomUUID()}`,
 		};
-		let publish = true;
 		const response = await captureSnapshot(
 			page,
-			{
-				...prepared,
-				publish: annotate && (() => publish),
-				expectedNavigation,
-				store:
-					history &&
-					((capture) => history.store({ ...capture, root: page, view })),
-			},
+			{ ...prepared, expectedNavigation },
 			async (
 				title,
 				nodes,
@@ -438,15 +393,13 @@ export async function handleSnapshot(
 				verify,
 			): Promise<Response> => {
 				if (annotate && snapshot) {
-					const result = await annotate(
+					return await annotate(
 						await annotationsFor(page, refs, () =>
 							browserTimeout(options.deadline),
 						),
 						{ snapshotId: snapshot.snapshotId, revision: version.revision },
 						verify,
 					);
-					publish = result.publish;
-					return result.response;
 				}
 				const blocked = prepared.blocked
 					? "[Blocked by modal. Background elements have no refs.]\n"
@@ -458,51 +411,21 @@ export async function handleSnapshot(
 					...(prepared.blocked ? { blockedByModal: true } : {}),
 				};
 				const header = `[page] ${JSON.stringify(title)}\n\n${blocked}`;
-				if (baseline) {
-					const changes = compareSnapshotTrees(
-						baseline,
-						{ title, nodes },
-						{ sameDocument: !options.baselinePath, refs: nodeRefs },
-					);
-					if (options.json)
-						return jsonResponse({
-							...metadata,
-							kind: hasSnapshotChanges(changes) ? "delta" : "unchanged",
-							revision: version.revision,
-							...(options.baselinePath
-								? { baseline: "file" }
-								: { baseRevision: baseline.revision }),
-							...changes,
-							refs: snapshotReferences(nodes, nodeRefs),
-						});
-					const displayed = new Set<string>();
-					const data = formatSnapshotChanges(changes, header, displayed);
-					for (const ref of refs.keys())
-						if (!displayed.has(ref)) refs.delete(ref);
-					return { ok: true, data };
-				}
-				const noBaseline = options.delta && !options.full;
 				if (options.json)
 					return jsonResponse({
 						...metadata,
-						...(options.remember === false
+						...(options.observation
 							? version
 							: { kind: "full", revision: version.revision }),
-						...(noBaseline ? { reason: "no_baseline" } : {}),
 						nodes: snapshotNodes(nodes, nodeRefs),
 					});
 				return {
 					ok: true,
-					data: formatTree(
-						nodes,
-						refs,
-						nodeRefs,
-						header + (noBaseline ? "[No baseline. Full snapshot.]\n" : ""),
-					),
+					data: formatTree(nodes, refs, nodeRefs, header),
 				};
 			},
 		);
-		if (options.identity && response.ok && publish)
+		if (options.identity && response.ok)
 			options.identity.snapshotId = snapshot?.snapshotId;
 		return response;
 	} catch (error) {

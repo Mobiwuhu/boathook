@@ -1422,21 +1422,27 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles attr command with missing ref", async () => {
+	test("attr validates a missing target and accepts CSS at the daemon boundary", async () => {
 		const config = testPaths();
-		const page = mockPage();
+		const locator = mock(() => ({
+			count: async () => 1,
+			evaluateAll: async () => [{ value: "btn" }],
+		}));
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage({ locator })),
 			config,
 			async () => {},
 		);
-
 		try {
-			const response = await sendCommand(config.socketPath, "attr", [".btn"]);
-			expect(response.ok).toBe(false);
-			if (!response.ok) {
-				expect(response.error).toContain("@");
-			}
+			expect(await sendCommand(config.socketPath, "attr", [])).toMatchObject({
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+			});
+			expect(locator).not.toHaveBeenCalled();
+			expect(
+				await sendCommand(config.socketPath, "attr", [".btn", "class"]),
+			).toMatchObject({ ok: true, data: "btn" });
+			expect(locator).toHaveBeenCalledWith(".btn");
 		} finally {
 			await shutdown();
 		}

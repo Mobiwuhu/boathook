@@ -5,10 +5,11 @@ import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
 import { browserTimeout } from "../runtime/timeout.ts";
+import { limitText } from "./text.ts";
 
 const properties = {
-	text: (locator: Locator, timeout: number) => locator.innerText({ timeout }),
-	html: (locator: Locator, timeout: number) => locator.innerHTML({ timeout }),
+	text: async (locator: Locator, timeout: number) =>
+		limitText(await locator.innerText({ timeout })),
 	visible: (locator: Locator) => locator.isVisible(),
 	enabled: (locator: Locator, timeout: number) =>
 		locator.isEnabled({ timeout }),
@@ -197,18 +198,4 @@ export async function readStyles(
 		);
 	}, property);
 	return jsonResponse({ styles });
-}
-
-export async function highlight(locator: Locator): Promise<Response> {
-	// Web Animations adds no DOM nodes and automatically restores the original style.
-	await locator.evaluate((el) => {
-		el.animate(
-			[
-				{ outline: "3px solid #e23d28", outlineOffset: "2px" },
-				{ outline: "3px solid #e23d28", outlineOffset: "2px" },
-			],
-			{ duration: 2000 },
-		);
-	});
-	return { ok: true, data: "Highlighted for 2s" };
 }

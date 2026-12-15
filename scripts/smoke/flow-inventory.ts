@@ -72,33 +72,15 @@ export async function checkFlowInventory({ command, scratch }: Harness) {
 			[true, false],
 		);
 		assert.equal((await json(["eval", field])).data.text, literal);
-		const continued = await json(
-			[
-				"--content-boundaries",
-				"--max-output",
-				"2",
-				...run,
-				"--continue-on-error",
-			],
-			1,
-		);
-		assert.equal(continued.output.atomic, true);
-		assert.equal(continued.data, undefined);
-		assert.doesNotMatch(continued.error.message, /step error/);
-		const original = await json(
-			["output", "read", continued.output.next.token],
-			1,
-		);
-		assert.equal(original.data.stoppedEarly, false);
+		const continued = await json([...run, "--continue-on-error"], 1);
+		assert.equal(continued.error.code, "FLOW_FAILED");
+		assert.equal(continued.data.stoppedEarly, false);
 		assert.deepEqual(
-			original.data.steps.map((step: { passed: boolean }) => step.passed),
+			continued.data.steps.map((step: { passed: boolean }) => step.passed),
 			[true, false, true, true],
 		);
-		assert.equal(
-			original.data.steps[1].response.content[0].origin,
-			server.url.origin,
-		);
-		assert.equal(original.data.steps[3].response.data, "later");
+		assert.match(continued.data.steps[1].response.error, /step error/);
+		assert.equal(continued.data.steps[3].response.data, "later");
 		const pageFlow = {
 			description: "Project flow",
 			variables: ["value"],
@@ -148,7 +130,7 @@ export async function checkFlowInventory({ command, scratch }: Harness) {
 		assert.equal(flow.data.steps[1].response.data, "Flow value");
 		assert.match(flow.attachments[0].contentType, /^image\//);
 		console.log(
-			"PASS: Flow inventory, priority, variables, attachments, failure stop, continuation and bounded step reports",
+			"PASS: Flow inventory, priority, variables, attachments, failure stop and continue-on-error",
 		);
 	} finally {
 		await invoke(["session", "stop", name]);

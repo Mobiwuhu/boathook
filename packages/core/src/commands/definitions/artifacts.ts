@@ -64,7 +64,7 @@ export const artifactsCommands = {
 	screenshot: sessionCommandGroup(
 		{
 			description: "Capture and manage screenshots",
-			usage: `boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate] [--if-changed]
+			usage: `boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]
 boathook --session NAME screenshot list
 boathook --session NAME screenshot count
 boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
@@ -74,7 +74,7 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 				description: "Take a screenshot and report measured pixel bounds",
 				keepsSnapshot: true,
 				usage:
-					"boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate] [--if-changed] [--threshold 0..1] [--screenshot-format png|jpeg] [--screenshot-quality 0..100]",
+					"boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]",
 				options: z
 					.object({
 						out: callerPath().optional(),
@@ -93,33 +93,6 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 							.describe(
 								"Label the visible references from a fresh interactive snapshot",
 							),
-						ifChanged: z
-							.boolean()
-							.optional()
-							.describe(
-								"Skip writing unchanged pixels for the same document and capture bounds",
-							),
-						threshold: z
-							.number()
-							.min(0)
-							.max(1)
-							.optional()
-							.describe(
-								"Largest changed-pixel ratio to skip (implies --if-changed)",
-							),
-						screenshotFormat: z
-							.enum(["png", "jpeg"])
-							.optional()
-							.describe(
-								"Image encoding (default PNG or from the output extension)",
-							),
-						screenshotQuality: z
-							.number()
-							.int()
-							.min(0)
-							.max(100)
-							.optional()
-							.describe("JPEG quality"),
 					})
 					.refine(
 						({ full, selector }) => !full || !selector,

@@ -41,19 +41,13 @@ boathook --session qa snapshot --selector a
 
 默认显示无障碍树。`-i` 或 `--interactive` 保留控件、标题、状态和对话框。`--selector CSS` 将范围限定为当前帧内唯一匹配的元素。`--depth N` 限制显示深度，根节点从 0 算起。`--compact` 隐去无名分组并保留其中的内容。`--urls` 显示解析后的 HTTP(S) 链接目标，省去凭据、查询参数和锚点。可见模态框打开时，默认范围跟随模态框。显式选择背景范围时，只能查看内容，结果不含引用。
 
-### 比较快照和网址
+### 比较两个网址
 
 ```bash
-boathook --json --session qa snapshot --full --selector main > before.json
-boathook --json --session qa snapshot --delta --selector main
-boathook --session qa diff snapshot
-boathook --session qa diff snapshot --baseline before.json
 boathook --session qa diff url https://baseline.example.com/page https://current.example.com/page --screenshot
 ```
 
-每次成功获取快照都会更新该视图的基线。首次抓取或替换文档后，`--delta` 返回完整树。后续比较返回新增、移除和变化节点。JSON 路径从 0 开始，逐层对应 `nodes` 和 `children` 的下标。`refs` 按路径给出当前可用的引用。`--full` 返回完整结果并重建基线。抓取失败时保留仍有效的基线。每个标签页在内存中最多保留六个近期视图，并限制单个视图的大小。
-
-`diff snapshot` 使用所选帧和文档的最近视图，显式指定的选项须与基线一致。比较不同文档时，传入保存的完整 JSON 快照。`diff url` 在临时页抓取结构，当前标签页和它的基线保持独立。加 `--screenshot` 可同时比较截图，加 `--full` 可截取整页。`--flow FLOW` 取 Flow 的 `goto` 路径，在两套部署上逐项比较。`--threshold` 指定单个颜色通道的容差，取值 0 到 1，默认 0.1。结构变化独立报告。
+`diff url` 在临时标签页比较文档结构，保留当前标签页和引用。加 `--screenshot` 可同时比较截图，加 `--full` 可截取整页。`--flow FLOW` 取 Flow 的 `goto` 路径，在两套部署上逐项比较。`--threshold` 指定单个颜色通道的容差，取值 0 到 1，默认 0.1。结构变化独立报告。
 
 ## 命名与选择标签页
 
@@ -131,45 +125,33 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
 
-`read` 提取所选文档的已渲染正文，优先选取主区域或文章，并跳过导航、边栏和隐藏内容。`--outline` 按 HTML 层级显示标题。`--filter` 按字面内容忽略大小写过滤段落，并保留匹配段落所在的标题。输出上限为 50,000 个 UTF-16 码元。JSON 包含文档地址、标题、正文、上限和截断状态。
+`text` 读取所选文档的可见正文，最多 50,000 个 UTF-16 码元。传入选择器或快照引用可读取单个元素的文字。
 
-`eval` 从位置参数、标准输入或 Base64 中选择一种表达式来源。终端用 `--stdin` 输入多行 JavaScript，或用 `--base64` 传入 Base64 编码的 UTF-8 表达式。解码后的源码最多 128 KiB。Flow 使用 `input.expression` 或 `input.base64`。
+`eval` 接受 JavaScript 表达式，也可用 `--stdin` 读取多行 UTF-8 文本。源码上限为 128 KiB。Flow 使用 `input.expression`。
 
 ```bash
 boathook --json --session qa goto https://example.com/guide
-boathook --session qa read
-boathook --session qa read --outline --filter install
+boathook --session qa text
 boathook --session qa eval --stdin <<'JS'
 const headings = [...document.querySelectorAll('h1, h2')];
 headings.map(heading => heading.textContent);
 JS
-boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
-```
-
-### 跳转站内路由
-
-`pushstate` 在标签页主文档中添加同源历史条目并派发 `popstate`。监听该事件的应用可在不刷新页面的情况下渲染目标内容。异步渲染时用 `wait` 确认内容出现。可通过 `back` 和 `forward` 遍历历史条目。
-
-```bash
-boathook --json --session qa pushstate /guide/install
 ```
 
 ### 查看请求和页面异常
 
-`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。`errors` 可重复查看未捕获的页面异常，`errors --clear` 返回并清空异常历史。动作观察窗口独立记录。
+`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。
+
+`console --level error` 筛选控制台错误日志，`console --exceptions` 查看当前标签页未捕获的 JavaScript 异常。两者都可重复读取。`console --clear` 返回并清空普通日志，`console --exceptions --clear` 返回并清空异常。两份历史与 `--observe` 相互独立。
 
 ```bash
 boathook --json --session qa network requests --filter /api --type xhr,fetch --method GET --status 4xx
 boathook --session qa network request REQUEST_ID
-boathook --session qa network har start --content text
-boathook --session qa reload
-boathook --session qa network har stop ./qa.har
 boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
 boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
-boathook --session qa errors --clear
+boathook --session qa console --level error
+boathook --session qa console --exceptions --clear
 ```
-
-HAR 采集所选标签页在开始录制后发起的请求。默认 `none` 不含正文，`text` 收录符合条件的文本响应正文，`all` 还收录 Base64 编码的二进制响应正文。正文只收录长度已知、未经压缩且不超过 64 KiB 的响应。每次采集最多保存 500 条请求和 2 MiB 原始响应正文。导出失败时，可以再次执行 `network har stop PATH` 导出同一份记录。执行 `network har cancel` 或关闭标签页会丢弃采集。
 
 `intercept add` 按 URL 模式匹配请求，也可限定逗号分隔的资源类型。`--abort` 中断匹配的请求。模拟响应可用 `--allow-origin` 允许一个精确的 HTTP(S) 来源读取。
 
@@ -217,31 +199,30 @@ boathook --session qa viewport set 640 480 2
 
 ```bash
 boathook --json --session qa screenshot take --annotate --out controls.png
-boathook --json --session qa screenshot take --if-changed --threshold 0.01
-boathook --session qa screenshot take --screenshot-format jpeg --screenshot-quality 85
-boathook --json --session qa diff screenshot --baseline controls.png --output diff.png
+boathook --session qa screenshot take --out baseline.png
+boathook --json --session qa diff screenshot --baseline baseline.png --threshold 0.1 --output diff.png
 ```
 
-`screenshot take` 的 `--threshold` 表示允许跳过写入的最大变化像素占比，范围是 0 到 1。基准是同一文档、同一范围上次成功保存的可比截图。`diff screenshot` 的 `--threshold` 表示归一化后的逐通道颜色容差，默认 0.1。回执返回变化像素百分比和尺寸差异。制作基准图时请使用相同的视口或元素范围。
+用 `.png`、`.jpg` 或 `.jpeg` 后缀指定截图编码。`diff screenshot --threshold` 设置单个颜色通道的容差，默认 0.1。回执返回变化像素百分比和尺寸差异。制作基准图时请使用相同的视口或元素范围。
 
-输出路径的 PNG 或 JPEG 后缀决定编码，JPEG 质量接受 0 到 100 的整数。无界面 Chrome 默认隐藏滚动条。在 `session start` 传 `--hide-scrollbars true` 或 `false` 可设置滚动条策略。已有会话通过 `session restart` 传入该参数切换。
-
-### 读取和高亮元素
+### 读取元素
 
 在选中的帧中，使用唯一匹配的 CSS 选择器或当前快照引用。匹配多个元素时请缩小范围，或使用 `element-count` 计数、`extract select` 批量提取。两条命令均可搜索开放的 Shadow DOM。
 
 ```bash
 boathook --json --session qa get value '#email'
-boathook --session qa get attr '#email' value
+boathook --session qa attr '#email' value
+boathook --session qa attr '#email'
+boathook --session qa text '#submit'
+boathook --session qa html '#submit' --inner
 boathook --session qa get styles '#submit' color
 boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
-boathook --session qa highlight '#submit'
 ```
 
-`get text` 读取渲染文字。`get html` 返回内部 HTML，`html` 还包含元素本身。原始 HTML 可能包含隐私数据。`get value` 读取控件当前值。`get attr` 读取指定属性，JSON 区分空字符串和缺失属性（`null`）。`attr @e1` 列出全部属性。读取控件值和 `value` 属性时会遮蔽密码、隐藏和文件输入框，以及标记为验证码或支付信息的字段。此时 `get` 的 JSON 返回 `value: null` 和 `redacted: true`。
+`text [target]` 读取渲染文字。`html` 返回文档，`html TARGET` 包含元素本身，`html TARGET --inner` 只读内部 HTML。原始 HTML 可能包含隐私数据。`attr TARGET` 列出全部属性，`attr TARGET NAME` 读取单个属性，JSON 区分空字符串和缺失属性（`null`）。`get value` 读取控件当前值。读取控件值和 `value` 属性时会遮蔽密码、隐藏和文件输入框，以及标记为验证码或支付信息的字段。
 
-`get box` 返回相对主视口的 CSS 像素坐标，已计入子帧偏移，另附帧序号和设备像素比。`get styles` 省略属性名时返回全部计算样式。`is visible`、`is enabled` 和 `is checked` 返回布尔值。隐藏元素的可见性为 `false`，找不到元素则报错。`highlight` 显示两秒轮廓，期间仍可点击。
+`get box` 返回相对主视口的 CSS 像素坐标，已计入子帧偏移，另附帧序号和设备像素比。`get styles` 省略属性名时返回全部计算样式。`is visible`、`is enabled` 和 `is checked` 返回布尔值。隐藏元素的可见性为 `false`，找不到元素则报错。
 
 ### 在子帧内操作
 
@@ -306,21 +287,18 @@ boathook --session qa select '#country' --by value US
 ```bash
 boathook --session qa dblclick '#row'
 boathook --session qa click '#menu' --button right --modifiers Shift
-boathook --session qa click '#details' --new-tab
-boathook --session qa gesture drag '#card' --to '#lane' --human
+boathook --session qa gesture drag '#card' --to '#lane' --steps 12 --duration 160
 boathook --session qa hover '#save' --duration 250
-boathook --session qa tap '#save'
+boathook --session qa gesture tap '#save'
 boathook --session qa mouse move 160 240 --steps 8 --duration 120
 boathook --session qa mouse wheel -80 20
 ```
 
-用 `hover --duration` 控制悬停时长。`tap` 发送真实触摸事件，失败时不会改用鼠标点击。`gesture drag SOURCE --to TARGET` 两端都能用 CSS 或快照引用。
+用 `hover --duration` 控制悬停时长。`gesture tap` 发送真实触摸事件，失败时不会改用鼠标点击。`gesture drag SOURCE --to TARGET` 两端都能用 CSS 或快照引用。
 
 点击和拖拽在当前选中的帧中查找元素。鼠标坐标以标签页顶层视口为基准，单位为 CSS 像素。滚轮在鼠标当前位置派发，参数依次为纵向和横向像素，默认值为 100 和 0。
 
-点击和双击的 `--button` 支持 `left`、`middle`、`right`、`back` 和 `forward`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。`--human` 或 `--input-mode smooth` 为本次操作设置移动路径。用 `--steps`（1–240 步）和 `--duration`（毫秒）调整移动。拖拽失败时会释放按下的鼠标键。
-
-`click --new-tab` 在链接所在文档中解析 HTTP(S) 地址，直接打开受管标签页，跳过点击事件。JSON 回执包含新标签页 ID。在 `click` 前加全局参数 `--tab NAME` 可保留当前选中的标签页。
+点击和双击的 `--button` 支持 `left`、`middle`、`right`、`back` 和 `forward`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。用 `--steps`（1–240 步）和 `--duration`（毫秒）调整移动。拖拽失败时会释放按下的鼠标键。
 
 ### 输入文本与设置勾选状态
 
@@ -349,18 +327,15 @@ Flow 步骤沿用相同入口，例如 `{"command":"type","input":{"selector":"#
 boathook --session qa find role heading text --name 'Order summary' --exact
 boathook --session qa find text 'Sign In' click --exact
 boathook --session qa find label Email fill 'user@example.org' --exact
-boathook --session qa find placeholder 'Search…' fill 'query'
-boathook --session qa find alt 'Company logo' click
-boathook --session qa find title 'More information' hover
 boathook --session qa find testid submit-button click
-boathook --session qa find first '.result' text
+boathook --session qa find nth 0 '.result' text
 boathook --session qa find nth 1 '.result' hover
-boathook --session qa find last '.result' click
+boathook --session qa find nth -1 '.result' click
 ```
 
-角色名不区分大小写。通过 `--name` 指定的无障碍名称默认按子串匹配，不区分大小写。可见正文 `text` 和关联标签 `label` 默认按区分大小写的子串匹配。加 `--exact` 可匹配完全相同的名称、正文或标签。占位提示、替代文本、元素标题和测试标识默认完整匹配并区分大小写。`find title` 使用元素的 `title` 属性。
+角色名不区分大小写。通过 `--name` 指定的无障碍名称默认按子串匹配，不区分大小写。可见正文 `text` 和关联标签 `label` 默认按区分大小写的子串匹配。加 `--exact` 可匹配完全相同的名称、正文或标签。`find testid` 始终按完整标识匹配，区分大小写。
 
-`first`、`nth` 和 `last` 在选中文档的 CSS 匹配结果中选取元素。`nth` 从 0 开始，负数从末尾倒数。这三个入口也接受当前快照中的引用。启用 JSON 输出时，`text` 动作返回 `data.text`。
+`find nth` 从当前文档的 CSS 匹配结果中按序号选取元素。序号从 0 开始，负数从末尾倒数，-1 表示最后一项。启用 JSON 输出时，`text` 动作返回 `data.text`。
 
 ### 滚动页面或容器
 
@@ -479,18 +454,7 @@ boathook --session qa flow run check \
 
 用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
 
-Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on-error` 可在普通失败后继续执行，退出码仍会反映失败。使用 `--json` 查看每一步的结果。使用 `--max-output` 限制输出后，可用回执中的 `output read` 命令取回完整报告，无需重复执行步骤。
-
-### 标记页面内容并限制输出
-
-在浏览器命令前加 `--content-boundaries`，可以按标签页、可获取的源和媒体类型标记页面内容。文本模式会逐行引用边界内的网页内容。JSON 回执在 `content` 给出来源，并把命令正文保留在 `data` 中。
-
-```bash
-boathook --session qa --content-boundaries --max-output 500 text
-boathook --json --session qa --content-boundaries snapshot
-```
-
-`--max-output` 按 Unicode 字符限制回执正文，工具状态、附件位置和续读信息仍可获得。文本可按偏移量续读，快照、结构化结果和命令诊断需要完整读取。在同一会话使用回执提示的 `output read TOKEN` 即可读取已保存的结果，浏览器命令不会重跑。守护进程仅在内存中保留近期结果，最长 60 秒。JSON 回执的 `output.next` 提供续读令牌和偏移量。
+Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on-error` 可在普通失败后继续执行，退出码仍会反映失败。使用 `--json` 查看每一步的结果。
 
 ### 复制、粘贴与上传文件
 
@@ -543,23 +507,6 @@ boathook --session preview \
 ```
 
 启动时用 `--plugin ID` 或 `--config-json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
-
-### 设置页面环境
-
-```bash
-boathook session start qa --user-agent 'QA-Browser/1.0' --color-scheme light --url https://example.com
-boathook --session qa set media dark reduced-motion
-boathook --json --session qa set media
-boathook --session qa set media reset
-boathook --session qa set geo -33.25 -122.125
-boathook --session qa set geo reset
-```
-
-启动时指定的 User-Agent 用于首次请求和页面首段脚本。模拟设备时优先使用设备的 User-Agent，切回桌面视口时恢复启动设置。用 `session restart NAME --user-agent default` 恢复常规 User-Agent。
-
-`set media` 更改当前标签页与后续新标签页的默认偏好。媒体查询会读取新偏好，动画是否继续由页面决定。`set media reset` 恢复启动偏好。用 `tab new` 在导航前应用偏好。网页自行打开的弹窗可能早于 boathook 的准备步骤运行脚本。
-
-`set geo LAT LNG` 在安全的 HTTP 或 HTTPS 页面模拟带符号的经纬度。同源标签页共享临时定位权限，各自可以设置不同的坐标。最后一个使用覆写的标签页重置、关闭或提交跨源导航后，Chrome 恢复此前的权限。嵌入帧仍受浏览器权限策略限制。用 `boathook --json --session qa set geo` 查询当前设置。Chrome 会延后隐藏文档的定位回调。后台页需要立即收到定位时，在该页执行 `tab keep live`。
 
 ### Chrome 启动参数
 

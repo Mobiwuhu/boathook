@@ -50,19 +50,12 @@ const semanticLocators = {
 			.filter({ visible: true }),
 	label: (root: DocumentRoot, value: string, options: { exact?: boolean }) =>
 		root.getByLabel(textQuery(value, options.exact), options),
-	placeholder: (root: DocumentRoot, value: string) =>
-		root.getByPlaceholder(value, { exact: true }),
-	alt: (root: DocumentRoot, value: string) =>
-		root.getByAltText(value, { exact: true }),
-	title: (root: DocumentRoot, value: string) =>
-		root.getByTitle(value, { exact: true }),
 	testid: (root: DocumentRoot, value: string) => root.getByTestId(value),
 };
-type LocatorKind = keyof typeof semanticLocators | "first" | "last" | "nth";
+type LocatorKind = keyof typeof semanticLocators | "nth";
 
 function findCommand(kind: LocatorKind, description: string) {
-	const positional = kind === "first" || kind === "last" || kind === "nth";
-	const operand = positional ? "selector" : kind;
+	const operand = kind === "nth" ? "selector" : kind;
 	const targetArg =
 		kind === "role"
 			? z.string().regex(/^[a-z][a-z0-9-]*$/i, "Provide a valid ARIA role name")
@@ -85,7 +78,11 @@ function findCommand(kind: LocatorKind, description: string) {
 		description,
 		args,
 		options:
-			kind === "role" ? roleOptions : positional ? undefined : exactOption,
+			kind === "role"
+				? roleOptions
+				: kind === "text" || kind === "label"
+					? exactOption
+					: undefined,
 		plan: ({ args, options }) => {
 			const { name, exact } = options as FindOptions;
 			if (kind === "role" && exact && !name?.trim())
@@ -100,7 +97,6 @@ function findCommand(kind: LocatorKind, description: string) {
 				return {
 					behavior: {
 						keepsSnapshot: true,
-						content: { source: "document", mediaType: "text/plain" },
 					},
 				};
 			if (args.action === "hover" || args.action === "fill")
@@ -126,13 +122,10 @@ function findCommand(kind: LocatorKind, description: string) {
 					args.value,
 					receipt,
 				);
-			if (positional) {
-				const index =
-					kind === "nth" ? Number(args.index) : kind === "first" ? 0 : -1;
+			if (kind === "nth")
 				return locatorAction(root, "click", value, {}, (locator) =>
-					perform(locator.nth(index)),
+					perform(locator.nth(Number(args.index))),
 				);
-			}
 			return perform(semanticLocators[kind](root, value, options));
 		},
 	});
@@ -142,25 +135,14 @@ export const findCommands = sessionCommandGroup(
 	{
 		description: "Locate an element and act on it",
 		usage:
-			"boathook --session NAME find <locator> <target> [click|fill|check|hover|text] [value]\n" +
+			"boathook --session NAME find <role|text|label|testid> <target> [click|fill|check|hover|text] [value]\n" +
 			"boathook --session NAME find nth <index> <selector> [click|fill|check|hover|text] [value]",
 	},
 	{
 		role: findCommand("role", "Find by ARIA role and optional accessible name"),
 		text: findCommand("text", "Find by visible text"),
 		label: findCommand("label", "Find a control by associated label"),
-		placeholder: findCommand("placeholder", "Find by placeholder text"),
-		alt: findCommand("alt", "Find by alt text"),
-		title: findCommand("title", "Find by element title attribute"),
 		testid: findCommand("testid", "Find by exact data-testid"),
-		first: findCommand(
-			"first",
-			"Find the first CSS match or use a snapshot reference",
-		),
-		last: findCommand(
-			"last",
-			"Find the last CSS match or use a snapshot reference",
-		),
 		nth: findCommand(
 			"nth",
 			"Find a CSS match by index or use a snapshot reference",

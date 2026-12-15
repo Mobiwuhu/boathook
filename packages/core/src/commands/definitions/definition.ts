@@ -1,7 +1,6 @@
 import { parseCommandInput } from "@boathook/plugin-sdk";
 import { Errors, type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import { type PageContent, runWithPageSource } from "../../browser/content.ts";
 import type { PageEnvironment } from "../../browser/environment.ts";
 import type { InputUse, PageInputHolds } from "../../browser/input-holds.ts";
 import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
@@ -50,7 +49,6 @@ export type PageInvocation = Pick<
 	inputHolds: PageInputHolds;
 	environment: PageEnvironment;
 	target: () => DocumentRoot;
-	openLinkedTab?: (url: string) => Promise<string>;
 	identity: TabState["identity"];
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };
@@ -77,7 +75,6 @@ type Inventory = {
 	request: Readonly<Request>;
 	config: CommandConfig | null;
 	listTabs: () => Promise<Response>;
-	readOutput: (token: string, offset: number) => Response;
 	videoState: Pick<
 		SessionCommandServices["videoState"],
 		"status" | "directory"
@@ -107,14 +104,13 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
-	content?: PageContent;
 	effect?: "activate" | "change";
 	inputUse?: InputUse;
 };
 
 export type PageBehavior = Pick<
 	CommandMetadata,
-	"effect" | "keepsSnapshot" | "content" | "inputUse"
+	"effect" | "keepsSnapshot" | "inputUse"
 >;
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
@@ -308,16 +304,7 @@ export function argvSessionPageCommand({
 	return argvContextCommand({
 		...definition,
 		run: (invocation) =>
-			invocation.withPage((page) =>
-				runWithPageSource(
-					invocation.request,
-					definition.content,
-					page.identity.id,
-					page.page,
-					page.target,
-					() => run({ ...invocation, ...page }),
-				),
-			),
+			invocation.withPage((page) => run({ ...invocation, ...page })),
 	});
 }
 
@@ -329,7 +316,6 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
-	| "content"
 	| "effect"
 	| "inputUse"
 	| "subcommands"

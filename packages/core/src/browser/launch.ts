@@ -3,7 +3,7 @@ import { type BrowserContextOptions, chromium } from "playwright";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { closeProfileBrowser } from "./close.ts";
-import { type ColorScheme, desktopSize } from "./display.ts";
+import { desktopSize } from "./display.ts";
 import {
 	loadNetworkExtension,
 	stageNetworkExtension,
@@ -13,9 +13,6 @@ import { applyStealthScripts, buildStealthUA, stealthArgs } from "./stealth.ts";
 export type BrowserSettings = {
 	proxy?: BrowserContextOptions["proxy"];
 	args?: string[];
-	userAgent?: string;
-	colorScheme?: ColorScheme;
-	hideScrollbars?: boolean;
 };
 
 type BrowserOptions = BrowserSettings & {
@@ -34,14 +31,7 @@ export async function launchChrome(options: BrowserOptions) {
 		executablePath,
 		proxy,
 		headless,
-		hideScrollbars,
 	} = options;
-	const hideScrollbarArg = "--hide-scrollbars";
-	const args = (options.args ?? []).filter(
-		(arg) =>
-			hideScrollbars === undefined ||
-			(arg !== hideScrollbarArg && !arg.startsWith(`${hideScrollbarArg}=`)),
-	);
 	const profile = await realpath(ensurePrivateDirectory(profilePath));
 	await stageNetworkExtension(extensionDirectory);
 	const stealth = await buildStealthUA(executablePath ?? "chrome");
@@ -59,14 +49,12 @@ export async function launchChrome(options: BrowserOptions) {
 		proxy,
 		viewport: desktopSize,
 		args: [
-			...args,
-			...(hideScrollbars === true ? [hideScrollbarArg] : []),
+			...(options.args ?? []),
 			...stealthArgs(stealth.userAgent),
 			"--enable-unsafe-extension-debugging",
 			...(instanceArgument ? [instanceArgument] : []),
 		],
 		ignoreDefaultArgs: [
-			...(hideScrollbars === undefined ? [] : [hideScrollbarArg]),
 			// Let Chrome schedule background tabs unless a tab explicitly requests focus emulation.
 			"--disable-background-timer-throttling",
 			"--enable-automation",
@@ -75,23 +63,10 @@ export async function launchChrome(options: BrowserOptions) {
 			"--disable-component-update",
 			"--disable-default-apps",
 		],
-		userAgent: options.userAgent ?? stealth.userAgent,
-		colorScheme: options.colorScheme,
+		userAgent: stealth.userAgent,
 	});
 	try {
 		await applyStealthScripts(context, stealth.chromeFullVersion);
-		// Chrome's headless switch alone does not hide classic scrollbars on all platforms.
-		if (hideScrollbars ?? headless) {
-			function hideDocumentScrollbars() {
-				const rules = new CSSStyleSheet();
-				rules.replaceSync("* { scrollbar-width: none !important; }");
-				document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
-			}
-			await context.addInitScript(hideDocumentScrollbars);
-			await Promise.all(
-				context.pages().map((page) => page.evaluate(hideDocumentScrollbars)),
-			);
-		}
 		const page = context.pages()[0] ?? (await context.newPage());
 		const networkRules = await loadNetworkExtension(
 			context,
@@ -102,7 +77,7 @@ export async function launchChrome(options: BrowserOptions) {
 			});
 			return undefined;
 		});
-		return { context, page, stealth, networkRules, headless };
+		return { context, page, stealth, networkRules };
 	} catch (error) {
 		await closeProfileBrowser(context, profile).catch((error: unknown) => {
 			createLogger().warn("Failed to close Chrome after launch failure", {

@@ -3,14 +3,13 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
-import type { SnapshotView } from "../browser/snapshot-history.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import { resolveFlow } from "../flows/loader.ts";
 import { interpolateVars, parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
-import { readSnapshotTree } from "./snapshot.ts";
+import { readSnapshotTree, type SnapshotView } from "./snapshot.ts";
 import {
 	compareSnapshotTrees,
 	formatSnapshotChanges,

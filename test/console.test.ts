@@ -9,6 +9,7 @@ import {
 	formatConsoleEntries,
 	handleConsole,
 } from "../packages/core/src/commands/console.ts";
+import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
 
 function makeEntry(overrides: Partial<ConsoleEntry> = {}): ConsoleEntry {
 	return {
@@ -35,7 +36,7 @@ describe("console command", () => {
 		buffer.push(makeEntry({ level: "error", text: "Something broke" }));
 		buffer.push(makeEntry({ level: "log", text: "User loaded" }));
 
-		const res = handleConsole(buffer, []);
+		const res = handleConsole(buffer, {});
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			expect(res.data).toContain("[ERROR] Something broke");
@@ -43,7 +44,7 @@ describe("console command", () => {
 		}
 
 		// Repeated reads still see the same entries.
-		const res2 = handleConsole(buffer, []);
+		const res2 = handleConsole(buffer, {});
 		expect(res2.ok).toBe(true);
 		if (res2.ok) {
 			expect(res2.data).toEqual(res.ok && res.data);
@@ -55,7 +56,7 @@ describe("console command", () => {
 		buffer.push(makeEntry({ level: "log", text: "Log msg" }));
 		buffer.push(makeEntry({ level: "warning", text: "Warn msg" }));
 
-		const res = handleConsole(buffer, ["--level", "error"]);
+		const res = handleConsole(buffer, { level: "error" });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			expect(res.data).toContain("[ERROR] Error msg");
@@ -64,46 +65,47 @@ describe("console command", () => {
 		}
 
 		expect(buffer.peek()).toHaveLength(3);
-		expect(handleConsole(buffer, ["--level", "error", "--clear"]).ok).toBe(
-			false,
-		);
-		expect(buffer.peek()).toHaveLength(3);
 	});
 
 	test("--clear returns and empties the buffer", () => {
 		buffer.push(makeEntry({ level: "log", text: "Persistent" }));
 
-		const res1 = handleConsole(buffer, ["--clear"]);
+		const res1 = handleConsole(buffer, { clear: true });
 		expect(res1.ok).toBe(true);
 		if (res1.ok) {
 			expect(res1.data).toContain("[LOG] Persistent");
 		}
 
 		// Clear returns the entries and empties the buffer.
-		const res2 = handleConsole(buffer, []);
+		const res2 = handleConsole(buffer, {});
 		expect(res2.ok).toBe(true);
 		if (res2.ok) {
 			expect(res2.data).toBe("No console messages.");
 		}
 	});
 
-	test("invalid --level returns error", () => {
-		const res = handleConsole(buffer, ["--level", "fatal"]);
-		expect(res.ok).toBe(false);
-		if (!res.ok) {
-			expect(res.error).toContain("fatal");
-			expect(res.error).toContain("log");
-			expect(res.error).toContain("error");
+	test("validates message and exception filters before admission", () => {
+		for (const args of [
+			["--level", "fatal"],
+			["--level"],
+			["--level", "error", "--clear"],
+			["--level", "error", "--exceptions"],
+			["--exceptions", "--level", "error", "--clear"],
+		]) {
+			expect(diagnosticsCommands.console.prepare("console", args).ok).toBe(
+				false,
+			);
 		}
-	});
-
-	test("--level without value returns error", () => {
-		const res = handleConsole(buffer, ["--level"]);
-		expect(res.ok).toBe(false);
+		expect(
+			diagnosticsCommands.console.prepare("console", [
+				"--exceptions",
+				"--clear",
+			]).ok,
+		).toBe(true);
 	});
 
 	test("empty buffer returns 'No console messages.'", () => {
-		const res = handleConsole(buffer, []);
+		const res = handleConsole(buffer, {});
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			expect(res.data).toBe("No console messages.");
@@ -123,7 +125,7 @@ describe("console command", () => {
 			}),
 		);
 
-		const res = handleConsole(buffer, []);
+		const res = handleConsole(buffer, {});
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			expect(res.data).toContain("[ERROR] Uncaught TypeError");
@@ -137,7 +139,7 @@ describe("console command", () => {
 		buffer.push(makeEntry({ level: "error", text: "Something broke" }));
 		buffer.push(makeEntry({ level: "log", text: "User loaded" }));
 
-		const res = handleConsole(buffer, [], { json: true });
+		const res = handleConsole(buffer, { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			const parsed = res.data;
@@ -150,7 +152,7 @@ describe("console command", () => {
 	});
 
 	test("returns empty JSON array when no messages and json is true", () => {
-		const res = handleConsole(buffer, [], { json: true });
+		const res = handleConsole(buffer, { json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			const parsed = res.data;
@@ -162,7 +164,7 @@ describe("console command", () => {
 		buffer.push(makeEntry({ level: "error", text: "Error msg" }));
 		buffer.push(makeEntry({ level: "log", text: "Log msg" }));
 
-		const res = handleConsole(buffer, ["--level", "error"], { json: true });
+		const res = handleConsole(buffer, { level: "error", json: true });
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			const parsed = res.data;

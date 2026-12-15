@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
@@ -64,7 +63,7 @@ export async function checkNetworkCommands({
 				if (pathname !== "/") return new Response("", { status: 204 });
 				return new Response(
 					'<title>Network fixture</title><p id="result"></p>' +
-						'<button id="fail" onclick="fetchMissing(); throw new Error(&quot;fixture exception&quot;)">Fail</button>' +
+						'<button id="fail" onclick="console.error(&quot;logged error&quot;);fetchMissing(); throw new Error(&quot;fixture exception&quot;)">Fail</button>' +
 						'<button id="pending" onclick="fetch(&quot;/delay&quot;)">Pending</button>' +
 						'<button id="payloads" onclick="firePayloads()">Payloads</button>' +
 						'<button id="shared" onclick="shared()">Shared</button>' +
@@ -126,57 +125,7 @@ export async function checkNetworkCommands({
 			() => resultText(...prefix),
 			(result) => result === expected,
 		);
-	const record = async (mode: "none" | "text" | "all") => {
-		await cli(
-			"network",
-			"har",
-			"start",
-			...(mode === "none" ? [] : ["--content", mode]),
-		);
-		await cli("click", "#payloads");
-		await waitForText("payloads finished");
-		if (mode === "none") {
-			await fail("network", "har", "stop", "missing-dir/retry.har");
-			await fail("network", "har", "start");
-			await cli("click", "#pending");
-			await until(
-				async () => finishers.size,
-				(size) => size > 0,
-			);
-			for (const finish of finishers) finish();
-			finishers.clear();
-		}
-		const path = `${mode}.har`;
-		const report = await data("network", "har", "stop", path);
-		assert.equal(report.path, join(await realpath(scratch), path));
-		const raw = await Bun.file(report.path).text();
-		assert.doesNotMatch(raw, /secret-(url|auth|response|request)/);
-		const { log } = JSON.parse(raw);
-		assert.equal(log.version, "1.2");
-		assert.equal(log._boathook.content, mode);
-		assert(
-			!log.entries.some((entry: { request: { url: string } }) =>
-				entry.request.url.endsWith("/delay"),
-			),
-		);
-		for (const [suffix, text, encoding] of [
-			["/missing", mode === "none" ? undefined : "fixture body", undefined],
-			[
-				"/binary",
-				mode === "all" ? "/wAB" : undefined,
-				mode === "all" ? "base64" : undefined,
-			],
-			["/big", undefined, undefined],
-		]) {
-			const entry = log.entries.find(
-				(item: { request: { url: string } }) =>
-					new URL(item.request.url).pathname === suffix,
-			);
-			assert(entry, raw);
-			assert.equal(entry.response.content.text, text, JSON.stringify(entry));
-			assert.equal(entry.response.content.encoding, encoding);
-		}
-	};
+
 	try {
 		await run("session", "start", name, "--url", site.url.href);
 		await cli("tab", "rename", "main");
@@ -186,11 +135,18 @@ export async function checkNetworkCommands({
 			JSON.stringify(action.observation.network.pageErrors),
 			/fixture exception/,
 		);
-		const errors = await data("errors");
+		const errors = await data("console", "--exceptions");
 		assert.match(JSON.stringify(errors), /fixture exception/);
-		assert.deepEqual(await data("errors"), errors);
-		assert.deepEqual(await data("errors", "--clear"), errors);
-		assert.deepEqual(await data("errors"), []);
+		const logged = await data("console", "--level", "error");
+		assert.match(JSON.stringify(logged), /logged error/);
+		assert.doesNotMatch(JSON.stringify(errors), /logged error/);
+		await fail("console", "--exceptions", "--level", "error", "--clear");
+		await fail("console", "--exceptions", "--exceptions");
+		await fail("console", "--exceptions", "extra");
+		assert.deepEqual(await data("console", "--exceptions"), errors);
+		assert.deepEqual(await data("console", "--exceptions", "--clear"), errors);
+		assert.deepEqual(await data("console", "--exceptions"), []);
+		assert.deepEqual(await data("console", "--level", "error"), logged);
 		const [missing] = await fixtureRequests();
 		assert.equal(missing.status, 404);
 		assert.equal((await fixtureRequests())[0].id, missing.id);
@@ -202,6 +158,25 @@ export async function checkNetworkCommands({
 			(await data("network", "request", missing.id, "--content", "text"))
 				.responseBody,
 			{ text: "fixture body" },
+		);
+		await cli("click", "#payloads");
+		await waitForText("payloads finished");
+		const [binary] = await data("network", "requests", "--filter", "/binary");
+		const [big] = await data("network", "requests", "--filter", "/big");
+		assert.equal(
+			(await data("network", "request", binary.id, "--content", "text"))
+				.responseBody,
+			null,
+		);
+		assert.deepEqual(
+			(await data("network", "request", binary.id, "--content", "all"))
+				.responseBody,
+			{ text: "/wAB", encoding: "base64" },
+		);
+		assert.equal(
+			(await data("network", "request", big.id, "--content", "all"))
+				.responseBody,
+			null,
 		);
 		await cli("click", "#pending");
 		const listPending = async () =>
@@ -230,37 +205,45 @@ export async function checkNetworkCommands({
 			"PASS: filtered non-consuming history, stable redacted detail, pending and evicted IDs, and independent page errors",
 		);
 
-		for (const mode of ["none", "text", "all"] as const) await record(mode);
-		const flowPath = join(scratch, "network-har-flow.json");
+		await cli(
+			"eval",
+			"setTimeout(()=>{throw new Error('second exception')},0);true",
+		);
+		const second = await until(
+			() => data("console", "--exceptions"),
+			(rows) => rows.length > 0,
+		);
+		assert.match(JSON.stringify(second), /second exception/);
+		await cli("console", "--clear");
+		const file = join(scratch, "exceptions.json");
 		await Bun.write(
-			flowPath,
+			file,
 			JSON.stringify({
 				steps: [
-					{ command: "network har start", input: { content: "text" } },
-					{ command: "network har stop", input: { path: "flow.har" } },
+					{ command: "console", input: { exceptions: true } },
+					{ command: "console", input: { exceptions: true, clear: true } },
+					{ command: "console", input: { exceptions: true } },
 				],
 			}),
 		);
-		const flow = await data("flow", "run", flowPath);
-		assert.equal(
-			flow.steps[1].response.data.path,
-			join(await realpath(scratch), "flow.har"),
-		);
-		await cli("network", "har", "start");
 		await cli("tab", "new", other.url.href, "--name", "other");
-		await fail("network", "har", "stop", "other.har");
-		assert.deepEqual(await data("errors"), []);
-		await cli("network", "har", "start");
-		await cli("tab", "close");
-		await cli("tab", "new", other.url.href, "--name", "other");
-		await fail("network", "har", "stop", "other.har");
-		await cli("--tab", "main", "network", "har", "cancel");
-		await fail("--tab", "main", "network", "har", "stop", "cancel.har");
-		console.log(
-			"PASS: bounded HAR modes, relative export paths in CLI and Flow, retry, cancel, and tab isolation",
+		assert.deepEqual(await data("console", "--exceptions"), []);
+		assert.match(
+			await fail("network", "request", missing.id),
+			/REQUEST_NOT_FOUND/,
 		);
 
 		await cli("--tab", "main", "tab", "switch");
+		const flow = await data("flow", "run", file);
+		assert.deepEqual(
+			flow.steps.map(
+				(step: { response: { data: unknown } }) => step.response.data,
+			),
+			[second, second, []],
+		);
+		console.log(
+			"PASS 151: exceptions survive console clear and tab switches, repeated reads, Flow clear, and independent --observe",
+		);
 		const shared = "**/shared";
 		await fail("intercept", "add", shared, "--abort", "--body", "invalid");
 		await cli(

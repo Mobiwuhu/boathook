@@ -278,9 +278,7 @@ export async function handleFlow(
 			failedResponse.code?.startsWith("COMMAND_")
 				? failedResponse.code
 				: "FLOW_FAILED",
-		error: failedResponse?.content
-			? "Flow step failed. Read the step report for its diagnostic."
-			: (failed?.error ?? "流程已中止。请先检查会话状态。"),
+		error: failed?.error ?? "流程已中止。请先检查会话状态。",
 		exitCode: failedResponse?.ok === false ? (failedResponse.exitCode ?? 1) : 3,
 		report: output,
 		...evidence,

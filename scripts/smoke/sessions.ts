@@ -39,8 +39,8 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkClipboard } from "./clipboard.ts";
-import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
+import { checkDiffUrl } from "./diff-url.ts";
 import { checkDisplay } from "./display.ts";
 import { checkDom } from "./dom.ts";
 import { checkDownload } from "./download.ts";
@@ -55,11 +55,9 @@ import { checkNavigation } from "./navigation.ts";
 import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
-import { checkOutput } from "./output.ts";
 import { checkPinAndDialogs } from "./pin.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
-import { checkSettings } from "./settings.ts";
 import { checkSnapshot } from "./snapshot.ts";
 import { checkStorage } from "./storage.ts";
 import { checkTabPolicy } from "./tab-policy.ts";
@@ -289,10 +287,24 @@ async function checkOfflineQueries(): Promise<void> {
 			await complete(shell, "session", "remove", "--"),
 			/--idle-timeout/,
 		);
-		assert.match(
-			await complete(shell, "--session", "qa", "snapshot", "-"),
-			/-i/,
+		const snapshot = await complete(shell, "--session", "qa", "snapshot", "-");
+		assert.match(snapshot, /-i/);
+		assert.doesNotMatch(snapshot, /--delta|--full/);
+		const diff = await complete(shell, "diff", "");
+		assert.match(diff, /screenshot/);
+		assert.match(diff, /url/);
+		assert.doesNotMatch(diff, /(?:^|[\t\v])snapshot(?:[:\t\v]|$)/m);
+		const capture = await complete(shell, "screenshot", "take", "--");
+		assert.match(capture, /--full/);
+		assert.doesNotMatch(
+			capture,
+			/--if-changed|--threshold|--screenshot-format|--screenshot-quality/,
 		);
+		assert.match(
+			await complete(shell, "diff", "screenshot", "--"),
+			/--threshold/,
+		);
+		assert.match(await complete(shell, "diff", "url", "--"), /--threshold/);
 		assert.match(await complete(shell, "run", "--input-"), /--input-json/);
 		assert.match(
 			await complete(shell, "frame", "switch", "--sel"),
@@ -337,7 +349,7 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.equal(snapshot.schema.options.properties["--selector"].type, "string");
 	assert.equal(snapshot.schema.options.properties["-f"], undefined);
 	for (const flag of ["--full", "--delta"])
-		assert.equal(snapshot.schema.options.properties[flag].type, "boolean");
+		assert.equal(snapshot.schema.options.properties[flag], undefined);
 	for (const name of [
 		"click",
 		"snapshot",
@@ -4469,7 +4481,6 @@ try {
 	await checkImagePoints(scratch);
 	await checkDom({ run, command, sessions, scratch });
 	await checkTabPolicy({ run, command, sessions, scratch });
-	await checkSettings({ run, command, sessions, scratch });
 	await checkFind({ run, command, sessions, scratch });
 	await checkWait({ run, command, sessions, scratch });
 	await checkDownload({ run, command, sessions, scratch });
@@ -4477,7 +4488,7 @@ try {
 	await checkKeyboard({ run, command, sessions, scratch });
 	await checkPointer({ run, command, sessions, scratch });
 	await checkSnapshot({ run, command, sessions, scratch });
-	await checkDelta({ run, command, sessions, scratch });
+	await checkDiffUrl({ run, command, sessions, scratch });
 	await checkImages({ run, command, sessions, scratch });
 	await checkNetworkCommands({ run, command, sessions, scratch });
 	await checkStorage({ run, command, sessions, scratch });
@@ -4485,7 +4496,6 @@ try {
 	await checkHolds({ run, command, sessions, scratch });
 	await checkNavigation({ run, command, sessions, scratch });
 	await checkPinAndDialogs({ command, scratch });
-	await checkOutput({ command, scratch });
 	await checkFlowInventory({ command, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);

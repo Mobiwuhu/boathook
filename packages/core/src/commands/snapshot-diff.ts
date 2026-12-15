@@ -1,5 +1,9 @@
 import type { AccessibilityNode } from "../browser/refs.ts";
-import type { SnapshotTree } from "../browser/snapshot-history.ts";
+
+type SnapshotTree = {
+	title: string;
+	nodes: AccessibilityNode[];
+};
 
 export function snapshotFields(node: AccessibilityNode) {
 	const { attrs: _attrs, children: _children, ...fields } = node;
@@ -8,23 +12,21 @@ export function snapshotFields(node: AccessibilityNode) {
 
 type Row = {
 	node: AccessibilityNode;
-	parent?: Row;
 	path: number[];
 	children: Row[];
 };
 
 function outline(nodes: AccessibilityNode[]) {
 	const rows: Row[] = [];
-	function visit(branch: AccessibilityNode[], parent?: Row): Row[] {
+	function visit(branch: AccessibilityNode[], path: number[] = []): Row[] {
 		return branch.map((node, index) => {
 			const row: Row = {
 				node,
-				parent,
-				path: [...(parent?.path ?? []), index],
+				path: [...path, index],
 				children: [],
 			};
 			rows.push(row);
-			if (node.children) row.children = visit(node.children, row);
+			if (node.children) row.children = visit(node.children, row.path);
 			return row;
 		});
 	}
@@ -35,12 +37,7 @@ function outline(nodes: AccessibilityNode[]) {
 export function compareSnapshotTrees(
 	before: SnapshotTree,
 	after: SnapshotTree,
-	options: {
-		sameDocument?: boolean;
-		refs?: WeakMap<AccessibilityNode, string>;
-	} = {},
 ) {
-	const reference = (row: Row) => row.node.attrs?.ref;
 	const previous = outline(before.nodes);
 	const current = outline(after.nodes);
 	const matched = new Map<Row, Row>();
@@ -51,21 +48,12 @@ export function compareSnapshotTrees(
 		consumed.add(now);
 		pairs.push([old, now]);
 	}
-	if (options.sameDocument) {
-		const refs = new Map(current.rows.map((row) => [reference(row), row]));
-		for (const old of previous.rows) {
-			const ref = reference(old);
-			const now = ref && refs.get(ref);
-			if (now) match(old, now);
-		}
-	}
 	const semantic = (row: Row) => JSON.stringify([row.node.role, row.node.name]);
 	const oldRank = new Map<Row, number>();
 	const newRank = new Map<Row, number>();
 	for (const [old, now] of pairs) {
 		const left = old?.children ?? previous.roots;
 		const right = now?.children ?? current.roots;
-		// Driver refs can change when an accessible name or state changes.
 		// Keep exact siblings first, then pair remaining roles at the same position.
 		const buckets = new Map<string, Row[]>();
 		for (const row of right) {
@@ -96,38 +84,28 @@ export function compareSnapshotTrees(
 			)
 				match(row, next);
 		}
-		const siblings = left.filter((row) => {
-			const next = matched.get(row);
-			return next && next.parent === now;
-		});
-		const ordered = new Set(siblings.map((row) => matched.get(row)));
-		siblings.forEach((row, i) => {
-			oldRank.set(row, i);
-		});
+		left
+			.filter((row) => matched.has(row))
+			.forEach((row, i) => {
+				oldRank.set(row, i);
+			});
 		right
-			.filter((row) => ordered.has(row))
+			.filter((row) => consumed.has(row))
 			.forEach((row, i) => {
 				newRank.set(row, i);
 			});
 	}
-	const describe = (row: Row, refs?: WeakMap<AccessibilityNode, string>) => ({
+	const describe = (row: Row) => ({
 		path: row.path,
 		...snapshotFields(row.node),
-		ref: refs?.get(row.node),
 	});
-	const added = current.rows
-		.filter((row) => !consumed.has(row))
-		.map((row) => describe(row, options.refs));
+	const added = current.rows.filter((row) => !consumed.has(row)).map(describe);
 	const removed = previous.rows
 		.filter((row) => !matched.has(row))
-		.map((row) => describe(row));
+		.map(describe);
 	const changed = [];
 	for (const [old, now] of matched) {
-		const oldParent = old.parent && matched.get(old.parent);
-		const moved =
-			(old.parent && !oldParent) ||
-			oldParent !== now.parent ||
-			oldRank.get(old) !== newRank.get(now);
+		const moved = oldRank.get(old) !== newRank.get(now);
 		if (
 			moved ||
 			JSON.stringify(snapshotFields(old.node)) !==
@@ -135,7 +113,7 @@ export function compareSnapshotTrees(
 		) {
 			changed.push({
 				before: describe(old),
-				after: describe(now, options.refs),
+				after: describe(now),
 				...(moved ? { moved: true } : {}),
 			});
 		}
@@ -157,48 +135,26 @@ export function hasSnapshotChanges(changes: SnapshotChanges) {
 	);
 }
 
-export function snapshotReferences(
-	nodes: AccessibilityNode[],
-	refs: WeakMap<AccessibilityNode, string>,
-) {
-	return outline(nodes).rows.flatMap(({ node, path }) => {
-		const ref = refs.get(node);
-		return ref ? [{ path, ref }] : [];
-	});
-}
-
-export function formatSnapshotChanges(
-	changes: SnapshotChanges,
-	header = "",
-	displayed?: Set<string>,
-) {
-	if (!hasSnapshotChanges(changes)) return `${header}No structural changes.`;
-	let text = header;
-	const describe = ({
-		path,
-		ref,
-		...fields
-	}: SnapshotChanges["added"][number]) =>
-		[ref, path.join("."), JSON.stringify(fields)].filter(Boolean).join(" ");
-	const rows: { line: string; ref?: string }[] = [
+export function formatSnapshotChanges(changes: SnapshotChanges) {
+	if (!hasSnapshotChanges(changes)) return "No structural changes.";
+	let text = "";
+	const describe = ({ path, ...fields }: SnapshotChanges["added"][number]) =>
+		`${path.join(".")} ${JSON.stringify(fields)}`;
+	const lines = [
 		...(changes.previousTitle !== undefined
-			? [{ line: `Previous title ${JSON.stringify(changes.previousTitle)}` }]
+			? [`Previous title ${JSON.stringify(changes.previousTitle)}`]
 			: []),
-		...changes.removed.map((row) => ({ line: `- ${describe(row)}` })),
-		...changes.changed.map(({ before, after, moved }) => ({
-			line: `${(moved ? "> " : "~ ") + describe(before)} → ${describe(after)}`,
-			ref: after.ref,
-		})),
-		...changes.added.map((row) => ({
-			line: `+ ${describe(row)}`,
-			ref: row.ref,
-		})),
+		...changes.removed.map((row) => `- ${describe(row)}`),
+		...changes.changed.map(
+			({ before, after, moved }) =>
+				`${moved ? ">" : "~"} ${describe(before)} → ${describe(after)}`,
+		),
+		...changes.added.map((row) => `+ ${describe(row)}`),
 	];
-	for (const row of rows) {
-		if (text.length + row.line.length > 10_000)
+	for (const line of lines) {
+		if (text.length + line.length > 10_000)
 			return `${text}[... more changes. Use --json.]`;
-		text += `${row.line}\n`;
-		if (row.ref) displayed?.add(row.ref);
+		text += `${line}\n`;
 	}
 	return text.trimEnd();
 }

@@ -1,16 +1,16 @@
 import { z } from "incur";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
+import { readProperty, singleElement } from "../dom-read.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
 import { handleExtract } from "../extract.ts";
 import { handleGoto } from "../goto.ts";
-import { navigateHistory, pushHistory } from "../history.ts";
+import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
-import { handleRead } from "../read.ts";
 import { handleReload } from "../reload.ts";
 import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
 import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
@@ -44,7 +44,6 @@ import {
 export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
-		content: { source: "destination", mediaType: "text/plain" },
 		effect: "change",
 		plan: ({ options }) => ({
 			exclusive: Boolean(options.viewport || options.device || options.preset),
@@ -79,56 +78,34 @@ export const pageCommands = {
 		},
 	}),
 	text: parsedPageCommand({
-		content: { source: "document", mediaType: "text/plain" },
-		description: "Return visible text content",
+		description: "Read rendered text from the document or a single element",
+		usage: "boathook --session NAME text [selector|@ref]",
+		args: z.object({ target: z.string().trim().min(1).optional() }),
 		keepsSnapshot: true,
-		run: ({ target, request }) =>
-			handleText(target(), request.maxOutput !== undefined),
-	}),
-	read: parsedPageCommand({
-		content: { source: "document", mediaType: "text/plain" },
-		description: "Read the rendered document’s main content or headings",
-		usage: "boathook --session NAME read [--outline] [--filter <text>]",
-		options: z.object({
-			outline: z
-				.boolean()
-				.optional()
-				.describe("Render headings at their original levels"),
-			filter: z
-				.string()
-				.trim()
-				.min(1)
-				.optional()
-				.describe("Keep passages with this literal text and their headings"),
-		}),
-		keepsSnapshot: true,
-		run: ({ target, input, request }) =>
-			handleRead(target(), input.options, request.json),
+		run: async ({ target, request, input, executionDeadline }) =>
+			input.args.target === undefined
+				? handleText(target())
+				: readProperty(
+						await singleElement(target(), input.args.target),
+						"text",
+						!!request.json,
+						executionDeadline,
+					),
 	}),
 	snapshot: parsedPageCommand({
-		content: {
-			source: "document",
-			mediaType: "application/vnd.boathook.snapshot",
-		},
 		description:
 			"Show the selected document's accessibility tree and element refs",
-		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls] [--delta] [--full]
+		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls]
 
   -i, --interactive   Keep interactive elements, headings, status and dialog context
   -s, --selector CSS  Show a single subtree in the selected document
   -d, --depth N       Limit displayed nesting, with root nodes at depth 0
   -c, --compact       Remove unnamed grouping containers while keeping their contents
   -u, --urls          Show resolved HTTP(S) link destinations without credentials, queries or fragments
-      --delta        Show changes since the latest successful snapshot with the same view
-      --full         Return the full tree and reset the baseline for this view
 
 A visible modal limits the default view. Explicit background scopes are read-only.
-Without a live matching baseline, --delta returns a full snapshot.
-Each successful snapshot replaces the previous refs in this tab. JSON deltas carry the current refs by tree path.`,
-		options: snapshotViewOptions.extend({
-			delta: z.boolean().optional(),
-			full: z.boolean().optional(),
-		}),
+Each successful snapshot replaces the previous refs in this tab.`,
+		options: snapshotViewOptions,
 		alias: snapshotViewAliases,
 		keepsSnapshot: true,
 		run: ({
@@ -148,7 +125,6 @@ Each successful snapshot replaces the previous refs in this tab. JSON deltas car
 			}),
 	}),
 	run: argvSessionPageCommand({
-		content: { source: "mixed" },
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
@@ -295,14 +271,12 @@ Flags:
 		},
 	),
 	eval: argvPageCommand({
-		content: { source: "document" },
 		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
 boathook --session NAME eval --stdin
-boathook --session NAME eval --base64 <encoded>
 
 Evaluates an expression in the selected frame. Use page-eval for the whole Page.
-Choose one source. Standard input and Base64 must be UTF-8 and at most 128 KiB when decoded.
+Provide one expression or read UTF-8 from stdin. The size limit is 128 KiB.
 
 Examples:
   boathook --session NAME eval "document.title"
@@ -315,17 +289,12 @@ Examples:
 				.boolean()
 				.optional()
 				.describe("Read the expression from standard input (CLI only)"),
-			"--base64": z
-				.string()
-				.optional()
-				.describe("Decode a Base64 UTF-8 expression"),
 		}),
 
 		syntax: "expression",
 		run: ({ target, request }) => handleEval(target(), request.args),
 	}),
 	"page-eval": argvSessionPageCommand({
-		content: { source: "page" },
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 
@@ -426,23 +395,9 @@ Set global --timeout before wait to change the execution budget.`,
 		},
 	}),
 	url: parsedPageCommand({
-		content: { source: "page", mediaType: "text/plain" },
 		description: "Print the current page URL",
 		keepsSnapshot: true,
 		run: ({ page }) => handleUrl(page),
-	}),
-	pushstate: parsedPageCommand({
-		content: { source: "destination" },
-		effect: "change",
-		description:
-			"Push a same-origin history entry and dispatch popstate in the main document",
-		args: z.object({
-			url: z
-				.string()
-				.min(1)
-				.describe("Absolute URL or relative path on the current origin"),
-		}),
-		run: ({ page, input }) => pushHistory(page, input.args.url),
 	}),
 	back: parsedPageCommand({
 		effect: "change",
@@ -465,14 +420,22 @@ Flags:
 
 		run: ({ page, request }) => handleReload(page, request.args),
 	}),
-	attr: argvPageCommand({
-		content: { source: "document", mediaType: "text/plain" },
+	attr: parsedPageCommand({
 		description:
-			"List all attributes on a snapshot ref. Use get attr for one attribute.",
-		usage: "boathook --session NAME attr <@ref>",
-		args: positionals("ref"),
+			"Read one attribute or list all attributes on a single element",
+		usage: "boathook --session NAME attr <selector|@ref> [attribute]",
+		args: z.object({
+			target: z.string().trim().min(1),
+			attribute: z.string().trim().min(1).optional(),
+		}),
 		keepsSnapshot: true,
-		run: ({ target, request }) => handleAttr(target(), request.args),
+		run: ({ target, request, input }) =>
+			handleAttr(
+				target(),
+				input.args.target,
+				input.args.attribute,
+				request.json,
+			),
 	}),
 	upload: argvPageCommand({
 		effect: "change",
@@ -491,20 +454,22 @@ Examples:
 
 		run: ({ target, request }) => handleUpload(target(), request.args),
 	}),
-	html: argvPageCommand({
-		content: { source: "document", mediaType: "text/html" },
-		description: "Get page or element HTML",
-		usage: `boathook --session NAME html [selector|@ref]
+	html: parsedPageCommand({
+		description: "Read document or element HTML",
+		usage: `boathook --session NAME html [selector|@ref] [--inner]
 
-Without arguments, returns full page HTML.
-With a selector or ref, returns outerHTML of that element.`,
-		args: positionals("target?"),
-
+Defaults to the document root or the specified element. Use --inner to read its contents.`,
+		args: z.object({ target: z.string().trim().min(1).optional() }),
+		options: z.object({ inner: z.boolean().optional() }),
 		keepsSnapshot: true,
-		run: ({ target, request }) => handleHtml(target(), request.args),
+		run: ({ target, request, input, executionDeadline }) =>
+			handleHtml(target(), input.args.target, {
+				inner: input.options.inner,
+				json: request.json,
+				deadline: executionDeadline,
+			}),
 	}),
 	title: parsedPageCommand({
-		content: { source: "page", mediaType: "text/plain" },
 		description: "Get the page title",
 		keepsSnapshot: true,
 		run: ({ page }) => handleTitle(page),
@@ -521,7 +486,6 @@ Returns the number of elements matching the selector.`,
 			handleElementCount(target(), request.args, request.json),
 	}),
 	extract: argvPageCommand({
-		content: { source: "document" },
 		description: "Extract structured data from the page",
 		usage: `boathook [--json] --session NAME extract <subcommand> [args]
 

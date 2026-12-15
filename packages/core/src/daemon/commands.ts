@@ -2,7 +2,6 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 import { PageActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
-import { pageSource, runWithPageSource } from "../browser/content.ts";
 import { BrowserEnvironment } from "../browser/environment.ts";
 import { InputHolds, type InputOwner } from "../browser/input-holds.ts";
 import { watchActivation } from "../browser/openings.ts";
@@ -43,7 +42,6 @@ import { createSessionPlugins } from "../plugins/host.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
-	browserTimeout,
 	CommandTimeout,
 	resolveTimeout,
 	withTimeout,
@@ -52,7 +50,6 @@ import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 import { observe } from "./observe.ts";
-import { createOutputStore } from "./output.ts";
 import { withRoleBrowser } from "./roles.ts";
 import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
 
@@ -163,14 +160,7 @@ export function createSessionCommands(
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
-	const settingsError = (error: unknown) =>
-		logger.warn("Browser settings cleanup failed", { error: String(error) });
-	const environment = new BrowserEnvironment(deps.stealth, {
-		context,
-		userAgent: browserSettings.userAgent,
-		colorScheme: browserSettings.colorScheme,
-		error: settingsError,
-	});
+	const environment = new BrowserEnvironment(deps.stealth);
 	const holds = new InputHolds((error) =>
 		logger.warn("Input hold cleanup failed", { error: String(error) }),
 	);
@@ -188,8 +178,8 @@ export function createSessionCommands(
 		},
 		afterClose(page) {
 			holds.closed(page);
+			environment.release(page);
 			return browser.lifecycle(page, async () => {
-				await environment.release(page).catch(settingsError);
 				try {
 					await videos.interrupt(browser.expose(page));
 				} finally {
@@ -201,7 +191,6 @@ export function createSessionCommands(
 		error: (error) =>
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
-	const output = createOutputStore();
 	const services = {
 		clipboard: {} as SessionInvocation["clipboard"],
 		config,
@@ -243,35 +232,6 @@ export function createSessionCommands(
 			request.observe && definition.effect
 				? new PageActivity(tab.diagnostics)
 				: undefined;
-		let linkedTab: TabState | undefined;
-		async function openLinkedTab(url: string) {
-			checkBudget(execution);
-			const newTab = await tabs.newTab();
-			try {
-				const destination = tabs.page(newTab);
-				const finalUrl = await browser.run(
-					destination,
-					execution.signal,
-					async () => {
-						const page = browser.expose(destination);
-						await page.goto(url, {
-							waitUntil: "domcontentloaded",
-							timeout: browserTimeout(execution.executionDeadline),
-						});
-						return page.url();
-					},
-				);
-				checkBudget(execution);
-				newTab.openerTabId = tab.identity.id;
-				if (request.tab === undefined && tabs.find() === tab)
-					tabs.activate(newTab);
-				linkedTab = newTab;
-				return finalUrl;
-			} catch (error) {
-				await tabs.close(newTab);
-				throw error;
-			}
-		}
 		try {
 			const invoke = () =>
 				browser.run(
@@ -283,20 +243,12 @@ export function createSessionCommands(
 							request,
 							{ ...execution, signal },
 							!!definition.keepsSnapshot,
-							(invocation) =>
-								runWithPageSource(
-									request,
-									definition.content,
-									tab.identity.id,
-									invocation.page,
-									invocation.target,
-									() => {
-										const act = () => run({ ...invocation, openLinkedTab });
-										return definition.inputUse
-											? invocation.environment.withInputFocus(act)
-											: act();
-									},
-								),
+							(invocation) => {
+								const act = () => run(invocation);
+								return definition.inputUse
+									? invocation.environment.withInputFocus(act)
+									: act();
+							},
 						),
 					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
 				);
@@ -310,8 +262,8 @@ export function createSessionCommands(
 							invoke,
 						)
 					: { value: await invoke() };
-			if (!value.ok || (!opened && !linkedTab && !activity)) return value;
-			const target = linkedTab ?? followed ?? tab;
+			if (!value.ok || (!opened && !activity)) return value;
+			const target = followed ?? tab;
 			const observation =
 				activity &&
 				(await observe(
@@ -337,23 +289,9 @@ export function createSessionCommands(
 				));
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
-				openedTabIds: linkedTab
-					? [linkedTab.identity.id]
-					: opened?.openedTabIds,
+				openedTabIds: opened?.openedTabIds,
 				activeTabId: tabs.find()?.identity.id,
 				observation,
-				observationSource:
-					request.contentBoundaries &&
-					observation &&
-					observation.status === "completed"
-						? {
-								...pageSource(
-									target.identity.id,
-									"application/vnd.boathook.observation",
-								),
-								field: "observation",
-							}
-						: undefined,
 			});
 		} finally {
 			activity?.dispose();
@@ -476,8 +414,6 @@ export function createSessionCommands(
 						directory: videos.directory,
 						status: () => videos.status(),
 					},
-					readOutput: (token, offset) =>
-						output.read(token, offset, request.maxOutput),
 					listTabs: () =>
 						browser.run(context, execution.signal, () =>
 							listTabs(
@@ -666,20 +602,14 @@ export function createSessionCommands(
 			pinned,
 			(tab) => (execution) =>
 				browser.run(tabs.page(tab), execution.signal, (signal) =>
-					usePage(tab, pinned, { ...execution, signal }, false, async () => {
-						const response = await plugin.run({
+					usePage(tab, pinned, { ...execution, signal }, false, () =>
+						plugin.run({
 							request: pinned,
 							...execution,
 							signal,
 							page: tabs.page(tab),
-						});
-						return pinned.contentBoundaries
-							? {
-									...response,
-									content: [pageSource(tab.identity.id, "application/json")],
-								}
-							: response;
-					}),
+						}),
+					),
 				),
 		);
 	}
@@ -779,10 +709,7 @@ export function createSessionCommands(
 		if (
 			!root ||
 			(root !== "plugin" &&
-				(!builtinCommand(root) ||
-					root === "flow" ||
-					root === "test-matrix" ||
-					root === "output"))
+				(!builtinCommand(root) || root === "flow" || root === "test-matrix"))
 		)
 			throw new CommandError(
 				"INVALID_FLOW_COMMAND",
@@ -796,7 +723,6 @@ export function createSessionCommands(
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			json: step.json ?? outer.json,
 			observe: step.observe ?? outer.observe,
-			contentBoundaries: outer.contentBoundaries,
 		});
 	}
 
@@ -883,11 +809,6 @@ export function createSessionCommands(
 
 	return {
 		replies,
-		shapeOutput(request: Request, response: Response) {
-			return request.cmd === "output"
-				? response
-				: output.limit(response, request.cmd === "text", request.maxOutput);
-		},
 		plan,
 		decode,
 		flowRuntime,

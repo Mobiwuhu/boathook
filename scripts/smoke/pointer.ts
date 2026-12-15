@@ -54,14 +54,12 @@ export async function checkPointer({
 	const destination =
 		"<title>Pointer destination</title><script>document.documentElement.dataset.initialWidth=innerWidth</script><p>Destination</p>";
 	const frame =
-		'<base href="/nested/"><title>Pointer child</title><button id="button">Child button</button><a id="link" href="destination">Child link</a><script>document.documentElement.dataset.pointerEvents="[]";for(const type of ["dblclick","wheel"]) document.addEventListener(type,event=>{const data=document.documentElement.dataset;const events=JSON.parse(data.pointerEvents);events.push({type,id:event.target.id,x:event.clientX,y:event.clientY,trusted:event.isTrusted,dx:event.deltaX,dy:event.deltaY});data.pointerEvents=JSON.stringify(events)});</script>';
+		'<title>Pointer child</title><button id="button">Child button</button><script>document.documentElement.dataset.pointerEvents="[]";for(const type of ["dblclick","wheel","touchstart","touchend"]) document.addEventListener(type,event=>{const data=document.documentElement.dataset;const events=JSON.parse(data.pointerEvents);events.push({type,id:event.target.id,x:event.clientX,y:event.clientY,trusted:event.isTrusted,dx:event.deltaX,dy:event.deltaY});data.pointerEvents=JSON.stringify(events)});</script>';
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch(request) {
 			const path = new URL(request.url).pathname;
-			if (path === "/broken")
-				return Response.redirect("http://127.0.0.1:1/", 302);
 			const headers = { "Content-Type": "text/html; charset=utf-8" };
 			return new Response(
 				path === "/frame"
@@ -77,11 +75,11 @@ export async function checkPointer({
 	let started = false;
 	try {
 		for (const [path, flags] of [
-			[["click"], ["--new-tab", "--button", "--modifiers", "--human"]],
-			[["dblclick"], ["--button", "--modifiers", "--human"]],
+			[["click"], ["--button", "--modifiers", "--steps", "--duration"]],
+			[["dblclick"], ["--button", "--modifiers", "--steps", "--duration"]],
 			[
 				["gesture", "drag"],
-				["--to", "--human", "--input-mode"],
+				["--to", "--steps", "--duration"],
 			],
 			[
 				["gesture", "swipe"],
@@ -89,7 +87,7 @@ export async function checkPointer({
 			],
 			[["gesture", "long-press"], ["--duration"]],
 			[["gesture", "double-tap"], []],
-			[["tap"], []],
+			[["gesture", "tap"], []],
 			[["hover"], ["--duration"]],
 			[
 				["mouse", "move"],
@@ -125,20 +123,10 @@ export async function checkPointer({
 		await fail("hover", "#button", "extra");
 		await fail("gesture", "drag", "#drag");
 		await fail("gesture", "drag", "#drag", "--to", "#drop", "--to", "#drop");
-		await fail("tap");
-		await fail("tap", "#button", "extra");
-		await fail("click", "#button", "--input-mode", "smooth", "--human");
-		await fail(
-			"gesture",
-			"drag",
-			"#drag",
-			"--to",
-			"#drop",
-			"--input-mode",
-			"instant",
-			"--human",
-		);
-		await fail("mouse", "move", "1", "2", "--input-mode", "instant", "--human");
+		await fail("gesture", "tap");
+		await fail("gesture", "tap", "#button", "extra");
+		await fail("click", "#button", "--duration", "10", "--duration", "20");
+		await fail("gesture", "drag", "#drag", "--to", "#drop", "--steps", "0");
 		await fail("drag", "#drag", "#drop");
 		const touches = async () =>
 			(await events()).filter(
@@ -147,7 +135,7 @@ export async function checkPointer({
 					e.type === "touchend" ||
 					e.type === "touchcancel",
 			);
-		await cli("tap", "#button");
+		await cli("gesture", "tap", "#button");
 		const tap = await events();
 		assert.deepEqual(
 			tap
@@ -188,11 +176,11 @@ export async function checkPointer({
 			["touchstart", "touchend"],
 		);
 		await cli("eval", "document.getElementById('cover').hidden = false");
-		await fail("--timeout", "500", "tap", "#button");
+		await fail("--timeout", "500", "gesture", "tap", "#button");
 		assert.equal((await touches()).length, 0);
 		await cli("eval", "document.getElementById('cover').hidden = true");
 		await cli("viewport", "set", "--device", "iPhone 14");
-		await cli("tap", "#button");
+		await cli("gesture", "tap", "#button");
 		assert.deepEqual(
 			(await touches()).map((e) => e.id),
 			["button", "button"],
@@ -319,7 +307,6 @@ export async function checkPointer({
 				"400",
 				"click",
 				"#button",
-				"--human",
 				"--duration",
 				"1000",
 				"--modifiers",
@@ -349,15 +336,7 @@ export async function checkPointer({
 
 		await cli("mouse", "move", "350", "260");
 		await events();
-		await cli(
-			"click",
-			"#button",
-			"--human",
-			"--steps",
-			"8",
-			"--duration",
-			"160",
-		);
+		await cli("click", "#button", "--steps", "8", "--duration", "160");
 		const path = (await events()).filter(
 			(event) => event.type === "pointermove",
 		);
@@ -365,7 +344,9 @@ export async function checkPointer({
 		assert.equal(path.at(-1)?.id, "button");
 		assert.ok(path[7].time - path[0].time >= 100);
 		assert.ok(
-			Math.abs(path[1].x - path[0].x) < Math.abs(path[4].x - path[3].x),
+			path.every(
+				(event, i) => event.trusted && (!i || event.x < path[i - 1].x),
+			),
 		);
 		await cli(
 			"gesture",
@@ -373,8 +354,6 @@ export async function checkPointer({
 			"#drag",
 			"--to",
 			"#drop",
-			"--input-mode",
-			"smooth",
 			"--steps",
 			"8",
 			"--duration",
@@ -409,7 +388,6 @@ export async function checkPointer({
 				"#drag",
 				"--to",
 				"#missing-drop",
-				"--human",
 			),
 		);
 		const interruptedDrag = await events();
@@ -429,7 +407,15 @@ export async function checkPointer({
 				(event) => event.type === "pointermove" && event.buttons === 0,
 			),
 		);
-		await cli("gesture", "drag", "#drag-html", "--to", "#drop-html", "--human");
+		await cli(
+			"gesture",
+			"drag",
+			"#drag-html",
+			"--to",
+			"#drop-html",
+			"--steps",
+			"12",
+		);
 		const nativeDrag = await events();
 		assert.ok(
 			nativeDrag.some(
@@ -472,7 +458,7 @@ export async function checkPointer({
 			false,
 		);
 		console.log(
-			"PASS 068/088: eased click steps, timed drag, real held-button events and cancellation cleanup",
+			"PASS 068/088: timed click steps, timed drag, real held-button events and cancellation cleanup",
 		);
 
 		await cli("mouse", "move", "40", "200");
@@ -523,7 +509,6 @@ export async function checkPointer({
 			["click", "#button", "--button", "bad"],
 			["click", "#button", "--modifiers", "shift,"],
 			["click", "#button", "--button", "right", "--button", "left"],
-			["click", "#link", "--new-tab", "--button", "left"],
 			["mouse", "move", "0", "NaN"],
 			["mouse", "move", "0", "1", "--steps", "241"],
 			["mouse", "move", "0", "1", "--duration", "-1"],
@@ -537,43 +522,28 @@ export async function checkPointer({
 			false,
 		);
 		await cli("eval", "document.getElementById('cover').hidden=true");
-		for (const target of ["#empty-link", "#non-http", "#failed-link"])
-			assert.ok(await fail("--timeout", "4000", "click", target, "--new-tab"));
 		assert.equal((await tabs()).length, 1);
-		const link = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Destination link",
-		).ref;
-		const direct = await data("click", link, "--new-tab");
-		const [newId] = direct.openedTabIds;
-		assert.equal(direct.action.tabId, source);
-		assert.equal(direct.activeTabId, newId);
-		assert.equal(await cli("title"), "Pointer destination");
+		await cli("tab", "new", new URL("/destination", server.url).href);
 		assert.equal(
 			await cli("eval", "document.documentElement.dataset.initialWidth"),
 			"820",
 		);
-		assert.equal(
-			await cli("--tab", source, "eval", "document.body.dataset.linkClicked"),
-			"undefined",
-		);
-		assert.equal(
-			(await tabs()).find((tab) => tab.tabId === newId)?.openerTabId,
-			source,
-		);
-		const hidden = await data(
-			"--tab",
-			source,
-			"click",
-			"#hidden-link",
-			"--new-tab",
-		);
-		assert.equal(hidden.activeTabId, newId);
-		assert.equal(
-			(await tabs()).find((tab) => tab.tabId === hidden.openedTabIds[0])
-				?.openerTabId,
-			source,
-		);
 		await cli("--tab", source, "frame", "switch", "--selector", "#child");
+		const child = snapshotRefs(
+			(await data("--tab", source, "snapshot", "-i")).nodes,
+		).find((node: { name: string }) => node.name === "Child button");
+		assert.ok(child);
+		await cli("--tab", source, "gesture", "tap", child.ref);
+		const touchEvents: Event[] = JSON.parse(
+			await cli("--tab", source, "eval", takeEvents),
+		);
+		assert.deepEqual(
+			touchEvents.map(({ type, id, trusted }) => [type, id, trusted]),
+			[
+				["touchstart", "button", true],
+				["touchend", "button", true],
+			],
+		);
 		await cli("--tab", source, "dblclick", "#button");
 		assert.ok(
 			JSON.parse(await cli("--tab", source, "eval", takeEvents)).some(
@@ -610,21 +580,8 @@ export async function checkPointer({
 			);
 		}
 		assert.equal(await cli("title"), "Pointer destination");
-		const frameLink = await data(
-			"--tab",
-			source,
-			"click",
-			"#link",
-			"--new-tab",
-		);
-		assert.ok(
-			(await tabs())
-				.find((tab) => tab.tabId === frameLink.openedTabIds[0])
-				?.url.endsWith("/nested/destination"),
-		);
-		assert.equal(frameLink.activeTabId, newId);
 		console.log(
-			"PASS 019: managed new tab, relative frame URLs, inherited viewport, pinned source, failed navigation rollback and no click handler",
+			"PASS: tab new inherits viewport, targeted frame double-click and wheel keep the default tab",
 		);
 
 		await cli("--tab", source, "frame", "main");
@@ -643,12 +600,15 @@ export async function checkPointer({
 						input: { source: "#drag", to: "#drop", steps: 5, duration: 80 },
 					},
 					{ command: "hover", input: { target: "#button", duration: 10 } },
-					{ command: "tap", input: { target: "#button" } },
+					{ command: "gesture tap", input: { target: "#button" } },
 					{
 						command: "dblclick",
 						input: { selector: "#button", modifiers: "shift" },
 					},
-					{ command: "click", input: { selector: "#link", newTab: true } },
+					{
+						command: "click",
+						input: { selector: "#button", steps: 4, duration: 60 },
+					},
 				],
 			}),
 		);

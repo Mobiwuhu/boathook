@@ -10,9 +10,8 @@ import type { Locator } from "playwright";
 import {
 	type DocumentHandle,
 	releaseDocuments,
-	SnapshotHistory,
 	sameDocument,
-} from "./snapshot-history.ts";
+} from "./document.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
@@ -73,7 +72,6 @@ const INTERACTIVE_CONTEXT = new Set([
 
 export type RefState = {
 	entries: Map<string, RefEntry>;
-	history: SnapshotHistory;
 	documents: DocumentHandle[];
 	generation: number;
 	signature?: bigint;
@@ -85,7 +83,6 @@ export type RefState = {
 export function createRefState(): RefState {
 	return {
 		entries: new Map(),
-		history: new SnapshotHistory(),
 		documents: [],
 		generation: 0,
 		navigation: 0,
@@ -329,14 +326,8 @@ export async function captureSnapshot<T>(
 		source: Locator;
 		timeout: number;
 		scope: unknown;
-		publish?: false | (() => boolean);
+		publish?: false;
 		expectedNavigation?: number;
-		store?: (capture: {
-			title: string;
-			nodes: AccessibilityNode[];
-			documents: DocumentHandle[];
-			revision: number;
-		}) => void;
 		blocked: boolean;
 		project: (nodes: AccessibilityNode[]) => Promise<AccessibilityNode[]>;
 	},
@@ -434,15 +425,8 @@ export async function captureSnapshot<T>(
 		);
 		if (state.navigation !== revision)
 			throw new Error("Document changed during snapshot. Run snapshot again.");
-		if (options.publish === false || options.publish?.() === false)
-			releaseDocuments(documents);
+		if (options.publish === false) releaseDocuments(documents);
 		else {
-			options.store?.({
-				title,
-				nodes,
-				documents,
-				revision: state.generation + 1,
-			});
 			publishRefs(refs, documents);
 			state.signature = signature;
 		}

@@ -5,11 +5,11 @@ export type ContentMode = "none" | "text" | "all";
 export type CapturedBody = { text: string; encoding?: "base64" };
 const MAX_BODY = 64 * 1024;
 
-export function findHeader(headers: Header[], name: string) {
+function findHeader(headers: Header[], name: string) {
 	return headers.find((header) => header.name === name)?.value;
 }
 
-export function bodySize(headers: Header[]) {
+function bodySize(headers: Header[]) {
 	const size = findHeader(headers, "content-length");
 	return size && /^[0-9]+$/.test(size) && Number.isSafeInteger(Number(size))
 		? Number(size)

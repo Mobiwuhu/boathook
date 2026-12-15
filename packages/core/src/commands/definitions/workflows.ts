@@ -16,7 +16,6 @@ import {
 import { handleFlowShare } from "../flow-share.ts";
 import { handleForm } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
-import { handleSnapshot } from "../snapshot.ts";
 import { handleTestMatrix } from "../test-matrix.ts";
 import { handleVrt, vrtList } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
@@ -30,7 +29,6 @@ import {
 	inspectCommand,
 	invalidArguments,
 	parsedContextCommand,
-	parsedPageCommand,
 	parsedSessionCommand,
 	positionals,
 	sessionCommandGroup,
@@ -263,38 +261,11 @@ Examples:
 	}),
 	diff: sessionCommandGroup(
 		{
-			description: "Compare snapshots, screenshots or page URLs",
-			usage: "boathook --session NAME diff <snapshot|screenshot|url>",
+			description: "Compare screenshots or page URLs",
+			usage: "boathook --session NAME diff <screenshot|url>",
 		},
 		{
 			screenshot: screenshotDiffCommand,
-			snapshot: parsedPageCommand({
-				description: "Compare the current document to its latest snapshot",
-				usage:
-					"boathook [--json] --session NAME diff snapshot [--baseline FILE] [-s CSS] [-i] [-c] [-d N] [-u]\n\nOmitted options inherit the baseline view. Without a file, use the latest snapshot of the selected document. Save a file with --json snapshot --full. A successful comparison becomes the next baseline.",
-				options: snapshotViewOptions.extend({
-					baseline: callerPath().optional(),
-				}),
-				alias: { ...snapshotViewAliases, baseline: "b" },
-				keepsSnapshot: true,
-				run: ({
-					target,
-					request,
-					identity,
-					signal,
-					executionDeadline,
-					input: { options },
-				}) =>
-					handleSnapshot(target(), {
-						...snapshotViewInput(options),
-						compare: true,
-						baselinePath: options.baseline,
-						identity,
-						signal,
-						json: request.json,
-						deadline: executionDeadline,
-					}),
-			}),
 			url: parsedContextCommand({
 				description:
 					"Compare accessibility structure and optionally screenshots across URLs",

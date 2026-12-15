@@ -1,25 +1,15 @@
 import { CommandError } from "@boathook/plugin-sdk";
-import type { BrowserContext, CDPSession, Frame, Page } from "playwright";
+import type { CDPSession, Page } from "playwright";
 
 import { type CaptureOptions, PageImages } from "./capture.ts";
 import {
-	applyMedia,
-	type ColorScheme,
 	type Display,
 	desktop,
 	differences,
-	type Media,
 	measure,
-	measureMedia,
 	PageDisplay,
 	prepareDisplay,
 } from "./display.ts";
-import {
-	applyGeolocation,
-	type GeoLocation,
-	type GeoSetting,
-	LocationPermissions,
-} from "./geolocation.ts";
 import { applyKeepMode, type KeepMode } from "./lifecycle.ts";
 import type { StealthOpts } from "./stealth.ts";
 import { type TouchContact, touchContact } from "./touch.ts";
@@ -36,9 +26,6 @@ type Attached = {
 	images: PageImages;
 	controller: PageDisplay;
 	display: Display;
-	media: Media;
-	geo?: GeoSetting;
-	detachGeo?: () => void;
 	disconnected: boolean;
 	networkUnknown: boolean;
 	keepMode: KeepMode | "unknown";
@@ -76,30 +63,9 @@ export class BrowserEnvironment {
 	private offline = false;
 	private readonly initial: Display;
 	private defaults: Display;
-	private readonly initialMedia: Media;
-	private mediaDefaults: Media;
-	private readonly locationPermissions: LocationPermissions;
-	constructor(
-		private readonly opts?: StealthOpts,
-		options: {
-			context?: BrowserContext;
-			userAgent?: string;
-			colorScheme?: ColorScheme;
-			error?: (error: unknown) => void;
-		} = {},
-	) {
-		this.initial = this.defaults = desktop(
-			undefined,
-			1,
-			options.userAgent ?? opts?.userAgent,
-		);
-		this.initialMedia = this.mediaDefaults = {
-			colorScheme: options.colorScheme ?? (opts ? "dark" : undefined),
-		};
-		this.locationPermissions = new LocationPermissions(options.context);
-		this.onError = options.error;
+	constructor(private readonly opts?: StealthOpts) {
+		this.initial = this.defaults = desktop(undefined, 1, opts?.userAgent);
 	}
-	private readonly onError?: (error: unknown) => void;
 	private pending = Promise.resolve();
 
 	// Browser-created popups can arrive even during an exclusive command. Order
@@ -117,7 +83,6 @@ export class BrowserEnvironment {
 			controller,
 			images: new PageImages(controller),
 			display: this.initial,
-			media: this.initialMedia,
 			disconnected: false,
 			networkUnknown: false,
 			keepMode: "throttled",
@@ -127,18 +92,9 @@ export class BrowserEnvironment {
 		});
 		await this.serialize(async () => {
 			if (this.opts) await prepareDisplay(client);
-			if (managed) {
-				target.display = this.defaults;
-				target.media = this.mediaDefaults;
-			}
+			if (managed) target.display = this.defaults;
 			if (this.opts || target.display !== this.initial)
 				await controller.apply(target.display, this.opts);
-			if (
-				this.opts ||
-				target.media !== this.initialMedia ||
-				target.media.colorScheme
-			)
-				await applyMedia(client, target.media);
 			if (this.offline) await network(target, true, undefined);
 			connected(target);
 			if (page.isClosed())
@@ -147,75 +103,10 @@ export class BrowserEnvironment {
 		});
 	}
 
-	async release(page: Page) {
-		const target = this.pages.get(page);
+	release(page: Page) {
+		// Chrome closes target sessions with the page. Never detach a live session
+		// after an individual command: that would undo emulation in Chrome.
 		this.pages.delete(page);
-		if (!target) return;
-		await this.serialize(async () => {
-			target.detachGeo?.();
-			if (target.geo)
-				await this.locationPermissions.release(page, target.geo.origin);
-		});
-	}
-
-	private async changeLocation(
-		raw: Page,
-		target: Attached,
-		next: GeoSetting | undefined,
-		signal?: AbortSignal,
-	) {
-		const previous = target.geo;
-		if (!previous && !next) return;
-		const client = connected(target);
-		const acquired = next && next.origin !== previous?.origin;
-		if (next && acquired)
-			await this.locationPermissions.acquire(raw, next.origin);
-		try {
-			signal?.throwIfAborted();
-			await applyGeolocation(client, next?.location);
-			signal?.throwIfAborted();
-			if (next && new URL(raw.url()).origin !== next.origin)
-				throw new CommandError(
-					"GEO_ORIGIN_CHANGED",
-					"The tab navigated while setting geolocation.",
-				);
-			if (previous && previous.origin !== next?.origin)
-				await this.locationPermissions.release(raw, previous.origin);
-			target.geo = next;
-		} catch (error) {
-			const rollback = await Promise.allSettled([
-				raw.isClosed()
-					? undefined
-					: applyGeolocation(client, previous?.location),
-				next && acquired
-					? this.locationPermissions.release(raw, next.origin)
-					: undefined,
-			]);
-			const failure = rollback.find((result) => result.status === "rejected");
-			if (failure)
-				throw new CommandError(
-					"GEO_ROLLBACK_FAILED",
-					String(error) +
-						" Could not restore geolocation. " +
-						String(failure.reason),
-				);
-			throw error;
-		}
-		if (next && !target.detachGeo) {
-			const onNavigation = (frame: Frame) => {
-				if (frame !== raw.mainFrame() || !target.geo) return;
-				void this.serialize(async () => {
-					if (
-						!raw.isClosed() &&
-						target.geo &&
-						new URL(raw.url()).origin !== target.geo.origin
-					)
-						await this.changeLocation(raw, target, undefined);
-				}).catch(this.onError ?? (() => {}));
-			};
-			raw.on("framenavigated", onNavigation);
-			target.detachGeo = () => raw.off("framenavigated", onNavigation);
-		}
 	}
 
 	private async changeNetwork(
@@ -391,70 +282,6 @@ export class BrowserEnvironment {
 						}
 						throw error;
 					}
-				}),
-			inspectMedia: async () => ({
-				applied: target.media,
-				defaults: this.mediaDefaults,
-				actual: await measureMedia(page),
-			}),
-			setMedia: (update: Media | "reset") =>
-				this.serialize(async () => {
-					signal?.throwIfAborted();
-					const client = connected(target);
-					const desired =
-						update === "reset"
-							? this.initialMedia
-							: { ...target.media, ...update };
-					try {
-						await applyMedia(client, desired);
-						const actual = await measureMedia(page);
-						if (
-							(desired.colorScheme &&
-								desired.colorScheme !== "no-preference" &&
-								actual.colorScheme !== desired.colorScheme) ||
-							(desired.reducedMotion &&
-								actual.reducedMotion !== desired.reducedMotion)
-						)
-							throw new Error(
-								"Chrome did not apply the requested media preferences.",
-							);
-						signal?.throwIfAborted();
-						connected(target);
-						target.media = this.mediaDefaults = desired;
-					} catch (error) {
-						try {
-							await applyMedia(client, target.media);
-						} catch (restore) {
-							throw new CommandError(
-								"MEDIA_ROLLBACK_FAILED",
-								String(error) +
-									" Could not restore media preferences. " +
-									String(restore),
-							);
-						}
-						throw error;
-					}
-				}),
-			inspectGeolocation: () =>
-				target.geo && new URL(raw.url()).origin === target.geo.origin
-					? target.geo
-					: null,
-			setGeolocation: (location?: GeoLocation) =>
-				this.serialize(async () => {
-					signal?.throwIfAborted();
-					const current = new URL(raw.url());
-					if (location && !["http:", "https:"].includes(current.protocol))
-						throw new CommandError(
-							"GEO_ORIGIN_REQUIRED",
-							"Select a secure HTTP or HTTPS page to set geolocation.",
-							2,
-						);
-					await this.changeLocation(
-						raw,
-						target,
-						location ? { origin: current.origin, location } : undefined,
-						signal,
-					);
 				}),
 			networkStatus: () => {
 				connected(target);

@@ -8,17 +8,6 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
 export const globalOptions = z.object({
-	contentBoundaries: z
-		.boolean()
-		.optional()
-		.describe("标注页面内容的来源和目标标签"),
-	maxOutput: z
-		.number()
-		.int()
-		.positive()
-		.max(Number.MAX_SAFE_INTEGER)
-		.optional()
-		.describe("限制回执正文的字符数"),
 	observe: z
 		.boolean()
 		.optional()

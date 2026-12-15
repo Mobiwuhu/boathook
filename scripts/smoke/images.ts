@@ -7,7 +7,7 @@ import { type Harness, snapshotRefs } from "./targets.ts";
 const child =
 	'<!doctype html><body style="margin:0;background:#c3af96"><button id="child-button" onclick="document.body.dataset.clicked=1" style="position:absolute;left:21px;top:27px;width:89px;height:32px">Child control</button>';
 const html =
-	'<!doctype html><title>Image fixture</title><style>body{margin:0;background:#345678;min-height:720px}button{position:absolute}#primary{left:24px;top:44px;width:120px;height:44px;background:#aabbcc}#small{position:absolute;left:210px;top:120px;width:10px;height:10px;background:#cc8844}#child{position:absolute;left:80px;top:280px;width:160px;height:115px;border:0}#scrollbar{position:absolute;left:240px;top:28px;width:95px;height:80px;overflow-y:scroll;background:#17634d}#scrollbar div{height:240px;width:20px;background:#337719}#scrollbar::-webkit-scrollbar{width:18px}#scrollbar::-webkit-scrollbar-thumb{background:#ff00aa}#scrollbar::-webkit-scrollbar-track{background:#a4cb09}</style><button id="primary" onclick="document.body.dataset.clicked=1">Primary control</button><div id="small"></div><iframe id="child" title="Cross-origin child" sandbox="allow-scripts" src="/child"></iframe><div id="scrollbar"><div></div></div>';
+	'<!doctype html><title>Image fixture</title><style>body{margin:0;background:#345678;min-height:720px}button{position:absolute}#primary{left:24px;top:44px;width:120px;height:44px;background:#aabbcc}#diff-region{position:absolute;left:200px;top:110px;width:40px;height:20px}#small{position:absolute;left:10px;top:10px;width:10px;height:10px;background:#cc8844}#child{position:absolute;left:80px;top:280px;width:160px;height:115px;border:0}</style><button id="primary" onclick="document.body.dataset.clicked=1">Primary control</button><div id="diff-region"><div id="small"></div></div><iframe id="child" title="Cross-origin child" sandbox="allow-scripts" src="/child"></iframe>';
 
 function pixel(
 	{ width, data }: ReturnType<typeof decodePng>,
@@ -34,7 +34,6 @@ export async function checkImages({
 			}),
 	});
 	const name = "images";
-	const hidden = "bars-hidden";
 	const scope = ["--session", name];
 	const cli = (...args: string[]) => run(...scope, ...args);
 	const json = async (...args: string[]) =>
@@ -53,14 +52,7 @@ export async function checkImages({
 	const leaves = [
 		[
 			["screenshot", "take"],
-			[
-				"--full",
-				"--annotate",
-				"--if-changed",
-				"--threshold",
-				"--screenshot-format",
-				"--screenshot-quality",
-			],
+			["--out", "--full", "--selector", "--annotate"],
 		],
 		[
 			["diff", "screenshot"],
@@ -68,7 +60,6 @@ export async function checkImages({
 		],
 	] as const;
 	sessions.add(name);
-	sessions.add(hidden);
 	try {
 		const discovery = JSON.parse(await run("--json", "--llms-full")).data;
 		for (const [commandPath, flags] of leaves) {
@@ -82,15 +73,7 @@ export async function checkImages({
 			).actions[commandPath[1]];
 			assert.deepEqual([...action.flags].sort(), [...help.flags].sort());
 		}
-		await run(
-			"session",
-			"start",
-			name,
-			"--url",
-			server.url.href,
-			"--hide-scrollbars",
-			"false",
-		);
+		await run("session", "start", name, "--url", server.url.href);
 		await cli("viewport", "set", "360", "240", "2");
 		const viewport = await capture("viewport.png");
 		assert.equal(viewport.kind, "viewport");
@@ -130,7 +113,6 @@ export async function checkImages({
 			),
 			"true",
 		);
-		const manual = await data("snapshot", "--selector", "#primary");
 		const annotated = await capture("marked.png", "--annotate");
 		const entry = annotated.annotations.find(
 			(item: { name: string }) => item.name === "Child control",
@@ -151,9 +133,6 @@ export async function checkImages({
 			),
 			"1",
 		);
-		const compared = await data("diff", "snapshot");
-		assert.equal(compared.baseRevision, manual.revision);
-		assert.equal(compared.view.selector, "#primary");
 		const baselineRefs = await data("snapshot", "-i");
 		const oldChild = snapshotRefs(baselineRefs.nodes).find(
 			(node: { name: string }) => node.name === "Child control",
@@ -205,85 +184,25 @@ export async function checkImages({
 			"PASS 129: real marker color and current refs for a scrolled cross-origin iframe and a selected-frame crop, with write-failure cleanup",
 		);
 
-		// The preceding scroll can leave a fading macOS overlay scrollbar at
-		// the right edge. Only the 10 x 10 swatch should change in this case.
-		await cli("eval", 'document.documentElement.style.overflow = "hidden"');
-		const first = await capture("first.png", "--if-changed");
-		assert.equal(first.changed, true);
-		const same = await capture("same.png", "--if-changed");
-		assert.equal(same.changed, false);
-		assert.equal(same.pixelChangeRatio, 0);
-		assert.equal(await Bun.file(path("same.png")).exists(), false);
-		await cli(
-			"eval",
-			"document.querySelector('#small').style.background='#aacc22'",
-		);
-		const localChange = await capture("minor.png", "--threshold", "0.01");
-		assert.equal(localChange.changed, false);
-		assert.equal(localChange.pixelChangeRatio, 100 / (360 * 240));
-		assert.equal(await Bun.file(path("minor.png")).exists(), false);
-		const strict = await capture("strict.png", "--if-changed");
-		assert.equal(strict.changed, true);
-		assert.equal(strict.pixelChangeRatio, localChange.pixelChangeRatio);
-		assert.equal(
-			(
-				await capture(
-					"different-scope.png",
-					"--selector",
-					"#primary",
-					"--if-changed",
-				)
-			).changed,
-			true,
-		);
-		await capture("same-before-navigation.png", "--if-changed");
-		await cli("goto", new URL("/other", server.url).href);
-		assert.equal((await capture("other.png", "--if-changed")).changed, true);
-		console.log(
-			"PASS 130: exact decoded change ratio, threshold skipping without a file, isolated element and navigation scopes",
-		);
-
-		const low = await json(
+		const jpeg = await json(
 			"screenshot",
 			"take",
 			"--out",
-			path("low.jpg"),
-			"--screenshot-quality",
-			"0",
+			path("marked.jpg"),
+			"--annotate",
 		);
-		const high = await json(
-			"screenshot",
-			"take",
-			"--out",
-			path("high"),
-			"--screenshot-format",
-			"jpeg",
-			"--screenshot-quality",
-			"100",
+		assert.equal(jpeg.data.format, "jpeg");
+		assert.equal(jpeg.attachments[0].contentType, "image/jpeg");
+		assert.deepEqual(
+			Array.from((await Bun.file(jpeg.data.path).bytes()).slice(0, 3)),
+			[255, 216, 255],
 		);
-		for (const output of [low, high]) {
-			assert.equal(output.data.format, "jpeg");
-			assert.equal(output.attachments[0].contentType, "image/jpeg");
-			assert.match(output.data.path, /\.jpg$/);
-			assert.deepEqual(
-				Array.from((await Bun.file(output.data.path).bytes()).slice(0, 3)),
-				[255, 216, 255],
-			);
-		}
-		assert.ok(Bun.file(high.data.path).size > Bun.file(low.data.path).size);
-		const conflict = await capture(
-			"conflict.png",
-			"--screenshot-format",
-			"jpeg",
-		);
-		assert.equal(conflict.format, "png");
-		assert.equal(conflict.warnings.length, 1);
-		assert.deepEqual(pixel(await png("conflict.png"), 20, 24), [52, 86, 120]);
+		assert.equal((await capture("native")).path, path("native.png"));
 		console.log(
-			"PASS 131: encoded PNG/JPEG, matching extension and MIME, actual quality variance",
+			"PASS 131: PNG by default and annotated JPEG by output extension",
 		);
 
-		await capture("diff-base.png");
+		await capture("diff-base.png", "--selector", "#diff-region");
 		const diff = (baseline: string, output: string, ...args: string[]) =>
 			data(
 				"diff",
@@ -292,6 +211,8 @@ export async function checkImages({
 				path(baseline),
 				"--output",
 				path(output),
+				"--selector",
+				"#diff-region",
 				...args,
 			);
 		assert.equal((await diff("diff-base.png", "diff-same.png")).match, true);
@@ -306,8 +227,8 @@ export async function checkImages({
 			"0",
 		);
 		assert.equal(changed.differentPixels, 400);
-		assert.equal(changed.mismatchPercentage, (100 * 100) / (360 * 240));
-		assert.deepEqual(pixel(await png("diff-color.png"), 426, 246), [255, 0, 0]);
+		assert.equal(changed.mismatchPercentage, (100 * 100) / (40 * 20));
+		assert.deepEqual(pixel(await png("diff-color.png"), 26, 26), [255, 0, 0]);
 		assert.equal(
 			(await diff("diff-base.png", "diff-tolerance.png", "--threshold", "0.01"))
 				.match,
@@ -317,7 +238,7 @@ export async function checkImages({
 		assert.equal(unequal.mismatchPercentage, 100);
 		assert.deepEqual(unequal.dimensionMismatch, {
 			expected: full.pixels,
-			actual: { width: 720, height: 480 },
+			actual: { width: 80, height: 40 },
 		});
 		assert.equal(
 			(await fail("diff", "screenshot", "--baseline", path("missing.png")))
@@ -346,10 +267,10 @@ export async function checkImages({
 			["screenshot", "take", "--selector"],
 			["screenshot", "take", "--viewport"],
 			["screenshot", "take", "--diff", "a.png"],
-			["screenshot", "take", "--threshold", "1.01"],
-			["screenshot", "take", "--screenshot-quality", "101"],
-			["screenshot", "take", "--screenshot-quality", "30.5"],
-			["screenshot", "take", "--screenshot-format", "gif"],
+			["screenshot", "take", "--if-changed"],
+			["screenshot", "take", "--threshold", "0.1"],
+			["screenshot", "take", "--screenshot-quality", "85"],
+			["screenshot", "take", "--screenshot-format", "jpeg"],
 			["diff", "screenshot"],
 			[
 				"diff",
@@ -384,6 +305,7 @@ export async function checkImages({
 						input: {
 							baseline: path("diff-base.png"),
 							output: path("flow-diff.png"),
+							selector: "#diff-region",
 							threshold: 0.01,
 						},
 					},
@@ -395,46 +317,6 @@ export async function checkImages({
 		assert.equal(await Bun.file(path("flow-diff.png")).exists(), true);
 		console.log(
 			"PASS: JSON discovery and help, invalid arguments, and screenshot and comparison Flow actions",
-		);
-
-		const barVisible = await png("viewport.png");
-		const visibleColor = pixel(barVisible, 656, 90);
-		const layout =
-			"[innerWidth, document.querySelector('#scrollbar').clientWidth, document.querySelector('#primary').getBoundingClientRect().x]";
-		const visibleLayout = JSON.parse(await cli("eval", layout));
-		await run(
-			"session",
-			"start",
-			hidden,
-			"--url",
-			server.url.href,
-			"--hide-scrollbars",
-			"true",
-		);
-		await run("--session", hidden, "viewport", "set", "360", "240", "2");
-		const hiddenColorPath = path("hidden-bars.png");
-		await run(
-			"--session",
-			hidden,
-			"screenshot",
-			"take",
-			"--out",
-			hiddenColorPath,
-		);
-		const hiddenColor = pixel(await png("hidden-bars.png"), 656, 90);
-		const hiddenLayout = JSON.parse(
-			await run("--session", hidden, "eval", layout),
-		);
-		assert.deepEqual(visibleColor, [255, 0, 170]);
-		assert.deepEqual(hiddenColor, [23, 99, 77]);
-		assert.deepEqual(visibleLayout, [360, 77, 24]);
-		assert.deepEqual(hiddenLayout, [360, 95, 24]);
-		await run("session", "restart", name, "--hide-scrollbars", "true");
-		assert.deepEqual(JSON.parse(await cli("eval", layout)).slice(1), [95, 24]);
-		await run("session", "restart", name, "--hide-scrollbars", "false");
-		assert.deepEqual(JSON.parse(await cli("eval", layout)).slice(1), [77, 24]);
-		console.log(
-			"PASS 168: scrollbar pixels and layout differ by launch option, restart restores the original policy",
 		);
 	} finally {
 		server.stop(true);

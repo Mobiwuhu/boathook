@@ -41,19 +41,13 @@ Use the ref printed in your snapshot. For example, `boathook --session qa assert
 
 The default view shows the accessibility tree. Use `-i` or `--interactive` for controls, headings, status and dialogs. `--selector CSS` scopes the tree to a unique element in the selected frame. `--depth N` limits the displayed depth starting at 0. `--compact` removes unnamed grouping containers while keeping their contents. `--urls` adds resolved HTTP(S) link destinations without credentials, queries or fragments. The default scope follows a visible modal. Explicit background scopes are read-only and have no refs.
 
-### Compare snapshots and URLs
+### Compare two URLs
 
 ```bash
-boathook --json --session qa snapshot --full --selector main > before.json
-boathook --json --session qa snapshot --delta --selector main
-boathook --session qa diff snapshot
-boathook --session qa diff snapshot --baseline before.json
 boathook --session qa diff url https://baseline.example.com/page https://current.example.com/page --screenshot
 ```
 
-Each successful snapshot advances its view's baseline. `--delta` returns a full tree on the first capture for a view or after document replacement. Later comparisons report added, removed and changed nodes. JSON uses zero-based paths within `nodes` and `children`. Its `refs` list identifies current refs by path. `--full` returns the complete tree and updates the baseline. Failed captures leave a live baseline in place. A tab keeps up to six recent views in memory, subject to per-view size limits.
-
-`diff snapshot` uses the latest view in the selected frame and document. Its explicit options must match the baseline. Pass a saved full JSON snapshot to compare across documents. `diff url` compares structure in a temporary tab without changing the active tab or its baseline. Add `--screenshot` for a pixel comparison, `--full` for full-page screenshots, or `--flow FLOW` to compare the paths from a Flow's `goto` steps on both deployments. `--threshold` sets the per-channel color tolerance between 0 and 1 (default 0.1). It does not suppress structural changes.
+`diff url` compares document structure in temporary tabs and leaves your active tab and its refs intact. Add `--screenshot` for a pixel comparison, `--full` for full-page screenshots, or `--flow FLOW` to compare the paths from a Flow’s `goto` steps on both deployments. `--threshold` sets per-channel color tolerance from 0 to 1 (default 0.1). Structural changes are reported separately.
 
 ## Name and target tabs
 
@@ -131,45 +125,33 @@ A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up 
 
 Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
 
-`read` extracts rendered content from the selected document, preferring a main region or article and skipping navigation, sidebars and hidden content. `--outline` reports headings at their HTML levels. `--filter` matches literal text without case sensitivity and retains the headings of matching passages. Output is capped at 50,000 UTF-16 code units. JSON includes the document URL and title, content, limit and truncation status.
+`text` reads the selected document’s visible body text, up to 50,000 UTF-16 code units. Pass a selector or snapshot ref to read one element.
 
-`eval` accepts one source through a positional expression, standard input, or Base64. Use `--stdin` for multiline input at the terminal and `--base64` for a UTF-8 expression encoded as Base64. The decoded source can be at most 128 KiB. Flow accepts `input.expression` or `input.base64`.
+`eval` accepts a JavaScript expression or up to 128 KiB of UTF-8 through `--stdin`. In Flow, use `input.expression`.
 
 ```bash
 boathook --json --session qa goto https://example.com/guide
-boathook --session qa read
-boathook --session qa read --outline --filter install
+boathook --session qa text
 boathook --session qa eval --stdin <<'JS'
 const headings = [...document.querySelectorAll('h1, h2')];
 headings.map(heading => heading.textContent);
 JS
-boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
-```
-
-### Change a client-side route
-
-`pushstate` adds a same-origin history entry in the tab's main document and dispatches `popstate`. Applications that respond to `popstate` can render the destination without a reload. Use `wait` to confirm asynchronously rendered content. `back` and `forward` traverse the entry.
-
-```bash
-boathook --json --session qa pushstate /guide/install
 ```
 
 ### Inspect requests and page errors
 
-`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. Filters combine, and the status filter accepts an exact code, class or range. Use the returned ID with `network request` to inspect metadata. Query values and sensitive headers are redacted. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history. `errors` lists uncaught page exceptions without draining history. `errors --clear` returns and clears those exceptions. The action observation window stays independent.
+`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. Filters combine, and the status filter accepts an exact code, class or range. Use the returned ID with `network request` to inspect metadata. Query values and sensitive headers are redacted. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history.
+
+`console --level error` filters console messages. `console --exceptions` shows uncaught JavaScript exceptions in this tab. Both can be read repeatedly. `console --clear` returns and clears the message history. `console --exceptions --clear` does the same for exceptions. Each history is independent of `--observe`.
 
 ```bash
 boathook --json --session qa network requests --filter /api --type xhr,fetch --method GET --status 4xx
 boathook --session qa network request REQUEST_ID
-boathook --session qa network har start --content text
-boathook --session qa reload
-boathook --session qa network har stop ./qa.har
 boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
 boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
-boathook --session qa errors --clear
+boathook --session qa console --level error
+boathook --session qa console --exceptions --clear
 ```
-
-HAR captures requests that start after recording starts on the selected tab. Content defaults to `none`. `text` includes eligible textual response bodies, and `all` also includes eligible binary bodies as base64. Only responses with a known length of at most 64 KiB and no compression qualify. Each capture stores up to 500 requests and 2 MiB of raw response bodies. If export fails, use `network har stop PATH` again to export the frozen capture. Use `network har cancel` to discard it. Closing the tab discards any capture.
 
 `intercept add` matches a URL pattern and optionally a comma-separated list of resource types. `--abort` fails the matched request. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
 
@@ -217,31 +199,30 @@ Use `--annotate` to label elements from a fresh interactive snapshot. The JSON r
 
 ```bash
 boathook --json --session qa screenshot take --annotate --out controls.png
-boathook --json --session qa screenshot take --if-changed --threshold 0.01
-boathook --session qa screenshot take --screenshot-format jpeg --screenshot-quality 85
-boathook --json --session qa diff screenshot --baseline controls.png --output diff.png
+boathook --session qa screenshot take --out baseline.png
+boathook --json --session qa diff screenshot --baseline baseline.png --threshold 0.1 --output diff.png
 ```
 
-For `screenshot take`, `--threshold` is the maximum proportion of changed pixels to skip, from 0 to 1. The baseline comes from the last comparable saved capture of that document and range. For `diff screenshot`, `--threshold` is normalized per-channel color tolerance, default 0.1. The diff receipt reports the changed-pixel percentage and any dimension mismatch. Capture a matching viewport or element for the baseline.
+Use a `.png`, `.jpg` or `.jpeg` extension to select the file encoding. `diff screenshot --threshold` sets per-channel color tolerance (default 0.1). The receipt includes the changed-pixel percentage and any dimension mismatch. Capture a matching viewport or element for the baseline.
 
-Output paths with a PNG or JPEG extension specify the encoding. JPEG quality accepts integers from 0 to 100. Headless Chrome hides scrollbars by default. Set `--hide-scrollbars true` or `false` on `session start` to choose Chrome's scrollbar policy. Use `session restart` with the flag to change it on an existing session.
-
-### Read and highlight elements
+### Read elements
 
 Use one CSS match or a current snapshot reference in the selected frame. If a selector matches multiple elements, narrow it down or use `element-count` and `extract select` to inspect the collection. Both commands search open shadow roots.
 
 ```bash
 boathook --json --session qa get value '#email'
-boathook --session qa get attr '#email' value
+boathook --session qa attr '#email' value
+boathook --session qa attr '#email'
+boathook --session qa text '#submit'
+boathook --session qa html '#submit' --inner
 boathook --session qa get styles '#submit' color
 boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
-boathook --session qa highlight '#submit'
 ```
 
-`get text` reads rendered text. `get html` returns inner HTML and `html` includes the element itself. HTML can include private data. `get value` reads the current control value. `get attr` reads an attribute, preserving the difference between an empty string and a missing attribute (`null` in JSON). Use `attr @e1` to list all attributes. Value reads and value attributes mask passwords, hidden and file inputs, one-time codes and payment fields. For a masked field, `get` returns `value: null` and `redacted: true` in JSON.
+`text [target]` reads rendered text. `html` returns the document, `html TARGET` includes the element itself, and `html TARGET --inner` reads its contents. Raw HTML can include private data. `attr TARGET` lists attributes. `attr TARGET NAME` distinguishes an empty string from a missing attribute (`null` in JSON). `get value` reads the live control value. Value and value-attribute reads mask passwords, hidden and file inputs, one-time codes and payment fields.
 
-`get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error. `highlight` shows an outline for two seconds and allows clicks.
+`get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error.
 
 ### Work inside a frame
 
@@ -306,21 +287,18 @@ Pass `""` to clear a field. Use `--` before literal text that starts with a dash
 ```bash
 boathook --session qa dblclick '#row'
 boathook --session qa click '#menu' --button right --modifiers Shift
-boathook --session qa click '#details' --new-tab
-boathook --session qa gesture drag '#card' --to '#lane' --human
+boathook --session qa gesture drag '#card' --to '#lane' --steps 12 --duration 160
 boathook --session qa hover '#save' --duration 250
-boathook --session qa tap '#save'
+boathook --session qa gesture tap '#save'
 boathook --session qa mouse move 160 240 --steps 8 --duration 120
 boathook --session qa mouse wheel -80 20
 ```
 
-Use `hover --duration` to hold over an element. `tap` sends a native touch. `gesture drag SOURCE --to TARGET` accepts CSS selectors and snapshot references at either end. A failed touch is never retried as a mouse click.
+Use `hover --duration` to hold over an element. `gesture tap` sends a native touch. `gesture drag SOURCE --to TARGET` accepts CSS selectors and snapshot references at either end. A failed touch is never retried as a mouse click.
 
 Clicks and drags resolve targets in the selected frame. Mouse coordinates use CSS pixels relative to the top-level tab viewport. Wheel deltas are vertical then horizontal, in pixels, and default to 100 and 0. The wheel is dispatched at the mouse's current position.
 
-Click and double-click accept `--button` with `left`, `middle`, `right`, `back`, or `forward`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. `--human` or `--input-mode smooth` sets pointer motion for that command. Use `--steps` (1–240) and `--duration` (milliseconds) to tune motion. Cleanup releases the held button if a drag fails.
-
-`click --new-tab` resolves the link's HTTP(S) URL in its document and opens a managed tab without dispatching a click. Its JSON receipt includes the new tab ID. Add the global `--tab NAME` before `click` to keep the existing selection.
+Click and double-click accept `--button` with `left`, `middle`, `right`, `back`, or `forward`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. Use `--steps` (1–240) and `--duration` (milliseconds) to tune motion. Cleanup releases the held button if a drag fails.
 
 ### Type text and set checkable controls
 
@@ -349,18 +327,15 @@ Use `find` in the selected document. The action defaults to `click`. Use `fill V
 boathook --session qa find role heading text --name 'Order summary' --exact
 boathook --session qa find text 'Sign In' click --exact
 boathook --session qa find label Email fill 'user@example.org' --exact
-boathook --session qa find placeholder 'Search…' fill 'query'
-boathook --session qa find alt 'Company logo' click
-boathook --session qa find title 'More information' hover
 boathook --session qa find testid submit-button click
-boathook --session qa find first '.result' text
+boathook --session qa find nth 0 '.result' text
 boathook --session qa find nth 1 '.result' hover
-boathook --session qa find last '.result' click
+boathook --session qa find nth -1 '.result' click
 ```
 
-Role names are case-insensitive. The accessible name supplied with `--name` matches a case-insensitive substring by default. Visible `text` and associated `label` use case-sensitive substring matching. Add `--exact` to match a complete name, text or label. Placeholder, alt, title and test ID already match the complete value, including case. `find title` uses the element's `title` attribute.
+Role names are case-insensitive. The accessible name supplied with `--name` matches a case-insensitive substring by default. Visible `text` and associated `label` use case-sensitive substring matching. Add `--exact` to match a complete name, text or label. `find testid` always matches the full, case-sensitive ID.
 
-`first`, `nth` and `last` choose from CSS matches in the selected document. `nth` starts at 0. Negative indexes count from the end. These locators also accept a current snapshot reference. In JSON output the `text` action returns `data.text`.
+`find nth` selects a CSS match in the current document by position. Indexes start at 0. Negative indexes count from the end, with -1 selecting the last element. The `text` action returns `data.text` in JSON.
 
 ### Scroll a page or container
 
@@ -479,18 +454,7 @@ Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a 
 
 Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
-Flow steps run in order and stop at the first failure. Use `--continue-on-error` to run later steps after an ordinary failure. The exit code still reports failure. Use `--json` to inspect individual results. With `--max-output`, use the returned `output read` token to retrieve a full report without executing the steps again.
-
-### Identify page content and limit output
-
-Pass `--content-boundaries` before a browser command to identify page content by tab, origin when available, and media type. Text output quotes page lines inside the boundary. JSON exposes the sources in `content` and keeps the command's payload in `data`.
-
-```bash
-boathook --session qa --content-boundaries --max-output 500 text
-boathook --json --session qa --content-boundaries snapshot
-```
-
-`--max-output` limits the response body in Unicode characters. Tool status, attachment locations and continuation details remain available. Text receipts can continue by offset. Snapshots, structured results and command diagnostics require a complete read. Use the suggested `output read TOKEN` command in the same session to recover the captured result without repeating the browser command. The daemon retains recent results for up to 60 seconds in memory. For the JSON form, `output.next` contains the token and offset when more content is available.
+Flow steps run in order and stop at the first failure. Use `--continue-on-error` to run later steps after an ordinary failure. The exit code still reports failure. Use `--json` to inspect individual results.
 
 ### Copy, paste, and upload files
 
@@ -543,23 +507,6 @@ boathook --session preview \
 ```
 
 Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
-
-### Set the page environment
-
-```bash
-boathook session start qa --user-agent 'QA-Browser/1.0' --color-scheme light --url https://example.com
-boathook --session qa set media dark reduced-motion
-boathook --json --session qa set media
-boathook --session qa set media reset
-boathook --session qa set geo -33.25 -122.125
-boathook --session qa set geo reset
-```
-
-The startup User-Agent applies to the first request and first page script. A device profile takes precedence until you switch back to a desktop viewport. Use `session restart NAME --user-agent default` to restore the standard User-Agent.
-
-`set media` changes the selected tab and defaults for future tabs. It changes browser media preferences. Animations continue unless the page responds to them. `set media reset` restores startup preferences. Use `tab new` to apply them before navigation. A page-created popup can run scripts before boathook prepares it.
-
-`set geo LAT LNG` simulates signed coordinates for the selected tab on a secure HTTP or HTTPS page. Same-origin tabs share temporary permission and can set different coordinates. After the last tab resets, closes, or commits cross-origin navigation, Chrome restores the previous permission. Chrome’s permission policy still applies to embedded frames. Use `boathook --json --session qa set geo` to inspect the override. Chrome defers location callbacks for hidden documents. Use `tab keep live` on the background tab if it must receive a location update.
 
 ### Chrome launch arguments
 

@@ -17,8 +17,6 @@ export { inputHoldId } from "./ipc/protocol.ts";
 export {
 	type CommandSuccess,
 	commandText,
-	markContentText,
-	type ReceiptOptions,
 	type Response,
 } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
@@ -41,7 +39,6 @@ export {
 } from "./session/queries.ts";
 export { SessionStopError } from "./session/recovery.ts";
 export { sessionCommand, sessionRequest } from "./session/request.ts";
-export { colorSchemeSchema, userAgentSchema } from "./session/store.ts";
 export {
 	listSessions,
 	removeSession,

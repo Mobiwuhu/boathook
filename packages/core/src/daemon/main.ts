@@ -69,11 +69,8 @@ export async function runSessionDaemon(): Promise<void> {
 	const { projectDir, commands, proxy, chrome } = record.config;
 	const config: CommandConfig = { ...commands, projectDir };
 	const browserSettings = {
-		userAgent: record.userAgent,
-		colorScheme: record.colorScheme,
 		proxy: proxy?.enabled ? proxy : undefined,
 		args: chrome?.args,
-		hideScrollbars: record.hideScrollbars,
 	};
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);

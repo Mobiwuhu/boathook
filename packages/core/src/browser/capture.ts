@@ -3,14 +3,13 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { type Annotation, annotateImage } from "../artifacts/annotation.ts";
 import { writeArtifact } from "../artifacts/store.ts";
-import { comparePixels, decodePng } from "../artifacts/visual-diff.ts";
 import {
 	type Measurement,
 	measure,
 	type PageDisplay,
 	type Size,
 } from "./display.ts";
-import { type DocumentHandle, sameDocument } from "./snapshot-history.ts";
+import { type DocumentHandle, sameDocument } from "./document.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;
@@ -18,9 +17,6 @@ type ImageFormat = "png" | "jpeg";
 type CaptureScope = { viewport: boolean; locator?: Locator };
 export type CaptureOptions = CaptureScope & {
 	path: string;
-	format?: ImageFormat;
-	quality?: number;
-	changeThreshold?: number;
 	annotations?: Annotation[];
 	verify?: () => Promise<void>;
 };
@@ -31,7 +27,7 @@ const { Image } = Bun as typeof Bun & {
 		bytes: Uint8Array,
 	) => {
 		metadata(): Promise<Size>;
-		jpeg(options?: { quality?: number }): { bytes(): Promise<Uint8Array> };
+		jpeg(): { bytes(): Promise<Uint8Array> };
 	};
 };
 
@@ -67,16 +63,6 @@ type Source = {
 	element?: Bounds | null;
 };
 
-async function sameSource(current: Source, saved: Source) {
-	if ("boundingBox" in saved.handle) {
-		if (!("boundingBox" in current.handle)) return false;
-		return saved.handle
-			.evaluate((el, other) => el === other, current.handle)
-			.catch(() => false);
-	}
-	return !("boundingBox" in current.handle) && sameDocument(saved.handle);
-}
-
 async function unchanged(page: Page, { before, handle, element }: Source) {
 	if (!isDeepStrictEqual(before, await measure(page).catch(() => null)))
 		return false;
@@ -96,16 +82,12 @@ export class PageImages {
 		id: string;
 		css: Bounds;
 		pixels: Size;
-		scope: string;
-		url: string;
-		baseline?: Uint8Array;
 	};
 
 	private async read(
 		format: ImageFormat,
 		before: Measurement,
 		{ kind, css }: Capture,
-		quality?: number,
 		signal?: AbortSignal,
 	) {
 		signal?.throwIfAborted();
@@ -117,7 +99,6 @@ export class PageImages {
 				"Page.captureScreenshot",
 				{
 					format,
-					...(quality !== undefined && { quality }),
 					captureBeyondViewport: clipped,
 					clip: clipped ? { ...css, scale: 1 } : undefined,
 				},
@@ -139,7 +120,6 @@ export class PageImages {
 			/\.jpe?g$/i.test(path) ? "jpeg" : "png",
 			before,
 			geometry,
-			undefined,
 			signal,
 		);
 		signal?.throwIfAborted();
@@ -173,13 +153,7 @@ export class PageImages {
 
 	async sample(page: Page, options: CaptureScope, signal?: AbortSignal) {
 		return this.source(page, options, async (source, geometry) => {
-			const bytes = await this.read(
-				"png",
-				source.before,
-				geometry,
-				undefined,
-				signal,
-			);
+			const bytes = await this.read("png", source.before, geometry, signal);
 			signal?.throwIfAborted();
 			if (!(await unchanged(page, source)))
 				throw new Error("Screenshot target changed during capture.");
@@ -188,31 +162,16 @@ export class PageImages {
 	}
 
 	async take(page: Page, options: CaptureOptions, signal?: AbortSignal) {
-		const {
-			path,
-			changeThreshold,
-			quality,
-			annotations,
-			format = /\.jpe?g$/i.test(path) ? "jpeg" : "png",
-		} = options;
+		const { path, annotations } = options;
+		const format = /\.jpe?g$/i.test(path) ? "jpeg" : "png";
 		return this.source(page, options, async (source, geometry) => {
 			const { before } = source;
 			const { css } = geometry;
 			const url = page.url();
-			const scope = JSON.stringify([
-				geometry,
-				before.dpr,
-				format,
-				quality,
-				!!annotations,
-			]);
-			const lossless =
-				changeThreshold !== undefined || annotations !== undefined;
 			const bytes = await this.read(
-				lossless ? "png" : format,
+				annotations ? "png" : format,
 				before,
 				geometry,
-				lossless ? undefined : quality,
 				signal,
 			);
 			const { width, height } = await new Image(bytes).metadata();
@@ -228,32 +187,7 @@ export class PageImages {
 				dpr: before.dpr,
 				format,
 			};
-			let pixelChangeRatio = 1;
 			const old = this.latest;
-			if (
-				changeThreshold !== undefined &&
-				stable &&
-				old?.baseline &&
-				old.scope === scope &&
-				old.url === url &&
-				(await sameSource(source, old))
-			) {
-				const diff = comparePixels(decodePng(bytes), decodePng(old.baseline), {
-					colorTolerance: 0,
-					requireSameSize: true,
-				});
-				pixelChangeRatio = diff.diffPixels / diff.totalPixels;
-				if (pixelChangeRatio <= changeThreshold) {
-					signal?.throwIfAborted();
-					return {
-						...receipt,
-						changed: false as const,
-						pixelChangeRatio,
-						threshold: changeThreshold,
-						usable: false,
-					};
-				}
-			}
 			const marked =
 				annotations &&
 				annotateImage(
@@ -268,11 +202,11 @@ export class PageImages {
 						},
 					})),
 				);
-			const png = marked?.bytes ?? bytes;
+			const image = marked?.bytes ?? bytes;
 			const output =
-				lossless && format === "jpeg"
-					? await new Image(png).jpeg({ quality }).bytes()
-					: png;
+				annotations && format === "jpeg"
+					? await new Image(image).jpeg().bytes()
+					: image;
 			signal?.throwIfAborted();
 			await writeArtifact(path, output, signal, options.verify);
 			signal?.throwIfAborted();
@@ -283,9 +217,6 @@ export class PageImages {
 						...source,
 						css,
 						pixels,
-						scope,
-						url,
-						baseline: changeThreshold === undefined ? undefined : bytes,
 					}
 				: undefined;
 			await old?.handle.dispose().catch(() => {});
@@ -294,13 +225,6 @@ export class PageImages {
 				screenshotId,
 				usable: stable,
 				annotations: marked?.annotations,
-				...(changeThreshold === undefined
-					? {}
-					: {
-							changed: true as const,
-							pixelChangeRatio,
-							threshold: changeThreshold,
-						}),
 			};
 		});
 	}

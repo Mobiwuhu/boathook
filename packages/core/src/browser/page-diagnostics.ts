@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { CDPSession, Page, Request, Response } from "playwright";
 import type { PageActivity } from "./activity.ts";
-import { HarCapture } from "./har.ts";
 import {
 	type ContentMode,
 	type Header,
@@ -68,7 +67,6 @@ export class PageDiagnostics {
 		timestamp: number;
 	}>(100);
 	private detach?: () => void;
-	private capture?: HarCapture;
 
 	activity?: PageActivity;
 
@@ -95,7 +93,6 @@ export class PageDiagnostics {
 					this.bodies.delete(first.value);
 				}
 			}
-			this.capture?.start(request, { ...record });
 		};
 		const onResponse = (response: Response) => {
 			const request = response.request();
@@ -108,7 +105,6 @@ export class PageDiagnostics {
 				if (responseContent(headers, "all"))
 					this.bodies.set(record.id, response);
 			}
-			this.capture?.response(request, response, headers);
 		};
 		const finish = (request: Request, failed: boolean) => {
 			this.activity?.finish(request, failed);
@@ -124,7 +120,6 @@ export class PageDiagnostics {
 					failure,
 					durationMs: Date.now() - record.timestamp,
 				});
-			this.capture?.finish(request, failure);
 		};
 		const onFinished = (request: Request) => finish(request, false);
 		const onFailed = (request: Request) => finish(request, true);
@@ -221,7 +216,6 @@ export class PageDiagnostics {
 	clear() {
 		this.clearRequests();
 		this.errors.clear();
-		this.cancelHar();
 	}
 
 	close() {
@@ -229,26 +223,5 @@ export class PageDiagnostics {
 		this.detach = undefined;
 		this.activity?.dispose();
 		this.clear();
-	}
-
-	startHar(content: ContentMode) {
-		if (this.capture) return false;
-		this.capture = new HarCapture(content);
-		return true;
-	}
-
-	async stopHar(path: string, signal?: AbortSignal) {
-		const capture = this.capture;
-		if (!capture) return undefined;
-		const result = await capture.export(path, signal);
-		if (this.capture === capture) this.capture = undefined;
-		return result;
-	}
-
-	cancelHar() {
-		const active = this.capture;
-		this.capture = undefined;
-		active?.cancel();
-		return !!active;
 	}
 }

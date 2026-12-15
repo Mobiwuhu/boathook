@@ -51,17 +51,13 @@ test("every published browser path has a unique callable leaf", () => {
 test("terminal spelling and named input agree without smuggling options into positionals", () => {
 	for (const [words, command, input] of [
 		[["tab", "rename", "home"], "tab rename", { name: "home" }],
+		[["gesture", "tap", "@e3"], "gesture tap", { target: "@e3" }],
+		[
+			["console", "--exceptions", "--clear"],
+			"console",
+			{ exceptions: true, clear: true },
+		],
 		[["snapshot", "-i"], "snapshot", { interactive: true }],
-		[
-			["snapshot", "--delta", "--full"],
-			"snapshot",
-			{ delta: true, full: true },
-		],
-		[
-			["diff", "snapshot", "-b", "before.json"],
-			"diff snapshot",
-			{ baseline: "before.json" },
-		],
 		[
 			[
 				"diff",
@@ -116,6 +112,22 @@ test("terminal spelling and named input agree without smuggling options into pos
 	expect(() => commandCall(["tab", "missing"])).toThrow();
 });
 
+test("one public path per operation in both the CLI and Flow", () => {
+	for (const [name, ...args] of [
+		["tap", "@e1"],
+		["errors", "--clear"],
+	]) {
+		expect(() => commandCall([name, ...args])).toThrow();
+		expect(() => commandOperands({ command: name })).toThrow();
+	}
+	for (const args of [
+		["gesture", "tap", "a", "b"],
+		["console", "--exceptions", "--exceptions"],
+		["console", "extra"],
+	])
+		expect(() => commandOperands(commandCall(args))).toThrow();
+});
+
 test("action operands keep option order separate from literal values and refs", () => {
 	for (const [words, expected] of [
 		[
@@ -163,6 +175,21 @@ test("invalid action inputs fail before a browser command runs", () => {
 		["goto", "--", "home"],
 	])
 		expect(() => commandOperands(commandCall(words))).toThrow();
+	for (const [command, input] of [
+		["click", { ref: "@e1", newTab: true }],
+		["mouse move", { x: 1, y: 2, inputMode: "smooth" }],
+		["gesture drag", { source: "#a", to: "#b", human: true }],
+		["eval", { base64: "MQ==" }],
+		["find testid", { testid: "save", exact: true }],
+		["snapshot", { delta: true }],
+		["snapshot", { full: true }],
+		["diff snapshot", {}],
+		["screenshot take", { ifChanged: true }],
+		["screenshot take", { threshold: 0.1 }],
+		["screenshot take", { screenshotFormat: "jpeg" }],
+		["screenshot take", { screenshotQuality: 85 }],
+	] as const)
+		expect(() => commandOperands({ command, input })).toThrow();
 	for (const input of [
 		{ ref: "@e2", selector: "#x", value: "v" },
 		{ ref: "@e1", value: ["a", "b"] },
@@ -206,8 +233,6 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		"--origin",
 	]);
 	for (const argv of [
-		["network", "har"],
-		["network", "har", "stop", "file", "extra"],
 		["network", "requests", "--method", "GET", "--method", "POST"],
 		["storage", "session", "clear", "--origin", origin, "--origin", origin],
 		["cookies", "set", "name", "value", "--http-only", "--http-only"],

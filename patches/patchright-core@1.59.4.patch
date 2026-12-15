@@ -34,19 +34,18 @@ diff --git a/lib/server/videoRecorder.js b/lib/server/videoRecorder.js
 diff --git a/lib/protocol/validator.js b/lib/protocol/validator.js
 --- a/lib/protocol/validator.js
 +++ b/lib/protocol/validator.js
-@@ -1459,7 +1459,10 @@
+@@ -1459,7 +1459,9 @@
  import_validatorPrimitives.scheme.PageMouseMoveParams = (0, import_validatorPrimitives.tObject)({
    x: import_validatorPrimitives.tFloat,
    y: import_validatorPrimitives.tFloat,
 -  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
 +  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
 +  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
-+  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
 +  timeout: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
  });
  import_validatorPrimitives.scheme.PageMouseMoveResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
  import_validatorPrimitives.scheme.PageMouseDownParams = (0, import_validatorPrimitives.tObject)({
-@@ -1709,11 +1712,13 @@
+@@ -1709,11 +1711,12 @@
    modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
    position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
    delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
@@ -57,23 +56,21 @@ diff --git a/lib/protocol/validator.js b/lib/protocol/validator.js
    trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
 -  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
 +  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
-+  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
-+  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
  });
  import_validatorPrimitives.scheme.FrameClickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
  import_validatorPrimitives.scheme.FrameContentParams = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
-@@ -1729,7 +1734,9 @@
+@@ -1729,7 +1732,8 @@
    sourcePosition: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
    targetPosition: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
    strict: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
 -  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
 +  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
-+  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
-+  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
  });
  import_validatorPrimitives.scheme.FrameDragAndDropResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
  import_validatorPrimitives.scheme.FrameDblclickParams = (0, import_validatorPrimitives.tObject)({
-@@ -1739,10 +1746,12 @@
+@@ -1739,10 +1743,11 @@
    modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
    position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
    delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
@@ -83,12 +80,11 @@ diff --git a/lib/protocol/validator.js b/lib/protocol/validator.js
    trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
 -  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
 +  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
-+  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
-+  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
  });
  import_validatorPrimitives.scheme.FrameDblclickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
  import_validatorPrimitives.scheme.FrameDispatchEventParams = (0, import_validatorPrimitives.tObject)({
-@@ -2168,11 +2177,13 @@
+@@ -2168,11 +2173,12 @@
    modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
    position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
    delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
@@ -99,12 +95,11 @@ diff --git a/lib/protocol/validator.js b/lib/protocol/validator.js
    trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
 -  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
 +  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
-+  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
-+  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
  });
  import_validatorPrimitives.scheme.ElementHandleClickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
  import_validatorPrimitives.scheme.ElementHandleContentFrameParams = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
-@@ -2184,10 +2195,12 @@
+@@ -2184,10 +2190,11 @@
    modifiers: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tArray)((0, import_validatorPrimitives.tEnum)(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))),
    position: (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tType)("Point")),
    delay: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
@@ -114,20 +109,19 @@ diff --git a/lib/protocol/validator.js b/lib/protocol/validator.js
    trial: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean),
 -  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt)
 +  steps: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tInt),
-+  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat),
-+  eased: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tBoolean)
++  motionDuration: (0, import_validatorPrimitives.tOptional)(import_validatorPrimitives.tFloat)
  });
  import_validatorPrimitives.scheme.ElementHandleDblclickResult = (0, import_validatorPrimitives.tOptional)((0, import_validatorPrimitives.tObject)({}));
  import_validatorPrimitives.scheme.ElementHandleDispatchEventParams = (0, import_validatorPrimitives.tObject)({
 diff --git a/lib/server/input.js b/lib/server/input.js
 --- a/lib/server/input.js
 +++ b/lib/server/input.js
-@@ -183,16 +183,24 @@
+@@ -183,16 +183,23 @@
      await this.move(progress, x, y, options);
    }
    async move(progress, x, y, options = {}) {
 -    const { steps = 1 } = options;
-+    const { steps = 1, motionDuration = 0, eased } = options;
++    const { steps = 1, motionDuration = 0 } = options;
      const fromX = this._x;
      const fromY = this._y;
 -    this._x = x;
@@ -138,11 +132,10 @@ diff --git a/lib/server/input.js b/lib/server/input.js
 -      const middleY = fromY + (y - fromY) * (i / steps);
 -      await this._raw.move(progress, middleX, middleY, this._lastButton, this._buttons, this._keyboard._modifiers(), !!options.forClick);
 -    }
-+      const progressFraction = i / steps;
-+      const delay = motionDuration * progressFraction - (performance.now() - start);
++      const fraction = i / steps;
++      const delay = motionDuration * fraction - (performance.now() - start);
 +      if (delay > 0)
 +        await progress.wait(delay);
-+      const fraction = eased ? progressFraction * progressFraction * (3 - 2 * progressFraction) : progressFraction;
 +      this._x = fromX + (x - fromX) * fraction;
 +      this._y = fromY + (y - fromY) * fraction;
 +      await this._raw.move(progress, this._x, this._y, this._lastButton, this._buttons, this._keyboard._modifiers(), !!options.forClick);
@@ -154,20 +147,20 @@ diff --git a/lib/server/input.js b/lib/server/input.js
    }
    async apiDown(progress, options = {}) {
      progress.metadata.point = this.currentPoint();
-@@ -222,9 +230,10 @@
+@@ -222,9 +229,10 @@
      await this.click(progress, x, y, options);
    }
    async click(progress, x, y, options = {}) {
 -    const { delay = null, clickCount = 1, steps } = options;
-+    const { delay = null, clickCount = 1, steps, motionDuration, eased } = options;
-+    const movement = { forClick: true, steps, motionDuration, eased };
++    const { delay = null, clickCount = 1, steps, motionDuration } = options;
++    const movement = { forClick: true, steps, motionDuration };
      if (delay) {
 -      await this.move(progress, x, y, { forClick: true, steps });
 +      await this.move(progress, x, y, movement);
        for (let cc = 1; cc <= clickCount; ++cc) {
          await this.down(progress, { ...options, clickCount: cc });
          await progress.wait(delay);
-@@ -234,8 +243,8 @@
+@@ -234,8 +242,8 @@
        }
      } else {
        const promises = [];
@@ -269,7 +262,7 @@ diff --git a/lib/server/frames.js b/lib/server/frames.js
 +      }));
 +      dom.assertDone(await this._retryWithProgressIfNotConnected(progress, target, { ...options, performActionPreChecks: false }, async (handle) => {
 +        return handle._retryPointerAction(progress, "move and up", false, async (point) => {
-+          await this._page.mouse.move(progress, point.x, point.y, { steps: options.steps, motionDuration: options.motionDuration, eased: options.eased });
++          await this._page.mouse.move(progress, point.x, point.y, { steps: options.steps, motionDuration: options.motionDuration });
 +          await this._page.mouse.up(progress);
 +          pressed = false;
 +        }, {

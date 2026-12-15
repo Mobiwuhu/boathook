@@ -1,5 +1,4 @@
 import {
-	colorSchemeSchema,
 	DEFAULT_SESSION_IDLE_SECONDS,
 	handleDevices,
 	listSessions,
@@ -11,7 +10,6 @@ import {
 	sessionStatus,
 	startSession,
 	stopSession,
-	userAgentSchema,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
@@ -33,9 +31,6 @@ async function launchOptions(options: {
 	url?: string;
 	headed?: boolean;
 	headless?: boolean;
-	userAgent?: string;
-	colorScheme?: z.infer<typeof colorSchemeSchema>;
-	hideScrollbars?: "true" | "false";
 	idleTimeout?: number;
 	template?: string;
 	configJson?: string;
@@ -50,12 +45,6 @@ async function launchOptions(options: {
 	return {
 		url: options.url,
 		headed: options.headless ? false : options.headed,
-		userAgent: options.userAgent,
-		colorScheme: options.colorScheme,
-		hideScrollbars:
-			options.hideScrollbars === undefined
-				? undefined
-				: options.hideScrollbars === "true",
 		idleTimeout: options.idleTimeout,
 		template: options.template,
 		pluginIds: options.plugin,
@@ -79,16 +68,6 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			.describe("按 ID 启用已安装的插件，可重复指定"),
 		headed: z.boolean().optional().describe("打开 Chrome 窗口"),
 		headless: z.boolean().optional().describe("使用无界面 Chrome"),
-		userAgent: userAgentSchema
-			.optional()
-			.describe("设置 User-Agent，default 恢复默认值"),
-		colorScheme: colorSchemeSchema
-			.optional()
-			.describe("设置页面首读的配色偏好"),
-		hideScrollbars: z
-			.enum(["true", "false"])
-			.optional()
-			.describe("设置 Chrome 原生滚动条是否隐藏"),
 		idleTimeout: z
 			.number()
 			.int()

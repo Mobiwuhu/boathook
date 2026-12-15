@@ -77,16 +77,16 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			await fail("get", "value", "body"),
 			/input, textarea or select/,
 		);
-		assert.deepEqual(await data("get", "attr", "#live", "value"), {
+		assert.deepEqual(await data("attr", "#live", "value"), {
 			value: "old",
 		});
-		assert.deepEqual(await data("get", "attr", "#block", "data-empty"), {
+		assert.deepEqual(await data("attr", "#block", "data-empty"), {
 			value: "",
 		});
-		assert.deepEqual(await data("get", "attr", "#block", "missing"), {
+		assert.deepEqual(await data("attr", "#block", "missing"), {
 			value: null,
 		});
-		assert.deepEqual(await data("get", "attr", "#pwd", "value"), {
+		assert.deepEqual(await data("attr", "#pwd", "value"), {
 			value: null,
 			redacted: true,
 		});
@@ -94,7 +94,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			await data("extract", "select", "#pwd,#live,#payment", "--attr", "VALUE"),
 			["old", "[redacted]", "[redacted]"],
 		);
-		assert.deepEqual(await data("get", "attr", "#verification", "value"), {
+		assert.deepEqual(await data("attr", "#verification", "value"), {
 			value: null,
 			redacted: true,
 		});
@@ -113,10 +113,10 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		const attributes = await cli("attr", secret.ref);
 		assert.match(attributes, /value=\[redacted\]/);
 		assert.doesNotMatch(attributes, /fixture-secret/);
-		assert.deepEqual(await data("get", "text", "#block"), { text: "Visible" });
-		assert.deepEqual(await data("get", "text", "#empty"), { text: "" });
-		assert.match(await fail("get", "text", "#absent"), /ELEMENT_NOT_FOUND/);
-		assert.deepEqual(await data("get", "html", "#block"), {
+		assert.deepEqual(await data("text", "#block"), { text: "Visible" });
+		assert.deepEqual(await data("text", "#empty"), { text: "" });
+		assert.match(await fail("text", "#absent"), /ELEMENT_NOT_FOUND/);
+		assert.deepEqual(await data("html", "#block", "--inner"), {
 			html: '<b>Visible</b><span hidden="">Hidden</span>',
 		});
 		assert.match(await cli("html", "#block"), /^<section/);
@@ -136,8 +136,8 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			await data("extract", "select", ".item", "--attr", "data-label"),
 			["a", "b"],
 		);
-		assert.match(await fail("get", "text", ".item"), /AMBIGUOUS_TARGET/);
-		assert.deepEqual(await data("get", "text", '[data-label="b"]'), {
+		assert.match(await fail("text", ".item"), /AMBIGUOUS_TARGET/);
+		assert.deepEqual(await data("text", '[data-label="b"]'), {
 			text: "Two",
 		});
 		for (const [cmd, selector, result] of [
@@ -157,33 +157,61 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			await fail("is", cmd, "[");
 			assert.match(await fail("is", cmd, ".item"), /AMBIGUOUS_TARGET/);
 		}
-		for (const [key, ...args] of [
-			["get", "text"],
-			["get", "html"],
+		assert.match(await cli("text"), /Visible/);
+		assert.match(await cli("html"), /^<html>/);
+		assert.match((await data("html", "--inner")).html, /^<head>/);
+		assert.match(await cli("attr", "#block"), /data-empty=/);
+		assert.match(await fail("attr", ".item"), /AMBIGUOUS_TARGET/);
+		assert.match(await fail("html", ".item", "--inner"), /AMBIGUOUS_TARGET/);
+		for (const args of [
 			["get", "value"],
 			["get", "box"],
 			["get", "styles"],
-			["get", "attr", "#block"],
 			["is", "visible"],
 			["is", "checked"],
 			["is", "enabled"],
-			["highlight"],
-		]) {
-			if (!key) throw new Error("missing command");
-			await fail(key, ...args);
-			await fail(key, ...args, "#live", "extra", "surplus");
-		}
+			["attr"],
+			["attr", "#block", "id", "surplus"],
+			["text", "#block", "surplus"],
+			["html", "#block", "surplus"],
+			["html", "#block", "--inner", "--inner"],
+		])
+			assert.match(await fail(...args), /INVALID_ARGUMENTS/);
 		const flow = join(scratch, "dom.json");
 		const reads = [
-			["get text", "#block"],
-			["get html", "#block"],
-			["get attr", "#block", { name: "missing" }],
-			["get styles", "#inherited", { property: "color" }],
-			["get box", "#mark"],
-			["is enabled", "#disabled"],
-			["is visible", "#mark"],
-			["is checked", "#check"],
-		] as const;
+			{ command: "text", input: { target: "#block" }, argv: ["#block"] },
+			{ command: "text", input: {}, argv: [] },
+			{ command: "html", input: {}, argv: [] },
+			{ command: "html", input: { target: "#block" }, argv: ["#block"] },
+			{
+				command: "html",
+				input: { target: "#block", inner: true },
+				argv: ["#block", "--inner"],
+			},
+			{ command: "attr", input: { target: "#block" }, argv: ["#block"] },
+			{
+				command: "attr",
+				input: { target: "#block", attribute: "missing" },
+				argv: ["#block", "missing"],
+			},
+			{
+				command: "get styles",
+				input: { selector: "#inherited", property: "color" },
+				argv: ["#inherited", "color"],
+			},
+			{ command: "get box", input: { selector: "#mark" }, argv: ["#mark"] },
+			{
+				command: "is enabled",
+				input: { selector: "#disabled" },
+				argv: ["#disabled"],
+			},
+			{ command: "is visible", input: { selector: "#mark" }, argv: ["#mark"] },
+			{
+				command: "is checked",
+				input: { selector: "#check" },
+				argv: ["#check"],
+			},
+		];
 		await cli(
 			"eval",
 			`document.body.insertAdjacentHTML('beforeend','<input type="checkbox" id="check" checked>')`,
@@ -191,43 +219,19 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		await Bun.write(
 			flow,
 			JSON.stringify({
-				steps: reads.map(([command, selector, extra]) => ({
-					command,
-					input: { selector, ...extra },
-				})),
+				steps: reads.map(({ command, input }) => ({ command, input })),
 			}),
 		);
 		const steps = (await data("flow", "run", flow)).steps;
-		for (const [i, [cmd, sel, extra]] of reads.entries())
+		for (const [i, { command, argv }] of reads.entries()) {
+			const response = steps[i].response;
 			assert.deepEqual(
-				steps[i].response.data,
-				await data(...cmd.split(" "), sel, ...Object.values(extra ?? {})),
+				response.format === "json" ? response.data : { text: response.data },
+				await data(...command.split(" "), ...argv),
 			);
+		}
 		console.log(
-			"PASS: get text/html/attr/styles/box, open shadow extraction, counts and is booleans with equivalent Flow reads",
-		);
-		const outline = `[...document.querySelectorAll('#mark,#other')].map(el=>[getComputedStyle(el).outline,el.getAnimations().length])`;
-		const before = await data("eval", outline);
-		const refMark = snapshotRefs((await data("snapshot", "-i")).nodes).find(
-			(n: { name: string }) => n.name === "Mark",
-		).ref;
-		await cli("highlight", refMark);
-		const marked = await data("eval", outline);
-		assert.equal(marked[0][1], 1);
-		assert.deepEqual(marked[1], before[1]);
-		await cli("click", "#mark");
-		assert.equal(
-			await cli("eval", "document.querySelector('#mark').dataset.hit"),
-			"yes",
-		);
-		await cli(
-			"eval",
-			"Promise.all(document.querySelector('#mark').getAnimations().map(a=>a.finished)).then(()=>true)",
-		);
-		assert.deepEqual(await data("eval", outline), before);
-		assert.match(await fail("highlight", ".item"), /AMBIGUOUS_TARGET/);
-		console.log(
-			"PASS: selected highlight allows clicks, leaves siblings and DOM unmodified and releases after playback",
+			"PASS: text, html, attr, get styles and box, shadow extraction and element state with equivalent Flow reads",
 		);
 		await cli("frame", "switch", "--selector", "#frame");
 		await cli("frame", "switch", "--selector", "#nested");
@@ -248,9 +252,8 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			(n: { name: string }) => n.name === "Field",
 		).ref;
 		assert.equal(await cli("get", "value", ref), "child");
-		assert.equal(await cli("get", "attr", ref, "value"), "child");
+		assert.equal(await cli("attr", ref, "value"), "child");
 		assert.match(await cli("attr", ref), /aria-label=Field/);
-		await fail("attr", ref, "value");
 		const path = join(scratch, "read.json");
 		await Bun.write(
 			path,
@@ -266,6 +269,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			`document.querySelector('#live').replaceWith(document.createElement('input'))`,
 		);
 		assert.match(await fail("get", "value", ref), /STALE_REF|stale/i);
+		assert.match(await fail("attr", ref), /STALE_REF|stale/i);
 		await cli("frame", "main");
 		assert.equal(await cli("get", "value", "#live"), "new");
 		console.log(

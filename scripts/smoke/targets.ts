@@ -166,7 +166,13 @@ export async function checkTargets({
 		assert.match(await cli("frame", "list"), /\[selected\] child/);
 		assert.match(await cli("text"), /Child information/);
 		assert.doesNotMatch(await cli("snapshot"), /Parent information/);
-		assert.match(await cli("html", "#only-child"), /Child information/);
+		assert.match(await cli("html", "#only-child"), /^<main /);
+		assert.equal(
+			await cli("html", "#only-child", "--inner"),
+			"Child information",
+		);
+		assert.equal(await cli("text", "#only-child"), "Child information");
+		assert.equal(await cli("attr", "#only-child", "id"), "only-child");
 		const crop = (...args: string[]) => [
 			"screenshot",
 			"take",
@@ -181,6 +187,10 @@ export async function checkTargets({
 		const childRef = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Save",
 		).ref;
+		assert.equal(await cli("text", childRef), "Save");
+		assert.match(await cli("html", childRef), /^<button /);
+		assert.equal(await cli("html", childRef, "--inner"), "Save");
+		assert.equal(await cli("attr", childRef, "class"), "act");
 		for (const selector of [".act", childRef]) {
 			const shot = await data(...crop("--selector", selector));
 			assert.equal(shot.kind, "element");

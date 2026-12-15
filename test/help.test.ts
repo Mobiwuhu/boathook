@@ -49,8 +49,6 @@ test("snapshot advertises the same inputs through long and short flags", () => {
 		"--compact",
 		"-u",
 		"--urls",
-		"--delta",
-		"--full",
 	]);
 	expect(snapshot?.schema.options.properties).toMatchObject({
 		"-i": { type: "boolean" },
@@ -104,4 +102,32 @@ test("every published action has exact help, input schema and flags", async () =
 	expect(
 		helpFor(commands, "help", ["trace", "stop"]).matches[0]?.flags,
 	).toEqual(["--out"]);
+});
+
+test("DOM reader and find help advertise the streamlined commands", async () => {
+	const commands = await describeCommands();
+	const lookup = new Map(commands.map((item) => [item.name, item]));
+	const topLevel = [
+		["text", ["target"], [], "text [selector|@ref]"],
+		["html", ["target"], ["--inner"], "html [selector|@ref] [--inner]"],
+		["attr", ["target", "attribute"], [], "attr <selector|@ref> [attribute]"],
+	] as const;
+	for (const [name, args, flags, usage] of topLevel) {
+		const command = lookup.get(name);
+		expect(command?.usage).toContain(usage);
+		expect(Object.keys(command?.schema.args.properties ?? {})).toEqual(args);
+		expect(command?.flags).toEqual(flags);
+	}
+	expect(lookup.has("highlight")).toBe(false);
+	expect(lookup.get("get")?.subcommands).toEqual(["value", "box", "styles"]);
+	expect(lookup.get("find")?.subcommands).toEqual([
+		"role",
+		"text",
+		"label",
+		"testid",
+		"nth",
+	]);
+	expect(
+		helpFor(commands, "help", ["find", "testid"]).matches[0]?.flags,
+	).toEqual([]);
 });

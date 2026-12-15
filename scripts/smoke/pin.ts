@@ -103,11 +103,8 @@ export async function checkPinAndDialogs({
 		assert.equal(await cli("get", "value", "#field"), "resumed");
 		assert.equal(await cli(...scoped(other, "get", "value", "#field")), "");
 		await cli(...scoped(other, "click", "#mark"));
-		assert.equal(
-			await cli(...scoped(other, "get", "text", "#mark")),
-			"clicked",
-		);
-		assert.equal(await cli("get", "text", "#mark"), "Mark");
+		assert.equal(await cli(...scoped(other, "text", "#mark")), "clicked");
+		assert.equal(await cli("text", "#mark"), "Mark");
 		assert.equal(await cli("title"), "original");
 		assert.deepEqual(await chromeActive(), foregroundA);
 

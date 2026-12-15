@@ -9,20 +9,12 @@ import type { Response } from "../ipc/protocol.ts";
 
 export const EVAL_SOURCE_LIMIT = 128 * 1024;
 
-export function evalArguments(
-	args: string[],
-	options: { stdin: boolean; base64?: string },
-) {
-	if (options.stdin)
+export function evalArguments(args: string[], stdin: boolean) {
+	if (stdin)
 		throw invalidSource(
 			"--stdin is only available in the CLI. Supply an expression in Flow or socket calls.",
 		);
-	if (options.base64 !== undefined && args.length)
-		throw invalidSource("Choose a positional expression or --base64.");
-	const source =
-		options.base64 === undefined
-			? args.join(" ")
-			: decodeBase64(options.base64);
+	const source = args.join(" ");
 	if (!source.trim())
 		throw invalidSource(
 			"Missing expression. Run 'boathook help eval' for usage.",
@@ -34,20 +26,6 @@ export function evalArguments(
 
 function invalidSource(message: string) {
 	return new CommandError("INVALID_ARGUMENTS", message, 2);
-}
-
-function decodeBase64(value: string) {
-	if (value.length > Math.ceil(EVAL_SOURCE_LIMIT / 3) * 4)
-		throw invalidSource("The eval source exceeds 128 KiB.");
-	const decoded = Buffer.from(value, "base64");
-	const canonical = decoded.toString("base64");
-	if (value !== canonical && value !== canonical.replaceAll("=", ""))
-		throw invalidSource("Expected a valid Base64 expression.");
-	try {
-		return new TextDecoder("utf-8", { fatal: true }).decode(decoded);
-	} catch {
-		throw invalidSource("The Base64 expression must decode as UTF-8.");
-	}
 }
 
 export function evaluationResult(value: unknown): Response {

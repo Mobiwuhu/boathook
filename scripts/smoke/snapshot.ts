@@ -251,6 +251,8 @@ export async function checkSnapshot({
 			["--depth", "2", "-d", "3"],
 			["extra"],
 			["-f"],
+			["--delta"],
+			["--full"],
 		])
 			await fail("snapshot", ...args);
 		const schema = JSON.parse(await run("--json", "help", "snapshot")).data
@@ -266,8 +268,6 @@ export async function checkSnapshot({
 			"--compact",
 			"-u",
 			"--urls",
-			"--delta",
-			"--full",
 		]);
 		console.log(
 			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal and Flow",

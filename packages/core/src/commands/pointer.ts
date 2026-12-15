@@ -36,14 +36,6 @@ const modifiers = new Map<string, "Alt" | "Control" | "Meta" | "Shift">([
 ] as const);
 
 export const motionOptions = z.object({
-	human: z
-		.boolean()
-		.optional()
-		.describe("Use a reproducible eased movement path"),
-	inputMode: z
-		.enum(["instant", "smooth", "human"])
-		.optional()
-		.describe("Motion for this action"),
 	steps: stepCount.optional().describe("Number of pointer moves (1-240)"),
 	duration: durationMs
 		.optional()
@@ -72,25 +64,15 @@ type MotionInput = z.infer<typeof motionOptions>;
 export type ClickInput = z.infer<typeof clickOptions>;
 
 export function motion(input: MotionInput) {
-	if (input.human && input.inputMode)
-		throw new Error("Choose either --human or --input-mode.");
-	const mode = input.human ? "human" : input.inputMode;
-	const duration =
+	const motionDuration =
 		input.duration === undefined ? undefined : Number(input.duration);
 	const steps =
-		input.steps === undefined
-			? mode === "human" || mode === "smooth"
-				? 12
-				: duration
-					? Math.max(1, Math.min(240, Math.ceil(duration / 16)))
-					: undefined
-			: Number(input.steps);
-	return {
-		steps,
-		motionDuration:
-			duration ?? (mode === "human" || mode === "smooth" ? 160 : undefined),
-		eased: mode === "human" ? true : undefined,
-	};
+		input.steps !== undefined
+			? Number(input.steps)
+			: motionDuration
+				? Math.min(240, Math.ceil(motionDuration / 16))
+				: undefined;
+	return { steps, motionDuration };
 }
 
 export function clickInput(input: ClickInput) {

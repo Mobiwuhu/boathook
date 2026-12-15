@@ -67,11 +67,14 @@ export async function checkObservations({
 			await cli("network", "requests", "--status", "404"),
 			/404.*missing/,
 		);
-		const retainedErrors = await data("errors");
+		const retainedErrors = await data("console", "--exceptions");
 		assert.match(JSON.stringify(retainedErrors), /broken fixture/);
-		assert.deepEqual(await data("errors"), retainedErrors);
-		assert.deepEqual(await data("errors", "--clear"), retainedErrors);
-		assert.deepEqual(await data("errors"), []);
+		assert.deepEqual(await data("console", "--exceptions"), retainedErrors);
+		assert.deepEqual(
+			await data("console", "--exceptions", "--clear"),
+			retainedErrors,
+		);
+		assert.deepEqual(await data("console", "--exceptions"), []);
 		const slow = await observed("click", "#slow");
 		assert.equal(slow.network.settled, false);
 		assert.deepEqual(slow.network.pending, [{ method: "GET", url: "/slow" }]);

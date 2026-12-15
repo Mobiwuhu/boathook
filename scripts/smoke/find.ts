@@ -2,18 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
-const locators = [
-	"role",
-	"text",
-	"label",
-	"placeholder",
-	"alt",
-	"title",
-	"testid",
-	"first",
-	"last",
-	"nth",
-];
+const locators = ["role", "text", "label", "testid", "nth"];
 
 export async function checkFind({ run, command, sessions, scratch }: Harness) {
 	const name = "find";
@@ -78,6 +67,10 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			]);
 		}
 		assert.deepEqual(entries.role.flags.sort(), ["--exact", "--name"]);
+		assert.deepEqual(entries.text.flags, ["--exact"]);
+		assert.deepEqual(entries.label.flags, ["--exact"]);
+		assert.deepEqual(entries.testid.flags, []);
+		assert.deepEqual(entries.nth.flags, []);
 		assert.deepEqual(Object.keys(entries.nth.schema.args.properties), [
 			"index",
 			"selector",
@@ -100,6 +93,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			["text", "click", "tap"],
 			["label", "User Email", "fill"],
 			["label", "User Email", "fill", "unsafe", "--exact", "--exact"],
+			["testid", "two", "click", "--exact"],
 			["nth", "0.5", ".repeated"],
 			["nth", "9007199254740992", ".repeated"],
 		])
@@ -124,7 +118,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			{ text: "Other caption" },
 		);
 		assert.deepEqual(
-			await data("get", "text", "#save"),
+			await data("text", "#save"),
 			await data("find", "role", "button", "text", "--name", "Save", "--exact"),
 		);
 		console.log(
@@ -149,7 +143,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		const childRef = snapshotRefs(childSnapshot.nodes).find(
 			(node: { name: string }) => node.name === "Child only",
 		).ref;
-		assert.equal(await find("first", childRef, "text"), "Child only");
+		assert.equal(await find("nth", "0", childRef, "text"), "Child only");
 		assert.match(await failFind("testid", "two", "text"), /Timeout/);
 		await cli("frame", "main");
 		assert.equal(await hit(), "literal");
@@ -186,44 +180,11 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			"PASS 037: associated label, empty input, fill receipt and idempotent check",
 		);
 
-		await find("placeholder", "Search here", "fill", "query");
-		await find("placeholder", "Search here", "fill", "again", "--exact");
-		assert.equal(await value("search"), "again");
-		assert.match(await failFind("placeholder", "Search", "text"), /Timeout/);
-		console.log(
-			"PASS 038: placeholder attribute survives edits and matches the whole value",
-		);
-
-		await find("alt", "Company Logo", "click");
-		assert.equal(await hit(), "logo");
-		await evaluate(
-			"document.getElementById('logo-variant').alt='Company Logo'",
-		);
-		assert.match(
-			await failFind("alt", "Company Logo", "click", "--exact"),
-			/strict mode violation/,
-		);
-		assert.equal(await hit(), "logo");
-		console.log(
-			"PASS 039: alt attribute matches a unique image and duplicate images are rejected",
-		);
-
-		await find("title", "Custom Tooltip", "hover", "--exact");
-		assert.equal(await evaluate("document.body.dataset.hover"), "tooltip");
-		assert.equal(await find("title", "Custom Tooltip", "text"), "Caption");
-		assert.match(
-			await failFind("title", "Finder page title", "text"),
-			/Timeout/,
-		);
-		console.log(
-			"PASS 040: title attribute, pointer event and distinction from document title",
-		);
-
 		await evaluate("document.body.prepend(document.getElementById('two'))");
 		await find("testid", "two", "click");
-		await find("testid", "two", "click", "--exact");
 		assert.equal(await hit(), "two");
 		assert.match(await failFind("testid", "tw", "text"), /Timeout/);
+		assert.match(await failFind("testid", "TWO", "text"), /Timeout/);
 		await evaluate("document.getElementById('one').dataset.testid='two'");
 		assert.match(
 			await failFind("testid", "two", "click"),
@@ -234,7 +195,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			"PASS 041: exact test ID follows reordered element; duplicate IDs are rejected",
 		);
 
-		await find("first", ".repeated", "click");
+		await find("nth", "0", ".repeated", "click");
 		assert.equal(await hit(), "repeated-first");
 		await find("nth", "1", ".repeated", "hover");
 		assert.equal(
@@ -247,9 +208,9 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		);
 		assert.match(await failFind("nth", "2", ".repeated", "click"), /Timeout/);
 		assert.match(await failFind("nth", "-3", ".repeated", "text"), /Timeout/);
-		assert.match(await failFind("last", "[", "text"), /selector|token/i);
-		assert.equal(await find("last", "#two", "text"), "Second item");
-		await find("last", ".repeated", "click");
+		assert.match(await failFind("nth", "-1", "[", "text"), /selector|token/i);
+		assert.equal(await find("nth", "-1", "#two", "text"), "Second item");
+		await find("nth", "-1", ".repeated", "click");
 		assert.equal(await hit(), "repeated-second");
 		await evaluate(
 			"document.getElementById('repeated-second').before(document.getElementById('repeated-first'))",
@@ -259,7 +220,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			(node) => node.name === "Save" && node.role === "button",
 		)?.ref;
 		assert.ok(save);
-		const read = await data("--observe", "find", "first", save, "text");
+		const read = await data("--observe", "find", "nth", "0", save, "text");
 		assert.equal(read.text, "Other caption");
 		assert.equal(
 			read.text,
@@ -287,11 +248,11 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		await evaluate(
 			"document.getElementById('save').replaceWith(document.getElementById('save').cloneNode(true))",
 		);
-		assert.match(await failFind("first", save, "click"), /stale|replaced/i);
+		assert.match(await failFind("nth", "0", save, "click"), /stale|replaced/i);
 		await evaluate(
 			"document.getElementById('repeated-first').before(document.getElementById('repeated-second'))",
 		);
-		await find("last", ".repeated");
+		await find("nth", "-1", ".repeated");
 		assert.equal(await hit(), "repeated-first");
 		console.log(
 			"PASS 043/044: zero-based and negative positions, final matches after reordering, CSS errors and reference identity",

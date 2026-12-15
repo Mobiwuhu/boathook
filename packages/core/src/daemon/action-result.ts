@@ -1,17 +1,13 @@
 import {
 	type CommandSuccess,
-	type ContentSource,
 	commandText,
 	jsonResponse,
-	markContentText,
-	type ReceiptOptions,
 } from "../ipc/result.ts";
 
 import type { Observation } from "./observe.ts";
 
 type Details = {
 	observation?: Observation;
-	observationSource?: ContentSource;
 	tabId: string;
 	actionId?: string;
 	openedTabIds?: string[];
@@ -41,31 +37,21 @@ class CompletedAction {
 }
 
 export function completedAction(
-	value: CommandSuccess & ReceiptOptions,
+	value: CommandSuccess,
 	json: boolean,
 	details: Details,
-): CommandSuccess & ReceiptOptions {
+): CommandSuccess {
 	const { tabId, actionId, openedTabIds, activeTabId } = details;
 	const { attachments } = value;
-	const content = [
-		...(value.content ?? []),
-		...(details.observationSource ? [details.observationSource] : []),
-	];
 	if (json) {
 		const previous = value.data;
 		const data =
 			previous instanceof CompletedAction
 				? { ...previous, action: { ...previous.action, id: actionId } }
 				: new CompletedAction(previous, details);
-		return {
-			...jsonResponse(data),
-			attachments,
-			...(content.length && { content }),
-		};
+		return { ...jsonResponse(data), attachments };
 	}
-	let data = value.content
-		? markContentText(commandText(value), value.content)
-		: commandText(value);
+	let data = commandText(value);
 	if (actionId) data = `Action ${actionId} completed.\n${data}`;
 	if (openedTabIds) {
 		const ids = openedTabIds.join(", ") || "not yet registered";
@@ -75,7 +61,7 @@ export function completedAction(
 	if (observation) {
 		data += `\nAction completed on ${tabId}. Observation on ${observation.tabId}: ${observation.status}.`;
 		if (observation.status === "completed")
-			data += `\n${details.observationSource ? markContentText(JSON.stringify(observation), [details.observationSource]) : JSON.stringify(observation)}`;
+			data += `\n${JSON.stringify(observation)}`;
 		else data += " Run snapshot on that tab. Do not repeat the action.";
 	}
 	return { ok: true, data, attachments };

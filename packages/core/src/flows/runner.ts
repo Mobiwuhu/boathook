@@ -8,7 +8,7 @@ import type {
 	FlowConfig,
 	FlowStep,
 } from "../config/schema.ts";
-import { commandText, markContentText, type Response } from "../ipc/result.ts";
+import { commandText, type Response } from "../ipc/result.ts";
 import { interpolateVars } from "./variables.ts";
 
 export type StepResult = ReporterStep & { response?: Response };
@@ -194,22 +194,12 @@ export function formatFlowReport(
 		const mark = result.passed ? "✓" : "✗";
 		lines.push(`  ${mark} Step ${result.stepNum}: ${result.description}`);
 		if (result.response?.ok) {
-			const response = result.response;
-			const output = response.content
-				? markContentText(commandText(response), response.content)
-				: commandText(response);
+			const output = commandText(result.response);
 			if (output)
 				lines.push(...output.split("\n").map((line) => `    ${line}`));
 		}
 		if (!result.passed && result.error) {
-			const content = result.response?.content;
-			if (content)
-				lines.push(
-					...markContentText(result.error, content)
-						.split("\n")
-						.map((line) => `    ${line}`),
-				);
-			else lines.push(`    → ${result.error}`);
+			lines.push(`    → ${result.error}`);
 		}
 		for (const { name, path } of result.attachments ?? []) {
 			lines.push(`    ${name}: ${path}`);

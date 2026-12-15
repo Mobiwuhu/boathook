@@ -49,33 +49,16 @@ type ActivationOptions = {
 	deadline?: number;
 	input?: ClickInput;
 	double?: boolean;
-	openLinkedTab?: (url: string) => Promise<string>;
 };
-
-function linkUrl(node: Element): string {
-	const href = node.getAttribute("href");
-	const url = href?.trim() ? URL.parse(href, node.baseURI) : null;
-	if (!url || (url.protocol !== "http:" && url.protocol !== "https:"))
-		throw new Error("The target must have an HTTP or HTTPS href.");
-	return url.href;
-}
 
 export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near, deadline, input, double, openLinkedTab }: ActivationOptions = {},
+	{ near, deadline, input, double }: ActivationOptions = {},
 ): Promise<Response> {
 	const activate = async (element: Locator | ElementHandle) => {
 		const timeout = browserTimeout(deadline);
-		if (openLinkedTab) {
-			const href =
-				"ownerFrame" in element
-					? await element.evaluate(linkUrl)
-					: await element.evaluate(linkUrl, undefined, { timeout });
-			const url = await openLinkedTab(href);
-			return { ok: true as const, data: `Opened link ${url}` };
-		}
 		const driverOptions = { timeout, ...(input && clickInput(input)) };
 		if (double)
 			await element.dblclick(

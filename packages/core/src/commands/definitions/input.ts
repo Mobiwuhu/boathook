@@ -37,7 +37,6 @@ import {
 	invalidArguments,
 	optionFlags,
 	type PageCommand,
-	type PageInvocation,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
@@ -76,11 +75,7 @@ function locatorCommand<O extends z.ZodObject>(
 			values: string[];
 			options: Parser.parse.ReturnType<undefined, O>["options"];
 			json: boolean;
-			openLinkedTab?: PageInvocation["openLinkedTab"];
 		}) => Promise<Response>;
-		exclusive?: (
-			options: Parser.parse.ReturnType<undefined, O>["options"],
-		) => boolean;
 	},
 ): PageCommand {
 	const effect = action === "click" ? "activate" : "change";
@@ -122,7 +117,6 @@ function locatorCommand<O extends z.ZodObject>(
 					return invalidArguments("Cannot disambiguate an element reference.");
 				return {
 					ok: true,
-					exclusive: spec.exclusive?.(options),
 					behavior: {
 						effect,
 						inputUse:
@@ -131,7 +125,6 @@ function locatorCommand<O extends z.ZodObject>(
 								: locatorInputs[action],
 					},
 					run: ({
-						openLinkedTab,
 						target,
 						page: tabPage,
 						request,
@@ -150,7 +143,6 @@ function locatorCommand<O extends z.ZodObject>(
 								values,
 								options,
 								json: !!request.json,
-								openLinkedTab,
 							}),
 						);
 					},
@@ -251,45 +243,25 @@ export const inputCommands = {
 		},
 	),
 	click: locatorCommand("click", {
-		description: "Click one element or open its link in a new tab",
+		description: "Click one element with the mouse",
 		usage:
-			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--new-tab] [--human | --input-mode MODE] [--steps N] [--duration MS]",
+			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N] [--duration MS]",
 		args: positionals("ref?"),
 		options: locatorOptions.extend({
 			...clickOptions.shape,
 			near: z.string().optional(),
-			newTab: z.boolean().optional(),
 		}),
-		exclusive: (options) => {
-			if (!options.newTab) return false;
-			if (
-				options.button !== undefined ||
-				options.modifiers !== undefined ||
-				options.human ||
-				options.inputMode ||
-				options.steps !== undefined ||
-				options.duration !== undefined
-			)
-				throw new Error(
-					"--new-tab opens the URL directly. Use it without button, modifier or movement options.",
-				);
-			return true;
-		},
-		run: ({ page, locator, target, options, deadline, openLinkedTab }) => {
-			if (options.newTab && !openLinkedTab)
-				throw new Error("Opening a linked tab requires a managed page.");
-			return handleClick(page, locator, target, {
+		run: ({ page, locator, target, options, deadline }) =>
+			handleClick(page, locator, target, {
 				near: options.near,
 				deadline,
 				input: options,
-				openLinkedTab: options.newTab ? openLinkedTab : undefined,
-			});
-		},
+			}),
 	}),
 	dblclick: locatorCommand("click", {
 		description: "Double-click one element with the mouse",
 		usage:
-			"boathook --session NAME dblclick <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--human | --input-mode MODE] [--steps N] [--duration MS]",
+			"boathook --session NAME dblclick <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N] [--duration MS]",
 		args: positionals("ref?"),
 		options: locatorOptions.extend({
 			...clickOptions.shape,
@@ -303,21 +275,21 @@ export const inputCommands = {
 				double: true,
 			}),
 	}),
-	tap: parsedPageCommand({
-		inputUse: "pointer",
-		description: "Send a native touch tap in the selected document",
-		effect: "activate",
-		args: targetArgs,
-		run: (ctx) =>
-			handleTouch(ctx, { kind: "tap", target: ctx.input.args.target }),
-	}),
 	gesture: sessionCommandGroup(
 		{
 			description: "Perform touch gestures or a mouse drag",
 			usage:
-				"boathook --session NAME gesture <swipe|long-press|double-tap|drag>",
+				"boathook --session NAME gesture <tap|swipe|long-press|double-tap|drag>",
 		},
 		{
+			tap: parsedPageCommand({
+				inputUse: "pointer",
+				description: "Send a native touch tap in the selected document",
+				effect: "activate",
+				args: targetArgs,
+				run: (ctx) =>
+					handleTouch(ctx, { kind: "tap", target: ctx.input.args.target }),
+			}),
 			swipe: parsedPageCommand({
 				inputUse: "pointer",
 				description:
@@ -402,7 +374,7 @@ export const inputCommands = {
 			description:
 				"Send pointer movement, buttons and wheel input in the tab viewport",
 			usage:
-				"boathook --session NAME mouse move <x> <y> [--steps N] [--duration MS] [--human | --input-mode MODE]\nboathook --session NAME mouse wheel [dy] [dx]\nboathook --session NAME mouse down [left|middle|right] [--hold-for MS]\nboathook --session NAME --input-hold ID mouse up [left|middle|right]",
+				"boathook --session NAME mouse move <x> <y> [--steps N] [--duration MS]\nboathook --session NAME mouse wheel [dy] [dx]\nboathook --session NAME mouse down [left|middle|right] [--hold-for MS]\nboathook --session NAME --input-hold ID mouse up [left|middle|right]",
 		},
 		{
 			down: parsedPageCommand({

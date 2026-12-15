@@ -379,19 +379,14 @@ export async function startServer(
 			const plan = commands.plan(request);
 			if ("response" in plan) {
 				idleTimer?.reset();
-				await connection.send(
-					serialiseResponse(commands.shapeOutput(request, await plan.response)),
-				);
+				await connection.send(serialiseResponse(await plan.response));
 				return;
 			}
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
 				await commands.replies.serve(
 					!!request.json,
-					(response) =>
-						connection.send(
-							serialiseResponse(commands.shapeOutput(request, response)),
-						),
+					(response) => connection.send(serialiseResponse(response)),
 					async (noticeDialog) =>
 						canAcceptCommands()
 							? handleConnection(
@@ -427,11 +422,7 @@ export async function startServer(
 				answering = handoff
 					.reply()
 					.catch(pluginError)
-					.then((response) =>
-						connection.send(
-							serialiseResponse(commands.shapeOutput(request, response)),
-						),
-					);
+					.then((response) => connection.send(serialiseResponse(response)));
 				delegated?.abort();
 			}
 			handoff?.ownership.addEventListener("abort", onOwnership, { once: true });

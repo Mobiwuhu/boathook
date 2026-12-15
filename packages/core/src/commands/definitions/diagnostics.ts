@@ -1,15 +1,14 @@
 import { z } from "incur";
-import { jsonResponse } from "../../ipc/result.ts";
 import { positiveDurationMs } from "../../runtime/duration.ts";
 import { handleA11y } from "../a11y/handler.ts";
 import { handleApiAssert as handleApiAssertCmd } from "../api-assert.ts";
 import { handleBenchmark } from "../benchmark.ts";
 import { handleCompliance } from "../compliance/handler.ts";
-import { handleConsole } from "../console.ts";
+import { handleConsole, listExceptions } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
 import { handleI18n } from "../i18n.ts";
 import { runMonitorChecks, showHistory, showStatus } from "../monitor.ts";
-import { listErrors, listNetwork, networkDetail } from "../network.ts";
+import { listNetwork, networkDetail } from "../network.ts";
 import { handlePerf } from "../perf.ts";
 import { handleResponsive } from "../responsive.ts";
 import { handleSecurity } from "../security.ts";
@@ -27,68 +26,54 @@ import {
 	argvSessionPageCommand,
 	callerPath,
 	inspectCommand,
-	invalidArguments,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
 
 export const diagnosticsCommands = {
-	output: sessionCommandGroup(
-		{
-			description: "Read a previous truncated command result",
-			usage:
-				"boathook [--json] [--max-output N] --session NAME output read TOKEN [--offset N]",
-		},
-		{
-			read: inspectCommand({
-				description: "Read a retained result without repeating its command",
-				args: z.object({ token: z.uuid() }),
-				options: z.object({
-					offset: z.coerce
-						.number()
-						.int()
-						.min(0)
-						.max(Number.MAX_SAFE_INTEGER)
-						.optional(),
-				}),
-				run: ({ input, readOutput, request }) =>
-					request.tab || request.snapshotId || request.observe
-						? invalidArguments(
-								"Output tokens identify a stored result in the session.",
-							)
-						: readOutput(input.args.token, input.options.offset ?? 0),
-			}),
-		},
-	),
-	console: argvPageCommand({
-		content: { source: "mixed" },
-		description: "Show console messages",
-		usage: `boathook [--json] --session NAME console [--level <level>] [--clear]
+	console: parsedPageCommand({
+		description:
+			"Read console messages or uncaught JavaScript exceptions on this tab",
+		usage: `boathook [--json] --session NAME console [--level <level> | --exceptions] [--clear]
 
 Flags:
-  --level <level>   Filter by level: log, info, warning, error, debug
-  --clear            Read and clear this tab’s console buffer (without --level)
-  --json (global)  Output as JSON`,
+  --level <level>  Filter console messages by log, info, warning, error or debug
+  --exceptions     Read uncaught exceptions separately from console messages
+  --clear          Read and clear the selected history (without --level)`,
 		options: z.object({
-			"--level": z.string().optional(),
-			"--clear": z.boolean().optional(),
+			level: z.enum(["log", "info", "warning", "error", "debug"]).optional(),
+			exceptions: z.boolean().default(false),
+			clear: z.boolean().default(false),
 		}),
-
 		keepsSnapshot: true,
-		run: ({ request, activeTabState }) =>
-			handleConsole(activeTabState.consoleBuffer, request.args, {
-				json: request.json,
-			}),
+		plan: ({ options }) => {
+			if (options.level && options.exceptions)
+				throw new Error("Choose --level or --exceptions.");
+			if (options.level && options.clear)
+				throw new Error("Choose --level or --clear.");
+			return {};
+		},
+		run: ({ request, activeTabState, input: { options } }) =>
+			options.exceptions
+				? listExceptions(
+						activeTabState.diagnostics,
+						options.clear,
+						request.json,
+					)
+				: handleConsole(activeTabState.consoleBuffer, {
+						level: options.level,
+						clear: options.clear,
+						json: request.json,
+					}),
 	}),
 	network: sessionCommandGroup(
 		{
-			description: "Inspect requests and capture per-tab HAR files",
-			usage: "boathook --session NAME network <requests|request|har>",
+			description: "Inspect requests recorded for the selected tab",
+			usage: "boathook --session NAME network <requests|request>",
 		},
 		{
 			requests: parsedPageCommand({
-				content: { source: "mixed" },
 				description: "List recorded requests with optional combined filters",
 				usage:
 					"boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
@@ -104,7 +89,6 @@ Flags:
 					listNetwork(activeTabState.diagnostics, input.options, request.json),
 			}),
 			request: parsedPageCommand({
-				content: { source: "mixed" },
 				description: "Show redacted request and response metadata by ID",
 				usage:
 					"boathook --session NAME network request <id> [--content <none|text|all>]",
@@ -120,73 +104,8 @@ Flags:
 						input.options.content,
 					),
 			}),
-			har: sessionCommandGroup(
-				{
-					description: "Capture a HAR on the selected tab",
-					usage: "boathook --session NAME network har <start|stop|cancel>",
-				},
-				{
-					start: parsedPageCommand({
-						description: "Start recording (content defaults to none)",
-						usage:
-							"boathook --session NAME network har start [--content <none|text|all>]",
-						options: z.object({
-							content: z.enum(["none", "text", "all"]).default("none"),
-						}),
-						keepsSnapshot: true,
-						run: ({ activeTabState, input }) =>
-							activeTabState.diagnostics.startHar(input.options.content)
-								? { ok: true, data: "HAR capture started." }
-								: {
-										ok: false,
-										error:
-											"A HAR capture already exists. Stop or cancel it first.",
-									},
-					}),
-					stop: parsedPageCommand({
-						description: "Stop capture and export it to a HAR file",
-						args: z.object({ path: callerPath() }),
-						keepsSnapshot: true,
-						run: async ({ activeTabState, input, signal }) => {
-							try {
-								const result = await activeTabState.diagnostics.stopHar(
-									input.args.path,
-									signal,
-								);
-								return result
-									? jsonResponse(result)
-									: { ok: false, error: "No active HAR capture for this tab." };
-							} catch (error) {
-								return {
-									ok: false,
-									error:
-										"Could not export HAR. Retry stop with a writable path. " +
-										String(error),
-								};
-							}
-						},
-					}),
-					cancel: parsedPageCommand({
-						description: "Discard the selected tab’s HAR capture",
-						keepsSnapshot: true,
-						run: ({ activeTabState }) =>
-							activeTabState.diagnostics.cancelHar()
-								? { ok: true, data: "HAR capture canceled." }
-								: { ok: false, error: "No active HAR capture for this tab." },
-					}),
-				},
-			),
 		},
 	),
-	errors: parsedPageCommand({
-		content: { source: "mixed" },
-		description: "Show uncaught page errors, with optional clearing",
-		usage: "boathook --session NAME errors [--clear]",
-		options: z.object({ clear: z.boolean().default(false) }),
-		keepsSnapshot: true,
-		run: ({ activeTabState, input, request }) =>
-			listErrors(activeTabState.diagnostics, input.options.clear, request.json),
-	}),
 	a11y: argvPageCommand({
 		description: "Run accessibility audit (axe-core)",
 		usage: `boathook a11y [options] [@ref]

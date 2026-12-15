@@ -419,7 +419,6 @@ export class ManagedTabs {
 			tab.diagnostics.clear();
 			if (clearReferences) {
 				clearRefs(tab.identity.refs);
-				tab.identity.refs.history.clear();
 				this.setSnapshotId(tab);
 			}
 		}

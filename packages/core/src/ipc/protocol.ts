@@ -46,8 +46,6 @@ export type Request = {
 	snapshotId?: string;
 	inputHold?: string;
 	observe?: boolean;
-	contentBoundaries?: boolean;
-	maxOutput?: number;
 	timeout?: number;
 	/** An unsupported in-daemon session target, validated by the dispatcher */
 	session?: string;
@@ -103,12 +101,6 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		"cmd" in obj ||
 		"args" in obj ||
 		("observe" in obj && typeof obj.observe !== "boolean") ||
-		("contentBoundaries" in obj &&
-			typeof obj.contentBoundaries !== "boolean") ||
-		("maxOutput" in obj &&
-			(typeof obj.maxOutput !== "number" ||
-				!Number.isSafeInteger(obj.maxOutput) ||
-				obj.maxOutput < 1)) ||
 		("inputHold" in obj && !inputHoldId.safeParse(obj.inputHold).success)
 	)
 		throw new Error("Expected a command path and named input");
@@ -116,8 +108,6 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 	return {
 		...call.data,
 		...(obj.observe === true && { observe: true }),
-		...(obj.contentBoundaries === true && { contentBoundaries: true }),
-		...(typeof obj.maxOutput === "number" && { maxOutput: obj.maxOutput }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
 		...(typeof obj.inputHold === "string" && { inputHold: obj.inputHold }),
