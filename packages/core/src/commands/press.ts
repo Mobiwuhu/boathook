@@ -1,11 +1,9 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
-import { handleSnapshot } from "./snapshot.ts";
 
 export async function handlePress(
 	page: Page,
 	args: string[],
-	options?: { autoSnapshot?: boolean },
 ): Promise<Response> {
 	const keys = args.filter((a) => !a.startsWith("--"));
 
@@ -37,13 +35,6 @@ export async function handlePress(
 
 		if (didNavigate) {
 			result += `\nNavigated to: ${page.url()}`;
-
-			if (options?.autoSnapshot) {
-				const snapshotResult = await handleSnapshot(page);
-				if (snapshotResult.ok) {
-					return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
-				}
-			}
 		}
 
 		return { ok: true, data: result };

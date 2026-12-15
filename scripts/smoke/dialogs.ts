@@ -16,15 +16,21 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 	const fixture = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: () =>
-			new Response(
-				`<title>Ready</title>
+		fetch: (request) =>
+			new URL(request.url).pathname === "/next"
+				? new Response(
+						// The AI snapshot requires a body. A late body can be read separately.
+						`<title>Next</title><button>Continue</button><script>const body=document.body;body.remove();setTimeout(()=>document.documentElement.append(body),4500)</script>`,
+						{ headers: { "Content-Type": "text/html" } },
+					)
+				: new Response(
+						`<title>Ready</title>
         <button id="go" onclick="submitOnce()">Submit</button>
         <iframe id="panel" srcdoc="<button id='A' onclick='if(confirm(&quot;open&quot;)){document.title+=this.id;window.open(&quot;/next&quot;)}'>Submit</button><button id='B' onclick='document.title+=this.id'>Submit</button>"></iframe>
         <button id="auto" onclick="document.title=confirm('mode')?'yes':'no'">Auto</button>
         <script>let submissions=0;document.body.dataset.submissions="0";function submitOnce(){document.body.dataset.submissions=String(++submissions);alert('start');if(confirm('proceed'))document.title=submissions+':'+prompt('name');else document.title=submissions+':cancelled'}</script>`,
-				{ headers: { "Content-Type": "text/html" } },
-			),
+						{ headers: { "Content-Type": "text/html" } },
+					),
 	});
 	try {
 		await run("session", "start", name, "--url", fixture.url.href);
@@ -150,7 +156,7 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		);
 		assert.ok(selected?.ref);
 		await cli("eval", "document.body.prepend(document.getElementById('B'))");
-		const confirmation = await data("click", selected.ref);
+		const confirmation = await data("--observe", "click", selected.ref);
 		assert.equal(confirmation.type, "confirm");
 		const opened = await data(
 			"dialog",
@@ -159,6 +165,14 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 			confirmation.dialogId,
 		);
 		assert.equal(opened.action.id, confirmation.actionId);
+		assert.equal(opened.action.status, "completed");
+		assert.equal(opened.observation.tabId, opened.activeTabId);
+		assert.equal(opened.observation.status, "failed", JSON.stringify(opened));
+		await cli("wait", "visible", "button");
+		const retry = await data("snapshot");
+		assert.equal(retry.tabId, opened.activeTabId);
+		assert.equal(retry.revision, 1);
+		assert.equal(retry.nodes[0].name, "Continue");
 		assert.equal(opened.action.tabId, confirmation.tabId);
 		assert.notEqual(opened.activeTabId, confirmation.tabId);
 		assert.deepEqual(opened.openedTabIds, [opened.activeTabId]);

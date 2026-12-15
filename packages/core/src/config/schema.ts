@@ -87,6 +87,7 @@ export const flowCommandSchema = z.strictObject({
 	...callSchema.shape,
 	tab: z.string().min(1).optional(),
 	snapshotId: z.string().min(1).optional(),
+	observe: z.boolean().optional(),
 	timeout: z.number().int().positive().max(MAX_TIMEOUT_MS).optional(),
 	json: z.boolean().optional(),
 });

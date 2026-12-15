@@ -16,7 +16,12 @@ check() {
   fault=none
   violation=''
   case "$name" in
-    queue|names|effects|wait) ;;
+    queue|names|effects|wait|observe) ;;
+    unsafe-read)
+      scenario=observe
+      fault=unsafeRead
+      violation=Exclusive
+      ;;
     parallel)
       scenario=queue
       violation=NoParallelCalls
@@ -89,7 +94,7 @@ check() {
 
 requested=${1:-all}
 if [ "$requested" = all ]; then
-  for scenario_name in queue names effects wait parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
 else

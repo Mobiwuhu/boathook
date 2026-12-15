@@ -1,5 +1,6 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
+import { PageActivity, watchActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { watchOpenings } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
@@ -8,6 +9,7 @@ import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
 import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
+	PageCommand,
 	PageInvocation,
 	RunInventory,
 	SessionInvocation,
@@ -45,6 +47,7 @@ import {
 import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
+import { observe } from "./observe.ts";
 import { withRoleBrowser } from "./roles.ts";
 import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
 
@@ -71,6 +74,8 @@ async function attachPageDiagnostics(tab: TabState, page: Page): Promise<void> {
 		});
 	});
 	page.on("response", (response) => {
+		if (response.status() >= 400)
+			tab.activity?.failure(response.request(), response.status());
 		networkBuffer.push({
 			status: response.status(),
 			method: response.request().method(),
@@ -79,6 +84,7 @@ async function attachPageDiagnostics(tab: TabState, page: Page): Promise<void> {
 		});
 	});
 	const client = await capture;
+	watchActivity(tab, page, client || undefined);
 	// Unsupported targets remain listed by opener, without changing selection.
 	if (client) await watchOpenings(client, tab).catch(() => {});
 }
@@ -199,24 +205,68 @@ export function createSessionCommands(
 		};
 	}
 
-	async function activate(
+	async function runPage(
 		tab: TabState,
 		request: Request,
 		execution: CommandExecution,
-		run: () => Promise<Response>,
+		definition: PageCommand,
+		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
-		const { value, opened } = await tabs.trackActivation(
-			tab,
-			request.tab !== undefined,
-			execution.signal,
-			execution.executionDeadline,
-			run,
-		);
-		if (!value.ok || !opened) return value;
-		return completedAction(value, !!request.json, {
-			tabId: tab.identity.id,
-			...opened,
-		});
+		const activity =
+			request.observe && definition.effect ? new PageActivity(tab) : undefined;
+		try {
+			const invoke = () =>
+				browser.run(
+					tabs.page(tab),
+					execution.signal,
+					(signal) =>
+						usePage(
+							tab,
+							request,
+							{ ...execution, signal },
+							!!definition.keepsSnapshot,
+							run,
+						),
+					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
+				);
+			const { value, opened, followed } =
+				definition.effect === "activate"
+					? await tabs.trackActivation(
+							tab,
+							request.tab !== undefined,
+							execution.signal,
+							execution.executionDeadline,
+							invoke,
+						)
+					: { value: await invoke() };
+			if (!value.ok || (!opened && !activity)) return value;
+			const target = followed ?? tab;
+			const observation =
+				activity &&
+				(await observe(
+					target,
+					activity.forTab(target),
+					execution,
+					(signal, read) =>
+						browser.run(tabs.page(target), signal, (current) =>
+							usePage(
+								target,
+								{ ...request, snapshotId: undefined },
+								{ ...execution, signal: current },
+								true,
+								read,
+							),
+						),
+				));
+			return completedAction(value, !!request.json, {
+				tabId: tab.identity.id,
+				openedTabIds: opened?.openedTabIds,
+				activeTabId: tabs.find()?.identity.id,
+				observation,
+			});
+		} finally {
+			activity?.dispose();
+		}
 	}
 
 	async function usePage<T>(
@@ -242,7 +292,6 @@ export function createSessionCommands(
 						page: exposed,
 						activeTabState: tab,
 						target: () => documentRoot(exposed, tab),
-						activate: (run) => activate(tab, request, execution, run),
 						identity: tab.identity,
 						withPageLifetime: (run) => browser.withPageLifetime(page, run),
 						request,
@@ -451,19 +500,7 @@ export function createSessionCommands(
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					browser.run(
-						tabs.page(tab),
-						execution.signal,
-						(signal) =>
-							usePage(
-								tab,
-								pinned,
-								{ ...execution, signal },
-								!!definition.keepsSnapshot,
-								prepared.run,
-							),
-						(pending) => execution.noticeDialog?.(tab.identity.id, pending),
-					);
+					runPage(tab, pinned, execution, definition, prepared.run);
 			return prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
@@ -587,6 +624,7 @@ export function createSessionCommands(
 			tab: step.tab ?? outer.tab,
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			json: step.json ?? outer.json,
+			observe: step.observe ?? outer.observe,
 		});
 	}
 

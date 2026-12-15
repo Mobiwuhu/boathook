@@ -5,7 +5,7 @@ import {
 	type SnapshotMode,
 	shouldIncludeNode,
 } from "../browser/refs.ts";
-import type { DocumentRoot } from "../browser/tabs.ts";
+import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -100,19 +100,24 @@ export async function handleSnapshot(
 	options?: {
 		mode?: SnapshotMode;
 		json?: boolean;
-		identity?: { tabId: string; snapshotId: string };
+		identity?: TabState["identity"];
 	},
 ): Promise<Response> {
 	const mode = options?.mode ?? "default";
 
 	try {
-		return await captureSnapshot(
+		const snapshot = options?.identity && {
+			tabId: options.identity.id,
+			snapshotId: `s-${crypto.randomUUID()}`,
+		};
+		const response = await captureSnapshot(
 			page,
 			mode,
-			(title, nodes, refs, nodeRefs): Response => {
+			(title, nodes, refs, nodeRefs, version): Response => {
 				if (options?.json) {
 					return jsonResponse({
-						...options.identity,
+						...snapshot,
+						...version,
 						title,
 						nodes: filterNodes(nodes, mode, nodeRefs),
 					});
@@ -137,6 +142,9 @@ export async function handleSnapshot(
 				return { ok: true, data: output.trimEnd() };
 			},
 		);
+		if (options?.identity && response.ok)
+			options.identity.snapshotId = snapshot?.snapshotId;
+		return response;
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: message };

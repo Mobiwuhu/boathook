@@ -7,6 +7,10 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
 export const globalOptions = z.object({
+	observe: z
+		.boolean()
+		.optional()
+		.describe("动作完成后读取快照、请求和页面异常"),
 	tab: z.string().min(1).optional().describe("目标标签页名称或 ID"),
 	snapshotId: z.string().min(1).optional().describe("元素编号所属的快照 ID"),
 	session: z.string().min(1).optional().describe("目标会话名称"),

@@ -33,7 +33,15 @@ async function run(argv: string[]): Promise<void> {
 	let json: boolean | undefined;
 	try {
 		const parsed = parseArgs(prefix);
-		const { cmd, args, session: selected, tab, snapshotId, timeout } = parsed;
+		const {
+			cmd,
+			args,
+			session: selected,
+			tab,
+			snapshotId,
+			timeout,
+			observe,
+		} = parsed;
 		command = cmd;
 		json = parsed.json;
 		session = selected;
@@ -48,7 +56,7 @@ async function run(argv: string[]): Promise<void> {
 			!daemonCommand &&
 			cmd !== "plugin" &&
 			!(cmd === "config" && args[0] === "inspect") &&
-			(selected || tab || snapshotId || timeout !== undefined)
+			(selected || tab || snapshotId || observe || timeout !== undefined)
 		)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
@@ -58,7 +66,7 @@ async function run(argv: string[]): Promise<void> {
 		if (
 			!help &&
 			!daemonCommand &&
-			(tab || snapshotId) &&
+			(tab || snapshotId || observe) &&
 			(cmd === "config" ||
 				(cmd === "plugin" &&
 					["enable", "disable", "list", "install"].includes(args[0] ?? "")))
@@ -121,6 +129,7 @@ async function run(argv: string[]): Promise<void> {
 							`Global options before the command: ${globalFlags.join(" ")}`,
 							"Use --session NAME for a session or --draft NAME for a template login draft.",
 							"Use --tab NAME or --tab ID to select a tab for this command.",
+							"Use --observe before a page action to include a snapshot, requests and page errors.",
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(
@@ -184,6 +193,7 @@ async function run(argv: string[]): Promise<void> {
 			cwd,
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),
+			...(observe && { observe }),
 			...(timeout !== undefined && { timeout }),
 			json,
 		});

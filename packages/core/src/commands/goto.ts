@@ -4,14 +4,12 @@ import {
 	type Response as PlaywrightResponse,
 } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
-import { handleSnapshot } from "./snapshot.ts";
 import { PRESETS, type ViewportParsedArgs } from "./viewport.ts";
 
 type GotoOptions = {
 	viewport?: string;
 	device?: string;
 	preset?: string;
-	autoSnapshot?: boolean;
 };
 
 function gotoViewport({
@@ -208,14 +206,6 @@ export async function handleGoto(
 			result = `${title} [${viewport.width}x${viewport.height}${suffix}]`;
 		} else {
 			result = title;
-		}
-
-		// Auto-snapshot: refresh refs so agent can immediately interact
-		if (options?.autoSnapshot) {
-			const snapshotResult = await handleSnapshot(page);
-			if (snapshotResult.ok) {
-				return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
-			}
 		}
 
 		return { ok: true, data: result };

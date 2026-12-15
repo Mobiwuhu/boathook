@@ -42,7 +42,6 @@ export type PageInvocation = Pick<
 	page: Page;
 	activeTabState: TabState;
 	target: () => DocumentRoot;
-	activate: (run: () => Promise<Response>) => Promise<Response>;
 	identity: TabState["identity"];
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };
@@ -96,6 +95,7 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
+	effect?: "activate" | "change";
 };
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
@@ -295,6 +295,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
+	| "effect"
 	| "subcommands"
 > & {
 	args?: Args;
@@ -420,7 +421,8 @@ export function parsedQueryCommand(
 }
 
 export function commandUsage(name: string, command: CommandMetadata): string {
-	if (command.usage) return command.usage;
+	const prefix = command.effect ? "boathook [--observe]" : "boathook";
+	if (command.usage) return command.usage.replace(/^boathook\b/, prefix);
 	const argumentsHelp = Object.entries(command.args?.shape ?? {}).map(
 		([key, schema]) => (schema.isOptional() ? `[${key}]` : `<${key}>`),
 	);
@@ -435,7 +437,7 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 		},
 	);
 	const invocation = [
-		"boathook [--json] --session NAME",
+		`${prefix} [--json] --session NAME`,
 		name,
 		...argumentsHelp,
 		...flagsHelp,

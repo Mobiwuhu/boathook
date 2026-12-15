@@ -71,6 +71,7 @@ export type RefState = {
 	entries: Map<string, RefEntry>;
 	documents: DocumentHandle[];
 	generation: number;
+	signature?: bigint;
 	navigation: number;
 	verified: number;
 	stale: boolean;
@@ -208,7 +209,13 @@ function parseLine(content: string): AccessibilityNode | null {
 	const trailingText = match[4]?.trim() ?? "";
 
 	// If no quoted name but has trailing text, use trailing text as name
-	if (!name && trailingText) {
+	// AI-mode textboxes append their current value even for passwords. A
+	// missing label never turns a field value into an accessible name.
+	if (
+		!name &&
+		trailingText &&
+		!["textbox", "searchbox", "spinbutton", "combobox"].includes(role)
+	) {
 		// Remove surrounding quotes if present
 		name = trailingText.replace(/^"(.*)"$/, "$1");
 	}
@@ -331,6 +338,11 @@ export async function captureSnapshot<T>(
 		nodes: AccessibilityNode[],
 		refs: Map<string, RefEntry>,
 		nodeRefs: WeakMap<AccessibilityNode, string>,
+		version: {
+			revision: number;
+			kind: "full" | "unchanged";
+			baseRevision?: number;
+		},
 	) => T,
 ): Promise<T> {
 	const state = refState();
@@ -366,8 +378,23 @@ export async function captureSnapshot<T>(
 		if (state.navigation !== revision)
 			throw new Error("Document changed during snapshot. Run snapshot again.");
 		scopedRefs.getStore()?.signal?.throwIfAborted();
-		const value = render(title, nodes, refs, nodeRefs);
+		// Compare the source tree before assigning fresh public tokens. Never keep
+		// field contents or a second copy of the tree in the tab.
+		const signature = Bun.hash.wyhash(
+			JSON.stringify([
+				mode,
+				title,
+				raw.replace(/ (?:\[active\] )?\[ref=(?:f\d+)?e\d+\]/g, ""),
+			]),
+		);
+		const value = render(title, nodes, refs, nodeRefs, {
+			revision: state.generation + 1,
+			...(signature === state.signature
+				? { kind: "unchanged", baseRevision: state.generation }
+				: { kind: "full" }),
+		});
 		publishRefs(refs, documents);
+		state.signature = signature;
 		return value;
 	} catch (error) {
 		release(documents);
@@ -441,6 +468,7 @@ export function resolveLocator(
 export function clearRefs(state = refState()): void {
 	release(state.documents);
 	state.documents = [];
+	state.signature = undefined;
 	state.entries = new Map();
 	state.stale = false;
 }

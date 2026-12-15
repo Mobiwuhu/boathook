@@ -107,10 +107,12 @@ function describeActions(name: string, command: CatalogEntry) {
 			const synopsis = lines?.find(
 				(line) => line.includes(` ${path} `) || line.endsWith(` ${path}`),
 			);
-			const usage =
-				("usage" in definition ? definition.usage : undefined) ??
-				synopsis ??
-				commandUsage(path, { ...definition, description });
+			const usage = commandUsage(path, {
+				...definition,
+				description,
+				usage:
+					("usage" in definition ? definition.usage : undefined) ?? synopsis,
+			});
 			return [
 				action,
 				{

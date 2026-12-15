@@ -4,7 +4,10 @@ import {
 	jsonResponse,
 } from "../ipc/result.ts";
 
+import type { Observation } from "./observe.ts";
+
 type Details = {
+	observation?: Observation;
 	tabId: string;
 	actionId?: string;
 	openedTabIds?: string[];
@@ -18,6 +21,7 @@ class CompletedAction {
 	readonly result: unknown;
 	readonly openedTabIds?: string[];
 	readonly activeTabId?: string;
+	readonly observation?: Observation;
 
 	constructor(value: unknown, details: Details) {
 		this.action = {
@@ -26,6 +30,7 @@ class CompletedAction {
 			status: "completed",
 		};
 		this.result = value;
+		this.observation = details.observation;
 		this.openedTabIds = details.openedTabIds;
 		this.activeTabId = details.activeTabId;
 	}
@@ -51,6 +56,13 @@ export function completedAction(
 	if (openedTabIds) {
 		const ids = openedTabIds.join(", ") || "not yet registered";
 		data += `\nFrom ${tabId}. Opened: ${ids}. Current: ${activeTabId ?? "none"}.`;
+	}
+	const observation = details.observation;
+	if (observation) {
+		data += `\nAction completed on ${tabId}. Observation on ${observation.tabId}: ${observation.status}.`;
+		if (observation.status === "completed")
+			data += `\n${JSON.stringify(observation)}`;
+		else data += " Run snapshot on that tab. Do not repeat the action.";
 	}
 	return { ok: true, data, attachments };
 }

@@ -4,7 +4,6 @@ import type { Response } from "../ipc/protocol.ts";
 import { handleFill } from "./fill.ts";
 import { namedLocator } from "./locator-actions.ts";
 import { handleSelect } from "./select.ts";
-import { handleSnapshot } from "./snapshot.ts";
 
 /** Strip trailing colons/punctuation and trim whitespace so users can write
  *  keys like "Username:" or " Email " and still match the accessible name. */
@@ -18,7 +17,6 @@ export async function handleForm(
 ): Promise<Response> {
 	// Parse --data flag
 	let dataStr: string | undefined;
-	let autoSnapshot = false;
 
 	const unknownFlags: string[] = [];
 	for (let i = 0; i < args.length; i++) {
@@ -27,8 +25,6 @@ export async function handleForm(
 		if (arg === "--data") {
 			dataStr = args[i + 1];
 			i++;
-		} else if (arg === "--auto-snapshot") {
-			autoSnapshot = true;
 		} else if (arg.startsWith("--")) {
 			unknownFlags.push(arg);
 		} else {
@@ -47,7 +43,7 @@ export async function handleForm(
 		return {
 			ok: false,
 			error:
-				'Usage: boathook --session NAME form --data \'{"field":"value",...}\' [--auto-snapshot]\n\nFills multiple form fields in one command. Keys are matched against field labels/names.',
+				'Usage: boathook --session NAME form --data \'{"field":"value",...}\'\n\nFills multiple form fields in one command. Keys are matched against field labels/names.',
 		};
 	}
 
@@ -132,15 +128,7 @@ export async function handleForm(
 		}
 	}
 
-	let result = lines.join("\n");
-
-	if (autoSnapshot) {
-		const snapshotResult = await handleSnapshot(page);
-		if (snapshotResult.ok) {
-			result += `\n\n${snapshotResult.data}`;
-		}
-	}
-
+	const result = lines.join("\n");
 	if (errors.length > 0) {
 		return { ok: false, error: result };
 	}

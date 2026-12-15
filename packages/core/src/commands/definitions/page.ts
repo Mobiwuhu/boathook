@@ -5,15 +5,14 @@ import type { DocumentRoot } from "../../browser/tabs.ts";
 import type { Response } from "../../ipc/result.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
-import { handleBack } from "../back.ts";
 import { handleClick } from "../click.ts";
 import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
 import { handleExtract } from "../extract.ts";
 import { handleFill } from "../fill.ts";
-import { handleForward } from "../forward.ts";
 import { handleGesture } from "../gesture.ts";
 import { handleGoto } from "../goto.ts";
+import { navigateHistory } from "../history.ts";
 import { handleHover } from "../hover.ts";
 import { handleHtml } from "../html.ts";
 import {
@@ -42,7 +41,6 @@ import {
 	invalidArguments,
 	optionFlags,
 	type PageCommand,
-	type PageInvocation,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
@@ -63,7 +61,7 @@ function locatorCommand<O extends z.ZodObject>(
 		options: O;
 		run: (input: {
 			page: DocumentRoot;
-			activate: PageInvocation["activate"];
+
 			locator: Locator;
 			target: string;
 			values: string[];
@@ -74,6 +72,7 @@ function locatorCommand<O extends z.ZodObject>(
 ): PageCommand {
 	return {
 		scope: "page",
+		effect: action === "click" ? "activate" : "change",
 		syntax: "locator",
 		description: spec.description,
 		usage: spec.usage,
@@ -109,11 +108,10 @@ function locatorCommand<O extends z.ZodObject>(
 					return invalidArguments("Cannot disambiguate an element reference.");
 				return {
 					ok: true,
-					run: ({ target, request, activate }) => {
+					run: ({ target, request }) => {
 						const page = target();
 						return locatorAction(page, action, address, options, (locator) =>
 							spec.run({
-								activate,
 								page,
 								locator,
 								target: address,
@@ -135,6 +133,7 @@ function locatorCommand<O extends z.ZodObject>(
 
 export const pageCommands = {
 	goto: parsedPageCommand({
+		effect: "change",
 		exclusive: ({ options }) =>
 			Boolean(options.viewport || options.device || options.preset),
 		description: "Navigate to URL, return page title",
@@ -155,10 +154,6 @@ export const pageCommands = {
 				.min(1)
 				.optional()
 				.describe("Use the mobile, tablet, or desktop preset"),
-			autoSnapshot: z
-				.boolean()
-				.optional()
-				.describe("Refresh element references after navigating"),
 		}),
 		run: ({ page, input }) => handleGoto(page, input.args.url, input.options),
 	}),
@@ -180,21 +175,15 @@ export const pageCommands = {
 		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
 		run: async ({ target, request, identity, input: { options } }) => {
-			const snapshot = identity && {
-				tabId: identity.id,
-				snapshotId: `s-${crypto.randomUUID()}`,
-			};
-			const response = await handleSnapshot(target(), {
+			return handleSnapshot(target(), {
 				mode: options.full
 					? "full"
 					: options.inclusive
 						? "inclusive"
 						: "default",
 				json: request.json,
-				identity: snapshot,
+				identity,
 			});
-			if (identity && response.ok) identity.snapshotId = snapshot?.snapshotId;
-			return response;
 		},
 	}),
 	run: argvSessionPageCommand({
@@ -211,14 +200,13 @@ export const pageCommands = {
 		description:
 			"Click one element by reference, CSS selector or accessible name",
 		usage:
-			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--auto-snapshot]",
+			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT]",
 		args: positionals("ref?"),
 		options: locatorOptions.extend({
 			near: z.string().optional(),
-			autoSnapshot: z.boolean().optional(),
 		}),
-		run: ({ page, locator, target, options, activate }) =>
-			activate(() => handleClick(page, locator, target, options)),
+		run: ({ page, locator, target, options }) =>
+			handleClick(page, locator, target, options),
 	}),
 	find: sessionCommandGroup(
 		{
@@ -228,6 +216,7 @@ export const pageCommands = {
 		},
 		{
 			role: parsedPageCommand({
+				effect: "activate",
 				description:
 					"Click the unique element matching an accessible role and optional name",
 				usage:
@@ -240,25 +229,24 @@ export const pageCommands = {
 					name: z.string().min(1).optional(),
 					exact: z.boolean().optional(),
 				}),
-				run: ({ target, activate, input: { args, options } }) => {
+				run: ({ target, input: { args, options } }) => {
 					if (options.exact && !options.name)
 						return { ok: false, error: "--exact requires --name." };
 					const page = target();
 					const role = args.role.toLowerCase() as Parameters<
 						Page["getByRole"]
 					>[0];
-					return activate(() =>
-						handleClick(
-							page,
-							page.getByRole(role, options),
-							options.name ?? role,
-						),
+					return handleClick(
+						page,
+						page.getByRole(role, options),
+						options.name ?? role,
 					);
 				},
 			}),
 		},
 	),
 	hover: argvPageCommand({
+		effect: "change",
 		description: "Hover over an element by ref",
 		usage: `boathook --session NAME hover <@ref> [--duration <ms>]
 
@@ -291,6 +279,7 @@ Flags:
 			handleSelect(locator, values, options.by),
 	}),
 	scroll: argvPageCommand({
+		effect: "change",
 		description: "Scroll the page or an element into view",
 		usage: `boathook --session NAME scroll down               Scroll down one viewport height
 boathook --session NAME scroll up                 Scroll up one viewport height
@@ -303,6 +292,7 @@ boathook --session NAME scroll <x> <y>            Scroll to coordinates`,
 		run: ({ target, request }) => handleScroll(target(), request.args),
 	}),
 	press: argvPageCommand({
+		effect: "change",
 		description: "Send keyboard key presses",
 		usage: `boathook --session NAME press <key> [key ...]
 
@@ -320,12 +310,7 @@ Examples:
 
 Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 		args: positionals("keys+"),
-		options: z.object({ "--auto-snapshot": z.boolean().optional() }),
-
-		run: ({ page, request }) =>
-			handlePress(page, request.args, {
-				autoSnapshot: request.args.includes("--auto-snapshot"),
-			}),
+		run: ({ page, request }) => handlePress(page, request.args),
 	}),
 	viewport: sessionCommandGroup(
 		{
@@ -430,14 +415,17 @@ Set --timeout before the command to change the deadline. Polls at 100ms interval
 		run: ({ page }) => handleUrl(page),
 	}),
 	back: parsedPageCommand({
+		effect: "change",
 		description: "Navigate back in history",
-		run: ({ page }) => handleBack(page),
+		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
+		effect: "change",
 		description: "Navigate forward in history",
-		run: ({ page }) => handleForward(page),
+		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
 	reload: argvPageCommand({
+		effect: "change",
 		description: "Reload the current page",
 		usage: `boathook --session NAME reload [--hard]
 
@@ -462,6 +450,7 @@ Examples:
 		run: ({ target, request }) => handleAttr(target(), request.args),
 	}),
 	upload: argvPageCommand({
+		effect: "change",
 		description: "Set file(s) on a file input by ref",
 		usage: `boathook --session NAME upload <@ref> <file> [file ...]
 
@@ -501,6 +490,7 @@ Returns the number of elements matching the selector.`,
 		run: ({ target, request }) => handleElementCount(target(), request.args),
 	}),
 	gesture: argvPageCommand({
+		effect: "change",
 		description: "Perform touch gestures",
 		usage: `boathook --session NAME gesture <type> [args]
 

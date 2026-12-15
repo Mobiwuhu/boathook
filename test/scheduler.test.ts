@@ -10,6 +10,50 @@ function onTab(tab: string, run: (execute: ExecuteCommand) => Promise<void>) {
 }
 
 describe("command scheduler", () => {
+	test("an observation never waits for another busy tab and keeps a borrowed tab through read cleanup", async () => {
+		const scheduler = new CommandScheduler(() => {});
+		const release = Promise.withResolvers<void>();
+		const busy = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		const occupied = scheduler.enqueue(
+			onTab("busy", async () => {
+				entered.resolve();
+				await busy.promise;
+			}),
+		);
+		await entered.promise;
+		const readBusy = mock(async () => true);
+		const pending = mock(async () => {});
+		try {
+			await scheduler.enqueue(
+				onTab("source", async (execute) => {
+					await execute("click", async ({ tryRead }) => {
+						if (!tryRead) throw new Error("Missing follow-up admission");
+						expect(tryRead("busy", readBusy)).toBeUndefined();
+						expect(await tryRead("source", async () => true)).toBe(true);
+						expect(tryRead("new", () => release.promise)).toBeDefined();
+						expect(tryRead("new", readBusy)).toBeUndefined();
+						return { ok: true, data: "observation timed out" };
+					});
+				}),
+			);
+			expect(readBusy).not.toHaveBeenCalled();
+			expect(await scheduler.enqueue(onTab("new", pending), 25)).toBe(false);
+			expect(pending).not.toHaveBeenCalled();
+			expect(
+				await scheduler.enqueue(
+					onTab("unrelated", async () => {}),
+					500,
+				),
+			).toBe(true);
+		} finally {
+			release.resolve();
+			busy.resolve();
+			await occupied;
+		}
+		expect(await scheduler.enqueue(onTab("new", pending), 500)).toBe(true);
+		expect(pending).toHaveBeenCalledTimes(1);
+	});
 	test("keeps a completed operation busy until its reply is sent", async () => {
 		const settled = mock(() => {});
 		const scheduler = new CommandScheduler(settled);

@@ -163,22 +163,21 @@ Pages are defined in the session configuration.`,
 					),
 	}),
 	form: argvPageCommand({
+		effect: "change",
 		description: "Bulk fill form fields in one command",
-		usage: `boathook --session NAME form --data '{"field":"value",...}' [--auto-snapshot]
+		usage: `boathook --session NAME form --data '{"field":"value",...}'
 
 Fills multiple form fields in a single command by matching field names/labels
 to data keys. Supports text inputs, selects, checkboxes, and radio buttons.
 
 Flags:
   --data <json>        JSON object mapping field names to values (required)
-  --auto-snapshot      Take a snapshot after filling to refresh refs
 
 Examples:
   boathook --session NAME form --data '{"Email":"test@example.com","Password":"secret"}'
   boathook --session NAME form --data '{"Name":"John","Country":"US","Newsletter":true}'`,
 		options: z.object({
 			"--data": z.string().optional(),
-			"--auto-snapshot": z.boolean().optional(),
 		}),
 
 		run: ({ target, request }) => handleForm(target(), request.args),

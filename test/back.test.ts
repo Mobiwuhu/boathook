@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { handleBack } from "../packages/core/src/commands/back.ts";
+import { navigateHistory } from "../packages/core/src/commands/history.ts";
 
 function mockCDPClient(currentIndex: number, entryCount: number) {
 	return {
@@ -27,6 +27,7 @@ function mockPage(
 		}),
 		title: mock(() => Promise.resolve("Previous Page")),
 		url: () => currentUrl,
+		evaluate: mock(async () => {}),
 		context: () => ({
 			newCDPSession: mock(() => Promise.resolve(cdpClient)),
 		}),
@@ -39,17 +40,17 @@ describe("handleBack", () => {
 	test("navigates back and returns page title", async () => {
 		// currentIndex=1, 2 entries => back history exists
 		const page = mockPage({}, 1, 2);
-		const result = await handleBack(page as never);
+		const result = await navigateHistory(page as never, "back");
 		expect(result).toEqual({ ok: true, data: "Previous Page" });
 		expect(page.goBack).toHaveBeenCalledWith({
-			waitUntil: "domcontentloaded",
+			waitUntil: "commit",
 		});
 	});
 
 	test("returns error when no previous page in history", async () => {
 		// currentIndex=0, 1 entry => no back history
 		const page = mockPage({}, 0, 1);
-		const result = await handleBack(page as never);
+		const result = await navigateHistory(page as never, "back");
 		expect(result).toEqual({
 			ok: false,
 			error: "No previous page in history",
@@ -68,7 +69,7 @@ describe("handleBack", () => {
 			1,
 			2,
 		);
-		const result = await handleBack(page as never);
+		const result = await navigateHistory(page as never, "back");
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Navigation failed");
@@ -77,7 +78,7 @@ describe("handleBack", () => {
 
 	test("detaches CDP session after history check", async () => {
 		const page = mockPage({}, 0, 1);
-		await handleBack(page as never);
+		await navigateHistory(page as never, "back");
 		expect(page._cdpClient.detach).toHaveBeenCalled();
 	});
 
@@ -93,7 +94,7 @@ describe("handleBack", () => {
 				newCDPSession: mock(() => Promise.resolve(cdpClient)),
 			}),
 		};
-		const result = await handleBack(page as never);
+		const result = await navigateHistory(page as never, "back");
 		expect(result).toEqual({ ok: false, error: "CDP failure" });
 		expect(cdpClient.detach).toHaveBeenCalled();
 	});

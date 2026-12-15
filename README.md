@@ -89,6 +89,19 @@ boathook --session qa select '#country' --by value US
 
 Pass `""` to clear a field. Use `--` before literal text that starts with a dash. A fill receipt reports lengths without echoing the input. Check `data.warning` for `value_truncated`, `value_changed` or `value_unverified` in JSON output. Selection matches a value or an exact label. When a label denotes multiple values, use `--by value`. Use `--by label` to restrict matching to labels.
 
+### Observe the result of a page action
+
+```bash
+boathook --json --session qa --observe click '#save'
+boathook --session qa --tab "$TAB_ID" snapshot
+```
+
+Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output. A Flow inherits the flag. Set `"observe": true` or `false` on a step to override it.
+
+Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
+
+If the action completed and observation reports `busy`, `failed` or `timeout`, run `snapshot` on the observation tab. Repeating the action could submit the form twice. If a dialog intervenes, answer it to receive the result.
+
 ### Resume a session
 
 Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
@@ -278,7 +291,7 @@ bun run test:network
 
 The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 
-With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs.
+With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs. The `observe` scenario checks that a follow-up read uses an idle tab. The `unsafe-read` fault demonstrates the conflict when that check is removed.
 
 ```bash
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar

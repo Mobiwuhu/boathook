@@ -1356,6 +1356,7 @@ describe("daemon server", () => {
 		};
 		const page = mockPage({
 			goBack: mock(() => Promise.resolve()),
+			evaluate: mock(async () => {}),
 		});
 		const context = mockContext({
 			newCDPSession: mock(() => Promise.resolve(cdpClient)),
@@ -1382,6 +1383,7 @@ describe("daemon server", () => {
 		};
 		const page = mockPage({
 			goForward: mock(() => Promise.resolve()),
+			evaluate: mock(async () => {}),
 		});
 		const context = mockContext({
 			newCDPSession: mock(() => Promise.resolve(cdpClient)),

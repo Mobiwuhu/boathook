@@ -5,7 +5,7 @@ import { globalOptionSpecs, globalOptions } from "./options.ts";
 
 export type CommandTarget = Pick<
 	z.infer<typeof globalOptions>,
-	"session" | "draft" | "tab" | "snapshotId" | "timeout"
+	"session" | "draft" | "tab" | "snapshotId" | "timeout" | "observe"
 >;
 export type ParsedArgs = CommandTarget & {
 	cmd: string;
@@ -26,8 +26,10 @@ export function globalArgsEnd(argv: string[], validate = false): number {
 		if (!option) break;
 		if (
 			validate &&
-			option.takesValue &&
-			(seen.has(option.name) || token.startsWith("--no-"))
+			((option.takesValue && token.startsWith("--no-")) ||
+				(option.name === "observe" && token !== "--observe") ||
+				((option.takesValue || option.name === "observe") &&
+					seen.has(option.name)))
 		)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",

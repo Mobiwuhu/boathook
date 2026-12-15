@@ -4,6 +4,7 @@ import type { BrowserContext, Frame, Page, Route } from "playwright";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
+import type { PageActivity } from "./activity.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
 import { Openings } from "./openings.ts";
@@ -36,6 +37,7 @@ export type TabState = {
 	selectedFrame?: Frame;
 	openerTabId?: string;
 	openings?: Openings;
+	activity?: PageActivity;
 };
 
 export type DocumentRoot = Page | Frame;
@@ -177,6 +179,7 @@ export class ManagedTabs {
 			const result = await openings.finish(signal, deadline);
 			if (!result) return { value };
 			const next = result.candidate && this.find(result.candidate);
+			let followed: TabState | undefined;
 			if (
 				next &&
 				value.ok &&
@@ -184,10 +187,13 @@ export class ManagedTabs {
 				!signal.aborted &&
 				this.selection === selection &&
 				this.find() === tab
-			)
+			) {
 				this.activate(next);
+				followed = next;
+			}
 			return {
 				value,
+				followed,
 				opened: {
 					openedTabIds: result.openedTabIds,
 					activeTabId: this.find()?.identity.id,
@@ -320,6 +326,7 @@ export class ManagedTabs {
 			);
 		if (parent.tab && entry.tab) {
 			entry.tab.openerTabId = parent.tab.identity.id;
+			parent.tab.activity?.watchPopup(entry.tab);
 			parent.tab.openings?.opened(entry.tab.identity.id, page, entry.ready);
 		}
 		if (!existing) await this.prepare(entry);

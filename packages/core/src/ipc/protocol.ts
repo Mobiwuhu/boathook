@@ -43,6 +43,7 @@ export type Request = {
 	cwd?: string;
 	tab?: string;
 	snapshotId?: string;
+	observe?: boolean;
 	timeout?: number;
 	/** An unsupported in-daemon session target, validated by the dispatcher */
 	session?: string;
@@ -93,11 +94,17 @@ export type WireRequest = Omit<Request, "cmd" | "args"> &
 	z.infer<typeof callSchema>;
 function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 	const call = callSchema.safeParse(obj);
-	if (!call.success || "cmd" in obj || "args" in obj)
+	if (
+		!call.success ||
+		"cmd" in obj ||
+		"args" in obj ||
+		("observe" in obj && typeof obj.observe !== "boolean")
+	)
 		throw new Error("Expected a command path and named input");
 	const common = parseCommonFields(obj);
 	return {
 		...call.data,
+		...(obj.observe === true && { observe: true }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),

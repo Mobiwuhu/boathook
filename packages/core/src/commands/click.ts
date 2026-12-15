@@ -1,7 +1,6 @@
 import type { ElementHandle, Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
-import { handleSnapshot } from "./snapshot.ts";
 
 async function clickNearest(
 	page: DocumentRoot,
@@ -43,20 +42,10 @@ export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near, autoSnapshot }: { near?: string; autoSnapshot?: boolean } = {},
+	{ near }: { near?: string } = {},
 ): Promise<Response> {
-	const before = autoSnapshot ? page.url() : undefined;
 	if (near !== undefined) await clickNearest(page, locator, near);
 	else await locator.click({ timeout: 10_000 });
-	let data = `Clicked ${target}`;
-	if (autoSnapshot) {
-		await page
-			.waitForLoadState("domcontentloaded", { timeout: 3000 })
-			.catch(() => {});
-		if (before && before !== page.url())
-			data += `\nNavigated to: ${page.url()}`;
-		const snapshot = await handleSnapshot(page);
-		if (snapshot.ok) data += `\n\n${snapshot.data}`;
-	}
+	const data = `Clicked ${target}`;
 	return { ok: true, data };
 }

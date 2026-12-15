@@ -9,13 +9,16 @@ Selected == "selected"
 Pages == IF Scenario = "names" THEN {"A", "C"} ELSE {"A", "B"}
 InitialPages == IF Scenario = "names" THEN {"A"} ELSE Pages
 TabNames == {"codem", "wbs", "chat"}
-Requests == IF Scenario \in {"wait", "effects"} THEN {"flow", "left"} ELSE {"flow", "left", "right"}
+Requests == CASE Scenario = "observe" -> {"left", "right"}
+              [] Scenario \in {"wait", "effects"} -> {"flow", "left"}
+              [] OTHER -> {"flow", "left", "right"}
 Slots == IF Scenario = "effects" THEN 1..2 ELSE {1}
 DialogNumbers == 1..2
 UsesInFlight == {"preparing", "dispatched", "settling"}
 Terminals == {"done", "notStarted", "pageGone", "nameNotFound"}
 Phases == {"new", "queued", "running", "draining"} \union Terminals
-MaxSteps(r) == IF r = "flow" THEN 2 ELSE 1
+Observes(r) == Scenario = "observe" /\ r = "left"
+MaxSteps(r) == IF r = "flow" \/ Observes(r) THEN 2 ELSE 1
 Covers(held, used) == held = Context \/ held = used
 Conflicts(a, b) == Covers(a, b) \/ Covers(b, a)
 
@@ -65,12 +68,16 @@ Target(r) ==
     IF Fault = "rebindName" /\ alias \in TabNames /\ PinnedTarget(r) \notin s.open /\ Named(alias) # {}
     THEN Resolve(alias)
     ELSE PinnedTarget(r)
+\* A successful action on A can read B after retiring its original calls.
+\* Only that read borrows B. The source selection is never rebound.
+Reading(r) == Observes(r) /\ Work(r).number = 2 /\ Work(r).resource = "B"
+Occupied(r, p) == Conflicts(Held(r), p) \/ (Reading(r) /\ Conflicts("B", p))
 Eligible(r) ==
     /\ s.shutdown = "open"
     /\ r \in Queued \ s.overdue
     /\ \A q \in Queued \ s.overdue:
            Earlier(q, r) => ~Conflicts(Target(q), Target(r))
-    /\ \A q \in Active: ~Conflicts(Held(q), Target(r))
+    /\ \A q \in Active: ~Occupied(q, Target(r))
     /\ \A p \in Pages: Covers(Target(r), p) => ~HasWait(p, "idleAnswering")
 
 Submit(r, selector) ==
@@ -127,7 +134,10 @@ BeginWork(r, resource) ==
     /\ ~HasWork(r)
     /\ Work(r).number < MaxSteps(r)
     /\ resource \in s.open \union {Context}
-    /\ Covers(Held(r), resource)
+    /\ IF Observes(r) /\ Work(r).number = 1
+       THEN /\ resource = "B"
+            /\ Fault = "unsafeRead" \/ (\A q \in Active: ~Occupied(q, "B"))
+       ELSE Covers(Held(r), resource)
     /\ LET number == Work(r).number + 1 IN
        s' = [s EXCEPT !.request[r].work = [EmptyWork(number) EXCEPT !.resource = resource],
                      !.wait = IF Fault = "eagerContext" /\ resource = Context
@@ -138,7 +148,8 @@ Start(r) ==
     IF Held(r) = Context
     THEN \E selector \in TabNames \union Pages \union {Selected, Context}:
         BeginWork(r, IF selector = Selected THEN s.selected ELSE Resolve(selector))
-    ELSE BeginWork(r, Held(r))
+    ELSE IF Observes(r) /\ Work(r).number = 1 THEN BeginWork(r, "B")
+         ELSE BeginWork(r, Held(r))
 
 Authorized(caller, owner, number, p) ==
     /\ caller = owner
@@ -212,7 +223,8 @@ RetireWork(r, number) ==
 Release(r) ==
     /\ r \in Active
     /\ ~HasWork(r)
-    /\ (Phase(r) = "draining" \/ Work(r).number = MaxSteps(r))
+    /\ \/ Phase(r) = "draining" \/ Work(r).number = MaxSteps(r)
+       \/ Observes(r) /\ Work(r).number = 1 /\ (\E q \in Active: Occupied(q, "B"))
     /\ s' = [s EXCEPT !.request[r].phase = "done", !.request[r].held = None]
 ExecutionTimeout(r) ==
     /\ Phase(r) = "running"
@@ -326,7 +338,7 @@ TypeOK ==
     /\ s.seen \in [Pages -> 0..2]
     /\ \A p \in Pages, number \in DialogNumbers:
            s.wait[p][number].phase \in {None, "waiting", "answering", "idleAnswering"}
-Exclusive == \A r, q \in Active: r # q => ~Conflicts(Held(r), Held(q))
+Exclusive == \A r, q \in Active: r # q => ~Occupied(r, Held(q))
 QueueDeadline == \A r \in Active: r \notin s.overdue
 QueueBarrier == \A r \in Active, q \in Queued \ s.overdue: Earlier(q, r) => Target(q) # Context
 TabRegistry ==
@@ -336,7 +348,7 @@ UniqueTabNames == \A name \in TabNames: Cardinality(Named(name)) <= 1
 PinnedActive == \A r \in Active:
     s.request[r].target # Selected => Held(r) = s.request[r].target
 WorkCoverage == \A r \in Requests:
-    /\ HasWork(r) => r \in Active /\ Covers(Held(r), Work(r).resource)
+    /\ HasWork(r) => r \in Active /\ (Covers(Held(r), Work(r).resource) \/ Reading(r))
     /\ \A slot \in Slots: Call(r, slot).phase \in UsesInFlight =>
         /\ HasWork(r)
         /\ Covers(Work(r).resource, Call(r, slot).page)

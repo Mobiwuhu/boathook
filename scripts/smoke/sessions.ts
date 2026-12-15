@@ -34,6 +34,7 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkDialogs } from "./dialogs.ts";
+import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPluginFrames, checkTargets } from "./targets.ts";
 
@@ -218,7 +219,7 @@ async function checkOfflineQueries(): Promise<void> {
 	await mkdir(env.XDG_RUNTIME_DIR);
 	const occupied = join(env.XDG_RUNTIME_DIR, "occupied");
 	await writeFile(occupied, "occupied");
-	assert.match(await run("--help"), /boathook/);
+	assert.match(await run("--help"), /--observe/);
 	assert.match(await run("--version"), /^boathook /);
 	assert.match(
 		await run("help", "snapshot"),
@@ -244,6 +245,7 @@ async function checkOfflineQueries(): Promise<void> {
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
+		assert.match(await complete(shell, "--obs"), /--observe/);
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
@@ -267,6 +269,20 @@ async function checkOfflineQueries(): Promise<void> {
 		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	assert(discovered.globals.includes("--observe"));
+	for (const path of [
+		["click"],
+		["find", "role"],
+		["press"],
+		["form"],
+		["goto"],
+	]) {
+		const item = JSON.parse(await run("--json", "help", ...path)).data
+			.commands[0];
+		assert.match(item.usage, /^boathook \[--observe\]/);
+		assert(!item.flags.includes("--observe"));
+	}
+	assert.doesNotMatch(await run("help", "title"), /--observe/);
 	assert.match(await run("help", "frame"), /frame switch .*--selector/);
 	assert.deepEqual(
 		discovered.commands.find((item: { name: string }) => item.name === "frame")
@@ -325,6 +341,9 @@ async function checkOfflineQueries(): Promise<void> {
 		["session", "list", "--idle", "0d"],
 		["session", "list", "--idle", "7"],
 		["--session", "missing", "session", "list"],
+		["--observe", "session", "list"],
+		["--observe=bad", "--llms-full"],
+		["--observe", "--observe", "title"],
 		["template", "ls"],
 		["plugin", "list", "--typo"],
 		["tab", "typo", "--help"],
@@ -849,9 +868,20 @@ async function checkDispatch() {
 		"--continue-on-error",
 	]);
 	try {
-		for (let i = 0; i < 100 && !(await Bun.file(started).exists()); i++)
-			await Bun.sleep(20);
-		assert.equal(await Bun.file(started).text(), "started");
+		// Starting the compiled CLI and reaching the step can take longer than
+		// the step itself. Detect premature exits and wait for a complete marker.
+		const deadline = performance.now() + 20_000;
+		while (
+			!existsSync(started) ||
+			(await Bun.file(started).text()) !== "started"
+		) {
+			assert(performance.now() < deadline, "Flow did not start its timed step");
+			const exit = await Promise.race([running, Bun.sleep(50)]);
+			if (exit)
+				assert.fail(
+					`Flow exited before its timed step: ${exit.out} ${exit.err}`,
+				);
+		}
 		const queued = await command([
 			"--json",
 			...scoped,
@@ -4378,6 +4408,7 @@ try {
 	await checkTargets({ run, command, sessions, scratch });
 	await checkOpenings({ run, command, sessions, scratch });
 	await checkDialogs({ run, command, sessions, scratch });
+	await checkObservations({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

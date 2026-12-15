@@ -89,6 +89,19 @@ boathook --session qa select '#country' --by value US
 
 用 `""` 清空输入框。输入以短横线开头的字面值时，在值前加 `--`。填写回执只报告长度，不回显输入值。JSON 中的 `data.warning` 会区分长度截断 `value_truncated`、页面改写 `value_changed` 和无法回读 `value_unverified`。下拉框默认匹配值或完整标签。标签重名且对应不同值时，用 `--by value` 指定唯一值。只按标签匹配可用 `--by label`。
 
+### 观察页面操作的结果
+
+```bash
+boathook --json --session qa --observe click '#save'
+boathook --session qa --tab "$TAB_ID" snapshot
+```
+
+在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。Flow 默认继承这个选项，可在单个步骤中设置 `"observe": true` 或 `false`。
+
+先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
+
+如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，只需在观察页重新运行 `snapshot`。重复操作可能导致二次提交。遇到弹窗时先答复，即可取得原动作的结果。
+
 ### 恢复会话
 
 关掉终端后，Chrome 仍在运行。会话默认空闲 24 小时后关闭，也可以手动执行 `session stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。
@@ -278,7 +291,7 @@ bun run test:network
 
 最后两条命令会使用 Chrome、独立的用户资料和本地测试服务。网络测试还需要 OpenSSL。
 
-安装 Java 和 [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。
+安装 Java 和 [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。`observe` 检查跨页观察只使用空闲标签页，`unsafe-read` 展示移除这一条件后的并发冲突。
 
 ```bash
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar

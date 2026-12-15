@@ -31,6 +31,7 @@ describe("parseRequest", () => {
 				tab: "codem",
 				cwd: "/tmp/project",
 				timeout: 400,
+				observe: true,
 				json: true,
 				session: "worker-1",
 			};
@@ -42,6 +43,7 @@ describe("parseRequest", () => {
 			"not json",
 			"{}",
 			'{"command":1}',
+			'{"command":"title","observe":"yes"}',
 			'{"cmd":"title","args":[]}',
 			'{"command":"goto","input":[42]}',
 			'{"command":"run","input":{"args":[42]}}',

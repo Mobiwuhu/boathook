@@ -43,6 +43,13 @@ describe("parseAriaSnapshot", () => {
 		expect(nodes[0].children?.[0].name).toBe("Home");
 	});
 
+	test("never interprets an unlabeled field value as its name", () => {
+		const nodes = parseAriaSnapshot(
+			'- textbox [active] [ref=e1]: private\n- searchbox [ref=e2]: private\n- textbox "Label" [ref=e3]: private',
+		);
+		expect(nodes.map((node) => node.name)).toEqual(["", "", "Label"]);
+		expect(JSON.stringify(nodes)).not.toContain("private");
+	});
 	test("parses text content as name", () => {
 		const snapshot = `- paragraph: Welcome back.`;
 		const nodes = parseAriaSnapshot(snapshot);
