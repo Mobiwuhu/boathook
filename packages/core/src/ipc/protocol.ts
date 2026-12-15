@@ -15,6 +15,7 @@ export const callSchema = z.object({
 		)
 		.optional(),
 });
+export const inputHoldId = z.uuid({ version: "v4" });
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
@@ -43,6 +44,7 @@ export type Request = {
 	cwd?: string;
 	tab?: string;
 	snapshotId?: string;
+	inputHold?: string;
 	observe?: boolean;
 	contentBoundaries?: boolean;
 	maxOutput?: number;
@@ -106,7 +108,8 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		("maxOutput" in obj &&
 			(typeof obj.maxOutput !== "number" ||
 				!Number.isSafeInteger(obj.maxOutput) ||
-				obj.maxOutput < 1))
+				obj.maxOutput < 1)) ||
+		("inputHold" in obj && !inputHoldId.safeParse(obj.inputHold).success)
 	)
 		throw new Error("Expected a command path and named input");
 	const common = parseCommonFields(obj);
@@ -117,6 +120,7 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		...(typeof obj.maxOutput === "number" && { maxOutput: obj.maxOutput }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
+		...(typeof obj.inputHold === "string" && { inputHold: obj.inputHold }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
 		timeout: common.timeout,
 		session: common.session,

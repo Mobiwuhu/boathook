@@ -39,6 +39,7 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkBatch } from "./batch.ts";
+import { checkClipboard } from "./clipboard.ts";
 import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
@@ -46,6 +47,7 @@ import { checkDom } from "./dom.ts";
 import { checkDownload } from "./download.ts";
 import { checkEnvironment } from "./environment.ts";
 import { checkFind } from "./find.ts";
+import { checkHolds } from "./holds.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkImages } from "./images.ts";
 import { checkKeyboard } from "./keyboard.ts";
@@ -54,6 +56,7 @@ import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkOutput } from "./output.ts";
+import { checkPinAndDialogs } from "./pin.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
@@ -4474,7 +4477,10 @@ try {
 	await checkImages({ run, command, sessions, scratch });
 	await checkNetworkCommands({ run, command, sessions, scratch });
 	await checkStorage({ run, command, sessions, scratch });
+	await checkClipboard({ run, command, sessions, scratch });
+	await checkHolds({ run, command, sessions, scratch });
 	await checkNavigation({ run, command, sessions, scratch });
+	await checkPinAndDialogs({ command, scratch });
 	await checkOutput({ command, scratch });
 	await checkBatch({ command, scratch });
 	await checkNamedTabs(fixture.url.href);

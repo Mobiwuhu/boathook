@@ -73,6 +73,15 @@ boathook --session qa title
 
 **`--tab` 只为这条命令选页。** 读完 `home` 的标题后，当前页仍是 `docs`。省略 `--tab` 就会读到它的标题。要让后续命令都默认操作 `home`，运行 `boathook --session qa --tab home tab switch`。
 
+脚本需要在多次调用中固定同一页时，只读取一次标签页 ID。改名保留该 ID。原页关闭后，即使有新页沿用旧名，使用原 ID 也会返回 `TAB_GONE`。省略 `--tab` 就恢复使用当前页。`tab switch` 的 JSON 回执包含 `tabId`、`name` 和 `activeTabId`。CLI 当前页和 Chrome 实际前台相互独立。
+
+```bash
+TAB_ID=$(boathook --json --session qa tab list | bun -e 'const { data } = await Bun.stdin.json(); const tab = data?.find(({ name }) => name === "docs"); if (!tab) process.exit(1); console.log(tab.tabId)')
+boathook --session qa --tab "$TAB_ID" title
+boathook --session qa --tab "$TAB_ID" snapshot
+boathook --session qa title
+```
+
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、Flow、标签页管理和共享配置变更会独占会话。
 
 ### 验证网络与布局
@@ -88,6 +97,23 @@ boathook --session qa throttle off
 ```
 
 `responsive` 在临时页加载当前网址或 `--url` 指定的网址。`vrt baseline` 和 `vrt check` 同样使用临时页，保留原页的文档和视口。用 `--url` 临时指定基线网址时，检查时也要传入相同的网址。
+
+### 跨命令按住键盘键或鼠标键
+
+```bash
+boathook --json --session qa --tab shop keydown Shift
+boathook --session qa --tab shop --input-hold ID press ArrowDown
+boathook --session qa --tab shop --input-hold ID keyup Shift
+
+boathook --session qa --tab shop mouse move 50 100
+boathook --json --session qa --tab shop mouse down left
+boathook --session qa --tab shop --input-hold ID mouse move 350 250 --steps 12
+boathook --session qa --tab shop --input-hold ID mouse up left
+```
+
+把 `ID` 换成按下回执中的 `data.inputHold`，用同一标签页的名称或回执中的 `tabId` 选页。一次持有可包含一个键盘键和一个鼠标键，补按另一类时复用原 ID 与截止时间。错误或重复释放会返回错误，且不会发送输入。其他调用者仍可操作其他标签页。可能间接松开按键的操作要求先显式释放。
+
+按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。Chrome 无法清理按压时，boathook 会尝试关掉该页。Flow 和批处理各自管理本次运行的按压，成功和失败都会释放剩余按键。例如 `batch "keydown Shift" "press ArrowDown"` 结束时会自动松开 Shift。
 
 ### 导航、读正文和执行表达式
 
@@ -362,6 +388,7 @@ boathook --session qa tab list
 - 网页弹出的新窗口会登记为未命名标签页。`tab list` 显示来源页。用 `click` 或 `find role` 操作当前页时，只有 Chrome 确认了一次用户手势、唯一新页准备完成且期间未重新选页，才跟随新页。显式 `--tab`、多个候选、延迟或归属不明确的弹窗均保留原选择。切换后请在新页重新获取快照。
 - 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。CLI 选页和浏览器窗口焦点相互独立。
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
+- 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
 - 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页，Flow 继续独占会话。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
 - 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。超时会关闭待处理的弹窗并等待清理。结果未知时请先检查页面，避免重复提交。
 
@@ -451,6 +478,22 @@ boathook --json --session qa --content-boundaries snapshot
 ```
 
 `--max-output` 按 Unicode 字符限制回执正文，工具状态、附件位置和续读信息仍可获得。文本可按偏移量续读，快照、结构化结果和命令诊断需要完整读取。在同一会话使用回执提示的 `output read TOKEN` 即可读取已保存的结果，浏览器命令不会重跑。守护进程仅在内存中保留近期结果，最长 60 秒。JSON 回执的 `output.next` 提供续读令牌和偏移量。
+
+### 复制、粘贴与上传文件
+
+```bash
+boathook --session qa clipboard write '示例文本'
+boathook --json --session qa clipboard read --text
+boathook --session qa --tab checkout clipboard copy
+boathook --session qa --tab checkout clipboard paste
+boathook --session qa --tab checkout upload '#files' first.txt 'second document.txt'
+```
+
+剪贴板默认保存在具名会话的内存中，同一会话的标签共享。停止或清理会话会清除这份文本。`clipboard read` 默认只返回文本元数据，加 `--text` 可读取内容。复制读取所选文档的实际选区。粘贴向该文档当前获得焦点的编辑区域派发纯文本粘贴事件。页面允许默认动作时由浏览器插入文本，页面取消事件时由它自己的处理器决定如何插入。
+
+加 `--system --origin https://example.com` 可通过 Chrome 访问指定来源的系统剪贴板。所选文档来源必须一致，Chrome 必须已经授予对应权限。访问失败会返回错误。
+
+上传接受选择器或当前快照引用。传入多个文件时，目标输入框需支持多选。CLI 和 Flow 步骤中的相对路径均按命令调用目录解析，文件按给定顺序传入。
 
 ### 在当前页运行 TypeScript
 

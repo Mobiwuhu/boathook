@@ -31,7 +31,8 @@ boathook --session NAME [--tab TAB] tab rename NAME     Name the selected or cur
 boathook --session NAME --tab TAB tab switch  Set the current tab
 boathook --session NAME [--tab TAB] tab close   Close the selected or current tab
 
-TAB is a tab name or ID. Tab positions start at 1.`;
+TAB is a tab name or ID. Tab positions start at 1. --tab selects one command.
+To keep using the same tab across calls, reuse its ID from tab list.`;
 
 export const tabCommands = sessionCommandGroup(
 	{ description: "Manage browser tabs", usage: tabUsage },
@@ -67,8 +68,8 @@ export const tabCommands = sessionCommandGroup(
 			},
 		}),
 		switch: parsedContextCommand({
-			description: "Activate a tab",
-			run: async ({ tabs, tabPage: pageFor, request }) => {
+			description: "Set the current tab for subsequent commands",
+			run: async ({ tabs, tabPage: pageFor, request, signal }) => {
 				if (!request.tab)
 					throw new CommandError(
 						"INVALID_ARGUMENTS",
@@ -76,11 +77,24 @@ export const tabCommands = sessionCommandGroup(
 						2,
 					);
 				const selected = resolveTabTarget(tabs, request);
-				const index = tabs.activate(selected) + 1;
 				const page = pageFor(selected);
+				const title = await tabTitle(selected, page);
+				const url = page.url();
+				signal?.throwIfAborted();
+				const index = tabs.activate(selected) + 1;
+				const tabId = selected.identity.id;
+				if (request.json)
+					return jsonResponse({
+						tabId,
+						activeTabId: tabId,
+						name: selected.name,
+						index,
+						title,
+						url,
+					});
 				return {
 					ok: true,
-					data: `Switched to tab ${index}: "${await tabTitle(selected, page)}" (${page.url()})`,
+					data: `Switched to tab ${index}: "${title}" (${url})`,
 				};
 			},
 		}),

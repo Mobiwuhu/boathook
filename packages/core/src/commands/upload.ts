@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { refLocator, resolveRef } from "../browser/refs.ts";
+import { resolveLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
@@ -8,50 +8,42 @@ export async function handleUpload(
 	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
-	const ref = args[0];
-	if (!ref || !ref.startsWith("@")) {
+	const [target, ...files] = args;
+	if (!target || !files.length) {
 		return {
 			ok: false,
-			error: "Usage: boathook --session NAME upload <@ref> <file> [file ...]",
+			error:
+				"Usage: boathook --session NAME upload <selector|@ref> <file> [file ...]",
 		};
 	}
-
-	const filePaths = args.slice(1);
-	if (filePaths.length === 0) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME upload <@ref> <file> [file ...]",
-		};
-	}
-
-	const resolved = resolveRef(ref);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	// Resolve and validate all file paths
-	const absolutePaths: string[] = [];
-	for (const fp of filePaths) {
-		const abs = resolve(fp);
-		if (!existsSync(abs)) {
-			return { ok: false, error: `File does not exist: ${fp}` };
-		}
-		absolutePaths.push(abs);
-	}
-
 	try {
-		const locator = refLocator(page, resolved);
-
-		await locator.setInputFiles(absolutePaths, { timeout: 10_000 });
-
-		const count = absolutePaths.length;
-		const label = count === 1 ? "1 file" : `${count} files`;
+		const result = resolveLocator(page, target);
+		if ("error" in result) return { ok: false, error: result.error };
+		const paths = files.map((file) => resolve(file));
+		let directory = false;
+		for (const path of paths) {
+			const entry = await stat(path).catch(() => undefined);
+			if (!entry)
+				return {
+					ok: false,
+					error: `File does not exist or is inaccessible: ${path}`,
+				};
+			if (entry.isDirectory()) directory = true;
+			else if (!entry.isFile())
+				return { ok: false, error: `Not a regular file or directory: ${path}` };
+		}
+		await result.locator.setInputFiles(paths, { timeout: 10_000 });
+		if (directory)
+			return { ok: true, data: `Uploaded directory to ${target}.` };
+		const count = paths.length;
 		return {
 			ok: true,
-			data: `Uploaded ${label} to ${ref} [${resolved.role}] "${resolved.name}"`,
+			data: `Uploaded ${count} ${count === 1 ? "file" : "files"} to ${target}.`,
 		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+	} catch (error) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
 	}
 }

@@ -13,6 +13,7 @@ export {
 	readLocalBrowserDefaults,
 } from "./config/session.ts";
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
+export { inputHoldId } from "./ipc/protocol.ts";
 export {
 	type CommandSuccess,
 	commandText,

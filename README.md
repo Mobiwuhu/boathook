@@ -73,6 +73,15 @@ boathook --session qa title
 
 **`--tab` targets one command.** Reading the title of `home` leaves `docs` selected. Omit `--tab` to use the current tab. To change the current tab for later commands, run `boathook --session qa --tab home tab switch`.
 
+To keep a script on the same tab across commands, capture its ID once. The tab keeps that ID when renamed. If it closes, using the stored ID returns `TAB_GONE` even when another tab takes the old name. Omit `--tab` to return to the current tab. The JSON result of `tab switch` reports `tabId`, `name` and `activeTabId`. CLI selection is independent of Chrome’s foreground tab.
+
+```bash
+TAB_ID=$(boathook --json --session qa tab list | bun -e 'const { data } = await Bun.stdin.json(); const tab = data?.find(({ name }) => name === "docs"); if (!tab) process.exit(1); console.log(tab.tabId)')
+boathook --session qa --tab "$TAB_ID" title
+boathook --session qa --tab "$TAB_ID" snapshot
+boathook --session qa title
+```
+
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
 
 ### Test the network and layout
@@ -88,6 +97,23 @@ boathook --session qa throttle off
 ```
 
 `responsive` loads the current URL or `--url` in a temporary page. `vrt baseline` and `vrt check` also use temporary pages, leaving the selected document and viewport untouched. Repeat ad hoc `--url` values when checking baselines.
+
+### Hold a key or mouse button across commands
+
+```bash
+boathook --json --session qa --tab shop keydown Shift
+boathook --session qa --tab shop --input-hold ID press ArrowDown
+boathook --session qa --tab shop --input-hold ID keyup Shift
+
+boathook --session qa --tab shop mouse move 50 100
+boathook --json --session qa --tab shop mouse down left
+boathook --session qa --tab shop --input-hold ID mouse move 350 250 --steps 12
+boathook --session qa --tab shop --input-hold ID mouse up left
+```
+
+Replace `ID` with `data.inputHold` from the preceding press receipt. Use the same tab by name or by the receipt’s `tabId`. A hold can contain one key and one mouse button. The second press uses the original ID and deadline. A mismatched or repeated release returns an error without dispatching input. Other callers can work on different tabs. Actions that could release held input as a side effect require releasing it first.
+
+A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop and command timeout also clean up holds. If Chrome cannot clear a stuck input, boathook attempts to close the tab. Flows and batches own their holds for one run and release remaining inputs on success or failure. For example, `batch "keydown Shift" "press ArrowDown"` always releases Shift at the end.
 
 ### Navigate, read and evaluate a page
 
@@ -362,7 +388,8 @@ boathook --session qa tab list
 - Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` or `find role` on the current tab follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
 - The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. CLI selection is independent of window focus.
 - `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
-- A built-in page action blocked by an alert, confirm or prompt returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. A Flow keeps the session until it finishes. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
+- Native dialogs default to manual reply. Use `boathook --session qa --tab "$TAB_ID" dialog auto-accept`, `dialog auto-dismiss` or `dialog auto-off` to change how that tab handles future dialogs. Alerts resume with either automatic answer. Accepting gives confirms `true`, submits a prompt’s default value and allows navigation past beforeunload. Dismissing gives confirms `false`, returns `null` from prompts and cancels beforeunload navigation. The policy belongs to the live tab and resets when the tab is rebuilt. Use `dialog status` to check it.
+- A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. A Flow keeps the session until it finishes. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
 - The reply contains the next dialog or the original result. Check `dialog status --action-id "$ACTION_ID"` during the wait and for 60 seconds after completion. Only the terminal status is retained. An unknown outcome requires checking the page before retrying. On timeout, boathook dismisses pending dialog input and waits for cleanup.
 
 </details>
@@ -451,6 +478,22 @@ boathook --json --session qa --content-boundaries snapshot
 ```
 
 `--max-output` limits the response body in Unicode characters. Tool status, attachment locations and continuation details remain available. Text receipts can continue by offset. Snapshots, structured results and command diagnostics require a complete read. Use the suggested `output read TOKEN` command in the same session to recover the captured result without repeating the browser command. The daemon retains recent results for up to 60 seconds in memory. For the JSON form, `output.next` contains the token and offset when more content is available.
+
+### Copy, paste, and upload files
+
+```bash
+boathook --session qa clipboard write 'Sample text'
+boathook --json --session qa clipboard read --text
+boathook --session qa --tab checkout clipboard copy
+boathook --session qa --tab checkout clipboard paste
+boathook --session qa --tab checkout upload '#files' first.txt 'second document.txt'
+```
+
+The clipboard defaults to memory in the named session. Tabs in that session share it. Its contents expire on session stop or wipe. `clipboard read` reports text metadata. Add `--text` to return the contents. Copy uses the selected document's text selection. Paste dispatches a synthetic plain-text paste event to its focused editor. The browser inserts the text if the page leaves the default action available. A canceled event leaves insertion to the page's handler.
+
+Add `--system --origin https://example.com` to use the Chrome system clipboard for that origin. Access requires a matching selected document and the corresponding clipboard permission already granted by Chrome. Clipboard read or write failures return an error.
+
+Upload accepts a selector or a current snapshot ref. The file input must support multiple files when you pass more than one. Relative paths resolve from the directory where you invoke the CLI, including for Flow steps. Files are passed in the supplied order.
 
 ### Run TypeScript on the current page
 

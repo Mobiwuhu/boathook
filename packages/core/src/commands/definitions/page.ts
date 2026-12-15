@@ -227,6 +227,7 @@ explicit container default to 300 pixels.`,
 			}),
 	}),
 	press: argvPageCommand({
+		inputUse: "chords",
 		effect: "change",
 		description: "Send keyboard key presses",
 		usage: `boathook --session NAME press <key> [key ...]
@@ -340,6 +341,7 @@ Examples:
 		run: ({ page, request }) => handlePageEval(page, request.args),
 	}),
 	download: parsedPageCommand({
+		inputUse: "pointer",
 		effect: "activate",
 		description:
 			"Click a single target and save its new download after checking the file",
@@ -459,15 +461,18 @@ Flags:
 	}),
 	upload: argvPageCommand({
 		effect: "change",
-		description: "Set file(s) on a file input by ref",
-		usage: `boathook --session NAME upload <@ref> <file> [file ...]
+		description: "Set file(s) on a file input by selector or ref",
+		usage: `boathook --session NAME upload <selector|@ref> <file> [file ...]
 
 Sets one or more files on an <input type="file"> element using Playwright's setInputFiles().
 
 Examples:
   boathook --session NAME upload @e5 /path/to/file.pdf
-  boathook --session NAME upload @e5 /path/to/a.jpg /path/to/b.jpg`,
-		args: z.object({ ref: z.string(), files: z.array(callerPath()).min(1) }),
+  boathook --session NAME upload '#files' /path/to/a.jpg /path/to/b.jpg`,
+		args: z.object({
+			target: z.string().min(1),
+			files: z.array(callerPath()).min(1),
+		}),
 
 		run: ({ target, request }) => handleUpload(target(), request.args),
 	}),

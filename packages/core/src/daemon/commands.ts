@@ -4,6 +4,7 @@ import { PageActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { pageSource, runWithPageSource } from "../browser/content.ts";
 import { BrowserEnvironment } from "../browser/environment.ts";
+import { InputHolds, type InputOwner } from "../browser/input-holds.ts";
 import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
@@ -55,7 +56,10 @@ import { createOutputStore } from "./output.ts";
 import { withRoleBrowser } from "./roles.ts";
 import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
 
-type CommandExecution = Budget & { noticeDialog?: DialogNotice };
+type CommandExecution = Budget & {
+	inputOwner?: InputOwner;
+	noticeDialog?: DialogNotice;
+};
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
 	| (Scheduled<RunCommand> & {
@@ -160,6 +164,9 @@ export function createSessionCommands(
 			tabs.closePage(page, closeOptions),
 	});
 	const environment = new BrowserEnvironment(deps.stealth);
+	const holds = new InputHolds((error) =>
+		logger.warn("Input hold cleanup failed", { error: String(error) }),
+	);
 	const tabs = new ManagedTabs(context, {
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
 		async prepare(page, tab) {
@@ -169,9 +176,11 @@ export function createSessionCommands(
 			await plugins?.preparePage?.(page, tab?.identity.id);
 		},
 		async beforeClose(page) {
+			await holds.close(page);
 			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
 		},
 		afterClose(page) {
+			holds.closed(page);
 			environment.release(page);
 			return browser.lifecycle(page, async () => {
 				try {
@@ -187,6 +196,7 @@ export function createSessionCommands(
 	});
 	const output = createOutputStore();
 	const services = {
+		clipboard: {} as SessionInvocation["clipboard"],
 		config,
 		customReporters: plugins?.customReporters,
 		videoState: videos,
@@ -221,6 +231,7 @@ export function createSessionCommands(
 		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
+		holds.assertCompatible(tabs.page(tab), definition.inputUse, request.args);
 		const activity =
 			request.observe && definition.effect
 				? new PageActivity(tab.diagnostics)
@@ -293,7 +304,13 @@ export function createSessionCommands(
 				activity &&
 				(await observe(
 					target,
-					activity.forPage(target.diagnostics),
+					target === tab ||
+						holds.owns(
+							tabs.page(target),
+							execution.inputOwner ?? request.inputHold,
+						)
+						? activity.forPage(target.diagnostics)
+						: undefined,
 					execution,
 					(signal, read) =>
 						browser.run(tabs.page(target), signal, (current) =>
@@ -352,7 +369,14 @@ export function createSessionCommands(
 				() =>
 					run({
 						page: exposed,
+						clipboard: services.clipboard,
 						activeTabState: tab,
+						inputHolds: holds.forPage(
+							page,
+							exposed,
+							tab.identity.id,
+							execution.signal,
+						),
 						environment: environment.forPage(page, execution.signal, exposed),
 						target: () => documentRoot(exposed, tab),
 						identity: tab.identity,
@@ -492,9 +516,20 @@ export function createSessionCommands(
 			return {
 				async run(execution) {
 					checkBudget(execution);
-					return prepared.run(
-						sessionInvocation(pinned, execution, !!definition.keepsSnapshot),
-					);
+					// Any session command can run page steps through its FlowRuntime.
+					// Keep their input private to this invocation, including nested batches.
+					const inputOwner = Symbol("Session command input");
+					try {
+						return await prepared.run(
+							sessionInvocation(
+								pinned,
+								{ ...execution, inputOwner },
+								!!definition.keepsSnapshot,
+							),
+						);
+					} finally {
+						await holds.release(inputOwner);
+					}
 				},
 			};
 		}
@@ -541,12 +576,21 @@ export function createSessionCommands(
 						),
 					};
 				const tab = resolveTab(pinned);
+				if (
+					dialog.action !== "status" &&
+					!holds.owns(tabs.page(tab), pinned.inputHold)
+				)
+					throw new CommandError(
+						"INPUT_HELD",
+						"This tab has input held by another caller.",
+						2,
+					);
 				const pending = tab.dialogs.pending;
 				if (dialog.action === "status")
 					return {
 						response: dialogStatus(
 							tab.dialogs,
-							!!pinned.json,
+							{ json: pinned.json, tabId: tab.identity.id },
 							replies.actionId(pending),
 						),
 					};
@@ -640,23 +684,43 @@ export function createSessionCommands(
 		const prepared = prepare(request);
 		if ("response" in prepared) return prepared;
 		const admit =
-			(run: RunCommand): RunCommand =>
+			(run: RunCommand, tabId?: string): RunCommand =>
 			async (execution) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
-				if (nested || prepared.inspection) return run(execution);
-				markUsed();
-				try {
-					return await run(execution);
-				} finally {
+				const scoped = async (current: CommandExecution) => {
+					if (nested || prepared.inspection) return run(current);
 					markUsed();
+					try {
+						return await run(current);
+					} finally {
+						markUsed();
+					}
+				};
+				if (tabId) {
+					const page = tabs.page(resolveTab({ tab: tabId }));
+					return holds.run(
+						page,
+						execution.inputOwner ?? request.inputHold,
+						execution.signal,
+						(signal) => scoped({ ...execution, signal }),
+					);
 				}
+				if (request.inputHold)
+					throw new CommandError(
+						"INVALID_ARGUMENTS",
+						"An input hold ID can target only one tab.",
+						2,
+					);
+				const closesTab = request.cmd === "tab" && request.args[0] === "close";
+				if (!prepared.inspection && !closesTab) holds.assertIdle();
+				return scoped(execution);
 			};
 		return "select" in prepared
 			? {
 					handoff: prepared.handoff,
 					select: prepared.select,
-					bind: (id) => admit(prepared.bind(id)),
+					bind: (id) => admit(prepared.bind(id), id),
 				}
 			: { run: admit(prepared.run) };
 	}
@@ -736,10 +800,21 @@ export function createSessionCommands(
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
 				const tab = resolveTab(outer);
-				return browser.run(tabs.page(tab), execution.signal, (signal) =>
-					usePage(tab, outer, { ...execution, signal }, true, ({ target }) =>
-						read(target()),
-					),
+				const page = tabs.page(tab);
+				return holds.run(
+					page,
+					execution.inputOwner,
+					execution.signal,
+					(allowed) =>
+						browser.run(page, allowed, (signal) =>
+							usePage(
+								tab,
+								outer,
+								{ ...execution, signal },
+								true,
+								({ target }) => read(target()),
+							),
+						),
 				);
 			},
 			execute: (step) =>
@@ -783,7 +858,7 @@ export function createSessionCommands(
 				return await run(
 					isolated.flowRuntime(
 						{ ...request, tab: undefined, snapshotId: undefined },
-						execution,
+						{ ...execution, inputOwner: Symbol("Role input hold") },
 					),
 				);
 			} finally {
@@ -815,8 +890,9 @@ export function createSessionCommands(
 			);
 			await tabs.restore(deps.page, navigation);
 		},
-		close() {
+		async close() {
 			tabs.stopRegistration();
+			await holds.release();
 			return browser.lifecycle(context, () => videos.finish());
 		},
 		login(name: string, execution: CommandExecution) {

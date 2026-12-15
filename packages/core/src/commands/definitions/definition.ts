@@ -3,12 +3,14 @@ import { Errors, type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import { type PageContent, runWithPageSource } from "../../browser/content.ts";
 import type { PageEnvironment } from "../../browser/environment.ts";
+import type { InputUse, PageInputHolds } from "../../browser/input-holds.ts";
 import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig, FlowCommand } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
+import type { SessionClipboard } from "../clipboard.ts";
 import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
 import type { PublishedState } from "../queries.ts";
 import type { createRecordHandler } from "../record/handler.ts";
@@ -17,6 +19,7 @@ import type { createTraceRecorder } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
 type SessionCommandServices = {
+	clipboard: SessionClipboard;
 	config: CommandConfig | null;
 	customReporters?: CustomReporterRegistry;
 	videoState: ReturnType<typeof createVideoState>;
@@ -42,8 +45,10 @@ export type PageInvocation = Pick<
 	SessionInvocation,
 	"config" | "request" | "executionDeadline" | "signal"
 > & {
+	clipboard: SessionClipboard;
 	page: Page;
 	activeTabState: TabState;
+	inputHolds: PageInputHolds;
 	environment: PageEnvironment;
 	target: () => DocumentRoot;
 	openLinkedTab?: (url: string) => Promise<string>;
@@ -104,11 +109,12 @@ type CommandMetadata = {
 	keepsSnapshot?: boolean;
 	content?: PageContent;
 	effect?: "activate" | "change";
+	inputUse?: InputUse;
 };
 
 export type PageBehavior = Pick<
 	CommandMetadata,
-	"effect" | "keepsSnapshot" | "content"
+	"effect" | "keepsSnapshot" | "content" | "inputUse"
 >;
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
@@ -325,6 +331,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "keepsSnapshot"
 	| "content"
 	| "effect"
+	| "inputUse"
 	| "subcommands"
 	| "syntax"
 > & {

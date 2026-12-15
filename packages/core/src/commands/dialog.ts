@@ -28,13 +28,14 @@ export function readDialogInput({
 
 export function dialogStatus(
 	dialogs: PageDialogs,
-	json = false,
+	{ json, tabId }: Pick<Request, "json"> & { tabId: string },
 	actionId?: string,
 ): Response {
 	const { pending, autoMode } = dialogs;
 	if (json)
 		return jsonResponse({
 			autoMode,
+			tabId,
 			waitingForDialog: !!pending,
 			actionId,
 			dialogId: pending?.id,
@@ -60,23 +61,31 @@ export async function answerDialog(
 	return { ok: true, data: `Dialog ${outcome}: "${pending.message}"` };
 }
 
-export function configureDialogs(state: PageDialogs, args: string[]): Response {
-	const subcommand = args[0];
-	switch (subcommand) {
-		case "auto-accept":
-			state.autoMode = "accept";
-			return { ok: true, data: "Dialog auto-mode set to accept." };
-		case "auto-dismiss":
-			state.autoMode = "dismiss";
-			return { ok: true, data: "Dialog auto-mode set to dismiss." };
-		case "auto-off":
-			state.autoMode = "none";
-			return { ok: true, data: "Dialog auto-mode disabled." };
-		default:
-			return {
-				ok: false,
-				error:
-					"Usage: boathook --session NAME dialog <accept|dismiss|status|auto-accept|auto-dismiss|auto-off>",
-			};
-	}
+const dialogPolicies = new Map<string, PageDialogs["autoMode"]>([
+	["auto-accept", "accept"],
+	["auto-dismiss", "dismiss"],
+	["auto-off", "none"],
+]);
+
+export function configureDialogs(
+	state: PageDialogs,
+	request: Pick<Request, "json" | "args">,
+	tabId: string,
+): Response {
+	const autoMode = dialogPolicies.get(request.args[0] ?? "");
+	if (autoMode === undefined)
+		return {
+			ok: false,
+			error:
+				"Usage: boathook --session NAME dialog <accept|dismiss|status|auto-accept|auto-dismiss|auto-off>",
+		};
+	state.autoMode = autoMode;
+	if (request.json) return jsonResponse({ tabId, autoMode });
+	return {
+		ok: true,
+		data:
+			autoMode === "none"
+				? "Dialog auto-mode disabled."
+				: `Dialog auto-mode set to ${autoMode}.`,
+	};
 }

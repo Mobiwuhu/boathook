@@ -29,7 +29,12 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 	} as unknown as Page;
 }
 
-async function handleTab(tabs: ManagedTabs, args: string[], tab?: string) {
+async function handleTab(
+	tabs: ManagedTabs,
+	args: string[],
+	tab?: string,
+	options: { json?: boolean; signal?: AbortSignal } = {},
+) {
 	try {
 		const [action, ...argv] = args;
 		const command = tabCommands.actions[action];
@@ -38,7 +43,13 @@ async function handleTab(tabs: ManagedTabs, args: string[], tab?: string) {
 		if (!prepared.ok) return prepared;
 		const tabPage = (tab) => tabs.page(tab);
 		return await prepared.run({
-			request: { cmd: "tab", args: argv, tab: tabs.pin(tab) },
+			request: {
+				cmd: "tab",
+				args: argv,
+				tab: tabs.pin(tab),
+				json: options.json,
+			},
+			signal: options.signal,
 			listTabs: () => listTabs(tabs, tabPage, false),
 			withContext: (run) => run({ tabs, tabPage }),
 		} as never);
@@ -272,6 +283,55 @@ describe("tab command", () => {
 			if (res.ok) {
 				expect(res.data).toContain("tab 2");
 			}
+		});
+
+		test("reports the selected identity and updates CLI selection without focusing Chrome", async () => {
+			const { tabs } = await createTabs(2);
+			const target = tabs.find(1);
+			if (!target) throw new Error("missing target tab");
+			tabs.rename(target, "docs");
+			const tabId = target.identity.id;
+			expect(
+				await handleTab(tabs, ["switch"], "docs", { json: true }),
+			).toMatchObject({
+				ok: true,
+				format: "json",
+				data: {
+					tabId,
+					activeTabId: tabId,
+					index: 2,
+					name: "docs",
+					title: "Page 2",
+					url: "https://example.com/page2",
+				},
+			});
+			expect(tabs.find()).toBe(target);
+			expect(tabs.page(target).bringToFront).not.toHaveBeenCalled();
+		});
+
+		test("cancelling while the switch reads the target does not update selection", async () => {
+			const { tabs } = await createTabs(2);
+			const original = tabs.find();
+			const target = tabs.find(1);
+			if (!target) throw new Error("missing target tab");
+			const controller = new AbortController();
+			const entered = Promise.withResolvers<void>();
+			const title = Promise.withResolvers<string>();
+			tabs.page(target).title = () => {
+				entered.resolve();
+				return title.promise;
+			};
+			const switchTab = handleTab(tabs, ["switch"], target.identity.id, {
+				signal: controller.signal,
+			});
+			await entered.promise;
+			controller.abort(new Error("Cancelled switch"));
+			title.resolve("Page 2");
+			expect(await switchTab).toMatchObject({
+				ok: false,
+				error: "Cancelled switch",
+			});
+			expect(tabs.find()).toBe(original);
 		});
 
 		test("returns error for out-of-range index", async () => {

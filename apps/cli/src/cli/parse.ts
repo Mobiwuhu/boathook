@@ -9,6 +9,7 @@ export type CommandTarget = Pick<
 	| "draft"
 	| "tab"
 	| "snapshotId"
+	| "inputHold"
 	| "timeout"
 	| "observe"
 	| "contentBoundaries"

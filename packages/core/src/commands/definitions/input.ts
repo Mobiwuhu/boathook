@@ -1,8 +1,9 @@
 import { parseCommandInput } from "@boathook/plugin-sdk";
 import { type Parser, z } from "incur";
 import type { Locator, Page } from "playwright";
+import { type InputUse, MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
 import type { DocumentRoot } from "../../browser/tabs.ts";
-import type { Response } from "../../ipc/result.ts";
+import { jsonResponse, type Response } from "../../ipc/result.ts";
 import { browserTimeout } from "../../runtime/timeout.ts";
 import { handleClick } from "../click.ts";
 import { singleElement } from "../dom-read.ts";
@@ -48,6 +49,16 @@ const locatorOptions = z.object({
 	exact: z.boolean().optional(),
 	index: z.string().optional(),
 });
+const locatorInputs: Record<Action, InputUse | undefined> = {
+	click: "pointer",
+	check: "pointer",
+	uncheck: "pointer",
+	select: "pointer",
+	fill: "keyboard",
+	type: "keyboard",
+	focus: undefined,
+};
+
 function locatorCommand<O extends z.ZodObject>(
 	action: Action,
 	spec: {
@@ -72,9 +83,10 @@ function locatorCommand<O extends z.ZodObject>(
 		) => boolean;
 	},
 ): PageCommand {
+	const effect = action === "click" ? "activate" : "change";
 	return {
 		scope: "page",
-		effect: action === "click" ? "activate" : "change",
+		effect,
 		syntax: "locator",
 		description: spec.description,
 		usage: spec.usage,
@@ -111,6 +123,13 @@ function locatorCommand<O extends z.ZodObject>(
 				return {
 					ok: true,
 					exclusive: spec.exclusive?.(options),
+					behavior: {
+						effect,
+						inputUse:
+							"modifiers" in options && options.modifiers !== undefined
+								? "modifiedPointer"
+								: locatorInputs[action],
+					},
 					run: ({
 						openLinkedTab,
 						target,
@@ -147,6 +166,7 @@ function locatorCommand<O extends z.ZodObject>(
 
 function keyboardInput(method: "type" | "inserttext", description: string) {
 	return argvPageCommand({
+		inputUse: "keyboard",
 		effect: "change",
 		description,
 		syntax: "expression",
@@ -170,7 +190,64 @@ const holdDuration = durationMs
 	.refine((value) => Number(value) > 0, "Expected a positive duration")
 	.optional()
 	.describe("Hold duration in milliseconds");
+const heldKey = z.object({
+	key: z
+		.string()
+		.min(1)
+		.max(64)
+		.describe("One Playwright key name or character"),
+});
+const heldButton = z.object({
+	button: z.enum(["left", "middle", "right"]).default("left"),
+});
+const holdOptions = z.object({
+	holdFor: z
+		.number()
+		.int()
+		.min(1)
+		.max(MAX_INPUT_HOLD_MS)
+		.optional()
+		.describe(
+			"Initial hold lifetime in milliseconds, default 10000 and maximum 30000",
+		),
+});
 export const inputCommands = {
+	keydown: parsedPageCommand({
+		effect: "change",
+		description: "Press a key and return an input hold ID for this tab",
+		usage: "boathook --session NAME keydown <key> [--hold-for MS]",
+		args: heldKey,
+		options: holdOptions,
+		run: async ({ inputHolds, input }) =>
+			jsonResponse(
+				await inputHolds.down(
+					{ kind: "keyboard", value: input.args.key },
+					input.options.holdFor,
+				),
+			),
+	}),
+	keyup: parsedPageCommand({
+		effect: "change",
+		description: "Release a key held by this caller on the target tab",
+		usage: "boathook --session NAME --input-hold ID keyup <key>",
+		args: heldKey,
+		run: async ({ inputHolds, input }) =>
+			jsonResponse(
+				await inputHolds.up({ kind: "keyboard", value: input.args.key }),
+			),
+	}),
+	input: sessionCommandGroup(
+		{ description: "Manage this caller's held input" },
+		{
+			cancel: parsedPageCommand({
+				effect: "change",
+				description:
+					"Release the keys and mouse buttons held by this caller on this tab",
+				usage: "boathook --session NAME --input-hold ID input cancel",
+				run: async ({ inputHolds }) => jsonResponse(await inputHolds.cancel()),
+			}),
+		},
+	),
 	click: locatorCommand("click", {
 		description: "Click one element or open its link in a new tab",
 		usage:
@@ -225,6 +302,7 @@ export const inputCommands = {
 			}),
 	}),
 	tap: parsedPageCommand({
+		inputUse: "pointer",
 		description: "Send a native touch tap in the selected document",
 		effect: "activate",
 		args: targetArgs,
@@ -239,6 +317,7 @@ export const inputCommands = {
 		},
 		{
 			swipe: parsedPageCommand({
+				inputUse: "pointer",
 				description:
 					"Swipe from the viewport center or a target in the selected document",
 				effect: "change",
@@ -266,6 +345,7 @@ export const inputCommands = {
 				},
 			}),
 			"long-press": parsedPageCommand({
+				inputUse: "pointer",
 				description: "Hold a touch on the target",
 				effect: "change",
 				args: targetArgs,
@@ -278,6 +358,7 @@ export const inputCommands = {
 					}),
 			}),
 			"double-tap": parsedPageCommand({
+				inputUse: "pointer",
 				description: "Tap the same target twice with touch input",
 				effect: "activate",
 				args: targetArgs,
@@ -288,6 +369,7 @@ export const inputCommands = {
 					}),
 			}),
 			drag: parsedPageCommand({
+				inputUse: "pointer",
 				effect: "change",
 				description: "Drag between two CSS selectors or snapshot references",
 				args: z.object({ source: targetArg }),
@@ -315,11 +397,39 @@ export const inputCommands = {
 	),
 	mouse: sessionCommandGroup(
 		{
-			description: "Send pointer movement and wheel input in the tab viewport",
+			description:
+				"Send pointer movement, buttons and wheel input in the tab viewport",
 			usage:
-				"boathook --session NAME mouse move <x> <y> [--steps N] [--duration MS] [--human | --input-mode MODE]\nboathook --session NAME mouse wheel [dy] [dx]",
+				"boathook --session NAME mouse move <x> <y> [--steps N] [--duration MS] [--human | --input-mode MODE]\nboathook --session NAME mouse wheel [dy] [dx]\nboathook --session NAME mouse down [left|middle|right] [--hold-for MS]\nboathook --session NAME --input-hold ID mouse up [left|middle|right]",
 		},
 		{
+			down: parsedPageCommand({
+				effect: "change",
+				description:
+					"Press a mouse button at the current pointer and return an input hold ID",
+				usage:
+					"boathook --session NAME mouse down [left|middle|right] [--hold-for MS]",
+				args: heldButton,
+				options: holdOptions,
+				run: async ({ inputHolds, input }) =>
+					jsonResponse(
+						await inputHolds.down(
+							{ kind: "mouse", value: input.args.button },
+							input.options.holdFor,
+						),
+					),
+			}),
+			up: parsedPageCommand({
+				effect: "change",
+				description: "Release this caller's button at the current pointer",
+				usage:
+					"boathook --session NAME --input-hold ID mouse up [left|middle|right]",
+				args: heldButton,
+				run: async ({ inputHolds, input }) =>
+					jsonResponse(
+						await inputHolds.up({ kind: "mouse", value: input.args.button }),
+					),
+			}),
 			move: parsedPageCommand({
 				syntax: "delimited",
 				effect: "change",
@@ -339,6 +449,7 @@ export const inputCommands = {
 		},
 	),
 	hover: parsedPageCommand({
+		inputUse: "pointer",
 		effect: "change",
 		description: "Hover over a CSS selector or snapshot reference",
 		args: targetArgs,

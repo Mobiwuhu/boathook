@@ -67,6 +67,7 @@ async function run(argv: string[]): Promise<void> {
 			session: selected,
 			tab,
 			snapshotId,
+			inputHold,
 			timeout,
 			observe,
 			contentBoundaries,
@@ -80,6 +81,12 @@ async function run(argv: string[]): Promise<void> {
 		const help =
 			["help", "--help", "-h"].includes(cmd) ||
 			args.some((arg) => arg === "--help" || arg === "-h");
+		if (!help && !discovery && !daemonCommand && inputHold)
+			throw new CommandError(
+				"INVALID_ARGUMENTS",
+				"An input hold ID requires a built-in page command.",
+				2,
+			);
 		if (
 			!help &&
 			!discovery &&
@@ -267,6 +274,7 @@ async function run(argv: string[]): Promise<void> {
 			cwd,
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),
+			...(inputHold !== undefined && { inputHold }),
 			...(observe && { observe }),
 			...(contentBoundaries && { contentBoundaries }),
 			...(maxOutput !== undefined && { maxOutput }),

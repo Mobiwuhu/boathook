@@ -107,7 +107,7 @@ model {
           解析输入，在提交时把标签名解析为稳定 ID。
         '
         description '
-          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。导航回执记录最终 URL、HTTP 状态和重定向链。正文读取与 eval 沿用选定文档，提取结果在返回前受长度限制；编码表达式在准入前解码。回执区分发起动作的标签、打开的标签和当前标签。原生弹窗可交接回复，原动作继续持有执行权直至结算。只在交接后短期保留该动作的结果。可选观察在动作完成后复用快照发布，独立报告观察页、请求收敛、页面异常与观察错误。命令声明内容来源，运行时补充实际标签和文档来源。在发送前按预算截取回执，保留状态与附件。每个会话短期保存有上限的原始结果，续读不重复执行命令。
+          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。显式名称在提交时解析成稳定 Tab ID，仅作用于本次请求。省略目标则在准入时读取会话当前 Tab。显式切换当前 Tab 在所选目标准备好后提交，影响后续未定向的命令。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。导航回执记录最终 URL、HTTP 状态和重定向链。正文读取与 eval 沿用选定文档，提取结果在返回前受长度限制；编码表达式在准入前解码。回执区分发起动作的标签、打开的标签和当前标签。原生弹窗可交接回复，原动作继续持有执行权直至结算。只在交接后短期保留该动作的结果。可选观察在动作完成后复用快照发布，独立报告观察页、请求收敛、页面异常与观察错误。命令声明内容来源，运行时补充实际标签和文档来源。在发送前按预算截取回执，保留状态与附件。每个会话短期保存有上限的原始结果，续读不重复执行命令。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
@@ -176,11 +176,11 @@ model {
         technology 'TypeScript · Patchright'
         summary '派发实际的浏览器调用，记录对应 Page 的等待。'
         description '
-          调用实际使用 Page 时登记该页的工作，并在截止时间内派发。具名 Tab、临时诊断页和隔离 Context 通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。命令返回后追踪已派发的调用、Page 等待和清理到结算。
+          调用实际使用 Page 时登记该页的工作，并在截止时间内派发。具名 Tab、临时诊断页和隔离 Context 通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。命令返回后追踪已派发的调用、Page 等待和清理到结算。跨命令按压按实际 Page 和持有者校验。CLI 通过持有标识续用，流程和批处理按单次执行隔离。命令声明会改变的输入，浏览器执行层校验冲突。超时与取消先阻止后续派发，等待在途输入结算，再释放键鼠。关页、导航和停机会触发回收。
         '
         metadata {
           sources [
-            'packages/core/src/browser/operations.ts',
+            'packages/core/src/browser/operations.ts', 'packages/core/src/browser/input-holds.ts',
             'packages/core/src/browser/playwright-views.ts',
             'packages/core/src/browser/listeners.ts'
           ]
@@ -191,7 +191,7 @@ model {
         technology 'Patchright Dialog'
         summary '将应答交给持有浏览器等待的页面操作。'
         description '
-          页面将原生弹窗登记为一次性等待。正在使用该 Page 的操作持有等待。应答命中对应的 Page 和一次性弹窗标识。答复后可取得下一次等待或原动作结果。取消时处理剩余弹窗，等待不能让后续操作提前取得执行权。
+          页面将原生弹窗登记为一次性等待。正在使用该 Page 的操作持有等待。每个 Tab 的自动接受、自动拒绝或手动策略处理该 Tab 后续出现的原生弹窗，默认手动。自动、手动和取消清理共用一次性应答。手动应答命中对应的 Page 和一次性弹窗标识。答复后可取得下一次等待或原动作结果。取消时处理剩余弹窗，等待不能让后续操作提前取得执行权。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/dialogs.ts 'Pending browser input and disposal'
         metadata {
@@ -205,7 +205,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令定义依据已校验的参数确定实际动作，读取保留快照。键鼠和表单命令共用目标解析与命令时限。直接在新标签打开链接时，命令只解析目标网址，由执行层独占会话并通过标签注册表创建、导航和清理。快照、当前文档结构比对与双 URL 比对共用范围和结构比较。用显式文件跨文档比较。双 URL 使用临时页，可输出截图差异，保留当前 Tab 的引用和基线。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
+          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令定义依据已校验的参数确定实际动作，读取保留快照。键鼠和表单命令共用目标解析与命令时限。直接在新标签打开链接时，命令只解析目标网址，由执行层独占会话并通过标签注册表创建、导航和清理。快照、当前文档结构比对与双 URL 比对共用范围和结构比较。用显式文件跨文档比较。双 URL 使用临时页，可输出截图差异，保留当前 Tab 的引用和基线。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -225,6 +225,7 @@ model {
             'packages/core/src/commands/definitions/diagnostics.ts',
             'packages/core/src/runtime/duration.ts',
             'packages/core/src/commands/network.ts', 'packages/core/src/commands/intercept.ts',
+            'packages/core/src/commands/clipboard.ts', 'packages/core/src/commands/upload.ts',
             'packages/core/src/commands/cookies.ts', 'packages/core/src/commands/storage.ts', 'packages/core/src/commands/web-origin.ts',
             'packages/core/src/commands/definitions/artifacts.ts'
           ]
@@ -237,7 +238,7 @@ model {
           编排步骤，把回执和附件交给报告器。
         '
         description '
-          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。清单显示来源、流程类型与可执行状态。请求型文件只识别类型并拒绝执行。临时批处理将每条命令交给同一命令定义解析。Runner 处理变量和条件，通过宿主提供的步骤接口在同一次会话执行内选页、运行保存的流程或临时批次。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
+          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。清单显示来源、流程类型与可执行状态。请求型文件只识别类型并拒绝执行。临时批处理将每条命令交给同一命令定义解析。Runner 处理变量和条件，通过宿主提供的步骤接口在同一次会话执行内选页、运行保存的流程或临时批次。流程和批处理各自持有本次运行的按压，在成功、失败和中止时统一释放。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/loader.ts 'Flow discovery and loading'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/runner.ts 'Step execution'

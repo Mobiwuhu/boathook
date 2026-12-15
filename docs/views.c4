@@ -12,12 +12,13 @@ views {
   view index of boathook.daemon {
     title 'boathook · 选页、准入与执行'
     description '
-      状态查询直接读取已发布状态。同页操作顺序执行，异页可并行。选帧只影响所属 Tab 的 DOM 操作，调度仍以 Tab 为单位。Flow 持有会话执行权，浏览器执行层按实际 Page 交付等待和应答。
+      状态查询直接读取已发布状态。同页操作顺序执行，异页可并行。选帧只影响所属 Tab 的 DOM 操作，调度仍以 Tab 为单位。Flow 持有会话执行权，浏览器执行层按实际 Page 交付等待和应答。跨命令按压绑定该 Page 与其持有者，并在截止时回收。
     '
 
     include
       boathook.daemon.socket,
       boathook.daemon.execution,
+      boathook.daemon.builtins,
       boathook.daemon.observations,
       boathook.daemon.scheduler,
       boathook.daemon.tabs,

@@ -23,7 +23,7 @@ function mockPage() {
 }
 
 describe("handleUpload", () => {
-	test("returns error when ref arg is missing", async () => {
+	test("returns error when target arg is missing", async () => {
 		clearRefs();
 		const page = mockPage();
 
@@ -35,16 +35,9 @@ describe("handleUpload", () => {
 		}
 	});
 
-	test("returns error when ref does not start with @", async () => {
-		clearRefs();
-		const page = mockPage();
-
-		const result = await handleUpload(page, ["e1", "/tmp/file.pdf"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("@");
-		}
+	test("uploads to a selector", async () => {
+		const result = await handleUpload(mockPage(), ["#files", "package.json"]);
+		expect(result).toEqual({ ok: true, data: "Uploaded 1 file to #files." });
 	});
 
 	test("returns error when no file paths provided", async () => {
@@ -132,6 +125,14 @@ describe("handleUpload", () => {
 			expect(result.data).toContain("1 file");
 			expect(result.data).toContain("@e1");
 		}
+	});
+
+	test("reports a directory without claiming it contains one file", async () => {
+		const result = await handleUpload(mockPage(), ["#folder", "test"]);
+		expect(result).toEqual({
+			ok: true,
+			data: "Uploaded directory to #folder.",
+		});
 	});
 
 	test("uploads multiple files and returns confirmation", async () => {

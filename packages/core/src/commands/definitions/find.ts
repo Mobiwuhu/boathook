@@ -80,6 +80,7 @@ function findCommand(kind: LocatorKind, description: string) {
 	});
 	return parsedPageCommand({
 		effect: "activate",
+		inputUse: "pointer",
 		syntax: "delimited",
 		description,
 		args,
@@ -103,7 +104,12 @@ function findCommand(kind: LocatorKind, description: string) {
 					},
 				};
 			if (args.action === "hover" || args.action === "fill")
-				return { behavior: { effect: "change" } };
+				return {
+					behavior: {
+						effect: "change",
+						inputUse: args.action === "fill" ? "keyboard" : "pointer",
+					},
+				};
 			return {};
 		},
 		run: ({ target, executionDeadline, request, input: { args, options } }) => {

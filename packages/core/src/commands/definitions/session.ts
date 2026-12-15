@@ -9,6 +9,7 @@ import { handleStorage, type StorageType } from "../storage.ts";
 import { tabCommands } from "../tab.ts";
 import { handleThrottle, throttleArgs, throttleOptions } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
+import { clipboardCommands } from "./clipboard.ts";
 import {
 	argvActions,
 	argvContextCommand,
@@ -92,6 +93,7 @@ function storageCommands(type: StorageType) {
 }
 
 export const sessionCommands = {
+	clipboard: clipboardCommands,
 	"auth-state": argvSessionPageCommand({
 		description: "Save or load auth state",
 		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
@@ -120,19 +122,23 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 	wipe: argvContextCommand({
 		description: "Clear all session data",
 		usage:
-			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra tabs, and buffers without stopping the daemon.",
-		run: ({ sessionContext, tabs, tabPage, signal }) =>
-			handleWipe(sessionContext, tabs, tabPage, signal),
+			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra tabs, buffers, and the session clipboard without stopping the daemon.",
+		run: ({ clipboard, sessionContext, tabs, tabPage, signal }) => {
+			delete clipboard.text;
+			return handleWipe(sessionContext, tabs, tabPage, signal);
+		},
 	}),
 	dialog: argvPageCommand({
 		keepsSnapshot: true,
-		description: "Handle browser dialogs (alert, confirm, prompt)",
+		description: "Handle native browser dialogs and set a tab’s dialog policy",
 		usage: `boathook --session NAME dialog accept [text] [--dialog-id ID]  Accept pending dialog (optional input text)
 boathook --session NAME dialog dismiss [--dialog-id ID]   Dismiss pending dialog
 boathook --session NAME dialog status [--action-id ID]    Show the pending dialog or a handed-off action (terminal status for 60s)
-boathook --session NAME dialog auto-accept        Automatically accept all future dialogs
-boathook --session NAME dialog auto-dismiss       Automatically dismiss all future dialogs
-boathook --session NAME dialog auto-off           Disable auto-mode (queue dialogs)`,
+boathook --session NAME dialog auto-accept        Automatically accept future dialogs on the selected tab
+boathook --session NAME dialog auto-dismiss       Automatically dismiss future dialogs on the selected tab
+boathook --session NAME dialog auto-off           Leave future dialogs open for manual reply (default)
+
+Use --tab TAB to select the target. The policy applies to later alert, confirm, prompt and beforeunload dialogs in that tab.`,
 		...argvActions({
 			accept: {
 				args: positionals("text?"),
@@ -145,7 +151,11 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 			"auto-off": {},
 		}),
 		run: ({ request, activeTabState }) =>
-			configureDialogs(activeTabState.dialogs, request.args),
+			configureDialogs(
+				activeTabState.dialogs,
+				request,
+				activeTabState.identity.id,
+			),
 	}),
 	frame: argvPageCommand({
 		description: "Select a document for DOM commands in this tab",

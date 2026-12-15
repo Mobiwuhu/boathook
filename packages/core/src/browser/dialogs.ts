@@ -90,7 +90,12 @@ export class PageDialogs {
 			if (this.current === pending) this.current = undefined;
 		};
 		void pending.settled.then(settled, settled);
-		if (this.autoMode !== "none") pending.answer({ action: this.autoMode });
+		if (this.autoMode === "accept") {
+			const text =
+				pending.type === "prompt" ? dialog.defaultValue() : undefined;
+			pending.answer({ action: "accept", text });
+		}
+		if (this.autoMode === "dismiss") pending.answer({ action: "dismiss" });
 		return pending;
 	}
 }
