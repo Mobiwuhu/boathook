@@ -66,7 +66,10 @@ const STRUCTURAL_ROLES = new Set([
 // allocated across all tabs so an old token cannot address a later snapshot.
 // Keep a plain JS handle. Chrome treats a direct Document handle as a DOM
 // node and can attempt to adopt it into a different execution context on reload.
-type DocumentHandle = JSHandle<{ doc: Document }>;
+export type DocumentHandle = JSHandle<{ doc: Document }>;
+export function sameDocument(doc: DocumentHandle) {
+	return doc.evaluate((value) => value.doc === document).catch(() => false);
+}
 export type RefState = {
 	entries: Map<string, RefEntry>;
 	documents: DocumentHandle[];
@@ -117,11 +120,7 @@ export async function verifyDocuments(state: RefState): Promise<boolean> {
 	const revision = state.navigation;
 	if (state.verified === revision || !state.documents.length)
 		return !state.stale;
-	const live = await Promise.all(
-		state.documents.map((doc) =>
-			doc.evaluate((value) => value.doc === document).catch(() => false),
-		),
-	);
+	const live = await Promise.all(state.documents.map(sameDocument));
 	if (!live.every(Boolean) || revision !== state.navigation) {
 		clearRefs(state);
 		markStale(state);

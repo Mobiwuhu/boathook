@@ -3,6 +3,7 @@ import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserSettings } from "../browser/launch.ts";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
+import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
@@ -43,6 +44,7 @@ export type ServerDeps = {
 	config: CommandConfig | null;
 	token?: string;
 	browserSettings?: BrowserSettings;
+	stealth?: StealthOpts;
 };
 
 /**

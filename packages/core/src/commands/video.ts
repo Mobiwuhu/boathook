@@ -11,6 +11,7 @@ import {
 	listArtifactFiles,
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
+import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -24,7 +25,7 @@ Record the selected tab to WebM. Closing the tab through boathook or stopping
 the session saves an active recording to the session artifacts/videos directory.
 
 Flags:
-  --size <WxH>   Video resolution (default: current viewport or 1280x720)
+  --size <WxH>   Video resolution (default: measured visual viewport in CSS pixels)
   --out <path>   Output path for the video file (default: the session artifacts/videos directory)
   --older-than   Delete only videos older than the given duration
   --dry-run      Preview cleanup candidates without deleting them`;
@@ -217,9 +218,9 @@ export async function handleVideo(
 			};
 		}
 		return resources.withPage(async (page) => {
-			const size = parsedSize ??
-				page.viewportSize() ?? { width: 1280, height: 720 };
 			try {
+				const { width, height } = parsedSize ?? (await measure(page)).visual;
+				const size = { width: Math.round(width), height: Math.round(height) };
 				await video.start(page, size);
 				return {
 					ok: true,

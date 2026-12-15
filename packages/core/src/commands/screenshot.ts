@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
-import type { Page } from "playwright";
+import type { Locator } from "playwright";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
@@ -9,9 +9,11 @@ import {
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
+import { resolveLocator } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-
-const MAX_HEIGHT = 16_384;
+import { jsonResponse } from "../ipc/result.ts";
 
 function parseArgs(args: string[]): {
 	path?: string;
@@ -86,10 +88,15 @@ function parseArgs(args: string[]): {
 }
 
 export async function handleScreenshot(
-	page: Page,
+	{
+		capture: take,
+		target,
+	}: Pick<PageEnvironment, "capture"> & { target: () => DocumentRoot },
 	args: string[],
 	options?: {
 		defaultDir?: string;
+		tabId?: string;
+		json?: boolean;
 		retention?: string;
 	},
 ): Promise<Response> {
@@ -105,37 +112,36 @@ export async function handleScreenshot(
 	const attachments: CommandAttachment[] = [];
 
 	try {
+		let locator: Locator | undefined;
+		if (parsed.selector) {
+			const match = resolveLocator(target(), parsed.selector);
+			if ("error" in match) return { ok: false, error: match.error };
+			locator = match.locator;
+			const count = await locator.count();
+			if (count === 0)
+				throw new Error(`No element matching selector: ${parsed.selector}`);
+			if (count > 1)
+				throw new Error(
+					`Screenshot selector matched ${count} elements. Use a unique selector or snapshot ref.`,
+				);
+		}
 		// Ensure parent directory exists
 		mkdirSync(dirname(outPath), { recursive: true });
 
-		let screenshotData = outPath;
-
-		if (parsed.selector) {
-			const locator = page.locator(parsed.selector);
-			const count = await locator.count();
-			if (count === 0) {
-				return {
-					ok: false,
-					error: `No element matching selector: ${parsed.selector}`,
-				};
-			}
-			await locator.first().screenshot({ path: outPath, timeout: 10_000 });
-		} else if (parsed.viewport) {
-			await page.screenshot({ path: outPath, fullPage: false });
-		} else {
-			// Full-page: check height cap
-			const pageHeight = await page.evaluate(
-				() => document.documentElement.scrollHeight,
-			);
-
-			if (pageHeight > MAX_HEIGHT) {
-				await page.screenshot({ path: outPath, fullPage: false });
-				screenshotData = `Page too tall for full-page screenshot (>${MAX_HEIGHT}px). Captured viewport only.\n${outPath}`;
-			} else {
-				await page.screenshot({ path: outPath, fullPage: true });
-			}
+		const capture = await take({
+			path: outPath,
+			viewport: parsed.viewport,
+			locator,
+		});
+		const screenshotData = capture.truncated
+			? `Page too tall for full-page screenshot. Captured viewport only.\n${outPath}`
+			: outPath;
+		function success(text: string): Response {
+			const result = options?.json
+				? jsonResponse({ text, tabId: options.tabId, ...capture })
+				: { ok: true as const, data: text };
+			return { ...result, attachments };
 		}
-
 		attachments.push({
 			name: "Screenshot",
 			path: resolve(outPath),
@@ -172,7 +178,7 @@ export async function handleScreenshot(
 						contentType: "image/png",
 					});
 				}
-				return { ok: true, data: lines.join("\n"), attachments };
+				return success(lines.join("\n"));
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				return {
@@ -183,7 +189,7 @@ export async function handleScreenshot(
 			}
 		}
 
-		return { ok: true, data: screenshotData, attachments };
+		return success(screenshotData);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return {

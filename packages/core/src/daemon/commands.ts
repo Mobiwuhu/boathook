@@ -162,12 +162,12 @@ export function createSessionCommands(
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
-	const environment = new BrowserEnvironment();
+	const environment = new BrowserEnvironment(deps.stealth);
 	const tabs = new ManagedTabs(context, {
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
 		async prepare(page, tab) {
 			const client = await context.newCDPSession(page);
-			await environment.attach(page, client);
+			await environment.attach(page, client, !!tab);
 			if (tab) await attachPageDiagnostics(tab, page, client);
 			await plugins?.preparePage?.(page, tab?.identity.id);
 		},
@@ -302,7 +302,7 @@ export function createSessionCommands(
 					run({
 						page: exposed,
 						activeTabState: tab,
-						environment: environment.forPage(page, execution.signal),
+						environment: environment.forPage(page, execution.signal, exposed),
 						target: () => documentRoot(exposed, tab),
 						identity: tab.identity,
 						withPageLifetime: (run) => browser.withPageLifetime(page, run),
@@ -729,10 +729,16 @@ export function createSessionCommands(
 			tabs.stopRegistration();
 			return browser.lifecycle(context, () => videos.finish());
 		},
-		login(environment: string, execution: CommandExecution) {
-			return browser.run(context, execution.signal, () =>
-				handleLogin(config, browser.expose(deps.page), ["--env", environment]),
-			);
+		login(name: string, execution: CommandExecution) {
+			return browser.run(context, execution.signal, (signal) => {
+				const page = browser.expose(deps.page);
+				return handleLogin(
+					config,
+					page,
+					["--env", name],
+					environment.forPage(deps.page, signal, page).saveImage,
+				);
+			});
 		},
 		snapshot: () => tabs.snapshot(),
 		clearMemory: (allowRefClear: boolean) =>

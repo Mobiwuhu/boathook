@@ -69,6 +69,7 @@ describe("handleDocCapture", () => {
 		const response = await handleDocCapture(
 			page,
 			["--flow", flowPath, "--out", outDir],
+			page.screenshot,
 			{ json: true },
 		);
 
@@ -92,12 +93,11 @@ describe("handleDocCapture", () => {
 		const outsidePath = resolve(outDir, "../../public/owned.png");
 		const page = mockPage();
 
-		const response = await handleDocCapture(page, [
-			"--flow",
-			flowPath,
-			"--out",
-			outDir,
-		]);
+		const response = await handleDocCapture(
+			page,
+			["--flow", flowPath, "--out", outDir],
+			page.screenshot,
+		);
 
 		expect(response.ok).toBe(false);
 		if (!response.ok) {

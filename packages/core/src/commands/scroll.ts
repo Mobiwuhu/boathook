@@ -1,3 +1,4 @@
+import { measure } from "../browser/display.ts";
 import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -65,21 +66,16 @@ async function scrollDirection(
 	page: DocumentRoot,
 	direction: string,
 ): Promise<Response> {
-	const viewport =
-		"viewportSize" in page
-			? page.viewportSize()
-			: await page.evaluate(() => ({ height: window.innerHeight }));
-
 	switch (direction) {
-		case "down": {
-			const delta = viewport?.height ?? 900;
-			await page.evaluate((d) => window.scrollBy(0, d), delta);
-			return { ok: true, data: `Scrolled down ${delta}px` };
-		}
+		case "down":
 		case "up": {
-			const delta = viewport?.height ?? 900;
-			await page.evaluate((d) => window.scrollBy(0, -d), delta);
-			return { ok: true, data: `Scrolled up ${delta}px` };
+			const { visual } = await measure(page);
+			const delta = visual.height;
+			await page.evaluate(
+				(d) => window.scrollBy(0, d),
+				direction === "up" ? -delta : delta,
+			);
+			return { ok: true, data: `Scrolled ${direction} ${delta}px` };
 		}
 		case "top":
 			await page.evaluate(() => window.scrollTo(0, 0));

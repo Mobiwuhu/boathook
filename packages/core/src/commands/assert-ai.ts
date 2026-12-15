@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 type AiAssertResult = {
@@ -31,6 +32,7 @@ type AiAssertResult = {
 export async function handleAssertAi(
 	page: Page,
 	args: string[],
+	saveImage: PageEnvironment["saveImage"],
 ): Promise<Response> {
 	// Parse args
 	let model: string | undefined;
@@ -116,9 +118,9 @@ export async function handleAssertAi(
 		mkdirSync(screenshotDir, { recursive: true });
 		const uid = `${Date.now()}-${randomBytes(4).toString("hex")}`;
 		screenshotPath = join(screenshotDir, `assert-ai-${uid}.png`);
-		const image = await page.screenshot({
+		const image = await saveImage({
 			path: screenshotPath,
-			fullPage: false,
+			viewport: true,
 		});
 		imageData = image.toString("base64");
 	} catch (err) {

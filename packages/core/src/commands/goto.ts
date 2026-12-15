@@ -1,49 +1,7 @@
-import {
-	devices,
-	type Page,
-	type Response as PlaywrightResponse,
-} from "playwright";
+import type { Page, Response as PlaywrightResponse } from "playwright";
+import type { Display } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { PRESETS, type ViewportParsedArgs } from "./viewport.ts";
-
-type GotoOptions = {
-	viewport?: string;
-	device?: string;
-	preset?: string;
-};
-
-function gotoViewport({
-	device,
-	preset,
-	viewport,
-}: GotoOptions): ViewportParsedArgs | undefined {
-	if ([device, preset, viewport].filter(Boolean).length > 1)
-		return {
-			error: "--viewport, --device, and --preset are mutually exclusive.",
-		};
-	if (device) {
-		const descriptor = devices[device];
-		if (!descriptor?.viewport) return { error: `Unknown device: "${device}".` };
-		return { action: "set", ...descriptor.viewport, label: device };
-	}
-	if (preset) {
-		const size = PRESETS[preset];
-		if (!size)
-			return {
-				error: `Unknown preset: "${preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`,
-			};
-		return { action: "set", ...size, label: preset };
-	}
-	if (viewport) {
-		const match = /^(\d+)[xX](\d+)$/.exec(viewport);
-		if (!match) return { error: "Expected WxH format (e.g. 320x568)." };
-		const width = Number(match[1]);
-		const height = Number(match[2]);
-		if (width <= 0 || height <= 0)
-			return { error: "Width and height must be positive integers." };
-		return { action: "set", width, height };
-	}
-}
+import { describeDisplay } from "./viewport.ts";
 
 function trimSnippet(text: string): string {
 	return text.replace(/\s+/g, " ").trim().slice(0, 500);
@@ -121,27 +79,19 @@ async function cdnBlockDiagnostic(
 export async function handleGoto(
 	page: Page,
 	url: string,
-	options: GotoOptions = {},
+	display?: Display,
 ): Promise<Response> {
-	const viewport = gotoViewport(options);
-
-	if (!url) {
+	if (!url)
 		return { ok: false, error: "Usage: boathook --session NAME goto <url>" };
+	function navigationError(error: string): Response {
+		return {
+			ok: false,
+			error: display
+				? `Display ${describeDisplay(display)} applied. Navigation failed: ${error}`
+				: error,
+		};
 	}
-
-	if (viewport && "error" in viewport) {
-		return { ok: false, error: viewport.error };
-	}
-
 	try {
-		// Resize viewport before navigating
-		if (viewport && viewport.action === "set") {
-			await page.setViewportSize({
-				width: viewport.width,
-				height: viewport.height,
-			});
-		}
-
 		const navigationResponse = await page.goto(url, {
 			waitUntil: "domcontentloaded",
 			timeout: 30_000,
@@ -196,21 +146,16 @@ export async function handleGoto(
 				title,
 			);
 			if (blockDiagnostic) {
-				return { ok: false, error: blockDiagnostic };
+				return navigationError(blockDiagnostic);
 			}
 		}
 
-		let result: string;
-		if (viewport && viewport.action === "set") {
-			const suffix = viewport.label ? ` (${viewport.label})` : "";
-			result = `${title} [${viewport.width}x${viewport.height}${suffix}]`;
-		} else {
-			result = title;
-		}
-
-		return { ok: true, data: result };
+		return {
+			ok: true,
+			data: display ? `${title} [${describeDisplay(display)}]` : title,
+		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return navigationError(message);
 	}
 }

@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { measure } from "../browser/display.ts";
 import { refLocator, resolveRef } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { flagValue } from "./flags.ts";
@@ -83,9 +84,9 @@ async function handleSwipe(page: Page, args: string[]): Promise<Response> {
 		startX = box.x + box.width / 2;
 		startY = box.y + box.height / 2;
 	} else {
-		const viewport = page.viewportSize();
-		startX = (viewport?.width ?? 1440) / 2;
-		startY = (viewport?.height ?? 900) / 2;
+		const { visual } = await measure(page);
+		startX = visual.x + visual.width / 2;
+		startY = visual.y + visual.height / 2;
 	}
 
 	let endX = startX;

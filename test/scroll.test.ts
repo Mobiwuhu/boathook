@@ -13,8 +13,10 @@ function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 
 function mockPage(viewportHeight = 900) {
 	return {
-		viewportSize: mock(() => ({ width: 1440, height: viewportHeight })),
-		evaluate: mock((_fn: unknown, _arg?: unknown) => Promise.resolve()),
+		viewportSize: mock(() => ({ width: 1440, height: 123 })),
+		evaluate: mock((_fn: unknown, _arg?: unknown) =>
+			Promise.resolve({ visual: { height: viewportHeight } }),
+		),
 		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
 			nth: mock((_n: number) => ({
 				scrollIntoViewIfNeeded: mock(() => Promise.resolve()),

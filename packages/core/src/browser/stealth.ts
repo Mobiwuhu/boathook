@@ -1,18 +1,6 @@
 import { arch, platform, release } from "node:os";
 import type { BrowserContext } from "playwright";
 
-// Chromium exposes this constructor before it appears in TypeScript's DOM lib.
-declare const NavigatorUAData:
-	| {
-			prototype: {
-				getHighEntropyValues(
-					hints?: string[],
-				): Promise<Record<string, unknown>>;
-				toJSON(): Record<string, unknown>;
-			};
-	  }
-	| undefined;
-
 /**
  * Platform mapping for consistent fingerprinting.
  * Maps Node.js `process.platform` to the values browsers expose.
@@ -175,436 +163,269 @@ export type StealthOpts = {
 	bitness: string;
 };
 
-/**
- * Apply stealth patches to a browser context via addInitScript.
- * This is a fallback for non-persistent contexts (isolated sessions).
- *
- * Avoids Function.prototype.toString monkey-patching, which creates a
- * detectable cross-realm signal on CreepJS.
- */
+// UA, client hints and screen dimensions are managed natively per page.
 export async function applyStealthScripts(
 	context: BrowserContext,
-	opts: StealthOpts,
+	version: string,
 ): Promise<void> {
-	await context.addInitScript(
-		({
-			userAgent,
-			navigatorPlatform,
-			chromeMajor,
-			chromeFullVersion,
-			platformVersion,
-			architecture,
-			bitness,
-		}) => {
-			function makeNativeGetter(
-				name: string,
-				proto: object,
-				valueFn: () => unknown,
-			): () => unknown {
-				void name;
-				const getter = function (this: unknown) {
-					// Reject non-objects (primitives, null, undefined)
-					if (
-						this == null ||
-						(typeof this !== "object" && typeof this !== "function")
-					) {
-						throw new TypeError("Illegal invocation");
-					}
-					// Walk the prototype chain to check if proto is an ancestor,
-					// matching native getter behaviour without relying on instanceof
-					// (which can fail across extension/page execution contexts).
-					let p = Object.getPrototypeOf(this);
-					while (p !== null) {
-						if (p === proto) return valueFn();
-						p = Object.getPrototypeOf(p);
-					}
+	await context.addInitScript((chromeFullVersion) => {
+		function makeNativeGetter(
+			name: string,
+			proto: object,
+			valueFn: () => unknown,
+		): () => unknown {
+			void name;
+			const getter = function (this: unknown) {
+				// Reject non-objects (primitives, null, undefined)
+				if (
+					this == null ||
+					(typeof this !== "object" && typeof this !== "function")
+				) {
 					throw new TypeError("Illegal invocation");
+				}
+				// Walk the prototype chain to check if proto is an ancestor,
+				// matching native getter behaviour without relying on instanceof
+				// (which can fail across extension/page execution contexts).
+				let p = Object.getPrototypeOf(this);
+				while (p !== null) {
+					if (p === proto) return valueFn();
+					p = Object.getPrototypeOf(p);
+				}
+				throw new TypeError("Illegal invocation");
+			};
+			return getter;
+		}
+
+		function makeNativeFunction<
+			// biome-ignore lint/complexity/noBannedTypes: generic bound for callable values
+			T extends Function,
+		>(name: string, fn: T): T {
+			void name;
+			return fn;
+		}
+
+		// 1. Remove Playwright globals that fpscanner detects
+		try {
+			delete (globalThis as Record<string, unknown>).__pwInitScripts;
+		} catch {}
+		try {
+			delete (globalThis as Record<string, unknown>).__playwright__binding__;
+		} catch {}
+
+		// 2. chrome.app stub — headless Chrome may be missing it
+		if (typeof chrome !== "undefined") {
+			const chromeAny = chrome as Record<string, unknown>;
+			if (!chromeAny.app) {
+				chromeAny.app = {};
+			}
+			const app = chromeAny.app as Record<string, unknown>;
+			if (!("isInstalled" in app)) app.isInstalled = false;
+			if (!("getDetails" in app))
+				app.getDetails = makeNativeFunction(
+					"getDetails",
+					function getDetails() {
+						return null;
+					},
+				);
+			if (!("getIsInstalled" in app))
+				app.getIsInstalled = makeNativeFunction(
+					"getIsInstalled",
+					function getIsInstalled() {
+						return false;
+					},
+				);
+			if (!("installState" in app))
+				app.installState = makeNativeFunction(
+					"installState",
+					function installState(callback: (state: string) => void) {
+						if (callback) callback("disabled");
+					},
+				);
+			if (!("runningState" in app))
+				app.runningState = makeNativeFunction(
+					"runningState",
+					function runningState() {
+						return "cannot_run";
+					},
+				);
+		}
+
+		// chrome.runtime stub — real Chrome always exposes this, even without extensions.
+		if (typeof chrome !== "undefined") {
+			const chromeAny2 = chrome as Record<string, unknown>;
+			if (!chromeAny2.runtime) {
+				chromeAny2.runtime = {};
+			}
+			const runtime = chromeAny2.runtime as Record<string, unknown>;
+
+			// Helper to create event objects with proper Chrome-style API
+			function createChromeEvent() {
+				const listeners: Array<(...args: unknown[]) => void> = [];
+				return {
+					addListener: makeNativeFunction(
+						"addListener",
+						function addListener(callback: (...args: unknown[]) => void) {
+							listeners.push(callback);
+						},
+					),
+					removeListener: makeNativeFunction(
+						"removeListener",
+						function removeListener(callback: (...args: unknown[]) => void) {
+							const idx = listeners.indexOf(callback);
+							if (idx > -1) listeners.splice(idx, 1);
+						},
+					),
+					hasListener: makeNativeFunction(
+						"hasListener",
+						function hasListener(callback: (...args: unknown[]) => void) {
+							return listeners.includes(callback);
+						},
+					),
+					hasListeners: makeNativeFunction(
+						"hasListeners",
+						function hasListeners() {
+							return listeners.length > 0;
+						},
+					),
 				};
-				return getter;
 			}
 
-			function makeNativeFunction<
-				// biome-ignore lint/complexity/noBannedTypes: generic bound for callable values
-				T extends Function,
-			>(name: string, fn: T): T {
-				void name;
-				return fn;
-			}
+			// Properties
+			if (!("id" in runtime)) runtime.id = undefined;
+			if (!("lastError" in runtime)) runtime.lastError = undefined;
 
-			// 1. Remove Playwright globals that fpscanner detects
-			try {
-				delete (globalThis as Record<string, unknown>).__pwInitScripts;
-			} catch {}
-			try {
-				delete (globalThis as Record<string, unknown>).__playwright__binding__;
-			} catch {}
-
-			// 2. chrome.app stub — headless Chrome may be missing it
-			if (typeof chrome !== "undefined") {
-				const chromeAny = chrome as Record<string, unknown>;
-				if (!chromeAny.app) {
-					chromeAny.app = {};
-				}
-				const app = chromeAny.app as Record<string, unknown>;
-				if (!("isInstalled" in app)) app.isInstalled = false;
-				if (!("getDetails" in app))
-					app.getDetails = makeNativeFunction(
-						"getDetails",
-						function getDetails() {
-							return null;
-						},
+			// Methods
+			if (!("getManifest" in runtime))
+				runtime.getManifest = makeNativeFunction(
+					"getManifest",
+					function getManifest() {
+						return {};
+					},
+				);
+			if (!("getURL" in runtime))
+				runtime.getURL = makeNativeFunction(
+					"getURL",
+					function getURL(path: string) {
+						return `chrome-extension://invalid/${path || ""}`;
+					},
+				);
+			if (!("getPlatformInfo" in runtime))
+				runtime.getPlatformInfo = makeNativeFunction(
+					"getPlatformInfo",
+					function getPlatformInfo(callback: (info: unknown) => void) {
+						const info = {
+							os:
+								navigator.platform.indexOf("Win") > -1
+									? "win"
+									: navigator.platform.indexOf("Mac") > -1
+										? "mac"
+										: navigator.platform.indexOf("Linux") > -1
+											? "linux"
+											: "unknown",
+							arch: "x86-64",
+							nacl_arch: "x86-64",
+						};
+						if (callback) callback(info);
+						return Promise.resolve(info);
+					},
+				);
+			if (!("getVersion" in runtime))
+				runtime.getVersion = makeNativeFunction(
+					"getVersion",
+					function getVersion() {
+						return chromeFullVersion || "0";
+					},
+				);
+			if (!("reload" in runtime))
+				runtime.reload = makeNativeFunction("reload", function reload() {
+					window.location.reload();
+				});
+			if (!("openOptionsPage" in runtime))
+				runtime.openOptionsPage = makeNativeFunction(
+					"openOptionsPage",
+					function openOptionsPage(callback: () => void) {
+						if (callback) callback();
+						return Promise.resolve();
+					},
+				);
+			if (!("setUninstallURL" in runtime))
+				runtime.setUninstallURL = makeNativeFunction(
+					"setUninstallURL",
+					function setUninstallURL(_url: string, callback: () => void) {
+						if (callback) callback();
+						return Promise.resolve();
+					},
+				);
+			if (!("connect" in runtime))
+				runtime.connect = makeNativeFunction("connect", function connect() {
+					throw new Error(
+						"Could not establish connection. Receiving end does not exist.",
 					);
-				if (!("getIsInstalled" in app))
-					app.getIsInstalled = makeNativeFunction(
-						"getIsInstalled",
-						function getIsInstalled() {
-							return false;
-						},
-					);
-				if (!("installState" in app))
-					app.installState = makeNativeFunction(
-						"installState",
-						function installState(callback: (state: string) => void) {
-							if (callback) callback("disabled");
-						},
-					);
-				if (!("runningState" in app))
-					app.runningState = makeNativeFunction(
-						"runningState",
-						function runningState() {
-							return "cannot_run";
-						},
-					);
-			}
-
-			// chrome.runtime stub — real Chrome always exposes this, even without extensions.
-			if (typeof chrome !== "undefined") {
-				const chromeAny2 = chrome as Record<string, unknown>;
-				if (!chromeAny2.runtime) {
-					chromeAny2.runtime = {};
-				}
-				const runtime = chromeAny2.runtime as Record<string, unknown>;
-
-				// Helper to create event objects with proper Chrome-style API
-				function createChromeEvent() {
-					const listeners: Array<(...args: unknown[]) => void> = [];
-					return {
-						addListener: makeNativeFunction(
-							"addListener",
-							function addListener(callback: (...args: unknown[]) => void) {
-								listeners.push(callback);
-							},
-						),
-						removeListener: makeNativeFunction(
-							"removeListener",
-							function removeListener(callback: (...args: unknown[]) => void) {
-								const idx = listeners.indexOf(callback);
-								if (idx > -1) listeners.splice(idx, 1);
-							},
-						),
-						hasListener: makeNativeFunction(
-							"hasListener",
-							function hasListener(callback: (...args: unknown[]) => void) {
-								return listeners.includes(callback);
-							},
-						),
-						hasListeners: makeNativeFunction(
-							"hasListeners",
-							function hasListeners() {
-								return listeners.length > 0;
-							},
-						),
-					};
-				}
-
-				// Properties
-				if (!("id" in runtime)) runtime.id = undefined;
-				if (!("lastError" in runtime)) runtime.lastError = undefined;
-
-				// Methods
-				if (!("getManifest" in runtime))
-					runtime.getManifest = makeNativeFunction(
-						"getManifest",
-						function getManifest() {
-							return {};
-						},
-					);
-				if (!("getURL" in runtime))
-					runtime.getURL = makeNativeFunction(
-						"getURL",
-						function getURL(path: string) {
-							return `chrome-extension://invalid/${path || ""}`;
-						},
-					);
-				if (!("getPlatformInfo" in runtime))
-					runtime.getPlatformInfo = makeNativeFunction(
-						"getPlatformInfo",
-						function getPlatformInfo(callback: (info: unknown) => void) {
-							const info = {
-								os:
-									navigator.platform.indexOf("Win") > -1
-										? "win"
-										: navigator.platform.indexOf("Mac") > -1
-											? "mac"
-											: navigator.platform.indexOf("Linux") > -1
-												? "linux"
-												: "unknown",
-								arch: "x86-64",
-								nacl_arch: "x86-64",
-							};
-							if (callback) callback(info);
-							return Promise.resolve(info);
-						},
-					);
-				if (!("getVersion" in runtime))
-					runtime.getVersion = makeNativeFunction(
-						"getVersion",
-						function getVersion() {
-							return chromeFullVersion || "0";
-						},
-					);
-				if (!("reload" in runtime))
-					runtime.reload = makeNativeFunction("reload", function reload() {
-						window.location.reload();
-					});
-				if (!("openOptionsPage" in runtime))
-					runtime.openOptionsPage = makeNativeFunction(
-						"openOptionsPage",
-						function openOptionsPage(callback: () => void) {
-							if (callback) callback();
-							return Promise.resolve();
-						},
-					);
-				if (!("setUninstallURL" in runtime))
-					runtime.setUninstallURL = makeNativeFunction(
-						"setUninstallURL",
-						function setUninstallURL(_url: string, callback: () => void) {
-							if (callback) callback();
-							return Promise.resolve();
-						},
-					);
-				if (!("connect" in runtime))
-					runtime.connect = makeNativeFunction("connect", function connect() {
+				});
+			if (!("sendMessage" in runtime))
+				runtime.sendMessage = makeNativeFunction(
+					"sendMessage",
+					function sendMessage() {
 						throw new Error(
 							"Could not establish connection. Receiving end does not exist.",
 						);
-					});
-				if (!("sendMessage" in runtime))
-					runtime.sendMessage = makeNativeFunction(
-						"sendMessage",
-						function sendMessage() {
-							throw new Error(
-								"Could not establish connection. Receiving end does not exist.",
-							);
-						},
-					);
-				if (!("connectNative" in runtime))
-					runtime.connectNative = makeNativeFunction(
-						"connectNative",
-						function connectNative() {
-							throw new Error(
-								"Access to native messaging requires the nativeMessaging permission.",
-							);
-						},
-					);
-				if (!("sendNativeMessage" in runtime))
-					runtime.sendNativeMessage = makeNativeFunction(
-						"sendNativeMessage",
-						function sendNativeMessage() {
-							throw new Error(
-								"Access to native messaging requires the nativeMessaging permission.",
-							);
-						},
-					);
-
-				// Events
-				if (!("onMessage" in runtime)) runtime.onMessage = createChromeEvent();
-				if (!("onConnect" in runtime)) runtime.onConnect = createChromeEvent();
-				if (!("onInstalled" in runtime))
-					runtime.onInstalled = createChromeEvent();
-				if (!("onStartup" in runtime)) runtime.onStartup = createChromeEvent();
-				if (!("onSuspend" in runtime)) runtime.onSuspend = createChromeEvent();
-				if (!("onMessageExternal" in runtime))
-					runtime.onMessageExternal = createChromeEvent();
-				if (!("onConnectExternal" in runtime))
-					runtime.onConnectExternal = createChromeEvent();
-			}
-
-			// 3. navigator.webdriver — left untouched. The
-			// --disable-blink-features=AutomationControlled flag makes the
-			// native getter return false. Replacing or deleting it is
-			// detectable by CreepJS.
-
-			// 4. navigator.userAgentData (Chromium ≥90)
-			// Override getters on NavigatorUAData.prototype directly so that
-			// any instance (including ones the browser/CDP recreates) returns
-			// our spoofed values.
-			if (
-				"userAgentData" in navigator &&
-				typeof NavigatorUAData !== "undefined"
-			) {
-				const uaDataPlatform =
-					navigatorPlatform === "MacIntel"
-						? "macOS"
-						: navigatorPlatform === "Win32"
-							? "Windows"
-							: "Linux";
-
-				const brands = [
-					{ brand: "Chromium", version: chromeMajor },
-					{ brand: "Google Chrome", version: chromeMajor },
-					{ brand: "Not-A.Brand", version: "8" },
-				];
-
-				const fullVersionList = [
-					{ brand: "Chromium", version: chromeFullVersion },
-					{
-						brand: "Google Chrome",
-						version: chromeFullVersion,
 					},
-					{ brand: "Not-A.Brand", version: "8.0.0.0" },
-				];
-
-				const allHighEntropy: Record<string, unknown> = {
-					brands,
-					fullVersionList,
-					mobile: false,
-					platform: uaDataPlatform,
-					platformVersion,
-					architecture,
-					bitness,
-					model: "",
-					uaFullVersion: chromeFullVersion,
-					wow64: false,
-				};
-
-				const uadProto = NavigatorUAData.prototype;
-				Object.defineProperty(uadProto, "brands", {
-					get: makeNativeGetter("brands", uadProto, () => brands),
-					configurable: true,
-					enumerable: true,
-				});
-				Object.defineProperty(uadProto, "mobile", {
-					get: makeNativeGetter("mobile", uadProto, () => false),
-					configurable: true,
-					enumerable: true,
-				});
-				Object.defineProperty(uadProto, "platform", {
-					get: makeNativeGetter("platform", uadProto, () => uaDataPlatform),
-					configurable: true,
-					enumerable: true,
-				});
-
-				const ghev = makeNativeFunction(
-					"getHighEntropyValues",
-					function getHighEntropyValues(
-						hints?: string[],
-					): Promise<Record<string, unknown>> {
-						if (!hints || hints.length === 0) {
-							return Promise.resolve({ ...allHighEntropy });
-						}
-						const result: Record<string, unknown> = {
-							brands,
-							mobile: false,
-							platform: uaDataPlatform,
-						};
-						for (const hint of hints) {
-							if (hint in allHighEntropy) {
-								result[hint] = allHighEntropy[hint];
-							}
-						}
-						return Promise.resolve(result);
+				);
+			if (!("connectNative" in runtime))
+				runtime.connectNative = makeNativeFunction(
+					"connectNative",
+					function connectNative() {
+						throw new Error(
+							"Access to native messaging requires the nativeMessaging permission.",
+						);
+					},
+				);
+			if (!("sendNativeMessage" in runtime))
+				runtime.sendNativeMessage = makeNativeFunction(
+					"sendNativeMessage",
+					function sendNativeMessage() {
+						throw new Error(
+							"Access to native messaging requires the nativeMessaging permission.",
+						);
 					},
 				);
 
-				uadProto.getHighEntropyValues = ghev;
-				uadProto.toJSON = makeNativeFunction("toJSON", function toJSON() {
-					return {
-						brands,
-						mobile: false,
-						platform: uaDataPlatform,
-					};
+			// Events
+			if (!("onMessage" in runtime)) runtime.onMessage = createChromeEvent();
+			if (!("onConnect" in runtime)) runtime.onConnect = createChromeEvent();
+			if (!("onInstalled" in runtime))
+				runtime.onInstalled = createChromeEvent();
+			if (!("onStartup" in runtime)) runtime.onStartup = createChromeEvent();
+			if (!("onSuspend" in runtime)) runtime.onSuspend = createChromeEvent();
+			if (!("onMessageExternal" in runtime))
+				runtime.onMessageExternal = createChromeEvent();
+			if (!("onConnectExternal" in runtime))
+				runtime.onConnectExternal = createChromeEvent();
+		}
+
+		// 3. navigator.webdriver — left untouched. The
+		// --disable-blink-features=AutomationControlled flag makes the
+		// native getter return false. Replacing or deleting it is
+		// detectable by CreepJS.
+
+		// 5. navigator.connection.downlinkMax — missing in headless
+		const nav = navigator as unknown as Record<string, unknown>;
+		if (typeof nav.connection !== "undefined" && nav.connection !== null) {
+			const conn = nav.connection as Record<string, unknown>;
+			if (!("downlinkMax" in conn) || conn.downlinkMax === undefined) {
+				const connProto = Object.getPrototypeOf(conn) as object;
+				Object.defineProperty(connProto, "downlinkMax", {
+					get: makeNativeGetter(
+						"downlinkMax",
+						connProto,
+						() => Number.POSITIVE_INFINITY,
+					),
+					configurable: true,
+					enumerable: true,
 				});
 			}
-
-			// 4. navigator.userAgent
-			Object.defineProperty(Navigator.prototype, "userAgent", {
-				get: makeNativeGetter(
-					"userAgent",
-					Navigator.prototype,
-					() => userAgent,
-				),
-				configurable: true,
-			});
-
-			// 5. navigator.connection.downlinkMax — missing in headless
-			const nav = navigator as unknown as Record<string, unknown>;
-			if (typeof nav.connection !== "undefined" && nav.connection !== null) {
-				const conn = nav.connection as Record<string, unknown>;
-				if (!("downlinkMax" in conn) || conn.downlinkMax === undefined) {
-					const connProto = Object.getPrototypeOf(conn) as object;
-					Object.defineProperty(connProto, "downlinkMax", {
-						get: makeNativeGetter(
-							"downlinkMax",
-							connProto,
-							() => Number.POSITIVE_INFINITY,
-						),
-						configurable: true,
-						enumerable: true,
-					});
-				}
-			}
-
-			// 6. Background colour is handled via CDP
-			// Emulation.setDefaultBackgroundColorOverride in daemon.ts.
-
-			// 7. Screen dimensions — headless sets screen to match viewport,
-			// triggering noTaskbar and hasVvpScreenRes. Spoof to a common
-			// monitor resolution and subtract OS chrome.
-			// Note: We always spoof screen dimensions unconditionally to ensure
-			// headless detection signals are consistently masked.
-			const spoofedW = 1920;
-			const spoofedH = 1080;
-			const dockOffset =
-				navigatorPlatform === "MacIntel"
-					? 74
-					: navigatorPlatform === "Win32"
-						? 40
-						: 37;
-			const menuBarOffset = navigatorPlatform === "MacIntel" ? 37 : 0;
-			const totalOffset = dockOffset + menuBarOffset;
-
-			Object.defineProperty(Screen.prototype, "width", {
-				get: makeNativeGetter("width", Screen.prototype, () => spoofedW),
-				configurable: true,
-			});
-			Object.defineProperty(Screen.prototype, "height", {
-				get: makeNativeGetter("height", Screen.prototype, () => spoofedH),
-				configurable: true,
-			});
-			Object.defineProperty(Screen.prototype, "availWidth", {
-				get: makeNativeGetter("availWidth", Screen.prototype, () => spoofedW),
-				configurable: true,
-			});
-			Object.defineProperty(Screen.prototype, "availHeight", {
-				get: makeNativeGetter(
-					"availHeight",
-					Screen.prototype,
-					() => spoofedH - totalOffset,
-				),
-				configurable: true,
-			});
-			Object.defineProperty(Screen.prototype, "availTop", {
-				get: makeNativeGetter(
-					"availTop",
-					Screen.prototype,
-					() => menuBarOffset,
-				),
-				configurable: true,
-			});
-		},
-		opts,
-	);
+		}
+	}, version);
 }
 
 /** Build Chromium launch arguments. */

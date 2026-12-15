@@ -248,7 +248,8 @@ Examples:
 			"--base-url": z.string().optional(),
 		}),
 
-		run: ({ page, request }) => handleAssertAi(page, request.args),
+		run: ({ page, request, environment }) =>
+			handleAssertAi(page, request.args, environment.saveImage),
 	}),
 	diff: argvSessionPageCommand({
 		description: "Visual diff between two deployments",

@@ -34,7 +34,9 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkDialogs } from "./dialogs.ts";
+import { checkDisplay } from "./display.ts";
 import { checkEnvironment } from "./environment.ts";
+import { checkImagePoints } from "./image-points.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPluginFrames, checkTargets } from "./targets.ts";
@@ -1007,10 +1009,13 @@ async function checkPaths() {
 	assert.equal(flow.code, 0, flow.out);
 	const step = JSON.parse(flow.out).data.steps[0];
 	assert.equal(
-		step.response.data.split("\n")[0],
+		step.response.data.text.split("\n")[0],
 		join(flowCaller, "actual.png"),
 	);
-	assert.match(step.response.data, /Similarity:/);
+	assert.match(step.response.data.text, /Similarity:/);
+	assert.equal(step.response.data.kind, "element");
+	assert.ok(step.response.data.screenshotId);
+	assert.equal(step.response.data.usable, true);
 	assert.deepEqual(
 		step.attachments.map(({ path }: { path: string }) => path),
 		[join(flowCaller, "actual.png"), join(flowCaller, "actual-diff.png")],
@@ -4411,6 +4416,8 @@ try {
 	await checkDialogs({ run, command, sessions, scratch });
 	await checkObservations({ run, command, sessions, scratch });
 	await checkEnvironment({ run, command, sessions, scratch });
+	await checkDisplay({ run, command, sessions, scratch });
+	await checkImagePoints(scratch);
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

@@ -50,7 +50,7 @@ export async function checkTargets({
 	const parent = serve(
 		`<title>Parent</title><p id="only-parent">Parent information</p>` +
 			button +
-			`<iframe id="before" name="before"></iframe><iframe id="child" name="child" sandbox="allow-scripts" src="/child"></iframe>`,
+			`<iframe id="before" name="before"></iframe><iframe id="child" name="child" style="position:absolute;left:300px;top:100px;width:420px;height:340px;border:0" sandbox="allow-scripts" src="/child"></iframe>`,
 		`<title>Child</title><main id="only-child">Child information</main>` +
 			button +
 			`<iframe id="nested" name="list" srcdoc="<title>Nested</title><button>Nested only</button>"></iframe>`,
@@ -149,6 +149,31 @@ export async function checkTargets({
 		assert.match(await cli("text"), /Child information/);
 		assert.doesNotMatch(await cli("snapshot", "-i"), /Parent information/);
 		assert.match(await cli("html", "#only-child"), /Child information/);
+		const crop = (...args: string[]) => [
+			"screenshot",
+			"take",
+			"--out",
+			join(scratch, "frame.png"),
+			...args,
+		];
+		await cli(
+			"eval",
+			"document.querySelector('.act').style.cssText='position:absolute;left:10px;top:50px;width:103px;height:35px'",
+		);
+		const childRef = (await data("snapshot", "-i")).nodes.find(
+			(node: { name: string }) => node.name === "Save",
+		).ref;
+		for (const selector of [".act", childRef]) {
+			const shot = await data(...crop("--selector", selector));
+			assert.equal(shot.kind, "element");
+			assert.equal(shot.usable, true);
+			assert.deepEqual(shot.css, { x: 310, y: 150, width: 103, height: 35 });
+			assert.deepEqual(shot.pixels, { width: 103, height: 35 });
+		}
+		assert.match(
+			await fail(...crop("--selector", "#only-parent")),
+			/No element/,
+		);
 		await cli("wait", "visible", "#only-child");
 		await cli("wait", "hidden", "#only-parent");
 		await fail("wait", "hidden", "[");
@@ -223,6 +248,8 @@ export async function checkTargets({
 			"0",
 		);
 		assert.match(await fail("wait", "hidden", ".act"), /detached/i);
+		assert.match(await fail(...crop("--selector", ".act")), /detached/i);
+		assert.equal((await data(...crop("--viewport"))).kind, "viewport");
 		assert.equal(
 			(await data("frame", "list")).some(
 				(f: { selected: boolean }) => f.selected,

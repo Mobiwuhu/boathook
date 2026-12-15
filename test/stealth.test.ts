@@ -56,212 +56,41 @@ describe("getHighEntropyDefaults", () => {
 });
 
 describe("applyStealthScripts", () => {
-	test("calls addInitScript on the context", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 (Macintosh) Chrome/131.0.6778.85",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "131",
-			chromeFullVersion: "131.0.6778.85",
-			platformVersion: "15.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
+	async function initSource() {
+		const addInitScript = mock(async (_script: () => void) => {});
+		await applyStealthScripts({ addInitScript } as never, "146.0.7680.165");
+		expect(addInitScript.mock.calls[0][1]).toBe("146.0.7680.165");
 		expect(addInitScript).toHaveBeenCalledTimes(1);
-		const [fn, args] = addInitScript.mock.calls[0];
-		expect(typeof fn).toBe("function");
-		expect(args).toEqual({
-			userAgent: "Mozilla/5.0 (Macintosh) Chrome/131.0.6778.85",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "131",
-			chromeFullVersion: "131.0.6778.85",
-			platformVersion: "15.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
+		return addInitScript.mock.calls[0][0].toString();
+	}
+	test("does not pin device or screen values in the document", async () => {
+		const source = await initSource();
+		for (const field of [
+			"NavigatorUAData",
+			"Screen.prototype",
+			"Navigator.prototype",
+			"userAgent",
+			"webdriver",
+		])
+			expect(source).not.toContain(field);
 	});
-
-	test("init script must not set own toString on getters", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		// The old approach set own toString on each getter — detectable
-		expect(source).not.toContain("getter.toString =");
-		expect(source).not.toContain("f.toString =");
+	test("leaves native getters and Function.toString alone", async () => {
+		const source = await initSource();
+		for (const patch of [
+			"getter.toString =",
+			"f.toString =",
+			"Function.prototype.toString =",
+		])
+			expect(source).not.toContain(patch);
 	});
-
-	test("init script does not override Function.prototype.toString", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		expect(source).not.toContain("Function.prototype.toString =");
-	});
-
-	test("init script includes chrome.runtime stub", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		// Bun's toString may rename variables, so check for the runtime stub's signature
-		expect(source).toContain("runtime");
-		expect(source).toContain("sendMessage");
-		expect(source).toContain("Receiving end does not exist");
-	});
-
-	test("init script does not touch navigator.webdriver", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		// Should not define a getter for webdriver — leave it to the C++ flag
-		expect(source).not.toContain('makeNativeGetter("webdriver"');
-		expect(source).not.toContain('makeNativeGetter("webdriver"');
-	});
-
-	test("init script overrides NavigatorUAData.prototype getters", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		// Should override prototype getters directly, not create a fake object
-		expect(source).toContain("NavigatorUAData");
-		expect(source).toContain("uadProto");
-	});
-
-	test("init script includes connection.downlinkMax patch", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		expect(source).toContain("downlinkMax");
-	});
-
-	test("init script includes screen dimension spoofing", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		// Should spoof screen.width and screen.height, not just availHeight
-		expect(source).toContain("spoofedW");
-		expect(source).toContain("spoofedH");
-	});
-
-	test("init script includes screen.availHeight patch", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [fn] = addInitScript.mock.calls[0];
-		const source = fn.toString();
-		expect(source).toContain("availHeight");
-	});
-
-	test("passes chromeFullVersion for HEV fullVersionList", async () => {
-		const addInitScript = mock(() => Promise.resolve());
-		const context = { addInitScript } as never;
-
-		await applyStealthScripts(context, {
-			userAgent: "Mozilla/5.0 Chrome/146.0.7680.165",
-			navigatorPlatform: "MacIntel",
-			chromeMajor: "146",
-			chromeFullVersion: "146.0.7680.165",
-			platformVersion: "16.3.0",
-			architecture: "arm",
-			bitness: "64",
-		});
-
-		const [, args] = addInitScript.mock.calls[0];
-		expect(args.chromeFullVersion).toBe("146.0.7680.165");
+	test("retains runtime and connection initialization", async () => {
+		const source = await initSource();
+		for (const field of [
+			"runtime",
+			"sendMessage",
+			"Receiving end does not exist",
+			"downlinkMax",
+		])
+			expect(source).toContain(field);
 	});
 });

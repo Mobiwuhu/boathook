@@ -73,6 +73,27 @@ boathook --session qa throttle off
 
 `responsive` 在临时页加载当前网址或 `--url` 指定的网址。`vrt baseline` 和 `vrt check` 同样使用临时页，保留原页的文档和视口。用 `--url` 临时指定基线网址时，检查时也要传入相同的网址。
 
+### 设置视口或设备
+
+`viewport set` 同时更改当前标签页和后续新标签页的默认设置，其他已打开的标签页保持原样。`tab new` 在导航前应用默认设置。网页自行打开的弹窗可能先发出请求、运行脚本，随后才登记到会话。需要验证首屏行为时请用 `tab new`。重启会话会恢复启动时的默认设置。
+
+```bash
+boathook devices search 'iPhone 14'
+boathook devices info 'iPhone 14'
+boathook --session qa viewport set 1920x1080
+boathook --session qa tab new https://example.com --name shop
+boathook --session qa goto https://example.com --device 'iPhone 14'
+boathook --json --session qa viewport get
+boathook --json --session qa screenshot take --viewport --out phone.png
+boathook --session qa viewport set 640 480 2
+```
+
+用 `devices list` 查看设备目录。Chromium 模拟屏幕尺寸、移动布局、触摸、像素比和用户代理。网页使用设备宽度、初始缩放为 1 时，iPhone 14 的视口为 390×844 CSS 像素，截图为 1170×2532 像素。普通尺寸和 `--preset mobile` 等尺寸预设都会清除设备模拟。`goto` 可以选用 `--viewport WxH`、`--preset` 或 `--device` 之一。设置生效后即使导航失败，也会保留设置。
+
+`viewport get` 显示实测尺寸、该页设置和新页默认值。JSON 还提供驱动记录 `driver` 和差异 `differences`。脚本、插件或外部 CDP 客户端改动页面后，驱动记录可能过时，请查看 `actual`。这些改动不会传播到新标签页。
+
+`screenshot take` 默认截取整个标签页。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
+
 ### 在子帧内操作
 
 每个标签页分别记住当前选中的帧。运行 `frame list` 查看当前选择。可以按序号、名称、唯一匹配的网址片段选帧，也可以在当前文档中用选择器指定 iframe。

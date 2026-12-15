@@ -73,6 +73,27 @@ boathook --session qa throttle off
 
 `responsive` loads the current URL or `--url` in a temporary page. `vrt baseline` and `vrt check` also use temporary pages, leaving the selected document and viewport untouched. Repeat ad hoc `--url` values when checking baselines.
 
+### Set a viewport or device
+
+`viewport set` changes the selected tab and the default for future tabs. Other open tabs keep their settings. `tab new` applies the default before navigation. A popup opened by a page can make its first request and run scripts before registration. Use `tab new` when first-load behavior matters. Restarting the session restores the startup defaults.
+
+```bash
+boathook devices search 'iPhone 14'
+boathook devices info 'iPhone 14'
+boathook --session qa viewport set 1920x1080
+boathook --session qa tab new https://example.com --name shop
+boathook --session qa goto https://example.com --device 'iPhone 14'
+boathook --json --session qa viewport get
+boathook --json --session qa screenshot take --viewport --out phone.png
+boathook --session qa viewport set 640 480 2
+```
+
+Use `devices list` to see the installed catalog. Chromium emulates screen size, mobile layout, touch, pixel ratio and user agent. For example, an iPhone 14 with a device-width viewport and initial scale 1 shows 390×844 CSS pixels and a 1170×2532 image. Desktop sizes, including `--preset mobile`, change dimensions and clear device emulation. `goto` takes one of `--viewport WxH`, `--preset` or `--device`. A later navigation failure leaves the applied setting in place.
+
+`viewport get` reports actual geometry, the applied profile and new-tab defaults. JSON also includes `driver` and `differences`. Check `actual` after a script, plugin or external CDP client changes the page. Those changes do not update the defaults. A driver can still report its old size.
+
+`screenshot take` captures the whole tab. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
+
 ### Work inside a frame
 
 Each tab remembers its selected frame while it is open. Use `frame list` to see the selection. Pick a frame by index, name, unique URL substring or an iframe selector in the selected document.

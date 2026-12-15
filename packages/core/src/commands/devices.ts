@@ -1,212 +1,79 @@
-import { devices as playwrightDevices } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import { devices } from "playwright";
+import type { Display } from "../browser/display.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
-// Supplement Playwright's built-in devices with commonly searched aliases
-const DEVICE_ALIASES: Record<string, string> = {
-	"iphone 15": "iPhone 15",
-	"iphone 15 pro": "iPhone 15 Pro",
-	"iphone 15 pro max": "iPhone 15 Pro Max",
-	"iphone 14": "iPhone 14",
-	"iphone 13": "iPhone 13",
-	"iphone 12": "iPhone 12",
-	"iphone se": "iPhone SE",
-	"pixel 7": "Pixel 7",
-	"pixel 5": "Pixel 5",
-	"galaxy s9": "Galaxy S9+",
-	"ipad pro": "iPad Pro 11",
-	"ipad air": "iPad (gen 7)",
-	"ipad mini": "iPad Mini",
-};
+// A mobile browser's viewport excludes its toolbars. Emulate the full display
+// in Chromium. Desktop profiles retain separate browser and monitor sizes.
+const profiles = Object.entries(devices)
+	.map(([name, device]): Display & { name: string } => {
+		// Patchright ships the optional screen in the catalog but omits it from DeviceDescriptor.
+		const { screen = device.viewport } = device as typeof device & {
+			screen?: typeof device.viewport;
+		};
+		const { width, height } = device.isMobile ? screen : device.viewport;
+		return {
+			name,
+			width,
+			height,
+			screen,
+			dpr: device.deviceScaleFactor,
+			mobile: device.isMobile,
+			touchPoints: device.hasTouch ? 5 : 0,
+			userAgent: device.userAgent,
+		};
+	})
+	.sort((a, b) => a.name.localeCompare(b.name));
+
+export function deviceProfile(name: string) {
+	return profiles.find(
+		(profile) => profile.name.toLowerCase() === name.toLowerCase(),
+	);
+}
 
 export async function handleDevices(
-	args: string[],
+	[action, ...args]: string[],
 	json = false,
 ): Promise<Response> {
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error: `Usage: boathook devices <subcommand>
-
-Subcommands:
-  list                  List all available device profiles
-  search <query>        Search for a device by name
-  info <name>           Show device details
-
-Use with --device flag:
-  boathook --session NAME goto https://example.com --device "iPhone 15 Pro"`,
-		};
-	}
-
-	const sub = args[0];
-
-	switch (sub) {
-		case "list": {
-			const deviceNames = Object.keys(playwrightDevices).sort();
-			if (json) return jsonResponse(deviceNames.map((name) => ({ name })));
-			const lines = [`Available devices (${deviceNames.length}):`, ""];
-
-			// Group by category
-			const phones = deviceNames.filter(
-				(d) =>
-					d.includes("iPhone") ||
-					d.includes("Pixel") ||
-					d.includes("Galaxy") ||
-					d.includes("Moto") ||
-					d.includes("Nokia") ||
-					d.includes("Nexus"),
-			);
-			const tablets = deviceNames.filter(
-				(d) => d.includes("iPad") || d.includes("Galaxy Tab"),
-			);
-			const desktops = deviceNames.filter((d) => d.includes("Desktop"));
-			const other = deviceNames.filter(
-				(d) =>
-					!phones.includes(d) && !tablets.includes(d) && !desktops.includes(d),
-			);
-
-			if (phones.length > 0) {
-				lines.push("Phones:");
-				for (const d of phones.slice(0, 30)) {
-					const dev = playwrightDevices[d];
-					if (!dev) continue;
-					lines.push(
-						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height} @${dev.deviceScaleFactor}x`,
-					);
-				}
-				if (phones.length > 30) {
-					lines.push(`  ... and ${phones.length - 30} more`);
-				}
-				lines.push("");
-			}
-
-			if (tablets.length > 0) {
-				lines.push("Tablets:");
-				for (const d of tablets.slice(0, 15)) {
-					const dev = playwrightDevices[d];
-					if (!dev) continue;
-					lines.push(
-						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height} @${dev.deviceScaleFactor}x`,
-					);
-				}
-				lines.push("");
-			}
-
-			if (desktops.length > 0) {
-				lines.push("Desktops:");
-				for (const d of desktops) {
-					const dev = playwrightDevices[d];
-					if (!dev) continue;
-					lines.push(
-						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height}`,
-					);
-				}
-				lines.push("");
-			}
-
-			if (other.length > 0) {
-				lines.push("Other:");
-				for (const d of other.slice(0, 10)) {
-					const dev = playwrightDevices[d];
-					if (!dev) continue;
-					lines.push(
-						`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height}`,
-					);
-				}
-				lines.push("");
-			}
-
-			return { ok: true, data: lines.join("\n") };
-		}
-
-		case "search": {
-			const query = args.slice(1).join(" ").toLowerCase();
-			if (!query) {
-				return {
-					ok: false,
-					error: 'Usage: boathook devices search <query> (e.g., "iphone")',
-				};
-			}
-
-			const matches = Object.keys(playwrightDevices).filter((d) =>
-				d.toLowerCase().includes(query),
-			);
-
-			if (matches.length === 0) {
-				// Check aliases
-				const alias = DEVICE_ALIASES[query];
-				if (alias && playwrightDevices[alias]) {
-					return {
-						ok: true,
-						data: `Found via alias: ${alias}\n  Use: --device "${alias}"`,
-					};
-				}
-				return {
-					ok: true,
-					data: `No devices matching "${query}"`,
-				};
-			}
-
-			const lines = [`Found ${matches.length} device(s):`];
-			for (const d of matches.slice(0, 20)) {
-				const dev = playwrightDevices[d];
-				if (!dev) continue;
-				lines.push(
-					`  ${d.padEnd(30)} ${dev.viewport.width}x${dev.viewport.height} @${dev.deviceScaleFactor}x ${dev.isMobile ? "(mobile)" : ""}`,
-				);
-			}
-			if (matches.length > 20) {
-				lines.push(`  ... and ${matches.length - 20} more`);
-			}
-
-			return { ok: true, data: lines.join("\n") };
-		}
-
-		case "info": {
-			const name = args.slice(1).join(" ");
-			if (!name) {
-				return {
-					ok: false,
-					error: 'Usage: boathook devices info <name> (e.g., "iPhone 15 Pro")',
-				};
-			}
-
-			// Try direct match first, then alias
-			let device = playwrightDevices[name];
-			let resolvedName = name;
-			if (!device) {
-				const alias = DEVICE_ALIASES[name.toLowerCase()];
-				if (alias) {
-					device = playwrightDevices[alias];
-					resolvedName = alias;
-				}
-			}
-
-			if (!device) {
-				return {
-					ok: false,
-					error: `Device "${name}" not found. Use "boathook devices search ${name}" to find similar devices.`,
-				};
-			}
-
-			const lines = [
-				`Device: ${resolvedName}`,
-				`  Viewport: ${device.viewport.width}x${device.viewport.height}`,
-				`  Scale: ${device.deviceScaleFactor}x`,
-				`  Mobile: ${device.isMobile}`,
-				`  Touch: ${device.hasTouch}`,
-				`  User Agent: ${device.userAgent.slice(0, 80)}...`,
-				"",
-				`Usage: boathook --session NAME goto <url> --device "${resolvedName}"`,
-			];
-
-			return { ok: true, data: lines.join("\n") };
-		}
-
-		default:
+	const name = args.join(" ").trim();
+	if (action === "info" && name) {
+		const device = deviceProfile(name);
+		if (!device)
 			return {
 				ok: false,
-				error: `Unknown devices subcommand: "${sub}". Use: list, search, info`,
+				error: `Device "${name}" not found. Run boathook devices list.`,
 			};
+		if (json) return jsonResponse(device);
+		return {
+			ok: true,
+			data: [
+				`Device: ${device.name}`,
+				`Viewport: ${device.width}x${device.height}`,
+				`Screen: ${device.screen.width}x${device.screen.height}`,
+				`Scale: ${device.dpr}x`,
+				`Mobile: ${device.mobile}`,
+				`Touch points: ${device.touchPoints}`,
+				`User Agent: ${device.userAgent}`,
+				`Usage: boathook --session NAME viewport set --device "${device.name}"`,
+			].join("\n"),
+		};
 	}
+	if (action !== "list" && (action !== "search" || !name))
+		return {
+			ok: false,
+			error: "Usage: boathook devices list | search QUERY | info NAME",
+		};
+	const matches = profiles.filter((profile) =>
+		profile.name.toLowerCase().includes(name.toLowerCase()),
+	);
+	if (json) return jsonResponse(matches);
+	return {
+		ok: true,
+		data: [
+			`Available devices (${matches.length}):`,
+			...matches.map(
+				(d) =>
+					`  ${d.name.padEnd(32)} ${d.width}x${d.height} @${d.dpr}x${d.mobile ? " (mobile)" : ""}`,
+			),
+		].join("\n"),
+	};
 }

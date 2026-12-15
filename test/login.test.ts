@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { handleLogin } from "../packages/core/src/commands/login.ts";
+import { handleLogin as login } from "../packages/core/src/commands/login.ts";
 import {
 	type CommandConfig,
 	TRUST_PROJECT_CONFIG_ENV,
@@ -48,7 +48,17 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		waitForSelector: mock(() => Promise.resolve()),
 		screenshot: mock(() => Promise.resolve()),
 		...overrides,
-	} as never;
+	} as unknown as Parameters<typeof login>[1] & {
+		screenshot: Parameters<typeof login>[3];
+	};
+}
+
+function handleLogin(
+	config: CommandConfig | null,
+	page: ReturnType<typeof mockPage>,
+	args: string[],
+) {
+	return login(config, page, args, page.screenshot);
 }
 
 describe("login command", () => {

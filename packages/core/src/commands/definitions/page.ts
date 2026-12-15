@@ -31,7 +31,7 @@ import { handleText } from "../text.ts";
 import { handleTitle } from "../title.ts";
 import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
-import { handleViewport } from "../viewport.ts";
+import { describeDisplay, getViewport, resolveViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
 	argvActions,
@@ -156,7 +156,14 @@ export const pageCommands = {
 				.optional()
 				.describe("Use the mobile, tablet, or desktop preset"),
 		}),
-		run: ({ page, input }) => handleGoto(page, input.args.url, input.options),
+		run: async ({ page, environment, input }) => {
+			const { device, preset, viewport } = input.options;
+			if (!device && !preset && !viewport)
+				return handleGoto(page, input.args.url);
+			const display = resolveViewport({ size: viewport, device, preset });
+			await environment.setDisplay(display);
+			return handleGoto(page, input.args.url, display);
+		},
 	}),
 	text: parsedPageCommand({
 		description: "Return visible text content",
@@ -316,9 +323,10 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 	}),
 	viewport: sessionCommandGroup(
 		{
-			description: "Get or set browser viewport size",
+			description:
+				"Inspect the actual viewport or configure this tab and future tabs",
 			usage: `boathook --session NAME viewport get              Show current viewport size
-boathook --session NAME viewport set <width> <height>  Set viewport (e.g. 320 568)
+boathook --session NAME viewport set <width> <height> [scale]   Set viewport and optional pixel ratio
 boathook --session NAME viewport set <WxH>            Set viewport (e.g. 320x568)
 
 Flags:
@@ -327,8 +335,11 @@ Flags:
 		},
 		{
 			get: parsedPageCommand({
-				description: "Show the current viewport",
-				run: ({ page }) => handleViewport(page, {}),
+				description:
+					"Show actual geometry, settings, new-tab defaults and differences",
+				keepsSnapshot: true,
+				run: ({ environment, request }) =>
+					getViewport(environment, request.json),
 			}),
 			set: parsedPageCommand({
 				description: "Set the viewport size",
@@ -337,14 +348,20 @@ Flags:
 						throw new Error("Specify size, --device or --preset.");
 					return true;
 				},
-				args: positionals("size?", "height?"),
+				args: positionals("size?", "height?", "scale?"),
 				options: z.object({
 					device: z.string().optional(),
 					preset: z.string().optional(),
 				}),
 
-				run: ({ page, input }) =>
-					handleViewport(page, { ...input.args, ...input.options }),
+				run: async ({ environment, input }) => {
+					const display = resolveViewport({ ...input.args, ...input.options });
+					await environment.setDisplay(display);
+					return {
+						ok: true,
+						data: `Viewport set to ${describeDisplay(display)}`,
+					};
+				},
 			}),
 		},
 	),

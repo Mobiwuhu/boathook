@@ -1,6 +1,17 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 
+import { type CaptureOptions, PageImages } from "./capture.ts";
+import {
+	type Display,
+	desktop,
+	differences,
+	measure,
+	PageDisplay,
+	prepareDisplay,
+} from "./display.ts";
+import type { StealthOpts } from "./stealth.ts";
+
 export type Throttle = {
 	preset?: string;
 	download: number;
@@ -10,6 +21,9 @@ export type Throttle = {
 
 type Attached = {
 	client: CDPSession;
+	images: PageImages;
+	controller: PageDisplay;
+	display: Display;
 	disconnected: boolean;
 	networkUnknown: boolean;
 	limit?: Throttle;
@@ -44,6 +58,11 @@ async function network(
 export class BrowserEnvironment {
 	private readonly pages = new Map<Page, Attached>();
 	private offline = false;
+	private readonly initial: Display;
+	private defaults: Display;
+	constructor(private readonly opts?: StealthOpts) {
+		this.initial = this.defaults = desktop(undefined, 1, opts?.userAgent);
+	}
 	private pending = Promise.resolve();
 
 	// Browser-created popups can arrive even during an exclusive command. Order
@@ -54,9 +73,13 @@ export class BrowserEnvironment {
 		return result;
 	}
 
-	async attach(page: Page, client: CDPSession) {
+	async attach(page: Page, client: CDPSession, managed = true) {
+		const controller = new PageDisplay(client, this.initial);
 		const target: Attached = {
 			client,
+			controller,
+			images: new PageImages(controller),
+			display: this.initial,
 			disconnected: false,
 			networkUnknown: false,
 		};
@@ -64,6 +87,10 @@ export class BrowserEnvironment {
 			target.disconnected = true;
 		});
 		await this.serialize(async () => {
+			if (this.opts) await prepareDisplay(client);
+			if (managed) target.display = this.defaults;
+			if (this.opts || target.display !== this.initial)
+				await controller.apply(target.display, this.opts);
 			if (this.offline) await network(target, true, undefined);
 			connected(target);
 			if (page.isClosed())
@@ -124,11 +151,62 @@ export class BrowserEnvironment {
 		});
 	}
 
-	forPage(page: Page, signal?: AbortSignal) {
-		const target = this.pages.get(page);
+	forPage(raw: Page, signal?: AbortSignal, page = raw) {
+		const target = this.pages.get(raw);
 		if (!target)
 			throw new CommandError("TAB_GONE", "Page environment is unavailable.");
 		return {
+			capture: (options: CaptureOptions) => {
+				connected(target);
+				return target.images.take(page, options, signal);
+			},
+			saveImage: (options: Pick<CaptureOptions, "path" | "viewport">) => {
+				connected(target);
+				return target.images.save(page, options, signal);
+			},
+			imagePoint: (id: string, point: { x: number; y: number }) =>
+				target.images.point(page, id, point),
+			inspect: async () => {
+				const actual = await measure(page);
+				connected(target);
+				return {
+					defaults: this.defaults,
+					applied: target.display,
+					actual,
+					differences: differences(target.display, actual),
+					driver: page.viewportSize(),
+				};
+			},
+			setDisplay: (display: Display) =>
+				this.serialize(async () => {
+					signal?.throwIfAborted();
+					connected(target);
+					const desired = {
+						...display,
+						userAgent: display.userAgent || this.initial.userAgent,
+					};
+					try {
+						await target.controller.apply(desired, this.opts);
+						const delta = differences(desired, await measure(page));
+						if (delta.length)
+							throw new Error(`Chrome did not apply ${delta.join(", ")}`);
+						signal?.throwIfAborted();
+						connected(target);
+						target.display = this.defaults = desired;
+					} catch (error) {
+						try {
+							await target.controller.apply(target.display, this.opts);
+							const delta = differences(target.display, await measure(raw));
+							if (delta.length) throw new Error(delta.join(", "));
+						} catch (restore) {
+							throw new CommandError(
+								"DISPLAY_ROLLBACK_FAILED",
+								`${String(error)}. Could not restore display: ${String(restore)}. Check viewport get.`,
+							);
+						}
+						throw error;
+					}
+				}),
 			networkStatus: () => {
 				connected(target);
 				if (target.networkUnknown)

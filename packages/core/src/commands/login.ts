@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
 import {
 	type CommandConfig,
 	type EnvironmentConfig,
@@ -24,6 +25,7 @@ export async function handleLogin(
 	config: CommandConfig | null,
 	page: Page,
 	args: string[],
+	saveImage: PageEnvironment["saveImage"],
 ): Promise<Response> {
 	if (!config) {
 		return {
@@ -118,7 +120,7 @@ export async function handleLogin(
 				artifactDirectory("screenshots"),
 				`login-failure-${Date.now()}.png`,
 			);
-			await page.screenshot({ path: screenshotPath, fullPage: false });
+			await saveImage({ path: screenshotPath, viewport: true });
 			screenshotInfo = ` Screenshot saved to ${screenshotPath}.`;
 		} catch {
 			// Ignore screenshot failure

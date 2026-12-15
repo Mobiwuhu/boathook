@@ -43,6 +43,7 @@ function mockPage({ failStart = false, noOutput = false } = {}) {
 	const page = {
 		screencast,
 		viewportSize: () => ({ width: 1440, height: 900 }),
+		evaluate: async () => ({ visual: { width: 390, height: 844 } }),
 	} as unknown as Page;
 	return { page, screencast, finish };
 }
@@ -90,11 +91,11 @@ describe("video commands", () => {
 		const { video, run } = setup();
 		expect(await run(["start"], page)).toMatchObject({
 			ok: true,
-			data: expect.stringContaining("1440x900"),
+			data: expect.stringContaining("390x844"),
 		});
 		expect(screencast.start).toHaveBeenCalledWith({
 			path: expect.stringMatching(/recording[.]webm$/),
-			size: { width: 1440, height: 900 },
+			size: { width: 390, height: 844 },
 		});
 		await video.finish(page);
 	});

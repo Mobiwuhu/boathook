@@ -8,6 +8,7 @@ import {
 	sep,
 } from "node:path";
 import type { Page } from "playwright";
+import type { PageEnvironment } from "../browser/environment.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { flagValue } from "./flags.ts";
@@ -76,6 +77,7 @@ function resolveCapturePath(outDir: string, filename: string): string {
 export async function handleDocCapture(
 	page: Page,
 	args: string[],
+	saveImage: PageEnvironment["saveImage"],
 	options?: { json?: boolean },
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
@@ -189,7 +191,7 @@ Flow format:
 						resolvedOutDir,
 						`.tmp-${filename}`,
 					);
-					await page.screenshot({ path: tempPath, fullPage: true });
+					await saveImage({ path: tempPath, viewport: false });
 
 					const oldBuf = readFileSync(screenshotPath);
 					const newBuf = readFileSync(tempPath);
@@ -208,9 +210,9 @@ Flow format:
 						updated++;
 					}
 				} else {
-					await page.screenshot({
+					await saveImage({
 						path: screenshotPath,
-						fullPage: true,
+						viewport: false,
 					});
 					updated++;
 				}

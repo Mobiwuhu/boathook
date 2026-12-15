@@ -42,7 +42,8 @@ Flags:
 Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting the session.`,
 		options: z.object({ "--env": z.string() }),
 
-		run: ({ page, request, config }) => handleLogin(config, page, request.args),
+		run: ({ page, request, config, environment }) =>
+			handleLogin(config, page, request.args, environment.saveImage),
 	}),
 	tab: tabCommands,
 	wipe: argvContextCommand({

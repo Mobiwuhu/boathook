@@ -14,33 +14,24 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import {
+	type CaptureOptions,
+	PageImages,
+} from "../packages/core/src/browser/capture.ts";
+import { desktop, PageDisplay } from "../packages/core/src/browser/display.ts";
 import { handlePdf } from "../packages/core/src/commands/pdf.ts";
 import { handleScreenshot } from "../packages/core/src/commands/screenshot.ts";
+import { displayFixture } from "./support/display.ts";
 
 const TEST_DIR = join(import.meta.dir, ".tmp-screenshot");
-
-function mockPage(overrides: Record<string, unknown> = {}) {
-	const screenshot = mock(({ path }: { path?: string }) => {
-		if (path) {
-			mkdirSync(dirname(path), { recursive: true });
-			writeFileSync(path, "fake-image");
-		}
-		return Promise.resolve();
-	});
-
-	return {
-		screenshot,
-		evaluate: mock(() => Promise.resolve(1000)),
-		locator: mock(() => ({
-			first: () => ({
-				screenshot,
-				count: mock(() => Promise.resolve(1)),
-			}),
-			count: mock(() => Promise.resolve(1)),
-		})),
-		...overrides,
-	} as never;
+function mockPage() {
+	const fixture = displayFixture();
+	const images = new PageImages(new PageDisplay(fixture.client, desktop()));
+	const capture = mock((options: CaptureOptions) =>
+		images.take(fixture.page, options),
+	);
+	return { ...fixture, capture, images, target: () => fixture.page };
 }
 
 beforeEach(() => {
@@ -61,8 +52,8 @@ describe("screenshot command", () => {
 		if (res.ok) {
 			expect(res.data).toBe(outPath);
 		}
-		expect(page.screenshot).toHaveBeenCalledWith(
-			expect.objectContaining({ path: outPath, fullPage: true }),
+		expect(page.capture).toHaveBeenCalledWith(
+			expect.objectContaining({ path: outPath, viewport: false }),
 		);
 	});
 
@@ -83,10 +74,16 @@ describe("screenshot command", () => {
 			const results = await Promise.all(
 				["first", "second"].map((capture) =>
 					handleScreenshot(
-						mockPage({
-							screenshot: ({ path }: { path: string }) =>
-								Bun.write(path, capture),
-						}),
+						{
+							target: () => {
+								throw new Error("Viewport capture must not resolve a frame");
+							},
+							capture: async (options: CaptureOptions) => {
+								const receipt = await mockPage().capture(options);
+								await Bun.write(options.path, capture);
+								return receipt;
+							},
+						},
 						["--viewport"],
 						{ defaultDir: TEST_DIR },
 					),
@@ -114,9 +111,9 @@ describe("screenshot command", () => {
 			const results = await Promise.all(
 				["first", "second"].map((capture) =>
 					handlePdf(
-						mockPage({
+						{
 							pdf: ({ path }: { path: string }) => Bun.write(path, capture),
-						}),
+						} as never,
 						[],
 					),
 				),
@@ -126,7 +123,7 @@ describe("screenshot command", () => {
 					expect(result.ok).toBe(true);
 					const attachment = result.attachments?.[0];
 					expect(attachment?.contentType).toBe("application/pdf");
-					if (!attachment) throw new Error("Missing PDF attachment");
+					if (!attachment) throw new Error("Missing PDF");
 					return Bun.file(attachment.path).text();
 				}),
 			);
@@ -137,29 +134,19 @@ describe("screenshot command", () => {
 			else process.env.BOATHOOK_ARTIFACT_DIR = previous;
 		}
 	});
-
 	test("viewport-only screenshot", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "viewport.png");
 		const res = await handleScreenshot(page, ["--out", outPath, "--viewport"]);
 
 		expect(res.ok).toBe(true);
-		expect(page.screenshot).toHaveBeenCalledWith(
-			expect.objectContaining({ path: outPath, fullPage: false }),
+		expect(page.capture).toHaveBeenCalledWith(
+			expect.objectContaining({ path: outPath, viewport: true }),
 		);
 	});
 
 	test("element screenshot with --selector", async () => {
-		const elementScreenshot = mock(() => Promise.resolve());
-		const page = mockPage({
-			locator: mock(() => ({
-				first: () => ({
-					screenshot: elementScreenshot,
-				}),
-				count: mock(() => Promise.resolve(1)),
-			})),
-		});
-
+		const page = mockPage();
 		const outPath = join(TEST_DIR, "element.png");
 		const res = await handleScreenshot(page, [
 			"--out",
@@ -169,22 +156,17 @@ describe("screenshot command", () => {
 		]);
 
 		expect(res.ok).toBe(true);
-		expect(page.locator).toHaveBeenCalledWith(".app-header");
-		expect(elementScreenshot).toHaveBeenCalled();
+		expect(page.methods.locator).toHaveBeenCalledWith(".app-header");
+		expect(page.send).toHaveBeenCalledWith("Page.captureScreenshot", {
+			format: "png",
+			clip: { ...page.element, scale: 1 },
+			captureBeyondViewport: true,
+		});
 	});
 
 	test("--selector with no matching element returns error", async () => {
-		const page = mockPage({
-			locator: mock(() => ({
-				first: () => ({
-					screenshot: mock(() =>
-						Promise.reject(new Error("Element not found")),
-					),
-				}),
-				count: mock(() => Promise.resolve(0)),
-			})),
-		});
-
+		const page = mockPage();
+		page.count.mockResolvedValue(0);
 		const res = await handleScreenshot(page, ["--selector", ".nonexistent"]);
 
 		expect(res.ok).toBe(false);
@@ -193,6 +175,17 @@ describe("screenshot command", () => {
 		}
 	});
 
+	test("ambiguous element screenshots never capture the first match", async () => {
+		const page = mockPage();
+		page.count.mockResolvedValue(2);
+		expect(
+			await handleScreenshot(page, ["--selector", "button"]),
+		).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("2 elements"),
+		});
+		expect(page.capture).not.toHaveBeenCalled();
+	});
 	test("--viewport and --selector together returns error", async () => {
 		const page = mockPage();
 		const res = await handleScreenshot(page, [
@@ -228,9 +221,8 @@ describe("screenshot command", () => {
 	});
 
 	test("falls back to viewport when page too tall", async () => {
-		const page = mockPage({
-			evaluate: mock(() => Promise.resolve(20_000)),
-		});
+		const page = mockPage();
+		page.actual.content.height = 20_000;
 		const outPath = join(TEST_DIR, "tall.png");
 		const res = await handleScreenshot(page, ["--out", outPath]);
 
@@ -238,11 +230,58 @@ describe("screenshot command", () => {
 		if (res.ok) {
 			expect(res.data).toContain("too tall");
 		}
-		expect(page.screenshot).toHaveBeenCalledWith(
-			expect.objectContaining({ fullPage: false }),
+		expect(page.send).toHaveBeenCalledWith(
+			"Page.captureScreenshot",
+			expect.objectContaining({
+				captureBeyondViewport: false,
+				clip: undefined,
+			}),
 		);
 	});
 
+	test("failed clipped captures restore touch and release the document", async () => {
+		const { actual, send, doc, capture } = mockPage();
+		actual.touchPoints = 5;
+		doc.dispose = mock(async () => {});
+		send.mockRejectedValueOnce(new Error("capture interrupted"));
+		await expect(
+			capture({ path: join(TEST_DIR, "failed.png"), viewport: false }),
+		).rejects.toThrow("capture interrupted");
+		expect(send).toHaveBeenLastCalledWith(
+			"Emulation.setTouchEmulationEnabled",
+			{ enabled: true, maxTouchPoints: 5 },
+		);
+		expect(doc.dispose).toHaveBeenCalledTimes(1);
+	});
+	test("changed layout is not published as a coordinate source", async () => {
+		const { methods, actual, images, capture, page } = mockPage();
+		methods.evaluate
+			.mockResolvedValueOnce(structuredClone(actual))
+			.mockResolvedValueOnce({ ...actual, width: 1050 });
+		const shot = await capture({
+			path: join(TEST_DIR, "unstable.png"),
+			viewport: true,
+		});
+		expect(shot.usable).toBe(false);
+		await expect(
+			images.point(page, shot.screenshotId, { x: 0, y: 0 }),
+		).rejects.toMatchObject({ code: "STALE_SCREENSHOT" });
+	});
+	test("a diagnostic image does not displace a measured screenshot", async () => {
+		const { images, capture, page } = mockPage();
+		const shot = await capture({
+			path: join(TEST_DIR, "source.png"),
+			viewport: false,
+			locator: page.locator("div"),
+		});
+		await images.save(page, {
+			path: join(TEST_DIR, "diagnostic.png"),
+			viewport: true,
+		});
+		expect(
+			await images.point(page, shot.screenshotId, { x: 0.5, y: 0.5 }),
+		).toEqual({ x: 50, y: 45 });
+	});
 	test("applies retention cleanup after saving a screenshot", async () => {
 		const page = mockPage();
 		const screenshotsDir = join(TEST_DIR, "retention");

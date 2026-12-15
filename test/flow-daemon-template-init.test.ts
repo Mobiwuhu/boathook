@@ -467,7 +467,9 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 		const waiting = await send({
 			cmd: "flow",
 			args: ["run", flow],
-			timeout: 150,
+			// Include cold Flow loading in the budget. The pending prompt itself
+			// cannot settle until the daemon enforces this deadline.
+			timeout: 1_000,
 			json: true,
 		});
 		expect(waiting).toMatchObject({

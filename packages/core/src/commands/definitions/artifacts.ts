@@ -26,19 +26,20 @@ export const artifactsCommands = {
 	screenshot: sessionCommandGroup(
 		{
 			description: "Capture and manage screenshots",
-			usage: `boathook --session NAME screenshot take [--out PATH] [--viewport] [--selector CSS] [--diff PATH] [--threshold N]
+			usage: `boathook --session NAME screenshot take [--out PATH] [--viewport] [--selector CSS_OR_REF] [--diff PATH] [--threshold N]
 boathook --session NAME screenshot list
 boathook --session NAME screenshot count
 boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 		},
 		{
 			take: argvPageCommand({
-				description: "Take a screenshot",
-				usage: `boathook --session NAME screenshot take [--out <path>] [--viewport] [--selector <css-selector>] [--diff <baseline>] [--threshold <n>]
+				description: "Take a screenshot and report measured pixel bounds",
+				keepsSnapshot: true,
+				usage: `boathook --session NAME screenshot take [--out <path>] [--viewport] [--selector <css-or-ref>] [--diff <baseline>] [--threshold <n>]
 
 Flags:
   --viewport              Screenshot only the viewport (not full page)
-  --selector <selector>   Screenshot only the element matching the selector
+  --selector <selector>   Capture one CSS match or snapshot ref in the selected frame
   --diff <baseline.png>   Compare against a baseline image and produce a diff image + similarity score
   --threshold <n>         Per-channel diff threshold (0-255, default: 10). Pixels with all channel diffs below this are considered identical.
 
@@ -53,12 +54,18 @@ With --diff, outputs similarity percentage, diff pixel count, and path to the di
 					"--threshold": z.string().optional(),
 				}),
 
-				run: ({ page, request, config }) =>
-					handleScreenshot(page, request.args, {
-						retention:
-							config?.artifacts?.retention?.screenshots ??
-							config?.artifacts?.retention?.default,
-					}),
+				run: ({ environment, identity, request, config, target }) =>
+					handleScreenshot(
+						{ capture: environment.capture, target },
+						request.args,
+						{
+							json: request.json,
+							tabId: identity.id,
+							retention:
+								config?.artifacts?.retention?.screenshots ??
+								config?.artifacts?.retention?.default,
+						},
+					),
 			}),
 			list: inspectCommand({
 				description: "List screenshots",
@@ -291,8 +298,8 @@ Flags:
 			"--var": z.array(z.string()).optional(),
 		}),
 
-		run: ({ page, request }) =>
-			handleDocCapture(page, request.args, {
+		run: ({ page, request, environment }) =>
+			handleDocCapture(page, request.args, environment.saveImage, {
 				json: request.json,
 			}),
 	}),

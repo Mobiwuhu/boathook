@@ -155,6 +155,7 @@ model {
         metadata {
           sources [
             'packages/core/src/browser/tabs.ts', 'packages/core/src/browser/environment.ts',
+            'packages/core/src/browser/display.ts', 'packages/core/src/browser/capture.ts',
             'packages/core/src/browser/openings.ts', 'packages/core/src/browser/activity.ts',
             'packages/core/src/browser/refs.ts',
             'packages/core/src/browser/cdp-console.ts'
