@@ -3,8 +3,8 @@ import { z } from "incur";
 import { artifactsCommands } from "./definitions/artifacts.ts";
 import {
 	type BuiltinCommand,
+	type CommandGroup,
 	commandUsage,
-	type sessionCommandGroup,
 } from "./definitions/definition.ts";
 import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
@@ -18,7 +18,7 @@ const resources = [
 	diagnosticsCommands,
 	artifactsCommands,
 ];
-type CatalogEntry = BuiltinCommand | ReturnType<typeof sessionCommandGroup>;
+type CatalogEntry = BuiltinCommand | CommandGroup;
 const roots = indexCommands(
 	resources.flatMap((resource) =>
 		Object.entries<CatalogEntry>(resource).map(([name, definition]) => ({
@@ -43,17 +43,36 @@ export function builtinCommand(name: string) {
 }
 
 export function selectBuiltinCommand(name: string, args: string[]) {
-	const definition = builtinCommand(name);
+	let definition = builtinCommand(name);
 	if (!definition) return;
-	if (!("actions" in definition)) return { definition, args };
-	const [action, ...operands] = args;
-	const leaf =
-		action && Object.hasOwn(definition.actions, action)
-			? definition.actions[action]
-			: undefined;
-	if (leaf && action) return { definition: leaf, args: operands, action };
+	const prefix: string[] = [];
+	while ("actions" in definition) {
+		const action = args[prefix.length];
+		const leaf: CatalogEntry | undefined =
+			action && Object.hasOwn(definition.actions, action)
+				? definition.actions[action]
+				: undefined;
+		if (!leaf || !action)
+			return invalidSubcommand([name, ...prefix].join(" "), definition, action);
+		prefix.push(action);
+		definition = leaf;
+	}
+	return {
+		definition,
+		args: args.slice(prefix.length),
+		prefix,
+		failure: undefined,
+	};
+}
+
+function invalidSubcommand(
+	name: string,
+	definition: CommandGroup,
+	action?: string,
+) {
 	const usage = commandUsage(name, definition);
 	return {
+		definition: undefined,
 		failure: {
 			ok: false as const,
 			code: "INVALID_ARGUMENTS",
@@ -84,8 +103,23 @@ export function inputSchema(definition: Input) {
 	return schema;
 }
 
-function describeActions(name: string, command: CatalogEntry) {
-	const inputs: Record<string, Input | BuiltinCommand> | undefined =
+export type CommandDescription = {
+	name: string;
+	description: string;
+	usage: string;
+	scope: "session" | "page" | "inspect";
+	syntax?: BuiltinCommand["syntax"];
+	flags: string[];
+	subcommands?: readonly string[];
+	actions?: Record<string, CommandDescription>;
+	schema: ReturnType<typeof commandSchema>;
+};
+
+function describeActions(
+	name: string,
+	command: CatalogEntry,
+): CommandDescription["actions"] {
+	const inputs: Record<string, Input | CatalogEntry> | undefined =
 		"actions" in command ? command.actions : command.actionInputs;
 	if (!inputs) return;
 	const lines = command.usage
@@ -123,20 +157,34 @@ function describeActions(name: string, command: CatalogEntry) {
 					scope: scope === "query" ? "session" : scope,
 					flags: Object.keys(definition.options?.shape ?? {}),
 					schema: inputSchema(definition),
+					...("actions" in definition && {
+						subcommands: definition.subcommands,
+						actions: describeActions(path, definition),
+					}),
 				} as const,
 			];
 		}),
 	);
 }
 
-export const commandDescriptions = publishedCommands.map(([name, command]) => ({
-	name,
-	description: command.description,
-	syntax: command.syntax,
-	scope: command.scope === "query" ? "session" : command.scope,
-	usage: commandUsage(name, command),
-	flags: Object.keys(command.options?.shape ?? {}),
-	subcommands: command.subcommands,
-	actions: describeActions(name, command),
-	schema: inputSchema(command),
-}));
+export function commandLeaves<T extends { actions?: Record<string, T> }>(
+	commands: T[],
+): T[] {
+	return commands.flatMap((command) =>
+		command.actions ? commandLeaves(Object.values(command.actions)) : [command],
+	);
+}
+
+export const commandDescriptions: CommandDescription[] = publishedCommands.map(
+	([name, command]) => ({
+		name,
+		description: command.description,
+		syntax: command.syntax,
+		scope: command.scope === "query" ? "session" : command.scope,
+		usage: commandUsage(name, command),
+		flags: Object.keys(command.options?.shape ?? {}),
+		subcommands: command.subcommands,
+		actions: describeActions(name, command),
+		schema: inputSchema(command),
+	}),
+);

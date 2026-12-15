@@ -22,7 +22,7 @@ export function handleConsole(
 	options?: { json?: boolean },
 ): Response {
 	let levelFilter: string | undefined;
-	let keep = false;
+	let clear = false;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
@@ -39,8 +39,8 @@ export function handleConsole(
 			}
 			levelFilter = next;
 			i++;
-		} else if (arg === "--keep") {
-			keep = true;
+		} else if (arg === "--clear") {
+			clear = true;
 		}
 	}
 
@@ -48,7 +48,10 @@ export function handleConsole(
 		? (entry: ConsoleEntry) => entry.level === levelFilter
 		: undefined;
 
-	const entries = keep ? buffer.peek(filter) : buffer.drain(filter);
+	if (clear && levelFilter) {
+		return { ok: false, error: "Choose --level or --clear." };
+	}
+	const entries = clear ? buffer.drain() : buffer.peek(filter);
 
 	if (options?.json) {
 		return jsonResponse(entries);

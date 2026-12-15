@@ -6,7 +6,7 @@ import {
 import type { WireRequest } from "../ipc/protocol.ts";
 
 import type { PluginManifest } from "../plugins/manifest.ts";
-import { commandDescriptions } from "./catalog.ts";
+import { commandDescriptions, commandLeaves } from "./catalog.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
 import { unknownFlagsError } from "./flags.ts";
 
@@ -24,11 +24,7 @@ type Contract = {
 	schema: { args?: Fields; options?: Fields };
 };
 type Input = NonNullable<FlowCommand["input"]>;
-const actions = indexCommands<Contract>(
-	commandDescriptions.flatMap((item): Contract[] =>
-		item.actions ? Object.values(item.actions) : [item],
-	),
-);
+const actions = indexCommands<Contract>(commandLeaves(commandDescriptions));
 const invalid = (reason: string): never => {
 	throw new CommandError("INVALID_ARGUMENTS", reason, 2);
 };

@@ -6,7 +6,10 @@ import {
 	commandCall,
 	commandOperands,
 } from "../../packages/core/src/commands/call.ts";
-import { commandDescriptions } from "../../packages/core/src/commands/catalog.ts";
+import {
+	commandDescriptions,
+	commandLeaves,
+} from "../../packages/core/src/commands/catalog.ts";
 
 test("new groups use complete paths and stop matching at a leaf", () => {
 	const action = local("profile nested list", {
@@ -33,11 +36,7 @@ test("new groups use complete paths and stop matching at a leaf", () => {
 });
 
 test("every published browser path has a unique callable leaf", () => {
-	const names = commandDescriptions.flatMap((group) =>
-		group.actions
-			? Object.values(group.actions).map((c) => c.name)
-			: [group.name],
-	);
+	const names = commandLeaves(commandDescriptions).map(({ name }) => name);
 	expect(new Set(names).size).toBe(names.length);
 	for (const path of names)
 		expect(commandCall(path.split(" ")).command).toBe(path);
@@ -170,4 +169,48 @@ test("invalid action inputs fail before a browser command runs", () => {
 		{ selector: "#x" },
 	])
 		expect(() => commandOperands({ command: "fill", input })).toThrow();
+});
+
+test("nested paths keep literal operands and expose defaulted booleans as switches", () => {
+	const leaves = commandLeaves(commandDescriptions);
+	for (const [path, flag] of [
+		["cookies set", "--http-only"],
+		["storage local clear", "--dry-run"],
+		["storage session get", "--values"],
+	] as const) {
+		const usage = leaves.find((c) => c.name === path)?.usage;
+		expect(usage).toContain(`[${flag}]`);
+	}
+	const origin = "https://example.test";
+	const input = commandCall([
+		"storage",
+		"local",
+		"set",
+		"--origin",
+		origin,
+		"--",
+		"clear",
+		"--origin",
+	]);
+	expect(input).toEqual({
+		command: "storage local set",
+		input: { key: "clear", value: "--origin", origin },
+	});
+	expect(commandOperands(input).args).toEqual([
+		"local",
+		"set",
+		"--origin",
+		origin,
+		"--",
+		"clear",
+		"--origin",
+	]);
+	for (const argv of [
+		["network", "har"],
+		["network", "har", "stop", "file", "extra"],
+		["network", "requests", "--method", "GET", "--method", "POST"],
+		["storage", "session", "clear", "--origin", origin, "--origin", origin],
+		["cookies", "set", "name", "value", "--http-only", "--http-only"],
+	])
+		expect(() => commandCall(argv)).toThrow();
 });

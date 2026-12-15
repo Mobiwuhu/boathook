@@ -136,10 +136,12 @@ describe("integration: wipe", () => {
 
 		try {
 			await sendCommand(config.socketPath, "wipe");
-			const networkResponse = await sendCommand(config.socketPath, "network");
+			const networkResponse = await sendCommand(config.socketPath, "network", [
+				"requests",
+			]);
 			expect(networkResponse).toEqual({
 				ok: true,
-				data: "No failed requests.",
+				data: "No matching requests.",
 			});
 		} finally {
 			await shutdown();

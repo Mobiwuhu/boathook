@@ -134,16 +134,21 @@ export type BuiltinCommand =
 	| QueryCommand
 	| InspectionCommand;
 
-export function sessionCommandGroup(
-	metadata: Pick<CommandMetadata, "description" | "usage" | "timeoutExempt">,
-	actions: Record<string, BuiltinCommand>,
-) {
-	return {
-		...metadata,
-		scope: "session" as const,
-		actions,
-		...groupSchema(actions),
+type GroupMetadata = Pick<
+	CommandMetadata,
+	"description" | "usage" | "timeoutExempt"
+>;
+export type CommandGroup = GroupMetadata &
+	ReturnType<typeof groupSchema> & {
+		scope: "session";
+		actions: Record<string, BuiltinCommand | CommandGroup>;
 	};
+
+export function sessionCommandGroup(
+	metadata: GroupMetadata,
+	actions: CommandGroup["actions"],
+): CommandGroup {
+	return { ...metadata, scope: "session", actions, ...groupSchema(actions) };
 }
 
 // Argv handlers receive the original action word. Give each action its own
@@ -152,7 +157,7 @@ export function argvActions(actionInputs: Record<string, ActionInput>) {
 	return { actionInputs, ...groupSchema(actionInputs) };
 }
 
-function groupSchema(actionInputs: Record<string, ActionInput>) {
+function groupSchema(actionInputs: Record<string, unknown>) {
 	const subcommands = Object.keys(actionInputs);
 	return {
 		subcommands,
@@ -191,7 +196,7 @@ function validateArgv(name: string, argv: string[], spec: ActionInput) {
 		if (seen.has(token) && !isVariadic(option))
 			return invalidArguments(`Repeated option: ${token}`);
 		seen.add(token);
-		const field = option instanceof z.ZodOptional ? option.unwrap() : option;
+		const field = optionType(option);
 		if (!(field instanceof z.ZodBoolean)) {
 			const value = argv[i + 1];
 			if (value === undefined || value.startsWith("--"))
@@ -346,10 +351,14 @@ export function optionFlags(
 	);
 }
 
-function isVariadic(field: unknown): boolean {
+function optionType(field: unknown): unknown {
 	while (field instanceof z.ZodType && "innerType" in field.def)
 		field = field.def.innerType;
-	return field instanceof z.ZodArray;
+	return field;
+}
+
+function isVariadic(field: unknown): boolean {
+	return optionType(field) instanceof z.ZodArray;
 }
 
 function parsedCommand<Context, Args extends Schema, Options extends Schema>({
@@ -467,7 +476,7 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 	);
 	const flagsHelp = Object.entries(command.options?.shape ?? {}).map(
 		([flag, schema]) => {
-			const inner = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
+			const inner = optionType(schema);
 			const token =
 				inner instanceof z.ZodBoolean
 					? flag

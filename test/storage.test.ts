@@ -1,42 +1,42 @@
 import { describe, expect, mock, test } from "bun:test";
 import { handleStorage } from "../packages/core/src/commands/storage.ts";
 
-function mockPage(entries: Record<string, string> = {}) {
-	return {
-		evaluate: mock(
-			(_fn: (type: string) => Record<string, string>, _type: string) =>
-				Promise.resolve(entries),
-		),
-	} as never;
+function mockPage(result: object) {
+	return { evaluate: mock(() => Promise.resolve(result)) } as never;
 }
 
-describe("storage --json", () => {
-	test("returns JSON object of entries when json is true", async () => {
-		const page = mockPage({ theme: "dark", lang: "en" });
-
-		const res = await handleStorage(page, ["local"], { json: true });
-		expect(res.ok).toBe(true);
-		if (res.ok) {
-			const parsed = res.data;
-			expect(parsed).toEqual({ theme: "dark", lang: "en" });
-		}
+describe("storage get --json", () => {
+	test("returns keys without values for bulk reads", async () => {
+		const entries = [{ key: "theme" }, { key: "lang" }];
+		const response = await handleStorage(
+			mockPage({ kind: "entries", entries }),
+			"local",
+			{ action: "get", values: false },
+			true,
+		);
+		expect(response).toMatchObject({ ok: true, data: entries });
 	});
 
-	test("returns empty JSON object when no entries and json is true", async () => {
-		const page = mockPage({});
-
-		const res = await handleStorage(page, ["local"], { json: true });
-		expect(res.ok).toBe(true);
-		if (res.ok) {
-			const parsed = res.data;
-			expect(parsed).toEqual({});
-		}
+	test("returns an empty array for empty storage", async () => {
+		const response = await handleStorage(
+			mockPage({ kind: "entries", entries: [] }),
+			"local",
+			{ action: "get", values: false },
+			true,
+		);
+		expect(response).toMatchObject({ ok: true, data: [] });
 	});
 
-	test("still requires subcommand even with json", async () => {
-		const page = mockPage();
-
-		const res = await handleStorage(page, [], { json: true });
-		expect(res.ok).toBe(false);
+	test.each([
+		"",
+		null,
+	])("distinguishes %p in a single-key read", async (value) => {
+		const response = await handleStorage(
+			mockPage({ kind: "value", key: "key", value }),
+			"session",
+			{ action: "get", key: "key", values: false },
+			true,
+		);
+		expect(response).toMatchObject({ ok: true, data: { key: "key", value } });
 	});
 });

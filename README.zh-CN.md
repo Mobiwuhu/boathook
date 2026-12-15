@@ -89,6 +89,44 @@ boathook --session qa throttle off
 
 `responsive` 在临时页加载当前网址或 `--url` 指定的网址。`vrt baseline` 和 `vrt check` 同样使用临时页，保留原页的文档和视口。用 `--url` 临时指定基线网址时，检查时也要传入相同的网址。
 
+### 查看请求和页面异常
+
+`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。`errors` 可重复查看未捕获的页面异常，`errors --clear` 返回并清空异常历史。动作观察窗口独立记录。
+
+```bash
+boathook --json --session qa network requests --filter /api --type xhr,fetch --method GET --status 4xx
+boathook --session qa network request REQUEST_ID
+boathook --session qa network har start --content text
+boathook --session qa reload
+boathook --session qa network har stop ./qa.har
+boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
+boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
+boathook --session qa errors --clear
+```
+
+HAR 采集所选标签页在开始录制后发起的请求。默认 `none` 不含正文，`text` 收录符合条件的文本响应正文，`all` 还收录 Base64 编码的二进制响应正文。正文只收录长度已知、未经压缩且不超过 64 KiB 的响应。每次采集最多保存 500 条请求和 2 MiB 原始响应正文。导出失败时，可以再次执行 `network har stop PATH` 导出同一份记录。执行 `network har cancel` 或关闭标签页会丢弃采集。
+
+`intercept add` 按 URL 模式匹配请求，也可限定逗号分隔的资源类型。`--abort` 中断匹配的请求。模拟响应可用 `--allow-origin` 允许一个精确的 HTTP(S) 来源读取。
+
+### 查看和重置浏览器状态
+
+```bash
+boathook --session qa --tab checkout console --level warning
+boathook --session qa --tab checkout console --clear
+boathook --json --session qa cookies get --domain 127.0.0.1
+boathook --session qa --tab checkout cookies set fixture ready --url http://127.0.0.1:8080 --path /checkout --http-only
+boathook --session qa --tab checkout cookies clear --url http://127.0.0.1:8080 --path /checkout --name fixture
+boathook --session qa --tab checkout storage local set ready yes --origin http://127.0.0.1:8080
+boathook --json --session qa --tab checkout storage local get ready
+boathook --session qa --tab checkout storage session clear --origin http://127.0.0.1:8080 --dry-run
+```
+
+读取控制台会保留所选标签的日志。`console --clear` 返回并清空该标签的控制台日志，`--level` 单独使用。
+
+`cookies get` 列出会话的 Cookie 元数据，省略 Cookie 值。设置或清理时，`--url` 必须与所选标签的顶层 HTTP(S) 来源一致。设置仅绑定精确主机的 Cookie，`--path` 默认是 `/`，可通过 `--expires` 指定 Unix 秒时间戳，也可设 `--secure`、`--http-only` 和 `--same-site Strict|Lax|None`。清理只匹配该主机的非分区、主机专属 Cookie，可通过 `--path` 和 `--name` 缩小范围。Cookie 在同一主机的不同端口间共享。
+
+`storage local` 和 `storage session` 均支持 `get [KEY]`、`set KEY VALUE` 和 `clear [KEY]`。按键读取时，JSON 用 `""` 表示空字符串，`null` 表示键不存在。批量读取默认列出键，使用 `--values` 查看值。写入和清理时，`--origin` 必须与所选标签的顶层文档来源一致。同源标签共享 localStorage，sessionStorage 按标签和来源隔离。`--dry-run` 可预览会清除多少条记录。键或值以连字符开头时，在选项后加 `--`。
+
 ### 设置视口或设备
 
 `viewport set` 同时更改当前标签页和后续新标签页的默认设置，其他已打开的标签页保持原样。`tab new` 在导航前应用默认设置。网页自行打开的弹窗可能先发出请求、运行脚本，随后才登记到会话。需要验证首屏行为时请用 `tab new`。重启会话会恢复启动时的默认设置。

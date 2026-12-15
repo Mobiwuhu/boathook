@@ -58,6 +58,20 @@ const controls: CommandDescription[] = [
 	{ name: "version", description: "查看版本", usage: "boathook version" },
 ];
 
+export function flattenCommands(
+	commands: CommandDescription[],
+	leavesOnly = false,
+): CommandDescription[] {
+	return commands.flatMap((command) =>
+		command.actions
+			? [
+					...(leavesOnly ? [] : [command]),
+					...flattenCommands(Object.values(command.actions), leavesOnly),
+				]
+			: [command],
+	);
+}
+
 export async function describeProductCommands(): Promise<CommandDescription[]> {
 	return createProgram(false).map(({ name, description, schema }) => ({
 		name,
@@ -94,9 +108,7 @@ export async function describeCommands({
 	);
 	indexCommands([
 		...product,
-		...pages.flatMap((page) =>
-			page.actions ? Object.values(page.actions) : [page],
-		),
+		...flattenCommands(pages, true),
 		...controls.filter((c) => c.name !== "plugin"),
 		...pluginCommands,
 	]);
@@ -118,19 +130,13 @@ export function helpFor(
 		({ name: path }) => !name || path === name || path.startsWith(`${name} `),
 	);
 	if (!matches.length) {
-		const [group, action, ...rest] = name.split(" ");
-		const parent = commands.find((item) => item.name === group);
-		if (action && !rest.length && parent?.subcommands?.includes(action)) {
-			const leaf = parent.actions?.[action];
-			if (leaf) matches.push(leaf);
-		}
+		const nested = flattenCommands(commands).find((item) => item.name === name);
+		if (nested) matches.push(nested);
 	}
 	// Trailing --help can follow operands. Never treat a misspelled action
 	// as a request for the parent group's help.
 	if (!matches.length && cmd !== "help" && !cmd.startsWith("-")) {
-		const candidates = commands.flatMap((command) =>
-			command.actions ? Object.values(command.actions) : [command],
-		);
+		const candidates = flattenCommands(commands, true);
 		const leaf = candidates.find(
 			(item) =>
 				name.startsWith(`${item.name} `) &&

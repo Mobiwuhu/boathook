@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../../packages/core/src/browser/tabs.ts";
 import { handleWipe } from "../../packages/core/src/commands/wipe.ts";
@@ -58,12 +58,7 @@ describe("handleWipe", () => {
 			location: { url: "", lineNumber: 0, columnNumber: 0 },
 			timestamp: 0,
 		});
-		tab.networkBuffer.push({
-			status: 400,
-			method: "GET",
-			url: "test",
-			timestamp: 0,
-		});
+		const clearDiagnostics = spyOn(tab.diagnostics, "clear");
 		tab.identity.refs.entries.set("@e1", {
 			ref: "@e1",
 			role: "button",
@@ -76,7 +71,7 @@ describe("handleWipe", () => {
 		await wipe();
 
 		expect(tab.consoleBuffer.peek()).toEqual([]);
-		expect(tab.networkBuffer.peek()).toEqual([]);
+		expect(clearDiagnostics).toHaveBeenCalledTimes(1);
 		expect(tab.identity.refs.entries.size).toBe(0);
 		expect(tabs.resolve({ snapshotId: "snapshot" })).toMatchObject({
 			ok: false,

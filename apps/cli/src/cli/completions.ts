@@ -4,6 +4,7 @@ import {
 	type CommandDescription,
 	commandFlags,
 	describeCommands,
+	flattenCommands,
 } from "./discovery.ts";
 import { globalFlags } from "./options.ts";
 import { globalArgsEnd, parseArgs } from "./parse.ts";
@@ -33,7 +34,7 @@ function node(): CompletionNode {
 function completionTree(descriptions: CommandDescription[]) {
 	const root = node();
 	root.flags = globalFlags;
-	for (const command of descriptions) {
+	for (const command of flattenCommands(descriptions)) {
 		let parent = root;
 		for (const name of command.name.split(" ")) {
 			let child = parent.children.get(name);

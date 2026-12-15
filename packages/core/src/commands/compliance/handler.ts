@@ -1,4 +1,3 @@
-import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkEntry } from "../../browser/tabs.ts";
 import type { Response } from "../../ipc/protocol.ts";
@@ -8,7 +7,7 @@ import { classifyCookie, classifyDomain } from "./trackers.ts";
 
 export type ComplianceDeps = {
 	context: BrowserContext;
-	networkBuffer: RingBuffer<NetworkEntry>;
+	networkBuffer: { peek(): NetworkEntry[] };
 	withTemporaryContext: <T>(
 		run: (context: BrowserContext) => Promise<T>,
 	) => Promise<T>;

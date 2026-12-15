@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { jsonResponse } from "../../ipc/result.ts";
 import { positiveDurationMs } from "../../runtime/duration.ts";
 import { handleA11y } from "../a11y/handler.ts";
 import { handleApiAssert as handleApiAssertCmd } from "../api-assert.ts";
@@ -8,7 +9,7 @@ import { handleConsole } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
 import { handleI18n } from "../i18n.ts";
 import { runMonitorChecks, showHistory, showStatus } from "../monitor.ts";
-import { handleNetwork } from "../network.ts";
+import { listErrors, listNetwork, networkDetail } from "../network.ts";
 import { handlePerf } from "../perf.ts";
 import { handleResponsive } from "../responsive.ts";
 import { handleSecurity } from "../security.ts";
@@ -34,15 +35,15 @@ import {
 export const diagnosticsCommands = {
 	console: argvPageCommand({
 		description: "Show console messages",
-		usage: `boathook [--json] --session NAME console [--level <level>] [--keep]
+		usage: `boathook [--json] --session NAME console [--level <level>] [--clear]
 
 Flags:
   --level <level>   Filter by level: log, info, warning, error, debug
-  --keep            Peek at messages without draining buffer
+  --clear            Read and clear this tab’s console buffer (without --level)
   --json (global)  Output as JSON`,
 		options: z.object({
 			"--level": z.string().optional(),
-			"--keep": z.boolean().optional(),
+			"--clear": z.boolean().optional(),
 		}),
 
 		keepsSnapshot: true,
@@ -51,24 +52,108 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	network: argvPageCommand({
-		description: "Show network requests",
-		usage: `boathook [--json] --session NAME network [--all] [--keep]
-
-Flags:
-  --all    Show all requests (default: status >= 400 only)
-  --keep   Peek at requests without draining buffer
-  --json (global)  Output as JSON`,
-		options: z.object({
-			"--all": z.boolean().optional(),
-			"--keep": z.boolean().optional(),
-		}),
-
-		keepsSnapshot: true,
-		run: ({ request, activeTabState }) =>
-			handleNetwork(activeTabState.networkBuffer, request.args, {
-				json: request.json,
+	network: sessionCommandGroup(
+		{
+			description: "Inspect requests and capture per-tab HAR files",
+			usage: "boathook --session NAME network <requests|request|har>",
+		},
+		{
+			requests: parsedPageCommand({
+				description: "List recorded requests with optional combined filters",
+				usage:
+					"boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
+				options: z.object({
+					filter: z.string().optional(),
+					type: z.string().optional(),
+					method: z.string().optional(),
+					status: z.string().optional(),
+					clear: z.boolean().default(false),
+				}),
+				keepsSnapshot: true,
+				run: ({ activeTabState, input, request }) =>
+					listNetwork(activeTabState.diagnostics, input.options, request.json),
 			}),
+			request: parsedPageCommand({
+				description: "Show redacted request and response metadata by ID",
+				usage:
+					"boathook --session NAME network request <id> [--content <none|text|all>]",
+				args: z.object({ id: z.string().min(1) }),
+				options: z.object({
+					content: z.enum(["none", "text", "all"]).default("none"),
+				}),
+				keepsSnapshot: true,
+				run: ({ activeTabState, input }) =>
+					networkDetail(
+						activeTabState.diagnostics,
+						input.args.id,
+						input.options.content,
+					),
+			}),
+			har: sessionCommandGroup(
+				{
+					description: "Capture a HAR on the selected tab",
+					usage: "boathook --session NAME network har <start|stop|cancel>",
+				},
+				{
+					start: parsedPageCommand({
+						description: "Start recording (content defaults to none)",
+						usage:
+							"boathook --session NAME network har start [--content <none|text|all>]",
+						options: z.object({
+							content: z.enum(["none", "text", "all"]).default("none"),
+						}),
+						keepsSnapshot: true,
+						run: ({ activeTabState, input }) =>
+							activeTabState.diagnostics.startHar(input.options.content)
+								? { ok: true, data: "HAR capture started." }
+								: {
+										ok: false,
+										error:
+											"A HAR capture already exists. Stop or cancel it first.",
+									},
+					}),
+					stop: parsedPageCommand({
+						description: "Stop capture and export it to a HAR file",
+						args: z.object({ path: callerPath() }),
+						keepsSnapshot: true,
+						run: async ({ activeTabState, input, signal }) => {
+							try {
+								const result = await activeTabState.diagnostics.stopHar(
+									input.args.path,
+									signal,
+								);
+								return result
+									? jsonResponse(result)
+									: { ok: false, error: "No active HAR capture for this tab." };
+							} catch (error) {
+								return {
+									ok: false,
+									error:
+										"Could not export HAR. Retry stop with a writable path. " +
+										String(error),
+								};
+							}
+						},
+					}),
+					cancel: parsedPageCommand({
+						description: "Discard the selected tab’s HAR capture",
+						keepsSnapshot: true,
+						run: ({ activeTabState }) =>
+							activeTabState.diagnostics.cancelHar()
+								? { ok: true, data: "HAR capture canceled." }
+								: { ok: false, error: "No active HAR capture for this tab." },
+					}),
+				},
+			),
+		},
+	),
+	errors: parsedPageCommand({
+		description: "Show uncaught page errors, with optional clearing",
+		usage: "boathook --session NAME errors [--clear]",
+		options: z.object({ clear: z.boolean().default(false) }),
+		keepsSnapshot: true,
+		run: ({ activeTabState, input, request }) =>
+			listErrors(activeTabState.diagnostics, input.options.clear, request.json),
 	}),
 	a11y: argvPageCommand({
 		description: "Run accessibility audit (axe-core)",
@@ -176,7 +261,7 @@ Examples:
 				request.args,
 				{
 					context: sessionContext,
-					networkBuffer: activeTabState.networkBuffer,
+					networkBuffer: activeTabState.diagnostics,
 				},
 				{ json: request.json },
 			),
@@ -305,7 +390,7 @@ Examples:
 				request.args,
 				{
 					context: sessionContext,
-					networkBuffer: activeTabState.networkBuffer,
+					networkBuffer: activeTabState.diagnostics,
 					withTemporaryContext,
 				},
 				{ json: request.json },

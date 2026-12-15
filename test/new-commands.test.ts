@@ -440,7 +440,7 @@ describe("cookies command", () => {
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "cookies");
+			const r = await sendCommand(config.socketPath, "cookies", ["get"]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
 				expect(r.data).toContain("No cookies");
@@ -473,10 +473,10 @@ describe("cookies command", () => {
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "cookies");
+			const r = await sendCommand(config.socketPath, "cookies", ["get"]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
-				expect(r.data).toContain("session=abc123");
+				expect(r.data).toContain("session (domain=");
 				expect(r.data).toContain("example.com");
 			}
 		} finally {
@@ -516,13 +516,14 @@ describe("cookies command", () => {
 		);
 		try {
 			const r = await sendCommand(config.socketPath, "cookies", [
+				"get",
 				"--domain",
 				"foo.com",
 			]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
-				expect(r.data).toContain("a=1");
-				expect(r.data).not.toContain("b=2");
+				expect(r.data).toContain("a (domain=");
+				expect(r.data).not.toContain("b (domain=");
 			}
 		} finally {
 			await shutdown();
@@ -553,7 +554,9 @@ describe("storage command", () => {
 	test("local returns localStorage entries", async () => {
 		const config = testPaths();
 		const page = mockPage({
-			evaluate: mock(() => Promise.resolve({ token: "abc" })),
+			evaluate: mock(() =>
+				Promise.resolve({ kind: "entries", entries: [{ key: "token" }] }),
+			),
 		});
 		const { shutdown } = await startServer(
 			mockDeps(page),
@@ -561,10 +564,13 @@ describe("storage command", () => {
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "storage", ["local"]);
+			const r = await sendCommand(config.socketPath, "storage", [
+				"local",
+				"get",
+			]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
-				expect(r.data).toContain("token = abc");
+				expect(r.data).toContain('"token"');
 			}
 		} finally {
 			await shutdown();
@@ -574,7 +580,9 @@ describe("storage command", () => {
 	test("session returns sessionStorage entries", async () => {
 		const config = testPaths();
 		const page = mockPage({
-			evaluate: mock(() => Promise.resolve({ sid: "xyz" })),
+			evaluate: mock(() =>
+				Promise.resolve({ kind: "entries", entries: [{ key: "sid" }] }),
+			),
 		});
 		const { shutdown } = await startServer(
 			mockDeps(page),
@@ -582,10 +590,13 @@ describe("storage command", () => {
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "storage", ["session"]);
+			const r = await sendCommand(config.socketPath, "storage", [
+				"session",
+				"get",
+			]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
-				expect(r.data).toContain("sid = xyz");
+				expect(r.data).toContain('"sid"');
 			}
 		} finally {
 			await shutdown();
@@ -595,7 +606,7 @@ describe("storage command", () => {
 	test("empty storage returns message", async () => {
 		const config = testPaths();
 		const page = mockPage({
-			evaluate: mock(() => Promise.resolve({})),
+			evaluate: mock(() => Promise.resolve({ kind: "entries", entries: [] })),
 		});
 		const { shutdown } = await startServer(
 			mockDeps(page),
@@ -603,7 +614,10 @@ describe("storage command", () => {
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "storage", ["local"]);
+			const r = await sendCommand(config.socketPath, "storage", [
+				"local",
+				"get",
+			]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
 				expect(r.data).toContain("No localStorage entries");

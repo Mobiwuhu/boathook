@@ -1,14 +1,13 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
-import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { BrowserContext, Frame, Page, Route } from "playwright";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
-import type { PageActivity } from "./activity.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
 import { PageDownloads } from "./downloads.ts";
 import { Openings } from "./openings.ts";
+import { PageDiagnostics } from "./page-diagnostics.ts";
 import { clearRefs, createRefState, type RefState } from "./refs.ts";
 
 export type NetworkEntry = {
@@ -19,8 +18,11 @@ export type NetworkEntry = {
 };
 
 type InterceptRule = {
-	status: number;
-	contentType: string;
+	abort?: true;
+	status?: number;
+	contentType?: string;
+	resourceTypes?: string[];
+	allowOrigin?: string;
 	handler: (route: Route) => Promise<void>;
 };
 
@@ -34,12 +36,11 @@ export type TabState = {
 	};
 	readonly interceptState: Map<string, InterceptRule>;
 	readonly consoleBuffer: ConsoleBuffer;
-	readonly networkBuffer: RingBuffer<NetworkEntry>;
+	readonly diagnostics: PageDiagnostics;
 	name?: string;
 	selectedFrame?: Frame;
 	openerTabId?: string;
 	openings?: Openings;
-	activity?: PageActivity;
 };
 
 export type DocumentRoot = Page | Frame;
@@ -295,7 +296,7 @@ export class ManagedTabs {
 			name: saved.name,
 			interceptState: new Map(),
 			consoleBuffer: new ConsoleBuffer(),
-			networkBuffer: new RingBuffer(500),
+			diagnostics: new PageDiagnostics(),
 		};
 		const ready = Promise.resolve().then(() =>
 			this.events.prepare?.(page, tab),
@@ -327,7 +328,7 @@ export class ManagedTabs {
 			);
 		if (parent.tab && entry.tab) {
 			entry.tab.openerTabId = parent.tab.identity.id;
-			parent.tab.activity?.watchPopup(entry.tab);
+			parent.tab.diagnostics.activity?.watchPopup(entry.tab.diagnostics);
 			parent.tab.openings?.opened(entry.tab.identity.id, page, entry.ready);
 		}
 		if (!existing) await this.prepare(entry);
@@ -392,6 +393,8 @@ export class ManagedTabs {
 	}
 
 	private remove(tab: TabState): void {
+		tab.diagnostics.close();
+		tab.interceptState.clear();
 		// The browser has released the document contexts. Drop local references
 		// without issuing further driver calls from the close event.
 		tab.downloads.dispose();
@@ -413,7 +416,7 @@ export class ManagedTabs {
 	clearMemory(clearReferences: boolean): void {
 		for (const tab of this.tabs) {
 			tab.consoleBuffer.clear();
-			tab.networkBuffer.clear();
+			tab.diagnostics.clear();
 			if (clearReferences) {
 				clearRefs(tab.identity.refs);
 				tab.identity.refs.history.clear();

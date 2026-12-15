@@ -31,7 +31,7 @@ describe("console command", () => {
 		buffer = new RingBuffer<ConsoleEntry>(500);
 	});
 
-	test("returns formatted messages and drains buffer", () => {
+	test("reads formatted messages without consuming the buffer", () => {
 		buffer.push(makeEntry({ level: "error", text: "Something broke" }));
 		buffer.push(makeEntry({ level: "log", text: "User loaded" }));
 
@@ -42,11 +42,11 @@ describe("console command", () => {
 			expect(res.data).toContain("[LOG] User loaded");
 		}
 
-		// Buffer should be drained
+		// Repeated reads still see the same entries.
 		const res2 = handleConsole(buffer, []);
 		expect(res2.ok).toBe(true);
 		if (res2.ok) {
-			expect(res2.data).toBe("No console messages.");
+			expect(res2.data).toEqual(res.ok && res.data);
 		}
 	});
 
@@ -63,26 +63,27 @@ describe("console command", () => {
 			expect(res.data).not.toContain("[WARNING]");
 		}
 
-		// Buffer still drained
-		expect(handleConsole(buffer, []).ok && handleConsole(buffer, []).ok).toBe(
-			true,
+		expect(buffer.peek()).toHaveLength(3);
+		expect(handleConsole(buffer, ["--level", "error", "--clear"]).ok).toBe(
+			false,
 		);
+		expect(buffer.peek()).toHaveLength(3);
 	});
 
-	test("--keep preserves buffer", () => {
+	test("--clear returns and empties the buffer", () => {
 		buffer.push(makeEntry({ level: "log", text: "Persistent" }));
 
-		const res1 = handleConsole(buffer, ["--keep"]);
+		const res1 = handleConsole(buffer, ["--clear"]);
 		expect(res1.ok).toBe(true);
 		if (res1.ok) {
 			expect(res1.data).toContain("[LOG] Persistent");
 		}
 
-		// Buffer NOT drained
+		// Clear returns the entries and empties the buffer.
 		const res2 = handleConsole(buffer, []);
 		expect(res2.ok).toBe(true);
 		if (res2.ok) {
-			expect(res2.data).toContain("[LOG] Persistent");
+			expect(res2.data).toBe("No console messages.");
 		}
 	});
 

@@ -48,11 +48,13 @@ import { checkFind } from "./find.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkImages } from "./images.ts";
 import { checkKeyboard } from "./keyboard.ts";
+import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
+import { checkStorage } from "./storage.ts";
 import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
 
@@ -4458,6 +4460,8 @@ try {
 	await checkSnapshot({ run, command, sessions, scratch });
 	await checkDelta({ run, command, sessions, scratch });
 	await checkImages({ run, command, sessions, scratch });
+	await checkNetworkCommands({ run, command, sessions, scratch });
+	await checkStorage({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

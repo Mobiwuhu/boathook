@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { CDPSession, Page, Request } from "playwright";
-import type { TabState } from "./tabs.ts";
+import type { Request } from "playwright";
+import type { PageDiagnostics } from "./page-diagnostics.ts";
 
 const limit = 20;
 function describe(request: Request) {
@@ -11,19 +11,6 @@ function describe(request: Request) {
 	};
 }
 
-// Attach once to the tab's existing diagnostics. An action owns only its
-// window of activity, never a cursor into the network or console history.
-export function watchActivity(tab: TabState, page: Page, client?: CDPSession) {
-	page.on("request", (request) => tab.activity?.start(request));
-	page.on("requestfinished", (request) => tab.activity?.finish(request));
-	page.on("requestfailed", (request) => tab.activity?.finish(request, true));
-	if (client)
-		client.on("Runtime.exceptionThrown", ({ exceptionDetails: details }) => {
-			tab.activity?.error(details.exception?.description ?? details.text);
-		});
-	else page.on("pageerror", (error) => tab.activity?.error(String(error)));
-}
-
 export class PageActivity {
 	private requests = 0;
 	private lastChange = 0;
@@ -32,15 +19,15 @@ export class PageActivity {
 		status?: number;
 	})[] = [];
 	private readonly pageErrors: string[] = [];
-	private readonly popups = new Map<TabState, PageActivity>();
+	private readonly popups = new Map<PageDiagnostics, PageActivity>();
 
-	constructor(private readonly tab: TabState) {
+	constructor(private readonly tab: PageDiagnostics) {
 		tab.activity = this;
 	}
-	watchPopup(tab: TabState) {
+	watchPopup(tab: PageDiagnostics) {
 		if (!tab.activity) this.popups.set(tab, new PageActivity(tab));
 	}
-	forTab(tab: TabState) {
+	forPage(tab: PageDiagnostics) {
 		return tab === this.tab ? this : this.popups.get(tab);
 	}
 	dispose() {

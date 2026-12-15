@@ -167,8 +167,11 @@ export async function prepareCommandArgs(
 			{ args: schema.args, flags: schema.options },
 			cwd,
 		);
-		const prefix = action ? first : resolved.action;
-		return prefix ? [prefix, ...operands] : operands;
+		return [
+			...resolved.prefix,
+			...(action && first ? [first] : []),
+			...operands,
+		];
 	}
 	const separator = argv.indexOf("--");
 	try {

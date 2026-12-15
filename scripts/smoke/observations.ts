@@ -62,8 +62,16 @@ export async function checkObservations({
 			{ method: "GET", status: 404, url: "/missing" },
 		]);
 		assert.match(JSON.stringify(errors.network.pageErrors), /broken fixture/);
-		assert.match(await cli("console", "--keep"), /fixture warn/);
-		assert.match(await cli("network", "--keep"), /404.*missing/);
+		assert.match(await cli("console"), /fixture warn/);
+		assert.match(
+			await cli("network", "requests", "--status", "404"),
+			/404.*missing/,
+		);
+		const retainedErrors = await data("errors");
+		assert.match(JSON.stringify(retainedErrors), /broken fixture/);
+		assert.deepEqual(await data("errors"), retainedErrors);
+		assert.deepEqual(await data("errors", "--clear"), retainedErrors);
+		assert.deepEqual(await data("errors"), []);
 		const slow = await observed("click", "#slow");
 		assert.equal(slow.network.settled, false);
 		assert.deepEqual(slow.network.pending, [{ method: "GET", url: "/slow" }]);

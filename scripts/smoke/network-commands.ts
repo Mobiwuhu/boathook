@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import { realpath } from "node:fs/promises";
+import { join } from "node:path";
+import type { Harness } from "./targets.ts";
+
+export async function checkNetworkCommands({
+	run,
+	command,
+	sessions,
+	scratch,
+}: Harness) {
+	const name = "network-commands";
+	sessions.add(name);
+	const scope = ["--session", name];
+	const cli = (...args: string[]) => run(...scope, ...args);
+	const data = async (...args: string[]) =>
+		JSON.parse(await run("--json", ...scope, ...args)).data;
+	const fail = async (...args: string[]) => {
+		const result = await command(["--json", ...scope, ...args]);
+		assert.notEqual(result.code, 0, JSON.stringify(result));
+		return result.out + result.err;
+	};
+	const finishers = new Set<() => void>();
+	let networkHits = 0;
+	let sharedHits = 0;
+	const target = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch() {
+			networkHits++;
+			return new Response("target");
+		},
+	});
+	const startFixture = () =>
+		Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(request) {
+				const { pathname } = new URL(request.url);
+				if (pathname === "/delay") {
+					await new Promise<void>((resolve) => finishers.add(resolve));
+					return new Response("done");
+				}
+				if (pathname === "/missing")
+					return new Response("fixture body", {
+						status: 404,
+						headers: {
+							"content-type": "text/plain",
+							"set-cookie": "session=secret-response",
+						},
+					});
+				if (pathname === "/big")
+					return new Response("x".repeat(70 * 1024), {
+						headers: { "content-type": "text/plain" },
+					});
+				if (pathname === "/binary")
+					return new Response(new Uint8Array([255, 0, 1]), {
+						headers: { "content-type": "application/octet-stream" },
+					});
+				if (pathname === "/shared") {
+					sharedHits++;
+					return new Response("server-shared");
+				}
+				if (pathname !== "/") return new Response("", { status: 204 });
+				return new Response(
+					'<title>Network fixture</title><p id="result"></p>' +
+						'<button id="fail" onclick="fetchMissing(); throw new Error(&quot;fixture exception&quot;)">Fail</button>' +
+						'<button id="pending" onclick="fetch(&quot;/delay&quot;)">Pending</button>' +
+						'<button id="payloads" onclick="firePayloads()">Payloads</button>' +
+						'<button id="shared" onclick="shared()">Shared</button>' +
+						'<button id="cross" onclick="cross()">Cross</button>' +
+						'<button id="untouched" onclick="cross(&quot;untouched&quot;)">Untouched</button>' +
+						"<script>" +
+						'const put = (text) => document.querySelector("#result").textContent = text;' +
+						"const get = (path) => fetch(path).then(response => response.text());" +
+						'const fetchMissing = () => fetch("/missing?token=secret-url#private", {method:"POST",headers:{Authorization:"Bearer secret-auth"},body:"secret-request"}).then(r=>r.text());' +
+						'const firePayloads = () => Promise.all([fetchMissing(),get("/binary"),get("/big")]).then(()=>put("payloads finished"));' +
+						'const shared = () => { const image = new Image(); image.src = "/shared"; document.body.append(image); get("/shared").then(put,()=>put("aborted")); };' +
+						'const cross = (path="cors") => get(' +
+						JSON.stringify(target.url.href) +
+						' + path).then(put,()=>put("denied"));' +
+						"</script>",
+					{ headers: { "content-type": "text/html" } },
+				);
+			},
+		});
+	const site = startFixture();
+	const other = startFixture();
+	const fixtureRequests = async (...args: string[]) =>
+		data(
+			...args,
+			"network",
+			"requests",
+			"--filter",
+			"/missing",
+			"--type",
+			"fetch,xhr",
+			"--method",
+			"post",
+			"--status",
+			"400-499",
+		);
+	const until = async <T>(
+		probe: () => Promise<T>,
+		ready: (result: T) => boolean,
+	) => {
+		const deadline = Date.now() + 6000;
+		let result = await probe();
+		while (!ready(result) && Date.now() < deadline) {
+			await Bun.sleep(30);
+			result = await probe();
+		}
+		assert(ready(result), JSON.stringify(result));
+		return result;
+	};
+	const resultText = async (...prefix: string[]) =>
+		(
+			await data(
+				...prefix,
+				"eval",
+				"document.querySelector('#result').textContent",
+			)
+		).text;
+	const waitForText = (expected: string, ...prefix: string[]) =>
+		until(
+			() => resultText(...prefix),
+			(result) => result === expected,
+		);
+	const record = async (mode: "none" | "text" | "all") => {
+		await cli(
+			"network",
+			"har",
+			"start",
+			...(mode === "none" ? [] : ["--content", mode]),
+		);
+		await cli("click", "#payloads");
+		await waitForText("payloads finished");
+		if (mode === "none") {
+			await fail("network", "har", "stop", "missing-dir/retry.har");
+			await fail("network", "har", "start");
+			await cli("click", "#pending");
+			await until(
+				async () => finishers.size,
+				(size) => size > 0,
+			);
+			for (const finish of finishers) finish();
+			finishers.clear();
+		}
+		const path = `${mode}.har`;
+		const report = await data("network", "har", "stop", path);
+		assert.equal(report.path, join(await realpath(scratch), path));
+		const raw = await Bun.file(report.path).text();
+		assert.doesNotMatch(raw, /secret-(url|auth|response|request)/);
+		const { log } = JSON.parse(raw);
+		assert.equal(log.version, "1.2");
+		assert.equal(log._boathook.content, mode);
+		assert(
+			!log.entries.some((entry: { request: { url: string } }) =>
+				entry.request.url.endsWith("/delay"),
+			),
+		);
+		for (const [suffix, text, encoding] of [
+			["/missing", mode === "none" ? undefined : "fixture body", undefined],
+			[
+				"/binary",
+				mode === "all" ? "/wAB" : undefined,
+				mode === "all" ? "base64" : undefined,
+			],
+			["/big", undefined, undefined],
+		]) {
+			const entry = log.entries.find(
+				(item: { request: { url: string } }) =>
+					new URL(item.request.url).pathname === suffix,
+			);
+			assert(entry, raw);
+			assert.equal(entry.response.content.text, text, JSON.stringify(entry));
+			assert.equal(entry.response.content.encoding, encoding);
+		}
+	};
+	try {
+		await run("session", "start", name, "--url", site.url.href);
+		await cli("tab", "rename", "main");
+		await fail("network");
+		const action = await data("--observe", "click", "#fail");
+		assert.match(
+			JSON.stringify(action.observation.network.pageErrors),
+			/fixture exception/,
+		);
+		const errors = await data("errors");
+		assert.match(JSON.stringify(errors), /fixture exception/);
+		assert.deepEqual(await data("errors"), errors);
+		assert.deepEqual(await data("errors", "--clear"), errors);
+		assert.deepEqual(await data("errors"), []);
+		const [missing] = await fixtureRequests();
+		assert.equal(missing.status, 404);
+		assert.equal((await fixtureRequests())[0].id, missing.id);
+		const detail = await data("network", "request", missing.id);
+		assert.equal(detail.state, "complete");
+		assert.doesNotMatch(JSON.stringify(detail), /secret-|private/);
+		assert.equal(detail.responseBody, undefined);
+		assert.deepEqual(
+			(await data("network", "request", missing.id, "--content", "text"))
+				.responseBody,
+			{ text: "fixture body" },
+		);
+		await cli("click", "#pending");
+		const listPending = async () =>
+			(await data("network", "requests", "--filter", "/delay"))[0];
+		const pending = await until(
+			listPending,
+			(request) => request?.state === "pending",
+		);
+		assert.equal(
+			(await data("network", "request", pending.id)).state,
+			"pending",
+		);
+		for (const finish of finishers) finish();
+		finishers.clear();
+		await until(listPending, (request) => request?.state === "complete");
+		await cli("network", "requests", "--clear");
+		assert.match(
+			await fail("network", "request", pending.id),
+			/REQUEST_EVICTED|no longer retained/,
+		);
+		assert.match(
+			await fail("network", "request", "unknown-id"),
+			/REQUEST_NOT_FOUND|Unknown request/,
+		);
+		console.log(
+			"PASS: filtered non-consuming history, stable redacted detail, pending and evicted IDs, and independent page errors",
+		);
+
+		for (const mode of ["none", "text", "all"] as const) await record(mode);
+		const flowPath = join(scratch, "network-har-flow.json");
+		await Bun.write(
+			flowPath,
+			JSON.stringify({
+				steps: [
+					{ command: "network har start", input: { content: "text" } },
+					{ command: "network har stop", input: { path: "flow.har" } },
+				],
+			}),
+		);
+		const flow = await data("flow", "run", flowPath);
+		assert.equal(
+			flow.steps[1].response.data.path,
+			join(await realpath(scratch), "flow.har"),
+		);
+		await cli("network", "har", "start");
+		await cli("tab", "new", other.url.href, "--name", "other");
+		await fail("network", "har", "stop", "other.har");
+		assert.deepEqual(await data("errors"), []);
+		await cli("network", "har", "start");
+		await cli("tab", "close");
+		await cli("tab", "new", other.url.href, "--name", "other");
+		await fail("network", "har", "stop", "other.har");
+		await cli("--tab", "main", "network", "har", "cancel");
+		await fail("--tab", "main", "network", "har", "stop", "cancel.har");
+		console.log(
+			"PASS: bounded HAR modes, relative export paths in CLI and Flow, retry, cancel, and tab isolation",
+		);
+
+		await cli("--tab", "main", "tab", "switch");
+		const shared = "**/shared";
+		await fail("intercept", "add", shared, "--abort", "--body", "invalid");
+		await cli(
+			"intercept",
+			"add",
+			shared,
+			"--abort",
+			"--resource-type",
+			"xhr,fetch",
+		);
+		const [rule] = await data("intercept", "list");
+		assert.equal(rule.abort, true);
+		assert.deepEqual(rule.resourceTypes, ["xhr", "fetch"]);
+		await cli("click", "#shared");
+		await waitForText("aborted");
+		await until(
+			async () => sharedHits,
+			(hits) => hits === 1,
+		);
+		const failed = (
+			await data(
+				"network",
+				"requests",
+				"--filter",
+				"/shared",
+				"--type",
+				"fetch",
+			)
+		)[0];
+		assert.equal(failed.state, "failed");
+		await cli("intercept", "remove", shared);
+		await cli("click", "#shared");
+		await waitForText("server-shared");
+		assert(sharedHits >= 2);
+		const pattern = `${target.url.href}cors`;
+		await fail("intercept", "add", pattern, "--allow-origin", "*");
+		await cli(
+			"intercept",
+			"add",
+			pattern,
+			"--body",
+			"mock cross",
+			"--allow-origin",
+			site.url.origin,
+		);
+		await cli("click", "#cross");
+		await waitForText("mock cross");
+		assert.equal(networkHits, 0);
+		await cli("click", "#untouched");
+		await waitForText("denied");
+		assert.equal(networkHits, 1);
+		await cli(
+			"--tab",
+			"other",
+			"intercept",
+			"add",
+			pattern,
+			"--body",
+			"mock cross",
+			"--allow-origin",
+			site.url.origin,
+		);
+		await cli("--tab", "other", "click", "#cross");
+		await waitForText("denied", "--tab", "other");
+		assert.equal(networkHits, 1);
+		await cli("intercept", "clear");
+		assert.deepEqual(await data("intercept", "list"), []);
+		console.log(
+			"PASS: abort, resource type fallback, rule removal, and exact-origin CORS on the mock only",
+		);
+	} finally {
+		for (const finish of finishers) finish();
+		await command(["session", "stop", name]);
+		for (const server of [site, other, target]) server.stop(true);
+	}
+}

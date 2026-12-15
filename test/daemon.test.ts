@@ -879,8 +879,10 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "network");
-			expect(response).toEqual({ ok: true, data: "No failed requests." });
+			const response = await sendCommand(config.socketPath, "network", [
+				"requests",
+			]);
+			expect(response).toEqual({ ok: true, data: "No matching requests." });
 		} finally {
 			await shutdown();
 		}

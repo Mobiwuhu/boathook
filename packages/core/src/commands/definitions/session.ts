@@ -1,11 +1,11 @@
 import { z } from "incur";
 import { handleAuthState } from "../auth-state.ts";
-import { handleCookies } from "../cookies.ts";
+import { clearCookies, getCookies, setCookie } from "../cookies.ts";
 import { configureDialogs } from "../dialog.ts";
 import { handleFrame } from "../frame.ts";
 import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
-import { handleStorage } from "../storage.ts";
+import { handleStorage, type StorageType } from "../storage.ts";
 import { tabCommands } from "../tab.ts";
 import { handleThrottle, throttleArgs, throttleOptions } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
@@ -15,10 +15,80 @@ import {
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	parsedContextCommand,
 	parsedPageCommand,
 	parsedQueryCommand,
 	positionals,
+	sessionCommandGroup,
 } from "./definition.ts";
+
+function storageCommands(type: StorageType) {
+	const area = type === "local" ? "localStorage" : "sessionStorage";
+	return sessionCommandGroup(
+		{
+			description: `Inspect and manage ${area}`,
+			usage: `boathook --session NAME storage ${type} <get|set|clear>`,
+		},
+		{
+			get: parsedPageCommand({
+				description:
+					"Read a key or list the keys for the selected tab's top-level origin",
+				syntax: "delimited",
+				args: z.object({ key: z.string().optional() }),
+				options: z.object({ values: z.boolean().default(false) }),
+				keepsSnapshot: true,
+				run: ({ page, input, request }) =>
+					handleStorage(
+						page,
+						type,
+						{ action: "get", ...input.args, ...input.options },
+						request.json,
+					),
+			}),
+			set: parsedPageCommand({
+				description:
+					"Store a value after confirming the selected tab's top-level origin",
+				syntax: "delimited",
+				args: z.object({ key: z.string(), value: z.string() }),
+				options: z.object({
+					origin: z.string(
+						"Provide --origin with the selected tab’s HTTP(S) origin.",
+					),
+				}),
+				plan: () => ({ exclusive: type === "local" }),
+				keepsSnapshot: true,
+				run: ({ page, input, request }) =>
+					handleStorage(
+						page,
+						type,
+						{ action: "set", ...input.args, ...input.options },
+						request.json,
+					),
+			}),
+			clear: parsedPageCommand({
+				description:
+					"Clear a key or this storage area after confirming the selected tab's top-level origin",
+				syntax: "delimited",
+				args: z.object({ key: z.string().optional() }),
+				options: z.object({
+					origin: z.string(
+						"Provide --origin with the selected tab’s HTTP(S) origin.",
+					),
+					dryRun: z.boolean().default(false),
+				}),
+				plan: () => ({ exclusive: type === "local" }),
+				keepsSnapshot: true,
+				run: ({ page, input, request }) =>
+					handleStorage(
+						page,
+						type,
+						{ action: "clear", ...input.args, ...input.options },
+						request.json,
+					),
+			}),
+		},
+	);
+}
 
 export const sessionCommands = {
 	"auth-state": argvSessionPageCommand({
@@ -95,7 +165,8 @@ boathook --session NAME frame main                Return to the main document`,
 	}),
 	intercept: argvPageCommand({
 		description: "Mock or block network requests",
-		usage: `boathook --session NAME intercept add <pattern> [--status N] [--body data] [--content-type type]
+		usage: `boathook --session NAME intercept add <pattern> [--status N] [--body data] [--content-type type] [--resource-type types] [--allow-origin origin]
+boathook --session NAME intercept add <pattern> --abort [--resource-type types]
 boathook --session NAME intercept remove <pattern>
 boathook --session NAME intercept list
 boathook --session NAME intercept clear
@@ -104,6 +175,9 @@ Flags:
   --status <N>            HTTP status code (default: 200)
   --body <data>           Response body (default: "")
   --content-type <type>   Content type (default: application/json)
+  --abort                 Fail the request instead of fulfilling it
+  --resource-type <list>  Comma-separated resource types, such as xhr,fetch
+  --allow-origin <origin> Allow this exact HTTP(S) origin to read the mock
 
 Examples:
   boathook --session NAME intercept add "**/api/users" --body '{"users":[]}'
@@ -114,6 +188,9 @@ Examples:
 				args: positionals("pattern"),
 				options: z.object({
 					"--status": z.string().optional(),
+					"--abort": z.boolean().optional(),
+					"--resource-type": z.string().optional(),
+					"--allow-origin": z.string().optional(),
 					"--body": z.string().optional(),
 					"--content-type": z.string().optional(),
 				}),
@@ -131,35 +208,71 @@ Examples:
 				),
 			),
 	}),
-	cookies: argvContextCommand({
-		description: "Inspect browser cookies",
-		usage: `boathook [--json] --session NAME cookies [--domain <domain>]
-
-Flags:
-  --domain <domain>   Filter cookies by domain substring
-  --json (global)  Output as JSON`,
-		options: z.object({ "--domain": z.string().optional() }),
-
-		keepsSnapshot: true,
-		run: ({ request, sessionContext }) =>
-			handleCookies(sessionContext, request.args, {
-				json: request.json,
+	cookies: sessionCommandGroup(
+		{
+			description: "Inspect and manage cookies",
+			usage: "boathook --session NAME cookies <get|set|clear>",
+		},
+		{
+			get: parsedContextCommand({
+				description: "Read cookie metadata across the session",
+				options: z.object({ domain: z.string().min(1).optional() }),
+				keepsSnapshot: true,
+				run: ({ sessionContext, input, request }) =>
+					getCookies(sessionContext, input.options.domain, request.json),
 			}),
-	}),
-	storage: argvPageCommand({
-		description: "Inspect localStorage or sessionStorage",
-		usage: `boathook [--json] --session NAME storage local      Show localStorage entries
-boathook [--json] --session NAME storage session  Show sessionStorage entries
-
-Flags:
-  --json (global)  Output as JSON`,
-		...argvActions({ local: {}, session: {} }),
-		keepsSnapshot: true,
-		run: ({ page, request }) =>
-			handleStorage(page, request.args, {
-				json: request.json,
+			set: parsedContextCommand({
+				description: "Set a host-only cookie for the selected tab's origin",
+				syntax: "delimited",
+				args: z.object({ name: z.string(), value: z.string() }),
+				options: z.object({
+					url: z.string(
+						"Provide --url with the selected tab’s HTTP(S) origin.",
+					),
+					path: z.string().optional(),
+					expires: z.number().int().optional(),
+					secure: z.boolean().default(false),
+					httpOnly: z.boolean().default(false),
+					sameSite: z.enum(["Strict", "Lax", "None"]).optional(),
+				}),
+				keepsSnapshot: true,
+				run: ({ withPage, sessionContext, input, request }) =>
+					withPage(({ page }) =>
+						setCookie(
+							sessionContext,
+							page,
+							input.args.name,
+							input.args.value,
+							input.options,
+							request.json,
+						),
+					),
 			}),
-	}),
+			clear: parsedContextCommand({
+				description:
+					"Delete unpartitioned host-only cookies for the selected tab's origin",
+				options: z.object({
+					url: z.string(
+						"Provide --url with the selected tab’s HTTP(S) origin.",
+					),
+					path: z.string().optional(),
+					name: z.string().min(1).optional(),
+				}),
+				keepsSnapshot: true,
+				run: ({ withPage, sessionContext, input, request }) =>
+					withPage(({ page }) =>
+						clearCookies(sessionContext, page, input.options, request.json),
+					),
+			}),
+		},
+	),
+	storage: sessionCommandGroup(
+		{
+			description: "Inspect and manage Web Storage",
+			usage: "boathook --session NAME storage <local|session> <get|set|clear>",
+		},
+		{ local: storageCommands("local"), session: storageCommands("session") },
+	),
 	throttle: parsedPageCommand({
 		keepsSnapshot: true,
 		description:

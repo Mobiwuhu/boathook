@@ -1,6 +1,6 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
-import { PageActivity, watchActivity } from "../browser/activity.ts";
+import { PageActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserEnvironment } from "../browser/environment.ts";
 import { watchActivation } from "../browser/openings.ts";
@@ -67,30 +67,24 @@ async function attachPageDiagnostics(
 	page: Page,
 	client: CDPSession,
 ): Promise<void> {
-	const { consoleBuffer, networkBuffer } = tab;
+	const { consoleBuffer, diagnostics } = tab;
 	// Patchright omits Runtime.enable on its own session.
-	const capture = attachCDPConsoleCapture(client, consoleBuffer).catch(() => {
-		page.on("console", (msg) => {
-			consoleBuffer.push({
-				level: msg.type(),
-				text: msg.text(),
-				location: msg.location(),
-				timestamp: Date.now(),
+	const runtime = await attachCDPConsoleCapture(client, consoleBuffer).then(
+		() => true,
+		() => {
+			page.on("console", (msg) => {
+				consoleBuffer.push({
+					level: msg.type(),
+					text: msg.text(),
+					location: msg.location(),
+					timestamp: Date.now(),
+				});
 			});
-		});
-	});
-	page.on("response", (response) => {
-		if (response.status() >= 400)
-			tab.activity?.failure(response.request(), response.status());
-		networkBuffer.push({
-			status: response.status(),
-			method: response.request().method(),
-			url: response.url(),
-			timestamp: Date.now(),
-		});
-	});
-	await capture;
-	watchActivity(tab, page, client);
+			return false;
+		},
+	);
+	if (page.isClosed()) return;
+	diagnostics.attach(page, client, runtime);
 	// Unsupported targets remain listed by opener, without changing selection.
 	await watchActivation(client, tab).catch(() => {});
 }
@@ -225,7 +219,9 @@ export function createSessionCommands(
 		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
 		const activity =
-			request.observe && definition.effect ? new PageActivity(tab) : undefined;
+			request.observe && definition.effect
+				? new PageActivity(tab.diagnostics)
+				: undefined;
 		let linkedTab: TabState | undefined;
 		async function openLinkedTab(url: string) {
 			checkBudget(execution);
@@ -286,7 +282,7 @@ export function createSessionCommands(
 				activity &&
 				(await observe(
 					target,
-					activity.forTab(target),
+					activity.forPage(target.diagnostics),
 					execution,
 					(signal, read) =>
 						browser.run(tabs.page(target), signal, (current) =>
@@ -430,13 +426,17 @@ export function createSessionCommands(
 		const selected = selectBuiltinCommand(request.cmd, request.args);
 		if (selected?.failure) return { response: selected.failure };
 		const definition = selected?.definition;
-		if (selected) request = { ...request, args: selected.args };
+		if (selected?.definition) request = { ...request, args: selected.args };
+		const path = [
+			request.cmd,
+			...(selected?.definition ? selected.prefix : []),
+		].join(" ");
 		if (request.cmd === pluginInfoCommand && plugins)
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
 		if (definition?.scope === "query") {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, request.args);
 			return {
 				response: prepared.ok
 					? prepared.run({
@@ -448,13 +448,13 @@ export function createSessionCommands(
 		}
 		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "inspect") {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, request.args);
 			return prepared.ok
 				? inspect(pinned, prepared.run)
 				: { response: prepared };
 		}
 		if (definition?.scope === "session") {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, request.args);
 			if (!prepared.ok) return { response: prepared };
 			if (prepared.inspect) return inspect(pinned, prepared.inspect);
 			return {
@@ -467,7 +467,7 @@ export function createSessionCommands(
 			};
 		}
 		if (definition) {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, request.args);
 			if (!prepared.ok) return { response: prepared };
 			if (prepared.inspect) return inspect(pinned, prepared.inspect);
 			const read = prepared.inspectPage;

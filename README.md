@@ -89,6 +89,44 @@ boathook --session qa throttle off
 
 `responsive` loads the current URL or `--url` in a temporary page. `vrt baseline` and `vrt check` also use temporary pages, leaving the selected document and viewport untouched. Repeat ad hoc `--url` values when checking baselines.
 
+### Inspect requests and page errors
+
+`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. Filters combine, and the status filter accepts an exact code, class or range. Use the returned ID with `network request` to inspect metadata. Query values and sensitive headers are redacted. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history. `errors` lists uncaught page exceptions without draining history. `errors --clear` returns and clears those exceptions. The action observation window stays independent.
+
+```bash
+boathook --json --session qa network requests --filter /api --type xhr,fetch --method GET --status 4xx
+boathook --session qa network request REQUEST_ID
+boathook --session qa network har start --content text
+boathook --session qa reload
+boathook --session qa network har stop ./qa.har
+boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
+boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
+boathook --session qa errors --clear
+```
+
+HAR captures requests that start after recording starts on the selected tab. Content defaults to `none`. `text` includes eligible textual response bodies, and `all` also includes eligible binary bodies as base64. Only responses with a known length of at most 64 KiB and no compression qualify. Each capture stores up to 500 requests and 2 MiB of raw response bodies. If export fails, use `network har stop PATH` again to export the frozen capture. Use `network har cancel` to discard it. Closing the tab discards any capture.
+
+`intercept add` matches a URL pattern and optionally a comma-separated list of resource types. `--abort` fails the matched request. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
+
+### Inspect and reset browser state
+
+```bash
+boathook --session qa --tab checkout console --level warning
+boathook --session qa --tab checkout console --clear
+boathook --json --session qa cookies get --domain 127.0.0.1
+boathook --session qa --tab checkout cookies set fixture ready --url http://127.0.0.1:8080 --path /checkout --http-only
+boathook --session qa --tab checkout cookies clear --url http://127.0.0.1:8080 --path /checkout --name fixture
+boathook --session qa --tab checkout storage local set ready yes --origin http://127.0.0.1:8080
+boathook --json --session qa --tab checkout storage local get ready
+boathook --session qa --tab checkout storage session clear --origin http://127.0.0.1:8080 --dry-run
+```
+
+Console reads preserve the selected tab's history. `console --clear` returns and empties that tab's console history. Use `--level` separately.
+
+`cookies get` lists session cookie metadata with values omitted. For setting or clearing cookies, `--url` must match the selected tab's top-level HTTP(S) origin. Set creates a host-only cookie at `--path` (default `/`), with optional `--expires` in Unix seconds, `--secure`, `--http-only` and `--same-site Strict|Lax|None`. Clear targets the host's unpartitioned, host-only cookies. Use `--path` and `--name` to narrow the selection. Cookies are shared across ports on the same host.
+
+Both `storage local` and `storage session` support `get [KEY]`, `set KEY VALUE` and `clear [KEY]`. A single-key JSON read returns `""` for an empty string and `null` for a missing key. Bulk reads list keys by default. Add `--values` to include values. Writes and clears require `--origin` matching the selected tab's top-level document. Local storage is shared by tabs at that origin. Session storage is scoped to that tab and origin. Use `--dry-run` to see the number of affected keys before clearing, or `--` after the options to pass keys or values that start with a dash.
+
 ### Set a viewport or device
 
 `viewport set` changes the selected tab and the default for future tabs. Other open tabs keep their settings. `tab new` applies the default before navigation. A popup opened by a page can make its first request and run scripts before registration. Use `tab new` when first-load behavior matters. Restarting the session restores the startup defaults.

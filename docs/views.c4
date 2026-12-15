@@ -42,12 +42,21 @@ views {
     description '先准备 Context，再登记并准备 Page。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'
     include
       boathook.daemon.lifecycle,
+      boathook.daemon.diagnostics,
       boathook.daemon.tabs,
       boathook.daemon.plugins,
       boathook.daemon.operations,
       boathook.daemon.browser,
       boathook.daemon.network-rules
     exclude boathook.daemon.operations -> boathook.daemon.tabs
+    autoLayout TopBottom 44 44
+  }
+
+  view browserState of boathook.daemon {
+    title 'boathook · 浏览器状态命令'
+    description 'Cookie 修改独占会话并定位到精确主机和路径。网页存储在绑定页的顶层文档核对来源。'
+    include boathook.daemon.scheduler, boathook.daemon.execution,
+      boathook.daemon.builtins, boathook.daemon.operations, chrome
     autoLayout TopBottom 44 44
   }
 
