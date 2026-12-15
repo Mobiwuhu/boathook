@@ -24,6 +24,7 @@ export async function checkOpenings({
 				path === "/"
 					? `<title>Source</title>
       <a target="_blank" href="/new">New</a>
+      <script>document.body.dataset.binding = typeof window.boathookClick</script>
       <button onclick="window.open('/one')">One</button>
       <button id="many" onclick="window.open('/a');window.open('/b')">Many</button>
       <button id="later" onclick="setTimeout(()=>{window.open('/later');document.querySelector('#next').disabled=false},600)">Later</button>
@@ -44,7 +45,10 @@ export async function checkOpenings({
 	try {
 		await run("session", "start", name, "--url", serve.url.href);
 		const source = (await list())[0].tabId;
-		assert.equal(await cli("eval", "typeof window.boathookClick"), "undefined");
+		assert.equal(
+			await cli("eval", "document.body.dataset.binding"),
+			"undefined",
+		);
 		const original = (await data("snapshot")).nodes.find(
 			(node: { name: string }) => node.name === "One",
 		).ref;

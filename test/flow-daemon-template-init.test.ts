@@ -255,6 +255,7 @@ test("Flow owns selection until it finishes and queued commands bind afterwards"
 function pageEvents(overrides: Record<string, unknown> = {}) {
 	const events = new EventEmitter();
 	return {
+		close: () => events.emit("close"),
 		page: mockPage({
 			on: events.on.bind(events),
 			once: events.once.bind(events),
@@ -328,6 +329,10 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 		const running = send({ cmd: "flow", args: ["run", flow], tab: "left" });
 		requests.push(running);
 		await opened.promise;
+		expect(await running).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("Waiting for prompt dialog"),
+		});
 		expect(
 			await send({ cmd: "dialog", args: ["status"], tab: "left" }),
 		).toMatchObject({
@@ -366,8 +371,10 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 			code: "COMMAND_NOT_STARTED",
 		});
 		finishReply.resolve();
-		expect(await reply).toMatchObject({ ok: true });
-		expect(await running).toMatchObject({ ok: true });
+		expect(await reply).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("completed"),
+		});
 		expect(
 			await send({ cmd: "dialog", args: ["accept"], tab: "right" }),
 		).toMatchObject({ ok: true });
@@ -376,6 +383,47 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 		written.resolve(undefined);
 		finishReply.resolve();
 		await Promise.allSettled(requests);
+		await shutdown();
+	}
+});
+
+test("closing a page clears its dialog and reports an unknown outcome without replay", async () => {
+	const paths = testPaths();
+	const released = Promise.withResolvers<void>();
+	let attempts = 0;
+	const host = pageEvents({
+		async evaluate() {
+			attempts++;
+			host.open("Closed page", {});
+			await released.promise;
+			throw new Error("Page closed");
+		},
+	});
+	const { shutdown } = await startServer(
+		mockDeps(host.page),
+		paths,
+		async () => {},
+	);
+	const send = (cmd: string, args: string[]) =>
+		sendSocketRequest<Response>(paths.socketPath, { cmd, args, json: true });
+	try {
+		const waiting = await send("eval", ["prompt"]);
+		if (!waiting.ok || waiting.format !== "json")
+			throw new Error("Missing wait");
+		const { actionId } = waiting.data as { actionId: string };
+		expect(actionId).toBeTruthy();
+		host.close();
+		released.resolve();
+		expect(await send("tab", ["new"])).toMatchObject({ ok: true });
+		expect(
+			await send("dialog", ["status", "--action-id", actionId]),
+		).toMatchObject({
+			ok: true,
+			data: { status: "unknown", code: "COMMAND_OUTCOME_UNKNOWN" },
+		});
+		expect(attempts).toBe(1);
+	} finally {
+		released.resolve();
 		await shutdown();
 	}
 });
@@ -412,13 +460,30 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 	const send = (request: Record<string, unknown>) =>
 		sendSocketRequest<Response>(paths.socketPath, request);
 	try {
-		expect(
-			await send({ cmd: "flow", args: ["run", flow], timeout: 150 }),
-		).toMatchObject({
-			ok: false,
-			code: "COMMAND_OUTCOME_UNKNOWN",
+		const waiting = await send({
+			cmd: "flow",
+			args: ["run", flow],
+			timeout: 150,
+			json: true,
 		});
+		expect(waiting).toMatchObject({
+			ok: true,
+			data: { waitingForDialog: true, type: "prompt" },
+		});
+		if (!waiting.ok || waiting.format !== "json")
+			throw new Error("Missing handoff");
+		const { actionId } = waiting.data as { actionId: string };
 		await dismissed.promise;
+		expect(
+			await send({
+				cmd: "dialog",
+				args: ["status", "--action-id", actionId],
+				json: true,
+			}),
+		).toMatchObject({
+			ok: true,
+			data: { actionId, status: "unknown", code: "COMMAND_OUTCOME_UNKNOWN" },
+		});
 		expect(
 			await send({ cmd: "title", args: [], queueTimeout: 40 }),
 		).toMatchObject({

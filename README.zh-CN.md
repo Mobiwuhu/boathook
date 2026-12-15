@@ -107,7 +107,8 @@ boathook --session qa tab list
 - 网页弹出的新窗口会登记为未命名标签页。`tab list` 显示来源页。用 `click` 或 `find role` 操作当前页时，只有 Chrome 确认了一次用户手势、唯一新页准备完成且期间未重新选页，才跟随新页。显式 `--tab`、多个候选、延迟或归属不明确的弹窗均保留原选择。切换后请在新页重新获取快照。
 - 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。CLI 选页和浏览器窗口焦点相互独立。
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
-- 遇到原生对话框时，在另一个终端对同一标签页运行 `dialog status`，再用 `dialog accept` 或 `dialog dismiss` 应答。等待中的操作会继续执行。操作超时后，boathook 会关闭该操作等待的对话框并等清理结束。
+- 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页，Flow 继续独占会话。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
+- 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。超时会关闭待处理的弹窗并等待清理。结果未知时请先检查页面，避免重复提交。
 
 </details>
 

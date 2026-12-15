@@ -382,10 +382,18 @@ export async function startServer(
 			}
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
-				const response = canAcceptCommands()
-					? await handleConnection(request, run, execute)
-					: notStarted();
-				await connection.send(serialiseResponse(response));
+				await commands.replies.serve(
+					!!request.json,
+					(response) => connection.send(serialiseResponse(response)),
+					async (noticeDialog) =>
+						canAcceptCommands()
+							? handleConnection(
+									request,
+									(execution) => run({ ...execution, noticeDialog }),
+									execute,
+								)
+							: notStarted(),
+				);
 			};
 			const work =
 				"select" in plan

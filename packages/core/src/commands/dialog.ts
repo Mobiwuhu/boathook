@@ -4,19 +4,43 @@ import type {
 	PendingDialog,
 } from "../browser/dialogs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export function readDialogInput({
 	cmd,
-	args: [action, text],
-}: Request): "status" | DialogAnswer | undefined {
+	args,
+}: Request):
+	| { action: "status"; actionId?: string }
+	| (DialogAnswer & { dialogId?: string })
+	| undefined {
 	if (cmd !== "dialog") return;
-	if (action === "status") return "status";
-	if (action === "accept") return { action, text };
-	if (action === "dismiss") return { action };
+	const [action, text] = args;
+	if (action === "status") return { action, actionId: args[2] };
+	const dialogId = args.at(-2) === "--dialog-id" ? args.at(-1) : undefined;
+	if (action === "accept")
+		return {
+			action,
+			text: text === "--dialog-id" ? undefined : text,
+			dialogId,
+		};
+	if (action === "dismiss") return { action, dialogId };
 }
 
-export function dialogStatus(dialogs: PageDialogs): Response {
+export function dialogStatus(
+	dialogs: PageDialogs,
+	json = false,
+	actionId?: string,
+): Response {
 	const { pending, autoMode } = dialogs;
+	if (json)
+		return jsonResponse({
+			autoMode,
+			waitingForDialog: !!pending,
+			actionId,
+			dialogId: pending?.id,
+			type: pending?.type,
+			message: pending?.message,
+		});
 	return {
 		ok: true,
 		data: pending

@@ -33,7 +33,7 @@ import {
 	runtimeConfigCommand,
 	type WireRequest,
 } from "../ipc/protocol.ts";
-import { commandText, jsonResponse, type Response } from "../ipc/result.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
@@ -42,10 +42,13 @@ import {
 	resolveTimeout,
 	withTimeout,
 } from "../runtime/timeout.ts";
+import { completedAction } from "./action-result.ts";
+import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 import { withRoleBrowser } from "./roles.ts";
-import type { CommandExecution, Scheduled } from "./scheduler.ts";
+import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
 
+type CommandExecution = Budget & { noticeDialog?: DialogNotice };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
 	| (Scheduled<RunCommand> & {
@@ -107,7 +110,7 @@ async function withStepBudget(
 	let running: Promise<Response> | undefined;
 	try {
 		return await withTimeout((executionDeadline) => {
-			running = run({ executionDeadline, signal });
+			running = run({ ...execution, executionDeadline, signal });
 			return running;
 		}, timeout);
 	} catch (error) {
@@ -129,6 +132,7 @@ export function createSessionCommands(
 	onTabsChanged: () => void,
 ) {
 	const { context, config, browserSettings = {} } = deps;
+	const replies = new DialogReplies();
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
 	const trace = createTraceRecorder({
@@ -209,18 +213,10 @@ export function createSessionCommands(
 			run,
 		);
 		if (!value.ok || !opened) return value;
-		const tabId = tab.identity.id;
-		if (request.json)
-			return jsonResponse({
-				action: { tabId, status: "completed" },
-				result: value.data,
-				...opened,
-			});
-		const ids = opened.openedTabIds.join(", ") || "not yet registered";
-		return {
-			ok: true,
-			data: `${commandText(value)}\nFrom ${tabId}. Opened: ${ids}. Current: ${opened.activeTabId ?? "none"}.`,
-		};
+		return completedAction(value, !!request.json, {
+			tabId: tab.identity.id,
+			...opened,
+		});
 	}
 
 	async function usePage<T>(
@@ -410,12 +406,37 @@ export function createSessionCommands(
 				};
 			const dialog = readDialogInput(pinned);
 			if (dialog) {
+				if (dialog.action === "status" && dialog.actionId !== undefined)
+					return {
+						response: replies.status(
+							dialog.actionId,
+							pinned.tab,
+							!!pinned.json,
+						),
+					};
 				const tab = resolveTab(pinned);
-				if (dialog === "status") return { response: dialogStatus(tab.dialogs) };
 				const pending = tab.dialogs.pending;
-				if (!pending || pending.owned)
-					return { response: answerDialog(pending, dialog) };
-				const reply = () => answerDialog(pending, dialog);
+				if (dialog.action === "status")
+					return {
+						response: dialogStatus(
+							tab.dialogs,
+							!!pinned.json,
+							replies.actionId(pending),
+						),
+					};
+				if (dialog.dialogId !== undefined && dialog.dialogId !== pending?.id)
+					return {
+						response: {
+							ok: false,
+							code: "STALE_DIALOG",
+							error: "Dialog is no longer pending on this tab.",
+						},
+					};
+				const reply = () =>
+					replies.answer(pending, !!pinned.json, () =>
+						answerDialog(pending, dialog),
+					);
+				if (!pending || pending.owned) return { response: reply() };
 				return {
 					...onTab(
 						{ ...pinned, tab: tab.identity.id },
@@ -430,14 +451,18 @@ export function createSessionCommands(
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					browser.run(tabs.page(tab), execution.signal, (signal) =>
-						usePage(
-							tab,
-							pinned,
-							{ ...execution, signal },
-							!!definition.keepsSnapshot,
-							prepared.run,
-						),
+					browser.run(
+						tabs.page(tab),
+						execution.signal,
+						(signal) =>
+							usePage(
+								tab,
+								pinned,
+								{ ...execution, signal },
+								!!definition.keepsSnapshot,
+								prepared.run,
+							),
+						(pending) => execution.noticeDialog?.(tab.identity.id, pending),
 					);
 			return prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
@@ -636,6 +661,7 @@ export function createSessionCommands(
 	}
 
 	return {
+		replies,
 		plan,
 		decode,
 		flowRuntime,

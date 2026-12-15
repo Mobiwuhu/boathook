@@ -55,16 +55,19 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 	dialog: argvPageCommand({
 		keepsSnapshot: true,
 		description: "Handle browser dialogs (alert, confirm, prompt)",
-		usage: `boathook --session NAME dialog accept [text]      Accept pending dialog (optional input text)
-boathook --session NAME dialog dismiss            Dismiss pending dialog
-boathook --session NAME dialog status             Show pending dialog info and auto-mode
+		usage: `boathook --session NAME dialog accept [text] [--dialog-id ID]  Accept pending dialog (optional input text)
+boathook --session NAME dialog dismiss [--dialog-id ID]   Dismiss pending dialog
+boathook --session NAME dialog status [--action-id ID]    Show the pending dialog or a handed-off action (terminal status for 60s)
 boathook --session NAME dialog auto-accept        Automatically accept all future dialogs
 boathook --session NAME dialog auto-dismiss       Automatically dismiss all future dialogs
 boathook --session NAME dialog auto-off           Disable auto-mode (queue dialogs)`,
 		...argvActions({
-			accept: { args: positionals("text?") },
-			dismiss: {},
-			status: {},
+			accept: {
+				args: positionals("text?"),
+				options: z.object({ "--dialog-id": z.string().optional() }),
+			},
+			dismiss: { options: z.object({ "--dialog-id": z.string().optional() }) },
+			status: { options: z.object({ "--action-id": z.string().optional() }) },
 			"auto-accept": {},
 			"auto-dismiss": {},
 			"auto-off": {},

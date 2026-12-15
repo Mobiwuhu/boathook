@@ -26,6 +26,7 @@ class Operation {
 		readonly resource: Resource,
 		readonly signal: AbortSignal | undefined,
 		readonly lifecycle: boolean,
+		private readonly notice?: (dialog: PendingDialog) => void,
 	) {}
 
 	track<T>(invoke: () => T): T {
@@ -42,6 +43,11 @@ class Operation {
 		const settled = () => this.dialogs.delete(pending);
 		void pending.settled.then(settled, settled);
 		if (this.cancelled) pending.answer({ action: "dismiss" });
+		// Give synchronous auto-answers priority over an interactive handoff.
+		else if (this.notice)
+			queueMicrotask(() => {
+				if (pending.waiting) this.notice?.(pending);
+			});
 	}
 
 	cancel = (): void => {
@@ -208,6 +214,7 @@ export class BrowserOperations {
 		resource: Resource,
 		signal: AbortSignal | undefined,
 		invoke: (signal: AbortSignal) => T,
+		notice?: (dialog: PendingDialog) => void,
 	): Promise<Awaited<T>> {
 		signal?.throwIfAborted();
 		const conflicts =
@@ -218,7 +225,12 @@ export class BrowserOperations {
 			throw new Error("Overlapping browser operations for the same resource");
 		}
 		const cancellation = new AbortController();
-		const operation = new Operation(resource, cancellation.signal, false);
+		const operation = new Operation(
+			resource,
+			cancellation.signal,
+			false,
+			notice,
+		);
 		const cancel = () => {
 			// An abort callback may release input held by this operation.
 			this.current.run({ operation }, () => cancellation.abort(signal?.reason));

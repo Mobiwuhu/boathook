@@ -107,12 +107,12 @@ model {
           解析输入，在提交时把标签名解析为稳定 ID。
         '
         description '
-          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。回执区分发起动作的标签、打开的标签和当前标签。
+          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。回执区分发起动作的标签、打开的标签和当前标签。原生弹窗可交接回复，原动作继续持有执行权直至结算。只在交接后短期保留该动作的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
           sources [
-            'packages/core/src/daemon/commands.ts', 'packages/core/src/commands/catalog.ts', 'packages/plugin-sdk/src/plugin/command.ts'
+            'packages/core/src/daemon/commands.ts', 'packages/core/src/daemon/dialog-replies.ts', 'packages/core/src/daemon/action-result.ts', 'packages/core/src/commands/catalog.ts', 'packages/plugin-sdk/src/plugin/command.ts'
           ]
         }
       }
@@ -181,7 +181,7 @@ model {
         technology 'Patchright Dialog'
         summary '将应答交给持有浏览器等待的页面操作。'
         description '
-          页面将原生弹窗登记为一次性等待。正在使用该 Page 的操作持有等待。应答命中对应的 Page 和等待记录。取消时处理剩余弹窗，等待不能让后续操作提前取得执行权。
+          页面将原生弹窗登记为一次性等待。正在使用该 Page 的操作持有等待。应答命中对应的 Page 和一次性弹窗标识。答复后可取得下一次等待或原动作结果。取消时处理剩余弹窗，等待不能让后续操作提前取得执行权。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/dialogs.ts 'Pending browser input and disposal'
         metadata {

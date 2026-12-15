@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Dialog, Page } from "playwright";
 
 export type DialogAnswer =
@@ -7,12 +8,13 @@ export type DialogAnswer =
 type DialogOwner = { ownDialog: (pending: PendingDialog) => void };
 
 export class PendingDialog {
+	readonly id = `d-${randomUUID()}`;
 	readonly type: string;
 	readonly message: string;
 	readonly settled: Promise<void>;
 	private readonly input = Promise.withResolvers<DialogAnswer | undefined>();
 	private readonly admission = new AbortController();
-	private answered = false;
+	private disposition: "waiting" | "answered" | "closed" = "waiting";
 
 	constructor(dialog: Dialog) {
 		this.type = dialog.type();
@@ -24,7 +26,11 @@ export class PendingDialog {
 	}
 
 	get waiting(): boolean {
-		return !this.answered;
+		return this.disposition === "waiting";
+	}
+
+	get closed(): boolean {
+		return this.disposition === "closed";
 	}
 
 	get owned(): boolean {
@@ -36,14 +42,14 @@ export class PendingDialog {
 	}
 
 	claim(owner: DialogOwner): void {
-		if (this.owned || this.answered) return;
+		if (this.owned || !this.waiting) return;
 		owner.ownDialog(this);
 		this.admission.abort();
 	}
 
 	answer(answer?: DialogAnswer): Promise<void> | undefined {
-		if (this.answered) return;
-		this.answered = true;
+		if (!this.waiting) return;
+		this.disposition = answer ? "answered" : "closed";
 		this.input.resolve(answer);
 		return this.settled;
 	}

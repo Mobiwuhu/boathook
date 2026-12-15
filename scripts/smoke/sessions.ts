@@ -33,6 +33,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { checkDialogs } from "./dialogs.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPluginFrames, checkTargets } from "./targets.ts";
 
@@ -2273,7 +2274,7 @@ async function checkTabExecution() {
 
 		await run(...right, "dialog", "auto-dismiss");
 		const promptFlow = join(scratch, "prompt-flow.json");
-		// Finish the locator click before waiting for the other CLI processes to answer.
+		// The Flow owns the session until its final step, even after returning a prompt.
 		await Bun.write(
 			promptFlow,
 			JSON.stringify({
@@ -2293,25 +2294,25 @@ async function checkTabExecution() {
 				],
 			}),
 		);
-		const prompt = command([
-			"--json",
-			...left,
-			"--timeout",
-			"15000",
-			"flow",
-			"run",
-			promptFlow,
-		]);
-		requests.push(prompt);
-		const dialogDeadline = performance.now() + 5000;
-		while (
-			!(await run(...left, "--timeout", "1500", "dialog", "status")).includes(
-				'Pending prompt dialog: "Tab prompt"',
-			)
-		) {
-			assert(performance.now() < dialogDeadline, "Tab prompt did not appear");
-			await Bun.sleep(25);
-		}
+		const waiting = JSON.parse(
+			await run(
+				"--json",
+				...left,
+				"--timeout",
+				"15000",
+				"flow",
+				"run",
+				promptFlow,
+			),
+		).data;
+		assert.equal(waiting.type, "prompt");
+		assert.equal(waiting.waitingForDialog, true);
+		assert.equal(waiting.message, "Tab prompt");
+		assert.ok(waiting.actionId && waiting.dialogId);
+		assert.match(
+			await run(...left, "dialog", "status"),
+			/Pending prompt dialog: "Tab prompt"/,
+		);
 		assert.equal(
 			await run(...right, "dialog", "status"),
 			"No pending dialog. Auto-mode: dismiss",
@@ -2330,11 +2331,21 @@ async function checkTabExecution() {
 		const otherTab = await command(["--json", ...right, "dialog", "accept"]);
 		assert.notEqual(otherTab.code, 0, otherTab.out);
 		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
-		await run(...left, "dialog", "accept", "From own tab");
-		const promptResult = await prompt;
-		assert.equal(promptResult.code, 0, JSON.stringify(promptResult));
+		const promptResult = JSON.parse(
+			await run(
+				"--json",
+				...left,
+				"dialog",
+				"accept",
+				"From own tab",
+				"--dialog-id",
+				waiting.dialogId,
+			),
+		).data;
+		assert.equal(promptResult.action.id, waiting.actionId);
+		assert.equal(promptResult.action.status, "completed");
 		assert.equal(
-			JSON.parse(promptResult.out).data.steps.at(-1).response.data,
+			promptResult.result.steps.at(-1).response.data,
 			"From own tab",
 		);
 		assert.equal(await run(...left, "title"), "From own tab");
@@ -2367,11 +2378,22 @@ async function checkTabExecution() {
 			"run",
 			timeoutFlow,
 		]);
-		assert.equal(
-			JSON.parse(abandoned.out).error.code,
-			"COMMAND_OUTCOME_UNKNOWN",
-		);
+		const abandonedWait = JSON.parse(abandoned.out).data;
+		assert.equal(abandonedWait.waitingForDialog, true);
+		// This read queues behind the Flow until the timeout dismisses the dialog.
 		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
+		const outcome = JSON.parse(
+			await run(
+				"--json",
+				...left,
+				"dialog",
+				"status",
+				"--action-id",
+				abandonedWait.actionId,
+			),
+		).data;
+		assert.equal(outcome.status, "unknown");
+		assert.equal(outcome.code, "COMMAND_OUTCOME_UNKNOWN");
 
 		const script = join(scratch, "cross-tab-dialog.ts");
 		await Bun.write(
@@ -4355,6 +4377,7 @@ try {
 	await checkTabs();
 	await checkTargets({ run, command, sessions, scratch });
 	await checkOpenings({ run, command, sessions, scratch });
+	await checkDialogs({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();
