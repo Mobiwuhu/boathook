@@ -275,6 +275,12 @@ async function checkOfflineQueries(): Promise<void> {
 		assert.match(await run("completions", shell), /boathook/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
 		assert.match(await complete(shell, "--obs"), /--observe/);
+		const roots = await complete(shell, "");
+		assert.doesNotMatch(roots, /(?:^|[\t\v])(errors|tap)(?:[:\t\v]|$)/m);
+		assert.match(await complete(shell, "gesture", "ta"), /^tap(?:[:\t\v]|$)/m);
+		const consoleFlags = await complete(shell, "console", "--");
+		for (const flag of ["--level", "--exceptions", "--clear"])
+			assert.ok(consoleFlags.includes(flag));
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,

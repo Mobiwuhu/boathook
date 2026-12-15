@@ -255,7 +255,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		await find("nth", "-1", ".repeated");
 		assert.equal(await hit(), "repeated-first");
 		console.log(
-			"PASS 043/044: zero-based and negative positions, final matches after reordering, CSS errors and reference identity",
+			"PASS 043: find nth uses zero-based and negative positions after reordering, validates CSS and preserves reference identity",
 		);
 
 		const flow = join(scratch, "find.json");

@@ -199,7 +199,7 @@ export async function checkImages({
 		);
 		assert.equal((await capture("native")).path, path("native.png"));
 		console.log(
-			"PASS 131: PNG by default and annotated JPEG by output extension",
+			"PASS: existing PNG default and annotated JPEG by output extension",
 		);
 
 		await capture("diff-base.png", "--selector", "#diff-region");
