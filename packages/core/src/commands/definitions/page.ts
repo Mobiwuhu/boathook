@@ -6,11 +6,12 @@ import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
 import { handleExtract } from "../extract.ts";
 import { handleGoto } from "../goto.ts";
-import { navigateHistory } from "../history.ts";
+import { navigateHistory, pushHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleRead } from "../read.ts";
+import { httpReadOptions } from "../read-http.ts";
 import { handleReload } from "../reload.ts";
 import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
 import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
@@ -87,9 +88,14 @@ export const pageCommands = {
 	}),
 	read: parsedPageCommand({
 		content: { source: "document", mediaType: "text/plain" },
-		description: "Read the rendered document’s main content or headings",
-		usage: "boathook --session NAME read [--outline] [--filter <text>]",
-		options: z.object({
+		description:
+			"Read the selected rendered document or fetch an HTTP document independently",
+		usage:
+			"boathook --session NAME read [--outline] [--filter <text>]\nboathook read URL [--raw] [--require-md]\nboathook read URL --llms index|full",
+		details:
+			"URL mode makes a direct credential-free HTTP GET outside Chrome. URL mode is available in the CLI. Flows read the selected rendered document.",
+		args: z.object({ url: z.string().min(1).optional() }),
+		options: httpReadOptions.extend({
 			outline: z
 				.boolean()
 				.optional()
@@ -102,6 +108,15 @@ export const pageCommands = {
 				.describe("Keep passages with this literal text and their headings"),
 		}),
 		keepsSnapshot: true,
+		plan: ({ args, options }) => {
+			if (args.url !== undefined)
+				throw new Error(
+					"Use the CLI for read URL. Browser commands and Flows read the selected rendered document.",
+				);
+			if (options.raw || options.requireMd || options.llms)
+				throw new Error("--raw, --require-md and --llms require a URL.");
+			return {};
+		},
 		run: ({ target, input, request }) =>
 			handleRead(target(), input.options, request.json),
 	}),
@@ -428,6 +443,19 @@ Set global --timeout before wait to change the execution budget.`,
 		description: "Print the current page URL",
 		keepsSnapshot: true,
 		run: ({ page }) => handleUrl(page),
+	}),
+	pushstate: parsedPageCommand({
+		content: { source: "destination" },
+		effect: "change",
+		description:
+			"Push a same-origin history entry and dispatch popstate in the main document",
+		args: z.object({
+			url: z
+				.string()
+				.min(1)
+				.describe("Absolute URL or relative path on the current origin"),
+		}),
+		run: ({ page, input }) => pushHistory(page, input.args.url),
 	}),
 	back: parsedPageCommand({
 		effect: "change",

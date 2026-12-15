@@ -134,6 +134,21 @@ JS
 boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
 ```
 
+### 读取 HTTP 文档和跳转站内路由
+
+`read URL` 直接发出 HTTP(S) GET。请求独立于浏览器会话，也不使用 Cookie、认证头或环境代理。响应需为 UTF-8 文本且不超过 1 MiB。默认超时为 10 秒，使用 `--timeout` 最多可设为 60 秒。`--raw` 在普通标准输出中逐字节保留正文。`--require-md` 要求响应类型为 `text/markdown`，并可尝试一次 `.md` 地址。`--llms index` 和 `--llms full` 分别沿路径向上查找 `llms.txt` 和 `llms-full.txt`，最多到原始域的根目录，返回文件正文。
+
+`pushstate` 在标签页主文档中添加同源历史条目并派发 `popstate`。监听该事件的应用可在不刷新页面的情况下渲染目标内容。异步渲染时用 `wait` 确认内容出现。可通过 `back` 和 `forward` 遍历历史条目。
+
+```bash
+boathook read https://example.com/guide --raw
+boathook read https://example.com/guide --require-md
+boathook read https://example.com/guide --llms index
+boathook --json --content-boundaries read https://example.com/guide --raw
+boathook read https://example.com/guide --llms full
+boathook --json --session qa pushstate /guide/install
+```
+
 ### 查看请求和页面异常
 
 `network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。`errors` 可重复查看未捕获的页面异常，`errors --clear` 返回并清空异常历史。动作观察窗口独立记录。

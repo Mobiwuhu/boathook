@@ -9,6 +9,7 @@
 	"dependencies": {
 		"@axe-core/playwright": "catalog:",
 		"@boathook/plugin-sdk": "workspace:*",
+		"entities": "catalog:",
 		"incur": "catalog:",
 		"ms": "catalog:",
 		"npm-package-arg": "catalog:",

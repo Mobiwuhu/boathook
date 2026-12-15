@@ -17,6 +17,7 @@ import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { createProgram } from "./cli/program.ts";
+import { runHttpRead } from "./cli/read.ts";
 import { formatVersion } from "./cli/version.ts";
 
 async function evalStdin(): Promise<string> {
@@ -136,6 +137,14 @@ async function run(argv: string[]): Promise<void> {
 			);
 		if ((cmd === "version" || cmd === "--version") && !help && args.length)
 			throw new CommandError("INVALID_ARGUMENTS", "Usage: boathook version", 2);
+		const commandWords = [
+			cmd,
+			...args,
+			...(separator === -1 ? [] : ["--", ...rawArgs]),
+		];
+		const readCall =
+			!help && cmd === "read" ? commandCall(commandWords) : undefined;
+		if (readCall && (await runHttpRead(readCall.input ?? {}, parsed))) return;
 		const pluginHelp = help && (cmd === "help" ? args[0] : cmd) === "plugin";
 		if (parsed.draft && (!help || pluginHelp)) {
 			if (
@@ -227,11 +236,7 @@ async function run(argv: string[]): Promise<void> {
 		}
 		session = selectSession(session);
 		const cwd = process.cwd();
-		const call = commandCall([
-			cmd,
-			...args,
-			...(separator === -1 ? [] : ["--", ...rawArgs]),
-		]);
+		const call = readCall ?? commandCall(commandWords);
 		if (cmd === "run" && call.input?.input === "-") {
 			if (call.input.inputJson !== undefined)
 				throw new CommandError(

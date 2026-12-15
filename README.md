@@ -134,6 +134,21 @@ JS
 boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
 ```
 
+### Read an HTTP document or change a client-side route
+
+`read URL` sends a direct HTTP(S) GET with no browser session, cookies, authorization headers, or environment proxy. It accepts UTF-8 text up to 1 MiB. The default timeout is 10 seconds, configurable with `--timeout` up to 60 seconds. `--raw` preserves the response text byte for byte on plain stdout. `--require-md` requires `text/markdown` and can try one `.md` URL. `--llms index` and `--llms full` look for `llms.txt` and `llms-full.txt` on ancestor paths up to the original origin's root. Each returns the file's contents.
+
+`pushstate` adds a same-origin history entry in the tab's main document and dispatches `popstate`. Applications that respond to `popstate` can render the destination without a reload. Use `wait` to confirm asynchronously rendered content. `back` and `forward` traverse the entry.
+
+```bash
+boathook read https://example.com/guide --raw
+boathook read https://example.com/guide --require-md
+boathook read https://example.com/guide --llms index
+boathook --json --content-boundaries read https://example.com/guide --raw
+boathook read https://example.com/guide --llms full
+boathook --json --session qa pushstate /guide/install
+```
+
 ### Inspect requests and page errors
 
 `network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. Filters combine, and the status filter accepts an exact code, class or range. Use the returned ID with `network request` to inspect metadata. Query values and sensitive headers are redacted. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history. `errors` lists uncaught page exceptions without draining history. `errors --clear` returns and clears those exceptions. The action observation window stays independent.

@@ -43,6 +43,7 @@ import { checkClipboard } from "./clipboard.ts";
 import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
+import { checkDocsRead } from "./docs-read.ts";
 import { checkDom } from "./dom.ts";
 import { checkDownload } from "./download.ts";
 import { checkEnvironment } from "./environment.ts";
@@ -167,7 +168,7 @@ const fixture = Bun.serve({
 	},
 });
 
-async function command(
+async function rawCommand(
 	args: string[],
 	stdin?: string | Uint8Array,
 	cwd = scratch,
@@ -185,9 +186,18 @@ async function command(
 	});
 	const [code, out, err] = await Promise.all([
 		proc.exited,
-		new Response(proc.stdout).text(),
+		new Response(proc.stdout).arrayBuffer(),
 		new Response(proc.stderr).text(),
 	]);
+	return {
+		code,
+		out: new TextDecoder("utf-8", { ignoreBOM: true }).decode(out),
+		err,
+	};
+}
+
+async function command(...args: Parameters<typeof rawCommand>) {
+	const { code, out, err } = await rawCommand(...args);
 	return { code, out: out.trim(), err: err.trim() };
 }
 
@@ -4480,6 +4490,7 @@ try {
 	await checkClipboard({ run, command, sessions, scratch });
 	await checkHolds({ run, command, sessions, scratch });
 	await checkNavigation({ run, command, sessions, scratch });
+	await checkDocsRead({ run, command: rawCommand, sessions, scratch });
 	await checkPinAndDialogs({ command, scratch });
 	await checkOutput({ command, scratch });
 	await checkBatch({ command, scratch });

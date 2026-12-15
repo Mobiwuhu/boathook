@@ -1,4 +1,12 @@
 views {
+  view documentReads of boathook {
+    title 'boathook · 文档读取'
+    description '显式 URL 由 CLI 用独立 HTTP 请求读取。省略 URL 时由会话读取选中的已渲染文档。'
+    include boathook.cli, boathook.daemon, documentation
+    include boathook.cli -> boathook.daemon with { title '读取选中 Frame 的正文' }
+    autoLayout TopBottom 44 44
+  }
+
   view processes of boathook {
     title 'boathook · 进程与持久化'
     description 'CLI 发出请求。每个 Session 由 daemon 管理自己的 Chrome 和 profile。'
