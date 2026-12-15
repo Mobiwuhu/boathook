@@ -4521,18 +4521,31 @@ try {
 	}
 	throw error;
 } finally {
-	const stopped = await Promise.all(
-		[...sessions].map((name) => command(["--json", "session", "stop", name])),
-	);
+	// The suite tracks dozens of sessions, including ones already removed.
+	// Avoid launching a CLI per session simultaneously on small runners.
+	let clean = true;
+	for (const name of sessions) {
+		try {
+			const { code, out, err } = await command([
+				"--json",
+				"session",
+				"stop",
+				name,
+			]);
+			if (code === 0) continue;
+			const failure = out && JSON.parse(out).error;
+			if (failure?.code === "SESSION_NOT_FOUND") continue;
+			console.error("session stop", name, code, failure?.code ?? err);
+		} catch (error) {
+			console.error("session stop", name, error);
+		}
+		clean = false;
+	}
 	fixture.stop(true);
-	if (
-		stopped.every(
-			({ code, out }) => code === 0 || out.includes('"SESSION_NOT_FOUND"'),
-		)
-	) {
+	if (clean) {
 		await rm(scratch, { recursive: true, force: true });
 	} else {
-		console.error(`测试会话仍在关闭，保留诊断目录 ${scratch}`);
+		console.error(`测试会话清理失败，保留诊断目录 ${scratch}`);
 		process.exitCode = 1;
 	}
 }
