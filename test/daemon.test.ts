@@ -1105,9 +1105,9 @@ describe("daemon server", () => {
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
 				"take",
-				"--viewport",
+				"--full",
 				"--out",
-				join(config.dir, "viewport.png"),
+				join(config.dir, "full.png"),
 			]);
 			expect(response.ok).toBe(true);
 		} finally {

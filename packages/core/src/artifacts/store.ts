@@ -1,5 +1,12 @@
-import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { extname, join } from "node:path";
+import {
+	existsSync,
+	readdirSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+} from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { durationMs } from "../runtime/duration.ts";
@@ -22,6 +29,27 @@ export function defaultArtifactPath(
 		directory,
 		`${prefix}-${timestamp}-${crypto.randomUUID()}.${extension}`,
 	);
+}
+
+export async function writeArtifact(
+	path: string,
+	bytes: Uint8Array,
+	signal?: AbortSignal,
+	beforeCommit?: () => Promise<void>,
+) {
+	const directory = dirname(path);
+	const pending = join(directory, `.${basename(path)}.${crypto.randomUUID()}`);
+	await mkdir(directory, { recursive: true });
+	try {
+		signal?.throwIfAborted();
+		await Bun.write(pending, bytes);
+		await beforeCommit?.();
+		signal?.throwIfAborted();
+		renameSync(pending, path);
+	} catch (error) {
+		await rm(pending, { force: true }).catch(() => {});
+		throw error;
+	}
 }
 
 type ArtifactKind = {

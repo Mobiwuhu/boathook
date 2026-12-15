@@ -263,7 +263,7 @@ export async function checkTargets({
 		);
 		assert.match(await fail("wait", ".act", "--state", "hidden"), /detached/i);
 		assert.match(await fail(...crop("--selector", ".act")), /detached/i);
-		assert.equal((await data(...crop("--viewport"))).kind, "viewport");
+		assert.equal((await data(...crop())).kind, "viewport");
 		assert.equal(
 			(await data("frame", "list")).some(
 				(f: { selected: boolean }) => f.selected,

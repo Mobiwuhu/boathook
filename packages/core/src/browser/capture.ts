@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
+import { type Annotation, annotateImage } from "../artifacts/annotation.ts";
+import { writeArtifact } from "../artifacts/store.ts";
+import { comparePixels, decodePng } from "../artifacts/visual-diff.ts";
 import {
 	type Measurement,
 	measure,
@@ -11,15 +14,25 @@ import { type DocumentHandle, sameDocument } from "./snapshot-history.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;
-export type CaptureOptions = {
+type ImageFormat = "png" | "jpeg";
+type CaptureScope = { viewport: boolean; locator?: Locator };
+export type CaptureOptions = CaptureScope & {
 	path: string;
-	viewport: boolean;
-	locator?: Locator;
+	format?: ImageFormat;
+	quality?: number;
+	changeThreshold?: number;
+	annotations?: Annotation[];
+	verify?: () => Promise<void>;
 };
 const maxHeight = 16_384;
 // The pinned Bun runtime has Image.metadata, ahead of the workspace typings.
 const { Image } = Bun as typeof Bun & {
-	Image: new (bytes: Uint8Array) => { metadata(): Promise<Size> };
+	Image: new (
+		bytes: Uint8Array,
+	) => {
+		metadata(): Promise<Size>;
+		jpeg(options?: { quality?: number }): { bytes(): Promise<Uint8Array> };
+	};
 };
 
 function bounds(m: Measurement, viewport: boolean, element?: Bounds | null) {
@@ -33,7 +46,10 @@ function bounds(m: Measurement, viewport: boolean, element?: Bounds | null) {
 		return { kind: "element", css: { x, y, width, height } };
 	}
 	if (viewport || m.content.height > maxHeight) {
-		const { width, height, x, y } = m.visual;
+		// Unclipped PNGs include classic scrollbar gutters. Hit testing still
+		// rejects those pixels against the smaller, visible content rectangle.
+		const { x, y } = m.visual;
+		const { width, height } = m.visual.scale === 1 ? m : m.visual;
 		return {
 			kind: "viewport",
 			css: { x: m.scroll.x + x, y: m.scroll.y + y, width, height },
@@ -43,11 +59,24 @@ function bounds(m: Measurement, viewport: boolean, element?: Bounds | null) {
 	return { kind: "full", css: { x: 0, y: 0, ...m.content } };
 }
 
+type Capture = ReturnType<typeof bounds>;
+
 type Source = {
 	handle: DocumentHandle | ElementHandle<HTMLElement | SVGElement>;
 	before: Measurement;
 	element?: Bounds | null;
 };
+
+async function sameSource(current: Source, saved: Source) {
+	if ("boundingBox" in saved.handle) {
+		if (!("boundingBox" in current.handle)) return false;
+		return saved.handle
+			.evaluate((el, other) => el === other, current.handle)
+			.catch(() => false);
+	}
+	return !("boundingBox" in current.handle) && sameDocument(saved.handle);
+}
+
 async function unchanged(page: Page, { before, handle, element }: Source) {
 	if (!isDeepStrictEqual(before, await measure(page).catch(() => null)))
 		return false;
@@ -67,13 +96,16 @@ export class PageImages {
 		id: string;
 		css: Bounds;
 		pixels: Size;
+		scope: string;
+		url: string;
+		baseline?: Uint8Array;
 	};
 
 	private async read(
-		path: string,
+		format: ImageFormat,
 		before: Measurement,
-		kind: string,
-		css: Bounds,
+		{ kind, css }: Capture,
+		quality?: number,
 		signal?: AbortSignal,
 	) {
 		signal?.throwIfAborted();
@@ -84,17 +116,15 @@ export class PageImages {
 			const { data } = await this.display.client.send(
 				"Page.captureScreenshot",
 				{
-					format: /\.jpe?g$/i.test(path) ? "jpeg" : "png",
+					format,
+					...(quality !== undefined && { quality }),
 					captureBeyondViewport: clipped,
 					clip: clipped ? { ...css, scale: 1 } : undefined,
 				},
 			);
 			return Buffer.from(data, "base64");
 		} finally {
-			// Chromium 153 clears touch emulation when unwinding a clipped
-			// capture. Restore the measured count even if the caller cancelled.
-			if (clipped && before.touchPoints)
-				await this.display.touch(before.touchPoints);
+			if (clipped) await this.display.restoreAfterClip(before);
 		}
 	}
 	// Diagnostic images must not invalidate a user's last coordinate source.
@@ -104,14 +134,23 @@ export class PageImages {
 		signal?: AbortSignal,
 	) {
 		const before = await measure(page);
-		const { kind, css } = bounds(before, viewport);
-		const bytes = await this.read(path, before, kind, css, signal);
+		const geometry = bounds(before, viewport);
+		const bytes = await this.read(
+			/\.jpe?g$/i.test(path) ? "jpeg" : "png",
+			before,
+			geometry,
+			undefined,
+			signal,
+		);
 		signal?.throwIfAborted();
 		await Bun.write(path, bytes);
 		return bytes;
 	}
-	async take(page: Page, options: CaptureOptions, signal?: AbortSignal) {
-		const { path, viewport, locator } = options;
+	private async source<T>(
+		page: Page,
+		{ viewport, locator }: CaptureScope,
+		run: (source: Source, capture: Capture) => Promise<T>,
+	) {
 		const handle = locator
 			? await locator.elementHandle({ timeout: 1500 })
 			: await page.evaluateHandle(() => ({ doc: document }));
@@ -122,36 +161,148 @@ export class PageImages {
 				"boundingBox" in handle ? await handle.boundingBox() : undefined;
 			if (locator && !element)
 				throw new Error("Screenshot target has no visible box.");
-			const { kind, css, truncated } = bounds(before, viewport, element);
-			const bytes = await this.read(path, before, kind, css, signal);
-			const { width, height } = await new Image(bytes).metadata();
-			const pixels = { width, height };
-			const source = { before, handle, element };
-			const stable = await unchanged(page, source);
-			signal?.throwIfAborted();
-			await Bun.write(path, bytes);
-			signal?.throwIfAborted();
-			const screenshotId = crypto.randomUUID();
-			const old = this.latest;
-			this.latest = stable
-				? { id: screenshotId, ...source, css, pixels }
-				: undefined;
-			await old?.handle.dispose().catch(() => {});
-			return {
-				screenshotId,
-				usable: stable,
-				kind,
-				css,
-				pixels,
-				truncated,
-				scroll: before.scroll,
-				visual: before.visual,
-				dpr: before.dpr,
-			};
+			return await run(
+				{ before, handle, element },
+				bounds(before, viewport, element),
+			);
 		} finally {
 			if (this.latest?.handle !== handle)
 				await handle.dispose().catch(() => {});
 		}
+	}
+
+	async sample(page: Page, options: CaptureScope, signal?: AbortSignal) {
+		return this.source(page, options, async (source, geometry) => {
+			const bytes = await this.read(
+				"png",
+				source.before,
+				geometry,
+				undefined,
+				signal,
+			);
+			signal?.throwIfAborted();
+			if (!(await unchanged(page, source)))
+				throw new Error("Screenshot target changed during capture.");
+			return { bytes, ...geometry };
+		});
+	}
+
+	async take(page: Page, options: CaptureOptions, signal?: AbortSignal) {
+		const {
+			path,
+			changeThreshold,
+			quality,
+			annotations,
+			format = /\.jpe?g$/i.test(path) ? "jpeg" : "png",
+		} = options;
+		return this.source(page, options, async (source, geometry) => {
+			const { before } = source;
+			const { css } = geometry;
+			const url = page.url();
+			const scope = JSON.stringify([
+				geometry,
+				before.dpr,
+				format,
+				quality,
+				!!annotations,
+			]);
+			const lossless =
+				changeThreshold !== undefined || annotations !== undefined;
+			const bytes = await this.read(
+				lossless ? "png" : format,
+				before,
+				geometry,
+				lossless ? undefined : quality,
+				signal,
+			);
+			const { width, height } = await new Image(bytes).metadata();
+			const pixels = { width, height };
+			const stable = page.url() === url && (await unchanged(page, source));
+			if (annotations && !stable)
+				throw new Error("Screenshot target changed while annotating.");
+			const receipt = {
+				...geometry,
+				pixels,
+				scroll: before.scroll,
+				visual: before.visual,
+				dpr: before.dpr,
+				format,
+			};
+			let pixelChangeRatio = 1;
+			const old = this.latest;
+			if (
+				changeThreshold !== undefined &&
+				stable &&
+				old?.baseline &&
+				old.scope === scope &&
+				old.url === url &&
+				(await sameSource(source, old))
+			) {
+				const diff = comparePixels(decodePng(bytes), decodePng(old.baseline), {
+					colorTolerance: 0,
+					requireSameSize: true,
+				});
+				pixelChangeRatio = diff.diffPixels / diff.totalPixels;
+				if (pixelChangeRatio <= changeThreshold) {
+					signal?.throwIfAborted();
+					return {
+						...receipt,
+						changed: false as const,
+						pixelChangeRatio,
+						threshold: changeThreshold,
+						usable: false,
+					};
+				}
+			}
+			const marked =
+				annotations &&
+				annotateImage(
+					bytes,
+					css,
+					annotations.map((entry) => ({
+						...entry,
+						box: {
+							...entry.box,
+							x: entry.box.x + before.scroll.x,
+							y: entry.box.y + before.scroll.y,
+						},
+					})),
+				);
+			const png = marked?.bytes ?? bytes;
+			const output =
+				lossless && format === "jpeg"
+					? await new Image(png).jpeg({ quality }).bytes()
+					: png;
+			signal?.throwIfAborted();
+			await writeArtifact(path, output, signal, options.verify);
+			signal?.throwIfAborted();
+			const screenshotId = crypto.randomUUID();
+			this.latest = stable
+				? {
+						id: screenshotId,
+						...source,
+						css,
+						pixels,
+						scope,
+						url,
+						baseline: changeThreshold === undefined ? undefined : bytes,
+					}
+				: undefined;
+			await old?.handle.dispose().catch(() => {});
+			return {
+				...receipt,
+				screenshotId,
+				usable: stable,
+				annotations: marked?.annotations,
+				...(changeThreshold === undefined
+					? {}
+					: {
+							changed: true as const,
+							pixelChangeRatio,
+							threshold: changeThreshold,
+						}),
+			};
+		});
 	}
 
 	async point(page: Page, id: string, point: Point): Promise<Point> {

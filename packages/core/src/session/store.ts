@@ -12,6 +12,7 @@ export const sessionSchema = z.object({
 	name: profileNameSchema,
 	url: z.string().optional(),
 	headed: z.boolean(),
+	hideScrollbars: z.boolean().optional(),
 	idleTimeout: z.number().int().nonnegative(),
 	template: profileNameSchema.optional(),
 	templateVersion: z.uuid().optional(),

@@ -1,201 +1,183 @@
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { extname, resolve } from "node:path";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
+import type { Annotation } from "../artifacts/annotation.ts";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
 	defaultArtifactPath,
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
-import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
 import { resolveLocator } from "../browser/refs.ts";
-import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import type { DocumentRoot, TabState } from "../browser/tabs.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { handleSnapshot } from "./snapshot.ts";
 
-function parseArgs(args: string[]): {
-	path?: string;
-	viewport: boolean;
+export type ScreenshotOptions = {
+	out?: string;
+	full?: boolean;
 	selector?: string;
-	diff?: string;
+	annotate?: boolean;
+	ifChanged?: boolean;
 	threshold?: number;
-	error?: string;
-} {
-	let path: string | undefined;
-	let viewport = false;
-	let selector: string | undefined;
-	let diff: string | undefined;
-	let threshold: number | undefined;
+	screenshotFormat?: "png" | "jpeg";
+	screenshotQuality?: number;
+};
 
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--viewport") {
-			viewport = true;
-		} else if (arg === "--selector") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { viewport, error: "Missing value for --selector." };
-			}
-			selector = next;
-			i++;
-		} else if (arg === "--diff") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { viewport, error: "Missing value for --diff." };
-			}
-			diff = next;
-			i++;
-		} else if (arg === "--threshold") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { viewport, error: "Missing value for --threshold." };
-			}
-			if (!/^\d+$/.test(next)) {
-				return {
-					viewport,
-					error: "--threshold must be an integer between 0 and 255.",
-				};
-			}
-			const val = Number(next);
-			if (val > 255) {
-				return {
-					viewport,
-					error: "--threshold must be an integer between 0 and 255.",
-				};
-			}
-			threshold = val;
-			i++;
-		} else if (
-			arg === "--out" &&
-			args[i + 1] &&
-			!args[i + 1]?.startsWith("--")
-		) {
-			path = args[++i];
-		} else
-			return { viewport, error: "Expected --out PATH or a screenshot option." };
-	}
-	if (viewport && selector) {
-		return {
-			viewport,
-			error: "--viewport and --selector are mutually exclusive.",
-		};
-	}
+export async function screenshotLocator(
+	target: () => DocumentRoot,
+	selector?: string,
+): Promise<Locator | undefined> {
+	if (!selector) return;
+	const match = resolveLocator(target(), selector);
+	if ("error" in match) throw new Error(match.error);
+	const count = await match.locator.count();
+	if (count === 0)
+		throw new Error(`No element matching screenshot selector: ${selector}`);
+	if (count > 1)
+		throw new Error(
+			"Screenshot selector matched " +
+				count +
+				" elements. Use a unique selector or snapshot ref.",
+		);
+	return match.locator;
+}
 
-	return { path, viewport, selector, diff, threshold };
+function outputFor(input: ScreenshotOptions, directory: string) {
+	const extension = input.out && extname(input.out).toLowerCase();
+	if (extension && ![".png", ".jpg", ".jpeg"].includes(extension))
+		throw new Error("Screenshot paths must end in .png, .jpg or .jpeg.");
+	const pathFormat = extension
+		? extension === ".png"
+			? "png"
+			: "jpeg"
+		: undefined;
+	const format = pathFormat ?? input.screenshotFormat ?? "png";
+	const suffix = format === "jpeg" ? "jpg" : "png";
+	const path = input.out
+		? extension
+			? input.out
+			: `${input.out}.${suffix}`
+		: defaultArtifactPath(directory, "screenshot", suffix);
+	const warnings = [];
+	if (input.screenshotFormat && format !== input.screenshotFormat)
+		warnings.push(
+			"Screenshot format conflicts with the path extension. Wrote " +
+				format +
+				" to match the file name.",
+		);
+	if (format === "png" && input.screenshotQuality !== undefined)
+		warnings.push("Screenshot quality applies to JPEG. PNG is lossless.");
+	return { path, format, warnings };
 }
 
 export async function handleScreenshot(
 	{
-		capture: take,
+		capture,
 		target,
 	}: Pick<PageEnvironment, "capture"> & { target: () => DocumentRoot },
-	args: string[],
-	options?: {
+	input: ScreenshotOptions,
+	options: {
 		defaultDir?: string;
-		tabId?: string;
+		identity: TabState["identity"];
 		json?: boolean;
 		retention?: string;
+		signal?: AbortSignal;
+		deadline?: number;
 	},
 ): Promise<Response> {
-	const parsed = parseArgs(args);
-
-	if (parsed.error) {
-		return { ok: false, error: parsed.error };
-	}
-
-	const directory = options?.defaultDir ?? artifactDirectory("screenshots");
-	const outPath =
-		parsed.path ?? defaultArtifactPath(directory, "screenshot", "png");
-	const attachments: CommandAttachment[] = [];
-
+	const directory = options.defaultDir ?? artifactDirectory("screenshots");
 	try {
-		let locator: Locator | undefined;
-		if (parsed.selector) {
-			const match = resolveLocator(target(), parsed.selector);
-			if ("error" in match) return { ok: false, error: match.error };
-			locator = match.locator;
-			const count = await locator.count();
-			if (count === 0)
-				throw new Error(`No element matching selector: ${parsed.selector}`);
-			if (count > 1)
-				throw new Error(
-					`Screenshot selector matched ${count} elements. Use a unique selector or snapshot ref.`,
-				);
-		}
-		// Ensure parent directory exists
-		mkdirSync(dirname(outPath), { recursive: true });
-
-		const capture = await take({
-			path: outPath,
-			viewport: parsed.viewport,
-			locator,
-		});
-		const screenshotData = capture.truncated
-			? `Page too tall for full-page screenshot. Captured viewport only.\n${outPath}`
-			: outPath;
-		function success(text: string): Response {
-			const result = options?.json
-				? jsonResponse({ text, tabId: options.tabId, ...capture })
-				: { ok: true as const, data: text };
-			return { ...result, attachments };
-		}
-		attachments.push({
-			name: "Screenshot",
-			path: resolve(outPath),
-			contentType: Bun.file(outPath).type,
-		});
-		applyArtifactRetention(
-			directory,
-			SCREENSHOT_ARTIFACT_KIND,
-			options?.retention,
-		);
-
-		// Visual diff comparison
-		if (parsed.diff) {
-			try {
-				const result = compareScreenshots(
-					outPath,
-					parsed.diff,
-					parsed.threshold ?? 10,
-				);
-				const lines = [
-					outPath,
-					"",
-					`Similarity: ${result.similarity}%`,
-					`Different pixels: ${result.diffPixels}/${result.totalPixels}`,
-				];
-				if (result.dimensionMismatch) {
-					lines.push("Warning: images have different dimensions");
-				}
-				if (result.diffImagePath) {
-					lines.push(`Diff image: ${result.diffImagePath}`);
-					attachments.push({
-						name: "Screenshot diff",
-						path: resolve(result.diffImagePath),
-						contentType: "image/png",
-					});
-				}
-				return success(lines.join("\n"));
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				return {
-					ok: false,
-					error: `Screenshot saved to ${outPath}, but diff failed: ${message}`,
-					attachments,
-				};
+		const { path, format, warnings } = outputFor(input, directory);
+		const locator = await screenshotLocator(target, input.selector);
+		const changeThreshold =
+			input.threshold ?? (input.ifChanged ? 0 : undefined);
+		async function take(
+			annotations?: Annotation[],
+			snapshot?: { snapshotId: string; revision: number },
+			verify?: () => Promise<void>,
+		) {
+			const receipt = await capture({
+				path,
+				viewport: !input.full,
+				locator,
+				format,
+				annotations,
+				changeThreshold,
+				verify,
+				quality: format === "jpeg" ? input.screenshotQuality : undefined,
+			});
+			if (receipt.changed === false) {
+				const text =
+					"Screenshot skipped. Pixels changed by " +
+					(receipt.pixelChangeRatio * 100).toFixed(2) +
+					"%.";
+				const response = options.json
+					? jsonResponse({ text, tabId: options.identity.id, ...receipt })
+					: { ok: true as const, data: text };
+				return { response, publish: false };
 			}
+			const lines = [path];
+			if (receipt.truncated)
+				lines.unshift(
+					"Page too tall for full-page screenshot. Captured viewport only.",
+				);
+			for (const info of receipt.annotations ?? [])
+				lines.push(
+					"[" +
+						info.number +
+						"] " +
+						info.ref +
+						" " +
+						info.role +
+						" " +
+						info.name,
+				);
+			lines.push(...warnings);
+			const text = lines.join("\n");
+			const response = options.json
+				? jsonResponse({
+						text,
+						path,
+						tabId: options.identity.id,
+						...receipt,
+						...snapshot,
+						...(warnings.length && { warnings }),
+					})
+				: { ok: true as const, data: text };
+			const attachment: CommandAttachment = {
+				name: "Screenshot",
+				path: resolve(path),
+				contentType: format === "jpeg" ? "image/jpeg" : "image/png",
+			};
+			applyArtifactRetention(
+				directory,
+				SCREENSHOT_ARTIFACT_KIND,
+				options.retention,
+			);
+			return {
+				response: { ...response, attachments: [attachment] },
+				publish: true,
+			};
 		}
-
-		return success(screenshotData);
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+		return input.annotate
+			? await handleSnapshot(
+					target(),
+					{
+						interactive: true,
+						identity: options.identity,
+						signal: options.signal,
+						deadline: options.deadline,
+						remember: false,
+					},
+					take,
+				)
+			: (await take()).response;
+	} catch (error) {
 		return {
 			ok: false,
-			error: message,
-			...(attachments.length && { attachments }),
+			error: error instanceof Error ? error.message : String(error),
 		};
 	}
 }

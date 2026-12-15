@@ -350,6 +350,7 @@ export async function startSession(
 					? previous.url
 					: (config.url ?? previous?.url)),
 			headed: options.headed ?? previous?.headed ?? false,
+			hideScrollbars: options.hideScrollbars ?? previous?.hideScrollbars,
 			idleTimeout:
 				options.idleTimeout ??
 				previous?.idleTimeout ??
@@ -362,6 +363,7 @@ export async function startSession(
 			if (
 				record.url !== previous.url ||
 				record.headed !== previous.headed ||
+				record.hideScrollbars !== previous.hideScrollbars ||
 				record.idleTimeout !== previous.idleTimeout ||
 				record.config.revision !== previous.config.revision
 			) {

@@ -41,6 +41,7 @@ import { checkDownload } from "./download.ts";
 import { checkEnvironment } from "./environment.ts";
 import { checkFind } from "./find.ts";
 import { checkImagePoints } from "./image-points.ts";
+import { checkImages } from "./images.ts";
 import { checkKeyboard } from "./keyboard.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
@@ -956,32 +957,30 @@ async function checkPaths() {
 	);
 	assert.equal(screenshot.code, 0, screenshot.err);
 	assert.equal(screenshot.out, join(caller, "relative.png"));
-	const diffArgs = [
-		"--selector",
-		"body",
-		"--diff",
-		"relative.png",
-		"--out",
-		"actual.png",
-	];
 	const single = await command(
-		["--json", ...scoped, "screenshot", "take", ...diffArgs],
+		[
+			"--json",
+			...scoped,
+			"diff",
+			"screenshot",
+			"--selector",
+			"body",
+			"--baseline",
+			"relative.png",
+			"--output",
+			"actual.png",
+		],
 		undefined,
 		caller,
 	);
 	assert.equal(single.code, 0, single.out);
 	const receipt = JSON.parse(single.out);
-	assert.equal(receipt.data.text.split("\n")[0], join(caller, "actual.png"));
-	assert.match(receipt.data.text, /Similarity:/);
+	assert.equal(receipt.data.diffPath, join(caller, "actual.png"));
+	assert.equal(receipt.data.kind, "element");
 	assert.deepEqual(receipt.attachments, [
 		{
-			name: "Screenshot",
-			path: join(caller, "actual.png"),
-			contentType: "image/png",
-		},
-		{
 			name: "Screenshot diff",
-			path: join(caller, "actual-diff.png"),
+			path: join(caller, "actual.png"),
 			contentType: "image/png",
 		},
 	]);
@@ -989,20 +988,19 @@ async function checkPaths() {
 		[
 			"--json",
 			...scoped,
+			"diff",
 			"screenshot",
-			"take",
-			"--out",
+			"--output",
 			"no-baseline.png",
-			"--diff",
+			"--baseline",
 			"missing.png",
 		],
 		undefined,
 		caller,
 	);
-	assert.equal(diffFailure.code, 1, diffFailure.out + diffFailure.err);
-	const [failedAttachment] = JSON.parse(diffFailure.out).attachments;
-	assert.equal(failedAttachment.path, join(caller, "no-baseline.png"));
-	assert(await Bun.file(failedAttachment.path).exists());
+	assert.notEqual(diffFailure.code, 0, diffFailure.out + diffFailure.err);
+	assert.equal(JSON.parse(diffFailure.out).error.code, "FILE_NOT_FOUND");
+	assert.equal(await Bun.file(join(caller, "no-baseline.png")).exists(), false);
 	const flowCaller = join(caller, "flow caller");
 	await mkdir(flowCaller);
 	await cp(join(caller, "relative.png"), join(flowCaller, "relative.png"));
@@ -1012,8 +1010,12 @@ async function checkPaths() {
 		JSON.stringify({
 			steps: [
 				{
-					command: "screenshot take",
-					input: { selector: "body", diff: "relative.png", out: "actual.png" },
+					command: "diff screenshot",
+					input: {
+						selector: "body",
+						baseline: "relative.png",
+						output: "actual.png",
+					},
 				},
 			],
 		}),
@@ -1025,17 +1027,11 @@ async function checkPaths() {
 	);
 	assert.equal(flow.code, 0, flow.out);
 	const step = JSON.parse(flow.out).data.steps[0];
-	assert.equal(
-		step.response.data.text.split("\n")[0],
-		join(flowCaller, "actual.png"),
-	);
-	assert.match(step.response.data.text, /Similarity:/);
+	assert.equal(step.response.data.diffPath, join(flowCaller, "actual.png"));
 	assert.equal(step.response.data.kind, "element");
-	assert.ok(step.response.data.screenshotId);
-	assert.equal(step.response.data.usable, true);
 	assert.deepEqual(
 		step.attachments.map(({ path }: { path: string }) => path),
-		[join(flowCaller, "actual.png"), join(flowCaller, "actual-diff.png")],
+		[join(flowCaller, "actual.png")],
 	);
 	for (const cwd of [caller, flowCaller])
 		assert(await Bun.file(join(cwd, "actual.png")).exists());
@@ -1326,7 +1322,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const expired = join(screenshots, "expired.png");
 	await Bun.write(expired, "old artifact");
 	await utimes(expired, new Date(0), new Date(0));
-	await run(...scoped, "screenshot", "take", "--viewport");
+	await run(...scoped, "screenshot", "take");
 	assert.equal(await Bun.file(expired).exists(), false);
 
 	healthcheckPage.name = "Updated smoke page";
@@ -4444,6 +4440,7 @@ try {
 	await checkPointer({ run, command, sessions, scratch });
 	await checkSnapshot({ run, command, sessions, scratch });
 	await checkDelta({ run, command, sessions, scratch });
+	await checkImages({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

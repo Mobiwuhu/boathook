@@ -21,7 +21,10 @@ import {
 } from "../packages/core/src/browser/capture.ts";
 import { desktop, PageDisplay } from "../packages/core/src/browser/display.ts";
 import { handlePdf } from "../packages/core/src/commands/pdf.ts";
-import { handleScreenshot } from "../packages/core/src/commands/screenshot.ts";
+import {
+	handleScreenshot,
+	type ScreenshotOptions,
+} from "../packages/core/src/commands/screenshot.ts";
 import { displayFixture } from "./support/display.ts";
 
 const TEST_DIR = join(import.meta.dir, ".tmp-screenshot");
@@ -32,6 +35,17 @@ function mockPage() {
 		images.take(fixture.page, options),
 	);
 	return { ...fixture, capture, images, target: () => fixture.page };
+}
+
+function takeScreenshot(
+	page: Parameters<typeof handleScreenshot>[0],
+	input: ScreenshotOptions,
+	options: { defaultDir?: string; retention?: string } = {},
+) {
+	return handleScreenshot(page, input, {
+		identity: { id: "fixture-tab" },
+		...options,
+	});
 }
 
 beforeEach(() => {
@@ -46,7 +60,7 @@ describe("screenshot command", () => {
 	test("full-page screenshot with explicit path", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "test.png");
-		const res = await handleScreenshot(page, ["--out", outPath]);
+		const res = await takeScreenshot(page, { out: outPath, full: true });
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
@@ -59,7 +73,11 @@ describe("screenshot command", () => {
 
 	test("full-page screenshot with auto-generated path", async () => {
 		const page = mockPage();
-		const res = await handleScreenshot(page, [], { defaultDir: TEST_DIR });
+		const res = await takeScreenshot(
+			page,
+			{ full: true },
+			{ defaultDir: TEST_DIR },
+		);
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
@@ -73,7 +91,7 @@ describe("screenshot command", () => {
 		try {
 			const results = await Promise.all(
 				["first", "second"].map((capture) =>
-					handleScreenshot(
+					takeScreenshot(
 						{
 							target: () => {
 								throw new Error("Viewport capture must not resolve a frame");
@@ -84,7 +102,7 @@ describe("screenshot command", () => {
 								return receipt;
 							},
 						},
-						["--viewport"],
+						{},
 						{ defaultDir: TEST_DIR },
 					),
 				),
@@ -137,7 +155,7 @@ describe("screenshot command", () => {
 	test("viewport-only screenshot", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "viewport.png");
-		const res = await handleScreenshot(page, ["--out", outPath, "--viewport"]);
+		const res = await takeScreenshot(page, { out: outPath });
 
 		expect(res.ok).toBe(true);
 		expect(page.capture).toHaveBeenCalledWith(
@@ -145,15 +163,32 @@ describe("screenshot command", () => {
 		);
 	});
 
+	test("classic scrollbar pixels do not stretch viewport coordinates or accept clicks", async () => {
+		const { actual, capture, images, page, send } = mockPage();
+		actual.visual.width = actual.width - 15;
+		const shot = await capture({
+			path: join(TEST_DIR, "bars.png"),
+			viewport: true,
+		});
+		expect(shot.css.width).toBe(actual.width);
+		// The mock PNG is a single pixel. Its midpoint maps to half the whole surface.
+		expect(
+			await images.point(page, shot.screenshotId, { x: 0.5, y: 0 }),
+		).toEqual({ x: 720, y: 0 });
+		await expect(
+			images.point(page, shot.screenshotId, { x: 0.999, y: 0 }),
+		).rejects.toMatchObject({ code: "OUTSIDE_VIEWPORT" });
+		expect(send).not.toHaveBeenCalledWith(
+			"Emulation.clearDeviceMetricsOverride",
+		);
+	});
 	test("element screenshot with --selector", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "element.png");
-		const res = await handleScreenshot(page, [
-			"--out",
-			outPath,
-			"--selector",
-			".app-header",
-		]);
+		const res = await takeScreenshot(page, {
+			out: outPath,
+			selector: ".app-header",
+		});
 
 		expect(res.ok).toBe(true);
 		expect(page.methods.locator).toHaveBeenCalledWith(".app-header");
@@ -167,7 +202,7 @@ describe("screenshot command", () => {
 	test("--selector with no matching element returns error", async () => {
 		const page = mockPage();
 		page.count.mockResolvedValue(0);
-		const res = await handleScreenshot(page, ["--selector", ".nonexistent"]);
+		const res = await takeScreenshot(page, { selector: ".nonexistent" });
 
 		expect(res.ok).toBe(false);
 		if (!res.ok) {
@@ -178,42 +213,16 @@ describe("screenshot command", () => {
 	test("ambiguous element screenshots never capture the first match", async () => {
 		const page = mockPage();
 		page.count.mockResolvedValue(2);
-		expect(
-			await handleScreenshot(page, ["--selector", "button"]),
-		).toMatchObject({
+		expect(await takeScreenshot(page, { selector: "button" })).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("2 elements"),
 		});
 		expect(page.capture).not.toHaveBeenCalled();
 	});
-	test("--viewport and --selector together returns error", async () => {
-		const page = mockPage();
-		const res = await handleScreenshot(page, [
-			"--viewport",
-			"--selector",
-			".header",
-		]);
-
-		expect(res.ok).toBe(false);
-		if (!res.ok) {
-			expect(res.error).toContain("mutually exclusive");
-		}
-	});
-
-	test("--selector without value returns error", async () => {
-		const page = mockPage();
-		const res = await handleScreenshot(page, ["--selector"]);
-
-		expect(res.ok).toBe(false);
-		if (!res.ok) {
-			expect(res.error).toContain("--selector");
-		}
-	});
-
 	test("creates parent directories for output path", async () => {
 		const page = mockPage();
 		const deepPath = join(TEST_DIR, "deep", "nested", "dir", "shot.png");
-		const res = await handleScreenshot(page, ["--out", deepPath]);
+		const res = await takeScreenshot(page, { out: deepPath });
 
 		expect(res.ok).toBe(true);
 		// Parent dir should have been created
@@ -224,7 +233,7 @@ describe("screenshot command", () => {
 		const page = mockPage();
 		page.actual.content.height = 20_000;
 		const outPath = join(TEST_DIR, "tall.png");
-		const res = await handleScreenshot(page, ["--out", outPath]);
+		const res = await takeScreenshot(page, { out: outPath, full: true });
 
 		expect(res.ok).toBe(true);
 		if (res.ok) {
@@ -293,10 +302,14 @@ describe("screenshot command", () => {
 		utimesSync(oldPath, oldTime, oldTime);
 
 		const outPath = join(screenshotsDir, "new.png");
-		const res = await handleScreenshot(page, ["--out", outPath], {
-			retention: "1h",
-			defaultDir: screenshotsDir,
-		});
+		const res = await takeScreenshot(
+			page,
+			{ out: outPath },
+			{
+				retention: "1h",
+				defaultDir: screenshotsDir,
+			},
+		);
 
 		expect(res.ok).toBe(true);
 		expect(existsSync(outPath)).toBe(true);

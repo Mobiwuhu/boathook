@@ -71,6 +71,7 @@ export async function runSessionDaemon(): Promise<void> {
 	const browserSettings = {
 		proxy: proxy?.enabled ? proxy : undefined,
 		args: chrome?.args,
+		hideScrollbars: record.hideScrollbars,
 	};
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);

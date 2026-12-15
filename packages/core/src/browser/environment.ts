@@ -163,6 +163,10 @@ export class BrowserEnvironment {
 				connected(target);
 				return target.images.take(page, options, signal);
 			},
+			sampleImage: (options: Pick<CaptureOptions, "viewport" | "locator">) => {
+				connected(target);
+				return target.images.sample(page, options, signal);
+			},
 			saveImage: (options: Pick<CaptureOptions, "path" | "viewport">) => {
 				connected(target);
 				return target.images.save(page, options, signal);

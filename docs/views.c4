@@ -23,6 +23,7 @@ views {
       boathook.daemon.tabs,
       boathook.daemon.operations,
       boathook.daemon.page-input,
+      boathook.daemon.artifacts,
       boathook.daemon.flows
 
     exclude boathook.daemon.operations -> boathook.daemon.tabs,

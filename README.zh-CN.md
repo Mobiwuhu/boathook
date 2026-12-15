@@ -100,7 +100,7 @@ boathook --session qa viewport set 1920x1080
 boathook --session qa tab new https://example.com --name shop
 boathook --session qa goto https://example.com --device 'iPhone 14'
 boathook --json --session qa viewport get
-boathook --json --session qa screenshot take --viewport --out phone.png
+boathook --json --session qa screenshot take --out phone.png
 boathook --session qa viewport set 640 480 2
 ```
 
@@ -108,7 +108,20 @@ boathook --session qa viewport set 640 480 2
 
 `viewport get` 显示实测尺寸、该页设置和新页默认值。JSON 还提供驱动记录 `driver` 和差异 `differences`。脚本、插件或外部 CDP 客户端改动页面后，驱动记录可能过时，请查看 `actual`。这些改动不会传播到新标签页。
 
-`screenshot take` 默认截取整个标签页。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
+`screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
+
+用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。截图范围与标注坐标使用 CSS 像素，图片像素尺寸随设备像素比变化。
+
+```bash
+boathook --json --session qa screenshot take --annotate --out controls.png
+boathook --json --session qa screenshot take --if-changed --threshold 0.01
+boathook --session qa screenshot take --screenshot-format jpeg --screenshot-quality 85
+boathook --json --session qa diff screenshot --baseline controls.png --output diff.png
+```
+
+`screenshot take` 的 `--threshold` 表示允许跳过写入的最大变化像素占比，范围是 0 到 1。基准是同一文档、同一范围上次成功保存的可比截图。`diff screenshot` 的 `--threshold` 表示归一化后的逐通道颜色容差，默认 0.1。回执返回变化像素百分比和尺寸差异。制作基准图时请使用相同的视口或元素范围。
+
+输出路径的 PNG 或 JPEG 后缀决定编码，JPEG 质量接受 0 到 100 的整数。无界面 Chrome 默认隐藏滚动条。在 `session start` 传 `--hide-scrollbars true` 或 `false` 可设置滚动条策略。已有会话通过 `session restart` 传入该参数切换。
 
 ### 读取和高亮元素
 

@@ -1,4 +1,5 @@
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
+import type { Annotation } from "../artifacts/annotation.ts";
 import {
 	type AccessibilityNode,
 	captureSnapshot,
@@ -346,9 +347,39 @@ export async function readSnapshotTree(
 	);
 }
 
+type AnnotationRenderer = (
+	annotations: Annotation[],
+	version: { snapshotId: string; revision: number },
+	verify: () => Promise<void>,
+) => Promise<{ response: Response; publish: boolean }>;
+
+async function annotationsFor(
+	page: DocumentRoot,
+	refs: Map<string, RefEntry>,
+	timeout: () => number,
+): Promise<Annotation[]> {
+	const annotations: Annotation[] = [];
+	const entries = [...refs.values()];
+	for (let start = 0; start < entries.length; start += 32) {
+		const batch = await Promise.all(
+			entries
+				.slice(start, start + 32)
+				.map(async ({ ref, driverRef, role, name }) => {
+					const box = await page
+						.locator(`aria-ref=${driverRef}`)
+						.boundingBox({ timeout: timeout() });
+					return box && { ref, role, name, box, number: Number(ref.slice(2)) };
+				}),
+		);
+		annotations.push(...batch.filter((annotation) => annotation !== null));
+	}
+	return annotations;
+}
+
 export async function handleSnapshot(
 	page: DocumentRoot,
 	options: SnapshotOptions = {},
+	annotate?: AnnotationRenderer,
 ): Promise<Response> {
 	try {
 		const state = options.identity?.refs;
@@ -387,16 +418,36 @@ export async function handleSnapshot(
 			tabId: options.identity.id,
 			snapshotId: `s-${crypto.randomUUID()}`,
 		};
+		let publish = true;
 		const response = await captureSnapshot(
 			page,
 			{
 				...prepared,
+				publish: annotate && (() => publish),
 				expectedNavigation,
 				store:
 					history &&
 					((capture) => history.store({ ...capture, root: page, view })),
 			},
-			(title, nodes, refs, nodeRefs, version): Response => {
+			async (
+				title,
+				nodes,
+				refs,
+				nodeRefs,
+				version,
+				verify,
+			): Promise<Response> => {
+				if (annotate && snapshot) {
+					const result = await annotate(
+						await annotationsFor(page, refs, () =>
+							browserTimeout(options.deadline),
+						),
+						{ snapshotId: snapshot.snapshotId, revision: version.revision },
+						verify,
+					);
+					publish = result.publish;
+					return result.response;
+				}
 				const blocked = prepared.blocked
 					? "[Blocked by modal. Background elements have no refs.]\n"
 					: "";
@@ -451,7 +502,7 @@ export async function handleSnapshot(
 				};
 			},
 		);
-		if (options.identity && response.ok)
+		if (options.identity && response.ok && publish)
 			options.identity.snapshotId = snapshot?.snapshotId;
 		return response;
 	} catch (error) {

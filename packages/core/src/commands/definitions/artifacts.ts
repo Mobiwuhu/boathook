@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handleDocCapture } from "../doc-capture.ts";
 import { handlePdf } from "../pdf.ts";
 import { traceStatus } from "../queries.ts";
@@ -16,51 +17,132 @@ import {
 	callerPath,
 	inspectCommand,
 	parsedContextCommand,
+	parsedPageCommand,
 	parsedQueryCommand,
 	parsedSessionCommand,
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
 
+export const colorThreshold = z
+	.number()
+	.min(0)
+	.max(1)
+	.optional()
+	.describe("Per-channel color tolerance from 0 to 1 (default 0.1)");
+
+export const screenshotDiffCommand = parsedPageCommand({
+	description: "Compare the current screenshot with a baseline image",
+	usage:
+		"boathook --session NAME diff screenshot --baseline FILE [--output PNG] [--threshold 0..1] [--full | --selector CSS_OR_REF]",
+	keepsSnapshot: true,
+	options: z
+		.object({
+			baseline: callerPath(),
+			output: callerPath().optional(),
+			threshold: colorThreshold,
+			full: z.boolean().optional().describe("Compare the whole page"),
+			selector: z
+				.string()
+				.min(1)
+				.optional()
+				.describe("Compare one element in the selected frame"),
+		})
+		.refine(
+			({ full, selector }) => !full || !selector,
+			"Choose --full or --selector.",
+		),
+	run: ({ environment, target, input, request, signal }) =>
+		handleScreenshotDiff(
+			{ sampleImage: environment.sampleImage, target },
+			input.options,
+			{ json: request.json, signal },
+		),
+});
+
 export const artifactsCommands = {
 	screenshot: sessionCommandGroup(
 		{
 			description: "Capture and manage screenshots",
-			usage: `boathook --session NAME screenshot take [--out PATH] [--viewport] [--selector CSS_OR_REF] [--diff PATH] [--threshold N]
+			usage: `boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate] [--if-changed]
 boathook --session NAME screenshot list
 boathook --session NAME screenshot count
 boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 		},
 		{
-			take: argvPageCommand({
+			take: parsedPageCommand({
 				description: "Take a screenshot and report measured pixel bounds",
 				keepsSnapshot: true,
-				usage: `boathook --session NAME screenshot take [--out <path>] [--viewport] [--selector <css-or-ref>] [--diff <baseline>] [--threshold <n>]
-
-Flags:
-  --viewport              Screenshot only the viewport (not full page)
-  --selector <selector>   Capture one CSS match or snapshot ref in the selected frame
-  --diff <baseline.png>   Compare against a baseline image and produce a diff image + similarity score
-  --threshold <n>         Per-channel diff threshold (0-255, default: 10). Pixels with all channel diffs below this are considered identical.
-
-If no path is given, saves to the session artifacts/screenshots directory with a timestamp.
-With --diff, outputs similarity percentage, diff pixel count, and path to the diff image.`,
-
-				options: z.object({
-					"--out": callerPath().optional(),
-					"--viewport": z.boolean().optional(),
-					"--selector": z.string().optional(),
-					"--diff": callerPath().optional(),
-					"--threshold": z.string().optional(),
-				}),
-
-				run: ({ environment, identity, request, config, target }) =>
+				usage:
+					"boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate] [--if-changed] [--threshold 0..1] [--screenshot-format png|jpeg] [--screenshot-quality 0..100]",
+				options: z
+					.object({
+						out: callerPath().optional(),
+						full: z
+							.boolean()
+							.optional()
+							.describe("Capture the whole page (default viewport)"),
+						selector: z
+							.string()
+							.min(1)
+							.optional()
+							.describe("Capture one element in the selected frame"),
+						annotate: z
+							.boolean()
+							.optional()
+							.describe(
+								"Label the visible references from a fresh interactive snapshot",
+							),
+						ifChanged: z
+							.boolean()
+							.optional()
+							.describe(
+								"Skip writing unchanged pixels for the same document and capture bounds",
+							),
+						threshold: z
+							.number()
+							.min(0)
+							.max(1)
+							.optional()
+							.describe(
+								"Largest changed-pixel ratio to skip (implies --if-changed)",
+							),
+						screenshotFormat: z
+							.enum(["png", "jpeg"])
+							.optional()
+							.describe(
+								"Image encoding (default PNG or from the output extension)",
+							),
+						screenshotQuality: z
+							.number()
+							.int()
+							.min(0)
+							.max(100)
+							.optional()
+							.describe("JPEG quality"),
+					})
+					.refine(
+						({ full, selector }) => !full || !selector,
+						"Choose --full or --selector.",
+					),
+				run: ({
+					environment,
+					identity,
+					request,
+					config,
+					target,
+					input,
+					signal,
+					executionDeadline,
+				}) =>
 					handleScreenshot(
 						{ capture: environment.capture, target },
-						request.args,
+						input.options,
 						{
+							identity,
 							json: request.json,
-							tabId: identity.id,
+							signal,
+							deadline: executionDeadline,
 							retention:
 								config?.artifacts?.retention?.screenshots ??
 								config?.artifacts?.retention?.default,

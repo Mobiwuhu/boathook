@@ -59,8 +59,8 @@ export async function checkDisplay({
 		const path = join(scratch, "display.png");
 		let lastId: string | undefined;
 		for (const [kind, args, x, y, w, h] of [
-			["viewport", ["--viewport"], 0, 0, width, height],
-			["full", [], 0, 0, width, 1600],
+			["viewport", [], 0, 0, width, height],
+			["full", ["--full"], 0, 0, width, 1600],
 			["element", ["--selector", "button"], 30, 270, 120, 50],
 		] as const) {
 			const shot = await data(

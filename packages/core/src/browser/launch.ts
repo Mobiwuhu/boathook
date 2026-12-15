@@ -13,6 +13,7 @@ import { applyStealthScripts, buildStealthUA, stealthArgs } from "./stealth.ts";
 export type BrowserSettings = {
 	proxy?: BrowserContextOptions["proxy"];
 	args?: string[];
+	hideScrollbars?: boolean;
 };
 
 type BrowserOptions = BrowserSettings & {
@@ -31,7 +32,14 @@ export async function launchChrome(options: BrowserOptions) {
 		executablePath,
 		proxy,
 		headless,
+		hideScrollbars,
 	} = options;
+	const hideScrollbarArg = "--hide-scrollbars";
+	const args = (options.args ?? []).filter(
+		(arg) =>
+			hideScrollbars === undefined ||
+			(arg !== hideScrollbarArg && !arg.startsWith(`${hideScrollbarArg}=`)),
+	);
 	const profile = await realpath(ensurePrivateDirectory(profilePath));
 	await stageNetworkExtension(extensionDirectory);
 	const stealth = await buildStealthUA(executablePath ?? "chrome");
@@ -46,12 +54,14 @@ export async function launchChrome(options: BrowserOptions) {
 		proxy,
 		viewport: desktopSize,
 		args: [
-			...(options.args ?? []),
+			...args,
+			...(hideScrollbars === true ? [hideScrollbarArg] : []),
 			...stealthArgs(stealth.userAgent),
 			"--enable-unsafe-extension-debugging",
 			...(instanceArgument ? [instanceArgument] : []),
 		],
 		ignoreDefaultArgs: [
+			...(hideScrollbars === undefined ? [] : [hideScrollbarArg]),
 			"--enable-automation",
 			"--disable-extensions",
 			"--disable-popup-blocking",
@@ -62,6 +72,18 @@ export async function launchChrome(options: BrowserOptions) {
 	});
 	try {
 		await applyStealthScripts(context, stealth.chromeFullVersion);
+		// Chrome's headless switch alone does not hide classic scrollbars on all platforms.
+		if (hideScrollbars ?? headless) {
+			function hideDocumentScrollbars() {
+				const rules = new CSSStyleSheet();
+				rules.replaceSync("* { scrollbar-width: none !important; }");
+				document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
+			}
+			await context.addInitScript(hideDocumentScrollbars);
+			await Promise.all(
+				context.pages().map((page) => page.evaluate(hideDocumentScrollbars)),
+			);
+		}
 		const page = context.pages()[0] ?? (await context.newPage());
 		const networkRules = await loadNetworkExtension(
 			context,

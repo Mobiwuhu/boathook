@@ -164,6 +164,20 @@ export class PageDisplay {
 		)
 			await this.write({ width, height, screen, dpr, mobile });
 	}
+	// Clipping in Chromium 153 can leave a classic scrollbar hidden and turn
+	// touch emulation off. Reapplying identical metrics alone has no effect.
+	async restoreAfterClip(before: Measurement) {
+		const { visual, width, height, touchPoints } = before;
+		if (
+			!this.metrics.mobile &&
+			visual.scale === 1 &&
+			(width > visual.width || height > visual.height)
+		) {
+			await this.client.send("Emulation.clearDeviceMetricsOverride");
+			await this.write(this.metrics);
+		}
+		if (touchPoints) await this.touch(touchPoints);
+	}
 	touch(touchPoints: number) {
 		return this.client.send("Emulation.setTouchEmulationEnabled", {
 			enabled: touchPoints > 0,

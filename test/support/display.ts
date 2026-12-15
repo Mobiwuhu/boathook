@@ -27,6 +27,7 @@ export function displayFixture() {
 	}));
 	const methods = {
 		isClosed: () => false,
+		url: () => "http://fixture.test/",
 		evaluate: mock(async () => structuredClone(actual)),
 		evaluateHandle: mock(async () => doc),
 		viewportSize: mock((): typeof size | null => size),

@@ -100,7 +100,7 @@ boathook --session qa viewport set 1920x1080
 boathook --session qa tab new https://example.com --name shop
 boathook --session qa goto https://example.com --device 'iPhone 14'
 boathook --json --session qa viewport get
-boathook --json --session qa screenshot take --viewport --out phone.png
+boathook --json --session qa screenshot take --out phone.png
 boathook --session qa viewport set 640 480 2
 ```
 
@@ -108,7 +108,20 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 
 `viewport get` reports actual geometry, the applied profile and new-tab defaults. JSON also includes `driver` and `differences`. Check `actual` after a script, plugin or external CDP client changes the page. Those changes do not update the defaults. A driver can still report its old size.
 
-`screenshot take` captures the whole tab. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
+`screenshot take` captures the viewport by default. Use `--full` for the whole page. Very tall pages fall back to the viewport and report `truncated: true`. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
+
+Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Capture and marker coordinates use CSS pixels, and the encoded image reflects the device pixel ratio.
+
+```bash
+boathook --json --session qa screenshot take --annotate --out controls.png
+boathook --json --session qa screenshot take --if-changed --threshold 0.01
+boathook --session qa screenshot take --screenshot-format jpeg --screenshot-quality 85
+boathook --json --session qa diff screenshot --baseline controls.png --output diff.png
+```
+
+For `screenshot take`, `--threshold` is the maximum proportion of changed pixels to skip, from 0 to 1. The baseline comes from the last comparable saved capture of that document and range. For `diff screenshot`, `--threshold` is normalized per-channel color tolerance, default 0.1. The diff receipt reports the changed-pixel percentage and any dimension mismatch. Capture a matching viewport or element for the baseline.
+
+Output paths with a PNG or JPEG extension specify the encoding. JPEG quality accepts integers from 0 to 100. Headless Chrome hides scrollbars by default. Set `--hide-scrollbars true` or `false` on `session start` to choose Chrome's scrollbar policy. Use `session restart` with the flag to change it on an existing session.
 
 ### Read and highlight elements
 

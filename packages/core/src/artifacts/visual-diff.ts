@@ -10,7 +10,7 @@ import {
  * Handles uncompressed (after zlib inflate) interlaced=0 PNGs with
  * color type 6 (RGBA) or color type 2 (RGB, treated as RGBA with alpha=255).
  */
-function decodePng(buffer: Uint8Array): {
+export function decodePng(buffer: Uint8Array): {
 	width: number;
 	height: number;
 	data: Uint8Array;
@@ -204,7 +204,7 @@ function decodePng(buffer: Uint8Array): {
 /**
  * Encode raw RGBA pixel data as an uncompressed (deflate store) PNG.
  */
-function encodePng(
+export function encodePng(
 	width: number,
 	height: number,
 	data: Uint8Array,
@@ -292,6 +292,95 @@ function encodePng(
 	return result;
 }
 
+const outsideColor = new Uint8Array([0, 0, 255, 255]);
+const changedColor = new Uint8Array([255, 0, 0, 255]);
+
+type DecodedImage = ReturnType<typeof decodePng>;
+
+export function comparePixels(
+	current: DecodedImage,
+	baseline: DecodedImage,
+	options: {
+		colorTolerance: number;
+		render?: boolean;
+		requireSameSize?: boolean;
+	},
+) {
+	const currentPixels = new DataView(current.data.buffer);
+	const baselinePixels = new DataView(baseline.data.buffer);
+
+	// Handle dimension mismatch: compare the overlapping region
+	const width = Math.max(current.width, baseline.width);
+	const height = Math.max(current.height, baseline.height);
+	const totalPixels = width * height;
+	const dimensionMismatch =
+		current.width !== baseline.width || current.height !== baseline.height;
+
+	// Build diff image
+	const diffData = options.render
+		? new Uint8Array(width * height * 4)
+		: undefined;
+	let diffPixels = 0;
+
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const diffIdx = (y * width + x) * 4;
+
+			// Check if pixel is in both images
+			const inCurrent = x < current.width && y < current.height;
+			const inBaseline = x < baseline.width && y < baseline.height;
+
+			if (
+				!inCurrent ||
+				!inBaseline ||
+				(dimensionMismatch && options.requireSameSize)
+			) {
+				// Pixel only exists in one image — mark as diff (blue)
+				diffData?.set(outsideColor, diffIdx);
+				diffPixels++;
+				continue;
+			}
+
+			const curIdx = (y * current.width + x) * 4;
+			const baseIdx = (y * baseline.width + x) * 4;
+
+			const r = currentPixels.getUint8(curIdx);
+			const g = currentPixels.getUint8(curIdx + 1);
+			const b = currentPixels.getUint8(curIdx + 2);
+			const dr = Math.abs(r - baselinePixels.getUint8(baseIdx));
+			const dg = Math.abs(g - baselinePixels.getUint8(baseIdx + 1));
+			const db = Math.abs(b - baselinePixels.getUint8(baseIdx + 2));
+			const da = Math.abs(
+				currentPixels.getUint8(curIdx + 3) -
+					baselinePixels.getUint8(baseIdx + 3),
+			);
+
+			const maxDiff = Math.max(dr, dg, db, da);
+
+			if (maxDiff > options.colorTolerance) {
+				// Different pixel — highlight in red
+				diffData?.set(changedColor, diffIdx);
+				diffPixels++;
+			} else if (diffData) {
+				// Same pixel — render as dimmed grayscale
+				const gray = Math.round(r * 0.299 + g * 0.587 + b * 0.114);
+				const dimmed = Math.round(gray * 0.3);
+				diffData[diffIdx] = dimmed;
+				diffData[diffIdx + 1] = dimmed;
+				diffData[diffIdx + 2] = dimmed;
+				diffData[diffIdx + 3] = 255;
+			}
+		}
+	}
+
+	return {
+		diffPixels,
+		totalPixels,
+		dimensionMismatch,
+		image: diffData && encodePng(width, height, diffData),
+	};
+}
+
 export type DiffResult = {
 	similarity: number;
 	diffPixels: number;
@@ -319,93 +408,27 @@ export function compareScreenshots(
 	const currentBuf = readFileSync(currentPath);
 	const baselineBuf = readFileSync(baselinePath);
 
-	const current = decodePng(new Uint8Array(currentBuf));
-	const baseline = decodePng(new Uint8Array(baselineBuf));
-	const currentPixels = new DataView(current.data.buffer);
-	const baselinePixels = new DataView(baseline.data.buffer);
-
-	// Handle dimension mismatch: compare the overlapping region
-	const width = Math.max(current.width, baseline.width);
-	const height = Math.max(current.height, baseline.height);
-	const totalPixels = width * height;
-	const dimensionMismatch =
-		current.width !== baseline.width || current.height !== baseline.height;
-
-	// Build diff image
-	const diffData = new Uint8Array(width * height * 4);
-	let diffPixels = 0;
-
-	for (let y = 0; y < height; y++) {
-		for (let x = 0; x < width; x++) {
-			const diffIdx = (y * width + x) * 4;
-
-			// Check if pixel is in both images
-			const inCurrent = x < current.width && y < current.height;
-			const inBaseline = x < baseline.width && y < baseline.height;
-
-			if (!inCurrent || !inBaseline) {
-				// Pixel only exists in one image — mark as diff (blue)
-				diffData[diffIdx] = 0;
-				diffData[diffIdx + 1] = 0;
-				diffData[diffIdx + 2] = 255;
-				diffData[diffIdx + 3] = 255;
-				diffPixels++;
-				continue;
-			}
-
-			const curIdx = (y * current.width + x) * 4;
-			const baseIdx = (y * baseline.width + x) * 4;
-
-			const r = currentPixels.getUint8(curIdx);
-			const g = currentPixels.getUint8(curIdx + 1);
-			const b = currentPixels.getUint8(curIdx + 2);
-			const dr = Math.abs(r - baselinePixels.getUint8(baseIdx));
-			const dg = Math.abs(g - baselinePixels.getUint8(baseIdx + 1));
-			const db = Math.abs(b - baselinePixels.getUint8(baseIdx + 2));
-			const da = Math.abs(
-				currentPixels.getUint8(curIdx + 3) -
-					baselinePixels.getUint8(baseIdx + 3),
-			);
-
-			const maxDiff = Math.max(dr, dg, db, da);
-
-			if (maxDiff > threshold) {
-				// Different pixel — highlight in red
-				diffData[diffIdx] = 255;
-				diffData[diffIdx + 1] = 0;
-				diffData[diffIdx + 2] = 0;
-				diffData[diffIdx + 3] = 255;
-				diffPixels++;
-			} else {
-				// Same pixel — render as dimmed grayscale
-				const gray = Math.round(r * 0.299 + g * 0.587 + b * 0.114);
-				const dimmed = Math.round(gray * 0.3);
-				diffData[diffIdx] = dimmed;
-				diffData[diffIdx + 1] = dimmed;
-				diffData[diffIdx + 2] = dimmed;
-				diffData[diffIdx + 3] = 255;
-			}
-		}
-	}
-
+	const result = comparePixels(decodePng(currentBuf), decodePng(baselineBuf), {
+		colorTolerance: threshold,
+		render: true,
+	});
 	const similarity =
-		totalPixels > 0
-			? Math.round(((totalPixels - diffPixels) / totalPixels) * 10000) / 100
-			: 100;
+		Math.round(
+			((result.totalPixels - result.diffPixels) / result.totalPixels) * 10000,
+		) / 100;
 
 	// Write diff image next to the current screenshot
 	const diffImagePath = /\.png$/i.test(currentPath)
 		? currentPath.replace(/\.png$/i, "-diff.png")
 		: `${currentPath}-diff.png`;
 	mkdirSync(dirname(diffImagePath), { recursive: true });
-	const pngData = encodePng(width, height, diffData);
-	writeFileSync(diffImagePath, pngData);
+	if (result.image) writeFileSync(diffImagePath, result.image);
 
 	return {
 		similarity,
-		diffPixels,
-		totalPixels,
+		diffPixels: result.diffPixels,
+		totalPixels: result.totalPixels,
 		diffImagePath,
-		dimensionMismatch,
+		dimensionMismatch: result.dimensionMismatch,
 	};
 }

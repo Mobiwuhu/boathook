@@ -329,7 +329,7 @@ export async function captureSnapshot<T>(
 		source: Locator;
 		timeout: number;
 		scope: unknown;
-		publish?: boolean;
+		publish?: false | (() => boolean);
 		expectedNavigation?: number;
 		store?: (capture: {
 			title: string;
@@ -350,7 +350,8 @@ export async function captureSnapshot<T>(
 			kind: "full" | "unchanged";
 			baseRevision?: number;
 		},
-	) => T,
+		verify: () => Promise<void>,
+	) => T | Promise<T>,
 ): Promise<T> {
 	const state = refState();
 	const revision = options.expectedNavigation ?? state.navigation;
@@ -412,13 +413,29 @@ export async function captureSnapshot<T>(
 				(key, value) => (key === "attrs" ? undefined : value),
 			),
 		);
-		const value = render(title, nodes, refs, nodeRefs, {
-			revision: state.generation + 1,
-			...(signature === state.signature
-				? { kind: "unchanged", baseRevision: state.generation }
-				: { kind: "full" }),
-		});
-		if (options.publish === false) releaseDocuments(documents);
+		const verify = async () => {
+			const live = await Promise.all(documents.map(sameDocument));
+			scopedRefs.getStore()?.signal?.throwIfAborted();
+			if (state.navigation !== revision || !live.every(Boolean))
+				throw new Error("Document changed during screenshot annotation.");
+		};
+		const value = await render(
+			title,
+			nodes,
+			refs,
+			nodeRefs,
+			{
+				revision: state.generation + 1,
+				...(signature === state.signature
+					? { kind: "unchanged", baseRevision: state.generation }
+					: { kind: "full" }),
+			},
+			verify,
+		);
+		if (state.navigation !== revision)
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		if (options.publish === false || options.publish?.() === false)
+			releaseDocuments(documents);
 		else {
 			options.store?.({
 				title,

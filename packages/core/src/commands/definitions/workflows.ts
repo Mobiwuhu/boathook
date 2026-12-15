@@ -20,6 +20,7 @@ import { handleSnapshot } from "../snapshot.ts";
 import { handleTestMatrix } from "../test-matrix.ts";
 import { handleVrt, vrtList } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
+import { colorThreshold, screenshotDiffCommand } from "./artifacts.ts";
 import {
 	argvActions,
 	argvPageCommand,
@@ -261,10 +262,11 @@ Examples:
 	}),
 	diff: sessionCommandGroup(
 		{
-			description: "Compare snapshots or page URLs",
-			usage: "boathook --session NAME diff <snapshot|url>",
+			description: "Compare snapshots, screenshots or page URLs",
+			usage: "boathook --session NAME diff <snapshot|screenshot|url>",
 		},
 		{
+			screenshot: screenshotDiffCommand,
 			snapshot: parsedPageCommand({
 				description: "Compare the current document to its latest snapshot",
 				usage:
@@ -304,12 +306,7 @@ Examples:
 				options: snapshotViewOptions.extend({
 					screenshot: z.boolean().optional(),
 					full: z.boolean().optional(),
-					threshold: z
-						.number()
-						.min(0)
-						.max(1)
-						.optional()
-						.describe("Per-channel color tolerance from 0 to 1 (default 0.1)"),
+					threshold: colorThreshold,
 					flow: z.string().trim().min(1).optional(),
 					var: z.array(z.string().regex(/^\w+=/)).optional(),
 					waitUntil: z

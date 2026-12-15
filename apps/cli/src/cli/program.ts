@@ -31,6 +31,7 @@ async function launchOptions(options: {
 	url?: string;
 	headed?: boolean;
 	headless?: boolean;
+	hideScrollbars?: "true" | "false";
 	idleTimeout?: number;
 	template?: string;
 	configJson?: string;
@@ -45,6 +46,10 @@ async function launchOptions(options: {
 	return {
 		url: options.url,
 		headed: options.headless ? false : options.headed,
+		hideScrollbars:
+			options.hideScrollbars === undefined
+				? undefined
+				: options.hideScrollbars === "true",
 		idleTimeout: options.idleTimeout,
 		template: options.template,
 		pluginIds: options.plugin,
@@ -68,6 +73,10 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			.describe("按 ID 启用已安装的插件，可重复指定"),
 		headed: z.boolean().optional().describe("打开 Chrome 窗口"),
 		headless: z.boolean().optional().describe("使用无界面 Chrome"),
+		hideScrollbars: z
+			.enum(["true", "false"])
+			.optional()
+			.describe("设置 Chrome 原生滚动条是否隐藏"),
 		idleTimeout: z
 			.number()
 			.int()
