@@ -9,7 +9,7 @@ import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
-import { commandCall, commandOperands } from "../commands/call.ts";
+import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
 	PageBehavior,
@@ -442,13 +442,6 @@ export function createSessionCommands(
 				);
 			},
 			flowRuntime: flowRuntime(request, execution),
-			resolveCommand: (words) => {
-				const [root, id] = words;
-				return commandCall(
-					words,
-					root === "plugin" ? requirePlugin(id) : undefined,
-				);
-			},
 			runRole: (environment, run) =>
 				runRole(request, execution, environment, run),
 		};
@@ -517,7 +510,7 @@ export function createSessionCommands(
 				async run(execution) {
 					checkBudget(execution);
 					// Any session command can run page steps through its FlowRuntime.
-					// Keep their input private to this invocation, including nested batches.
+					// Keep their input private to this invocation.
 					const inputOwner = Symbol("Session command input");
 					try {
 						return await prepared.run(
@@ -771,8 +764,7 @@ export function createSessionCommands(
 				(!builtinCommand(root) ||
 					root === "flow" ||
 					root === "test-matrix" ||
-					root === "output" ||
-					(root === "batch" && outer.cmd === "batch")))
+					root === "output"))
 		)
 			throw new CommandError(
 				"INVALID_FLOW_COMMAND",

@@ -247,20 +247,6 @@ async function run(argv: string[]): Promise<void> {
 			delete call.input.input;
 			call.input.inputJson = await Bun.stdin.text();
 		}
-		if (
-			cmd === "batch" &&
-			call.input &&
-			!call.input.commands &&
-			call.input.inputJson === undefined
-		) {
-			if (process.stdin.isTTY)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					"Provide quoted commands or pipe a JSON array of command arguments.",
-					2,
-				);
-			call.input.inputJson = await Bun.stdin.text();
-		}
 		if (cmd === "eval" && call.input?.stdin === true) {
 			if (
 				call.input.expression !== undefined ||

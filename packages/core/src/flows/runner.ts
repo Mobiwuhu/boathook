@@ -13,12 +13,6 @@ import { interpolateVars } from "./variables.ts";
 
 export type StepResult = ReporterStep & { response?: Response };
 
-type DeferredCommand = {
-	description: string;
-	resolve: () => FlowCommand;
-};
-type RunnableStep = FlowStep | DeferredCommand;
-
 export type FlowRuntime = {
 	usePage: <T>(read: (page: Page | Frame) => Promise<T>) => Promise<T>;
 	execute: (step: FlowCommand) => Promise<Response>;
@@ -38,8 +32,7 @@ function interpolateStep<T>(step: T, vars: Record<string, string>): T {
 	return visit(step) as T;
 }
 
-function stepDescription(step: RunnableStep): string {
-	if ("resolve" in step) return step.description;
+function stepDescription(step: FlowStep): string {
 	if ("command" in step) return step.command;
 	const [kind, condition] =
 		"if" in step ? ["if", step.if.condition] : ["while", step.while.condition];
@@ -102,7 +95,7 @@ export function dryRunFlow(
 }
 
 export async function runFlow(
-	flow: { steps: RunnableStep[] },
+	flow: FlowConfig,
 	vars: Record<string, string>,
 	runtime: FlowRuntime,
 	{ continueOnError = false }: { continueOnError?: boolean } = {},
@@ -116,7 +109,7 @@ export async function runFlow(
 		);
 	}
 
-	async function perform(step: RunnableStep): Promise<boolean> {
+	async function perform(step: FlowStep): Promise<boolean> {
 		if ("if" in step) {
 			const branch = (await shouldRun(step.if.condition))
 				? step.if.then
@@ -130,9 +123,7 @@ export async function runFlow(
 			}
 			return true;
 		}
-		const { attachments, ...response } = await runtime.execute(
-			"resolve" in step ? step.resolve() : step,
-		);
+		const { attachments, ...response } = await runtime.execute(step);
 		results.push({
 			stepNum: results.length + 1,
 			description: stepDescription(step),
@@ -149,7 +140,7 @@ export async function runFlow(
 		);
 	}
 
-	async function runSteps(steps: RunnableStep[]): Promise<boolean> {
+	async function runSteps(steps: FlowStep[]): Promise<boolean> {
 		for (const raw of steps) {
 			if (runtime.signal?.aborted) return false;
 			const step = "command" in raw ? interpolateStep(raw, vars) : raw;

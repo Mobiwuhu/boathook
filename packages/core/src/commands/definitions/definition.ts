@@ -5,7 +5,7 @@ import { type PageContent, runWithPageSource } from "../../browser/content.ts";
 import type { PageEnvironment } from "../../browser/environment.ts";
 import type { InputUse, PageInputHolds } from "../../browser/input-holds.ts";
 import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
-import type { CommandConfig, FlowCommand } from "../../config/schema.ts";
+import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
@@ -35,7 +35,6 @@ export type SessionInvocation = SessionCommandServices & {
 		run: (context: BrowserInvocation) => T | Promise<T>,
 	) => Promise<T>;
 	flowRuntime: FlowRuntime;
-	resolveCommand: (words: string[]) => FlowCommand;
 	runRole: <T>(
 		environment: string,
 		run: (runtime: FlowRuntime) => Promise<T>,

@@ -113,7 +113,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 把 `ID` 换成按下回执中的 `data.inputHold`，用同一标签页的名称或回执中的 `tabId` 选页。一次持有可包含一个键盘键和一个鼠标键，补按另一类时复用原 ID 与截止时间。错误或重复释放会返回错误，且不会发送输入。其他调用者仍可操作其他标签页。可能间接松开按键的操作要求先显式释放。
 
-按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。Chrome 无法清理按压时，boathook 会尝试关掉该页。Flow 和批处理各自管理本次运行的按压，成功和失败都会释放剩余按键。例如 `batch "keydown Shift" "press ArrowDown"` 结束时会自动松开 Shift。
+按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。Chrome 无法清理按压时，boathook 会尝试关掉该页。Flow 的步骤共用本次运行的按压，成功和失败都会释放剩余按键。
 
 ### 导航、读正文和执行表达式
 
@@ -474,14 +474,7 @@ boathook --session qa flow run check \
 
 用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。列表显示流程类型、来源和可执行状态。agent-browser 的捕获请求文件会标为暂不支持执行。
 
-### 批量运行命令
-
-每个带引号的参数是一条命令，也可以从标准输入传入 JSON 参数数组。批处理沿用保存的 Flow 的会话与命令执行规则。普通步骤失败后继续执行，任一步失败都会返回非零退出码。使用 `--bail` 在首次失败时停止。JSON 输出中的 `--omit-command` 用从零开始的步骤编号代替命令数组。
-
-```bash
-boathook --session qa batch --bail 'snapshot --interactive' 'title'
-printf '%s\n' '[ ["title"], ["url"] ]' | boathook --json --session qa batch --omit-command
-```
+Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on-error` 可在普通失败后继续执行，退出码仍会反映失败。使用 `--json` 查看每一步的结果。使用 `--max-output` 限制输出后，可用回执中的 `output read` 命令取回完整报告，无需重复执行步骤。
 
 ### 标记页面内容并限制输出
 

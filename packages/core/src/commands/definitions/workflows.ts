@@ -2,7 +2,6 @@ import { z } from "incur";
 import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
 import { handleAssert } from "../assert.ts";
 import { handleAssertAi } from "../assert-ai.ts";
-import { batchCommand } from "../batch.ts";
 import { handleCrawl } from "../crawl/handler.ts";
 import { handleDev } from "../dev.ts";
 import { handleDiffUrl } from "../diff.ts";
@@ -63,7 +62,6 @@ function shareFlow(action: "export" | "import" | "publish" | "install") {
 	});
 }
 export const workflowsCommands = {
-	batch: batchCommand,
 	flow: sessionCommandGroup(
 		{
 			description: "Run, list, or scaffold reusable command flows",

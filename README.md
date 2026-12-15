@@ -113,7 +113,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 Replace `ID` with `data.inputHold` from the preceding press receipt. Use the same tab by name or by the receipt’s `tabId`. A hold can contain one key and one mouse button. The second press uses the original ID and deadline. A mismatched or repeated release returns an error without dispatching input. Other callers can work on different tabs. Actions that could release held input as a side effect require releasing it first.
 
-A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop and command timeout also clean up holds. If Chrome cannot clear a stuck input, boathook attempts to close the tab. Flows and batches own their holds for one run and release remaining inputs on success or failure. For example, `batch "keydown Shift" "press ArrowDown"` always releases Shift at the end.
+A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop and command timeout also clean up holds. If Chrome cannot clear a stuck input, boathook attempts to close the tab. A Flow shares held input across steps and releases it when the run ends, including after a failure.
 
 ### Navigate, read and evaluate a page
 
@@ -474,14 +474,7 @@ Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a 
 
 Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters. The inventory shows each flow’s type, source, and executable status. It identifies agent-browser captured-request files as unsupported for execution.
 
-### Run a batch of commands
-
-Pass one quoted command per argument, or pipe a JSON array of argument arrays. A batch uses the same session and command rules as a saved Flow. It continues after ordinary step failures and returns a nonzero exit code if any step fails. Use `--bail` to stop at the first failure. In JSON output, `--omit-command` replaces each command array with its zero-based index.
-
-```bash
-boathook --session qa batch --bail 'snapshot --interactive' 'title'
-printf '%s\n' '[ ["title"], ["url"] ]' | boathook --json --session qa batch --omit-command
-```
+Flow steps run in order and stop at the first failure. Use `--continue-on-error` to run later steps after an ordinary failure. The exit code still reports failure. Use `--json` to inspect individual results. With `--max-output`, use the returned `output read` token to retrieve a full report without executing the steps again.
 
 ### Identify page content and limit output
 

@@ -145,7 +145,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			await fail("--input-hold", key, "output", "read", crypto.randomUUID()),
 			"INVALID_ARGUMENTS",
 		);
-		assert.equal(await fail("batch", "press a"), "INPUT_HELD");
+		assert.equal(await fail("flow", "run", "another-flow"), "INPUT_HELD");
 		await page("other", "press", "a");
 		assert.equal(last(await events("other"), "keydown", "a")?.shift, false);
 		await carried(first, key, "press", "a");
@@ -292,16 +292,19 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			"PASS: Flow owns its hold without a CLI token and releases unfinished input at success and failure",
 		);
 
-		const batch = await data(
-			"--tab",
-			first,
-			"batch",
-			"keydown Shift",
-			"press b",
-			"keyup Shift",
-			"mouse down",
+		await Bun.write(
+			flow,
+			JSON.stringify({
+				steps: [
+					{ command: "keydown", input: { key: "Shift" } },
+					{ command: "press", input: { keys: ["b"] } },
+					{ command: "keyup", input: { key: "Shift" } },
+					{ command: "mouse down", input: { button: "left" } },
+				],
+			}),
 		);
-		assert.equal(batch[0].result.inputHold, undefined);
+		const report = await data("--tab", first, "flow", "run", flow);
+		assert.equal(report.steps[0].response.data.inputHold, undefined);
 		const after = await events(first);
 		assert.equal(
 			after.findLast(
@@ -310,35 +313,10 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			true,
 		);
 		assert.equal(after.at(-1)?.type, "mouseup");
-		assert.equal(
-			await fail(
-				"--tab",
-				first,
-				"batch",
-				"--bail",
-				"keydown Shift",
-				"keyup Alt",
-			),
-			"BATCH_FAILED",
-		);
-		assert.equal((await events(first)).at(-1)?.type, "keyup");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						tab: first,
-						command: "batch",
-						input: { commands: ["keydown Shift"] },
-					},
-					{ tab: first, command: "press", input: { keys: ["c"] } },
-				],
-			}),
-		);
-		await cli("flow", "run", flow);
+		await page(first, "press", "c");
 		assert.equal(last(await events(first), "keydown", "c")?.shift, false);
 		console.log(
-			"PASS: batch shares input only within its own steps and releases on completion, failure and return to Flow",
+			"PASS: Flow shares input across steps without leaking a hold to a later caller",
 		);
 
 		const nav = await begin(first, "keydown", "Alt");

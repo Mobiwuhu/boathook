@@ -38,7 +38,6 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
-import { checkBatch } from "./batch.ts";
 import { checkClipboard } from "./clipboard.ts";
 import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
@@ -48,6 +47,7 @@ import { checkDom } from "./dom.ts";
 import { checkDownload } from "./download.ts";
 import { checkEnvironment } from "./environment.ts";
 import { checkFind } from "./find.ts";
+import { checkFlowInventory } from "./flow-inventory.ts";
 import { checkHolds } from "./holds.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkImages } from "./images.ts";
@@ -4493,7 +4493,7 @@ try {
 	await checkDocsRead({ run, command: rawCommand, sessions, scratch });
 	await checkPinAndDialogs({ command, scratch });
 	await checkOutput({ command, scratch });
-	await checkBatch({ command, scratch });
+	await checkFlowInventory({ command, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();
