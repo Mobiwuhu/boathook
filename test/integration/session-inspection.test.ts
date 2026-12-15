@@ -140,7 +140,7 @@ test("a live recorded address retains ownership until its listener exits", async
 	const listener = await listen(name, true, join(directory, "previous.sock"));
 	for (const operation of [
 		() => sessionStatus(name),
-		() => sessionRequest(name, { cmd: "title", args: [] }),
+		() => sessionRequest(name, { command: "title" }),
 		() => startSession(name, {}),
 		() => stopSession(name),
 		() => renameSession(name, "renamed"),

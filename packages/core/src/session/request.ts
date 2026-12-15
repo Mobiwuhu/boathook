@@ -37,7 +37,7 @@ export async function running(paths: SessionPaths) {
 		new CommandError("SESSION_BUSY", "暂时无法确认会话实例，请稍后重试。", 3);
 	const reply = await sendPayload(
 		paths.socketPath,
-		{ cmd: instanceCommand, args: [], token },
+		{ command: instanceCommand, token },
 		probeTimeoutMs,
 	).catch((error: unknown) => {
 		if (error instanceof Error && error.message === "DAEMON_NOT_RUNNING")

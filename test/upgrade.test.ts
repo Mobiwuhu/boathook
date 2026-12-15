@@ -154,7 +154,7 @@ esac
 		const error = receipt.stderr.toString();
 		expect(receipt.exitCode).toBe(1);
 		expect(error).toMatch(/qa-tabs.*标签页.*1.*2/);
-		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 5/);
+		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
 		expect((await readdir(tabs)).sort()).toEqual(["session.json", "tabs.json"]);

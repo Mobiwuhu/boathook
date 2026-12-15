@@ -7,7 +7,7 @@ import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
-import { handleTab, tabInputs, tabUsage } from "../tab.ts";
+import { tabCommands } from "../tab.ts";
 import { handleThrottle } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
 import {
@@ -40,17 +40,11 @@ Flags:
   --env <environment>   Required. Environment name from the session configuration
 
 Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting the session.`,
-		options: z.object({ "--env": z.string().optional() }),
+		options: z.object({ "--env": z.string() }),
 
 		run: ({ page, request, config }) => handleLogin(config, page, request.args),
 	}),
-	tab: argvContextCommand({
-		description: "Manage browser tabs",
-		usage: tabUsage,
-		...argvActions(tabInputs),
-		run: ({ request, tabs, tabPage, signal, executionDeadline }) =>
-			handleTab(tabs, tabPage, request, signal, executionDeadline),
-	}),
+	tab: tabCommands,
 	wipe: argvContextCommand({
 		description: "Clear all session data",
 		usage:
@@ -84,7 +78,7 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 boathook --session NAME frame switch <target>     Switch to frame by index, name, or URL substring
 boathook --session NAME frame main                Show main frame info`,
 		...argvActions({
-			list: {},
+			list: { inspectPage: ({ listFrames }) => listFrames() },
 			switch: { args: positionals("target") },
 			main: {},
 		}),
@@ -117,7 +111,7 @@ Examples:
 				}),
 			},
 			remove: { args: positionals("pattern") },
-			list: {},
+			list: { inspectPage: ({ listIntercepts }) => listIntercepts() },
 			clear: {},
 		}),
 		run: ({ page, request, activeTabState, withPageLifetime }) =>

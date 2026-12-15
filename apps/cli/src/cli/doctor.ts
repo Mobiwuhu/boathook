@@ -23,7 +23,7 @@ export async function doctor() {
 			url: "data:text/html,<title>boathook ready</title>",
 		});
 		started = true;
-		const response = await sessionRequest(name, { cmd: "title", args: [] });
+		const response = await sessionRequest(name, { command: "title" });
 		if (
 			!response.ok ||
 			!("data" in response) ||

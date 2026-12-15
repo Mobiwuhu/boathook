@@ -96,7 +96,7 @@ boathook session status qa
 boathook --json session list --idle 7d
 ```
 
-`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。
+`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。 参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。Flow 按最外层任务计时，直到实际收尾。
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
@@ -125,9 +125,9 @@ boathook session start regression --template work
 {
   "variables": ["url"],
   "steps": [
-    { "cmd": "goto", "args": ["{{url}}"] },
-    { "cmd": "assert", "args": ["visible", "h1"] },
-    { "cmd": "screenshot", "args": ["take"] }
+    { "command": "goto", "input": { "url": "{{url}}" } },
+    { "command": "assert", "input": { "type": "visible", "operands": ["h1"] } },
+    { "command": "screenshot take" }
   ]
 }
 ```

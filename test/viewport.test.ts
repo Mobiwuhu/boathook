@@ -3,16 +3,22 @@ import type { PageInvocation } from "../packages/core/src/commands/definitions/d
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 
 function handleViewport(page: PageInvocation["page"], argv: string[]) {
-	const prepared = pageCommands.viewport.prepare("viewport", argv);
+	const prepared = pageCommands.viewport.actions[
+		argv.length ? "set" : "get"
+	].prepare("viewport", argv);
 	return prepared.ok ? prepared.run({ page } as PageInvocation) : prepared;
 }
 
 test("viewport reads run on the selected tab and writes are session exclusive", () => {
-	expect(pageCommands.viewport.prepare("viewport", [])).toMatchObject({
+	expect(
+		pageCommands.viewport.actions.get.prepare("viewport", []),
+	).toMatchObject({
 		ok: true,
-		exclusive: false,
+		exclusive: undefined,
 	});
-	expect(pageCommands.viewport.prepare("viewport", ["320x568"])).toMatchObject({
+	expect(
+		pageCommands.viewport.actions.set.prepare("viewport", ["320x568"]),
+	).toMatchObject({
 		ok: true,
 		exclusive: true,
 	});

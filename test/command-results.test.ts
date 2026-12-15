@@ -50,10 +50,10 @@ test("a script with an invalid JSON result only fails its own flow step", async 
 			flow,
 			JSON.stringify({
 				steps: [
-					{ cmd: "title" },
-					{ cmd: "run", args: [file] },
-					{ cmd: "page-eval", args: ["({ count: 42n })"] },
-					{ cmd: "title" },
+					{ command: "title" },
+					{ command: "run", input: { file: file } },
+					{ command: "page-eval", input: { expression: "({ count: 42n })" } },
+					{ command: "title" },
 				],
 			}),
 		);

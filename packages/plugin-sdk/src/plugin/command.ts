@@ -1,9 +1,11 @@
 import { resolve } from "node:path";
-import { Parser, z } from "incur";
+import { type Parser, z } from "incur";
 import { CommandError, isCommandError } from "./errors.ts";
+import { parseCommandInput } from "./input.ts";
 import {
 	type BoathookPlugin,
 	type CommandAttachment,
+	type InspectionContext,
 	type JsonSuccess,
 	type PageCommandContext,
 	PLUGIN_API_VERSION,
@@ -94,6 +96,16 @@ type SessionCommand<Options, Stored> = Extract<
 >;
 
 export type CommandFactory<Options = unknown, Stored = unknown> = {
+	inspect<
+		Args extends InputSchema = undefined,
+		Flags extends InputSchema = undefined,
+	>(
+		command: CommandDeclaration<Args, Flags> & {
+			run(
+				context: InspectionContext<CommandInput<Args, Flags>, Options>,
+			): unknown;
+		},
+	): Extract<PluginCommand<Options, Stored>, { scope: "inspect" }>;
 	page<
 		Args extends InputSchema = undefined,
 		Flags extends InputSchema = undefined,
@@ -138,10 +150,10 @@ function compileCommand<
 		summary,
 		usage,
 		input: { args, flags },
-		handler(argv: string[], context: Context) {
+		prepare(argv: string[]) {
 			let input: CommandInput<Args, Flags>;
 			try {
-				const parsed = Parser.parse(argv, { args, options: flags });
+				const parsed = parseCommandInput<Args, Flags>(argv, args, flags);
 				input = { ...parsed.args, ...parsed.options };
 			} catch {
 				throw new CommandError(
@@ -150,13 +162,25 @@ function compileCommand<
 ${usage ?? name}`,
 				);
 			}
-			return run(context, input);
+			return (context: Context) => run(context, input);
 		},
 	};
 }
 
 function commandFactory<Options, Stored>(): CommandFactory<Options, Stored> {
 	return {
+		inspect(command) {
+			return {
+				scope: "inspect",
+				...compileCommand(
+					command,
+					(
+						context: Omit<InspectionContext<unknown, Options>, "input">,
+						input,
+					) => command.run({ ...context, input }),
+				),
+			};
+		},
 		page(command) {
 			return {
 				scope: "page",

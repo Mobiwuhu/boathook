@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { indexCommands } from "./plugin/input.ts";
 import type {
 	BoathookPlugin,
 	PluginCommand,
@@ -22,21 +23,30 @@ export const pluginIdSchema = z
 	.refine((id) => !reservedIds.has(id));
 
 const jsonSchema = z.record(z.string(), z.unknown());
-export const pluginManifestSchema = z.object({
-	id: pluginIdSchema,
-	version: z.string(),
-	apiVersion: z.number().int(),
-	optionsSchema: jsonSchema.optional(),
-	commands: z.array(
-		z.object({
-			path: z.array(z.string().regex(pluginIdentifier)).min(1),
-			summary: z.string(),
-			usage: z.string(),
-			args: jsonSchema.optional(),
-			flags: jsonSchema.optional(),
-		}),
-	),
-});
+export const pluginManifestSchema = z
+	.object({
+		id: pluginIdSchema,
+		version: z.string(),
+		apiVersion: z.number().int(),
+		optionsSchema: jsonSchema.optional(),
+		commands: z.array(
+			z.object({
+				path: z.array(z.string().regex(pluginIdentifier)).min(1),
+				scope: z.enum(["page", "session", "inspect"]),
+				summary: z.string(),
+				usage: z.string(),
+				args: jsonSchema.optional(),
+				flags: jsonSchema.optional(),
+			}),
+		),
+	})
+	.superRefine(({ commands }, ctx) => {
+		try {
+			indexCommands(commands.map(({ path }) => ({ name: path.join(" ") })));
+		} catch (error) {
+			ctx.addIssue({ code: "custom", message: String(error) });
+		}
+	});
 export type PluginManifest = z.infer<typeof pluginManifestSchema>;
 
 export function commandWords(command: Pick<PluginCommand, "name">): string[] {
@@ -65,6 +75,7 @@ export function describePlugin(
 			);
 			return {
 				path,
+				scope: command.scope,
 				summary,
 				usage:
 					command.usage ??

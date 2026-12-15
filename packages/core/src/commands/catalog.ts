@@ -1,31 +1,45 @@
+import { indexCommands } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { artifactsCommands } from "./definitions/artifacts.ts";
-import { type BuiltinCommand, commandUsage } from "./definitions/definition.ts";
+import {
+	type BuiltinCommand,
+	commandUsage,
+	type sessionCommandGroup,
+} from "./definitions/definition.ts";
 import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
 import { sessionCommands } from "./definitions/session.ts";
 import { workflowsCommands } from "./definitions/workflows.ts";
 
-const commands = {
-	...pageCommands,
-	...sessionCommands,
-	...workflowsCommands,
-	...diagnosticsCommands,
-	...artifactsCommands,
-};
-
-export type Command = keyof typeof commands;
+const resources = [
+	pageCommands,
+	sessionCommands,
+	workflowsCommands,
+	diagnosticsCommands,
+	artifactsCommands,
+];
+type CatalogEntry = BuiltinCommand | ReturnType<typeof sessionCommandGroup>;
+const roots = indexCommands(
+	resources.flatMap((resource) =>
+		Object.entries<CatalogEntry>(resource).map(([name, definition]) => ({
+			name,
+			definition,
+		})),
+	),
+);
+const commands = Array.from(
+	roots.values(),
+	({ name, definition }) => [name, definition] as const,
+);
 // Flow steps can inspect their enclosing session. The CLI owns the named
 // session status command and also supports stopped sessions.
-const publishedCommands = Object.entries(commands).filter(
-	([name]) => name !== "status",
-);
+const publishedCommands = commands.filter(([name]) => name !== "status");
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
 	publishedCommands.map(([name]) => name),
 );
 
 export function builtinCommand(name: string) {
-	return Object.hasOwn(commands, name) ? commands[name as Command] : undefined;
+	return roots.get(name)?.definition;
 }
 
 export function selectBuiltinCommand(name: string, args: string[]) {
@@ -70,8 +84,6 @@ export function inputSchema(definition: Input) {
 	return schema;
 }
 
-type CatalogEntry = (typeof commands)[Command];
-
 function describeActions(name: string, command: CatalogEntry) {
 	const inputs: Record<string, Input | BuiltinCommand> | undefined =
 		"actions" in command ? command.actions : command.actionInputs;
@@ -82,7 +94,12 @@ function describeActions(name: string, command: CatalogEntry) {
 	return Object.fromEntries(
 		Object.entries(inputs).map(([action, definition]) => {
 			const path = [name, action].join(" ");
-			const scope = "scope" in definition ? definition.scope : command.scope;
+			const scope =
+				"scope" in definition
+					? definition.scope
+					: "inspect" in definition || "inspectPage" in definition
+						? ("inspect" as const)
+						: command.scope;
 			const description =
 				"description" in definition
 					? definition.description
@@ -98,6 +115,7 @@ function describeActions(name: string, command: CatalogEntry) {
 				action,
 				{
 					name: path,
+					syntax: "syntax" in definition ? definition.syntax : undefined,
 					description,
 					usage,
 					scope: scope === "query" ? "session" : scope,
@@ -112,6 +130,7 @@ function describeActions(name: string, command: CatalogEntry) {
 export const commandDescriptions = publishedCommands.map(([name, command]) => ({
 	name,
 	description: command.description,
+	syntax: command.syntax,
 	scope: command.scope === "query" ? "session" : command.scope,
 	usage: commandUsage(name, command),
 	flags: Object.keys(command.options?.shape ?? {}),
@@ -119,14 +138,3 @@ export const commandDescriptions = publishedCommands.map(([name, command]) => ({
 	actions: describeActions(name, command),
 	schema: inputSchema(command),
 }));
-
-// Only a declared inventory action is passive. For example, "list" can
-// also be a value entered on a page or the name of a flow being executed.
-export function countsAsUse(cmd: string, args: readonly string[]) {
-	const action = args[0];
-	return (
-		!action ||
-		!["list", "count", "status"].includes(action) ||
-		!builtinCommand(cmd)?.subcommands?.includes(action)
-	);
-}

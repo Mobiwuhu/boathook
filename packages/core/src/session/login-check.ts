@@ -15,11 +15,13 @@ const checkResult = z.object({
 
 export async function checkLogin(session: string, check: LoginCheck) {
 	const response = await sessionRequest(session, {
-		cmd: "run",
-		args: [
-			check.check,
-			check.input === undefined ? "" : JSON.stringify(check.input),
-		],
+		command: "run",
+		input: {
+			file: check.check,
+			...(check.input === undefined
+				? {}
+				: { inputJson: JSON.stringify(check.input) }),
+		},
 	});
 	if (!response.ok || !("data" in response))
 		throw new CommandError(

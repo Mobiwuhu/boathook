@@ -180,7 +180,7 @@ describe("handleWait", () => {
 	test("numeric delay — succeeds with valid milliseconds", async () => {
 		const page = createMockPage({});
 
-		const result = await handleWait(page, ["50"]);
+		const result = await handleWait(page, ["delay", "50"]);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -191,11 +191,11 @@ describe("handleWait", () => {
 	test("numeric delay — returns error for zero", async () => {
 		const page = createMockPage({});
 
-		const result = await handleWait(page, ["0"]);
+		const result = await handleWait(page, ["delay", "0"]);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.error).toContain("Unknown wait type");
+			expect(result.error).toContain("Usage: wait delay");
 		}
 	});
 

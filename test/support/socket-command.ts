@@ -1,3 +1,19 @@
+import { pluginError } from "@boathook/plugin-sdk";
+import { commandCall } from "../../packages/core/src/commands/call.ts";
+export function socketCall({
+	cmd,
+	args = [],
+	...rest
+}: Record<string, unknown>) {
+	const name = String(cmd);
+	const words = args as string[];
+	if (name.startsWith("boathook:")) return { ...rest, command: name };
+	if (name.includes(":"))
+		return { ...rest, command: `plugin ${name.replaceAll(":", " ")}` };
+	if (name === "status" && !words.length) return { ...rest, command: name };
+	return { ...rest, ...commandCall([name, ...words]) };
+}
+
 import { mkdtempSync } from "node:fs";
 import { connect } from "node:net";
 
@@ -10,6 +26,12 @@ export function sendSocketRequest<T = unknown>(
 	payload: Record<string, unknown>,
 	timeoutMs = 5_000,
 ): Promise<T> {
+	let call: Record<string, unknown>;
+	try {
+		call = socketCall(payload);
+	} catch (error) {
+		return Promise.resolve(pluginError(error) as T);
+	}
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		const settle = (fn: () => void) => {
@@ -20,7 +42,7 @@ export function sendSocketRequest<T = unknown>(
 		};
 
 		const client = connect(socketPath, () => {
-			client.write(`${JSON.stringify(payload)}\n`);
+			client.write(`${JSON.stringify(call)}\n`);
 		});
 
 		const timer = setTimeout(() => {

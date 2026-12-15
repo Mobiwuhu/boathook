@@ -3,7 +3,6 @@ import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserSettings } from "../browser/launch.ts";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
-import { countsAsUse } from "../commands/catalog.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
@@ -287,28 +286,9 @@ export async function startServer(
 				});
 			};
 
-			const usage = countsAsUse(request.cmd, request.args)
-				? options?.usage
-				: undefined;
-			const mark = () => {
-				try {
-					usage?.touch();
-				} catch (error) {
-					logger.warn("Cannot persist last use", { error: String(error) });
-				}
-			};
 			const response = await execute(
 				request.cmd,
-				usage
-					? async (execution) => {
-							mark();
-							try {
-								return await run(execution);
-							} finally {
-								mark();
-							}
-						}
-					: run,
+				run,
 				commands.deadline(request),
 			).catch(pluginError);
 			logCommandCompletion(response);
@@ -326,18 +306,18 @@ export async function startServer(
 	acceptingCommands = true;
 	lifecycle.socket.serve(async (line, connection) => {
 		try {
-			const request = readSocketRequest(line, token);
+			const wire = readSocketRequest(line, token);
 			const queueDeadline =
-				request.queueTimeout === undefined
+				wire.queueTimeout === undefined
 					? undefined
-					: performance.now() + request.queueTimeout;
-			if (request.session !== undefined)
+					: performance.now() + wire.queueTimeout;
+			if (wire.session !== undefined)
 				throw new CommandError(
 					"INVALID_SESSION_TARGET",
 					"请在 CLI 中用 --session NAME 选择受管会话。",
 				);
 			// Instance identity stays available until the socket releases the profile.
-			if (request.cmd === instanceCommand) {
+			if (wire.command === instanceCommand) {
 				connection.end(
 					serialiseResponse(
 						jsonResponse({
@@ -356,13 +336,14 @@ export async function startServer(
 				await connection.send(serialiseResponse(notStarted()));
 				return;
 			}
-			if (request.cmd === shutdownCommand) {
+			if (wire.command === shutdownCommand) {
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
 				});
 				return;
 			}
+			const request = await commands.decode(wire);
 			const plan = commands.plan(request);
 			if ("response" in plan) {
 				idleTimer?.reset();

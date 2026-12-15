@@ -12,19 +12,19 @@ test("interpolates arguments once and executes only the selected branches", asyn
 	let url = "about:blank";
 	const flow: FlowConfig = {
 		steps: [
-			{ cmd: "goto", args: ["{{url}}"] },
+			{ command: "goto", input: { url: "{{url}}" } },
 			{
 				if: {
 					condition: { urlContains: "{{path}}" },
 					// biome-ignore lint/suspicious/noThenProperty: flow branch schema.
-					then: [{ cmd: "plugin", args: ["fixture", "read"], json: true }],
-					else: [{ cmd: "unexpected" }],
+					then: [{ command: "plugin fixture read", json: true }],
+					else: [{ command: "unexpected" }],
 				},
 			},
 			{
 				while: {
 					condition: { urlPattern: "example" },
-					steps: [{ cmd: "title" }],
+					steps: [{ command: "title" }],
 					maxIterations: 2,
 				},
 			},
@@ -37,18 +37,18 @@ test("interpolates arguments once and executes only the selected branches", asyn
 			usePage: (read) => read({ url: () => url } as Page),
 			async execute(step) {
 				commands.push(step);
-				if (step.cmd === "goto") url = step.args?.[0] ?? url;
-				return { ok: true, format: "json", data: step.cmd };
+				if (step.command === "goto") url = step.input?.url ?? url;
+				return { ok: true, format: "json", data: step.command };
 			},
 		},
 	);
-	expect(commands.map(({ cmd }) => cmd)).toEqual([
+	expect(commands.map(({ command }) => command)).toEqual([
 		"goto",
-		"plugin",
+		"plugin fixture read",
 		"title",
 		"title",
 	]);
-	expect(commands[0]?.args).toEqual(["https://example.test/open"]);
+	expect(commands[0]?.input).toEqual({ url: "https://example.test/open" });
 	expect(commands[1]?.json).toBe(true);
 	expect(
 		result.results.map(({ stepNum, response }) => [
@@ -57,7 +57,7 @@ test("interpolates arguments once and executes only the selected branches", asyn
 		]),
 	).toEqual([
 		[1, "goto"],
-		[2, "plugin"],
+		[2, "plugin fixture read"],
 		[3, "title"],
 		[4, "title"],
 	]);
@@ -82,11 +82,13 @@ test("a failed action stops by default and keeps all earlier responses", async (
 		usePage: async () => {
 			throw new Error("No condition needs a page.");
 		},
-		async execute({ cmd }: FlowCommand): Promise<Response> {
-			return cmd === "assert" ? failure : { ok: true, data: cmd };
+		async execute({ command }: FlowCommand): Promise<Response> {
+			return command === "assert" ? failure : { ok: true, data: command };
 		},
 	};
-	const flow = { steps: [{ cmd: "title" }, { cmd: "assert" }, { cmd: "url" }] };
+	const flow = {
+		steps: [{ command: "title" }, { command: "assert" }, { command: "url" }],
+	};
 	const stopped = await runFlow(flow, {}, runtime);
 	expect(stopped.completed).toBe(false);
 	expect(stopped.results.map(({ response }) => response)).toEqual([
@@ -111,7 +113,7 @@ test("an uncertain outcome stops subsequent commands even with continue-on-error
 		exitCode: 3,
 	};
 	const result = await runFlow(
-		{ steps: [{ cmd: "wait" }, { cmd: "goto" }] },
+		{ steps: [{ command: "wait" }, { command: "goto" }] },
 		{},
 		{
 			usePage: async () => {
@@ -132,10 +134,7 @@ test("cancellation prevents the next step while retaining finished output", asyn
 	];
 	const result = await runFlow(
 		{
-			steps: [
-				{ cmd: "plugin", args: ["fixture", "capture"] },
-				{ cmd: "title" },
-			],
+			steps: [{ command: "plugin fixture capture" }, { command: "title" }],
 		},
 		{},
 		{
@@ -162,8 +161,8 @@ test("dry run previews nested branches without executing them", () => {
 					if: {
 						condition: { urlContains: "{{path}}" },
 						// biome-ignore lint/suspicious/noThenProperty: flow branch schema.
-						then: [{ cmd: "title" }],
-						else: [{ cmd: "url" }],
+						then: [{ command: "title" }],
+						else: [{ command: "url" }],
 					},
 				},
 			],

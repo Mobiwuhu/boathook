@@ -3,7 +3,7 @@ import {
 	installedPlugins,
 	sessionPluginManifests,
 } from "@boathook/core";
-import { CommandError } from "@boathook/plugin-sdk";
+import { indexCommands } from "@boathook/plugin-sdk";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 import { pluginSwitches } from "./plugins.ts";
@@ -19,7 +19,7 @@ type Properties = {
 export type CommandDescription = {
 	name: string;
 	description: string;
-	scope?: "session" | "page";
+	scope?: "session" | "page" | "inspect";
 	usage?: string;
 	flags?: string[];
 	subcommands?: readonly string[];
@@ -59,22 +59,11 @@ const controls: CommandDescription[] = [
 ];
 
 export async function describeProductCommands(): Promise<CommandDescription[]> {
-	const program = createProgram(false);
-	let output = "";
-	const complete = process.env.COMPLETE;
-	// Incur selects its completion entry point from COMPLETE even with explicit argv.
-	delete process.env.COMPLETE;
-	try {
-		await program.serve(["--format", "json", "--llms-full"], {
-			stdout: (chunk) => {
-				output += chunk;
-			},
-			exit: () => {},
-		});
-	} finally {
-		if (complete !== undefined) process.env.COMPLETE = complete;
-	}
-	return (JSON.parse(output) as { commands: CommandDescription[] }).commands;
+	return createProgram(false).map(({ name, description, schema }) => ({
+		name,
+		description,
+		schema,
+	}));
 }
 
 export async function describeCommands({
@@ -85,8 +74,7 @@ export async function describeCommands({
 	useInstalledOnError?: boolean;
 } = {}): Promise<CommandDescription[]> {
 	const product = await describeProductCommands();
-	const roots = new Set(product.map(({ name }) => name.split(" ")[0]));
-	const pages = commandDescriptions.filter(({ name }) => !roots.has(name));
+	const pages = commandDescriptions;
 	const activePlugins = session
 		? await sessionPluginManifests(session, timeout).catch((error: unknown) => {
 				if (!useInstalledOnError) throw error;
@@ -95,7 +83,8 @@ export async function describeCommands({
 	const plugins = activePlugins ?? [...(await installedPlugins()).values()];
 	const pluginCommands = plugins.flatMap(
 		({ id, commands, version, apiVersion, optionsSchema }) =>
-			commands.map(({ path, summary, usage, args, flags }) => ({
+			commands.map(({ path, summary, usage, args, flags, scope }) => ({
+				scope,
 				name: ["plugin", id, ...path].join(" "),
 				plugin: { id, version, apiVersion, optionsSchema },
 				description: summary,
@@ -103,6 +92,14 @@ export async function describeCommands({
 				schema: { args, options: flags },
 			})),
 	);
+	indexCommands([
+		...product,
+		...pages.flatMap((page) =>
+			page.actions ? Object.values(page.actions) : [page],
+		),
+		...controls.filter((c) => c.name !== "plugin"),
+		...pluginCommands,
+	]);
 	return [...product, ...pages, ...controls, ...pluginCommands].sort((a, b) =>
 		a.name.localeCompare(b.name),
 	);
@@ -184,54 +181,4 @@ export function commandHelp(command: CommandDescription): string {
 			return [description ? `  ${flag}  ${description}` : `  ${flag}`];
 		}),
 	].join("\n");
-}
-
-// Incur ignores surplus operands on fixed-arity commands. Reject them using
-// the same schema we publish, before running any management side effects.
-export async function validateManagement(name: string, argv: string[]) {
-	const spec = (await describeProductCommands()).find(
-		(command) => command.name === name,
-	);
-	if (!spec)
-		throw new CommandError("COMMAND_NOT_FOUND", `Unknown command: ${name}`, 2);
-	const flags = new Map(
-		Object.entries(spec.schema?.options?.properties ?? {}).map(
-			([key, field]) => [
-				longFlag(key),
-				typeof field === "object" ? field.type : undefined,
-			],
-		),
-	);
-	const seen = new Set<string>();
-	let remaining = Object.keys(spec.schema?.args?.properties ?? {}).length;
-	for (let i = 0; i < argv.length; i++) {
-		const token = argv[i] as string;
-		if (!token.startsWith("-") || token === "-") {
-			if (--remaining < 0)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					`Unexpected positional argument for ${name}`,
-					2,
-				);
-			continue;
-		}
-		const flag = token.split("=", 1)[0] as string;
-		const type = flags.get(flag);
-		if (!type || (seen.has(flag) && type !== "array"))
-			throw new CommandError(
-				"INVALID_ARGUMENTS",
-				`Unexpected option: ${flag}`,
-				2,
-			);
-		seen.add(flag);
-		if (type !== "boolean" && !token.includes("=")) {
-			const value = argv[++i];
-			if (value === undefined || value.startsWith("--"))
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					`Missing value for ${flag}`,
-					2,
-				);
-		}
-	}
 }

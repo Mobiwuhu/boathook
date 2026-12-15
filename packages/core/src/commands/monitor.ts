@@ -287,7 +287,7 @@ function showHistory(args: string[], jsonOutput: boolean): Response {
 	return { ok: true, data: output.join("\n") };
 }
 
-function showStatus(configPath: string): Response {
+export function showStatus(configPath: string): Response {
 	if (!existsSync(configPath)) {
 		return {
 			ok: true,

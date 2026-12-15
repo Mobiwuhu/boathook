@@ -9,8 +9,9 @@ import {
 	templateStatus,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { Cli, z } from "incur";
+import { z } from "incur";
 import { configJsonOption, readConfigJson } from "./config.ts";
+import { local } from "./local.ts";
 import { writeError, writeResult } from "./output.ts";
 
 type TemplateEntry = Awaited<ReturnType<typeof listTemplates>>[number];
@@ -41,10 +42,8 @@ export function createTemplateProgram(json: boolean) {
 			writeError(`template ${command}`, error, json);
 		}
 	}
-	return Cli.create("template", {
-		description: "创建和复用浏览器登录模板",
-	})
-		.command("login", {
+	return [
+		local("template login", {
 			description: "打开模板的登录草稿，或继续上一次登录",
 			args: nameArgs,
 			options: z.object({
@@ -65,8 +64,8 @@ export function createTemplateProgram(json: boolean) {
 					({ name, state }) =>
 						`${name}\t${state}\n查看登录页  boathook --draft ${name} snapshot -i\n核对身份后保存  boathook template save ${name}`,
 				),
-		})
-		.command("status", {
+		}),
+		local("template status", {
 			description: "查看已保存版本和待保存的登录草稿",
 			args: nameArgs,
 			run: ({ args }) =>
@@ -75,8 +74,8 @@ export function createTemplateProgram(json: boolean) {
 					() => templateStatus(args.name),
 					(entry) => templateLine(entry, entry.draft?.state),
 				),
-		})
-		.command("save", {
+		}),
+		local("template save", {
 			description: "保存登录草稿，也可从指定会话或 Chrome profile 副本导入",
 			args: nameArgs,
 			options: z.object({
@@ -109,8 +108,8 @@ export function createTemplateProgram(json: boolean) {
 							...("warnings" in result ? result.warnings : []),
 						].join("\n"),
 				),
-		})
-		.command("list", {
+		}),
+		local("template list", {
 			description: "列出登录模板和草稿",
 			run: () =>
 				perform(
@@ -120,16 +119,16 @@ export function createTemplateProgram(json: boolean) {
 						entries.map((entry) => templateLine(entry)).join("\n") ||
 						"暂无登录模板或草稿。",
 				),
-		})
-		.command("rename", {
+		}),
+		local("template rename", {
 			description: "重命名已保存的登录模板",
 			args: nameArgs.extend({
 				newName: profileNameSchema.describe("新模板名"),
 			}),
 			run: ({ args }) =>
 				perform("rename", () => renameTemplate(args.name, args.newName)),
-		})
-		.command("remove", {
+		}),
+		local("template remove", {
 			description: "删除指定登录模板",
 			args: nameArgs,
 			options: z.object({ yes: z.boolean().optional() }),
@@ -143,11 +142,12 @@ export function createTemplateProgram(json: boolean) {
 					await removeTemplate(args.name);
 					return { name: args.name, removed: true };
 				}),
-		})
-		.command("cancel", {
+		}),
+		local("template cancel", {
 			description: "放弃本次登录草稿",
 			args: nameArgs,
 			run: ({ args }) =>
 				perform("cancel", () => cancelTemplateLogin(args.name)),
-		});
+		}),
+	];
 }

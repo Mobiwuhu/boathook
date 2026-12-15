@@ -223,6 +223,30 @@ export default async ({ page, context, input }) => {
 	assert.deepEqual(visits.get("/page/plain"), empty);
 	await start("qa", "--config-json", config);
 	assert.deepEqual(visits.get("/page/qa"), initial);
+	const lastUsed = async () =>
+		(await run("session", "status", "qa")).lastUsedAt;
+	const priorUse = await lastUsed();
+	assert.ok(priorUse);
+	await changed("list");
+	await changed("scope", "list");
+	for (const argv of [
+		["list", "surplus"],
+		["scope", "list", "--bad"],
+		["replace", "--header"],
+	]) {
+		const failed = await command(
+			"--json",
+			"--session",
+			"qa",
+			"plugin",
+			"headers",
+			...argv,
+		);
+		assert.equal(failed.code, 2, failed.stdout);
+	}
+	assert.equal(await lastUsed(), priorUse);
+	await session("qa", "title");
+	assert.ok((await lastUsed()) > priorUse);
 	const invalid = JSON.parse(config);
 	invalid.plugins[0].options.scope = { hostRegex: ["(?=localhost)"] };
 	const badConfig = JSON.stringify(invalid);

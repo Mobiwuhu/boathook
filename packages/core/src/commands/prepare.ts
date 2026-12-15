@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
-import { CommandError } from "@boathook/plugin-sdk";
-import { Errors, Parser, type z } from "incur";
+import { CommandError, parseCommandInput } from "@boathook/plugin-sdk";
+import { Errors, type z } from "incur";
 import { inputSchema, selectBuiltinCommand } from "./catalog.ts";
 import { scriptArguments, scriptOptions } from "./run.ts";
 
@@ -172,12 +172,10 @@ export async function prepareCommandArgs(
 	}
 	const separator = argv.indexOf("--");
 	try {
-		const parsed = Parser.parse(
+		const parsed = parseCommandInput(
 			separator < 0 ? argv : argv.slice(0, separator),
-			{
-				args: scriptArguments,
-				options: scriptOptions,
-			},
+			scriptArguments,
+			scriptOptions,
 		);
 		return [
 			resolve(cwd, parsed.args.file),

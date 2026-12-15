@@ -42,7 +42,7 @@ test("named plugin schemas preserve caller paths in flattened input", async () =
 		"/caller",
 	);
 	expect(
-		await read.handler(argv, {
+		await read.prepare(argv)({
 			config: { current: undefined, change: () => Symbol() },
 			execution: {
 				signal: new AbortController().signal,

@@ -168,7 +168,7 @@ describe("convertToFlowSteps", () => {
 				},
 			},
 		]);
-		expect(steps).toEqual([{ cmd: "click", args: ["--name", "Login"] }]);
+		expect(steps).toEqual([{ command: "click", input: { name: "Login" } }]);
 	});
 
 	test("converts fill events", () => {
@@ -183,7 +183,7 @@ describe("convertToFlowSteps", () => {
 			},
 		]);
 		expect(steps).toEqual([
-			{ cmd: "fill", args: ["--name", "Email", "--", "test@example.com"] },
+			{ command: "fill", input: { name: "Email", value: "test@example.com" } },
 		]);
 	});
 
@@ -199,7 +199,7 @@ describe("convertToFlowSteps", () => {
 			},
 		]);
 		expect(steps).toEqual([
-			{ cmd: "select", args: ["--name", "Country", "--", "US"] },
+			{ command: "select", input: { name: "Country", option: "US" } },
 		]);
 	});
 
@@ -214,7 +214,7 @@ describe("convertToFlowSteps", () => {
 			},
 		]);
 		expect(steps).toEqual([
-			{ cmd: "goto", args: ["https://example.com/login"] },
+			{ command: "goto", input: { url: "https://example.com/login" } },
 		]);
 	});
 });
@@ -222,32 +222,40 @@ describe("convertToFlowSteps", () => {
 describe("replaceBaseUrl", () => {
 	test("replaces base URL with variable", () => {
 		const steps = [
-			{ cmd: "goto", args: ["https://example.com/login"] },
-			{ cmd: "goto", args: ["https://example.com/dashboard"] },
+			{ command: "goto", input: { url: "https://example.com/login" } },
+			{ command: "goto", input: { url: "https://example.com/dashboard" } },
 		];
 		const result = replaceBaseUrl(steps, "https://example.com");
 		expect(result).toEqual([
-			{ cmd: "goto", args: ["{{base_url}}/login"] },
-			{ cmd: "goto", args: ["{{base_url}}/dashboard"] },
+			{ command: "goto", input: { url: "{{base_url}}/login" } },
+			{ command: "goto", input: { url: "{{base_url}}/dashboard" } },
 		]);
 	});
 
 	test("does not replace unrelated URLs", () => {
-		const steps = [{ cmd: "goto", args: ["https://other.com/page"] }];
+		const steps = [
+			{ command: "goto", input: { url: "https://other.com/page" } },
+		];
 		const result = replaceBaseUrl(steps, "https://example.com");
-		expect(result).toEqual([{ cmd: "goto", args: ["https://other.com/page"] }]);
+		expect(result).toEqual([
+			{ command: "goto", input: { url: "https://other.com/page" } },
+		]);
 	});
 
 	test("strips trailing slash from base", () => {
-		const steps = [{ cmd: "goto", args: ["https://example.com/page"] }];
+		const steps = [
+			{ command: "goto", input: { url: "https://example.com/page" } },
+		];
 		const result = replaceBaseUrl(steps, "https://example.com/");
-		expect(result).toEqual([{ cmd: "goto", args: ["{{base_url}}/page"] }]);
+		expect(result).toEqual([
+			{ command: "goto", input: { url: "{{base_url}}/page" } },
+		]);
 	});
 
 	test("does not modify non-goto steps", () => {
-		const steps = [{ cmd: "click", args: ["--name", "Submit"] }];
+		const steps = [{ command: "click", input: { name: "Submit" } }];
 		const result = replaceBaseUrl(steps, "https://example.com");
-		expect(result).toEqual([{ cmd: "click", args: ["--name", "Submit"] }]);
+		expect(result).toEqual([{ command: "click", input: { name: "Submit" } }]);
 	});
 });
 
@@ -356,8 +364,8 @@ describe("recording session state", () => {
 		const result = stopSession();
 		// Both should have {{base_url}} replacements
 		expect(result.config.steps).toEqual([
-			{ cmd: "goto", args: ["{{base_url}}/login"] },
-			{ cmd: "goto", args: ["{{base_url}}/dashboard"] },
+			{ command: "goto", input: { url: "{{base_url}}/login" } },
+			{ command: "goto", input: { url: "{{base_url}}/dashboard" } },
 		]);
 	});
 

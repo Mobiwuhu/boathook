@@ -12,9 +12,12 @@ const FLOW_TEMPLATES: Record<string, FlowTemplateDefinition> = {
 			description: "Smoke-test a page load and verify expected text",
 			variables: ["url", "expected_text"],
 			steps: [
-				{ cmd: "goto", args: ["{{url}}"] },
-				{ cmd: "assert", args: ["text-contains", "{{expected_text}}"] },
-				{ cmd: "screenshot", args: ["take"] },
+				{ command: "goto", input: { url: "{{url}}" } },
+				{
+					command: "assert",
+					input: { type: "text-contains", operands: ["{{expected_text}}"] },
+				},
+				{ command: "screenshot take" },
 			],
 		},
 	},
@@ -25,10 +28,13 @@ const FLOW_TEMPLATES: Record<string, FlowTemplateDefinition> = {
 				"Log in to a configured environment and verify a post-login cue",
 			variables: ["environment", "expected_text"],
 			steps: [
-				{ cmd: "wipe" },
-				{ cmd: "login", args: ["--env", "{{environment}}"] },
-				{ cmd: "assert", args: ["text-contains", "{{expected_text}}"] },
-				{ cmd: "screenshot", args: ["take"] },
+				{ command: "wipe" },
+				{ command: "login", input: { env: "{{environment}}" } },
+				{
+					command: "assert",
+					input: { type: "text-contains", operands: ["{{expected_text}}"] },
+				},
+				{ command: "screenshot take" },
 			],
 		},
 	},

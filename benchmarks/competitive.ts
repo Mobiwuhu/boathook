@@ -24,9 +24,9 @@ const scenarioUrl = fixtureUrl("register.html");
 async function runBoathookScenario(): Promise<number[]> {
 	const screenshotPath = join(outDir, "boathook-competitive.png");
 	const flowFile = createFlowFile(outDir, "competitive-boathook.json", [
-		{ cmd: "goto", args: [scenarioUrl] },
-		{ cmd: "text", args: [] },
-		{ cmd: "screenshot", args: ["take", "--out", screenshotPath] },
+		{ command: "goto", input: { url: scenarioUrl } },
+		{ command: "text" },
+		{ command: "screenshot take", input: { out: screenshotPath } },
 	]);
 
 	return withBenchmarkSession(scenarioUrl, async ({ run }) => {

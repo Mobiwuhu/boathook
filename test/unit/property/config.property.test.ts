@@ -34,8 +34,8 @@ const arbValidConfig = fc
 	}));
 
 const arbFlowStep = fc.record({
-	cmd: fc.constantFrom("goto", "click", "snapshot", "network", "plugin"),
-	args: fc.array(fc.string(), { maxLength: 4 }),
+	command: fc.constantFrom("goto", "click", "snapshot", "network", "plugin"),
+	input: fc.record({ values: fc.array(fc.string(), { maxLength: 4 }) }),
 });
 
 /** Arbitrary for a valid flow condition */
@@ -132,7 +132,9 @@ describe("flow file validation — property-based tests", () => {
 			fc.property(arbFlowStep, fc.integer(), (step, invalid) => {
 				expect(
 					flowSchema.safeParse({
-						steps: [{ ...step, args: [...step.args, invalid] }],
+						steps: [
+							{ ...step, input: { values: [...step.input.values, invalid] } },
+						],
 					}).success,
 				).toBe(false);
 			}),

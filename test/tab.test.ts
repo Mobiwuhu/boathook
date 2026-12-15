@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
-import { handleTab as runTabAction } from "../packages/core/src/commands/tab.ts";
+import { listTabs, tabCommands } from "../packages/core/src/commands/tab.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -29,11 +29,17 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 
 async function handleTab(tabs: ManagedTabs, args: string[], tab?: string) {
 	try {
-		return await runTabAction(tabs, (tab) => tabs.page(tab), {
-			cmd: "tab",
-			args,
-			tab: tabs.pin(tab),
-		});
+		const [action, ...argv] = args;
+		const command = tabCommands.actions[action];
+		if (!command) throw new Error(tabCommands.usage);
+		const prepared = command.prepare(`tab ${action}`, argv);
+		if (!prepared.ok) return prepared;
+		const tabPage = (tab) => tabs.page(tab);
+		return await prepared.run({
+			request: { cmd: "tab", args: argv, tab: tabs.pin(tab) },
+			listTabs: () => listTabs(tabs, tabPage, false),
+			withContext: (run) => run({ tabs, tabPage }),
+		} as never);
 	} catch (error) {
 		return pluginError(error);
 	}
@@ -178,7 +184,7 @@ describe("tab command", () => {
 			const res = await handleTab(tabs, ["switch", "5"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
-				expect(res.error).toContain("--tab");
+				expect(res.error).toContain("tab switch");
 			}
 		});
 
@@ -188,7 +194,7 @@ describe("tab command", () => {
 			const res = await handleTab(tabs, ["switch", "abc"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
-				expect(res.error).toContain("--tab");
+				expect(res.error).toContain("tab switch");
 			}
 		});
 

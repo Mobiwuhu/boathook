@@ -21,8 +21,8 @@ describe("Flow file schema", () => {
 				variables: ["name"],
 				steps: [
 					{
-						cmd: "plugin",
-						args: ["fixture", "check", "{{name}}"],
+						command: "plugin fixture check",
+						input: { name: "{{name}}" },
 						tab: "t-fixture",
 						snapshotId: "s-fixture",
 						timeout: 50,
@@ -37,8 +37,8 @@ describe("Flow file schema", () => {
 		{ steps: [] },
 		{ steps: [{ goto: "https://example.test" }] },
 		{ steps: [{ cmd: "click", args: [1] }] },
-		{ steps: [{ cmd: "title", session: "other" }] },
-		{ steps: [{ cmd: "url", timeout: 0 }] },
+		{ steps: [{ command: "title", session: "other" }] },
+		{ steps: [{ command: "url", timeout: 0 }] },
 	])("rejects invalid flow input %j", (flow) => {
 		expect(flowSchema.safeParse(flow).success).toBe(false);
 	});
@@ -46,7 +46,7 @@ describe("Flow file schema", () => {
 	test("session config has no flow definitions", () => {
 		expect(
 			configInputSchema.safeParse({
-				flows: { check: { steps: [{ cmd: "title" }] } },
+				flows: { check: { steps: [{ command: "title" }] } },
 			}).success,
 		).toBe(false);
 	});

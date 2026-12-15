@@ -35,8 +35,14 @@ test("a failed API assertion stops a JSON flow", async () => {
 	const response = await runFlow(
 		{
 			steps: [
-				{ cmd: "api-assert", args: wrongStatus },
-				{ cmd: "api-assert", args: ["/api/example", "--status", "200"] },
+				{
+					command: "api-assert",
+					input: { pattern: "/api/example", status: "404" },
+				},
+				{
+					command: "api-assert",
+					input: { pattern: "/api/example", status: "200" },
+				},
 			],
 		},
 		{},

@@ -410,7 +410,7 @@ function vrtUpdate(args: string[]): Response {
 	};
 }
 
-function vrtList(json: boolean): Response {
+export function vrtList(json: boolean): Response {
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
 
 	if (!existsSync(baselinesDir)) {

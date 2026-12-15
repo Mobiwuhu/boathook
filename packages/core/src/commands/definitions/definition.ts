@@ -1,4 +1,5 @@
-import { Errors, Parser, z } from "incur";
+import { parseCommandInput } from "@boathook/plugin-sdk";
+import { Errors, type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
@@ -60,8 +61,30 @@ type BrowserInvocation = {
 };
 type ContextInvocation = SessionInvocation & BrowserInvocation;
 type SessionPageInvocation = ContextInvocation & PageInvocation;
-type ActionInput = { args?: z.ZodObject; options?: z.ZodObject };
+type Inventory = {
+	request: Readonly<Request>;
+	config: CommandConfig | null;
+	listTabs: () => Promise<Response>;
+	videoState: Pick<
+		SessionCommandServices["videoState"],
+		"status" | "directory"
+	>;
+};
+export type RunInventory = Run<Inventory>;
+type PageInventory = {
+	listFrames: () => Promise<Response>;
+	listIntercepts: () => Promise<Response>;
+};
+type ActionInput = {
+	inspect?: Run<Inventory>;
+	inspectPage?: Run<PageInventory>;
+	args?: z.ZodObject;
+	options?: z.ZodObject;
+};
+export type OperandSyntax = "script" | "expression" | "locator";
 type CommandMetadata = {
+	syntax?: OperandSyntax;
+
 	actionInputs?: Record<string, ActionInput>;
 	description: string;
 	usage?: string;
@@ -75,7 +98,13 @@ type CommandMetadata = {
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
 type Prepared<Context> =
-	| { ok: true; exclusive?: boolean; run: Run<Context> }
+	| {
+			ok: true;
+			exclusive?: boolean;
+			inspect?: Run<Inventory>;
+			inspectPage?: Run<PageInventory>;
+			run: Run<Context>;
+	  }
 	| CommandFailure;
 type Command<Context> = CommandMetadata & {
 	prepare: (name: string, argv: string[]) => Prepared<Context>;
@@ -86,10 +115,15 @@ type PageCommand = Command<PageInvocation> & {
 type SessionCommand = Command<SessionInvocation> & {
 	scope: "session";
 };
+type InspectionCommand = Command<Inventory> & { scope: "inspect" };
 type QueryCommand = Command<PublishedState> & {
 	scope: "query";
 };
-export type BuiltinCommand = PageCommand | SessionCommand | QueryCommand;
+export type BuiltinCommand =
+	| PageCommand
+	| SessionCommand
+	| QueryCommand
+	| InspectionCommand;
 
 export function sessionCommandGroup(
 	metadata: Pick<CommandMetadata, "description" | "usage" | "timeoutExempt">,
@@ -113,22 +147,17 @@ function groupSchema(actionInputs: Record<string, ActionInput>) {
 	const subcommands = Object.keys(actionInputs);
 	return {
 		subcommands,
+		options: undefined,
+		syntax: undefined,
 		args: z.object({
 			action: z.enum(subcommands),
 			operands: z.array(z.string()).optional(),
 		}),
-		options: z.object(
-			Object.assign(
-				{},
-				...Object.values(actionInputs).map((input) => input.options?.shape),
-			),
-		),
 	};
 }
 
 type ArgvCommand<Context> = CommandMetadata & {
 	run: Run<Context>;
-	freeform?: boolean;
 	exclusive?: boolean;
 };
 
@@ -161,6 +190,13 @@ function validateArgv(name: string, argv: string[], spec: ActionInput) {
 			i++;
 		}
 	}
+	for (const [key, field] of Object.entries(flags))
+		if (!seen.has(key) && !field.isOptional())
+			return invalidArguments(`Missing required option: ${key}`);
+	if (fields.slice(count).some((field) => !field.isOptional()))
+		return invalidArguments(
+			`Missing required argument. Usage: boathook help ${name}`,
+		);
 	if (count > fields.length && !isVariadic(fields.at(-1)))
 		return invalidArguments(
 			"Unexpected positional arguments. Run 'boathook help " +
@@ -171,33 +207,44 @@ function validateArgv(name: string, argv: string[], spec: ActionInput) {
 
 function argvCommand<Context>({
 	run,
-	freeform,
 	exclusive,
 	...metadata
 }: ArgvCommand<Context>): Command<Context> {
 	return {
 		...metadata,
 		prepare(name, argv) {
-			if (!freeform) {
+			if (!metadata.syntax) {
 				const action = argv[0];
 				const inputs = metadata.actionInputs;
 				if (inputs && (!action || !Object.hasOwn(inputs, action))) {
-					if (
-						name === "wait" &&
-						action &&
-						/^\d+$/.test(action) &&
-						argv.length === 1
-					)
-						return { ok: true, run, exclusive };
 					return invalidArguments(`Usage: ${commandUsage(name, metadata)}`);
 				}
-				const spec = inputs && action ? inputs[action] : metadata;
+				const spec: ActionInput | undefined =
+					inputs && action ? inputs[action] : metadata;
 				const failure = validateArgv(
 					name,
 					inputs ? argv.slice(1) : argv,
 					spec ?? {},
 				);
 				if (failure) return failure;
+				if (spec?.args && !spec.options) {
+					const fields = Object.values(spec.args.shape);
+					const value = argv[inputs ? 1 : 0];
+					if (
+						fields.length === 1 &&
+						value &&
+						!isVariadic(fields[0]) &&
+						!fields[0]?.safeParse(value).success
+					)
+						return invalidArguments(`Invalid argument for ${name}`);
+				}
+				if (spec?.inspect || spec?.inspectPage)
+					return {
+						ok: true,
+						run,
+						inspect: spec.inspect,
+						inspectPage: spec.inspectPage,
+					};
 			}
 			return { ok: true, run, exclusive };
 		},
@@ -271,7 +318,9 @@ export function optionFlags(
 		Object.fromEntries(
 			Object.entries(options?.shape ?? {}).map(([key, schema]) => [
 				flagName(key, alias?.[key], negated?.includes(key)),
-				schema,
+				alias?.[key]
+					? schema.meta({ ...schema.meta(), inputName: key })
+					: schema,
 			]),
 		),
 	);
@@ -292,15 +341,6 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	run,
 	...metadata
 }: ParsedCommand<Context, Args, Options>): Command<Context> {
-	// Incur discards excess fixed positionals unless the schema captures them.
-	const operands = args ?? z.object({});
-	const strictArgs = isVariadic(Object.values(operands.shape).at(-1))
-		? operands
-		: operands.safeExtend({
-				extraPositionals: z
-					.array(z.never({ error: "Unexpected positional arguments." }))
-					.optional(),
-			});
 	const flags = optionFlags(options, alias, negated);
 	return {
 		...metadata,
@@ -311,15 +351,12 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 				const unknown = checkUnknownFlags(argv, Object.keys(flags.shape));
 				if (unknown.length)
 					return invalidArguments(unknownFlagsError(name, unknown));
-				const parsed = Parser.parse(argv, {
-					args: strictArgs,
+				const input = parseCommandInput<Args, Options>(
+					argv,
+					args,
 					options,
 					alias,
-				});
-				const input: Parser.parse.ReturnType<Args, Options> = {
-					args: parsed.args as Parser.parse.ReturnType<Args, Options>["args"],
-					options: parsed.options,
-				};
+				);
 				return {
 					ok: true,
 					exclusive: exclusive?.(input),
@@ -368,6 +405,12 @@ export function parsedContextCommand<
 	});
 }
 
+export function inspectCommand<
+	Args extends Schema = undefined,
+	Options extends Schema = undefined,
+>(definition: ParsedCommand<Inventory, Args, Options>): InspectionCommand {
+	return { ...parsedCommand(definition), scope: "inspect" };
+}
 export function parsedQueryCommand(
 	definition: ParsedCommand<PublishedState, undefined, undefined>,
 ): QueryCommand {

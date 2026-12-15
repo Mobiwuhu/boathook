@@ -1,7 +1,7 @@
 import {
+	commandCall,
 	installedPlugins,
 	installPlugin,
-	preparePluginInvocation,
 	sessionPluginManifests,
 	sessionRequest,
 	setSessionPluginEnabled,
@@ -112,15 +112,12 @@ export async function runPluginCommand({
 			"PLUGIN_NOT_ENABLED",
 			`会话 ${session} 未启用插件 ${id}。`,
 		);
-	const {
-		name,
-		cmd,
-		args: prepared,
-	} = preparePluginInvocation(plugin, path, process.cwd());
+	const call = commandCall(["plugin", id, ...path], plugin);
+	const name = call.command;
 	onCommand?.(name);
 	const result = await sessionRequest(session, {
-		cmd,
-		args: prepared,
+		...call,
+		cwd: process.cwd(),
 		timeout,
 		tab,
 		snapshotId,

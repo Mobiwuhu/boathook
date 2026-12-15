@@ -21,7 +21,7 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        从同一命令目录生成帮助、补全和 Agent 描述。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。将会话名和可选的 Tab 名称或 ID 发送给 daemon，并格式化回执。创建会话或提交启动 JSON 时解析本机 Chrome 默认参数和会话覆盖值，将结果写入会话配置。Session supervisor 持有会话锁，协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
+        按完整路径注册命令，帮助、补全和 Agent 描述复用动作参数定义。插件命令来自安装或会话清单。设备资料在本机查询。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。将会话名和可选的 Tab 名称或 ID 发送给 daemon，并格式化回执。创建会话或提交启动 JSON 时解析本机 Chrome 默认参数和会话覆盖值，将结果写入会话配置。Session supervisor 持有会话锁，协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
@@ -105,12 +105,12 @@ model {
           解析输入，在提交时把标签名解析为稳定 ID。
         '
         description '
-          内置命令与插件命令形成执行计划。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
+          内置命令和插件在准入前校验输入并绑定处理函数，拒绝冲突路径。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。省略目标则读取当时的当前 Tab。Flow 持有会话独占，各步骤在同一次执行内复用命令运行时。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
           sources [
-            'packages/core/src/daemon/commands.ts'
+            'packages/core/src/daemon/commands.ts', 'packages/core/src/commands/catalog.ts', 'packages/plugin-sdk/src/plugin/command.ts'
           ]
         }
       }
@@ -267,7 +267,7 @@ model {
           为各启用插件创建会话实例并提交配置。
         '
         description '
-          每个启用的插件在本会话中有一个实例。页面命令使用绑定页的操作接口，会话命令读取已提交的配置。准备钩子安装 Context 与 Page 资源。配置变更应用并保存后才公布，失败时执行撤回。撤回失败由会话运行时报告并约束命令准入。
+          每个启用的插件在本会话中有一个实例。API 6 区分页面操作、配置检查和会话操作。检查只能读取已提交的配置和剩余预算，会话操作可提交变更。准备钩子安装 Context 与 Page 资源。配置变更应用并保存后才公布，失败时执行撤回。撤回失败由会话运行时报告并约束命令准入。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Session commands, hooks and option updates'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/modules.ts 'Plugin module loading and validation'

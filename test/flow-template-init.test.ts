@@ -98,7 +98,11 @@ describe("handleFlow - flow init", () => {
 		writeFileSync(
 			join(flowsDir, "smoke.json"),
 			JSON.stringify(
-				{ steps: [{ cmd: "goto", args: ["https://old.example.com"] }] },
+				{
+					steps: [
+						{ command: "goto", input: { url: "https://old.example.com" } },
+					],
+				},
 				null,
 				2,
 			),
@@ -122,7 +126,11 @@ describe("handleFlow - flow init", () => {
 		writeFileSync(
 			flowPath,
 			JSON.stringify(
-				{ steps: [{ cmd: "goto", args: ["https://old.example.com"] }] },
+				{
+					steps: [
+						{ command: "goto", input: { url: "https://old.example.com" } },
+					],
+				},
 				null,
 				2,
 			),

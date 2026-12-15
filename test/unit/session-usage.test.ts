@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { countsAsUse } from "../../packages/core/src/commands/catalog.ts";
 import {
 	createUsageClock,
 	isIdle,
@@ -76,25 +75,4 @@ test("the inclusive cutoff excludes active, uncertain, unknown and newer session
 	expect(isIdle({ ...session, state: "unknown" }, cutoff)).toBe(false);
 	expect(isIdle({ ...session, lastUsedAt: null }, cutoff)).toBe(false);
 	expect(isIdle(session, cutoff - 1)).toBe(false);
-});
-
-test("only declared inventory actions are passive", () => {
-	for (const command of [
-		"tab",
-		"flow",
-		"trace",
-		"video",
-		"screenshot",
-		"frame",
-		"intercept",
-		"replay",
-		"devices",
-		"vrt",
-	])
-		expect(countsAsUse(command, ["list"])).toBe(false);
-	expect(countsAsUse("video", ["status"])).toBe(false);
-	expect(countsAsUse("screenshot", ["count"])).toBe(false);
-	expect(countsAsUse("flow", ["run", "list"])).toBe(true);
-	expect(countsAsUse("press", ["list"])).toBe(true);
-	expect(countsAsUse("tab", ["switch"])).toBe(true);
 });

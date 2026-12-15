@@ -20,14 +20,13 @@ const DEVICE_ALIASES: Record<string, string> = {
 };
 
 export async function handleDevices(
-	_page: unknown,
 	args: string[],
 	json = false,
 ): Promise<Response> {
 	if (args.length === 0) {
 		return {
 			ok: false,
-			error: `Usage: boathook --session NAME devices <subcommand>
+			error: `Usage: boathook devices <subcommand>
 
 Subcommands:
   list                  List all available device profiles
@@ -125,8 +124,7 @@ Use with --device flag:
 			if (!query) {
 				return {
 					ok: false,
-					error:
-						'Usage: boathook --session NAME devices search <query> (e.g., "iphone")',
+					error: 'Usage: boathook devices search <query> (e.g., "iphone")',
 				};
 			}
 
@@ -169,8 +167,7 @@ Use with --device flag:
 			if (!name) {
 				return {
 					ok: false,
-					error:
-						'Usage: boathook --session NAME devices info <name> (e.g., "iPhone 15 Pro")',
+					error: 'Usage: boathook devices info <name> (e.g., "iPhone 15 Pro")',
 				};
 			}
 
@@ -188,7 +185,7 @@ Use with --device flag:
 			if (!device) {
 				return {
 					ok: false,
-					error: `Device "${name}" not found. Use "boathook --session NAME devices search ${name}" to find similar devices.`,
+					error: `Device "${name}" not found. Use "boathook devices search ${name}" to find similar devices.`,
 				};
 			}
 

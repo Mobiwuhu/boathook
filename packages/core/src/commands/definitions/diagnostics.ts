@@ -7,7 +7,7 @@ import { handleConsole } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
 import { handleDownload } from "../download.ts";
 import { handleI18n } from "../i18n.ts";
-import { handleMonitor } from "../monitor.ts";
+import { handleMonitor, showStatus } from "../monitor.ts";
 import { handleNetwork } from "../network.ts";
 import { handlePerf } from "../perf.ts";
 import { handleResponsive } from "../responsive.ts";
@@ -377,14 +377,14 @@ Flags:
 			},
 			"check-keys": {
 				options: z.object({
-					"--url": z.string().optional(),
-					"--pattern": z.string().optional(),
+					"--url": z.string(),
+					"--pattern": z.string(),
 				}),
 			},
 			"rtl-check": {
 				options: z.object({
-					"--url": z.string().optional(),
-					"--locale": z.string().optional(),
+					"--url": z.string(),
+					"--locale": z.string(),
 				}),
 			},
 		}),
@@ -474,7 +474,10 @@ Flags:
 					"--site": z.string().optional(),
 				}),
 			},
-			status: { options: z.object({ "--config": callerPath().optional() }) },
+			status: {
+				inspect: ({ request }) => showStatus(request.args[2] ?? "monitor.json"),
+				options: z.object({ "--config": callerPath().optional() }),
+			},
 		}),
 		timeoutExempt: true,
 		run: ({ page, request }) => handleMonitor(page, request.args, request.json),

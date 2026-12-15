@@ -16,40 +16,43 @@ const workloads = [
 	{
 		name: "warm-inspection",
 		steps: [
-			{ cmd: "goto", args: [fixtureUrl("welcome.html")] },
-			{ cmd: "snapshot", args: [] },
-			{ cmd: "text", args: [] },
+			{ command: "goto", input: { url: fixtureUrl("welcome.html") } },
+			{ command: "snapshot" },
+			{ command: "text" },
 			{
-				cmd: "screenshot",
-				args: ["take", "--out", join(screenshotDir, "warm-inspection.png")],
+				command: "screenshot take",
+				input: { out: join(screenshotDir, "warm-inspection.png") },
 			},
 		],
 	},
 	{
 		name: "artifact-capture",
 		steps: [
-			{ cmd: "goto", args: [fixtureUrl("register.html")] },
-			{ cmd: "trace", args: ["start", "--snapshots", "--screenshots"] },
-			{ cmd: "snapshot", args: [], json: true },
+			{ command: "goto", input: { url: fixtureUrl("register.html") } },
+			{ command: "trace start", input: { snapshots: true, screenshots: true } },
+			{ command: "snapshot", json: true },
 			{
-				cmd: "screenshot",
-				args: ["take", "--out", join(screenshotDir, "artifact-capture.png")],
+				command: "screenshot take",
+				input: { out: join(screenshotDir, "artifact-capture.png") },
 			},
 			{
-				cmd: "trace",
-				args: ["stop", "--out", join(traceDir, "artifact-capture.zip")],
+				command: "trace stop",
+				input: { out: join(traceDir, "artifact-capture.zip") },
 			},
 		],
 	},
 	{
 		name: "error-review",
 		steps: [
-			{ cmd: "goto", args: [fixtureUrl("settings-with-error.html")] },
-			{ cmd: "text", args: [] },
-			{ cmd: "snapshot", args: [] },
 			{
-				cmd: "screenshot",
-				args: ["take", "--out", join(screenshotDir, "error-review.png")],
+				command: "goto",
+				input: { url: fixtureUrl("settings-with-error.html") },
+			},
+			{ command: "text" },
+			{ command: "snapshot" },
+			{
+				command: "screenshot take",
+				input: { out: join(screenshotDir, "error-review.png") },
 			},
 		],
 	},

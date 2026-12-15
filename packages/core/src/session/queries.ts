@@ -33,7 +33,12 @@ export async function inspectSessionConfig(
 		active &&
 		(await sessionCommand(
 			name,
-			{ cmd: runtimeConfigCommand, args: id ? [id] : [], timeout, json: true },
+			{
+				command: runtimeConfigCommand,
+				input: id ? { id } : {},
+				timeout,
+				json: true,
+			},
 			"PLUGIN_COMMAND_FAILED",
 		));
 	const inspection = runtime
@@ -61,7 +66,7 @@ export async function inspectSessionConfig(
 export async function sessionPluginManifests(name: string, timeout?: number) {
 	const result = await sessionCommand(
 		name,
-		{ cmd: pluginInfoCommand, args: [], timeout, json: true },
+		{ command: pluginInfoCommand, timeout, json: true },
 		"PLUGIN_COMMAND_FAILED",
 	);
 	return z.array(sessionPluginManifestSchema).parse(result.data);

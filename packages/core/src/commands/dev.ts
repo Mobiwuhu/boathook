@@ -1,4 +1,3 @@
-import type { Page } from "playwright";
 import type { CommandConfig } from "../config/schema.ts";
 import type { Response } from "../ipc/protocol.ts";
 
@@ -29,7 +28,6 @@ async function checkUrl(url: string): Promise<boolean> {
 }
 
 export async function handleDev(
-	_page: Page,
 	args: string[],
 	options?: { config?: CommandConfig | null },
 ): Promise<Response> {

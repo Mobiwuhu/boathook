@@ -36,7 +36,7 @@ The 104 rows cover the former built-in inventory. Braces enumerate the actions t
 | `crawl` | `crawl` | Replace --output with --out. |
 | `design-audit` | `design-audit` | Compare page styles against design tokens. |
 | `dev {start,stop,status}` | `dev {start,stop,status}` | Remove the ignored --flow option. Verify server lifecycle. |
-| `devices {list,search,info}` | `devices {list,search,info}` | List and search device profiles. |
+| `devices {list,search,info}` | `devices {list,search,info}` | Read local profiles without a session or Chrome. |
 | `dialog {accept,dismiss,status,auto-accept,auto-dismiss,auto-off}` | `dialog {accept,dismiss,status,auto-accept,auto-dismiss,auto-off}` | Handle browser dialogs (alert, confirm, prompt). |
 | `diff` | `diff` | Visual diff between two deployments. |
 | `do` | `do` | Natural language browser automation via LLM. |
@@ -116,9 +116,9 @@ The 104 rows cover the former built-in inventory. Braces enumerate the actions t
 | `url` | `url` | Print the current page URL. |
 | `version` | `version` | Also available through the conventional --version flag. |
 | `video {start,stop,status,list,clean}` | `video {start,stop,status,list,clean}` | Record a tab as WebM and manage saved videos. |
-| `viewport` | `viewport` | Get or set browser viewport size. |
+| `viewport` | `viewport {get,set}` | Use `viewport get` or `viewport set 320x568`. Only changes take the exclusive lane. |
 | `vrt {init,baseline,check,update,list}` | `vrt {init,baseline,check,update,list}` | Visual regression testing workflow. |
-| `wait {url,url-pattern,text,visible,hidden,network-idle}` | `wait {url,url-pattern,text,visible,hidden,network-idle}` | Wait for a condition before proceeding. |
+| `wait {url,url-pattern,text,visible,hidden,network-idle}` | `wait {url,url-pattern,text,visible,hidden,network-idle,delay}` | Use `wait delay 1000` for an explicit delay. |
 | `watch` | `watch` | Watch a flow file and re-run on changes. |
 | `wipe` | `wipe` | Clear all session data. |
 
@@ -133,11 +133,32 @@ boathook --json session list --running --idle 7d
 boathook session stop qa
 ```
 
-In flow files move the action to the start of the argument array. For instance, use `{"cmd":"screenshot","args":["take","--out","home.png"]}` and `{"cmd":"tab","args":["switch"],"tab":"home"}`. The status query inside a flow reads the enclosing session. It has no standalone CLI route. Plugin options stay after the plugin path, including plugin-defined `--format` flags.
+### Flow and socket format
+
+Use the complete path in `command`. Put operands and option values in `input` using camelCase, with `tab` next to `command`. Keep script arguments after `--` in `input.args`. The old `cmd` and `args` pair is rejected. Flow steps inherit their enclosing session and cannot invoke management commands, other flows or role matrices. The `status` step reads the enclosing session.
+
+```json
+{
+  "steps": [
+    { "command": "tab rename", "input": { "name": "home" }, "tab": "inbox" },
+    { "command": "screenshot take", "input": { "out": "home.png" }, "tab": "home" },
+    { "command": "plugin headers scope list" },
+    { "command": "run", "input": { "file": "check.ts", "args": ["--json", "two words"] } }
+  ]
+}
+```
+
+### Adding commands
+
+1. Declare the action in its resource module. Use a verb for a direct page operation or a noun and an explicit action for managed resources. Declare arguments and options on the leaf. Duplicate paths, executable prefixes and overlapping input names are errors.
+2. Choose a local action for machine data, a published query for existing status, an inspection for read-only inventory, or a page or session action for work. Keep tab selection and deadlines in the runtime. A command can choose exclusive execution from validated inputs, as `goto --device` does.
+3. Check the same path in help, completion, JSON discovery and execution. Test a missing argument, a surplus operand, a repeated scalar option and an equivalent named flow input where applicable. Include a regression for a positional value that is also an action name.
 
 All built-in list actions return arrays under `data` in JSON mode. Artifact cleanup returns `dryRun`, `count` and the matched `files`. Use `--json --llms-full` for command discovery and the `actions` map for each built-in group's per-action flags and operand schemas.
 
 ## Bundled plugin and extension boundary
+
+Rebuild plugins with API 6 and regenerate `boathook.plugin.json`. Each action declares its scope. Use `command.inspect` for configuration reads. Its `config.current` is a copy and has no change method. Keep `command.session` for transactions and `command.page` for browser actions. An API 5 plugin cannot run on this host. Stop older daemons with the installed version before switching, then restart sessions with rebuilt plugins.
 
 Keep all nine headers paths under `plugin headers`. Verify `list`, `set`, `remove`, `replace` and `verify` against header values. Verify `scope list`, `scope add`, `scope remove` and `scope all` against the host scope. Plugin authors own additional verbs. Discovery reads each manifest and reserves the management names so an installed ID cannot hide a built-in action.
 

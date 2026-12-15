@@ -3,6 +3,18 @@ import { z } from "incur";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
+export const callSchema = z.object({
+	command: z
+		.string()
+		.min(1)
+		.regex(/^\S+(?: \S+)*$/),
+	input: z
+		.record(
+			z.string(),
+			z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]),
+		)
+		.optional(),
+});
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
@@ -64,22 +76,15 @@ function queueTimeoutField(obj: Record<string, unknown>) {
 		: {};
 }
 
-function parseCommandRequest(obj: Record<string, unknown>): Request {
-	if (typeof obj.cmd !== "string") {
-		throw new Error("Missing cmd field");
-	}
-
-	if (!Array.isArray(obj.args)) {
-		throw new Error("Missing args field");
-	}
-	if (!obj.args.every((arg) => typeof arg === "string"))
-		throw new Error("Command args must be strings");
-
+export type WireRequest = Omit<Request, "cmd" | "args"> &
+	z.infer<typeof callSchema>;
+function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
+	const call = callSchema.safeParse(obj);
+	if (!call.success || "cmd" in obj || "args" in obj)
+		throw new Error("Expected a command path and named input");
 	const common = parseCommonFields(obj);
-
 	return {
-		cmd: obj.cmd,
-		args: obj.args as string[],
+		...call.data,
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
@@ -91,7 +96,7 @@ function parseCommandRequest(obj: Record<string, unknown>): Request {
 	};
 }
 
-export function parseRequest(raw: string): Request {
+export function parseRequest(raw: string): WireRequest {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
@@ -100,7 +105,7 @@ export function parseRequest(raw: string): Request {
 	}
 
 	if (typeof parsed !== "object" || parsed === null) {
-		throw new Error("Missing cmd field");
+		throw new Error("Missing command field");
 	}
 
 	return parseCommandRequest(parsed as Record<string, unknown>);

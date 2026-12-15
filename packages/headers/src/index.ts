@@ -309,7 +309,7 @@ export default definePlugin({
 		}
 
 		const read = (name: "list" | "scope list") =>
-			command.session({
+			command.inspect({
 				name,
 				summary: "查看请求头名称、作用域及生效版本",
 				usage: `boathook --session NAME plugin headers ${name}`,

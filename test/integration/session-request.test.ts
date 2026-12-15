@@ -45,7 +45,7 @@ test("a lost daemon reply reports a disconnect without replaying the command", a
 		});
 		try {
 			await expect(
-				sessionRequest("qa", { cmd: "title", args: [] }),
+				sessionRequest("qa", { command: "title" }),
 			).rejects.toMatchObject({
 				code: "SESSION_DISCONNECTED",
 			});

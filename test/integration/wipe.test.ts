@@ -221,8 +221,8 @@ describe("integration: wipe", () => {
 			flow,
 			JSON.stringify({
 				steps: [
-					{ cmd: "wipe" },
-					{ cmd: "goto", args: ["https://example.com"] },
+					{ command: "wipe" },
+					{ command: "goto", input: { url: "https://example.com" } },
 				],
 			}),
 		);

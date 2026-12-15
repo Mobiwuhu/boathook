@@ -118,23 +118,26 @@ export type SessionCommandContext<
 	Stored = unknown,
 > = SessionInvocation<Options, Stored> & { input: Input };
 
+export type InspectionContext<Input = unknown, Options = unknown> = {
+	config: Pick<PluginConfig<Options>, "current">;
+	execution: PluginExecution;
+	input: Input;
+};
+
+type Action<Scope extends string, Context> = {
+	scope: Scope;
+	prepare(argv: string[]): (context: Context) => unknown;
+};
+
 export type PluginCommand<Options = unknown, Stored = unknown> = {
 	name: string;
 	summary: string;
 	usage?: string;
 	input: { args?: z.ZodObject; flags?: z.ZodObject };
 } & (
-	| {
-			scope: "page";
-			handler: (argv: string[], context: PageInvocation) => unknown;
-	  }
-	| {
-			scope: "session";
-			handler: (
-				argv: string[],
-				context: SessionInvocation<Options, Stored>,
-			) => unknown;
-	  }
+	| Action<"page", PageInvocation>
+	| Action<"session", SessionInvocation<Options, Stored>>
+	| Action<"inspect", Omit<InspectionContext<unknown, Options>, "input">>
 );
 
 type RegisterCleanup = (cleanup: () => void | Promise<void>) => void;
@@ -165,7 +168,7 @@ export type PluginInstance<Options = unknown, Stored = unknown> = {
 	}): void | Promise<void>;
 };
 
-export const PLUGIN_API_VERSION = 5;
+export const PLUGIN_API_VERSION = 6;
 
 /** The default export produced by definePlugin. */
 export type BoathookPlugin = {

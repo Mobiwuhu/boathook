@@ -1,4 +1,8 @@
-import { CommandError } from "@boathook/plugin-sdk";
+import {
+	CommandError,
+	indexCommands,
+	matchCommand,
+} from "@boathook/plugin-sdk";
 import { resolveCallerPaths } from "../commands/prepare.ts";
 import type { PluginManifest } from "./manifest.ts";
 
@@ -7,9 +11,12 @@ export function preparePluginInvocation(
 	words: string[],
 	cwd: string,
 ) {
-	const command = plugin.commands
-		.filter(({ path }) => path.every((word, index) => word === words[index]))
-		.sort((left, right) => right.path.length - left.path.length)[0];
+	const command = matchCommand(
+		indexCommands(
+			plugin.commands.map((c) => ({ ...c, name: c.path.join(" ") })),
+		),
+		words,
+	)?.command;
 	if (!command)
 		throw new CommandError(
 			"PLUGIN_COMMAND_NOT_FOUND",

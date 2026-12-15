@@ -17,7 +17,7 @@ import { handleFlowShare } from "../flow-share.ts";
 import { handleForm } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
 import { handleTestMatrix } from "../test-matrix.ts";
-import { handleVrt } from "../vrt.ts";
+import { handleVrt, vrtList } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
 import {
 	argvActions,
@@ -25,6 +25,7 @@ import {
 	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
+	inspectCommand,
 	parsedContextCommand,
 	parsedSessionCommand,
 	positionals,
@@ -74,7 +75,7 @@ Use --stream for newline-delimited step receipts after execution.
 Built-in templates: smoke, login-smoke.`,
 		},
 		{
-			list: parsedSessionCommand({
+			list: inspectCommand({
 				description: "List named flows",
 				options: z.object({ shared: z.boolean().optional() }),
 				run: ({ input, config, request }) =>
@@ -432,7 +433,7 @@ Examples:
 					"--only": z.string().optional(),
 				}),
 			},
-			list: {},
+			list: { inspect: ({ request }) => vrtList(request.json ?? false) },
 		}),
 		run: ({ page, request }) =>
 			handleVrt(page, request.args, {
@@ -450,7 +451,7 @@ Watches a flow file for changes and re-runs it automatically.`,
 		timeoutExempt: true,
 		run: ({ page, request }) => handleWatch(page, request.args),
 	}),
-	dev: argvSessionPageCommand({
+	dev: argvSessionCommand({
 		description: "Manage dev server lifecycle",
 		usage: `boathook --session NAME dev <start|stop|status>
 
@@ -464,10 +465,10 @@ Subcommands:
 		...argvActions({
 			start: {},
 			stop: {},
-			status: {},
+			status: { inspect: ({ config }) => handleDev(["status"], { config }) },
 		}),
-		run: ({ page, request, config }) =>
-			handleDev(page, request.args, {
+		run: ({ request, config }) =>
+			handleDev(request.args, {
 				config,
 			}),
 	}),

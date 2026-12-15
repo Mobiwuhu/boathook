@@ -1,5 +1,6 @@
 import {
 	DEFAULT_SESSION_IDLE_SECONDS,
+	handleDevices,
 	listSessions,
 	parseRetentionDuration,
 	profileNameSchema,
@@ -11,7 +12,7 @@ import {
 	stopSession,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { Cli, z } from "incur";
+import { z } from "incur";
 import { ciOptions, initCI } from "./ci-init.ts";
 import {
 	configJsonOption,
@@ -19,8 +20,9 @@ import {
 	readConfigJson,
 } from "./config.ts";
 import { doctor } from "./doctor.ts";
+import { local } from "./local.ts";
 
-import { writeError, writeResult } from "./output.ts";
+import { writeCommandResponse, writeError, writeResult } from "./output.ts";
 import type { CommandTarget } from "./parse.ts";
 import { createTemplateProgram } from "./template.ts";
 import { upgrade, upgradeOptions } from "./upgrade.ts";
@@ -149,11 +151,37 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 				"请加上 --yes 确认更改此会话的 profile。",
 			);
 	}
-	return Cli.create("boathook", {
-		description:
-			"管理具名 Chrome 会话。用 boathook help COMMAND 查 boathook 页面命令。",
-	})
-		.command("doctor", {
+	return [
+		local("devices list", {
+			description: "List all device profiles",
+			run: async () =>
+				writeCommandResponse(
+					"devices list",
+					await handleDevices(["list"], json),
+					{ json },
+				),
+		}),
+		local("devices search", {
+			description: "Search device profiles",
+			args: z.object({ query: z.string() }),
+			run: async ({ args }) =>
+				writeCommandResponse(
+					"devices search",
+					await handleDevices(["search", args.query], json),
+					{ json },
+				),
+		}),
+		local("devices info", {
+			description: "Show device details",
+			args: z.object({ name: z.string() }),
+			run: async ({ args }) =>
+				writeCommandResponse(
+					"devices info",
+					await handleDevices(["info", args.name], json),
+					{ json },
+				),
+		}),
+		local("doctor", {
 			description: "检查 Chrome 能否启动并运行页面命令",
 			async run() {
 				try {
@@ -162,8 +190,8 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 					writeError("doctor", error, json);
 				}
 			},
-		})
-		.command("upgrade", {
+		}),
+		local("upgrade", {
 			description: "检查或升级整套 boathook 发行版",
 			options: upgradeOptions,
 			async run({ options }) {
@@ -188,103 +216,95 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 					writeError("upgrade", error, json);
 				}
 			},
-		})
-		.command(
-			Cli.create("ci", { description: "持续集成" }).command("init", {
-				description: "为当前项目生成 GitHub Actions 浏览器检查工作流",
-				options: ciOptions,
-				async run({ options }) {
-					try {
-						const result = await initCI(options);
-						writeResult("ci init", result, { json, text: result.text });
-					} catch (error) {
-						writeError("ci init", error, json);
-					}
-				},
+		}),
+		local("ci init", {
+			description: "为当前项目生成 GitHub Actions 浏览器检查工作流",
+			options: ciOptions,
+			async run({ options }) {
+				try {
+					const result = await initCI(options);
+					writeResult("ci init", result, { json, text: result.text });
+				} catch (error) {
+					writeError("ci init", error, json);
+				}
+			},
+		}),
+		...createTemplateProgram(json),
+		...createConfigProgram(json, target),
+		local("session start", {
+			description: "启动或恢复浏览器会话",
+			args: requiredName,
+			options: sessionOptions.extend({
+				url: z.string().url().optional().describe("首次打开的网页"),
+				template: profileNameSchema
+					.optional()
+					.describe("用于首次派生的登录模板"),
 			}),
-		)
-		.command(createTemplateProgram(json))
-		.command(createConfigProgram(json, target))
-		.command(
-			Cli.create("session", {
-				description: "管理具名会话",
-			})
-				.command("start", {
-					description: "启动或恢复浏览器会话",
-					args: requiredName,
-					options: sessionOptions.extend({
-						url: z.string().url().optional().describe("首次打开的网页"),
-						template: profileNameSchema
-							.optional()
-							.describe("用于首次派生的登录模板"),
-					}),
-					run: (c) =>
-						report("session start", c.args.name, async () =>
-							startSession(c.args.name, await launchOptions(c.options)),
-						),
-				})
-				.command("status", {
-					description: "查看浏览器会话状态",
-					args: requiredName,
-					run: (c) =>
-						report("session status", c.args.name, () =>
-							sessionStatus(c.args.name),
-						),
-				})
-				.command("stop", {
-					description: "关闭浏览器会话并保留可恢复的状态",
-					args: requiredName,
-					run: (c) =>
-						report("session stop", c.args.name, () => stopSession(c.args.name)),
-				})
-				.command("restart", {
-					description: "用原 profile 重开会话",
-					args: requiredName,
-					options: sessionOptions,
-					run: (c) =>
-						report("session restart", c.args.name, async () =>
-							startSession(c.args.name, await launchOptions(c.options), true),
-						),
-				})
-				.command("list", {
-					description: "列出具名浏览器会话",
-					options: listOptions,
-					run: (c) => printList(c.options),
-				})
-				.command("rename", {
-					description: "重命名已停止的会话",
-					args: requiredName.extend({
-						newName: profileNameSchema.describe("新会话名"),
-					}),
-					run: (c) =>
-						report("session rename", c.args.name, () =>
-							renameSession(c.args.name, c.args.newName),
-						),
-				})
-				.command("reseed", {
-					description: "从模板重新派生已停止会话的 profile",
-					args: requiredName,
-					options: z.object({
-						yes: z.boolean().optional(),
-						template: profileNameSchema,
-					}),
-					run: (c) =>
-						report("session reseed", c.args.name, async () => {
-							confirmed(c.options.yes);
-							return reseedSession(c.args.name, c.options.template);
-						}),
-				})
-				.command("remove", {
-					description: "删除已停止的会话和它的 profile",
-					args: requiredName,
-					options: z.object({ yes: z.boolean().optional() }),
-					run: (c) =>
-						report("session remove", c.args.name, async () => {
-							confirmed(c.options.yes);
-							const name = c.args.name;
-							await removeSession(name);
-							return { name, state: "removed" };
-						}),
+			run: (c) =>
+				report("session start", c.args.name, async () =>
+					startSession(c.args.name, await launchOptions(c.options)),
+				),
+		}),
+		local("session status", {
+			description: "查看浏览器会话状态",
+			args: requiredName,
+			run: (c) =>
+				report("session status", c.args.name, () => sessionStatus(c.args.name)),
+		}),
+		local("session stop", {
+			description: "关闭浏览器会话并保留可恢复的状态",
+			args: requiredName,
+			run: (c) =>
+				report("session stop", c.args.name, () => stopSession(c.args.name)),
+		}),
+		local("session restart", {
+			description: "用原 profile 重开会话",
+			args: requiredName,
+			options: sessionOptions,
+			run: (c) =>
+				report("session restart", c.args.name, async () =>
+					startSession(c.args.name, await launchOptions(c.options), true),
+				),
+		}),
+		local("session list", {
+			description: "列出具名浏览器会话",
+			options: listOptions,
+			run: (c) => printList(c.options),
+		}),
+		local("session rename", {
+			description: "重命名已停止的会话",
+			args: requiredName.extend({
+				newName: profileNameSchema.describe("新会话名"),
+			}),
+			run: (c) =>
+				report("session rename", c.args.name, () =>
+					renameSession(c.args.name, c.args.newName),
+				),
+		}),
+		local("session reseed", {
+			description: "从模板重新派生已停止会话的 profile",
+			args: requiredName,
+			options: z.object({
+				yes: z.boolean().optional(),
+				template: profileNameSchema,
+			}),
+			run: (c) =>
+				report("session reseed", c.args.name, async () => {
+					confirmed(c.options.yes);
+					return reseedSession(c.args.name, c.options.template);
 				}),
-		);
+		}),
+		local("session remove", {
+			description: "删除已停止的会话和它的 profile",
+			args: requiredName,
+			options: z.object({ yes: z.boolean().optional() }),
+			run: (c) =>
+				report("session remove", c.args.name, async () => {
+					confirmed(c.options.yes);
+					const name = c.args.name;
+					await removeSession(name);
+					return { name, state: "removed" };
+				}),
+		}),
+	];
 }

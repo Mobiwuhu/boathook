@@ -1,17 +1,16 @@
 import {
 	BUILTIN_COMMANDS,
-	prepareCommandArgs,
+	commandCall,
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
-import { CommandError } from "@boathook/plugin-sdk";
-import { completeFromShell, generateCompletions } from "./cli/completions.ts";
 import {
-	commandHelp,
-	describeCommands,
-	helpFor,
-	validateManagement,
-} from "./cli/discovery.ts";
+	CommandError,
+	indexCommands,
+	matchCommand,
+} from "@boathook/plugin-sdk";
+import { completeFromShell, generateCompletions } from "./cli/completions.ts";
+import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
@@ -149,69 +148,39 @@ async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		if (!daemonCommand) {
-			if (
-				["config", "session", "template", "ci"].includes(cmd) &&
-				args[0] &&
-				!args[0].startsWith("-")
-			)
-				command = `${cmd} ${args[0]}`;
-			// Incur reserves these flags when serving its native commands.
-			if (args.includes("--json"))
+			const match = matchCommand(indexCommands(createProgram(json, parsed)), [
+				cmd,
+				...args,
+			]);
+			if (!match)
 				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					`请把 --json 放在命令前面。`,
+					"COMMAND_NOT_FOUND",
+					`Unknown command: ${[cmd, args[0]].filter(Boolean).join(" ")}`,
+					2,
 				);
-			await validateManagement(
-				command,
-				args.slice(command.includes(" ") ? 1 : 0),
-			);
-			let output = "";
-			let exitCode = 0;
-			const program = createProgram(json, parsed);
-			await program.serve(["--format", "json", cmd, ...args], {
-				stdout: (chunk) => {
-					output += chunk;
-				},
-				exit: (code) => {
-					exitCode = code;
-				},
-			});
-			if (exitCode !== 0) {
-				let failure: {
-					code?: string;
-					message?: string;
-					fieldErrors?: unknown;
-				} = {};
-				try {
-					failure = JSON.parse(output);
-				} catch {
-					/* Use captured diagnostic text. */
-				}
-				const code = failure.code ?? "INVALID_ARGUMENTS";
-				writeError(
-					command,
-					new CommandError(
-						code,
-						failure.message ?? output.trim(),
-						code === "VALIDATION_ERROR" ? 2 : exitCode,
-					),
-					json,
-					session,
-					{ fieldErrors: failure.fieldErrors },
-				);
-			}
+			command = match.command.name;
+			await match.command.execute(match.argv);
 			return;
 		}
 		session = selectSession(session);
 		const cwd = process.cwd();
-		const response = await sessionRequest(session, {
+		const call = commandCall([
 			cmd,
-			args: await prepareCommandArgs(
-				cmd,
-				separator === -1 ? args : [...args, "--", ...rawArgs],
-				cwd,
-				() => Bun.stdin.text(),
-			),
+			...args,
+			...(separator === -1 ? [] : ["--", ...rawArgs]),
+		]);
+		if (cmd === "run" && call.input?.input === "-") {
+			if (call.input.inputJson !== undefined)
+				throw new CommandError(
+					"INVALID_INPUT",
+					"请只选择 --input 或 --input-json。",
+					2,
+				);
+			delete call.input.input;
+			call.input.inputJson = await Bun.stdin.text();
+		}
+		const response = await sessionRequest(session, {
+			...call,
 			cwd,
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),

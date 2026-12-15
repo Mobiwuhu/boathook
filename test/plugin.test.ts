@@ -66,8 +66,8 @@ async function invokeSession(
 	args: string[] = [],
 	signal?: AbortSignal,
 ) {
-	const command = host.command(cmd);
-	if (command?.scope !== "session")
+	const command = host.prepare(cmd, args);
+	if (!command || command.scope === "page")
 		throw new Error(`Missing test command ${cmd}`);
 	return command.run({ request: { cmd, args }, signal });
 }
@@ -225,7 +225,7 @@ test("gives each plugin instance stable page handles and disposes a closed page"
 	const operations = new BrowserOperations(context);
 	await prepareHost(host, operations);
 	await host.preparePage?.(rawPage);
-	const command = host.command("fixture:record");
+	const command = host.prepare("fixture:record", ["one", "--verbose"]);
 	if (command?.scope !== "page") throw new Error("Missing page command");
 	const call = {
 		page: rawPage,
@@ -444,4 +444,27 @@ test("registers custom reporters and rejects duplicate or reserved names", async
 			createSessionPlugins(invalid, async () => {}),
 		).rejects.toMatchObject({ code: "INVALID_PLUGIN" });
 	}
+});
+
+test("inspection prepares once and exposes only an isolated configuration snapshot", async () => {
+	const plugin = fixture(
+		'optionsSchema:z.object({nested:z.object({count:z.number()})}),create({command}){let parsed=0;return {commands:[command.inspect({name:"read",summary:"read",args:z.object({label:z.string().transform(v=>{parsed++;return v})}),run({config,input,page}){const count=config.current.nested.count++;return {count,parsed,label:input.label,change:"change" in config,page:!!page}}})]}}',
+	);
+	const config = await resolveConfig(
+		{ plugins: [{ ...plugin, options: { nested: { count: 1 } } }] },
+		root,
+	);
+	const host = await createSessionPlugins(config, async () => {
+		throw new Error("inspection cannot commit");
+	});
+	await prepareHost(host);
+	expect(host.manifest("fixture")?.commands[0]?.scope).toBe("inspect");
+	expect(() => host.prepare("fixture:read", [])).toThrow();
+	expect(() => host.prepare("fixture:read", ["a", "b"])).toThrow();
+	for (const parsed of [1, 2])
+		expect(await invokeSession(host, "fixture:read", ["a"])).toMatchObject({
+			ok: true,
+			data: { count: 1, parsed, label: "a", change: false, page: false },
+		});
+	await host.cleanup();
 });

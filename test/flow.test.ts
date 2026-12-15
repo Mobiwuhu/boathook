@@ -9,8 +9,8 @@ import type { Response } from "../packages/core/src/ipc/result.ts";
 
 let projectDir: string;
 const execute = mock(
-	async ({ cmd }: FlowCommand): Promise<Response> =>
-		cmd === "assert"
+	async ({ command }: FlowCommand): Promise<Response> =>
+		command === "assert"
 			? { ok: false, error: "Visible element missing" }
 			: { ok: true, data: "Result" },
 );
@@ -30,8 +30,8 @@ beforeEach(async () => {
 			description: "Page smoke test",
 			variables: ["url"],
 			steps: [
-				{ cmd: "goto", args: ["{{url}}"] },
-				{ cmd: "assert", args: ["visible", "main"] },
+				{ command: "goto", input: { url: "{{url}}" } },
+				{ command: "assert", input: { type: "visible", operands: ["main"] } },
 			],
 		}),
 	);
@@ -49,13 +49,13 @@ test("discovers project flow files and executes edits without a restart", async 
 	});
 	await Bun.write(
 		join(projectDir, "flows", "check.json"),
-		JSON.stringify({ steps: [{ cmd: "url" }] }),
+		JSON.stringify({ steps: [{ command: "url" }] }),
 	);
 	const result = await handleFlow({ target: "check" }, {}, runtime, {
 		projectDir,
 	});
 	expect(result.ok).toBe(true);
-	expect(execute).toHaveBeenCalledWith({ cmd: "url" });
+	expect(execute).toHaveBeenCalledWith({ command: "url" });
 });
 
 test("requires variables before executing any step", async () => {
@@ -90,8 +90,8 @@ test("a failing JUnit report is retained as XML with a failed exit receipt", asy
 	expect(result.report.data).toContain('failures="1"');
 	expect(result.report.data).toContain('name="environment" value="ci"');
 	expect(execute).toHaveBeenCalledWith({
-		cmd: "goto",
-		args: ["https://example.test/?q=a=b"],
+		command: "goto",
+		input: { url: "https://example.test/?q=a=b" },
 	});
 });
 

@@ -7,13 +7,14 @@ import { handleReport } from "../report.ts";
 import { handleScreenshot } from "../screenshot.ts";
 import { handleScreenshots } from "../screenshots.ts";
 import { cleanTraces, listTraces, viewTrace } from "../trace.ts";
-import { handleVideo, videoUsage } from "../video.ts";
+import { handleVideo, listVideos, videoUsage } from "../video.ts";
 import {
 	argvActions,
 	argvContextCommand,
 	argvPageCommand,
 	argvSessionCommand,
 	callerPath,
+	inspectCommand,
 	parsedContextCommand,
 	parsedQueryCommand,
 	parsedSessionCommand,
@@ -59,12 +60,12 @@ With --diff, outputs similarity percentage, diff pixel count, and path to the di
 							config?.artifacts?.retention?.default,
 					}),
 			}),
-			list: parsedSessionCommand({
+			list: inspectCommand({
 				description: "List screenshots",
 				run: ({ request }) =>
 					handleScreenshots(["list"], undefined, request.json),
 			}),
-			count: parsedSessionCommand({
+			count: inspectCommand({
 				description: "Count screenshots",
 				run: ({ request }) =>
 					handleScreenshots(["count"], undefined, request.json),
@@ -133,7 +134,7 @@ Flags:
 				description: "Read the last published trace recording state",
 				run: traceStatus,
 			}),
-			list: parsedSessionCommand({
+			list: inspectCommand({
 				description: "List saved traces",
 				run: ({ request }) => listTraces(undefined, request.json),
 			}),
@@ -199,7 +200,7 @@ Keyboard shortcuts in the viewer:
 				options: z.object({ "--out": callerPath().optional() }),
 				run: ({ request }) => handleReplay(["create", ...request.args]),
 			}),
-			list: parsedSessionCommand({
+			list: inspectCommand({
 				description: "List replays",
 				run: ({ request }) => handleReplay(["list"], request.json),
 			}),
@@ -211,8 +212,13 @@ Keyboard shortcuts in the viewer:
 		...argvActions({
 			start: { options: z.object({ "--size": z.string().optional() }) },
 			stop: { options: z.object({ "--out": callerPath().optional() }) },
-			status: {},
-			list: {},
+			status: {
+				inspect: ({ videoState }) => ({ ok: true, data: videoState.status() }),
+			},
+			list: {
+				inspect: ({ videoState, request }) =>
+					listVideos(videoState.directory, request.json),
+			},
 			clean: {
 				options: z.object({
 					"--older-than": z.string().optional(),

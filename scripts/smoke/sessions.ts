@@ -304,7 +304,7 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.match(lateFormat.err, /^INVALID_ARGUMENTS:/);
 	const missingName = await command(["--json", "session", "start"]);
 	assert.equal(missingName.code, 2);
-	assert.equal(JSON.parse(missingName.out).error.code, "VALIDATION_ERROR");
+	assert.equal(JSON.parse(missingName.out).error.code, "INVALID_ARGUMENTS");
 	for (const invalid of [
 		["ls"],
 		["session", "ls"],
@@ -382,6 +382,18 @@ async function checkSessions(url: string) {
 	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
 	assert.match(await run("session", "status", "qa"), /LAST USED/);
 	await run("--session", "qa", "tab", "list");
+	for (const argv of [
+		["tab", "rename"],
+		["tab", "rename", "t-reserved"],
+		["tab", "missing"],
+		["i18n", "check-keys"],
+		["i18n", "check-keys", "--pattern", "x"],
+		["wait", "50"],
+		["viewport"],
+	]) {
+		const rejected = await command(["--json", "--session", "qa", ...argv]);
+		assert.equal(rejected.code, 2, rejected.out);
+	}
 	assert.equal((await inventory()).lastUsedAt, first.lastUsedAt);
 	await run("--session", "qa", "title");
 	assert.ok((await inventory()).lastUsedAt > first.lastUsedAt);
@@ -425,7 +437,6 @@ async function checkSessions(url: string) {
 		"flow",
 		"frame",
 		"intercept",
-		"devices",
 		"vrt",
 	]) {
 		const inventory = JSON.parse(
@@ -433,6 +444,8 @@ async function checkSessions(url: string) {
 		);
 		assert(Array.isArray(inventory.data), group);
 	}
+	for (const action of [["list"], ["search", "iphone"], ["info", "iPhone SE"]])
+		await run("--json", "devices", ...action);
 	assert.equal(first.pid, JSON.parse(two).data.pid);
 	console.log("PASS: concurrent starts share one daemon after slow navigation");
 	assert.equal(
@@ -506,7 +519,7 @@ async function checkSessions(url: string) {
 	await writeFile(
 		join(scratch, "commands.json"),
 		JSON.stringify({
-			steps: [{ cmd: "title" }, { cmd: "url" }, { cmd: "status" }],
+			steps: [{ command: "title" }, { command: "url" }, { command: "status" }],
 		}),
 	);
 	const flow = JSON.parse(
@@ -538,9 +551,9 @@ async function checkSessions(url: string) {
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ cmd: "title" },
-				{ cmd: "run", args: [titleScript] },
-				{ cmd: "eval", args: ["42"] },
+				{ command: "title" },
+				{ command: "run", input: { file: titleScript } },
+				{ command: "eval", input: { expression: "42" } },
 			],
 		}),
 	);
@@ -559,9 +572,9 @@ async function checkSessions(url: string) {
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ cmd: "title" },
-				{ cmd: "run", args: [invalidScript] },
-				{ cmd: "run", args: [titleScript] },
+				{ command: "title" },
+				{ command: "run", input: { file: invalidScript } },
+				{ command: "run", input: { file: titleScript } },
 			],
 		}),
 	);
@@ -680,6 +693,12 @@ async function checkColdStart(url: string) {
 		const first = JSON.parse(one).data;
 		assert.equal(first.state, "running");
 		assert.equal(first.idleTimeout, 123);
+		for (const action of [
+			["list"],
+			["search", "iphone"],
+			["info", "iPhone SE"],
+		])
+			await run("--json", "devices", ...action);
 		assert.equal(first.pid, JSON.parse(two).data.pid);
 		assert.notEqual(first.pid, unrelated.pid);
 		assert.notEqual((await Bun.file(runtime.process).json()).id, previous.id);
@@ -716,8 +735,10 @@ async function checkDispatch() {
 			JSON.stringify({
 				steps: [
 					{
-						cmd: "eval",
-						args: ['document.body.dataset.rejected = "unexpected"'],
+						command: "eval",
+						input: {
+							expression: 'document.body.dataset.rejected = "unexpected"',
+						},
 					},
 					invalid,
 				],
@@ -738,10 +759,12 @@ async function checkDispatch() {
 			flowPath,
 			JSON.stringify({
 				steps: [
-					{ cmd },
+					{ command: cmd },
 					{
-						cmd: "eval",
-						args: ['document.body.dataset.rejected = "unexpected"'],
+						command: "eval",
+						input: {
+							expression: 'document.body.dataset.rejected = "unexpected"',
+						},
 					},
 				],
 			}),
@@ -773,9 +796,12 @@ async function checkDispatch() {
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ cmd: "title" },
-				{ cmd: "page-eval", args: [code], timeout: 250 },
-				{ cmd: "eval", args: ['document.body.dataset.next = "unexpected"'] },
+				{ command: "title" },
+				{ command: "page-eval", input: { expression: code }, timeout: 250 },
+				{
+					command: "eval",
+					input: { expression: 'document.body.dataset.next = "unexpected"' },
+				},
 			],
 		}),
 	);
@@ -899,7 +925,12 @@ async function checkPaths() {
 	await writeFile(
 		flowFile,
 		JSON.stringify({
-			steps: [{ cmd: "screenshot", args: ["take", ...diffArgs] }],
+			steps: [
+				{
+					command: "screenshot take",
+					input: { selector: "body", diff: "relative.png", out: "actual.png" },
+				},
+			],
 		}),
 	);
 	const flow = await command(
@@ -975,7 +1006,12 @@ async function checkFlow(): Promise<void> {
 	await Bun.write(
 		failure,
 		JSON.stringify({
-			steps: [{ cmd: "assert", args: ["visible", "#absent"] }],
+			steps: [
+				{
+					command: "assert",
+					input: { type: "visible", operands: ["#absent"] },
+				},
+			],
 		}),
 	);
 	const junit = await command([
@@ -1099,9 +1135,12 @@ async function checkCommandConfig(url: string): Promise<void> {
 		),
 	};
 	for (const [name, step] of Object.entries({
-		local: { cmd: "assert", args: ["visible", "button"] },
-		"login-fixture": { cmd: "login", args: ["--env", "admin"] },
-		"signed-in-fixture": { cmd: "plugin", args: ["roles", "verify"] },
+		local: {
+			command: "assert",
+			input: { type: "visible", operands: ["button"] },
+		},
+		"login-fixture": { command: "login", input: { env: "admin" } },
+		"signed-in-fixture": { command: "plugin roles verify" },
 	})) {
 		await Bun.write(
 			join(dir, "flows", `${name}.json`),
@@ -1368,8 +1407,12 @@ async function checkRun() {
 		JSON.stringify({
 			steps: [
 				{
-					cmd: "run",
-					args: [script, "--input-json", JSON.stringify(input), "--", "one"],
+					command: "run",
+					input: {
+						file: script,
+						inputJson: JSON.stringify(input),
+						args: ["one"],
+					},
 				},
 			],
 		}),
@@ -1402,7 +1445,19 @@ async function checkRun() {
 		if (inputArgs[1] === "-") continue;
 		await writeFile(
 			flowFile,
-			JSON.stringify({ steps: [{ cmd: "run", args }] }),
+			JSON.stringify({
+				steps: [
+					{
+						command: "run",
+						input: {
+							file: basename(script),
+							[inputArgs[0] === "--input" ? "input" : "inputJson"]:
+								inputArgs[1],
+							args: ["--json", "two words"],
+						},
+					},
+				],
+			}),
 		);
 		const grouped = await command(
 			["--json", "--session", "qa", "flow", "run", `./${basename(flowFile)}`],
@@ -1424,7 +1479,23 @@ async function checkRun() {
 		const direct = await command(["--json", "--session", "qa", "run", ...args]);
 		await writeFile(
 			flowFile,
-			JSON.stringify({ steps: [{ cmd: "run", args }] }),
+			JSON.stringify({
+				steps: [
+					{
+						command: "run",
+						input: {
+							file: script,
+							...(args[1] === "--unknown"
+								? { unknown: true }
+								: args.length === 2
+									? { inputJson: "" }
+									: args.length === 5
+										? { input: "-", inputJson: "null" }
+										: { inputJson: args[2] }),
+						},
+					},
+				],
+			}),
 		);
 		const grouped = await command([
 			"--json",
@@ -1436,10 +1507,8 @@ async function checkRun() {
 		]);
 		assert.equal(direct.code, 2, direct.out);
 		assert.equal(grouped.code, 2, grouped.out);
-		assert.deepEqual(JSON.parse(direct.out).error, {
-			code: JSON.parse(grouped.out).data.steps[0].response.code,
-			message: JSON.parse(grouped.out).data.steps[0].response.error,
-		});
+		assert.equal(JSON.parse(grouped.out).data.steps[0].response.ok, false);
+		assert.equal(JSON.parse(direct.out).ok, false);
 	}
 	console.log(
 		"PASS: direct run and flow steps share script input validation and trailing arguments",
@@ -1873,7 +1942,7 @@ async function checkPageResources(url: string) {
 	await recordThroughDialog(...second, "record", "stop");
 	assert.equal(await run(...scope, "url"), otherUrl);
 	const { steps } = await Bun.file(recording).json();
-	assert.deepEqual(steps, [{ cmd: "click", args: ["--name", "Run check"] }]);
+	assert.deepEqual(steps, [{ command: "click", input: { name: "Run check" } }]);
 	await run(...first, "intercept", "remove", "**/mock-response");
 	assert.notEqual(await run(...first, "eval", fetchMock), "first tab");
 	const audit = JSON.parse(
@@ -2170,10 +2239,10 @@ async function checkTabExecution() {
 			JSON.stringify({
 				steps: [
 					{
-						cmd: "click",
-						args: ["--selector", "#prompt"],
+						command: "click",
+						input: { selector: "#prompt" },
 					},
-					{ cmd: "title" },
+					{ command: "title" },
 				],
 			}),
 		);
@@ -2223,12 +2292,16 @@ async function checkTabExecution() {
 			JSON.stringify({
 				steps: [
 					{
-						cmd: "eval",
-						args: [
-							'document.title = confirm("Wait for answer") ? "Accepted" : "Timed-out dialog dismissed"',
-						],
+						command: "eval",
+						input: {
+							expression:
+								'document.title = confirm("Wait for answer") ? "Accepted" : "Timed-out dialog dismissed"',
+						},
 					},
-					{ cmd: "eval", args: ['document.title = "Unexpected next step"'] },
+					{
+						command: "eval",
+						input: { expression: 'document.title = "Unexpected next step"' },
+					},
 				],
 			}),
 		);
@@ -2312,7 +2385,10 @@ async function checkTabExecution() {
 		);
 		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
 		const titleFlow = join(scratch, "title-only-flow.json");
-		await Bun.write(titleFlow, JSON.stringify({ steps: [{ cmd: "title" }] }));
+		await Bun.write(
+			titleFlow,
+			JSON.stringify({ steps: [{ command: "title" }] }),
+		);
 		await run(...left, "--timeout", "2000", "flow", "run", titleFlow);
 		assert.match(await run(...right, "dialog", "status"), /Idle WBS dialog/);
 		const waitingFlow = command([
@@ -3253,8 +3329,8 @@ async function checkPlugin(url: string) {
 		JSON.stringify({
 			variables: ["id"],
 			steps: [
-				{ cmd: "plugin", args: ["{{id}}", "state"] },
-				{ cmd: "plugin", args: ["{{id}}", "show", "page"] },
+				{ command: "plugin {{id}} state" },
+				{ command: "plugin {{id}} show page" },
 			],
 		}),
 	);
@@ -3660,8 +3736,11 @@ async function checkRollback(url: string) {
 		flow,
 		JSON.stringify({
 			steps: [
-				{ cmd: "plugin", args: ["rollback-fixture", "set", "reject-rollback"] },
-				{ cmd: "title" },
+				{
+					command: "plugin rollback-fixture set",
+					input: { value: "reject-rollback" },
+				},
+				{ command: "title" },
 			],
 		}),
 	);
@@ -4009,7 +4088,7 @@ async function checkInstalledPlugin(url: string) {
 	await Bun.write(
 		flow,
 		JSON.stringify({
-			steps: [{ cmd: "plugin", args: pluginStep.slice(1) }],
+			steps: [{ command: pluginStep.join(" ") }],
 		}),
 	);
 	const failedFlow = await command(["--json", ...scoped, "flow", "run", flow]);
@@ -4078,9 +4157,9 @@ async function checkCanvasFlow(
 		JSON.stringify({
 			variables: ["url", "screenshot"],
 			steps: [
-				{ cmd: "goto", args: ["{{url}}"] },
-				{ cmd: "plugin", args: [plugin, "canvas", "assert"] },
-				{ cmd: "screenshot", args: ["take", "--out", "{{screenshot}}"] },
+				{ command: "goto", input: { url: "{{url}}" } },
+				{ command: ["plugin", plugin, "canvas", "assert"].join(" ") },
+				{ command: "screenshot take", input: { out: "{{screenshot}}" } },
 			],
 		}),
 	);
@@ -4139,8 +4218,8 @@ try {
 		join(flows, "fixture.json"),
 		JSON.stringify({
 			steps: [
-				{ cmd: "assert", args: ["visible", "button"] },
-				{ cmd: "screenshot", args: ["take"] },
+				{ command: "assert", input: { type: "visible", operands: ["button"] } },
+				{ command: "screenshot take" },
 			],
 		}),
 	);

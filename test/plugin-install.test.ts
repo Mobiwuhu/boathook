@@ -279,6 +279,7 @@ test("installation uses the static manifest and activation rejects drift", async
 			commands: [
 				{
 					path: ["stale"],
+					scope: "page",
 					summary: "Stale help",
 					usage: "stale",
 				},
