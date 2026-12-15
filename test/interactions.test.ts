@@ -75,9 +75,9 @@ describe("strict action targets", () => {
 			expect(res.ok).toBe(true);
 			const budget = click.mock.calls.at(-1)?.[0].timeout;
 			expect(budget).toBeGreaterThanOrEqual(
-				Math.max(1, executionDeadline - performance.now()),
+				Math.max(1, executionDeadline - performance.now() - 251),
 			);
-			expect(budget).toBeLessThanOrEqual(ms);
+			expect(budget).toBeLessThanOrEqual(ms - Math.min(250, ms / 10));
 		}
 		expect(click).toHaveBeenCalledTimes(3);
 	});

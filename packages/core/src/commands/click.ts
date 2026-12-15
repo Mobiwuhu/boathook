@@ -6,9 +6,12 @@ import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
 // A native prompt holds the original click open until another CLI answers it.
 // Keep that time inside the command (or Flow step) budget, including --near.
 function clickTimeout(deadline?: number) {
-	return deadline === undefined
-		? DEFAULT_TIMEOUT_MS
-		: Math.max(1, Math.ceil(deadline - performance.now()));
+	if (deadline === undefined) return DEFAULT_TIMEOUT_MS;
+	// Let Playwright report a blocked target before the outer deadline can
+	// turn its diagnostic into an indeterminate command outcome.
+	const remaining = deadline - performance.now();
+	const reply = Math.min(250, remaining / 10);
+	return Math.max(1, Math.floor(remaining - reply));
 }
 
 async function clickNearest(

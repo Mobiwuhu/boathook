@@ -272,7 +272,7 @@ export async function checkTargets({
 		);
 		assert.ok(combo?.ref);
 		assert.match(
-			await fail("click", combo.ref),
+			await fail("--timeout", "4000", "click", combo.ref),
 			/intercepts pointer events|obscured|blocked by/i,
 		);
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");

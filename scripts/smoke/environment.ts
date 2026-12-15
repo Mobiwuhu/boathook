@@ -127,9 +127,14 @@ export async function checkEnvironment({
 		assert.equal(await fetchTime("B", "/during"), -1);
 		assert.equal(await cli("eval", "navigator.onLine"), "false");
 		assert.match(
-			await failure("tab", "new", url("/during"), "--name", "C"),
+			await failure("tab", "new", url("/offline-navigation"), "--name", "C"),
 			/ERR_INTERNET_DISCONNECTED/,
 		);
+		// Chrome may reload its own network error document as soon as it
+		// comes back online. Leave it while still offline, and count it apart
+		// from application fetches so neither can mask the other.
+		await cli("--tab", "C", "goto", "about:blank");
+		assert.equal(received.get("/offline-navigation") ?? 0, 0);
 		assert.equal(received.get("/during") ?? 0, 0);
 		await cli("offline", "off");
 		assert((await fetchTime("A", "/after")) >= 0);
