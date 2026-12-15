@@ -1,10 +1,10 @@
 import { z } from "incur";
-import type { Locator } from "playwright";
-import { jsonResponse } from "../../ipc/result.ts";
 import {
+	type ElementProperty,
 	highlight,
 	readBox,
 	readField,
+	readProperty,
 	readStyles,
 	singleElement,
 } from "../dom-read.ts";
@@ -12,11 +12,7 @@ import { parsedPageCommand, sessionCommandGroup } from "./definition.ts";
 
 const selector = z.object({ selector: z.string().trim().min(1) });
 
-function read(
-	description: string,
-	key: string,
-	read: (locator: Locator) => Promise<string | boolean>,
-) {
+function read(description: string, key: ElementProperty) {
 	return parsedPageCommand({
 		description,
 		content: {
@@ -25,13 +21,13 @@ function read(
 		},
 		keepsSnapshot: true,
 		args: selector,
-		async run({ target, request, input }) {
-			const value = await read(
+		async run({ target, request, input, executionDeadline }) {
+			return readProperty(
 				await singleElement(target(), input.args.selector),
+				key,
+				!!request.json,
+				executionDeadline,
 			);
-			return request.json
-				? jsonResponse({ [key]: value })
-				: { ok: true, data: String(value) };
 		},
 	});
 }
@@ -46,12 +42,8 @@ boathook --session NAME get attr <selector|@ref> <name>
 Use element-count for counts, extract select for collections, and html for outer HTML.`,
 		},
 		{
-			text: read("Read rendered element text", "text", (locator) =>
-				locator.innerText(),
-			),
-			html: read("Read the element's inner HTML", "html", (locator) =>
-				locator.innerHTML(),
-			),
+			text: read("Read rendered element text", "text"),
+			html: read("Read the element's inner HTML", "html"),
 			value: parsedPageCommand({
 				content: { source: "document", mediaType: "text/plain" },
 				description:
@@ -110,19 +102,9 @@ Use element-count for counts, extract select for collections, and html for outer
 				"boathook --session NAME is <visible|enabled|checked> <selector|@ref>",
 		},
 		{
-			visible: read(
-				"Check whether the element is visible",
-				"visible",
-				(locator) => locator.isVisible(),
-			),
-			enabled: read(
-				"Check whether the element is enabled",
-				"enabled",
-				(locator) => locator.isEnabled(),
-			),
-			checked: read("Check a checkbox or radio button", "checked", (locator) =>
-				locator.isChecked(),
-			),
+			visible: read("Check whether the element is visible", "visible"),
+			enabled: read("Check whether the element is enabled", "enabled"),
+			checked: read("Check a checkbox or radio button", "checked"),
 		},
 	),
 	highlight: parsedPageCommand({

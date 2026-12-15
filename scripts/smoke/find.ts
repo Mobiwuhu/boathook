@@ -123,6 +123,10 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			await data("find", "role", "button", "text", "--name", "Save", "--exact"),
 			{ text: "Other caption" },
 		);
+		assert.deepEqual(
+			await data("get", "text", "#save"),
+			await data("find", "role", "button", "text", "--name", "Save", "--exact"),
+		);
 		console.log(
 			"PASS 035: role casing, accessible name, exact selection, strict ambiguity, real event and text receipt",
 		);

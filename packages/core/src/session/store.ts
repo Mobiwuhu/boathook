@@ -8,10 +8,18 @@ import { profileNameSchema } from "./name.ts";
 
 export { readJson, writeRecord };
 
+export const userAgentSchema = z
+	.string()
+	.regex(/^[\x20-\x7e]+$/, "Use a nonempty printable HTTP User-Agent.");
+export const colorSchemeSchema = z.enum(["dark", "light", "no-preference"]);
+
 export const sessionSchema = z.object({
 	name: profileNameSchema,
 	url: z.string().optional(),
 	headed: z.boolean(),
+	userAgent: userAgentSchema.optional(),
+	colorScheme: colorSchemeSchema.optional(),
+
 	hideScrollbars: z.boolean().optional(),
 	idleTimeout: z.number().int().nonnegative(),
 	template: profileNameSchema.optional(),

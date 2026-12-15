@@ -71,9 +71,9 @@ boathook --session qa title
 # GitHub Docs
 ```
 
-**`--tab` targets one command.** Reading the title of `home` leaves `docs` selected. Omit `--tab` to use the current tab. To change the current tab for later commands, run `boathook --session qa --tab home tab switch`.
+**`--tab` targets one command.** Reading the title of `home` leaves `docs` selected. Omit `--tab` to use the current tab. Run `boathook --session qa --tab home tab switch` to bring `home` to the front in Chrome and make it the default for subsequent commands.
 
-To keep a script on the same tab across commands, capture its ID once. The tab keeps that ID when renamed. If it closes, using the stored ID returns `TAB_GONE` even when another tab takes the old name. Omit `--tab` to return to the current tab. The JSON result of `tab switch` reports `tabId`, `name` and `activeTabId`. CLI selection is independent of Chrome’s foreground tab.
+To keep a script on the same tab across commands, capture its ID once. The tab keeps that ID when renamed. If it closes, using the stored ID returns `TAB_GONE` even when another tab takes the old name. Omit `--tab` to return to the current tab. The JSON result of `tab switch` reports `tabId`, `name` and `activeTabId`. A targeted action such as `--tab home click #save` leaves both selections in place. Selecting a tab manually in Chrome leaves the CLI default unchanged.
 
 ```bash
 TAB_ID=$(boathook --json --session qa tab list | bun -e 'const { data } = await Bun.stdin.json(); const tab = data?.find(({ name }) => name === "docs"); if (!tab) process.exit(1); console.log(tab.tabId)')
@@ -84,21 +84,16 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
 
-### Keep background tabs running and manage windows
+### Control background tabs
 
-By default Chrome schedules background tabs. During a built-in input action boathook temporarily emulates focus on its target so Chrome can process keyboard events and animation frames. It restores native scheduling even if the action fails. Resume a frozen tab before sending input.
+By default Chrome schedules background tabs. During a built-in input action boathook temporarily emulates focus on its target so Chrome can process keyboard events and animation frames. It restores native scheduling even if the action fails. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
 
-Use `tab keep live` when a background tab needs its timers and animation frames to keep running. It emulates focus and visibility for page scripts, uses additional CPU, and leaves the Chrome foreground tab selected. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. Chrome can also resume a frozen tab when you select it in the browser. `tab switch` changes the CLI selection. The background policy expires when the tab closes or the session restarts.
-
-`window new` opens a separate Chrome window and selects its first tab in the CLI. `window list` reports native window IDs and their tracked tabs. `window close ID` closes tracked tabs in a window created by `window new` in this session run. `inspect` opens Chrome DevTools for the specified tab in a headed session. Run `session start NAME --headed` to start such a session.
+Use `tab keep live` when a background tab needs its timers and animation frames to keep running. It emulates focus and visibility for page scripts, uses additional CPU, and leaves the Chrome foreground tab selected. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. `tab switch` restores native scheduling for frozen tabs and preserves an explicit `live` policy. The background policy expires when the tab closes or the session restarts.
 
 ```bash
 boathook --session qa --tab home tab keep live
 boathook --session qa --tab home tab keep frozen
 boathook --session qa --tab home tab keep throttled
-boathook --session qa window new https://example.com --name preview
-boathook --session qa window list
-boathook --session qa --tab preview inspect
 ```
 
 ### Test the network and layout
@@ -151,18 +146,11 @@ JS
 boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
 ```
 
-### Read an HTTP document or change a client-side route
-
-`read URL` sends a direct HTTP(S) GET with no browser session, cookies, authorization headers, or environment proxy. It accepts UTF-8 text up to 1 MiB. The default timeout is 10 seconds, configurable with `--timeout` up to 60 seconds. `--raw` preserves the response text byte for byte on plain stdout. `--require-md` requires `text/markdown` and can try one `.md` URL. `--llms index` and `--llms full` look for `llms.txt` and `llms-full.txt` on ancestor paths up to the original origin's root. Each returns the file's contents.
+### Change a client-side route
 
 `pushstate` adds a same-origin history entry in the tab's main document and dispatches `popstate`. Applications that respond to `popstate` can render the destination without a reload. Use `wait` to confirm asynchronously rendered content. `back` and `forward` traverse the entry.
 
 ```bash
-boathook read https://example.com/guide --raw
-boathook read https://example.com/guide --require-md
-boathook read https://example.com/guide --llms index
-boathook --json --content-boundaries read https://example.com/guide --raw
-boathook read https://example.com/guide --llms full
 boathook --json --session qa pushstate /guide/install
 ```
 
@@ -418,7 +406,7 @@ boathook --session qa tab list
 - Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Positions are for display only. The `t-` prefix is reserved for IDs.
 - `tab list` shows positions starting at 1, IDs, names, titles, URLs, and the current tab. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
 - Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` or `find role` on the current tab follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
-- The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. CLI selection is independent of window focus.
+- The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. Use `tab switch` to align the CLI selection with Chrome’s foreground tab.
 - `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
 - Native dialogs default to manual reply. Use `boathook --session qa --tab "$TAB_ID" dialog auto-accept`, `dialog auto-dismiss` or `dialog auto-off` to change how that tab handles future dialogs. Alerts resume with either automatic answer. Accepting gives confirms `true`, submits a prompt’s default value and allows navigation past beforeunload. Dismissing gives confirms `false`, returns `null` from prompts and cancels beforeunload navigation. The policy belongs to the live tab and resets when the tab is rebuilt. Use `dialog status` to check it.
 - A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. A Flow keeps the session until it finishes. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
@@ -489,7 +477,7 @@ boathook --session qa flow run check \
 
 Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts command arguments as a JSON array.
 
-Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters. The inventory shows each flow’s type, source, and executable status. It identifies agent-browser captured-request files as unsupported for execution.
+Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
 Flow steps run in order and stop at the first failure. Use `--continue-on-error` to run later steps after an ordinary failure. The exit code still reports failure. Use `--json` to inspect individual results. With `--max-output`, use the returned `output read` token to retrieve a full report without executing the steps again.
 
@@ -539,7 +527,7 @@ boathook --json --session qa \
 
 Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass data with `--input-json` and forward `signal` to cancellable operations.
 
-For agents, `boathook --json --llms-full` lists available commands. Run `boathook skills list` to discover the bundled guide, `boathook skills get core` to read it offline, or `boathook skills path core` to get the directory containing its versioned `SKILL.md`. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
+For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
 
 ## Session configuration and plugins
 
@@ -555,6 +543,23 @@ boathook --session preview \
 ```
 
 Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+
+### Set the page environment
+
+```bash
+boathook session start qa --user-agent 'QA-Browser/1.0' --color-scheme light --url https://example.com
+boathook --session qa set media dark reduced-motion
+boathook --json --session qa set media
+boathook --session qa set media reset
+boathook --session qa set geo -33.25 -122.125
+boathook --session qa set geo reset
+```
+
+The startup User-Agent applies to the first request and first page script. A device profile takes precedence until you switch back to a desktop viewport. Use `session restart NAME --user-agent default` to restore the standard User-Agent.
+
+`set media` changes the selected tab and defaults for future tabs. It changes browser media preferences. Animations continue unless the page responds to them. `set media reset` restores startup preferences. Use `tab new` to apply them before navigation. A page-created popup can run scripts before boathook prepares it.
+
+`set geo LAT LNG` simulates signed coordinates for the selected tab on a secure HTTP or HTTPS page. Same-origin tabs share temporary permission and can set different coordinates. After the last tab resets, closes, or commits cross-origin navigation, Chrome restores the previous permission. Chrome’s permission policy still applies to embedded frames. Use `boathook --json --session qa set geo` to inspect the override. Chrome defers location callbacks for hidden documents. Use `tab keep live` on the background tab if it must receive a location update.
 
 ### Chrome launch arguments
 

@@ -9,12 +9,6 @@ import { PageDownloads } from "./downloads.ts";
 import { Openings } from "./openings.ts";
 import { PageDiagnostics } from "./page-diagnostics.ts";
 import { clearRefs, createRefState, type RefState } from "./refs.ts";
-import {
-	createWindowPage,
-	inspectPage,
-	windowExists,
-	windowForPage,
-} from "./windows.ts";
 
 export type NetworkEntry = {
 	status: number;
@@ -94,13 +88,11 @@ export class ManagedTabs {
 	private readonly pages = new Map<Page, RegisteredPage>();
 	private readonly tabPages = new WeakMap<TabState, Page>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
-	private readonly managedWindows = new Set<number>();
 	private closing = false;
 
 	constructor(
 		private readonly context: BrowserContext,
 		private readonly events: TabEvents,
-		private readonly headless = true,
 	) {}
 
 	list(): readonly TabState[] {
@@ -239,91 +231,6 @@ export class ManagedTabs {
 			name,
 			url: "about:blank",
 		});
-	}
-
-	async newWindow(name?: string, signal?: AbortSignal) {
-		if (name !== undefined) this.checkName(name);
-		if (this.closing) throw tabGone();
-		const { page, windowId } = await createWindowPage(this.context, signal);
-		try {
-			signal?.throwIfAborted();
-			const tab = await this.openTab(page, {
-				id: newTabId(),
-				name,
-				url: "about:blank",
-			});
-			this.managedWindows.add(windowId);
-			return { tab, windowId };
-		} catch (error) {
-			if (!page.isClosed()) await page.close().catch(this.events.error);
-			throw error;
-		}
-	}
-
-	private async windowOf(tab: TabState) {
-		const page = this.page(tab);
-		if (!this.isOpen(page)) return;
-		try {
-			return await windowForPage(this.context, page);
-		} catch (error) {
-			if (this.isOpen(page)) throw error;
-		}
-	}
-
-	async listWindows() {
-		const rows = new Map<
-			number,
-			{
-				windowId: number;
-				managed: boolean;
-				tabs: Array<{ tabId: string; name?: string; active: boolean }>;
-			}
-		>();
-		const active = this.find();
-		for (const { tab, windowId } of await Promise.all(
-			this.list().map(async (tab) => ({
-				tab,
-				windowId: await this.windowOf(tab),
-			})),
-		)) {
-			if (windowId === undefined) continue;
-			const window = rows.get(windowId) ?? {
-				windowId,
-				managed: this.managedWindows.has(windowId),
-				tabs: [],
-			};
-			window.tabs.push({
-				tabId: tab.identity.id,
-				name: tab.name,
-				active: tab === active,
-			});
-			rows.set(windowId, window);
-		}
-		return [...rows.values()];
-	}
-
-	async closeWindow(windowId: number, signal?: AbortSignal) {
-		if (!this.managedWindows.has(windowId))
-			throw new CommandError(
-				"WINDOW_NOT_MANAGED",
-				"Select a window created by window new in this session.",
-				2,
-			);
-		const closedTabIds: string[] = [];
-		for (const tab of this.list()) {
-			signal?.throwIfAborted();
-			if ((await this.windowOf(tab)) === windowId) {
-				await this.close(tab);
-				closedTabIds.push(tab.identity.id);
-			}
-		}
-		const windowClosed = !(await windowExists(this.context, windowId));
-		if (windowClosed) this.managedWindows.delete(windowId);
-		return { windowId, closedTabIds, windowClosed };
-	}
-
-	inspect(tab: TabState) {
-		return inspectPage(this.context, this.page(tab), this.headless);
 	}
 
 	async newScratchPage(): Promise<Page> {

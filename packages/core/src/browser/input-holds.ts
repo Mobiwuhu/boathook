@@ -5,12 +5,7 @@ import { withTimeout } from "../runtime/timeout.ts";
 export const MAX_INPUT_HOLD_MS = 30_000;
 export const DEFAULT_INPUT_HOLD_MS = 10_000;
 export type InputOwner = string | symbol;
-export type InputUse =
-	| "direct"
-	| "pointer"
-	| "modifiedPointer"
-	| "keyboard"
-	| "chords";
+export type InputUse = "direct" | "pointer" | "unheld" | "keyboard" | "chords";
 export type HeldInput =
 	| { kind: "keyboard"; value: string }
 	| { kind: "mouse"; value: "left" | "middle" | "right" };
@@ -81,12 +76,9 @@ export class InputHolds {
 				"This action can release held input. Release it explicitly first.",
 				2,
 			);
-		if (use === "pointer" || use === "modifiedPointer") {
-			if (
-				use === "modifiedPointer" ||
-				inputs.some(({ kind }) => kind === "mouse")
-			)
-				throw conflict();
+		if (use === "unheld") throw conflict();
+		if (use === "pointer") {
+			if (inputs.some(({ kind }) => kind === "mouse")) throw conflict();
 			return;
 		}
 		const key = inputs.find(({ kind }) => kind === "keyboard")?.value;

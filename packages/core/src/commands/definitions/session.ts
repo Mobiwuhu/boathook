@@ -8,7 +8,6 @@ import { handleLogin } from "../login.ts";
 import { handleStorage, type StorageType } from "../storage.ts";
 import { tabCommands } from "../tab.ts";
 import { handleThrottle, throttleArgs, throttleOptions } from "../throttle.ts";
-import { inspectCommandTab, windowCommands } from "../windows.ts";
 import { handleWipe } from "../wipe.ts";
 import { clipboardCommands } from "./clipboard.ts";
 import {
@@ -107,6 +106,7 @@ boathook --session NAME auth-state load <path>   Load cookies and localStorage f
 			handleAuthState(sessionContext, page, request.args),
 	}),
 	login: argvPageCommand({
+		inputUse: "unheld",
 		description: "Log in using configured environment",
 		usage: `boathook --session NAME login --env <environment>
 
@@ -120,8 +120,7 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 			handleLogin(config, page, request.args, environment.saveImage),
 	}),
 	tab: tabCommands,
-	window: windowCommands,
-	inspect: inspectCommandTab,
+
 	wipe: argvContextCommand({
 		description: "Clear all session data",
 		usage:

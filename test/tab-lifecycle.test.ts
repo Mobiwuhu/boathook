@@ -57,6 +57,23 @@ test("tab policy suspends tasks and restores native scheduling in order", async 
 	]);
 });
 
+test("foregrounding resumes a frozen tab once and preserves an explicit live policy", async () => {
+	const { calls, controls } = await setup();
+	await controls.setKeep("frozen");
+	calls.length = 0;
+	await controls.resumeForForeground();
+	await controls.resumeForForeground();
+	expect(calls.splice(0)).toEqual([
+		["Page.setWebLifecycleState", { state: "active" }],
+		["Emulation.setFocusEmulationEnabled", { enabled: false }],
+	]);
+	await controls.setKeep("live");
+	calls.length = 0;
+	await controls.resumeForForeground();
+	await controls.withInputFocus(() => true);
+	expect(calls).toEqual([]);
+});
+
 test("a partial freeze restores the previous focus emulation", async () => {
 	const { calls, controls, failNext } = await setup();
 	await controls.setKeep("live");

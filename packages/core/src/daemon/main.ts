@@ -69,6 +69,8 @@ export async function runSessionDaemon(): Promise<void> {
 	const { projectDir, commands, proxy, chrome } = record.config;
 	const config: CommandConfig = { ...commands, projectDir };
 	const browserSettings = {
+		userAgent: record.userAgent,
+		colorScheme: record.colorScheme,
 		proxy: proxy?.enabled ? proxy : undefined,
 		args: chrome?.args,
 		hideScrollbars: record.hideScrollbars,
@@ -153,7 +155,6 @@ export async function runSessionDaemon(): Promise<void> {
 				stealth: browser.stealth,
 				page,
 				context,
-				headless: browser.headless,
 				config,
 				token: generateToken(paths.tokenPath),
 				browserSettings,

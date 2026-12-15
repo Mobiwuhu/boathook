@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { snapshotRefs } from "./targets.ts";
@@ -59,36 +59,6 @@ export async function checkOutput({ command, scratch }: Harness) {
 	const browser = async (args: string[], code = 0, extra: string[] = []) =>
 		json(["--session", "qa", ...extra, ...args], code);
 	try {
-		const version = (await json(["version"])).data.version.split(" ")[1];
-		const list = (await json(["skills", "list"])).data;
-		assert.equal(list[0].name, "core");
-		assert.equal(list[0].version, version);
-		const doc = (await call(["skills", "get", "core"])).out;
-		assert.match(doc, /# boathook core/);
-		const path = (await json(["skills", "path", "core"])).data.path;
-		assert(path.startsWith(join(state, "skills")));
-		assert.equal((await stat(join(path, "SKILL.md"))).mode & 0o777, 0o600);
-		assert.equal(
-			(await readFile(join(path, "SKILL.md"), "utf8")).trim(),
-			doc.trim(),
-		);
-		assert.equal((await call(["skills", "path", "core"])).out, path);
-		await json(["skills", "path", "../../outside"], 2);
-		await json(["skills", "get"], 2);
-		await json(["skills", "list", "extra"], 2);
-		const examples = doc
-			.split("\n")
-			.filter((line) => line.startsWith("boathook "));
-		assert(examples.length >= 8);
-		for (const example of examples) {
-			await call(
-				example
-					.replace("boathook ", "")
-					.replaceAll("https://example.com", fixture.url.href)
-					.split(" "),
-			);
-		}
-
 		const url = new URL("/?tracking=do-not-expose#signed-value", fixture.url);
 		await call(["session", "start", "qa", "--url", url.href]);
 		await browser(["goto", url.href]);
@@ -331,20 +301,9 @@ export async function checkOutput({ command, scratch }: Harness) {
 		const catalog = (await json(["--llms-full"])).data;
 		assert(catalog.globals.includes("--content-boundaries"));
 		assert(catalog.globals.includes("--max-output"));
-		for (const name of [
-			"skills get",
-			"skills list",
-			"skills path",
-			"output read",
-		]) {
-			await call(["help", ...name.split(" ")]);
-		}
+		await call(["help", "output", "read"]);
 		for (const shell of ["bash", "zsh", "fish"]) {
 			const overrides = { COMPLETE: shell };
-			assert.match(
-				(await call(["--", "boathook", "skills", ""], 0, overrides)).out,
-				/get/,
-			);
 			assert.match(
 				(await call(["--", "boathook", "output", ""], 0, overrides)).out,
 				/read/,
@@ -355,7 +314,7 @@ export async function checkOutput({ command, scratch }: Harness) {
 			);
 		}
 		console.log(
-			"PASS: versioned skill examples, page and frame provenance, safe continuation, Flow results, help and completion",
+			"PASS: page and frame provenance, safe continuation, Flow results, help and completion",
 		);
 	} finally {
 		for (const name of ["qa", "qb"]) {

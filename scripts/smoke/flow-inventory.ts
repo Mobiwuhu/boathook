@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 type Harness = {
@@ -27,12 +27,11 @@ export async function checkFlowInventory({ command, scratch }: Harness) {
 	};
 	const json = async (args: string[], expected = 0) =>
 		JSON.parse(await checked(["--json", "--session", name, ...args], expected));
-	let capturedRequests = 0;
+
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch(request) {
-			if (new URL(request.url).pathname === "/captured") capturedRequests++;
+		fetch() {
 			return new Response('<title>Flow fixture</title><input id="field">', {
 				headers: { "Content-Type": "text/html" },
 			});
@@ -105,66 +104,27 @@ export async function checkFlowInventory({ command, scratch }: Harness) {
 			variables: ["value"],
 			steps: [fill("{{value}}"), read, { command: "screenshot take" }],
 		};
-		const captureUrl = new URL("/captured", server.url);
-		const captured = {
-			version: 1,
-			name: "capture",
-			origin: server.url.hostname,
-			startUrl: server.url.href,
-			createdBy: { tool: "agent-browser", version: "0.45.1" },
-			steps: [
-				{
-					seq: 1,
-					ok: true,
-					command: { action: "click", selector: "button" },
-					requests: [{ id: "s1r1", method: "GET", url: captureUrl.href }],
-				},
-			],
-		};
 		await Promise.all([
 			Bun.write(join(projectFlows, "check.json"), JSON.stringify(pageFlow)),
 			Bun.write(
 				join(globalFlows, "check.json"),
 				JSON.stringify({ steps: [{ command: "title" }] }),
 			),
-			Bun.write(join(globalFlows, "capture.json"), JSON.stringify(captured)),
 		]);
 		const inventory = (await json(["flow", "list"])).data;
-		assert.deepEqual(
-			inventory.map(
-				({
-					name,
-					type,
-					source,
-					executable,
-				}: {
-					name: string;
-					type: string;
-					source: string;
-					executable: boolean;
-				}) => ({ name, type, source, executable }),
-			),
-			[
-				{
-					name: "check",
-					type: "page-command",
-					source: "project",
-					executable: true,
-				},
-				{
-					name: "capture",
-					type: "captured-request",
-					source: "global",
-					executable: false,
-				},
-			],
+		assert.equal(inventory.length, 1);
+		assert.equal(inventory[0].name, "check");
+		assert.equal(
+			await realpath(inventory[0].path),
+			await realpath(join(projectFlows, "check.json")),
 		);
-		assert.match(
-			await checked(["--session", name, "flow", "list"]),
-			/captured-request, global, unsupported/,
-		);
+		assert.deepEqual(inventory[0].variables, ["value"]);
 		const shared = (await json(["flow", "list", "--shared"])).data;
-		assert(shared.every((row: { source: string }) => row.source === "global"));
+		assert.equal(shared.length, 1);
+		assert.equal(
+			await realpath(shared[0].path),
+			await realpath(join(globalFlows, "check.json")),
+		);
 		const dryRun = (
 			await json([
 				"flow",
@@ -187,11 +147,6 @@ export async function checkFlowInventory({ command, scratch }: Harness) {
 		]);
 		assert.equal(flow.data.steps[1].response.data, "Flow value");
 		assert.match(flow.attachments[0].contentType, /^image\//);
-		for (const path of ["capture", join(globalFlows, "capture.json")]) {
-			const unsupported = await json(["flow", "run", path], 2);
-			assert.equal(unsupported.error.code, "UNSUPPORTED_FLOW_TYPE");
-		}
-		assert.equal(capturedRequests, 0);
 		console.log(
 			"PASS: Flow inventory, priority, variables, attachments, failure stop, continuation and bounded step reports",
 		);

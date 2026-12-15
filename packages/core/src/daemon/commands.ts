@@ -163,43 +163,44 @@ export function createSessionCommands(
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
-	const environment = new BrowserEnvironment(deps.stealth);
+	const settingsError = (error: unknown) =>
+		logger.warn("Browser settings cleanup failed", { error: String(error) });
+	const environment = new BrowserEnvironment(deps.stealth, {
+		context,
+		userAgent: browserSettings.userAgent,
+		colorScheme: browserSettings.colorScheme,
+		error: settingsError,
+	});
 	const holds = new InputHolds((error) =>
 		logger.warn("Input hold cleanup failed", { error: String(error) }),
 	);
-	const tabs = new ManagedTabs(
-		context,
-		{
-			onPage: (page, dialogs) => browser.attach(page, dialogs),
-			async prepare(page, tab) {
-				const client = await context.newCDPSession(page);
-				await environment.attach(page, client, !!tab);
-				if (tab) await attachPageDiagnostics(tab, page, client);
-				await plugins?.preparePage?.(page, tab?.identity.id);
-			},
-			async beforeClose(page) {
-				await holds.close(page);
-				await browser.lifecycle(page, () =>
-					videos.finish(browser.expose(page)),
-				);
-			},
-			afterClose(page) {
-				holds.closed(page);
-				environment.release(page);
-				return browser.lifecycle(page, async () => {
-					try {
-						await videos.interrupt(browser.expose(page));
-					} finally {
-						await plugins?.disposePage(page);
-					}
-				});
-			},
-			changed: onTabsChanged,
-			error: (error) =>
-				logger.warn("Managed tab operation failed", { error: String(error) }),
+	const tabs = new ManagedTabs(context, {
+		onPage: (page, dialogs) => browser.attach(page, dialogs),
+		async prepare(page, tab) {
+			const client = await context.newCDPSession(page);
+			await environment.attach(page, client, !!tab);
+			if (tab) await attachPageDiagnostics(tab, page, client);
+			await plugins?.preparePage?.(page, tab?.identity.id);
 		},
-		deps.headless,
-	);
+		async beforeClose(page) {
+			await holds.close(page);
+			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
+		},
+		afterClose(page) {
+			holds.closed(page);
+			return browser.lifecycle(page, async () => {
+				await environment.release(page).catch(settingsError);
+				try {
+					await videos.interrupt(browser.expose(page));
+				} finally {
+					await plugins?.disposePage(page);
+				}
+			});
+		},
+		changed: onTabsChanged,
+		error: (error) =>
+			logger.warn("Managed tab operation failed", { error: String(error) }),
+	});
 	const output = createOutputStore();
 	const services = {
 		clipboard: {} as SessionInvocation["clipboard"],
@@ -432,6 +433,12 @@ export function createSessionCommands(
 						signal,
 						tabs,
 						tabPage: (tab) => browser.expose(tabs.page(tab)),
+						resumeTab: async (tab) => {
+							const page = tabs.page(tab);
+							await tabs.ready(page);
+							signal.throwIfAborted();
+							await environment.forPage(page, signal).resumeForForeground();
+						},
 						withScratchPage: (use, scratch) =>
 							browser.withScratchPage(use, scratch),
 						withTemporaryContext: (use) =>
@@ -471,8 +478,6 @@ export function createSessionCommands(
 					},
 					readOutput: (token, offset) =>
 						output.read(token, offset, request.maxOutput),
-					listWindows: () =>
-						browser.run(context, execution.signal, () => tabs.listWindows()),
 					listTabs: () =>
 						browser.run(context, execution.signal, () =>
 							listTabs(

@@ -4,6 +4,31 @@ import { resolveLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
+import { browserTimeout } from "../runtime/timeout.ts";
+
+const properties = {
+	text: (locator: Locator, timeout: number) => locator.innerText({ timeout }),
+	html: (locator: Locator, timeout: number) => locator.innerHTML({ timeout }),
+	visible: (locator: Locator) => locator.isVisible(),
+	enabled: (locator: Locator, timeout: number) =>
+		locator.isEnabled({ timeout }),
+	checked: (locator: Locator, timeout: number) =>
+		locator.isChecked({ timeout }),
+};
+export type ElementProperty = keyof typeof properties;
+
+export async function readProperty(
+	locator: Locator,
+	key: ElementProperty,
+	json: boolean,
+	deadline?: number,
+): Promise<Response> {
+	const value = await properties[key](locator, browserTimeout(deadline));
+	return json
+		? jsonResponse({ [key]: value })
+		: { ok: true, data: String(value) };
+}
+
 export async function singleElement(
 	root: DocumentRoot,
 	selector: string,

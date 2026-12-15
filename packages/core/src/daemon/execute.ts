@@ -41,7 +41,6 @@ export type ServerDeps = {
 	sessionName: string;
 	page: Page;
 	context: BrowserContext;
-	headless?: boolean;
 	config: CommandConfig | null;
 	token?: string;
 	browserSettings?: BrowserSettings;

@@ -28,6 +28,8 @@ export async function checkPinAndDialogs({
 			const path = new URL(request.url).pathname.slice(1);
 			return new Response(
 				`<title>${path}</title>
+<button id="mark" onclick="this.textContent='clicked'">Mark</button>
+<input id="field">
 <button id="alert" onclick="alert('alert fixture');document.title='alert done'">Alert</button>
 <button id="confirm" onclick="document.title=String(confirm('confirm fixture'))">Confirm</button>
 <button id="prompt" onclick="document.title=String(prompt('prompt fixture','default'))">Prompt</button>
@@ -70,6 +72,19 @@ export async function checkPinAndDialogs({
 		assert.equal(await cli(...scoped(original, "title")), "original");
 		assert.equal(await cli(...scoped(original, "url")), url("original"));
 		assert.equal(await cli("title"), "other");
+		const chromeActive = async () =>
+			JSON.parse(
+				await cli(
+					"page-eval",
+					"await page.context().serviceWorkers().find(worker => worker.url().startsWith('chrome-extension://')).evaluate(async () => JSON.stringify((await chrome.tabs.query({ active: true })).map(({ id, index }) => ({ id, index }))))",
+				),
+			);
+		await cli("--tab", "other", "tab", "switch");
+		const foregroundB = await chromeActive();
+		assert.equal(foregroundB.length, 1);
+		assert.equal(foregroundB[0].index, 1);
+		await cli(...scoped(original, "tab", "keep", "frozen"));
+		assert.deepEqual(await chromeActive(), foregroundB);
 		const selected = await detail("--tab", "docs", "tab", "switch");
 		assert.deepEqual(selected, {
 			tabId: original,
@@ -80,27 +95,42 @@ export async function checkPinAndDialogs({
 			url: url("original"),
 		});
 		assert.equal(await cli("title"), "original");
-		await cli(...scoped(other, "page-eval", "await page.bringToFront()"));
-		const chromeActive = async () =>
-			JSON.parse(
-				await cli(
-					"page-eval",
-					"await page.context().serviceWorkers().find(worker => worker.url().startsWith('chrome-extension://')).evaluate(async () => JSON.stringify((await chrome.tabs.query({ active: true })).map(({ id, index }) => ({ id, index }))))",
-				),
-			);
-		const chromeSelection = await chromeActive();
-		assert.equal(chromeSelection.length, 1);
-		assert.equal(chromeSelection[0].index, 1);
+
+		const foregroundA = await chromeActive();
+		assert.equal(foregroundA.length, 1);
+		assert.equal(foregroundA[0].index, 0);
+		await cli("type", "#field", "resumed");
+		assert.equal(await cli("get", "value", "#field"), "resumed");
+		assert.equal(await cli(...scoped(other, "get", "value", "#field")), "");
+		await cli(...scoped(other, "click", "#mark"));
+		assert.equal(
+			await cli(...scoped(other, "get", "text", "#mark")),
+			"clicked",
+		);
+		assert.equal(await cli("get", "text", "#mark"), "Mark");
+		assert.equal(await cli("title"), "original");
+		assert.deepEqual(await chromeActive(), foregroundA);
+
+		assert.equal(
+			(await detail(...scoped(other, "tab", "switch"))).activeTabId,
+			other,
+		);
+		assert.deepEqual(await chromeActive(), foregroundB);
+		assert.equal(await cli("title"), "other");
 		assert.equal(
 			(await detail(...scoped(original, "tab", "switch"))).activeTabId,
 			original,
 		);
-		assert.deepEqual(await chromeActive(), chromeSelection);
-		console.log(
-			"PASS: Chrome active tab stays at index 1 while boathook selects its first tab",
-			chromeSelection,
-		);
+		assert.deepEqual(await chromeActive(), foregroundA);
+		await cli(...scoped(other, "page-eval", "await page.bringToFront()"));
+		assert.deepEqual(await chromeActive(), foregroundB);
 		assert.equal(await cli("title"), "original");
+		await cli("--tab", "docs", "tab", "switch");
+		assert.deepEqual(await chromeActive(), foregroundA);
+		console.log(
+			"PASS: Chrome foreground B → frozen A → B → A follows switch, background click stays scoped and default input reaches A",
+			{ foregroundA, foregroundB },
+		);
 		await cli(...scoped(original, "tab", "rename", "old-docs"));
 		assert.equal(await cli(...scoped(original, "title")), "original");
 		await cli(...scoped(original, "tab", "close"));
@@ -137,6 +167,7 @@ export async function checkPinAndDialogs({
 		assert.equal(flow.steps[0].response.data.activeTabId, other);
 		assert.equal(flow.steps[1].response.data, "replacement");
 		assert.equal(flow.steps[2].response.data, "other");
+		assert.equal((await chromeActive())[0].id, foregroundB[0].id);
 		await Bun.write(
 			flowPath,
 			JSON.stringify({ steps: [{ command: "title", tab: original }] }),

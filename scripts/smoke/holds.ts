@@ -178,6 +178,18 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			await fail("--tab", first, "--input-hold", mouse, "click", "#field"),
 			"INPUT_HOLD_CONFLICT",
 		);
+		assert.equal(
+			await fail(
+				"--tab",
+				first,
+				"--input-hold",
+				mouse,
+				"form",
+				"--data",
+				JSON.stringify({ field: "busy" }),
+			),
+			"INPUT_HOLD_CONFLICT",
+		);
 		await page("other", "mouse", "move", "80", "200");
 		assert.equal(last(await events("other"), "mousemove")?.buttons, 0);
 		await carried(first, mouse, "mouse", "move", "140", "160", "--steps", "5");

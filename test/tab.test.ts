@@ -51,7 +51,7 @@ async function handleTab(
 			},
 			signal: options.signal,
 			listTabs: () => listTabs(tabs, tabPage, false),
-			withContext: (run) => run({ tabs, tabPage }),
+			withContext: (run) => run({ tabs, tabPage, resumeTab: async () => {} }),
 		} as never);
 	} catch (error) {
 		return pluginError(error);
@@ -285,7 +285,7 @@ describe("tab command", () => {
 			}
 		});
 
-		test("reports the selected identity and updates CLI selection without focusing Chrome", async () => {
+		test("reports the selected identity after bringing it to the foreground", async () => {
 			const { tabs } = await createTabs(2);
 			const target = tabs.find(1);
 			if (!target) throw new Error("missing target tab");
@@ -306,7 +306,23 @@ describe("tab command", () => {
 				},
 			});
 			expect(tabs.find()).toBe(target);
-			expect(tabs.page(target).bringToFront).not.toHaveBeenCalled();
+			expect(tabs.page(target).bringToFront).toHaveBeenCalledTimes(1);
+		});
+
+		test("commits the new selection only after Chrome accepts the switch", async () => {
+			const { tabs, changed } = await createTabs(2);
+			const original = tabs.find();
+			const target = tabs.find(1);
+			if (!target) throw new Error("missing target tab");
+			tabs.page(target).bringToFront = async () => {
+				expect(tabs.find()).toBe(original);
+				throw new Error("Cannot activate target");
+			};
+			expect(
+				await handleTab(tabs, ["switch"], target.identity.id),
+			).toMatchObject({ ok: false, error: "Cannot activate target" });
+			expect(tabs.find()).toBe(original);
+			expect(changed).not.toHaveBeenCalled();
 		});
 
 		test("cancelling while the switch reads the target does not update selection", async () => {
@@ -331,6 +347,7 @@ describe("tab command", () => {
 				ok: false,
 				error: "Cancelled switch",
 			});
+			expect(tabs.page(target).bringToFront).not.toHaveBeenCalled();
 			expect(tabs.find()).toBe(original);
 		});
 
@@ -423,14 +440,14 @@ describe("tab command", () => {
 					snapshotId,
 				});
 				expect(switched).toMatchObject({ ok: true });
-				expect(first.bringToFront).not.toHaveBeenCalled();
+				expect(first.bringToFront).toHaveBeenCalledTimes(1);
 				const switchedBack = await sendSocketRequest(socketPath, {
 					cmd: "tab",
 					args: ["switch"],
 					tab: secondTab.tabId,
 				});
 				expect(switchedBack).toMatchObject({ ok: true });
-				expect(second.bringToFront).not.toHaveBeenCalled();
+				expect(second.bringToFront).toHaveBeenCalledTimes(1);
 				const conflicting = await sendSocketRequest(socketPath, {
 					cmd: "tab",
 					args: ["close", "2"],

@@ -3,7 +3,7 @@ import { type BrowserContextOptions, chromium } from "playwright";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { closeProfileBrowser } from "./close.ts";
-import { desktopSize } from "./display.ts";
+import { type ColorScheme, desktopSize } from "./display.ts";
 import {
 	loadNetworkExtension,
 	stageNetworkExtension,
@@ -13,6 +13,8 @@ import { applyStealthScripts, buildStealthUA, stealthArgs } from "./stealth.ts";
 export type BrowserSettings = {
 	proxy?: BrowserContextOptions["proxy"];
 	args?: string[];
+	userAgent?: string;
+	colorScheme?: ColorScheme;
 	hideScrollbars?: boolean;
 };
 
@@ -73,7 +75,8 @@ export async function launchChrome(options: BrowserOptions) {
 			"--disable-component-update",
 			"--disable-default-apps",
 		],
-		userAgent: stealth.userAgent,
+		userAgent: options.userAgent ?? stealth.userAgent,
+		colorScheme: options.colorScheme,
 	});
 	try {
 		await applyStealthScripts(context, stealth.chromeFullVersion);

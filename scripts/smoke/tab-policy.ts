@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
-type Window = {
-	windowId: number;
-	managed: boolean;
-	tabs: Array<{ tabId: string; name?: string; active: boolean }>;
-};
-
-export async function checkWindows(
+export async function checkTabPolicy(
 	{ run, command, sessions, scratch }: Harness,
 	headed = false,
 ) {
-	const name = headed ? "windows-headed" : "windows-headless";
+	const name = headed ? "tab-policy-headed" : "tab-policy-headless";
 	sessions.add(name);
 	const root = ["--session", name];
 	const cli = (...args: string[]) => run(...root, ...args);
@@ -41,7 +35,7 @@ export async function checkWindows(
 						title +
 						'</title><main id="content" data-frames="0" data-ticks="0">' +
 						title +
-						'</main><input id="field"><script>',
+						'</main><input id="field" aria-label="Field"><input type="checkbox" aria-label="Enable"><script>',
 					'const out=document.querySelector("main"); let ticks=0, frames=0, work=0;',
 					"function frame(){out.dataset.frames=String(++frames); requestAnimationFrame(frame)} requestAnimationFrame(frame);",
 					'document.addEventListener("freeze",()=>out.dataset.frozen="yes");',
@@ -54,9 +48,6 @@ export async function checkWindows(
 		},
 	});
 	const url = (path: string) => new URL(path, site.url).href;
-	const windows = async (): Promise<Window[]> => data("window", "list");
-	const find = (rows: Window[], tab: string) =>
-		rows.find((row) => row.tabs.some(({ name }) => name === tab));
 	const focus = (tab: string) =>
 		cli("--tab", tab, "eval", "document.hasFocus()");
 	const metrics = async (tab: string) => {
@@ -80,28 +71,14 @@ export async function checkWindows(
 			url("/background"),
 		);
 		await cli("tab", "rename", "background");
-		const initial = await windows();
-		assert.equal(initial.length, 1);
-		assert.equal(initial[0].managed, false);
-		await fail(
-			/created by window new/,
-			"window",
-			"close",
-			String(initial[0].windowId),
-		);
 		await cli("tab", "new", url("/front"), "--name", "front");
-		await cli(
-			"--tab",
-			"front",
-			"page-eval",
-			"page.bringToFront().then(() => true)",
-		);
+		await cli("--tab", "front", "tab", "switch");
 		await Bun.sleep(350);
 		const before = await metrics("background");
 		assert.equal(await focus("front"), "true");
 		if (headed) assert.equal(before.focus, false, JSON.stringify(before));
 		console.log(JSON.stringify({ headed, before }));
-		if (!headed) await fail(/headed session/, "--tab", "background", "inspect");
+
 		await fail(/TAB_KEEP_VISIBLE/, "--tab", "front", "tab", "keep", "frozen");
 		await fail(/mode|expected|required/i, "--tab", "background", "tab", "keep");
 		await fail(
@@ -119,6 +96,23 @@ export async function checkWindows(
 			"typed",
 		);
 		assert.equal(await cli("--tab", "front", "get", "value", "#field"), "");
+		await cli(
+			"--tab",
+			"background",
+			"form",
+			"--data",
+			JSON.stringify({ Field: "checked", Enable: true }),
+		);
+		assert.equal(
+			await cli("--tab", "background", "element-count", "input:checked"),
+			"1",
+		);
+		assert.equal(
+			await cli("--tab", "background", "get", "value", "#field"),
+			"checked",
+		);
+		assert.equal(await cli("element-count", "input:checked"), "0");
+		assert.equal(await cli("title"), "front");
 		await fail(/not_focusable/, "--tab", "background", "focus", "#content");
 		assert.equal((await metrics("background")).visibility, "hidden");
 		assert.equal(await focus("front"), "true");
@@ -131,9 +125,9 @@ export async function checkWindows(
 		assert(liveBeats > 2, JSON.stringify({ before, liveMetrics, liveBeats }));
 		assert.equal(await focus("front"), "true");
 		assert.equal(
-			find(await windows(), "front")?.tabs.find((tab) => tab.name === "front")
-				?.active,
-			true,
+			(await data("tab", "list")).find((tab: { active: boolean }) => tab.active)
+				?.name,
+			"front",
 		);
 		const frozen = await keep("background", "frozen");
 		assert.equal(frozen.frozen, true);
@@ -172,85 +166,22 @@ export async function checkWindows(
 			nativeBeats < liveBeats / 2,
 			JSON.stringify({ nativeBeats, liveBeats }),
 		);
-		const beforeFailedWindow = await windows();
-		await fail(
-			/invalid|cannot navigate/i,
-			"window",
-			"new",
-			"invalid-url",
-			"--name",
-			"failed-window",
-		);
-		assert.deepEqual(await windows(), beforeFailedWindow);
-		const windowA = await data(
-			"window",
-			"new",
-			url("/window-a"),
-			"--name",
-			"window-a",
-		);
-		const newWindow = find(await windows(), "window-a");
-		assert.equal(newWindow?.windowId, windowA.windowId);
-		assert.equal(newWindow?.managed, true);
-		assert.notEqual(windowA.windowId, initial[0].windowId);
-		await fail(
-			/already|已被占用/i,
-			"window",
-			"new",
-			url("/unused"),
-			"--name",
-			"window-a",
-		);
-		await cli(
-			"--tab",
-			"window-a",
-			"tab",
-			"new",
-			url("/window-extra"),
-			"--name",
-			"window-extra",
-		);
-		const joinA = await windows();
-		assert.equal(find(joinA, "window-extra")?.windowId, windowA.windowId);
-		const windowB = await data(
-			"window",
-			"new",
-			url("/window-b"),
-			"--name",
-			"window-b",
-		);
-		assert.notEqual(windowB.windowId, windowA.windowId);
-		assert.notEqual(windowB.windowId, initial[0].windowId);
-		const key = await data("--tab", "window-a", "keydown", "Shift");
-		await fail(/INPUT_HELD/, "window", "close", String(windowA.windowId));
-		await cli(
-			"--tab",
-			"window-a",
-			"--input-hold",
-			key.inputHold,
-			"keyup",
-			"Shift",
-		);
-		const closed = await data("window", "close", String(windowA.windowId));
-		assert.equal(closed.closedTabIds.length, 2);
-		assert.equal(closed.windowClosed, true);
-		assert(closed.closedTabIds.includes(windowA.tabId));
-		assert.equal(find(await windows(), "window-a"), undefined);
-		assert.equal(find(await windows(), "window-extra"), undefined);
-		assert.equal(find(await windows(), "window-b")?.windowId, windowB.windowId);
-		assert.equal(
-			find(await windows(), "background")?.windowId,
-			initial[0].windowId,
-		);
-		assert.match(
-			await cli("--tab", "window-b", "get", "text", "main"),
-			/window-b/,
-		);
-		await fail(
-			/created by window new/,
-			"window",
-			"close",
-			String(windowA.windowId),
+		await keep("background", "frozen");
+		await cli("--tab", "background", "tab", "switch");
+		assert.equal(await cli("title"), "background");
+		assert.equal(await focus("background"), "true");
+		assert.equal((await metrics("front")).visibility, "hidden");
+		await cli("fill", "#field", "awake");
+		assert.equal(await cli("get", "value", "#field"), "awake");
+		await cli("--tab", "front", "tab", "switch");
+		const afterSwitch = await metrics("background");
+		assert.equal(afterSwitch.visibility, "hidden");
+		assert.equal(afterSwitch.frozen, "no");
+		assert.equal(await cli("title"), "front");
+		assert.equal(await focus("front"), "true");
+		console.log(
+			"PASS: background form kept selection and foreground, switching resumed native scheduling",
+			{ headed, afterSwitch },
 		);
 		const flow = join(scratch, `${name}.json`);
 		await Bun.write(
@@ -259,46 +190,21 @@ export async function checkWindows(
 				steps: [
 					{ command: "tab keep", input: { mode: "live" } },
 					{ command: "tab keep", input: { mode: "throttled" } },
-					{ command: "window list" },
 				],
 			}),
 		);
 		await cli("--tab", "background", "flow", "run", flow);
-		let devtools: Record<string, unknown> | undefined;
-		if (headed) {
-			const selected = (await windows())
-				.flatMap((row) => row.tabs)
-				.find((tab) => tab.name === "background");
-			const opened = await data("--tab", "background", "inspect");
-			assert.equal(opened.tabId, selected?.tabId);
-			assert.equal(opened.reused, false);
-			assert.notEqual(opened.devtoolsTargetId, opened.targetId);
-			const reused = await data("--tab", "background", "inspect");
-			assert.equal(reused.reused, true);
-			assert.equal(reused.devtoolsTargetId, opened.devtoolsTargetId);
-			const separate = await data("--tab", "window-b", "inspect");
-			assert.equal(separate.tabId, windowB.tabId);
-			assert.notEqual(separate.targetId, opened.targetId);
-			assert.notEqual(separate.devtoolsTargetId, opened.devtoolsTargetId);
-			devtools = { opened, reused, separate };
-		}
+		assert.equal(await cli("title"), "front");
+		assert.equal((await metrics("background")).visibility, "hidden");
 		console.log(
 			JSON.stringify({
 				headed,
-				live,
-				before,
-				liveMetrics,
 				liveBeats,
-				frozen,
 				frozenBeats,
 				frontBeats,
 				nativeBeats,
 				resumed,
-				initial,
-				windowA,
-				windowB,
-				closed,
-				devtools,
+				afterSwitch,
 			}),
 		);
 	} finally {

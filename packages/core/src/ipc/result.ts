@@ -6,11 +6,12 @@ import type {
 
 export type { CommandSuccess } from "@boathook/plugin-sdk";
 export type ContentSource = {
+	kind: "page";
+	tabId: string;
+	origin?: string;
 	mediaType: string;
-} & (
-	| { kind: "page"; tabId: string; origin?: string; field?: "observation" }
-	| { kind: "http"; tabId?: never; origin: string; field?: never }
-);
+	field?: "observation";
+};
 
 export type OutputBudget = {
 	truncated: true;

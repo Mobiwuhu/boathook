@@ -19,7 +19,7 @@ export function pageSource(
 	tabId: string,
 	mediaType: string,
 	url = "",
-): Extract<ContentSource, { kind: "page" }> {
+): ContentSource {
 	const origin = describeOrigin(url);
 	return { kind: "page", tabId, mediaType, ...(origin && { origin }) };
 }

@@ -9,11 +9,13 @@ import {
 import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
 import { sessionCommands } from "./definitions/session.ts";
+import { settingsCommands } from "./definitions/settings.ts";
 import { workflowsCommands } from "./definitions/workflows.ts";
 
 const resources = [
 	pageCommands,
 	sessionCommands,
+	settingsCommands,
 	workflowsCommands,
 	diagnosticsCommands,
 	artifactsCommands,

@@ -19,6 +19,7 @@ export async function checkNavigation({
 		assert.notEqual(receipt.code, 0, JSON.stringify(receipt));
 		return JSON.parse(receipt.out).error;
 	};
+	let appVisits = 0;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -42,6 +43,12 @@ export async function checkNavigation({
 				return html(
 					"<title>Child</title><main><h2>Frame content</h2><p>Child paragraph</p></main>",
 				);
+			if (url.pathname === "/app" || url.pathname === "/route-two") {
+				appVisits++;
+				return html(
+					`<main><p id="route">Route /app</p></main><iframe name="child" src="/child"></iframe><script>addEventListener('popstate',()=>document.getElementById('route').textContent='Route '+location.pathname)</script>`,
+				);
+			}
 			if (url.pathname === "/empty")
 				return html("<title>Empty</title><main></main>");
 			if (url.pathname === "/long")
@@ -126,6 +133,32 @@ export async function checkNavigation({
 		assert.equal(await cli("read", "--outline"), "## Frame content");
 		assert.equal((await data("read")).url, url("/child"));
 		await cli("frame", "main");
+		await cli("goto", url("/app"));
+		await cli("frame", "switch", "child");
+		const move = await data("pushstate", "/route-two");
+		assert.equal(move.url, url("/route-two"));
+		assert.equal(move.previousUrl, url("/app"));
+		assert.equal(move.historyLength, move.previousHistoryLength + 1);
+		assert.match(await cli("read"), /Child paragraph/);
+		await cli("frame", "main");
+		assert.match(await cli("read"), /Route \/route-two/);
+		assert.equal(
+			(await fail("pushstate", "http://127.0.0.1:1/blocked")).code,
+			"PUSHSTATE_INVALID_URL",
+		);
+		assert.equal(await cli("url"), url("/route-two"));
+		for (const [action, path] of [
+			["back", "/app"],
+			["forward", "/route-two"],
+		]) {
+			await cli(action);
+			await cli("wait", "--text", `Route ${path}`);
+			assert.equal(await cli("url"), url(path));
+		}
+		assert.equal(appVisits, 1);
+		console.log(
+			"PASS: same-origin history, route content, frame selection and back/forward without reload",
+		);
 		await cli("goto", url("/empty"));
 		assert.equal((await data("read", "--outline")).content, "");
 		await cli("goto", url("/long"));

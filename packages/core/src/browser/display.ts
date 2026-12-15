@@ -11,6 +11,37 @@ export type Display = Size & {
 	touchPoints: number;
 	userAgent: string;
 };
+export type ColorScheme = "dark" | "light" | "no-preference";
+export type Media = {
+	colorScheme?: ColorScheme;
+	reducedMotion?: "reduce" | "no-preference";
+};
+
+export function measureMedia(page: DocumentRoot) {
+	return page.evaluate(() => ({
+		colorScheme: matchMedia("(prefers-color-scheme: dark)").matches
+			? ("dark" as const)
+			: matchMedia("(prefers-color-scheme: light)").matches
+				? ("light" as const)
+				: ("no-preference" as const),
+		reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches
+			? ("reduce" as const)
+			: ("no-preference" as const),
+	}));
+}
+
+export async function applyMedia(client: CDPSession, media: Media) {
+	const features = [];
+	if (media.colorScheme && media.colorScheme !== "no-preference")
+		features.push({ name: "prefers-color-scheme", value: media.colorScheme });
+	if (media.reducedMotion)
+		features.push({
+			name: "prefers-reduced-motion",
+			value: media.reducedMotion,
+		});
+	await client.send("Emulation.setEmulatedMedia", { features });
+}
+
 export const desktopSize = { width: 1440, height: 900 };
 
 export function desktop(
@@ -120,9 +151,6 @@ function desktopAgent(opts: StealthOpts) {
 export async function prepareDisplay(client: CDPSession) {
 	await client.send("Emulation.setDefaultBackgroundColorOverride", {
 		color: { r: 255, g: 255, b: 255, a: 1 },
-	});
-	await client.send("Emulation.setEmulatedMedia", {
-		features: [{ name: "prefers-color-scheme", value: "dark" }],
 	});
 }
 

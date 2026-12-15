@@ -127,7 +127,7 @@ function locatorCommand<O extends z.ZodObject>(
 						effect,
 						inputUse:
 							"modifiers" in options && options.modifiers !== undefined
-								? "modifiedPointer"
+								? "unheld"
 								: locatorInputs[action],
 					},
 					run: ({

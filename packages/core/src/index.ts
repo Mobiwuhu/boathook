@@ -6,7 +6,6 @@ export {
 export { handleDevices } from "./commands/devices.ts";
 export { EVAL_SOURCE_LIMIT } from "./commands/eval.ts";
 export { prepareCommandArgs } from "./commands/prepare.ts";
-export { readHttpDocument } from "./commands/read-http.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
 	type ConfigInput,
@@ -42,6 +41,7 @@ export {
 } from "./session/queries.ts";
 export { SessionStopError } from "./session/recovery.ts";
 export { sessionCommand, sessionRequest } from "./session/request.ts";
+export { colorSchemeSchema, userAgentSchema } from "./session/store.ts";
 export {
 	listSessions,
 	removeSession,

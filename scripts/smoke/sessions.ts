@@ -42,7 +42,6 @@ import { checkClipboard } from "./clipboard.ts";
 import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
-import { checkDocsRead } from "./docs-read.ts";
 import { checkDom } from "./dom.ts";
 import { checkDownload } from "./download.ts";
 import { checkEnvironment } from "./environment.ts";
@@ -60,11 +59,12 @@ import { checkOutput } from "./output.ts";
 import { checkPinAndDialogs } from "./pin.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
+import { checkSettings } from "./settings.ts";
 import { checkSnapshot } from "./snapshot.ts";
 import { checkStorage } from "./storage.ts";
+import { checkTabPolicy } from "./tab-policy.ts";
 import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
-import { checkWindows } from "./windows.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const sdkImport = JSON.stringify(
@@ -169,7 +169,7 @@ const fixture = Bun.serve({
 	},
 });
 
-async function rawCommand(
+async function command(
 	args: string[],
 	stdin?: string | Uint8Array,
 	cwd = scratch,
@@ -187,18 +187,9 @@ async function rawCommand(
 	});
 	const [code, out, err] = await Promise.all([
 		proc.exited,
-		new Response(proc.stdout).arrayBuffer(),
+		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
 	]);
-	return {
-		code,
-		out: new TextDecoder("utf-8", { ignoreBOM: true }).decode(out),
-		err,
-	};
-}
-
-async function command(...args: Parameters<typeof rawCommand>) {
-	const { code, out, err } = await rawCommand(...args);
 	return { code, out: out.trim(), err: err.trim() };
 }
 
@@ -4477,7 +4468,8 @@ try {
 	await checkDisplay({ run, command, sessions, scratch });
 	await checkImagePoints(scratch);
 	await checkDom({ run, command, sessions, scratch });
-	await checkWindows({ run, command, sessions, scratch });
+	await checkTabPolicy({ run, command, sessions, scratch });
+	await checkSettings({ run, command, sessions, scratch });
 	await checkFind({ run, command, sessions, scratch });
 	await checkWait({ run, command, sessions, scratch });
 	await checkDownload({ run, command, sessions, scratch });
@@ -4492,7 +4484,6 @@ try {
 	await checkClipboard({ run, command, sessions, scratch });
 	await checkHolds({ run, command, sessions, scratch });
 	await checkNavigation({ run, command, sessions, scratch });
-	await checkDocsRead({ run, command: rawCommand, sessions, scratch });
 	await checkPinAndDialogs({ command, scratch });
 	await checkOutput({ command, scratch });
 	await checkFlowInventory({ command, scratch });

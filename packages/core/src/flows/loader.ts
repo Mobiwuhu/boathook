@@ -40,19 +40,12 @@ export function discoverFlowDirectories(
 	return dirs;
 }
 
-const capturedFlowSchema = z.object({
-	version: z.number(),
-	name: z.string(),
-	origin: z.string(),
-	startUrl: z.string(),
-	description: z.string().nullish(),
-	createdBy: z.object({ tool: z.literal("agent-browser") }),
-	steps: z.array(z.object({ requests: z.array(z.unknown()) })),
-});
-
+/**
+ * Load and validate a single flow JSON file.
+ */
 type LoadedFlow =
 	| { flow: FlowConfig; error: null }
-	| { flow: null; error: string; captured?: { description?: string } };
+	| { flow: null; error: string };
 
 export function loadFlowFile(filePath: string): LoadedFlow {
 	const name = basename(filePath);
@@ -82,14 +75,6 @@ export function parseFlow(raw: string, name: string): LoadedFlow {
 		};
 	}
 
-	const capture = capturedFlowSchema.safeParse(parsed);
-	if (capture.success)
-		return {
-			flow: null,
-			error: `Flow ${name} is a captured request flow. Request replay is unavailable.`,
-			captured: { description: capture.data.description ?? undefined },
-		};
-
 	const result = flowSchema.safeParse(parsed);
 	return result.success
 		? { flow: result.data, error: null }
@@ -107,13 +92,11 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 	flows: Record<string, FlowConfig>;
 	errors: string[];
 	sources: Map<string, FlowSource>;
-	captured: Map<string, FlowSource & { description?: string }>;
 } {
 	const flows: Record<string, FlowConfig> = Object.create(null);
 	const seen = new Set<string>();
 	const errors: string[] = [];
 	const sources = new Map<string, FlowSource>();
-	const captured = new Map<string, FlowSource & { description?: string }>();
 
 	for (const dir of dirs) {
 		let files: string[];
@@ -139,20 +122,24 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 			seen.add(flowName);
 
 			const filePath = join(dir.path, file);
-			const loaded = loadFlowFile(filePath);
-			const source = { path: filePath, directory: dir.type };
-			if (loaded.flow) {
-				flows[flowName] = loaded.flow;
-				sources.set(flowName, source);
-			} else if (loaded.captured) {
-				captured.set(flowName, { ...source, ...loaded.captured });
-			} else {
-				errors.push(loaded.error);
+			const { flow, error } = loadFlowFile(filePath);
+
+			if (error) {
+				errors.push(error);
+				continue;
+			}
+
+			if (flow) {
+				flows[flowName] = flow;
+				sources.set(flowName, {
+					path: filePath,
+					directory: dir.type,
+				});
 			}
 		}
 	}
 
-	return { flows, errors, sources, captured };
+	return { flows, errors, sources };
 }
 
 export function isFlowPath(name: string): boolean {

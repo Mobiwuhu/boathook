@@ -1,8 +1,8 @@
 import type { Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
+import type { Response } from "../ipc/result.ts";
 import { handleClick } from "./click.ts";
+import { readProperty } from "./dom-read.ts";
 import { handleFill } from "./fill.ts";
 import { handleHover } from "./hover.ts";
 import { handleCheck } from "./keyboard.ts";
@@ -18,7 +18,6 @@ export async function handleFind(
 	value: string | undefined,
 	{ deadline, json }: { deadline?: number; json: boolean },
 ): Promise<Response> {
-	const timeout = browserTimeout(deadline);
 	switch (action) {
 		case "click":
 			return handleClick(root, locator, target, { deadline });
@@ -28,9 +27,7 @@ export async function handleFind(
 			return handleCheck(locator, true, { deadline, json });
 		case "hover":
 			return handleHover(locator, target, deadline);
-		case "text": {
-			const text = await locator.innerText({ timeout });
-			return json ? jsonResponse({ text }) : { ok: true, data: text };
-		}
+		case "text":
+			return readProperty(locator, "text", json, deadline);
 	}
 }

@@ -363,6 +363,7 @@ Examples:
 			),
 	}),
 	"doc-capture": argvPageCommand({
+		inputUse: "unheld",
 		description: "Capture annotated screenshots for documentation",
 		usage: `boathook --session NAME doc-capture --flow <flow.json> --out <dir> [--markdown <file>] [--update]
 

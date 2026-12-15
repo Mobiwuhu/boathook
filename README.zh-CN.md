@@ -71,9 +71,9 @@ boathook --session qa title
 # GitHub Docs
 ```
 
-**`--tab` 只为这条命令选页。** 读完 `home` 的标题后，当前页仍是 `docs`。省略 `--tab` 就会读到它的标题。要让后续命令都默认操作 `home`，运行 `boathook --session qa --tab home tab switch`。
+**`--tab` 只为这条命令选页。** 读完 `home` 的标题后，当前页仍是 `docs`。省略 `--tab` 就会读到它的标题。运行 `boathook --session qa --tab home tab switch` 会把 `home` 切到 Chrome 前台，并设为后续命令的默认页。
 
-脚本需要在多次调用中固定同一页时，只读取一次标签页 ID。改名保留该 ID。原页关闭后，即使有新页沿用旧名，使用原 ID 也会返回 `TAB_GONE`。省略 `--tab` 就恢复使用当前页。`tab switch` 的 JSON 回执包含 `tabId`、`name` 和 `activeTabId`。CLI 当前页和 Chrome 实际前台相互独立。
+脚本需要在多次调用中固定同一页时，只读取一次标签页 ID。改名保留该 ID。原页关闭后，即使有新页沿用旧名，使用原 ID 也会返回 `TAB_GONE`。省略 `--tab` 就恢复使用当前页。`tab switch` 的 JSON 回执包含 `tabId`、`name` 和 `activeTabId`。`--tab home click #save` 这样的定向操作保留 CLI 当前页和 Chrome 前台。在 Chrome 中手动切页时，CLI 默认页保持不变。
 
 ```bash
 TAB_ID=$(boathook --json --session qa tab list | bun -e 'const { data } = await Bun.stdin.json(); const tab = data?.find(({ name }) => name === "docs"); if (!tab) process.exit(1); console.log(tab.tabId)')
@@ -84,21 +84,16 @@ boathook --session qa title
 
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、Flow、标签页管理和共享配置变更会独占会话。
 
-### 控制后台标签页和窗口
+### 控制后台标签页
 
-默认由 Chrome 调度后台页。内置输入操作执行期间，boathook 临时为目标页模拟焦点，让键盘事件和动画帧正常运行。即使操作失败也会恢复原生调度。请先恢复冻结的标签页再发送输入。
+默认由 Chrome 调度后台页。内置输入操作执行期间，boathook 临时为目标页模拟焦点，让键盘事件和动画帧正常运行。即使操作失败也会恢复原生调度。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
 
-后台页需要持续执行定时器和动画帧时，使用 `tab keep live`。页面脚本会看到模拟的焦点和可见状态，持续工作会增加 CPU 开销，Chrome 前台仍停留在原来的标签页。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。在 Chrome 界面选中冻结页时，Chrome 也可以恢复该页。`tab switch` 只修改 CLI 选页。关页或重启会话后，后台策略失效。
-
-`window new` 打开独立的 Chrome 窗口，并把窗口的首个标签设为 CLI 当前页。`window list` 显示 Chrome 窗口 ID 和其中的受管标签页。`window close ID` 关闭本次会话运行中由 `window new` 创建的窗口内的受管标签页。`inspect` 在有界面会话中为指定标签打开 Chrome DevTools。用 `session start NAME --headed` 启动有界面会话。
+后台页需要持续执行定时器和动画帧时，使用 `tab keep live`。页面脚本会看到模拟的焦点和可见状态，持续工作会增加 CPU 开销，Chrome 前台仍停留在原来的标签页。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，已设为 `live` 的页面会保留该策略。关页或重启会话后，后台策略失效。
 
 ```bash
 boathook --session qa --tab home tab keep live
 boathook --session qa --tab home tab keep frozen
 boathook --session qa --tab home tab keep throttled
-boathook --session qa window new https://example.com --name preview
-boathook --session qa window list
-boathook --session qa --tab preview inspect
 ```
 
 ### 验证网络与布局
@@ -151,18 +146,11 @@ JS
 boathook --session qa eval --base64 ZG9jdW1lbnQudGl0bGU=
 ```
 
-### 读取 HTTP 文档和跳转站内路由
-
-`read URL` 直接发出 HTTP(S) GET。请求独立于浏览器会话，也不使用 Cookie、认证头或环境代理。响应需为 UTF-8 文本且不超过 1 MiB。默认超时为 10 秒，使用 `--timeout` 最多可设为 60 秒。`--raw` 在普通标准输出中逐字节保留正文。`--require-md` 要求响应类型为 `text/markdown`，并可尝试一次 `.md` 地址。`--llms index` 和 `--llms full` 分别沿路径向上查找 `llms.txt` 和 `llms-full.txt`，最多到原始域的根目录，返回文件正文。
+### 跳转站内路由
 
 `pushstate` 在标签页主文档中添加同源历史条目并派发 `popstate`。监听该事件的应用可在不刷新页面的情况下渲染目标内容。异步渲染时用 `wait` 确认内容出现。可通过 `back` 和 `forward` 遍历历史条目。
 
 ```bash
-boathook read https://example.com/guide --raw
-boathook read https://example.com/guide --require-md
-boathook read https://example.com/guide --llms index
-boathook --json --content-boundaries read https://example.com/guide --raw
-boathook read https://example.com/guide --llms full
 boathook --json --session qa pushstate /guide/install
 ```
 
@@ -418,7 +406,7 @@ boathook --session qa tab list
 - 会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。标签页名称沿用这些规则，区分大小写，在会话内唯一。序号仅用于展示，`t-` 前缀留给自动生成的 ID。
 - `tab list` 列出从 1 开始的序号、ID、名称、标题、网址和当前页标记。收到命令时，boathook 把 `--tab NAME` 解析为 ID。改名保留 ID，排队期间目标页关闭则返回 `TAB_GONE`。省略 `--tab` 时，轮到命令执行才确定当前页。
 - 网页弹出的新窗口会登记为未命名标签页。`tab list` 显示来源页。用 `click` 或 `find role` 操作当前页时，只有 Chrome 确认了一次用户手势、唯一新页准备完成且期间未重新选页，才跟随新页。显式 `--tab`、多个候选、延迟或归属不明确的弹窗均保留原选择。切换后请在新页重新获取快照。
-- 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。CLI 选页和浏览器窗口焦点相互独立。
+- 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。用 `tab switch` 同时切换 Chrome 前台和 CLI 当前页。
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
 - 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
 - 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页，Flow 继续独占会话。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
@@ -489,7 +477,7 @@ boathook --session qa flow run check \
 
 在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。仓库的 [GitHub Action](.github/actions/boathook/action.yml) 接受 JSON 数组形式的命令参数。
 
-用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。列表显示流程类型、来源和可执行状态。agent-browser 的捕获请求文件会标为暂不支持执行。
+用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
 
 Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on-error` 可在普通失败后继续执行，退出码仍会反映失败。使用 `--json` 查看每一步的结果。使用 `--max-output` 限制输出后，可用回执中的 `output read` 命令取回完整报告，无需重复执行步骤。
 
@@ -539,7 +527,7 @@ boathook --json --session qa \
 
 脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。用 `--input-json` 传入数据，把 `signal` 交给支持取消的操作。
 
-Agent 可以用 `boathook --json --llms-full` 获取命令目录。 用 `boathook skills list` 查看随版指南，用 `boathook skills get core` 离线读取，用 `boathook skills path core` 获取保存对应版本 `SKILL.md` 的目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
+Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
 
 ## 会话配置与插件
 
@@ -555,6 +543,23 @@ boathook --session preview \
 ```
 
 启动时用 `--plugin ID` 或 `--config-json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
+
+### 设置页面环境
+
+```bash
+boathook session start qa --user-agent 'QA-Browser/1.0' --color-scheme light --url https://example.com
+boathook --session qa set media dark reduced-motion
+boathook --json --session qa set media
+boathook --session qa set media reset
+boathook --session qa set geo -33.25 -122.125
+boathook --session qa set geo reset
+```
+
+启动时指定的 User-Agent 用于首次请求和页面首段脚本。模拟设备时优先使用设备的 User-Agent，切回桌面视口时恢复启动设置。用 `session restart NAME --user-agent default` 恢复常规 User-Agent。
+
+`set media` 更改当前标签页与后续新标签页的默认偏好。媒体查询会读取新偏好，动画是否继续由页面决定。`set media reset` 恢复启动偏好。用 `tab new` 在导航前应用偏好。网页自行打开的弹窗可能早于 boathook 的准备步骤运行脚本。
+
+`set geo LAT LNG` 在安全的 HTTP 或 HTTPS 页面模拟带符号的经纬度。同源标签页共享临时定位权限，各自可以设置不同的坐标。最后一个使用覆写的标签页重置、关闭或提交跨源导航后，Chrome 恢复此前的权限。嵌入帧仍受浏览器权限策略限制。用 `boathook --json --session qa set geo` 查询当前设置。Chrome 会延后隐藏文档的定位回调。后台页需要立即收到定位时，在该页执行 `tab keep live`。
 
 ### Chrome 启动参数
 

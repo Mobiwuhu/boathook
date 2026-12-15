@@ -78,7 +78,6 @@ Use {"command":"plugin ID COMMAND"} to call an enabled plugin.
 A global --timeout sets the whole flow's time budget. Steps can set shorter timeouts.
 Named flows resolve in the session project's flows/ directory, then ~/.boathook/flows/.
 Explicit paths and command file arguments are relative to the caller's directory.
-The inventory lists page-command and captured-request flows with their source and executable status.
 Use --var key=value for {{key}} placeholders. Flows support if/else and while.
 Reporters: ${FLOW_REPORTER_HELP}, or a plugin-provided name.
 Use --stream for newline-delimited step receipts after execution.
@@ -86,8 +85,7 @@ Built-in templates: smoke, login-smoke.`,
 		},
 		{
 			list: inspectCommand({
-				description:
-					"List stored flows with their type, source, and executable status",
+				description: "List named flows",
 				options: z.object({ shared: z.boolean().optional() }),
 				run: ({ input, config, request }) =>
 					listFlows(config?.projectDir, request.json, input.options.shared),
@@ -174,6 +172,7 @@ Pages are defined in the session configuration.`,
 					),
 	}),
 	form: argvPageCommand({
+		inputUse: "unheld",
 		effect: "change",
 		description: "Bulk fill form fields in one command",
 		usage: `boathook --session NAME form --data '{"field":"value",...}'

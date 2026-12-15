@@ -78,6 +78,7 @@ export async function describeProductCommands(): Promise<CommandDescription[]> {
 		name,
 		description,
 		schema,
+		flags: commandFlags({ name, description, schema }),
 	}));
 }
 

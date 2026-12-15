@@ -19,13 +19,10 @@ export type TabRegistry = Pick<
 	| "activate"
 	| "clearMemory"
 	| "close"
-	| "closeWindow"
 	| "find"
 	| "indexOf"
-	| "inspect"
 	| "list"
 	| "newTab"
-	| "newWindow"
 	| "rename"
 	| "resolve"
 >;
@@ -33,7 +30,7 @@ export type TabRegistry = Pick<
 export const tabUsage = `boathook --session NAME tab list                       List tabs and mark the current one
 boathook --session NAME tab new [url] [--name NAME]     Open a tab and set it as current
 boathook --session NAME [--tab TAB] tab rename NAME     Name the selected or current tab
-boathook --session NAME --tab TAB tab switch  Set the current tab
+boathook --session NAME --tab TAB tab switch  Resume and focus the tab in Chrome and select it for later commands
 boathook --session NAME [--tab TAB] tab close   Close the selected or current tab
 boathook --session NAME [--tab TAB] tab keep <live|throttled|frozen>
 
@@ -97,8 +94,11 @@ export const tabCommands = sessionCommandGroup(
 			},
 		}),
 		switch: parsedContextCommand({
-			description: "Set the current tab for subsequent commands",
-			run: async ({ tabs, tabPage: pageFor, request, signal }) => {
+			description:
+				"Bring the tab to the foreground and select it for subsequent commands",
+			details:
+				"Switching resumes a frozen tab under Chrome's native scheduling. Ordinary --tab actions keep the current selection and foreground tab.",
+			run: async ({ tabs, tabPage: pageFor, resumeTab, request, signal }) => {
 				if (!request.tab)
 					throw new CommandError(
 						"INVALID_ARGUMENTS",
@@ -106,10 +106,12 @@ export const tabCommands = sessionCommandGroup(
 						2,
 					);
 				const selected = resolveTabTarget(tabs, request);
+				await resumeTab(selected);
 				const page = pageFor(selected);
 				const title = await tabTitle(selected, page);
 				const url = page.url();
 				signal?.throwIfAborted();
+				await page.bringToFront();
 				const index = tabs.activate(selected) + 1;
 				const tabId = selected.identity.id;
 				if (request.json)
