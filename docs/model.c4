@@ -146,7 +146,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。Tab 在内存中持有选中的 Frame 和文档内的引用。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。会话统一分配引用编号。快照验证完成后一次发布，失败则释放本次句柄。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'

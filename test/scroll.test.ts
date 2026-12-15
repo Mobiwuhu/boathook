@@ -1,11 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
 import { handleScroll } from "../packages/core/src/commands/scroll.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 	return { role: "WebArea", name: "Page", children };
@@ -15,7 +15,7 @@ function mockPage(viewportHeight = 900) {
 	return {
 		viewportSize: mock(() => ({ width: 1440, height: viewportHeight })),
 		evaluate: mock((_fn: unknown, _arg?: unknown) => Promise.resolve()),
-		getByRole: mock((_role: string, _opts?: Record<string, unknown>) => ({
+		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
 			nth: mock((_n: number) => ({
 				scrollIntoViewIfNeeded: mock(() => Promise.resolve()),
 			})),

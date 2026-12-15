@@ -1,7 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
@@ -10,6 +9,7 @@ import { handleFill } from "../packages/core/src/commands/fill.ts";
 import { handleHover } from "../packages/core/src/commands/hover.ts";
 import { handlePress } from "../packages/core/src/commands/press.ts";
 import { handleSelect } from "../packages/core/src/commands/select.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 	return { role: "WebArea", name: "Page", children };
@@ -24,7 +24,8 @@ function mockPage() {
 		waitForURL: mock(async () => {
 			throw new Error("timeout");
 		}),
-		getByRole: mock((_role: string, _opts?: Record<string, unknown>) => ({
+		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
+			count: async () => 1,
 			nth: mock((_n: number) => ({
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
@@ -124,7 +125,8 @@ describe("handleClick", () => {
 
 		const clickMock = mock(() => Promise.resolve());
 		const page = {
-			getByRole: mock((_role: string, _opts?: Record<string, unknown>) => ({
+			locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
+				count: async () => 1,
 				nth: mock((_n: number) => ({
 					click: clickMock,
 				})),
@@ -147,7 +149,8 @@ describe("handleClick", () => {
 
 		const clickMock = mock(() => Promise.resolve());
 		const page = {
-			getByRole: mock((_role: string, _opts?: Record<string, unknown>) => ({
+			locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
+				count: async () => 1,
 				nth: mock((_n: number) => ({
 					click: clickMock,
 				})),
@@ -343,12 +346,8 @@ describe("handleSelect", () => {
 		const pressMock = mock(() => Promise.resolve());
 		const page = {
 			keyboard: { press: pressMock },
-			getByRole: mock((role: string, _opts?: Record<string, unknown>) => {
-				if (role === "option") {
-					return {
-						click: optionClickMock,
-					};
-				}
+			getByRole: mock(() => ({ click: optionClickMock })),
+			locator: mock(() => {
 				return {
 					nth: mock(() => ({
 						selectOption: mock(() => {
@@ -385,7 +384,7 @@ describe("handleSelect", () => {
 		);
 
 		const page = {
-			getByRole: mock(() => ({
+			locator: mock(() => ({
 				nth: mock(() => ({
 					selectOption: mock(() => {
 						throw new Error("Timeout 10000ms exceeded.");

@@ -37,7 +37,7 @@ boathook --session qa snapshot
 @e1 [link] "Learn more"
 ```
 
-用 `boathook --session qa assert visible @e1` 检查链接是否可见。`click` 和 `fill` 也能使用快照中的元素引用。页面跳转后记得重新获取快照。`snapshot -i` 还会显示有名称的结构节点。
+请使用实际快照返回的引用。以上面的结果为例，运行 `boathook --session qa assert visible @e1` 可以检查链接是否可见。元素换序或仅改变网址锚点后，引用仍指向原节点。刷新、节点被替换或切帧后，需要重新获取快照。每次成功获取快照都会替换该标签页的旧引用。`-i` 包含有名称的结构节点，`-f` 展示驱动返回的完整树。
 
 ## 命名与选择标签页
 

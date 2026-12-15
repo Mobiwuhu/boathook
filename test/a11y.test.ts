@@ -1,11 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
 import { handleA11y } from "../packages/core/src/commands/a11y/handler.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 	return { role: "WebArea", name: "Page", children };
@@ -222,7 +222,7 @@ describe("handleA11y", () => {
 
 		const axe = createMockAxeBuilder([]);
 		const page = {
-			getByRole: mock((_role: string, _opts?: Record<string, unknown>) => ({
+			locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
 				nth: mock(() => ({
 					evaluate: mock((_fn: (el: Element) => unknown) => {
 						return Promise.resolve("main > button.submit");

@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import {
 	buildTree,
 	type CDPAXNode,
+	getFullAXTreeViaCDP,
 } from "../packages/core/src/browser/cdp-accessibility.ts";
 
 function node(overrides: Partial<CDPAXNode> & { nodeId: string }): CDPAXNode {
@@ -319,3 +320,17 @@ describe("buildTree", () => {
 		]);
 	});
 });
+
+// The diagnostic accessibility tree remains a CDP read separate from interactive refs.
+for (const payload of [{ nodes: [] }, { unexpected: "shape" }]) {
+	test(`CDP diagnostics detach the session after reading ${Object.keys(payload)[0]}`, async () => {
+		const detach = mock(async () => {});
+		const page = {
+			context: () => ({
+				newCDPSession: async () => ({ send: async () => payload, detach }),
+			}),
+		};
+		expect(await getFullAXTreeViaCDP(page as never)).toEqual([]);
+		expect(detach).toHaveBeenCalledTimes(1);
+	});
+}

@@ -2,7 +2,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserOperations } from "../browser/operations.ts";
-import { withRefState } from "../browser/refs.ts";
+import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
 import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
@@ -204,19 +204,25 @@ export function createSessionCommands(
 		const page = tabs.page(tab);
 		await tabs.ready(page);
 		checkBudget(execution);
+		if (!(await verifyDocuments(tab.identity.refs))) tabs.setSnapshotId(tab);
+		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
+		const exposed = browser.expose(page);
 		try {
-			return await withRefState(tab.identity.refs, () =>
-				run({
-					page: browser.expose(page),
-					activeTabState: tab,
-					target: () => documentRoot(browser.expose(page), tab),
-					identity: tab.identity,
-					withPageLifetime: (run) => browser.withPageLifetime(page, run),
-					request,
-					config,
-					...execution,
-				}),
+			return await withRefState(
+				tab.identity.refs,
+				() =>
+					run({
+						page: exposed,
+						activeTabState: tab,
+						target: () => documentRoot(exposed, tab),
+						identity: tab.identity,
+						withPageLifetime: (run) => browser.withPageLifetime(page, run),
+						request,
+						config,
+						...execution,
+					}),
+				execution.signal,
 			);
 		} finally {
 			onTabsChanged();
@@ -621,7 +627,8 @@ export function createSessionCommands(
 			);
 		},
 		snapshot: () => tabs.snapshot(),
-		clearMemory: (allowRefClear: boolean) => tabs.clearMemory(allowRefClear),
+		clearMemory: (allowRefClear: boolean) =>
+			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
 		deadline(request: Request) {
 			if (builtinCommand(request.cmd)?.timeoutExempt) return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);

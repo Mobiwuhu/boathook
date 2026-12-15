@@ -1,11 +1,5 @@
-/**
- * Fetch the full accessibility tree via CDP.
- *
- * Playwright's ariaSnapshot() uses "expect" mode which excludes generic-role
- * elements (<div>, <span>).  For "full" snapshot mode we need every node,
- * so we call Accessibility.getFullAXTree over a CDP session and convert
- * the flat node list into an AccessibilityNode tree.
- */
+// CDP provides the unfiltered diagnostic accessibility tree for a11y.
+// Interactive snapshots use the driver's original-node references instead.
 
 import type { Page } from "playwright";
 import type { AccessibilityNode } from "./refs.ts";

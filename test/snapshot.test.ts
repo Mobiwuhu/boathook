@@ -1,37 +1,27 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { CDPAXNode } from "../packages/core/src/browser/cdp-accessibility.ts";
-import { clearRefs, getRefs } from "../packages/core/src/browser/refs.ts";
+import {
+	clearRefs,
+	createRefState,
+	getRefs,
+	verifyDocuments,
+	withRefState,
+} from "../packages/core/src/browser/refs.ts";
 import { handleSnapshot } from "../packages/core/src/commands/snapshot.ts";
+import { documentFixture } from "./support/refs.ts";
 
 function mockPage(ariaOutput: string) {
+	let id = 0;
+	const linked = ariaOutput.replace(
+		/^([ ]*- (?:button|link|textbox) "[^"]*")$/gm,
+		(_, key) => `${key} [ref=e${++id}]`,
+	);
 	return {
+		evaluateHandle: async () => documentFixture(),
 		locator: mock((_selector: string) => ({
-			ariaSnapshot: mock(() => Promise.resolve(ariaOutput)),
+			ariaSnapshot: mock(async () => linked),
 		})),
-		title: mock(() => Promise.resolve("Test Page")),
+		title: mock(async () => "Test Page"),
 	} as never;
-}
-
-/** Mock page that provides CDP session for -f mode. */
-function mockPageWithCDP(cdpNodes: CDPAXNode[]) {
-	const mockClient = {
-		send: mock((_method: string) => Promise.resolve({ nodes: cdpNodes })),
-		detach: mock(() => Promise.resolve()),
-	};
-	const mockContext = {
-		newCDPSession: mock(() => Promise.resolve(mockClient)),
-	};
-	return {
-		context: mock(() => mockContext),
-		title: mock(() => Promise.resolve("Test Page")),
-		_mockClient: mockClient,
-	} as never;
-}
-
-function cdpNode(
-	overrides: Partial<CDPAXNode> & { nodeId: string },
-): CDPAXNode {
-	return { ignored: false, ...overrides };
 }
 
 describe("handleSnapshot", () => {
@@ -84,79 +74,19 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("includes all nodes in -f mode via CDP", async () => {
-		clearRefs();
-		const page = mockPageWithCDP([
-			cdpNode({
-				nodeId: "1",
-				role: { type: "role", value: "RootWebArea" },
-				name: { type: "computedString", value: "Test Page" },
-				childIds: ["2", "3"],
-			}),
-			cdpNode({
-				nodeId: "2",
-				role: { type: "role", value: "navigation" },
-				name: { type: "computedString", value: "Main" },
-				childIds: ["4"],
-			}),
-			cdpNode({
-				nodeId: "4",
-				role: { type: "role", value: "link" },
-				name: { type: "computedString", value: "Home" },
-			}),
-			cdpNode({
-				nodeId: "3",
-				role: { type: "role", value: "generic" },
-				name: { type: "computedString", value: "stuff" },
-			}),
-		]);
-
+	test("full snapshots include generic containers and nested driver refs", async () => {
+		const page = mockPage(
+			'- navigation "Main" [ref=e2]:\n  - generic [ref=e4]:\n    - link "Home" [ref=e5]',
+		);
 		const result = await handleSnapshot(page, { mode: "full" });
-
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			expect(result.data).toContain("navigation");
-			expect(result.data).toContain("generic");
-			expect(result.data).toContain('@e1 [link] "Home"');
+			expect(result.data).toContain("[navigation]");
+			expect(result.data).toContain("[generic]");
+			expect(result.data).toContain('    @e1 [link] "Home"');
 		}
+		expect(getRefs().get("@e1")?.driverRef).toBe("e5");
 	});
-
-	test("indents nested elements in -f mode", async () => {
-		clearRefs();
-		const page = mockPageWithCDP([
-			cdpNode({
-				nodeId: "1",
-				role: { type: "role", value: "RootWebArea" },
-				childIds: ["2"],
-			}),
-			cdpNode({
-				nodeId: "2",
-				role: { type: "role", value: "navigation" },
-				name: { type: "computedString", value: "Nav" },
-				childIds: ["3", "4"],
-			}),
-			cdpNode({
-				nodeId: "3",
-				role: { type: "role", value: "link" },
-				name: { type: "computedString", value: "Home" },
-			}),
-			cdpNode({
-				nodeId: "4",
-				role: { type: "role", value: "link" },
-				name: { type: "computedString", value: "About" },
-			}),
-		]);
-
-		const result = await handleSnapshot(page, { mode: "full" });
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			const lines = result.data.split("\n");
-			const homeLine = lines.find((l: string) => l.includes("Home"));
-			expect(homeLine).toMatch(/^\s{2,}/);
-		}
-	});
-
 	test("populates ref registry", async () => {
 		clearRefs();
 		const page = mockPage(`- button "Save"\n- link "Cancel"`);
@@ -254,108 +184,42 @@ describe("handleSnapshot", () => {
 		}
 	});
 
-	test("-f (CDP) includes generic containers that -i excludes", async () => {
-		clearRefs();
-
-		// CDP tree for -f: includes generic containers wrapping everything
-		const cdpPage = mockPageWithCDP([
-			cdpNode({
-				nodeId: "1",
-				role: { type: "role", value: "RootWebArea" },
-				childIds: ["2"],
-			}),
-			cdpNode({
-				nodeId: "2",
-				role: { type: "role", value: "generic" },
-				name: { type: "computedString", value: "" },
-				childIds: ["3", "4"],
-			}),
-			cdpNode({
-				nodeId: "3",
-				role: { type: "role", value: "heading" },
-				name: { type: "computedString", value: "Welcome" },
-				properties: [{ name: "level", value: { type: "integer", value: 1 } }],
-			}),
-			cdpNode({
-				nodeId: "4",
-				role: { type: "role", value: "button" },
-				name: { type: "computedString", value: "Submit" },
-			}),
-		]);
-
-		// Playwright ariaSnapshot for -i: same page but no generic container
-		const ariaPage = mockPage(
-			'- heading "Welcome" [level=1]\n- button "Submit"',
+	test("full and inclusive views use the same original nodes and omit refs for unbound nodes", async () => {
+		const page = mockPage(
+			'- generic [ref=e1]:\n  - heading "Welcome" [level=1] [ref=e2]\n  - button "Submit" [active] [ref=e3]\n  - button "No driver ID" [disabled]',
 		);
-
-		const fullResult = await handleSnapshot(cdpPage, { mode: "full" });
-		const inclusiveResult = await handleSnapshot(ariaPage, {
-			mode: "inclusive",
-		});
-
-		expect(fullResult.ok).toBe(true);
-		expect(inclusiveResult.ok).toBe(true);
-		if (!fullResult.ok || !inclusiveResult.ok) return;
-
-		// Full mode shows the generic container
-		expect(fullResult.data).toContain("[generic]");
-		expect(inclusiveResult.data).not.toContain("generic");
-
-		// Both include the heading and button
-		expect(fullResult.data).toContain('[heading, level=1] "Welcome"');
-		expect(inclusiveResult.data).toContain('[heading, level=1] "Welcome"');
-		expect(fullResult.data).toContain('@e1 [button] "Submit"');
-		expect(inclusiveResult.data).toContain('@e1 [button] "Submit"');
-
-		// Outputs must differ
-		expect(fullResult.data).not.toBe(inclusiveResult.data);
-	});
-
-	test("-f detaches CDP session", async () => {
-		clearRefs();
-		const page = mockPageWithCDP([
-			cdpNode({
-				nodeId: "1",
-				role: { type: "role", value: "RootWebArea" },
-				childIds: [],
-			}),
-		]);
-
-		await handleSnapshot(page, { mode: "full" });
-
-		// Verify session was detached
-		const ctx = (
-			page as unknown as { _mockClient: { detach: ReturnType<typeof mock> } }
-		)._mockClient;
-		expect(ctx.detach).toHaveBeenCalled();
-	});
-
-	test("-f handles malformed CDP response gracefully", async () => {
-		clearRefs();
-		const mockClient = {
-			send: mock(() => Promise.resolve({ unexpected: "shape" })),
-			detach: mock(() => Promise.resolve()),
-		};
-		const page = {
-			context: mock(() => ({
-				newCDPSession: mock(() => Promise.resolve(mockClient)),
-			})),
-			title: mock(() => Promise.resolve("Test Page")),
-		} as never;
-
-		const result = await handleSnapshot(page, { mode: "full" });
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			// Should return just the page header with no nodes
-			expect(result.data).toBe('[page] "Test Page"');
+		const full = await handleSnapshot(page, { mode: "full" });
+		const inclusive = await handleSnapshot(page, { mode: "inclusive" });
+		expect(full.ok && full.data).toContain("[generic]");
+		expect(inclusive.ok && inclusive.data).not.toContain("[generic]");
+		for (const result of [full, inclusive]) {
+			expect(result.ok && result.data).toContain(
+				'[heading, level=1] "Welcome"',
+			);
+			expect(result.ok && result.data).toContain('@e1 [button] "Submit"');
+			expect(result.ok && result.data).not.toContain("@e2");
 		}
-		expect(mockClient.detach).toHaveBeenCalled();
+		expect(getRefs().get("@e1")?.driverRef).toBe("e3");
 	});
-
+	test("a failed snapshot releases the new handle and leaves the previous publication intact", async () => {
+		const dispose = mock(async () => {});
+		const original = mockPage('- button "Save" [ref=e15]');
+		await handleSnapshot(original);
+		const page = {
+			...(mockPage('- button "Other" [ref=e16]') as object),
+			evaluateHandle: async () => ({ dispose }),
+			title: async () => {
+				throw new Error("lost document");
+			},
+		};
+		expect((await handleSnapshot(page as never)).ok).toBe(false);
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(getRefs().get("@e1")?.driverRef).toBe("e15");
+	});
 	test("returns error when ariaSnapshot fails", async () => {
 		clearRefs();
 		const page = {
+			evaluateHandle: async () => documentFixture(),
 			locator: mock((_s: string) => ({
 				ariaSnapshot: mock(() =>
 					Promise.reject(new Error("Accessibility not available")),
@@ -371,4 +235,67 @@ describe("handleSnapshot", () => {
 			expect(result.error).toContain("Accessibility not available");
 		}
 	});
+});
+
+test("a cancelled capture cannot publish or leak handles", async () => {
+	const state = createRefState();
+	const stop = new AbortController();
+	const dispose = mock(async () => {});
+	const page = {
+		...(mockPage('- button "Stale" [ref=e17]') as object),
+		evaluateHandle: async () => ({ dispose }),
+		title: async () => {
+			stop.abort();
+			return "Cancelled";
+		},
+	};
+	const result = await withRefState(
+		state,
+		() => handleSnapshot(page as never),
+		stop.signal,
+	);
+	expect(result.ok).toBe(false);
+	expect(state.generation).toBe(0);
+	expect(state.entries.size).toBe(0);
+	expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+test("equal driver tokens have distinct public refs on each tab and snapshot", async () => {
+	const first = createRefState();
+	const second = createRefState();
+	const page = mockPage('- button "Save" [ref=e24]');
+	const read = async (state: typeof first) =>
+		withRefState(state, async () => {
+			const result = await handleSnapshot(page, { json: true });
+			expect(result.ok).toBe(true);
+			const ref = [...state.entries.keys()][0];
+			expect(ref).toMatch(/^@e[0-9]+$/);
+			expect(result.ok && result.data).toMatchObject({
+				nodes: [{ ref, name: "Save" }],
+			});
+			return ref;
+		});
+	const names = await Promise.all([read(first), read(second)]);
+	names.push(await read(first));
+	expect(new Set(names).size).toBe(3);
+	expect(first.entries.size).toBe(1);
+});
+
+test("fragment navigation keeps a document alive and replacement releases it once", async () => {
+	const state = createRefState();
+	let present = true;
+	const dispose = mock(async () => {});
+	const page = {
+		...(mockPage('- button "Save" [ref=e17]') as object),
+		evaluateHandle: async () => ({ dispose, evaluate: async () => present }),
+	};
+	await withRefState(state, () => handleSnapshot(page as never));
+	state.navigation++;
+	expect(await verifyDocuments(state)).toBe(true);
+	expect(dispose).not.toHaveBeenCalled();
+	present = false;
+	state.navigation++;
+	expect(await verifyDocuments(state)).toBe(false);
+	expect(state.entries.size).toBe(0);
+	expect(dispose).toHaveBeenCalledTimes(1);
 });

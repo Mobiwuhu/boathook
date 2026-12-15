@@ -6,7 +6,7 @@ import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
-import { clearRefs, createRefState, markStale, type RefState } from "./refs.ts";
+import { clearRefs, createRefState, type RefState } from "./refs.ts";
 
 export type NetworkEntry = {
 	status: number;
@@ -356,10 +356,12 @@ export class ManagedTabs {
 	}
 
 	private watchNavigation(tab: TabState, page: Page): void {
+		page.on("framedetached", () => {
+			tab.identity.refs.navigation++;
+		});
 		page.on("framenavigated", (frame) => {
+			tab.identity.refs.navigation++;
 			if (frame !== page.mainFrame()) return;
-			markStale(tab.identity.refs);
-			this.setSnapshotId(tab);
 			if (!frame.url().startsWith("chrome-error:"))
 				this.pendingRestoreUrls.delete(tab);
 			this.events.changed();

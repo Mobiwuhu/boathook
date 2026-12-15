@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	isInteractive,
 } from "../../../packages/core/src/browser/refs.ts";
+import { assignRefs } from "../../support/refs.ts";
 
 const INTERACTIVE_ROLES = [
 	"link",

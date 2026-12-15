@@ -12,6 +12,7 @@ import {
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
+import { documentFixture } from "./support/refs.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import { socketCall, socketTestDirectory } from "./support/socket-command.ts";
 
@@ -398,6 +399,7 @@ describe("daemon server", () => {
 		const config = testPaths();
 		const ariaSnapshot = mock(() => Promise.resolve('- button "Save"'));
 		const page = mockPage({
+			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
 				ariaSnapshot,
 			})),

@@ -1,10 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
-import {
-	assignRefs,
-	clearRefs,
-	markStale,
-} from "../packages/core/src/browser/refs.ts";
+import { clearRefs, markStale } from "../packages/core/src/browser/refs.ts";
 import { handleWait } from "../packages/core/src/commands/wait.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function createMockPage(opts: {
 	url?: string;
@@ -287,23 +284,7 @@ describe("handleWait", () => {
 	test("visible — succeeds with ref when element is visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = {
-			getByRole: mock(() => ({
-				nth: mock(() => ({
-					first: () => ({
-						isVisible: mock(async () => true),
-					}),
-				})),
-				first: () => ({
-					isVisible: mock(async () => true),
-				}),
-			})),
-			locator: mock(() => ({
-				first: () => ({
-					isVisible: mock(async () => false),
-				}),
-			})),
-		} as never;
+		const page = createMockPage({ visibleSelectors: new Set(["aria-ref=e1"]) });
 
 		const result = await handleWait(page, ["visible", "@e1"]);
 
@@ -316,23 +297,7 @@ describe("handleWait", () => {
 	test("hidden — succeeds with ref when element is not visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = {
-			getByRole: mock(() => ({
-				nth: mock(() => ({
-					first: () => ({
-						isVisible: mock(async () => false),
-					}),
-				})),
-				first: () => ({
-					isVisible: mock(async () => false),
-				}),
-			})),
-			locator: mock(() => ({
-				first: () => ({
-					isVisible: mock(async () => true),
-				}),
-			})),
-		} as never;
+		const page = createMockPage({ visibleSelectors: new Set([]) });
 
 		const result = await handleWait(page, ["hidden", "@e1"]);
 

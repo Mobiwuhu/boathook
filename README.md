@@ -37,7 +37,7 @@ boathook --session qa snapshot
 @e1 [link] "Learn more"
 ```
 
-Check the link with `boathook --session qa assert visible @e1`. References like `@e1` work with `click` and `fill` too. Take a fresh snapshot after navigation. Add `-i` to include named structural elements.
+Use the ref printed in your snapshot. For example, `boathook --session qa assert visible @e1` checks the link above. A ref follows the original node if the page reorders elements or changes only the URL fragment. Get a new snapshot after a reload, node replacement or frame switch. Each new snapshot replaces the previous refs for that tab. Add `-i` for named structural elements or `-f` for the full driver tree.
 
 ## Name and target tabs
 

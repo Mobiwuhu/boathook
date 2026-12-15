@@ -1,7 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	getRefs,
 	getRefsGeneration,
@@ -11,6 +10,7 @@ import {
 	resolveLocator,
 	resolveRef,
 } from "../packages/core/src/browser/refs.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function makeNode(
 	role: string,
@@ -268,7 +268,7 @@ describe("resolveLocator", () => {
 		}
 	});
 
-	test("returns role-based locator for ref string", () => {
+	test("targets the driver node directly for ref strings", () => {
 		clearRefs();
 		assignRefs([makeNode("button", "Submit")], "default");
 		const page = mockPage();
@@ -276,7 +276,8 @@ describe("resolveLocator", () => {
 		const result = resolveLocator(page as any, "@e1");
 		expect("locator" in result).toBe(true);
 		if ("locator" in result) {
-			expect(page.getByRole).toHaveBeenCalled();
+			expect(page.locator).toHaveBeenCalledWith("aria-ref=e1");
+			expect(page.getByRole).not.toHaveBeenCalled();
 		}
 	});
 

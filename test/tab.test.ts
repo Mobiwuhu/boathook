@@ -6,6 +6,7 @@ import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
 import { listTabs, tabCommands } from "../packages/core/src/commands/tab.ts";
+import { documentFixture } from "./support/refs.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -212,6 +213,7 @@ describe("tab command", () => {
 			const socketPath = join(dir, "daemon.sock");
 			const snapshotPage = () =>
 				mockPage({
+					evaluateHandle: async () => documentFixture(),
 					locator: () => ({ ariaSnapshot: async () => '- button "Fixture"' }),
 				});
 			const first = snapshotPage();

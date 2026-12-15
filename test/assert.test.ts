@@ -1,11 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
-import { assignRefs, clearRefs } from "../packages/core/src/browser/refs.ts";
+import { clearRefs } from "../packages/core/src/browser/refs.ts";
 import {
 	evaluateAssertCondition,
 	handleAssert,
 	parseAssertArgs,
 } from "../packages/core/src/commands/assert.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
+import { assignRefs } from "./support/refs.ts";
 
 describe("parseAssertArgs", () => {
 	test("parses visible subcommand", () => {
@@ -117,10 +118,6 @@ function createMockPage(opts: {
 	visibleSelectors?: Set<string>;
 	elementTexts?: Record<string, string>;
 	elementCounts?: Record<string, number>;
-	/** Roles that are visible/have text for getByRole-based lookups (ref resolution) */
-	visibleRoles?: Set<string>;
-	roleTexts?: Record<string, string>;
-	roleCounts?: Record<string, number>;
 }) {
 	const makeLocator = (visible: boolean, text: string, count: number) => ({
 		first: () => ({
@@ -149,14 +146,6 @@ function createMockPage(opts: {
 				opts.elementTexts?.[selector] ?? "",
 				opts.elementCounts?.[selector] ?? 0,
 			),
-		getByRole: (_role: string, roleOpts?: { name: string; exact: boolean }) => {
-			const key = roleOpts?.name ?? _role;
-			return makeLocator(
-				opts.visibleRoles?.has(key) ?? false,
-				opts.roleTexts?.[key] ?? "",
-				opts.roleCounts?.[key] ?? 0,
-			);
-		},
 	} as any;
 }
 
@@ -299,7 +288,7 @@ describe("evaluateAssertCondition", () => {
 	test("visible — passes when ref element is visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set(["Submit"]) });
+		const page = createMockPage({ visibleSelectors: new Set(["aria-ref=e1"]) });
 		const result = await evaluateAssertCondition(page, { visible: "@e1" });
 		expect(result.passed).toBe(true);
 	});
@@ -307,7 +296,7 @@ describe("evaluateAssertCondition", () => {
 	test("visible — fails when ref element is not visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set() });
+		const page = createMockPage({ visibleSelectors: new Set() });
 		const result = await evaluateAssertCondition(page, { visible: "@e1" });
 		expect(result.passed).toBe(false);
 	});
@@ -315,7 +304,7 @@ describe("evaluateAssertCondition", () => {
 	test("notVisible — passes when ref element is not visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set() });
+		const page = createMockPage({ visibleSelectors: new Set() });
 		const result = await evaluateAssertCondition(page, { notVisible: "@e1" });
 		expect(result.passed).toBe(true);
 	});
@@ -323,7 +312,7 @@ describe("evaluateAssertCondition", () => {
 	test("notVisible — fails when ref element is visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set(["Submit"]) });
+		const page = createMockPage({ visibleSelectors: new Set(["aria-ref=e1"]) });
 		const result = await evaluateAssertCondition(page, { notVisible: "@e1" });
 		expect(result.passed).toBe(false);
 	});
@@ -331,7 +320,9 @@ describe("evaluateAssertCondition", () => {
 	test("elementText — passes with ref", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ roleTexts: { Submit: "Submit Form" } });
+		const page = createMockPage({
+			elementTexts: { "aria-ref=e1": "Submit Form" },
+		});
 		const result = await evaluateAssertCondition(page, {
 			elementText: { selector: "@e1", contains: "Submit" },
 		});
@@ -347,9 +338,9 @@ describe("evaluateAssertCondition", () => {
 			],
 			"default",
 		);
-		const page = createMockPage({ roleCounts: { Delete: 2 } });
+		const page = createMockPage({ elementCounts: { "aria-ref=e1": 1 } });
 		const result = await evaluateAssertCondition(page, {
-			elementCount: { selector: "@e1", count: 2 },
+			elementCount: { selector: "@e1", count: 1 },
 		});
 		expect(result.passed).toBe(true);
 	});

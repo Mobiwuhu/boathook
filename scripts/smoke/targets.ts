@@ -59,6 +59,36 @@ export async function checkTargets({
 	try {
 		await run("session", "start", name, "--url", parent.url.href);
 		const first = (await data("tab", "list"))[0].tabId;
+		// Starting a tab only guarantees the parent has navigated. Require the actual
+		// cross-origin subtree before querying the set of loaded frames.
+		await cli(
+			"page-eval",
+			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached',timeout:10000})`,
+		);
+		const loaded = await data("frame", "list");
+		assert.ok(
+			loaded.some((row: { url: string }) => row.url === child.url.href),
+			JSON.stringify(loaded),
+		);
+		const initial = await data("snapshot");
+		const buttons = initial.nodes.filter(
+			(node: { name: string }) => node.name === "Save",
+		);
+		assert.equal(buttons.length, 2);
+		await cli("click", buttons[1].ref);
+		assert.equal(await cli("element-count", "[data-clicked]"), "0");
+		assert.equal(
+			await cli(
+				"page-eval",
+				`page.frameLocator('#child').locator('[data-clicked]').count()`,
+			),
+			"1",
+		);
+		await cli(
+			"page-eval",
+			`page.frameLocator('#child').locator('.act').evaluate(button=>button.removeAttribute('data-clicked'))`,
+		);
+
 		for (const args of [
 			[],
 			["child", "1"],
@@ -68,9 +98,12 @@ export async function checkTargets({
 			["--selector", "#before", "--selector", "#child"],
 			["--selector", "iframe"],
 			["--selector", ".act"],
-			["127.0.0.1"],
+			["http://"],
 		])
 			await fail("frame", "switch", ...args);
+		await cli("frame", "switch", child.url.href);
+		assert.equal(await cli("eval", "document.title"), "Child");
+		assert.match(await fail("click", buttons[1].ref), /Unknown ref|stale/i);
 		await cli("frame", "switch", "list");
 		assert.equal(await cli("eval", "document.title"), "Nested");
 		await cli("frame", "main");
@@ -103,7 +136,11 @@ export async function checkTargets({
 		await cli("frame", "switch", "--selector", "#nested");
 		assert.equal(await cli("eval", "document.title"), "Nested");
 		await cli("frame", "switch", String(selected[0].index));
+		const source = await data("snapshot");
 		await cli("tab", "new", parent.url.href);
+		const destination = await data("snapshot");
+		assert.notEqual(source.nodes[0].ref, destination.nodes[0].ref);
+		assert.match(await fail("click", source.nodes[0].ref), /Unknown ref/);
 		assert.equal(await cli("eval", "document.title"), "Parent");
 		assert.equal(await cli("--tab", first, "eval", "document.title"), "Child");
 		await cli("--tab", first, "tab", "switch");
@@ -161,6 +198,34 @@ export async function checkTargets({
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");
 		console.log(
 			"PASS: frame scope across origins, nested selectors, tabs, DOM reads and actions, Flow and detachment",
+		);
+		await cli(
+			"eval",
+			`document.body.innerHTML='<button id="a">Save</button><button id="b">Save</button>';document.body.onclick=event=>document.body.dataset.hit=event.target.id`,
+		);
+		const original = await data("snapshot");
+		const ref = original.nodes[0].ref;
+		await cli("eval", `document.body.prepend(document.getElementById('b'))`);
+		await cli("click", ref);
+		assert.equal(await cli("eval", "document.body.dataset.hit"), "a");
+		await cli("eval", `location.hash='next'`);
+		await cli("back");
+		await cli("forward");
+		await cli("click", ref);
+		assert.equal(await cli("eval", "document.body.dataset.hit"), "a");
+		await cli(
+			"eval",
+			`document.body.dataset.hit='none';const el=document.getElementById('a');el.replaceWith(el.cloneNode(true))`,
+		);
+		assert.match(await fail("click", ref), /stale|replaced/i);
+		assert.equal(await cli("eval", "document.body.dataset.hit"), "none");
+		const beforeRefresh = await data("snapshot");
+		assert.match(await fail("click", ref), /Unknown ref/);
+		await cli("reload");
+		assert.match(await fail("click", beforeRefresh.nodes[0].ref), /stale/i);
+		assert.equal(await cli("eval", "document.title"), "Parent");
+		console.log(
+			"PASS: refs follow the original node through reorder and fragment history, rejecting replacements, foreign tabs, new snapshots and reloads",
 		);
 		await cli(
 			"eval",

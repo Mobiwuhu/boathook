@@ -6,7 +6,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Locator } from "playwright";
+import type { JSHandle, Locator } from "playwright";
 import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
@@ -21,6 +21,7 @@ export type AccessibilityNode = {
 
 export type RefEntry = {
 	ref: string;
+	driverRef: string;
 	role: string;
 	name: string;
 	nthMatch: number;
@@ -61,25 +62,72 @@ const STRUCTURAL_ROLES = new Set([
 	"text",
 ]);
 
+// Driver refs identify original nodes inside one document. Public refs are
+// allocated across all tabs so an old token cannot address a later snapshot.
+// Keep a plain JS handle. Chrome treats a direct Document handle as a DOM
+// node and can attempt to adopt it into a different execution context on reload.
+type DocumentHandle = JSHandle<{ doc: Document }>;
 export type RefState = {
 	entries: Map<string, RefEntry>;
+	documents: DocumentHandle[];
 	generation: number;
+	navigation: number;
+	verified: number;
 	stale: boolean;
 };
 
 export function createRefState(): RefState {
-	return { entries: new Map(), generation: 0, stale: false };
+	return {
+		entries: new Map(),
+		documents: [],
+		generation: 0,
+		navigation: 0,
+		verified: 0,
+		stale: false,
+	};
 }
 
 const defaultRefs = createRefState();
-const scopedRefs = new AsyncLocalStorage<RefState>();
+const scopedRefs = new AsyncLocalStorage<{
+	state: RefState;
+	signal?: AbortSignal;
+}>();
+let nextRef = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
 
 function refState(): RefState {
-	return scopedRefs.getStore() ?? defaultRefs;
+	return scopedRefs.getStore()?.state ?? defaultRefs;
 }
 
-export function withRefState<T>(state: RefState | undefined, run: () => T): T {
-	return state ? scopedRefs.run(state, run) : run();
+export function withRefState<T>(
+	state: RefState,
+	run: () => T,
+	signal?: AbortSignal,
+): T {
+	return scopedRefs.run({ state, signal }, run);
+}
+
+function release(documents: DocumentHandle[]) {
+	for (const doc of documents) void doc.dispose().catch(() => {});
+}
+
+// A navigation event includes history.pushState and fragment changes. Verify
+// actual document handles on the next admission, under the tab's execution lock.
+export async function verifyDocuments(state: RefState): Promise<boolean> {
+	const revision = state.navigation;
+	if (state.verified === revision || !state.documents.length)
+		return !state.stale;
+	const live = await Promise.all(
+		state.documents.map((doc) =>
+			doc.evaluate((value) => value.doc === document).catch(() => false),
+		),
+	);
+	if (!live.every(Boolean) || revision !== state.navigation) {
+		clearRefs(state);
+		markStale(state);
+		return false;
+	}
+	state.verified = revision;
+	return true;
 }
 
 export function isInteractive(role: string): boolean {
@@ -110,7 +158,11 @@ export function parseAriaSnapshot(snapshot: string): AccessibilityNode[] {
 		if (leadingSpace === undefined) continue;
 
 		const indent = leadingSpace.length;
-		const content = line.slice(indent + 2); // Skip "- "
+		const content = line
+			.slice(indent + 2)
+			.replace(/^'((?:[^']|'')*)'(?=:|$)/, (_, key: string) =>
+				key.replaceAll("''", "'"),
+			);
 
 		const node = parseLine(content);
 		if (!node) continue;
@@ -145,14 +197,14 @@ function parseLine(content: string): AccessibilityNode | null {
 	// or: role "name" [attrs]
 	// or: role "name"
 	const match = content.match(
-		/^(\w+)(?:\s+"([^"]*)")?(?:\s+\[([^\]]*)\])?(?::\s*(.*))?$/,
+		/^(\w+)(?:\s+"((?:[^"\\]|\\.)*)")?((?:\s+\[[^\]]*\])*)(?::\s*(.*))?$/,
 	);
 	if (!match) return null;
 
 	const role = match[1];
 	if (!role) return null;
-	let name = match[2] ?? "";
-	const attrStr = match[3];
+	let name = (match[2] ?? "").replace(/\\(["\\])/g, "$1");
+	const attrStr = match[3]?.replace(/[[\]]/g, " ").trim();
 	const trailingText = match[4]?.trim() ?? "";
 
 	// If no quoted name but has trailing text, use trailing text as name
@@ -184,9 +236,9 @@ function parseLine(content: string): AccessibilityNode | null {
 
 /**
  * Assign refs to interactive elements found in the accessibility tree.
- * Returns the current ref map. Also updates the module-level registry.
+ * Build the new index off to the side. Only driver-linked nodes are actionable.
  */
-export function assignRefs(
+export function indexRefs(
 	tree: AccessibilityNode | AccessibilityNode[],
 	_mode: SnapshotMode,
 	nodeRefs?: WeakMap<AccessibilityNode, string>,
@@ -198,7 +250,11 @@ export function assignRefs(
 
 	// Collect all interactive elements depth-first
 	function walk(node: AccessibilityNode): void {
-		if (isInteractive(node.role) && node.name) {
+		if (
+			isInteractive(node.role) &&
+			node.name &&
+			/^(?:f\d+)?e\d+$/.test(node.attrs?.ref ?? "")
+		) {
 			entries.push(node);
 		}
 		if (node.children) {
@@ -221,31 +277,93 @@ export function assignRefs(
 
 	// Assign refs with duplicate tracking
 	const seen = new Map<string, number>();
-	let refIndex = 1;
+	const scoped = scopedRefs.getStore();
 
 	for (const entry of entries) {
 		const key = `${entry.role}::${entry.name}`;
 		const nthMatch = seen.get(key) ?? 0;
 		seen.set(key, nthMatch + 1);
 
-		const ref = `@e${refIndex}`;
+		const ref = `@e${scoped ? ++nextRef : newRefs.size + 1}`;
 		nodeRefs?.set(entry, ref);
 		newRefs.set(ref, {
 			ref,
+			driverRef: entry.attrs?.ref as string,
 			role: entry.role,
 			name: entry.name,
 			nthMatch,
 			totalMatches: counts.get(key) ?? 1,
 		});
-		refIndex++;
 	}
 
-	const state = refState();
-	state.entries = newRefs;
-	state.generation++;
-	state.stale = false;
-
 	return newRefs;
+}
+
+export function publishRefs(
+	entries: Map<string, RefEntry>,
+	documents: DocumentHandle[],
+) {
+	const state = refState();
+	release(state.documents);
+	state.entries = entries;
+	state.documents = documents;
+	state.generation++;
+	state.verified = state.navigation;
+	state.stale = false;
+}
+
+// Capture a document handle per participating frame, never one per element.
+// Delay publication until the title, tree, bindings and response are complete.
+export async function captureSnapshot<T>(
+	root: DocumentRoot,
+	mode: SnapshotMode,
+	render: (
+		title: string,
+		nodes: AccessibilityNode[],
+		refs: Map<string, RefEntry>,
+		nodeRefs: WeakMap<AccessibilityNode, string>,
+	) => T,
+): Promise<T> {
+	const state = refState();
+	const revision = state.navigation;
+	const documents: DocumentHandle[] = [];
+	try {
+		documents.push(await root.evaluateHandle(() => ({ doc: document })));
+		const raw = await root.locator("body").ariaSnapshot({ mode: "ai" });
+		const nodes = parseAriaSnapshot(raw);
+		const nodeRefs = new WeakMap<AccessibilityNode, string>();
+		const refs = indexRefs(nodes, mode, nodeRefs);
+		const frames = new Set<string>();
+		for (const { driverRef } of refs.values()) {
+			const frame = driverRef.match(/^f\d+/)?.[0];
+			if (!frame || frames.has(frame)) continue;
+			frames.add(frame);
+			const element = await root
+				.locator(`aria-ref=${driverRef}`)
+				.elementHandle({ timeout: 1500 });
+			if (!element)
+				throw new Error(
+					"Child frame changed during snapshot. Run snapshot again.",
+				);
+			try {
+				documents.push(
+					await element.evaluateHandle((el) => ({ doc: el.ownerDocument })),
+				);
+			} finally {
+				await element.dispose();
+			}
+		}
+		const title = await root.title();
+		if (state.navigation !== revision)
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		scopedRefs.getStore()?.signal?.throwIfAborted();
+		const value = render(title, nodes, refs, nodeRefs);
+		publishRefs(refs, documents);
+		return value;
+	} catch (error) {
+		release(documents);
+		throw error;
+	}
 }
 
 /**
@@ -287,11 +405,7 @@ export function markStale(state = refState()): void {
 }
 
 export function refLocator(page: DocumentRoot, resolved: RefEntry) {
-	const locator = page.getByRole(
-		resolved.role as Parameters<DocumentRoot["getByRole"]>[0],
-		{ name: resolved.name, exact: true },
-	);
-	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
+	return page.locator(`aria-ref=${resolved.driverRef}`);
 }
 
 /**
@@ -316,6 +430,8 @@ export function resolveLocator(
 }
 
 export function clearRefs(state = refState()): void {
+	release(state.documents);
+	state.documents = [];
 	state.entries = new Map();
 	state.stale = false;
 }

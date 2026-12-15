@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 } from "../../packages/core/src/browser/refs.ts";
+import { assignRefs } from "../support/refs.ts";
 
 function makeNode(
 	role: string,

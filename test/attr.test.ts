@@ -1,11 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
 import { handleAttr } from "../packages/core/src/commands/attr.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 	return { role: "WebArea", name: "Page", children };
@@ -13,7 +13,7 @@ function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 
 function mockPage(attrs: Record<string, string | null> = {}) {
 	return {
-		getByRole: mock((_role: string, _opts?: Record<string, unknown>) => {
+		locator: mock((_role: string, _opts?: Record<string, unknown>) => {
 			const locator = {
 				nth: mock((_n: number) => ({
 					getAttribute: mock((name: string) =>

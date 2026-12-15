@@ -103,8 +103,7 @@ export const pageCommands = {
 				json: request.json,
 				identity: snapshot,
 			});
-			if (identity)
-				identity.snapshotId = response.ok ? snapshot?.snapshotId : undefined;
+			if (identity && response.ok) identity.snapshotId = snapshot?.snapshotId;
 			return response;
 		},
 	}),

@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import { assignRefs, parseAriaSnapshot } from "../browser/refs.ts";
+import { indexRefs, parseAriaSnapshot } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { flagValue } from "./flags.ts";
@@ -105,9 +105,9 @@ export async function handleBenchmark(
 
 		// snapshot
 		const snapshotDurations = await measureOp(async () => {
-			const snapshot = await page.locator("body").ariaSnapshot();
+			const snapshot = await page.locator("body").ariaSnapshot({ mode: "ai" });
 			const tree = parseAriaSnapshot(snapshot);
-			assignRefs(tree, "default");
+			indexRefs(tree, "default");
 		}, iterations);
 		results.push({
 			name: "snapshot",

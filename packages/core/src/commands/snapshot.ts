@@ -1,10 +1,8 @@
-import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
 import {
 	type AccessibilityNode,
-	assignRefs,
+	captureSnapshot,
 	isInteractive,
 	isStructural,
-	parseAriaSnapshot,
 	type RefEntry,
 	type SnapshotMode,
 } from "../browser/refs.ts";
@@ -70,10 +68,10 @@ function filterNodes(
 function formatTree(
 	nodes: AccessibilityNode[],
 	refMap: Map<string, RefEntry>,
+	nodeRefs: WeakMap<AccessibilityNode, string>,
 	mode: SnapshotMode,
 ): string[] {
 	const lines: string[] = [];
-	const refLookup = new Map<string, number>();
 
 	function walk(node: AccessibilityNode, depth: number): void {
 		if (!shouldIncludeNode(node, mode)) {
@@ -92,23 +90,7 @@ function formatTree(
 		let line: string;
 
 		if (interactive && node.name) {
-			const key = `${node.role}::${node.name}`;
-			const nthSeen = refLookup.get(key) ?? 0;
-			refLookup.set(key, nthSeen + 1);
-
-			// Find matching ref
-			let matchingRef: string | undefined;
-			for (const [ref, entry] of refMap) {
-				if (
-					entry.role === node.role &&
-					entry.name === node.name &&
-					entry.nthMatch === nthSeen
-				) {
-					matchingRef = ref;
-					break;
-				}
-			}
-
+			const matchingRef = nodeRefs.get(node);
 			if (matchingRef) {
 				const entry = refMap.get(matchingRef);
 				const dupSuffix =
@@ -158,48 +140,37 @@ export async function handleSnapshot(
 	const mode = options?.mode ?? "default";
 
 	try {
-		// Full mode uses CDP to capture all nodes including generic containers.
-		// Other modes use Playwright's ariaSnapshot which is more compact.
-		let nodes: AccessibilityNode[];
-		if (mode === "full" && "context" in page) {
-			nodes = await getFullAXTreeViaCDP(page);
-		} else {
-			const rawSnapshot = await page.locator("body").ariaSnapshot();
-			nodes = parseAriaSnapshot(rawSnapshot);
-		}
+		return await captureSnapshot(
+			page,
+			mode,
+			(title, nodes, refs, nodeRefs): Response => {
+				if (options?.json) {
+					return jsonResponse({
+						...options.identity,
+						title,
+						nodes: filterNodes(nodes, mode, nodeRefs),
+					});
+				}
 
-		// Assign refs to interactive elements
-		const nodeRefs =
-			options?.identity && new WeakMap<AccessibilityNode, string>();
-		const refs = assignRefs(nodes, mode, nodeRefs);
+				// Format the tree
+				const lines = formatTree(nodes, refs, nodeRefs, mode);
 
-		const title = await page.title();
+				// Build output with page header
+				let output = `[page] "${title}"\n\n`;
 
-		if (options?.json) {
-			return jsonResponse({
-				...options.identity,
-				title,
-				nodes: filterNodes(nodes, mode, nodeRefs),
-			});
-		}
+				for (let i = 0; i < lines.length; i++) {
+					const next = `${lines[i]}\n`;
+					if (output.length + next.length > MAX_OUTPUT_LENGTH) {
+						const remaining = lines.length - i;
+						output += `[... ${remaining} more elements, use -f for full tree]\n`;
+						break;
+					}
+					output += next;
+				}
 
-		// Format the tree
-		const lines = formatTree(nodes, refs, mode);
-
-		// Build output with page header
-		let output = `[page] "${title}"\n\n`;
-
-		for (let i = 0; i < lines.length; i++) {
-			const next = `${lines[i]}\n`;
-			if (output.length + next.length > MAX_OUTPUT_LENGTH) {
-				const remaining = lines.length - i;
-				output += `[... ${remaining} more elements, use -f for full tree]\n`;
-				break;
-			}
-			output += next;
-		}
-
-		return { ok: true, data: output.trimEnd() };
+				return { ok: true, data: output.trimEnd() };
+			},
+		);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: message };

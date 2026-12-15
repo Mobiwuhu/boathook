@@ -24,6 +24,12 @@ export async function handleClick(
 
 	try {
 		const locator = refLocator(page, resolved);
+		if (!(await locator.count()))
+			return {
+				ok: false,
+				code: "STALE_REF",
+				error: "The original node is detached or replaced. Run snapshot again.",
+			};
 
 		// Track URL before click to detect navigation (only if auto-snapshot)
 		const urlBefore = options?.autoSnapshot ? page.url() : undefined;
