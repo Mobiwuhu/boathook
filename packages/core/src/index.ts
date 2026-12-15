@@ -16,6 +16,8 @@ export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
 export {
 	type CommandSuccess,
 	commandText,
+	markContentText,
+	type ReceiptOptions,
 	type Response,
 } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
@@ -60,3 +62,5 @@ export {
 	renameTemplate,
 	requireTemplateLoginSession,
 } from "./session/templates.ts";
+export { ensurePrivateDirectory } from "./storage/files.ts";
+export { stateRoot } from "./storage/paths.ts";

@@ -44,6 +44,8 @@ export type Request = {
 	tab?: string;
 	snapshotId?: string;
 	observe?: boolean;
+	contentBoundaries?: boolean;
+	maxOutput?: number;
 	timeout?: number;
 	/** An unsupported in-daemon session target, validated by the dispatcher */
 	session?: string;
@@ -98,13 +100,21 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		!call.success ||
 		"cmd" in obj ||
 		"args" in obj ||
-		("observe" in obj && typeof obj.observe !== "boolean")
+		("observe" in obj && typeof obj.observe !== "boolean") ||
+		("contentBoundaries" in obj &&
+			typeof obj.contentBoundaries !== "boolean") ||
+		("maxOutput" in obj &&
+			(typeof obj.maxOutput !== "number" ||
+				!Number.isSafeInteger(obj.maxOutput) ||
+				obj.maxOutput < 1))
 	)
 		throw new Error("Expected a command path and named input");
 	const common = parseCommonFields(obj);
 	return {
 		...call.data,
 		...(obj.observe === true && { observe: true }),
+		...(obj.contentBoundaries === true && { contentBoundaries: true }),
+		...(typeof obj.maxOutput === "number" && { maxOutput: obj.maxOutput }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),

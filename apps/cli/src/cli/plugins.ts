@@ -27,6 +27,8 @@ export async function runPluginCommand({
 	timeout,
 	tab,
 	snapshotId,
+	contentBoundaries,
+	maxOutput,
 	onCommand,
 }: {
 	session?: string;
@@ -35,6 +37,8 @@ export async function runPluginCommand({
 	timeout?: number;
 	tab?: string;
 	snapshotId?: string;
+	contentBoundaries?: boolean;
+	maxOutput?: number;
 	onCommand?: (command: string) => void;
 }): Promise<void> {
 	const [id, ...path] = args;
@@ -121,6 +125,8 @@ export async function runPluginCommand({
 		timeout,
 		tab,
 		snapshotId,
+		contentBoundaries,
+		maxOutput,
 		json: true,
 	});
 	writeCommandResponse(

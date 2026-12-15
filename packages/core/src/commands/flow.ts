@@ -131,39 +131,49 @@ export function listFlows(
 	json = false,
 	shared = false,
 ): Response {
-	const { flows, errors, sources } = loadFlowsFromDirectories(
+	const { flows, errors, sources, captured } = loadFlowsFromDirectories(
 		discoverFlowDirectories(shared ? undefined : projectDir),
 	);
-	if (json)
-		return jsonResponse(
-			Object.entries(flows).map(([name, flow]) => ({
-				name,
-				description: flow.description,
-				path: sources.get(name)?.path,
-				variables: flow.variables ?? [],
-			})),
-		);
-	if (shared)
-		return {
-			ok: true,
-			data:
-				[...Object.keys(flows), ...errors].join("\n") ||
-				"No shared flows installed.",
-		};
-	const lines: string[] = [];
-	for (const [name, flow] of Object.entries(flows)) {
-		const description = flow.description ? ` — ${flow.description}` : "";
-		lines.push(`${name + description}  [file: ${sources.get(name)?.path}]`);
-		if (flow.variables?.length)
-			lines.push(`  Variables: ${flow.variables.join(", ")}`);
-	}
+	const inventory = [
+		...Object.entries(flows).map(([name, flow]) => ({
+			name,
+			description: flow.description,
+			path: sources.get(name)?.path,
+			source: sources.get(name)?.directory === "local" ? "project" : "global",
+			type: "page-command",
+			executable: true,
+			variables: flow.variables ?? [],
+		})),
+		...Array.from(captured, ([name, entry]) => ({
+			name,
+			description: entry.description,
+			path: entry.path,
+			source: entry.directory === "local" ? "project" : "global",
+			type: "captured-request",
+			executable: false,
+			variables: [],
+		})),
+	];
+	if (json) return jsonResponse(inventory);
+	const lines = inventory.flatMap((entry) => {
+		const description = entry.description ? ` — ${entry.description}` : "";
+		const status = entry.executable ? "executable" : "unsupported";
+		return [
+			`${entry.name + description}  [${entry.type}, ${entry.source}, ${status}]  [file: ${entry.path}]`,
+			...(entry.variables.length
+				? [`  Variables: ${entry.variables.join(", ")}`]
+				: []),
+		];
+	});
 	if (errors.length)
 		lines.push("Flow file warnings:", ...errors.map((error) => `  ${error}`));
 	return {
 		ok: true,
 		data:
 			lines.join("\n") ||
-			"No flows found. Use 'boathook flow init' to create one.",
+			(shared
+				? "No shared flows installed."
+				: "No flows found. Use 'boathook flow init' to create one."),
 	};
 }
 
@@ -212,8 +222,15 @@ export async function handleFlow(
 			exitCode: 2,
 		};
 
-	const { flow, error } = resolveFlow(target, projectDir, cwd);
-	if (!flow) return { ok: false, code: "INVALID_FLOW", error, exitCode: 2 };
+	const loaded = resolveFlow(target, projectDir, cwd);
+	if (!loaded.flow)
+		return {
+			ok: false,
+			code: loaded.captured ? "UNSUPPORTED_FLOW_TYPE" : "INVALID_FLOW",
+			error: loaded.error,
+			exitCode: 2,
+		};
+	const { flow } = loaded;
 	const flowName = isFlowPath(target) ? basename(target, ".json") : target;
 	const vars = parseAssignments(options.var);
 	const missing =
@@ -278,7 +295,9 @@ export async function handleFlow(
 			failedResponse.code?.startsWith("COMMAND_")
 				? failedResponse.code
 				: "FLOW_FAILED",
-		error: failed?.error ?? "流程已中止。请先检查会话状态。",
+		error: failedResponse?.content
+			? "Flow step failed. Read the step report for its diagnostic."
+			: (failed?.error ?? "流程已中止。请先检查会话状态。"),
 		exitCode: failedResponse?.ok === false ? (failedResponse.exitCode ?? 1) : 3,
 		report: output,
 		...evidence,

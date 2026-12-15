@@ -95,7 +95,13 @@ function findCommand(kind: LocatorKind, description: string) {
 				throw new Error("The fill action requires a value.");
 			if (args.action !== "fill" && args.value !== undefined)
 				throw new Error("Only the fill action accepts a value.");
-			if (args.action === "text") return { behavior: { keepsSnapshot: true } };
+			if (args.action === "text")
+				return {
+					behavior: {
+						keepsSnapshot: true,
+						content: { source: "document", mediaType: "text/plain" },
+					},
+				};
 			if (args.action === "hover" || args.action === "fill")
 				return { behavior: { effect: "change" } };
 			return {};

@@ -2,6 +2,7 @@ import { z } from "incur";
 import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
 import { handleAssert } from "../assert.ts";
 import { handleAssertAi } from "../assert-ai.ts";
+import { batchCommand } from "../batch.ts";
 import { handleCrawl } from "../crawl/handler.ts";
 import { handleDev } from "../dev.ts";
 import { handleDiffUrl } from "../diff.ts";
@@ -62,6 +63,7 @@ function shareFlow(action: "export" | "import" | "publish" | "install") {
 	});
 }
 export const workflowsCommands = {
+	batch: batchCommand,
 	flow: sessionCommandGroup(
 		{
 			description: "Run, list, or scaffold reusable command flows",
@@ -73,11 +75,12 @@ boathook --session NAME flow install OWNER/REPO/FLOW
 boathook --session NAME flow publish NAME
 boathook --session NAME flow init <template> [name] [--force]
 
-Each step has a cmd and optional args, tab, snapshotId, timeout, and json.
-Use {"cmd":"plugin","args":["ID","COMMAND"]} to call an enabled plugin.
+Each command step has a command and optional named input, tab, snapshotId, timeout, and json.
+Use {"command":"plugin ID COMMAND"} to call an enabled plugin.
 A global --timeout sets the whole flow's time budget. Steps can set shorter timeouts.
 Named flows resolve in the session project's flows/ directory, then ~/.boathook/flows/.
 Explicit paths and command file arguments are relative to the caller's directory.
+The inventory lists page-command and captured-request flows with their source and executable status.
 Use --var key=value for {{key}} placeholders. Flows support if/else and while.
 Reporters: ${FLOW_REPORTER_HELP}, or a plugin-provided name.
 Use --stream for newline-delimited step receipts after execution.
@@ -85,7 +88,8 @@ Built-in templates: smoke, login-smoke.`,
 		},
 		{
 			list: inspectCommand({
-				description: "List named flows",
+				description:
+					"List stored flows with their type, source, and executable status",
 				options: z.object({ shared: z.boolean().optional() }),
 				run: ({ input, config, request }) =>
 					listFlows(config?.projectDir, request.json, input.options.shared),

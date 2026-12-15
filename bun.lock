@@ -39,6 +39,7 @@
         "playwright": "catalog:",
         "playwright-core": "catalog:",
         "proper-lockfile": "catalog:",
+        "shlex": "catalog:",
         "write-file-atomic": "catalog:",
       },
       "devDependencies": {
@@ -92,6 +93,7 @@
     "playwright": "npm:patchright@1.59.4",
     "playwright-core": "npm:patchright-core@1.59.4",
     "proper-lockfile": "4.1.2",
+    "shlex": "3.0.1",
     "typescript": "^5",
     "write-file-atomic": "6.0.0",
   },
@@ -285,6 +287,8 @@
     "safe-regex": ["safe-regex@2.1.1", "", { "dependencies": { "regexp-tree": "~0.1.1" } }, "sha512-rx+x8AMzKb5Q5lQ95Zoi6ZbJqwCLkqi3XuJXp5P3rT8OEc6sZCJG5AE5dU3lsgRr/F4Bs31jSlVN+j5KrsGu9A=="],
 
     "semver": ["semver@7.8.6", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=="],
+
+    "shlex": ["shlex@3.0.1", "", {}, "sha512-5ZM9M0xaWThR0cJDJKfNSKKbrACHjND55F25yS8HLl1FsQcyVy5oAxcaBLLaV/vHUtWpzd+PZlzGfxYLibVLZg=="],
 
     "signal-exit": ["signal-exit@3.0.7", "", {}, "sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ=="],
 

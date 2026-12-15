@@ -15,6 +15,7 @@
 		"playwright": "catalog:",
 		"playwright-core": "catalog:",
 		"proper-lockfile": "catalog:",
+		"shlex": "catalog:",
 		"write-file-atomic": "catalog:"
 	},
 	"devDependencies": {

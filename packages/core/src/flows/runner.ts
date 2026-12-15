@@ -8,10 +8,16 @@ import type {
 	FlowConfig,
 	FlowStep,
 } from "../config/schema.ts";
-import { commandText, type Response } from "../ipc/result.ts";
+import { commandText, markContentText, type Response } from "../ipc/result.ts";
 import { interpolateVars } from "./variables.ts";
 
 export type StepResult = ReporterStep & { response?: Response };
+
+type DeferredCommand = {
+	description: string;
+	resolve: () => FlowCommand;
+};
+type RunnableStep = FlowStep | DeferredCommand;
 
 export type FlowRuntime = {
 	usePage: <T>(read: (page: Page | Frame) => Promise<T>) => Promise<T>;
@@ -32,7 +38,8 @@ function interpolateStep<T>(step: T, vars: Record<string, string>): T {
 	return visit(step) as T;
 }
 
-function stepDescription(step: FlowStep): string {
+function stepDescription(step: RunnableStep): string {
+	if ("resolve" in step) return step.description;
 	if ("command" in step) return step.command;
 	const [kind, condition] =
 		"if" in step ? ["if", step.if.condition] : ["while", step.while.condition];
@@ -95,12 +102,12 @@ export function dryRunFlow(
 }
 
 export async function runFlow(
-	flow: FlowConfig,
+	flow: { steps: RunnableStep[] },
 	vars: Record<string, string>,
 	runtime: FlowRuntime,
 	{ continueOnError = false }: { continueOnError?: boolean } = {},
 ) {
-	const results: StepResult[] = [];
+	const results: (StepResult & { response: Response })[] = [];
 
 	async function shouldRun(condition: FlowCondition) {
 		runtime.signal?.throwIfAborted();
@@ -109,7 +116,7 @@ export async function runFlow(
 		);
 	}
 
-	async function perform(step: FlowStep): Promise<boolean> {
+	async function perform(step: RunnableStep): Promise<boolean> {
 		if ("if" in step) {
 			const branch = (await shouldRun(step.if.condition))
 				? step.if.then
@@ -123,7 +130,9 @@ export async function runFlow(
 			}
 			return true;
 		}
-		const { attachments, ...response } = await runtime.execute(step);
+		const { attachments, ...response } = await runtime.execute(
+			"resolve" in step ? step.resolve() : step,
+		);
 		results.push({
 			stepNum: results.length + 1,
 			description: stepDescription(step),
@@ -140,7 +149,7 @@ export async function runFlow(
 		);
 	}
 
-	async function runSteps(steps: FlowStep[]): Promise<boolean> {
+	async function runSteps(steps: RunnableStep[]): Promise<boolean> {
 		for (const raw of steps) {
 			if (runtime.signal?.aborted) return false;
 			const step = "command" in raw ? interpolateStep(raw, vars) : raw;
@@ -194,12 +203,22 @@ export function formatFlowReport(
 		const mark = result.passed ? "✓" : "✗";
 		lines.push(`  ${mark} Step ${result.stepNum}: ${result.description}`);
 		if (result.response?.ok) {
-			const output = commandText(result.response);
+			const response = result.response;
+			const output = response.content
+				? markContentText(commandText(response), response.content)
+				: commandText(response);
 			if (output)
 				lines.push(...output.split("\n").map((line) => `    ${line}`));
 		}
 		if (!result.passed && result.error) {
-			lines.push(`    → ${result.error}`);
+			const content = result.response?.content;
+			if (content)
+				lines.push(
+					...markContentText(result.error, content)
+						.split("\n")
+						.map((line) => `    ${line}`),
+				);
+			else lines.push(`    → ${result.error}`);
 		}
 		for (const { name, path } of result.attachments ?? []) {
 			lines.push(`    ${name}: ${path}`);

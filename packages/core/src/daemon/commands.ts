@@ -2,15 +2,16 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 import { PageActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
+import { pageSource, runWithPageSource } from "../browser/content.ts";
 import { BrowserEnvironment } from "../browser/environment.ts";
 import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
-import { commandOperands } from "../commands/call.ts";
+import { commandCall, commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
-	PageCommand,
+	PageBehavior,
 	PageInvocation,
 	RunInventory,
 	SessionInvocation,
@@ -50,6 +51,7 @@ import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 import { observe } from "./observe.ts";
+import { createOutputStore } from "./output.ts";
 import { withRoleBrowser } from "./roles.ts";
 import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
 
@@ -183,6 +185,7 @@ export function createSessionCommands(
 		error: (error) =>
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
+	const output = createOutputStore();
 	const services = {
 		config,
 		customReporters: plugins?.customReporters,
@@ -215,7 +218,7 @@ export function createSessionCommands(
 		tab: TabState,
 		request: Request,
 		execution: CommandExecution,
-		definition: Pick<PageCommand, "effect" | "keepsSnapshot">,
+		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
 		const activity =
@@ -262,7 +265,15 @@ export function createSessionCommands(
 							request,
 							{ ...execution, signal },
 							!!definition.keepsSnapshot,
-							(invocation) => run({ ...invocation, openLinkedTab }),
+							(invocation) =>
+								runWithPageSource(
+									request,
+									definition.content,
+									tab.identity.id,
+									invocation.page,
+									invocation.target,
+									() => run({ ...invocation, openLinkedTab }),
+								),
 						),
 					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
 				);
@@ -302,6 +313,18 @@ export function createSessionCommands(
 					: opened?.openedTabIds,
 				activeTabId: tabs.find()?.identity.id,
 				observation,
+				observationSource:
+					request.contentBoundaries &&
+					observation &&
+					observation.status === "completed"
+						? {
+								...pageSource(
+									target.identity.id,
+									"application/vnd.boathook.observation",
+								),
+								field: "observation",
+							}
+						: undefined,
 			});
 		} finally {
 			activity?.dispose();
@@ -395,6 +418,13 @@ export function createSessionCommands(
 				);
 			},
 			flowRuntime: flowRuntime(request, execution),
+			resolveCommand: (words) => {
+				const [root, id] = words;
+				return commandCall(
+					words,
+					root === "plugin" ? requirePlugin(id) : undefined,
+				);
+			},
 			runRole: (environment, run) =>
 				runRole(request, execution, environment, run),
 		};
@@ -411,6 +441,8 @@ export function createSessionCommands(
 						directory: videos.directory,
 						status: () => videos.status(),
 					},
+					readOutput: (token, offset) =>
+						output.read(token, offset, request.maxOutput),
 					listTabs: () =>
 						browser.run(context, execution.signal, () =>
 							listTabs(
@@ -579,14 +611,20 @@ export function createSessionCommands(
 			pinned,
 			(tab) => (execution) =>
 				browser.run(tabs.page(tab), execution.signal, (signal) =>
-					usePage(tab, pinned, { ...execution, signal }, false, () =>
-						plugin.run({
+					usePage(tab, pinned, { ...execution, signal }, false, async () => {
+						const response = await plugin.run({
 							request: pinned,
 							...execution,
 							signal,
 							page: tabs.page(tab),
-						}),
-					),
+						});
+						return pinned.contentBoundaries
+							? {
+									...response,
+									content: [pageSource(tab.identity.id, "application/json")],
+								}
+							: response;
+					}),
 				),
 		);
 	}
@@ -623,6 +661,17 @@ export function createSessionCommands(
 			: { run: admit(prepared.run) };
 	}
 
+	function requirePlugin(id: string | undefined) {
+		const manifest = id ? plugins?.manifest(id) : undefined;
+		if (!manifest)
+			throw new CommandError(
+				"PLUGIN_NOT_ENABLED",
+				id ? `Plugin not enabled: ${id}` : "Expected a plugin ID.",
+				2,
+			);
+		return manifest;
+	}
+
 	async function decode({
 		command,
 		input,
@@ -635,14 +684,7 @@ export function createSessionCommands(
 				args: typeof input?.id === "string" ? [input.id] : [],
 			};
 		const [root, id] = command.split(" ");
-		const manifest =
-			root === "plugin" && id ? plugins?.manifest(id) : undefined;
-		if (root === "plugin" && !manifest)
-			throw new CommandError(
-				"PLUGIN_NOT_ENABLED",
-				`Plugin not enabled: ${id}`,
-				2,
-			);
+		const manifest = root === "plugin" ? requirePlugin(id) : undefined;
 		const { cmd, args } = commandOperands({ command, input }, manifest);
 		const cwd = target.cwd ?? config?.projectDir ?? process.cwd();
 		const prepared = manifest
@@ -662,7 +704,11 @@ export function createSessionCommands(
 		if (
 			!root ||
 			(root !== "plugin" &&
-				(!builtinCommand(root) || root === "flow" || root === "test-matrix"))
+				(!builtinCommand(root) ||
+					root === "flow" ||
+					root === "test-matrix" ||
+					root === "output" ||
+					(root === "batch" && outer.cmd === "batch")))
 		)
 			throw new CommandError(
 				"INVALID_FLOW_COMMAND",
@@ -676,6 +722,7 @@ export function createSessionCommands(
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			json: step.json ?? outer.json,
 			observe: step.observe ?? outer.observe,
+			contentBoundaries: outer.contentBoundaries,
 		});
 	}
 
@@ -751,6 +798,11 @@ export function createSessionCommands(
 
 	return {
 		replies,
+		shapeOutput(request: Request, response: Response) {
+			return request.cmd === "output"
+				? response
+				: output.limit(response, request.cmd === "text", request.maxOutput);
+		},
 		plan,
 		decode,
 		flowRuntime,

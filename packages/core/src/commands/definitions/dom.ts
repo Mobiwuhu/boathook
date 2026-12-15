@@ -19,6 +19,10 @@ function read(
 ) {
 	return parsedPageCommand({
 		description,
+		content: {
+			source: "document",
+			mediaType: key === "html" ? "text/html" : "text/plain",
+		},
 		keepsSnapshot: true,
 		args: selector,
 		async run({ target, request, input }) {
@@ -49,6 +53,7 @@ Use element-count for counts, extract select for collections, and html for outer
 				locator.innerHTML(),
 			),
 			value: parsedPageCommand({
+				content: { source: "document", mediaType: "text/plain" },
 				description:
 					"Read the live control value. Sensitive fields are redacted.",
 				keepsSnapshot: true,
@@ -60,6 +65,7 @@ Use element-count for counts, extract select for collections, and html for outer
 					),
 			}),
 			attr: parsedPageCommand({
+				content: { source: "document", mediaType: "text/plain" },
 				description:
 					"Read one DOM attribute. A missing attribute returns null.",
 				keepsSnapshot: true,
@@ -72,6 +78,7 @@ Use element-count for counts, extract select for collections, and html for outer
 					),
 			}),
 			box: parsedPageCommand({
+				content: { source: "document" },
 				description:
 					"Read the element rectangle in main viewport CSS pixels, its frame and DPR",
 				keepsSnapshot: true,
@@ -80,6 +87,7 @@ Use element-count for counts, extract select for collections, and html for outer
 					readBox(page, await singleElement(target(), input.args.selector)),
 			}),
 			styles: parsedPageCommand({
+				content: { source: "document" },
 				description:
 					"Read computed CSS properties, optionally limited to one property",
 				keepsSnapshot: true,

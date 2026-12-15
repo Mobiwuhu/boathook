@@ -5,7 +5,14 @@ import { globalOptionSpecs, globalOptions } from "./options.ts";
 
 export type CommandTarget = Pick<
 	z.infer<typeof globalOptions>,
-	"session" | "draft" | "tab" | "snapshotId" | "timeout" | "observe"
+	| "session"
+	| "draft"
+	| "tab"
+	| "snapshotId"
+	| "timeout"
+	| "observe"
+	| "contentBoundaries"
+	| "maxOutput"
 >;
 export type ParsedArgs = CommandTarget & {
 	cmd: string;
@@ -27,8 +34,11 @@ export function globalArgsEnd(argv: string[], validate = false): number {
 		if (
 			validate &&
 			((option.takesValue && token.startsWith("--no-")) ||
-				(option.name === "observe" && token !== "--observe") ||
-				((option.takesValue || option.name === "observe") &&
+				((option.name === "observe" || option.name === "contentBoundaries") &&
+					token !== option.flag) ||
+				((option.takesValue ||
+					option.name === "observe" ||
+					option.name === "contentBoundaries") &&
 					seen.has(option.name)))
 		)
 			throw new CommandError(

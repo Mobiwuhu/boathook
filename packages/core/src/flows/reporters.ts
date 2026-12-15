@@ -1,6 +1,17 @@
-import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
+import {
+	type CommandSuccess,
+	jsonResponse,
+	markContentText,
+} from "../ipc/result.ts";
 import type { CustomReporterRegistry } from "./custom-reporter.ts";
 import type { StepResult } from "./runner.ts";
+
+function flowDiagnostic(result: StepResult) {
+	const content = result.response?.content;
+	return result.error && content
+		? markContentText(result.error, content)
+		: result.error;
+}
 
 /**
  * Escape XML special characters.
@@ -142,9 +153,10 @@ export function formatFlowJUnit(
 		lines.push(
 			`    <testcase name="${testName}" classname="${escapeXml(flowName)}">`,
 		);
-		if (!result.passed && result.error) {
+		const diagnostic = flowDiagnostic(result);
+		if (!result.passed && diagnostic) {
 			lines.push(
-				`      <failure message="${escapeXml(result.error)}">${escapeXml(result.error)}</failure>`,
+				`      <failure message="${escapeXml(diagnostic)}">${escapeXml(diagnostic)}</failure>`,
 			);
 		}
 		if (result.attachments?.length) {
@@ -194,7 +206,13 @@ export function formatFlowJson(
 			step: r.stepNum,
 			description: r.description,
 			passed: r.passed,
-			...(r.error ? { error: r.error } : {}),
+			...(r.error
+				? {
+						error: r.response?.content
+							? "Page-derived diagnostic. See response.error."
+							: r.error,
+					}
+				: {}),
 			...(r.response && { response: r.response }),
 			...(r.attachments?.length && { attachments: r.attachments }),
 		})),
@@ -421,7 +439,7 @@ export function formatFlowTap(flowName: string, results: StepResult[]): string {
 		if (result.error || result.attachments?.length) {
 			lines.push(`  ---`);
 			if (result.error)
-				lines.push(`  message: ${JSON.stringify(result.error)}`);
+				lines.push(`  message: ${JSON.stringify(flowDiagnostic(result))}`);
 			if (result.attachments?.length)
 				lines.push(`  attachments: ${JSON.stringify(result.attachments)}`);
 			lines.push(`  ...`);
@@ -444,7 +462,9 @@ export function formatFlowAllureJson(
 		steps: results.map((result) => ({
 			name: `Step ${result.stepNum}: ${result.description}`,
 			status: result.passed ? "passed" : "failed",
-			...(result.error ? { statusDetails: { message: result.error } } : {}),
+			...(result.error
+				? { statusDetails: { message: flowDiagnostic(result) } }
+				: {}),
 			...(result.attachments?.length && {
 				attachments: result.attachments.map(({ name, path, contentType }) => ({
 					name,
@@ -467,7 +487,7 @@ export function formatFlowHtml(
 			const attachments = (result.attachments ?? [])
 				.map(({ name, path }) => escapeHtml(`${name}: ${path}`))
 				.join("<br>");
-			return `<tr data-step="${result.stepNum}" data-status="${status}"><td>${result.stepNum}</td><td>${escapeHtml(result.description)}</td><td>${status}</td><td>${escapeHtml(result.error ?? "")}</td><td>${attachments}</td></tr>`;
+			return `<tr data-step="${result.stepNum}" data-status="${status}"><td>${result.stepNum}</td><td>${escapeHtml(result.description)}</td><td>${status}</td><td>${escapeHtml(flowDiagnostic(result) ?? "")}</td><td>${attachments}</td></tr>`;
 		})
 		.join("");
 	const escapedFlowName = escapeHtml(flowName);

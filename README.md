@@ -430,7 +430,27 @@ boathook --session qa flow run check \
 
 Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts command arguments as a JSON array.
 
-Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
+Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters. The inventory shows each flow’s type, source, and executable status. It identifies agent-browser captured-request files as unsupported for execution.
+
+### Run a batch of commands
+
+Pass one quoted command per argument, or pipe a JSON array of argument arrays. A batch uses the same session and command rules as a saved Flow. It continues after ordinary step failures and returns a nonzero exit code if any step fails. Use `--bail` to stop at the first failure. In JSON output, `--omit-command` replaces each command array with its zero-based index.
+
+```bash
+boathook --session qa batch --bail 'snapshot --interactive' 'title'
+printf '%s\n' '[ ["title"], ["url"] ]' | boathook --json --session qa batch --omit-command
+```
+
+### Identify page content and limit output
+
+Pass `--content-boundaries` before a browser command to identify page content by tab, origin when available, and media type. Text output quotes page lines inside the boundary. JSON exposes the sources in `content` and keeps the command's payload in `data`.
+
+```bash
+boathook --session qa --content-boundaries --max-output 500 text
+boathook --json --session qa --content-boundaries snapshot
+```
+
+`--max-output` limits the response body in Unicode characters. Tool status, attachment locations and continuation details remain available. Text receipts can continue by offset. Snapshots, structured results and command diagnostics require a complete read. Use the suggested `output read TOKEN` command in the same session to recover the captured result without repeating the browser command. The daemon retains recent results for up to 60 seconds in memory. For the JSON form, `output.next` contains the token and offset when more content is available.
 
 ### Run TypeScript on the current page
 
@@ -451,7 +471,7 @@ boathook --json --session qa \
 
 Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass data with `--input-json` and forward `signal` to cancellable operations.
 
-For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
+For agents, `boathook --json --llms-full` lists available commands. Run `boathook skills list` to discover the bundled guide, `boathook skills get core` to read it offline, or `boathook skills path core` to get the directory containing its versioned `SKILL.md`. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
 
 ## Session configuration and plugins
 

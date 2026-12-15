@@ -44,6 +44,7 @@ import {
 export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
+		content: { source: "destination", mediaType: "text/plain" },
 		effect: "change",
 		plan: ({ options }) => ({
 			exclusive: Boolean(options.viewport || options.device || options.preset),
@@ -78,11 +79,14 @@ export const pageCommands = {
 		},
 	}),
 	text: parsedPageCommand({
+		content: { source: "document", mediaType: "text/plain" },
 		description: "Return visible text content",
 		keepsSnapshot: true,
-		run: ({ target }) => handleText(target()),
+		run: ({ target, request }) =>
+			handleText(target(), request.maxOutput !== undefined),
 	}),
 	read: parsedPageCommand({
+		content: { source: "document", mediaType: "text/plain" },
 		description: "Read the rendered document’s main content or headings",
 		usage: "boathook --session NAME read [--outline] [--filter <text>]",
 		options: z.object({
@@ -102,6 +106,10 @@ export const pageCommands = {
 			handleRead(target(), input.options, request.json),
 	}),
 	snapshot: parsedPageCommand({
+		content: {
+			source: "document",
+			mediaType: "application/vnd.boathook.snapshot",
+		},
 		description:
 			"Show the selected document's accessibility tree and element refs",
 		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls] [--delta] [--full]
@@ -140,6 +148,7 @@ Each successful snapshot replaces the previous refs in this tab. JSON deltas car
 			}),
 	}),
 	run: argvSessionPageCommand({
+		content: { source: "mixed" },
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
@@ -283,6 +292,7 @@ Flags:
 		},
 	),
 	eval: argvPageCommand({
+		content: { source: "document" },
 		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
 boathook --session NAME eval --stdin
@@ -312,6 +322,7 @@ Examples:
 		run: ({ target, request }) => handleEval(target(), request.args),
 	}),
 	"page-eval": argvSessionPageCommand({
+		content: { source: "page" },
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 
@@ -411,6 +422,7 @@ Set global --timeout before wait to change the execution budget.`,
 		},
 	}),
 	url: parsedPageCommand({
+		content: { source: "page", mediaType: "text/plain" },
 		description: "Print the current page URL",
 		keepsSnapshot: true,
 		run: ({ page }) => handleUrl(page),
@@ -437,6 +449,7 @@ Flags:
 		run: ({ page, request }) => handleReload(page, request.args),
 	}),
 	attr: argvPageCommand({
+		content: { source: "document", mediaType: "text/plain" },
 		description:
 			"List all attributes on a snapshot ref. Use get attr for one attribute.",
 		usage: "boathook --session NAME attr <@ref>",
@@ -459,6 +472,7 @@ Examples:
 		run: ({ target, request }) => handleUpload(target(), request.args),
 	}),
 	html: argvPageCommand({
+		content: { source: "document", mediaType: "text/html" },
 		description: "Get page or element HTML",
 		usage: `boathook --session NAME html [selector|@ref]
 
@@ -470,6 +484,7 @@ With a selector or ref, returns outerHTML of that element.`,
 		run: ({ target, request }) => handleHtml(target(), request.args),
 	}),
 	title: parsedPageCommand({
+		content: { source: "page", mediaType: "text/plain" },
 		description: "Get the page title",
 		keepsSnapshot: true,
 		run: ({ page }) => handleTitle(page),
@@ -486,6 +501,7 @@ Returns the number of elements matching the selector.`,
 			handleElementCount(target(), request.args, request.json),
 	}),
 	extract: argvPageCommand({
+		content: { source: "document" },
 		description: "Extract structured data from the page",
 		usage: `boathook [--json] --session NAME extract <subcommand> [args]
 

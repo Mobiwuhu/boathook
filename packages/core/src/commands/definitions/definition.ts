@@ -1,9 +1,10 @@
 import { parseCommandInput } from "@boathook/plugin-sdk";
 import { Errors, type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
+import { type PageContent, runWithPageSource } from "../../browser/content.ts";
 import type { PageEnvironment } from "../../browser/environment.ts";
 import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
-import type { CommandConfig } from "../../config/schema.ts";
+import type { CommandConfig, FlowCommand } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
 import type { CommandFailure, Request } from "../../ipc/protocol.ts";
@@ -31,6 +32,7 @@ export type SessionInvocation = SessionCommandServices & {
 		run: (context: BrowserInvocation) => T | Promise<T>,
 	) => Promise<T>;
 	flowRuntime: FlowRuntime;
+	resolveCommand: (words: string[]) => FlowCommand;
 	runRole: <T>(
 		environment: string,
 		run: (runtime: FlowRuntime) => Promise<T>,
@@ -70,6 +72,7 @@ type Inventory = {
 	request: Readonly<Request>;
 	config: CommandConfig | null;
 	listTabs: () => Promise<Response>;
+	readOutput: (token: string, offset: number) => Response;
 	videoState: Pick<
 		SessionCommandServices["videoState"],
 		"status" | "directory"
@@ -99,10 +102,14 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
+	content?: PageContent;
 	effect?: "activate" | "change";
 };
 
-type PageBehavior = Pick<CommandMetadata, "effect" | "keepsSnapshot">;
+export type PageBehavior = Pick<
+	CommandMetadata,
+	"effect" | "keepsSnapshot" | "content"
+>;
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
 type Prepared<Context> =
@@ -295,7 +302,16 @@ export function argvSessionPageCommand({
 	return argvContextCommand({
 		...definition,
 		run: (invocation) =>
-			invocation.withPage((page) => run({ ...invocation, ...page })),
+			invocation.withPage((page) =>
+				runWithPageSource(
+					invocation.request,
+					definition.content,
+					page.identity.id,
+					page.page,
+					page.target,
+					() => run({ ...invocation, ...page }),
+				),
+			),
 	});
 }
 
@@ -307,6 +323,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
+	| "content"
 	| "effect"
 	| "subcommands"
 	| "syntax"

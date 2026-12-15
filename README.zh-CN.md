@@ -430,7 +430,27 @@ boathook --session qa flow run check \
 
 在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。仓库的 [GitHub Action](.github/actions/boathook/action.yml) 接受 JSON 数组形式的命令参数。
 
-用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
+用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。列表显示流程类型、来源和可执行状态。agent-browser 的捕获请求文件会标为暂不支持执行。
+
+### 批量运行命令
+
+每个带引号的参数是一条命令，也可以从标准输入传入 JSON 参数数组。批处理沿用保存的 Flow 的会话与命令执行规则。普通步骤失败后继续执行，任一步失败都会返回非零退出码。使用 `--bail` 在首次失败时停止。JSON 输出中的 `--omit-command` 用从零开始的步骤编号代替命令数组。
+
+```bash
+boathook --session qa batch --bail 'snapshot --interactive' 'title'
+printf '%s\n' '[ ["title"], ["url"] ]' | boathook --json --session qa batch --omit-command
+```
+
+### 标记页面内容并限制输出
+
+在浏览器命令前加 `--content-boundaries`，可以按标签页、可获取的源和媒体类型标记页面内容。文本模式会逐行引用边界内的网页内容。JSON 回执在 `content` 给出来源，并把命令正文保留在 `data` 中。
+
+```bash
+boathook --session qa --content-boundaries --max-output 500 text
+boathook --json --session qa --content-boundaries snapshot
+```
+
+`--max-output` 按 Unicode 字符限制回执正文，工具状态、附件位置和续读信息仍可获得。文本可按偏移量续读，快照、结构化结果和命令诊断需要完整读取。在同一会话使用回执提示的 `output read TOKEN` 即可读取已保存的结果，浏览器命令不会重跑。守护进程仅在内存中保留近期结果，最长 60 秒。JSON 回执的 `output.next` 提供续读令牌和偏移量。
 
 ### 在当前页运行 TypeScript
 
@@ -451,7 +471,7 @@ boathook --json --session qa \
 
 脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。用 `--input-json` 传入数据，把 `signal` 交给支持取消的操作。
 
-Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
+Agent 可以用 `boathook --json --llms-full` 获取命令目录。 用 `boathook skills list` 查看随版指南，用 `boathook skills get core` 离线读取，用 `boathook skills path core` 获取保存对应版本 `SKILL.md` 的目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
 
 ## 会话配置与插件
 

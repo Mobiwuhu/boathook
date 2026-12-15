@@ -69,6 +69,8 @@ async function run(argv: string[]): Promise<void> {
 			snapshotId,
 			timeout,
 			observe,
+			contentBoundaries,
+			maxOutput,
 		} = parsed;
 		command = cmd;
 		json = parsed.json;
@@ -102,6 +104,21 @@ async function run(argv: string[]): Promise<void> {
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
 				"A tab selector requires a browser command.",
+				2,
+			);
+		if (
+			!help &&
+			!discovery &&
+			!daemonCommand &&
+			!(
+				cmd === "plugin" &&
+				!["list", "install", "enable", "disable"].includes(args[0] ?? "")
+			) &&
+			(contentBoundaries || maxOutput !== undefined)
+		)
+			throw new CommandError(
+				"INVALID_ARGUMENTS",
+				"Output options require a session command.",
 				2,
 			);
 		if (!help && !daemonCommand && cmd !== "plugin" && separator !== -1)
@@ -178,6 +195,8 @@ async function run(argv: string[]): Promise<void> {
 				timeout,
 				tab,
 				snapshotId,
+				contentBoundaries,
+				maxOutput,
 				onCommand: (name) => {
 					command = name;
 				},
@@ -216,6 +235,20 @@ async function run(argv: string[]): Promise<void> {
 			delete call.input.input;
 			call.input.inputJson = await Bun.stdin.text();
 		}
+		if (
+			cmd === "batch" &&
+			call.input &&
+			!call.input.commands &&
+			call.input.inputJson === undefined
+		) {
+			if (process.stdin.isTTY)
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					"Provide quoted commands or pipe a JSON array of command arguments.",
+					2,
+				);
+			call.input.inputJson = await Bun.stdin.text();
+		}
 		if (cmd === "eval" && call.input?.stdin === true) {
 			if (
 				call.input.expression !== undefined ||
@@ -235,6 +268,8 @@ async function run(argv: string[]): Promise<void> {
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),
 			...(observe && { observe }),
+			...(contentBoundaries && { contentBoundaries }),
+			...(maxOutput !== undefined && { maxOutput }),
 			...(timeout !== undefined && { timeout }),
 			json,
 		});

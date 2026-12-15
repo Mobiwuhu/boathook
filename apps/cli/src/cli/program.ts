@@ -24,6 +24,7 @@ import { local } from "./local.ts";
 
 import { writeCommandResponse, writeError, writeResult } from "./output.ts";
 import type { CommandTarget } from "./parse.ts";
+import { createSkillsProgram } from "./skills.ts";
 import { createTemplateProgram } from "./template.ts";
 import { upgrade, upgradeOptions } from "./upgrade.ts";
 
@@ -221,6 +222,7 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			},
 		}),
 		...createTemplateProgram(json),
+		...createSkillsProgram(json),
 		...createConfigProgram(json, target),
 		local("session start", {
 			description: "启动或恢复浏览器会话",

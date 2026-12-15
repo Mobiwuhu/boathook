@@ -38,6 +38,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { checkBatch } from "./batch.ts";
 import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
@@ -52,6 +53,7 @@ import { checkNavigation } from "./navigation.ts";
 import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
+import { checkOutput } from "./output.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
@@ -692,18 +694,24 @@ async function checkIdleShutdown(url: string) {
 		await run("--json", "session", "restart", "qa", "--idle-timeout", "2"),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
-	const { socketPath } = JSON.parse(
-		await run("--json", "--session", "qa", "config", "inspect"),
-	).data;
-	assert.equal(
-		await run(
-			"--session",
-			"qa",
-			"page-eval",
-			"await Bun.sleep(2200); return page.title();",
-		),
-		"Smoke restored",
+	// The idle clock starts at daemon readiness. Inspecting the configuration
+	// and launching another CLI can consume the entire two-second interval.
+	const files = runtimeFiles("qa");
+	const [{ socketPath }, token] = await Promise.all([
+		Bun.file(files.process).json(),
+		Bun.file(files.token).text(),
+	]);
+	const receipt = await sendPayload(
+		socketPath,
+		{
+			token,
+			command: "page-eval",
+			input: { expression: ["await Bun.sleep(2200); return page.title();"] },
+		},
+		10_000,
 	);
+	assert.ok(receipt.ok && "data" in receipt, JSON.stringify(receipt));
+	assert.equal(receipt.data, "Smoke restored");
 
 	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
@@ -4467,6 +4475,8 @@ try {
 	await checkNetworkCommands({ run, command, sessions, scratch });
 	await checkStorage({ run, command, sessions, scratch });
 	await checkNavigation({ run, command, sessions, scratch });
+	await checkOutput({ command, scratch });
+	await checkBatch({ command, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

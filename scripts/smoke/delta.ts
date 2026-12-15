@@ -218,7 +218,9 @@ export async function checkDelta({ run, command, sessions, scratch }: Harness) {
 		const diffRoot = dirname(
 			dirname(withImage.pages[0].visual.currentScreenshot),
 		);
-		const outputs = await readdir(diffRoot, { recursive: true });
+		const outputs = async () =>
+			(await readdir(diffRoot, { recursive: true })).sort();
+		const beforeFailure = await outputs();
 		await fail(
 			"",
 			"diff",
@@ -227,7 +229,7 @@ export async function checkDelta({ run, command, sessions, scratch }: Harness) {
 			"http://127.0.0.1:1/",
 			"--screenshot",
 		);
-		assert.deepEqual(await readdir(diffRoot, { recursive: true }), outputs);
+		assert.deepEqual(await outputs(), beforeFailure);
 		assert.equal(await cli("url"), beforeUrl);
 		assert.deepEqual(
 			(await data("tab", "list")).map(

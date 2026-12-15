@@ -27,13 +27,42 @@ import {
 	argvSessionPageCommand,
 	callerPath,
 	inspectCommand,
+	invalidArguments,
 	parsedPageCommand,
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
 
 export const diagnosticsCommands = {
+	output: sessionCommandGroup(
+		{
+			description: "Read a previous truncated command result",
+			usage:
+				"boathook [--json] [--max-output N] --session NAME output read TOKEN [--offset N]",
+		},
+		{
+			read: inspectCommand({
+				description: "Read a retained result without repeating its command",
+				args: z.object({ token: z.uuid() }),
+				options: z.object({
+					offset: z.coerce
+						.number()
+						.int()
+						.min(0)
+						.max(Number.MAX_SAFE_INTEGER)
+						.optional(),
+				}),
+				run: ({ input, readOutput, request }) =>
+					request.tab || request.snapshotId || request.observe
+						? invalidArguments(
+								"Output tokens identify a stored result in the session.",
+							)
+						: readOutput(input.args.token, input.options.offset ?? 0),
+			}),
+		},
+	),
 	console: argvPageCommand({
+		content: { source: "mixed" },
 		description: "Show console messages",
 		usage: `boathook [--json] --session NAME console [--level <level>] [--clear]
 
@@ -59,6 +88,7 @@ Flags:
 		},
 		{
 			requests: parsedPageCommand({
+				content: { source: "mixed" },
 				description: "List recorded requests with optional combined filters",
 				usage:
 					"boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
@@ -74,6 +104,7 @@ Flags:
 					listNetwork(activeTabState.diagnostics, input.options, request.json),
 			}),
 			request: parsedPageCommand({
+				content: { source: "mixed" },
 				description: "Show redacted request and response metadata by ID",
 				usage:
 					"boathook --session NAME network request <id> [--content <none|text|all>]",
@@ -148,6 +179,7 @@ Flags:
 		},
 	),
 	errors: parsedPageCommand({
+		content: { source: "mixed" },
 		description: "Show uncaught page errors, with optional clearing",
 		usage: "boathook --session NAME errors [--clear]",
 		options: z.object({ clear: z.boolean().default(false) }),

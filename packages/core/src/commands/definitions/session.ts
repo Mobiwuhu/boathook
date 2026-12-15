@@ -31,6 +31,7 @@ function storageCommands(type: StorageType) {
 		},
 		{
 			get: parsedPageCommand({
+				content: { source: "page" },
 				description:
 					"Read a key or list the keys for the selected tab's top-level origin",
 				syntax: "delimited",
