@@ -3,7 +3,7 @@ import type { Page } from "playwright";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { withRefState } from "../browser/refs.ts";
-import { ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
 import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
@@ -210,6 +210,7 @@ export function createSessionCommands(
 				run({
 					page: browser.expose(page),
 					activeTabState: tab,
+					target: () => documentRoot(browser.expose(page), tab),
 					identity: tab.identity,
 					withPageLifetime: (run) => browser.withPageLifetime(page, run),
 					request,
@@ -538,8 +539,8 @@ export function createSessionCommands(
 				checkBudget(execution);
 				const tab = resolveTab(outer);
 				return browser.run(tabs.page(tab), execution.signal, (signal) =>
-					usePage(tab, outer, { ...execution, signal }, true, ({ page }) =>
-						read(page),
+					usePage(tab, outer, { ...execution, signal }, true, ({ target }) =>
+						read(target()),
 					),
 				);
 			},

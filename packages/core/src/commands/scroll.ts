@@ -1,11 +1,11 @@
-import type { Page } from "playwright";
 import { refLocator, resolveRef } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const DIRECTIONS = new Set(["up", "down", "top", "bottom"]);
 
 export async function handleScroll(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const target = args[0];
@@ -62,10 +62,13 @@ export async function handleScroll(
 }
 
 async function scrollDirection(
-	page: Page,
+	page: DocumentRoot,
 	direction: string,
 ): Promise<Response> {
-	const viewport = page.viewportSize();
+	const viewport =
+		"viewportSize" in page
+			? page.viewportSize()
+			: await page.evaluate(() => ({ height: window.innerHeight }));
 
 	switch (direction) {
 		case "down": {
@@ -89,7 +92,7 @@ async function scrollDirection(
 	}
 }
 
-async function scrollToRef(page: Page, ref: string): Promise<Response> {
+async function scrollToRef(page: DocumentRoot, ref: string): Promise<Response> {
 	const resolved = resolveRef(ref);
 	if ("error" in resolved) {
 		return { ok: false, error: resolved.error };
@@ -106,7 +109,7 @@ async function scrollToRef(page: Page, ref: string): Promise<Response> {
 }
 
 async function scrollToCoordinates(
-	page: Page,
+	page: DocumentRoot,
 	x: number,
 	y: number,
 ): Promise<Response> {

@@ -1,5 +1,5 @@
-import type { Page } from "playwright";
 import { refLocator, resolveRef } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const FILLABLE_ROLES = new Set([
@@ -10,7 +10,7 @@ const FILLABLE_ROLES = new Set([
 ]);
 
 export async function handleFill(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const ref = args[0];

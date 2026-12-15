@@ -115,7 +115,7 @@ describe("handleClick", () => {
 		}
 	});
 
-	test("clicks combobox elements with force to bypass actionability checks", async () => {
+	test("keeps actionability checks for comboboxes", async () => {
 		clearRefs();
 		assignRefs(
 			makeTree({ role: "combobox", name: "Select option...", children: [] }),
@@ -135,7 +135,7 @@ describe("handleClick", () => {
 		const result = await handleClick(page, ["@e1"]);
 
 		expect(result.ok).toBe(true);
-		expect(clickMock).toHaveBeenCalledWith({ timeout: 10_000, force: true });
+		expect(clickMock).toHaveBeenCalledWith({ timeout: 10_000 });
 	});
 
 	test("clicks non-combobox elements without force", async () => {

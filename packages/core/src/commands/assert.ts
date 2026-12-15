@@ -1,6 +1,6 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
 import { resolveLocator } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { AssertCondition, CommandConfig } from "../config/schema.ts";
 import { interpolateVars, parseVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -125,7 +125,7 @@ export function parseAssertArgs(args: string[]): ParsedAssert {
 }
 
 export async function evaluateAssertCondition(
-	page: Page,
+	page: DocumentRoot,
 	condition: AssertCondition,
 ): Promise<AssertResult> {
 	if ("visible" in condition) {
@@ -164,9 +164,11 @@ export async function evaluateAssertCondition(
 				passed: false,
 				reason: "Element is visible (expected not visible).",
 			};
-		} catch {
-			// Element not found = not visible = pass
-			return { passed: true, reason: "" };
+		} catch (error) {
+			return {
+				passed: false,
+				reason: error instanceof Error ? error.message : String(error),
+			};
 		}
 	}
 
@@ -283,7 +285,7 @@ function formatConditionLabel(condition: AssertCondition): string {
 
 export async function handleAssert(
 	config: CommandConfig | null,
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const parsed = parseAssertArgs(args);

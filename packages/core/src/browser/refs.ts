@@ -6,7 +6,8 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Locator, Page } from "playwright";
+import type { Locator } from "playwright";
+import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
 	role: string;
@@ -285,9 +286,9 @@ export function markStale(state = refState()): void {
 	state.stale = true;
 }
 
-export function refLocator(page: Page, resolved: RefEntry) {
+export function refLocator(page: DocumentRoot, resolved: RefEntry) {
 	const locator = page.getByRole(
-		resolved.role as Parameters<Page["getByRole"]>[0],
+		resolved.role as Parameters<DocumentRoot["getByRole"]>[0],
 		{ name: resolved.name, exact: true },
 	);
 	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
@@ -299,7 +300,7 @@ export function refLocator(page: Page, resolved: RefEntry) {
  * Otherwise, treat it as a CSS selector via page.locator().
  */
 export function resolveLocator(
-	page: Page,
+	page: DocumentRoot,
 	selectorOrRef: string,
 ): { locator: Locator } | { error: string } {
 	if (!selectorOrRef.startsWith("@")) {

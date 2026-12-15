@@ -1,7 +1,7 @@
 import type { StepResult as ReporterStep } from "@boathook/plugin-sdk";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
+import type { Frame, Page } from "playwright";
 import type {
 	FlowCommand,
 	FlowCondition,
@@ -14,7 +14,7 @@ import { interpolateVars } from "./variables.ts";
 export type StepResult = ReporterStep & { response?: Response };
 
 export type FlowRuntime = {
-	usePage: <T>(read: (page: Page) => Promise<T>) => Promise<T>;
+	usePage: <T>(read: (page: Page | Frame) => Promise<T>) => Promise<T>;
 	execute: (step: FlowCommand) => Promise<Response>;
 	signal?: AbortSignal;
 };
@@ -41,7 +41,7 @@ function stepDescription(step: FlowStep): string {
 }
 
 async function evaluateFlowCondition(
-	page: Page,
+	page: Page | Frame,
 	condition: FlowCondition,
 ): Promise<boolean> {
 	if ("urlContains" in condition) {
@@ -50,36 +50,17 @@ async function evaluateFlowCondition(
 	if ("urlPattern" in condition) {
 		return compileSafePattern(condition.urlPattern).test(page.url());
 	}
-	if ("elementVisible" in condition) {
-		try {
-			const visible = await page
-				.locator(condition.elementVisible)
-				.first()
-				.isVisible();
-			return visible;
-		} catch {
-			return false;
-		}
-	}
-	if ("elementNotVisible" in condition) {
-		try {
-			const visible = await page
-				.locator(condition.elementNotVisible)
-				.first()
-				.isVisible();
-			return !visible;
-		} catch {
-			return true;
-		}
-	}
-	if ("textVisible" in condition) {
-		try {
-			const bodyText = await page.innerText("body");
-			return bodyText.includes(condition.textVisible);
-		} catch {
-			return false;
-		}
-	}
+	if ("textVisible" in condition)
+		return (await page.innerText("body")).includes(condition.textVisible);
+	// A bad selector or a detached frame is an execution error, including for
+	// negative conditions. Only a successful query can select a Flow branch.
+	if ("elementVisible" in condition)
+		return page.locator(condition.elementVisible).first().isVisible();
+	if ("elementNotVisible" in condition)
+		return !(await page
+			.locator(condition.elementNotVisible)
+			.first()
+			.isVisible());
 	return false;
 }
 

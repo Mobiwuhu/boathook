@@ -59,6 +59,21 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
 
+### Work inside a frame
+
+Each tab remembers its selected frame while it is open. Use `frame list` to see the selection. Pick a frame by index, name, unique URL substring or an iframe selector in the selected document.
+
+```bash
+boathook --session qa frame list
+boathook --session qa frame switch --selector '#checkout'
+boathook --session qa eval 'document.title'
+boathook --session qa snapshot -i
+boathook --session qa wait visible '#submit'
+boathook --session qa frame main
+```
+
+DOM actions, element waits and flow conditions use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run`, `page-eval` and plugins use the whole tab.
+
 ### Resume a session
 
 Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.

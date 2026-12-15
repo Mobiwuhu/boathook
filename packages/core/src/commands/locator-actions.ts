@@ -1,12 +1,13 @@
-import type { Locator, Page } from "playwright";
+import type { Locator } from "playwright";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
 import { handleSnapshot } from "./snapshot.ts";
 
 async function findNearestMatch(
-	page: Page,
-	locator: ReturnType<Page["getByRole"]>,
+	page: DocumentRoot,
+	locator: ReturnType<DocumentRoot["getByRole"]>,
 	nearText: string,
-): Promise<ReturnType<Page["getByRole"]>> {
+): Promise<ReturnType<DocumentRoot["getByRole"]>> {
 	const anchorLocator = page.getByText(nearText, { exact: false });
 	if ((await anchorLocator.count()) === 0) {
 		throw new Error(`Near text not found: '${nearText}'`);
@@ -55,7 +56,7 @@ const roles = {
 } as const;
 
 async function locateNamed(
-	page: Page,
+	page: DocumentRoot,
 	action: Action,
 	name: string,
 ): Promise<Locator> {
@@ -73,7 +74,7 @@ async function locateNamed(
 }
 
 export function locatorAction(
-	page: Page,
+	page: DocumentRoot,
 	action: Action,
 	args: string[],
 ): Promise<Response> | undefined {

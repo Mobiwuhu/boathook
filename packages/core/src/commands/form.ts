@@ -1,4 +1,5 @@
-import type { Page } from "playwright";
+import type { DocumentRoot } from "../browser/tabs.ts";
+
 import type { Response } from "../ipc/protocol.ts";
 import { handleSnapshot } from "./snapshot.ts";
 
@@ -23,7 +24,7 @@ function normaliseKey(key: string): string {
  * Supports text inputs, selects, checkboxes, and radio buttons.
  */
 export async function handleForm(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	// Parse --data flag
@@ -91,7 +92,7 @@ export async function handleForm(
 				let checked = false;
 				for (const role of CHECKABLE_ROLES) {
 					const locator = page.getByRole(
-						role as Parameters<Page["getByRole"]>[0],
+						role as Parameters<DocumentRoot["getByRole"]>[0],
 						{ name: matchName },
 					);
 					if ((await locator.count()) > 0) {
@@ -118,7 +119,7 @@ export async function handleForm(
 			let fieldFilled = false;
 			for (const role of FILLABLE_ROLES) {
 				const locator = page.getByRole(
-					role as Parameters<Page["getByRole"]>[0],
+					role as Parameters<DocumentRoot["getByRole"]>[0],
 					{ name: matchName },
 				);
 				if ((await locator.count()) > 0) {
@@ -134,7 +135,7 @@ export async function handleForm(
 			// Try selectable roles (dropdowns)
 			for (const role of SELECTABLE_ROLES) {
 				const locator = page.getByRole(
-					role as Parameters<Page["getByRole"]>[0],
+					role as Parameters<DocumentRoot["getByRole"]>[0],
 					{ name: matchName },
 				);
 				if ((await locator.count()) > 0) {

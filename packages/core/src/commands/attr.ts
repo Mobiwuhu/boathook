@@ -1,9 +1,9 @@
-import type { Page } from "playwright";
 import { refLocator, resolveRef } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 export async function handleAttr(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const ref = args[0];

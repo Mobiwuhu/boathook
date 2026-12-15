@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
 import { resolveLocator } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
 
@@ -15,7 +15,7 @@ const POLL_INTERVAL_MS = 100;
  * enclosing flow's deadline or aborted when the session shuts down.
  */
 export async function handleWait(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 	timeoutMs: number = DEFAULT_TIMEOUT_MS,
 	signal?: AbortSignal,
@@ -46,9 +46,8 @@ export async function handleWait(
 			case "text":
 				return await waitText(page, args.slice(1), deadline, pause);
 			case "visible":
-				return await waitVisible(page, args.slice(1), deadline, pause);
 			case "hidden":
-				return await waitHidden(page, args.slice(1), deadline, pause);
+				return await waitVisibility(page, subcommand, args[1], deadline, pause);
 			case "network-idle":
 				return await waitNetworkIdle(page, timeoutMs);
 			case "delay": {
@@ -79,7 +78,7 @@ function timedOut(what: string): Response {
 }
 
 async function waitUrl(
-	page: Page,
+	page: DocumentRoot,
 	mode: "url" | "url-pattern",
 	value: string | undefined,
 	deadline: number,
@@ -106,7 +105,7 @@ async function waitUrl(
 }
 
 async function waitText(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 	deadline: number,
 	pause: () => Promise<void>,
@@ -137,78 +136,35 @@ async function waitText(
 	}
 }
 
-async function waitVisible(
-	page: Page,
-	args: string[],
+async function waitVisibility(
+	page: DocumentRoot,
+	state: "visible" | "hidden",
+	target: string | undefined,
 	deadline: number,
 	pause: () => Promise<void>,
 ): Promise<Response> {
-	const target = args[0];
-	if (!target) {
+	if (!target)
 		return {
 			ok: false,
-			error: "Usage: boathook --session NAME wait visible <selector|@ref>",
+			error: `Usage: boathook --session NAME wait ${state} <selector|@ref>`,
 		};
-	}
-
 	const resolved = resolveLocator(page, target);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
+	if ("error" in resolved) return { ok: false, error: resolved.error };
+	const match = resolved.locator.first();
 	while (true) {
-		try {
-			const visible = await resolved.locator.first().isVisible();
-			if (visible) {
-				return { ok: true, data: `Element "${target}" is visible` };
-			}
-		} catch {
-			// Element not found yet
-		}
-		if (performance.now() >= deadline) {
-			return timedOut(`element "${target}" to become visible`);
-		}
+		const visible = await match.isVisible();
+		if (visible === (state === "visible"))
+			return { ok: true, data: `Element "${target}" is ${state}` };
+		if (performance.now() >= deadline)
+			return timedOut(`element "${target}" to become ${state}`);
 		await pause();
 	}
 }
 
-async function waitHidden(
-	page: Page,
-	args: string[],
-	deadline: number,
-	pause: () => Promise<void>,
+async function waitNetworkIdle(
+	page: DocumentRoot,
+	timeout: number,
 ): Promise<Response> {
-	const target = args[0];
-	if (!target) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME wait hidden <selector|@ref>",
-		};
-	}
-
-	const resolved = resolveLocator(page, target);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	while (true) {
-		try {
-			const visible = await resolved.locator.first().isVisible();
-			if (!visible) {
-				return { ok: true, data: `Element "${target}" is hidden` };
-			}
-		} catch {
-			// Element not found = hidden
-			return { ok: true, data: `Element "${target}" is hidden` };
-		}
-		if (performance.now() >= deadline) {
-			return timedOut(`element "${target}" to become hidden`);
-		}
-		await pause();
-	}
-}
-
-async function waitNetworkIdle(page: Page, timeout: number): Promise<Response> {
 	try {
 		await page.waitForLoadState("networkidle", { timeout });
 		return { ok: true, data: "Reached network idle" };

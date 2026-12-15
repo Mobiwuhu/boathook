@@ -1,6 +1,6 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
 import { resolveRef } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { flagValue } from "./flags.ts";
@@ -81,7 +81,7 @@ export function formatLinks(
 }
 
 async function extractTable(
-	page: Page,
+	page: DocumentRoot,
 	selectorArg: string,
 	args: string[],
 	jsonOutput: boolean,
@@ -195,7 +195,7 @@ async function extractTable(
 }
 
 async function extractLinks(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 	jsonOutput: boolean,
 ): Promise<Response> {
@@ -225,7 +225,10 @@ async function extractLinks(
 	return { ok: true, data: formatLinks(links, filter) };
 }
 
-async function extractMeta(page: Page, jsonOutput: boolean): Promise<Response> {
+async function extractMeta(
+	page: DocumentRoot,
+	jsonOutput: boolean,
+): Promise<Response> {
 	const meta = await page.evaluate(() => {
 		const result: Record<string, unknown> = {};
 
@@ -335,7 +338,7 @@ async function extractMeta(page: Page, jsonOutput: boolean): Promise<Response> {
 }
 
 async function extractSelect(
-	page: Page,
+	page: DocumentRoot,
 	selector: string,
 	args: string[],
 	jsonOutput: boolean,
@@ -376,7 +379,7 @@ async function extractSelect(
 }
 
 export async function handleExtract(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 	options?: { json?: boolean },
 ): Promise<Response> {

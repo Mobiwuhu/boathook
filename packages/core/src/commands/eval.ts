@@ -1,5 +1,6 @@
 import { pluginError, pluginResponse } from "@boathook/plugin-sdk";
-import type { Page } from "playwright";
+import type { DocumentRoot } from "../browser/tabs.ts";
+
 import type { Response } from "../ipc/protocol.ts";
 
 export function evaluationResult(value: unknown): Response {
@@ -13,7 +14,7 @@ export function evaluationResult(value: unknown): Response {
 }
 
 export async function handleEval(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const expression = args.join(" ").trim();

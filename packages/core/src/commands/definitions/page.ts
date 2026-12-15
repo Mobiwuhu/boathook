@@ -75,7 +75,7 @@ export const pageCommands = {
 	text: parsedPageCommand({
 		description: "Return visible text content",
 		keepsSnapshot: true,
-		run: ({ page }) => handleText(page),
+		run: ({ target }) => handleText(target()),
 	}),
 	snapshot: parsedPageCommand({
 		description: "Show page elements with refs",
@@ -89,12 +89,12 @@ export const pageCommands = {
 		}),
 		alias: { inclusive: "i", full: "f" },
 		keepsSnapshot: true,
-		run: async ({ page, request, identity, input: { options } }) => {
+		run: async ({ target, request, identity, input: { options } }) => {
 			const snapshot = identity && {
 				tabId: identity.id,
 				snapshotId: `s-${crypto.randomUUID()}`,
 			};
-			const response = await handleSnapshot(page, {
+			const response = await handleSnapshot(target(), {
 				mode: options.full
 					? "full"
 					: options.inclusive
@@ -129,9 +129,9 @@ export const pageCommands = {
 			"--near": z.string().optional(),
 			"--auto-snapshot": z.boolean().optional(),
 		}),
-		run: ({ page, request }) =>
-			locatorAction(page, "click", request.args) ??
-			handleClick(page, request.args, {
+		run: ({ target, request }) =>
+			locatorAction(target(), "click", request.args) ??
+			handleClick(target(), request.args, {
 				autoSnapshot: request.args.includes("--auto-snapshot"),
 			}),
 	}),
@@ -144,7 +144,7 @@ Flags:
 		args: positionals("ref"),
 		options: z.object({ "--duration": z.string().optional() }),
 
-		run: ({ page, request }) => handleHover(page, request.args),
+		run: ({ target, request }) => handleHover(target(), request.args),
 	}),
 	fill: argvPageCommand({
 		description: "Fill an input by ref, accessible name, or selector",
@@ -153,9 +153,9 @@ Flags:
 		args: positionals("ref", "value+"),
 		options: z.object(locatorFlags),
 		syntax: "locator",
-		run: ({ page, request }) =>
-			locatorAction(page, "fill", request.args) ??
-			handleFill(page, request.args),
+		run: ({ target, request }) =>
+			locatorAction(target(), "fill", request.args) ??
+			handleFill(target(), request.args),
 	}),
 	select: argvPageCommand({
 		description:
@@ -165,9 +165,9 @@ Flags:
 		args: positionals("ref", "option+"),
 		options: z.object(locatorFlags),
 		syntax: "locator",
-		run: ({ page, request }) =>
-			locatorAction(page, "select", request.args) ??
-			handleSelect(page, request.args),
+		run: ({ target, request }) =>
+			locatorAction(target(), "select", request.args) ??
+			handleSelect(target(), request.args),
 	}),
 	scroll: argvPageCommand({
 		description: "Scroll the page or an element into view",
@@ -179,7 +179,7 @@ boathook --session NAME scroll <@ref>             Scroll element into view
 boathook --session NAME scroll <x> <y>            Scroll to coordinates`,
 		args: positionals("target", "y?"),
 
-		run: ({ page, request }) => handleScroll(page, request.args),
+		run: ({ target, request }) => handleScroll(target(), request.args),
 	}),
 	press: argvPageCommand({
 		description: "Send keyboard key presses",
@@ -241,11 +241,10 @@ Flags:
 		},
 	),
 	eval: argvPageCommand({
-		description: "Run JavaScript in the page context",
+		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
 
-Evaluates a JavaScript expression in the browser page context using page.evaluate().
-Returns the result as a string (objects are JSON-stringified).
+Evaluates an expression in the selected frame. Use page-eval for the whole Page.
 
 Examples:
   boathook --session NAME eval "document.title"
@@ -255,7 +254,7 @@ Examples:
 		args: positionals("expression+"),
 
 		syntax: "expression",
-		run: ({ page, request }) => handleEval(page, request.args),
+		run: ({ target, request }) => handleEval(target(), request.args),
 	}),
 	"page-eval": argvSessionPageCommand({
 		description: "Run Playwright page-level operations",
@@ -294,9 +293,9 @@ Set --timeout before the command to change the deadline. Polls at 100ms interval
 			"network-idle": {},
 			delay: { args: z.object({ ms: z.string().regex(/^[1-9]\d*$/) }) },
 		}),
-		run: ({ page, request, config, executionDeadline, signal }) =>
+		run: ({ target, request, config, executionDeadline, signal }) =>
 			handleWait(
-				page,
+				target(),
 				request.args,
 				executionDeadline === undefined
 					? resolveTimeout(request.timeout, config?.timeout)
@@ -339,7 +338,7 @@ Examples:
 		args: positionals("ref", "attribute?"),
 
 		keepsSnapshot: true,
-		run: ({ page, request }) => handleAttr(page, request.args),
+		run: ({ target, request }) => handleAttr(target(), request.args),
 	}),
 	upload: argvPageCommand({
 		description: "Set file(s) on a file input by ref",
@@ -352,7 +351,7 @@ Examples:
   boathook --session NAME upload @e5 /path/to/a.jpg /path/to/b.jpg`,
 		args: z.object({ ref: z.string(), files: z.array(callerPath()).min(1) }),
 
-		run: ({ page, request }) => handleUpload(page, request.args),
+		run: ({ target, request }) => handleUpload(target(), request.args),
 	}),
 	html: argvPageCommand({
 		description: "Get page or element HTML",
@@ -363,7 +362,7 @@ With a selector or ref, returns outerHTML of that element.`,
 		args: positionals("target?"),
 
 		keepsSnapshot: true,
-		run: ({ page, request }) => handleHtml(page, request.args),
+		run: ({ target, request }) => handleHtml(target(), request.args),
 	}),
 	title: parsedPageCommand({
 		description: "Get the page title",
@@ -378,7 +377,7 @@ Returns the number of elements matching the selector.`,
 		args: positionals("target"),
 
 		keepsSnapshot: true,
-		run: ({ page, request }) => handleElementCount(page, request.args),
+		run: ({ target, request }) => handleElementCount(target(), request.args),
 	}),
 	gesture: argvPageCommand({
 		description: "Perform touch gestures",
@@ -437,8 +436,8 @@ Examples:
 				options: z.object({ "--attr": z.string().optional() }),
 			},
 		}),
-		run: ({ page, request }) =>
-			handleExtract(page, request.args, {
+		run: ({ target, request }) =>
+			handleExtract(target(), request.args, {
 				json: request.json,
 			}),
 	}),

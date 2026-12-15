@@ -131,8 +131,12 @@ Flags:
 		args: positionals("type", "operands+"),
 		options: z.object({ "--var": z.array(z.string()).optional() }),
 
-		run: ({ page, request, config }) =>
-			handleAssert(config, page, request.args),
+		run: ({ page, target, request, config }) =>
+			handleAssert(
+				config,
+				request.args[0] === "permission" ? page : target(),
+				request.args,
+			),
 	}),
 	healthcheck: parsedContextCommand({
 		description: "Run healthcheck across configured pages",
@@ -177,7 +181,7 @@ Examples:
 			"--auto-snapshot": z.boolean().optional(),
 		}),
 
-		run: ({ page, request }) => handleForm(page, request.args),
+		run: ({ target, request }) => handleForm(target(), request.args),
 	}),
 	"test-matrix": argvSessionCommand({
 		description: "Run same flow across multiple roles in parallel",

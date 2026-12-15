@@ -1,4 +1,3 @@
-import type { Page } from "playwright";
 import { getFullAXTreeViaCDP } from "../browser/cdp-accessibility.ts";
 import {
 	type AccessibilityNode,
@@ -9,6 +8,7 @@ import {
 	type RefEntry,
 	type SnapshotMode,
 } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -148,7 +148,7 @@ function formatTree(
 }
 
 export async function handleSnapshot(
-	page: Page,
+	page: DocumentRoot,
 	options?: {
 		mode?: SnapshotMode;
 		json?: boolean;
@@ -161,7 +161,7 @@ export async function handleSnapshot(
 		// Full mode uses CDP to capture all nodes including generic containers.
 		// Other modes use Playwright's ariaSnapshot which is more compact.
 		let nodes: AccessibilityNode[];
-		if (mode === "full") {
+		if (mode === "full" && "context" in page) {
 			nodes = await getFullAXTreeViaCDP(page);
 		} else {
 			const rawSnapshot = await page.locator("body").ariaSnapshot();

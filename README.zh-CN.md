@@ -59,6 +59,21 @@ boathook --session qa title
 
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、Flow、标签页管理和共享配置变更会独占会话。
 
+### 在子帧内操作
+
+每个标签页分别记住当前选中的帧。运行 `frame list` 查看当前选择。可以按序号、名称、唯一匹配的网址片段选帧，也可以在当前文档中用选择器指定 iframe。
+
+```bash
+boathook --session qa frame list
+boathook --session qa frame switch --selector '#checkout'
+boathook --session qa eval 'document.title'
+boathook --session qa snapshot -i
+boathook --session qa wait visible '#submit'
+boathook --session qa frame main
+```
+
+DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run`、`page-eval` 和插件仍使用整个标签页。
+
 ### 恢复会话
 
 关掉终端后，Chrome 仍在运行。会话默认空闲 24 小时后关闭，也可以手动执行 `session stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。

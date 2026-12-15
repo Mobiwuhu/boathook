@@ -33,6 +33,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { checkTargets } from "./targets.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const sdkImport = JSON.stringify(
@@ -258,8 +259,18 @@ async function checkOfflineQueries(): Promise<void> {
 			/-i/,
 		);
 		assert.match(await complete(shell, "run", "--input-"), /--input-json/);
+		assert.match(
+			await complete(shell, "frame", "switch", "--sel"),
+			/--selector/,
+		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	assert.match(await run("help", "frame"), /frame switch .*--selector/);
+	assert.deepEqual(
+		discovered.commands.find((item: { name: string }) => item.name === "frame")
+			.actions.switch.flags,
+		["--selector"],
+	);
 	const scripts = discovered.commands.filter(
 		({ name }: { name: string }) => name === "run",
 	);
@@ -4336,6 +4347,7 @@ try {
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await checkTargets({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

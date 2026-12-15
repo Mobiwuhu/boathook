@@ -146,7 +146,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。命令处理器取得标签状态和受管 Page 句柄，实际 Page 由登记模块持有。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。Tab 在内存中持有选中的 Frame 和文档内的引用。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -194,7 +194,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 提供内置命令和参数声明。页面 handler 使用绑定 Page 执行导航、快照和交互。run 脚本使用会话执行权内的 Page 和 Context。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
+          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -444,7 +444,7 @@ model {
     }
   }
 
-  boathook.daemon.execution -> boathook.daemon.tabs '绑定目标标签页并校验快照归属' {
+  boathook.daemon.execution -> boathook.daemon.tabs '绑定标签页、解析操作范围并校验快照' {
     style {
       line solid
     }

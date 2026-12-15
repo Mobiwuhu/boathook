@@ -73,13 +73,17 @@ boathook --session NAME dialog auto-off           Disable auto-mode (queue dialo
 			configureDialogs(activeTabState.dialogs, request.args),
 	}),
 	frame: argvPageCommand({
-		description: "Navigate and inspect iframes",
+		description: "Select a document for DOM commands in this tab",
+		keepsSnapshot: true,
 		usage: `boathook --session NAME frame list                 List all frames
-boathook --session NAME frame switch <target>     Switch to frame by index, name, or URL substring
-boathook --session NAME frame main                Show main frame info`,
+boathook --session NAME frame switch <target|--selector CSS>  Use an index, name, URL substring or a child frame selector
+boathook --session NAME frame main                Return to the main document`,
 		...argvActions({
 			list: { inspectPage: ({ listFrames }) => listFrames() },
-			switch: { args: positionals("target") },
+			switch: {
+				args: positionals("target?"),
+				options: z.object({ "--selector": z.string().min(1).optional() }),
+			},
 			main: {},
 		}),
 		run: ({ page, request, activeTabState }) =>

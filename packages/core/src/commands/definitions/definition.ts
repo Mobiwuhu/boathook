@@ -1,7 +1,7 @@
 import { parseCommandInput } from "@boathook/plugin-sdk";
 import { Errors, type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import type { TabState } from "../../browser/tabs.ts";
+import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
@@ -41,6 +41,7 @@ export type PageInvocation = Pick<
 > & {
 	page: Page;
 	activeTabState: TabState;
+	target: () => DocumentRoot;
 	identity: TabState["identity"];
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };

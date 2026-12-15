@@ -1,11 +1,11 @@
-import type { Page } from "playwright";
 import { refLocator, resolveRef } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const SELECTABLE_ROLES = new Set(["combobox", "listbox"]);
 
 export async function handleSelect(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const ref = args[0];
@@ -49,7 +49,7 @@ export async function handleSelect(
 			}
 			// Custom ARIA combobox — focus, press ArrowDown to open, then click the option
 			await locator.focus({ timeout: 10_000 });
-			await page.keyboard.press("ArrowDown");
+			await ("page" in page ? page.page() : page).keyboard.press("ArrowDown");
 			const option = page.getByRole("option", {
 				name: optionText,
 				exact: true,

@@ -1,9 +1,9 @@
-import type { Page } from "playwright";
 import { resolveLocator } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 export async function handleElementCount(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	const selector = args[0];

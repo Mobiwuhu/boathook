@@ -1,11 +1,11 @@
-import type { Page } from "playwright";
 import { resolveLocator } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 const MAX_HTML_LENGTH = 50_000;
 
 export async function handleHtml(
-	page: Page,
+	page: DocumentRoot,
 	args: string[],
 ): Promise<Response> {
 	try {

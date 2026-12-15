@@ -1,6 +1,6 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { BrowserContext, Page, Route } from "playwright";
+import type { BrowserContext, Frame, Page, Route } from "playwright";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
@@ -32,8 +32,23 @@ export type TabState = {
 	readonly consoleBuffer: ConsoleBuffer;
 	readonly networkBuffer: RingBuffer<NetworkEntry>;
 	name?: string;
-	selectedFrameIndex?: number;
+	selectedFrame?: Frame;
 };
+
+export type DocumentRoot = Page | Frame;
+
+// Resolve only for DOM operations. A detached selection must never redirect a write
+// to the main document. Navigation and recovery still have access to the Page.
+export function documentRoot(page: Page, tab: TabState): DocumentRoot {
+	const frame = tab.selectedFrame;
+	if (frame?.isDetached())
+		throw new CommandError(
+			"FRAME_DETACHED",
+			"Selected frame is detached. Use frame main or frame switch to select a live frame.",
+			2,
+		);
+	return frame ?? page;
+}
 
 type TabEvents = {
 	attach: (tab: TabState, page: Page) => void;

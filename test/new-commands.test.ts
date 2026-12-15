@@ -297,9 +297,11 @@ describe("frame command", () => {
 		const mainFrame = {
 			name: mock(() => ""),
 			url: mock(() => "https://example.com/main"),
+			isDetached: () => false,
 		};
 		const page = mockPage({
 			mainFrame: mock(() => mainFrame),
+			frames: () => [mainFrame],
 		});
 		const { shutdown } = await startServer(
 			mockDeps(page),

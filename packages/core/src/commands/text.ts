@@ -1,9 +1,10 @@
-import type { Page } from "playwright";
+import type { DocumentRoot } from "../browser/tabs.ts";
+
 import type { Response } from "../ipc/protocol.ts";
 
 const MAX_TEXT_LENGTH = 50_000;
 
-export async function handleText(page: Page): Promise<Response> {
+export async function handleText(page: DocumentRoot): Promise<Response> {
 	try {
 		let text = await page.innerText("body");
 		if (text.length > MAX_TEXT_LENGTH) {
