@@ -295,6 +295,12 @@ export async function checkNetworkCommands({
 		await cli("click", "#shared");
 		await waitForText("server-shared");
 		assert(sharedHits >= 2);
+		// Grant only this fixture origin loopback access so Chromium reaches the
+		// unmocked server and CORS decides whether its response is readable.
+		await cli(
+			"page-eval",
+			'await page.context().grantPermissions(["local-network-access"], { origin: new URL(page.url()).origin })',
+		);
 		const pattern = `${target.url.href}cors`;
 		await fail("intercept", "add", pattern, "--allow-origin", "*");
 		await cli(

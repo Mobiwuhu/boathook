@@ -146,7 +146,15 @@ export async function checkOutput({ command, scratch }: Harness) {
 			(await json(["--session", "qb", "output", "read", token], 2)).error.code,
 			"OUTPUT_NOT_FOUND",
 		);
+		await browser([
+			"page-eval",
+			`await page.context().grantPermissions(["local-network-access"], { origin: ${JSON.stringify(fixture.url.origin)} })`,
+		]);
 		await browser(["goto", fixture.url.href]);
+		await browser([
+			"page-eval",
+			'await page.frameLocator("iframe").getByText("Frame text").waitFor({timeout: 10000})',
+		]);
 		await browser(["frame", "switch", "--selector", "iframe"]);
 		const frame = await browser(["text"], 0, ["--content-boundaries"]);
 		assert.equal(frame.content[0].origin, other.url.origin);
