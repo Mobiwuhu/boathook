@@ -85,6 +85,7 @@ boathook --session qa tab list
 - 默认状态目录为 `~/.boathook`。设置 `BOATHOOK_STATE_DIR` 可以隔离运行数据，设置 `BOATHOOK_CHROME_EXECUTABLE` 可以为新会话指定 Chrome。
 - `boathook session status qa` 显示当前命令和已运行时间。用 `boathook session restart qa` 重启会话。改名时，先停止会话，执行 `boathook session rename OLD NEW`，再用 `boathook session start NEW` 恢复。
 - `session stop` 会取消正在执行的命令，留出收尾时间，并检查 Chrome 是否已释放用户资料。JSON 回执中 `checkpoint` 为 `saved` 表示已保存最新标签页，为 `retained` 表示沿用上次保存的结果。正常关停时若写入失败，会话会保持运行，方便重试。暂时无法打开的网址会保留到下次启动。
+- 正常退出时，先释放页面和上下文的插件资源，再关闭 Chrome。插件释放失败时，`session stop` 返回 `STOP_FAILED`。确认浏览器已释放资料后，JSON 的 `data` 包含 `state`、`checkpoint` 和 `issues`，每项标明插件 ID、作用范围和可用的标签页 ID。异常详情保留在 `daemon.log` 中。
 
 </details>
 

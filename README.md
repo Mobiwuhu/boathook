@@ -85,6 +85,7 @@ boathook --session qa tab list
 - State lives in `~/.boathook`. Set `BOATHOOK_STATE_DIR` to isolate runs or `BOATHOOK_CHROME_EXECUTABLE` to select a Chrome binary for new sessions.
 - `boathook session status qa` shows the active command and elapsed time. `boathook session restart qa` stops and reopens the session. Use `boathook session rename OLD NEW` while stopped, then `boathook session start NEW`.
 - `session stop` cancels active commands, allows time for cleanup, and checks that Chrome released the profile. In JSON, `checkpoint` is `saved` for a fresh tab list or `retained` for the last successful save. If a normal stop cannot write the checkpoint, the session stays open for a retry. Unreachable URLs remain available for the next start.
+- During a normal stop, page and context plugins release their resources before Chrome closes. If plugin cleanup fails, `session stop` returns `STOP_FAILED`. Once profile release is confirmed, JSON `data` includes `state`, `checkpoint`, and `issues` with the plugin ID, scope and any tab ID. Detailed exceptions stay in `daemon.log`.
 
 </details>
 

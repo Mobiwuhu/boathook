@@ -22,6 +22,19 @@ export const instanceCommand = "boathook:instance";
 export const shutdownReceiptSchema = z.object({
 	checkpoint: z.enum(["saved", "retained"]),
 });
+export const shutdownFailureSchema = shutdownReceiptSchema.extend({
+	issues: z
+		.array(
+			z.object({
+				code: z.literal("PLUGIN_DISPOSE_FAILED"),
+				plugin: z.string(),
+				scope: z.enum(["page", "context"]),
+				tab: z.string().optional(),
+			}),
+		)
+		.min(1),
+});
+export type ShutdownFailure = z.infer<typeof shutdownFailureSchema>;
 export type ShutdownReceipt = z.infer<typeof shutdownReceiptSchema>;
 
 export type Request = {

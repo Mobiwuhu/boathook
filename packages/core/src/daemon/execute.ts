@@ -8,12 +8,16 @@ import {
 	instanceCommand,
 	type Request,
 	type Response,
+	type ShutdownFailure,
 	type ShutdownReceipt,
 	serialiseResponse,
 	shutdownCommand,
 } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import type { SessionPluginHost } from "../plugins/host.ts";
+import {
+	PluginDisposalError,
+	type SessionPluginHost,
+} from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
@@ -59,10 +63,26 @@ export type ServerOptions = {
 	readStatus?: () => Promise<Response>;
 };
 
+function disposalIssues(error: unknown): ShutdownFailure["issues"] {
+	const issues: ShutdownFailure["issues"] = [];
+	// Each nested AsyncDisposableStack can produce another SuppressedError.
+	const pending = [error];
+	while (pending.length) {
+		const item = pending.pop();
+		if (item instanceof SuppressedError)
+			pending.push(item.error, item.suppressed);
+		else if (item instanceof PluginDisposalError) {
+			const { plugin, scope, tab } = item;
+			issues.push({ code: "PLUGIN_DISPOSE_FAILED", plugin, scope, tab });
+		}
+	}
+	return issues;
+}
+
 type ShutdownSettlement =
 	| ShutdownReceipt
 	| { error: CommandError; retry: true }
-	| { error: CommandError; exitCode: number };
+	| { error: CommandError; exitCode: number; report?: ShutdownFailure };
 
 export async function startServer(
 	deps: ServerDeps,
@@ -191,12 +211,16 @@ export async function startServer(
 			}
 		} catch (error) {
 			logger.error("会话关闭失败。", { error: String(error) });
+			const issues = disposalIssues(error);
 			return {
 				error: new CommandError(
 					"STOP_FAILED",
-					"会话清理失败。请查看 daemon.log。",
+					issues.length
+						? `插件清理失败（${issues.map(({ plugin, scope, tab }) => [plugin, scope, tab].filter(Boolean).join("/")).join("、")}）。请查看 daemon.log。`
+						: "会话清理失败。请查看 daemon.log。",
 				),
 				exitCode: 1,
+				report: issues.length ? { checkpoint, issues } : undefined,
 			};
 		}
 		if (failure || exitCode !== 0) {
@@ -232,7 +256,13 @@ export async function startServer(
 				try {
 					await acknowledge?.(
 						"error" in settlement
-							? pluginError(settlement.error)
+							? {
+									...pluginError(settlement.error),
+									...("report" in settlement &&
+										settlement.report && {
+											report: jsonResponse(settlement.report),
+										}),
+								}
 							: jsonResponse(settlement),
 					);
 				} finally {

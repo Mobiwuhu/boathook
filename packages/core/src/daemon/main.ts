@@ -158,7 +158,10 @@ export async function runSessionDaemon(): Promise<void> {
 			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
 			async (drained) => {
 				try {
-					if (!drained) await closeBrowser();
+					if (!drained) {
+						connection?.off("disconnected", onDisconnect);
+						await closeBrowser();
+					}
 				} finally {
 					await release();
 				}

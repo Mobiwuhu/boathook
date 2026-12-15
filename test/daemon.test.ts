@@ -636,6 +636,22 @@ describe("daemon server", () => {
 		expect(existsSync(config.socketPath)).toBe(false);
 	});
 
+	test("leaves managed pages open until context cleanup on session shutdown", async () => {
+		const close = mock(async () => {});
+		const page = mockPage({ close });
+		const cleanup = mock(async () => {
+			expect(close).not.toHaveBeenCalled();
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			testPaths(),
+			cleanup,
+		);
+		await Promise.all([shutdown(), shutdown()]);
+		expect(cleanup).toHaveBeenCalledTimes(1);
+		expect(close).not.toHaveBeenCalled();
+	});
+
 	test("reports a shutdown failure after resource cleanup settles", async () => {
 		const config = testPaths();
 		const entered = Promise.withResolvers<void>();

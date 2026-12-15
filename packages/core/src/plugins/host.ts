@@ -57,6 +57,19 @@ export type SessionPluginHost = Awaited<
 	ReturnType<typeof createSessionPlugins>
 >;
 
+// Only host-owned identifiers may cross the shutdown IPC boundary. Plugin
+// exceptions can contain arbitrary page data and stay in the daemon log.
+export class PluginDisposalError extends Error {
+	constructor(
+		readonly plugin: string,
+		readonly scope: "page" | "context",
+		readonly tab: string | undefined,
+		cause: unknown,
+	) {
+		super(`插件 ${plugin} 的资源释放失败。`, { cause });
+	}
+}
+
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -215,7 +228,12 @@ export async function createSessionPlugins(
 						tab,
 						error: errorMessage(error),
 					});
-					throw new Error(`插件 ${plugin} 的资源释放失败。`, { cause: error });
+					throw new PluginDisposalError(
+						plugin,
+						resources === contextResources ? "context" : "page",
+						tab,
+						error,
+					);
 				}
 			});
 		};

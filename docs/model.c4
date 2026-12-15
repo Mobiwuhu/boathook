@@ -70,7 +70,7 @@ model {
           协调启动、保存标签页状态和关停。
         '
         description '
-          每个会话仅由本进程更新 usage.json，启动成功和浏览器操作起止时保留最大的 UTC 时间。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停先停止准入，再取消和结算已运行的请求。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
+          每个会话仅由本进程更新 usage.json，启动成功和浏览器操作起止时保留最大的 UTC 时间。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。超时可先断开浏览器并保留原检查点。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
@@ -146,7 +146,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。命令处理器取得标签状态和受管 Page 句柄，实际 Page 由登记模块持有。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。命令处理器取得标签状态和受管 Page 句柄，实际 Page 由登记模块持有。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -425,7 +425,7 @@ model {
     }
   }
 
-  boathook.daemon.lifecycle -> boathook.daemon.plugins '初始化已启用的插件' {
+  boathook.daemon.lifecycle -> boathook.daemon.plugins '准备和释放插件资源' {
     style {
       line solid
     }
