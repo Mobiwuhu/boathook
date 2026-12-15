@@ -6,7 +6,13 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { JSHandle, Locator } from "playwright";
+import type { Locator } from "playwright";
+import {
+	type DocumentHandle,
+	releaseDocuments,
+	SnapshotHistory,
+	sameDocument,
+} from "./snapshot-history.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
@@ -65,16 +71,9 @@ const INTERACTIVE_CONTEXT = new Set([
 	"status",
 ]);
 
-// Driver refs identify original nodes inside one document. Public refs are
-// allocated across all tabs so an old token cannot address a later snapshot.
-// Keep a plain JS handle. Chrome treats a direct Document handle as a DOM
-// node and can attempt to adopt it into a different execution context on reload.
-export type DocumentHandle = JSHandle<{ doc: Document }>;
-export function sameDocument(doc: DocumentHandle) {
-	return doc.evaluate((value) => value.doc === document).catch(() => false);
-}
 export type RefState = {
 	entries: Map<string, RefEntry>;
+	history: SnapshotHistory;
 	documents: DocumentHandle[];
 	generation: number;
 	signature?: bigint;
@@ -86,6 +85,7 @@ export type RefState = {
 export function createRefState(): RefState {
 	return {
 		entries: new Map(),
+		history: new SnapshotHistory(),
 		documents: [],
 		generation: 0,
 		navigation: 0,
@@ -111,10 +111,6 @@ export function withRefState<T>(
 	signal?: AbortSignal,
 ): T {
 	return scopedRefs.run({ state, signal }, run);
-}
-
-function release(documents: DocumentHandle[]) {
-	for (const doc of documents) void doc.dispose().catch(() => {});
 }
 
 // A navigation event includes history.pushState and fragment changes. Verify
@@ -317,7 +313,7 @@ export function publishRefs(
 	documents: DocumentHandle[],
 ) {
 	const state = refState();
-	release(state.documents);
+	releaseDocuments(state.documents);
 	state.entries = entries;
 	state.documents = documents;
 	state.generation++;
@@ -333,6 +329,14 @@ export async function captureSnapshot<T>(
 		source: Locator;
 		timeout: number;
 		scope: unknown;
+		publish?: boolean;
+		expectedNavigation?: number;
+		store?: (capture: {
+			title: string;
+			nodes: AccessibilityNode[];
+			documents: DocumentHandle[];
+			revision: number;
+		}) => void;
 		blocked: boolean;
 		project: (nodes: AccessibilityNode[]) => Promise<AccessibilityNode[]>;
 	},
@@ -349,10 +353,14 @@ export async function captureSnapshot<T>(
 	) => T,
 ): Promise<T> {
 	const state = refState();
-	const revision = state.navigation;
+	const revision = options.expectedNavigation ?? state.navigation;
 	const documents: DocumentHandle[] = [];
 	try {
-		documents.push(await root.evaluateHandle(() => ({ doc: document })));
+		if (state.navigation !== revision)
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		// A plain object avoids Chrome adopting Document handles into a new realm.
+		const rootDocument = await root.evaluateHandle(() => ({ doc: document }));
+		documents.push(rootDocument);
 		const raw = await options.source.ariaSnapshot({
 			mode: "ai",
 			timeout: options.timeout,
@@ -360,9 +368,10 @@ export async function captureSnapshot<T>(
 		const parsed = parseAriaSnapshot(raw);
 		const nodes = await options.project(parsed);
 		const nodeRefs = new WeakMap<AccessibilityNode, string>();
-		const refs = options.blocked
-			? new Map<string, RefEntry>()
-			: indexRefs(nodes, "default", nodeRefs);
+		const refs =
+			options.blocked || options.publish === false
+				? new Map<string, RefEntry>()
+				: indexRefs(nodes, "default", nodeRefs);
 		const seenFrames = new Set<string>();
 		for (const { driverRef } of refs.values()) {
 			const frame = driverRef.match(/^f\d+/)?.[0];
@@ -384,6 +393,8 @@ export async function captureSnapshot<T>(
 			}
 		}
 		const title = await root.title();
+		if (options.publish === false && !(await sameDocument(rootDocument)))
+			throw new Error("Document changed during snapshot. Run snapshot again.");
 		if (state.navigation !== revision)
 			throw new Error("Document changed during snapshot. Run snapshot again.");
 		scopedRefs.getStore()?.signal?.throwIfAborted();
@@ -407,11 +418,20 @@ export async function captureSnapshot<T>(
 				? { kind: "unchanged", baseRevision: state.generation }
 				: { kind: "full" }),
 		});
-		publishRefs(refs, documents);
-		state.signature = signature;
+		if (options.publish === false) releaseDocuments(documents);
+		else {
+			options.store?.({
+				title,
+				nodes,
+				documents,
+				revision: state.generation + 1,
+			});
+			publishRefs(refs, documents);
+			state.signature = signature;
+		}
 		return value;
 	} catch (error) {
-		release(documents);
+		releaseDocuments(documents);
 		throw error;
 	}
 }
@@ -480,7 +500,7 @@ export function resolveLocator(
 }
 
 export function clearRefs(state = refState()): void {
-	release(state.documents);
+	releaseDocuments(state.documents);
 	state.documents = [];
 	state.signature = undefined;
 	state.entries = new Map();

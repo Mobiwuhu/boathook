@@ -4,7 +4,7 @@ import { handleAssert } from "../assert.ts";
 import { handleAssertAi } from "../assert-ai.ts";
 import { handleCrawl } from "../crawl/handler.ts";
 import { handleDev } from "../dev.ts";
-import { handleDiff } from "../diff.ts";
+import { handleDiffUrl } from "../diff.ts";
 import { handleDo } from "../do.ts";
 import {
 	flowArguments,
@@ -16,6 +16,7 @@ import {
 import { handleFlowShare } from "../flow-share.ts";
 import { handleForm } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
+import { handleSnapshot } from "../snapshot.ts";
 import { handleTestMatrix } from "../test-matrix.ts";
 import { handleVrt, vrtList } from "../vrt.ts";
 import { handleWatch } from "../watch.ts";
@@ -26,11 +27,18 @@ import {
 	argvSessionPageCommand,
 	callerPath,
 	inspectCommand,
+	invalidArguments,
 	parsedContextCommand,
+	parsedPageCommand,
 	parsedSessionCommand,
 	positionals,
 	sessionCommandGroup,
 } from "./definition.ts";
+import {
+	snapshotViewAliases,
+	snapshotViewInput,
+	snapshotViewOptions,
+} from "./snapshot-options.ts";
 
 function shareFlow(action: "export" | "import" | "publish" | "install") {
 	return parsedSessionCommand({
@@ -251,59 +259,105 @@ Examples:
 		run: ({ page, request, environment }) =>
 			handleAssertAi(page, request.args, environment.saveImage),
 	}),
-	diff: argvSessionPageCommand({
-		description: "Visual diff between two deployments",
-		usage: `boathook --session NAME diff --baseline <url> --current <url> [--flow <name>] [--threshold <n>]
-
-Takes screenshots at each page on both deployments and produces a visual
-diff report showing what changed. Useful for PR review workflows.
-
-Flags:
-  --baseline <url>     Base deployment URL (e.g., https://main.example.com)
-  --current <url>      Current deployment URL (e.g., http://localhost:3000)
-  --flow <name>        Flow defining which pages to compare (uses goto steps)
-  --threshold <n>      Pixel diff threshold 0-255 (default: 10)
-  --var key=value      Pass variables for URL interpolation
-  --no-screenshots     Skip saving individual screenshots
-
-Examples:
-  boathook --session NAME diff --baseline https://staging.app --current http://localhost:3000
-  boathook --session NAME diff --baseline https://main.app --current https://feature.app --flow smoke`,
-		options: z.object({
-			"--baseline": z.string().optional(),
-			"--current": z.string().optional(),
-			"--flow": z.string().optional(),
-			"--threshold": z.string().optional(),
-			"--var": z.array(z.string()).optional(),
-			"--no-screenshots": z.boolean().optional(),
-		}),
-
-		timeoutExempt: true,
-		run: async ({
-			page,
-			request,
-			activeTabState,
-			sessionContext,
-			config,
-			withScratchPage,
-		}) =>
-			withScratchPage(
-				(scratchPage) =>
-					handleDiff(
-						config,
-						page,
-						request.args,
-						{
-							consoleBuffer: activeTabState.consoleBuffer,
-							networkBuffer: activeTabState.networkBuffer,
-							scratchPage,
-							cwd: request.cwd,
-						},
-						sessionContext,
-					),
-				{ reuse: true },
-			),
-	}),
+	diff: sessionCommandGroup(
+		{
+			description: "Compare snapshots or page URLs",
+			usage: "boathook --session NAME diff <snapshot|url>",
+		},
+		{
+			snapshot: parsedPageCommand({
+				description: "Compare the current document to its latest snapshot",
+				usage:
+					"boathook [--json] --session NAME diff snapshot [--baseline FILE] [-s CSS] [-i] [-c] [-d N] [-u]\n\nOmitted options inherit the baseline view. Without a file, use the latest snapshot of the selected document. Save a file with --json snapshot --full. A successful comparison becomes the next baseline.",
+				options: snapshotViewOptions.extend({
+					baseline: callerPath().optional(),
+				}),
+				alias: { ...snapshotViewAliases, baseline: "b" },
+				keepsSnapshot: true,
+				run: ({
+					target,
+					request,
+					identity,
+					signal,
+					executionDeadline,
+					input: { options },
+				}) =>
+					handleSnapshot(target(), {
+						...snapshotViewInput(options),
+						compare: true,
+						baselinePath: options.baseline,
+						identity,
+						signal,
+						json: request.json,
+						deadline: executionDeadline,
+					}),
+			}),
+			url: parsedContextCommand({
+				description:
+					"Compare accessibility structure and optionally screenshots across URLs",
+				usage:
+					"boathook [--json] --session NAME diff url URL1 URL2 [--screenshot [--full] [--threshold 0..1]] [--flow FLOW] [--wait-until STRATEGY]\n\nCompare a pair of pages in a temporary tab. A Flow compares the paths from its goto steps on both deployments. Pass --var KEY=VALUE for Flow interpolation.",
+				args: z.object({
+					baseline: z.url({ protocol: /^https?$/ }),
+					current: z.url({ protocol: /^https?$/ }),
+				}),
+				options: snapshotViewOptions.extend({
+					screenshot: z.boolean().optional(),
+					full: z.boolean().optional(),
+					threshold: z
+						.number()
+						.min(0)
+						.max(1)
+						.optional()
+						.describe("Per-channel color tolerance from 0 to 1 (default 0.1)"),
+					flow: z.string().trim().min(1).optional(),
+					var: z.array(z.string().regex(/^\w+=/)).optional(),
+					waitUntil: z
+						.enum(["load", "domcontentloaded", "networkidle"])
+						.optional(),
+				}),
+				alias: snapshotViewAliases,
+				keepsSnapshot: true,
+				run: ({
+					withScratchPage,
+					request,
+					config,
+					executionDeadline,
+					signal,
+					input: { args, options },
+				}) => {
+					if (
+						!options.screenshot &&
+						(options.full || options.threshold !== undefined)
+					)
+						return invalidArguments(
+							"--full and --threshold require --screenshot.",
+						);
+					if (options.var?.length && !options.flow)
+						return invalidArguments("--var requires --flow.");
+					return withScratchPage((page) =>
+						handleDiffUrl(
+							page,
+							args.baseline,
+							args.current,
+							{
+								...options,
+								...snapshotViewInput(options),
+								vars: options.var,
+							},
+							{
+								config,
+								cwd: request.cwd,
+								json: request.json,
+								deadline: executionDeadline,
+								signal,
+							},
+						),
+					);
+				},
+			}),
+		},
+	),
 	crawl: argvPageCommand({
 		description: "Multi-page crawl and scrape pipeline",
 		usage: `boathook --session NAME crawl <url> [options]

@@ -49,6 +49,8 @@ test("snapshot advertises the same inputs through long and short flags", () => {
 		"--compact",
 		"-u",
 		"--urls",
+		"--delta",
+		"--full",
 	]);
 	expect(snapshot?.schema.options.properties).toMatchObject({
 		"-i": { type: "boolean" },

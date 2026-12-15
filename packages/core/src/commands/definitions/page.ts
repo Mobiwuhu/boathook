@@ -34,6 +34,11 @@ import {
 import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
 import { inputCommands } from "./input.ts";
+import {
+	snapshotViewAliases,
+	snapshotViewInput,
+	snapshotViewOptions,
+} from "./snapshot-options.ts";
 
 export const pageCommands = {
 	...domCommands,
@@ -78,34 +83,24 @@ export const pageCommands = {
 	snapshot: parsedPageCommand({
 		description:
 			"Show the selected document's accessibility tree and element refs",
-		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls]
+		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls] [--delta] [--full]
 
   -i, --interactive   Keep interactive elements, headings, status and dialog context
   -s, --selector CSS  Show a single subtree in the selected document
   -d, --depth N       Limit displayed nesting, with root nodes at depth 0
   -c, --compact       Remove unnamed grouping containers while keeping their contents
   -u, --urls          Show resolved HTTP(S) link destinations without credentials, queries or fragments
+      --delta        Show changes since the latest successful snapshot with the same view
+      --full         Return the full tree and reset the baseline for this view
 
 A visible modal limits the default view. Explicit background scopes are read-only.
-Each successful snapshot replaces the previous snapshot refs in this tab.`,
-		options: z.object({
-			interactive: z.boolean().optional(),
-			selector: z.string().trim().min(1).optional(),
-			depth: z
-				.string()
-				.regex(/^\d+$/)
-				.refine((value) => Number.isSafeInteger(Number(value)))
-				.optional(),
-			compact: z.boolean().optional(),
-			urls: z.boolean().optional(),
+Without a live matching baseline, --delta returns a full snapshot.
+Each successful snapshot replaces the previous refs in this tab. JSON deltas carry the current refs by tree path.`,
+		options: snapshotViewOptions.extend({
+			delta: z.boolean().optional(),
+			full: z.boolean().optional(),
 		}),
-		alias: {
-			interactive: "i",
-			selector: "s",
-			depth: "d",
-			compact: "c",
-			urls: "u",
-		},
+		alias: snapshotViewAliases,
 		keepsSnapshot: true,
 		run: ({
 			target,
@@ -116,12 +111,8 @@ Each successful snapshot replaces the previous snapshot refs in this tab.`,
 			input: { options },
 		}) =>
 			handleSnapshot(target(), {
-				...options,
-				depth: options.depth === undefined ? undefined : Number(options.depth),
-				budgetMs:
-					executionDeadline === undefined
-						? undefined
-						: executionDeadline - performance.now(),
+				...snapshotViewInput(options),
+				deadline: executionDeadline,
 				json: request.json,
 				identity,
 				signal,

@@ -33,6 +33,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { checkDelta } from "./delta.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
 import { checkDom } from "./dom.ts";
@@ -316,6 +317,8 @@ async function checkOfflineQueries(): Promise<void> {
 	);
 	assert.equal(snapshot.schema.options.properties["--selector"].type, "string");
 	assert.equal(snapshot.schema.options.properties["-f"], undefined);
+	for (const flag of ["--full", "--delta"])
+		assert.equal(snapshot.schema.options.properties[flag].type, "boolean");
 	for (const name of [
 		"click",
 		"snapshot",
@@ -4440,6 +4443,7 @@ try {
 	await checkKeyboard({ run, command, sessions, scratch });
 	await checkPointer({ run, command, sessions, scratch });
 	await checkSnapshot({ run, command, sessions, scratch });
+	await checkDelta({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

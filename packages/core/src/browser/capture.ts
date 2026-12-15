@@ -7,7 +7,7 @@ import {
 	type PageDisplay,
 	type Size,
 } from "./display.ts";
-import { type DocumentHandle, sameDocument } from "./refs.ts";
+import { type DocumentHandle, sameDocument } from "./snapshot-history.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;

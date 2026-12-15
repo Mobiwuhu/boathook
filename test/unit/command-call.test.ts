@@ -53,6 +53,31 @@ test("terminal spelling and named input agree without smuggling options into pos
 	for (const [words, command, input] of [
 		[["tab", "rename", "home"], "tab rename", { name: "home" }],
 		[["snapshot", "-i"], "snapshot", { interactive: true }],
+		[
+			["snapshot", "--delta", "--full"],
+			"snapshot",
+			{ delta: true, full: true },
+		],
+		[
+			["diff", "snapshot", "-b", "before.json"],
+			"diff snapshot",
+			{ baseline: "before.json" },
+		],
+		[
+			[
+				"diff",
+				"url",
+				"https://one.example/",
+				"https://two.example/",
+				"--screenshot",
+			],
+			"diff url",
+			{
+				baseline: "https://one.example/",
+				current: "https://two.example/",
+				screenshot: true,
+			},
+		],
 		[["wait", "250"], "wait", { target: "250" }],
 		[
 			["wait", "#ready", "--state", "attached"],

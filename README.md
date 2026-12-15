@@ -41,6 +41,20 @@ Use the ref printed in your snapshot. For example, `boathook --session qa assert
 
 The default view shows the accessibility tree. Use `-i` or `--interactive` for controls, headings, status and dialogs. `--selector CSS` scopes the tree to a unique element in the selected frame. `--depth N` limits the displayed depth starting at 0. `--compact` removes unnamed grouping containers while keeping their contents. `--urls` adds resolved HTTP(S) link destinations without credentials, queries or fragments. The default scope follows a visible modal. Explicit background scopes are read-only and have no refs.
 
+### Compare snapshots and URLs
+
+```bash
+boathook --json --session qa snapshot --full --selector main > before.json
+boathook --json --session qa snapshot --delta --selector main
+boathook --session qa diff snapshot
+boathook --session qa diff snapshot --baseline before.json
+boathook --session qa diff url https://baseline.example.com/page https://current.example.com/page --screenshot
+```
+
+Each successful snapshot advances its view's baseline. `--delta` returns a full tree on the first capture for a view or after document replacement. Later comparisons report added, removed and changed nodes. JSON uses zero-based paths within `nodes` and `children`. Its `refs` list identifies current refs by path. `--full` returns the complete tree and updates the baseline. Failed captures leave a live baseline in place. A tab keeps up to six recent views in memory, subject to per-view size limits.
+
+`diff snapshot` uses the latest view in the selected frame and document. Its explicit options must match the baseline. Pass a saved full JSON snapshot to compare across documents. `diff url` compares structure in a temporary tab without changing the active tab or its baseline. Add `--screenshot` for a pixel comparison, `--full` for full-page screenshots, or `--flow FLOW` to compare the paths from a Flow's `goto` steps on both deployments. `--threshold` sets the per-channel color tolerance between 0 and 1 (default 0.1). It does not suppress structural changes.
+
 ## Name and target tabs
 
 With `example.com` still open, name its tab `home`. Opening `docs` makes it the current tab.

@@ -416,6 +416,7 @@ export class ManagedTabs {
 			tab.networkBuffer.clear();
 			if (clearReferences) {
 				clearRefs(tab.identity.refs);
+				tab.identity.refs.history.clear();
 				this.setSnapshotId(tab);
 			}
 		}

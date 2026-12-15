@@ -41,6 +41,20 @@ boathook --session qa snapshot --selector a
 
 默认显示无障碍树。`-i` 或 `--interactive` 保留控件、标题、状态和对话框。`--selector CSS` 将范围限定为当前帧内唯一匹配的元素。`--depth N` 限制显示深度，根节点从 0 算起。`--compact` 隐去无名分组并保留其中的内容。`--urls` 显示解析后的 HTTP(S) 链接目标，省去凭据、查询参数和锚点。可见模态框打开时，默认范围跟随模态框。显式选择背景范围时，只能查看内容，结果不含引用。
 
+### 比较快照和网址
+
+```bash
+boathook --json --session qa snapshot --full --selector main > before.json
+boathook --json --session qa snapshot --delta --selector main
+boathook --session qa diff snapshot
+boathook --session qa diff snapshot --baseline before.json
+boathook --session qa diff url https://baseline.example.com/page https://current.example.com/page --screenshot
+```
+
+每次成功获取快照都会更新该视图的基线。首次抓取或替换文档后，`--delta` 返回完整树。后续比较返回新增、移除和变化节点。JSON 路径从 0 开始，逐层对应 `nodes` 和 `children` 的下标。`refs` 按路径给出当前可用的引用。`--full` 返回完整结果并重建基线。抓取失败时保留仍有效的基线。每个标签页在内存中最多保留六个近期视图，并限制单个视图的大小。
+
+`diff snapshot` 使用所选帧和文档的最近视图，显式指定的选项须与基线一致。比较不同文档时，传入保存的完整 JSON 快照。`diff url` 在临时页抓取结构，当前标签页和它的基线保持独立。加 `--screenshot` 可同时比较截图，加 `--full` 可截取整页。`--flow FLOW` 取 Flow 的 `goto` 路径，在两套部署上逐项比较。`--threshold` 指定单个颜色通道的容差，取值 0 到 1，默认 0.1。结构变化独立报告。
+
 ## 命名与选择标签页
 
 在 `example.com` 页面上，把当前标签页命名为 `home`。再打开 `docs`，它就成了当前页。

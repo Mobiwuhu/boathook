@@ -266,6 +266,8 @@ export async function checkSnapshot({
 			"--compact",
 			"-u",
 			"--urls",
+			"--delta",
+			"--full",
 		]);
 		console.log(
 			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal and Flow",
