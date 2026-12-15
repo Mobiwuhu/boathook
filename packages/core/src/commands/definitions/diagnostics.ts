@@ -6,7 +6,6 @@ import { handleBenchmark } from "../benchmark.ts";
 import { handleCompliance } from "../compliance/handler.ts";
 import { handleConsole } from "../console.ts";
 import { handleDesignAudit } from "../design-audit.ts";
-import { handleDownload } from "../download.ts";
 import { handleI18n } from "../i18n.ts";
 import { runMonitorChecks, showHistory, showStatus } from "../monitor.ts";
 import { handleNetwork } from "../network.ts";
@@ -129,33 +128,6 @@ Flags:
 					),
 				{ reuse: true },
 			),
-	}),
-	download: argvPageCommand({
-		description: "Wait for and save file downloads with optional verification",
-		usage: `boathook --session NAME [--timeout <ms>] download wait [--out <path>]
-  [--expect-type <mime>] [--expect-min-size <bytes>] [--expect-max-size <bytes>]
-
-Flags:
-  --out <path>           Save downloaded file to this path
-  --timeout <ms>             Global wait timeout (default: 30000)
-  --expect-type <mime>       Validate file MIME type (e.g. application/pdf)
-  --expect-min-size <bytes>  Minimum file size in bytes
-  --expect-max-size <bytes>  Maximum file size in bytes
-
-Response includes: filename, path, url, size, and MIME type.
-Returns an error if the download fails or validation checks do not pass.`,
-		...argvActions({
-			wait: {
-				options: z.object({
-					"--out": callerPath().optional(),
-					"--expect-type": z.string().optional(),
-					"--expect-min-size": z.string().optional(),
-					"--expect-max-size": z.string().optional(),
-				}),
-			},
-		}),
-		run: ({ page, request }) =>
-			handleDownload(page, request.args, request.timeout),
 	}),
 	perf: argvPageCommand({
 		description: "Measure page performance (Core Web Vitals)",

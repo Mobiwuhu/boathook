@@ -6,6 +6,7 @@ import type { Response } from "../../ipc/result.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { handleClick } from "../click.ts";
+import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
 import { handleExtract } from "../extract.ts";
@@ -418,6 +419,23 @@ Examples:
 		syntax: "expression",
 		run: ({ page, request }) => handlePageEval(page, request.args),
 	}),
+	download: parsedPageCommand({
+		effect: "activate",
+		description:
+			"Click a single target and save its new download after checking the file",
+		args: z.object({
+			selector: z.string().trim().min(1),
+			path: callerPath().min(1).meta({ callerPath: true }),
+		}),
+		options: downloadOptions,
+		run: (ctx) =>
+			handleDownload(
+				ctx,
+				ctx.input.options,
+				ctx.input.args.path,
+				ctx.input.args.selector,
+			),
+	}),
 	wait: parsedPageCommand({
 		description:
 			"Wait for a condition in the selected document or a fixed duration",
@@ -427,6 +445,10 @@ boathook --session NAME wait --text <text>
 boathook --session NAME wait --url <pattern> [--url-match glob|substring|regex]
 boathook --session NAME wait --load <load|domcontentloaded|networkidle>
 boathook --session NAME wait --fn <expression>
+boathook --session NAME wait --download [path] [--expect-type MIME] [--expect-min-size BYTES] [--expect-max-size BYTES]
+
+--download claims the oldest unclaimed download on this tab, or waits for the next one.
+Without a path the returned file lasts only for the current browser context.
 
 Choose one mode. --state only applies to selectors and defaults to visible.
 --text matches a case-sensitive substring of visible body text.
@@ -439,8 +461,35 @@ only when the page is expected to become quiet.
 Set global --timeout before wait to change the execution budget.`,
 		args: waitArguments,
 		options: waitOptions,
-		run: ({ target, request, config, executionDeadline, signal, input }) =>
-			handleWait(
+		plan: ({ args, options }) => {
+			const {
+				download,
+				expectType,
+				expectMinSize,
+				expectMaxSize,
+				...conditions
+			} = options;
+			if (download !== undefined) {
+				if (
+					args.target !== undefined ||
+					Object.values(conditions).some((v) => v !== undefined)
+				)
+					throw new Error(
+						"--download cannot be combined with another wait condition.",
+					);
+			} else if (
+				expectType !== undefined ||
+				expectMinSize !== undefined ||
+				expectMaxSize !== undefined
+			)
+				throw new Error("File expectations require --download.");
+			return {};
+		},
+		run: (ctx) => {
+			const { target, request, config, executionDeadline, signal, input } = ctx;
+			if (input.options.download !== undefined)
+				return handleDownload(ctx, input.options, input.options.download);
+			return handleWait(
 				target,
 				input.args.target,
 				input.options,
@@ -449,7 +498,8 @@ Set global --timeout before wait to change the execution budget.`,
 					: Math.max(1, executionDeadline - performance.now()),
 				signal,
 				!!request.json,
-			),
+			);
+		},
 	}),
 	url: parsedPageCommand({
 		description: "Print the current page URL",

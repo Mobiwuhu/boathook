@@ -3,7 +3,7 @@ import type { CDPSession, Page } from "playwright";
 import { PageActivity, watchActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserEnvironment } from "../browser/environment.ts";
-import { watchOpenings } from "../browser/openings.ts";
+import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
@@ -91,7 +91,7 @@ async function attachPageDiagnostics(
 	await capture;
 	watchActivity(tab, page, client);
 	// Unsupported targets remain listed by opener, without changing selection.
-	await watchOpenings(client, tab).catch(() => {});
+	await watchActivation(client, tab).catch(() => {});
 }
 
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {

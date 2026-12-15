@@ -21,6 +21,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		bringToFront: mock(() => Promise.resolve()),
 		goto: mock(() => Promise.resolve()),
 		on: mock(() => {}),
+		off: mock(() => {}),
 		once: mock(() => {}),
 		isClosed: () => false,
 		opener: mock(async () => null),

@@ -140,6 +140,20 @@ boathook --session qa wait --fn 'window.appReady === true'
 boathook --session qa wait 250
 ```
 
+### Save a download
+
+Use `download` to click a target in the selected frame and save a new file. To collect a download that a previous action started, run `wait --download` in the same tab.
+
+```bash
+boathook --session qa download '#export' ./report.pdf --expect-type application/pdf
+boathook --session qa click '#export-csv'
+boathook --json --session qa wait --download ./rows.csv --expect-min-size 1 --expect-max-size 5242880
+```
+
+Each tab buffers its last 32 unclaimed events. Waiting takes the oldest one, or waits for the next event. A claim consumes one event even if validation fails. Closing the tab clears its queue. Without a destination, `wait --download` returns a temporary path valid while the browser context is open.
+
+`download` ignores earlier events. For direct links it matches the link URL and its redirects. For a script button it takes the first new download on the tab. Use separate tabs for unrelated script downloads. Both commands check file size in bytes and infer MIME type from the suggested filename. These checks run before replacing the destination. Use global `--timeout` before the command to set the time limit.
+
 ### Target one element
 
 Use a CSS selector, a reference from the latest snapshot, or an accessible name. These examples assume a page with a Save button, an email field and a country selector.

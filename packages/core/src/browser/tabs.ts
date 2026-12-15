@@ -7,6 +7,7 @@ import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
 import type { PageActivity } from "./activity.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
+import { PageDownloads } from "./downloads.ts";
 import { Openings } from "./openings.ts";
 import { clearRefs, createRefState, type RefState } from "./refs.ts";
 
@@ -25,6 +26,7 @@ type InterceptRule = {
 
 export type TabState = {
 	readonly dialogs: PageDialogs;
+	readonly downloads: PageDownloads;
 	readonly identity: {
 		readonly id: string;
 		snapshotId?: string;
@@ -287,6 +289,7 @@ export class ManagedTabs {
 		if (page.isClosed()) throw tabGone();
 		const dialogs = new PageDialogs(page);
 		const tab: TabState | undefined = saved && {
+			downloads: new PageDownloads(page),
 			dialogs,
 			identity: { id: saved.id, refs: createRefState() },
 			name: saved.name,
@@ -391,6 +394,7 @@ export class ManagedTabs {
 	private remove(tab: TabState): void {
 		// The browser has released the document contexts. Drop local references
 		// without issuing further driver calls from the close event.
+		tab.downloads.dispose();
 		tab.selectedFrame = undefined;
 		tab.identity.snapshotId = undefined;
 		tab.identity.refs = createRefState();

@@ -36,6 +36,7 @@ import {
 import { checkDialogs } from "./dialogs.ts";
 import { checkDisplay } from "./display.ts";
 import { checkDom } from "./dom.ts";
+import { checkDownload } from "./download.ts";
 import { checkEnvironment } from "./environment.ts";
 import { checkFind } from "./find.ts";
 import { checkImagePoints } from "./image-points.ts";
@@ -4426,6 +4427,7 @@ try {
 	await checkDom({ run, command, sessions, scratch });
 	await checkFind({ run, command, sessions, scratch });
 	await checkWait({ run, command, sessions, scratch });
+	await checkDownload({ run, command, sessions, scratch });
 	await checkScroll({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);

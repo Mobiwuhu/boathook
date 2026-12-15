@@ -162,7 +162,7 @@ export async function checkWait({ run, command, sessions, scratch }: Harness) {
 			"visible",
 			"#child",
 		);
-		await failure("INVALID_ARGUMENTS", "--download");
+		await failure("INVALID_ARGUMENTS", "--download", "--text", "other");
 		await failure("INVALID_ARGUMENTS", "visible", "#child");
 		const help = await run("help", "wait");
 		for (const flag of [

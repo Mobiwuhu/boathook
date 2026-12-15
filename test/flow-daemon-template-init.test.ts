@@ -43,6 +43,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		bringToFront: mock(() => Promise.resolve()),
 		close: mock(async () => {}),
 		on: mock(() => {}),
+		off: mock(() => {}),
 		once: mock(() => {}),
 		isClosed: () => false,
 		mainFrame: mock(() => ({})),

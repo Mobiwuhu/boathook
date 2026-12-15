@@ -12,7 +12,10 @@ import { unknownFlagsError } from "./flags.ts";
 
 type FlowCommand = Pick<WireRequest, "command" | "input">;
 type Fields = {
-	properties?: Record<string, boolean | { type?: unknown; inputName?: string }>;
+	properties?: Record<
+		string,
+		boolean | { type?: unknown; inputName?: string; implicitValue?: string }
+	>;
 	required?: string[];
 };
 type Contract = {
@@ -51,6 +54,7 @@ function flagsOf({ schema }: Contract) {
 			flag,
 			name,
 			type: typeof type === "object" ? type.type : undefined,
+			implicitValue: typeof type === "object" ? type.implicitValue : undefined,
 		};
 	});
 }
@@ -106,6 +110,15 @@ export function commandCall(
 		if (type === "boolean") {
 			if (eq >= 0) return invalid(`Unexpected value for ${key}`);
 			input[name] = true;
+			continue;
+		}
+		if (
+			!plugin &&
+			eq < 0 &&
+			spec.implicitValue !== undefined &&
+			(argv[i + 1] === undefined || argv[i + 1]?.startsWith("--"))
+		) {
+			input[name] = spec.implicitValue;
 			continue;
 		}
 		const value = eq >= 0 ? word.slice(eq + 1) : argv[++i];

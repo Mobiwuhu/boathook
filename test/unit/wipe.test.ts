@@ -10,6 +10,7 @@ function mockPage() {
 		evaluate: mock(async () => {}),
 		close: mock(async () => {}),
 		on() {},
+		off() {},
 		once() {},
 		isClosed: () => false,
 	};

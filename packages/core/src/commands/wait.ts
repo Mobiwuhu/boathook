@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { callerPath } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import { errors } from "playwright";
@@ -6,11 +7,17 @@ import { resolveLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import { downloadOptions } from "./download.ts";
 
 const POLL_MS = 100;
 const textValue = z.string().min(1).optional();
 export const waitArguments = z.object({ target: textValue });
-export const waitOptions = z.object({
+export const waitOptions = downloadOptions.extend({
+	download: callerPath().optional().meta({
+		implicitValue: "",
+		callerPath: true,
+		description: "Claim a download in this tab, optionally saving to a path",
+	}),
 	state: z.enum(["visible", "hidden", "attached", "detached"]).optional(),
 	text: textValue,
 	url: textValue,

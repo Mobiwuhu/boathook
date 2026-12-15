@@ -1,368 +1,175 @@
 import { describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Page } from "playwright";
+import { PageDownloads } from "../packages/core/src/browser/downloads.ts";
+import {
+	commandCall,
+	commandOperands,
+} from "../packages/core/src/commands/call.ts";
+import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { handleDownload } from "../packages/core/src/commands/download.ts";
+import { prepareCommandArgs } from "../packages/core/src/commands/prepare.ts";
 
-/** Create a mock Playwright Download object */
-function mockDownload(overrides: Record<string, unknown> = {}) {
-	return {
-		suggestedFilename: mock(() => "report.pdf"),
-		failure: mock(() => Promise.resolve(null)),
-		url: mock(() => "https://example.com/report.pdf"),
-		path: mock(() => Promise.resolve("/tmp/download/report.pdf")),
-		saveAs: mock(() => Promise.resolve()),
-		...overrides,
-	};
+function fixture() {
+	const page = new EventEmitter();
+	const downloads = new PageDownloads(page as unknown as Page);
+	const emit = (url: string, props = {}) =>
+		page.emit("download", { url: () => url, ...props });
+	const cancel = new AbortController();
+	const ctx = {
+		activeTabState: { downloads },
+		request: { json: true, timeout: 500 },
+		signal: cancel.signal,
+	} as unknown as PageInvocation;
+	return { page, downloads, emit, cancel, ctx };
 }
 
-/** Create a mock Page that resolves waitForEvent with the given download */
-function mockPage(download: ReturnType<typeof mockDownload>) {
-	return {
-		waitForEvent: mock((_event: string, _opts?: unknown) =>
-			Promise.resolve(download),
-		),
-	} as never;
-}
-
-/** Create a mock Page where waitForEvent rejects (e.g. timeout) */
-function mockPageTimeout(error: Error) {
-	return {
-		waitForEvent: mock(() => Promise.reject(error)),
-	} as never;
-}
-
-describe("handleDownload", () => {
-	test("returns usage error for missing subcommand", async () => {
-		const dl = mockDownload();
-		const page = mockPage(dl);
-
-		const result = await handleDownload(page, []);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
+describe("page download receipts", () => {
+	test("new downloads can be matched without consuming older or concurrent files", async () => {
+		const { downloads, emit, cancel } = fixture();
+		emit("one");
+		const cursor = downloads.cursor;
+		const action = downloads.take(
+			cancel.signal,
+			cursor,
+			(url) => url === "two",
+		);
+		emit("other");
+		emit("two");
+		expect((await action).url()).toBe("two");
+		expect((await downloads.take(cancel.signal)).url()).toBe("one");
+		expect((await downloads.take(cancel.signal)).url()).toBe("other");
+		const empty = downloads.take(cancel.signal);
+		cancel.abort();
+		await expect(empty).rejects.toThrow();
+	});
+	test("trusted click advances past files received while the locator was blocked", async () => {
+		const { downloads, emit, cancel } = fixture();
+		const start = downloads.cursor;
+		emit("late");
+		downloads.clicked();
+		emit("fresh");
+		expect(
+			(await downloads.take(cancel.signal, downloads.afterClick(start))).url(),
+		).toBe("fresh");
+		expect((await downloads.take(cancel.signal)).url()).toBe("late");
+	});
+	test("bounds retained files, closes waiters and releases the listener", async () => {
+		const { downloads, emit, page, cancel } = fixture();
+		for (let n = 0; n < 34; n++) emit(String(n));
+		expect((await downloads.take(cancel.signal)).url()).toBe("2");
+		const next = downloads.take(cancel.signal, downloads.cursor);
+		downloads.dispose();
+		await expect(next).rejects.toThrow(/closed/);
+		expect(page.listenerCount("download")).toBe(0);
+		await expect(downloads.take(cancel.signal)).rejects.toThrow(/closed/);
+	});
+	test("aborting a transfer cancels only the claimed file", async () => {
+		const { emit, ctx, cancel, downloads } = fixture();
+		const start = Promise.withResolvers<void>();
+		const end = Promise.withResolvers<string>();
+		const stop = mock(async () => end.resolve("cancelled"));
+		emit("slow", {
+			failure: () => {
+				start.resolve();
+				return end.promise;
+			},
+			cancel: stop,
+		});
+		emit("next");
+		const pending = handleDownload(ctx, {}, "");
+		await start.promise;
+		cancel.abort();
+		expect(await pending).toMatchObject({ code: "WAIT_CANCELLED" });
+		expect(stop).toHaveBeenCalledTimes(1);
+		expect((await downloads.take(new AbortController().signal)).url()).toBe(
+			"next",
+		);
+	});
+	test("failure consumes a receipt, invalid bounds leave it unclaimed", async () => {
+		const { emit, ctx } = fixture();
+		emit("bad", { failure: async () => "network error" });
+		expect(
+			await handleDownload(
+				ctx,
+				{ expectMinSize: "5", expectMaxSize: "2" },
+				"x",
+			),
+		).toMatchObject({ code: "INVALID_ARGUMENTS" });
+		await expect(handleDownload(ctx, {}, "")).rejects.toThrow("network error");
+	});
+	test("MIME and both size bounds precede atomic publication", async () => {
+		const { emit, ctx } = fixture();
+		const dir = await mkdtemp(join(tmpdir(), "bh-dl-"));
+		try {
+			const path = join(dir, "source"),
+				out = join(dir, "result");
+			await writeFile(path, "alpha");
+			await writeFile(out, "old");
+			const offer = () =>
+				emit("https://example.org/file", {
+					failure: async () => null,
+					path: async () => path,
+					suggestedFilename: () => "file.PDF",
+				});
+			for (const checks of [
+				{ expectType: "text/plain" },
+				{ expectMinSize: "6" },
+				{ expectMaxSize: "4" },
+			]) {
+				offer();
+				await expect(handleDownload(ctx, checks, out)).rejects.toThrow();
+				expect(await readFile(out, "utf8")).toBe("old");
+			}
+			offer();
+			expect(
+				await handleDownload(
+					ctx,
+					{
+						expectType: "application/pdf",
+						expectMinSize: "5",
+						expectMaxSize: "5",
+					},
+					out,
+				),
+			).toMatchObject({
+				ok: true,
+				data: {
+					size: 5,
+					mimeType: "application/pdf",
+					filename: "file.PDF",
+					path: out,
+				},
+			});
+			expect(await readFile(out, "utf8")).toBe("alpha");
+			expect((await readdir(dir)).sort()).toEqual(["result", "source"]);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
 		}
 	});
+});
 
-	test("returns usage error for unknown subcommand", async () => {
-		const dl = mockDownload();
-		const page = mockPage(dl);
-
-		const result = await handleDownload(page, ["unknown"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
-
-	describe("failure detection", () => {
-		test("returns error when download.failure() is non-null", async () => {
-			const dl = mockDownload({
-				failure: mock(() => Promise.resolve("net::ERR_ABORTED")),
-			});
-			const page = mockPage(dl);
-
-			const result = await handleDownload(page, ["wait"]);
-
-			expect(result.ok).toBe(false);
-			if (!result.ok) {
-				expect(result.error).toContain("net::ERR_ABORTED");
-			}
-		});
-
-		test("succeeds when download.failure() is null", async () => {
-			const dl = mockDownload({
-				failure: mock(() => Promise.resolve(null)),
-			});
-			const page = mockPage(dl);
-
-			const result = await handleDownload(page, ["wait"]);
-
-			expect(result.ok).toBe(true);
-		});
-	});
-
-	describe("metadata response", () => {
-		test("includes filename in response", async () => {
-			const dl = mockDownload({
-				suggestedFilename: mock(() => "data.csv"),
-			});
-			const page = mockPage(dl);
-
-			const result = await handleDownload(page, ["wait"]);
-
-			expect(result.ok).toBe(true);
-			if (result.ok) {
-				expect(result.data).toContain("data.csv");
-			}
-		});
-
-		test("includes download URL in response", async () => {
-			const dl = mockDownload({
-				url: mock(() => "https://cdn.example.com/file.zip"),
-			});
-			const page = mockPage(dl);
-
-			const result = await handleDownload(page, ["wait"]);
-
-			expect(result.ok).toBe(true);
-			if (result.ok) {
-				expect(result.data).toContain("https://cdn.example.com/file.zip");
-			}
-		});
-
-		test("includes file size in response when file exists", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "test-file.bin");
-			writeFileSync(filePath, Buffer.alloc(2048));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, ["wait"]);
-
-				expect(result.ok).toBe(true);
-				if (result.ok) {
-					expect(result.data).toContain("2048");
-				}
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("includes file size when using --out", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const savePath = join(tmp, "saved.pdf");
-			const dl = mockDownload({
-				saveAs: mock(async () => {
-					writeFileSync(savePath, Buffer.alloc(4096));
-				}),
-			});
-			const page = mockPage(dl);
-
-			try {
-				const result = await handleDownload(page, ["wait", "--out", savePath]);
-
-				expect(result.ok).toBe(true);
-				if (result.ok) {
-					expect(result.data).toContain("4096");
-					expect(result.data).toContain(savePath);
-				}
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-	});
-
-	describe("validation flags", () => {
-		test("--expect-type passes when MIME type matches", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "report.pdf");
-			// PDF magic bytes
-			writeFileSync(filePath, Buffer.from("%PDF-1.4 content here"));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-					suggestedFilename: mock(() => "report.pdf"),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-type",
-					"application/pdf",
-				]);
-
-				expect(result.ok).toBe(true);
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("--expect-type fails when MIME type does not match", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "data.txt");
-			writeFileSync(filePath, "just plain text");
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-					suggestedFilename: mock(() => "data.txt"),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-type",
-					"application/pdf",
-				]);
-
-				expect(result.ok).toBe(false);
-				if (!result.ok) {
-					expect(result.error).toContain("application/pdf");
-				}
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("--expect-min-size passes when file is large enough", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "big-file.bin");
-			writeFileSync(filePath, Buffer.alloc(5000));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-min-size",
-					"1024",
-				]);
-
-				expect(result.ok).toBe(true);
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("--expect-min-size fails when file is too small", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "tiny.bin");
-			writeFileSync(filePath, Buffer.alloc(100));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-min-size",
-					"1024",
-				]);
-
-				expect(result.ok).toBe(false);
-				if (!result.ok) {
-					expect(result.error).toContain("1024");
-				}
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("--expect-max-size passes when file is within limit", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "ok.bin");
-			writeFileSync(filePath, Buffer.alloc(500));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-max-size",
-					"1024",
-				]);
-
-				expect(result.ok).toBe(true);
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("--expect-max-size fails when file exceeds limit", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "too-big.bin");
-			writeFileSync(filePath, Buffer.alloc(5000));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-max-size",
-					"1024",
-				]);
-
-				expect(result.ok).toBe(false);
-				if (!result.ok) {
-					expect(result.error).toContain("1024");
-				}
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-
-		test("multiple validation flags can be combined", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const filePath = join(tmp, "report.pdf");
-			writeFileSync(filePath, Buffer.from("%PDF-1.4 some content here"));
-			try {
-				const dl = mockDownload({
-					path: mock(() => Promise.resolve(filePath)),
-					suggestedFilename: mock(() => "report.pdf"),
-				});
-				const page = mockPage(dl);
-
-				const result = await handleDownload(page, [
-					"wait",
-					"--expect-type",
-					"application/pdf",
-					"--expect-min-size",
-					"10",
-					"--expect-max-size",
-					"10485760",
-				]);
-
-				expect(result.ok).toBe(true);
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-	});
-
-	describe("timeout handling", () => {
-		test("returns error on timeout", async () => {
-			const page = mockPageTimeout(new Error("Timeout 5000ms exceeded."));
-
-			const result = await handleDownload(page, ["wait"], 5000);
-
-			expect(result.ok).toBe(false);
-			if (!result.ok) {
-				expect(result.error).toContain("Timeout");
-			}
-		});
-	});
-
-	describe("--out flag", () => {
-		test("calls saveAs with provided path", async () => {
-			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
-			const savePath = join(tmp, "output.pdf");
-			const dl = mockDownload({
-				saveAs: mock(async () => {
-					writeFileSync(savePath, Buffer.alloc(1024));
-				}),
-			});
-			const page = mockPage(dl);
-
-			try {
-				const result = await handleDownload(page, ["wait", "--out", savePath]);
-
-				expect(result.ok).toBe(true);
-				expect(dl.saveAs).toHaveBeenCalledWith(savePath);
-			} finally {
-				rmSync(tmp, { recursive: true, force: true });
-			}
-		});
-	});
+test("download paths are relative to the caller, omitted paths stay empty", async () => {
+	for (const [argv, expected] of [
+		[
+			["wait", "--download"],
+			["--download", ""],
+		],
+		[
+			["wait", "--download", "x.txt"],
+			["--download", "/work/x.txt"],
+		],
+		[
+			["download", "#b", "x.txt"],
+			["#b", "/work/x.txt"],
+		],
+	] as [string[], string[]][]) {
+		const { cmd, args } = commandOperands(commandCall(argv));
+		expect(await prepareCommandArgs(cmd, args, "/work")).toEqual(expected);
+	}
+	expect(() => commandCall(["download", "wait", "--out", "a.txt"])).toThrow();
+	expect(() => commandCall(["wait", "--url"])).toThrow();
 });

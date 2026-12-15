@@ -1,12 +1,13 @@
 import type { CDPSession, Page } from "playwright";
+import type { PageDownloads } from "./downloads.ts";
 
 // Chrome's userGesture bit survives timers. A popup from an earlier click can
 // arrive while the next locator is still waiting for its button to be enabled.
 // Watch the actual trusted input in an isolated world on the existing session.
 // No DOM content, selector, or application global crosses the binding.
-export async function watchOpenings(
+export async function watchActivation(
 	client: CDPSession,
-	source: { openings?: Openings },
+	source: { openings?: Openings; downloads: PageDownloads },
 ) {
 	const worldName = "boathook.activation";
 	const name = "boathookClick";
@@ -16,7 +17,9 @@ export async function watchOpenings(
 		executionContextName: worldName,
 	});
 	client.on("Runtime.bindingCalled", (event) => {
-		if (event.name === name) source.openings?.clicked();
+		if (event.name !== name) return;
+		source.openings?.clicked();
+		source.downloads.clicked();
 	});
 	client.on("Page.windowOpen", ({ userGesture }) =>
 		source.openings?.intent(userGesture),

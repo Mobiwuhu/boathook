@@ -707,7 +707,7 @@ describe("element-count command", () => {
 });
 
 describe("download command", () => {
-	test("missing subcommand returns usage", async () => {
+	test("missing selector and path return an argument error", async () => {
 		const config = testPaths();
 		const page = mockPage();
 		const { shutdown } = await startServer(
@@ -719,7 +719,7 @@ describe("download command", () => {
 			const r = await sendCommand(config.socketPath, "download");
 			expect(r.ok).toBe(false);
 			if (!r.ok) {
-				expect(r.error).toContain("Usage");
+				expect(r.code).toBe("INVALID_ARGUMENTS");
 			}
 		} finally {
 			await shutdown();

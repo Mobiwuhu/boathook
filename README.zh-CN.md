@@ -140,6 +140,20 @@ boathook --session qa wait --fn 'window.appReady === true'
 boathook --session qa wait 250
 ```
 
+### 保存下载文件
+
+`download` 点击当前帧内的目标并保存新文件。要领取上一步已经触发的下载，请在同一标签页运行 `wait --download`。
+
+```bash
+boathook --session qa download '#export' ./report.pdf --expect-type application/pdf
+boathook --session qa click '#export-csv'
+boathook --json --session qa wait --download ./rows.csv --expect-min-size 1 --expect-max-size 5242880
+```
+
+每页保留最近 32 条未领取的下载记录。等待命令领取最早的一条，队列为空时等待下一条。每条只能领取一次，校验失败也会消耗该条记录。关页清空队列。`wait --download` 省略路径时返回浏览器上下文存活期间可用的临时路径。
+
+`download` 跳过点击前的记录。直接链接按网址和重定向匹配，脚本按钮领取该页首次新下载。互不相关的脚本下载请分开标签页执行。两条命令都按字节检查大小，根据浏览器建议的文件名推断 MIME 类型。校验通过后才替换目标文件。需要调整时限时，在命令前设置全局 `--timeout`。
+
 ### 精确操作一个元素
 
 可以用 CSS 选择器、最近一次快照中的引用或无障碍名称指定元素。下面以包含保存按钮、邮箱输入框和国家下拉框的页面为例。
