@@ -90,6 +90,8 @@ boathook --session qa --tab home tab keep frozen
 boathook --session qa --tab home tab keep throttled
 ```
 
+Chrome can still slow down background rendering and pointer input with focus emulation enabled. All steps in a Flow share one timeout. For a long sequence of background gestures, allow extra time with `boathook --session qa --tab home --timeout 60000 flow run gestures.json`.
+
 ### Test the network and layout
 
 `offline on` blocks network access on managed pages, including new tabs. Cached responses can still load. `throttle` sets limits on one tab. Reconnecting keeps that tab's limits until you turn them off or close it. A session restart clears both settings.

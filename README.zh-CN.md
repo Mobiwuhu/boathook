@@ -80,7 +80,7 @@ boathook --session qa title
 
 ### 控制后台标签页
 
-默认由 Chrome 调度后台页。内置输入操作执行期间，boathook 临时为目标页模拟焦点，让键盘事件和动画帧正常运行。即使操作失败也会恢复原生调度。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
+默认由 Chrome 调度后台页。内置输入操作执行期间，boathook 临时为目标页模拟焦点，让页面可以处理键盘事件和动画帧。即使操作失败也会恢复原生调度。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
 
 后台页需要持续执行定时器和动画帧时，使用 `tab keep live`。页面脚本会看到模拟的焦点和可见状态，持续工作会增加 CPU 开销，Chrome 前台仍停留在原来的标签页。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，已设为 `live` 的页面会保留该策略。关页或重启会话后，后台策略失效。
 
@@ -89,6 +89,8 @@ boathook --session qa --tab home tab keep live
 boathook --session qa --tab home tab keep frozen
 boathook --session qa --tab home tab keep throttled
 ```
+
+模拟焦点时，Chrome 仍可能降低后台页的渲染速度和指针事件频率。Flow 的所有步骤共用一个超时时间。后台连续执行多个手势时，可用 `boathook --session qa --tab home --timeout 60000 flow run gestures.json` 给整个流程留出 60 秒。
 
 ### 验证网络与布局
 

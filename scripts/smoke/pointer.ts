@@ -612,7 +612,10 @@ export async function checkPointer({
 				],
 			}),
 		);
-		await cli("--tab", source, "flow", "run", flow);
+		// Chromium can pace hidden tabs at one frame per second. All seven
+		// actions share this budget, including the individual drag steps.
+		await cli("--timeout", "60000", "--tab", source, "flow", "run", flow);
+		assert.equal(await cli("title"), "Pointer destination");
 		const flowEvents: Event[] = JSON.parse(
 			await cli("--tab", source, "eval", takeEvents),
 		);
@@ -628,10 +631,16 @@ export async function checkPointer({
 					event.type === "wheel" && event.dy === 20 && event.dx === -1,
 			),
 		);
-		assert.ok(
-			flowEvents.some(
-				(event: Event) => event.type === "dblclick" && event.shift,
-			),
+		const double = flowEvents.findIndex(
+			(e) => e.type === "dblclick" && e.shift && e.trusted,
+		);
+		assert.ok(double >= 0);
+		assert.deepEqual(
+			flowEvents
+				.slice(double + 1)
+				.filter((e) => e.type === "click")
+				.map((e) => [e.id, e.shift, e.trusted]),
+			[["button", false, true]],
 		);
 		console.log(
 			"PASS: command help, JSON discovery, invalid inputs, and matching Flow actions",
