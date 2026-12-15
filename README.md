@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[简体中文](README.zh-CN.md) · [Install](#quick-start) · [Tabs](#name-and-target-tabs) · [Flows](#run-a-flow) · [Plugins](#session-configuration-and-plugins) · [CLI migration plan](CLI-MIGRATION.md)
+[简体中文](README.zh-CN.md) · [Install](#quick-start) · [Tabs](#name-and-target-tabs) · [Flows](#run-a-flow) · [Plugins](#session-configuration-and-plugins)
 
 </div>
 

@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[English](README.md) · [安装](#快速上手) · [标签页](#命名与选择标签页) · [Flow](#运行-flow) · [插件](#会话配置与插件) · [CLI 整理与迁移计划](CLI-MIGRATION.md)
+[English](README.md) · [安装](#快速上手) · [标签页](#命名与选择标签页) · [Flow](#运行-flow) · [插件](#会话配置与插件)
 
 </div>
 
