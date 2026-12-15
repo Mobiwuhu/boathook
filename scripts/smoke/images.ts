@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { decodePng } from "../../packages/core/src/artifacts/visual-diff.ts";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 const child =
 	'<!doctype html><body style="margin:0;background:#c3af96"><button id="child-button" onclick="document.body.dataset.clicked=1" style="position:absolute;left:21px;top:27px;width:89px;height:32px">Child control</button>';
@@ -155,7 +155,7 @@ export async function checkImages({
 		assert.equal(compared.baseRevision, manual.revision);
 		assert.equal(compared.view.selector, "#primary");
 		const baselineRefs = await data("snapshot", "-i");
-		const oldChild = flattenSnapshot(baselineRefs.nodes).find(
+		const oldChild = snapshotRefs(baselineRefs.nodes).find(
 			(node: { name: string }) => node.name === "Child control",
 		);
 		const badOutput = path("cannot-replace.png");

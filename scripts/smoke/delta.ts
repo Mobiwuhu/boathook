@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 export async function checkDelta({ run, command, sessions, scratch }: Harness) {
 	const name = "delta-fixture";
@@ -65,7 +65,7 @@ export async function checkDelta({ run, command, sessions, scratch }: Harness) {
 		const initial = await delta();
 		assert.equal(initial.kind, "full");
 		assert.equal(initial.reason, "no_baseline");
-		const first = flattenSnapshot(initial.nodes).find(
+		const first = snapshotRefs(initial.nodes).find(
 			(node) => node.name === "Rename me",
 		);
 		assert(first?.ref);

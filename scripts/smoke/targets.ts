@@ -13,14 +13,17 @@ export type Harness = {
 type SnapshotNode = {
 	role: string;
 	name: string;
-	ref: string;
+	ref?: string;
 	children?: SnapshotNode[];
 };
 
-export function flattenSnapshot(nodes: SnapshotNode[]): SnapshotNode[] {
+// A label and its control may share a name. Only published refs are targets.
+export function snapshotRefs(
+	nodes: SnapshotNode[],
+): (SnapshotNode & { ref: string })[] {
 	return nodes.flatMap((node) => [
-		node,
-		...flattenSnapshot(node.children ?? []),
+		...(node.ref ? [{ ...node, ref: node.ref }] : []),
+		...snapshotRefs(node.children ?? []),
 	]);
 }
 
@@ -92,7 +95,7 @@ export async function checkTargets({
 			JSON.stringify(loaded),
 		);
 		const initial = await data("snapshot");
-		const buttons = flattenSnapshot(initial.nodes).filter(
+		const buttons = snapshotRefs(initial.nodes).filter(
 			(node: { name: string }) => node.name === "Save",
 		);
 		assert.equal(buttons.length, 2);
@@ -174,7 +177,7 @@ export async function checkTargets({
 			"eval",
 			"document.querySelector('.act').style.cssText='position:absolute;left:10px;top:50px;width:103px;height:35px'",
 		);
-		const childRef = flattenSnapshot((await data("snapshot")).nodes).find(
+		const childRef = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Save",
 		).ref;
 		for (const selector of [".act", childRef]) {
@@ -309,7 +312,7 @@ export async function checkTargets({
 			"eval",
 			`document.body.innerHTML='<button role="combobox" aria-label="Language" onclick="this.dataset.clicked=1">Language</button><div id="overlay" style="position:fixed;inset:0" onclick="this.dataset.clicked=1"></div>'`,
 		);
-		const combo = flattenSnapshot((await data("snapshot")).nodes).find(
+		const combo = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { role: string }) => node.role === "combobox",
 		);
 		assert.ok(combo?.ref);
@@ -395,7 +398,7 @@ export async function checkTargets({
 		await setBody(
 			`<input id="short" maxlength="3" value="old" aria-label="Code"><input id="note" value="seed" aria-label="Note"><input id="rewrite" oninput="this.value='x'"><button id="bad">Wrong</button>`,
 		);
-		const field = flattenSnapshot((await data("snapshot")).nodes).find(
+		const field = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Code",
 		).ref;
 		for (const args of [
@@ -443,7 +446,7 @@ export async function checkTargets({
    <button id="combo" role="combobox" aria-expanded="false" aria-controls="choices" onclick="this.setAttribute('aria-expanded','true');document.getElementById('choices').hidden=false">Choose</button>
    <div role="listbox" id="choices" hidden><div id="cx" role="option" data-value="x" aria-label="Choice">Hold</div><div role="option" id="cy" data-value="y">Choice</div><div role="option" aria-disabled="true" id="cz" data-value="z">Disabled</div></div>
    <div role="listbox"><div id="unrelated" role="option" data-value="y">Choice</div></div>`);
-		const selectRef = flattenSnapshot((await data("snapshot")).nodes).find(
+		const selectRef = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Country",
 		).ref;
 		for (const args of [
@@ -542,7 +545,7 @@ export async function checkTargets({
 		await setBody(
 			`<table aria-label="Report" id="ta"><tr><td>A</td></tr></table><table aria-label="Report" id="tb"><tr><td>B</td></tr></table>`,
 		);
-		const table = flattenSnapshot((await data("snapshot")).nodes).find(
+		const table = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { role: string }) => node.role === "table",
 		).ref;
 		assert.ok(table);
@@ -584,7 +587,10 @@ export async function checkPluginFrames(
 			await run(...tab, "wait", "input");
 			assert.equal(await run(...tab, "eval", "document.title"), `Frame${i}`);
 			const { data } = JSON.parse(await run("--json", ...tab, "snapshot"));
-			const [input, button] = data.nodes;
+			const refs = snapshotRefs(data.nodes);
+			const input = refs.find((node) => node.role === "textbox");
+			const button = refs.find((node) => node.role === "button");
+			assert.ok(input && button);
 			assert.equal(input.name, "Code");
 			assert.equal(button.name, "Go");
 			await run(...tab, "fill", input.ref, `done${i}`);

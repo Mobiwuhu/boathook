@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 type Entry = {
 	tabId: string;
@@ -49,7 +49,7 @@ export async function checkOpenings({
 			await cli("eval", "document.body.dataset.binding"),
 			"undefined",
 		);
-		const original = flattenSnapshot((await data("snapshot")).nodes).find(
+		const original = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "One",
 		).ref;
 		const receipt = await data("click", "a");

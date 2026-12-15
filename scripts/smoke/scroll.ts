@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 const html = `<!doctype html>
 <style>
@@ -72,8 +72,8 @@ export async function checkScroll({
 	};
 	const snapshotRef = async (accessibleName: string): Promise<string> => {
 		const snapshot = await data("snapshot");
-		const nodes = flattenSnapshot(snapshot.nodes);
-		const node = nodes.find((node) => node.name === accessibleName && node.ref);
+		const nodes = snapshotRefs(snapshot.nodes);
+		const node = nodes.find((node) => node.name === accessibleName);
 		if (node) return node.ref;
 		assert.fail(JSON.stringify({ accessibleName, nodes }));
 	};

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 export async function checkDom({ run, command, sessions, scratch }: Harness) {
 	const name = "dom-read";
@@ -106,7 +106,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			await cli("snapshot"),
 			/fixture-(demo|otp|secret|payment|hidden)/,
 		);
-		const secret = flattenSnapshot((await data("snapshot", "-i")).nodes).find(
+		const secret = snapshotRefs((await data("snapshot", "-i")).nodes).find(
 			(node: { name: string }) => node.name === "Confidential",
 		);
 		assert.ok(secret?.ref);
@@ -208,7 +208,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		);
 		const outline = `[...document.querySelectorAll('#mark,#other')].map(el=>[getComputedStyle(el).outline,el.getAnimations().length])`;
 		const before = await data("eval", outline);
-		const refMark = flattenSnapshot((await data("snapshot", "-i")).nodes).find(
+		const refMark = snapshotRefs((await data("snapshot", "-i")).nodes).find(
 			(n: { name: string }) => n.name === "Mark",
 		).ref;
 		await cli("highlight", refMark);
@@ -244,7 +244,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		await cli("frame", "main");
 		await cli("frame", "switch", "--selector", "#frame");
 		const snapshot = await data("snapshot", "-i");
-		const ref = flattenSnapshot(snapshot.nodes).find(
+		const ref = snapshotRefs(snapshot.nodes).find(
 			(n: { name: string }) => n.name === "Field",
 		).ref;
 		assert.equal(await cli("get", "value", ref), "child");

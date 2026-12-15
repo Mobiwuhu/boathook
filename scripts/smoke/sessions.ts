@@ -30,6 +30,11 @@ import {
 	pluginManifestFile,
 } from "@boathook/plugin-sdk/manifest";
 import {
+	probeTimeoutMs,
+	sendPayload,
+} from "../../packages/core/src/ipc/client.ts";
+import { instanceCommand } from "../../packages/core/src/ipc/protocol.ts";
+import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
@@ -48,7 +53,7 @@ import { checkOpenings } from "./openings.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
-import { checkPluginFrames, checkTargets, flattenSnapshot } from "./targets.ts";
+import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -1775,14 +1780,14 @@ async function checkTabs() {
 		await run("--json", ...one, "snapshot", "-i"),
 	);
 	assert.equal(snapshot.tabId, first.tabId);
-	const button = flattenSnapshot(snapshot.nodes).find(
+	const button = snapshotRefs(snapshot.nodes).find(
 		({ name }: { name: string }) => name === "Run check",
 	);
 	assert(button?.ref);
 	const { nodes } = JSON.parse(
 		await run("--json", ...two, "snapshot", "-i"),
 	).data;
-	const duplicates = flattenSnapshot(nodes).filter(
+	const duplicates = snapshotRefs(nodes).filter(
 		({ name }: { name: string }) => name === "Other",
 	);
 	assert.equal(duplicates.length, 2);
@@ -2208,7 +2213,7 @@ async function checkTabExecution() {
 		const { data: snapshot } = JSON.parse(
 			await run("--json", ...right, "--timeout", "2500", "snapshot", "-i"),
 		);
-		const finish = flattenSnapshot(snapshot.nodes).find(
+		const finish = snapshotRefs(snapshot.nodes).find(
 			({ name }: { name: string }) => name === "Finish",
 		);
 		assert(finish?.ref);
@@ -2623,6 +2628,9 @@ async function checkTabExecution() {
 			"Mocked in second tab",
 		]);
 
+		const runtime = runtimeFiles(name);
+		const instance = await Bun.file(runtime.process).json();
+		const auth = await readFile(runtime.token, "utf8");
 		const leftOnStop = hold(left, "stopped codem");
 		const rightOnStop = hold(right, "stopped wbs");
 		await Promise.all([leftOnStop.started, rightOnStop.started]);
@@ -2643,13 +2651,22 @@ async function checkTabExecution() {
 			undefined,
 			"A command finished before both tabs received cancellation",
 		);
-		const probe = await command(["--json", ...scope, "trace", "status"]);
-		assert.notEqual(probe.code, 0, probe.out);
-		assert.equal(JSON.parse(probe.out).error.code, "COMMAND_NOT_STARTED");
-		assert.equal(
-			JSON.parse(await run("--json", "session", "status", name)).data.state,
-			"running",
+		// Probe the same daemon directly. Booting two extra CLI processes can
+		// outlast the bounded drain period on slow runners.
+		const [probe, status] = await Promise.all(
+			["trace status", instanceCommand].map((command) =>
+				sendPayload(
+					instance.socketPath,
+					{ command, token: auth },
+					probeTimeoutMs,
+				),
+			),
 		);
+		assert.equal(probe.ok, false);
+		assert.equal(probe.code, "COMMAND_NOT_STARTED");
+		assert.ok(status.ok && "data" in status);
+		assert.equal(status.data.id, instance.id);
+		assert.equal(status.data.pid, instance.pid);
 		leftOnStop.release();
 		assert.notEqual((await leftOnStop.result).code, 0);
 		rightOnStop.release();

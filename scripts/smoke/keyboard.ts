@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 const markup = `<!doctype html>
 <input id="name" class="duplicate" value="old" aria-label="Name">
@@ -88,8 +88,8 @@ export async function checkKeyboard({
 		);
 	const checked = () => evaluate("document.getElementById('agree').checked");
 	const getRef = async (accessibleName: string) => {
-		const node = flattenSnapshot((await data("snapshot")).nodes).find(
-			(node) => node.name === accessibleName && node.ref,
+		const node = snapshotRefs((await data("snapshot")).nodes).find(
+			(node) => node.name === accessibleName,
 		);
 		if (node) return node.ref;
 		assert.fail(accessibleName);

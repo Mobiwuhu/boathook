@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 type Event = {
 	pointer?: string;
@@ -202,7 +202,7 @@ export async function checkPointer({
 			"PASS 064/089: measured hover, desktop and mobile trusted touch, covered target, double tap, long press, swipe and malformed inputs",
 		);
 		const source = (await tabs())[0].tabId;
-		const dragNodes = flattenSnapshot((await data("snapshot", "-i")).nodes);
+		const dragNodes = snapshotRefs((await data("snapshot", "-i")).nodes);
 		const ref = (name: string) =>
 			dragNodes.find((node: { name: string }) => node.name === name)?.ref;
 		assert.ok(ref("Source") && ref("Target"));
@@ -236,7 +236,7 @@ export async function checkPointer({
 			"PASS: drag uses both original references and long-press timeout dispatches touchcancel before the next input",
 		);
 		const snapshot = await data("snapshot", "-i");
-		const button = flattenSnapshot(snapshot.nodes).find(
+		const button = snapshotRefs(snapshot.nodes).find(
 			(node: { name: string }) => node.name === "Action button",
 		).ref;
 		await cli("dblclick", button);
@@ -540,7 +540,7 @@ export async function checkPointer({
 		for (const target of ["#empty-link", "#non-http", "#failed-link"])
 			assert.ok(await fail("--timeout", "4000", "click", target, "--new-tab"));
 		assert.equal((await tabs()).length, 1);
-		const link = flattenSnapshot((await data("snapshot")).nodes).find(
+		const link = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "Destination link",
 		).ref;
 		const direct = await data("click", link, "--new-tab");

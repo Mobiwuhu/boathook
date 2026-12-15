@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 export async function checkObservations({
 	run,
@@ -112,7 +112,7 @@ export async function checkObservations({
 		assert.equal(steps[2].response.data.observation, undefined);
 		await cli("frame", "switch", "--selector", "iframe");
 		const child = await observed("click", "button");
-		const done = flattenSnapshot(child.snapshot.nodes).find(
+		const done = snapshotRefs(child.snapshot.nodes).find(
 			(node) => node.name === "Done",
 		);
 		assert(done?.ref);
@@ -127,7 +127,7 @@ export async function checkObservations({
 			"--data",
 			JSON.stringify({ Name: "example" }),
 		);
-		const field = flattenSnapshot(form.snapshot.nodes).find(
+		const field = snapshotRefs(form.snapshot.nodes).find(
 			(node) => node.name === "Name",
 		);
 		assert(field?.ref);
@@ -145,7 +145,7 @@ export async function checkObservations({
 			"Saved",
 			"--exact",
 		);
-		const upload = flattenSnapshot(found.snapshot.nodes).find(
+		const upload = snapshotRefs(found.snapshot.nodes).find(
 			(node) => node.name === "Upload",
 		);
 		assert(upload?.ref, JSON.stringify(found.snapshot));

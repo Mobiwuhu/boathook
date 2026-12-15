@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { flattenSnapshot, type Harness } from "./targets.ts";
+import { type Harness, snapshotRefs } from "./targets.ts";
 
 const locators = [
 	"role",
@@ -142,7 +142,7 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		await find("text", "Child only", "click", "--exact");
 		assert.equal(await hit(), "child-only");
 		const childSnapshot = await data("snapshot");
-		const childRef = flattenSnapshot(childSnapshot.nodes).find(
+		const childRef = snapshotRefs(childSnapshot.nodes).find(
 			(node: { name: string }) => node.name === "Child only",
 		).ref;
 		assert.equal(await find("first", childRef, "text"), "Child only");
@@ -251,10 +251,12 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			"document.getElementById('repeated-second').before(document.getElementById('repeated-first'))",
 		);
 		const current = await data("snapshot");
-		const save = flattenSnapshot(current.nodes).find(
-			(node: { name: string }) => node.name === "Save",
-		).ref;
+		const save = snapshotRefs(current.nodes).find(
+			(node) => node.name === "Save" && node.role === "button",
+		)?.ref;
+		assert.ok(save);
 		const read = await data("--observe", "find", "first", save, "text");
+		assert.equal(read.text, "Other caption");
 		assert.equal(
 			read.text,
 			await cli(
