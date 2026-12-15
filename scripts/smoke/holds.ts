@@ -97,7 +97,9 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			await fail("--tab", first, "keydown", "Shift", "--hold-for", "30001"),
 			"INVALID_ARGUMENTS",
 		);
-		const key = await begin(first, "keydown", "Shift");
+		// The ownership checks span many CLI processes. Test expiry separately
+		// below so slow process startup doesn't exhaust the default 10 seconds.
+		const key = await begin(first, "keydown", "Shift", "--hold-for", "30000");
 		assert.match(key, /^[a-f0-9-]{36}$/);
 		assert.equal(
 			last(await events(first, key), "keydown", "Shift")?.shift,
@@ -149,12 +151,13 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 		await page("other", "press", "a");
 		assert.equal(last(await events("other"), "keydown", "a")?.shift, false);
 		await carried(first, key, "press", "a");
-		const typed = (await events(first, key)).findLast(
+		await carried(first, key, "keyup", "Shift");
+		const recorded = await events(first);
+		const typed = recorded.findLast(
 			(event) => event.type === "keydown" && /^[aA]$/.test(event.key ?? ""),
 		);
-		assert.equal(typed?.shift, true, JSON.stringify(await events(first, key)));
-		await carried(first, key, "keyup", "Shift");
-		assert.equal(last(await events(first), "keyup", "Shift")?.shift, false);
+		assert.equal(typed?.shift, true, JSON.stringify(recorded));
+		assert.equal(last(recorded, "keyup", "Shift")?.shift, false);
 		assert.equal(
 			await fail("--tab", first, "--input-hold", key, "keyup", "Shift"),
 			"INPUT_HOLD_NOT_FOUND",
@@ -164,7 +167,14 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 		);
 
 		await page(first, "mouse", "move", "60", "80");
-		const mouse = await begin(first, "mouse", "down", "left");
+		const mouse = await begin(
+			first,
+			"mouse",
+			"down",
+			"left",
+			"--hold-for",
+			"30000",
+		);
 		assert.equal(last(await events(first, mouse), "mousedown")?.buttons, 1);
 		assert.equal(
 			await fail("--tab", first, "mouse", "move", "100", "120"),
