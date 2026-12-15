@@ -326,8 +326,21 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			"eval",
 			"setTimeout(()=>location.href='?after', 100); 'scheduled'",
 		);
-		await Bun.sleep(400);
-		assert.match(await page(first, "eval", "location.search"), /after/);
+		// Chrome can coalesce a hidden tab's timer. Wait for the committed URL,
+		// still well inside the hold lifetime, before asserting automatic release.
+		const deadline = performance.now() + 5000;
+		while (
+			(await data("tab", "list")).find(
+				(tab: { tabId: string }) => tab.tabId === first,
+			)?.url !== url("after")
+		) {
+			assert(
+				performance.now() < deadline,
+				"Background navigation did not commit",
+			);
+			await Bun.sleep(50);
+		}
+		assert.equal(await page(first, "eval", "location.search"), "?after");
 		assert.equal(
 			await fail("--tab", first, "--input-hold", nav, "keyup", "Alt"),
 			"INPUT_HOLD_NOT_FOUND",

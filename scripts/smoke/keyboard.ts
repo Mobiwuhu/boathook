@@ -368,6 +368,21 @@ export async function checkKeyboard({
 		assert.equal(await value("name"), "typeY文");
 		assert.equal(await checked(), false);
 		assert.deepEqual(await native(), ["a", "b"]);
+		await cli("tab", "rename", "target");
+		await cli("tab", "new", server.url.href, "--name", "front");
+		await cli("page-eval", "page.bringToFront().then(() => true)");
+		const background = (...args: string[]) => cli("--tab", "target", ...args);
+		await background("frame", "switch", "--selector", "#child");
+		await background("type", "#name", "--clear", "background-child");
+		assert.equal(await background("get", "value", "#name"), "background-child");
+		await background("frame", "main");
+		assert.equal(await background("get", "value", "#name"), "typeY文");
+		assert.equal(await value("name"), "old");
+		assert.equal(
+			await background("eval", "document.visibilityState"),
+			"hidden",
+		);
+		assert.equal(await cli("eval", "document.hasFocus()"), "true");
 		console.log(
 			"PASS: keyboard focus, flags, event order and timing, Unicode insertion, idempotent checks, atomic option preflight, selected frame and Flow",
 		);

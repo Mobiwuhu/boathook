@@ -65,6 +65,7 @@ test("tab help and schema come from its session actions", () => {
 	expect(tab?.scope).toBe("session");
 	expect(tab?.subcommands).toEqual([
 		"list",
+		"keep",
 		"new",
 		"rename",
 		"switch",

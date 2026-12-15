@@ -176,6 +176,7 @@ Each successful snapshot replaces the previous refs in this tab. JSON deltas car
 	...inputCommands,
 	find: findCommands,
 	scroll: parsedPageCommand({
+		inputUse: "direct",
 		syntax: "delimited",
 		effect: "change",
 		description:
@@ -226,6 +227,7 @@ explicit container default to 300 pixels.`,
 		},
 	}),
 	scrollintoview: parsedPageCommand({
+		inputUse: "direct",
 		effect: "change",
 		description:
 			"Scroll a CSS selector or element reference into view in the selected frame",

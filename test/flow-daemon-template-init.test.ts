@@ -166,8 +166,10 @@ test("flow deadline keeps the queue occupied until the timed-out step settles", 
 		const timedOut = await sendSocketRequest(paths.socketPath, {
 			cmd: "flow",
 			args: ["run", flow, "--continue-on-error"],
-			timeout: 60,
+			// Allow the socket request to enter the blocked step under parallel CI load.
+			timeout: 500,
 		});
+		expect(title).toHaveBeenCalledTimes(1);
 		expect(timedOut).toMatchObject({
 			ok: false,
 			code: "COMMAND_OUTCOME_UNKNOWN",

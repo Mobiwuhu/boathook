@@ -12,7 +12,8 @@ import { createProgram } from "./program.ts";
 type Properties = {
 	properties?: Record<
 		string,
-		boolean | { type?: string | string[]; description?: string }
+		| boolean
+		| { type?: string | string[]; description?: string; enum?: unknown[] }
 	>;
 	required?: string[];
 };

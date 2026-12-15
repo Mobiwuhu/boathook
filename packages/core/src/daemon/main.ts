@@ -153,6 +153,7 @@ export async function runSessionDaemon(): Promise<void> {
 				stealth: browser.stealth,
 				page,
 				context,
+				headless: browser.headless,
 				config,
 				token: generateToken(paths.tokenPath),
 				browserSettings,

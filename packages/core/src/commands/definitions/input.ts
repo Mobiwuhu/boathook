@@ -49,14 +49,14 @@ const locatorOptions = z.object({
 	exact: z.boolean().optional(),
 	index: z.string().optional(),
 });
-const locatorInputs: Record<Action, InputUse | undefined> = {
+const locatorInputs: Record<Action, InputUse> = {
 	click: "pointer",
 	check: "pointer",
 	uncheck: "pointer",
 	select: "pointer",
 	fill: "keyboard",
 	type: "keyboard",
-	focus: undefined,
+	focus: "direct",
 };
 
 function locatorCommand<O extends z.ZodObject>(
@@ -213,6 +213,7 @@ const holdOptions = z.object({
 });
 export const inputCommands = {
 	keydown: parsedPageCommand({
+		inputUse: "direct",
 		effect: "change",
 		description: "Press a key and return an input hold ID for this tab",
 		usage: "boathook --session NAME keydown <key> [--hold-for MS]",
@@ -227,6 +228,7 @@ export const inputCommands = {
 			),
 	}),
 	keyup: parsedPageCommand({
+		inputUse: "direct",
 		effect: "change",
 		description: "Release a key held by this caller on the target tab",
 		usage: "boathook --session NAME --input-hold ID keyup <key>",
@@ -404,6 +406,7 @@ export const inputCommands = {
 		},
 		{
 			down: parsedPageCommand({
+				inputUse: "direct",
 				effect: "change",
 				description:
 					"Press a mouse button at the current pointer and return an input hold ID",
@@ -420,6 +423,7 @@ export const inputCommands = {
 					),
 			}),
 			up: parsedPageCommand({
+				inputUse: "direct",
 				effect: "change",
 				description: "Release this caller's button at the current pointer",
 				usage:
@@ -432,6 +436,7 @@ export const inputCommands = {
 			}),
 			move: parsedPageCommand({
 				syntax: "delimited",
+				inputUse: "direct",
 				effect: "change",
 				description: "Move the mouse to tab viewport coordinates in CSS pixels",
 				args: moveArgs,
@@ -441,6 +446,7 @@ export const inputCommands = {
 			}),
 			wheel: parsedPageCommand({
 				syntax: "delimited",
+				inputUse: "direct",
 				effect: "change",
 				description: "Send vertical and horizontal wheel deltas at the pointer",
 				args: wheelArgs,

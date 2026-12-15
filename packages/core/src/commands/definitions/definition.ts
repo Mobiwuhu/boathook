@@ -4,7 +4,11 @@ import type { BrowserContext, Page } from "playwright";
 import { type PageContent, runWithPageSource } from "../../browser/content.ts";
 import type { PageEnvironment } from "../../browser/environment.ts";
 import type { InputUse, PageInputHolds } from "../../browser/input-holds.ts";
-import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
+import type {
+	DocumentRoot,
+	ManagedTabs,
+	TabState,
+} from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
@@ -76,6 +80,7 @@ type Inventory = {
 	request: Readonly<Request>;
 	config: CommandConfig | null;
 	listTabs: () => Promise<Response>;
+	listWindows: ManagedTabs["listWindows"];
 	readOutput: (token: string, offset: number) => Response;
 	videoState: Pick<
 		SessionCommandServices["videoState"],

@@ -1,0 +1,95 @@
+import { expect, test } from "bun:test";
+import type { CDPSession, Page } from "playwright";
+import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
+
+async function setup() {
+	const calls: Array<[string, unknown]> = [];
+	const page = { isClosed: () => false } as Page;
+	let reject: string | undefined;
+	const cdp = {
+		once() {},
+		async send(method: string, args: unknown) {
+			calls.push([method, args]);
+			if (method === reject) {
+				reject = undefined;
+				throw new Error("CDP failure");
+			}
+			return { result: { value: "hidden" } };
+		},
+	} as unknown as CDPSession;
+	const environment = new BrowserEnvironment();
+	await environment.attach(page, cdp);
+	return {
+		calls,
+		controls: environment.forPage(page),
+		failNext: (method: string) => {
+			reject = method;
+		},
+	};
+}
+
+test("tab policy suspends tasks and restores native scheduling in order", async () => {
+	const { calls, controls } = await setup();
+	await expect(controls.setKeep("live")).resolves.toMatchObject({
+		focusEmulated: true,
+	});
+	expect(calls.splice(0)).toEqual([
+		["Page.setWebLifecycleState", { state: "active" }],
+		["Emulation.setFocusEmulationEnabled", { enabled: true }],
+	]);
+	await expect(controls.setKeep("frozen")).resolves.toMatchObject({
+		frozen: true,
+	});
+	expect(calls.splice(0)).toEqual([
+		["Emulation.setFocusEmulationEnabled", { enabled: false }],
+		[
+			"Runtime.evaluate",
+			{ expression: "document.visibilityState", returnByValue: true },
+		],
+		["Page.setWebLifecycleState", { state: "frozen" }],
+	]);
+	await expect(controls.setKeep("throttled")).resolves.toMatchObject({
+		nativeThrottling: true,
+	});
+	expect(calls).toEqual([
+		["Page.setWebLifecycleState", { state: "active" }],
+		["Emulation.setFocusEmulationEnabled", { enabled: false }],
+	]);
+});
+
+test("a partial freeze restores the previous focus emulation", async () => {
+	const { calls, controls, failNext } = await setup();
+	await controls.setKeep("live");
+	calls.length = 0;
+	failNext("Page.setWebLifecycleState");
+	await expect(controls.setKeep("frozen")).rejects.toThrow("CDP failure");
+	expect(calls.slice(-2)).toEqual([
+		["Page.setWebLifecycleState", { state: "active" }],
+		["Emulation.setFocusEmulationEnabled", { enabled: true }],
+	]);
+});
+
+test("temporary focus follows the input lifetime on success, failure and restoration failure", async () => {
+	const { calls, controls, failNext } = await setup();
+	await expect(
+		controls.withInputFocus(() => {
+			throw new Error("input failed");
+		}),
+	).rejects.toThrow("input failed");
+	expect(calls.splice(0)).toEqual([
+		["Emulation.setFocusEmulationEnabled", { enabled: true }],
+		["Emulation.setFocusEmulationEnabled", { enabled: false }],
+	]);
+	await expect(
+		controls.withInputFocus(() => {
+			failNext("Emulation.setFocusEmulationEnabled");
+		}),
+	).rejects.toMatchObject({ code: "TAB_KEEP_ROLLBACK_FAILED" });
+	await expect(controls.withInputFocus(() => true)).rejects.toMatchObject({
+		code: "TAB_NOT_ACTIVE",
+	});
+	await controls.setKeep("live");
+	calls.length = 0;
+	expect(await controls.withInputFocus(() => 42)).toBe(42);
+	expect(calls).toEqual([]);
+});

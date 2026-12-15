@@ -167,33 +167,39 @@ export function createSessionCommands(
 	const holds = new InputHolds((error) =>
 		logger.warn("Input hold cleanup failed", { error: String(error) }),
 	);
-	const tabs = new ManagedTabs(context, {
-		onPage: (page, dialogs) => browser.attach(page, dialogs),
-		async prepare(page, tab) {
-			const client = await context.newCDPSession(page);
-			await environment.attach(page, client, !!tab);
-			if (tab) await attachPageDiagnostics(tab, page, client);
-			await plugins?.preparePage?.(page, tab?.identity.id);
+	const tabs = new ManagedTabs(
+		context,
+		{
+			onPage: (page, dialogs) => browser.attach(page, dialogs),
+			async prepare(page, tab) {
+				const client = await context.newCDPSession(page);
+				await environment.attach(page, client, !!tab);
+				if (tab) await attachPageDiagnostics(tab, page, client);
+				await plugins?.preparePage?.(page, tab?.identity.id);
+			},
+			async beforeClose(page) {
+				await holds.close(page);
+				await browser.lifecycle(page, () =>
+					videos.finish(browser.expose(page)),
+				);
+			},
+			afterClose(page) {
+				holds.closed(page);
+				environment.release(page);
+				return browser.lifecycle(page, async () => {
+					try {
+						await videos.interrupt(browser.expose(page));
+					} finally {
+						await plugins?.disposePage(page);
+					}
+				});
+			},
+			changed: onTabsChanged,
+			error: (error) =>
+				logger.warn("Managed tab operation failed", { error: String(error) }),
 		},
-		async beforeClose(page) {
-			await holds.close(page);
-			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
-		},
-		afterClose(page) {
-			holds.closed(page);
-			environment.release(page);
-			return browser.lifecycle(page, async () => {
-				try {
-					await videos.interrupt(browser.expose(page));
-				} finally {
-					await plugins?.disposePage(page);
-				}
-			});
-		},
-		changed: onTabsChanged,
-		error: (error) =>
-			logger.warn("Managed tab operation failed", { error: String(error) }),
-	});
+		deps.headless,
+	);
 	const output = createOutputStore();
 	const services = {
 		clipboard: {} as SessionInvocation["clipboard"],
@@ -283,7 +289,12 @@ export function createSessionCommands(
 									tab.identity.id,
 									invocation.page,
 									invocation.target,
-									() => run({ ...invocation, openLinkedTab }),
+									() => {
+										const act = () => run({ ...invocation, openLinkedTab });
+										return definition.inputUse
+											? invocation.environment.withInputFocus(act)
+											: act();
+									},
 								),
 						),
 					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
@@ -460,6 +471,8 @@ export function createSessionCommands(
 					},
 					readOutput: (token, offset) =>
 						output.read(token, offset, request.maxOutput),
+					listWindows: () =>
+						browser.run(context, execution.signal, () => tabs.listWindows()),
 					listTabs: () =>
 						browser.run(context, execution.signal, () =>
 							listTabs(

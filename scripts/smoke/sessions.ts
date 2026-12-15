@@ -64,6 +64,7 @@ import { checkSnapshot } from "./snapshot.ts";
 import { checkStorage } from "./storage.ts";
 import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
+import { checkWindows } from "./windows.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const sdkImport = JSON.stringify(
@@ -4476,6 +4477,7 @@ try {
 	await checkDisplay({ run, command, sessions, scratch });
 	await checkImagePoints(scratch);
 	await checkDom({ run, command, sessions, scratch });
+	await checkWindows({ run, command, sessions, scratch });
 	await checkFind({ run, command, sessions, scratch });
 	await checkWait({ run, command, sessions, scratch });
 	await checkDownload({ run, command, sessions, scratch });

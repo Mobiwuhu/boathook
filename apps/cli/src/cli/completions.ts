@@ -24,6 +24,7 @@ export function generateCompletions(shell: string): string | null {
 type CompletionNode = {
 	description?: string;
 	flags: string[];
+	firstArgumentValues?: string[];
 	children: Map<string, CompletionNode>;
 };
 
@@ -46,6 +47,13 @@ function completionTree(descriptions: CommandDescription[]) {
 		}
 		parent.description = command.description.replace(/\s+/g, " ");
 		parent.flags = commandFlags(command);
+		const firstArgument = Object.values(
+			command.schema?.args?.properties ?? {},
+		)[0];
+		if (typeof firstArgument === "object")
+			parent.firstArgumentValues = firstArgument.enum?.filter(
+				(value): value is string => typeof value === "string",
+			);
 		for (const subcommand of command.subcommands ?? []) {
 			if (!parent.children.has(subcommand))
 				parent.children.set(subcommand, {
@@ -89,17 +97,25 @@ export async function completeFromShell(argv: string[]): Promise<boolean> {
 		useInstalledOnError: true,
 	});
 	let active = completionTree(commands);
+	let matched = 0;
 	for (const token of path) {
 		const child = active.children.get(token);
 		if (!child) break;
 		active = child;
+		matched++;
 	}
 	const candidates = current.startsWith("-")
 		? active.flags.map((value) => ({ value }))
-		: [...active.children].map(([value, child]) => ({
-				value,
-				description: child.description,
-			}));
+		: [
+				...[...active.children].map(([value, child]) => ({
+					value,
+					description: child.description,
+				})),
+				...(matched === path.length
+					? (active.firstArgumentValues ?? [])
+					: []
+				).map((value) => ({ value })),
+			];
 	process.stdout.write(
 		Completions.format(
 			shell,

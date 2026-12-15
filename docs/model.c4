@@ -148,7 +148,7 @@ model {
           管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。每页在准备时绑定 CDP，保存本页设备、限速、截图几何和同一文档的截图比较基线，关闭即释放。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。默认在当前可见模态框内生成快照，显式查看受阻背景时不发布背景引用。每个 Tab 在内存中保留有上限的快照基线，按 Frame、文档和快照选项核对。验证完成后一次发布引用和本次基线。失败保留上次发布，释放本次句柄，关页时释放全部基线。标注截图在图片像素上绘制，文件写入成功后才发布元素引用。按页登记诊断和拦截规则，关闭时释放。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行，整个会话退出时仅停止接管新页。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。每页在准备时绑定 CDP，保存本页设备、限速、截图几何和同一文档的截图比较基线，关闭即释放。标签页保持策略借用本页 CDP，施加焦点模拟或冻结，可恢复 Chrome 原生后台调度。原生节流时由页面环境在交互期间模拟焦点，收尾时恢复，拒绝向冻结页发送输入。策略不改变 CLI 选页和真实 Chrome 前台。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。默认在当前可见模态框内生成快照，显式查看受阻背景时不发布背景引用。每个 Tab 在内存中保留有上限的快照基线，按 Frame、文档和快照选项核对。验证完成后一次发布引用和本次基线。失败保留上次发布，释放本次句柄，关页时释放全部基线。标注截图在图片像素上绘制，文件写入成功后才发布元素引用。按页登记诊断和拦截规则，关闭时释放。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行。window new 通过 Chrome 创建独立窗口后登记第一张标签，window close 对照 Chrome 的窗口归属并逐页调用既有释放流程。窗口句柄与后台策略仅在本次会话运行期间有效。整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -157,7 +157,7 @@ model {
         metadata {
           sources [
             'packages/core/src/browser/tabs.ts', 'packages/core/src/browser/environment.ts',
-            'packages/core/src/browser/display.ts', 'packages/core/src/browser/capture.ts', 'packages/core/src/browser/touch.ts',
+            'packages/core/src/browser/display.ts', 'packages/core/src/browser/lifecycle.ts', 'packages/core/src/browser/windows.ts', 'packages/core/src/browser/capture.ts', 'packages/core/src/browser/touch.ts',
             'packages/core/src/browser/openings.ts',
             'packages/core/src/browser/refs.ts', 'packages/core/src/browser/snapshot-scope.ts', 'packages/core/src/browser/snapshot-history.ts', 'packages/core/src/browser/downloads.ts',
             'packages/core/src/browser/cdp-console.ts'
@@ -207,7 +207,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令定义依据已校验的参数确定实际动作，读取保留快照。键鼠和表单命令共用目标解析与命令时限。直接在新标签打开链接时，命令只解析目标网址，由执行层独占会话并通过标签注册表创建、导航和清理。快照、当前文档结构比对与双 URL 比对共用范围和结构比较。用显式文件跨文档比较。双 URL 使用临时页，可输出截图差异，保留当前 Tab 的引用和基线。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
+          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令定义依据已校验的参数确定实际动作，读取保留快照。键鼠和表单命令共用目标解析与命令时限。直接在新标签打开链接时，命令只解析目标网址，由执行层独占会话并通过标签注册表创建、导航和清理。快照、当前文档结构比对与双 URL 比对共用范围和结构比较。用显式文件跨文档比较。双 URL 使用临时页，可输出截图差异，保留当前 Tab 的引用和基线。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。inspect 仅在有界面的本机会话中通过已绑定标签的 CDP 目标打开 Chrome DevTools。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'

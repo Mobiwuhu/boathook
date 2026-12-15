@@ -84,6 +84,23 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
 
+### Keep background tabs running and manage windows
+
+By default Chrome schedules background tabs. During a built-in input action boathook temporarily emulates focus on its target so Chrome can process keyboard events and animation frames. It restores native scheduling even if the action fails. Resume a frozen tab before sending input.
+
+Use `tab keep live` when a background tab needs its timers and animation frames to keep running. It emulates focus and visibility for page scripts, uses additional CPU, and leaves the Chrome foreground tab selected. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. Chrome can also resume a frozen tab when you select it in the browser. `tab switch` changes the CLI selection. The background policy expires when the tab closes or the session restarts.
+
+`window new` opens a separate Chrome window and selects its first tab in the CLI. `window list` reports native window IDs and their tracked tabs. `window close ID` closes tracked tabs in a window created by `window new` in this session run. `inspect` opens Chrome DevTools for the specified tab in a headed session. Run `session start NAME --headed` to start such a session.
+
+```bash
+boathook --session qa --tab home tab keep live
+boathook --session qa --tab home tab keep frozen
+boathook --session qa --tab home tab keep throttled
+boathook --session qa window new https://example.com --name preview
+boathook --session qa window list
+boathook --session qa --tab preview inspect
+```
+
 ### Test the network and layout
 
 `offline on` blocks network access on managed pages, including new tabs. Cached responses can still load. `throttle` sets limits on one tab. Reconnecting keeps that tab's limits until you turn them off or close it. A session restart clears both settings.

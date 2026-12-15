@@ -67,6 +67,7 @@ export const clipboardCommands = sessionCommandGroup(
 				}),
 		}),
 		paste: parsedPageCommand({
+			inputUse: "keyboard",
 			description:
 				"Send a paste event and insert clipboard text into the focused editor",
 			effect: "change",

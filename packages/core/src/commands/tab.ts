@@ -1,6 +1,7 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Page } from "playwright";
+import { keepModes } from "../browser/lifecycle.ts";
 import type { ManagedTabs, TabState } from "../browser/tabs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -9,6 +10,7 @@ import { tabNameSchema } from "../session/name.ts";
 import {
 	inspectCommand,
 	parsedContextCommand,
+	parsedPageCommand,
 	sessionCommandGroup,
 } from "./definitions/definition.ts";
 
@@ -17,10 +19,13 @@ export type TabRegistry = Pick<
 	| "activate"
 	| "clearMemory"
 	| "close"
+	| "closeWindow"
 	| "find"
 	| "indexOf"
+	| "inspect"
 	| "list"
 	| "newTab"
+	| "newWindow"
 	| "rename"
 	| "resolve"
 >;
@@ -30,6 +35,7 @@ boathook --session NAME tab new [url] [--name NAME]     Open a tab and set it as
 boathook --session NAME [--tab TAB] tab rename NAME     Name the selected or current tab
 boathook --session NAME --tab TAB tab switch  Set the current tab
 boathook --session NAME [--tab TAB] tab close   Close the selected or current tab
+boathook --session NAME [--tab TAB] tab keep <live|throttled|frozen>
 
 TAB is a tab name or ID. Tab positions start at 1. --tab selects one command.
 To keep using the same tab across calls, reuse its ID from tab list.`;
@@ -40,6 +46,29 @@ export const tabCommands = sessionCommandGroup(
 		list: inspectCommand({
 			description: "List open tabs",
 			run: ({ listTabs }) => listTabs(),
+		}),
+		keep: parsedPageCommand({
+			description: "Set the selected tab's background execution policy",
+			details:
+				"Modes: live emulates focus and lets work continue. throttled restores Chrome background scheduling. frozen suspends page tasks. The actual Chrome foreground tab stays selected.",
+			args: z.object({ mode: z.enum(keepModes) }),
+			keepsSnapshot: true,
+			run: async ({ environment, identity, input, request }) => {
+				const result = await environment.setKeep(input.args.mode);
+				return request.json
+					? jsonResponse({ tabId: identity.id, ...result })
+					: {
+							ok: true,
+							data:
+								"Tab " +
+								identity.id +
+								": " +
+								result.mode +
+								(result.focusEmulated
+									? " (emulated focus, background CPU work can continue)."
+									: "."),
+						};
+			},
 		}),
 		new: parsedContextCommand({
 			description: "Open a new tab",

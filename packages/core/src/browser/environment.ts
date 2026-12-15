@@ -10,6 +10,7 @@ import {
 	PageDisplay,
 	prepareDisplay,
 } from "./display.ts";
+import { applyKeepMode, type KeepMode } from "./lifecycle.ts";
 import type { StealthOpts } from "./stealth.ts";
 import { type TouchContact, touchContact } from "./touch.ts";
 
@@ -27,6 +28,7 @@ type Attached = {
 	display: Display;
 	disconnected: boolean;
 	networkUnknown: boolean;
+	keepMode: KeepMode | "unknown";
 	limit?: Throttle;
 };
 
@@ -83,6 +85,7 @@ export class BrowserEnvironment {
 			display: this.initial,
 			disconnected: false,
 			networkUnknown: false,
+			keepMode: "throttled",
 		};
 		client.once("close", () => {
 			target.disconnected = true;
@@ -157,6 +160,68 @@ export class BrowserEnvironment {
 		if (!target)
 			throw new CommandError("TAB_GONE", "Page environment is unavailable.");
 		return {
+			// Chromium pauses animation frames on hidden pages. Keep Playwright's
+			// actionability checks running for the duration of input, without selecting
+			// a different tab or permanently defeating Chrome's background scheduling.
+			withInputFocus: async <T>(run: () => T | Promise<T>): Promise<T> => {
+				if (target.keepMode === "live") return run();
+				if (target.keepMode !== "throttled")
+					throw new CommandError(
+						"TAB_NOT_ACTIVE",
+						"Use tab keep live or tab keep throttled before sending input to this tab.",
+						2,
+					);
+				const client = connected(target);
+				const emulate = (enabled: boolean) =>
+					client.send("Emulation.setFocusEmulationEnabled", { enabled });
+				let result: T;
+				let failed: CommandError | undefined;
+				try {
+					await emulate(true);
+					signal?.throwIfAborted();
+					result = await run();
+				} finally {
+					if (!raw.isClosed())
+						await emulate(false).catch((error) => {
+							if (raw.isClosed()) return;
+							target.keepMode = "unknown";
+							failed = new CommandError(
+								"TAB_KEEP_ROLLBACK_FAILED",
+								"Could not restore background scheduling after input: " +
+									String(error),
+							);
+						});
+				}
+				if (failed) throw failed;
+				return result;
+			},
+			setKeep: async (mode: KeepMode) => {
+				signal?.throwIfAborted();
+				const previous = target.keepMode;
+				try {
+					const result = await applyKeepMode(connected(target), mode, signal);
+					signal?.throwIfAborted();
+					connected(target);
+					target.keepMode = mode;
+					return result;
+				} catch (error) {
+					try {
+						await applyKeepMode(
+							connected(target),
+							previous === "unknown" ? "throttled" : previous,
+						);
+						target.keepMode = previous === "unknown" ? "throttled" : previous;
+					} catch (restore) {
+						target.keepMode = "unknown";
+						throw new CommandError(
+							"TAB_KEEP_ROLLBACK_FAILED",
+							"Could not restore the previous Chrome tab policy: " +
+								String(restore),
+						);
+					}
+					throw error;
+				}
+			},
 			touch: (contact: TouchContact) =>
 				touchContact(connected(target), contact, signal),
 			capture: (options: CaptureOptions) => {

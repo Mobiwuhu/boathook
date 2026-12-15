@@ -43,7 +43,10 @@ export async function launchChrome(options: BrowserOptions) {
 	const profile = await realpath(ensurePrivateDirectory(profilePath));
 	await stageNetworkExtension(extensionDirectory);
 	const stealth = await buildStealthUA(executablePath ?? "chrome");
+	// Patchright accepts focusControl through its protocol to leave focus under Chrome control.
+	const patchrightOptions = { focusControl: true };
 	const context = await chromium.launchPersistentContext(profile, {
+		...patchrightOptions,
 		channel: "chrome",
 		// The daemon drains requests before closing Chrome on termination signals.
 		handleSIGINT: false,
@@ -62,6 +65,8 @@ export async function launchChrome(options: BrowserOptions) {
 		],
 		ignoreDefaultArgs: [
 			...(hideScrollbars === undefined ? [] : [hideScrollbarArg]),
+			// Let Chrome schedule background tabs unless a tab explicitly requests focus emulation.
+			"--disable-background-timer-throttling",
 			"--enable-automation",
 			"--disable-extensions",
 			"--disable-popup-blocking",
@@ -94,7 +99,7 @@ export async function launchChrome(options: BrowserOptions) {
 			});
 			return undefined;
 		});
-		return { context, page, stealth, networkRules };
+		return { context, page, stealth, networkRules, headless };
 	} catch (error) {
 		await closeProfileBrowser(context, profile).catch((error: unknown) => {
 			createLogger().warn("Failed to close Chrome after launch failure", {

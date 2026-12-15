@@ -84,6 +84,23 @@ boathook --session qa title
 
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、Flow、标签页管理和共享配置变更会独占会话。
 
+### 控制后台标签页和窗口
+
+默认由 Chrome 调度后台页。内置输入操作执行期间，boathook 临时为目标页模拟焦点，让键盘事件和动画帧正常运行。即使操作失败也会恢复原生调度。请先恢复冻结的标签页再发送输入。
+
+后台页需要持续执行定时器和动画帧时，使用 `tab keep live`。页面脚本会看到模拟的焦点和可见状态，持续工作会增加 CPU 开销，Chrome 前台仍停留在原来的标签页。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。在 Chrome 界面选中冻结页时，Chrome 也可以恢复该页。`tab switch` 只修改 CLI 选页。关页或重启会话后，后台策略失效。
+
+`window new` 打开独立的 Chrome 窗口，并把窗口的首个标签设为 CLI 当前页。`window list` 显示 Chrome 窗口 ID 和其中的受管标签页。`window close ID` 关闭本次会话运行中由 `window new` 创建的窗口内的受管标签页。`inspect` 在有界面会话中为指定标签打开 Chrome DevTools。用 `session start NAME --headed` 启动有界面会话。
+
+```bash
+boathook --session qa --tab home tab keep live
+boathook --session qa --tab home tab keep frozen
+boathook --session qa --tab home tab keep throttled
+boathook --session qa window new https://example.com --name preview
+boathook --session qa window list
+boathook --session qa --tab preview inspect
+```
+
 ### 验证网络与布局
 
 `offline on` 让受管页面及后续新标签页断网。浏览器仍可能命中缓存。`throttle` 只对指定标签页限速。恢复联网后，该页仍然限速，直到关闭限速或关页。重启会话会清除这两项设置。
