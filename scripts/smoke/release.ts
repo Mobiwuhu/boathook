@@ -141,7 +141,15 @@ try {
 		);
 		const custom = '{"browser":{"chrome":{"args":[]}}}';
 		await Bun.write(localConfig, custom);
+		const listPlugins = async () =>
+			JSON.parse(await run([binary, "--json", "plugin", "list"])).data;
+		const installed = await listPlugins();
 		await run(["bash", "install.sh"], release);
+		assert.deepEqual(
+			await listPlugins(),
+			installed,
+			"Reinstalling the same version must reuse installed plugin entries",
+		);
 		assert.equal(await Bun.file(localConfig).text(), custom);
 		assert.deepEqual(
 			await Promise.all(
@@ -158,9 +166,6 @@ try {
 		const doctor = JSON.parse(await run([binary, "--json", "doctor"]));
 		assert.equal(doctor.ok, true);
 		assert.equal(doctor.data.packageManager, await realpath(binary));
-		const installed = JSON.parse(
-			await run([binary, "--json", "plugin", "list"]),
-		).data;
 		for (const { id, version, file } of plugins) {
 			const notice = await run([
 				"tar",

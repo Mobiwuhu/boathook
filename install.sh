@@ -194,8 +194,9 @@ BOATHOOK_STATE_DIR="$store" run_bun -e '
     if (!/^plugins\/[a-zA-Z0-9_.%+-]+\.tgz$/.test(file)) {
       throw new Error("发行包包含无效的插件文件名。");
     }
-    const existing = Bun.spawnSync([binary, "--json", "plugin", "ls"], { env });
-    if (existing.exitCode === 0 && JSON.parse(existing.stdout.toString()).data.some(
+    const existing = Bun.spawnSync([binary, "--json", "plugin", "list"], { env });
+    if (existing.exitCode !== 0) throw new Error("无法读取已安装的插件清单。");
+    if (JSON.parse(existing.stdout.toString()).data.some(
       (plugin) => plugin.id === id && plugin.version === version
     )) continue;
     const child = Bun.spawn([binary, "plugin", "install", process.cwd() + "/" + file], {
