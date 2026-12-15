@@ -60,7 +60,9 @@ type BrowserInvocation = {
 };
 type ContextInvocation = SessionInvocation & BrowserInvocation;
 type SessionPageInvocation = ContextInvocation & PageInvocation;
+type ActionInput = { args?: z.ZodObject; options?: z.ZodObject };
 type CommandMetadata = {
+	actionInputs?: Record<string, ActionInput>;
 	description: string;
 	usage?: string;
 	details?: string;
@@ -93,19 +95,33 @@ export function sessionCommandGroup(
 	metadata: Pick<CommandMetadata, "description" | "usage" | "timeoutExempt">,
 	actions: Record<string, BuiltinCommand>,
 ) {
-	const subcommands = Object.keys(actions);
-	const definitions = Object.values(actions);
 	return {
 		...metadata,
 		scope: "session" as const,
 		actions,
+		...groupSchema(actions),
+	};
+}
+
+// Argv handlers receive the original action word. Give each action its own
+// argument contract while keeping the handler and its execution scope intact.
+export function argvActions(actionInputs: Record<string, ActionInput>) {
+	return { actionInputs, ...groupSchema(actionInputs) };
+}
+
+function groupSchema(actionInputs: Record<string, ActionInput>) {
+	const subcommands = Object.keys(actionInputs);
+	return {
 		subcommands,
 		args: z.object({
 			action: z.enum(subcommands),
-			...Object.assign({}, ...definitions.map((action) => action.args?.shape)),
+			operands: z.array(z.string()).optional(),
 		}),
 		options: z.object(
-			Object.assign({}, ...definitions.map((action) => action.options?.shape)),
+			Object.assign(
+				{},
+				...Object.values(actionInputs).map((input) => input.options?.shape),
+			),
 		),
 	};
 }
@@ -120,6 +136,39 @@ function invalidArguments(error: string): CommandFailure {
 	return { ok: false, code: "INVALID_ARGUMENTS", exitCode: 2, error };
 }
 
+function validateArgv(name: string, argv: string[], spec: ActionInput) {
+	const flags = spec.options?.shape ?? {};
+	const unknown = checkUnknownFlags(argv, Object.keys(flags));
+	if (unknown.length) return invalidArguments(unknownFlagsError(name, unknown));
+	const fields = Object.values(spec.args?.shape ?? {});
+	const seen = new Set<string>();
+	let count = 0;
+	for (let i = 0; i < argv.length; i++) {
+		const token = argv[i] as string;
+		if (!Object.hasOwn(flags, token)) {
+			count++;
+			continue;
+		}
+		const option = flags[token];
+		if (seen.has(token) && !isVariadic(option))
+			return invalidArguments(`Repeated option: ${token}`);
+		seen.add(token);
+		const field = option instanceof z.ZodOptional ? option.unwrap() : option;
+		if (!(field instanceof z.ZodBoolean)) {
+			const value = argv[i + 1];
+			if (value === undefined || value.startsWith("--"))
+				return invalidArguments(`Missing value for ${token}.`);
+			i++;
+		}
+	}
+	if (count > fields.length && !isVariadic(fields.at(-1)))
+		return invalidArguments(
+			"Unexpected positional arguments. Run 'boathook help " +
+				name +
+				"' for usage.",
+		);
+}
+
 function argvCommand<Context>({
 	run,
 	freeform,
@@ -129,12 +178,28 @@ function argvCommand<Context>({
 	return {
 		...metadata,
 		prepare(name, argv) {
-			const unknown = freeform
-				? []
-				: checkUnknownFlags(argv, Object.keys(metadata.options?.shape ?? {}));
-			return unknown.length
-				? invalidArguments(unknownFlagsError(name, unknown))
-				: { ok: true, run, exclusive };
+			if (!freeform) {
+				const action = argv[0];
+				const inputs = metadata.actionInputs;
+				if (inputs && (!action || !Object.hasOwn(inputs, action))) {
+					if (
+						name === "wait" &&
+						action &&
+						/^\d+$/.test(action) &&
+						argv.length === 1
+					)
+						return { ok: true, run, exclusive };
+					return invalidArguments(`Usage: ${commandUsage(name, metadata)}`);
+				}
+				const spec = inputs && action ? inputs[action] : metadata;
+				const failure = validateArgv(
+					name,
+					inputs ? argv.slice(1) : argv,
+					spec ?? {},
+				);
+				if (failure) return failure;
+			}
+			return { ok: true, run, exclusive };
 		},
 	};
 }

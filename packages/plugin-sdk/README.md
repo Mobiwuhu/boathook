@@ -46,7 +46,7 @@ export default definePlugin({
 With the boathook CLI on your PATH, run these commands from the project directory. The JSON receipt contains the page title in `data.title` and the screenshot in `attachments`.
 
 ```bash
-boathook start page-info-demo --url https://example.com \
+boathook session start page-info-demo --url https://example.com \
   --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
@@ -68,7 +68,7 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 ## Packaging
 
-Build with plugin API 5. Include the entry and `boathook.plugin.json` in the npm package. Generate the manifest with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can run `boathook plugin install PACKAGE` and read the command and startup configuration schemas with `boathook --json plugin ID help`.
+Build with plugin API 5. Include the entry and `boathook.plugin.json` in the npm package. Generate the manifest with `describePlugin(plugin)` from `@boathook/plugin-sdk/manifest`. Users can run `boathook plugin install PACKAGE` and read the command and startup configuration schemas with `boathook --json help plugin ID`.
 
 ## License
 

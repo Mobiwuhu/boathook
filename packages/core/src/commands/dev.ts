@@ -36,7 +36,7 @@ export async function handleDev(
 	if (args.length === 0) {
 		return {
 			ok: false,
-			error: `Usage: boathook --session NAME dev <start|stop|status> [--flow <name>]
+			error: `Usage: boathook --session NAME dev <start|stop|status>
 
 Manages a dev server lifecycle.
 

@@ -5,7 +5,7 @@ import type { ManagedTabs, TabState } from "../browser/tabs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
-import { isTabId } from "../session/name.ts";
+import { optionFlags } from "./definitions/definition.ts";
 
 export type TabRegistry = Pick<
 	ManagedTabs,
@@ -20,24 +20,26 @@ export type TabRegistry = Pick<
 	| "resolve"
 >;
 
-export const tabSubcommands = [
-	"list",
-	"new",
-	"rename",
-	"switch",
-	"close",
-] as const;
-export const tabArgs = z.object({
-	action: z.enum(tabSubcommands),
+const tabOptions = z.object({ name: z.string().optional() });
+export const tabInputs = {
+	list: {},
+	new: {
+		args: z.object({ url: z.string().optional() }),
+		options: optionFlags(tabOptions),
+	},
+	rename: { args: z.object({ name: z.string() }) },
+	switch: {},
+	close: {},
+};
+const tabArgs = z.object({
+	action: z.enum(Object.keys(tabInputs)),
 	value: z.string().optional(),
 });
-export const tabOptions = z.object({ name: z.string().optional() });
-
 export const tabUsage = `boathook --session NAME tab list                       List tabs and mark the current one
 boathook --session NAME tab new [url] [--name NAME]     Open a tab and set it as current
 boathook --session NAME [--tab TAB] tab rename NAME     Name the selected or current tab
-boathook --session NAME [--tab TAB] tab switch [index|tabId]  Set the current tab
-boathook --session NAME [--tab TAB] tab close [index|tabId]   Close the selected or current tab
+boathook --session NAME --tab TAB tab switch  Set the current tab
+boathook --session NAME [--tab TAB] tab close   Close the selected or current tab
 
 TAB is a tab name or ID. Tab positions start at 1.`;
 
@@ -87,19 +89,23 @@ export async function handleTab(
 	if (action === "rename") {
 		if (value === undefined)
 			throw invalidArguments("Use tab rename NAME to name a tab.");
-		const selected = resolveTabTarget(tabs, request, undefined);
+		const selected = resolveTabTarget(tabs, request);
 		tabs.rename(selected, value);
 		return {
 			ok: true,
 			data: `Renamed tab ${selected.identity.id} to ${selected.name}.`,
 		};
 	}
-	if (action === "switch" && value === undefined && request.tab === undefined)
+	if (value !== undefined)
 		throw invalidArguments(
-			"Select a tab by index, ID, or --tab to switch to it.",
+			"Use --tab NAME or --tab ID before tab switch or close.",
+		);
+	if (action === "switch" && request.tab === undefined)
+		throw invalidArguments(
+			"Select a tab with --tab NAME or --tab ID to switch to it.",
 		);
 
-	const selected = resolveTabTarget(tabs, request, value);
+	const selected = resolveTabTarget(tabs, request);
 	if (action === "switch") {
 		const index = tabs.activate(selected) + 1;
 		const page = pageFor(selected);
@@ -123,25 +129,8 @@ export async function handleTab(
 function resolveTabTarget(
 	tabs: TabRegistry,
 	request: Pick<Request, "tab" | "snapshotId">,
-	argument: string | undefined,
 ): TabState {
-	let id = argument;
-	if (argument !== undefined && !isTabId(argument)) {
-		const index = /^\d+$/.test(argument) ? Number(argument) - 1 : -1;
-		id = tabs.find(index)?.identity.id;
-		if (id === undefined)
-			throw invalidArguments(
-				`Invalid tab index or ID: ${argument}. Open tabs: 1–${tabs.list().length}.`,
-			);
-	}
-	if (id !== undefined && request.tab !== undefined && id !== request.tab)
-		throw invalidArguments(
-			"The tab argument and --tab must select the same tab.",
-		);
-	const resolved = tabs.resolve({
-		tab: id ?? request.tab,
-		snapshotId: request.snapshotId,
-	});
+	const resolved = tabs.resolve(request);
 	if (!resolved.ok)
 		throw new CommandError(
 			resolved.code ?? "TAB_GONE",

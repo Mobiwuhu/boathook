@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { handleFlow } from "../packages/core/src/commands/flow.ts";
+import { initFlowFromTemplate } from "../packages/core/src/commands/flow.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 import { loadFlowFile } from "../packages/core/src/flows/loader.ts";
 
@@ -48,19 +48,7 @@ function initFlow(
 	name?: string,
 	force?: boolean,
 ) {
-	return handleFlow(
-		{ target: "init", template, name },
-		{ force },
-		{
-			page: async () => {
-				throw new Error("Template generation never opens a page.");
-			},
-			execute: async () => {
-				throw new Error("Template generation never runs steps.");
-			},
-		},
-		{ projectDir: config.projectDir },
-	);
+	return initFlowFromTemplate(template, name, force, config.projectDir);
 }
 
 afterEach(() => {
@@ -162,15 +150,11 @@ describe("handleFlow - flow init", () => {
 		}
 	});
 
-	test("rejects reserved flow names that would shadow subcommands", async () => {
+	test("allows action names as explicit flow run targets", async () => {
 		const { config } = createProject();
 
 		const result = await initFlow(config, "smoke", "list");
 
-		expect(result).toEqual({
-			ok: false,
-			error:
-				"Invalid flow name 'list'. 'init' and 'list' are reserved for flow subcommands.",
-		});
+		expect(result.ok).toBe(true);
 	});
 });

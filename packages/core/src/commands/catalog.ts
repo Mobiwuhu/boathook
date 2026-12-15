@@ -15,8 +15,13 @@ const commands = {
 };
 
 export type Command = keyof typeof commands;
+// Flow steps can inspect their enclosing session. The CLI owns the named
+// session status command and also supports stopped sessions.
+const publishedCommands = Object.entries(commands).filter(
+	([name]) => name !== "status",
+);
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
-	Object.keys(commands),
+	publishedCommands.map(([name]) => name),
 );
 
 export function builtinCommand(name: string) {
@@ -55,11 +60,9 @@ function commandSchema(command: { args?: z.ZodObject; options?: z.ZodObject }) {
 	};
 }
 
-const inputSchemas = new Map<
-	BuiltinCommand,
-	ReturnType<typeof commandSchema>
->();
-export function inputSchema(definition: BuiltinCommand) {
+type Input = Pick<BuiltinCommand, "args" | "options">;
+const inputSchemas = new Map<Input, ReturnType<typeof commandSchema>>();
+export function inputSchema(definition: Input) {
 	const cached = inputSchemas.get(definition);
 	if (cached) return cached;
 	const schema = commandSchema(definition);
@@ -67,15 +70,63 @@ export function inputSchema(definition: BuiltinCommand) {
 	return schema;
 }
 
-export const commandDescriptions = Object.entries(commands).map(
-	([name, command]) => ({
-		name,
-		description: command.description,
-		scope: command.scope === "query" ? "session" : command.scope,
-		usage: commandUsage(name, command),
-		flags: Object.keys(command.options?.shape ?? {}),
-		subcommands: command.subcommands,
-		schema:
-			"actions" in command ? commandSchema(command) : inputSchema(command),
-	}),
-);
+type CatalogEntry = (typeof commands)[Command];
+
+function describeActions(name: string, command: CatalogEntry) {
+	const inputs: Record<string, Input | BuiltinCommand> | undefined =
+		"actions" in command ? command.actions : command.actionInputs;
+	if (!inputs) return;
+	const lines = command.usage
+		?.split("\n")
+		.filter((line) => line.startsWith("boathook "));
+	return Object.fromEntries(
+		Object.entries(inputs).map(([action, definition]) => {
+			const path = [name, action].join(" ");
+			const scope = "scope" in definition ? definition.scope : command.scope;
+			const description =
+				"description" in definition
+					? definition.description
+					: command.description;
+			const synopsis = lines?.find(
+				(line) => line.includes(` ${path} `) || line.endsWith(` ${path}`),
+			);
+			const usage =
+				("usage" in definition ? definition.usage : undefined) ??
+				synopsis ??
+				commandUsage(path, { ...definition, description });
+			return [
+				action,
+				{
+					name: path,
+					description,
+					usage,
+					scope: scope === "query" ? "session" : scope,
+					flags: Object.keys(definition.options?.shape ?? {}),
+					schema: inputSchema(definition),
+				} as const,
+			];
+		}),
+	);
+}
+
+export const commandDescriptions = publishedCommands.map(([name, command]) => ({
+	name,
+	description: command.description,
+	scope: command.scope === "query" ? "session" : command.scope,
+	usage: commandUsage(name, command),
+	flags: Object.keys(command.options?.shape ?? {}),
+	subcommands: command.subcommands,
+	actions: describeActions(name, command),
+	schema: inputSchema(command),
+}));
+
+// Only a declared inventory action is passive. For example, "list" can
+// also be a value entered on a page or the name of a flow being executed.
+export function countsAsUse(cmd: string, args: readonly string[]) {
+	const action = args[0];
+	return (
+		!action ||
+		!["list", "count", "status"].includes(action) ||
+		!builtinCommand(cmd)?.subcommands?.includes(action)
+	);
+}

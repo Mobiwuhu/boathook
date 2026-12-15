@@ -9,6 +9,7 @@ import { handleScreenshots } from "../screenshots.ts";
 import { cleanTraces, listTraces, viewTrace } from "../trace.ts";
 import { handleVideo, videoUsage } from "../video.ts";
 import {
+	argvActions,
 	argvContextCommand,
 	argvPageCommand,
 	argvSessionCommand,
@@ -21,9 +22,18 @@ import {
 } from "./definition.ts";
 
 export const artifactsCommands = {
-	screenshot: argvPageCommand({
-		description: "Take a screenshot",
-		usage: `boathook --session NAME screenshot [path] [--viewport] [--selector <css-selector>] [--diff <baseline>] [--threshold <n>]
+	screenshot: sessionCommandGroup(
+		{
+			description: "Capture and manage screenshots",
+			usage: `boathook --session NAME screenshot take [--out PATH] [--viewport] [--selector CSS] [--diff PATH] [--threshold N]
+boathook --session NAME screenshot list
+boathook --session NAME screenshot count
+boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
+		},
+		{
+			take: argvPageCommand({
+				description: "Take a screenshot",
+				usage: `boathook --session NAME screenshot take [--out <path>] [--viewport] [--selector <css-selector>] [--diff <baseline>] [--threshold <n>]
 
 Flags:
   --viewport              Screenshot only the viewport (not full page)
@@ -33,27 +43,53 @@ Flags:
 
 If no path is given, saves to the session artifacts/screenshots directory with a timestamp.
 With --diff, outputs similarity percentage, diff pixel count, and path to the diff image.`,
-		args: z.object({ path: callerPath().optional() }),
-		options: z.object({
-			"--viewport": z.boolean().optional(),
-			"--selector": z.string().optional(),
-			"--diff": callerPath().optional(),
-			"--threshold": z.string().optional(),
-		}),
 
-		run: ({ page, request, config }) =>
-			handleScreenshot(page, request.args, {
-				retention:
-					config?.artifacts?.retention?.screenshots ??
-					config?.artifacts?.retention?.default,
+				options: z.object({
+					"--out": callerPath().optional(),
+					"--viewport": z.boolean().optional(),
+					"--selector": z.string().optional(),
+					"--diff": callerPath().optional(),
+					"--threshold": z.string().optional(),
+				}),
+
+				run: ({ page, request, config }) =>
+					handleScreenshot(page, request.args, {
+						retention:
+							config?.artifacts?.retention?.screenshots ??
+							config?.artifacts?.retention?.default,
+					}),
 			}),
-	}),
+			list: parsedSessionCommand({
+				description: "List screenshots",
+				run: ({ request }) =>
+					handleScreenshots(["list"], undefined, request.json),
+			}),
+			count: parsedSessionCommand({
+				description: "Count screenshots",
+				run: ({ request }) =>
+					handleScreenshots(["count"], undefined, request.json),
+			}),
+			clean: argvSessionCommand({
+				description: "Delete saved screenshots",
+				options: z.object({
+					"--older-than": z.string().optional(),
+					"--dry-run": z.boolean().optional(),
+				}),
+				run: ({ request }) =>
+					handleScreenshots(
+						["clean", ...request.args],
+						undefined,
+						request.json,
+					),
+			}),
+		},
+	),
 	pdf: argvPageCommand({
 		description: "Export page as PDF",
-		usage: `boathook --session NAME pdf [path]
+		usage: `boathook --session NAME pdf [--out <path>]
 
 If no path given, saves to the session artifacts/exports directory with a timestamp.`,
-		args: z.object({ path: callerPath().optional() }),
+		options: z.object({ "--out": callerPath().optional() }),
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
@@ -99,7 +135,7 @@ Flags:
 			}),
 			list: parsedSessionCommand({
 				description: "List saved traces",
-				run: () => listTraces(),
+				run: ({ request }) => listTraces(undefined, request.json),
 			}),
 			view: parsedSessionCommand({
 				description: "Open a saved trace in the viewer",
@@ -117,32 +153,11 @@ Flags:
 					"--older-than": z.string().optional(),
 					"--dry-run": z.boolean().optional(),
 				}),
-				run: ({ request }) => cleanTraces(request.args),
+				run: ({ request }) =>
+					cleanTraces(request.args, undefined, request.json),
 			}),
 		},
 	),
-	screenshots: argvSessionCommand({
-		description: "Manage screenshot files",
-		usage: `boathook --session NAME screenshots list                    List all screenshots
-boathook --session NAME screenshots clean [--older-than <duration>] [--dry-run]   Delete screenshots
-boathook --session NAME screenshots count                  Show count and total size
-
-Flags:
-  --older-than <duration>   Only delete screenshots older than duration (e.g. 7d, 24h, 30m)
-  --dry-run                 Show what would be deleted without removing files
-
-Automatic retention can also be set in the session configuration:
-  "artifacts": { "retention": { "screenshots": "7d" } }`,
-		args: positionals("action?", "target?"),
-		options: z.object({
-			"--older-than": z.string().optional(),
-			"--dry-run": z.boolean().optional(),
-		}),
-
-		subcommands: ["list", "clean", "count"],
-		timeoutExempt: true,
-		run: ({ request }) => handleScreenshots(request.args),
-	}),
 	report: argvSessionCommand({
 		description: "Generate an HTML QA report",
 		usage: `boathook --session NAME report --out <path> [--title <title>] [--screenshots <dir>]
@@ -160,9 +175,10 @@ Flags:
 		timeoutExempt: true,
 		run: ({ request }) => handleReport(request.args),
 	}),
-	replay: argvSessionCommand({
-		description: "Generate interactive session replay HTML",
-		usage: `boathook --session NAME replay [--out <path>]     Generate replay from screenshots
+	replay: sessionCommandGroup(
+		{
+			description: "Generate interactive session replay HTML",
+			usage: `boathook --session NAME replay create [label] [--out <path>]     Generate replay from screenshots
 boathook --session NAME replay list               List available replay recordings
 
 Generates a standalone HTML page with an interactive timeline of the session,
@@ -174,26 +190,40 @@ Flags:
 Keyboard shortcuts in the viewer:
   ← / →          Navigate between events
   Space           Auto-play / pause`,
-		options: z.object({ "--out": callerPath().optional() }),
-
-		timeoutExempt: true,
-		run: ({ request }) => handleReplay(request.args),
-	}),
+			timeoutExempt: true,
+		},
+		{
+			create: argvSessionCommand({
+				description: "Generate replay HTML",
+				args: positionals("label?"),
+				options: z.object({ "--out": callerPath().optional() }),
+				run: ({ request }) => handleReplay(["create", ...request.args]),
+			}),
+			list: parsedSessionCommand({
+				description: "List replays",
+				run: ({ request }) => handleReplay(["list"], request.json),
+			}),
+		},
+	),
 	video: argvSessionCommand({
 		description: "Record a tab as WebM and manage saved videos",
 		usage: videoUsage,
-		args: positionals("action"),
-		options: z.object({
-			"--size": z.string().optional(),
-			"--out": callerPath("stop").optional(),
-			"--older-than": z.string().optional(),
-			"--dry-run": z.boolean().optional(),
+		...argvActions({
+			start: { options: z.object({ "--size": z.string().optional() }) },
+			stop: { options: z.object({ "--out": callerPath().optional() }) },
+			status: {},
+			list: {},
+			clean: {
+				options: z.object({
+					"--older-than": z.string().optional(),
+					"--dry-run": z.boolean().optional(),
+				}),
+			},
 		}),
-
-		subcommands: ["start", "stop", "status", "list", "clean"],
 		timeoutExempt: true,
 		run: ({ request, videoState, withPage, withContext }) =>
 			handleVideo(videoState, request.args, {
+				json: request.json,
 				withPage: (run) => withPage(({ page }) => run(page)),
 				withContext,
 			}),
@@ -203,30 +233,34 @@ Keyboard shortcuts in the viewer:
 		usage: `boathook --session NAME record <subcommand> [args]
 
 Subcommands:
-  start [--output file.flow.json] [--name "flow-name"]   Start recording interactions
+  start [--out file.flow.json] [--name "flow-name"]   Start recording interactions
   stop                                                    Stop recording and save flow JSON
   pause                                                   Pause event capture
   resume                                                  Resume event capture
 
 Flags:
-  --output <path>   Output file path (default: recording.flow.json)
+  --out <path>   Output file path (default: recording.flow.json)
   --name <name>     Flow name/description (default: recorded-flow)
 
 Captures clicks, fills, selects, and navigations. Collapses rapid keystrokes
 into single fill steps. Converts absolute URLs to {{base_url}} variables.
 
 Examples:
-  boathook --session NAME record start --output checkout.flow.json --name "checkout flow"
+  boathook --session NAME record start --out checkout.flow.json --name "checkout flow"
   boathook --session NAME record pause
   boathook --session NAME record resume
   boathook --session NAME record stop`,
-		args: positionals("action", "operands*"),
-		options: z.object({
-			"--output": callerPath("start").optional(),
-			"--name": z.string().optional(),
+		...argvActions({
+			start: {
+				options: z.object({
+					"--out": callerPath().optional(),
+					"--name": z.string().optional(),
+				}),
+			},
+			stop: {},
+			pause: {},
+			resume: {},
 		}),
-
-		subcommands: ["start", "stop", "pause", "resume"],
 		timeoutExempt: true,
 		run: ({ record, request, withPage }) =>
 			record(request.args, (run) =>
@@ -235,17 +269,17 @@ Examples:
 	}),
 	"doc-capture": argvPageCommand({
 		description: "Capture annotated screenshots for documentation",
-		usage: `boathook --session NAME doc-capture --flow <flow.json> --output <dir> [--markdown <file>] [--update]
+		usage: `boathook --session NAME doc-capture --flow <flow.json> --out <dir> [--markdown <file>] [--update]
 
 Flags:
   --flow <path>        Doc-capture flow file
-  --output <dir>       Output directory for screenshots
+  --out <dir>       Output directory for screenshots
   --markdown <file>    Generate markdown with image references
   --update             Only overwrite changed screenshots
   --var key=value      Pass variables to flow`,
 		options: z.object({
 			"--flow": callerPath().optional(),
-			"--output": callerPath().optional(),
+			"--out": callerPath().optional(),
 			"--markdown": callerPath().optional(),
 			"--update": z.boolean().optional(),
 			"--var": z.array(z.string()).optional(),

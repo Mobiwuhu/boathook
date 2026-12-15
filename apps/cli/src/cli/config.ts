@@ -46,7 +46,7 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 			async run(c) {
 				let session: string | undefined;
 				try {
-					session = selectSession(undefined, target.session);
+					session = selectSession(target.session);
 					writeResult(
 						"config inspect",
 						await inspectSessionConfig(

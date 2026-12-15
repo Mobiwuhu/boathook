@@ -84,7 +84,7 @@ export async function handleDocCapture(
 	if (flowPath === undefined) {
 		return {
 			ok: false,
-			error: `Usage: boathook --session NAME doc-capture --flow <flow.json> --output <dir> [--markdown <file>] [--update]
+			error: `Usage: boathook --session NAME doc-capture --flow <flow.json> --out <dir> [--markdown <file>] [--update]
 
 Captures screenshots from a documentation flow with optional annotations.
 
@@ -103,7 +103,7 @@ Flow format:
 		return { ok: false, error: `Flow file not found: ${flowPath}` };
 	}
 
-	const outDir = flagValue(args, "--output") ?? "doc-screenshots";
+	const outDir = flagValue(args, "--out") ?? "doc-screenshots";
 
 	const mdPath = flagValue(args, "--markdown");
 

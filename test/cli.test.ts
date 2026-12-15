@@ -43,11 +43,11 @@ describe("parseArgs", () => {
 		});
 	});
 
-	test("treats a bare URL as goto shorthand", () => {
+	test("does not rewrite an operand into a navigation command", () => {
 		const result = parseArgs(["--timeout", "60000", "https://example.com"]);
 		expect(result).toEqual({
-			cmd: "goto",
-			args: ["https://example.com"],
+			cmd: "https://example.com",
+			args: [],
 			timeout: 60000,
 			session: undefined,
 			json: false,
@@ -66,10 +66,10 @@ describe("parseArgs", () => {
 	});
 
 	test("parses the stop command with a session name", () => {
-		const result = parseArgs(["stop", "qa"]);
+		const result = parseArgs(["session", "stop", "qa"]);
 		expect(result).toEqual({
-			cmd: "stop",
-			args: ["qa"],
+			cmd: "session",
+			args: ["stop", "qa"],
 			timeout: undefined,
 			session: undefined,
 			json: false,
@@ -185,7 +185,7 @@ describe("parseArgs", () => {
 	test.each([
 		"--timeout",
 		"--session",
-		"--template",
+		"--draft",
 	])("rejects a missing value for %s", (flag) => {
 		expect(() => parseArgs([flag])).toThrow(
 			expect.objectContaining({ code: "INVALID_ARGUMENTS" }),
@@ -238,21 +238,21 @@ describe("parseArgs", () => {
 
 	test("keeps draft targeting separate from the template used for session creation", () => {
 		expect(
-			parseArgs(["--template=qa", "--tab=t2", "snapshot", "-i"]),
+			parseArgs(["--draft=qa", "--tab=t2", "snapshot", "-i"]),
 		).toMatchObject({
-			template: "qa",
+			draft: "qa",
 			tab: "t2",
 			cmd: "snapshot",
 			args: ["-i"],
 		});
-		const start = parseArgs(["start", "qa", "--template", "qa"]);
-		expect(start.template).toBeUndefined();
-		expect(start.args).toEqual(["qa", "--template", "qa"]);
+		const start = parseArgs(["session", "start", "qa", "--template", "qa"]);
+		expect(start.draft).toBeUndefined();
+		expect(start.args).toEqual(["start", "qa", "--template", "qa"]);
 	});
 
 	test("rejects selecting both a session and its namesake template", () => {
 		expect(() =>
-			parseArgs(["--session", "qa", "--template", "qa", "url"]),
+			parseArgs(["--session", "qa", "--draft", "qa", "url"]),
 		).toThrow(
 			expect.objectContaining({ code: "INVALID_ARGUMENTS", exitCode: 2 }),
 		);
@@ -293,7 +293,7 @@ describe("parseArgs", () => {
 				"--session=qa",
 				"--tab=t1",
 				"--snapshot-id=s1",
-				"--format=json",
+				"--json",
 				"click",
 				"@e1",
 			]),
@@ -307,24 +307,12 @@ describe("parseArgs", () => {
 		});
 	});
 
-	test("duplicate --session flags uses the last value", () => {
-		const result = parseArgs([
-			"--session",
-			"first",
-			"--session",
-			"second",
-			"goto",
-			"https://example.com",
-		]);
-		expect(result).toEqual({
-			cmd: "goto",
-			args: ["https://example.com"],
-			timeout: undefined,
-			session: "second",
-			json: false,
-		});
+	test("duplicate selectors cannot silently change the target", () => {
+		for (const key of ["--session", "--tab", "--draft", "--snapshot-id"])
+			expect(() => parseArgs([key, "first", `${key}=second`, "title"])).toThrow(
+				"repeated",
+			);
 	});
-
 	test("--timeout before command is parsed correctly", () => {
 		const result = parseArgs(["--timeout", "5000", "title"]);
 		expect(result).toEqual({
@@ -348,10 +336,10 @@ describe("parseArgs", () => {
 	});
 
 	test("--json before command is parsed correctly", () => {
-		const result = parseArgs(["--json", "status"]);
+		const result = parseArgs(["--json", "session", "status", "qa"]);
 		expect(result).toEqual({
-			cmd: "status",
-			args: [],
+			cmd: "session",
+			args: ["status", "qa"],
 			timeout: undefined,
 			session: undefined,
 			json: true,
@@ -377,14 +365,13 @@ describe("parseArgs", () => {
 		});
 	});
 
-	test("the host and plugin can both use --format", () => {
+	test("the plugin owns --format after its command", () => {
 		const result = parseArgs([
 			"--timeout",
 			"3000",
 			"--session",
 			"plugin",
-			"--format",
-			"json",
+			"--json",
 			"plugin",
 			"report",
 			"export",
@@ -401,7 +388,7 @@ describe("parseArgs", () => {
 	});
 
 	test("honors explicit text output and negated booleans", () => {
-		expect(parseArgs(["--json", "--format=text", "help"]).json).toBe(false);
+		expect(parseArgs(["--format=text", "help"]).cmd).toBe("--format=text");
 		expect(parseArgs(["--json", "--no-json", "help"]).json).toBe(false);
 		expect(parseArgs(["--json=true", "--help"]).json).toBe(true);
 	});
@@ -418,10 +405,10 @@ describe("parseArgs", () => {
 				"json",
 			]),
 		).toBe(false);
-		expect(jsonForInvalidGlobalArgs(["--format=json", "--timeout"])).toBe(true);
+		expect(jsonForInvalidGlobalArgs(["--json", "--timeout"])).toBe(true);
 		expect(
 			jsonForInvalidGlobalArgs(["--json", "--format=text", "--session"]),
-		).toBe(false);
+		).toBe(true);
 		expect(jsonForInvalidGlobalArgs(["--session", "--json", "--timeout"])).toBe(
 			false,
 		);

@@ -20,6 +20,7 @@ import {
 	SUBSCRIBE_MAX_CAPTURE_SECONDS,
 } from "../subscribe.ts";
 import {
+	argvActions,
 	argvContextCommand,
 	argvPageCommand,
 	argvSessionPageCommand,
@@ -128,11 +129,11 @@ Flags:
 	}),
 	download: argvPageCommand({
 		description: "Wait for and save file downloads with optional verification",
-		usage: `boathook --session NAME [--timeout <ms>] download wait [--save-to <path>]
+		usage: `boathook --session NAME [--timeout <ms>] download wait [--out <path>]
   [--expect-type <mime>] [--expect-min-size <bytes>] [--expect-max-size <bytes>]
 
 Flags:
-  --save-to <path>           Save downloaded file to this path
+  --out <path>           Save downloaded file to this path
   --timeout <ms>             Global wait timeout (default: 30000)
   --expect-type <mime>       Validate file MIME type (e.g. application/pdf)
   --expect-min-size <bytes>  Minimum file size in bytes
@@ -140,15 +141,16 @@ Flags:
 
 Response includes: filename, path, url, size, and MIME type.
 Returns an error if the download fails or validation checks do not pass.`,
-		args: positionals("action?"),
-		options: z.object({
-			"--save-to": callerPath("wait").optional(),
-			"--expect-type": z.string().optional(),
-			"--expect-min-size": z.string().optional(),
-			"--expect-max-size": z.string().optional(),
+		...argvActions({
+			wait: {
+				options: z.object({
+					"--out": callerPath().optional(),
+					"--expect-type": z.string().optional(),
+					"--expect-min-size": z.string().optional(),
+					"--expect-max-size": z.string().optional(),
+				}),
+			},
 		}),
-
-		subcommands: ["wait"],
 		run: ({ page, request }) =>
 			handleDownload(page, request.args, request.timeout),
 	}),
@@ -355,7 +357,7 @@ Note: Only run against applications you have permission to test.`,
 	}),
 	i18n: argvPageCommand({
 		description: "Multi-locale testing and translation checks",
-		usage: `boathook [--json] i18n [subcommand] --locales <en,fr,de,...> [--url <url>]
+		usage: `boathook [--json] --session NAME i18n locales --locales <en,fr,de,...> [--url <url>]
 
 Subcommands:
   check-keys --url <url> --pattern <regex>   Check for untranslated strings
@@ -366,14 +368,26 @@ Flags:
   --url <url>          URL to test
   --pattern <regex>    Regex for untranslated keys (default: UPPER_SNAKE_CASE)
   --json (global)  Output as JSON`,
-		args: positionals("action?"),
-		options: z.object({
-			"--locales": z.string().optional(),
-			"--url": z.string().optional(),
-			"--pattern": z.string().optional(),
-			"--locale": z.string().optional(),
+		...argvActions({
+			locales: {
+				options: z.object({
+					"--locales": z.string(),
+					"--url": z.string().optional(),
+				}),
+			},
+			"check-keys": {
+				options: z.object({
+					"--url": z.string().optional(),
+					"--pattern": z.string().optional(),
+				}),
+			},
+			"rtl-check": {
+				options: z.object({
+					"--url": z.string().optional(),
+					"--locale": z.string().optional(),
+				}),
+			},
 		}),
-
 		run: ({ page, request }) =>
 			handleI18n(page, request.args, {
 				json: request.json,
@@ -451,17 +465,18 @@ Flags:
   --config <path>      Monitor config file (default: monitor.json)
   --last <duration>    Filter history (e.g., 24h, 7d)
   --site <name>        Filter by site name
-  --json               Format monitor results as JSON`,
-		args: positionals("action?"),
-		options: z.object({
-			"--config": callerPath().optional(),
-			"--last": z.string().optional(),
-			"--site": z.string().optional(),
-			"--json": z.boolean().optional(),
+  --json (global)      Format monitor results as JSON`,
+		...argvActions({
+			check: { options: z.object({ "--config": callerPath().optional() }) },
+			history: {
+				options: z.object({
+					"--last": z.string().optional(),
+					"--site": z.string().optional(),
+				}),
+			},
+			status: { options: z.object({ "--config": callerPath().optional() }) },
 		}),
-
-		subcommands: ["check", "history", "status"],
 		timeoutExempt: true,
-		run: ({ page, request }) => handleMonitor(page, request.args),
+		run: ({ page, request }) => handleMonitor(page, request.args, request.json),
 	}),
 };

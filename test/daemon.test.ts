@@ -355,7 +355,7 @@ describe("daemon server", () => {
 		try {
 			const response = await sendRawRequest(config.socketPath, {
 				cmd: "flow",
-				args: [flow],
+				args: ["run", flow],
 				json: true,
 			});
 			expect(response).toMatchObject({
@@ -568,7 +568,7 @@ describe("daemon server", () => {
 		);
 		const response = sendRawRequest(config.socketPath, {
 			cmd: "flow",
-			args: [flow, "--continue-on-error"],
+			args: ["run", flow, "--continue-on-error"],
 			json: true,
 		});
 		try {
@@ -804,6 +804,8 @@ describe("daemon server", () => {
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
+				"take",
+				"--out",
 				join(config.dir, "test-shot.png"),
 			]);
 			expect(response.ok).toBe(true);
@@ -1055,6 +1057,7 @@ describe("daemon server", () => {
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
+				"take",
 				"--verbose",
 			]);
 			expect(response.ok).toBe(false);
@@ -1080,6 +1083,7 @@ describe("daemon server", () => {
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
+				"take",
 				"--viewport",
 			]);
 			expect(response.ok).toBe(true);

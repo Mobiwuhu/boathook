@@ -17,7 +17,7 @@ export async function readSessionProcess(paths: SessionPaths) {
 	)
 		throw new CommandError(
 			"SESSION_BUSY",
-			"无法确认会话的原 socket 已释放。请用启动该会话的 CLI 执行 stop 后重试。",
+			"无法确认会话的原 socket 已释放。请用启动该会话的 CLI 执行 session stop 后重试。",
 			3,
 		);
 	return record;
@@ -60,7 +60,7 @@ export async function requireSession(paths: SessionPaths, name: string) {
 	if (record?.name !== name) {
 		throw new CommandError(
 			"SESSION_NOT_FOUND",
-			`找不到会话 ${name}。请先使用 boathook start ${name} 启动它。`,
+			`找不到会话 ${name}。请先使用 boathook session start ${name} 启动它。`,
 		);
 	}
 	return record;
@@ -80,7 +80,7 @@ export async function sessionRequest(
 		await readSessionProcess(paths);
 		throw new CommandError(
 			"SESSION_STOPPED",
-			`会话 ${name} 已停止。请使用 boathook start ${name} 重开。`,
+			`会话 ${name} 已停止。请使用 boathook session start ${name} 重开。`,
 		);
 	};
 	const token = readToken(paths.tokenPath);

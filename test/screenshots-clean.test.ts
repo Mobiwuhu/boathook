@@ -121,3 +121,20 @@ describe("screenshots clean (existing behaviour with dir override)", () => {
 		expect(existsSync(join(TEST_DIR, "new.png"))).toBe(true);
 	});
 });
+
+test("a positional duration, typo or duplicate filter never widens deletion", async () => {
+	const path = createScreenshot("keep.png");
+	for (const args of [
+		["7d"],
+		["--older-than"],
+		["--older-then", "7d"],
+		["--older-than", "1h", "--older-than", "7d"],
+		["--dry-run", "3h"],
+		["--older-than", "garbage"],
+	]) {
+		expect((await handleScreenshots(["clean", ...args], TEST_DIR)).ok).toBe(
+			false,
+		);
+		expect(existsSync(path)).toBe(true);
+	}
+});

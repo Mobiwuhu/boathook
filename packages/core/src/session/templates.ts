@@ -258,7 +258,7 @@ export function removeTemplate(name: string) {
 		if (!current?.saved)
 			throw new CommandError(
 				"TEMPLATE_NOT_FOUND",
-				"找不到要删除的模板，请先查看 template ls。",
+				"找不到要删除的模板，请先查看 template list。",
 			);
 		await withPathLock(lockPath(dir, "profiles"), () =>
 			rm(dir, { recursive: true }),
@@ -281,7 +281,7 @@ export function renameTemplate(
 			if (!current?.saved || current.name !== name)
 				throw new CommandError(
 					"TEMPLATE_NOT_FOUND",
-					"找不到要改名的模板，请先查看 template ls。",
+					"找不到要改名的模板，请先查看 template list。",
 				);
 			if (name === newName) return current.saved;
 			ensurePrivateDirectory(dir);

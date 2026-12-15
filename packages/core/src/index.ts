@@ -1,3 +1,4 @@
+export { parseRetentionDuration } from "./artifacts/store.ts";
 export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,

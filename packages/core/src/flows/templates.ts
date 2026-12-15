@@ -14,7 +14,7 @@ const FLOW_TEMPLATES: Record<string, FlowTemplateDefinition> = {
 			steps: [
 				{ cmd: "goto", args: ["{{url}}"] },
 				{ cmd: "assert", args: ["text-contains", "{{expected_text}}"] },
-				{ cmd: "screenshot" },
+				{ cmd: "screenshot", args: ["take"] },
 			],
 		},
 	},
@@ -28,7 +28,7 @@ const FLOW_TEMPLATES: Record<string, FlowTemplateDefinition> = {
 				{ cmd: "wipe" },
 				{ cmd: "login", args: ["--env", "{{environment}}"] },
 				{ cmd: "assert", args: ["text-contains", "{{expected_text}}"] },
-				{ cmd: "screenshot" },
+				{ cmd: "screenshot", args: ["take"] },
 			],
 		},
 	},

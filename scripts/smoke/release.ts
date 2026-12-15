@@ -159,7 +159,7 @@ try {
 		assert.equal(doctor.ok, true);
 		assert.equal(doctor.data.packageManager, await realpath(binary));
 		const installed = JSON.parse(
-			await run([binary, "--json", "plugin", "ls"]),
+			await run([binary, "--json", "plugin", "list"]),
 		).data;
 		for (const { id, version, file } of plugins) {
 			const notice = await run([
@@ -188,10 +188,10 @@ try {
 			selected.push({ id: "headers" });
 		}
 		const config = JSON.stringify({ plugins: selected });
-		await run([binary, "start", "qa", "--config-json", config]);
+		await run([binary, "session", "start", "qa", "--config-json", config]);
 		try {
 			const active = JSON.parse(
-				await run([binary, "--json", "--session", "qa", "plugin", "ls"]),
+				await run([binary, "--json", "--session", "qa", "plugin", "list"]),
 			).data;
 			assert.deepEqual(
 				active.map(({ id }: { id: string }) => id),
@@ -216,7 +216,7 @@ try {
 			const events = await run(["unzip", "-p", trace, "trace.trace"]);
 			assert.match(events, /"type":"screencast-frame"/);
 		} finally {
-			await run([binary, "stop", "qa"]);
+			await run([binary, "session", "stop", "qa"]);
 		}
 		console.log(
 			"PASS: installed " +

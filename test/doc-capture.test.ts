@@ -68,7 +68,7 @@ describe("handleDocCapture", () => {
 
 		const response = await handleDocCapture(
 			page,
-			["--flow", flowPath, "--output", outDir],
+			["--flow", flowPath, "--out", outDir],
 			{ json: true },
 		);
 
@@ -95,7 +95,7 @@ describe("handleDocCapture", () => {
 		const response = await handleDocCapture(page, [
 			"--flow",
 			flowPath,
-			"--output",
+			"--out",
 			outDir,
 		]);
 

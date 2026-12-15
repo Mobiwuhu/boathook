@@ -33,7 +33,7 @@ export function createRecordHandler(recorder = createRecorder()) {
 			};
 		}
 
-		const output = parseFlag(args, "--output") ?? "recording.flow.json";
+		const output = parseFlag(args, "--out") ?? "recording.flow.json";
 		const name = parseFlag(args, "--name") ?? "recorded-flow";
 
 		recorder.startSession(name, output);
@@ -157,7 +157,7 @@ export function createRecordHandler(recorder = createRecorder()) {
 			return {
 				ok: false,
 				error:
-					'Usage: boathook --session NAME record <subcommand>\n\nSubcommands:\n  start [--output file.flow.json] [--name "flow-name"]   Start recording\n  stop                                                   Stop and save\n  pause                                                  Pause capture\n  resume                                                 Resume capture',
+					'Usage: boathook --session NAME record <subcommand>\n\nSubcommands:\n  start [--out file.flow.json] [--name "flow-name"]   Start recording\n  stop                                                   Stop and save\n  pause                                                  Pause capture\n  resume                                                 Resume capture',
 			};
 		}
 

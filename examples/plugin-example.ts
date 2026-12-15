@@ -1,7 +1,7 @@
 import { CommandError, definePlugin } from "@boathook/plugin-sdk";
 
 // From the repository root:
-// boathook start qa --url https://example.com --config-json '{"plugins":[{"id":"timing","entry":"./examples/plugin-example.ts"}]}'
+// boathook session start qa --url https://example.com --config-json '{"plugins":[{"id":"timing","entry":"./examples/plugin-example.ts"}]}'
 // boathook --json --session qa plugin timing timing
 export default definePlugin({
 	name: "timing",

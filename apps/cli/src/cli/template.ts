@@ -63,7 +63,7 @@ export function createTemplateProgram(json: boolean) {
 								: await readConfigJson(options.configJson),
 						),
 					({ name, state }) =>
-						`${name}\t${state}\n查看登录页  boathook --template ${name} snapshot -i\n核对身份后保存  boathook template save ${name}`,
+						`${name}\t${state}\n查看登录页  boathook --draft ${name} snapshot -i\n核对身份后保存  boathook template save ${name}`,
 				),
 		})
 		.command("status", {
@@ -110,11 +110,11 @@ export function createTemplateProgram(json: boolean) {
 						].join("\n"),
 				),
 		})
-		.command("ls", {
+		.command("list", {
 			description: "列出登录模板和草稿",
 			run: () =>
 				perform(
-					"ls",
+					"list",
 					listTemplates,
 					(entries) =>
 						entries.map((entry) => templateLine(entry)).join("\n") ||
@@ -129,16 +129,16 @@ export function createTemplateProgram(json: boolean) {
 			run: ({ args }) =>
 				perform("rename", () => renameTemplate(args.name, args.newName)),
 		})
-		.command("rm", {
+		.command("remove", {
 			description: "删除指定登录模板",
 			args: nameArgs,
 			options: z.object({ yes: z.boolean().optional() }),
 			run: ({ args, options }) =>
-				perform("rm", async () => {
+				perform("remove", async () => {
 					if (!options.yes)
 						throw new CommandError(
 							"CONFIRM_REQUIRED",
-							"请用 template rm NAME --yes 确认删除模板。",
+							"请用 template remove NAME --yes 确认删除模板。",
 						);
 					await removeTemplate(args.name);
 					return { name: args.name, removed: true };

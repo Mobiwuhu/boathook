@@ -97,7 +97,7 @@ async function unpack(archive: string, name: string) {
 
 const started = new Set<string>();
 const status = async (name: string) =>
-	JSON.parse(await run([binary, "--json", "status", name])).data;
+	JSON.parse(await run([binary, "--json", "session", "status", name])).data;
 const tabs = async (name: string) =>
 	JSON.parse(await run([binary, "--json", "--session", name, "tab", "list"]))
 		.data;
@@ -115,7 +115,7 @@ try {
 	await Bun.write(config, custom);
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));
-	await run([binary, "start", "qa", "--url", page.url.href]);
+	await run([binary, "session", "start", "qa", "--url", page.url.href]);
 	started.add("qa");
 	await run([
 		binary,
@@ -203,7 +203,7 @@ try {
 		"PASS: piped confirmation is ignored and terminal confirmation defaults to cancel",
 	);
 
-	await run([binary, "start", "qa-busy", "--url", page.url.href]);
+	await run([binary, "session", "start", "qa-busy", "--url", page.url.href]);
 	started.add("qa-busy");
 	const occupied = join(scratch, "occupied");
 	const busy = run(
@@ -255,7 +255,7 @@ try {
 	assert.equal(doctor.chrome, join(release, "chrome/chrome"));
 	assert.equal((await status("qa")).state, "stopped");
 	assert.equal((await status("qa-busy")).state, "stopped");
-	await run([binary, "start", "qa"]);
+	await run([binary, "session", "start", "qa"]);
 	assert.deepEqual(await tabs("qa"), savedTabs);
 	assert.equal(
 		await run([
@@ -277,7 +277,7 @@ try {
 	);
 } finally {
 	try {
-		for (const name of started) await run([binary, "stop", name]);
+		for (const name of started) await run([binary, "session", "stop", name]);
 	} finally {
 		page.stop(true);
 		await rm(scratch, { recursive: true, force: true });

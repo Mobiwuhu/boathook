@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
-import { handleFlow } from "../packages/core/src/commands/flow.ts";
+import { handleFlow, listFlows } from "../packages/core/src/commands/flow.ts";
 import type { FlowCommand } from "../packages/core/src/config/schema.ts";
 import type { Response } from "../packages/core/src/ipc/result.ts";
 
@@ -42,9 +42,7 @@ afterEach(async () => {
 });
 
 test("discovers project flow files and executes edits without a restart", async () => {
-	const listed = await handleFlow({ target: "list" }, {}, runtime, {
-		projectDir,
-	});
+	const listed = listFlows(projectDir);
 	expect(listed).toMatchObject({
 		ok: true,
 		data: expect.stringContaining("check — Page smoke test"),
@@ -125,7 +123,7 @@ test("JSON includes each result and the stopping decision", async () => {
 
 test("flow options use the command parser for validation", () => {
 	const prepare = (args: string[]) =>
-		workflowsCommands.flow.prepare("flow", args);
+		workflowsCommands.flow.actions.run.prepare("flow run", args);
 	expect(
 		prepare(["check", "--var", "name=", "--var", "url=https://example.test"])
 			.ok,

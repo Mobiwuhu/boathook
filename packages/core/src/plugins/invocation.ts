@@ -13,7 +13,7 @@ export function preparePluginInvocation(
 	if (!command)
 		throw new CommandError(
 			"PLUGIN_COMMAND_NOT_FOUND",
-			`找不到该子命令，请查看 plugin ${plugin.id} help。`,
+			`找不到该子命令，请查看 help plugin ${plugin.id}。`,
 		);
 	const path = [plugin.id, ...command.path];
 	return {

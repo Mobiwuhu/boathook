@@ -3,6 +3,7 @@ import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserSettings } from "../browser/launch.ts";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
+import { countsAsUse } from "../commands/catalog.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
@@ -22,6 +23,7 @@ import {
 	stopDrainMs,
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
+import type { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import {
@@ -48,6 +50,7 @@ export type ServerOptions = {
 	onExit?: (exitCode: number) => void;
 	startupSignal?: AbortSignal;
 	publish?: () => Promise<void>;
+	usage?: Awaited<ReturnType<typeof createUsageClock>>;
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
@@ -284,9 +287,28 @@ export async function startServer(
 				});
 			};
 
+			const usage = countsAsUse(request.cmd, request.args)
+				? options?.usage
+				: undefined;
+			const mark = () => {
+				try {
+					usage?.touch();
+				} catch (error) {
+					logger.warn("Cannot persist last use", { error: String(error) });
+				}
+			};
 			const response = await execute(
 				request.cmd,
-				run,
+				usage
+					? async (execution) => {
+							mark();
+							try {
+								return await run(execution);
+							} finally {
+								mark();
+							}
+						}
+					: run,
 				commands.deadline(request),
 			).catch(pluginError);
 			logCommandCompletion(response);
@@ -321,6 +343,7 @@ export async function startServer(
 						jsonResponse({
 							...lifecycle.instance,
 							activeCommand: scheduler.activeCommand,
+							lastUsedAt: options?.usage?.lastUsedAt,
 							...(options?.plugins?.restartRequired && {
 								restartRequired: true,
 							}),

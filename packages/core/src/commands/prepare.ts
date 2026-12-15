@@ -155,13 +155,20 @@ export async function prepareCommandArgs(
 	if (command !== "run") {
 		const resolved = selectBuiltinCommand(command, argv);
 		if (!resolved?.definition) return argv;
-		const schema = inputSchema(resolved.definition);
+		const first = resolved.args[0];
+		const inputs = resolved.definition.actionInputs;
+		const action =
+			first && inputs && Object.hasOwn(inputs, first)
+				? inputs[first]
+				: undefined;
+		const schema = inputSchema(action ?? resolved.definition);
 		const operands = resolveCallerPaths(
-			resolved.args,
+			action ? resolved.args.slice(1) : resolved.args,
 			{ args: schema.args, flags: schema.options },
 			cwd,
 		);
-		return resolved.action ? [resolved.action, ...operands] : operands;
+		const prefix = action ? first : resolved.action;
+		return prefix ? [prefix, ...operands] : operands;
 	}
 	const separator = argv.indexOf("--");
 	try {

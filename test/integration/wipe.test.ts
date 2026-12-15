@@ -233,7 +233,10 @@ describe("integration: wipe", () => {
 		);
 
 		try {
-			const response = await sendCommand(paths.socketPath, "flow", [flow]);
+			const response = await sendCommand(paths.socketPath, "flow", [
+				"run",
+				flow,
+			]);
 			expect(response.ok).toBe(true);
 			// The wipe step should have routed through handleWipe,
 			// which calls context.clearCookies().

@@ -1,5 +1,6 @@
 import { devices as playwrightDevices } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 // Supplement Playwright's built-in devices with commonly searched aliases
 const DEVICE_ALIASES: Record<string, string> = {
@@ -21,6 +22,7 @@ const DEVICE_ALIASES: Record<string, string> = {
 export async function handleDevices(
 	_page: unknown,
 	args: string[],
+	json = false,
 ): Promise<Response> {
 	if (args.length === 0) {
 		return {
@@ -42,6 +44,7 @@ Use with --device flag:
 	switch (sub) {
 		case "list": {
 			const deviceNames = Object.keys(playwrightDevices).sort();
+			if (json) return jsonResponse(deviceNames.map((name) => ({ name })));
 			const lines = [`Available devices (${deviceNames.length}):`, ""];
 
 			// Group by category

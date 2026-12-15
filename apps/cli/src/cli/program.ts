@@ -1,6 +1,7 @@
 import {
 	DEFAULT_SESSION_IDLE_SECONDS,
 	listSessions,
+	parseRetentionDuration,
 	profileNameSchema,
 	removeSession,
 	renameSession,
@@ -18,7 +19,7 @@ import {
 	readConfigJson,
 } from "./config.ts";
 import { doctor } from "./doctor.ts";
-import { selectSession } from "./options.ts";
+
 import { writeError, writeResult } from "./output.ts";
 import type { CommandTarget } from "./parse.ts";
 import { createTemplateProgram } from "./template.ts";
@@ -54,7 +55,7 @@ async function launchOptions(options: {
 
 export function createProgram(json: boolean, target: CommandTarget = {}) {
 	const requiredName = z.object({ name: profileNameSchema.describe("会话名") });
-	const optionalName = requiredName.partial();
+
 	const sessionOptions = z.object({
 		configJson: configJsonOption
 			.optional()
@@ -73,20 +74,45 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			.optional()
 			.describe(`空闲关闭秒数，新会话默认 ${DEFAULT_SESSION_IDLE_SECONDS}`),
 	});
-	const lsOptions = z.object({ running: z.boolean().optional() });
-	async function printList(command: string, running: boolean) {
-		const sessions = await listSessions(running);
-		writeResult(command, sessions, {
+	const listOptions = z.object({
+		running: z.boolean().optional().describe("仅显示运行中的会话"),
+		idle: z
+			.string()
+			.optional()
+			.describe("仅显示达到空闲时长的会话，例如 7d、24h 或 30m"),
+	});
+	async function printList({ running, idle }: z.infer<typeof listOptions>) {
+		const idleMs =
+			idle === undefined ? undefined : parseRetentionDuration(idle);
+		if (
+			idleMs !== undefined &&
+			(idleMs === null || idleMs <= 0 || !Number.isSafeInteger(idleMs))
+		) {
+			writeError(
+				"session list",
+				new CommandError(
+					"INVALID_ARGUMENTS",
+					"Use a positive duration such as 30m, 24h or 7d.",
+					2,
+				),
+				json,
+			);
+			return;
+		}
+		const sessions = await listSessions(Boolean(running), idleMs);
+		const lines = sessions.map(({ name, state, lastUsedAt }) =>
+			[name, state, lastUsedAt ?? "-"].join("\t"),
+		);
+		writeResult("session list", sessions, {
 			json,
-			text:
-				sessions.map(({ name, state }) => `${name}\t${state}`).join("\n") ||
-				"暂无会话。",
+			text: ["NAME\tSTATE\tLAST USED", ...lines].join("\n"),
 		});
 	}
 	async function report<
 		T extends {
 			name: string;
 			state: string;
+			lastUsedAt?: string | null;
 			pendingTemplateDraft?: string;
 			activeCommand?: { command: string; elapsedMs: number };
 			restartRequired?: boolean;
@@ -96,6 +122,8 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 		try {
 			const data = await action();
 			let text = `${data.name}\t${data.state}`;
+			if (command === "session status")
+				text += `\nLAST USED\t${data.lastUsedAt ?? "-"}`;
 			if (data.activeCommand) {
 				const { command, elapsedMs } = data.activeCommand;
 				text += `\n正在执行 ${command}，已运行 ${elapsedMs} 毫秒。`;
@@ -125,57 +153,6 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 		description:
 			"管理具名 Chrome 会话。用 boathook help COMMAND 查 boathook 页面命令。",
 	})
-		.command("start", {
-			description: "启动或恢复浏览器会话",
-			args: requiredName,
-			options: sessionOptions.extend({
-				url: z.string().url().optional().describe("首次打开的网页"),
-				template: profileNameSchema
-					.optional()
-					.describe("用于首次派生的登录模板"),
-			}),
-			run: (c) =>
-				report("start", c.args.name, async () =>
-					startSession(
-						selectSession(c.args.name, target.session),
-						await launchOptions(c.options),
-					),
-				),
-		})
-		.command("status", {
-			description: "查看浏览器会话状态",
-			args: optionalName,
-			run: (c) =>
-				report("status", c.args.name ?? target.session, () =>
-					sessionStatus(selectSession(c.args.name, target.session)),
-				),
-		})
-		.command("stop", {
-			description: "关闭浏览器会话并保留可恢复的状态",
-			args: optionalName,
-			run: (c) =>
-				report("stop", c.args.name ?? target.session, () =>
-					stopSession(selectSession(c.args.name, target.session)),
-				),
-		})
-		.command("restart", {
-			description: "用原 profile 重开会话",
-			args: optionalName,
-			options: sessionOptions,
-			run: (c) =>
-				report("restart", c.args.name ?? target.session, async () =>
-					startSession(
-						selectSession(c.args.name, target.session),
-						await launchOptions(c.options),
-						true,
-					),
-				),
-		})
-		.command("ls", {
-			description: "列出具名浏览器会话",
-			options: lsOptions,
-			run: (c) => printList("ls", c.options.running === true),
-		})
 		.command("doctor", {
 			description: "检查 Chrome 能否启动并运行页面命令",
 			async run() {
@@ -212,28 +189,67 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 				}
 			},
 		})
-		.command("ci-init", {
-			description: "为当前项目生成 GitHub Actions 浏览器检查工作流",
-			options: ciOptions,
-			async run({ options }) {
-				try {
-					const result = await initCI(options);
-					writeResult("ci-init", result, { json, text: result.text });
-				} catch (error) {
-					writeError("ci-init", error, json);
-				}
-			},
-		})
+		.command(
+			Cli.create("ci", { description: "持续集成" }).command("init", {
+				description: "为当前项目生成 GitHub Actions 浏览器检查工作流",
+				options: ciOptions,
+				async run({ options }) {
+					try {
+						const result = await initCI(options);
+						writeResult("ci init", result, { json, text: result.text });
+					} catch (error) {
+						writeError("ci init", error, json);
+					}
+				},
+			}),
+		)
 		.command(createTemplateProgram(json))
 		.command(createConfigProgram(json, target))
 		.command(
 			Cli.create("session", {
 				description: "管理具名会话",
 			})
+				.command("start", {
+					description: "启动或恢复浏览器会话",
+					args: requiredName,
+					options: sessionOptions.extend({
+						url: z.string().url().optional().describe("首次打开的网页"),
+						template: profileNameSchema
+							.optional()
+							.describe("用于首次派生的登录模板"),
+					}),
+					run: (c) =>
+						report("session start", c.args.name, async () =>
+							startSession(c.args.name, await launchOptions(c.options)),
+						),
+				})
+				.command("status", {
+					description: "查看浏览器会话状态",
+					args: requiredName,
+					run: (c) =>
+						report("session status", c.args.name, () =>
+							sessionStatus(c.args.name),
+						),
+				})
+				.command("stop", {
+					description: "关闭浏览器会话并保留可恢复的状态",
+					args: requiredName,
+					run: (c) =>
+						report("session stop", c.args.name, () => stopSession(c.args.name)),
+				})
+				.command("restart", {
+					description: "用原 profile 重开会话",
+					args: requiredName,
+					options: sessionOptions,
+					run: (c) =>
+						report("session restart", c.args.name, async () =>
+							startSession(c.args.name, await launchOptions(c.options), true),
+						),
+				})
 				.command("list", {
 					description: "列出具名浏览器会话",
-					options: lsOptions,
-					run: (c) => printList("session list", c.options.running === true),
+					options: listOptions,
+					run: (c) => printList(c.options),
 				})
 				.command("rename", {
 					description: "重命名已停止的会话",
@@ -242,10 +258,7 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 					}),
 					run: (c) =>
 						report("session rename", c.args.name, () =>
-							renameSession(
-								selectSession(c.args.name, target.session),
-								c.args.newName,
-							),
+							renameSession(c.args.name, c.args.newName),
 						),
 				})
 				.command("reseed", {
@@ -258,20 +271,17 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 					run: (c) =>
 						report("session reseed", c.args.name, async () => {
 							confirmed(c.options.yes);
-							return reseedSession(
-								selectSession(c.args.name, target.session),
-								c.options.template,
-							);
+							return reseedSession(c.args.name, c.options.template);
 						}),
 				})
-				.command("rm", {
+				.command("remove", {
 					description: "删除已停止的会话和它的 profile",
 					args: requiredName,
 					options: z.object({ yes: z.boolean().optional() }),
 					run: (c) =>
-						report("session rm", c.args.name, async () => {
+						report("session remove", c.args.name, async () => {
 							confirmed(c.options.yes);
-							const name = selectSession(c.args.name, target.session);
+							const name = c.args.name;
 							await removeSession(name);
 							return { name, state: "removed" };
 						}),

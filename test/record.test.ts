@@ -423,7 +423,7 @@ describe("handleRecord", () => {
 
 	beforeEach(() => {
 		directory = mkdtempSync(join(tmpdir(), "boathook-record-"));
-		startArgs = ["start", "--output", join(directory, "recording.flow.json")];
+		startArgs = ["start", "--out", join(directory, "recording.flow.json")];
 	});
 
 	afterEach(() => {
@@ -550,7 +550,7 @@ describe("handleRecord", () => {
 
 		const result = await handleRecord(page as any, [
 			"start",
-			"--output",
+			"--out",
 			join(directory, "test.flow.json"),
 			"--name",
 			"my flow",

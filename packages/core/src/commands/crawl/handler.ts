@@ -69,7 +69,7 @@ export async function handleCrawl(
 		return {
 			ok: false,
 			error:
-				"Usage: boathook --session NAME crawl <url> [--depth N] [--extract table|links|meta|text] [--paginate <selector>] [--max-pages N] [--rate-limit N/s] [--output file] [--include pattern] [--exclude pattern] [--allow-external] [--allow-private-network] [--dry-run]",
+				"Usage: boathook --session NAME crawl <url> [--depth N] [--extract table|links|meta|text] [--paginate <selector>] [--max-pages N] [--rate-limit N/s] [--out file] [--include pattern] [--exclude pattern] [--allow-external] [--allow-private-network] [--dry-run]",
 		};
 	}
 
@@ -132,7 +132,7 @@ export async function handleCrawl(
 		}
 	}
 
-	const output = parseFlag(args, "--output") ?? undefined;
+	const output = parseFlag(args, "--out") ?? undefined;
 	const include = parseMultiFlag(args, "--include");
 	const exclude = parseMultiFlag(args, "--exclude");
 	const sameOrigin =
@@ -163,7 +163,7 @@ export async function handleCrawl(
 	try {
 		const results = await engine.crawl(page, url);
 
-		// Write to file if --output specified
+		// Write to file if --out specified
 		if (output) {
 			try {
 				writeFileSync(output, JSON.stringify(results, null, 2));

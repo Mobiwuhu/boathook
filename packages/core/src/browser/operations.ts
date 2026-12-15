@@ -489,7 +489,7 @@ export class BrowserOperations {
 		if (target === this.context && name === "close")
 			throw new CommandError(
 				"BROWSER_OPERATION_SCOPE",
-				"Use boathook stop to close the session's browser context.",
+				"Use boathook session stop to close the session's browser context.",
 			);
 		if (name === "emit")
 			throw new CommandError(

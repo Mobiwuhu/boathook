@@ -47,7 +47,7 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	const snapshotCached = await run(["--json", "snapshot"]);
 	assertSuccess(snapshotCached, "cached snapshot");
 
-	const flowRun = await run(["--json", "flow", flowFile]);
+	const flowRun = await run(["--json", "flow", "run", flowFile]);
 	assertSuccess(flowRun, "flow warm path");
 
 	const report = {

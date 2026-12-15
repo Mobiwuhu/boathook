@@ -26,13 +26,13 @@ async function runBoathookScenario(): Promise<number[]> {
 	const flowFile = createFlowFile(outDir, "competitive-boathook.json", [
 		{ cmd: "goto", args: [scenarioUrl] },
 		{ cmd: "text", args: [] },
-		{ cmd: "screenshot", args: [screenshotPath] },
+		{ cmd: "screenshot", args: ["take", "--out", screenshotPath] },
 	]);
 
 	return withBenchmarkSession(scenarioUrl, async ({ run }) => {
 		const durations: number[] = [];
 		for (let i = 0; i < iterations; i++) {
-			const result = await run(["--json", "flow", flowFile]);
+			const result = await run(["--json", "flow", "run", flowFile]);
 			assertSuccess(result, `boathook scenario ${i + 1}`);
 			durations.push(result.durationMs);
 		}

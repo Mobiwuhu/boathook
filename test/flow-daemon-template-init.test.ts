@@ -159,7 +159,7 @@ test("flow deadline keeps the queue occupied until the timed-out step settles", 
 	try {
 		const timedOut = await sendSocketRequest(paths.socketPath, {
 			cmd: "flow",
-			args: [flow, "--continue-on-error"],
+			args: ["run", flow, "--continue-on-error"],
 			timeout: 60,
 		});
 		expect(timedOut).toMatchObject({
@@ -190,9 +190,9 @@ test("Flow owns selection until it finishes and queued commands bind afterwards"
 		flow,
 		JSON.stringify({
 			steps: [
-				{ cmd: "tab", args: ["switch", "2"] },
+				{ cmd: "tab", args: ["switch"], tab: "second" },
 				{ cmd: "eval", args: ["wait"] },
-				{ cmd: "tab", args: ["switch", "1"] },
+				{ cmd: "tab", args: ["switch"], tab: "first" },
 			],
 		}),
 	);
@@ -215,12 +215,24 @@ test("Flow owns selection until it finishes and queued commands bind afterwards"
 	);
 	const send = (request: Record<string, unknown>) =>
 		sendSocketRequest<Response>(paths.socketPath, request);
-	const running = send({ cmd: "flow", args: [flow] });
+	const listed = await sendSocketRequest<{ data: { tabId: string }[] }>(
+		paths.socketPath,
+		{ cmd: "tab", args: ["list"], json: true },
+	);
+	for (const [i, name] of ["first", "second"].entries())
+		expect(
+			await send({
+				cmd: "tab",
+				args: ["rename", name],
+				tab: listed.data[i]?.tabId,
+			}),
+		).toMatchObject({ ok: true });
+	const running = send({ cmd: "flow", args: ["run", flow] });
 	await entered.promise;
 	const waiting = send({ cmd: "title", args: [] });
 	try {
 		const attempts = await Promise.all([
-			send({ cmd: "tab", args: ["switch", "1"], queueTimeout: 40 }),
+			send({ cmd: "tab", args: ["switch"], tab: "first", queueTimeout: 40 }),
 			send({ cmd: "dialog", args: ["auto-accept"], queueTimeout: 40 }),
 		]);
 		for (const receipt of attempts)
@@ -310,7 +322,7 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 			ok: true,
 		});
 		right.open("Idle prompt", { accept: rightAnswer });
-		const running = send({ cmd: "flow", args: [flow], tab: "left" });
+		const running = send({ cmd: "flow", args: ["run", flow], tab: "left" });
 		requests.push(running);
 		await opened.promise;
 		expect(
@@ -395,7 +407,7 @@ test("a timed-out Flow dismisses its dialog and waits for browser cleanup", asyn
 		sendSocketRequest<Response>(paths.socketPath, request);
 	try {
 		expect(
-			await send({ cmd: "flow", args: [flow], timeout: 150 }),
+			await send({ cmd: "flow", args: ["run", flow], timeout: 150 }),
 		).toMatchObject({
 			ok: false,
 			code: "COMMAND_OUTCOME_UNKNOWN",
@@ -512,7 +524,7 @@ test.each([
 		expect(
 			await submit({ cmd: "tab", args: ["rename", "codem"] }),
 		).toMatchObject({ ok: true });
-		const running = submit({ cmd: "flow", args: [flow] });
+		const running = submit({ cmd: "flow", args: ["run", flow] });
 		requests.push(running);
 		await Promise.race([
 			entered.promise,

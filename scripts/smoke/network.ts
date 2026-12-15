@@ -189,6 +189,7 @@ export default async ({ page, context, input }) => {
 	});
 	const start = (name: string, ...args: string[]) =>
 		run(
+			"session",
 			"start",
 			name,
 			"--url",
@@ -225,10 +226,10 @@ export default async ({ page, context, input }) => {
 	const invalid = JSON.parse(config);
 	invalid.plugins[0].options.scope = { hostRegex: ["(?=localhost)"] };
 	const badConfig = JSON.stringify(invalid);
-	const active = await session("qa", "status");
+	const active = await run("session", "status", "qa");
 	for (const args of [
 		["config", "validate"],
-		["restart", "qa"],
+		["session", "restart", "qa"],
 	]) {
 		const rejected = await command(
 			"--json",
@@ -242,7 +243,7 @@ export default async ({ page, context, input }) => {
 			"HEADER_REGEX_UNSUPPORTED",
 		);
 	}
-	assert.equal((await session("qa", "status")).pid, active.pid);
+	assert.equal((await run("session", "status", "qa")).pid, active.pid);
 	console.log(
 		"PASS: invalid header regex is rejected before stopping the existing daemon",
 	);
@@ -321,7 +322,7 @@ export default async ({ page, context, input }) => {
 	assert((await lstat(current.socketPath)).isSocket());
 	await verifyTraffic("qa", "localhost", ["saved_fixture", null, null]);
 	await verifyTraffic("qb", "localhost", initial);
-	await run("stop", "qa");
+	await run("session", "stop", "qa");
 	const stopped = await session(
 		"qa",
 		"config",
@@ -333,7 +334,7 @@ export default async ({ page, context, input }) => {
 	assert.equal(stopped.path, path);
 	assert.equal(stopped.socketPath, undefined);
 	assert.deepEqual(stopped.plugin, current.plugin);
-	await run("start", "qa");
+	await run("session", "start", "qa");
 	await verifyTraffic("qa", "localhost", ["saved_fixture", null, "peer"]);
 	for (const result of diagnostics)
 		assert.equal(result.code, 0, JSON.stringify(diagnostics));
@@ -372,7 +373,7 @@ export default async ({ page, context, input }) => {
 		);
 		await Bun.sleep(25);
 	}
-	assert.equal((await session("qb", "status")).state, "stopped");
+	assert.equal((await run("session", "status", "qb")).state, "stopped");
 	for (const path of [
 		join(runtime, "process.json"),
 		join(runtime, "daemon.token"),
@@ -394,7 +395,7 @@ export default async ({ page, context, input }) => {
 	}
 	throw error;
 } finally {
-	await Promise.all(sessions.map((name) => command("stop", name)));
+	await Promise.all(sessions.map((name) => command("session", "stop", name)));
 	await plain.stop(true);
 	await secure?.stop(true);
 	await rm(scratch, { recursive: true, force: true });

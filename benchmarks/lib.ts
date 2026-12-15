@@ -92,7 +92,7 @@ export async function withBenchmarkSession<T>(
 		runCommand([binary, ...args], { env: { BOATHOOK_STATE_DIR: state } });
 	let started = false;
 	try {
-		const start = await command(["start", name, "--url", url]);
+		const start = await command(["session", "start", name, "--url", url]);
 		assertSuccess(start, "start benchmark session");
 		started = true;
 		return await benchmark({
@@ -101,7 +101,10 @@ export async function withBenchmarkSession<T>(
 		});
 	} finally {
 		if (started)
-			assertSuccess(await command(["stop", name]), "stop benchmark session");
+			assertSuccess(
+				await command(["session", "stop", name]),
+				"stop benchmark session",
+			);
 		removeDir(state);
 	}
 }

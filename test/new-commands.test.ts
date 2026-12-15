@@ -738,7 +738,7 @@ describe("pdf command", () => {
 		);
 		try {
 			const outPath = join(config.dir, "test.pdf");
-			const r = await sendCommand(config.socketPath, "pdf", [outPath]);
+			const r = await sendCommand(config.socketPath, "pdf", ["--out", outPath]);
 			expect(r.ok).toBe(true);
 			if (r.ok) {
 				expect(r.data).toContain("PDF saved");

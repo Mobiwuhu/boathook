@@ -25,6 +25,7 @@ export const processSchema = z.object({
 });
 
 export const instanceSchema = processSchema.extend({
+	lastUsedAt: z.iso.datetime({ precision: 3 }).nullable().optional(),
 	restartRequired: z.boolean().optional(),
 	activeCommand: z
 		.object({ command: z.string(), elapsedMs: z.number().int().nonnegative() })

@@ -46,7 +46,7 @@ export default definePlugin({
 确认 `boathook` 已在 PATH 中，然后在项目目录运行下面的命令。JSON 回执中的 `data.title` 是页面标题，`attachments` 包含截图。
 
 ```bash
-boathook start page-info-demo --url https://example.com \
+boathook session start page-info-demo --url https://example.com \
   --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
@@ -68,7 +68,7 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 ## 打包
 
-用声明插件 API 5 的 SDK 构建插件。npm 包需包含入口和 `boathook.plugin.json`。用 `@boathook/plugin-sdk/manifest` 的 `describePlugin(plugin)` 生成清单。用户可用 `boathook plugin install PACKAGE` 安装，用 `boathook --json plugin ID help` 查询命令参数和启动配置 schema。
+用声明插件 API 5 的 SDK 构建插件。npm 包需包含入口和 `boathook.plugin.json`。用 `@boathook/plugin-sdk/manifest` 的 `describePlugin(plugin)` 生成清单。用户可用 `boathook plugin install PACKAGE` 安装，用 `boathook --json help plugin ID` 查询命令参数和启动配置 schema。
 
 ## 许可证
 

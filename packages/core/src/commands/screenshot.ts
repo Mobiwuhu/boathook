@@ -66,13 +66,15 @@ function parseArgs(args: string[]): {
 			}
 			threshold = val;
 			i++;
-		} else if (!arg.startsWith("--")) {
-			if (!path) {
-				path = arg;
-			}
-		}
+		} else if (
+			arg === "--out" &&
+			args[i + 1] &&
+			!args[i + 1]?.startsWith("--")
+		) {
+			path = args[++i];
+		} else
+			return { viewport, error: "Expected --out PATH or a screenshot option." };
 	}
-
 	if (viewport && selector) {
 		return {
 			viewport,

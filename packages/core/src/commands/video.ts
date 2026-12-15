@@ -12,6 +12,7 @@ import {
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 export const videoUsage = `boathook --session NAME [--tab TAB] video start [--size <WxH>]
 boathook --session NAME video stop [--out <path>]
@@ -172,6 +173,7 @@ export async function handleVideo(
 	video: ReturnType<typeof createVideoState>,
 	args: string[],
 	resources: {
+		json?: boolean;
 		withPage: (run: (page: Page) => Promise<Response>) => Promise<Response>;
 		withContext: (run: () => Promise<Response>) => Promise<Response>;
 	},
@@ -183,10 +185,11 @@ export async function handleVideo(
 
 	if (subcommand === "list") {
 		const videos = listArtifactFiles(video.directory, VIDEO_ARTIFACT_KIND);
+		if (resources.json) return jsonResponse(videos);
 		if (videos.length === 0) return { ok: true, data: "No videos found." };
 		const lines = videos.map(
 			(v) =>
-				`${v.name}  ${formatArtifactBytes(v.sizeBytes)}  ${new Date(v.mtimeMs).toISOString().replace("T", " ").slice(0, 19)}`,
+				`${v.name}  ${formatArtifactBytes(v.sizeBytes)}  ${new Date(v.mtimeMs).toISOString()}`,
 		);
 		return {
 			ok: true,
@@ -198,6 +201,7 @@ export async function handleVideo(
 		return cleanArtifacts(args.slice(1), {
 			dir: video.directory,
 			kind: VIDEO_ARTIFACT_KIND,
+			json: resources.json,
 		});
 	}
 

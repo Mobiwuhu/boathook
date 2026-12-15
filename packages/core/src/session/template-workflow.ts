@@ -42,7 +42,7 @@ export function loginToTemplate(
 			if (current?.draft && url && url !== current.draft.url)
 				throw new CommandError(
 					"LOGIN_IN_PROGRESS",
-					`已有登录草稿。请用 boathook template login ${name} 继续，再用 boathook --template ${name} tab new URL 打开另一个站点。`,
+					`已有登录草稿。请用 boathook template login ${name} 继续，再用 boathook --draft ${name} tab new URL 打开另一个站点。`,
 				);
 			const draft =
 				current?.draft ??
@@ -179,7 +179,7 @@ export async function saveTemplate(
 				return {
 					...saved,
 					warnings: [
-						`模板已保存。临时会话 ${source} 尚未回收，请通过 boathook status ${source} 查看。`,
+						`模板已保存。临时会话 ${source} 尚未回收，请通过 boathook session status ${source} 查看。`,
 					],
 				};
 			}

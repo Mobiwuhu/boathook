@@ -19,7 +19,10 @@ const workloads = [
 			{ cmd: "goto", args: [fixtureUrl("welcome.html")] },
 			{ cmd: "snapshot", args: [] },
 			{ cmd: "text", args: [] },
-			{ cmd: "screenshot", args: [join(screenshotDir, "warm-inspection.png")] },
+			{
+				cmd: "screenshot",
+				args: ["take", "--out", join(screenshotDir, "warm-inspection.png")],
+			},
 		],
 	},
 	{
@@ -30,7 +33,7 @@ const workloads = [
 			{ cmd: "snapshot", args: [], json: true },
 			{
 				cmd: "screenshot",
-				args: [join(screenshotDir, "artifact-capture.png")],
+				args: ["take", "--out", join(screenshotDir, "artifact-capture.png")],
 			},
 			{
 				cmd: "trace",
@@ -44,7 +47,10 @@ const workloads = [
 			{ cmd: "goto", args: [fixtureUrl("settings-with-error.html")] },
 			{ cmd: "text", args: [] },
 			{ cmd: "snapshot", args: [] },
-			{ cmd: "screenshot", args: [join(screenshotDir, "error-review.png")] },
+			{
+				cmd: "screenshot",
+				args: ["take", "--out", join(screenshotDir, "error-review.png")],
+			},
 		],
 	},
 ];
@@ -63,7 +69,7 @@ await withBenchmarkSession(fixtureUrl("welcome.html"), async ({ run }) => {
 			`${workload.name}.json`,
 			workload.steps,
 		);
-		const result = await run(["--json", "flow", flowFile]);
+		const result = await run(["--json", "flow", "run", flowFile]);
 		assertSuccess(result, workload.name);
 		results.push({
 			name: workload.name,

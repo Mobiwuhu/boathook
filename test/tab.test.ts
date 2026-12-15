@@ -163,7 +163,7 @@ describe("tab command", () => {
 		test("switches to specified tab", async () => {
 			const { tabs, changed } = await createTabs(3);
 
-			const res = await handleTab(tabs, ["switch", "2"]);
+			const res = await handleTab(tabs, ["switch"], tabs.find(1)?.identity.id);
 			expect(res.ok).toBe(true);
 			expect(tabs.snapshot().activeTabId).toBe(tabs.find(1)?.identity.id);
 			expect(changed).toHaveBeenCalled();
@@ -178,8 +178,7 @@ describe("tab command", () => {
 			const res = await handleTab(tabs, ["switch", "5"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
-				expect(res.error).toContain("5");
-				expect(res.error).toContain("1–2");
+				expect(res.error).toContain("--tab");
 			}
 		});
 
@@ -189,7 +188,7 @@ describe("tab command", () => {
 			const res = await handleTab(tabs, ["switch", "abc"]);
 			expect(res.ok).toBe(false);
 			if (!res.ok) {
-				expect(res.error).toContain("Invalid tab index");
+				expect(res.error).toContain("--tab");
 			}
 		});
 
@@ -246,13 +245,15 @@ describe("tab command", () => {
 				});
 				const stale = await sendSocketRequest(socketPath, {
 					cmd: "tab",
-					args: ["close", "2"],
+					args: ["close"],
+					tab: secondTab.tabId,
 					snapshotId,
 				});
 				expect(stale).toMatchObject({ ok: false, code: "STALE_REF" });
 				const switched = await sendSocketRequest(socketPath, {
 					cmd: "tab",
-					args: ["switch", "1"],
+					args: ["switch"],
+					tab: firstTab.tabId,
 					snapshotId,
 				});
 				expect(switched).toMatchObject({ ok: true });
@@ -303,10 +304,10 @@ describe("tab command", () => {
 			}
 		});
 
-		test("closes tab by index", async () => {
+		test("closes tab by ID", async () => {
 			const { tabs } = await createTabs(3);
 
-			const res = await handleTab(tabs, ["close", "3"]);
+			const res = await handleTab(tabs, ["close"], tabs.find(2)?.identity.id);
 			expect(res.ok).toBe(true);
 			expect(tabs.list()).toHaveLength(2);
 		});
@@ -324,7 +325,7 @@ describe("tab command", () => {
 		test("adjusts active index when closing tab before active", async () => {
 			const { tabs } = await createTabs(3, { activeIndex: 2 });
 
-			const res = await handleTab(tabs, ["close", "1"]);
+			const res = await handleTab(tabs, ["close"], tabs.find(0)?.identity.id);
 			expect(res.ok).toBe(true);
 			expect(tabs.snapshot().activeTabId).toBe(tabs.find(1)?.identity.id);
 		});
@@ -332,7 +333,7 @@ describe("tab command", () => {
 		test("closing first tab with it active switches to new tab 1", async () => {
 			const { tabs } = await createTabs(2);
 
-			const res = await handleTab(tabs, ["close", "1"]);
+			const res = await handleTab(tabs, ["close"], tabs.find(0)?.identity.id);
 			expect(res.ok).toBe(true);
 			expect(tabs.snapshot().activeTabId).toBe(tabs.find(0)?.identity.id);
 			expect(tabs.list()).toHaveLength(1);

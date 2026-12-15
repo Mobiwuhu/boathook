@@ -28,6 +28,7 @@ import { handleUrl } from "../url.ts";
 import { handleViewport } from "../viewport.ts";
 import { handleWait } from "../wait.ts";
 import {
+	argvActions,
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
@@ -269,16 +270,14 @@ boathook --session NAME wait network-idle           Wait until no pending networ
 boathook --session NAME wait <ms>                   Wait for a fixed delay (last resort)
 
 Set --timeout before the command to change the deadline. Polls at 100ms intervals.`,
-		args: positionals("condition", "operands*"),
-
-		subcommands: [
-			"url",
-			"url-pattern",
-			"text",
-			"visible",
-			"hidden",
-			"network-idle",
-		],
+		...argvActions({
+			url: { args: positionals("substring") },
+			"url-pattern": { args: positionals("regex") },
+			text: { args: positionals("text") },
+			visible: { args: positionals("selector") },
+			hidden: { args: positionals("selector") },
+			"network-idle": {},
+		}),
 		run: ({ page, request, config, executionDeadline, signal }) =>
 			handleWait(
 				page,
@@ -400,10 +399,12 @@ Subcommands:
 
 Use with --device flag:
   boathook --session NAME goto https://example.com --device "iPhone 15 Pro"`,
-		args: positionals("action", "query?"),
-
-		subcommands: ["list", "search", "info"],
-		run: ({ page, request }) => handleDevices(page, request.args),
+		...argvActions({
+			list: {},
+			search: { args: positionals("query") },
+			info: { args: positionals("name") },
+		}),
+		run: ({ page, request }) => handleDevices(page, request.args, request.json),
 	}),
 	extract: argvPageCommand({
 		description: "Extract structured data from the page",
@@ -426,14 +427,18 @@ Examples:
   boathook --session NAME extract links --filter "example\\.com"
   boathook --json --session NAME extract meta
   boathook --session NAME extract select "h2" --attr id`,
-		args: positionals("action", "operands*"),
-		options: z.object({
-			"--filter": z.string().optional(),
-			"--attr": z.string().optional(),
-			"--csv": z.string().optional(),
+		...argvActions({
+			table: {
+				args: positionals("selector"),
+				options: z.object({ "--csv": z.boolean().optional() }),
+			},
+			links: { options: z.object({ "--filter": z.string().optional() }) },
+			meta: {},
+			select: {
+				args: positionals("selector"),
+				options: z.object({ "--attr": z.string().optional() }),
+			},
 		}),
-
-		subcommands: ["table", "links", "meta", "select"],
 		run: ({ page, request }) =>
 			handleExtract(page, request.args, {
 				json: request.json,

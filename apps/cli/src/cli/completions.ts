@@ -47,7 +47,10 @@ function completionTree(descriptions: CommandDescription[]) {
 		parent.flags = commandFlags(command);
 		for (const subcommand of command.subcommands ?? []) {
 			if (!parent.children.has(subcommand))
-				parent.children.set(subcommand, { ...node(), flags: parent.flags });
+				parent.children.set(subcommand, {
+					...node(),
+					flags: commandFlags(command.actions?.[subcommand] ?? command),
+				});
 		}
 	}
 	return root;
@@ -76,10 +79,8 @@ export async function completeFromShell(argv: string[]): Promise<boolean> {
 	const path = previous.slice(end);
 	let session: string | undefined;
 	if (path[0] === "plugin")
-		session = target.template
-			? await requireTemplateLoginSession(target.template).catch(
-					() => undefined,
-				)
+		session = target.draft
+			? await requireTemplateLoginSession(target.draft).catch(() => undefined)
 			: (target.session ?? process.env.BOATHOOK_SESSION);
 	const commands = await describeCommands({
 		session,

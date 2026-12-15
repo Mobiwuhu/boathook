@@ -8,6 +8,7 @@ import {
 import { join } from "node:path";
 import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
 type ReplayEntry = {
 	timestamp: number;
@@ -29,11 +30,13 @@ type ReplayEntry = {
  * - Filtering and navigation
  *
  * Usage:
- *   boathook --session NAME replay --out report.html    Generate replay HTML from recent session
+ *   boathook --session NAME replay create --out report.html    Generate replay HTML from recent session
  *   boathook --session NAME replay list                 List available session recordings
  */
-export async function handleReplay(args: string[]): Promise<Response> {
-	const subcommand = args[0];
+export async function handleReplay(
+	[subcommand, ...args]: string[],
+	json = false,
+): Promise<Response> {
 	let outPath: string | undefined;
 
 	for (let i = 0; i < args.length; i++) {
@@ -44,15 +47,14 @@ export async function handleReplay(args: string[]): Promise<Response> {
 	}
 
 	const replayDir = artifactDirectory("replays");
-	mkdirSync(replayDir, { recursive: true });
 
 	if (subcommand === "list") {
-		return listReplays(replayDir);
+		return listReplays(replayDir, json);
 	}
 
-	// Optional label for the replay (positional arg, e.g. "boathook --session NAME replay my-session")
-	const sessionLabel =
-		subcommand && subcommand !== "--out" ? subcommand : undefined;
+	mkdirSync(replayDir, { recursive: true });
+	// Optional label for the replay (positional arg, e.g. "boathook --session NAME replay create my-session")
+	const sessionLabel = args[0] !== "--out" ? args[0] : undefined;
 
 	const screenshotsDir = artifactDirectory("screenshots");
 	const screenshots = getScreenshots(screenshotsDir);
@@ -102,8 +104,9 @@ export async function handleReplay(args: string[]): Promise<Response> {
 	};
 }
 
-function listReplays(replayDir: string): Response {
+function listReplays(replayDir: string, json: boolean): Response {
 	if (!existsSync(replayDir)) {
+		if (json) return jsonResponse([]);
 		return { ok: true, data: "No replay recordings found." };
 	}
 
@@ -112,6 +115,10 @@ function listReplays(replayDir: string): Response {
 		.sort()
 		.reverse();
 
+	if (json)
+		return jsonResponse(
+			files.map((name) => ({ name, path: join(replayDir, name) })),
+		);
 	if (files.length === 0) {
 		return { ok: true, data: "No replay recordings found." };
 	}

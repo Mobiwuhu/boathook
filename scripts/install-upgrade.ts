@@ -56,7 +56,7 @@ async function previousCommand(...args: string[]): Promise<unknown> {
 }
 
 async function runningSessions(): Promise<RunningSession[]> {
-	const sessions = await previousCommand("ls");
+	const sessions = await previousCommand("session", "list");
 	if (!Array.isArray(sessions) || !sessions.every(isSession))
 		throw new Error("旧版 boathook 返回了无效的会话列表。");
 	const unknown = sessions.filter(({ state }) => state === "unknown");
@@ -85,6 +85,23 @@ async function confirm(names: string): Promise<boolean> {
 	}
 }
 
+// The installed executable owns its daemons. Resolve its management paths
+// from its own catalog before stopping the first approved process.
+async function shutdownCommands() {
+	const catalog = (await previousCommand("--llms-full")) as {
+		commands?: { name: string }[];
+	};
+	function resolve(action: string) {
+		const matches = catalog.commands?.filter(
+			({ name }) => name === action || name === `session ${action}`,
+		);
+		if (matches?.length !== 1 || !matches[0])
+			throw new Error(`Cannot determine installed command for ${action}`);
+		return matches[0].name.split(" ");
+	}
+	return { status: resolve("status"), stop: resolve("stop") };
+}
+
 async function stopForUpgrade() {
 	const running = await runningSessions();
 	if (!running.length) return;
@@ -106,10 +123,11 @@ async function stopForUpgrade() {
 	const current = await runningSessions();
 	if (current.some(({ name, pid }) => approved.get(name) !== pid))
 		throw new Error("运行中的会话已变化，请重新执行升级。");
+	const commands = await shutdownCommands();
 	const stopped: string[] = [];
 	for (const { name, pid } of current) {
 		try {
-			const session = await previousCommand("status", name);
+			const session = await previousCommand(...commands.status, name);
 			if (
 				!isSession(session) ||
 				session.name !== name ||
@@ -120,7 +138,7 @@ async function stopForUpgrade() {
 			if (session.state === "running") {
 				if (session.pid !== pid)
 					throw new Error(`会话 ${name} 已重开，请重新确认升级。`);
-				receipt = await previousCommand("stop", name);
+				receipt = await previousCommand(...commands.stop, name);
 			}
 			stopped.push(name);
 			if (

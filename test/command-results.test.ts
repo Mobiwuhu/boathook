@@ -60,7 +60,7 @@ test("a script with an invalid JSON result only fails its own flow step", async 
 		expect(
 			await sendSocketRequest(socketPath, {
 				cmd: "flow",
-				args: [flow, "--continue-on-error"],
+				args: ["run", flow, "--continue-on-error"],
 				json: true,
 			}),
 		).toMatchObject({

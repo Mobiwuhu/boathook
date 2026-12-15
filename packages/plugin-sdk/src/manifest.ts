@@ -9,7 +9,7 @@ export const pluginManifestFile = "boathook.plugin.json";
 export const pluginIdentifier = /^[\w][\w.-]*$/;
 const reservedIds = new Set([
 	"boathook",
-	"ls",
+	"list",
 	"install",
 	"enable",
 	"disable",

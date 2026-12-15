@@ -134,7 +134,7 @@ describe("handleDownload", () => {
 			}
 		});
 
-		test("includes file size when using --save-to", async () => {
+		test("includes file size when using --out", async () => {
 			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
 			const savePath = join(tmp, "saved.pdf");
 			const dl = mockDownload({
@@ -145,11 +145,7 @@ describe("handleDownload", () => {
 			const page = mockPage(dl);
 
 			try {
-				const result = await handleDownload(page, [
-					"wait",
-					"--save-to",
-					savePath,
-				]);
+				const result = await handleDownload(page, ["wait", "--out", savePath]);
 
 				expect(result.ok).toBe(true);
 				if (result.ok) {
@@ -348,7 +344,7 @@ describe("handleDownload", () => {
 		});
 	});
 
-	describe("--save-to flag", () => {
+	describe("--out flag", () => {
 		test("calls saveAs with provided path", async () => {
 			const tmp = mkdtempSync(join(tmpdir(), "boathook-dl-test-"));
 			const savePath = join(tmp, "output.pdf");
@@ -360,11 +356,7 @@ describe("handleDownload", () => {
 			const page = mockPage(dl);
 
 			try {
-				const result = await handleDownload(page, [
-					"wait",
-					"--save-to",
-					savePath,
-				]);
+				const result = await handleDownload(page, ["wait", "--out", savePath]);
 
 				expect(result.ok).toBe(true);
 				expect(dl.saveAs).toHaveBeenCalledWith(savePath);

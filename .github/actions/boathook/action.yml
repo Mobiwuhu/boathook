@@ -40,14 +40,14 @@ runs:
       run: |
         export BOATHOOK_STATE_DIR=$(mktemp -d)
         cleanup() {
-          if "$BOATHOOK_QA_BINARY" stop qa >/dev/null 2>&1; then
+          if "$BOATHOOK_QA_BINARY" session stop qa >/dev/null 2>&1; then
             rm -rf "$BOATHOOK_STATE_DIR"
           fi
         }
         trap cleanup EXIT
         config=()
         if [[ -n "$BOATHOOK_QA_CONFIG_JSON" ]]; then config=(--config-json "$BOATHOOK_QA_CONFIG_JSON"); fi
-        "$BOATHOOK_QA_BINARY" start qa "${config[@]}"
+        "$BOATHOOK_QA_BINARY" session start qa "${config[@]}"
         bun -e '
           const args = JSON.parse(process.env.BOATHOOK_QA_ARGS);
           if (!Array.isArray(args) || !args.length || args.some(arg => typeof arg !== "string")) {

@@ -38,6 +38,7 @@ type CheckResult = {
 export async function handleMonitor(
 	page: Page,
 	args: string[],
+	json = false,
 ): Promise<Response> {
 	if (args.length === 0) {
 		return {
@@ -53,7 +54,7 @@ Flags:
   --config <path>      Monitor configuration file (required for check)
   --last <duration>    Filter history (e.g., 24h, 7d)
   --site <name>        Filter by site name
-  --json               Output as JSON`,
+  --json (global)      Output as JSON`,
 		};
 	}
 
@@ -62,9 +63,9 @@ Flags:
 
 	switch (sub) {
 		case "check":
-			return runChecks(page, args, configPath);
+			return runChecks(page, json, configPath);
 		case "history":
-			return showHistory(args);
+			return showHistory(args, json);
 		case "status":
 			return showStatus(configPath);
 		default:
@@ -77,7 +78,7 @@ Flags:
 
 async function runChecks(
 	page: Page,
-	args: string[],
+	jsonOutput: boolean,
 	configPath: string,
 ): Promise<Response> {
 	if (!existsSync(configPath)) {
@@ -87,7 +88,6 @@ async function runChecks(
 		};
 	}
 
-	const jsonOutput = args.includes("--json");
 	const config: MonitorConfig = JSON.parse(readFileSync(configPath, "utf-8"));
 
 	const historyFile =
@@ -228,7 +228,7 @@ async function runChecks(
 	return { ok: true, data: lines.join("\n") };
 }
 
-function showHistory(args: string[]): Response {
+function showHistory(args: string[], jsonOutput: boolean): Response {
 	const historyFile = join(
 		artifactDirectory("monitor"),
 		"monitor-history.jsonl",
@@ -266,7 +266,6 @@ function showHistory(args: string[]): Response {
 		return { ok: true, data: "No matching history entries." };
 	}
 
-	const jsonOutput = args.includes("--json");
 	if (jsonOutput) {
 		return jsonResponse(recent);
 	}

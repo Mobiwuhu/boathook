@@ -15,7 +15,7 @@ boathook plugin install @boathook/headers
 启动会话时启用插件。下面的示例从首次导航开始，为发往 `example.com` 的请求设置 `x-qa-mode: preview`。
 
 ```bash
-boathook start headers-demo --url https://example.com \
+boathook session start headers-demo --url https://example.com \
   --config-json '{
     "plugins": [{
       "id": "headers",
@@ -47,7 +47,7 @@ boathook --json --session headers-demo \
   plugin headers verify --transport http --host example.com
 ```
 
-用 `boathook --session headers-demo plugin headers help` 查看可用命令。`replace` 可以替换整组请求头，`scope` 子命令可以调整主机过滤条件。
+用 `boathook --session headers-demo help plugin headers` 查看可用命令。`replace` 可以替换整组请求头，`scope` 子命令可以调整主机过滤条件。
 
 ## 许可证
 
