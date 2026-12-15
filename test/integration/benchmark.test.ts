@@ -147,6 +147,8 @@ describe("integration: benchmark", () => {
 		let currentIndex = -1;
 
 		const cdpSession = {
+			once() {},
+			on() {},
 			send: mock((method: string) => {
 				if (method === "Page.getNavigationHistory") {
 					return Promise.resolve({ currentIndex });

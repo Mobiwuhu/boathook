@@ -1,273 +1,167 @@
-import { describe, expect, test } from "bun:test";
-import { handleThrottle } from "../packages/core/src/commands/throttle.ts";
+import { expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import type { CDPSession, Page } from "playwright";
+import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
+import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
+import { sessionCommands } from "../packages/core/src/commands/definitions/session.ts";
 
-// We cannot call CDP in unit tests, so we test the pure-logic paths:
-// argument validation, preset resolution, status formatting, and flag parsing.
-
-describe("throttle", () => {
-	describe("argument validation", () => {
-		test("returns usage error when no args provided", async () => {
-			const page = {} as any;
-			const result = await handleThrottle(page, []);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("Usage:");
-			expect((result as any).error).toContain("slow-3g");
-		});
-
-		test("returns error for unknown preset", async () => {
-			const page = {} as any;
-			const result = await handleThrottle(page, ["lte"]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain('Unknown throttle preset: "lte"');
-			expect((result as any).error).toContain("slow-3g");
-			expect((result as any).error).toContain("cable");
-		});
+async function attach(
+	session = new BrowserEnvironment(),
+	send: () => Promise<void> = async () => {},
+) {
+	const writes: unknown[] = [];
+	const page = { isClosed: () => false } as Page;
+	const client = Object.assign(new EventEmitter(), {
+		async send(method: string, params: unknown) {
+			expect(method).toBe("Network.emulateNetworkConditions");
+			writes.push(params);
+			await send();
+		},
 	});
+	await session.attach(page, client as unknown as CDPSession);
+	const environment = session.forPage(page);
+	async function run(...args: string[]) {
+		const action = sessionCommands.throttle.prepare("throttle", args);
+		if (!action.ok) throw new Error(action.error);
+		const result = await action.run({
+			environment,
+			request: {},
+		} as PageInvocation);
+		if (!result.ok) throw new Error(result.error);
+		return result.data;
+	}
+	return { session, page, environment, client, writes, run };
+}
 
-	describe("status subcommand", () => {
-		test("returns 'off' when no throttle is active", async () => {
-			const page = {} as any;
-			const result = await handleThrottle(page, ["status"]);
-			expect(result.ok).toBe(true);
-			expect((result as any).data).toBe("Throttle: off");
-		});
+test.each([
+	["slow-3g", 50, 25, 2000],
+	["3g", 187, 75, 400],
+	["4g", 1500, 750, 60],
+	["wifi", 3750, 1500, 20],
+	["cable", 6250, 3125, 5],
+] as const)("applies and inspects %s on one connection", async (name, down, up, latency) => {
+	const { run, writes } = await attach();
+	expect(await run("status")).toBe("Throttle: off");
+	const applied = await run(name);
+	expect(applied).toContain(name);
+	expect(await run("status")).toBe(applied);
+	expect(writes).toEqual([
+		{
+			offline: false,
+			downloadThroughput: down * 1024,
+			uploadThroughput: up * 1024,
+			latency,
+		},
+	]);
+	expect(await run("off")).toBe("Throttle: disabled");
+	expect(writes[1]).toEqual({
+		offline: false,
+		downloadThroughput: -1,
+		uploadThroughput: -1,
+		latency: 0,
 	});
+});
 
-	describe("preset resolution", () => {
-		test("slow-3g preset has correct values", async () => {
-			// We can verify preset resolution by attempting to apply it;
-			// the CDP call will fail, but we can check the error path
-			const page = {
-				context: () => ({
-					newCDPSession: () => {
-						throw new Error("Target does not support CDP");
-					},
-				}),
-			} as any;
-			const result = await handleThrottle(page, ["slow-3g"]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("Chromium");
-		});
+test("invalid or conflicting settings cannot mutate Chrome", async () => {
+	const { run, writes } = await attach();
+	for (const args of [
+		[],
+		["lte"],
+		["constructor"],
+		["status", "extra"],
+		["4g", "--latency", "100"],
+		["--upload", "0"],
+		["--upload", "-2"],
+		["--download"],
+		["--latency", "12ms"],
+		["--latency", "1", "--latency", "2"],
+	])
+		await expect(run(...args)).rejects.toThrow();
+	expect(writes).toHaveLength(0);
+});
 
-		test("all presets are recognized", async () => {
-			const page = {} as any;
-			for (const preset of ["slow-3g", "3g", "4g", "wifi", "cable"]) {
-				// These will fail at CDP but should NOT return "Unknown preset"
-				const result = await handleThrottle(page, [preset]);
-				if (!result.ok) {
-					expect((result as any).error).not.toContain(
-						"Unknown throttle preset",
-					);
-				}
-			}
-		});
+test("custom rates support independent flags, no leakage between pages", async () => {
+	const first = await attach();
+	const other = await attach(first.session);
+	expect(await first.run("--latency", "800")).toContain("custom");
+	expect(first.writes[0]).toEqual({
+		offline: false,
+		latency: 800,
+		downloadThroughput: 500 * 1024,
+		uploadThroughput: 100 * 1024,
 	});
-
-	describe("custom flag parsing", () => {
-		test("recognizes --download flag as custom mode", async () => {
-			const page = {
-				context: () => ({
-					newCDPSession: () => {
-						throw new Error("Target does not support CDP");
-					},
-				}),
-			} as any;
-			const result = await handleThrottle(page, [
-				"--download",
-				"200",
-				"--upload",
-				"50",
-				"--latency",
-				"100",
-			]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("Chromium");
-		});
-
-		test("--download flag is recognized even when not first arg", async () => {
-			const page = {
-				context: () => ({
-					newCDPSession: () => {
-						throw new Error("Protocol error");
-					},
-				}),
-			} as any;
-			// When sub is not a preset but args include --download
-			const result = await handleThrottle(page, [
-				"custom",
-				"--download",
-				"300",
-			]);
-			// "custom" is not a preset and sub !== "--download", but args includes "--download"
-			// so it should enter the custom branch
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("Chromium");
-		});
+	expect(await other.run("status")).toBe("Throttle: off");
+	await first.session.setOffline(true);
+	await first.run("--download", "200", "--upload", "50", "--latency", "100");
+	expect(first.writes.at(-1)).toEqual({
+		offline: true,
+		downloadThroughput: 200 * 1024,
+		uploadThroughput: 50 * 1024,
+		latency: 100,
 	});
-
-	describe("CDP error handling", () => {
-		test("reports Chromium requirement for unsupported targets", async () => {
-			const page = {
-				context: () => ({
-					newCDPSession: () => {
-						throw new Error("Target does not support CDP sessions");
-					},
-				}),
-			} as any;
-
-			const result = await handleThrottle(page, ["3g"]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toBe(
-				"Network throttling requires Chromium.",
-			);
-		});
-
-		test("reports Chromium requirement on Protocol error", async () => {
-			const page = {
-				context: () => ({
-					newCDPSession: () => {
-						throw new Error("Protocol error (Runtime.evaluate)");
-					},
-				}),
-			} as any;
-
-			const result = await handleThrottle(page, ["off"]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toBe(
-				"Network throttling requires Chromium.",
-			);
-		});
-
-		test("passes through other errors", async () => {
-			const page = {
-				context: () => ({
-					newCDPSession: () => {
-						throw new Error("Connection refused");
-					},
-				}),
-			} as any;
-
-			const result = await handleThrottle(page, ["4g"]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("Connection refused");
-		});
+	expect(await first.run("status")).toContain("session offline");
+	await first.session.setOffline(false);
+	expect(first.writes.at(-1)).toEqual({
+		offline: false,
+		downloadThroughput: 200 * 1024,
+		uploadThroughput: 50 * 1024,
+		latency: 100,
 	});
+	expect(other.writes.at(-1)).toMatchObject({ offline: false, latency: 0 });
+});
 
-	describe("successful CDP calls", () => {
-		test("applies preset and returns formatted output", async () => {
-			let sentParams: any = null;
-			const page = {
-				context: () => ({
-					newCDPSession: () =>
-						Promise.resolve({
-							send: (_method: string, params: any) => {
-								sentParams = params;
-								return Promise.resolve();
-							},
-							detach: () => Promise.resolve(),
-						}),
-				}),
-			} as any;
-
-			const result = await handleThrottle(page, ["3g"]);
-			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("3g");
-			expect((result as any).data).toContain("187 KB/s");
-			expect((result as any).data).toContain("75 KB/s");
-			expect((result as any).data).toContain("400ms latency");
-
-			expect(sentParams).not.toBeNull();
-			expect(sentParams.offline).toBe(false);
-			expect(sentParams.downloadThroughput).toBe(187 * 1024);
-			expect(sentParams.uploadThroughput).toBe(75 * 1024);
-			expect(sentParams.latency).toBe(400);
-		});
-
-		test("disables throttle with off subcommand", async () => {
-			let sentParams: any = null;
-			const page = {
-				context: () => ({
-					newCDPSession: () =>
-						Promise.resolve({
-							send: (_method: string, params: any) => {
-								sentParams = params;
-								return Promise.resolve();
-							},
-							detach: () => Promise.resolve(),
-						}),
-				}),
-			} as any;
-
-			const result = await handleThrottle(page, ["off"]);
-			expect(result.ok).toBe(true);
-			expect((result as any).data).toBe("Throttle: disabled");
-			expect(sentParams.downloadThroughput).toBe(-1);
-			expect(sentParams.uploadThroughput).toBe(-1);
-		});
-
-		test("applies custom values from flags", async () => {
-			let sentParams: any = null;
-			const page = {
-				context: () => ({
-					newCDPSession: () =>
-						Promise.resolve({
-							send: (_method: string, params: any) => {
-								sentParams = params;
-								return Promise.resolve();
-							},
-							detach: () => Promise.resolve(),
-						}),
-				}),
-			} as any;
-
-			const result = await handleThrottle(page, [
-				"--download",
-				"200",
-				"--upload",
-				"50",
-				"--latency",
-				"100",
-			]);
-			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("custom");
-			expect((result as any).data).toContain("200 KB/s");
-			expect((result as any).data).toContain("50 KB/s");
-			expect((result as any).data).toContain("100ms latency");
-
-			expect(sentParams.downloadThroughput).toBe(200 * 1024);
-			expect(sentParams.uploadThroughput).toBe(50 * 1024);
-			expect(sentParams.latency).toBe(100);
-		});
-
-		test("status shows current throttle after applying preset", async () => {
-			// First apply a preset
-			const page = {
-				context: () => ({
-					newCDPSession: () =>
-						Promise.resolve({
-							send: () => Promise.resolve(),
-							detach: () => Promise.resolve(),
-						}),
-				}),
-			} as any;
-
-			await handleThrottle(page, ["wifi"]);
-			const otherPage = { ...page };
-			expect(await handleThrottle(otherPage, ["status"])).toEqual({
-				ok: true,
-				data: "Throttle: off",
-			});
-			await handleThrottle(otherPage, ["off"]);
-
-			const status = await handleThrottle(page, ["status"]);
-			expect(status.ok).toBe(true);
-			expect((status as any).data).toContain("wifi");
-			expect((status as any).data).toContain("3750 KB/s");
-			expect((status as any).data).toContain("1500 KB/s");
-			expect((status as any).data).toContain("20ms latency");
-
-			// Clean up
-			await handleThrottle(page, ["off"]);
-		});
+test("failed session change restores even the last attempted page and leaves new tabs online", async () => {
+	const first = await attach();
+	await first.run("wifi");
+	let attempts = 0;
+	const second = await attach(first.session, async () => {
+		if (++attempts === 1) throw new Error("connection refused");
 	});
+	await expect(first.session.setOffline(true)).rejects.toThrow(
+		"connection refused",
+	);
+	expect(first.writes.at(-1)).toMatchObject({ offline: false, latency: 20 });
+	expect(second.writes.at(-1)).toMatchObject({ offline: false, latency: 0 });
+	expect((await attach(first.session)).writes).toHaveLength(0);
+});
+
+test("a cancelled update rolls back and a popup waits for its final result", async () => {
+	const cancel = new AbortController();
+	const gate = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<void>();
+	const first = await attach(undefined, async () => {
+		started.resolve();
+		await gate.promise;
+	});
+	const writing = first.session.setOffline(true, cancel.signal);
+	await started.promise;
+	const popup = attach(first.session);
+	cancel.abort(new Error("cancelled"));
+	gate.resolve();
+	await expect(writing).rejects.toThrow("cancelled");
+	expect((await popup).writes).toHaveLength(0);
+	expect(first.writes.at(-1)).toMatchObject({ offline: false });
+});
+
+test("unknown and disconnected connections cannot report cached success", async () => {
+	let fail = true;
+	const { run, session, page, client, writes } = await attach(
+		undefined,
+		async () => {
+			if (fail) throw new Error("failed");
+		},
+	);
+	await expect(run("3g")).rejects.toThrow("Could not restore");
+	await expect(run("status")).rejects.toThrow("Reapply");
+	fail = false;
+	await run("wifi");
+	client.emit("close");
+	await expect(run("status")).rejects.toThrow("detached");
+	session.release(page);
+	await session.setOffline(true);
+	expect(writes).toHaveLength(3);
+	const next = await attach(session);
+	expect(next.writes).toEqual([
+		{ offline: true, downloadThroughput: -1, uploadThroughput: -1, latency: 0 },
+	]);
 });

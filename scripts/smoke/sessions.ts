@@ -34,6 +34,7 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkDialogs } from "./dialogs.ts";
+import { checkEnvironment } from "./environment.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPluginFrames, checkTargets } from "./targets.ts";
@@ -4409,6 +4410,7 @@ try {
 	await checkOpenings({ run, command, sessions, scratch });
 	await checkDialogs({ run, command, sessions, scratch });
 	await checkObservations({ run, command, sessions, scratch });
+	await checkEnvironment({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

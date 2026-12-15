@@ -69,15 +69,12 @@ export function formatResponsiveResults(
 export async function handleResponsive(
 	page: Page,
 	args: string[],
-	options?: { json?: boolean },
+	options: { url: string; json?: boolean },
 ): Promise<Response> {
-	const jsonOutput = options?.json ?? false;
+	const jsonOutput = options.json ?? false;
 	const breakpoints = parseBreakpoints(args) ?? DEFAULT_BREAKPOINTS;
 	const outDir = parseOutputDir(args) ?? artifactDirectory("responsive");
-	const targetUrl = parseUrl(args);
-
-	// Save original viewport to restore later
-	const originalViewport = page.viewportSize();
+	const targetUrl = parseUrl(args) ?? options.url;
 
 	mkdirSync(outDir, { recursive: true });
 	const timestamp = Date.now();
@@ -93,15 +90,10 @@ export async function handleResponsive(
 		for (const bp of breakpoints) {
 			await page.setViewportSize({ width: bp.width, height: bp.height });
 
-			if (targetUrl) {
-				await page.goto(targetUrl, {
-					waitUntil: "domcontentloaded",
-					timeout: 30_000,
-				});
-			} else {
-				// Reload to trigger responsive layout recalculation
-				await page.reload({ waitUntil: "domcontentloaded" });
-			}
+			await page.goto(targetUrl, {
+				waitUntil: "domcontentloaded",
+				timeout: 30_000,
+			});
 
 			const screenshotPath = join(
 				outDir,
@@ -117,21 +109,12 @@ export async function handleResponsive(
 			});
 		}
 
-		// Restore original viewport
-		if (originalViewport) {
-			await page.setViewportSize(originalViewport);
-		}
-
 		if (jsonOutput) {
 			return jsonResponse({ breakpoints: results });
 		}
 
 		return { ok: true, data: formatResponsiveResults(results) };
 	} catch (err) {
-		// Restore viewport on error
-		if (originalViewport) {
-			await page.setViewportSize(originalViewport).catch(() => {});
-		}
 		const message = err instanceof Error ? err.message : String(err);
 		return {
 			ok: false,

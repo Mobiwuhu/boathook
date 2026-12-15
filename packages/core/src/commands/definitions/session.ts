@@ -5,10 +5,9 @@ import { configureDialogs } from "../dialog.ts";
 import { handleFrame } from "../frame.ts";
 import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
-import { handleOffline } from "../offline.ts";
 import { handleStorage } from "../storage.ts";
 import { tabCommands } from "../tab.ts";
-import { handleThrottle } from "../throttle.ts";
+import { handleThrottle, throttleArgs, throttleOptions } from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
 import {
 	argvActions,
@@ -16,6 +15,7 @@ import {
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	parsedPageCommand,
 	parsedQueryCommand,
 	positionals,
 } from "./definition.ts";
@@ -159,9 +159,12 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	throttle: argvPageCommand({
-		description: "Simulate network throttling via CDP",
-		usage: `boathook --session NAME throttle <preset|off|status> [--download KB/s] [--upload KB/s] [--latency ms]
+	throttle: parsedPageCommand({
+		keepsSnapshot: true,
+		description:
+			"Throttle this tab until disabled or closed, including after offline mode",
+		usage: `boathook --session NAME throttle <preset|off|status>
+boathook --session NAME throttle [--download KB/s] [--upload KB/s] [--latency ms]
 
 Presets:
   slow-3g   50 KB/s ↓, 25 KB/s ↑, 2000ms latency
@@ -186,27 +189,32 @@ Examples:
   boathook --session NAME throttle slow-3g
   boathook --session NAME throttle --download 100 --upload 50 --latency 500
   boathook --session NAME throttle off`,
-		args: positionals("preset?"),
-		options: z.object({
-			"--download": z.string().optional(),
-			"--upload": z.string().optional(),
-			"--latency": z.string().optional(),
-		}),
-
-		run: ({ page, request }) => handleThrottle(page, request.args),
+		args: throttleArgs,
+		options: throttleOptions,
+		run: ({ environment, input, request }) =>
+			handleThrottle(
+				environment,
+				input.args.preset,
+				input.options,
+				request.json,
+			),
 	}),
-	offline: argvPageCommand({
-		description: "Simulate offline network conditions via CDP",
+	offline: argvContextCommand({
+		keepsSnapshot: true,
+		description: "Set offline mode for the session",
 		usage: `boathook --session NAME offline <on|off>
 
-Enables or disables offline mode using Chrome DevTools Protocol.
-When enabled, all network requests will fail as if the device has no connection.
+Applies to open pages and new tabs until disabled or the session stops.
+Restoring connectivity preserves each tab’s throttle. Cached content may still load.
 
 Examples:
   boathook --session NAME offline on     Enable offline mode
   boathook --session NAME offline off    Disable offline mode`,
 		...argvActions({ on: {}, off: {} }),
-		run: ({ page, request }) => handleOffline(page, request.args),
+		run: async ({ setOffline, request }) => {
+			await setOffline(request.args[0] === "on");
+			return { ok: true, data: `Offline mode: ${request.args[0]}` };
+		},
 	}),
 	status: parsedQueryCommand({
 		description: "Inspect a running session",

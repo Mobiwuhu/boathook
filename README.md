@@ -59,6 +59,20 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
 
+### Test the network and layout
+
+`offline on` blocks network access on managed pages, including new tabs. Cached responses can still load. `throttle` sets limits on one tab. Reconnecting keeps that tab's limits until you turn them off or close it. A session restart clears both settings.
+
+```bash
+boathook --session qa throttle --latency 800
+boathook --session qa offline on
+boathook --session qa offline off
+boathook --json --session qa throttle status
+boathook --session qa throttle off
+```
+
+`responsive` loads the current URL or `--url` in a temporary page. `vrt baseline` and `vrt check` also use temporary pages, leaving the selected document and viewport untouched. Repeat ad hoc `--url` values when checking baselines.
+
 ### Work inside a frame
 
 Each tab remembers its selected frame while it is open. Use `frame list` to see the selection. Pick a frame by index, name, unique URL substring or an iframe selector in the selected document.

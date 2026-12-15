@@ -1,7 +1,8 @@
 import { CommandError } from "@boathook/plugin-sdk";
-import type { Page } from "playwright";
+import type { CDPSession, Page } from "playwright";
 import { PageActivity, watchActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
+import { BrowserEnvironment } from "../browser/environment.ts";
 import { watchOpenings } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
@@ -60,10 +61,14 @@ type CommandPlan =
 	  })
 	| { response: Response | Promise<Response> };
 
-async function attachPageDiagnostics(tab: TabState, page: Page): Promise<void> {
+async function attachPageDiagnostics(
+	tab: TabState,
+	page: Page,
+	client: CDPSession,
+): Promise<void> {
 	const { consoleBuffer, networkBuffer } = tab;
 	// Patchright omits Runtime.enable on its own session.
-	const capture = attachCDPConsoleCapture(page, consoleBuffer).catch(() => {
+	const capture = attachCDPConsoleCapture(client, consoleBuffer).catch(() => {
 		page.on("console", (msg) => {
 			consoleBuffer.push({
 				level: msg.type(),
@@ -83,10 +88,10 @@ async function attachPageDiagnostics(tab: TabState, page: Page): Promise<void> {
 			timestamp: Date.now(),
 		});
 	});
-	const client = await capture;
-	watchActivity(tab, page, client || undefined);
+	await capture;
+	watchActivity(tab, page, client);
 	// Unsupported targets remain listed by opener, without changing selection.
-	if (client) await watchOpenings(client, tab).catch(() => {});
+	await watchOpenings(client, tab).catch(() => {});
 }
 
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {
@@ -157,14 +162,20 @@ export function createSessionCommands(
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
+	const environment = new BrowserEnvironment();
 	const tabs = new ManagedTabs(context, {
-		attach: attachPageDiagnostics,
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
-		prepare: plugins?.preparePage,
+		async prepare(page, tab) {
+			const client = await context.newCDPSession(page);
+			await environment.attach(page, client);
+			if (tab) await attachPageDiagnostics(tab, page, client);
+			await plugins?.preparePage?.(page, tab?.identity.id);
+		},
 		async beforeClose(page) {
 			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
 		},
 		afterClose(page) {
+			environment.release(page);
 			return browser.lifecycle(page, async () => {
 				try {
 					await videos.interrupt(browser.expose(page));
@@ -291,6 +302,7 @@ export function createSessionCommands(
 					run({
 						page: exposed,
 						activeTabState: tab,
+						environment: environment.forPage(page, execution.signal),
 						target: () => documentRoot(exposed, tab),
 						identity: tab.identity,
 						withPageLifetime: (run) => browser.withPageLifetime(page, run),
@@ -330,6 +342,7 @@ export function createSessionCommands(
 				return browser.run(context, execution.signal, (signal) =>
 					run({
 						sessionContext: browser.expose(context),
+						setOffline: (offline) => environment.setOffline(offline, signal),
 						signal,
 						tabs,
 						tabPage: (tab) => browser.expose(tabs.page(tab)),

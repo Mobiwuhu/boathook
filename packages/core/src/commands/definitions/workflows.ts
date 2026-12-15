@@ -392,8 +392,8 @@ Examples:
 
 		run: ({ page, request }) => handleDo(page, request.args),
 	}),
-	vrt: argvPageCommand({
-		exclusive: true,
+	vrt: argvSessionPageCommand({
+		keepsSnapshot: true,
 		description: "Visual regression testing workflow",
 		usage: `boathook --session NAME vrt <init|baseline|check|update|list>
 
@@ -411,7 +411,8 @@ Flags:
   --only <names>     Update specific baselines (for update)
   --json (global)  Output results as JSON (for check)
 
-Configuration is stored in .boathook/vrt/config.json.
+Configuration is stored in .boathook/vrt/config.json. Captures run on a temporary page.
+For ad hoc baselines, pass the same --url when checking.
 
 Examples:
   boathook --session NAME vrt init
@@ -438,10 +439,13 @@ Examples:
 			},
 			list: { inspect: ({ request }) => vrtList(request.json ?? false) },
 		}),
-		run: ({ page, request }) =>
-			handleVrt(page, request.args, {
-				json: request.json,
-			}),
+		run: ({ page, request, withScratchPage }) => {
+			const execute = (target: typeof page) =>
+				handleVrt(target, request.args, { json: request.json });
+			return request.args[0] === "baseline" || request.args[0] === "check"
+				? withScratchPage(execute)
+				: execute(page);
+		},
 	}),
 	watch: argvPageCommand({
 		description: "Watch a flow file and re-run on changes",

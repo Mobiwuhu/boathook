@@ -59,6 +59,20 @@ boathook --session qa title
 
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、Flow、标签页管理和共享配置变更会独占会话。
 
+### 验证网络与布局
+
+`offline on` 让受管页面及后续新标签页断网。浏览器仍可能命中缓存。`throttle` 只对指定标签页限速。恢复联网后，该页仍然限速，直到关闭限速或关页。重启会话会清除这两项设置。
+
+```bash
+boathook --session qa throttle --latency 800
+boathook --session qa offline on
+boathook --session qa offline off
+boathook --json --session qa throttle status
+boathook --session qa throttle off
+```
+
+`responsive` 在临时页加载当前网址或 `--url` 指定的网址。`vrt baseline` 和 `vrt check` 同样使用临时页，保留原页的文档和视口。用 `--url` 临时指定基线网址时，检查时也要传入相同的网址。
+
 ### 在子帧内操作
 
 每个标签页分别记住当前选中的帧。运行 `frame list` 查看当前选择。可以按序号、名称、唯一匹配的网址片段选帧，也可以在当前文档中用选择器指定 iframe。

@@ -78,7 +78,6 @@ async function createTabs(
 	}
 	for (const page of pages) withContext(page);
 	const tabs = new ManagedTabs(context, {
-		attach() {},
 		changed,
 		prepare,
 		error() {},
@@ -511,7 +510,6 @@ describe("named tab registration", () => {
 		});
 		const onPage = mock(() => {});
 		const tabs = new ManagedTabs(context, {
-			attach() {},
 			onPage,
 			prepare,
 			changed() {},
@@ -549,7 +547,6 @@ describe("named tab registration", () => {
 			await released.promise;
 		});
 		const tabs = new ManagedTabs(context, {
-			attach() {},
 			beforeClose,
 			afterClose,
 			changed() {},

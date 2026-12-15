@@ -56,9 +56,8 @@ export function documentRoot(page: Page, tab: TabState): DocumentRoot {
 }
 
 type TabEvents = {
-	attach: (tab: TabState, page: Page) => void | Promise<void>;
 	onPage?: (page: Page, dialogs: PageDialogs) => void;
-	prepare?: (page: Page, tabId?: string) => Promise<void>;
+	prepare?: (page: Page, tab?: TabState) => Promise<void>;
 	beforeClose?: (page: Page) => Promise<void>;
 	afterClose?: (page: Page) => void | Promise<void>;
 	changed: () => void;
@@ -295,10 +294,9 @@ export class ManagedTabs {
 			consoleBuffer: new ConsoleBuffer(),
 			networkBuffer: new RingBuffer(500),
 		};
-		const ready = Promise.resolve().then(async () => {
-			if (tab) await this.events.attach(tab, page);
-			await this.events.prepare?.(page, saved?.id);
-		});
+		const ready = Promise.resolve().then(() =>
+			this.events.prepare?.(page, tab),
+		);
 		const entry = { page, tab, ready };
 		this.pages.set(page, entry);
 		page.once("close", () => this.release(entry));

@@ -1351,6 +1351,8 @@ describe("daemon server", () => {
 	test("handles back command", async () => {
 		const config = testPaths();
 		const cdpClient = {
+			once() {},
+			on() {},
 			send: mock(() => Promise.resolve({ currentIndex: 1, entries: [{}, {}] })),
 			detach: mock(() => Promise.resolve()),
 		};
@@ -1378,6 +1380,8 @@ describe("daemon server", () => {
 	test("handles forward command", async () => {
 		const config = testPaths();
 		const cdpClient = {
+			once() {},
+			on() {},
 			send: mock(() => Promise.resolve({ currentIndex: 0, entries: [{}, {}] })),
 			detach: mock(() => Promise.resolve()),
 		};

@@ -235,37 +235,30 @@ async function vrtCheck(
 		diffImagePath?: string;
 	}[] = [];
 
+	const targets = new Map<
+		string,
+		{ url: string; viewport: VrtConfig["viewports"][number] }
+	>(
+		configPages.flatMap(({ name, url }) =>
+			config.viewports.map(
+				(viewport) => [`${name}-${viewport.name}`, { url, viewport }] as const,
+			),
+		),
+	);
 	for (const baselineFile of baselineFiles) {
 		const nameWithoutExt = baselineFile.replace(/\.png$/, "");
 
-		// Try to find matching page and viewport from config or ad-hoc URLs
-		let navigated = false;
-		for (const p of configPages) {
-			for (const vp of config.viewports) {
-				if (`${p.name}-${vp.name}` === nameWithoutExt) {
-					await page.setViewportSize({
-						width: vp.width,
-						height: vp.height,
-					});
-					await page.goto(p.url, { waitUntil: waitEvent });
-					navigated = true;
-					break;
-				}
-			}
-			if (navigated) break;
-		}
-
-		// If no matching config page found but we have ad-hoc URLs,
-		// try matching by page name prefix only (without viewport suffix)
-		if (!navigated && urlPages.length > 0) {
-			for (const p of urlPages) {
-				if (nameWithoutExt.startsWith(p.name)) {
-					await page.goto(p.url, { waitUntil: waitEvent });
-					navigated = true;
-					break;
-				}
-			}
-		}
+		const target = targets.get(nameWithoutExt);
+		if (!target)
+			return {
+				ok: false,
+				error: `No matching URL and viewport for ${baselineFile}. Configure its page or repeat --url from vrt baseline.`,
+			};
+		await page.setViewportSize({
+			width: target.viewport.width,
+			height: target.viewport.height,
+		});
+		await page.goto(target.url, { waitUntil: waitEvent });
 
 		// Capture current screenshot
 		const currentPath = join(currentDir, baselineFile);

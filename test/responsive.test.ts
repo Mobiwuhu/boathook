@@ -47,19 +47,19 @@ describe("handleResponsive", () => {
 	test("captures screenshots at default breakpoints", async () => {
 		const viewportChanges: { width: number; height: number }[] = [];
 		const page = {
-			viewportSize: mock(() => ({ width: 1440, height: 900 })),
+			goto: mock(() => Promise.resolve()),
 			setViewportSize: mock((size: { width: number; height: number }) => {
 				viewportChanges.push(size);
 				return Promise.resolve();
 			}),
-			reload: mock(() => Promise.resolve()),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(page, [
-			"--out",
-			"/tmp/test-responsive",
-		]);
+		const result = await handleResponsive(
+			page,
+			["--out", "/tmp/test-responsive"],
+			{ url: "https://example.org/" },
+		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("4 breakpoints captured");
@@ -68,24 +68,21 @@ describe("handleResponsive", () => {
 			expect(result.data).toContain("desktop");
 			expect(result.data).toContain("wide");
 		}
-		// 4 breakpoints + restore = 5 viewport changes
-		expect(viewportChanges).toHaveLength(5);
+		expect(viewportChanges).toHaveLength(4);
 	});
 
 	test("uses custom breakpoints", async () => {
 		const page = {
-			viewportSize: mock(() => ({ width: 1440, height: 900 })),
 			setViewportSize: mock(() => Promise.resolve()),
-			reload: mock(() => Promise.resolve()),
+			goto: mock(() => Promise.resolve()),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(page, [
-			"--breakpoints",
-			"320x568,1920x1080",
-			"--out",
-			"/tmp/test-responsive",
-		]);
+		const result = await handleResponsive(
+			page,
+			["--breakpoints", "320x568,1920x1080", "--out", "/tmp/test-responsive"],
+			{ url: "https://example.org/" },
+		);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -96,24 +93,26 @@ describe("handleResponsive", () => {
 	test("navigates to URL when --url provided", async () => {
 		const gotoUrls: string[] = [];
 		const page = {
-			viewportSize: mock(() => ({ width: 1440, height: 900 })),
 			setViewportSize: mock(() => Promise.resolve()),
 			goto: mock((url: string) => {
 				gotoUrls.push(url);
 				return Promise.resolve();
 			}),
-			reload: mock(() => Promise.resolve()),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		await handleResponsive(page, [
-			"--url",
-			"https://example.com",
-			"--breakpoints",
-			"375x667",
-			"--out",
-			"/tmp/test-responsive",
-		]);
+		await handleResponsive(
+			page,
+			[
+				"--url",
+				"https://example.com",
+				"--breakpoints",
+				"375x667",
+				"--out",
+				"/tmp/test-responsive",
+			],
+			{ url: "https://example.org/" },
+		);
 
 		expect(gotoUrls).toHaveLength(1);
 		expect(gotoUrls[0]).toBe("https://example.com");
@@ -121,16 +120,15 @@ describe("handleResponsive", () => {
 
 	test("returns JSON when requested", async () => {
 		const page = {
-			viewportSize: mock(() => ({ width: 1440, height: 900 })),
 			setViewportSize: mock(() => Promise.resolve()),
-			reload: mock(() => Promise.resolve()),
+			goto: mock(() => Promise.resolve()),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
 		const result = await handleResponsive(
 			page,
 			["--breakpoints", "375x667", "--out", "/tmp/test-responsive"],
-			{ json: true },
+			{ json: true, url: "https://example.org/" },
 		);
 
 		expect(result.ok).toBe(true);
@@ -141,31 +139,28 @@ describe("handleResponsive", () => {
 		}
 	});
 
-	test("handles errors and restores viewport", async () => {
+	test("propagates errors without issuing further viewport writes", async () => {
 		let viewportRestored = false;
 		const page = {
-			viewportSize: mock(() => ({ width: 1440, height: 900 })),
 			setViewportSize: mock((size: { width: number; height: number }) => {
 				if (size.width === 1440) viewportRestored = true;
 				if (size.width === 375)
 					return Promise.reject(new Error("Viewport error"));
 				return Promise.resolve();
 			}),
-			reload: mock(() => Promise.resolve()),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(page, [
-			"--breakpoints",
-			"375x667",
-			"--out",
-			"/tmp/test-responsive",
-		]);
+		const result = await handleResponsive(
+			page,
+			["--breakpoints", "375x667", "--out", "/tmp/test-responsive"],
+			{ url: "https://example.org/" },
+		);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Viewport error");
 		}
-		expect(viewportRestored).toBe(true);
+		expect(viewportRestored).toBe(false);
 	});
 });

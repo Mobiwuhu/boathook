@@ -11,7 +11,10 @@ import {
 } from "../packages/core/src/daemon/execute.ts";
 import type { SessionSocket } from "../packages/core/src/daemon/server.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
-import { startTestServer as startServer } from "./support/session-server.ts";
+import {
+	mockPageConnection,
+	startTestServer as startServer,
+} from "./support/session-server.ts";
 import {
 	sendSocketRequest,
 	socketCall,
@@ -50,6 +53,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 
 function mockContext(overrides: Record<string, unknown> = {}) {
 	return {
+		newCDPSession: mockPageConnection,
 		storageState: mock(() => Promise.resolve({ cookies: [], origins: [] })),
 		addCookies: mock(() => Promise.resolve()),
 		newPage: mock(() => Promise.resolve(mockPage())),

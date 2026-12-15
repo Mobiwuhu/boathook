@@ -209,8 +209,8 @@ Examples:
 				{ json: request.json },
 			),
 	}),
-	responsive: argvPageCommand({
-		exclusive: true,
+	responsive: argvSessionPageCommand({
+		keepsSnapshot: true,
 		description: "Capture screenshots across viewport breakpoints",
 		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
 
@@ -220,7 +220,7 @@ Default breakpoints: mobile (375x667), tablet (768x1024), desktop (1440x900), wi
 
 Flags:
   --breakpoints <spec>   Custom breakpoints as comma-separated WxH (e.g. 320x568,768x1024,1920x1080)
-  --url <url>            URL to test (defaults to current page, reloading at each breakpoint)
+  --url <url>            URL to test (defaults to current URL, loaded on a temporary page)
   --out <dir>            Output directory (default: the session artifacts/responsive directory)
   --json (global)  Output as JSON
 
@@ -234,10 +234,13 @@ Examples:
 			"--out": callerPath().optional(),
 		}),
 
-		run: ({ page, request }) =>
-			handleResponsive(page, request.args, {
-				json: request.json,
-			}),
+		run: ({ page, request, withScratchPage }) =>
+			withScratchPage((scratch) =>
+				handleResponsive(scratch, request.args, {
+					url: page.url(),
+					json: request.json,
+				}),
+			),
 	}),
 	seo: argvPageCommand({
 		description: "Run SEO audit on the current page",
