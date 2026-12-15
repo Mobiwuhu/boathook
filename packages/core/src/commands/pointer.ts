@@ -121,10 +121,30 @@ export function movePointer(
 export async function wheelPointer(
 	page: Page,
 	args: z.infer<typeof wheelArgs>,
+	deadline?: number,
 ): Promise<Response> {
 	const deltaY = Number(args.dy ?? 100),
 		deltaX = Number(args.dx ?? 0);
+	// Chrome acknowledges wheel input before the compositor delivers it. Let
+	// a background tab start rendering, then keep temporary focus through the
+	// next paint so an iframe can receive the event before throttling resumes.
+	const render = async (paint: boolean) => {
+		const ready = await page.waitForFunction(
+			(afterPaint) =>
+				new Promise<boolean>((done) => {
+					requestAnimationFrame(() => {
+						if (afterPaint) requestAnimationFrame(() => done(true));
+						else done(true);
+					});
+				}),
+			paint,
+			{ timeout: browserTimeout(deadline) },
+		);
+		await ready.dispose();
+	};
+	await render(false);
 	await page.mouse.wheel(deltaX, deltaY);
+	await render(true);
 	return jsonResponse({ scrolled: true, deltaX, deltaY });
 }
 

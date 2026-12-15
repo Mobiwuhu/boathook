@@ -580,30 +580,36 @@ export async function checkPointer({
 				(event: Event) => event.type === "dblclick" && event.trusted,
 			),
 		);
-		const childRect = JSON.parse(
+		// Unhandled wheel deltas can scroll the parent, shifting the iframe.
+		for (const dy of [10, -12, 8]) {
+			const childRect = JSON.parse(
+				await cli(
+					"--tab",
+					source,
+					"page-eval",
+					"await page.locator('#child').boundingBox()",
+				),
+			);
 			await cli(
 				"--tab",
 				source,
-				"page-eval",
-				"await page.locator('#child').boundingBox()",
-			),
-		);
-		await cli(
-			"--tab",
-			source,
-			"mouse",
-			"move",
-			String(childRect.x + 65),
-			String(childRect.y + 70),
-		);
-		await cli("--tab", source, "mouse", "wheel", "10", "3");
-		const childWheel = JSON.parse(
-			await cli("--tab", source, "eval", takeEvents),
-		).find((event: Event) => event.type === "wheel");
-		assert.deepEqual(
-			[childWheel.x, childWheel.y, childWheel.dy, childWheel.dx],
-			[65, 70, 10, 3],
-		);
+				"mouse",
+				"move",
+				String(childRect.x + 65),
+				String(childRect.y + 70),
+			);
+			await cli("--tab", source, "mouse", "wheel", String(dy), "3");
+			const childEvents: Event[] = JSON.parse(
+				await cli("--tab", source, "eval", takeEvents),
+			);
+			assert.deepEqual(
+				childEvents
+					.filter((event) => event.type === "wheel")
+					.map(({ x, y, dy, dx, trusted }) => [x, y, dy, dx, trusted]),
+				[[65, 70, dy, 3, true]],
+			);
+		}
+		assert.equal(await cli("title"), "Pointer destination");
 		const frameLink = await data(
 			"--tab",
 			source,

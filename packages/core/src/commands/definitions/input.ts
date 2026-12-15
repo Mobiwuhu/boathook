@@ -450,7 +450,8 @@ export const inputCommands = {
 				effect: "change",
 				description: "Send vertical and horizontal wheel deltas at the pointer",
 				args: wheelArgs,
-				run: ({ page, input }) => wheelPointer(page, input.args),
+				run: ({ page, input, executionDeadline }) =>
+					wheelPointer(page, input.args, executionDeadline),
 			}),
 		},
 	),

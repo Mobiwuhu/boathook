@@ -26,22 +26,22 @@ export class LocationPermissions {
 		{ prior: Permission; owners: Set<Page> }
 	>();
 	private session?: CDPSession;
-	private contextId?: string;
 
 	constructor(private readonly context?: BrowserContext) {}
 
 	private async set(origin: string, setting: Permission) {
 		if (!this.session)
 			throw new Error("Geo permission connection is unavailable.");
+		// Managed tabs belong to the persistent default context. Chrome can
+		// report a target context ID that Browser.setPermission cannot address.
 		await this.session.send("Browser.setPermission", {
 			permission: { name: "geolocation" },
 			origin,
 			setting,
-			browserContextId: this.contextId,
 		});
 	}
 
-	async acquire(page: Page, client: CDPSession, origin: string) {
+	async acquire(page: Page, origin: string) {
 		const grant = this.granted.get(origin);
 		if (grant) {
 			grant.owners.add(page);
@@ -51,8 +51,6 @@ export class LocationPermissions {
 			const browser = this.context?.browser();
 			if (!browser)
 				throw new Error("Geo permission connection is unavailable.");
-			const { targetInfo } = await client.send("Target.getTargetInfo");
-			this.contextId = targetInfo.browserContextId;
 			this.session = await browser.newBrowserCDPSession();
 		}
 		const prior = await page.evaluate(async () => {

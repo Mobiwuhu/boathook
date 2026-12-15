@@ -169,7 +169,7 @@ export class BrowserEnvironment {
 		const client = connected(target);
 		const acquired = next && next.origin !== previous?.origin;
 		if (next && acquired)
-			await this.locationPermissions.acquire(raw, client, next.origin);
+			await this.locationPermissions.acquire(raw, next.origin);
 		try {
 			signal?.throwIfAborted();
 			await applyGeolocation(client, next?.location);
