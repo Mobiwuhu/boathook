@@ -205,6 +205,9 @@ export async function checkImages({
 			"PASS 129: real marker color and current refs for a scrolled cross-origin iframe and a selected-frame crop, with write-failure cleanup",
 		);
 
+		// The preceding scroll can leave a fading macOS overlay scrollbar at
+		// the right edge. Only the 10 x 10 swatch should change in this case.
+		await cli("eval", 'document.documentElement.style.overflow = "hidden"');
 		const first = await capture("first.png", "--if-changed");
 		assert.equal(first.changed, true);
 		const same = await capture("same.png", "--if-changed");
