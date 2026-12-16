@@ -118,6 +118,7 @@ check_action() {
     lost) fault=lost; violation=PreservePriorHold ;;
     mask) fault=mask; violation=OutcomePreserved ;;
     overlap) fault=overlap; violation=Settled ;;
+    returned) fault=returned; violation=Settled ;;
     unsafe-resume) fault=unsafeResume; violation=SafeToReuse ;;
   esac
   config="$work_dir/$name.cfg"
@@ -146,12 +147,12 @@ if [ "$requested" = all ]; then
   for scenario_name in queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
-  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap unsafe-resume; do
+  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap returned unsafe-resume; do
     check_action "$scenario_name"
   done
 else
   case "$requested" in
-    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap|unsafe-resume) check_action "$requested" ;;
+    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
     *) check "$requested" ;;
   esac
 fi

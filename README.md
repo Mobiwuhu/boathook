@@ -123,7 +123,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 Replace `ID` with `data.inputHold` from the preceding press receipt. Use the same tab by name or by the receipt’s `tabId`. A hold can contain one key and one mouse button. The second press uses the original ID and deadline. A mismatched or repeated release returns an error without dispatching input. Other callers can work on different tabs. Actions that could release held input as a side effect require releasing it first.
 
-A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop and command timeout also clean up holds. If Chrome cannot clear a stuck input, boathook attempts to close the tab. A Flow shares held input across steps and releases it when the run ends, including after a failure.
+A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop, timeouts and failed input actions also clean up holds. A mismatched release leaves the original hold intact. On expiry or timeout, boathook blocks new input and waits for the current driver call to settle before releasing the held input. Chrome can throttle each step on a background tab. Use fewer `--steps` for a held move when the path is unimportant. If Chrome cannot clear a stuck input, boathook attempts to close the tab. A Flow shares held input across steps and releases it when the run ends, including after a failure.
 
 ### Navigate, read and evaluate a page
 
@@ -619,7 +619,7 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
-The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup.
+The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 
 </details>
 

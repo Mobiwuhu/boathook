@@ -222,7 +222,8 @@ export function createSessionCommands(
 		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
-		holds.assertCompatible(tabs.page(tab), definition.inputUse);
+		const page = tabs.page(tab);
+		holds.assertCompatible(page, definition.inputUse);
 		const activity =
 			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
@@ -231,7 +232,7 @@ export function createSessionCommands(
 			let recovery: CommandError | undefined;
 			const invoke = () =>
 				browser.run(
-					tabs.page(tab),
+					page,
 					execution.signal,
 					(signal) =>
 						usePage(
@@ -264,10 +265,11 @@ export function createSessionCommands(
 							invoke,
 						)
 					: { value: await invoke() };
+			// Input handlers can return a failure after dispatch instead of throwing.
+			// Retire the hold in either case. The owner drains it after settlement.
+			if (recovery || (definition.inputUse && !value.ok))
+				void holds.close(page);
 			if (recovery) {
-				// Preserve the outcome even when restoring the page failed. The outer
-				// hold scope drains the lease after this operation has settled.
-				void holds.close(tabs.page(tab));
 				if (!value.ok)
 					return { ...value, error: `${value.error}\n${recovery.message}` };
 				return {

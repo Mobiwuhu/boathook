@@ -123,7 +123,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 把 `ID` 换成按下回执中的 `data.inputHold`，用同一标签页的名称或回执中的 `tabId` 选页。一次持有可包含一个键盘键和一个鼠标键，补按另一类时复用原 ID 与截止时间。错误或重复释放会返回错误，且不会发送输入。其他调用者仍可操作其他标签页。可能间接松开按键的操作要求先显式释放。
 
-按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。Chrome 无法清理按压时，boathook 会尝试关掉该页。Flow 的步骤共用本次运行的按压，成功和失败都会释放剩余按键。
+按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，等已派发的驱动调用结束再松开。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。Chrome 无法清理按压时，boathook 会尝试关掉该页。Flow 的步骤共用本次运行的按压，成功和失败都会释放剩余按键。
 
 ### 导航、读正文和执行表达式
 
@@ -619,7 +619,7 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
-用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。
+用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
 
 </details>
 

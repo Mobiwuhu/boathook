@@ -16,11 +16,21 @@ type InputEvent = {
 };
 
 export async function checkHolds({ run, command, sessions, scratch }: Harness) {
+	const resumeMove = Promise.withResolvers<void>();
+	let moving = false;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: () =>
-			new Response(fixture, { headers: { "content-type": "text/html" } }),
+		async fetch(request) {
+			if (new URL(request.url).pathname === "/pending-move") {
+				moving = true;
+				await resumeMove.promise;
+				return new Response(null, { status: 204 });
+			}
+			return new Response(fixture, {
+				headers: { "content-type": "text/html" },
+			});
+		},
 	});
 	const name = "input-holds";
 	const cli = (...args: string[]) => run("--session", name, ...args);
@@ -171,6 +181,27 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			"PASS 082/083: cross-command Shift, real modifier events, distinct tab focus, wrong caller/tab/key rejection and deterministic repeated release",
 		);
 
+		const failed = await begin(first, "keydown", "Shift");
+		assert.equal(
+			await fail(
+				"--tab",
+				first,
+				"--input-hold",
+				failed,
+				"click",
+				"#field, #ask",
+			),
+			"COMMAND_FAILED",
+		);
+		assert.equal(last(await events(first), "keyup", "Shift")?.shift, false);
+		assert.equal(
+			await fail("--tab", first, "--input-hold", failed, "keyup", "Shift"),
+			"INPUT_HOLD_NOT_FOUND",
+		);
+		console.log(
+			"PASS: a failed strict click releases Shift before the next caller",
+		);
+
 		await page(first, "mouse", "move", "60", "80");
 		const mouse = await begin(
 			first,
@@ -205,8 +236,12 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			),
 			"INPUT_HOLD_CONFLICT",
 		);
-		await page("other", "mouse", "move", "80", "200");
-		assert.equal(last(await events("other"), "mousemove")?.buttons, 0);
+		// Check the public step limit independently of browser drag scheduling.
+		await page("other", "mouse", "move", "80", "200", "--steps", "240");
+		const independent = last(await events("other"), "mousemove");
+		assert.equal(independent?.buttons, 0);
+		assert.equal(independent?.x, 80);
+		assert.equal(independent?.y, 200);
 		await carried(first, mouse, "mouse", "move", "140", "160", "--steps", "5");
 		assert.deepEqual(last(await events(first, mouse), "mousemove"), {
 			type: "mousemove",
@@ -266,30 +301,44 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 		const beforeTimeout = await events(first);
 		assert.equal(last(beforeTimeout, "mouseup")?.buttons, 0);
 		const timeout = await begin(first, "mouse", "down", "left");
-		assert.ok(
-			["COMMAND_OUTCOME_UNKNOWN", "COMMAND_FAILED"].includes(
+		// Block one real move inside its event handler until the CLI deadline.
+		// A long string of native drag steps is not a reliable clock on hidden tabs.
+		await carried(
+			first,
+			timeout,
+			"eval",
+			`addEventListener("mousemove", () => {
+          const request = new XMLHttpRequest();
+          request.open("GET", "/pending-move", false);
+          request.send();
+        }, { once: true })`,
+		);
+		try {
+			assert.equal(
 				await fail(
 					"--tab",
 					first,
 					"--input-hold",
 					timeout,
 					"--timeout",
-					"200",
+					"1500",
 					"mouse",
 					"move",
 					"180",
 					"200",
 					"--steps",
-					"240",
+					"3",
 				),
-			),
-		);
-		// The 200 ms deadline applies to the caller. The native 240-step move
-		// can outlive the default queue budget on a background CI tab. The
-		// read must wait behind it and see exactly this press and release.
-		const drained: InputEvent[] = JSON.parse(
-			await page(first, "--timeout", "120000", "eval", eventLog),
-		);
+				"COMMAND_OUTCOME_UNKNOWN",
+			);
+			assert.ok(
+				moving,
+				"the mouse move must be in flight when the caller times out",
+			);
+		} finally {
+			resumeMove.resolve();
+		}
+		const drained = await events(first);
 		const motion = drained
 			.slice(beforeTimeout.length)
 			.filter((e) => e.type.startsWith("mouse"));
@@ -302,6 +351,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 				["mouseup", 0, 0],
 			],
 		);
+		assert.ok(motion.some((e) => e.type === "mousemove" && e.buttons === 1));
 		assert.equal(motion.at(-1)?.type, "mouseup");
 		console.log(
 			"PASS: explicit cancel, abandoned receipt expiry and command-timeout cleanup",

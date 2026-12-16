@@ -39,6 +39,10 @@ async function fixture() {
 			},
 		},
 		locator: () => ({
+			click: async () => {
+				events.push("click");
+				throw Error("click failed");
+			},
 			evaluateAll: async () => -1,
 			ariaSnapshot: async () => {
 				events.push("read");
@@ -185,6 +189,27 @@ test("a returned failure and failed focus restoration both reach the caller", as
 			error: expect.stringMatching(/Unknown ref[\s\S]*restore failed/),
 		});
 		expect(events).toEqual(["focus", "restore"]);
+	} finally {
+		await commands.close();
+	}
+});
+
+test("a returned input failure retires an existing hold before the next command", async () => {
+	const { run, commands, events } = await fixture();
+	try {
+		const press = await run({ command: "keydown", input: { key: "Shift" } });
+		if (!press.ok) throw Error(press.error);
+		const { inputHold } = press.data as { inputHold: string };
+		expect(inputHold).toBeString();
+		events.length = 0;
+		expect(
+			await run({ command: "click", input: { selector: "button" }, inputHold }),
+		).toMatchObject({ ok: false, error: "click failed" });
+		expect(events).toEqual(["focus", "click", "restore", "up"]);
+		expect(await run({ command: "title" })).toMatchObject({ ok: true });
+		await expect(run({ command: "title", inputHold })).rejects.toMatchObject({
+			code: "INPUT_HOLD_NOT_FOUND",
+		});
 	} finally {
 		await commands.close();
 	}

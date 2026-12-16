@@ -3,7 +3,7 @@ EXTENDS TLC
 CONSTANT Fault
 \* One step inside an admitted tab. SessionControl covers other tabs/queues,
 \* InputHolds covers holder identity, navigation, shutdown and expiry across steps.
-\* A known rejection can preserve an earlier hold. A driver failure cannot.
+\* A known rejection can preserve an earlier hold. A dispatched input failure, thrown or returned, cannot.
 \* Commit means up was sent deliberately. Delivery can precede the caller's timeout.
 VARIABLE s
 Init == s = [phase |-> "prepare", valid |-> FALSE, touched |-> FALSE,
@@ -56,7 +56,8 @@ Recover == /\ s.phase = "restore"
                      !.gate = CASE result = "input" -> "reopen" [] result = "focus" -> "resume" [] OTHER -> "open",
                      !.warning = fail /\ (s.outcome = "completed" \/ Fault # "mask"),
                      !.receipt = IF fail /\ Fault = "mask" THEN "failed" ELSE s.outcome,
-                     !.lease = IF s.lease = "held" /\ (fail \/ s.outcome = "failed"
+                     !.lease = IF s.lease = "held" /\ (fail
+                                \/ (s.outcome = "failed" /\ Fault # "returned")
                                 \/ (s.outcome = "rejected" /\ Fault = "lost"))
                                THEN "retiring" ELSE @,
                      !.phase = "release"]
