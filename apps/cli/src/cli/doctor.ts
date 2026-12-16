@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	chromeExecutable,
-	readLocalBrowserDefaults,
+	readLocalConfig,
 	sessionRequest,
 	startSession,
 	stopSession,
@@ -11,7 +11,7 @@ import {
 import { CommandError } from "@boathook/plugin-sdk";
 
 export async function doctor() {
-	const browser = await readLocalBrowserDefaults();
+	const { browser } = await readLocalConfig();
 	const state = await mkdtemp(join(tmpdir(), "bc-doctor-"));
 	const previous = process.env.BOATHOOK_STATE_DIR;
 	const name = "doctor";

@@ -804,6 +804,70 @@ async function checkIdleShutdown(url: string) {
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 }
 
+async function checkRetention() {
+	const root = await mkdtemp(join(scratch, "retention-"));
+	const policy = join(root, "config.json");
+	const owner = join(root, "run", "retention.json");
+	const expired = join(root, "sessions", storageId("expired"));
+	const runSession = async (...args: string[]) => {
+		const result = await command(
+			["--json", "session", ...args],
+			undefined,
+			scratch,
+			{ BOATHOOK_STATE_DIR: root },
+		);
+		assert.equal(result.code, 0, JSON.stringify(result));
+		return JSON.parse(result.out).data;
+	};
+	try {
+		await writeFile(policy, JSON.stringify({ session: { stopAfter: "10m" } }));
+		assert.equal((await runSession("start", "expired")).idleTimeout, 600);
+		await runSession("stop", "expired");
+		assert.equal(existsSync(owner), false);
+		await writeFile(
+			join(expired, "usage.json"),
+			JSON.stringify({
+				lastUsedAt: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+			}),
+		);
+		await writeFile(
+			policy,
+			JSON.stringify({ session: { stopAfter: "10m", removeAfter: "7d" } }),
+		);
+		assert.equal(
+			(await runSession("start", "active", "--idle-timeout", "120"))
+				.idleTimeout,
+			120,
+		);
+		const first = await Bun.file(owner).json();
+		assert.equal((await runSession("start", "active")).idleTimeout, 120);
+		assert.equal((await Bun.file(owner).json()).id, first.id);
+		const until = performance.now() + 10_000;
+		while (existsSync(expired)) {
+			assert(
+				performance.now() < until,
+				"retention worker did not remove the expired profile",
+			);
+			await Bun.sleep(100);
+		}
+		assert.equal((await runSession("status", "active")).state, "running");
+		console.log(
+			"PASS: local idle policy, explicit override, single cleanup worker and stopped profile removal",
+		);
+	} finally {
+		await rm(policy, { force: true });
+		for (const name of ["active", "expired"])
+			await command(["session", "stop", name], undefined, scratch, {
+				BOATHOOK_STATE_DIR: root,
+			});
+		const worker = await Bun.file(owner)
+			.json()
+			.catch(() => undefined);
+		if (worker && inspectProcess(worker.pid)?.hasArgument(worker.id))
+			process.kill(worker.pid, "SIGTERM");
+	}
+}
+
 async function checkColdStart(url: string) {
 	const name = "cold-start";
 	sessions.add(name);
@@ -4504,6 +4568,7 @@ try {
 	);
 	await checkSessions(fixture.url.href);
 	await checkIdleShutdown(fixture.url.href);
+	await checkRetention();
 	await checkColdStart(fixture.url.href);
 	await checkDispatch();
 	await checkPaths();

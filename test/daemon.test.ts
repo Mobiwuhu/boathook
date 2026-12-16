@@ -285,6 +285,33 @@ function sendOversizedRequest(socketPath: string): Promise<void> {
 }
 
 describe("daemon server", () => {
+	test("inspection traffic cannot keep an otherwise idle session alive", async () => {
+		const config = { ...testPaths(), idleTimeoutMs: 300 };
+		const stopped = mock(async () => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			stopped,
+		);
+		try {
+			const deadline = performance.now() + 1600;
+			let inspections = 0;
+			while (!stopped.mock.calls.length && performance.now() < deadline) {
+				const result = await sendCommand(config.socketPath, "tab", [
+					"list",
+				]).catch((error) => {
+					if (!stopped.mock.calls.length) throw error;
+				});
+				if (result?.ok) inspections++;
+				await Bun.sleep(40);
+			}
+			expect(inspections).toBeGreaterThan(0);
+			expect(stopped).toHaveBeenCalledTimes(1);
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("responds to unknown commands with an error", async () => {
 		const config = testPaths();
 		const page = mockPage();

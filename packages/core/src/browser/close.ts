@@ -3,14 +3,18 @@ import { join } from "node:path";
 import type { BrowserContext } from "playwright";
 import { inspectProcess } from "../runtime/process-identity.ts";
 
-async function profileLockPid(profile: string): Promise<number | undefined> {
-	const owner = await readlink(join(profile, "SingletonLock")).catch(
+export function readProfileLock(profile: string) {
+	return readlink(join(profile, "SingletonLock")).catch(
 		(error: NodeJS.ErrnoException) => {
 			if (error.code !== "ENOENT") throw error;
-			return "";
+			return undefined;
 		},
 	);
-	const pid = Number(owner.match(/-(\d+)$/)?.[1]);
+}
+
+async function profileLockPid(profile: string): Promise<number | undefined> {
+	const owner = await readProfileLock(profile);
+	const pid = Number(owner?.match(/-(\d+)$/)?.[1]);
 	if (Number.isSafeInteger(pid) && pid > 0) return pid;
 }
 

@@ -7,7 +7,9 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
+import { positiveDurationMs } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { DEFAULT_SESSION_IDLE_SECONDS } from "../session/process.ts";
 import { readJson } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { commandSettingsSchema } from "./schema.ts";
@@ -47,14 +49,31 @@ const chromeArg = z
 	);
 const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
 const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
+const localSessionPolicy = z
+	.strictObject({
+		stopAfter: positiveDurationMs.optional(),
+		removeAfter: positiveDurationMs.optional(),
+	})
+	.refine(
+		({ stopAfter, removeAfter }) =>
+			removeAfter === undefined ||
+			removeAfter > (stopAfter ?? DEFAULT_SESSION_IDLE_SECONDS * 1000),
+		{
+			path: ["removeAfter"],
+			message: "删除期限须长于停机期限，未设置 stopAfter 时默认 24h。",
+		},
+	);
 const localConfigSchema = z.strictObject({
 	browser: browserDefaults.optional(),
+	session: localSessionPolicy.optional(),
 });
 
-export async function readLocalBrowserDefaults() {
+export async function readLocalConfig(): Promise<
+	z.infer<typeof localConfigSchema>
+> {
 	const path = join(stateRoot(), "config.json");
 	try {
-		return (await readJson(path, localConfigSchema))?.browser;
+		return (await readJson(path, localConfigSchema)) ?? {};
 	} catch (error) {
 		const detail =
 			error instanceof z.ZodError
@@ -152,9 +171,11 @@ export function parseConfigJson(text: string): ConfigInput {
 export async function resolveConfig(
 	input: ConfigInput,
 	projectDir = process.cwd(),
+	local?: z.infer<typeof localConfigSchema>,
 ): Promise<SessionConfig> {
 	const { plugins: declared, url, browser, login, ...commands } = input;
-	const chrome = browser?.chrome ?? (await readLocalBrowserDefaults())?.chrome;
+	const chrome =
+		browser?.chrome ?? (local ?? (await readLocalConfig())).browser?.chrome;
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
 	const installed = declared.some(({ enabled, entry }) => enabled && !entry)

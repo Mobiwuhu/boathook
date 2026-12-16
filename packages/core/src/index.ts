@@ -8,7 +8,7 @@ export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
 	type ConfigInput,
 	parseConfigJson,
-	readLocalBrowserDefaults,
+	readLocalConfig,
 } from "./config/session.ts";
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
 export { inputHoldId } from "./ipc/protocol.ts";

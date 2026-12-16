@@ -76,7 +76,9 @@ export function createProgram(json: boolean) {
 			.min(1)
 			.max(2_147_483)
 			.optional()
-			.describe(`空闲关闭秒数，新会话默认 ${DEFAULT_SESSION_IDLE_SECONDS}`),
+			.describe(
+				`覆盖本机 session.stopAfter 的空闲停机秒数，未配置时默认 ${DEFAULT_SESSION_IDLE_SECONDS}`,
+			),
 	});
 	const listOptions = z.object({
 		running: z.boolean().optional().describe("仅显示运行中的会话"),

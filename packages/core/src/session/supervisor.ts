@@ -3,11 +3,13 @@ import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
+import { readProfileLock } from "../browser/close.ts";
 import { copyProfile } from "../browser/profile.ts";
 import {
 	type ConfigInput,
 	changePluginState,
 	configSummary,
+	readLocalConfig,
 	resolveConfig,
 	type SessionConfig,
 	validateConfigPlugins,
@@ -18,6 +20,7 @@ import {
 	compiledExecutable,
 	releaseDirectory,
 } from "../runtime/executables.ts";
+import { createLogger } from "../runtime/logger.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
@@ -41,6 +44,7 @@ import {
 	waitForBrowserShutdown,
 } from "./recovery.ts";
 import { profileInUse, requireSession, running } from "./request.ts";
+import { ensureRetentionWorker, runRetentionWorker } from "./retention.ts";
 import type { StartupResult } from "./startup.ts";
 import {
 	listSessionRecords,
@@ -60,7 +64,10 @@ export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
 
 export type StartOptions = Partial<
-	Omit<SessionRecord, "name" | "templateVersion" | "config">
+	Omit<
+		SessionRecord,
+		"name" | "templateVersion" | "config" | "idleTimeoutExplicit"
+	>
 > & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
 
 async function withSessionLock<T>(
@@ -301,12 +308,21 @@ export async function startSession(
 	restart = false,
 ) {
 	const paths = sessionPaths(name);
+	const local = await readLocalConfig();
 	try {
-		return await withSessionPluginReferences(
+		const started = await withSessionPluginReferences(
 			paths,
 			startLocked,
 			startLockWaitMs,
 		);
+		if (!options.editingTemplate && local.session?.removeAfter) {
+			await ensureRetentionWorker().catch((error: unknown) => {
+				createLogger().warn("会话已启动，无法启动闲置会话清理。", {
+					error: String(error),
+				});
+			});
+		}
+		return started;
 	} finally {
 		if (options.config || options.pluginIds?.length)
 			await collectUnusedPluginPackages();
@@ -339,9 +355,17 @@ export async function startSession(
 		const input = options.config;
 		const config = await selectPlugins(
 			input
-				? await references.resolve(() => resolveConfig(input), previous?.config)
-				: (previous?.config ?? (await resolveConfig({ plugins: [] }))),
+				? await references.resolve(
+						() => resolveConfig(input, process.cwd(), local),
+						previous?.config,
+					)
+				: (previous?.config ??
+						(await resolveConfig({ plugins: [] }, process.cwd(), local))),
 		);
+		const explicit =
+			options.idleTimeout ??
+			(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
+		const stopAfter = !options.editingTemplate && local.session?.stopAfter;
 		const record: SessionRecord = {
 			name,
 			url:
@@ -351,9 +375,9 @@ export async function startSession(
 					: (config.url ?? previous?.url)),
 			headed: options.headed ?? previous?.headed ?? false,
 			idleTimeout:
-				options.idleTimeout ??
-				previous?.idleTimeout ??
-				DEFAULT_SESSION_IDLE_SECONDS,
+				explicit ??
+				(stopAfter ? stopAfter / 1000 : DEFAULT_SESSION_IDLE_SECONDS),
+			idleTimeoutExplicit: explicit === undefined ? undefined : true,
 			template: previous?.template,
 			templateVersion: previous?.templateVersion,
 			config,
@@ -363,6 +387,7 @@ export async function startSession(
 				record.url !== previous.url ||
 				record.headed !== previous.headed ||
 				record.idleTimeout !== previous.idleTimeout ||
+				record.idleTimeoutExplicit !== previous.idleTimeoutExplicit ||
 				record.config.revision !== previous.config.revision
 			) {
 				throw new CommandError(
@@ -539,10 +564,13 @@ async function requireStoppedSession(paths: SessionPaths, name: string) {
 function updateStoppedSession<T>(
 	name: string,
 	update: (paths: SessionPaths, record: SessionRecord) => Promise<T>,
+	waitMs?: number,
 ): Promise<T> {
 	const paths = sessionPaths(name);
-	return withSessionLock(paths, async () =>
-		update(paths, await requireStoppedSession(paths, name)),
+	return withSessionLock(
+		paths,
+		async () => update(paths, await requireStoppedSession(paths, name)),
+		waitMs,
 	);
 }
 
@@ -578,12 +606,53 @@ export function renameSession(name: string, newName: string) {
 	);
 }
 
-export async function removeSession(name: string): Promise<void> {
-	await updateStoppedSession(name, async (paths) => {
-		await requireOrdinarySession(name);
-		await rm(paths.dir, { recursive: true });
+async function removeStoppedSession(paths: SessionPaths, name: string) {
+	await requireOrdinarySession(name);
+	await rm(join(paths.run, "network-extension"), {
+		recursive: true,
+		force: true,
 	});
+	await rm(paths.dir, { recursive: true });
+}
+
+export async function removeSession(name: string): Promise<void> {
+	await updateStoppedSession(name, (paths) =>
+		removeStoppedSession(paths, name),
+	);
 	await collectUnusedPluginPackages();
+}
+
+// The scan is only a hint. Session start, rename, template save and removal
+// share this lock. Never stop an owner to make a profile eligible.
+export function removeExpiredSession(name: string) {
+	return updateStoppedSession(
+		name,
+		async (paths, record) => {
+			// Automatic removal needs positive evidence that even an unknown
+			// or stale Chrome owner has released the profile.
+			if (
+				record.idleTimeout === 0 ||
+				existsSync(paths.processPath) ||
+				existsSync(paths.tokenPath) ||
+				(await readProfileLock(paths.profilePath)) !== undefined
+			)
+				return false;
+			const lastUsedAt = await readLastUsed(paths.usagePath);
+			const removeAfter = (await readLocalConfig()).session?.removeAfter;
+			if (
+				!removeAfter ||
+				!isIdle({ state: "stopped", lastUsedAt }, Date.now() - removeAfter)
+			)
+				return false;
+			await removeStoppedSession(paths, name);
+			return true;
+		},
+		0,
+	);
+}
+
+export function runSessionRetention(id: string) {
+	return runRetentionWorker(id, removeExpiredSession);
 }
 
 export async function discardLoginSession(name: string) {

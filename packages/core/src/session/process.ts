@@ -1,3 +1,5 @@
+import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+
 export const DEFAULT_SESSION_IDLE_SECONDS = 24 * 60 * 60;
 export const stopDrainMs = 5_000;
 
@@ -21,10 +23,13 @@ export function createIdleTimer(
 ): IdleTimer {
 	let handle: ReturnType<typeof setTimeout> | null = null;
 
-	function start() {
-		if (idleTimeoutMs > 0) {
-			handle = setTimeout(onExpiry, idleTimeoutMs);
-		}
+	// Bun, like Node, would otherwise treat a timeout over 2^31-1 as 1 ms.
+	function start(remaining = idleTimeoutMs) {
+		if (remaining <= 0) return;
+		handle =
+			remaining <= MAX_TIMEOUT_MS
+				? setTimeout(onExpiry, remaining)
+				: setTimeout(() => start(remaining - MAX_TIMEOUT_MS), MAX_TIMEOUT_MS);
 	}
 
 	function reset() {

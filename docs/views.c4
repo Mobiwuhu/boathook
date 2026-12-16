@@ -2,7 +2,7 @@ views {
   view processes of boathook {
     title 'boathook · 进程与持久化'
     description 'CLI 发出请求。每个 Session 由 daemon 管理自己的 Chrome 和 profile。'
-    include boathook.cli, boathook.daemon, boathook.storage, chrome
+    include boathook.cli, boathook.daemon, boathook.retention, boathook.storage, chrome
     include boathook.cli -> boathook.daemon with { title '发送命令、监督启停' }
     include boathook.daemon -> chrome with { title '驱动浏览器' technology 'Patchright · CDP' }
     include boathook.daemon -> boathook.storage with { title '写入会话和 Tab 检查点' }

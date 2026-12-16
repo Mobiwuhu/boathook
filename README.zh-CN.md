@@ -432,6 +432,25 @@ boathook --json session list --idle 7d
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
+### 自动停机和删除
+
+需要让多个 Bot 共用回收策略时，把下面的 `session` 字段合并到 `~/.boathook/config.json`，保留文件里的其他设置。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。只有本机配置能开启自动删除，项目和 `--config-json` 不能开启。
+
+```json
+{
+  "session": {
+    "stopAfter": "10m",
+    "removeAfter": "7d"
+  }
+}
+```
+
+两段期限都从 `LAST USED` 算起。假设最后一次操作在周一上午 9 点结束，之后没有新操作，会话在 9 点 10 分关闭 Chrome 并保留资料。到下周一上午 9 点才具备删除条件。中途重开会话会重新计时。持续查看状态和标签不会续期，正在执行的操作会等到收尾。
+
+- `stopAfter` 默认 `24h`。普通会话启动和重启时读取此值。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，同名重开沿用该值。
+- **自动删除默认关闭。** `removeAfter` 必须长于 `stopAfter`，两者均接受正整数加 `m`、`h` 或 `d`。启用前先用 `boathook session list --idle 7d` 检查范围。删除适用于该状态目录中已有和新建的普通会话，会永久删除会话的登录资料、标签记录和会话内的取证文件。模板和登录草稿保留。只想释放内存就省略 `removeAfter`。
+- 配置后，第一次执行 `session start` 或 `session restart` 会启动该目录共用的清理进程。开机后也通过这一步恢复检查。它使用同一份 boathook 可执行文件，启动时补查到期会话，此后每分钟内检查一次。删除前会复查配置和使用记录，只删除已确认停机并释放 profile 的会话。运行中、被锁定、缺少使用记录或状态不明的会话会跳过。移除 `removeAfter` 或没有待回收会话时，进程会在检查后退出。清理记录位于状态目录的 `run/retention.log`。
+
 ## 复用登录态
 
 把示例网址换成自己的登录页。在模板草稿中完成登录，核对账号后再保存。

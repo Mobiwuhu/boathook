@@ -8,6 +8,7 @@ import {
 	enabledPluginSpecs,
 	inspectConfig,
 	parseConfigJson,
+	readLocalConfig,
 	resolveConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
@@ -25,6 +26,36 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
+	test("only this user's local config can opt into session removal", async () => {
+		const session = { stopAfter: "10m", removeAfter: "7d" };
+		expect((await readLocalConfig()).session).toBeUndefined();
+		expect(configInputSchema.safeParse({ session }).success).toBe(false);
+		const write = (value: object) =>
+			Bun.write(join(root, "config.json"), JSON.stringify({ session: value }));
+		await write(session);
+		expect((await readLocalConfig()).session).toEqual({
+			stopAfter: 600_000,
+			removeAfter: 604_800_000,
+		});
+		await write({ stopAfter: "30d" });
+		expect((await readLocalConfig()).session?.removeAfter).toBeUndefined();
+		for (const value of [
+			{ stopAfter: "0m" },
+			{ stopAfter: "0.5h" },
+			{ removeAfter: "1d" },
+			{ stopAfter: "2h", removeAfter: "120m" },
+			{ stopAfter: "1d", removeAfter: "10m" },
+			{ removeAfter: "7" },
+			{ removeAfter: 7 },
+			{ removeAfter: "9999999999999d" },
+			{ remove: "7d" },
+		]) {
+			await write(value);
+			await expect(readLocalConfig()).rejects.toMatchObject({
+				code: "INVALID_CONFIG",
+			});
+		}
+	});
 	test("resolves Chrome args once, independently of plugin and proxy settings", async () => {
 		const local = join(root, "config.json");
 		const resolve = (browser: object = {}) =>

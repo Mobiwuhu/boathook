@@ -107,21 +107,37 @@ export async function startServer(
 	const maxRssMb = Number.parseInt(process.env.BOATHOOK_MAX_RSS_MB ?? "0", 10);
 	let acceptingCommands = false;
 	let idleTimer: IdleTimer | undefined;
+	let idleExpired = false;
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
 	const scheduler = new CommandScheduler(() => {
 		if (canAcceptCommands()) {
-			idleTimer?.reset();
+			// Let the scheduler admit queued work before deciding the session is idle.
+			if (idleExpired) queueMicrotask(stopIfIdle);
 			runMemoryPressureMitigation(!scheduler.busy);
 		}
 	});
+	function stopIfIdle() {
+		if (idleExpired && canAcceptCommands() && !scheduler.busy) void shutdown();
+	}
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
 	let persistInFlight = Promise.resolve();
 
 	startupSignal?.throwIfAborted();
 
-	const commands = createSessionCommands(deps, options, () => {
+	function markUsed() {
+		if (canAcceptCommands()) {
+			idleExpired = false;
+			idleTimer?.reset();
+		}
+		try {
+			options?.usage?.touch();
+		} catch (error) {
+			logger.warn("Cannot persist last use", { error: String(error) });
+		}
+	}
+	const commands = createSessionCommands(deps, { ...options, markUsed }, () => {
 		scheduleSessionStatePersist();
 		scheduler.targetsChanged();
 	});
@@ -282,7 +298,6 @@ export async function startServer(
 		run: RunCommand,
 		execute: ExecuteCommand,
 	): Promise<Response> {
-		idleTimer?.reset();
 		runMemoryPressureMitigation(false);
 
 		try {
@@ -378,7 +393,6 @@ export async function startServer(
 			const request = await commands.decode(wire);
 			const plan = commands.plan(request);
 			if ("response" in plan) {
-				idleTimer?.reset();
 				await connection.send(serialiseResponse(await plan.response));
 				return;
 			}
@@ -446,8 +460,8 @@ export async function startServer(
 	});
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
-			if (scheduler.busy) idleTimer?.reset();
-			else void shutdown();
+			idleExpired = true;
+			stopIfIdle();
 		});
 	return { shutdown };
 }
