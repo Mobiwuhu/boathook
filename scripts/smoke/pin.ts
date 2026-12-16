@@ -314,9 +314,14 @@ export async function checkPinAndDialogs({
 			discovery.commands.find(
 				(command: { name: string }) => command.name === name,
 			);
-		assert.equal(discovered("tab").scope, "session");
-		assert.ok(discovered("tab").subcommands.includes("switch"));
-		assert.equal(discovered("dialog").scope, "page");
+		const tabs = discovered("tab");
+		assert.equal(tabs.scope, undefined);
+		assert.ok(tabs.subcommands.includes("switch"));
+		assert.equal(tabs.actions.switch.scope, "session");
+		assert.equal(tabs.actions.keep.scope, "page");
+		assert.equal(tabs.actions.list.scope, "inspect");
+		const dialogs = discovered("dialog");
+		assert.equal(dialogs.scope, undefined);
 		for (const action of [
 			"accept",
 			"dismiss",
@@ -325,7 +330,8 @@ export async function checkPinAndDialogs({
 			"auto-dismiss",
 			"auto-off",
 		]) {
-			assert.ok(discovered("dialog").subcommands.includes(action));
+			assert.ok(dialogs.subcommands.includes(action));
+			assert.equal(dialogs.actions[action].scope, "page");
 		}
 		for (const shell of ["bash", "zsh", "fish"]) {
 			const options = { COMPLETE: shell };
