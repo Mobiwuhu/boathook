@@ -6,6 +6,7 @@ import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
 import { listTabs, tabCommands } from "../packages/core/src/commands/tab.ts";
+import { prepareCli } from "./support/commands.ts";
 import { documentFixture } from "./support/refs.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
@@ -39,7 +40,7 @@ async function handleTab(
 		const [action, ...argv] = args;
 		const command = tabCommands.actions[action];
 		if (!command) throw new Error(tabCommands.usage);
-		const prepared = command.prepare(`tab ${action}`, argv, { tab });
+		const prepared = prepareCli(command, `tab ${action}`, argv, { tab });
 		if (!prepared.ok) return prepared;
 		const tabPage = (tab) => tabs.page(tab);
 		return await prepared.run({
@@ -188,12 +189,12 @@ describe("tab command", () => {
 		const tab = tabs.find();
 		if (!tab) throw new Error("missing tab");
 		tab.selectedFrame = {} as never;
-		tab.identity.snapshotId = "s-test";
+		tab.identity.refs.snapshotId = "s-test";
 		const refs = tab.identity.refs;
 		refs.documents.push(documentFixture() as never);
 		await tabs.close(tab);
 		expect(tab.selectedFrame).toBeUndefined();
-		expect(tab.identity.snapshotId).toBeUndefined();
+		expect(tab.identity.refs.snapshotId).toBeUndefined();
 		expect(tab.identity.refs).not.toBe(refs);
 		expect(tab.identity.refs.documents).toHaveLength(0);
 		expect(tabs.find()?.identity.id).not.toBe(tab.identity.id);

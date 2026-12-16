@@ -6,7 +6,10 @@ import {
 	verifyDocuments,
 	withRefState,
 } from "../packages/core/src/browser/refs.ts";
-import { handleSnapshot } from "../packages/core/src/commands/snapshot.ts";
+import {
+	handleSnapshot,
+	readSnapshotTree,
+} from "../packages/core/src/commands/snapshot.ts";
 import { documentFixture } from "./support/refs.ts";
 
 function mockPage(ariaOutput: string) {
@@ -205,20 +208,83 @@ describe("handleSnapshot", () => {
 		}
 		expect(getRefs().get("@e2")?.driverRef).toBe("e3");
 	});
-	test("a failed snapshot releases the new handle and leaves the previous publication intact", async () => {
-		const dispose = mock(async () => {});
-		const original = mockPage('- button "Save" [ref=e15]');
-		await handleSnapshot(original);
-		const page = {
-			...(mockPage('- button "Other" [ref=e16]') as object),
-			evaluateHandle: async () => ({ dispose }),
-			title: async () => {
-				throw new Error("lost document");
-			},
-		};
-		expect((await handleSnapshot(page as never)).ok).toBe(false);
-		expect(dispose).toHaveBeenCalledTimes(1);
-		expect(getRefs().get("@e1")?.driverRef).toBe("e15");
+	test("invalid snapshot scopes never start a driver capture or retire published refs", async () => {
+		const refs = createRefState();
+		const identity = { id: "t-1", refs };
+		await withRefState(refs, async () => {
+			await handleSnapshot(mockPage('- button "Save" [ref=e15]'), { identity });
+			const previous = refs.entries;
+			const id = refs.snapshotId;
+			expect(id).toStartWith("s-");
+			for (const [count, code] of [
+				[0, "ELEMENT_NOT_FOUND"],
+				[2, "AMBIGUOUS_TARGET"],
+			] as const) {
+				const ariaSnapshot = mock(async () => "");
+				const page = {
+					evaluateHandle: async () => documentFixture(),
+					locator: () => ({
+						evaluateAll: async () => -1,
+						count: async () => count,
+						ariaSnapshot,
+					}),
+				};
+				await expect(
+					handleSnapshot(page as never, { identity, selector: "button" }),
+				).rejects.toMatchObject({ code });
+				expect(ariaSnapshot).not.toHaveBeenCalled();
+				expect(refs.snapshotId).toBe(id);
+				expect(refs.entries).toBe(previous);
+			}
+		});
+	});
+	test("snapshot ID and driver references commit or retire together", async () => {
+		const refs = createRefState();
+		const identity = { id: "t-1", refs };
+		await withRefState(refs, async () => {
+			const original = mockPage('- button "Save" [ref=e15]');
+			await handleSnapshot(original, { identity });
+			const id = refs.snapshotId;
+			expect(id).toStartWith("s-");
+			const previous = [...refs.entries.keys()];
+			expect(previous.length).toBe(1);
+			const before = {
+				...(original as object),
+				evaluateHandle: async () => {
+					throw Error("before driver");
+				},
+			};
+			expect(
+				(await handleSnapshot(before as never, { identity })).ok,
+			).toBeFalse();
+			expect(refs.snapshotId).toBe(id);
+			expect([...refs.entries.keys()]).toEqual(previous);
+			const dispose = mock(async () => {});
+			const after = {
+				...(mockPage('- button "Other" [ref=e16]') as object),
+				evaluateHandle: async () => ({ dispose }),
+				title: async () => {
+					throw Error("after driver");
+				},
+			};
+			expect(
+				(await handleSnapshot(after as never, { identity })).ok,
+			).toBeFalse();
+			expect(dispose).toHaveBeenCalledTimes(1);
+			expect(refs.snapshotId).toBeUndefined();
+			expect(refs.entries.size).toBe(0);
+			expect(refs.stale).toBeTrue();
+			expect((await handleSnapshot(original, { identity })).ok).toBeTrue();
+			expect(refs.stale).toBeFalse();
+			expect(refs.snapshotId).toStartWith("s-");
+			expect(refs.snapshotId).not.toBe(id);
+			const fresh = refs.snapshotId;
+			await expect(readSnapshotTree(after as never)).rejects.toThrow(
+				"after driver",
+			);
+			expect(refs.snapshotId).toBe(fresh);
+			expect([...refs.entries.keys()]).not.toEqual(previous);
+		});
 	});
 	test("returns error when ariaSnapshot fails", async () => {
 		clearRefs();

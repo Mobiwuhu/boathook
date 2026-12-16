@@ -309,7 +309,21 @@ export async function checkTargets({
 			"eval",
 			`document.body.dataset.hit='none';const el=document.getElementById('a');el.replaceWith(el.cloneNode(true))`,
 		);
-		assert.match(await fail("click", ref), /stale|replaced/i);
+		for (const args of [
+			["click", ref],
+			["element-count", ref],
+			["text", ref],
+			["extract", "select", ref],
+			["scrollintoview", ref],
+			["screenshot", "take", "--selector", ref],
+			["assert", "element-count", ref, "0"],
+		]) {
+			assert.match(await fail(...args), /stale|replaced/i, args.join(" "));
+		}
+		assert.equal((await data("element-count", "#absent")).count, 0);
+		console.log(
+			"PASS: a detached ref is invalid in actions, reads, counts, extraction, scrolling, screenshots and assertions; missing CSS counts zero",
+		);
 		assert.equal(await cli("eval", "document.body.dataset.hit"), "none");
 		const beforeRefresh = await data("snapshot", "--selector", "#b");
 		assert.match(await fail("click", ref), /Unknown ref/);

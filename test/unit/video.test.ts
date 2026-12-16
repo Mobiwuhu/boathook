@@ -13,6 +13,7 @@ import { basename, dirname, join } from "node:path";
 import type { Page } from "playwright";
 import { artifactsCommands } from "../../packages/core/src/commands/definitions/artifacts.ts";
 import { createVideoState } from "../../packages/core/src/commands/video.ts";
+import { prepareCli } from "../support/commands.ts";
 
 let directory: string;
 
@@ -57,10 +58,11 @@ function setup(retention?: string) {
 		const definition = artifactsCommands.video.actions[action ?? ""];
 		if (!definition || !("prepare" in definition))
 			throw new Error("Missing video leaf");
-		const prepared = definition.prepare(`video ${action}`, options);
+		const prepared = prepareCli(definition, `video ${action}`, options);
 		return prepared.ok
 			? prepared.run({
 					videoState: video,
+					trace: { capturesScreens: false },
 					request: {},
 					withPage: page
 						? (start: (context: { page: Page }) => unknown) => start({ page })

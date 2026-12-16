@@ -14,6 +14,7 @@ import {
 	recorderBindingName,
 	replaceBaseUrl,
 } from "../packages/core/src/commands/record/recorder.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const recorder = createRecorder();
 const record = createRecordHandler(recorder);
@@ -35,7 +36,7 @@ function handleRecord(page: Page, args: string[]) {
 	const definition = artifactsCommands.record.actions[action ?? ""];
 	if (!definition || !("prepare" in definition))
 		throw new Error("Missing record leaf");
-	const prepared = definition.prepare(`record ${action}`, operands);
+	const prepared = prepareCli(definition, `record ${action}`, operands);
 	return prepared.ok
 		? prepared.run({
 				record,
@@ -535,9 +536,24 @@ describe("handleRecord", () => {
 				commandOperands(step),
 			),
 		).toEqual([
-			{ cmd: "click", args: ["--", "#open"] },
-			{ cmd: "fill", args: ["--", "#field", ""] },
-			{ cmd: "select", args: ["--by", "value", "--", "#choice", "a"] },
+			{
+				cmd: "click",
+				args: [],
+				fields: { args: { selector: "#open" }, options: {} },
+			},
+			{
+				cmd: "fill",
+				args: [],
+				fields: { args: { selector: "#field", value: "" }, options: {} },
+			},
+			{
+				cmd: "select",
+				args: [],
+				fields: {
+					args: { selector: "#choice", option: ["a"] },
+					options: { by: "value" },
+				},
+			},
 		]);
 	});
 

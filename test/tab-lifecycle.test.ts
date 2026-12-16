@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import type { CDPSession, Page } from "playwright";
 import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
 
-async function setup() {
+async function setup(keyboard?: Partial<Page["keyboard"]>) {
 	const calls: Array<[string, unknown]> = [];
-	const page = { isClosed: () => false } as Page;
+	const page = { isClosed: () => false, keyboard } as Page;
 	let reject: string | undefined;
 	const cdp = {
 		once() {},
@@ -100,13 +100,54 @@ test("temporary focus follows the input lifetime on success, failure and restora
 	await expect(
 		controls.withInputFocus(() => {
 			failNext("Emulation.setFocusEmulationEnabled");
+			return "sent";
 		}),
-	).rejects.toMatchObject({ code: "TAB_KEEP_ROLLBACK_FAILED" });
+	).resolves.toMatchObject({
+		value: "sent",
+		recovery: { code: "TAB_KEEP_ROLLBACK_FAILED" },
+	});
+	await controls.setKeep("throttled");
+	await expect(
+		controls.withInputFocus(() => {
+			failNext("Emulation.setFocusEmulationEnabled");
+			throw new Error("input failed");
+		}),
+	).rejects.toThrow(/input failed[\s\S]*restore background scheduling/);
 	await expect(controls.withInputFocus(() => true)).rejects.toMatchObject({
 		code: "TAB_NOT_ACTIVE",
 	});
 	await controls.setKeep("live");
 	calls.length = 0;
-	expect(await controls.withInputFocus(() => 42)).toBe(42);
+	expect(await controls.withInputFocus(() => 42)).toEqual({ value: 42 });
 	expect(calls).toEqual([]);
+});
+
+test("all temporary modifiers and focus recover in reverse order even when a release fails", async () => {
+	const events: string[] = [];
+	const { controls, calls, failNext } = await setup({
+		down: async (key) => {
+			events.push(`down ${key}`);
+		},
+		up: async (key) => {
+			events.push(`up ${key}`);
+			if (key === "Shift") throw Error("key release");
+		},
+	});
+	const result = await controls.withInputFocus(() => {
+		failNext("Emulation.setFocusEmulationEnabled");
+		return "clicked";
+	}, ["Alt", "Shift"]);
+	expect(events).toEqual(["down Alt", "down Shift", "up Shift", "up Alt"]);
+	expect(result.value).toBe("clicked");
+	expect(result.recovery?.message).toMatch(
+		/key release[\s\S]*restore background scheduling/,
+	);
+	expect(calls.at(-1)).toEqual([
+		"Emulation.setFocusEmulationEnabled",
+		{ enabled: false },
+	]);
+	await controls.setKeep("live");
+	await expect(controls.withInputFocus(() => true)).rejects.toMatchObject({
+		code: "INPUT_CLEANUP_FAILED",
+	});
 });

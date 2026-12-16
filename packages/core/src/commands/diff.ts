@@ -13,8 +13,8 @@ import {
 } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
-import { loadCheckPage } from "./goto.ts";
+
+import { loadCapturePage } from "./goto.ts";
 import { readSnapshotTree, type SnapshotView } from "./snapshot.ts";
 import {
 	compareSnapshotTrees,
@@ -153,38 +153,31 @@ export async function handleDiffUrl(
 		context.signal?.throwIfAborted();
 		const result: PageDiff = { ...pair };
 		results.push(result);
-		const directory = diffDir && mkdtempSync(join(diffDir, "url-"));
-		const paths = directory && {
-			baselineScreenshot: join(directory, "baseline.png"),
-			currentScreenshot: join(directory, "current.png"),
-		};
+		const directory = diffDir ? mkdtempSync(join(diffDir, "url-")) : undefined;
+		const paths = directory
+			? {
+					baselineScreenshot: join(directory, "baseline.png"),
+					currentScreenshot: join(directory, "current.png"),
+				}
+			: undefined;
 		try {
-			await loadCheckPage(page, pair.baseline, context.deadline, waitUntil);
-			const before = await readSnapshotTree(page, {
-				...options,
-				deadline: context.deadline,
-				signal: context.signal,
-			});
-			if (paths) {
-				await page.screenshot({
-					path: paths.baselineScreenshot,
-					fullPage,
-					timeout: browserTimeout(context.deadline),
+			const read = async (url: string, path?: string) => {
+				const capture = await loadCapturePage(page, url, {
+					deadline: context.deadline,
+					waitUntil,
 				});
-			}
-			await loadCheckPage(page, pair.current, context.deadline, waitUntil);
-			const after = await readSnapshotTree(page, {
-				...options,
-				deadline: context.deadline,
-				signal: context.signal,
-			});
+				const tree = await readSnapshotTree(page, {
+					...options,
+					deadline: context.deadline,
+					signal: context.signal,
+				});
+				if (path) await capture(path, fullPage);
+				return tree;
+			};
+			const before = await read(pair.baseline, paths?.baselineScreenshot);
+			const after = await read(pair.current, paths?.currentScreenshot);
 			result.changes = compareSnapshotTrees(before, after);
 			if (paths) {
-				await page.screenshot({
-					path: paths.currentScreenshot,
-					fullPage,
-					timeout: browserTimeout(context.deadline),
-				});
 				result.visual = {
 					...paths,
 					...compareScreenshots(

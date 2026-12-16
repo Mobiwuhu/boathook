@@ -1,4 +1,5 @@
 import type { Locator } from "playwright";
+import { singleElement } from "./refs.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
 const MODALS =
@@ -85,7 +86,8 @@ export async function snapshotScope(
 			modal: !!dialog,
 		};
 
-	const source = root.locator(`css=${selector}`);
+	// Reject an invalid scope before an AI snapshot can replace driver refs.
+	const source = await singleElement(root, `css=${selector}`);
 	if (!dialog) return { source, blocked: false, modal: false };
 	const handle = await dialog.elementHandle({ timeout });
 	if (!handle)

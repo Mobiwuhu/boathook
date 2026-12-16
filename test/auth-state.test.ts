@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
+import { prepareCli } from "./support/commands.ts";
 
 async function handleAuthState(
 	sessionContext: never,
@@ -19,7 +20,8 @@ async function handleAuthState(
 	if (match.failure) return match.failure;
 	if (match.definition.scope !== "session")
 		throw Error("Expected a session command");
-	const plan = match.definition.prepare(
+	const plan = prepareCli(
+		match.definition,
 		["auth-state", ...match.prefix].join(" "),
 		match.args,
 	);

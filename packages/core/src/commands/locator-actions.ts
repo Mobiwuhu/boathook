@@ -1,7 +1,7 @@
 import { pluginError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Locator, Page } from "playwright";
-import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
+import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
 import { handleClick } from "./click.ts";
@@ -10,7 +10,7 @@ import { readProperty } from "./dom-read.ts";
 import { handleFill } from "./fill.ts";
 import { handleHover } from "./hover.ts";
 import { handleCheck } from "./keyboard.ts";
-import type { ClickInput } from "./pointer.ts";
+import { type ClickInput, clickModifiers } from "./pointer.ts";
 
 const textRoles = ["textbox", "searchbox", "combobox", "spinbutton"] as const;
 const checkedRoles = [
@@ -74,8 +74,7 @@ export async function resolveElementTarget(
 	if (name && action) {
 		locator = namedElementTarget(page, [action], name, exact);
 	} else {
-		locator = targetLocator(page, target);
-		if (target.startsWith("@")) requireAttachedRef(await locator.count());
+		locator = await attachedTarget(page, target);
 	}
 	return index === undefined ? locator : locator.nth(Number(index));
 }
@@ -122,9 +121,10 @@ function setChecked(checked: boolean) {
 }
 
 function clickBehavior(options: ClickInput = {}): PageBehavior {
+	const modifiers = clickModifiers(options);
 	return {
 		effect: "activate",
-		inputUse: options.modifiers === undefined ? "pointer" : "unheld",
+		inputUse: modifiers ? { modifiers } : "pointer",
 	};
 }
 
@@ -160,7 +160,7 @@ export const elementActions = {
 		) => handleHover(locator, target, deadline, duration, signal),
 	},
 	text: {
-		behavior: { keepsSnapshot: true } satisfies PageBehavior,
+		behavior: { effect: "read" } satisfies PageBehavior,
 		run: ({ locator, json, deadline }: ElementInvocation) =>
 			readProperty(locator, "text", json, deadline),
 	},

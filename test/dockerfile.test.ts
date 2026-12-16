@@ -23,7 +23,9 @@ describe("docker optimisation", () => {
 	test("copies only dependency and build inputs into the image", () => {
 		const dockerfile = readFileSync("Dockerfile", "utf8");
 		expect(dockerfile).toContain("COPY package.json bun.lock bunfig.toml ./");
-		expect(dockerfile).toContain("COPY patches ./patches");
+		expect(JSON.parse(readFileSync("package.json", "utf8"))).not.toHaveProperty(
+			"patchedDependencies",
+		);
 		expect(dockerfile).toContain("COPY apps ./apps");
 		expect(dockerfile).toContain("COPY packages ./packages");
 		expect(dockerfile).not.toContain("COPY . .");

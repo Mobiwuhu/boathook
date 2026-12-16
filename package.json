@@ -40,9 +40,6 @@
 		"playwright": "catalog:",
 		"typescript": "catalog:"
 	},
-	"patchedDependencies": {
-		"patchright-core@1.59.4": "patches/patchright-core@1.59.4.patch"
-	},
 	"workspaces": {
 		"packages": [
 			"apps/*",

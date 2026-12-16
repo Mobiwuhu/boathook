@@ -32,6 +32,7 @@ import {
 	commandGroup,
 	parsedContextCommand,
 	parsedPageCommand,
+	readPage,
 } from "./definition.ts";
 
 function accessibilityView(description: string, read: typeof auditTree) {
@@ -44,6 +45,7 @@ function accessibilityView(description: string, read: typeof auditTree) {
 }
 export const diagnosticsCommands = {
 	console: parsedPageCommand({
+		behavior: readPage,
 		description:
 			"Read console messages or uncaught JavaScript exceptions on this tab",
 		usage: `boathook [--json] --session NAME console [--level <level> | --exceptions] [--clear]
@@ -57,7 +59,6 @@ Flags:
 			exceptions: z.boolean().default(false),
 			clear: z.boolean().default(false),
 		}),
-		keepsSnapshot: true,
 		plan: ({ options }) => {
 			if (options.level && options.exceptions)
 				throw new Error("Choose --level or --exceptions.");
@@ -85,6 +86,7 @@ Flags:
 		},
 		{
 			requests: parsedPageCommand({
+				behavior: readPage,
 				description: "List recorded requests with optional combined filters",
 				usage:
 					"boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
@@ -95,7 +97,6 @@ Flags:
 					status: z.string().optional(),
 					clear: z.boolean().default(false),
 				}),
-				keepsSnapshot: true,
 				plan: ({ options }) => {
 					const filters = prepareRequestFilters(options);
 					return {
@@ -106,6 +107,7 @@ Flags:
 				},
 			}),
 			request: parsedPageCommand({
+				behavior: readPage,
 				description: "Show redacted request and response metadata by ID",
 				usage:
 					"boathook --session NAME network request <id> [--content <none|text|all>]",
@@ -113,7 +115,6 @@ Flags:
 				options: z.object({
 					content: z.enum(["none", "text", "all"]).default("none"),
 				}),
-				keepsSnapshot: true,
 				plan: () => ({ inspection: true }),
 				run: ({ activeTabState, input }) =>
 					networkDetail(
@@ -190,6 +191,7 @@ Flags:
 			),
 	}),
 	perf: parsedPageCommand({
+		behavior: readPage,
 		description: "Measure page performance (Core Web Vitals)",
 		usage: `boathook [--json] --session NAME perf [--budget <spec>]
 
@@ -207,7 +209,6 @@ Examples:
   boathook --session NAME perf --budget lcp=2500,cls=0.1,fcp=1800
   boathook --json --session NAME perf`,
 		options: z.object({ budget: z.string().optional() }),
-		keepsSnapshot: true,
 		plan: ({ options }) => {
 			const budget = parseBudget(options.budget);
 			return {
@@ -327,6 +328,7 @@ Examples:
 		},
 	}),
 	subscribe: parsedPageCommand({
+		behavior: readPage,
 		description: "Collect browser events until the page goes quiet",
 		usage: `boathook --session NAME [--timeout <ms>] subscribe [--events <types>] [--level <level>] [--status <code>] [--idle-timeout <s>]
 
@@ -352,7 +354,6 @@ Flags:
 				.max(SUBSCRIBE_MAX_CAPTURE_SECONDS)
 				.default(SUBSCRIBE_DEFAULT_IDLE_SECONDS),
 		}),
-		keepsSnapshot: true,
 		run: ({ page, activeTabState, input, executionDeadline }) =>
 			handleSubscribe(
 				page,
@@ -362,6 +363,7 @@ Flags:
 			),
 	}),
 	"api-assert": parsedPageCommand({
+		behavior: readPage,
 		description: "Assert on API request/response from the browser",
 		usage: `boathook [--json] --session NAME api-assert <url-pattern> [--status <code>] [--timing "<Nms"] [--schema <path>]
 

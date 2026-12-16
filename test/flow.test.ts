@@ -8,6 +8,7 @@ import { handleFlow, listFlows } from "../packages/core/src/commands/flow.ts";
 import { planFlowShare } from "../packages/core/src/commands/flow-share.ts";
 import type { FlowCommand } from "../packages/core/src/config/schema.ts";
 import type { Response } from "../packages/core/src/ipc/result.ts";
+import { prepareCli } from "./support/commands.ts";
 
 let projectDir: string;
 const execute = mock(
@@ -179,7 +180,7 @@ test("JSON includes each result and the stopping decision", async () => {
 
 test("flow options use the command parser for validation", () => {
 	const prepare = (args: string[]) =>
-		workflowsCommands.flow.actions.run.prepare("flow run", args);
+		prepareCli(workflowsCommands.flow.actions.run, "flow run", args);
 	expect(
 		prepare(["check", "--var", "name=", "--var", "url=https://example.test"])
 			.ok,

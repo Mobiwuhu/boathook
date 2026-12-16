@@ -7,6 +7,7 @@ import {
 } from "../packages/core/src/commands/assert.ts";
 import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
+import { prepareCli } from "./support/commands.ts";
 import { assignRefs } from "./support/refs.ts";
 
 // Mock page for evaluateAssertCondition tests
@@ -352,7 +353,8 @@ function prepare(...args: string[]) {
 	if (match.failure) return match.failure;
 	if (match.definition.scope !== "page")
 		throw Error("Expected a page assertion");
-	return match.definition.prepare(
+	return prepareCli(
+		match.definition,
 		["assert", ...match.prefix].join(" "),
 		match.args,
 	);

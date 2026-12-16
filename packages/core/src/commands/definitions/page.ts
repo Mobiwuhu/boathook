@@ -1,7 +1,7 @@
 import { z } from "incur";
+import { singleElement } from "../../browser/refs.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
-import { singleElement } from "../dom-read.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
 import { evalArguments, evalStdin, handleEval } from "../eval.ts";
@@ -41,10 +41,12 @@ import {
 } from "../wait.ts";
 import {
 	callerPath,
+	changePage,
 	commandGroup,
-	invalidArguments,
+	inputAction,
 	parsedContextCommand,
 	parsedPageCommand,
+	readPage,
 } from "./definition.ts";
 import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
@@ -58,7 +60,7 @@ import {
 export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
-		effect: "change",
+		behavior: changePage,
 		description:
 			"Navigate to a URL and report title, final URL, HTTP status and redirects",
 		args: z.object({ url: z.string().min(1) }),
@@ -98,7 +100,7 @@ export const pageCommands = {
 		description: "Read rendered text from the document or a single element",
 		usage: "boathook --session NAME text [selector|@ref]",
 		args: z.object({ target: z.string().trim().min(1).optional() }),
-		...elementActions.text.behavior,
+		behavior: elementActions.text.behavior,
 		run: (context) => {
 			const { target } = context.input.args;
 			return target === undefined
@@ -112,6 +114,7 @@ export const pageCommands = {
 		},
 	}),
 	snapshot: parsedPageCommand({
+		behavior: readPage,
 		description:
 			"Show the selected document's accessibility tree and element refs",
 		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls]
@@ -126,7 +129,6 @@ A visible modal limits the default view. Explicit background scopes are read-onl
 Each successful snapshot replaces the previous refs in this tab.`,
 		options: snapshotViewOptions,
 		alias: snapshotViewAliases,
-		keepsSnapshot: true,
 		run: ({
 			target,
 			request,
@@ -168,9 +170,8 @@ Each successful snapshot replaces the previous refs in this tab.`,
 	...inputCommands,
 	find: findCommands,
 	scroll: parsedPageCommand({
-		inputUse: "direct",
+		behavior: inputAction("direct"),
 		syntax: "delimited",
-		effect: "change",
 		description:
 			"Scroll the selected frame or a container and report actual movement",
 		usage: `boathook --session NAME scroll [up|down|left|right] [distance] [--selector CSS_OR_REF]
@@ -198,29 +199,22 @@ explicit container default to 300 pixels.`,
 					"Scroll only this container in the selected frame, addressed by CSS or @ref",
 				),
 		}),
-		run: ({ target, request, executionDeadline, input }) => {
-			const { selector } = input.options;
-			const { target: destination, distanceOrY: value } = input.args;
-			let operation: ReturnType<typeof parseScroll>;
-			try {
-				if (selector?.trim() === "")
-					return invalidArguments("Provide a non-empty --selector.");
-				operation = parseScroll(destination, value, selector);
-			} catch (error) {
-				return invalidArguments(
-					error instanceof Error ? error.message : String(error),
-				);
-			}
-			return handleScroll(target(), operation, {
-				selector,
-				deadline: executionDeadline,
-				json: request.json,
-			});
+		plan: ({ args, options: { selector } }) => {
+			if (selector?.trim() === "")
+				throw new Error("Provide a non-empty --selector.");
+			const operation = parseScroll(args.target, args.distanceOrY, selector);
+			return {
+				run: ({ target, request, executionDeadline }) =>
+					handleScroll(target(), operation, {
+						selector,
+						deadline: executionDeadline,
+						json: request.json,
+					}),
+			};
 		},
 	}),
 	scrollintoview: parsedPageCommand({
-		inputUse: "direct",
-		effect: "change",
+		behavior: inputAction("direct"),
 		description:
 			"Scroll a CSS selector or element reference into view in the selected frame",
 		args: z.object({
@@ -236,7 +230,7 @@ explicit container default to 300 pixels.`,
 			}),
 	}),
 	press: parsedPageCommand({
-		effect: "change",
+		behavior: changePage,
 		description: "Send keyboard key presses",
 		usage: `boathook --session NAME press <key> [key ...]
 
@@ -276,14 +270,15 @@ Flags:
 		},
 		{
 			get: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Show actual geometry, settings, new-tab defaults and differences",
-				keepsSnapshot: true,
 				plan: () => ({ inspection: true }),
 				run: ({ environment, request }) =>
 					getViewport(environment, request.json),
 			}),
 			set: parsedPageCommand({
+				behavior: { effect: "invalidate" },
 				description: "Set the viewport size",
 				args: z.object({
 					size: z.string().optional(),
@@ -314,6 +309,7 @@ Flags:
 		},
 	),
 	eval: parsedPageCommand({
+		behavior: { effect: "invalidate" },
 		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
 boathook --session NAME eval --stdin
@@ -367,8 +363,7 @@ Examples:
 			withPage(({ page }) => handlePageEval(page, input.args.expression)),
 	}),
 	download: parsedPageCommand({
-		inputUse: "pointer",
-		effect: "activate",
+		behavior: { effect: "activate", inputUse: "pointer" },
 		description:
 			"Click a single target and save its new download after checking the file",
 		args: z.object({
@@ -385,6 +380,7 @@ Examples:
 			),
 	}),
 	wait: parsedPageCommand({
+		behavior: { effect: "invalidate" },
 		description:
 			"Wait for a condition in the selected document or a fixed duration",
 		usage: `boathook --session NAME wait <selector|@ref> [--state visible|hidden|attached|detached]
@@ -454,22 +450,22 @@ Set global --timeout before wait to change the execution budget.`,
 		},
 	}),
 	url: parsedPageCommand({
+		behavior: readPage,
 		description: "Print the top-level tab URL, independent of frame selection",
-		keepsSnapshot: true,
 		run: ({ page }) => handleUrl(page),
 	}),
 	back: parsedPageCommand({
-		effect: "change",
+		behavior: changePage,
 		description: "Navigate back in history",
 		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
-		effect: "change",
+		behavior: changePage,
 		description: "Navigate forward in history",
 		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
 	reload: parsedPageCommand({
-		effect: "change",
+		behavior: changePage,
 		description: "Reload the current page",
 		usage: `boathook --session NAME reload [--hard]
 
@@ -481,6 +477,7 @@ Flags:
 		run: ({ page, input }) => handleReload(page, input.options.hard),
 	}),
 	attr: parsedPageCommand({
+		behavior: readPage,
 		description:
 			"Read one attribute or list all attributes on a single element",
 		usage: "boathook --session NAME attr <selector|@ref> [attribute]",
@@ -488,7 +485,6 @@ Flags:
 			target: z.string().trim().min(1),
 			attribute: z.string().trim().min(1).optional(),
 		}),
-		keepsSnapshot: true,
 		run: ({ target, request, input }) =>
 			handleAttr(
 				target(),
@@ -498,7 +494,7 @@ Flags:
 			),
 	}),
 	upload: parsedPageCommand({
-		effect: "change",
+		behavior: changePage,
 		description: "Set file(s) on a file input by selector or ref",
 		usage: `boathook --session NAME upload <selector|@ref> <file> [file ...]
 
@@ -516,13 +512,13 @@ Examples:
 			handleUpload(target(), input.args, executionDeadline),
 	}),
 	html: parsedPageCommand({
+		behavior: readPage,
 		description: "Read document or element HTML",
 		usage: `boathook --session NAME html [selector|@ref] [--inner]
 
 Defaults to the document root or the specified element. Use --inner to read its contents.`,
 		args: z.object({ target: z.string().trim().min(1).optional() }),
 		options: z.object({ inner: z.boolean().optional() }),
-		keepsSnapshot: true,
 		run: ({ target, request, input, executionDeadline }) =>
 			handleHtml(target(), input.args.target, {
 				inner: input.options.inner,
@@ -531,11 +527,12 @@ Defaults to the document root or the specified element. Use --inner to read its 
 			}),
 	}),
 	title: parsedPageCommand({
+		behavior: readPage,
 		description: "Get the top-level tab title, independent of frame selection",
-		keepsSnapshot: true,
 		run: ({ page }) => handleTitle(page),
 	}),
 	"element-count": parsedPageCommand({
+		behavior: readPage,
 		description: "Count elements matching a selector",
 		usage: `boathook --session NAME element-count <selector|@ref>
 
@@ -544,7 +541,6 @@ Returns the number of elements matching the selector.`,
 			target: z.string("Usage: element-count <selector|@ref>").trim().min(1),
 		}),
 
-		keepsSnapshot: true,
 		run: ({ target, input, request }) =>
 			handleElementCount(target(), input.args.target, request.json),
 	}),
@@ -558,10 +554,10 @@ boathook [--json] --session NAME extract select <selector|@ref> [--attr <name>]`
 		},
 		{
 			table: parsedPageCommand({
+				behavior: readPage,
 				description: "Extract one HTML table as structured data",
 				args: z.object({ selector: z.string().trim().min(1) }),
 				options: z.object({ csv: z.boolean().optional() }),
-				keepsSnapshot: true,
 				run: ({ target, input, request, executionDeadline }) =>
 					extractTable(target(), input.args.selector, {
 						csv: input.options.csv,
@@ -570,10 +566,10 @@ boathook [--json] --session NAME extract select <selector|@ref> [--attr <name>]`
 					}),
 			}),
 			links: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Extract link text and addresses, optionally filtering the addresses with a regex",
 				options: z.object({ filter: z.string().min(1).optional() }),
-				keepsSnapshot: true,
 				plan: ({ options }) => {
 					const filter = prepareLinkFilter(options.filter);
 					return {
@@ -583,11 +579,12 @@ boathook [--json] --session NAME extract select <selector|@ref> [--attr <name>]`
 				},
 			}),
 			meta: parsedPageCommand({
+				behavior: readPage,
 				description: "Extract metadata from the document",
-				keepsSnapshot: true,
 				run: ({ target, request }) => extractMeta(target(), request.json),
 			}),
 			select: parsedPageCommand({
+				behavior: readPage,
 				description: "Extract the matching elements' text or an attribute",
 				args: z.object({ selector: z.string().trim().min(1) }),
 				options: z.object({
@@ -596,7 +593,6 @@ boathook [--json] --session NAME extract select <selector|@ref> [--attr <name>]`
 						.regex(/^\S+$/, "Expected an attribute name.")
 						.optional(),
 				}),
-				keepsSnapshot: true,
 				run: ({ target, input, request }) =>
 					extractSelect(
 						target(),

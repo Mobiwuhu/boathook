@@ -38,7 +38,12 @@ export const shutdownFailureSchema = shutdownReceiptSchema.extend({
 export type ShutdownFailure = z.infer<typeof shutdownFailureSchema>;
 export type ShutdownReceipt = z.infer<typeof shutdownReceiptSchema>;
 
+export type CommandFields = {
+	args: Record<string, unknown>;
+	options: Record<string, unknown>;
+};
 export type Request = {
+	fields?: CommandFields;
 	cmd: string;
 	args: string[];
 	cwd?: string;
@@ -92,7 +97,7 @@ function queueTimeoutField(obj: Record<string, unknown>) {
 		: {};
 }
 
-export type WireRequest = Omit<Request, "cmd" | "args"> &
+export type WireRequest = Omit<Request, "cmd" | "args" | "fields"> &
 	z.infer<typeof callSchema>;
 function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 	const call = callSchema.safeParse(obj);

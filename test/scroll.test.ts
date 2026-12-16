@@ -82,6 +82,8 @@ function mockPage() {
 		Promise.resolve(),
 	);
 	const locator = mock((_target: string) => ({
+		count: async () => 1,
+
 		evaluate,
 		scrollIntoViewIfNeeded,
 	}));
@@ -135,16 +137,14 @@ test("scrollintoview resolves a snapshot ref and passes the remaining budget", a
 		).timeout;
 		expect(timeout).toBeGreaterThan(0);
 		expect(timeout).toBeLessThan(1000);
-		expect(await handleScrollIntoView(page, "@e999")).toMatchObject({
-			ok: false,
+		await expect(handleScrollIntoView(page, "@e999")).rejects.toMatchObject({
 			code: "STALE_REF",
-			error: expect.stringContaining("Unknown ref"),
+			message: expect.stringContaining("Unknown ref"),
 		});
 		markStale();
-		expect(await handleScrollIntoView(page, "@e1")).toMatchObject({
-			ok: false,
+		await expect(handleScrollIntoView(page, "@e1")).rejects.toMatchObject({
 			code: "STALE_REF",
-			error: expect.stringContaining("stale"),
+			message: expect.stringContaining("stale"),
 		});
 	} finally {
 		clearRefs();

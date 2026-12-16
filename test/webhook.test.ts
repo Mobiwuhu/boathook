@@ -5,6 +5,7 @@ import {
 	formatFlowWebhookPayload,
 	sendWebhook,
 } from "../packages/core/src/flows/webhook.ts";
+import { prepareCli } from "./support/commands.ts";
 
 describe("formatFlowWebhookPayload", () => {
 	test("formats a passing flow payload", () => {
@@ -114,7 +115,7 @@ describe("sendWebhook", () => {
 describe("flow run --webhook", () => {
 	test("accepts a URL and rejects an omitted value at the command boundary", () => {
 		const prepare = (args: string[]) =>
-			workflowsCommands.flow.actions.run.prepare("flow run", [
+			prepareCli(workflowsCommands.flow.actions.run, "flow run", [
 				"smoke",
 				...args,
 			]);

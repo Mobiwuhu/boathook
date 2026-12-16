@@ -3,10 +3,11 @@ import type { Page } from "playwright";
 import { inputCommands } from "../packages/core/src/commands/definitions/input.ts";
 import { handleKeyboard } from "../packages/core/src/commands/keyboard.ts";
 import { MAX_TIMEOUT_MS } from "../packages/core/src/runtime/timeout.ts";
+import { prepareCli } from "./support/commands.ts";
 
 test("type delay is expressed in whole non-negative milliseconds", () => {
 	const parse = (value: string) =>
-		inputCommands.type.prepare("type", [
+		prepareCli(inputCommands.type, "type", [
 			"--delay",
 			value,
 			"--",

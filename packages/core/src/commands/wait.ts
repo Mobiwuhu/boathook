@@ -3,12 +3,13 @@ import { callerPath, isCommandError } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import { errors } from "playwright";
+import { requireLiveDocument } from "../browser/document.ts";
 import {
 	requireAttachedRef,
 	requireCurrentRefs,
 	targetLocator,
 } from "../browser/refs.ts";
-import { type DocumentRoot, requireLiveDocument } from "../browser/tabs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { downloadOptions } from "./download.ts";

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
 export const fixture =
-	'<!doctype html><title>Input hold fixture</title><input id="field" autofocus><div style="width:600px;height:500px;background:#eee"></div><script>window.events=[];for(const type of ["keydown","keyup","mousemove","mousedown","mouseup","contextmenu"]){window.addEventListener(type,e=>{if(type==="contextmenu")e.preventDefault();const item={type,key:e.key,shift:e.shiftKey,button:e.button,buttons:e.buttons,x:e.clientX,y:e.clientY};events.push(item);document.documentElement.dataset.events=JSON.stringify(events);if(type!=="mousemove"){const k="events:"+location.search;localStorage.setItem(k,JSON.stringify([...JSON.parse(localStorage.getItem(k)||"[]"),item]));}});}</script>';
+	'<!doctype html><title>Input hold fixture</title><input id="field" autofocus><button id="ask" onclick="this.dataset.answer=confirm(123)">Ask</button><div style="width:600px;height:500px;background:#eee"></div><script>window.events=[];for(const type of ["keydown","keyup","mousemove","mousedown","mouseup","contextmenu"]){window.addEventListener(type,e=>{if(type==="contextmenu")e.preventDefault();const item={type,key:e.key,shift:e.shiftKey,button:e.button,buttons:e.buttons,x:e.clientX,y:e.clientY};events.push(item);document.documentElement.dataset.events=JSON.stringify(events);if(type!=="mousemove"){const k="events:"+location.search;localStorage.setItem(k,JSON.stringify([...JSON.parse(localStorage.getItem(k)||"[]"),item]));}});}</script>';
 
 type InputEvent = {
 	type: string;
@@ -277,8 +277,8 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 					"move",
 					"180",
 					"200",
-					"--duration",
-					"2000",
+					"--steps",
+					"240",
 				),
 			),
 		);
@@ -288,6 +288,62 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 		);
 
 		const flow = join(scratch, "input-hold-flow.json");
+		for (const reply of ["accept", "dismiss"]) {
+			await Bun.write(
+				flow,
+				JSON.stringify({
+					steps: [
+						{ tab: first, command: "keydown", input: { key: "Shift" } },
+						{ tab: first, command: "click", input: { selector: "#ask" } },
+						{ tab: first, command: "keyup", input: { key: "Shift" } },
+					],
+				}),
+			);
+			const notice = await data("flow", "run", flow);
+			assert.ok(notice.waitingForDialog && notice.dialogId && notice.actionId);
+			assert.equal(await fail("--tab", first, "dialog", reply), "INPUT_HELD");
+			for (const [tab, id] of [
+				["other", notice.dialogId],
+				[first, `d-${crypto.randomUUID()}`],
+			])
+				assert.equal(
+					await fail("--tab", tab, "dialog", reply, "--dialog-id", id),
+					"STALE_DIALOG",
+				);
+			const result = await data(
+				"--tab",
+				first,
+				"dialog",
+				reply,
+				"--dialog-id",
+				notice.dialogId,
+			);
+			assert.equal(result.action.status, "completed");
+			assert.equal(result.action.id, notice.actionId);
+			assert.equal(
+				await page(
+					first,
+					"eval",
+					'document.querySelector("#ask").dataset.answer',
+				),
+				String(reply === "accept"),
+			);
+			assert.equal(last(await events(first), "keyup", "Shift")?.shift, false);
+			assert.equal(
+				await fail(
+					"--tab",
+					first,
+					"dialog",
+					reply,
+					"--dialog-id",
+					notice.dialogId,
+				),
+				"STALE_DIALOG",
+			);
+		}
+		console.log(
+			"PASS: a Flow's held Shift permits only the exact pending dialog reply, then resumes and releases Shift",
+		);
 		await Bun.write(
 			flow,
 			JSON.stringify({

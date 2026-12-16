@@ -29,6 +29,7 @@ type Attached = {
 	disconnected: boolean;
 	networkUnknown: boolean;
 	keepMode: KeepMode | "unknown";
+	stuckModifiers?: boolean;
 	limit?: Throttle;
 };
 
@@ -163,37 +164,85 @@ export class BrowserEnvironment {
 			// Chromium pauses animation frames on hidden pages. Keep Playwright's
 			// actionability checks running for the duration of input, without selecting
 			// a different tab or permanently defeating Chrome's background scheduling.
-			withInputFocus: async <T>(run: () => T | Promise<T>): Promise<T> => {
-				if (target.keepMode === "live") return run();
-				if (target.keepMode !== "throttled")
+			withInputFocus: async <T>(
+				run: () => T | Promise<T>,
+				modifiers: readonly string[] = [],
+			): Promise<{ value: T; recovery?: CommandError }> => {
+				if (target.stuckModifiers)
+					throw new CommandError(
+						"INPUT_CLEANUP_FAILED",
+						"Reopen this tab before sending input. A temporary key could not be released.",
+					);
+				if (target.keepMode !== "live" && target.keepMode !== "throttled")
 					throw new CommandError(
 						"TAB_NOT_ACTIVE",
 						"Use tab switch to resume this tab in front, or tab keep throttled to resume it in the background.",
 						2,
 					);
-				const client = connected(target);
-				const emulate = (enabled: boolean) =>
-					client.send("Emulation.setFocusEmulationEnabled", { enabled });
-				let result: T;
-				let failed: CommandError | undefined;
-				try {
-					await emulate(true);
+				const temporaryFocus = target.keepMode === "throttled";
+				const focus = (enabled: boolean) =>
+					connected(target).send("Emulation.setFocusEmulationEnabled", {
+						enabled,
+					});
+				const pressed: string[] = [];
+				// The public driver restores click modifiers on success only. Own both
+				// ends of each key pair through cancellation and driver settlement.
+				const perform = async () => {
+					if (temporaryFocus) await focus(true);
+					for (const key of modifiers) {
+						signal?.throwIfAborted();
+						pressed.push(key);
+						await raw.keyboard.down(key);
+					}
 					signal?.throwIfAborted();
-					result = await run();
-				} finally {
-					if (!raw.isClosed())
-						await emulate(false).catch((error) => {
-							if (raw.isClosed()) return;
-							target.keepMode = "unknown";
-							failed = new CommandError(
-								"TAB_KEEP_ROLLBACK_FAILED",
-								"Could not restore background scheduling after input: " +
-									String(error),
+					return run();
+				};
+				const result = await perform().then(
+					(value) => ({ value }),
+					(error) => ({ error }),
+				);
+				const failures: string[] = [];
+				for (const key of pressed.reverse()) {
+					if (raw.isClosed()) break;
+					try {
+						await raw.keyboard.up(key);
+					} catch (error) {
+						if (!raw.isClosed()) {
+							target.stuckModifiers = true;
+							failures.push(
+								`Could not release ${key}. Reopen the tab. ${error}`,
 							);
-						});
+						}
+					}
 				}
-				if (failed) throw failed;
-				return result;
+				if (temporaryFocus && !raw.isClosed()) {
+					try {
+						await focus(false);
+					} catch (error) {
+						if (!raw.isClosed()) {
+							target.keepMode = "unknown";
+							failures.push(
+								`Could not restore background scheduling after input. Resume or reopen this tab. ${error}`,
+							);
+						}
+					}
+				}
+				if (!failures.length) {
+					if ("error" in result) throw result.error;
+					return result;
+				}
+				const code = target.stuckModifiers
+					? "INPUT_CLEANUP_FAILED"
+					: "TAB_KEEP_ROLLBACK_FAILED";
+				if ("error" in result)
+					throw new CommandError(
+						code,
+						[String(result.error), ...failures].join("\n"),
+					);
+				return {
+					...result,
+					recovery: new CommandError(code, failures.join("\n")),
+				};
 			},
 			async resumeForForeground() {
 				if (target.keepMode === "frozen" || target.keepMode === "unknown")

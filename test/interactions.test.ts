@@ -10,6 +10,7 @@ import { handleFill } from "../packages/core/src/commands/fill.ts";
 import { resolveElementTarget } from "../packages/core/src/commands/locator-actions.ts";
 import { handlePress } from "../packages/core/src/commands/press.ts";
 import { chooseOptions } from "../packages/core/src/commands/select.ts";
+import { prepareCli } from "./support/commands.ts";
 import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
@@ -61,9 +62,12 @@ describe("strict action targets", () => {
 			getByRole: () => locator,
 		});
 		for (const prepared of [
-			pageCommands.click.prepare("click", ["--", "#go"]),
-			pageCommands.click.prepare("click", ["--near", "Title", "--", "#go"]),
-			pageCommands.find.actions.role.prepare("find role", ["button", "click"]),
+			prepareCli(pageCommands.click, "click", ["--", "#go"]),
+			prepareCli(pageCommands.click, "click", ["--near", "Title", "--", "#go"]),
+			prepareCli(pageCommands.find.actions.role, "find role", [
+				"button",
+				"click",
+			]),
 		]) {
 			if (!prepared.ok) throw new Error(prepared.error);
 			const executionDeadline = performance.now() + ms;
@@ -123,7 +127,7 @@ describe("strict action targets", () => {
 		"-1",
 		"9007199254740992",
 	])("rejects invalid index %s before browser admission", (index) => {
-		const result = pageCommands.click.prepare("click", [
+		const result = prepareCli(pageCommands.click, "click", [
 			"--index",
 			index,
 			"--",
@@ -367,7 +371,7 @@ describe("handlePress", () => {
 
 describe("hover", () => {
 	async function hover(args: string[]) {
-		const prepared = pageCommands.hover.prepare("hover", args);
+		const prepared = prepareCli(pageCommands.hover, "hover", args);
 		if (!prepared.ok) return prepared;
 		return prepared.run({ target: mockPage, request: {} } as never);
 	}

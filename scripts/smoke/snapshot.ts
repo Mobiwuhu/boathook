@@ -137,11 +137,22 @@ export async function checkSnapshot({
 		assert.ok(
 			!interactive.nodes.some((node: Node) => node.name === "Visible prose"),
 		);
+		assert.equal(
+			(await fail("snapshot", "--selector", "#missing")).code,
+			"ELEMENT_NOT_FOUND",
+		);
+		assert.equal(
+			(await fail("snapshot", "--selector", "button")).code,
+			"AMBIGUOUS_TARGET",
+		);
+		await cli("--snapshot-id", interactive.snapshotId, "title");
 		await fail("click", reorder.ref);
-		await fail("snapshot", "--selector", "#missing");
 		await cli(
 			"click",
 			byName(interactive.nodes, "Expand button").ref as string,
+		);
+		console.log(
+			"PASS: missing and ambiguous scopes preserve the snapshot ID and its original nodes",
 		);
 		await cli("click", "#check");
 		await cli("fill", "#region input[aria-label=Ordinary]", "after");

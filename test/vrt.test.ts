@@ -20,6 +20,7 @@ import {
 	vrtList,
 	vrtUpdate,
 } from "../packages/core/src/commands/vrt.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const TEST_VRT_DIR = ".boathook/vrt";
 
@@ -40,7 +41,8 @@ function screenshotPage(red = 0) {
 function prepare(...args: string[]) {
 	const selected = selectBuiltinCommand("vrt", args);
 	if (!selected?.definition) return selected?.failure;
-	return selected.definition.prepare(
+	return prepareCli(
+		selected.definition,
 		["vrt", ...selected.prefix].join(" "),
 		selected.args,
 	);

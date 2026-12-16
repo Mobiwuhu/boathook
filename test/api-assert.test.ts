@@ -6,8 +6,9 @@ import type { Page } from "playwright";
 import { commandOperands } from "../packages/core/src/commands/call.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
-import { prepareCommandArgs } from "../packages/core/src/commands/prepare.ts";
 import { runFlow } from "../packages/core/src/flows/runner.ts";
+import type { CommandFields } from "../packages/core/src/ipc/protocol.ts";
+import { prepareCli } from "./support/commands.ts";
 
 function fixturePage(body = async () => Buffer.from('{"found":true}')) {
 	return {
@@ -26,9 +27,15 @@ function fixturePage(body = async () => Buffer.from('{"found":true}')) {
 const page = fixturePage();
 
 const prepare = (args: string[]) =>
-	diagnosticsCommands["api-assert"].prepare("api-assert", args);
-function runApiAssert(args: string[], json = false, target = page) {
-	const planned = prepare(args);
+	prepareCli(diagnosticsCommands["api-assert"], "api-assert", args);
+function runApiAssert(
+	args: string[] | CommandFields,
+	json = false,
+	target = page,
+) {
+	const planned = Array.isArray(args)
+		? prepare(args)
+		: diagnosticsCommands["api-assert"].prepare("api-assert", args);
 	return planned.ok
 		? planned.run({ page: target, request: { json } } as PageInvocation)
 		: planned;
@@ -69,7 +76,7 @@ test("a failed API assertion stops a JSON flow", async () => {
 			readCondition: async () => {
 				throw new Error("No condition needs a page.");
 			},
-			execute: async (step) => runApiAssert(commandOperands(step).args, true),
+			execute: async (step) => runApiAssert(commandOperands(step).fields, true),
 		},
 	);
 	expect(response).toMatchObject({
@@ -86,11 +93,14 @@ test("api-assert reads its schema from the caller directory", async () => {
 			path,
 			JSON.stringify({ type: "object", required: ["found"] }),
 		);
-		const args = await prepareCommandArgs(
-			"api-assert",
-			["/api/example", "--schema", "schema.json"],
+		const args = commandOperands(
+			{
+				command: "api-assert",
+				input: { pattern: "/api/example", schema: "schema.json" },
+			},
+			undefined,
 			cwd,
-		);
+		).fields;
 		const result = await runApiAssert(args, true);
 		expect(result).toMatchObject({
 			ok: true,

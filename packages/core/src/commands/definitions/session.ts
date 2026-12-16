@@ -35,6 +35,7 @@ import {
 	parsedContextCommand,
 	parsedPageCommand,
 	parsedQueryCommand,
+	readPage,
 } from "./definition.ts";
 
 const storageOrigin = z
@@ -63,12 +64,12 @@ function storageCommands(type: StorageType) {
 		},
 		{
 			get: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Read a key or list the keys for the selected tab's top-level origin",
 				syntax: "delimited",
 				args: z.object({ key: z.string().optional() }),
 				options: z.object({ values: z.boolean().default(false) }),
-				keepsSnapshot: true,
 				run: ({ page, input, request }) =>
 					handleStorage(
 						page,
@@ -78,12 +79,12 @@ function storageCommands(type: StorageType) {
 					),
 			}),
 			set: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Store a value after confirming the selected tab's top-level origin",
 				syntax: "delimited",
 				args: z.object({ key: z.string(), value: z.string() }),
 				options: z.object({ origin: storageOrigin }),
-				keepsSnapshot: true,
 				plan: ({ args, options }) => {
 					const origin = new URL(options.origin).origin;
 					return {
@@ -99,6 +100,7 @@ function storageCommands(type: StorageType) {
 				},
 			}),
 			clear: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Clear a key or this storage area after confirming the selected tab's top-level origin",
 				syntax: "delimited",
@@ -107,7 +109,6 @@ function storageCommands(type: StorageType) {
 					origin: storageOrigin,
 					dryRun: z.boolean().default(false),
 				}),
-				keepsSnapshot: true,
 				plan: ({ args, options }) => {
 					const origin = new URL(options.origin).origin;
 					return {
@@ -138,8 +139,8 @@ function dialogPolicy(
 	description: string,
 ) {
 	return parsedPageCommand({
+		behavior: readPage,
 		description,
-		keepsSnapshot: true,
 		run: ({ activeTabState, request }) =>
 			configureDialogs(
 				activeTabState.dialogs,
@@ -189,7 +190,7 @@ export const sessionCommands = {
 		},
 	),
 	login: parsedPageCommand({
-		inputUse: "unheld",
+		behavior: { effect: "invalidate", inputUse: "unheld" },
 		description: "Log in using configured environment",
 		usage: `boathook --session NAME login --env <environment>
 
@@ -260,18 +261,18 @@ boathook --session NAME frame main                Return to the main document`,
 		},
 		{
 			list: parsedPageCommand({
+				behavior: readPage,
 				description: "List all frames",
-				keepsSnapshot: true,
 				plan: () => ({ inspection: true }),
 				run: ({ page, activeTabState, request }) =>
 					listFrames(page, activeTabState, request.json),
 			}),
 			switch: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Select a frame by index, name, URL substring or CSS selector",
 				args: z.object({ target: z.string().optional() }),
 				options: z.object({ selector: z.string().optional() }),
-				keepsSnapshot: true,
 				plan: ({ args, options }) => {
 					const selection = prepareFrameTarget(args.target, options.selector);
 					return {
@@ -281,8 +282,8 @@ boathook --session NAME frame main                Return to the main document`,
 				},
 			}),
 			main: parsedPageCommand({
+				behavior: readPage,
 				description: "Return to the main document",
-				keepsSnapshot: true,
 				run: ({ page, activeTabState }) => selectFrame(page, activeTabState),
 			}),
 		},
@@ -311,6 +312,7 @@ Examples:
 		},
 		{
 			add: parsedPageCommand({
+				behavior: { effect: "invalidate" },
 				description: "Mock or block requests matching a URL pattern",
 				args: z.object({ pattern: interceptPattern }),
 				options: z.object({
@@ -336,6 +338,7 @@ Examples:
 				},
 			}),
 			remove: parsedPageCommand({
+				behavior: { effect: "invalidate" },
 				description: "Remove the rule for a URL pattern",
 				args: z.object({ pattern: interceptPattern }),
 				run: ({ page, activeTabState, withPageLifetime, input: { args } }) =>
@@ -347,13 +350,14 @@ Examples:
 					),
 			}),
 			list: parsedPageCommand({
+				behavior: readPage,
 				description: "List interception rules in this tab",
-				keepsSnapshot: true,
 				plan: () => ({ inspection: true }),
 				run: ({ activeTabState, request }) =>
 					listInterceptRules(activeTabState.interceptState, request.json),
 			}),
 			clear: parsedPageCommand({
+				behavior: { effect: "invalidate" },
 				description: "Remove all interception rules in this tab",
 				run: ({ page, activeTabState, withPageLifetime }) =>
 					withPageLifetime(() =>
@@ -428,7 +432,7 @@ Examples:
 		{ local: storageCommands("local"), session: storageCommands("session") },
 	),
 	throttle: parsedPageCommand({
-		keepsSnapshot: true,
+		behavior: readPage,
 		description:
 			"Throttle this tab until disabled or closed, including after offline mode",
 		usage: `boathook --session NAME throttle <preset|off|status>

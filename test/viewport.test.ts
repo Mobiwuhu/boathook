@@ -10,6 +10,7 @@ import {
 	listDevices,
 } from "../packages/core/src/commands/devices.ts";
 import { resolveViewport } from "../packages/core/src/commands/viewport.ts";
+import { prepareCli } from "./support/commands.ts";
 import { displayFixture } from "./support/display.ts";
 
 async function setup(session = new BrowserEnvironment(), managed = true) {
@@ -18,9 +19,11 @@ async function setup(session = new BrowserEnvironment(), managed = true) {
 	await session.attach(page, client, managed);
 	const environment = session.forPage(page);
 	async function run(argv: string[], json = false) {
-		const action = pageCommands.viewport.actions[
-			argv.length ? "set" : "get"
-		].prepare("viewport", argv);
+		const action = prepareCli(
+			pageCommands.viewport.actions[argv.length ? "set" : "get"],
+			"viewport",
+			argv,
+		);
 		if (!action.ok) return action;
 		try {
 			return await action.run({
@@ -36,10 +39,10 @@ async function setup(session = new BrowserEnvironment(), managed = true) {
 
 test("viewport reads are scoped to the selected tab and writes are session exclusive", () => {
 	const { get, set } = pageCommands.viewport.actions;
-	const read = get.prepare("viewport", []);
+	const read = prepareCli(get, "viewport", []);
 	expect(read).toMatchObject({ ok: true, inspection: true });
 	expect(read.ok && read.exclusive).not.toBe(true);
-	expect(set.prepare("viewport", ["320x568"])).toMatchObject({
+	expect(prepareCli(set, "viewport", ["320x568"])).toMatchObject({
 		ok: true,
 		exclusive: true,
 	});

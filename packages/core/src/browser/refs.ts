@@ -11,6 +11,7 @@ import type { Locator } from "playwright";
 import {
 	type DocumentHandle,
 	releaseDocuments,
+	requireLiveDocument,
 	sameDocument,
 } from "./document.ts";
 import type { DocumentRoot } from "./tabs.ts";
@@ -72,6 +73,7 @@ const INTERACTIVE_CONTEXT = new Set([
 ]);
 
 export type RefState = {
+	snapshotId?: string;
 	entries: Map<string, RefEntry>;
 	documents: DocumentHandle[];
 	generation: number;
@@ -94,7 +96,7 @@ export function createRefState(): RefState {
 
 const defaultRefs = createRefState();
 const staleRefsMessage =
-	"Refs are stale after navigation. Run 'boathook --session NAME snapshot' to refresh.";
+	"Refs are stale after navigation or a failed snapshot. Run 'boathook --session NAME snapshot' to refresh.";
 const scopedRefs = new AsyncLocalStorage<{
 	state: RefState;
 	signal?: AbortSignal;
@@ -311,8 +313,10 @@ export function indexRefs(
 export function publishRefs(
 	entries: Map<string, RefEntry>,
 	documents: DocumentHandle[],
+	snapshotId?: string,
 ) {
 	const state = refState();
+	state.snapshotId = snapshotId;
 	releaseDocuments(state.documents);
 	state.entries = entries;
 	state.documents = documents;
@@ -330,6 +334,7 @@ export async function captureSnapshot<T>(
 		timeout: number;
 		scope: unknown;
 		publish?: false;
+		snapshotId?: string;
 		expectedNavigation?: number;
 		blocked: boolean;
 		project: (nodes: AccessibilityNode[]) => Promise<AccessibilityNode[]>;
@@ -350,12 +355,16 @@ export async function captureSnapshot<T>(
 	const state = refState();
 	const revision = options.expectedNavigation ?? state.navigation;
 	const documents: DocumentHandle[] = [];
+	let replacing = false;
 	try {
 		if (state.navigation !== revision)
 			throw new Error("Document changed during snapshot. Run snapshot again.");
 		// A plain object avoids Chrome adopting Document handles into a new realm.
 		const rootDocument = await root.evaluateHandle(() => ({ doc: document }));
 		documents.push(rootDocument);
+		// AI snapshots replace the driver's lookup table even when a later
+		// operation (projection, title, annotation or cancellation) fails.
+		replacing = options.publish !== false;
 		const raw = await options.source.ariaSnapshot({
 			mode: "ai",
 			timeout: options.timeout,
@@ -428,14 +437,18 @@ export async function captureSnapshot<T>(
 		);
 		if (state.navigation !== revision)
 			throw new Error("Document changed during snapshot. Run snapshot again.");
-		if (options.publish === false) releaseDocuments(documents);
-		else {
-			publishRefs(refs, documents);
+		scopedRefs.getStore()?.signal?.throwIfAborted();
+		if (replacing) {
+			publishRefs(refs, documents, options.snapshotId);
 			state.signature = signature;
-		}
+		} else releaseDocuments(documents);
 		return value;
 	} catch (error) {
 		releaseDocuments(documents);
+		if (replacing) {
+			clearRefs(state);
+			markStale(state);
+		}
 		throw error;
 	}
 }
@@ -472,6 +485,7 @@ export function isStale(): boolean {
 }
 
 export function markStale(state = refState()): void {
+	state.snapshotId = undefined;
 	state.stale = true;
 }
 
@@ -523,8 +537,54 @@ export async function requireCurrentRefs(): Promise<void> {
 
 export function clearRefs(state = refState()): void {
 	releaseDocuments(state.documents);
+	state.snapshotId = undefined;
 	state.documents = [];
 	state.signature = undefined;
 	state.entries = new Map();
 	state.stale = false;
+}
+
+// Selectors describe a set (possibly empty). A ref denotes one already-bound
+// node and must never silently turn into an empty set or a new CSS search.
+export function validateMatches(
+	root: DocumentRoot,
+	target: string,
+	count: number,
+) {
+	requireLiveDocument(root);
+	if (target.startsWith("@")) requireAttachedRef(count);
+}
+export async function targetMatches(root: DocumentRoot, target: string) {
+	const locator = targetLocator(root, target);
+	const count = await locator.count();
+	validateMatches(root, target, count);
+	return { locator, count };
+}
+
+export async function singleElement(
+	root: DocumentRoot,
+	selector: string,
+): Promise<Locator> {
+	const { locator, count } = await targetMatches(root, selector);
+	if (count !== 1) {
+		if (!count)
+			throw new CommandError(
+				"ELEMENT_NOT_FOUND",
+				"No element matches the selector.",
+				2,
+			);
+		throw new CommandError(
+			"AMBIGUOUS_TARGET",
+			`Matched ${count} elements. Use a unique selector or snapshot ref.`,
+			2,
+		);
+	}
+	return locator;
+}
+
+export async function attachedTarget(root: DocumentRoot, target: string) {
+	// Leave normal CSS waiting/actionability to Playwright.
+	return target.startsWith("@")
+		? (await targetMatches(root, target)).locator
+		: targetLocator(root, target);
 }

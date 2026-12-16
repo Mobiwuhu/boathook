@@ -5,7 +5,9 @@ import { withTimeout } from "../runtime/timeout.ts";
 export const MAX_INPUT_HOLD_MS = 30_000;
 export const DEFAULT_INPUT_HOLD_MS = 10_000;
 export type InputOwner = string | symbol;
+export type ModifiedPointer = { modifiers: readonly string[] };
 export type InputUse =
+	| ModifiedPointer
 	| "direct"
 	| "pointer"
 	| "unheld"
@@ -13,7 +15,7 @@ export type InputUse =
 	| { releasedModifiers: ReadonlySet<string> };
 export type HeldInput =
 	| { kind: "keyboard"; value: string }
-	| { kind: "mouse"; value: "left" | "middle" | "right" };
+	| { kind: "mouse"; value: "left" | "middle" | "right"; moved?: boolean };
 
 type Lease = {
 	owner: InputOwner;
@@ -39,6 +41,14 @@ function send(page: Page, input: HeldInput, phase: "down" | "up") {
 	return input.kind === "keyboard"
 		? page.keyboard[phase](input.value)
 		: page.mouse[phase]({ button: input.value });
+}
+
+// Chromium's public Escape operation cancels an intercepted HTML drag.
+// Releasing first would deliver a drop. Never fall through to up if cancellation failed.
+async function abortInput(page: Page, input: HeldInput) {
+	if (input.kind === "mouse" && input.value === "left" && input.moved)
+		await page.keyboard.press("Escape");
+	await send(page, input, "up");
 }
 
 function busy() {
@@ -87,7 +97,8 @@ export class InputHolds {
 				"This action can release held input. Release it explicitly first.",
 				2,
 			);
-		if (use === "unheld") throw conflict();
+		if (use === "unheld" || (typeof use === "object" && "modifiers" in use))
+			throw conflict();
 		if (use === "pointer") {
 			if (inputs.some(({ kind }) => kind === "mouse")) throw conflict();
 			return;
@@ -137,7 +148,12 @@ export class InputHolds {
 		} catch (error) {
 			// Decoded command errors such as a mismatched release leave the hold intact.
 			// A driver exception may follow a partial input or timeout.
-			if (!isCommandError(error)) void this.revoke(raw, error);
+			if (
+				!active ||
+				!isCommandError(error) ||
+				error.code === "TAB_KEEP_ROLLBACK_FAILED"
+			)
+				void this.revoke(raw, error);
 			throw error;
 		} finally {
 			signal.removeEventListener("abort", stop);
@@ -150,6 +166,39 @@ export class InputHolds {
 	forPage(raw: Page, page: Page, tabId: string, signal: AbortSignal) {
 		const operation = this.work.get(raw);
 		return {
+			// Cleanup stays bound to the admitted raw page even after cancellation
+			// fences new actions on its exposed view.
+			drag: async (perform: () => Promise<void>) => {
+				try {
+					await perform();
+				} catch (error) {
+					if (!raw.isClosed()) {
+						try {
+							await abortInput(raw, {
+								kind: "mouse",
+								value: "left",
+								moved: true,
+							});
+						} catch (cleanup) {
+							throw new CommandError(
+								"INPUT_CLEANUP_FAILED",
+								String(error) +
+									"\nDrag cancellation failed. Reopen the tab. " +
+									String(cleanup),
+							);
+						}
+					}
+					throw error;
+				}
+			},
+			move: async <T>(perform: () => Promise<T>) => {
+				signal.throwIfAborted();
+				const mouse = this.leases
+					.get(raw)
+					?.inputs.find((input) => input.kind === "mouse");
+				if (mouse) mouse.moved = true;
+				return perform();
+			},
 			down: async (input: HeldInput, duration?: number) => {
 				signal.throwIfAborted();
 				if (!operation)
@@ -250,7 +299,7 @@ export class InputHolds {
 				const released = lease.inputs.map(({ value }) => value);
 				try {
 					for (const input of [...lease.inputs].reverse()) {
-						await send(page, input, "up");
+						await abortInput(page, input);
 						lease.inputs.pop();
 					}
 				} catch (error) {
@@ -277,11 +326,13 @@ export class InputHolds {
 		lease.cleaning = Promise.resolve().then(async () => {
 			let recovered = false;
 			try {
-				if (operation) await withTimeout(() => operation.settled.promise, 1500);
+				// Only time out physical recovery. A dispatched driver call still owns
+				// the page until it settles, even after a client timeout.
+				if (operation) await operation.settled.promise;
 				if (!page.isClosed())
 					await withTimeout(async () => {
 						for (const input of [...lease.inputs].reverse())
-							await send(page, input, "up");
+							await abortInput(page, input);
 					}, 1500);
 				recovered = true;
 			} catch (error) {

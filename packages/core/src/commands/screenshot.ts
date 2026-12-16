@@ -1,5 +1,6 @@
 import { extname, resolve } from "node:path";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
+import { pluginError } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
 import type { Annotation } from "../artifacts/annotation.ts";
 import {
@@ -9,7 +10,7 @@ import {
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
-import { resolveLocator } from "../browser/refs.ts";
+import { targetMatches } from "../browser/refs.ts";
 import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { handleSnapshot } from "./snapshot.ts";
@@ -26,9 +27,7 @@ export async function screenshotLocator(
 	selector?: string,
 ): Promise<Locator | undefined> {
 	if (!selector) return;
-	const match = resolveLocator(target(), selector);
-	if ("error" in match) throw new Error(match.error);
-	const count = await match.locator.count();
+	const { locator, count } = await targetMatches(target(), selector);
 	if (count === 0)
 		throw new Error(`No element matching screenshot selector: ${selector}`);
 	if (count > 1)
@@ -37,7 +36,7 @@ export async function screenshotLocator(
 				count +
 				" elements. Use a unique selector or snapshot ref.",
 		);
-	return match.locator;
+	return locator;
 }
 
 function outputFor(input: ScreenshotOptions, directory: string) {
@@ -133,9 +132,6 @@ export async function handleScreenshot(
 				)
 			: await take();
 	} catch (error) {
-		return {
-			ok: false,
-			error: error instanceof Error ? error.message : String(error),
-		};
+		return pluginError(error);
 	}
 }

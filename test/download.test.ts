@@ -11,7 +11,6 @@ import {
 } from "../packages/core/src/commands/call.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { handleDownload } from "../packages/core/src/commands/download.ts";
-import { prepareCommandArgs } from "../packages/core/src/commands/prepare.ts";
 
 function fixture() {
 	const page = new EventEmitter();
@@ -153,23 +152,16 @@ describe("page download receipts", () => {
 });
 
 test("download paths are relative to the caller, omitted paths stay empty", async () => {
-	for (const [argv, expected] of [
-		[
-			["wait", "--download"],
-			["--download", ""],
-		],
-		[
-			["wait", "--download", "x.txt"],
-			["--download", "/work/x.txt"],
-		],
-		[
-			["download", "#b", "x.txt"],
-			["#b", "/work/x.txt"],
-		],
-	] as [string[], string[]][]) {
-		const { cmd, args } = commandOperands(commandCall(argv));
-		expect(await prepareCommandArgs(cmd, args, "/work")).toEqual(expected);
-	}
+	const fields = (...argv: string[]) =>
+		commandOperands(commandCall(argv), undefined, "/work").fields;
+	expect(fields("wait", "--download")?.options).toEqual({ download: "" });
+	expect(fields("wait", "--download", "x.txt")?.options).toEqual({
+		download: "/work/x.txt",
+	});
+	expect(fields("download", "#b", "x.txt")?.args).toEqual({
+		selector: "#b",
+		path: "/work/x.txt",
+	});
 	expect(() => commandCall(["download", "wait", "--out", "a.txt"])).toThrow();
 	expect(() => commandCall(["wait", "--url"])).toThrow();
 });

@@ -25,6 +25,24 @@ export async function loadCheckPage(
 		throw new Error("Navigation returned no HTTP response.");
 }
 
+// Scratch pages share navigation, viewport and deadline semantics. The caller
+// can inspect the loaded document before capturing its image.
+export async function loadCapturePage(
+	page: Page,
+	url: string,
+	options: {
+		viewport?: { width: number; height: number };
+		deadline?: number;
+		waitUntil?: Parameters<typeof loadCheckPage>[3];
+	},
+) {
+	const { viewport, deadline, waitUntil } = options;
+	if (viewport) await page.setViewportSize(viewport);
+	await loadCheckPage(page, url, deadline, waitUntil);
+	return (path: string, fullPage = true) =>
+		page.screenshot({ path, fullPage, timeout: browserTimeout(deadline) });
+}
+
 function trimSnippet(text: string): string {
 	return text.replace(/\s+/g, " ").trim().slice(0, 500);
 }

@@ -22,6 +22,8 @@ boathook --session NAME video clean [--older-than <duration>] [--dry-run]
 
 Record the selected tab to WebM. Closing the tab through boathook or stopping
 the session saves an active recording to the session artifacts/videos directory.
+With an active trace --screenshots, the shared capture size takes precedence
+and video stop reports the dimensions saved to disk.
 
 Flags:
   --size <WxH>   Video resolution (default: measured visual viewport in CSS pixels)
@@ -30,7 +32,25 @@ Flags:
   --dry-run      Preview cleanup candidates without deleting them`;
 
 type Size = { width: number; height: number };
-type SavedVideo = { path: string; elapsed: number; sizeBytes: number };
+// Patchright writes VP8 WebM. Read the first keyframe's coded dimensions
+// instead of duplicating the driver's viewport and scaling rules.
+async function videoDimensions(file: Bun.BunFile): Promise<Size | undefined> {
+	const header = Buffer.from(await file.slice(0, 65536).arrayBuffer());
+	const codec = header.indexOf("V_VP8");
+	if (codec < 0) return;
+	const marker = header.indexOf(Buffer.from([0x9d, 0x01, 0x2a]), codec + 5);
+	if (marker < 0 || marker + 7 > header.length) return;
+	const width = header.readUInt16LE(marker + 3) & 0x3fff;
+	const height = header.readUInt16LE(marker + 5) & 0x3fff;
+	if (width && height) return { width, height };
+}
+
+type SavedVideo = {
+	size?: Size;
+	path: string;
+	elapsed: number;
+	sizeBytes: number;
+};
 type Recording = {
 	page: Page;
 	startedAt: number;
@@ -57,7 +77,7 @@ export function createVideoState({
 		}
 	}
 
-	async function start(page: Page, size: Size): Promise<void> {
+	async function start(page: Page, size?: Size): Promise<void> {
 		if (recording)
 			throw new Error(
 				"Video recording already in progress. Stop it first with 'boathook --session NAME video stop'.",
@@ -91,10 +111,12 @@ export function createVideoState({
 			const staged = Bun.file(join(current.staging, "recording.webm"));
 			if (!(await staged.exists()) || staged.size === 0)
 				throw new Error("The recording did not produce a video file.");
+			const size = await videoDimensions(staged);
 			const sizeBytes = await Bun.write(path, staged);
 			applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
 			return {
 				path,
+				size,
 				elapsed: Math.floor((Date.now() - current.startedAt) / 1000),
 				sizeBytes,
 			};
@@ -186,8 +208,16 @@ export async function startVideo(
 	video: ReturnType<typeof createVideoState>,
 	page: Page,
 	parsedSize?: Size,
+	shared = false,
 ): Promise<Response> {
 	try {
+		if (shared) {
+			await video.start(page);
+			return {
+				ok: true,
+				data: "Video recording started at the active trace's frame size. --size does not apply. Video stop reports the saved dimensions.",
+			};
+		}
 		const { width, height } = parsedSize ?? (await measure(page)).visual;
 		const size = { width: Math.round(width), height: Math.round(height) };
 		await video.start(page, size);
@@ -213,7 +243,7 @@ export async function stopVideo(
 		return file
 			? {
 					ok: true,
-					data: `Video saved to ${file.path} (${file.elapsed}s, ${formatArtifactBytes(file.sizeBytes)})`,
+					data: `Video saved to ${file.path} (${file.size ? `${file.size.width}x${file.size.height}, ` : ""}${file.elapsed}s, ${formatArtifactBytes(file.sizeBytes)})`,
 				}
 			: {
 					ok: false,

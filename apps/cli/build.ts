@@ -1,0 +1,39 @@
+import { resolve } from "node:path";
+
+// Bun otherwise resolves require.resolve(package.json) to the build machine's
+// absolute path. Bundle the actual driver manifest alongside the executable.
+const manifest = Bun.resolveSync(
+	"playwright-core/package.json",
+	import.meta.dir,
+);
+const metafile = process.argv
+	.find((arg) => arg.startsWith("--metafile="))
+	?.slice(11);
+const result = await Bun.build({
+	entrypoints: ["standalone.ts"],
+	target: "bun",
+	external: ["electron", "chromium-bidi"],
+	compile: { outfile: "../../dist/boathook", autoloadPackageJson: true },
+	naming: { asset: "driver/[name].[ext]" },
+	metafile: !!metafile,
+	plugins: [
+		{
+			name: "bundled-manifest",
+			setup(build) {
+				build.onResolve(
+					{ filter: /package\.json$/ },
+					({ kind, resolveDir, path }) => {
+						if (
+							kind === "require-resolve" &&
+							resolve(resolveDir, path) === manifest
+						)
+							return { path: "./driver/package.json", external: true };
+					},
+				);
+			},
+		},
+	],
+});
+if (!result.success) throw new AggregateError(result.logs, "CLI build failed");
+if (metafile && result.metafile)
+	await Bun.write(metafile, JSON.stringify(result.metafile));

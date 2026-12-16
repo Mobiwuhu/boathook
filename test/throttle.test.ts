@@ -4,6 +4,7 @@ import type { CDPSession, Page } from "playwright";
 import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { sessionCommands } from "../packages/core/src/commands/definitions/session.ts";
+import { prepareCli } from "./support/commands.ts";
 
 async function attach(
 	session = new BrowserEnvironment(),
@@ -21,7 +22,7 @@ async function attach(
 	await session.attach(page, client as unknown as CDPSession);
 	const environment = session.forPage(page);
 	async function run(...args: string[]) {
-		const action = sessionCommands.throttle.prepare("throttle", args);
+		const action = prepareCli(sessionCommands.throttle, "throttle", args);
 		if (!action.ok) throw new Error(action.error);
 		const result = await action.run({
 			environment,

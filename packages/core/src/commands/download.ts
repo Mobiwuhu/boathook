@@ -2,10 +2,10 @@ import { copyFile, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "incur";
 import type { Download, Request } from "playwright";
+import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout, resolveTimeout } from "../runtime/timeout.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
-import { singleElement } from "./dom-read.ts";
 
 const bytes = z
 	.string()

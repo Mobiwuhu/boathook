@@ -1,20 +1,20 @@
 import { z } from "incur";
+import { singleElement } from "../../browser/refs.ts";
 import {
 	type ElementProperty,
 	readBox,
 	readField,
 	readProperty,
 	readStyles,
-	singleElement,
 } from "../dom-read.ts";
-import { commandGroup, parsedPageCommand } from "./definition.ts";
+import { commandGroup, parsedPageCommand, readPage } from "./definition.ts";
 
 const selector = z.object({ selector: z.string().trim().min(1) });
 
 function read(description: string, key: ElementProperty) {
 	return parsedPageCommand({
+		behavior: readPage,
 		description,
-		keepsSnapshot: true,
 		args: selector,
 		async run({ target, request, input, executionDeadline }) {
 			return readProperty(
@@ -37,9 +37,9 @@ Use text, html and attr for content, element-count for counts, and extract selec
 		},
 		{
 			value: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Read the live control value. Sensitive fields are redacted.",
-				keepsSnapshot: true,
 				args: selector,
 				run: async ({ target, request, input }) =>
 					readField(
@@ -48,18 +48,18 @@ Use text, html and attr for content, element-count for counts, and extract selec
 					),
 			}),
 			box: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Read the element rectangle in main viewport CSS pixels, its frame and DPR",
-				keepsSnapshot: true,
 				args: selector,
 				run: async ({ page, target, input }) =>
 					readBox(page, await singleElement(target(), input.args.selector)),
 			}),
 			styles: parsedPageCommand({
+				behavior: readPage,
 				description:
 					"Read computed CSS properties, including a custom property such as --accent",
 				syntax: "delimited",
-				keepsSnapshot: true,
 				args: selector.extend({
 					property: z.string().trim().min(1).optional().meta({ literal: true }),
 				}),

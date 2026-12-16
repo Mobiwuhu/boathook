@@ -4,8 +4,8 @@ import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
-import { loadCheckPage } from "./goto.ts";
+
+import { loadCapturePage } from "./goto.ts";
 import { resolveViewport } from "./viewport.ts";
 
 type Breakpoint = {
@@ -75,21 +75,17 @@ export async function handleResponsive(
 
 	try {
 		for (const bp of breakpoints) {
-			await page.setViewportSize({ width: bp.width, height: bp.height });
-
-			await loadCheckPage(page, url, deadline);
 			mkdirSync(outDir, { recursive: true });
 
 			const screenshotPath = join(
 				outDir,
 				`responsive-${timestamp}-${bp.name}.png`,
 			);
-			await page.screenshot({
-				path: screenshotPath,
-				fullPage: true,
-				timeout: browserTimeout(deadline),
+			const capture = await loadCapturePage(page, url, {
+				viewport: { width: bp.width, height: bp.height },
+				deadline,
 			});
-
+			await capture(screenshotPath);
 			results.push({
 				name: bp.name,
 				width: bp.width,

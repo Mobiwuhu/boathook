@@ -17,7 +17,7 @@ import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { createProgram } from "./cli/program.ts";
 
-async function run(argv: string[]): Promise<void> {
+export async function run(argv: string[]): Promise<void> {
 	if (argv[0] === "--boathook-daemon") {
 		const { runSessionDaemon } = await import("@boathook/core/daemon");
 		await runSessionDaemon();

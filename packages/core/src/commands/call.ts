@@ -1,10 +1,10 @@
+import { resolve } from "node:path";
 import {
 	CommandError,
 	indexCommands,
 	matchCommand,
 } from "@boathook/plugin-sdk";
-import type { WireRequest } from "../ipc/protocol.ts";
-
+import type { CommandFields, WireRequest } from "../ipc/protocol.ts";
 import type { PluginManifest } from "../plugins/manifest.ts";
 import {
 	commandDescriptions,
@@ -14,27 +14,14 @@ import {
 } from "./catalog.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
 import { unknownFlagsError } from "./flags.ts";
+import { type Schema, schemaFields } from "./prepare.ts";
 
 type FlowCommand = Pick<WireRequest, "command" | "input">;
-type Fields = {
-	properties?: Record<
-		string,
-		| boolean
-		| {
-				type?: unknown;
-				inputName?: string;
-				implicitValue?: string;
-				literal?: boolean;
-				alternative?: string;
-				afterSeparator?: boolean;
-		  }
-	>;
-	required?: string[];
-};
+
 type Contract = {
 	syntax?: OperandSyntax;
 	name: string;
-	schema: { args?: Fields; options?: Fields };
+	schema: { args?: Schema; options?: Schema };
 };
 type Input = NonNullable<FlowCommand["input"]>;
 const actions = indexCommands<Contract>(commandLeaves(commandDescriptions));
@@ -53,31 +40,30 @@ function pluginActions(plugin: PluginManifest) {
 		})),
 	);
 }
-function suppliedByOption(
-	field: NonNullable<Fields["properties"]>[string],
-	input: Input,
-) {
+function suppliedByOption(field: Schema | undefined, input: Input) {
 	return (
-		typeof field === "object" &&
-		field.alternative !== undefined &&
+		typeof field?.alternative === "string" &&
 		Object.hasOwn(input, field.alternative)
 	);
 }
 function flagsOf({ schema }: Contract) {
-	return Object.entries(schema.options?.properties ?? {}).map(([key, type]) => {
+	return schemaFields(schema.options).map(([key, type]) => {
 		const flag = key.startsWith("-")
 			? key
 			: `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 		const name =
-			(typeof type === "object" ? type.inputName : undefined) ??
+			(typeof type?.inputName === "string" ? type.inputName : undefined) ??
 			key.replace(/^-+/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 		if (Object.hasOwn(schema.args?.properties ?? {}, name))
 			throw new Error(`Argument and option conflict: ${name}`);
 		return {
 			flag,
 			name,
-			type: typeof type === "object" ? type.type : undefined,
-			implicitValue: typeof type === "object" ? type.implicitValue : undefined,
+			type: type?.type,
+			implicitValue:
+				typeof type?.implicitValue === "string"
+					? type.implicitValue
+					: undefined,
 		};
 	});
 }
@@ -95,10 +81,17 @@ export function commandCall(
 			group ? `Usage: ${group.usage}` : `Unknown command: ${words.join(" ")}`,
 		);
 	}
-	const { command, argv } = hit;
+	return readOperands(hit.command, hit.argv, !!plugin);
+}
+
+export function readOperands(
+	command: Contract,
+	argv: string[],
+	plugin = false,
+): FlowCommand {
 	const input: Input = Object.create(null);
 	const flags = flagsOf(command);
-	const fields = Object.entries(command.schema.args?.properties ?? {});
+	const fields = schemaFields(command.schema.args);
 	const trailing = fields.find(
 		([, field]) => typeof field === "object" && field.afterSeparator,
 	);
@@ -185,82 +178,111 @@ export async function cliCommandCall(words: string[], stdin: Bun.BunFile) {
 	if (call.input) await selected?.definition?.readCliInput?.(call.input, stdin);
 	return call;
 }
-// Existing browser handlers consume ordered operands. Keep that representation
-// inside this adapter, never in a saved flow or a socket message.
-export function commandOperands(
-	{ command, input = {} }: FlowCommand,
-	plugin?: PluginManifest,
-) {
-	const contract = (plugin ? pluginActions(plugin) : wireActions).get(command);
-	if (!contract && !plugin) {
-		const [root, ...prefix] = command.split(" ");
-		const failure = root && selectBuiltinCommand(root, prefix)?.failure;
-		if (failure) return invalid(failure.error);
-	}
-	if (!contract)
-		throw new CommandError(
-			"COMMAND_NOT_FOUND",
-			`Unknown command: ${command}`,
-			2,
-		);
+// Keep wire values named until their owning schema has parsed them. At this
+// boundary we only adapt transport types and caller-relative file names.
+export function bindFields(
+	contract: Contract,
+	input: Input = {},
+	cwd?: string,
+): CommandFields {
+	const args: Record<string, unknown> = Object.create(null);
+	const options: Record<string, unknown> = Object.create(null);
 	const remaining = new Set(Object.keys(input));
-	const options: string[] = [];
-	const args: string[] = [];
-	for (const { name, flag, type } of flagsOf(contract)) {
-		if (!remaining.delete(name)) continue;
-		const value = input[name];
-		if (type === "boolean") {
-			if (typeof value !== "boolean")
+	const fields = schemaFields(contract.schema.args);
+	const optionFields = new Map(schemaFields(contract.schema.options));
+	const action = input[fields[0]?.[0] ?? ""];
+	function value(name: string, field: (typeof fields)[number][1]) {
+		const raw = input[name];
+		if (field?.type === "boolean") {
+			if (typeof raw !== "boolean")
 				return invalid(`Expected a boolean for ${name}`);
-			if (value) options.push(flag);
-			continue;
+			return raw;
 		}
-		if (Array.isArray(value) && type !== "array")
-			return invalid(`Unexpected array for ${name}`);
-		for (const item of Array.isArray(value) ? value : [value]) {
-			if (
-				typeof item === "boolean" ||
-				item === undefined ||
-				String(item).startsWith("--")
-			)
-				return invalid(`Invalid value for ${flag}`);
-			options.push(flag, String(item));
-		}
+		if (
+			raw === undefined ||
+			typeof raw === "boolean" ||
+			(Array.isArray(raw) && field?.type !== "array")
+		)
+			return invalid(`Invalid value for ${name}`);
+		const normalize = (item: string | number) => {
+			if (field?.type === "number" || field?.type === "integer") {
+				if (!String(item).trim())
+					return invalid(`Expected a number for ${name}`);
+				return Number(item);
+			}
+			const token = String(item);
+			return cwd &&
+				token &&
+				(field?.callerPath === true ||
+					(typeof field?.callerPath === "string" &&
+						field.callerPath === action))
+				? resolve(cwd, token)
+				: token;
+		};
+		if (field?.type === "array")
+			return (Array.isArray(raw) ? raw : [raw]).map(normalize);
+		return normalize(raw as string | number);
+	}
+	for (const { name, flag } of flagsOf(contract)) {
+		if (!remaining.delete(name)) continue;
+		options[name] = value(
+			name,
+			optionFields.get(flag) ?? optionFields.get(name),
+		);
 	}
 	let missing = false;
-	for (const [key, field] of Object.entries(
-		contract.schema.args?.properties ?? {},
-	)) {
+	for (const [key, field] of fields) {
 		if (suppliedByOption(field, input)) continue;
 		if (!remaining.delete(key)) {
 			missing = true;
 			continue;
 		}
 		if (missing) return invalid(`Missing preceding argument for ${key}`);
-		const value = input[key];
 		if (
-			Array.isArray(value) &&
-			(typeof field !== "object" || field.type !== "array")
+			contract.syntax !== "delimited" &&
+			[input[key]].flat().some((item) => String(item).startsWith("--"))
 		)
-			return invalid(`Unexpected array for ${key}`);
-		for (const item of Array.isArray(value) ? value : [value]) {
-			if (typeof item === "boolean" || item === undefined)
-				return invalid(`Invalid argument: ${key}`);
-			if (String(item).startsWith("--") && contract.syntax !== "delimited")
-				return invalid(`Invalid argument: ${key}`);
-			args.push(String(item));
-		}
+			return invalid(`Invalid argument: ${key}`);
+		args[key] = value(key, field);
 	}
 	if (remaining.size)
 		return invalid(
-			`Unknown input for ${command}: ${[...remaining].join(", ")}`,
+			`Unknown input for ${contract.name}: ${[...remaining].join(", ")}`,
 		);
+	return { args, options };
+}
+
+export function commandOperands(
+	{ command, input }: FlowCommand,
+	plugin?: PluginManifest,
+	cwd?: string,
+) {
+	const contract = (plugin ? pluginActions(plugin) : wireActions).get(command);
 	const [cmd, ...prefix] = command.split(" ");
-	// Preserve every positional literally, including empty strings and flag-like text.
-	if (contract.syntax === "delimited")
-		return { cmd: cmd as string, args: [...prefix, ...options, "--", ...args] };
-	const operands = [...args, ...options];
-	return plugin
-		? { cmd: prefix.join(":"), args: operands }
-		: { cmd: cmd as string, args: [...prefix, ...operands] };
+	if (!contract) {
+		const failure = cmd && selectBuiltinCommand(cmd, prefix)?.failure;
+		if (failure) return invalid(failure.error);
+		throw new CommandError(
+			"COMMAND_NOT_FOUND",
+			`Unknown command: ${command}`,
+			2,
+		);
+	}
+	const fields = bindFields(contract, input, cwd);
+	if (!plugin) return { cmd: cmd as string, args: prefix, fields };
+	// Plugin API 6 accepts argv. Encode flags at this one external boundary.
+	// Inline values keep empty strings and leading hyphens unambiguous.
+	const args: string[] = [];
+	for (const { name, flag } of flagsOf(contract)) {
+		const option = fields.options[name];
+		if (option === undefined) continue;
+		if (typeof option === "boolean")
+			args.push(option ? flag : `--no-${flag.slice(2)}`);
+		else
+			for (const item of Array.isArray(option) ? option : [option])
+				args.push(`${flag}=${item}`);
+	}
+	const positional = Object.values(fields.args).flat().map(String);
+	args.push(...positional);
+	return { cmd: prefix.join(":"), args, fields };
 }

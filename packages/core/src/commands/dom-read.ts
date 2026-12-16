@@ -1,7 +1,4 @@
-import { CommandError } from "@boathook/plugin-sdk";
 import type { Locator, Page } from "playwright";
-import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
-import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
 import { browserTimeout } from "../runtime/timeout.ts";
@@ -28,29 +25,6 @@ export async function readProperty(
 	return json
 		? jsonResponse({ [key]: value })
 		: { ok: true, data: String(value) };
-}
-
-export async function singleElement(
-	root: DocumentRoot,
-	selector: string,
-): Promise<Locator> {
-	const locator = targetLocator(root, selector);
-	const count = await locator.count();
-	if (selector.startsWith("@")) requireAttachedRef(count);
-	if (count !== 1) {
-		if (!count)
-			throw new CommandError(
-				"ELEMENT_NOT_FOUND",
-				"No element matches the selector.",
-				2,
-			);
-		throw new CommandError(
-			"AMBIGUOUS_TARGET",
-			`Matched ${count} elements. Use a unique selector or snapshot ref.`,
-			2,
-		);
-	}
-	return locator;
 }
 
 type Field =

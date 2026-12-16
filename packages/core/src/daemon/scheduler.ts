@@ -5,6 +5,7 @@ export type CommandExecution = {
 	executionDeadline?: number;
 	signal: AbortSignal;
 	// A follow-up may borrow an idle tab, but never waits while owning another.
+	settleReads?: () => Promise<unknown>;
 	tryRead?: <T>(tab: string, read: () => Promise<T>) => Promise<T> | undefined;
 };
 
@@ -215,6 +216,7 @@ export class CommandScheduler {
 					executionDeadline,
 					signal: cancellation.signal,
 					tryRead: (tab, read) => this.tryRead(activity, tab, read),
+					settleReads: () => Promise.all(activity.reads),
 				});
 			});
 			const release = () => {

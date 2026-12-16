@@ -10,7 +10,7 @@ import {
 import { snapshotScope } from "../browser/snapshot-scope.ts";
 import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 import { readFields } from "./dom-read.ts";
 import { snapshotFields } from "./snapshot-diff.ts";
@@ -343,7 +343,7 @@ type AnnotationRenderer = (
 	annotations: Annotation[],
 	version: { snapshotId: string; revision: number },
 	verify: () => Promise<void>,
-) => Promise<Response>;
+) => Promise<CommandSuccess>;
 
 async function annotationsFor(
 	page: DocumentRoot,
@@ -381,9 +381,9 @@ export async function handleSnapshot(
 			tabId: options.identity.id,
 			snapshotId: `s-${crypto.randomUUID()}`,
 		};
-		const response = await captureSnapshot(
+		return await captureSnapshot(
 			page,
-			{ ...prepared, expectedNavigation },
+			{ ...prepared, expectedNavigation, snapshotId: snapshot?.snapshotId },
 			async (
 				title,
 				nodes,
@@ -391,7 +391,7 @@ export async function handleSnapshot(
 				nodeRefs,
 				version,
 				verify,
-			): Promise<Response> => {
+			): Promise<CommandSuccess> => {
 				if (annotate && snapshot) {
 					return await annotate(
 						await annotationsFor(page, refs, () =>
@@ -425,9 +425,6 @@ export async function handleSnapshot(
 				};
 			},
 		);
-		if (options.identity && response.ok)
-			options.identity.snapshotId = snapshot?.snapshotId;
-		return response;
 	} catch (error) {
 		if (isCommandError(error)) throw error;
 		return {

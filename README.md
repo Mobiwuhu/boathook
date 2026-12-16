@@ -201,6 +201,8 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 
 `screenshot take` captures the viewport by default. Use `--full` for the whole page. Very tall pages fall back to the viewport and report `truncated: true`. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
 
+Use `video start --size 640x480` for a standalone recording. If `trace start --screenshots` is already active, the recorder announces that it uses the shared frame size. `video stop` reports the dimensions stored in the WebM file.
+
 Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Capture and marker coordinates use CSS pixels, and the encoded image reflects the device pixel ratio.
 
 ```bash
@@ -302,10 +304,10 @@ Pass `""` to clear a field. Use `--` before literal text that starts with a dash
 ```bash
 boathook --session qa dblclick '#row'
 boathook --session qa click '#menu' --button right --modifiers Shift
-boathook --session qa gesture drag '#card' --to '#lane' --steps 12 --duration 160
+boathook --session qa gesture drag '#card' --to '#lane' --steps 12
 boathook --session qa hover '#save' --duration 250
 boathook --session qa gesture tap '#save'
-boathook --session qa mouse move 160 240 --steps 8 --duration 120
+boathook --session qa mouse move 160 240 --steps 8
 boathook --session qa mouse wheel -80 20
 ```
 
@@ -313,7 +315,7 @@ Use `hover --duration` to hold over an element. `gesture tap` sends a native tou
 
 Clicks and drags resolve targets in the selected frame. Mouse coordinates use CSS pixels relative to the top-level tab viewport. Wheel deltas are vertical then horizontal, in pixels, and default to 100 and 0. The wheel is dispatched at the mouse's current position.
 
-Click and double-click accept `--button` with `left`, `middle`, `right`, `back`, or `forward`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. Use `--steps` (1–240) and `--duration` (milliseconds) to tune motion. Cleanup releases the held button if a drag fails.
+Click and double-click accept `--button` with `left`, `middle`, or `right`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. Use `--steps` (1–240) to tune motion. Cleanup releases the held button if a drag fails.
 
 ### Type text and set checkable controls
 
@@ -613,7 +615,11 @@ With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), run
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
 sh test/model/check.sh parallel
+sh test/model/check.sh action
+sh test/model/check.sh drop
 ```
+
+The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop.
 
 </details>
 

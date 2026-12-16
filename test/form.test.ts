@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
+import { prepareCli } from "./support/commands.ts";
 
 type Field = {
 	name: string;
@@ -59,7 +60,7 @@ function formContext(...fields: Field[]) {
 }
 
 const prepare = (args: string[]) =>
-	workflowsCommands.form.prepare("form", args);
+	prepareCli(workflowsCommands.form, "form", args);
 
 test.each([
 	[[]],

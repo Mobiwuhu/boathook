@@ -1,4 +1,6 @@
+import { CommandError } from "@boathook/plugin-sdk";
 import type { JSHandle } from "playwright";
+import type { DocumentRoot } from "./tabs.ts";
 
 export type DocumentHandle = JSHandle<{ doc: Document }>;
 
@@ -8,4 +10,13 @@ export function sameDocument(handle: DocumentHandle) {
 
 export function releaseDocuments(documents: readonly DocumentHandle[]) {
 	for (const handle of documents) void handle.dispose().catch(() => {});
+}
+
+export function requireLiveDocument(root: DocumentRoot): void {
+	if ("isDetached" in root && root.isDetached())
+		throw new CommandError(
+			"FRAME_DETACHED",
+			"Selected frame is detached. Use frame main or frame switch to select a live frame.",
+			2,
+		);
 }

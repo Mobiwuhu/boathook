@@ -1,4 +1,4 @@
-import { resolveLocator } from "../browser/refs.ts";
+import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
@@ -143,10 +143,8 @@ export async function handleScroll(
 		json,
 	}: { selector?: string; deadline?: number; json?: boolean } = {},
 ): Promise<Response> {
-	const target = resolveLocator(page, selector ?? ":root");
-	if ("error" in target)
-		return { ok: false, code: "STALE_REF", error: target.error };
-	const movement = await target.locator.evaluate(
+	const target = await attachedTarget(page, selector ?? ":root");
+	const movement = await target.evaluate(
 		scrollAndMeasure,
 		{ operation, useDocument: selector === undefined },
 		{ timeout: browserTimeout(deadline) },
@@ -164,10 +162,8 @@ export async function handleScrollIntoView(
 	target: string,
 	{ deadline, json }: { deadline?: number; json?: boolean } = {},
 ): Promise<Response> {
-	const resolved = resolveLocator(page, target);
-	if ("error" in resolved)
-		return { ok: false, code: "STALE_REF", error: resolved.error };
-	await resolved.locator.scrollIntoViewIfNeeded({
+	const resolved = await attachedTarget(page, target);
+	await resolved.scrollIntoViewIfNeeded({
 		timeout: browserTimeout(deadline),
 	});
 	return json

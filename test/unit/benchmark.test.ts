@@ -8,10 +8,11 @@ import {
 	handleBenchmark,
 } from "../../packages/core/src/commands/benchmark.ts";
 import { diagnosticsCommands } from "../../packages/core/src/commands/definitions/diagnostics.ts";
+import { prepareCli } from "../support/commands.ts";
 
 describe("benchmark arguments", () => {
 	const prepare = (...args: string[]) =>
-		diagnosticsCommands.benchmark.prepare("benchmark", args);
+		prepareCli(diagnosticsCommands.benchmark, "benchmark", args);
 	test("accepts the omitted option and a positive integer", () => {
 		expect(prepare().ok).toBe(true);
 		expect(prepare("--iterations", "20").ok).toBe(true);

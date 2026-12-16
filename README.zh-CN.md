@@ -201,6 +201,8 @@ boathook --session qa viewport set 640 480 2
 
 `screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
 
+单独录像时，`video start --size 640x480` 指定输出尺寸。先启动 `trace start --screenshots` 时，录像沿用现有画面流，启动时提示尺寸限制，`video stop` 报告 WebM 的实际尺寸。
+
 用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。截图范围与标注坐标使用 CSS 像素，图片像素尺寸随设备像素比变化。
 
 ```bash
@@ -302,10 +304,10 @@ boathook --session qa select '#country' --by value US
 ```bash
 boathook --session qa dblclick '#row'
 boathook --session qa click '#menu' --button right --modifiers Shift
-boathook --session qa gesture drag '#card' --to '#lane' --steps 12 --duration 160
+boathook --session qa gesture drag '#card' --to '#lane' --steps 12
 boathook --session qa hover '#save' --duration 250
 boathook --session qa gesture tap '#save'
-boathook --session qa mouse move 160 240 --steps 8 --duration 120
+boathook --session qa mouse move 160 240 --steps 8
 boathook --session qa mouse wheel -80 20
 ```
 
@@ -313,7 +315,7 @@ boathook --session qa mouse wheel -80 20
 
 点击和拖拽在当前选中的帧中查找元素。鼠标坐标以标签页顶层视口为基准，单位为 CSS 像素。滚轮在鼠标当前位置派发，参数依次为纵向和横向像素，默认值为 100 和 0。
 
-点击和双击的 `--button` 支持 `left`、`middle`、`right`、`back` 和 `forward`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。用 `--steps`（1–240 步）和 `--duration`（毫秒）调整移动。拖拽失败时会释放按下的鼠标键。
+点击和双击的 `--button` 支持 `left`、`middle` 和 `right`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。用 `--steps`（1–240 步）调整移动。拖拽失败时会释放按下的鼠标键。
 
 ### 输入文本与设置勾选状态
 
@@ -613,7 +615,11 @@ bun run test:network
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
 sh test/model/check.sh parallel
+sh test/model/check.sh action
+sh test/model/check.sh drop
 ```
+
+用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。
 
 </details>
 

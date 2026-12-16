@@ -31,10 +31,12 @@ import { assertCommands } from "./assert.ts";
 import {
 	callerPath,
 	commandGroup,
+	inputAction,
 	inspectCommand,
 	parsedContextCommand,
 	parsedPageCommand,
 	parsedSessionCommand,
+	readPage,
 } from "./definition.ts";
 import {
 	snapshotViewAliases,
@@ -129,8 +131,7 @@ Built-in templates: smoke, login-smoke.`,
 	),
 	assert: assertCommands,
 	form: parsedPageCommand({
-		inputUse: "unheld",
-		effect: "change",
+		behavior: inputAction("unheld"),
 		description: "Bulk fill form fields in one command",
 		usage: `boathook --session NAME form --data '{"field":"value",...}'
 
@@ -181,6 +182,7 @@ Examples:
 			}),
 	}),
 	"assert-ai": parsedPageCommand({
+		behavior: readPage,
 		description: "AI-powered visual assertion using a vision model",
 		usage: `boathook --session NAME assert-ai "<assertion>" [--model <model>] [--provider <anthropic|openai>] [--base-url <url>]
 

@@ -4,7 +4,10 @@
 	"type": "module",
 	"private": true,
 	"scripts": {
-		"build": "bun build --compile --compile-autoload-package-json src/boathook.ts --outfile ../../dist/boathook --external electron --external chromium-bidi"
+		"build": "bun build.ts"
+	},
+	"devDependencies": {
+		"playwright-core": "catalog:"
 	},
 	"dependencies": {
 		"@boathook/core": "workspace:*",

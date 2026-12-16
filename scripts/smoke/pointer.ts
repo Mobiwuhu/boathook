@@ -75,11 +75,11 @@ export async function checkPointer({
 	let started = false;
 	try {
 		for (const [path, flags] of [
-			[["click"], ["--button", "--modifiers", "--steps", "--duration"]],
-			[["dblclick"], ["--button", "--modifiers", "--steps", "--duration"]],
+			[["click"], ["--button", "--modifiers", "--steps"]],
+			[["dblclick"], ["--button", "--modifiers", "--steps"]],
 			[
 				["gesture", "drag"],
-				["--to", "--steps", "--duration"],
+				["--to", "--steps"],
 			],
 			[
 				["gesture", "swipe"],
@@ -89,10 +89,7 @@ export async function checkPointer({
 			[["gesture", "double-tap"], []],
 			[["gesture", "tap"], []],
 			[["hover"], ["--duration"]],
-			[
-				["mouse", "move"],
-				["--steps", "--duration"],
-			],
+			[["mouse", "move"], ["--steps"]],
 			[["mouse", "wheel"], []],
 		] as const) {
 			const help = JSON.parse(await run("--json", "help", ...path)).data
@@ -301,30 +298,10 @@ export async function checkPointer({
 		);
 		await cli("mouse", "move", "350", "260");
 		await events();
-		assert.ok(
-			await fail(
-				"--timeout",
-				"400",
-				"click",
-				"#button",
-				"--duration",
-				"1000",
-				"--modifiers",
-				"shift",
-			),
-		);
-		const timedOut = await events();
-		assert.ok(
-			timedOut.some(
-				(event) => event.type === "keydown" && event.key === "Shift",
-			),
-		);
-		assert.ok(
-			timedOut.some((event) => event.type === "keyup" && event.key === "Shift"),
-		);
-		assert.equal(
-			timedOut.some((event) => event.type === "pointerdown"),
-			false,
+		await fail("--timeout", "400", "click", "#missing", "--modifiers", "shift");
+		assert.deepEqual(
+			(await events()).filter((e) => e.key === "Shift").map((e) => e.type),
+			["keydown", "keyup"],
 		);
 		await cli("click", "#button");
 		assert.ok(
@@ -336,29 +313,18 @@ export async function checkPointer({
 
 		await cli("mouse", "move", "350", "260");
 		await events();
-		await cli("click", "#button", "--steps", "8", "--duration", "160");
+		await cli("click", "#button", "--steps", "8");
 		const path = (await events()).filter(
 			(event) => event.type === "pointermove",
 		);
 		assert.equal(path.length, 8);
 		assert.equal(path.at(-1)?.id, "button");
-		assert.ok(path[7].time - path[0].time >= 100);
 		assert.ok(
 			path.every(
 				(event, i) => event.trusted && (!i || event.x < path[i - 1].x),
 			),
 		);
-		await cli(
-			"gesture",
-			"drag",
-			"#drag",
-			"--to",
-			"#drop",
-			"--steps",
-			"8",
-			"--duration",
-			"160",
-		);
+		await cli("gesture", "drag", "#drag", "--to", "#drop", "--steps", "8");
 		const drag = await events();
 		assert.equal(
 			drag.some((event) => event.type === "dragstart"),
@@ -427,53 +393,49 @@ export async function checkPointer({
 				(event) => event.type === "drop" && event.id === "drop-html",
 			),
 		);
-		assert.ok(
-			await fail(
-				"--timeout",
-				"600",
-				"gesture",
-				"drag",
-				"#drag-html",
-				"--to",
-				"#drop-html",
-				"--steps",
-				"16",
-				"--duration",
-				"1600",
-			),
-		);
-		const canceledNativeDrag = await events();
-		assert.ok(
-			canceledNativeDrag.some(
-				(event) => event.type === "dragstart" && event.id === "drag-html",
-			),
-		);
-		assert.ok(
-			canceledNativeDrag.some(
-				(event) => event.type === "dragend" && event.id === "drag-html",
-			),
-		);
+		const stationary = await data("mouse", "down");
+		await cli("--input-hold", stationary.inputHold, "input", "cancel");
 		assert.equal(
-			canceledNativeDrag.some((event) => event.type === "drop"),
+			(await events()).some((e) => e.key === "Escape"),
 			false,
 		);
+		for (const cancel of [true, false]) {
+			await cli("mouse", "move", "70", "510");
+			const { inputHold } = await data(
+				"mouse",
+				"down",
+				"left",
+				"--hold-for",
+				cancel ? "5000" : "1200",
+			);
+			await cli(
+				"--input-hold",
+				inputHold,
+				"mouse",
+				"move",
+				"360",
+				"510",
+				"--steps",
+				"12",
+			);
+			if (cancel) await cli("--input-hold", inputHold, "input", "cancel");
+			else await Bun.sleep(1350);
+			const aborted = await events();
+			for (const type of ["dragstart", "dragend"])
+				assert.ok(
+					aborted.some((e) => e.type === type && e.id === "drag-html"),
+					JSON.stringify(aborted),
+				);
+			assert.ok(!aborted.some((e) => e.type === "drop"));
+		}
 		console.log(
-			"PASS 068/088: timed click steps, timed drag, real held-button events and cancellation cleanup",
+			"PASS 068/088: trusted stepped clicks and drags, no drop on cancel or expiry",
 		);
 
 		await cli("mouse", "move", "40", "200");
 		await events();
 		assert.deepEqual(
-			await data(
-				"mouse",
-				"move",
-				"180.5",
-				"250.25",
-				"--steps",
-				"8",
-				"--duration",
-				"120",
-			),
+			await data("mouse", "move", "180.5", "250.25", "--steps", "8"),
 			{ moved: true, x: 180.5, y: 250.25 },
 		);
 		const moves = (await events()).filter(
@@ -511,7 +473,11 @@ export async function checkPointer({
 			["click", "#button", "--button", "right", "--button", "left"],
 			["mouse", "move", "0", "NaN"],
 			["mouse", "move", "0", "1", "--steps", "241"],
-			["mouse", "move", "0", "1", "--duration", "-1"],
+			["mouse", "move", "0", "1", "--duration", "10"],
+			["click", "#button", "--button", "back"],
+			["dblclick", "#button", "--button", "forward"],
+			["gesture", "drag", "#drag", "--to", "#drop", "--duration", "40"],
+			["dblclick", "#button", "--duration", "40"],
 			["mouse", "wheel", "1", "1", "2"],
 		])
 			assert.equal((await fail(...args)).code, "INVALID_ARGUMENTS");
@@ -592,12 +558,12 @@ export async function checkPointer({
 				steps: [
 					{
 						command: "mouse move",
-						input: { x: 180, y: 250, steps: 4, duration: 80 },
+						input: { x: 180, y: 250, steps: 4 },
 					},
 					{ command: "mouse wheel", input: { dy: 20, dx: -1 } },
 					{
 						command: "gesture drag",
-						input: { source: "#drag", to: "#drop", steps: 5, duration: 80 },
+						input: { source: "#drag", to: "#drop", steps: 5 },
 					},
 					{ command: "hover", input: { target: "#button", duration: 10 } },
 					{ command: "gesture tap", input: { target: "#button" } },
@@ -607,7 +573,7 @@ export async function checkPointer({
 					},
 					{
 						command: "click",
-						input: { selector: "#button", steps: 4, duration: 60 },
+						input: { selector: "#button", steps: 4 },
 					},
 				],
 			}),

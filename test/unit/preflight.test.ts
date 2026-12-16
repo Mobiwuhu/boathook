@@ -2,13 +2,18 @@ import { expect, test } from "bun:test";
 import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import { selectBuiltinCommand } from "../../packages/core/src/commands/catalog.ts";
 import type { FlowCommand } from "../../packages/core/src/config/schema.ts";
+import { prepareCli } from "../support/commands.ts";
 
 function prepare(cmd: string, args: string[]) {
 	const match = selectBuiltinCommand(cmd, args);
 	if (match?.failure) return match.failure;
 	if (!match?.definition)
 		throw new Error(`Unknown command ${cmd} ${args.join(" ")}`);
-	return match.definition.prepare([cmd, ...match.prefix].join(" "), match.args);
+	return prepareCli(
+		match.definition,
+		[cmd, ...match.prefix].join(" "),
+		match.args,
+	);
 }
 
 test.each(
@@ -17,6 +22,8 @@ test.each(
 		["network", "requests", "--status", "499-400"],
 		["network", "requests", "--type", "xhr,invalid"],
 		["network", "requests", "--method", "GET POST"],
+		["scroll", "top", "1"],
+		["scroll", "bottom", "0"],
 		["frame", "switch"],
 		["frame", "switch", "0", "--selector", "iframe"],
 		["frame", "switch", "--selector", " "],
@@ -105,14 +112,24 @@ test("prepares valid named targets and filters and rejects conflicts", () => {
 		},
 	];
 	for (const call of cases) {
-		const { cmd, args } = commandOperands(call);
-		expect(prepare(cmd, args)).toMatchObject({ ok: true });
+		const { cmd, args, fields } = commandOperands(call);
+		expect(
+			selectBuiltinCommand(cmd, args)?.definition?.prepare(
+				call.command,
+				fields,
+			),
+		).toMatchObject({ ok: true });
 	}
 	const conflict = commandOperands({
 		command: "frame switch",
 		input: { target: "0", selector: "#frame" },
 	});
-	expect(prepare(conflict.cmd, conflict.args)).toMatchObject({
+	expect(
+		selectBuiltinCommand(conflict.cmd, conflict.args)?.definition?.prepare(
+			"frame switch",
+			conflict.fields,
+		),
+	).toMatchObject({
 		ok: false,
 		code: "INVALID_ARGUMENTS",
 	});

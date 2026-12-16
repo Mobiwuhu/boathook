@@ -4,6 +4,7 @@ import {
 	commandOperands,
 } from "../../packages/core/src/commands/call.ts";
 import { pageCommands } from "../../packages/core/src/commands/definitions/page.ts";
+import { prepareCli } from "../support/commands.ts";
 
 test("find preserves negative indexes and literal flag-like values", () => {
 	const action = commandCall(["find", "nth", "-2", ".rows", "text"]);
@@ -12,10 +13,10 @@ test("find preserves negative indexes and literal flag-like values", () => {
 		input: { index: "-2", selector: ".rows", action: "text" },
 	});
 	const nth = commandOperands(action);
-	expect(nth.args).toEqual(["nth", "--", "-2", ".rows", "text"]);
-	expect(
-		pageCommands.find.actions.nth.prepare("find nth", nth.args.slice(1)).ok,
-	).toBe(true);
+	expect(nth.fields.args).toEqual(action.input);
+	expect(pageCommands.find.actions.nth.prepare("find nth", nth.fields).ok).toBe(
+		true,
+	);
 
 	const literal = commandCall([
 		"find",
@@ -31,17 +32,12 @@ test("find preserves negative indexes and literal flag-like values", () => {
 		input: { label: "Email", action: "fill", value: "--value", exact: true },
 	});
 	const label = commandOperands(literal);
-	expect(label.args).toEqual([
-		"label",
-		"--exact",
-		"--",
-		"Email",
-		"fill",
-		"--value",
-	]);
+	expect(label.fields).toEqual({
+		args: { label: "Email", action: "fill", value: "--value" },
+		options: { exact: true },
+	});
 	expect(
-		pageCommands.find.actions.label.prepare("find label", label.args.slice(1))
-			.ok,
+		pageCommands.find.actions.label.prepare("find label", label.fields).ok,
 	).toBe(true);
 	expect(() =>
 		commandCall(["find", "label", "Email", "fill", "--value"]),
@@ -54,12 +50,12 @@ test("find prepares the action operands and keeps an intentional empty fill valu
 		["Email", "fill"],
 		["Email", "click", "extra"],
 	]) {
-		expect(label.prepare("find label", ["--", ...operands])).toMatchObject({
+		expect(prepareCli(label, "find label", ["--", ...operands])).toMatchObject({
 			ok: false,
 			code: "INVALID_ARGUMENTS",
 		});
 	}
-	const action = label.prepare("find label", ["--", "Email", "fill", ""]);
+	const action = prepareCli(label, "find label", ["--", "Email", "fill", ""]);
 	if (!action.ok) throw new Error(action.error);
 	const root = {
 		getByLabel: () => ({
@@ -79,13 +75,13 @@ test("find prepares the action operands and keeps an intentional empty fill valu
 });
 
 test("direct, semantic, and indexed checks share page behavior and receipts", async () => {
-	const direct = pageCommands.check.prepare("check", ["--", "#c"]);
-	const testid = pageCommands.find.actions.testid.prepare("find testid", [
+	const direct = prepareCli(pageCommands.check, "check", ["--", "#c"]);
+	const testid = prepareCli(pageCommands.find.actions.testid, "find testid", [
 		"--",
 		"box-c",
 		"check",
 	]);
-	const nth = pageCommands.find.actions.nth.prepare("find nth", [
+	const nth = prepareCli(pageCommands.find.actions.nth, "find nth", [
 		"--",
 		"0",
 		"#c",
@@ -114,12 +110,12 @@ test("direct, semantic, and indexed checks share page behavior and receipts", as
 });
 
 test("click is the default find action and retains driver strictness details", async () => {
-	const direct = pageCommands.click.prepare("click", ["--", ".buttons"]);
-	const implicit = pageCommands.find.actions.testid.prepare("find testid", [
+	const direct = prepareCli(pageCommands.click, "click", ["--", ".buttons"]);
+	const implicit = prepareCli(pageCommands.find.actions.testid, "find testid", [
 		"--",
 		"button",
 	]);
-	const explicit = pageCommands.find.actions.testid.prepare("find testid", [
+	const explicit = prepareCli(pageCommands.find.actions.testid, "find testid", [
 		"--",
 		"button",
 		"click",

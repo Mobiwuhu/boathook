@@ -2,8 +2,10 @@ import { z } from "incur";
 import { clipboardCommand, prepareClipboardOrigin } from "../clipboard.ts";
 import {
 	commandGroup,
+	inputAction,
 	parsedPageCommand,
 	parsedSessionCommand,
+	readPage,
 } from "./definition.ts";
 
 const clipboardOptions = z.object({
@@ -67,8 +69,8 @@ export const clipboardCommands = commandGroup(
 			},
 		}),
 		copy: parsedPageCommand({
+			behavior: readPage,
 			description: "Copy selected text in the current document",
-			keepsSnapshot: true,
 			options: clipboardOptions,
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
@@ -83,10 +85,9 @@ export const clipboardCommands = commandGroup(
 			},
 		}),
 		paste: parsedPageCommand({
-			inputUse: "keyboard",
+			behavior: inputAction("keyboard"),
 			description:
 				"Send a paste event and insert clipboard text into the focused editor",
-			effect: "change",
 			options: clipboardOptions,
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);

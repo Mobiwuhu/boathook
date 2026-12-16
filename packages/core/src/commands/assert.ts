@@ -1,6 +1,12 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
-import { type DocumentRoot, requireLiveDocument } from "../browser/tabs.ts";
+import { requireLiveDocument } from "../browser/document.ts";
+import {
+	attachedTarget,
+	targetLocator,
+	targetMatches,
+	validateMatches,
+} from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type {
 	AssertCondition,
 	CommandConfig,
@@ -25,7 +31,8 @@ export type ParsedAssert =
 async function elementVisible(page: DocumentRoot, selector: string) {
 	const locator = targetLocator(page, selector);
 	const visible = await locator.isVisible();
-	if (selector.startsWith("@")) requireAttachedRef(await locator.count());
+	if (selector.startsWith("@"))
+		validateMatches(page, selector, await locator.count());
 	// Playwright can report false when a frame detaches during the visibility query.
 	requireLiveDocument(page);
 	return visible;
@@ -111,8 +118,7 @@ export async function evaluateAssertCondition(
 
 		if ("elementText" in condition) {
 			const { selector, contains } = condition.elementText;
-			const locator = targetLocator(page, selector);
-			if (selector.startsWith("@")) requireAttachedRef(await locator.count());
+			const locator = await attachedTarget(page, selector);
 			const text = await locator.innerText({
 				timeout: browserTimeout(deadline),
 			});
@@ -125,10 +131,7 @@ export async function evaluateAssertCondition(
 
 		if ("elementCount" in condition) {
 			const { selector, count: expected } = condition.elementCount;
-			const locator = targetLocator(page, selector);
-			const count = await locator.count();
-			requireLiveDocument(page);
-			if (selector.startsWith("@")) requireAttachedRef(count);
+			const { count } = await targetMatches(page, selector);
 			return count === expected
 				? pass
 				: fail(

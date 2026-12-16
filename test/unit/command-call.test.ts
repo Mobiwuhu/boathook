@@ -46,6 +46,14 @@ test("every published browser path has a unique callable leaf", () => {
 		expect(selected?.prefix).toEqual(actions);
 		expect(selected?.args).toEqual([]);
 		const scope = selected?.definition?.scope;
+		if (scope === "page" && !leaf.name.startsWith("dialog ")) {
+			const behavior = selected?.definition?.behavior;
+			expect(behavior).toBeDefined();
+			expect(selected?.definition?.keepsSnapshot).toBeUndefined();
+			expect(leaf.usage.includes("--observe")).toBe(
+				behavior?.effect === "change" || behavior?.effect === "activate",
+			);
+		}
 		expect(scope === "query" ? "session" : scope).toBe(leaf.scope);
 	}
 	const network = commandDescriptions.find(({ name }) => name === "network");
@@ -105,12 +113,9 @@ test("terminal spelling and named input agree without smuggling options into pos
 		],
 	] as [string[], string, Record<string, string | boolean | string[]>][]) {
 		expect(commandCall(words)).toEqual({ command, input });
-		const { cmd, args } = commandOperands({ command, input });
-		expect([cmd, ...args]).toEqual(
-			command === "run"
-				? ["run", "--", "demo.ts", "--json", "two words"]
-				: words,
-		);
+		const { cmd, args, fields } = commandOperands({ command, input });
+		expect([cmd, ...args].join(" ")).toBe(command);
+		expect({ ...fields.args, ...fields.options }).toEqual(input);
 	}
 	expect(() =>
 		commandOperands({ command: "tab close", input: { name: "other" } }),
@@ -171,25 +176,24 @@ test("one public path per operation in both the CLI and Flow", () => {
 });
 
 test("action operands keep option order separate from literal values and refs", () => {
-	for (const [words, expected] of [
-		[
-			["fill", "@e3", ""],
-			["--", "@e3", ""],
-		],
-		[
-			["fill", "#a", "--", "--name"],
-			["--", "#a", "--name"],
-		],
+	for (const [words, args, options] of [
+		[["fill", "@e3", ""], { selector: "@e3", value: "" }, {}],
+		[["fill", "#a", "--", "--name"], { selector: "#a", value: "--name" }, {}],
 		[
 			["select", "#a", "one", "two", "--by", "label"],
-			["--by", "label", "--", "#a", "one", "two"],
+			{ selector: "#a", option: ["one", "two"] },
+			{ by: "label" },
 		],
 		[
 			["select", "#a", "--by", "value", "--", "--by"],
-			["--by", "value", "--", "#a", "--by"],
+			{ selector: "#a", option: ["--by"] },
+			{ by: "value" },
 		],
-	] as [string[], string[]][])
-		expect(commandOperands(commandCall(words)).args).toEqual(expected);
+	] as const)
+		expect(commandOperands(commandCall([...words])).fields).toEqual({
+			args,
+			options,
+		});
 	expect(
 		commandCall([
 			"find",
@@ -219,14 +223,15 @@ test("actions take one positional target or a name, with the same operands in Fl
 		const values = ["fill", "type", "select"].includes(command) ? ["x"] : [];
 		const direct = commandCall([command, "@e2", ...values]);
 		expect(direct.input.selector).toBe("@e2");
-		expect(commandOperands(direct).args).toEqual(["--", "@e2", ...values]);
+		expect(commandOperands(direct).fields.args).toEqual(direct.input);
 		const { selector, ...rest } = direct.input;
 		expect(() =>
 			commandOperands({ command, input: { ...rest, ref: selector } }),
 		).toThrow(/Unknown input|Missing preceding/);
-		expect(
-			commandOperands(commandCall([command, "--name", "Save", ...values])).args,
-		).toEqual(["--name", "Save", "--", ...values]);
+		const named = commandOperands(
+			commandCall([command, "--name", "Save", ...values]),
+		);
+		expect(named.fields).toEqual({ args: rest, options: { name: "Save" } });
 		expect(() =>
 			commandCall([command, "--selector", "#save", ...values]),
 		).toThrow();
@@ -247,22 +252,17 @@ test("only a literal CSS property accepts a flag-like argument without a separat
 			"--accent",
 		]);
 		expect(call).toEqual(flow);
-		expect(commandOperands(call).args).toEqual([
-			"styles",
-			"--",
-			"main",
-			"--accent",
-		]);
+		expect(commandOperands(call).fields.args).toEqual(flow.input);
 	}
 	expect(() => commandCall(["get", "styles", "--accent"])).toThrow();
 	expect(() => commandCall(["get", "value", "main", "--accent"])).toThrow();
 });
 
 function prepareAction(call: ReturnType<typeof commandCall>) {
-	const { cmd, args } = commandOperands(call);
+	const { cmd, args, fields } = commandOperands(call);
 	const selected = selectBuiltinCommand(cmd, args);
-	if (!selected?.definition) throw Error("Unknown command");
-	const plan = selected.definition.prepare(call.command, selected.args);
+	if (!selected?.definition || !fields) throw Error("Unknown command");
+	const plan = selected.definition.prepare(call.command, fields);
 	if (!plan.ok) throw Error(plan.error);
 }
 
@@ -326,15 +326,10 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		command: "storage local set",
 		input: { key: "clear", value: "--origin", origin },
 	});
-	expect(commandOperands(input).args).toEqual([
-		"local",
-		"set",
-		"--origin",
-		origin,
-		"--",
-		"clear",
-		"--origin",
-	]);
+	expect(commandOperands(input).fields).toEqual({
+		args: { key: "clear", value: "--origin" },
+		options: { origin },
+	});
 	for (const argv of [
 		["network", "requests", "--method", "GET", "--method", "POST"],
 		["storage", "session", "clear", "--origin", origin, "--origin", origin],
@@ -349,6 +344,7 @@ test("the command tree owns Flow entry points, caller paths, and effective leaf 
 	expect(commandOperands({ command: "status" })).toEqual({
 		cmd: "status",
 		args: [],
+		fields: { args: {}, options: {} },
 	});
 	expect(() =>
 		commandOperands({ command: "status", input: { unexpected: true } }),
@@ -365,7 +361,11 @@ test("the command tree owns Flow entry points, caller paths, and effective leaf 
 		),
 	).toEqual({
 		cmd: "run",
-		args: ["--", "script.ts", "--input", "relative", "--"],
+		args: [],
+		fields: {
+			args: { file: "script.ts", args: ["--input", "relative", "--"] },
+			options: {},
+		},
 	});
 });
 
@@ -404,4 +404,28 @@ test("a local leaf owns its session and timeout requirements regardless of its p
 			await expect(command.execute([], selector)).rejects.toMatchObject({
 				code: "INVALID_ARGUMENTS",
 			});
+});
+
+test("named options preserve data through the CLI, Flow and schema validation", () => {
+	for (const name of ["Save", "--help", "--", "--name=TEXT", "a=b", ""]) {
+		const call = commandCall(["find", "role", "button", `--name=${name}`]);
+		const flow = { command: "find role", input: { role: "button", name } };
+		expect(call).toEqual(flow);
+		expect(commandOperands(call).fields).toEqual({
+			args: { role: "button" },
+			options: { name },
+		});
+		if (name) prepareAction(flow);
+		else expect(() => prepareAction(flow)).toThrow(/name:/);
+	}
+	expect(() =>
+		commandCall(["find", "role", "button", "--name=a", "--name=--help"]),
+	).toThrow(/Repeated/);
+	expect(() => commandCall(["snapshot", "-i", "--interactive"])).toThrow(
+		/Repeated/,
+	);
+	expect(
+		commandOperands({ command: "snapshot", input: { interactive: false } })
+			.fields.options,
+	).toEqual({ interactive: false });
 });

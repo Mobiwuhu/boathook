@@ -37,12 +37,9 @@ const modifiers = new Map<string, "Alt" | "Control" | "Meta" | "Shift">([
 
 export const motionOptions = z.object({
 	steps: stepCount.optional().describe("Number of pointer moves (1-240)"),
-	duration: durationMs
-		.optional()
-		.describe("Target movement duration in milliseconds"),
 });
 export const clickOptions = motionOptions.extend({
-	button: z.enum(["left", "right", "middle", "back", "forward"]).optional(),
+	button: z.enum(["left", "right", "middle"]).optional(),
 	modifiers: z
 		.string()
 		.refine(
@@ -63,26 +60,20 @@ export const wheelArgs = z.object({
 type MotionInput = z.infer<typeof motionOptions>;
 export type ClickInput = z.infer<typeof clickOptions>;
 
-export function motion(input: MotionInput) {
-	const motionDuration =
-		input.duration === undefined ? undefined : Number(input.duration);
-	const steps =
-		input.steps !== undefined
-			? Number(input.steps)
-			: motionDuration
-				? Math.min(240, Math.ceil(motionDuration / 16))
-				: undefined;
-	return { steps, motionDuration };
+function motion({ steps }: MotionInput) {
+	return steps === undefined ? {} : { steps: Number(steps) };
 }
 
-export function clickInput(input: ClickInput) {
+export function clickModifiers(input: ClickInput) {
 	const keys = input.modifiers
 		?.split(/[,+]/)
 		.map((key) => modifiers.get(key.trim().toLowerCase()));
-	const mods = keys
+	return keys
 		? [...new Set(keys.filter((key) => key !== undefined))]
 		: undefined;
-	return { ...motion(input), button: input.button, modifiers: mods };
+}
+export function clickInput(input: ClickInput) {
+	return { ...motion(input), button: input.button };
 }
 
 export function movePointer(
@@ -93,10 +84,9 @@ export function movePointer(
 ): Promise<Response> {
 	const x = Number(args.x),
 		y = Number(args.y);
-	const timeout = browserTimeout(deadline);
-	const movement = { ...motion(options), timeout };
+	browserTimeout(deadline);
 	return page.mouse
-		.move(x, y, movement)
+		.move(x, y, motion(options))
 		.then(() => jsonResponse({ moved: true, x, y }));
 }
 

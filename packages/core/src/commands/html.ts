@@ -1,7 +1,7 @@
+import { singleElement } from "./../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
-import { singleElement } from "./dom-read.ts";
 
 const MAX_HTML_LENGTH = 50_000;
 

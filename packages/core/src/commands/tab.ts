@@ -12,6 +12,7 @@ import {
 	inspectCommand,
 	parsedContextCommand,
 	parsedPageCommand,
+	readPage,
 } from "./definitions/definition.ts";
 
 export type TabRegistry = Pick<
@@ -44,11 +45,11 @@ export const tabCommands = commandGroup(
 			run: ({ listTabs }) => listTabs(),
 		}),
 		keep: parsedPageCommand({
+			behavior: readPage,
 			description: "Set the selected tab's background execution policy",
 			details:
 				"Modes: live emulates focus and lets work continue. throttled restores Chrome background scheduling. frozen suspends page tasks. The actual Chrome foreground tab stays selected.",
 			args: z.object({ mode: z.enum(keepModes) }),
-			keepsSnapshot: true,
 			run: async ({ environment, identity, input, request }) => {
 				const result = await environment.setKeep(input.args.mode);
 				return request.json
@@ -125,7 +126,7 @@ export const tabCommands = commandGroup(
 		}),
 		close: parsedContextCommand({
 			description: "Close the selected tab",
-			plan: () => ({ inputHolds: "release" }),
+			plan: () => ({ allowHeldInput: true }),
 			run: async ({ tabs, tabPage: pageFor, request, signal }) => {
 				const selected = resolveTabTarget(tabs, request);
 				const index = tabs.indexOf(selected) + 1;

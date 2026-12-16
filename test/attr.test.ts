@@ -3,6 +3,7 @@ import { clearRefs, markStale } from "../packages/core/src/browser/refs.ts";
 import { handleAttr } from "../packages/core/src/commands/attr.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 import { readField } from "../packages/core/src/commands/dom-read.ts";
+import { prepareCli } from "./support/commands.ts";
 import { assignRefs } from "./support/refs.ts";
 
 function field(result: { value: string | null; redacted?: boolean } | null) {
@@ -39,10 +40,10 @@ describe("attr and get value", () => {
 	test("requires a target and accepts one optional attribute", () => {
 		const action = pageCommands.attr;
 		for (const args of [[], [""], ["#link", "href", "more"], ["#link", ""]]) {
-			expect(action.prepare("attr", args)).toMatchObject({ ok: false });
+			expect(prepareCli(action, "attr", args)).toMatchObject({ ok: false });
 		}
 		for (const args of [["#link"], ["attr", "value"]]) {
-			expect(action.prepare("attr", args)).toMatchObject({ ok: true });
+			expect(prepareCli(action, "attr", args)).toMatchObject({ ok: true });
 		}
 	});
 });

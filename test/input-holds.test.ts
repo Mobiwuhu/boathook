@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { Page } from "playwright";
 import { InputHolds } from "../packages/core/src/browser/input-holds.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const signal = () => new AbortController().signal;
 const key = { kind: "keyboard", value: "Shift" } as const;
@@ -43,6 +44,28 @@ test("revocation waits for interrupted dispatch before physically releasing inpu
 	await expect(
 		holds.run(page, undefined, signal(), async () => 1),
 	).resolves.toBe(1);
+});
+
+test("a rejected release preserves the previous owner's hold without sending input", async () => {
+	const { holds, page, up } = fixture();
+	const { inputHold } = await holds.run(page, undefined, signal(), (current) =>
+		holds.forPage(page, page, "tab", current).down(key),
+	);
+	const release = (value: string) =>
+		holds.run(page, inputHold, signal(), (current) =>
+			holds.forPage(page, page, "tab", current).up({ kind: "keyboard", value }),
+		);
+	try {
+		await expect(release("Alt")).rejects.toMatchObject({
+			code: "INPUT_HOLD_NOT_FOUND",
+		});
+		expect(up).not.toHaveBeenCalled();
+		expect(holds.owns(page, undefined)).toBe(false);
+		await release("Shift");
+		expect(up.mock.calls).toEqual([["Shift"]]);
+	} finally {
+		await holds.release();
+	}
 });
 
 test("failed dispatch tries to release input before admitting another caller", async () => {
@@ -93,8 +116,11 @@ test("press declares the modifiers it would release from its validated keys", as
 	);
 
 	try {
-		const compatible = pageCommands.press.prepare("press", ["ArrowDown", "+"]);
-		const conflict = pageCommands.press.prepare("press", [
+		const compatible = prepareCli(pageCommands.press, "press", [
+			"ArrowDown",
+			"+",
+		]);
+		const conflict = prepareCli(pageCommands.press, "press", [
 			"Tab",
 			"ShiftRight++",
 		]);

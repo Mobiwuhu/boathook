@@ -4,7 +4,6 @@ export {
 	commandDescriptions,
 } from "./commands/catalog.ts";
 export { describeDevice, listDevices } from "./commands/devices.ts";
-export { prepareCommandArgs } from "./commands/prepare.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
 	type ConfigInput,
@@ -20,7 +19,6 @@ export {
 } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
-export { preparePluginInvocation } from "./plugins/invocation.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { loadProductPlugin } from "./plugins/modules.ts";
 export { positiveDurationMs } from "./runtime/duration.ts";

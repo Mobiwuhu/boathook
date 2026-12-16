@@ -46,6 +46,7 @@ async function withNearest(
 
 type ActivationOptions = {
 	near?: string;
+
 	deadline?: number;
 	input?: ClickInput;
 	double?: boolean;
@@ -59,12 +60,9 @@ export async function handleClick(
 ): Promise<Response> {
 	const activate = async (element: Locator | ElementHandle) => {
 		const timeout = browserTimeout(deadline);
-		const driverOptions = { timeout, ...(input && clickInput(input)) };
-		if (double)
-			await element.dblclick(
-				driverOptions as Parameters<Locator["dblclick"]>[0],
-			);
-		else await element.click(driverOptions as Parameters<Locator["click"]>[0]);
+		const driverOptions = { timeout, ...clickInput(input ?? {}) };
+		if (double) await element.dblclick(driverOptions);
+		else await element.click(driverOptions);
 		return {
 			ok: true as const,
 			data: (double ? "Double-clicked " : "Clicked ") + target,

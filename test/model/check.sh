@@ -8,7 +8,7 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/boathook-tlc.XXXXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cp "$model_dir/SessionControl.tla" "$model_dir/InputHolds.tla" "$work_dir/"
+cp "$model_dir/SessionControl.tla" "$model_dir/InputHolds.tla" "$model_dir/PageAction.tla" "$work_dir/"
 
 check() {
   name=$1
@@ -68,11 +68,17 @@ check() {
     fi
   } > "$config"
 
+  model=SessionControl
+  run_model
+}
+
+run_model() {
+  log="$work_dir/$name.log"
   status=0
   (
     cd "$work_dir"
     "$java_bin" -Djava.io.tmpdir="$work_dir" -XX:+UseParallelGC -Xmx1536m -cp "$BOATHOOK_TLC_JAR" tlc2.TLC \
-      -workers 2 -metadir "$work_dir/$name" -config "$config" SessionControl
+      -workers 2 -metadir "$work_dir/$name" -config "$config" "$model"
   ) > "$log" 2>&1 || status=$?
 
   printf '\n%s\n' "$name"
@@ -92,36 +98,46 @@ check() {
   return 1
 }
 
-check_holds() {
+check_action() {
   name=$1
-  fault=FALSE
-  [ "$name" != unsafe-holds ] || fault=TRUE
+  model=PageAction
+  fault=none
+  violation=''
+  case "$name" in
+    holds|unsafe-holds)
+      model=InputHolds
+      fault=FALSE
+      if [ "$name" = unsafe-holds ]; then fault=TRUE; violation=NoUnownedInput; fi
+      ;;
+    action) ;;
+    late) fault=late; violation=NoInvalidEffects ;;
+    owner) fault=owner; violation=CanResume ;;
+    stale) fault=stale; violation=ReplyBound ;;
+    early) fault=early; violation=DrainBeforeRelease ;;
+    drop) fault=drop; violation=NoCancelledDrop ;;
+    lost) fault=lost; violation=PreservePriorHold ;;
+    mask) fault=mask; violation=OutcomePreserved ;;
+    overlap) fault=overlap; violation=Settled ;;
+  esac
   config="$work_dir/$name.cfg"
-  log="$work_dir/$name.log"
-  cat > "$config" <<EOF
+  if [ "$model" = InputHolds ]; then
+    cat > "$config" <<EOF
 CONSTANT Fault = $fault
 CHECK_DEADLOCK FALSE
 SPECIFICATION Spec
 INVARIANTS NoUnownedInput NoDirtyTab ExpiredCannotAdmit
 PROPERTY StopsClean
 EOF
-  status=0
-  (
-    cd "$work_dir"
-    "$java_bin" -Djava.io.tmpdir="$work_dir" -XX:+UseParallelGC -Xmx1536m -cp "$BOATHOOK_TLC_JAR" tlc2.TLC \
-      -workers 2 -metadir "$work_dir/$name" -config "$config" InputHolds
-  ) > "$log" 2>&1 || status=$?
-  printf '\n%s\n' "$name"
-  if [ "$fault" = TRUE ] && [ "$status" -ne 0 ] && grep -Fq 'Invariant NoUnownedInput is violated.' "$log"; then
-    printf 'Expected trace found for NoUnownedInput\n'
-    return 0
+  else
+    cat > "$config" <<EOF
+CONSTANT Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION Spec
+INVARIANTS NoInvalidEffects CanResume ReplyBound DrainBeforeRelease NoCancelledDrop PreservePriorHold OutcomePreserved Settled
+PROPERTY Completes
+EOF
   fi
-  if [ "$fault" = FALSE ] && [ "$status" -eq 0 ]; then
-    grep -F -e 'Model checking completed.' -e 'states left on queue.' -e 'depth of the complete' "$log"
-    return 0
-  fi
-  cat "$log" >&2
-  return 1
+  run_model
 }
 
 requested=${1:-all}
@@ -129,10 +145,12 @@ if [ "$requested" = all ]; then
   for scenario_name in queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
-  check_holds holds
-  check_holds unsafe-holds
-elif [ "$requested" = holds ] || [ "$requested" = unsafe-holds ]; then
-  check_holds "$requested"
+  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap; do
+    check_action "$scenario_name"
+  done
 else
-  check "$requested"
+  case "$requested" in
+    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap) check_action "$requested" ;;
+    *) check "$requested" ;;
+  esac
 fi

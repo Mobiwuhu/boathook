@@ -79,6 +79,30 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		]);
 		await run("session", "start", name, "--url", server.url.href);
 		started = true;
+		await find("role", "button", "--name=--help", "--exact");
+		assert.equal(await hit(), "flag-literal");
+		const literal = join(scratch, "literal-option.json");
+		await Bun.write(
+			literal,
+			JSON.stringify({
+				steps: [
+					{
+						command: "find role",
+						input: {
+							role: "button",
+							action: "text",
+							name: "--help",
+							exact: true,
+						},
+					},
+				],
+			}),
+		);
+		assert.equal(
+			(await data("flow", "run", literal)).steps[0].response.data.text,
+			"--help",
+		);
+		console.log("PASS: CLI and Flow preserve a literal --help accessible name");
 		await evaluate("document.body.dataset.hit='none'");
 		for (const args of [
 			["role", "button", "--exact"],

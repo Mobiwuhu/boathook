@@ -10,6 +10,7 @@ import {
 } from "../packages/core/src/config/schema.ts";
 import { CustomReporterRegistry } from "../packages/core/src/flows/custom-reporter.ts";
 import type { FlowRuntime } from "../packages/core/src/flows/runner.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const TEST_USER_ENV = "BOATHOOK_TEST_MATRIX_USER";
 const TEST_PASS_ENV = "BOATHOOK_TEST_MATRIX_PASS";
@@ -62,7 +63,7 @@ test.each([
 	],
 ])("rejects invalid matrix input before admission: %s", (...args) => {
 	expect(
-		workflowsCommands["test-matrix"].prepare("test-matrix", args),
+		prepareCli(workflowsCommands["test-matrix"], "test-matrix", args),
 	).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
 });
 

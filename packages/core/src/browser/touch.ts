@@ -40,12 +40,17 @@ export async function touchContact(
 			touchPoints: [],
 		});
 	} catch (error) {
-		await client
-			.send("Input.dispatchTouchEvent", {
+		try {
+			await client.send("Input.dispatchTouchEvent", {
 				type: "touchCancel",
 				touchPoints: [],
-			})
-			.catch(() => {});
+			});
+		} catch (cleanup) {
+			throw new AggregateError(
+				[error, cleanup],
+				`${String(error)}\nTouch cancellation failed: ${String(cleanup)}`,
+			);
+		}
 		throw error;
 	}
 }

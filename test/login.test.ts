@@ -5,6 +5,7 @@ import {
 	type CommandConfig,
 	TRUST_PROJECT_CONFIG_ENV,
 } from "../packages/core/src/config/schema.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const VALID_CONFIG: CommandConfig = {
 	environments: {
@@ -59,7 +60,7 @@ function handleLogin(
 	page: ReturnType<typeof mockPage>,
 	args: string[],
 ) {
-	const call = sessionCommands.login.prepare("login", args);
+	const call = prepareCli(sessionCommands.login, "login", args);
 	return call.ok
 		? call.run({
 				config,

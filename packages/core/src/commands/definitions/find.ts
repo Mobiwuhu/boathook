@@ -1,5 +1,6 @@
 import { z } from "incur";
 import type { DocumentRoot } from "../../browser/tabs.ts";
+import { browserTimeout } from "../../runtime/timeout.ts";
 import { findActions } from "../find.ts";
 import { resolveElementTarget, runElementAction } from "../locator-actions.ts";
 import { commandGroup, parsedPageCommand } from "./definition.ts";
@@ -72,7 +73,7 @@ function findCommand(kind: LocatorKind, description: string) {
 		...actionArgs,
 	});
 	return parsedPageCommand({
-		...findActions.click.behavior,
+		behavior: findActions.click.behavior,
 		syntax: "delimited",
 		description: `${description}. The default action is click.`,
 		args,
@@ -97,12 +98,21 @@ function findCommand(kind: LocatorKind, description: string) {
 					runElementAction(
 						context,
 						name ?? value,
-						async (root) =>
-							kind === "nth"
-								? (await resolveElementTarget(root, value)).nth(
-										Number(args.index),
-									)
-								: semanticLocators[kind](root, value, options),
+						async (root) => {
+							if (kind !== "nth")
+								return semanticLocators[kind](root, value, options);
+							const matches = await resolveElementTarget(root, value);
+							const index = Number(args.index);
+							if (index >= 0) return matches.nth(index);
+							await matches.nth(-index - 1).waitFor({
+								state: "attached",
+								timeout: browserTimeout(context.executionDeadline),
+							});
+							const position = (await matches.count()) + index;
+							if (position < 0)
+								throw new Error("Not enough matches for this index.");
+							return matches.nth(position);
+						},
 						runAction,
 					),
 			};

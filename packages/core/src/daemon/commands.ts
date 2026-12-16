@@ -18,9 +18,9 @@ import type {
 	RunInventory,
 	SessionInvocation,
 } from "../commands/definitions/definition.ts";
+import { observable } from "../commands/definitions/definition.ts";
 import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { handleLogin } from "../commands/login.ts";
-import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
 import { listTabs } from "../commands/tab.ts";
 import { createTraceRecorder } from "../commands/trace.ts";
@@ -35,7 +35,6 @@ import {
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
-import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
 	CommandTimeout,
@@ -56,7 +55,7 @@ type CommandExecution = Budget & {
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
 	| (Scheduled<RunCommand> &
-			Pick<ExecutionPlan, "inspection" | "inputHolds"> & {
+			Pick<ExecutionPlan, "inspection" | "allowHeldInput"> & {
 				handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
 			})
 	| { response: Response | Promise<Response> };
@@ -225,10 +224,11 @@ export function createSessionCommands(
 	): Promise<Response> {
 		holds.assertCompatible(tabs.page(tab), definition.inputUse);
 		const activity =
-			request.observe && definition.effect
+			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
 				: undefined;
 		try {
+			let recovery: CommandError | undefined;
 			const invoke = () =>
 				browser.run(
 					tabs.page(tab),
@@ -238,12 +238,18 @@ export function createSessionCommands(
 							tab,
 							request,
 							{ ...execution, signal },
-							!!definition.keepsSnapshot,
-							(invocation) => {
-								const act = () => run(invocation);
-								return definition.inputUse
-									? invocation.environment.withInputFocus(act)
-									: act();
+							definition.effect === "read",
+							async (invocation) => {
+								const use = definition.inputUse;
+								if (!use) return run(invocation);
+								const result = await invocation.environment.withInputFocus(
+									() => run(invocation),
+									typeof use === "object" && "modifiers" in use
+										? use.modifiers
+										: undefined,
+								);
+								recovery = result.recovery;
+								return result.value;
 							},
 						),
 					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
@@ -258,6 +264,25 @@ export function createSessionCommands(
 							invoke,
 						)
 					: { value: await invoke() };
+			if (recovery) {
+				// Preserve the outcome even when restoring the page failed. The outer
+				// hold scope drains the lease after this operation has settled.
+				void holds.close(tabs.page(tab));
+				if (!value.ok)
+					return { ...value, error: `${value.error}\n${recovery.message}` };
+				return {
+					ok: false,
+					code: recovery.code,
+					error:
+						"Action completed. Do not repeat it. Held input is being released. " +
+						recovery.message,
+					report: completedAction(value, true, {
+						tabId: tab.identity.id,
+						openedTabIds: opened?.openedTabIds,
+						activeTabId: tabs.find()?.identity.id,
+					}),
+				};
+			}
 			if (!value.ok || (!opened && !activity)) return value;
 			const target = followed ?? tab;
 			const observation =
@@ -305,7 +330,7 @@ export function createSessionCommands(
 		const page = tabs.page(tab);
 		await tabs.ready(page);
 		checkBudget(execution);
-		if (!(await verifyDocuments(tab.identity.refs))) tabs.setSnapshotId(tab);
+		await verifyDocuments(tab.identity.refs);
 		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
 		const exposed = browser.expose(page);
@@ -335,7 +360,7 @@ export function createSessionCommands(
 			);
 		} finally {
 			onTabsChanged();
-			if (!keepsSnapshot) tabs.setSnapshotId(tab);
+			if (!keepsSnapshot) tab.identity.refs.snapshotId = undefined;
 		}
 	}
 
@@ -397,7 +422,7 @@ export function createSessionCommands(
 	function inspect(request: Request, read: RunInventory): CommandPlan {
 		return {
 			inspection: true,
-			inputHolds: "preserve",
+			allowHeldInput: true,
 			run: async (execution) =>
 				read({
 					request,
@@ -421,7 +446,8 @@ export function createSessionCommands(
 		const selected = selectBuiltinCommand(request.cmd, request.args);
 		if (selected?.failure) return { response: selected.failure };
 		const definition = selected?.definition;
-		if (selected?.definition) request = { ...request, args: selected.args };
+		const fields = request.fields ?? { args: {}, options: {} };
+
 		const path = [
 			request.cmd,
 			...(selected?.definition ? selected.prefix : []),
@@ -431,7 +457,7 @@ export function createSessionCommands(
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
 		if (definition?.scope === "query") {
-			const prepared = definition.prepare(path, request.args, request);
+			const prepared = definition.prepare(path, fields, request);
 			return {
 				response: prepared.ok
 					? prepared.run({
@@ -443,17 +469,17 @@ export function createSessionCommands(
 		}
 		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "inspect") {
-			const prepared = definition.prepare(path, request.args, request);
+			const prepared = definition.prepare(path, fields, request);
 			return prepared.ok
 				? inspect(pinned, prepared.run)
 				: { response: prepared };
 		}
 		if (definition?.scope === "session") {
-			const prepared = definition.prepare(path, request.args, request);
+			const prepared = definition.prepare(path, fields, request);
 			if (!prepared.ok) return { response: prepared };
 			return {
 				inspection: prepared.inspection,
-				inputHolds: prepared.inputHolds,
+				allowHeldInput: prepared.allowHeldInput,
 				async run(execution) {
 					checkBudget(execution);
 					// Any session command can run page steps through its FlowRuntime.
@@ -474,7 +500,7 @@ export function createSessionCommands(
 			};
 		}
 		if (definition) {
-			const prepared = definition.prepare(path, request.args, request);
+			const prepared = definition.prepare(path, fields, request);
 			if (!prepared.ok) return { response: prepared };
 			if ("dialog" in prepared) {
 				const { dialog } = prepared;
@@ -487,15 +513,6 @@ export function createSessionCommands(
 						),
 					};
 				const tab = resolveTab(pinned);
-				if (
-					dialog.action !== "status" &&
-					!holds.owns(tabs.page(tab), pinned.inputHold)
-				)
-					throw new CommandError(
-						"INPUT_HELD",
-						"This tab has input held by another caller.",
-						2,
-					);
 				const pending = tab.dialogs.pending;
 				if (dialog.action === "status")
 					return {
@@ -513,6 +530,18 @@ export function createSessionCommands(
 							error: "Dialog is no longer pending on this tab.",
 						},
 					};
+				// Only an explicit reply to this handed-off dialog can pass an input
+				// owner. It grants no authority to run any other command on the tab.
+				const delegated =
+					dialog.dialogId !== undefined &&
+					pending?.waiting &&
+					replies.actionId(pending) !== undefined;
+				if (!delegated && !holds.owns(tabs.page(tab), pinned.inputHold))
+					throw new CommandError(
+						"INPUT_HELD",
+						"This tab has input held by another caller.",
+						2,
+					);
 				const reply = () =>
 					replies.answer(pending, !!pinned.json, () =>
 						answerDialog(pending, dialog),
@@ -532,20 +561,14 @@ export function createSessionCommands(
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					runPage(
-						tab,
-						pinned,
-						execution,
-						prepared.behavior ?? definition,
-						prepared.run,
-					);
+					runPage(tab, pinned, execution, prepared.behavior, prepared.run);
 			const scheduled: Scheduled<RunCommand> = prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
 			return {
 				...scheduled,
 				inspection: prepared.inspection,
-				inputHolds: prepared.inputHolds,
+				allowHeldInput: prepared.allowHeldInput,
 			};
 		}
 		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
@@ -556,7 +579,7 @@ export function createSessionCommands(
 		if (plugin.scope === "inspect")
 			return {
 				inspection: true,
-				inputHolds: "preserve",
+				allowHeldInput: true,
 				run: async (execution) => plugin.run({ request: pinned, ...execution }),
 			};
 		if (plugin.scope !== "page")
@@ -623,7 +646,7 @@ export function createSessionCommands(
 						"An input hold ID can target only one tab.",
 						2,
 					);
-				if (!prepared.inputHolds) holds.assertIdle();
+				if (!prepared.allowHeldInput) holds.assertIdle();
 				return scoped(execution);
 			};
 		return "select" in prepared
@@ -658,16 +681,8 @@ export function createSessionCommands(
 			};
 		const [root, id] = command.split(" ");
 		const manifest = root === "plugin" ? requirePlugin(id) : undefined;
-		const { cmd, args } = commandOperands({ command, input }, manifest);
 		const cwd = target.cwd ?? config?.projectDir ?? process.cwd();
-		const prepared = manifest
-			? preparePluginInvocation(
-					manifest,
-					[...command.split(" ").slice(2), ...args],
-					cwd,
-				).args
-			: await prepareCommandArgs(cmd, args, cwd);
-		return { ...target, cmd, args: prepared };
+		return { ...target, ...commandOperands({ command, input }, manifest, cwd) };
 	}
 	async function prepareStep(
 		step: FlowCommand,
@@ -719,16 +734,29 @@ export function createSessionCommands(
 						),
 				);
 			},
-			execute: (step) =>
-				withStepBudget(execution, step.timeout, async (budget) => {
-					const request = await prepareStep(step, outer);
-					checkBudget(budget);
-					const planned = plan(request, true);
-					if ("response" in planned) return planned.response;
-					const run =
-						"select" in planned ? planned.bind(planned.select()) : planned.run;
-					return run(budget);
-				}),
+			execute: async (step) => {
+				try {
+					return await withStepBudget(
+						execution,
+						step.timeout,
+						async (budget) => {
+							const request = await prepareStep(step, outer);
+							checkBudget(budget);
+							const planned = plan(request, true);
+							if ("response" in planned) return planned.response;
+							const run =
+								"select" in planned
+									? planned.bind(planned.select())
+									: planned.run;
+							return run(budget);
+						},
+					);
+				} finally {
+					// The action receipt is final. A timed-out observation must drain before
+					// the next step, outside the deadline that produced the receipt.
+					await execution.settleReads?.();
+				}
+			},
 		};
 	}
 

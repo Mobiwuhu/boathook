@@ -6,7 +6,7 @@ import {
 	parseAssignments,
 } from "../../flows/variables.ts";
 import { handleAssert } from "../assert.ts";
-import { commandGroup, parsedPageCommand } from "./definition.ts";
+import { commandGroup, parsedPageCommand, readPage } from "./definition.ts";
 
 function condition<A extends z.ZodObject>(
 	description: string,
@@ -16,9 +16,9 @@ function condition<A extends z.ZodObject>(
 	) => AssertCondition,
 ) {
 	return parsedPageCommand<A>({
+		behavior: readPage,
 		description,
 		args,
-		keepsSnapshot: true,
 		syntax: "delimited",
 		plan: ({ args }) => {
 			const condition = build(args);
@@ -92,6 +92,7 @@ A missing selector satisfies not-visible. A stale reference fails.`,
 			({ selector, count }) => ({ elementCount: { selector, count } }),
 		),
 		permission: parsedPageCommand({
+			behavior: { effect: "invalidate" },
 			description:
 				"Open a configured permission page and check for granted or denied access",
 			args: z.object({ name: text, direction: z.enum(["granted", "denied"]) }),

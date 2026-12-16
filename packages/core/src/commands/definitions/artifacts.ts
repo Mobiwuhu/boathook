@@ -30,6 +30,7 @@ import {
 	parsedPageCommand,
 	parsedQueryCommand,
 	parsedSessionCommand,
+	readPage,
 	type SessionInvocation,
 } from "./definition.ts";
 
@@ -41,10 +42,10 @@ export const colorThreshold = z
 	.describe("Per-channel color tolerance from 0 to 1 (default 0.1)");
 
 export const screenshotDiffCommand = parsedPageCommand({
+	behavior: readPage,
 	description: "Compare the current screenshot with a baseline image",
 	usage:
 		"boathook --session NAME diff screenshot --baseline FILE [--output PNG] [--threshold 0..1] [--full | --selector CSS_OR_REF]",
-	keepsSnapshot: true,
 	options: z
 		.object({
 			baseline: callerPath(),
@@ -100,8 +101,8 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 		},
 		{
 			take: parsedPageCommand({
+				behavior: readPage,
 				description: "Take a screenshot and report measured pixel bounds",
-				keepsSnapshot: true,
 				usage:
 					"boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]",
 				options: z
@@ -163,6 +164,7 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 		},
 	),
 	pdf: parsedPageCommand({
+		behavior: readPage,
 		description: "Export page as PDF",
 		usage: `boathook --session NAME pdf [--out <path>]
 
@@ -248,8 +250,10 @@ Flags:
 							"Invalid size format. Expected WxH (e.g. 1280x720).",
 						);
 					return {
-						run: ({ withPage, videoState }) =>
-							withPage(({ page }) => startVideo(videoState, page, size)),
+						run: ({ withPage, videoState, trace }) =>
+							withPage(({ page }) =>
+								startVideo(videoState, page, size, trace.capturesScreens),
+							),
 					};
 				},
 			}),

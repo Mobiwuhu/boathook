@@ -1,10 +1,15 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
-import { type DocumentRoot, requireLiveDocument } from "../browser/tabs.ts";
+import {
+	singleElement,
+	targetLocator,
+	validateMatches,
+} from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
+
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
-import { readFields, singleElement } from "./dom-read.ts";
+import { readFields } from "./dom-read.ts";
 
 export function formatTable(
 	headers: string[],
@@ -296,8 +301,7 @@ export async function extractSelect(
 				),
 			);
 
-	requireLiveDocument(page);
-	if (selector.startsWith("@")) requireAttachedRef(elements.length);
+	validateMatches(page, selector, elements.length);
 
 	if (jsonOutput) {
 		return jsonResponse(elements);

@@ -15,9 +15,9 @@ import type { Page } from "playwright";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
+
 import { readJson } from "../storage/files.ts";
-import { loadCheckPage } from "./goto.ts";
+import { loadCapturePage } from "./goto.ts";
 
 const DEFAULT_VRT_DIR = ".boathook/vrt";
 const filenamePart = z
@@ -126,13 +126,12 @@ async function captureSet(
 				viewport: { width, height },
 			},
 		] of targets) {
-			await page.setViewportSize({ width, height });
-			await loadCheckPage(page, url, deadline, config.waitAfterNavigation);
-			await page.screenshot({
-				path: join(staging, filename),
-				fullPage: true,
-				timeout: browserTimeout(deadline),
+			const capture = await loadCapturePage(page, url, {
+				viewport: { width, height },
+				deadline,
+				waitUntil: config.waitAfterNavigation,
 			});
+			await capture(join(staging, filename));
 		}
 		for (const name of targets.keys())
 			renameSync(join(staging, name), join(directory, name));

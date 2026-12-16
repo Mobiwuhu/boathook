@@ -18,6 +18,7 @@ import {
 	listScreenshots,
 } from "../packages/core/src/commands/screenshots.ts";
 import { durationMs } from "../packages/core/src/runtime/duration.ts";
+import { prepareCli } from "./support/commands.ts";
 
 let directory: string;
 
@@ -149,7 +150,7 @@ test("a positional duration, typo or duplicate filter never widens deletion", as
 			const selection = selectBuiltinCommand(group, ["clean", ...args]);
 			if (!selection?.definition) throw new Error("Missing cleanup command");
 			expect(
-				selection.definition.prepare(`${group} clean`, selection.args),
+				prepareCli(selection.definition, `${group} clean`, selection.args),
 			).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
 		}
 		expect(existsSync(path)).toBe(true);

@@ -7,6 +7,7 @@ import {
 	shouldCrawlDiscoveredUrl,
 	URLFrontier,
 } from "../packages/core/src/commands/crawl/engine.ts";
+import { prepareCli } from "./support/commands.ts";
 
 describe("normalizeUrl", () => {
 	test("strips fragment", () => {
@@ -246,7 +247,10 @@ test("crawl rejects invalid input before navigation and keeps repeated filters",
 		"../packages/core/src/commands/definitions/workflows.ts"
 	);
 	const prepare = (...args: string[]) =>
-		workflowsCommands.crawl.prepare("crawl", ["https://example.test", ...args]);
+		prepareCli(workflowsCommands.crawl, "crawl", [
+			"https://example.test",
+			...args,
+		]);
 	for (const input of [
 		["--robots"],
 		["--depth", "1.5"],

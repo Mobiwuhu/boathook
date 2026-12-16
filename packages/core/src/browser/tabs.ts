@@ -5,6 +5,7 @@ import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
+import { requireLiveDocument } from "./document.ts";
 import { PageDownloads } from "./downloads.ts";
 import { Openings } from "./openings.ts";
 import { PageDiagnostics } from "./page-diagnostics.ts";
@@ -24,7 +25,6 @@ export type TabState = {
 	readonly downloads: PageDownloads;
 	readonly identity: {
 		readonly id: string;
-		snapshotId?: string;
 		refs: RefState;
 	};
 	readonly interceptState: Map<string, InterceptRule>;
@@ -44,15 +44,6 @@ export function documentRoot(page: Page, tab: TabState): DocumentRoot {
 	const root = tab.selectedFrame ?? page;
 	requireLiveDocument(root);
 	return root;
-}
-
-export function requireLiveDocument(root: DocumentRoot): void {
-	if ("isDetached" in root && root.isDetached())
-		throw new CommandError(
-			"FRAME_DETACHED",
-			"Selected frame is detached. Use frame main or frame switch to select a live frame.",
-			2,
-		);
 }
 
 type TabEvents = {
@@ -133,7 +124,10 @@ export class ManagedTabs {
 				code: "TAB_GONE",
 				exitCode: 2,
 			};
-		if (request.snapshotId && request.snapshotId !== tab.identity.snapshotId)
+		if (
+			request.snapshotId &&
+			request.snapshotId !== tab.identity.refs.snapshotId
+		)
 			return {
 				ok: false,
 				error: "标签页的快照已变化，请重新运行 snapshot。",
@@ -396,7 +390,7 @@ export class ManagedTabs {
 		// without issuing further driver calls from the close event.
 		tab.downloads.dispose();
 		tab.selectedFrame = undefined;
-		tab.identity.snapshotId = undefined;
+
 		tab.identity.refs = createRefState();
 		const index = this.indexOf(tab);
 		this.tabs.splice(index, 1);
@@ -406,18 +400,11 @@ export class ManagedTabs {
 		this.events.changed();
 	}
 
-	setSnapshotId(tab: TabState, snapshotId?: string): void {
-		tab.identity.snapshotId = snapshotId;
-	}
-
 	clearMemory(clearReferences: boolean): void {
 		for (const tab of this.tabs) {
 			tab.consoleBuffer.clear();
 			tab.diagnostics.clear();
-			if (clearReferences) {
-				clearRefs(tab.identity.refs);
-				this.setSnapshotId(tab);
-			}
+			if (clearReferences) clearRefs(tab.identity.refs);
 		}
 	}
 

@@ -1,9 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { measure } from "../browser/display.ts";
+import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
-import { singleElement } from "./dom-read.ts";
 
 type Touch =
 	| { kind: "tap" | "double-tap"; target: string }

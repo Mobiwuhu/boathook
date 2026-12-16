@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
-import { resolveLocator } from "../browser/refs.ts";
+import { pluginError } from "@boathook/plugin-sdk";
+import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
@@ -10,8 +11,7 @@ export async function handleUpload(
 	deadline?: number,
 ): Promise<Response> {
 	try {
-		const result = resolveLocator(page, target);
-		if ("error" in result) return { ok: false, error: result.error };
+		const locator = await attachedTarget(page, target);
 		let directory = false;
 		for (const path of paths) {
 			const entry = await stat(path).catch(() => undefined);
@@ -24,7 +24,7 @@ export async function handleUpload(
 			else if (!entry.isFile())
 				return { ok: false, error: `Not a regular file or directory: ${path}` };
 		}
-		await result.locator.setInputFiles(paths, {
+		await locator.setInputFiles(paths, {
 			timeout: browserTimeout(deadline),
 		});
 		if (directory)
@@ -35,9 +35,6 @@ export async function handleUpload(
 			data: `Uploaded ${count} ${count === 1 ? "file" : "files"} to ${target}.`,
 		};
 	} catch (error) {
-		return {
-			ok: false,
-			error: error instanceof Error ? error.message : String(error),
-		};
+		return pluginError(error);
 	}
 }

@@ -10,6 +10,7 @@ import {
 	handleConsole,
 } from "../packages/core/src/commands/console.ts";
 import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
+import { prepareCli } from "./support/commands.ts";
 
 function makeEntry(overrides: Partial<ConsoleEntry> = {}): ConsoleEntry {
 	return {
@@ -92,12 +93,12 @@ describe("console command", () => {
 			["--level", "error", "--exceptions"],
 			["--exceptions", "--level", "error", "--clear"],
 		]) {
-			expect(diagnosticsCommands.console.prepare("console", args).ok).toBe(
+			expect(prepareCli(diagnosticsCommands.console, "console", args).ok).toBe(
 				false,
 			);
 		}
 		expect(
-			diagnosticsCommands.console.prepare("console", [
+			prepareCli(diagnosticsCommands.console, "console", [
 				"--exceptions",
 				"--clear",
 			]).ok,

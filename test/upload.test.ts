@@ -5,9 +5,10 @@ import {
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+import { prepareCli } from "./support/commands.ts";
 
 function handleUpload(page: never, args: string[]) {
-	const call = pageCommands.upload.prepare("upload", args);
+	const call = prepareCli(pageCommands.upload, "upload", args);
 	return call.ok ? call.run({ target: () => page } as never) : call;
 }
 
@@ -20,6 +21,8 @@ function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 function mockPage() {
 	return {
 		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
+			count: async () => 1,
+
 			nth: mock((_n: number) => ({
 				setInputFiles: mock(() => Promise.resolve()),
 			})),

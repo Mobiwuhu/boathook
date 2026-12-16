@@ -89,7 +89,6 @@ export async function selectFrame(
 		if ((tab.selectedFrame ?? main) !== frame) {
 			tab.selectedFrame = frame === main ? undefined : frame;
 			clearRefs(tab.identity.refs);
-			tab.identity.snapshotId = undefined;
 		}
 		return {
 			ok: true,
