@@ -315,7 +315,7 @@ Use `hover --duration` to hold over an element. `gesture tap` sends a native tou
 
 Clicks and drags resolve targets in the selected frame. Mouse coordinates use CSS pixels relative to the top-level tab viewport. Wheel deltas are vertical then horizontal, in pixels, and default to 100 and 0. The wheel is dispatched at the mouse's current position.
 
-Click and double-click accept `--button` with `left`, `middle`, or `right`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. Use `--steps` (1–240) to tune motion. Cleanup releases the held button if a drag fails.
+Click and double-click accept `--button` with `left`, `middle`, or `right`. Combine `Alt`, `Control`, `Meta`, and `Shift` with `+` or commas. Modifiers apply for the click and are released when it ends. Use `--steps` (1–240) to tune motion. A failed drag attempts cancellation before releasing the mouse. If a drag, touch, or temporary key cannot be released safely, reopen the tab before sending more input. Switching tabs only restores scheduling.
 
 ### Type text and set checkable controls
 
@@ -619,7 +619,7 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
-The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop.
+The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup.
 
 </details>
 

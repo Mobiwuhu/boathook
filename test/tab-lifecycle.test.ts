@@ -2,17 +2,19 @@ import { expect, test } from "bun:test";
 import type { CDPSession, Page } from "playwright";
 import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
 
+import { InputHolds } from "../packages/core/src/browser/input-holds.ts";
+
 async function setup(keyboard?: Partial<Page["keyboard"]>) {
 	const calls: Array<[string, unknown]> = [];
 	const page = { isClosed: () => false, keyboard } as Page;
-	let reject: string | undefined;
+	const rejected: string[] = [];
 	const cdp = {
 		once() {},
 		async send(method: string, args: unknown) {
 			calls.push([method, args]);
-			if (method === reject) {
-				reject = undefined;
-				throw new Error("CDP failure");
+			if (method === rejected[0]) {
+				rejected.shift();
+				throw new Error(`CDP failure: ${method}`);
 			}
 			return { result: { value: "hidden" } };
 		},
@@ -21,9 +23,10 @@ async function setup(keyboard?: Partial<Page["keyboard"]>) {
 	await environment.attach(page, cdp);
 	return {
 		calls,
+		page,
 		controls: environment.forPage(page),
 		failNext: (method: string) => {
-			reject = method;
+			rejected.push(method);
 		},
 	};
 }
@@ -149,5 +152,70 @@ test("all temporary modifiers and focus recover in reverse order even when a rel
 	await controls.setKeep("live");
 	await expect(controls.withInputFocus(() => true)).rejects.toMatchObject({
 		code: "INPUT_CLEANUP_FAILED",
+	});
+});
+
+test.each([
+	"touch",
+	"drag",
+] as const)("failed %s cancellation fences later input even after focus resumes", async (type) => {
+	const { page, controls, failNext, calls } = await setup({
+		press: async () => {
+			throw Error("escape failed");
+		},
+	});
+	const holds = new InputHolds(() => {});
+	const signal = new AbortController().signal;
+	const run = (act: () => Promise<unknown>) =>
+		holds.run(page, undefined, signal, () => controls.withInputFocus(act));
+	if (type === "touch") {
+		failNext("Input.dispatchTouchEvent");
+		failNext("Input.dispatchTouchEvent");
+	}
+	const result = run(() =>
+		type === "touch"
+			? controls.touch({ start: { x: 1, y: 1 } })
+			: holds.forPage(page, page, "tab", signal).drag(async () => {
+					throw Error("drag failed");
+				}),
+	);
+	await expect(result).rejects.toThrow(
+		type === "touch"
+			? /CDP failure[\s\S]*Touch cancellation failed/
+			: /drag failed[\s\S]*escape failed/,
+	);
+	await controls.setKeep("live");
+	const count = calls.length;
+	await expect(run(async () => true)).rejects.toMatchObject({
+		code: "INPUT_CLEANUP_FAILED",
+	});
+	expect(calls).toHaveLength(count);
+	const fresh = await setup();
+	await expect(fresh.controls.withInputFocus(() => true)).resolves.toEqual({
+		value: true,
+	});
+});
+
+test("successful touch cancellation permits new input", async () => {
+	const { controls, failNext } = await setup();
+	failNext("Input.dispatchTouchEvent");
+	await expect(
+		controls.withInputFocus(() => controls.touch({ start: { x: 0, y: 0 } })),
+	).rejects.toThrow("CDP failure");
+	await expect(controls.withInputFocus(() => true)).resolves.toEqual({
+		value: true,
+	});
+});
+
+test("failed policy rollback reports both errors and permits resuming the tab", async () => {
+	const { controls, failNext } = await setup();
+	failNext("Emulation.setFocusEmulationEnabled");
+	failNext("Page.setWebLifecycleState");
+	await expect(controls.setKeep("frozen")).rejects.toThrow(
+		/Emulation.setFocusEmulationEnabled[\s\S]*Page.setWebLifecycleState/,
+	);
+	await controls.resumeForForeground();
+	await expect(controls.withInputFocus(() => true)).resolves.toEqual({
+		value: true,
 	});
 });

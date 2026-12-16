@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import { InputHolds } from "../packages/core/src/browser/input-holds.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
@@ -133,6 +134,28 @@ test("press declares the modifiers it would release from its validated keys", as
 		expect(() =>
 			holds.assertCompatible(page, conflict.behavior?.inputUse),
 		).toThrow("This action can release held input");
+	} finally {
+		await holds.release();
+	}
+});
+
+test("unrecoverable temporary input releases an earlier hold owned by the same caller", async () => {
+	const { holds, page, up } = fixture();
+	const owner = Symbol();
+	try {
+		await holds.run(page, owner, signal(), (current) =>
+			holds.forPage(page, page, "tab", current).down(key),
+		);
+		await expect(
+			holds.run(page, owner, signal(), async () => {
+				throw new CommandError(
+					"INPUT_CLEANUP_FAILED",
+					"touch cancellation failed",
+				);
+			}),
+		).rejects.toThrow("touch cancellation failed");
+		expect(up.mock.calls).toEqual([["Shift"]]);
+		expect(() => holds.assertIdle()).not.toThrow();
 	} finally {
 		await holds.release();
 	}

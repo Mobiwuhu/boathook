@@ -118,6 +118,7 @@ check_action() {
     lost) fault=lost; violation=PreservePriorHold ;;
     mask) fault=mask; violation=OutcomePreserved ;;
     overlap) fault=overlap; violation=Settled ;;
+    unsafe-resume) fault=unsafeResume; violation=SafeToReuse ;;
   esac
   config="$work_dir/$name.cfg"
   if [ "$model" = InputHolds ]; then
@@ -133,7 +134,7 @@ EOF
 CONSTANT Fault = "$fault"
 CHECK_DEADLOCK FALSE
 SPECIFICATION Spec
-INVARIANTS NoInvalidEffects CanResume ReplyBound DrainBeforeRelease NoCancelledDrop PreservePriorHold OutcomePreserved Settled
+INVARIANTS NoInvalidEffects CanResume ReplyBound DrainBeforeRelease NoCancelledDrop PreservePriorHold OutcomePreserved Settled SafeToReuse
 PROPERTY Completes
 EOF
   fi
@@ -145,12 +146,12 @@ if [ "$requested" = all ]; then
   for scenario_name in queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
-  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap; do
+  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap unsafe-resume; do
     check_action "$scenario_name"
   done
 else
   case "$requested" in
-    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap) check_action "$requested" ;;
+    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap|unsafe-resume) check_action "$requested" ;;
     *) check "$requested" ;;
   esac
 fi

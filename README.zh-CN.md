@@ -315,7 +315,7 @@ boathook --session qa mouse wheel -80 20
 
 点击和拖拽在当前选中的帧中查找元素。鼠标坐标以标签页顶层视口为基准，单位为 CSS 像素。滚轮在鼠标当前位置派发，参数依次为纵向和横向像素，默认值为 100 和 0。
 
-点击和双击的 `--button` 支持 `left`、`middle` 和 `right`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。用 `--steps`（1–240 步）调整移动。拖拽失败时会释放按下的鼠标键。
+点击和双击的 `--button` 支持 `left`、`middle` 和 `right`。用 `+` 或逗号组合 `Alt`、`Control`、`Meta` 和 `Shift`，点击结束后临时按下的修饰键会释放。用 `--steps`（1–240 步）调整移动。拖拽失败时先尝试取消拖放，再释放鼠标键。拖拽、触摸或临时按键无法安全释放时，需重开标签页才能继续输入。切换标签只能恢复调度。
 
 ### 输入文本与设置勾选状态
 
@@ -619,7 +619,7 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
-用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。
+用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。
 
 </details>
 

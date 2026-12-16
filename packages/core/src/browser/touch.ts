@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession } from "playwright";
 
 type Point = { x: number; y: number };
@@ -46,9 +47,9 @@ export async function touchContact(
 				touchPoints: [],
 			});
 		} catch (cleanup) {
-			throw new AggregateError(
-				[error, cleanup],
-				`${String(error)}\nTouch cancellation failed: ${String(cleanup)}`,
+			throw new CommandError(
+				"INPUT_CLEANUP_FAILED",
+				`${String(error)}\nTouch cancellation failed. Reopen the tab. Cause: ${String(cleanup)}`,
 			);
 		}
 		throw error;

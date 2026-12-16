@@ -151,6 +151,7 @@ export class InputHolds {
 			if (
 				!active ||
 				!isCommandError(error) ||
+				error.code === "INPUT_CLEANUP_FAILED" ||
 				error.code === "TAB_KEEP_ROLLBACK_FAILED"
 			)
 				void this.revoke(raw, error);

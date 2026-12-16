@@ -1,4 +1,4 @@
-import { CommandError } from "@boathook/plugin-sdk";
+import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 
 import { type CaptureOptions, PageImages } from "./capture.ts";
@@ -29,7 +29,7 @@ type Attached = {
 	disconnected: boolean;
 	networkUnknown: boolean;
 	keepMode: KeepMode | "unknown";
-	stuckModifiers?: boolean;
+	inputUnknown?: boolean;
 	limit?: Throttle;
 };
 
@@ -168,10 +168,10 @@ export class BrowserEnvironment {
 				run: () => T | Promise<T>,
 				modifiers: readonly string[] = [],
 			): Promise<{ value: T; recovery?: CommandError }> => {
-				if (target.stuckModifiers)
+				if (target.inputUnknown)
 					throw new CommandError(
 						"INPUT_CLEANUP_FAILED",
-						"Reopen this tab before sending input. A temporary key could not be released.",
+						"Reopen this tab before sending input. The previous input could not be released safely.",
 					);
 				if (target.keepMode !== "live" && target.keepMode !== "throttled")
 					throw new CommandError(
@@ -201,6 +201,13 @@ export class BrowserEnvironment {
 					(value) => ({ value }),
 					(error) => ({ error }),
 				);
+				// Resuming Chrome's scheduling cannot release an uncertain physical input.
+				if (
+					"error" in result &&
+					isCommandError(result.error) &&
+					result.error.code === "INPUT_CLEANUP_FAILED"
+				)
+					target.inputUnknown = true;
 				const failures: string[] = [];
 				for (const key of pressed.reverse()) {
 					if (raw.isClosed()) break;
@@ -208,7 +215,7 @@ export class BrowserEnvironment {
 						await raw.keyboard.up(key);
 					} catch (error) {
 						if (!raw.isClosed()) {
-							target.stuckModifiers = true;
+							target.inputUnknown = true;
 							failures.push(
 								`Could not release ${key}. Reopen the tab. ${error}`,
 							);
@@ -231,7 +238,7 @@ export class BrowserEnvironment {
 					if ("error" in result) throw result.error;
 					return result;
 				}
-				const code = target.stuckModifiers
+				const code = target.inputUnknown
 					? "INPUT_CLEANUP_FAILED"
 					: "TAB_KEEP_ROLLBACK_FAILED";
 				if ("error" in result)
@@ -268,7 +275,8 @@ export class BrowserEnvironment {
 						target.keepMode = "unknown";
 						throw new CommandError(
 							"TAB_KEEP_ROLLBACK_FAILED",
-							"Could not restore the previous Chrome tab policy: " +
+							String(error) +
+								"\nCould not restore the previous Chrome tab policy: " +
 								String(restore),
 						);
 					}

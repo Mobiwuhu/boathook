@@ -9,7 +9,7 @@ VARIABLE s
 Init == s = [phase |-> "prepare", valid |-> FALSE, touched |-> FALSE,
     owner |-> "none", pending |-> "none", reply |-> "none", drag |-> FALSE,
     commit |-> FALSE, dropped |-> FALSE, busy |-> FALSE, lease |-> "free",
-    outcome |-> "none", receipt |-> "none", restoreFailed |-> FALSE,
+    outcome |-> "none", receipt |-> "none", recovery |-> "ok", gate |-> "open",
     warning |-> FALSE, reading |-> FALSE]
 Prepare == /\ s.phase = "prepare"
            /\ \E valid \in BOOLEAN:
@@ -46,9 +46,14 @@ Finish == /\ s.phase \in {"active", "draining"}
                 /\ s' = [s EXCEPT !.phase = "restore", !.busy = FALSE, !.outcome = result,
                        !.dropped = delivered, !.drag = s.drag /\ ~delivered,
                        !.lease = IF delivered THEN "free" ELSE @]
+\* A transient action can leave a pressed key, drag or touch even without a lease.
+\* Input uncertainty dominates a coexisting failure to restore background focus.
 Recover == /\ s.phase = "restore"
-           /\ \E fail \in BOOLEAN:
-                  s' = [s EXCEPT !.restoreFailed = fail,
+           /\ \E result \in {"ok", "focus", "input"}:
+                 /\ result = "input" => s.outcome # "rejected"
+                 /\ LET fail == result # "ok" IN
+                    s' = [s EXCEPT !.recovery = result,
+                     !.gate = CASE result = "input" -> "reopen" [] result = "focus" -> "resume" [] OTHER -> "open",
                      !.warning = fail /\ (s.outcome = "completed" \/ Fault # "mask"),
                      !.receipt = IF fail /\ Fault = "mask" THEN "failed" ELSE s.outcome,
                      !.lease = IF s.lease = "held" /\ (fail \/ s.outcome = "failed"
@@ -61,27 +66,34 @@ Reclaim == /\ s.lease = "retiring" /\ (~s.busy \/ Fault = "early")
                  s' = [s EXCEPT !.dropped = @ \/ (s.drag /\ Fault = "drop"),
                       !.drag = s.drag /\ ~released, !.lease = IF released THEN "free" ELSE "fenced"]
 Proceed == /\ s.phase = "release" /\ s.lease # "retiring"
-           /\ s' = [s EXCEPT !.phase = IF s.outcome = "completed" /\ ~s.restoreFailed
-                                  THEN "observe" ELSE "done"]
+           /\ s' = [s EXCEPT !.phase = IF s.outcome = "completed" /\ s.recovery = "ok"
+                                  THEN "observe" ELSE "resume"]
 Observe == /\ s.phase = "observe"
            /\ \E timeout \in BOOLEAN:
                  s' = [s EXCEPT !.reading = timeout, !.phase = "settle"]
 Drain == /\ s.phase = "settle" /\ s.reading
          /\ s' = [s EXCEPT !.reading = FALSE]
 NextStep == /\ s.phase = "settle" /\ (~s.reading \/ Fault = "overlap")
-            /\ s' = [s EXCEPT !.phase = "done"]
+            /\ s' = [s EXCEPT !.phase = "resume"]
+\* Probe the same tab after a successful scheduling reset, without replacing its page.
+Resume == /\ s.phase = "resume"
+          /\ s' = [s EXCEPT !.phase = "done",
+                  !.gate = IF @ = "resume" \/ Fault = "unsafeResume" THEN "open" ELSE @]
 Next == Prepare \/ Admit \/ RejectRelease \/ DispatchUp \/ Open
         \/ (\E id \in {"A:1", "B:1", "A:0", "omitted"}: Answer(id))
-        \/ Abort \/ Finish \/ Recover \/ Reclaim \/ Proceed \/ Observe \/ Drain \/ NextStep
+        \/ Abort \/ Finish \/ Recover \/ Reclaim \/ Proceed \/ Observe \/ Drain \/ NextStep \/ Resume
 Spec == Init /\ [][Next]_s /\ WF_s(Next)
 NoInvalidEffects == s.touched => s.valid
 CanResume == s.pending # "none" => ENABLED Answer(s.pending)
 ReplyBound == s.reply \in {"none", "A:1"}
 DrainBeforeRelease == s.busy /\ s.owner # "none" => s.lease \in {"held", "retiring"}
 NoCancelledDrop == s.dropped => s.commit
-PreservePriorHold == s.outcome = "rejected" /\ ~s.restoreFailed => s.lease = "held"
-OutcomePreserved == s.restoreFailed => s.receipt = s.outcome /\ s.warning
+PreservePriorHold == s.outcome = "rejected" /\ s.recovery = "ok" => s.lease = "held"
+OutcomePreserved == s.recovery # "ok" => s.receipt = s.outcome /\ s.warning
 Settled == s.phase = "done" => ~s.reading /\ s.pending = "none" /\ ~s.busy
-    /\ s.lease # "retiring" /\ (s.lease = "held" => s.receipt \in {"completed", "rejected"} /\ ~s.restoreFailed)
+    /\ s.lease # "retiring" /\ (s.lease = "held" => s.receipt \in {"completed", "rejected"} /\ s.recovery = "ok")
+\* An otherwise authorized caller must also pass the cross-command hold fence.
+AdmitsInput == s.gate = "open" /\ s.lease # "fenced"
+SafeToReuse == s.phase = "done" => (AdmitsInput = (s.recovery # "input" /\ s.lease # "fenced"))
 Completes == <>(s.phase = "done")
 =============================================================================
