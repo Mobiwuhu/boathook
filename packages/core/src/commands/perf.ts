@@ -1,7 +1,6 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
 
 type PerfMetrics = {
 	ttfb: number;
@@ -19,22 +18,29 @@ type BudgetRule = {
 	threshold: number;
 };
 
-export function parseBudget(args: string[]): BudgetRule[] {
-	const raw = flagValue(args, "--budget");
+const budgetMetrics = new Set(["ttfb", "fcp", "lcp", "cls", "dcl", "load"]);
+
+export function parseBudget(raw?: string): BudgetRule[] {
 	if (raw === undefined) return [];
-	const rules: BudgetRule[] = [];
-
-	for (const part of raw.split(",")) {
-		const [metric, value] = part.split("=");
-		if (metric && value) {
-			const threshold = Number.parseFloat(value);
-			if (!Number.isNaN(threshold)) {
-				rules.push({ metric: metric.trim(), threshold });
-			}
-		}
-	}
-
-	return rules;
+	const seen = new Set<string>();
+	return raw.split(",").map((part) => {
+		const [metric, value] = part.split("=").map((field) => field.trim());
+		if (!metric || !budgetMetrics.has(metric) || seen.has(metric))
+			throw new Error(
+				`Unknown or repeated budget metric in ${JSON.stringify(part)}.`,
+			);
+		if (
+			!value ||
+			part.split("=").length !== 2 ||
+			!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) ||
+			!Number.isFinite(Number(value))
+		)
+			throw new Error(
+				`Expected a non-negative budget threshold for ${metric}.`,
+			);
+		seen.add(metric);
+		return { metric, threshold: Number(value) };
+	});
 }
 
 export function formatPerfResults(
@@ -55,7 +61,7 @@ export function formatPerfResults(
 		`  LCP               ${formatMs(metrics.lcp)}${budgetIndicator("lcp", metrics.lcp, budget)}`,
 	);
 	lines.push(
-		`  CLS               ${metrics.cls.toFixed(3)}${budgetIndicator("cls", metrics.cls, budget)}`,
+		`  CLS               ${metrics.cls < 0 ? "N/A" : metrics.cls.toFixed(3)}${budgetIndicator("cls", metrics.cls, budget)}`,
 	);
 	lines.push(
 		`  DOM Content Loaded ${formatMs(metrics.domContentLoaded)}${budgetIndicator("dcl", metrics.domContentLoaded, budget)}`,
@@ -124,10 +130,9 @@ export function checkBudget(
 	budget: BudgetRule[],
 ): BudgetFailure[] {
 	const failures: BudgetFailure[] = [];
-	const validMetrics = new Set(["ttfb", "fcp", "lcp", "cls", "dcl", "load"]);
 
 	for (const rule of budget) {
-		if (!validMetrics.has(rule.metric)) {
+		if (!budgetMetrics.has(rule.metric)) {
 			failures.push({
 				metric: rule.metric.toUpperCase(),
 				actual: "N/A",
@@ -174,11 +179,10 @@ function budgetIndicator(
 
 export async function handlePerf(
 	page: Page,
-	args: string[],
+	budget: BudgetRule[],
 	options?: { json?: boolean },
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
-	const budget = parseBudget(args);
 
 	try {
 		const metrics = await page.evaluate(() => {
@@ -194,39 +198,47 @@ export async function handlePerf(
 				paintEntries.find((e) => e.name === "first-contentful-paint")
 					?.startTime ?? -1;
 
-			// LCP from PerformanceObserver entries (best effort)
-			let lcp = -1;
-			try {
-				const lcpEntries = performance.getEntriesByType(
-					"largest-contentful-paint",
-				);
-				lcp = lcpEntries.at(-1)?.startTime ?? -1;
-			} catch {
-				// LCP entries may not be available
-			}
-
-			// CLS from layout-shift entries
-			let cls = 0;
-			try {
-				const layoutShifts = performance.getEntriesByType("layout-shift");
-				for (const entry of layoutShifts) {
-					const shiftEntry = entry as PerformanceEntry & {
-						hadRecentInput?: boolean;
-						value?: number;
-					};
-					if (!shiftEntry.hadRecentInput && shiftEntry.value) {
-						cls += shiftEntry.value;
-					}
+			// These entries are observable but unavailable through getEntriesByType.
+			const buffered = (type: string) => {
+				if (!PerformanceObserver.supportedEntryTypes.includes(type)) return;
+				const observer = new PerformanceObserver(() => {});
+				observer.observe({ type, buffered: true });
+				const entries = observer.takeRecords();
+				observer.disconnect();
+				return entries;
+			};
+			const lcp = buffered("largest-contentful-paint")?.at(-1)?.startTime ?? -1;
+			const shifts = buffered("layout-shift") as
+				| (PerformanceEntry & {
+						hadRecentInput: boolean;
+						value: number;
+				  })[]
+				| undefined;
+			let cls = shifts ? 0 : -1;
+			let session = 0;
+			let first = 0;
+			let last = 0;
+			for (const { hadRecentInput, value, startTime } of shifts ?? []) {
+				if (hadRecentInput) continue;
+				if (session && startTime - last < 1000 && startTime - first < 5000)
+					session += value;
+				else {
+					first = startTime;
+					session = value;
 				}
-			} catch {
-				// Layout shift entries may not be available
+				last = startTime;
+				cls = Math.max(cls, session);
 			}
-
-			const ttfb = nav ? nav.responseStart - nav.requestStart : -1;
-			const domContentLoaded = nav
-				? nav.domContentLoadedEventEnd - nav.startTime
-				: -1;
-			const load = nav ? nav.loadEventEnd - nav.startTime : -1;
+			const ttfb =
+				nav && nav.responseStart > 0
+					? nav.responseStart - nav.requestStart
+					: -1;
+			const domContentLoaded =
+				nav && nav.domContentLoadedEventEnd > 0
+					? nav.domContentLoadedEventEnd - nav.startTime
+					: -1;
+			const load =
+				nav && nav.loadEventEnd > 0 ? nav.loadEventEnd - nav.startTime : -1;
 
 			let transferSize = 0;
 			for (const r of resources) {
@@ -245,20 +257,23 @@ export async function handlePerf(
 			};
 		});
 
-		if (jsonOutput) {
-			const result: Record<string, unknown> = { metrics };
-			if (budget.length > 0) {
-				const failures = checkBudget(metrics, budget);
-				result.budget = {
-					rules: budget,
-					failures,
-					pass: failures.length === 0,
-				};
-			}
-			return jsonResponse(result);
-		}
-
-		return { ok: true, data: formatPerfResults(metrics, budget) };
+		const failures = checkBudget(metrics, budget);
+		const report = jsonOutput
+			? jsonResponse({
+					metrics,
+					...(budget.length > 0 && {
+						budget: { rules: budget, failures, pass: failures.length === 0 },
+					}),
+				})
+			: { ok: true as const, data: formatPerfResults(metrics, budget) };
+		return failures.length
+			? {
+					ok: false,
+					code: "PERF_BUDGET_FAILED",
+					error: `Performance budget failed for: ${failures.map(({ metric }) => metric).join(", ")}.`,
+					report,
+				}
+			: report;
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: `Performance measurement failed: ${message}` };

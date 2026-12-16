@@ -1,211 +1,89 @@
-import { describe, expect, mock, test } from "bun:test";
-import {
-	type AccessibilityNode,
-	assignRefs,
-	clearRefs,
-	markStale,
-} from "../packages/core/src/browser/refs.ts";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { clearRefs, markStale } from "../packages/core/src/browser/refs.ts";
 import { handleAttr } from "../packages/core/src/commands/attr.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+import { readField } from "../packages/core/src/commands/dom-read.ts";
+import { prepareCli } from "./support/commands.ts";
+import { assignRefs } from "./support/refs.ts";
 
-function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
-	return { role: "WebArea", name: "Page", children };
+function field(result: { value: string | null; redacted?: boolean } | null) {
+	const evaluateAll = mock(async () => [result]);
+	return { count: async () => 1, evaluateAll } as never;
 }
 
-function mockPage(attrs: Record<string, string | null> = {}) {
-	return {
-		getByRole: mock((_role: string, _opts?: Record<string, unknown>) => {
-			const locator = {
-				nth: mock((_n: number) => ({
-					getAttribute: mock((name: string) =>
-						Promise.resolve(attrs[name] ?? null),
-					),
-					evaluate: mock((fn: (el: Element) => unknown) => {
-						// Simulate calling the fn with a mock element
-						const mockEl = {
-							attributes: Object.entries(attrs)
-								.filter(([, v]) => v !== null)
-								.map(([k, v]) => ({ name: k, value: v })),
-						};
-						return Promise.resolve(fn(mockEl as unknown as Element));
-					}),
-				})),
-				getAttribute: mock((name: string) =>
-					Promise.resolve(attrs[name] ?? null),
-				),
-				evaluate: mock((fn: (el: Element) => unknown) => {
-					const mockEl = {
-						attributes: Object.entries(attrs)
-							.filter(([, v]) => v !== null)
-							.map(([k, v]) => ({ name: k, value: v })),
-					};
-					return Promise.resolve(fn(mockEl as unknown as Element));
-				}),
-			};
-			return locator;
-		}),
-	} as never;
-}
-
-describe("handleAttr", () => {
-	test("returns a single attribute value", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "link", name: "Home", children: [] }),
-			"default",
-		);
-		const page = mockPage({ href: "/home", class: "nav-link active" });
-
-		const result = await handleAttr(page, ["@e1", "href"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toBe("/home");
+describe("attr and get value", () => {
+	test("preserve missing, empty and non-empty attributes in JSON", async () => {
+		for (const value of [null, "", "/home"]) {
+			const locator = field({ value });
+			expect(await readField(locator, true, "href")).toEqual({
+				ok: true,
+				format: "json",
+				data: { value },
+			});
+			expect(await readField(locator, false, "href")).toEqual({
+				ok: true,
+				data: value ?? "null",
+			});
 		}
 	});
-
-	test("returns all attributes as key=value pairs when no attribute name given", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "link", name: "Home", children: [] }),
-			"default",
-		);
-		const page = mockPage({
-			href: "/home",
-			class: "nav-link",
-			"aria-current": "page",
+	test("redacted fields are distinguishable from absent attributes", async () => {
+		const locator = field({ value: null, redacted: true });
+		expect(await readField(locator, true)).toMatchObject({
+			data: { value: null, redacted: true },
 		});
-
-		const result = await handleAttr(page, ["@e1"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("href=/home");
-			expect(result.data).toContain("class=nav-link");
-			expect(result.data).toContain("aria-current=page");
+		expect(await readField(locator, false, "value")).toEqual({
+			ok: true,
+			data: "[redacted]",
+		});
+		expect((await readField(field(null))).ok).toBe(false);
+	});
+	test("requires a target and accepts one optional attribute", () => {
+		const action = pageCommands.attr;
+		for (const args of [[], [""], ["#link", "href", "more"], ["#link", ""]]) {
+			expect(prepareCli(action, "attr", args)).toMatchObject({ ok: false });
+		}
+		for (const args of [["#link"], ["attr", "value"]]) {
+			expect(prepareCli(action, "attr", args)).toMatchObject({ ok: true });
 		}
 	});
+});
 
-	test("returns empty string for attribute that exists but is empty", async () => {
+describe("attr @ref", () => {
+	beforeEach(() => {
 		clearRefs();
 		assignRefs(
-			makeTree({ role: "button", name: "Submit", children: [] }),
+			{
+				role: "WebArea",
+				name: "Page",
+				children: [
+					{ role: "link", name: "Edit", children: [] },
+					{ role: "link", name: "Edit", children: [] },
+				],
+			},
 			"default",
 		);
-		const page = mockPage({ disabled: "" });
-
-		const result = await handleAttr(page, ["@e1", "disabled"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toBe("");
-		}
 	});
-
-	test("returns message when single attribute is not found", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "Submit", children: [] }),
-			"default",
-		);
-		const page = mockPage({});
-
-		const result = await handleAttr(page, ["@e1", "aria-label"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("no attribute");
-		}
+	test("lists all attributes on the referenced node", async () => {
+		const page = {
+			locator: mock(() => field({ value: "href=/edit/2\nclass=nav-link" })),
+		};
+		expect(await handleAttr(page as never, "@e2")).toEqual({
+			ok: true,
+			data: "href=/edit/2\nclass=nav-link",
+		});
+		expect(page.locator).toHaveBeenCalledTimes(1);
 	});
-
-	test("returns message when element has no attributes", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
-		const page = mockPage({});
-
-		const result = await handleAttr(page, ["@e1"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("no attributes");
-		}
+	test("explains an empty attribute list", async () => {
+		const page = { locator: () => field({ value: "" }) } as never;
+		expect(await handleAttr(page, "@e1")).toMatchObject({
+			ok: true,
+			data: "@e1 has no attributes",
+		});
 	});
-
-	test("returns error when ref arg is missing", async () => {
-		clearRefs();
-		const page = mockPage();
-
-		const result = await handleAttr(page, []);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
-
-	test("returns error when ref does not start with @", async () => {
-		clearRefs();
-		const page = mockPage();
-
-		const result = await handleAttr(page, ["e1"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("@");
-		}
-	});
-
-	test("returns error for unknown ref", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
-		const page = mockPage();
-
-		const result = await handleAttr(page, ["@e99"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown ref");
-		}
-	});
-
-	test("returns stale error after navigation", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree({ role: "button", name: "OK", children: [] }),
-			"default",
-		);
+	test("rejects unknown and stale refs before accessing the document", async () => {
+		const page = {} as never;
+		await expect(handleAttr(page, "@e99")).rejects.toThrow("Unknown ref");
 		markStale();
-		const page = mockPage();
-
-		const result = await handleAttr(page, ["@e1"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("stale");
-		}
-	});
-
-	test("handles duplicate refs with nth matching", async () => {
-		clearRefs();
-		assignRefs(
-			makeTree(
-				{ role: "link", name: "Edit", children: [] },
-				{ role: "link", name: "Edit", children: [] },
-			),
-			"default",
-		);
-		const page = mockPage({ href: "/edit/2" });
-
-		const result = await handleAttr(page, ["@e2", "href"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toBe("/edit/2");
-		}
+		await expect(handleAttr(page, "@e1")).rejects.toThrow("stale");
 	});
 });

@@ -1,18 +1,18 @@
 import AxeBuilder from "@axe-core/playwright";
-import type { Page } from "playwright";
+import type { JSHandle, Page } from "playwright";
 import { getFullAXTreeViaCDP } from "../../browser/cdp-accessibility.ts";
 import { refLocator, resolveRef } from "../../browser/refs.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
 
-const VALID_STANDARDS = new Set([
+export const a11yStandards = [
 	"wcag2a",
 	"wcag2aa",
 	"wcag21a",
 	"wcag21aa",
 	"wcag22aa",
 	"best-practice",
-]);
+] as const;
 
 const SEVERITY_ORDER = ["critical", "serious", "moderate", "minor"] as const;
 
@@ -38,104 +38,54 @@ type AxeBuilderFactory = (opts: { page: Page }) => {
 	analyze: () => Promise<{ violations: AxeViolation[] }>;
 };
 
+export async function auditCoverage(
+	page: Page,
+	json: boolean,
+): Promise<Response> {
+	const { computeA11yCoverage, formatCoverageReport } = await import(
+		"./coverage.ts"
+	);
+	const result = await computeA11yCoverage(page);
+	if (json) return jsonResponse(result);
+	return { ok: true, data: formatCoverageReport(result) };
+}
+
+export async function auditTree(page: Page, json: boolean): Promise<Response> {
+	try {
+		const children = await getFullAXTreeViaCDP(page);
+		if (children.length === 0)
+			return { ok: true, data: "Empty accessibility tree" };
+		const snapshot: A11yNode = { role: "WebArea", children };
+		if (json) return jsonResponse(snapshot, 2);
+		return { ok: true, data: formatA11yTree(snapshot, 0) };
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		return {
+			ok: false,
+			error: `Failed to export accessibility tree: ${message}`,
+		};
+	}
+}
+
 export async function handleA11y(
 	page: Page,
-	args: string[],
-	axeFactory: AxeBuilderFactory = (opts) =>
-		new AxeBuilder(opts) as ReturnType<AxeBuilderFactory>,
+	{
+		selector,
+		standard,
+		exclude: excludeSelector,
+	}: {
+		selector?: string;
+		standard?: (typeof a11yStandards)[number];
+		exclude?: string;
+	},
+	axeFactory?: AxeBuilderFactory,
 	options?: { json?: boolean },
 ): Promise<Response> {
-	// Check for new sub-commands
-	const sub = args[0];
-	if (sub === "coverage") {
-		const { computeA11yCoverage, formatCoverageReport } = await import(
-			"./coverage.ts"
-		);
-		const result = await computeA11yCoverage(page);
-		if (options?.json) return jsonResponse(result);
-		return { ok: true, data: formatCoverageReport(result) };
-	}
-
-	if (sub === "tree") {
-		try {
-			const children = await getFullAXTreeViaCDP(page);
-			if (children.length === 0)
-				return { ok: true, data: "Empty accessibility tree" };
-			const snapshot: A11yNode = { role: "WebArea", children };
-			if (options?.json) return jsonResponse(snapshot, 2);
-			return { ok: true, data: formatA11yTree(snapshot, 0) };
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return {
-				ok: false,
-				error: `Failed to export accessibility tree: ${message}`,
-			};
-		}
-	}
-
-	if (sub === "tab-order") {
-		return auditTabOrder(page, options?.json ?? false);
-	}
-
-	if (sub === "headings") {
-		return auditHeadings(page, options?.json ?? false);
-	}
-
-	let standard: string | undefined;
 	const jsonOutput = options?.json ?? false;
-	let includeSelector: string | undefined;
-	let excludeSelector: string | undefined;
-	let refArg: string | undefined;
-
-	// Parse flags
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-
-		if (arg === "--standard") {
-			const value = args[i + 1];
-			if (!value || value.startsWith("-")) {
-				return {
-					ok: false,
-					error: "Missing value for --standard flag.",
-				};
-			}
-			if (!VALID_STANDARDS.has(value)) {
-				return {
-					ok: false,
-					error: `Invalid standard: "${value}". Valid options: ${[...VALID_STANDARDS].join(", ")}`,
-				};
-			}
-			standard = value;
-			i++;
-		} else if (arg === "--include") {
-			const value = args[i + 1];
-			if (!value || value.startsWith("-")) {
-				return {
-					ok: false,
-					error: "Missing value for --include flag.",
-				};
-			}
-			includeSelector = value;
-			i++;
-		} else if (arg === "--exclude") {
-			const value = args[i + 1];
-			if (!value || value.startsWith("-")) {
-				return {
-					ok: false,
-					error: "Missing value for --exclude flag.",
-				};
-			}
-			excludeSelector = value;
-			i++;
-		} else if (arg.startsWith("@")) {
-			refArg = arg;
-		}
-	}
-
+	let includeSelector = selector;
 	// Resolve @ref to a CSS selector via the element's unique path
-	if (refArg) {
-		const resolved = resolveRef(refArg);
+	if (selector?.startsWith("@")) {
+		const resolved = resolveRef(selector);
 		if ("error" in resolved) {
 			return { ok: false, error: resolved.error };
 		}
@@ -145,12 +95,19 @@ export async function handleA11y(
 
 			// Generate a unique CSS selector for the element
 			const cssSelector = await locator.evaluate((el: Element) => {
+				if (window !== window.top || el.getRootNode() !== document)
+					throw new Error("An axe region must belong to the top document.");
+				if (el === document.documentElement) return "html";
 				const parts: string[] = [];
 				let current: Element | null = el;
 				while (current && current !== document.documentElement) {
 					let selector = current.tagName.toLowerCase();
-					if (current.id) {
-						selector = `#${current.id}`;
+					if (
+						current.id &&
+						current.getRootNode() === document &&
+						document.querySelectorAll(`#${CSS.escape(current.id)}`).length === 1
+					) {
+						selector = `#${CSS.escape(current.id)}`;
 						parts.unshift(selector);
 						break;
 					}
@@ -177,8 +134,27 @@ export async function handleA11y(
 		}
 	}
 
+	const savedAxe: JSHandle<PropertyDescriptor | undefined>[] = [];
 	try {
-		const builder = axeFactory({ page });
+		// Axe owns this global during its scan. Preserve the evaluation world's
+		// value for scripts that use the page after the scan.
+		if (!axeFactory) {
+			for (const frame of page.frames()) {
+				savedAxe.push(
+					await frame.evaluateHandle(() => {
+						const previous = Object.getOwnPropertyDescriptor(window, "axe");
+						if (!Reflect.deleteProperty(window, "axe"))
+							throw new Error(
+								"Unable to reserve the page's axe global for this audit.",
+							);
+						return previous;
+					}),
+				);
+			}
+		}
+		const builder = axeFactory
+			? axeFactory({ page })
+			: new AxeBuilder({ page });
 
 		if (standard) {
 			builder.withTags([standard]);
@@ -221,6 +197,21 @@ export async function handleA11y(
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: message };
+	} finally {
+		await Promise.all(
+			savedAxe.map(async (saved) => {
+				try {
+					await saved.evaluate((previous) => {
+						if (previous) Object.defineProperty(window, "axe", previous);
+						else Reflect.deleteProperty(window, "axe");
+					});
+				} catch {
+					// Navigation may have retired the saved document.
+				} finally {
+					await saved.dispose().catch(() => {});
+				}
+			}),
+		);
 	}
 }
 
@@ -302,7 +293,10 @@ function formatA11yTree(node: A11yNode, depth: number): string {
 	return lines.join("\n");
 }
 
-async function auditTabOrder(page: Page, json: boolean): Promise<Response> {
+export async function auditTabOrder(
+	page: Page,
+	json: boolean,
+): Promise<Response> {
 	const focusedElements: {
 		index: number;
 		role: string;
@@ -310,6 +304,19 @@ async function auditTabOrder(page: Page, json: boolean): Promise<Response> {
 		visible: boolean;
 	}[] = [];
 
+	const original = await page.evaluateHandle(() => {
+		let active = document.activeElement;
+		while (active?.shadowRoot?.activeElement)
+			active = active.shadowRoot.activeElement;
+		const state = { active, x: scrollX, y: scrollY };
+		const body = document.body;
+		const previous = body.getAttribute("tabindex");
+		body.tabIndex = -1;
+		body.focus({ preventScroll: true });
+		if (previous === null) body.removeAttribute("tabindex");
+		else body.setAttribute("tabindex", previous);
+		return state;
+	});
 	try {
 		// Get all focusable elements
 		const focusable = await page.evaluate(() => {
@@ -395,10 +402,29 @@ async function auditTabOrder(page: Page, json: boolean): Promise<Response> {
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: `Tab order audit failed: ${message}` };
+	} finally {
+		try {
+			await original.evaluate(({ active, x, y }) => {
+				if (
+					(active instanceof HTMLElement || active instanceof SVGElement) &&
+					active.isConnected
+				)
+					active.focus({ preventScroll: true });
+				if (scrollX !== x || scrollY !== y)
+					scrollTo({ left: x, top: y, behavior: "instant" });
+			});
+		} catch {
+			// A replaced document has its own focus and scroll state.
+		} finally {
+			await original.dispose().catch(() => {});
+		}
 	}
 }
 
-async function auditHeadings(page: Page, json: boolean): Promise<Response> {
+export async function auditHeadings(
+	page: Page,
+	json: boolean,
+): Promise<Response> {
 	const headings = await page.evaluate(() => {
 		const result: { level: number; text: string }[] = [];
 		// querySelectorAll returns elements in document order, which the

@@ -2,11 +2,14 @@ import { expect, test } from "bun:test";
 import { callerPath, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "incur";
-import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
 import {
-	prepareCommandArgs,
-	resolveCallerPaths,
-} from "../packages/core/src/commands/prepare.ts";
+	bindFields,
+	commandCall,
+	commandOperands,
+	readOperands,
+} from "../packages/core/src/commands/call.ts";
+import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
+import { prepareCli } from "./support/commands.ts";
 
 test("named plugin schemas preserve caller paths in flattened input", async () => {
 	const file = callerPath().meta({ id: "File/Path~Test" });
@@ -35,10 +38,22 @@ test("named plugin schemas preserve caller paths in flattened input", async () =
 	const instance = plugin.create();
 	const [read] = instance.commands ?? [];
 	if (read?.scope !== "session") throw new Error("Expected a session command");
-	const [entry] = describePlugin(plugin, instance).commands;
-	const argv = resolveCallerPaths(
-		["--verbose", "./label", "a", "b", "--output-file=out"],
-		{ ...entry, plugin: true },
+	const manifest = describePlugin(plugin, instance);
+	const { args: argv } = commandOperands(
+		commandCall(
+			[
+				"plugin",
+				manifest.id,
+				"read",
+				"--verbose",
+				"./label",
+				"a",
+				"b",
+				"--output-file=out",
+			],
+			manifest,
+		),
+		manifest,
 		"/caller",
 	);
 	expect(
@@ -74,7 +89,7 @@ test("parsed commands pass variadic operands to handlers and reject excess fixed
 		[["group", "a", "b"], "a,b"],
 		[["group"], "empty"],
 	] as const) {
-		const prepared = command.prepare("read", [...argv]);
+		const prepared = prepareCli(command, "read", [...argv]);
 		expect(prepared.ok).toBe(true);
 		if (prepared.ok)
 			expect(await prepared.run({} as never)).toEqual({
@@ -87,7 +102,7 @@ test("parsed commands pass variadic operands to handlers and reject excess fixed
 		args: z.object({ file: callerPath() }),
 		run: () => ({ ok: true, data: "" }),
 	});
-	expect(fixed.prepare("read-one", ["a", "b"])).toMatchObject({
+	expect(prepareCli(fixed, "read-one", ["a", "b"])).toMatchObject({
 		ok: false,
 		code: "INVALID_ARGUMENTS",
 	});
@@ -110,41 +125,77 @@ test("plugin path metadata follows the action even with flags before it", () => 
 		),
 	};
 	const argv = ["--output-file=out", "--label", "./tag", "import", "./a", "b"];
-	expect(resolveCallerPaths(argv, input, "/caller")).toEqual([
-		"--output-file=/caller/out",
-		"--label",
-		"./tag",
-		"import",
-		"/caller/a",
-		"/caller/b",
+	const contract = {
+		name: "custom read",
+		schema: { args: input.args, options: input.flags },
+	};
+	for (const action of ["import", "list"]) {
+		const { input: fields } = readOperands(
+			contract,
+			argv.map((arg) => (arg === "import" ? action : arg)),
+			true,
+		);
+		expect(bindFields(contract, fields, "/caller")).toEqual({
+			args: {
+				action,
+				files: action === "import" ? ["/caller/a", "/caller/b"] : ["./a", "b"],
+			},
+			options: {
+				label: "./tag",
+				outputFile: action === "import" ? "/caller/out" : "out",
+			},
+		});
+	}
+});
+
+test("only path-valued operands use the caller directory", () => {
+	const fields = (...argv: string[]) =>
+		commandOperands(commandCall(argv), undefined, "/caller").fields;
+	expect(Object.values(fields("flow", "import", "team/flow").args)).toEqual([
+		"/caller/team/flow",
 	]);
-	const unmarked = argv.map((arg) => (arg === "import" ? "list" : arg));
-	expect(resolveCallerPaths(unmarked, input, "/caller")).toEqual(unmarked);
+	expect(Object.values(fields("flow", "install", "team/flow").args)).toEqual([
+		"team/flow",
+	]);
+	expect(fields("trace", "view", "--port", "3000", "test.zip")).toEqual({
+		args: { target: "/caller/test.zip" },
+		options: { port: "3000" },
+	});
+	expect(
+		Object.values(fields("upload", "@e7", "a.txt", "b c.txt", "/tmp/d").args),
+	).toEqual(["@e7", ["/caller/a.txt", "/caller/b c.txt", "/tmp/d"]]);
 });
 
-test("only path-valued subcommand operands use the caller directory", async () => {
-	const cwd = "/caller";
-	expect(
-		await prepareCommandArgs("flow", ["import", "team/flow"], cwd),
-	).toEqual(["import", "/caller/team/flow"]);
-	expect(
-		await prepareCommandArgs("flow", ["install", "team/flow"], cwd),
-	).toEqual(["install", "team/flow"]);
-	expect(
-		await prepareCommandArgs(
-			"trace",
-			["view", "--port", "3000", "test.zip"],
-			cwd,
-		),
-	).toEqual(["view", "--port", "3000", "/caller/test.zip"]);
-});
-
-test("upload resolves each file and leaves its element ref alone", async () => {
-	expect(
-		await prepareCommandArgs(
-			"upload",
-			["@e7", "a.txt", "b c.txt", "/tmp/d"],
-			"/caller",
-		),
-	).toEqual(["@e7", "/caller/a.txt", "/caller/b c.txt", "/tmp/d"]);
+test("API 6 keeps literal option values, false switches and arrays at the external argv boundary", async () => {
+	const plugin = definePlugin({
+		name: "literal-flags",
+		version: "1.0.0",
+		create: ({ command }) => ({
+			commands: [
+				command.session({
+					name: "show",
+					summary: "Show inputs",
+					args: z.object({ key: z.string() }),
+					flags: z.object({
+						name: z.string(),
+						verbose: z.boolean().default(true),
+						tags: z.array(z.string()),
+					}),
+					run: ({ input }) => input,
+				}),
+			],
+		}),
+	});
+	const instance = plugin.create();
+	const manifest = describePlugin(plugin, instance);
+	const [show] = instance.commands ?? [];
+	if (show?.scope !== "session") throw Error("missing fixture");
+	for (const name of ["Save", "", "--help", "--name=x"]) {
+		const input = { key: "demo", name, verbose: false, tags: ["a", "--b"] };
+		const { args } = commandOperands(
+			{ command: "plugin literal-flags show", input },
+			manifest,
+		);
+		expect(await show.prepare(args)({} as never)).toEqual(input);
+	}
 });

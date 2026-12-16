@@ -6,13 +6,13 @@ import {
 import { indexCommands } from "@boathook/plugin-sdk";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
-import { pluginSwitches } from "./plugins.ts";
 import { createProgram } from "./program.ts";
 
 type Properties = {
 	properties?: Record<
 		string,
-		boolean | { type?: string | string[]; description?: string }
+		| boolean
+		| { type?: string | string[]; description?: string; enum?: unknown[] }
 	>;
 	required?: string[];
 };
@@ -27,43 +27,37 @@ export type CommandDescription = {
 	schema?: { args?: Properties; options?: Properties };
 };
 
-const controls: CommandDescription[] = [
-	{
-		name: "plugin",
-		description: "安装、启停和调用插件",
-		usage:
-			"boathook plugin list | install SOURCE\nboathook --session NAME plugin list | enable ID | disable ID | ID COMMAND",
-	},
-	{ name: "plugin list", description: "列出已安装或会话启用的插件" },
-	{
-		name: "plugin install",
-		description: "安装插件包",
-		usage: "boathook plugin install SOURCE",
-	},
-	...Object.entries(pluginSwitches).map(([name, definition]) => ({
-		name: `plugin ${name}`,
-		...definition,
-		scope: "session" as const,
-	})),
-	{
-		name: "completions",
-		description: "生成 Shell 补全脚本",
-		usage: "boathook completions bash|zsh|fish",
-	},
-	{
-		name: "help",
-		description: "查看命令用法",
-		usage: "boathook help [COMMAND]",
-	},
-	{ name: "version", description: "查看版本", usage: "boathook version" },
-];
+const helpCommand: CommandDescription = {
+	name: "help",
+	description: "查看命令用法",
+	usage: "boathook help [COMMAND]",
+};
+
+export function flattenCommands(
+	commands: CommandDescription[],
+	leavesOnly = false,
+): CommandDescription[] {
+	return commands.flatMap((command) =>
+		command.actions
+			? [
+					...(leavesOnly ? [] : [command]),
+					...flattenCommands(Object.values(command.actions), leavesOnly),
+				]
+			: [command],
+	);
+}
 
 export async function describeProductCommands(): Promise<CommandDescription[]> {
-	return createProgram(false).map(({ name, description, schema }) => ({
-		name,
-		description,
-		schema,
-	}));
+	return createProgram(false).map(
+		({ name, description, schema, scope, usage }) => ({
+			scope,
+			usage,
+			name,
+			description,
+			schema,
+			flags: commandFlags({ name, description, schema }),
+		}),
+	);
 }
 
 export async function describeCommands({
@@ -94,13 +88,11 @@ export async function describeCommands({
 	);
 	indexCommands([
 		...product,
-		...pages.flatMap((page) =>
-			page.actions ? Object.values(page.actions) : [page],
-		),
-		...controls.filter((c) => c.name !== "plugin"),
+		...flattenCommands(pages, true),
+		helpCommand,
 		...pluginCommands,
 	]);
-	return [...product, ...pages, ...controls, ...pluginCommands].sort((a, b) =>
+	return [...product, ...pages, helpCommand, ...pluginCommands].sort((a, b) =>
 		a.name.localeCompare(b.name),
 	);
 }
@@ -118,19 +110,13 @@ export function helpFor(
 		({ name: path }) => !name || path === name || path.startsWith(`${name} `),
 	);
 	if (!matches.length) {
-		const [group, action, ...rest] = name.split(" ");
-		const parent = commands.find((item) => item.name === group);
-		if (action && !rest.length && parent?.subcommands?.includes(action)) {
-			const leaf = parent.actions?.[action];
-			if (leaf) matches.push(leaf);
-		}
+		const nested = flattenCommands(commands).find((item) => item.name === name);
+		if (nested) matches.push(nested);
 	}
 	// Trailing --help can follow operands. Never treat a misspelled action
 	// as a request for the parent group's help.
 	if (!matches.length && cmd !== "help" && !cmd.startsWith("-")) {
-		const candidates = commands.flatMap((command) =>
-			command.actions ? Object.values(command.actions) : [command],
-		);
+		const candidates = flattenCommands(commands, true);
 		const leaf = candidates.find(
 			(item) =>
 				name.startsWith(`${item.name} `) &&
@@ -157,6 +143,7 @@ export function commandHelp(command: CommandDescription): string {
 		command.usage ??
 		[
 			"boathook",
+			...(command.scope === "session" ? ["--session NAME"] : []),
 			command.name,
 			...args.map((name) =>
 				command.schema?.args?.required?.includes(name)

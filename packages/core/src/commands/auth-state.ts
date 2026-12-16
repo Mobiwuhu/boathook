@@ -1,9 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
-
-const VALID_SUBCOMMANDS = ["save", "load"] as const;
+import { browserTimeout } from "../runtime/timeout.ts";
+import { readJson, writeRecord } from "../storage/files.ts";
+import type { ContextInvocation } from "./definitions/definition.ts";
+import { httpOrigin } from "./web-origin.ts";
 
 function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 	let count = 0;
@@ -13,51 +16,15 @@ function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 	return count;
 }
 
-export async function handleAuthState(
+export async function saveAuthState(
 	context: BrowserContext,
-	page: Page,
-	args: string[],
+	path: string,
 ): Promise<Response> {
-	const subcommand = args[0];
-
-	if (
-		!subcommand ||
-		!VALID_SUBCOMMANDS.includes(
-			subcommand as (typeof VALID_SUBCOMMANDS)[number],
-		)
-	) {
-		return {
-			ok: false,
-			error: `Usage: boathook --session NAME auth-state <save|load> <path>. Valid subcommands: ${VALID_SUBCOMMANDS.join(", ")}.`,
-		};
-	}
-
-	if (subcommand === "save") {
-		return handleSave(context, args);
-	}
-
-	return handleLoad(context, page, args);
-}
-
-async function handleSave(
-	context: BrowserContext,
-	args: string[],
-): Promise<Response> {
-	const path = args[1];
-	if (!path) {
-		return {
-			ok: false,
-			error:
-				"Missing path. Usage: boathook --session NAME auth-state save <path>",
-		};
-	}
-
 	try {
 		mkdirSync(dirname(path), { recursive: true });
 
 		const state = await context.storageState();
-		writeFileSync(path, JSON.stringify(state, null, 2), { mode: 0o600 });
-		chmodSync(path, 0o600);
+		await writeRecord(path, state);
 
 		const cookieCount = state.cookies.length;
 		const lsCount = countLocalStorage(state.origins);
@@ -72,69 +39,86 @@ async function handleSave(
 	}
 }
 
-async function handleLoad(
-	context: BrowserContext,
+const item = z.object({ name: z.string(), value: z.string() });
+const authState = z.object({
+	cookies: z.array(
+		item
+			.extend({ domain: z.string().min(1), path: z.string().min(1) })
+			.passthrough(),
+	),
+	origins: z.array(
+		z.object({
+			origin: z.string().refine((v) => httpOrigin(v)?.origin === v),
+			localStorage: z.array(item),
+		}),
+	),
+});
+
+export async function loadAuthState(
+	{
+		sessionContext,
+		withScratchPage,
+		executionDeadline,
+	}: Pick<
+		ContextInvocation,
+		"sessionContext" | "withScratchPage" | "executionDeadline"
+	>,
 	page: Page,
-	args: string[],
+	path: string,
 ): Promise<Response> {
-	const path = args[1];
-	if (!path) {
+	let state: z.output<typeof authState> | null;
+	try {
+		state = await readJson(path, authState);
+	} catch (err) {
 		return {
 			ok: false,
-			error:
-				"Missing path. Usage: boathook --session NAME auth-state load <path>",
+			error: `Invalid auth state file: ${path} (${err instanceof SyntaxError ? "malformed JSON" : "invalid state"})`,
 		};
 	}
-
-	if (!existsSync(path)) {
-		return { ok: false, error: `File not found: ${path}` };
-	}
-
-	let state: {
-		cookies: { name: string; value: string; domain: string; path: string }[];
-		origins: {
-			origin: string;
-			localStorage: { name: string; value: string }[];
-		}[];
-	};
+	if (!state) return { ok: false, error: `File not found: ${path}` };
 	try {
-		const raw = await Bun.file(path).text();
-		state = JSON.parse(raw);
-	} catch {
-		return {
-			ok: false,
-			error: `Invalid auth state file: ${path} (malformed JSON)`,
-		};
-	}
-
-	try {
-		// Apply cookies
-		if (state.cookies?.length) {
-			await context.addCookies(state.cookies);
-		}
-
-		// Apply localStorage per origin
-		if (state.origins?.length) {
-			for (const origin of state.origins) {
-				if (origin.localStorage?.length) {
-					await page.goto(origin.origin, {
+		const origins = state.origins.filter(
+			({ localStorage }) => localStorage.length > 0,
+		);
+		if (origins.length)
+			await withScratchPage(async (scratch) => {
+				// Use an intercepted empty document as Playwright does for storage state.
+				// Only merge the supplied entries, leaving unrelated session data intact.
+				const marker = crypto.randomUUID();
+				await scratch.route("**/*", (route) =>
+					route.fulfill({
+						contentType: "text/html",
+						body: `<main id="${marker}"></main>`,
+					}),
+				);
+				for (const { origin, localStorage: items } of origins) {
+					await scratch.goto(origin, {
 						waitUntil: "domcontentloaded",
-						timeout: 10_000,
+						timeout: browserTimeout(executionDeadline),
 					});
-					await page.evaluate((items: { name: string; value: string }[]) => {
-						for (const item of items) {
-							localStorage.setItem(item.name, item.value);
-						}
-					}, origin.localStorage);
+					await scratch.evaluate(
+						({ origin, marker, items }) => {
+							if (
+								location.origin !== origin ||
+								!document.getElementById(marker)
+							)
+								throw new Error(
+									"Expected a private document at the requested origin.",
+								);
+							for (const { name, value } of items)
+								localStorage.setItem(name, value);
+						},
+						{ origin, marker, items },
+					);
 				}
-			}
-		}
-
-		// Reload to apply session
-		await page.reload({ waitUntil: "domcontentloaded", timeout: 10_000 });
-
-		const cookieCount = state.cookies?.length ?? 0;
-		const lsCount = countLocalStorage(state.origins ?? []);
+			});
+		if (state.cookies.length) await sessionContext.addCookies(state.cookies);
+		await page.reload({
+			waitUntil: "domcontentloaded",
+			timeout: browserTimeout(executionDeadline),
+		});
+		const cookieCount = state.cookies.length;
+		const lsCount = countLocalStorage(state.origins);
 
 		return {
 			ok: true,

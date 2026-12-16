@@ -1,9 +1,35 @@
-import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
+import { z } from "incur";
 import type { Page } from "playwright";
-import { artifactDirectory } from "../artifacts/store.ts";
+import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
 import type { Response } from "../ipc/protocol.ts";
+
+export const modelOptions = z.object({
+	model: z.string().trim().min(1).optional(),
+	provider: z.enum(["openai", "anthropic"]).optional(),
+	baseUrl: z.url({ protocol: /^https?$/ }).optional(),
+});
+export function resolveModel({
+	model,
+	provider,
+	baseUrl,
+}: z.output<typeof modelOptions>) {
+	if (baseUrl && provider === "anthropic")
+		throw Error("--base-url requires the OpenAI-compatible provider.");
+	const resolvedProvider = provider ?? (baseUrl ? "openai" : "anthropic");
+	const key =
+		resolvedProvider === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
+	return {
+		model:
+			model ??
+			(resolvedProvider === "openai" ? "gpt-4o" : "claude-sonnet-4-20250514"),
+		resolvedProvider,
+		baseUrl: baseUrl ?? process.env.OPENAI_BASE_URL,
+		key,
+	};
+}
+type ModelSettings = ReturnType<typeof resolveModel>;
 
 type AiAssertResult = {
 	passed: boolean;
@@ -30,95 +56,25 @@ type AiAssertResult = {
  */
 export async function handleAssertAi(
 	page: Page,
-	args: string[],
+	assertion: string,
+	{ model, resolvedProvider, baseUrl: resolvedBaseUrl, key }: ModelSettings,
+	saveImage: PageEnvironment["saveImage"],
 ): Promise<Response> {
-	// Parse args
-	let model: string | undefined;
-	let provider: string | undefined;
-	let baseUrl: string | undefined;
-	const positional: string[] = [];
-
-	const unknownFlags: string[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--model" || arg === "--provider" || arg === "--base-url") {
-			const value = args[i + 1];
-			if (!value || value.startsWith("-")) {
-				return {
-					ok: false,
-					error: `Flag ${arg} requires a value. Run 'boathook help assert-ai' for usage.`,
-				};
-			}
-			if (arg === "--model") model = value;
-			else if (arg === "--provider") provider = value;
-			else baseUrl = value;
-			i++;
-		} else if (arg.startsWith("--")) {
-			unknownFlags.push(arg);
-		} else {
-			positional.push(arg);
-		}
-	}
-
-	if (unknownFlags.length > 0) {
-		return {
-			ok: false,
-			error: `Unknown flag${unknownFlags.length > 1 ? "s" : ""}: ${unknownFlags.join(", ")}. Run 'boathook help assert-ai' for usage.`,
-		};
-	}
-
-	const assertion = positional.join(" ");
-	if (!assertion) {
-		return {
-			ok: false,
-			error:
-				'Usage: boathook --session NAME assert-ai "<assertion>" [--model <model>] [--provider <anthropic|openai>] [--base-url <url>]\n\nExample: boathook --session NAME assert-ai "the page should show a login form with email and password fields"\n\nFor OpenAI-compatible providers (OpenRouter, Groq, Ollama):\n  boathook --session NAME assert-ai "..." --provider openai --base-url https://openrouter.ai/api/v1',
-		};
-	}
-
-	// Determine provider and API key
-	// Auto-select openai provider when --base-url is set without explicit --provider
-	const resolvedProvider = provider ?? (baseUrl ? "openai" : "anthropic");
-	const resolvedBaseUrl = baseUrl ?? process.env.OPENAI_BASE_URL ?? undefined;
-	let apiKey: string | undefined;
-
-	if (resolvedProvider === "anthropic") {
-		apiKey = process.env.ANTHROPIC_API_KEY;
-		if (!apiKey) {
-			return {
-				ok: false,
-				error:
-					"ANTHROPIC_API_KEY environment variable is required for AI assertions.\nSet it before starting the daemon: export ANTHROPIC_API_KEY=your-key",
-			};
-		}
-	} else if (resolvedProvider === "openai") {
-		apiKey = process.env.OPENAI_API_KEY;
-		if (!apiKey) {
-			return {
-				ok: false,
-				error:
-					"OPENAI_API_KEY environment variable is required for --provider openai.\nSet it before starting the daemon: export OPENAI_API_KEY=your-key",
-			};
-		}
-	} else {
-		return {
-			ok: false,
-			error: `Unknown provider '${resolvedProvider}'. Supported: anthropic, openai`,
-		};
-	}
-
+	const apiKey = process.env[key];
+	if (!apiKey)
+		return { ok: false, error: `${key} environment variable is required.` };
 	// Take a viewport screenshot
 	let screenshotPath: string;
 	let imageData: string;
 	try {
-		const screenshotDir = artifactDirectory("screenshots");
-		mkdirSync(screenshotDir, { recursive: true });
-		const uid = `${Date.now()}-${randomBytes(4).toString("hex")}`;
-		screenshotPath = join(screenshotDir, `assert-ai-${uid}.png`);
-		const image = await page.screenshot({
+		screenshotPath = defaultArtifactPath(
+			artifactDirectory("screenshots"),
+			"assert-ai",
+			"png",
+		);
+		const image = await saveImage({
 			path: screenshotPath,
-			fullPage: false,
+			viewport: true,
 		});
 		imageData = image.toString("base64");
 	} catch (err) {
@@ -179,7 +135,7 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 		if (resolvedProvider === "anthropic") {
 			result = await callAnthropic(
 				apiKey,
-				model ?? "claude-sonnet-4-20250514",
+				model,
 				systemPrompt,
 				userPrompt,
 				imageData,
@@ -187,7 +143,7 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 		} else {
 			result = await callOpenAI(
 				apiKey,
-				model ?? "gpt-4o",
+				model,
 				systemPrompt,
 				userPrompt,
 				imageData,

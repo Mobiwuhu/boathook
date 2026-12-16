@@ -1,8 +1,8 @@
 import type { StepResult } from "./runner.ts";
 
-export type WebhookPayload = {
-	type: "flow" | "healthcheck";
-	name?: string;
+type WebhookPayload = {
+	type: "flow";
+	name: string;
 	status: "passed" | "failed";
 	summary: {
 		total: number;
@@ -10,38 +10,9 @@ export type WebhookPayload = {
 		failed: number;
 	};
 	duration_ms: number;
-	failures: { step?: number; page?: string; error: string }[];
+	failures: { step: number; error: string }[];
 	timestamp: string;
 };
-
-export type HealthcheckPageForWebhook = {
-	name: string;
-	url: string;
-	passed: boolean;
-	error?: string;
-	assertionResults: { label: string; passed: boolean; reason?: string }[];
-	consoleErrors: { text: string }[];
-	consoleWarnings: { text: string }[];
-};
-
-/**
- * Parse the --webhook <url> flag from command arguments.
- */
-export function parseWebhookFlag(args: string[]): {
-	url?: string;
-	error?: string;
-} {
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--webhook") {
-			const url = args[i + 1];
-			if (url === undefined || url.startsWith("--")) {
-				return { error: "Missing value for --webhook. Provide a URL." };
-			}
-			return { url };
-		}
-	}
-	return {};
-}
 
 /**
  * Format a flow result into a webhook payload.
@@ -70,46 +41,6 @@ export function formatFlowWebhookPayload(
 				step: r.stepNum,
 				error: r.error ?? `Step ${r.stepNum} failed`,
 			})),
-		timestamp: new Date().toISOString(),
-	};
-}
-
-/**
- * Format a healthcheck result into a webhook payload.
- */
-export function formatHealthcheckWebhookPayload(
-	results: HealthcheckPageForWebhook[],
-	durationMs: number,
-): WebhookPayload {
-	const passed = results.filter((r) => r.passed).length;
-	const failed = results.filter((r) => !r.passed).length;
-
-	return {
-		type: "healthcheck",
-		status: failed > 0 ? "failed" : "passed",
-		summary: {
-			total: results.length,
-			passed,
-			failed,
-		},
-		duration_ms: durationMs,
-		failures: results
-			.filter((r) => !r.passed)
-			.map((r) => {
-				const errors: string[] = [];
-				if (r.error) {
-					errors.push(r.error);
-				}
-				for (const ar of r.assertionResults) {
-					if (!ar.passed && ar.reason) {
-						errors.push(`${ar.label}: ${ar.reason}`);
-					}
-				}
-				return {
-					page: r.name,
-					error: errors.join("; ") || "Page check failed",
-				};
-			}),
 		timestamp: new Date().toISOString(),
 	};
 }

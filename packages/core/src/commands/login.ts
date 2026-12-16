@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
 import {
 	type CommandConfig,
 	type EnvironmentConfig,
@@ -23,30 +24,14 @@ export function configuredLoginError(): string | undefined {
 export async function handleLogin(
 	config: CommandConfig | null,
 	page: Page,
-	args: string[],
+	envName: string,
+	saveImage: PageEnvironment["saveImage"],
 ): Promise<Response> {
 	if (!config) {
 		return {
 			ok: false,
 			error:
 				"No session configuration loaded. Start the session with JSON containing login environments or use goto + fill + click manually.",
-		};
-	}
-
-	// Parse --env flag
-	let envName: string | undefined;
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--env") {
-			envName = args[i + 1];
-			break;
-		}
-	}
-
-	if (!envName) {
-		return {
-			ok: false,
-			error:
-				"Missing --env flag. Usage: boathook --session NAME login --env <environment>",
 		};
 	}
 
@@ -118,7 +103,7 @@ export async function handleLogin(
 				artifactDirectory("screenshots"),
 				`login-failure-${Date.now()}.png`,
 			);
-			await page.screenshot({ path: screenshotPath, fullPage: false });
+			await saveImage({ path: screenshotPath, viewport: true });
 			screenshotInfo = ` Screenshot saved to ${screenshotPath}.`;
 		} catch {
 			// Ignore screenshot failure
@@ -143,8 +128,10 @@ async function fillField(
 				.or(page.getByRole("textbox", { name }));
 			await locator.fill(value, { timeout: 5_000 });
 			return;
-		} catch {
-			// Try next name
+		} catch (error) {
+			// An ambiguous match or failed action must never try another control.
+			if (!(error instanceof Error && error.name === "TimeoutError"))
+				throw error;
 		}
 	}
 	throw new Error(`Could not find input field matching: ${names.join(", ")}`);
@@ -156,8 +143,10 @@ async function clickButton(page: Page, names: string[]): Promise<void> {
 			const locator = page.getByRole("button", { name });
 			await locator.click({ timeout: 5_000 });
 			return;
-		} catch {
-			// Try next name
+		} catch (error) {
+			// An ambiguous match or failed action must never try another control.
+			if (!(error instanceof Error && error.name === "TimeoutError"))
+				throw error;
 		}
 	}
 	throw new Error(`Could not find submit button matching: ${names.join(", ")}`);

@@ -3,6 +3,7 @@ import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserSettings } from "../browser/launch.ts";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
+import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	instanceCommand,
@@ -43,6 +44,7 @@ export type ServerDeps = {
 	config: CommandConfig | null;
 	token?: string;
 	browserSettings?: BrowserSettings;
+	stealth?: StealthOpts;
 };
 
 /**
@@ -382,10 +384,18 @@ export async function startServer(
 			}
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
-				const response = canAcceptCommands()
-					? await handleConnection(request, run, execute)
-					: notStarted();
-				await connection.send(serialiseResponse(response));
+				await commands.replies.serve(
+					!!request.json,
+					(response) => connection.send(serialiseResponse(response)),
+					async (noticeDialog) =>
+						canAcceptCommands()
+							? handleConnection(
+									request,
+									(execution) => run({ ...execution, noticeDialog }),
+									execute,
+								)
+							: notStarted(),
+				);
 			};
 			const work =
 				"select" in plan

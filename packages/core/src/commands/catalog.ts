@@ -3,8 +3,8 @@ import { z } from "incur";
 import { artifactsCommands } from "./definitions/artifacts.ts";
 import {
 	type BuiltinCommand,
+	type CommandGroup,
 	commandUsage,
-	type sessionCommandGroup,
 } from "./definitions/definition.ts";
 import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
@@ -18,7 +18,7 @@ const resources = [
 	diagnosticsCommands,
 	artifactsCommands,
 ];
-type CatalogEntry = BuiltinCommand | ReturnType<typeof sessionCommandGroup>;
+type CatalogEntry = BuiltinCommand | CommandGroup;
 const roots = indexCommands(
 	resources.flatMap((resource) =>
 		Object.entries<CatalogEntry>(resource).map(([name, definition]) => ({
@@ -33,7 +33,9 @@ const commands = Array.from(
 );
 // Flow steps can inspect their enclosing session. The CLI owns the named
 // session status command and also supports stopped sessions.
-const publishedCommands = commands.filter(([name]) => name !== "status");
+const publishedCommands = commands.filter(
+	([, command]) => command.entry !== "step",
+);
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
 	publishedCommands.map(([name]) => name),
 );
@@ -43,17 +45,39 @@ export function builtinCommand(name: string) {
 }
 
 export function selectBuiltinCommand(name: string, args: string[]) {
-	const definition = builtinCommand(name);
+	let definition = builtinCommand(name);
 	if (!definition) return;
-	if (!("actions" in definition)) return { definition, args };
-	const [action, ...operands] = args;
-	const leaf =
-		action && Object.hasOwn(definition.actions, action)
-			? definition.actions[action]
-			: undefined;
-	if (leaf && action) return { definition: leaf, args: operands, action };
+	const prefix: string[] = [];
+	let timeoutExempt = definition.timeoutExempt;
+	while ("actions" in definition) {
+		const action = args[prefix.length];
+		const leaf: CatalogEntry | undefined =
+			action && Object.hasOwn(definition.actions, action)
+				? definition.actions[action]
+				: undefined;
+		if (!leaf || !action)
+			return invalidSubcommand([name, ...prefix].join(" "), definition, action);
+		prefix.push(action);
+		definition = leaf;
+		timeoutExempt = leaf.timeoutExempt ?? timeoutExempt;
+	}
+	return {
+		definition,
+		timeoutExempt,
+		args: args.slice(prefix.length),
+		prefix,
+		failure: undefined,
+	};
+}
+
+function invalidSubcommand(
+	name: string,
+	definition: CommandGroup,
+	action?: string,
+) {
 	const usage = commandUsage(name, definition);
 	return {
+		definition: undefined,
 		failure: {
 			ok: false as const,
 			code: "INVALID_ARGUMENTS",
@@ -84,57 +108,56 @@ export function inputSchema(definition: Input) {
 	return schema;
 }
 
-function describeActions(name: string, command: CatalogEntry) {
-	const inputs: Record<string, Input | BuiltinCommand> | undefined =
-		"actions" in command ? command.actions : command.actionInputs;
-	if (!inputs) return;
-	const lines = command.usage
-		?.split("\n")
-		.filter((line) => line.startsWith("boathook "));
-	return Object.fromEntries(
-		Object.entries(inputs).map(([action, definition]) => {
-			const path = [name, action].join(" ");
-			const scope =
-				"scope" in definition
-					? definition.scope
-					: "inspect" in definition || "inspectPage" in definition
-						? ("inspect" as const)
-						: command.scope;
-			const description =
-				"description" in definition
-					? definition.description
-					: command.description;
-			const synopsis = lines?.find(
-				(line) => line.includes(` ${path} `) || line.endsWith(` ${path}`),
-			);
-			const usage =
-				("usage" in definition ? definition.usage : undefined) ??
-				synopsis ??
-				commandUsage(path, { ...definition, description });
-			return [
+export type CommandDescription = {
+	name: string;
+	description: string;
+	usage: string;
+	scope?: "session" | "page" | "inspect";
+	syntax?: BuiltinCommand["syntax"];
+	flags: string[];
+	subcommands?: readonly string[];
+	actions?: Record<string, CommandDescription>;
+	schema: ReturnType<typeof commandSchema>;
+};
+
+function describe(name: string, command: CatalogEntry): CommandDescription {
+	const common = {
+		name,
+		description: command.description,
+		syntax: command.syntax,
+		usage: commandUsage(name, command),
+		flags: Object.keys(command.options?.shape ?? {}),
+		schema: inputSchema(command),
+	};
+	if (!("actions" in command))
+		return {
+			...common,
+			scope: command.scope === "query" ? "session" : command.scope,
+		};
+	return {
+		...common,
+		subcommands: command.subcommands,
+		actions: Object.fromEntries(
+			Object.entries(command.actions).map(([action, child]) => [
 				action,
-				{
-					name: path,
-					syntax: "syntax" in definition ? definition.syntax : undefined,
-					description,
-					usage,
-					scope: scope === "query" ? "session" : scope,
-					flags: Object.keys(definition.options?.shape ?? {}),
-					schema: inputSchema(definition),
-				} as const,
-			];
-		}),
+				describe(`${name} ${action}`, child),
+			]),
+		),
+	};
+}
+
+export function commandLeaves<T extends { actions?: Record<string, T> }>(
+	commands: T[],
+): T[] {
+	return commands.flatMap((command) =>
+		command.actions ? commandLeaves(Object.values(command.actions)) : [command],
 	);
 }
 
-export const commandDescriptions = publishedCommands.map(([name, command]) => ({
-	name,
-	description: command.description,
-	syntax: command.syntax,
-	scope: command.scope === "query" ? "session" : command.scope,
-	usage: commandUsage(name, command),
-	flags: Object.keys(command.options?.shape ?? {}),
-	subcommands: command.subcommands,
-	actions: describeActions(name, command),
-	schema: inputSchema(command),
-}));
+export const commandDescriptions = publishedCommands.map(([name, command]) =>
+	describe(name, command),
+);
+
+export const internalCommands = commands
+	.filter(([, command]) => command.entry === "step")
+	.map(([name, command]) => describe(name, command));

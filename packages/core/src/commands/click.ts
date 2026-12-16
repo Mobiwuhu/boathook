@@ -1,62 +1,74 @@
-import type { Page } from "playwright";
-import { refLocator, resolveRef } from "../browser/refs.ts";
-import type { Response } from "../ipc/protocol.ts";
-import { handleSnapshot } from "./snapshot.ts";
+import type { ElementHandle, Locator } from "playwright";
+import type { DocumentRoot } from "../browser/tabs.ts";
+import type { Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import { type ClickInput, clickInput } from "./pointer.ts";
+
+async function withNearest(
+	page: DocumentRoot,
+	locator: Locator,
+	near: string,
+	deadline: number | undefined,
+	perform: (element: ElementHandle) => Promise<Response>,
+) {
+	const anchor = page.getByText(near);
+	const box = await anchor.boundingBox({
+		timeout: Math.min(5000, browserTimeout(deadline)),
+	});
+	if (!box) throw new Error("The --near anchor must be visible.");
+	const x = box.x + box.width / 2,
+		y = box.y + box.height / 2;
+	const candidates = await locator.elementHandles();
+	try {
+		let best: ElementHandle | undefined;
+		let distance = Infinity;
+		for (const match of candidates) {
+			const rect = await match.boundingBox();
+			if (!rect) continue;
+			const d = Math.hypot(
+				rect.x + rect.width / 2 - x,
+				rect.y + rect.height / 2 - y,
+			);
+			if (d === distance) best = undefined;
+			if (d < distance) {
+				distance = d;
+				best = match;
+			}
+		}
+		if (!best) throw new Error("No unique visible match near the anchor.");
+		return await perform(best);
+	} finally {
+		await Promise.all(
+			candidates.map((candidate) => candidate.dispose().catch(() => {})),
+		);
+	}
+}
+
+type ActivationOptions = {
+	near?: string;
+
+	deadline?: number;
+	input?: ClickInput;
+	double?: boolean;
+};
 
 export async function handleClick(
-	page: Page,
-	args: string[],
-	options?: { autoSnapshot?: boolean },
+	page: DocumentRoot,
+	locator: Locator,
+	target: string,
+	{ near, deadline, input, double }: ActivationOptions = {},
 ): Promise<Response> {
-	const ref = args[0];
-	if (!ref || !ref.startsWith("@")) {
+	const activate = async (element: Locator | ElementHandle) => {
+		const timeout = browserTimeout(deadline);
+		const driverOptions = { timeout, ...clickInput(input ?? {}) };
+		if (double) await element.dblclick(driverOptions);
+		else await element.click(driverOptions);
 		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME click <@ref> — ref must start with @",
+			ok: true as const,
+			data: (double ? "Double-clicked " : "Clicked ") + target,
 		};
-	}
-
-	const resolved = resolveRef(ref);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	try {
-		const locator = refLocator(page, resolved);
-
-		// Combobox elements (reka-ui/Radix/shadcn) fail Playwright's actionability
-		// checks despite being visible and interactive. Force bypasses those checks.
-		const clickOpts: { timeout: number; force?: boolean } = { timeout: 10_000 };
-		if (resolved.role === "combobox") {
-			clickOpts.force = true;
-		}
-
-		// Track URL before click to detect navigation (only if auto-snapshot)
-		const urlBefore = options?.autoSnapshot ? page.url() : undefined;
-		await locator.click(clickOpts);
-
-		let result = `Clicked ${ref} [${resolved.role}] "${resolved.name}"`;
-
-		// Auto-snapshot: if the click caused navigation, re-snapshot for fresh refs
-		if (options?.autoSnapshot) {
-			// Brief wait for potential navigation
-			await page
-				.waitForLoadState("domcontentloaded", { timeout: 3_000 })
-				.catch(() => {});
-			const urlAfter = page.url();
-			if (urlBefore && urlAfter !== urlBefore) {
-				result += `\nNavigated to: ${urlAfter}`;
-			}
-			const snapshotResult = await handleSnapshot(page);
-			if (snapshotResult.ok) {
-				return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
-			}
-		}
-
-		return { ok: true, data: result };
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
-	}
+	};
+	return near === undefined
+		? activate(locator)
+		: withNearest(page, locator, near, deadline, activate);
 }

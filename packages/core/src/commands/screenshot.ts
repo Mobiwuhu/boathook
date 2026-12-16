@@ -1,195 +1,117 @@
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
-import type { Page } from "playwright";
+import { pluginError } from "@boathook/plugin-sdk";
+import type { Locator } from "playwright";
+import type { Annotation } from "../artifacts/annotation.ts";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
 	defaultArtifactPath,
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
-import { compareScreenshots } from "../artifacts/visual-diff.ts";
-import type { Response } from "../ipc/protocol.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
+import { singleElement } from "../browser/refs.ts";
+import type { DocumentRoot, TabState } from "../browser/tabs.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { handleSnapshot } from "./snapshot.ts";
 
-const MAX_HEIGHT = 16_384;
-
-function parseArgs(args: string[]): {
-	path?: string;
-	viewport: boolean;
+export type ScreenshotOptions = {
+	out?: string;
+	full?: boolean;
 	selector?: string;
-	diff?: string;
-	threshold?: number;
-	error?: string;
-} {
-	let path: string | undefined;
-	let viewport = false;
-	let selector: string | undefined;
-	let diff: string | undefined;
-	let threshold: number | undefined;
+	annotate?: boolean;
+};
 
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--viewport") {
-			viewport = true;
-		} else if (arg === "--selector") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { viewport, error: "Missing value for --selector." };
-			}
-			selector = next;
-			i++;
-		} else if (arg === "--diff") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { viewport, error: "Missing value for --diff." };
-			}
-			diff = next;
-			i++;
-		} else if (arg === "--threshold") {
-			const next = args[i + 1];
-			if (!next || next.startsWith("--")) {
-				return { viewport, error: "Missing value for --threshold." };
-			}
-			if (!/^\d+$/.test(next)) {
-				return {
-					viewport,
-					error: "--threshold must be an integer between 0 and 255.",
-				};
-			}
-			const val = Number(next);
-			if (val > 255) {
-				return {
-					viewport,
-					error: "--threshold must be an integer between 0 and 255.",
-				};
-			}
-			threshold = val;
-			i++;
-		} else if (
-			arg === "--out" &&
-			args[i + 1] &&
-			!args[i + 1]?.startsWith("--")
-		) {
-			path = args[++i];
-		} else
-			return { viewport, error: "Expected --out PATH or a screenshot option." };
-	}
-	if (viewport && selector) {
-		return {
-			viewport,
-			error: "--viewport and --selector are mutually exclusive.",
-		};
-	}
-
-	return { path, viewport, selector, diff, threshold };
+export async function screenshotLocator(
+	target: () => DocumentRoot,
+	selector?: string,
+): Promise<Locator | undefined> {
+	return selector ? singleElement(target(), selector) : undefined;
 }
 
 export async function handleScreenshot(
-	page: Page,
-	args: string[],
-	options?: {
+	{
+		capture,
+		target,
+	}: Pick<PageEnvironment, "capture"> & { target: () => DocumentRoot },
+	input: ScreenshotOptions,
+	options: {
 		defaultDir?: string;
+		identity: TabState["identity"];
+		json?: boolean;
 		retention?: string;
+		signal?: AbortSignal;
+		deadline?: number;
 	},
 ): Promise<Response> {
-	const parsed = parseArgs(args);
-
-	if (parsed.error) {
-		return { ok: false, error: parsed.error };
-	}
-
-	const directory = options?.defaultDir ?? artifactDirectory("screenshots");
-	const outPath =
-		parsed.path ?? defaultArtifactPath(directory, "screenshot", "png");
-	const attachments: CommandAttachment[] = [];
-
+	const directory = options.defaultDir ?? artifactDirectory("screenshots");
 	try {
-		// Ensure parent directory exists
-		mkdirSync(dirname(outPath), { recursive: true });
-
-		let screenshotData = outPath;
-
-		if (parsed.selector) {
-			const locator = page.locator(parsed.selector);
-			const count = await locator.count();
-			if (count === 0) {
-				return {
-					ok: false,
-					error: `No element matching selector: ${parsed.selector}`,
-				};
-			}
-			await locator.first().screenshot({ path: outPath, timeout: 10_000 });
-		} else if (parsed.viewport) {
-			await page.screenshot({ path: outPath, fullPage: false });
-		} else {
-			// Full-page: check height cap
-			const pageHeight = await page.evaluate(
-				() => document.documentElement.scrollHeight,
-			);
-
-			if (pageHeight > MAX_HEIGHT) {
-				await page.screenshot({ path: outPath, fullPage: false });
-				screenshotData = `Page too tall for full-page screenshot (>${MAX_HEIGHT}px). Captured viewport only.\n${outPath}`;
-			} else {
-				await page.screenshot({ path: outPath, fullPage: true });
-			}
-		}
-
-		attachments.push({
-			name: "Screenshot",
-			path: resolve(outPath),
-			contentType: Bun.file(outPath).type,
-		});
-		applyArtifactRetention(
-			directory,
-			SCREENSHOT_ARTIFACT_KIND,
-			options?.retention,
-		);
-
-		// Visual diff comparison
-		if (parsed.diff) {
-			try {
-				const result = compareScreenshots(
-					outPath,
-					parsed.diff,
-					parsed.threshold ?? 10,
+		const path =
+			input.out ?? defaultArtifactPath(directory, "screenshot", "png");
+		const locator = await screenshotLocator(target, input.selector);
+		async function take(
+			annotations?: Annotation[],
+			snapshot?: { snapshotId: string; revision: number },
+			verify?: () => Promise<void>,
+		) {
+			const receipt = await capture({
+				path,
+				viewport: !input.full,
+				locator,
+				annotations,
+				verify,
+			});
+			const lines = [path];
+			if (receipt.truncated)
+				lines.unshift(
+					"Page too tall for full-page screenshot. Captured viewport only.",
 				);
-				const lines = [
-					outPath,
-					"",
-					`Similarity: ${result.similarity}%`,
-					`Different pixels: ${result.diffPixels}/${result.totalPixels}`,
-				];
-				if (result.dimensionMismatch) {
-					lines.push("Warning: images have different dimensions");
-				}
-				if (result.diffImagePath) {
-					lines.push(`Diff image: ${result.diffImagePath}`);
-					attachments.push({
-						name: "Screenshot diff",
-						path: resolve(result.diffImagePath),
-						contentType: "image/png",
-					});
-				}
-				return { ok: true, data: lines.join("\n"), attachments };
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				return {
-					ok: false,
-					error: `Screenshot saved to ${outPath}, but diff failed: ${message}`,
-					attachments,
-				};
-			}
+			for (const info of receipt.annotations ?? [])
+				lines.push(
+					"[" +
+						info.number +
+						"] " +
+						info.ref +
+						" " +
+						info.role +
+						" " +
+						info.name,
+				);
+			const text = lines.join("\n");
+			const response = options.json
+				? jsonResponse({
+						text,
+						path,
+						tabId: options.identity.id,
+						...receipt,
+						...snapshot,
+					})
+				: { ok: true as const, data: text };
+			const attachment: CommandAttachment = {
+				name: "Screenshot",
+				path: resolve(path),
+				contentType: receipt.format === "jpeg" ? "image/jpeg" : "image/png",
+			};
+			applyArtifactRetention(
+				directory,
+				SCREENSHOT_ARTIFACT_KIND,
+				options.retention,
+			);
+			return { ...response, attachments: [attachment] };
 		}
-
-		return { ok: true, data: screenshotData, attachments };
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return {
-			ok: false,
-			error: message,
-			...(attachments.length && { attachments }),
-		};
+		return input.annotate
+			? await handleSnapshot(
+					target(),
+					{
+						interactive: true,
+						identity: options.identity,
+						signal: options.signal,
+						deadline: options.deadline,
+					},
+					take,
+				)
+			: await take();
+	} catch (error) {
+		return pluginError(error);
 	}
 }

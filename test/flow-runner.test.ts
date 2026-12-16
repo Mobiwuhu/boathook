@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Page } from "playwright";
+import { evaluateFlowCondition } from "../packages/core/src/commands/assert.ts";
 import type {
 	FlowCommand,
 	FlowConfig,
@@ -34,7 +35,8 @@ test("interpolates arguments once and executes only the selected branches", asyn
 		flow,
 		{ url: "https://example.test/open", path: "/open" },
 		{
-			usePage: (read) => read({ url: () => url } as Page),
+			readCondition: (condition) =>
+				evaluateFlowCondition({ url: () => url } as Page, condition),
 			async execute(step) {
 				commands.push(step);
 				if (step.command === "goto") url = step.input?.url ?? url;
@@ -79,15 +81,21 @@ test("a failed action stops by default and keeps all earlier responses", async (
 		attachments,
 	};
 	const runtime = {
-		usePage: async () => {
+		readCondition: async () => {
 			throw new Error("No condition needs a page.");
 		},
 		async execute({ command }: FlowCommand): Promise<Response> {
-			return command === "assert" ? failure : { ok: true, data: command };
+			return command === "assert visible"
+				? failure
+				: { ok: true, data: command };
 		},
 	};
 	const flow = {
-		steps: [{ command: "title" }, { command: "assert" }, { command: "url" }],
+		steps: [
+			{ command: "title" },
+			{ command: "assert visible" },
+			{ command: "url" },
+		],
 	};
 	const stopped = await runFlow(flow, {}, runtime);
 	expect(stopped.completed).toBe(false);
@@ -116,7 +124,7 @@ test("an uncertain outcome stops subsequent commands even with continue-on-error
 		{ steps: [{ command: "wait" }, { command: "goto" }] },
 		{},
 		{
-			usePage: async () => {
+			readCondition: async () => {
 				throw new Error("No condition needs a page.");
 			},
 			execute: async () => response,
@@ -138,7 +146,7 @@ test("cancellation prevents the next step while retaining finished output", asyn
 		},
 		{},
 		{
-			usePage: async () => {
+			readCondition: async () => {
 				throw new Error("No condition needs a page.");
 			},
 			signal: abort.signal,

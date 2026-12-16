@@ -30,9 +30,40 @@ import {
 	pluginManifestFile,
 } from "@boathook/plugin-sdk/manifest";
 import {
+	probeTimeoutMs,
+	sendPayload,
+} from "../../packages/core/src/ipc/client.ts";
+import { instanceCommand } from "../../packages/core/src/ipc/protocol.ts";
+import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { checkClipboard } from "./clipboard.ts";
+import { checkConditions } from "./conditions.ts";
+import { checkDialogs } from "./dialogs.ts";
+import { checkDiffUrl } from "./diff-url.ts";
+import { checkDisplay } from "./display.ts";
+import { checkDom } from "./dom.ts";
+import { checkDownload } from "./download.ts";
+import { checkEnvironment } from "./environment.ts";
+import { checkFind } from "./find.ts";
+import { checkFlowInventory } from "./flow-inventory.ts";
+import { checkHolds } from "./holds.ts";
+import { checkImagePoints } from "./image-points.ts";
+import { checkImages } from "./images.ts";
+import { checkKeyboard } from "./keyboard.ts";
+import { checkNavigation } from "./navigation.ts";
+import { checkNetworkCommands } from "./network-commands.ts";
+import { checkObservations } from "./observations.ts";
+import { checkOpenings } from "./openings.ts";
+import { checkPinAndDialogs } from "./pin.ts";
+import { checkPointer } from "./pointer.ts";
+import { checkScroll } from "./scroll.ts";
+import { checkSnapshot } from "./snapshot.ts";
+import { checkStorage } from "./storage.ts";
+import { checkTabPolicy } from "./tab-policy.ts";
+import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
+import { checkWait } from "./wait.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const sdkImport = JSON.stringify(
@@ -66,7 +97,7 @@ const env = {
 };
 const fixtureHtml = `<!doctype html>
 <title>Smoke ready</title>
-<button onclick="localStorage.setItem('clicked', 'yes'); document.title='Smoke clicked'">Run check</button>
+<button id="run-check" onclick="localStorage.setItem('clicked', 'yes'); document.title='Smoke clicked'">Run check</button>
 <button onclick="window.open('/popup', '_blank')">Open popup</button>
 <script>
 	if (localStorage.clicked) document.title = "Smoke restored";
@@ -139,14 +170,17 @@ const fixture = Bun.serve({
 
 async function command(
 	args: string[],
-	stdin?: string,
+	stdin?: string | Uint8Array,
 	cwd = scratch,
 	envOverrides = {},
 ) {
 	const proc = Bun.spawn([binary, ...args], {
 		cwd,
 		env: { ...env, ...envOverrides },
-		stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
+		stdin:
+			typeof stdin === "string"
+				? new TextEncoder().encode(stdin)
+				: (stdin ?? "ignore"),
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -215,7 +249,7 @@ async function checkOfflineQueries(): Promise<void> {
 	await mkdir(env.XDG_RUNTIME_DIR);
 	const occupied = join(env.XDG_RUNTIME_DIR, "occupied");
 	await writeFile(occupied, "occupied");
-	assert.match(await run("--help"), /boathook/);
+	assert.match(await run("--help"), /--observe/);
 	assert.match(await run("--version"), /^boathook /);
 	assert.match(
 		await run("help", "snapshot"),
@@ -224,6 +258,11 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.ok((await run("help", "help")).includes("boathook help [COMMAND]"));
 	assert.match(await run("help", "version"), /boathook version/);
 	assert.match(await run("help", "plugin"), /boathook plugin install SOURCE/);
+	assert.equal(
+		await run("plugin", "install", "example", "--help"),
+		await run("help", "plugin", "install"),
+	);
+	assert.equal(await run("completions"), await run("completions", "bash"));
 	assert.match(await run("help", "tab"), /tab rename/);
 	const flowHelp = await run("help", "flow");
 	assert.ok(flowHelp.includes("flow init <template> [name] [--force]"));
@@ -241,6 +280,16 @@ async function checkOfflineQueries(): Promise<void> {
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
+		assert.match(await complete(shell, "--obs"), /--observe/);
+		const roots = await complete(shell, "");
+		assert.doesNotMatch(
+			roots,
+			/(?:^|[\t\v])(errors|tap|do|compliance|security|security-scan|design-audit|i18n|report|replay|healthcheck)(?:[:\t\v]|$)/m,
+		);
+		assert.match(await complete(shell, "gesture", "ta"), /^tap(?:[:\t\v]|$)/m);
+		const consoleFlags = await complete(shell, "console", "--");
+		for (const flag of ["--level", "--exceptions", "--clear"])
+			assert.ok(consoleFlags.includes(flag));
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
@@ -253,24 +302,86 @@ async function checkOfflineQueries(): Promise<void> {
 			await complete(shell, "session", "remove", "--"),
 			/--idle-timeout/,
 		);
-		assert.match(
-			await complete(shell, "--session", "qa", "snapshot", "-"),
-			/-i/,
+		const snapshot = await complete(shell, "--session", "qa", "snapshot", "-");
+		assert.match(snapshot, /-i/);
+		assert.doesNotMatch(snapshot, /--delta|--full/);
+		const diff = await complete(shell, "diff", "");
+		assert.match(diff, /screenshot/);
+		assert.match(diff, /url/);
+		assert.doesNotMatch(diff, /(?:^|[\t\v])snapshot(?:[:\t\v]|$)/m);
+		const capture = await complete(shell, "screenshot", "take", "--");
+		assert.match(capture, /--full/);
+		assert.doesNotMatch(
+			capture,
+			/--if-changed|--threshold|--screenshot-format|--screenshot-quality/,
 		);
+		assert.match(
+			await complete(shell, "diff", "screenshot", "--"),
+			/--threshold/,
+		);
+		assert.match(await complete(shell, "diff", "url", "--"), /--threshold/);
 		assert.match(await complete(shell, "run", "--input-"), /--input-json/);
+		assert.match(
+			await complete(shell, "frame", "switch", "--sel"),
+			/--selector/,
+		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	// A known namespace without an action is an argument error, with or without a session.
+	const groups = new Set<string>();
+	for (const { name } of discovered.commands) {
+		const words = name.split(" ");
+		for (let end = 1; end < words.length; end++)
+			groups.add(words.slice(0, end).join(" "));
+	}
+	for (const group of groups) {
+		const result = await command(["--json", ...group.split(" ")]);
+		assert.equal(result.code, 2, group);
+		assert.equal(JSON.parse(result.out).error.code, "INVALID_ARGUMENTS", group);
+	}
+
+	assert(discovered.globals.includes("--observe"));
+	for (const path of [
+		["click"],
+		["find", "role"],
+		["press"],
+		["form"],
+		["goto"],
+	]) {
+		const item = JSON.parse(await run("--json", "help", ...path)).data
+			.commands[0];
+		assert.match(item.usage, /^boathook \[--observe\]/);
+		assert(!item.flags.includes("--observe"));
+	}
+	assert.doesNotMatch(await run("help", "title"), /--observe/);
+	assert.match(await run("help", "frame"), /frame switch .*--selector/);
+	assert.deepEqual(
+		discovered.commands.find((item: { name: string }) => item.name === "frame")
+			.actions.switch.flags,
+		["--selector"],
+	);
 	const scripts = discovered.commands.filter(
 		({ name }: { name: string }) => name === "run",
 	);
 	assert.equal(scripts.length, 1);
-	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), ["file"]);
+	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), [
+		"file",
+		"args",
+	]);
+	assert.equal(scripts[0].schema.args.properties.args.afterSeparator, true);
 	assert.deepEqual(scripts[0].flags, ["--input-json", "--input"]);
 	const snapshot = discovered.commands.find(
 		({ name }: { name: string }) => name === "snapshot",
 	);
 	assert.equal(snapshot.schema.options.properties["-i"].type, "boolean");
-	assert.equal(snapshot.schema.options.properties["-f"].type, "boolean");
+	assert.equal(
+		snapshot.schema.options.properties["--interactive"].type,
+		"boolean",
+	);
+	assert.equal(snapshot.schema.options.properties["--selector"].type, "string");
+	assert.equal(snapshot.schema.options.properties["-f"], undefined);
+	for (const flag of ["--full", "--delta"])
+		assert.equal(snapshot.schema.options.properties[flag], undefined);
 	for (const name of [
 		"click",
 		"snapshot",
@@ -312,8 +423,21 @@ async function checkOfflineQueries(): Promise<void> {
 		["session", "list", "--idle", "0d"],
 		["session", "list", "--idle", "7"],
 		["--session", "missing", "session", "list"],
+		["--observe", "session", "list"],
+		["--observe=bad", "--llms-full"],
+		["--observe", "--observe", "title"],
 		["template", "ls"],
 		["plugin", "list", "--typo"],
+		["plugin", "list", "extra"],
+		["plugin", "list", "--"],
+		["--tab", "B", "plugin", "list"],
+		["--session", "missing", "plugin", "install", "unused"],
+		["--session", "missing", "--timeout", "50", "plugin", "enable", "unused"],
+		["--observe", "plugin", "unused", "action"],
+		["--timeout", "1", "plugin", "list"],
+		["--tab", "B", "config", "inspect"],
+		["devices", "search", "   "],
+		["devices", "info", "   "],
 		["tab", "typo", "--help"],
 		["help", "trace", "typo"],
 		["--format=json", "session", "list"],
@@ -381,26 +505,42 @@ async function checkSessions(url: string) {
 		);
 	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
 	assert.match(await run("session", "status", "qa"), /LAST USED/);
-	await run("--session", "qa", "tab", "list");
-	const history = await run(
-		"--json",
-		"--session",
-		"qa",
-		"monitor",
-		"history",
-		"--last",
-		"7d",
-	);
-	assert.deepEqual(JSON.parse(history).data, []);
+	for (const cmd of [
+		["tab", "list"],
+		["frame", "list"],
+		["intercept", "list"],
+		["throttle", "status"],
+		["viewport", "get"],
+		["console", "--exceptions"],
+		["network", "requests"],
+	]) {
+		await run("--session", "qa", ...cmd);
+		assert.equal(
+			(await inventory()).lastUsedAt,
+			first.lastUsedAt,
+			cmd.join(" "),
+		);
+	}
 	for (const argv of [
-		["monitor", "history", "--last", "7"],
+		["clipboard", "paste", "--origin", "invalid"],
+		["clipboard", "read", "--origin", "invalid"],
+		["network", "requests", "--clear", "--status", "200"],
+		["form", "--data", "invalid"],
+		["frame", "switch"],
+		["storage", "local", "clear", "--origin", "invalid", "--dry-run"],
+		["cookies", "clear", "--url", "invalid"],
 		["tab", "rename"],
 		["tab", "rename", "t-reserved"],
 		["tab", "missing"],
-		["i18n", "check-keys"],
-		["i18n", "check-keys", "--pattern", "x"],
-		["wait", "50"],
+		["wait", "delay", "50"],
+		["wait", "#status", "--state", "unknown"],
 		["viewport"],
+		["viewport", "set", "0x0"],
+		["viewport", "set", "--device", "unknown-device"],
+		["viewport", "set", "100", "200", "--preset", "mobile"],
+		["goto", url, "--viewport", "0x0"],
+		["throttle", "status", "--latency", "2"],
+		["wait", "#status", "--text", "mixed"],
 	]) {
 		const rejected = await command(["--json", "--session", "qa", ...argv]);
 		assert.equal(rejected.code, 2, rejected.out);
@@ -455,7 +595,6 @@ async function checkSessions(url: string) {
 		"video",
 		"trace",
 		"screenshot",
-		"replay",
 		"flow",
 		"frame",
 		"intercept",
@@ -628,18 +767,24 @@ async function checkIdleShutdown(url: string) {
 		await run("--json", "session", "restart", "qa", "--idle-timeout", "2"),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
-	const { socketPath } = JSON.parse(
-		await run("--json", "--session", "qa", "config", "inspect"),
-	).data;
-	assert.equal(
-		await run(
-			"--session",
-			"qa",
-			"page-eval",
-			"await Bun.sleep(2200); return page.title();",
-		),
-		"Smoke restored",
+	// The idle clock starts at daemon readiness. Inspecting the configuration
+	// and launching another CLI can consume the entire two-second interval.
+	const files = runtimeFiles("qa");
+	const [{ socketPath }, token] = await Promise.all([
+		Bun.file(files.process).json(),
+		Bun.file(files.token).text(),
+	]);
+	const receipt = await sendPayload(
+		socketPath,
+		{
+			token,
+			command: "page-eval",
+			input: { expression: ["await Bun.sleep(2200); return page.title();"] },
+		},
+		10_000,
 	);
+	assert.ok(receipt.ok && "data" in receipt, JSON.stringify(receipt));
+	assert.equal(receipt.data, "Smoke restored");
 
 	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
@@ -836,9 +981,20 @@ async function checkDispatch() {
 		"--continue-on-error",
 	]);
 	try {
-		for (let i = 0; i < 100 && !(await Bun.file(started).exists()); i++)
-			await Bun.sleep(20);
-		assert.equal(await Bun.file(started).text(), "started");
+		// Starting the compiled CLI and reaching the step can take longer than
+		// the step itself. Detect premature exits and wait for a complete marker.
+		const deadline = performance.now() + 20_000;
+		while (
+			!existsSync(started) ||
+			(await Bun.file(started).text()) !== "started"
+		) {
+			assert(performance.now() < deadline, "Flow did not start its timed step");
+			const exit = await Promise.race([running, Bun.sleep(50)]);
+			if (exit)
+				assert.fail(
+					`Flow exited before its timed step: ${exit.out} ${exit.err}`,
+				);
+		}
 		const queued = await command([
 			"--json",
 			...scoped,
@@ -893,32 +1049,30 @@ async function checkPaths() {
 	);
 	assert.equal(screenshot.code, 0, screenshot.err);
 	assert.equal(screenshot.out, join(caller, "relative.png"));
-	const diffArgs = [
-		"--selector",
-		"body",
-		"--diff",
-		"relative.png",
-		"--out",
-		"actual.png",
-	];
 	const single = await command(
-		["--json", ...scoped, "screenshot", "take", ...diffArgs],
+		[
+			"--json",
+			...scoped,
+			"diff",
+			"screenshot",
+			"--selector",
+			"body",
+			"--baseline",
+			"relative.png",
+			"--output",
+			"actual.png",
+		],
 		undefined,
 		caller,
 	);
 	assert.equal(single.code, 0, single.out);
 	const receipt = JSON.parse(single.out);
-	assert.equal(receipt.data.text.split("\n")[0], join(caller, "actual.png"));
-	assert.match(receipt.data.text, /Similarity:/);
+	assert.equal(receipt.data.diffPath, join(caller, "actual.png"));
+	assert.equal(receipt.data.kind, "element");
 	assert.deepEqual(receipt.attachments, [
 		{
-			name: "Screenshot",
-			path: join(caller, "actual.png"),
-			contentType: "image/png",
-		},
-		{
 			name: "Screenshot diff",
-			path: join(caller, "actual-diff.png"),
+			path: join(caller, "actual.png"),
 			contentType: "image/png",
 		},
 	]);
@@ -926,20 +1080,19 @@ async function checkPaths() {
 		[
 			"--json",
 			...scoped,
+			"diff",
 			"screenshot",
-			"take",
-			"--out",
+			"--output",
 			"no-baseline.png",
-			"--diff",
+			"--baseline",
 			"missing.png",
 		],
 		undefined,
 		caller,
 	);
-	assert.equal(diffFailure.code, 1, diffFailure.out + diffFailure.err);
-	const [failedAttachment] = JSON.parse(diffFailure.out).attachments;
-	assert.equal(failedAttachment.path, join(caller, "no-baseline.png"));
-	assert(await Bun.file(failedAttachment.path).exists());
+	assert.notEqual(diffFailure.code, 0, diffFailure.out + diffFailure.err);
+	assert.equal(JSON.parse(diffFailure.out).error.code, "FILE_NOT_FOUND");
+	assert.equal(await Bun.file(join(caller, "no-baseline.png")).exists(), false);
 	const flowCaller = join(caller, "flow caller");
 	await mkdir(flowCaller);
 	await cp(join(caller, "relative.png"), join(flowCaller, "relative.png"));
@@ -949,8 +1102,12 @@ async function checkPaths() {
 		JSON.stringify({
 			steps: [
 				{
-					command: "screenshot take",
-					input: { selector: "body", diff: "relative.png", out: "actual.png" },
+					command: "diff screenshot",
+					input: {
+						selector: "body",
+						baseline: "relative.png",
+						output: "actual.png",
+					},
 				},
 			],
 		}),
@@ -962,14 +1119,11 @@ async function checkPaths() {
 	);
 	assert.equal(flow.code, 0, flow.out);
 	const step = JSON.parse(flow.out).data.steps[0];
-	assert.equal(
-		step.response.data.split("\n")[0],
-		join(flowCaller, "actual.png"),
-	);
-	assert.match(step.response.data, /Similarity:/);
+	assert.equal(step.response.data.diffPath, join(flowCaller, "actual.png"));
+	assert.equal(step.response.data.kind, "element");
 	assert.deepEqual(
 		step.attachments.map(({ path }: { path: string }) => path),
-		[join(flowCaller, "actual.png"), join(flowCaller, "actual-diff.png")],
+		[join(flowCaller, "actual.png")],
 	);
 	for (const cwd of [caller, flowCaller])
 		assert(await Bun.file(join(cwd, "actual.png")).exists());
@@ -1030,8 +1184,8 @@ async function checkFlow(): Promise<void> {
 		JSON.stringify({
 			steps: [
 				{
-					command: "assert",
-					input: { type: "visible", operands: ["#absent"] },
+					command: "assert visible",
+					input: { selector: "#absent" },
 				},
 			],
 		}),
@@ -1125,21 +1279,15 @@ async function checkCommandConfig(url: string): Promise<void> {
 			},
 		});`,
 	);
-	const healthcheckPage = {
-		name: "Smoke page",
-		url,
-		assertions: [{ visible: "button" }],
-	};
 	const settings = {
 		url,
 		browser: { chrome: { args: ["--blink-settings=defaultFontSize=23"] } },
 		plugins: [{ id: "roles", entry: rolePlugin }],
 		timeout: 60_000,
-		healthcheck: { pages: [healthcheckPage] },
 		permissions: {
 			check: {
 				page: url,
-				granted: { visible: "button" },
+				granted: { visible: "#run-check" },
 				denied: { textContains: "Denied" },
 			},
 		},
@@ -1158,8 +1306,8 @@ async function checkCommandConfig(url: string): Promise<void> {
 	};
 	for (const [name, step] of Object.entries({
 		local: {
-			command: "assert",
-			input: { type: "visible", operands: ["button"] },
+			command: "assert visible",
+			input: { selector: "#run-check" },
 		},
 		"login-fixture": { command: "login", input: { env: "admin" } },
 		"signed-in-fixture": { command: "plugin roles verify" },
@@ -1206,12 +1354,17 @@ async function checkCommandConfig(url: string): Promise<void> {
 	);
 	assert.equal(longCommand, "long command completed");
 	console.log("PASS: session timeout applies to the CLI and daemon");
-	const healthcheck = () => run(...scoped, "healthcheck", "--no-screenshots");
-	assert.match(await healthcheck(), /Smoke page/);
-	assert.match(
-		await run(...scoped, "assert", "permission", "check", "granted"),
-		/PASS: permission/,
-	);
+	const verifyPermission = async (permission: string) => {
+		const result = await run(
+			...scoped,
+			"assert",
+			"permission",
+			permission,
+			"granted",
+		);
+		assert(result.includes(`PASS: permission "${permission}" granted`), result);
+	};
+	await verifyPermission("check");
 	assert.match(await run(...scoped, "flow", "list"), /local.*\[file:/);
 	assert.match(
 		await run(...scoped, "flow", "run", "local"),
@@ -1260,25 +1413,27 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const expired = join(screenshots, "expired.png");
 	await Bun.write(expired, "old artifact");
 	await utimes(expired, new Date(0), new Date(0));
-	await run(...scoped, "screenshot", "take", "--viewport");
+	await run(...scoped, "screenshot", "take");
 	assert.equal(await Bun.file(expired).exists(), false);
 
-	healthcheckPage.name = "Updated smoke page";
-	const next = JSON.stringify(settings);
+	const next = JSON.stringify({
+		...settings,
+		permissions: { updated: settings.permissions.check },
+	});
 	const rejected = await command(
 		["--json", "session", "start", name, "--config-json", next],
 		undefined,
 		dir,
 	);
 	assert.equal(JSON.parse(rejected.out).error.code, "RESTART_REQUIRED");
-	assert.match(await healthcheck(), /Smoke page/);
+	await verifyPermission("check");
 	const restarted = await command(
 		["session", "restart", name, "--config-json", next],
 		undefined,
 		dir,
 	);
 	assert.equal(restarted.code, 0, restarted.out + restarted.err);
-	assert.match(await healthcheck(), /Updated smoke page/);
+	await verifyPermission("updated");
 	await run("session", "stop", name);
 	env.BOATHOOK_TRUST_PROJECT_CONFIG = "1";
 	try {
@@ -1286,7 +1441,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	} finally {
 		env.BOATHOOK_TRUST_PROJECT_CONFIG = "0";
 	}
-	assert.match(await healthcheck(), /Updated smoke page/);
+	await verifyPermission("updated");
 	assert.match(
 		await run(...scoped, "login", "--env", "admin"),
 		/Logged in to admin/,
@@ -1713,14 +1868,14 @@ async function checkTabs() {
 		await run("--json", ...one, "snapshot", "-i"),
 	);
 	assert.equal(snapshot.tabId, first.tabId);
-	const button = snapshot.nodes.find(
+	const button = snapshotRefs(snapshot.nodes).find(
 		({ name }: { name: string }) => name === "Run check",
 	);
 	assert(button?.ref);
 	const { nodes } = JSON.parse(
 		await run("--json", ...two, "snapshot", "-i"),
 	).data;
-	const duplicates = nodes.filter(
+	const duplicates = snapshotRefs(nodes).filter(
 		({ name }: { name: string }) => name === "Other",
 	);
 	assert.equal(duplicates.length, 2);
@@ -1964,17 +2119,15 @@ async function checkPageResources(url: string) {
 	await recordThroughDialog(...second, "record", "stop");
 	assert.equal(await run(...scope, "url"), otherUrl);
 	const { steps } = await Bun.file(recording).json();
-	assert.deepEqual(steps, [{ command: "click", input: { name: "Run check" } }]);
+	assert.deepEqual(steps, [
+		{ command: "click", input: { selector: "#run-check" } },
+	]);
 	await run(...first, "intercept", "remove", "**/mock-response");
 	assert.notEqual(await run(...first, "eval", fetchMock), "first tab");
-	const audit = JSON.parse(
-		await run("--json", ...first, "compliance", otherUrl),
-	);
-	assert.equal(audit.data.url, otherUrl);
 	assert.equal(await run(...first, "url"), pageUrl);
 	await run("session", "stop", name);
 	console.log(
-		"PASS: recording setup and cleanup own their page dialogs, interception stays on its page, and URL audit uses a fresh context",
+		"PASS: recording setup and cleanup own their page dialogs and interception stays on its page",
 	);
 }
 
@@ -2087,7 +2240,11 @@ async function checkTabExecution() {
 							run: ({ page }) => page.title(),
 						}),
 						command.page({
-							name: "remember", summary: "Remember this page",
+							name:"probe",summary:"Click in the original page coordinate system",
+       async run({page}){await page.mouse.click(20,20);return page.evaluate(()=>document.getElementById("probe").dataset.clicked);},
+      }),
+      command.page({
+       name: "remember", summary: "Remember this page",
 							run: ({ page }) => { savedPage = page; },
 						}),
 						command.page({
@@ -2121,11 +2278,6 @@ async function checkTabExecution() {
 			JSON.stringify({
 				url: site.url.href,
 				plugins: [{ id: pluginId, entry }],
-				healthcheck: {
-					pages: ["/healthcheck-first", "/healthcheck-next"].map((path) => ({
-						url: new URL(path, site.url).href,
-					})),
-				},
 			}),
 		);
 		await run(...scope, "tab", "rename", "codem");
@@ -2136,12 +2288,13 @@ async function checkTabExecution() {
 		const left = [...scope, "--tab", "codem"];
 		const right = [...scope, "--tab", "wbs"];
 		await run(...scope, "--tab", firstTab.tabId, "tab", "switch");
+		await checkPluginFrames(run, left, right, plugin);
 		const first = hold(left, "first finished");
 		await first.started;
 		const { data: snapshot } = JSON.parse(
 			await run("--json", ...right, "--timeout", "2500", "snapshot", "-i"),
 		);
-		const finish = snapshot.nodes.find(
+		const finish = snapshotRefs(snapshot.nodes).find(
 			({ name }: { name: string }) => name === "Finish",
 		);
 		assert(finish?.ref);
@@ -2256,7 +2409,7 @@ async function checkTabExecution() {
 
 		await run(...right, "dialog", "auto-dismiss");
 		const promptFlow = join(scratch, "prompt-flow.json");
-		// Finish the locator click before waiting for the other CLI processes to answer.
+		// The Flow owns the session until its final step, even after returning a prompt.
 		await Bun.write(
 			promptFlow,
 			JSON.stringify({
@@ -2276,25 +2429,25 @@ async function checkTabExecution() {
 				],
 			}),
 		);
-		const prompt = command([
-			"--json",
-			...left,
-			"--timeout",
-			"15000",
-			"flow",
-			"run",
-			promptFlow,
-		]);
-		requests.push(prompt);
-		const dialogDeadline = performance.now() + 5000;
-		while (
-			!(await run(...left, "--timeout", "1500", "dialog", "status")).includes(
-				'Pending prompt dialog: "Tab prompt"',
-			)
-		) {
-			assert(performance.now() < dialogDeadline, "Tab prompt did not appear");
-			await Bun.sleep(25);
-		}
+		const waiting = JSON.parse(
+			await run(
+				"--json",
+				...left,
+				"--timeout",
+				"15000",
+				"flow",
+				"run",
+				promptFlow,
+			),
+		).data;
+		assert.equal(waiting.type, "prompt");
+		assert.equal(waiting.waitingForDialog, true);
+		assert.equal(waiting.message, "Tab prompt");
+		assert.ok(waiting.actionId && waiting.dialogId);
+		assert.match(
+			await run(...left, "dialog", "status"),
+			/Pending prompt dialog: "Tab prompt"/,
+		);
 		assert.equal(
 			await run(...right, "dialog", "status"),
 			"No pending dialog. Auto-mode: dismiss",
@@ -2313,11 +2466,21 @@ async function checkTabExecution() {
 		const otherTab = await command(["--json", ...right, "dialog", "accept"]);
 		assert.notEqual(otherTab.code, 0, otherTab.out);
 		assert.match(JSON.parse(otherTab.out).error.message, /No pending dialog/);
-		await run(...left, "dialog", "accept", "From own tab");
-		const promptResult = await prompt;
-		assert.equal(promptResult.code, 0, JSON.stringify(promptResult));
+		const promptResult = JSON.parse(
+			await run(
+				"--json",
+				...left,
+				"dialog",
+				"accept",
+				"From own tab",
+				"--dialog-id",
+				waiting.dialogId,
+			),
+		).data;
+		assert.equal(promptResult.action.id, waiting.actionId);
+		assert.equal(promptResult.action.status, "completed");
 		assert.equal(
-			JSON.parse(promptResult.out).data.steps.at(-1).response.data,
+			promptResult.result.steps.at(-1).response.data,
 			"From own tab",
 		);
 		assert.equal(await run(...left, "title"), "From own tab");
@@ -2350,11 +2513,22 @@ async function checkTabExecution() {
 			"run",
 			timeoutFlow,
 		]);
-		assert.equal(
-			JSON.parse(abandoned.out).error.code,
-			"COMMAND_OUTCOME_UNKNOWN",
-		);
+		const abandonedWait = JSON.parse(abandoned.out).data;
+		assert.equal(abandonedWait.waitingForDialog, true);
+		// This read queues behind the Flow until the timeout dismisses the dialog.
 		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
+		const outcome = JSON.parse(
+			await run(
+				"--json",
+				...left,
+				"dialog",
+				"status",
+				"--action-id",
+				abandonedWait.actionId,
+			),
+		).data;
+		assert.equal(outcome.status, "unknown");
+		assert.equal(outcome.code, "COMMAND_OUTCOME_UNKNOWN");
 
 		const script = join(scratch, "cross-tab-dialog.ts");
 		await Bun.write(
@@ -2469,7 +2643,7 @@ async function checkTabExecution() {
 		const nextNavigation = Promise.withResolvers<void>();
 		const nextRelease = Promise.withResolvers<void>();
 		nextRelease.resolve();
-		gates.set("/healthcheck-next", {
+		gates.set("/comparison-next", {
 			entered: nextNavigation,
 			release: nextRelease,
 		});
@@ -2477,27 +2651,25 @@ async function checkTabExecution() {
 		void nextNavigation.promise.then(() => {
 			nextRequested = true;
 		});
-		const healthcheck = gatedCommand("/healthcheck-first", [
+		const comparison = gatedCommand("/comparison-first", [
 			...scope,
 			"--timeout",
-			"1500",
-			"healthcheck",
-			"--parallel",
-			"--concurrency",
-			"1",
-			"--no-screenshots",
+			"3000",
+			"diff",
+			"url",
+			new URL("/comparison-first", site.url).href,
+			new URL("/comparison-next", site.url).href,
 		]);
-		await healthcheck.started;
-		assert.equal(
-			JSON.parse((await healthcheck.result).out).error.code,
-			"COMMAND_OUTCOME_UNKNOWN",
-		);
-		healthcheck.release();
-		const afterHealthcheck = JSON.parse(
+		await comparison.started;
+		const failure = await comparison.result;
+		comparison.release();
+		assert.notEqual(failure.code, 0);
+		assert.match(failure.out, /COMMAND_OUTCOME_UNKNOWN|timeout|timed out/i);
+		const afterComparison = JSON.parse(
 			await run("--json", ...scope, "tab", "list"),
 		).data;
 		assert.deepEqual(
-			afterHealthcheck.map(({ name }: { name: string }) => name),
+			afterComparison.map(({ name }: { name: string }) => name),
 			["codem", "wbs"],
 		);
 		assert.equal(
@@ -2506,7 +2678,7 @@ async function checkTabExecution() {
 		);
 		assert.equal(nextRequested, false);
 		console.log(
-			"PASS: parallel healthcheck drains its scratch page after timeout without dispatching another navigation",
+			"PASS: URL comparison releases its scratch page after timeout without dispatching another navigation",
 		);
 
 		const pattern = "**/tab-data";
@@ -2535,6 +2707,9 @@ async function checkTabExecution() {
 			"Mocked in second tab",
 		]);
 
+		const runtime = runtimeFiles(name);
+		const instance = await Bun.file(runtime.process).json();
+		const auth = await readFile(runtime.token, "utf8");
 		const leftOnStop = hold(left, "stopped codem");
 		const rightOnStop = hold(right, "stopped wbs");
 		await Promise.all([leftOnStop.started, rightOnStop.started]);
@@ -2555,13 +2730,22 @@ async function checkTabExecution() {
 			undefined,
 			"A command finished before both tabs received cancellation",
 		);
-		const probe = await command(["--json", ...scope, "trace", "status"]);
-		assert.notEqual(probe.code, 0, probe.out);
-		assert.equal(JSON.parse(probe.out).error.code, "COMMAND_NOT_STARTED");
-		assert.equal(
-			JSON.parse(await run("--json", "session", "status", name)).data.state,
-			"running",
+		// Probe the same daemon directly. Booting two extra CLI processes can
+		// outlast the bounded drain period on slow runners.
+		const [probe, status] = await Promise.all(
+			["trace status", instanceCommand].map((command) =>
+				sendPayload(
+					instance.socketPath,
+					{ command, token: auth },
+					probeTimeoutMs,
+				),
+			),
 		);
+		assert.equal(probe.ok, false);
+		assert.equal(probe.code, "COMMAND_NOT_STARTED");
+		assert.ok(status.ok && "data" in status);
+		assert.equal(status.data.id, instance.id);
+		assert.equal(status.data.pid, instance.pid);
 		leftOnStop.release();
 		assert.notEqual((await leftOnStop.result).code, 0);
 		rightOnStop.release();
@@ -4310,7 +4494,10 @@ try {
 		join(flows, "fixture.json"),
 		JSON.stringify({
 			steps: [
-				{ command: "assert", input: { type: "visible", operands: ["button"] } },
+				{
+					command: "assert visible",
+					input: { selector: "#run-check" },
+				},
 				{ command: "screenshot take" },
 			],
 		}),
@@ -4336,6 +4523,32 @@ try {
 	await checkRollback(fixture.url.href);
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await checkTargets({ run, command, sessions, scratch });
+	await checkOpenings({ run, command, sessions, scratch });
+	await checkDialogs({ run, command, sessions, scratch });
+	await checkObservations({ run, command, sessions, scratch });
+	await checkEnvironment({ run, command, sessions, scratch });
+	await checkDisplay({ run, command, sessions, scratch });
+	await checkImagePoints(scratch);
+	await checkDom({ run, command, sessions, scratch });
+	await checkTabPolicy({ run, command, sessions, scratch });
+	await checkFind({ run, command, sessions, scratch });
+	await checkWait({ run, command, sessions, scratch });
+	await checkDownload({ run, command, sessions, scratch });
+	await checkScroll({ run, command, sessions, scratch });
+	await checkKeyboard({ run, command, sessions, scratch });
+	await checkPointer({ run, command, sessions, scratch });
+	await checkSnapshot({ run, command, sessions, scratch });
+	await checkDiffUrl({ run, command, sessions, scratch });
+	await checkImages({ run, command, sessions, scratch });
+	await checkNetworkCommands({ run, command, sessions, scratch });
+	await checkStorage({ run, command, sessions, scratch });
+	await checkClipboard({ run, command, sessions, scratch });
+	await checkHolds({ run, command, sessions, scratch });
+	await checkNavigation({ run, command, sessions, scratch });
+	await checkPinAndDialogs({ command, scratch });
+	await checkFlowInventory({ command, scratch });
+	await checkConditions({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();
@@ -4354,18 +4567,31 @@ try {
 	}
 	throw error;
 } finally {
-	const stopped = await Promise.all(
-		[...sessions].map((name) => command(["--json", "session", "stop", name])),
-	);
+	// The suite tracks dozens of sessions, including ones already removed.
+	// Avoid launching a CLI per session simultaneously on small runners.
+	let clean = true;
+	for (const name of sessions) {
+		try {
+			const { code, out, err } = await command([
+				"--json",
+				"session",
+				"stop",
+				name,
+			]);
+			if (code === 0) continue;
+			const failure = out && JSON.parse(out).error;
+			if (failure?.code === "SESSION_NOT_FOUND") continue;
+			console.error("session stop", name, code, failure?.code ?? err);
+		} catch (error) {
+			console.error("session stop", name, error);
+		}
+		clean = false;
+	}
 	fixture.stop(true);
-	if (
-		stopped.every(
-			({ code, out }) => code === 0 || out.includes('"SESSION_NOT_FOUND"'),
-		)
-	) {
+	if (clean) {
 		await rm(scratch, { recursive: true, force: true });
 	} else {
-		console.error(`测试会话仍在关闭，保留诊断目录 ${scratch}`);
+		console.error(`测试会话清理失败，保留诊断目录 ${scratch}`);
 		process.exitCode = 1;
 	}
 }

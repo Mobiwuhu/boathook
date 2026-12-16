@@ -4,7 +4,6 @@ import type { BrowserContext } from "playwright";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
-	cleanArtifacts,
 	defaultArtifactPath,
 	formatArtifactBytes,
 	listArtifactFiles,
@@ -25,7 +24,11 @@ export function createTraceRecorder({
 	retention?: string;
 } = {}) {
 	let startedAt: number | undefined;
+	let capturesScreens = false;
 	return {
+		get capturesScreens() {
+			return capturesScreens;
+		},
 		get startedAt() {
 			return startedAt;
 		},
@@ -45,6 +48,7 @@ export function createTraceRecorder({
 			try {
 				await tracing.start({ screenshots, snapshots });
 				startedAt = Date.now();
+				capturesScreens = screenshots;
 			} catch (error) {
 				return {
 					ok: false,
@@ -92,6 +96,7 @@ export function createTraceRecorder({
 			}
 			const elapsed = Math.floor((Date.now() - startedAt) / 1000);
 			startedAt = undefined;
+			capturesScreens = false;
 			if (!existsSync(savePath))
 				return {
 					ok: false,
@@ -138,18 +143,6 @@ export function listTraces(
 			`${trace.name}  ${formatArtifactBytes(trace.sizeBytes)}  ${new Date(trace.mtimeMs).toISOString()}`,
 	);
 	return { ok: true, data: `${traces.length} trace(s):\n${lines.join("\n")}` };
-}
-
-export function cleanTraces(
-	args: string[],
-	tracesDir = tracesDirectory,
-	json = false,
-): Response {
-	return cleanArtifacts(args, {
-		dir: tracesDir,
-		kind: TRACE_ARTIFACT_KIND,
-		json,
-	});
 }
 
 export type SpawnFn = (

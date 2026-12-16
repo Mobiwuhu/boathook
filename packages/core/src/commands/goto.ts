@@ -1,50 +1,46 @@
-import {
-	devices,
-	type Page,
-	type Response as PlaywrightResponse,
-} from "playwright";
-import type { Response } from "../ipc/protocol.ts";
-import { handleSnapshot } from "./snapshot.ts";
-import { PRESETS, type ViewportParsedArgs } from "./viewport.ts";
+import type { Page, Response as PlaywrightResponse } from "playwright";
+import type { Display } from "../browser/display.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import { describeDisplay } from "./viewport.ts";
 
-type GotoOptions = {
-	viewport?: string;
-	device?: string;
-	preset?: string;
-	autoSnapshot?: boolean;
-};
+// A diagnostic needs a usable document. Interactive goto returns the HTTP
+// status to its caller so an error page can still be inspected deliberately.
+export async function loadCheckPage(
+	page: Page,
+	url: string,
+	deadline?: number,
+	waitUntil: NonNullable<
+		Parameters<Page["goto"]>[1]
+	>["waitUntil"] = "domcontentloaded",
+) {
+	const response = await page.goto(url, {
+		waitUntil,
+		timeout: browserTimeout(deadline),
+	});
+	if (response && !response.ok())
+		throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+	// Playwright returns null for fragment navigation and about:blank.
+	if (!response && /^https?:/i.test(url) && !url.includes("#"))
+		throw new Error("Navigation returned no HTTP response.");
+}
 
-function gotoViewport({
-	device,
-	preset,
-	viewport,
-}: GotoOptions): ViewportParsedArgs | undefined {
-	if ([device, preset, viewport].filter(Boolean).length > 1)
-		return {
-			error: "--viewport, --device, and --preset are mutually exclusive.",
-		};
-	if (device) {
-		const descriptor = devices[device];
-		if (!descriptor?.viewport) return { error: `Unknown device: "${device}".` };
-		return { action: "set", ...descriptor.viewport, label: device };
-	}
-	if (preset) {
-		const size = PRESETS[preset];
-		if (!size)
-			return {
-				error: `Unknown preset: "${preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`,
-			};
-		return { action: "set", ...size, label: preset };
-	}
-	if (viewport) {
-		const match = /^(\d+)[xX](\d+)$/.exec(viewport);
-		if (!match) return { error: "Expected WxH format (e.g. 320x568)." };
-		const width = Number(match[1]);
-		const height = Number(match[2]);
-		if (width <= 0 || height <= 0)
-			return { error: "Width and height must be positive integers." };
-		return { action: "set", width, height };
-	}
+// Scratch pages share navigation, viewport and deadline semantics. The caller
+// can inspect the loaded document before capturing its image.
+export async function loadCapturePage(
+	page: Page,
+	url: string,
+	options: {
+		viewport?: { width: number; height: number };
+		deadline?: number;
+		waitUntil?: Parameters<typeof loadCheckPage>[3];
+	},
+) {
+	const { viewport, deadline, waitUntil } = options;
+	if (viewport) await page.setViewportSize(viewport);
+	await loadCheckPage(page, url, deadline, waitUntil);
+	return (path: string, fullPage = true) =>
+		page.screenshot({ path, fullPage, timeout: browserTimeout(deadline) });
 }
 
 function trimSnippet(text: string): string {
@@ -120,30 +116,41 @@ async function cdnBlockDiagnostic(
 	return lines.join("\n");
 }
 
+async function redirectChain(response?: PlaywrightResponse | null) {
+	const redirects: { url: string; status: number | null }[] = [];
+	let request = response?.request().redirectedFrom();
+	while (request) {
+		const intermediate = await request.response().catch(() => null);
+		redirects.push({
+			url: request.url(),
+			status: intermediate?.status() ?? null,
+		});
+		request = request.redirectedFrom();
+	}
+	return redirects.reverse();
+}
+
 export async function handleGoto(
 	page: Page,
 	url: string,
-	options: GotoOptions = {},
+	display?: Display,
+	json?: boolean,
 ): Promise<Response> {
-	const viewport = gotoViewport(options);
-
-	if (!url) {
+	if (!url)
 		return { ok: false, error: "Usage: boathook --session NAME goto <url>" };
+	function navigationError(
+		error: string,
+		code = "NAVIGATION_FAILED",
+	): Response {
+		return {
+			ok: false,
+			code,
+			error: display
+				? `Display ${describeDisplay(display)} applied. Navigation failed: ${error}`
+				: error,
+		};
 	}
-
-	if (viewport && "error" in viewport) {
-		return { ok: false, error: viewport.error };
-	}
-
 	try {
-		// Resize viewport before navigating
-		if (viewport && viewport.action === "set") {
-			await page.setViewportSize({
-				width: viewport.width,
-				height: viewport.height,
-			});
-		}
-
 		const navigationResponse = await page.goto(url, {
 			waitUntil: "domcontentloaded",
 			timeout: 30_000,
@@ -189,38 +196,39 @@ export async function handleGoto(
 			// Injection may fail on some pages (e.g., about:blank)
 		}
 
-		const title = await page.title();
-
-		if (navigationResponse) {
-			const blockDiagnostic = await cdnBlockDiagnostic(
-				page,
-				navigationResponse,
-				title,
-			);
-			if (blockDiagnostic) {
-				return { ok: false, error: blockDiagnostic };
+		const title = await page.title().catch(() => "");
+		const finalUrl = page.url();
+		const status = navigationResponse?.status() ?? null;
+		const redirected = await redirectChain(navigationResponse);
+		const receipt = {
+			url: finalUrl,
+			title,
+			status,
+			redirects: redirected,
+			...(display && { display: describeDisplay(display) }),
+		};
+		if (navigationResponse && status === 403) {
+			const blocked = await cdnBlockDiagnostic(page, navigationResponse, title);
+			if (blocked) {
+				const error = navigationError(blocked, "HTTP_ACCESS_BLOCKED");
+				return error.ok || !json
+					? error
+					: { ...error, report: jsonResponse(receipt) };
 			}
 		}
-
-		let result: string;
-		if (viewport && viewport.action === "set") {
-			const suffix = viewport.label ? ` (${viewport.label})` : "";
-			result = `${title} [${viewport.width}x${viewport.height}${suffix}]`;
-		} else {
-			result = title;
-		}
-
-		// Auto-snapshot: refresh refs so agent can immediately interact
-		if (options?.autoSnapshot) {
-			const snapshotResult = await handleSnapshot(page);
-			if (snapshotResult.ok) {
-				return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
-			}
-		}
-
-		return { ok: true, data: result };
+		if (json) return jsonResponse(receipt);
+		const lines = [
+			display ? `${title} [${describeDisplay(display)}]` : title,
+			`URL ${finalUrl}`,
+			...(status === null ? [] : [`HTTP ${status}`]),
+			...redirected.map((hop) => `Redirect ${hop.status ?? ""} ${hop.url}`),
+		];
+		return {
+			ok: true,
+			data: lines.filter(Boolean).join("\n"),
+		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+		return navigationError(message);
 	}
 }

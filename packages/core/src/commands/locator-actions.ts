@@ -1,134 +1,167 @@
+import { pluginError } from "@boathook/plugin-sdk";
+import { z } from "incur";
 import type { Locator, Page } from "playwright";
+import { attachedTarget } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
-import { handleSnapshot } from "./snapshot.ts";
+import { handleClick } from "./click.ts";
+import type { PageBehavior, PageInvocation } from "./definitions/definition.ts";
+import { readProperty } from "./dom-read.ts";
+import { handleFill } from "./fill.ts";
+import { handleHover } from "./hover.ts";
+import { handleCheck } from "./keyboard.ts";
+import { type ClickInput, clickModifiers } from "./pointer.ts";
 
-async function findNearestMatch(
-	page: Page,
-	locator: ReturnType<Page["getByRole"]>,
-	nearText: string,
-): Promise<ReturnType<Page["getByRole"]>> {
-	const anchorLocator = page.getByText(nearText, { exact: false });
-	if ((await anchorLocator.count()) === 0) {
-		throw new Error(`Near text not found: '${nearText}'`);
-	}
-	const anchorBox = await anchorLocator.first().boundingBox();
-	if (!anchorBox) {
-		throw new Error(`Near text not visible: '${nearText}'`);
-	}
-	const anchorCentre = {
-		x: anchorBox.x + anchorBox.width / 2,
-		y: anchorBox.y + anchorBox.height / 2,
-	};
-
-	const count = await locator.count();
-	let bestIndex = 0;
-	let bestDist = Number.POSITIVE_INFINITY;
-	let foundAny = false;
-
-	for (let i = 0; i < count; i++) {
-		const box = await locator.nth(i).boundingBox();
-		if (!box) continue;
-		foundAny = true;
-		const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-		const dist = Math.hypot(
-			centre.x - anchorCentre.x,
-			centre.y - anchorCentre.y,
-		);
-		if (dist < bestDist) {
-			bestDist = dist;
-			bestIndex = i;
-		}
-	}
-
-	if (!foundAny) {
-		throw new Error(`No visible elements found near '${nearText}'`);
-	}
-
-	return locator.nth(bestIndex);
-}
-
-type Action = "click" | "fill" | "select";
+const textRoles = ["textbox", "searchbox", "combobox", "spinbutton"] as const;
+const checkedRoles = [
+	"checkbox",
+	"radio",
+	"switch",
+	"menuitemcheckbox",
+	"menuitemradio",
+] as const;
 const roles = {
 	click: ["button", "link", "menuitem", "tab"],
-	fill: ["textbox", "searchbox", "combobox", "spinbutton"],
+	fill: textRoles,
+	type: textRoles,
+	focus: [
+		...textRoles,
+		...checkedRoles,
+		"button",
+		"link",
+		"menuitem",
+		"tab",
+		"listbox",
+	],
+	check: checkedRoles,
+	uncheck: checkedRoles,
 	select: ["combobox", "listbox"],
 } as const;
+export type Action = keyof typeof roles;
+type Role = Parameters<DocumentRoot["getByRole"]>[0];
+export type TargetOptions = {
+	name?: string;
+	exact?: boolean;
+	index?: string;
+};
 
-async function locateNamed(
-	page: Page,
-	action: Action,
+export function namedElementTarget(
+	page: DocumentRoot,
+	actions: readonly Action[],
 	name: string,
-): Promise<Locator> {
-	for (const role of roles[action]) {
-		const locator = page.getByRole(role, { name });
-		if (await locator.count()) return locator;
-	}
-	if (action !== "click") {
-		const label = page.getByLabel(name);
-		if (await label.count()) return label;
-		const placeholder = page.getByPlaceholder(name);
-		if (await placeholder.count()) return placeholder;
-	}
-	throw new Error(`Element not found: '${name}'`);
+	exact = false,
+) {
+	const matchingRoles = new Set<Role>(
+		actions.flatMap((action) => roles[action]),
+	);
+	const locator = Array.from(matchingRoles)
+		.map((role) => page.getByRole(role, { name, exact }))
+		.reduce((a, b) => a.or(b));
+	return actions.some((action) => action !== "click")
+		? locator
+				.or(page.getByLabel(name, { exact }))
+				.or(page.getByPlaceholder(name, { exact }))
+		: locator;
 }
 
-export function locatorAction(
-	page: Page,
-	action: Action,
-	args: string[],
-): Promise<Response> | undefined {
-	const [kind, target, ...operands] = args;
-	if (kind !== "--name" && kind !== "--selector") return;
-	return (async () => {
-		try {
-			if (!target) throw new Error("Provide a name or selector.");
-			const locator =
-				kind === "--name"
-					? await locateNamed(page, action, target)
-					: page.locator(target);
-			let index = 0;
-			if (operands[0] === "--index") {
-				operands.shift();
-				const raw = operands.shift();
-				if (!raw || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))
-					throw new Error("--index requires a zero-based integer.");
-				index = Number(raw);
-			}
-			let match = locator.nth(index);
-			if (action === "click") {
-				if (operands[0] === "--near") {
-					operands.shift();
-					const text = operands.shift();
-					if (!text || args[2] === "--index")
-						throw new Error("Choose --index or --near TEXT.");
-					match = await findNearestMatch(page, locator, text);
-				}
-				const autoSnapshot = operands[0] === "--auto-snapshot";
-				if (operands.length !== Number(autoSnapshot))
-					throw new Error("Unexpected click arguments.");
-				await match.click({ timeout: 5_000 });
-				const data = `Clicked ${target}`;
-				if (autoSnapshot) {
-					const snapshot = await handleSnapshot(page);
-					if (snapshot.ok)
-						return { ok: true, data: `${data}\n\n${snapshot.data}` };
-				}
-				return { ok: true, data };
-			}
-			if (operands[0] === "--") operands.shift();
-			if (!operands.length) throw new Error(`Provide a value for ${action}.`);
-			const value = operands.join(" ");
-			if (action === "fill") await match.fill(value, { timeout: 5_000 });
-			else await match.selectOption(value, { timeout: 5_000 });
-			return {
-				ok: true,
-				data: (action === "fill" ? "Filled " : "Selected ") + target,
-			};
-		} catch (error) {
-			return {
-				ok: false,
-				error: error instanceof Error ? error.message : String(error),
-			};
-		}
-	})();
+export async function resolveElementTarget(
+	page: DocumentRoot,
+	target: string,
+	action?: Action,
+	{ name, exact, index }: TargetOptions = {},
+): Promise<Locator> {
+	let locator: Locator;
+	if (name && action) {
+		locator = namedElementTarget(page, [action], name, exact);
+	} else {
+		locator = await attachedTarget(page, target);
+	}
+	return index === undefined ? locator : locator.nth(Number(index));
 }
+
+export type ElementInvocation = {
+	page: DocumentRoot;
+	tabPage: Page;
+	locator: Locator;
+	target: string;
+	deadline?: number;
+	signal?: AbortSignal;
+	json: boolean;
+};
+
+export async function runElementAction(
+	context: PageInvocation,
+	target: string,
+	locate: (root: DocumentRoot) => Locator | Promise<Locator>,
+	run: (element: ElementInvocation) => Promise<Response>,
+): Promise<Response> {
+	try {
+		const page = context.target();
+		// Use Playwright's strictness and actionability checks on the final operation.
+		return await run({
+			page,
+			tabPage: context.page,
+			locator: await locate(page),
+			target,
+			deadline: context.executionDeadline,
+			signal: context.signal,
+			json: !!context.request.json,
+		});
+	} catch (error) {
+		return pluginError(error);
+	}
+}
+
+function setChecked(checked: boolean) {
+	return {
+		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
+		run: ({ locator, deadline, signal, json }: ElementInvocation) =>
+			handleCheck(locator, checked, { deadline, signal, json }),
+	};
+}
+
+function clickBehavior(options: ClickInput = {}): PageBehavior {
+	const modifiers = clickModifiers(options);
+	return {
+		effect: "activate",
+		inputUse: modifiers ? { modifiers } : "pointer",
+	};
+}
+
+export const elementActions = {
+	click: {
+		behavior: clickBehavior(),
+		plan: clickBehavior,
+		run: (
+			{ page, locator, target, deadline }: ElementInvocation,
+			input: ClickInput & { near?: string } = {},
+			double = false,
+		) =>
+			handleClick(page, locator, target, {
+				near: input.near,
+				deadline,
+				input,
+				double,
+			}),
+	},
+	fill: {
+		behavior: { effect: "change", inputUse: "keyboard" } satisfies PageBehavior,
+		value: z.string().describe("An empty string clears the field."),
+		run: ({ locator, json }: ElementInvocation, value: string) =>
+			handleFill(locator, value, json),
+	},
+	check: setChecked(true),
+	uncheck: setChecked(false),
+	hover: {
+		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
+		run: (
+			{ locator, target, deadline, signal }: ElementInvocation,
+			duration = 0,
+		) => handleHover(locator, target, deadline, duration, signal),
+	},
+	text: {
+		behavior: { effect: "read" } satisfies PageBehavior,
+		run: ({ locator, json, deadline }: ElementInvocation) =>
+			readProperty(locator, "text", json, deadline),
+	},
+};

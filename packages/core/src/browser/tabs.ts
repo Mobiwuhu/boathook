@@ -1,44 +1,54 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
-import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { BrowserContext, Page, Route } from "playwright";
+import type { BrowserContext, Frame, Page, Route } from "playwright";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
 import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
-import { clearRefs, createRefState, markStale, type RefState } from "./refs.ts";
-
-export type NetworkEntry = {
-	status: number;
-	method: string;
-	url: string;
-	timestamp: number;
-};
+import { requireLiveDocument } from "./document.ts";
+import { PageDownloads } from "./downloads.ts";
+import { Openings } from "./openings.ts";
+import { PageDiagnostics } from "./page-diagnostics.ts";
+import { clearRefs, createRefState, type RefState } from "./refs.ts";
 
 type InterceptRule = {
-	status: number;
-	contentType: string;
+	abort?: true;
+	status?: number;
+	contentType?: string;
+	resourceTypes?: string[];
+	allowOrigin?: string;
 	handler: (route: Route) => Promise<void>;
 };
 
 export type TabState = {
 	readonly dialogs: PageDialogs;
+	readonly downloads: PageDownloads;
 	readonly identity: {
 		readonly id: string;
-		snapshotId?: string;
 		refs: RefState;
 	};
 	readonly interceptState: Map<string, InterceptRule>;
 	readonly consoleBuffer: ConsoleBuffer;
-	readonly networkBuffer: RingBuffer<NetworkEntry>;
+	readonly diagnostics: PageDiagnostics;
 	name?: string;
-	selectedFrameIndex?: number;
+	selectedFrame?: Frame;
+	openerTabId?: string;
+	openings?: Openings;
 };
 
+export type DocumentRoot = Page | Frame;
+
+// Resolve only for DOM operations. A detached selection must never redirect a write
+// to the main document. Navigation and recovery still have access to the Page.
+export function documentRoot(page: Page, tab: TabState): DocumentRoot {
+	const root = tab.selectedFrame ?? page;
+	requireLiveDocument(root);
+	return root;
+}
+
 type TabEvents = {
-	attach: (tab: TabState, page: Page) => void;
 	onPage?: (page: Page, dialogs: PageDialogs) => void;
-	prepare?: (page: Page, tabId?: string) => Promise<void>;
+	prepare?: (page: Page, tab?: TabState) => Promise<void>;
 	beforeClose?: (page: Page) => Promise<void>;
 	afterClose?: (page: Page) => void | Promise<void>;
 	changed: () => void;
@@ -62,6 +72,7 @@ function tabGone(): CommandError {
 export class ManagedTabs {
 	private readonly tabs: TabState[] = [];
 	private activeTabId?: string;
+	private selection = 0;
 	private readonly pages = new Map<Page, RegisteredPage>();
 	private readonly tabPages = new WeakMap<TabState, Page>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
@@ -113,7 +124,10 @@ export class ManagedTabs {
 				code: "TAB_GONE",
 				exitCode: 2,
 			};
-		if (request.snapshotId && request.snapshotId !== tab.identity.snapshotId)
+		if (
+			request.snapshotId &&
+			request.snapshotId !== tab.identity.refs.snapshotId
+		)
 			return {
 				ok: false,
 				error: "标签页的快照已变化，请重新运行 snapshot。",
@@ -137,9 +151,51 @@ export class ManagedTabs {
 	activate(tab: TabState): number {
 		const index = this.indexOf(tab);
 		if (index < 0 || !this.isOpen(this.page(tab))) throw tabGone();
+		this.selection++;
 		this.activeTabId = tab.identity.id;
 		this.events.changed();
 		return index;
+	}
+
+	async trackActivation<T extends { ok: boolean }>(
+		tab: TabState,
+		explicit: boolean,
+		signal: AbortSignal,
+		deadline: number | undefined,
+		run: () => Promise<T>,
+	) {
+		const selection = this.selection;
+		const openings = new Openings();
+		tab.openings = openings;
+		try {
+			const value = await run();
+			const result = await openings.finish(signal, deadline);
+			if (!result) return { value };
+			const next = result.candidate && this.find(result.candidate);
+			let followed: TabState | undefined;
+			if (
+				next &&
+				value.ok &&
+				!explicit &&
+				!signal.aborted &&
+				this.selection === selection &&
+				this.find() === tab
+			) {
+				this.activate(next);
+				followed = next;
+			}
+			return {
+				value,
+				followed,
+				opened: {
+					openedTabIds: result.openedTabIds,
+					activeTabId: this.find()?.identity.id,
+				},
+			};
+		} finally {
+			tab.openings = undefined;
+			openings.dispose();
+		}
 	}
 
 	private checkName(name: string, ownTab?: TabState): void {
@@ -196,9 +252,12 @@ export class ManagedTabs {
 			await page.close().catch(this.events.error);
 			throw tabGone();
 		}
-		const entry = this.register(page, saved);
+		return this.prepare(this.register(page, saved));
+	}
+
+	private async prepare(entry: RegisteredPage) {
 		try {
-			await this.ready(page);
+			await this.ready(entry.page);
 			return entry;
 		} catch (error) {
 			await this.finishClose(entry).catch(this.events.error);
@@ -222,15 +281,16 @@ export class ManagedTabs {
 		if (page.isClosed()) throw tabGone();
 		const dialogs = new PageDialogs(page);
 		const tab: TabState | undefined = saved && {
+			downloads: new PageDownloads(page),
 			dialogs,
 			identity: { id: saved.id, refs: createRefState() },
 			name: saved.name,
 			interceptState: new Map(),
 			consoleBuffer: new ConsoleBuffer(),
-			networkBuffer: new RingBuffer(500),
+			diagnostics: new PageDiagnostics(),
 		};
 		const ready = Promise.resolve().then(() =>
-			this.events.prepare?.(page, saved?.id),
+			this.events.prepare?.(page, tab),
 		);
 		const entry = { page, tab, ready };
 		this.pages.set(page, entry);
@@ -240,7 +300,6 @@ export class ManagedTabs {
 			this.tabPages.set(tab, page);
 			this.tabs.push(tab);
 			this.activeTabId ??= tab.identity.id;
-			this.events.attach(tab, page);
 			this.watchNavigation(tab, page);
 			this.events.changed();
 		}
@@ -250,12 +309,20 @@ export class ManagedTabs {
 	private async observe(page: Page): Promise<void> {
 		const opener = await page.opener();
 		const parent = opener && this.pages.get(opener);
-		if (!parent || this.closing || this.pages.has(page) || page.isClosed())
-			return;
-		await this.openPage(
-			page,
-			parent.tab ? { id: newTabId(), url: page.url() } : undefined,
-		);
+		if (!parent || this.closing || page.isClosed()) return;
+		const existing = this.pages.get(page);
+		const entry =
+			existing ??
+			this.register(
+				page,
+				parent.tab ? { id: newTabId(), url: page.url() } : undefined,
+			);
+		if (parent.tab && entry.tab) {
+			entry.tab.openerTabId = parent.tab.identity.id;
+			parent.tab.diagnostics.activity?.watchPopup(entry.tab.diagnostics);
+			parent.tab.openings?.opened(entry.tab.identity.id, page, entry.ready);
+		}
+		if (!existing) await this.prepare(entry);
 	}
 
 	close(tab: TabState): Promise<void> {
@@ -317,6 +384,14 @@ export class ManagedTabs {
 	}
 
 	private remove(tab: TabState): void {
+		tab.diagnostics.close();
+		tab.interceptState.clear();
+		// The browser has released the document contexts. Drop local references
+		// without issuing further driver calls from the close event.
+		tab.downloads.dispose();
+		tab.selectedFrame = undefined;
+
+		tab.identity.refs = createRefState();
 		const index = this.indexOf(tab);
 		this.tabs.splice(index, 1);
 		if (tab.identity.id === this.activeTabId)
@@ -325,26 +400,21 @@ export class ManagedTabs {
 		this.events.changed();
 	}
 
-	setSnapshotId(tab: TabState, snapshotId?: string): void {
-		tab.identity.snapshotId = snapshotId;
-	}
-
 	clearMemory(clearReferences: boolean): void {
 		for (const tab of this.tabs) {
 			tab.consoleBuffer.clear();
-			tab.networkBuffer.clear();
-			if (clearReferences) {
-				clearRefs(tab.identity.refs);
-				this.setSnapshotId(tab);
-			}
+			tab.diagnostics.clear();
+			if (clearReferences) clearRefs(tab.identity.refs);
 		}
 	}
 
 	private watchNavigation(tab: TabState, page: Page): void {
+		page.on("framedetached", () => {
+			tab.identity.refs.navigation++;
+		});
 		page.on("framenavigated", (frame) => {
+			tab.identity.refs.navigation++;
 			if (frame !== page.mainFrame()) return;
-			markStale(tab.identity.refs);
-			this.setSnapshotId(tab);
 			if (!frame.url().startsWith("chrome-error:"))
 				this.pendingRestoreUrls.delete(tab);
 			this.events.changed();

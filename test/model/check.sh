@@ -8,7 +8,7 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/boathook-tlc.XXXXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cp "$model_dir/SessionControl.tla" "$work_dir/SessionControl.tla"
+cp "$model_dir/SessionControl.tla" "$model_dir/InputHolds.tla" "$model_dir/PageAction.tla" "$work_dir/"
 
 check() {
   name=$1
@@ -16,7 +16,12 @@ check() {
   fault=none
   violation=''
   case "$name" in
-    queue|names|effects|wait) ;;
+    queue|names|effects|wait|observe) ;;
+    unsafe-read)
+      scenario=observe
+      fault=unsafeRead
+      violation=Exclusive
+      ;;
     parallel)
       scenario=queue
       violation=NoParallelCalls
@@ -63,11 +68,17 @@ check() {
     fi
   } > "$config"
 
+  model=SessionControl
+  run_model
+}
+
+run_model() {
+  log="$work_dir/$name.log"
   status=0
   (
     cd "$work_dir"
     "$java_bin" -Djava.io.tmpdir="$work_dir" -XX:+UseParallelGC -Xmx1536m -cp "$BOATHOOK_TLC_JAR" tlc2.TLC \
-      -workers 2 -metadir "$work_dir/$name" -config "$config" SessionControl
+      -workers 2 -metadir "$work_dir/$name" -config "$config" "$model"
   ) > "$log" 2>&1 || status=$?
 
   printf '\n%s\n' "$name"
@@ -87,11 +98,61 @@ check() {
   return 1
 }
 
+check_action() {
+  name=$1
+  model=PageAction
+  fault=none
+  violation=''
+  case "$name" in
+    holds|unsafe-holds)
+      model=InputHolds
+      fault=FALSE
+      if [ "$name" = unsafe-holds ]; then fault=TRUE; violation=NoUnownedInput; fi
+      ;;
+    action) ;;
+    late) fault=late; violation=NoInvalidEffects ;;
+    owner) fault=owner; violation=CanResume ;;
+    stale) fault=stale; violation=ReplyBound ;;
+    early) fault=early; violation=DrainBeforeRelease ;;
+    drop) fault=drop; violation=NoCancelledDrop ;;
+    lost) fault=lost; violation=PreservePriorHold ;;
+    mask) fault=mask; violation=OutcomePreserved ;;
+    overlap) fault=overlap; violation=Settled ;;
+    returned) fault=returned; violation=Settled ;;
+    unsafe-resume) fault=unsafeResume; violation=SafeToReuse ;;
+  esac
+  config="$work_dir/$name.cfg"
+  if [ "$model" = InputHolds ]; then
+    cat > "$config" <<EOF
+CONSTANT Fault = $fault
+CHECK_DEADLOCK FALSE
+SPECIFICATION Spec
+INVARIANTS NoUnownedInput NoDirtyTab ExpiredCannotAdmit
+PROPERTY StopsClean
+EOF
+  else
+    cat > "$config" <<EOF
+CONSTANT Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION Spec
+INVARIANTS NoInvalidEffects CanResume ReplyBound DrainBeforeRelease NoCancelledDrop PreservePriorHold OutcomePreserved Settled SafeToReuse
+PROPERTY Completes
+EOF
+  fi
+  run_model
+}
+
 requested=${1:-all}
 if [ "$requested" = all ]; then
-  for scenario_name in queue names effects wait parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
+  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap returned unsafe-resume; do
+    check_action "$scenario_name"
+  done
 else
-  check "$requested"
+  case "$requested" in
+    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
+    *) check "$requested" ;;
+  esac
 fi

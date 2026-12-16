@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { BUILTIN_COMMANDS, commandDescriptions } from "@boathook/core";
+import { indexCommands } from "@boathook/plugin-sdk";
 import {
 	commandHelp,
 	describeCommands,
+	flattenCommands,
 	helpFor,
 } from "../apps/cli/src/cli/discovery.ts";
 
@@ -11,9 +13,9 @@ test("help explains flags mentioned in the synopsis and does not repeat hand-wri
 		commandDescriptions.map((command) => [command.name, commandHelp(command)]),
 	);
 	expect(help.get("snapshot")).toContain(
-		"-i  Include structural nodes with names",
+		"-i, --interactive   Keep interactive elements",
 	);
-	expect(help.get("snapshot")).toContain("-f  Include all nodes in the tree");
+	expect(help.get("snapshot")).toContain("-d, --depth N");
 	expect(help.get("goto")).toContain(
 		"--preset  Use the mobile, tablet, or desktop preset",
 	);
@@ -27,29 +29,48 @@ test("each daemon command advertises its input and help", () => {
 	expect(commandDescriptions.map(({ name }) => name).sort()).toEqual(
 		[...BUILTIN_COMMANDS].sort(),
 	);
-	for (const { description, usage, scope, schema } of commandDescriptions) {
+	const remaining = [...commandDescriptions];
+	for (const { description, usage, scope, schema, actions } of remaining) {
 		expect(description.length).toBeGreaterThan(0);
 		expect(usage.length).toBeGreaterThan(0);
-		expect(["page", "session"]).toContain(scope);
+		if (actions) {
+			expect(scope).toBeUndefined();
+			remaining.push(...Object.values(actions));
+		} else expect(["page", "session", "inspect"]).toContain(scope);
 		expect(schema.args.type).toBe("object");
 		expect(schema.options.type).toBe("object");
 	}
 });
 
-test("snapshot advertises its two short boolean flags", () => {
+test("snapshot advertises the same inputs through long and short flags", () => {
 	const snapshot = commandDescriptions.find(({ name }) => name === "snapshot");
-	expect(snapshot?.flags).toEqual(["-i", "-f"]);
+	expect(snapshot?.flags).toEqual([
+		"-i",
+		"--interactive",
+		"-s",
+		"--selector",
+		"-d",
+		"--depth",
+		"-c",
+		"--compact",
+		"-u",
+		"--urls",
+	]);
 	expect(snapshot?.schema.options.properties).toMatchObject({
 		"-i": { type: "boolean" },
-		"-f": { type: "boolean" },
+		"--interactive": { type: "boolean" },
+		"--selector": { type: "string" },
+		"--depth": { type: "string" },
 	});
 });
 
 test("tab help and schema come from its session actions", () => {
 	const tab = commandDescriptions.find(({ name }) => name === "tab");
-	expect(tab?.scope).toBe("session");
+	expect(tab?.scope).toBeUndefined();
+	expect(tab?.actions?.new?.scope).toBe("session");
 	expect(tab?.subcommands).toEqual([
 		"list",
+		"keep",
 		"new",
 		"rename",
 		"switch",
@@ -88,4 +109,48 @@ test("every published action has exact help, input schema and flags", async () =
 	expect(
 		helpFor(commands, "help", ["trace", "stop"]).matches[0]?.flags,
 	).toEqual(["--out"]);
+});
+
+test("DOM reader and find help advertise the streamlined commands", async () => {
+	const commands = await describeCommands();
+	const lookup = new Map(commands.map((item) => [item.name, item]));
+	const topLevel = [
+		["text", ["target"], [], "text [selector|@ref]"],
+		["html", ["target"], ["--inner"], "html [selector|@ref] [--inner]"],
+		["attr", ["target", "attribute"], [], "attr <selector|@ref> [attribute]"],
+	] as const;
+	for (const [name, args, flags, usage] of topLevel) {
+		const command = lookup.get(name);
+		expect(command?.usage).toContain(usage);
+		expect(Object.keys(command?.schema.args.properties ?? {})).toEqual(args);
+		expect(command?.flags).toEqual(flags);
+	}
+	expect(lookup.has("highlight")).toBe(false);
+	expect(lookup.get("get")?.subcommands).toEqual(["value", "box", "styles"]);
+	expect(lookup.get("find")?.subcommands).toEqual([
+		"role",
+		"text",
+		"label",
+		"testid",
+		"nth",
+	]);
+	expect(
+		helpFor(commands, "help", ["find", "testid"]).matches[0]?.flags,
+	).toEqual([]);
+});
+
+test("every public executable is unique and never a parent of another command", async () => {
+	const commands = await describeCommands();
+	const leaves = flattenCommands(commands, true);
+	const paths = indexCommands(leaves);
+	expect(paths.size).toBe(leaves.length);
+	expect(paths.has("plugin")).toBe(false);
+	expect(paths.get("plugin install")?.schema?.args?.required).toEqual([
+		"source",
+	]);
+	for (const key of ["plugin enable", "plugin disable"]) {
+		expect(paths.get(key)?.schema?.args?.required).toEqual(["id"]);
+		expect(paths.get(key)?.scope).toBe("session");
+	}
+	expect(paths.get("config inspect")?.scope).toBe("session");
 });

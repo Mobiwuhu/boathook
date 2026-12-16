@@ -1,11 +1,18 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
-import { handleUpload } from "../packages/core/src/commands/upload.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+import { prepareCli } from "./support/commands.ts";
+
+function handleUpload(page: never, args: string[]) {
+	const call = prepareCli(pageCommands.upload, "upload", args);
+	return call.ok ? call.run({ target: () => page } as never) : call;
+}
+
+import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 	return { role: "WebArea", name: "Page", children };
@@ -13,7 +20,9 @@ function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 
 function mockPage() {
 	return {
-		getByRole: mock((_role: string, _opts?: Record<string, unknown>) => ({
+		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
+			count: async () => 1,
+
 			nth: mock((_n: number) => ({
 				setInputFiles: mock(() => Promise.resolve()),
 			})),
@@ -23,7 +32,7 @@ function mockPage() {
 }
 
 describe("handleUpload", () => {
-	test("returns error when ref arg is missing", async () => {
+	test("returns error when target arg is missing", async () => {
 		clearRefs();
 		const page = mockPage();
 
@@ -31,20 +40,13 @@ describe("handleUpload", () => {
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.error).toContain("Usage");
+			expect(result.code).toBe("INVALID_ARGUMENTS");
 		}
 	});
 
-	test("returns error when ref does not start with @", async () => {
-		clearRefs();
-		const page = mockPage();
-
-		const result = await handleUpload(page, ["e1", "/tmp/file.pdf"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("@");
-		}
+	test("uploads to a selector", async () => {
+		const result = await handleUpload(mockPage(), ["#files", "package.json"]);
+		expect(result).toEqual({ ok: true, data: "Uploaded 1 file to #files." });
 	});
 
 	test("returns error when no file paths provided", async () => {
@@ -59,7 +61,7 @@ describe("handleUpload", () => {
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.error).toContain("Usage");
+			expect(result.code).toBe("INVALID_ARGUMENTS");
 		}
 	});
 
@@ -132,6 +134,14 @@ describe("handleUpload", () => {
 			expect(result.data).toContain("1 file");
 			expect(result.data).toContain("@e1");
 		}
+	});
+
+	test("reports a directory without claiming it contains one file", async () => {
+		const result = await handleUpload(mockPage(), ["#folder", "test"]);
+		expect(result).toEqual({
+			ok: true,
+			data: "Uploaded directory to #folder.",
+		});
 	});
 
 	test("uploads multiple files and returns confirmation", async () => {

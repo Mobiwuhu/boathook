@@ -1,4 +1,5 @@
 import {
+	inputHoldId,
 	MAX_TIMEOUT_MS,
 	parseProfileName,
 	profileNameSchema,
@@ -6,7 +7,14 @@ import {
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
+export const completionShell = z.enum(["bash", "zsh", "fish"]);
+
 export const globalOptions = z.object({
+	observe: z
+		.boolean()
+		.optional()
+		.describe("动作完成后读取快照、请求和页面异常"),
+	inputHold: inputHoldId.optional().describe("当前标签页的输入按压 ID"),
 	tab: z.string().min(1).optional().describe("目标标签页名称或 ID"),
 	snapshotId: z.string().min(1).optional().describe("元素编号所属的快照 ID"),
 	session: z.string().min(1).optional().describe("目标会话名称"),

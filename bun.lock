@@ -27,6 +27,9 @@
         "@boathook/plugin-sdk": "workspace:*",
         "incur": "catalog:",
       },
+      "devDependencies": {
+        "playwright-core": "catalog:",
+      },
     },
     "packages/core": {
       "name": "@boathook/core",
@@ -66,9 +69,6 @@
         "patchright-core": "catalog:",
       },
     },
-  },
-  "patchedDependencies": {
-    "patchright-core@1.59.4": "patches/patchright-core@1.59.4.patch",
   },
   "catalog": {
     "@axe-core/playwright": "^4.11.1",

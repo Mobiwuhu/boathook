@@ -1,10 +1,9 @@
-export { commandCall } from "./commands/call.ts";
+export { cliCommandCall, commandCall } from "./commands/call.ts";
 export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,
 } from "./commands/catalog.ts";
-export { handleDevices } from "./commands/devices.ts";
-export { prepareCommandArgs } from "./commands/prepare.ts";
+export { describeDevice, listDevices } from "./commands/devices.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {
 	type ConfigInput,
@@ -12,6 +11,7 @@ export {
 	readLocalBrowserDefaults,
 } from "./config/session.ts";
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
+export { inputHoldId } from "./ipc/protocol.ts";
 export {
 	type CommandSuccess,
 	commandText,
@@ -19,7 +19,6 @@ export {
 } from "./ipc/result.ts";
 export { installedPlugins } from "./plugins/catalog.ts";
 export { installPlugin } from "./plugins/install.ts";
-export { preparePluginInvocation } from "./plugins/invocation.ts";
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { loadProductPlugin } from "./plugins/modules.ts";
 export { positiveDurationMs } from "./runtime/duration.ts";
@@ -59,3 +58,5 @@ export {
 	renameTemplate,
 	requireTemplateLoginSession,
 } from "./session/templates.ts";
+export { ensurePrivateDirectory } from "./storage/files.ts";
+export { stateRoot } from "./storage/paths.ts";

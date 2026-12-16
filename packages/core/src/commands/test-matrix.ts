@@ -1,3 +1,4 @@
+import { z } from "incur";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import { resolveFlow } from "../flows/loader.ts";
@@ -5,13 +6,43 @@ import {
 	formatFlowReporter,
 	getFlowReporterNames,
 	isKnownFlowReporter,
-	parseJUnitProperties,
 } from "../flows/reporters.ts";
 import { type FlowRuntime, runFlow, type StepResult } from "../flows/runner.ts";
-import { parseVars } from "../flows/variables.ts";
+import {
+	flowVariableAssignment,
+	missingFlowVariables,
+	parseAssignments,
+} from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { commandText } from "../ipc/result.ts";
 import { configuredLoginError } from "./login.ts";
+
+export const testMatrixOptions = z
+	.object({
+		roles: z
+			.string()
+			.transform((input) => input.split(",").map((role) => role.trim()))
+			.pipe(
+				z
+					.array(z.string().min(1))
+					.min(2, "At least 2 roles are required for matrix testing."),
+			)
+			.refine(
+				(roles) => new Set(roles).size === roles.length,
+				"Roles must be unique.",
+			),
+		flow: z.string().trim().min(1),
+		var: z.array(flowVariableAssignment).optional(),
+		env: z.string().trim().min(1).optional(),
+		reporter: z.string().trim().min(1).optional(),
+		junitProperty: z
+			.array(z.string().regex(/^[^=]+=/, "Expected key=value."))
+			.optional(),
+	})
+	.refine(
+		({ junitProperty, reporter }) => !junitProperty || reporter === "junit",
+		"--junit-property requires --reporter junit.",
+	);
 
 type TestMatrixOptions = {
 	customReporters?: CustomReporterRegistry;
@@ -40,7 +71,7 @@ type RoleResult = {
  */
 export async function handleTestMatrix(
 	config: CommandConfig | null,
-	args: string[],
+	options: z.output<typeof testMatrixOptions>,
 	{ customReporters, cwd, runRole }: TestMatrixOptions,
 ): Promise<Response> {
 	if (!config) {
@@ -51,71 +82,18 @@ export async function handleTestMatrix(
 		};
 	}
 
-	// Parse args
-	let rolesStr: string | undefined;
-	let flowName: string | undefined;
-	let envName: string | undefined;
-	let reporter: string | undefined;
-	const vars = parseVars(args);
-
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === "--roles") {
-			rolesStr = args[i + 1];
-			i++;
-		} else if (arg === "--flow") {
-			flowName = args[i + 1];
-			i++;
-		} else if (arg === "--env") {
-			envName = args[i + 1];
-			i++;
-		} else if (arg === "--reporter") {
-			const next = args[i + 1];
-			const reporterNames = getFlowReporterNames(customReporters);
-			if (!next || next.startsWith("--")) {
-				return {
-					ok: false,
-					error: `Missing value for --reporter. Valid reporters: ${reporterNames}`,
-				};
-			}
-			if (!isKnownFlowReporter(next, customReporters)) {
-				return {
-					ok: false,
-					error: `Invalid reporter '${next}'. Valid reporters: ${reporterNames}`,
-				};
-			}
-			reporter = next;
-			i++;
-		}
-	}
-
-	const junitResult = parseJUnitProperties(args);
-	if (junitResult.error) {
-		return { ok: false, error: junitResult.error };
-	}
-	if (junitResult.suiteProperties && reporter !== "junit") {
+	const { roles, flow: flowName, env: envName, reporter } = options;
+	const vars = parseAssignments(options.var);
+	if (reporter && !isKnownFlowReporter(reporter, customReporters)) {
 		return {
 			ok: false,
-			error: "--junit-property requires --reporter junit.",
-		};
-	}
-
-	if (!rolesStr || !flowName) {
-		return {
-			ok: false,
+			code: "INVALID_ARGUMENTS",
+			exitCode: 2,
 			error:
-				"Usage: boathook --session NAME test-matrix --roles <role1,role2,...> --flow <flow-name> [--env <env>] [--reporter <format>] [--junit-property key=value ...]\n\nRoles must correspond to environment names in the session configuration.",
-		};
-	}
-
-	const roles = rolesStr
-		.split(",")
-		.map((r) => r.trim())
-		.filter(Boolean);
-	if (roles.length < 2) {
-		return {
-			ok: false,
-			error: "At least 2 roles are required for matrix testing.",
+				"Invalid reporter '" +
+				reporter +
+				"'. Valid reporters: " +
+				getFlowReporterNames(customReporters),
 		};
 	}
 
@@ -125,8 +103,7 @@ export async function handleTestMatrix(
 		cwd,
 	);
 	if (!flow) return { ok: false, error: flowError };
-	const missing =
-		flow.variables?.filter((variable) => !Object.hasOwn(vars, variable)) ?? [];
+	const missing = missingFlowVariables(flow.variables, vars);
 	if (missing.length)
 		return {
 			ok: false,
@@ -146,6 +123,11 @@ export async function handleTestMatrix(
 				error: `No environment config for role '${role}' (tried '${prefixed}' and '${role}'). Available environments: ${available}.`,
 			};
 		}
+		if (roleEnvironments.some((entry) => entry.envKey === envKey))
+			return {
+				ok: false,
+				error: `Multiple roles resolve to the same environment: ${envKey}.`,
+			};
 		roleEnvironments.push({ role, envKey });
 	}
 
@@ -210,7 +192,7 @@ export async function handleTestMatrix(
 			durationMs,
 			reporter,
 			customReporters,
-			junitResult,
+			{ suiteProperties: parseAssignments(options.junitProperty) },
 		);
 		return matrixPassed ? output : { ok: false, error: commandText(output) };
 	}
@@ -269,6 +251,20 @@ export async function handleTestMatrix(
 					lines.push(
 						`  Step ${s + 1}: ${referenceRole.role} ${refStep ? (refStep.passed ? "PASS" : "FAIL") : "N/A"} vs ${other.role} ${otherStep ? (otherStep.passed ? "PASS" : "FAIL") : "N/A"}`,
 					);
+				} else if (refStep.description !== otherStep.description) {
+					hasDiffs = true;
+					lines.push(
+						"  Step " +
+							(s + 1) +
+							": " +
+							referenceRole.role +
+							" ran " +
+							refStep.description +
+							" while " +
+							other.role +
+							" ran " +
+							otherStep.description,
+					);
 				} else if (refStep.passed !== otherStep.passed) {
 					hasDiffs = true;
 					lines.push(
@@ -279,9 +275,12 @@ export async function handleTestMatrix(
 		}
 	}
 
-	if (!hasDiffs) {
-		lines.push("  All roles produced identical results.");
-	}
+	if (roleResults.some(({ error }) => error))
+		lines.push("  Setup failures prevented comparing every role.");
+	else if (!hasDiffs)
+		lines.push(
+			"  All roles ran the same steps with matching pass/fail outcomes.",
+		);
 
 	if (allPassed) {
 		return { ok: true, data: lines.join("\n") };

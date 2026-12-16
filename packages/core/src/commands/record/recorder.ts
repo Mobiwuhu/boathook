@@ -7,60 +7,29 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { FlowConfig, FlowStep } from "../../config/schema.ts";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "incur";
+import type { FlowCommand, FlowConfig, FlowStep } from "../../config/schema.ts";
 
-/** Raw event from the injected browser script. */
-export type RecordedEvent = {
-	type: "click" | "fill" | "select" | "navigation";
-	/** Target descriptor with targeting info. */
-	target?: {
-		accessibleName?: string;
-		ariaLabel?: string;
-		placeholder?: string;
-		testId?: string;
-		selector?: string;
-	};
-	/** Value for fill / select events. */
-	value?: string;
-	/** URL for navigation events. */
-	url?: string;
-	/** Timestamp in ms since epoch. */
-	timestamp: number;
-};
+const MAX_RECORDED_EVENT_BYTES = 16 * 1024;
+const field = z.string().max(4096);
+const locator = field.refine((value) => !!value.trim());
+// The page chooses a single replay target. Keep it unchanged through Flow export.
+const interaction = z.object({
+	timestamp: z.number(),
+	target: z.xor([z.object({ selector: locator }), z.object({ name: locator })]),
+});
+const recordedInteraction = z.discriminatedUnion("type", [
+	interaction.extend({ type: z.literal("click") }),
+	interaction.extend({ type: z.literal("fill"), value: field }),
+	interaction.extend({ type: z.literal("select"), value: field }),
+]);
+// Navigation is observed by the host on the bound main frame.
+export type RecordedEvent =
+	| z.output<typeof recordedInteraction>
+	| { type: "navigation"; url: string; timestamp: number };
 
-/** Internal recorded step before post-processing. */
-type RawStep = {
-	event: RecordedEvent;
-};
-
-/**
- * Build the best available target string for an element.
- * Priority: accessible name > aria-label > placeholder > data-testid > CSS selector.
- */
-export function buildTarget(target?: RecordedEvent["target"]): string {
-	if (!target) return "unknown";
-	if (target.accessibleName) return target.accessibleName;
-	if (target.ariaLabel) return target.ariaLabel;
-	if (target.placeholder) return target.placeholder;
-	if (target.testId) return `[data-testid="${target.testId}"]`;
-	if (target.selector) return target.selector;
-	return "unknown";
-}
-
-/**
- * Did buildTarget fall back to a CSS selector (rather than an accessible
- * name)? Selector targets must be emitted as `{ selector }` flow steps —
- * the replay side treats plain strings as accessible names.
- */
-function isSelectorTarget(target?: RecordedEvent["target"]): boolean {
-	if (!target) return false;
-	return (
-		!target.accessibleName &&
-		!target.ariaLabel &&
-		!target.placeholder &&
-		Boolean(target.testId || target.selector)
-	);
-}
+type RawStep = { event: RecordedEvent };
 
 /**
  * Convert absolute URLs to {{base_url}} variables.
@@ -105,7 +74,8 @@ export function deduplicateSteps(rawSteps: RawStep[]): RawStep[] {
 		if (
 			prev?.event.type === "fill" &&
 			curr.event.type === "fill" &&
-			buildTarget(prev.event.target) === buildTarget(curr.event.target) &&
+			isDeepStrictEqual(prev.event.target, curr.event.target) &&
+			curr.event.timestamp >= prev.event.timestamp &&
 			curr.event.timestamp - prev.event.timestamp < 2000
 		) {
 			// Replace previous with current (keeps latest value)
@@ -129,25 +99,19 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 		const { event } = raw;
 
 		if (event.type === "navigation") {
-			if (event.url) steps.push({ command: "goto", input: { url: event.url } });
+			steps.push({ command: "goto", input: { url: event.url } });
 			continue;
 		}
-		const input: Record<string, string> = {
-			[isSelectorTarget(event.target) ? "selector" : "name"]: buildTarget(
-				event.target,
-			),
-		};
-		if (event.type !== "click")
-			input[event.type === "select" ? "option" : "value"] = event.value ?? "";
+		const input: NonNullable<FlowCommand["input"]> = { ...event.target };
+		if (event.type === "select") {
+			input.option = [event.value];
+			input.by = "value";
+		} else if (event.type === "fill") input.value = event.value;
 		steps.push({ command: event.type, input });
 	}
 
 	return steps;
 }
-
-const MAX_RECORDED_EVENT_BYTES = 16 * 1024;
-const MAX_RECORDED_STRING_LENGTH = 4096;
-const RECORDED_EVENT_TYPES = new Set(["click", "fill", "select", "navigation"]);
 
 export function createRecorder() {
 	let recording = false;
@@ -216,13 +180,14 @@ export function createRecorder() {
 		if (!recording || paused) return;
 
 		// Detect base URL from first navigation
-		if (event.type === "navigation" && event.url && !detectedBaseUrl) {
-			try {
-				const parsed = new URL(event.url);
-				detectedBaseUrl = `${parsed.protocol}//${parsed.host}`;
-			} catch {
-				// ignore invalid URLs
-			}
+		if (event.type === "navigation") {
+			const url = event.url && URL.parse(event.url);
+			if (!url) return;
+			if (
+				!detectedBaseUrl &&
+				(url.protocol === "http:" || url.protocol === "https:")
+			)
+				detectedBaseUrl = url.origin;
 		}
 
 		rawSteps.push({ event });
@@ -261,7 +226,7 @@ export function createRecorder() {
 
 		const envelope = payload as Record<string, unknown>;
 		if (envelope.nonce !== recordNonce) return null;
-		return validateRecordedEvent(envelope.event);
+		return recordedInteraction.safeParse(envelope.event).data ?? null;
 	}
 
 	return {
@@ -278,76 +243,18 @@ export function createRecorder() {
 	};
 }
 
-function safeString(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	return value.length <= MAX_RECORDED_STRING_LENGTH ? value : undefined;
-}
-
-function validateRecordedEvent(value: unknown): RecordedEvent | null {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		return null;
-	}
-	const raw = value as Record<string, unknown>;
-	if (
-		typeof raw.type !== "string" ||
-		!RECORDED_EVENT_TYPES.has(raw.type) ||
-		typeof raw.timestamp !== "number" ||
-		!Number.isFinite(raw.timestamp)
-	) {
-		return null;
-	}
-
-	const event: RecordedEvent = {
-		type: raw.type as RecordedEvent["type"],
-		timestamp: raw.timestamp,
-	};
-
-	if (raw.target !== undefined) {
-		if (
-			typeof raw.target !== "object" ||
-			raw.target === null ||
-			Array.isArray(raw.target)
-		) {
-			return null;
-		}
-		const target = raw.target as Record<string, unknown>;
-		const sanitizedTarget: NonNullable<RecordedEvent["target"]> = {};
-		for (const key of [
-			"accessibleName",
-			"ariaLabel",
-			"placeholder",
-			"testId",
-			"selector",
-		] as const) {
-			const str = safeString(target[key]);
-			if (str !== undefined) sanitizedTarget[key] = str;
-		}
-		event.target = sanitizedTarget;
-	}
-
-	if (raw.value !== undefined) {
-		const value = safeString(raw.value);
-		if (value === undefined) return null;
-		event.value = value;
-	}
-
-	if (raw.url !== undefined) {
-		const url = safeString(raw.url);
-		if (url === undefined) return null;
-		event.url = url;
-	}
-
-	return event;
-}
-
 /**
  * Returns the JavaScript to inject into the page that captures user interactions
  * and forwards them via the exposed __boathookRecordEvent function.
  */
 export const stopInjectedScript = "window.__boathookStopRecorder?.()";
+export function recorderBindingName(nonce: string) {
+	return `__boathookRecordEvent_${nonce}`;
+}
 
 export function getInjectedScript(nonce = ""): string {
 	const encodedNonce = JSON.stringify(nonce);
+	const binding = JSON.stringify(recorderBindingName(nonce));
 	return `
 (function() {
 	window.__boathookStopRecorder?.();
@@ -358,66 +265,44 @@ export function getInjectedScript(nonce = ""): string {
 
 	function getTargetInfo(el) {
 		if (!el || !el.tagName) return {};
-		const info = {};
-
-		// Accessible name: aria-label, then label association, then text content for buttons
-		const ariaLabel = el.getAttribute('aria-label');
-		if (ariaLabel) {
-			info.ariaLabel = ariaLabel;
-		}
-
-		// Check for associated label
-		const id = el.getAttribute('id');
-		if (id) {
-			const label = document.querySelector('label[for="' + id + '"]');
-			if (label) {
-				info.accessibleName = label.textContent.trim();
-			}
-		}
-
-		// For buttons, use text content as accessible name
-		if ((el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && !info.accessibleName) {
-			const text = el.textContent.trim();
-			if (text && text.length < 100) {
-				info.accessibleName = text;
-			}
-		}
-
-		// For links, use text content
-		if (el.tagName === 'A' && !info.accessibleName) {
-			const text = el.textContent.trim();
-			if (text && text.length < 100) {
-				info.accessibleName = text;
-			}
-		}
-
-		const placeholder = el.getAttribute('placeholder');
-		if (placeholder) info.placeholder = placeholder;
-
-		const testId = el.getAttribute('data-testid');
-		if (testId) info.testId = testId;
-
-		// CSS selector as fallback
-		let selector = el.tagName.toLowerCase();
 		if (el.id) {
-			selector = '#' + el.id;
-		} else if (el.className && typeof el.className === 'string') {
-			const classes = el.className.trim().split(/\\s+/).slice(0, 2).join('.');
-			if (classes) selector += '.' + classes;
+			const selector = '#' + CSS.escape(el.id);
+			if (document.querySelectorAll(selector).length === 1) return { selector };
 		}
-		info.selector = selector;
-
-		return info;
+		const testId = el.getAttribute('data-testid');
+		if (testId) {
+			const selector = '[data-testid=' + CSS.escape(testId) + ']';
+			if (document.querySelectorAll(selector).length === 1) return { selector };
+		}
+		const clickable = 'button, a[href], [role="button"], [role="link"]';
+		const nameOf = (node) => (node.getAttribute('aria-label') || node.textContent).trim();
+		if (el.matches(clickable)) {
+			const name = nameOf(el);
+			const peers = Array.from(document.querySelectorAll(clickable));
+			if (name && name.length < 100 && peers.filter((peer) => nameOf(peer).toLowerCase().includes(name.toLowerCase())).length === 1)
+				return { name };
+		}
+		const path = [];
+		for (let node = el; node; node = node.parentElement) {
+			let index = 1;
+			for (let previous = node.previousElementSibling; previous; previous = previous.previousElementSibling)
+				if (previous.localName === node.localName) index++;
+			path.unshift(CSS.escape(node.localName) + ':nth-of-type(' + index + ')');
+			const selector = path.join(' > ');
+			if (document.querySelectorAll(selector).length === 1) return { selector };
+		}
+		return {};
 	}
 
 	function send(event) {
-		window.__boathookRecordEvent(JSON.stringify({ nonce, event }));
+		window[${binding}](JSON.stringify({ nonce, event }));
 	}
 
 	// Click handler
 	document.addEventListener('click', function(e) {
-		const target = e.target;
+		const target = e.target?.closest?.('button, a[href], [role="button"], [role="link"]') ?? e.target;
 		if (!target || !target.tagName) return;
+		if (target.tagName === 'SELECT' || target.tagName === 'OPTION') return;
 		try {
 			send({
 				type: 'click',
@@ -432,7 +317,7 @@ export function getInjectedScript(nonce = ""): string {
 		const target = e.target;
 		if (!target) return;
 		const tag = target.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA') {
+		if ((tag === 'INPUT' && ['email', 'number', 'password', 'search', 'tel', 'text', 'url'].includes(target.type)) || tag === 'TEXTAREA') {
 			try {
 				send({
 					type: 'fill',

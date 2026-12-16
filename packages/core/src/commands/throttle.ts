@@ -1,170 +1,81 @@
-import type { Page } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
-import { flagValue } from "./flags.ts";
+import { CommandError } from "@boathook/plugin-sdk";
+import { z } from "incur";
+import type { PageEnvironment, Throttle } from "../browser/environment.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
-type ThrottlePreset = {
-	name: string;
-	download: number; // bytes/sec
-	upload: number; // bytes/sec
-	latency: number; // ms
+// CLI throughput is KiB/s. CDP and the machine-readable receipt use bytes/s.
+const presets = {
+	"slow-3g": { download: 50, upload: 25, latency: 2000 },
+	"3g": { download: 187, upload: 75, latency: 400 },
+	"4g": { download: 1500, upload: 750, latency: 60 },
+	wifi: { download: 3750, upload: 1500, latency: 20 },
+	cable: { download: 6250, upload: 3125, latency: 5 },
 };
+export const throttleArgs = z.object({
+	preset: z
+		.enum(["slow-3g", "3g", "4g", "wifi", "cable", "status", "off"])
+		.optional(),
+});
+const number = z
+	.string()
+	.regex(/^\d+$/)
+	.refine((value) => Number.isSafeInteger(Number(value) * 1024));
+const rate = number.refine((value) => Number(value) > 0);
+export const throttleOptions = z.object({
+	download: rate.optional(),
+	upload: rate.optional(),
+	latency: number.optional(),
+});
 
-const PRESETS: Record<string, ThrottlePreset> = {
-	"slow-3g": {
-		name: "Slow 3G",
-		download: 50 * 1024,
-		upload: 25 * 1024,
-		latency: 2000,
-	},
-	"3g": { name: "3G", download: 187 * 1024, upload: 75 * 1024, latency: 400 },
-	"4g": { name: "4G", download: 1500 * 1024, upload: 750 * 1024, latency: 60 },
-	wifi: {
-		name: "WiFi",
-		download: 3750 * 1024,
-		upload: 1500 * 1024,
-		latency: 20,
-	},
-	cable: {
-		name: "Cable",
-		download: 6250 * 1024,
-		upload: 3125 * 1024,
-		latency: 5,
-	},
-};
+type Mode = z.infer<typeof throttleArgs>["preset"];
+type Options = z.infer<typeof throttleOptions>;
 
-const throttleByPage = new WeakMap<
-	Page,
-	{
-		preset?: string;
-		download: number;
-		upload: number;
-		latency: number;
-	}
->();
-
-export async function handleThrottle(
-	page: Page,
-	args: string[],
-): Promise<Response> {
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME throttle <preset|off|status> [--download KB/s] [--upload KB/s] [--latency ms]\n\nPresets: slow-3g, 3g, 4g, wifi, cable",
-		};
-	}
-
-	const sub = args[0];
-
-	if (sub === "status") {
-		const currentThrottle = throttleByPage.get(page);
-		if (!currentThrottle) return { ok: true, data: "Throttle: off" };
-		const dl = Math.round(currentThrottle.download / 1024);
-		const ul = Math.round(currentThrottle.upload / 1024);
-		return {
-			ok: true,
-			data: `Throttle: ${currentThrottle.preset ?? "custom"} (${dl} KB/s ↓, ${ul} KB/s ↑, ${currentThrottle.latency}ms latency)`,
-		};
-	}
-
-	if (sub === "off") {
-		// Get CDP session and disable throttling
-		let cdp: Awaited<
-			ReturnType<ReturnType<typeof page.context>["newCDPSession"]>
-		> | null = null;
-		try {
-			cdp = await page.context().newCDPSession(page);
-			await cdp.send("Network.emulateNetworkConditions", {
-				offline: false,
-				downloadThroughput: -1,
-				uploadThroughput: -1,
-				latency: 0,
-			});
-			await cdp.detach();
-			throttleByPage.delete(page);
-			return { ok: true, data: "Throttle: disabled" };
-		} catch (err) {
-			if (cdp) await cdp.detach().catch(() => {});
-			const message = err instanceof Error ? err.message : String(err);
-			if (
-				message.includes("Target does not support") ||
-				message.includes("Protocol error") ||
-				message.includes("newCDPSession")
-			) {
-				return { ok: false, error: "Network throttling requires Chromium." };
-			}
-			return { ok: false, error: `Failed to disable throttle: ${message}` };
-		}
-	}
-
-	// Check for preset or custom flags
-	let download: number;
-	let upload: number;
-	let latency: number;
-	let presetName: string | undefined;
-
-	const preset = sub === undefined ? undefined : PRESETS[sub];
-	if (preset) {
-		download = preset.download;
-		upload = preset.upload;
-		latency = preset.latency;
-		presetName = sub;
-	} else if (
-		args.some(
-			(a) => a === "--download" || a === "--upload" || a === "--latency",
-		)
-	) {
-		// Custom values — any of the three flags can be used independently
-		download = parseNumericFlag(args, "--download", 500) * 1024;
-		upload = parseNumericFlag(args, "--upload", 100) * 1024;
-		latency = parseNumericFlag(args, "--latency", 0);
-	} else {
-		return {
-			ok: false,
-			error: `Unknown throttle preset: "${sub}". Available: ${Object.keys(PRESETS).join(", ")}`,
-		};
-	}
-
-	let cdp: Awaited<
-		ReturnType<ReturnType<typeof page.context>["newCDPSession"]>
-	> | null = null;
-	try {
-		cdp = await page.context().newCDPSession(page);
-		await cdp.send("Network.emulateNetworkConditions", {
-			offline: false,
-			downloadThroughput: download,
-			uploadThroughput: upload,
-			latency,
-		});
-		await cdp.detach();
-		throttleByPage.set(page, { preset: presetName, download, upload, latency });
-		const dl = Math.round(download / 1024);
-		const ul = Math.round(upload / 1024);
-		return {
-			ok: true,
-			data: `Throttle: ${presetName ?? "custom"} (${dl} KB/s ↓, ${ul} KB/s ↑, ${latency}ms latency)`,
-		};
-	} catch (err) {
-		if (cdp) await cdp.detach().catch(() => {});
-		const message = err instanceof Error ? err.message : String(err);
-		if (
-			message.includes("Target does not support") ||
-			message.includes("Protocol error") ||
-			message.includes("newCDPSession")
-		) {
-			return { ok: false, error: "Network throttling requires Chromium." };
-		}
-		return { ok: false, error: `Failed to set throttle: ${message}` };
-	}
+function limitFor(
+	preset: Exclude<Mode, "off" | "status">,
+	options: Options,
+): Throttle {
+	const {
+		download = 500,
+		upload = 100,
+		latency = 0,
+	} = preset ? presets[preset] : options;
+	return {
+		preset,
+		download: Number(download) * 1024,
+		upload: Number(upload) * 1024,
+		latency: Number(latency),
+	};
 }
 
-function parseNumericFlag(
-	args: string[],
-	flag: string,
-	defaultValue: number,
-): number {
-	const value = flagValue(args, flag);
-	if (value === undefined) return defaultValue;
-	const val = Number.parseInt(value, 10);
-	return Number.isNaN(val) ? defaultValue : val;
+export function resolveThrottle(preset: Mode, options: Options) {
+	const custom = Object.values(options).some((v) => v !== undefined);
+	if (Boolean(preset) === custom)
+		throw new CommandError(
+			"INVALID_ARGUMENTS",
+			"Specify one throttle preset, status, off or custom flags alone.",
+			2,
+		);
+	return preset === "off" || preset === "status"
+		? preset
+		: limitFor(preset, options);
+}
+
+export async function handleThrottle(
+	environment: PageEnvironment,
+	mode: ReturnType<typeof resolveThrottle>,
+	json = false,
+): Promise<Response> {
+	if (mode !== "status")
+		await environment.throttle(mode === "off" ? undefined : mode);
+	const { limit, offline } = environment.networkStatus();
+	if (json) return jsonResponse({ offline, throttle: limit ?? null });
+	const status = limit
+		? `${limit.preset ?? "custom"} (${limit.download / 1024} KB/s ↓, ${limit.upload / 1024} KB/s ↑, ${limit.latency}ms latency)`
+		: mode === "off"
+			? "disabled"
+			: "off";
+	return {
+		ok: true,
+		data: `Throttle: ${status}${offline ? " (session offline)" : ""}`,
+	};
 }

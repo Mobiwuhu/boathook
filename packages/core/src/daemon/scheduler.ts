@@ -4,6 +4,9 @@ import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
 export type CommandExecution = {
 	executionDeadline?: number;
 	signal: AbortSignal;
+	// A follow-up may borrow an idle tab, but never waits while owning another.
+	settleReads?: () => Promise<unknown>;
+	tryRead?: <T>(tab: string, read: () => Promise<T>) => Promise<T> | undefined;
 };
 
 export type ExecuteCommand = (
@@ -28,6 +31,7 @@ type PendingRequest = {
 
 type RequestActivity = {
 	cancellation: AbortController;
+	reads: Set<Promise<void>>;
 	operation?: { command: string; startedAt: number; settled: Promise<void> };
 };
 type ActiveRequest = { activity: RequestActivity; settled: Promise<void> };
@@ -44,6 +48,7 @@ export function notStarted(): CommandFailure {
 export class CommandScheduler {
 	private readonly pending = new Set<PendingRequest>();
 	private readonly active = new Map<string | undefined, ActiveRequest>();
+	private readonly reading = new Set<string>();
 
 	constructor(private readonly onSettled: () => void) {}
 
@@ -144,7 +149,8 @@ export class CommandScheduler {
 			}
 			try {
 				const tab = work.select();
-				if (!this.active.has(tab)) this.start(request, work.bind(tab), tab);
+				if (!this.active.has(tab) && !this.reading.has(tab))
+					this.start(request, work.bind(tab), tab);
 			} catch (error) {
 				this.dequeue(request);
 				request.result.reject(error);
@@ -154,7 +160,10 @@ export class CommandScheduler {
 
 	private start(request: PendingRequest, run: RunRequest, tab?: string): void {
 		this.dequeue(request);
-		const activity: RequestActivity = { cancellation: new AbortController() };
+		const activity: RequestActivity = {
+			cancellation: new AbortController(),
+			reads: new Set(),
+		};
 		const settled = Promise.resolve()
 			.then(() =>
 				run((command, run, timeout) =>
@@ -164,6 +173,9 @@ export class CommandScheduler {
 			.then(() => request.result.resolve(true), request.result.reject)
 			// A timed-out request retains its lane through operation cleanup.
 			.then(() => activity.operation?.settled)
+			.then(async () => {
+				await Promise.all(activity.reads);
+			})
 			.finally(() => {
 				this.active.delete(tab);
 				this.onSettled();
@@ -172,6 +184,24 @@ export class CommandScheduler {
 		this.active.set(tab, { activity, settled });
 	}
 
+	private tryRead<T>(
+		activity: RequestActivity,
+		tab: string,
+		read: () => Promise<T>,
+	) {
+		const owner = this.active.get(tab);
+		if ((owner && owner.activity !== activity) || this.reading.has(tab)) return;
+		this.reading.add(tab);
+		const result = Promise.resolve().then(read);
+		const release = () => {
+			activity.reads.delete(settled);
+			this.reading.delete(tab);
+			this.drainQueue();
+		};
+		const settled = result.then(release, release);
+		activity.reads.add(settled);
+		return result;
+	}
 	private async execute(
 		activity: RequestActivity,
 		command: string,
@@ -182,7 +212,12 @@ export class CommandScheduler {
 		const start = (executionDeadline?: number) => {
 			const operation = Promise.resolve().then(() => {
 				cancellation.signal.throwIfAborted();
-				return run({ executionDeadline, signal: cancellation.signal });
+				return run({
+					executionDeadline,
+					signal: cancellation.signal,
+					tryRead: (tab, read) => this.tryRead(activity, tab, read),
+					settleReads: () => Promise.all(activity.reads),
+				});
 			});
 			const release = () => {
 				delete activity.operation;

@@ -1,10 +1,17 @@
-import type { BrowserContext, Page } from "playwright";
+import { EventEmitter } from "node:events";
+import type { BrowserContext, CDPSession, Page } from "playwright";
 import {
 	type ServerDeps,
 	type ServerOptions,
 	startServer,
 } from "../../packages/core/src/daemon/execute.ts";
 import { openSessionSocket } from "../../packages/core/src/daemon/server.ts";
+
+export async function mockPageConnection() {
+	return Object.assign(new EventEmitter(), {
+		send: async () => ({}),
+	}) as unknown as CDPSession;
+}
 
 function preparePage(page: Page, context: BrowserContext): Page {
 	page.context ??= () => context;
@@ -23,6 +30,7 @@ export async function startTestServer(
 ): ReturnType<typeof startServer> {
 	const { page, context } = deps;
 	preparePage(page, context);
+	context.newCDPSession ??= mockPageConnection;
 	context.pages ??= () => [page];
 	for (const existing of context.pages()) preparePage(existing, context);
 	context.on ??= (() => context) as typeof context.on;

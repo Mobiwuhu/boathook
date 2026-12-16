@@ -7,6 +7,7 @@ import {
 	shouldCrawlDiscoveredUrl,
 	URLFrontier,
 } from "../packages/core/src/commands/crawl/engine.ts";
+import { prepareCli } from "./support/commands.ts";
 
 describe("normalizeUrl", () => {
 	test("strips fragment", () => {
@@ -239,4 +240,24 @@ describe("RateLimiter", () => {
 		const elapsed = Date.now() - start;
 		expect(elapsed).toBeLessThan(50);
 	});
+});
+
+test("crawl rejects invalid input before navigation and keeps repeated filters", async () => {
+	const { workflowsCommands } = await import(
+		"../packages/core/src/commands/definitions/workflows.ts"
+	);
+	const prepare = (...args: string[]) =>
+		prepareCli(workflowsCommands.crawl, "crawl", [
+			"https://example.test",
+			...args,
+		]);
+	for (const input of [
+		["--robots"],
+		["--depth", "1.5"],
+		["--max-pages", "0"],
+		["--rate-limit", "1xx"],
+		["--same-origin", "--allow-external"],
+	])
+		expect(prepare(...input).ok).toBe(false);
+	expect(prepare("--include", "/one", "--include", "/two").ok).toBe(true);
 });

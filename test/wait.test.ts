@@ -1,397 +1,251 @@
 import { describe, expect, mock, test } from "bun:test";
+import type { DocumentHandle } from "../packages/core/src/browser/document.ts";
 import {
-	assignRefs,
 	clearRefs,
-	markStale,
+	createRefState,
+	publishRefs,
+	withRefState,
 } from "../packages/core/src/browser/refs.ts";
+import type { DocumentRoot } from "../packages/core/src/browser/tabs.ts";
 import { handleWait } from "../packages/core/src/commands/wait.ts";
+import { assignRefs } from "./support/refs.ts";
 
-function createMockPage(opts: {
-	url?: string;
-	bodyText?: string;
-	visibleSelectors?: Set<string>;
-	networkIdleResolves?: boolean;
-}) {
+function fixture() {
+	const waitFor = mock(async (_options: object) => {});
+	const waitForLoadState = mock(async (_state: string, _options: object) => {});
+	const innerText = mock(
+		async (_selector: string, _options: object) => "Exact   spacing",
+	);
+	const evaluate = mock(
+		async (
+			_expression: unknown,
+			_arg: unknown,
+			_options: object,
+			_isolated: boolean,
+		): Promise<boolean | { error: string }> => true,
+	);
+	const count = mock(async () => 1);
+	const locator = mock((_selector: string) => ({
+		waitFor,
+		count,
+		evaluate,
+	}));
+	const url = mock(() => "https://example.com/one/two?tag=*");
+	const target = mock(
+		() =>
+			({
+				locator,
+				waitForLoadState,
+				innerText,
+				url,
+			}) as unknown as DocumentRoot,
+	);
 	return {
-		url: () => opts.url ?? "https://example.com",
-		innerText: mock(async (_selector: string) => opts.bodyText ?? ""),
-		locator: (selector: string) => ({
-			first: () => ({
-				isVisible: mock(
-					async () => opts.visibleSelectors?.has(selector) ?? false,
-				),
-			}),
-		}),
-		waitForLoadState: mock(async (_state: string) => {
-			if (!opts.networkIdleResolves) {
-				throw new Error("Timeout exceeded");
-			}
-		}),
-	} as never;
+		target,
+		waitFor,
+		count,
+		waitForLoadState,
+		evaluate,
+		innerText,
+		locator,
+		url,
+	};
 }
 
-describe("handleWait", () => {
-	test("returns error when no args given", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, []);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
+describe("wait", () => {
+	test("requires exactly one mode and rejects options outside their mode", async () => {
+		const { target } = fixture();
+		for (const [operand, options] of [
+			[undefined, {}],
+			["#ready", { text: "ready" }],
+			[undefined, { text: "ready", url: "example" }],
+			["2", { state: "attached" }],
+			[undefined, { state: "hidden", load: "load" }],
+			[undefined, { fn: " ", urlMatch: "regex" }],
+			["-1", {}],
+			["1.5", {}],
+			["99999999999", {}],
+			[" ", {}],
+			[undefined, { fn: " " }],
+		] as [string | undefined, Parameters<typeof handleWait>[2]][]) {
+			expect(await handleWait(target, operand, options, 100)).toMatchObject({
+				code: "INVALID_ARGUMENTS",
+				exitCode: 2,
+			});
 		}
+		expect(target).not.toHaveBeenCalled();
 	});
 
-	test("returns error for unknown subcommand", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["badcmd"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown wait type");
-		}
-	});
-
-	// --- url subcommand ---
-
-	test("url — returns error when substring is missing", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["url"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
-
-	test("url — succeeds when URL already contains substring", async () => {
-		const page = createMockPage({ url: "https://example.com/dashboard" });
-
-		const result = await handleWait(page, ["url", "/dashboard"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("/dashboard");
-		}
-	});
-
-	// --- text subcommand ---
-
-	test("text — returns error when text is missing", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["text"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
-
-	test("text — succeeds when text is present on page", async () => {
-		const page = createMockPage({ bodyText: "Welcome to the dashboard" });
-
-		const result = await handleWait(page, ["text", "Welcome"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Welcome");
-		}
-	});
-
-	// --- visible subcommand ---
-
-	test("visible — returns error when selector is missing", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["visible"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
-
-	test("visible — succeeds when element is already visible", async () => {
-		const page = createMockPage({
-			visibleSelectors: new Set([".dashboard"]),
+	test("defaults to visible and forwards each selector wait state", async () => {
+		const { target, locator, waitFor } = fixture();
+		expect(await handleWait(target, "visible", {}, 100)).toEqual({
+			ok: true,
+			data: 'Element "visible" is visible',
 		});
+		for (const state of ["hidden", "attached", "detached"] as const) {
+			expect(
+				await handleWait(target, "#ready", { state }, 100, undefined, true),
+			).toEqual({
+				ok: true,
+				format: "json",
+				data: { waited: "selector", selector: "#ready", state },
+			});
+		}
+		expect(locator).toHaveBeenNthCalledWith(1, "visible");
+		expect(waitFor.mock.calls.map(([options]) => options)).toEqual(
+			["visible", "hidden", "attached", "detached"].map((state) => ({
+				state,
+				timeout: expect.any(Number),
+			})),
+		);
+	});
 
-		const result = await handleWait(page, ["visible", ".dashboard"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain(".dashboard");
+	test("resolves references and reports stale references", async () => {
+		const { target, locator, count } = fixture();
+		clearRefs();
+		try {
+			assignRefs([{ role: "button", name: "Ready" }], "default");
+			expect(await handleWait(target, "@e1", {}, 100)).toMatchObject({
+				ok: true,
+			});
+			expect(locator).toHaveBeenCalledWith(expect.stringMatching(/^aria-ref=/));
+			expect(
+				await handleWait(target, "@e99", { state: "hidden" }, 100),
+			).toMatchObject({ code: "STALE_REF" });
+			count.mockResolvedValue(0);
+			expect(
+				await handleWait(target, "@e1", { state: "detached" }, 100),
+			).toMatchObject({ code: "STALE_REF" });
+		} finally {
+			clearRefs();
 		}
 	});
 
-	// --- hidden subcommand ---
-
-	test("hidden — returns error when selector is missing", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["hidden"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
+	test("navigation during a wait invalidates the original ref", async () => {
+		const { target, waitFor } = fixture();
+		const state = createRefState();
+		await withRefState(state, async () => {
+			const entries = assignRefs(
+				[{ role: "button", name: "Ready" }],
+				"default",
+			);
+			const ref = entries.keys().next().value;
+			expect(ref).toBeDefined();
+			const oldDocument = {
+				evaluate: async () => false,
+				dispose: async () => {},
+			} as unknown as DocumentHandle;
+			publishRefs(entries, [oldDocument]);
+			waitFor.mockImplementationOnce(async () => {
+				state.navigation++;
+			});
+			expect(
+				await handleWait(target, ref, { state: "detached" }, 200),
+			).toMatchObject({
+				code: "STALE_REF",
+				error: expect.stringContaining("stale after navigation"),
+			});
+		});
 	});
 
-	test("hidden — succeeds when element is not visible", async () => {
-		const page = createMockPage({ visibleSelectors: new Set() });
-
-		const result = await handleWait(page, ["hidden", ".spinner"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain(".spinner");
+	test("uses case-sensitive substrings, anchored asterisk globs and explicit regexes", async () => {
+		const { target, url } = fixture();
+		for (const options of [
+			{ url: "example.com/one" },
+			{ url: "https://*.com/*?tag=*" },
+			{ url: "*example*two*" },
+			{ url: "*", urlMatch: "substring" },
+			{ url: "/one/[^/]+[?]tag=[*]$", urlMatch: "regex" },
+		] as const) {
+			expect(
+				await handleWait(target, undefined, options, 100, undefined, true),
+			).toMatchObject({ ok: true, data: { url: url() } });
 		}
+		for (const options of [
+			{ url: "example.com", urlMatch: "glob" },
+			{ url: "**/two" },
+			{ url: "ONE" },
+			{ url: "https://example.*example.com/one/two?tag=*" },
+		] as const) {
+			expect(await handleWait(target, undefined, options, 20)).toMatchObject({
+				code: "WAIT_TIMEOUT",
+			});
+		}
+		expect(
+			await handleWait(target, undefined, { url: "[", urlMatch: "regex" }, 100),
+		).toMatchObject({ code: "INVALID_ARGUMENTS" });
 	});
 
-	// --- network-idle subcommand ---
-
-	test("network-idle — succeeds when network goes idle", async () => {
-		const page = createMockPage({ networkIdleResolves: true });
-
-		const result = await handleWait(page, ["network-idle"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("network idle");
-		}
+	test("passes load state, text and expressions to the bound document", async () => {
+		const { target, waitForLoadState, innerText, evaluate } = fixture();
+		for (const load of ["load", "domcontentloaded", "networkidle"] as const)
+			expect(await handleWait(target, undefined, { load }, 100)).toMatchObject({
+				ok: true,
+			});
+		expect(waitForLoadState.mock.calls.map(([state]) => state)).toEqual([
+			"load",
+			"domcontentloaded",
+			"networkidle",
+		]);
+		expect(
+			await handleWait(target, undefined, { text: "Exact   spacing" }, 100),
+		).toMatchObject({ ok: true });
+		expect(innerText).toHaveBeenCalledWith("body", {
+			timeout: expect.any(Number),
+		});
+		expect(
+			await handleWait(target, undefined, { fn: "window.ready === true" }, 100),
+		).toMatchObject({ ok: true });
+		expect(evaluate).toHaveBeenLastCalledWith(
+			expect.any(Function),
+			"window.ready === true",
+			{ timeout: expect.any(Number) },
+			false,
+		);
 	});
 
-	test("network-idle — returns error on timeout", async () => {
-		const page = createMockPage({ networkIdleResolves: false });
-
-		const result = await handleWait(page, ["network-idle"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("network idle");
-		}
-	});
-
-	// --- numeric delay ---
-
-	test("numeric delay — succeeds with valid milliseconds", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["delay", "50"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("50ms");
-		}
-	});
-
-	test("numeric delay — returns error for zero", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["delay", "0"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage: wait delay");
-		}
-	});
-
-	test("numeric delay — returns error for negative value", async () => {
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["-100"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown wait type");
-		}
-	});
-
-	// --- polling behaviour ---
-
-	test("url — polls until condition is met", async () => {
-		let callCount = 0;
-		const page = {
-			url: () => {
-				callCount++;
-				return callCount >= 3
-					? "https://example.com/dashboard"
-					: "https://example.com/login";
+	test("distinguishes a timeout, expression failure, and cancellation", async () => {
+		const { target, evaluate } = fixture();
+		evaluate.mockResolvedValueOnce({
+			error: "SyntaxError: invalid expression",
+		});
+		expect(await handleWait(target, undefined, { fn: "(" }, 100)).toMatchObject(
+			{
+				code: "WAIT_EXPRESSION_ERROR",
+				error: expect.stringContaining("SyntaxError"),
 			},
-		} as never;
-
-		const result = await handleWait(page, ["url", "/dashboard"]);
-
-		expect(result.ok).toBe(true);
-		expect(callCount).toBeGreaterThanOrEqual(3);
+		);
+		evaluate.mockResolvedValue(false);
+		expect(
+			await handleWait(target, undefined, { fn: "false" }, 35),
+		).toMatchObject({ code: "WAIT_TIMEOUT" });
+		const cancellation = new AbortController();
+		const running = handleWait(
+			target,
+			undefined,
+			{ fn: "false" },
+			500,
+			cancellation.signal,
+		);
+		cancellation.abort();
+		const calls = evaluate.mock.calls.length;
+		expect(await running).toMatchObject({ code: "WAIT_CANCELLED" });
+		expect(evaluate).toHaveBeenCalledTimes(calls);
 	});
 
-	test("text — polls until text appears", async () => {
-		let callCount = 0;
-		const page = {
-			innerText: mock(async () => {
-				callCount++;
-				return callCount >= 3 ? "Welcome back" : "Loading...";
-			}),
-		} as never;
-
-		const result = await handleWait(page, ["text", "Welcome"]);
-
-		expect(result.ok).toBe(true);
-		expect(callCount).toBeGreaterThanOrEqual(3);
+	test("delay is cancellable and shares the command budget", async () => {
+		const { target } = fixture();
+		expect(await handleWait(target, "0", {}, 100)).toEqual({
+			ok: true,
+			data: "Waited 0ms",
+		});
+		expect(await handleWait(target, "100", {}, 20)).toMatchObject({
+			code: "WAIT_TIMEOUT",
+		});
+		const cancellation = new AbortController();
+		const running = handleWait(target, "1000", {}, 5000, cancellation.signal);
+		cancellation.abort();
+		expect(await running).toMatchObject({ code: "WAIT_CANCELLED" });
+		expect(target).not.toHaveBeenCalled();
 	});
-
-	test("visible — polls until element becomes visible", async () => {
-		let callCount = 0;
-		const page = {
-			locator: () => ({
-				first: () => ({
-					isVisible: mock(async () => {
-						callCount++;
-						return callCount >= 3;
-					}),
-				}),
-			}),
-		} as never;
-
-		const result = await handleWait(page, ["visible", ".loaded"]);
-
-		expect(result.ok).toBe(true);
-		expect(callCount).toBeGreaterThanOrEqual(3);
-	});
-
-	test("hidden — polls until element disappears", async () => {
-		let callCount = 0;
-		const page = {
-			locator: () => ({
-				first: () => ({
-					isVisible: mock(async () => {
-						callCount++;
-						return callCount < 3;
-					}),
-				}),
-			}),
-		} as never;
-
-		const result = await handleWait(page, ["hidden", ".spinner"]);
-
-		expect(result.ok).toBe(true);
-		expect(callCount).toBeGreaterThanOrEqual(3);
-	});
-
-	// --- ref support ---
-
-	test("visible — succeeds with ref when element is visible", async () => {
-		clearRefs();
-		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = {
-			getByRole: mock(() => ({
-				nth: mock(() => ({
-					first: () => ({
-						isVisible: mock(async () => true),
-					}),
-				})),
-				first: () => ({
-					isVisible: mock(async () => true),
-				}),
-			})),
-			locator: mock(() => ({
-				first: () => ({
-					isVisible: mock(async () => false),
-				}),
-			})),
-		} as never;
-
-		const result = await handleWait(page, ["visible", "@e1"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("@e1");
-		}
-	});
-
-	test("hidden — succeeds with ref when element is not visible", async () => {
-		clearRefs();
-		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = {
-			getByRole: mock(() => ({
-				nth: mock(() => ({
-					first: () => ({
-						isVisible: mock(async () => false),
-					}),
-				})),
-				first: () => ({
-					isVisible: mock(async () => false),
-				}),
-			})),
-			locator: mock(() => ({
-				first: () => ({
-					isVisible: mock(async () => true),
-				}),
-			})),
-		} as never;
-
-		const result = await handleWait(page, ["hidden", "@e1"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("@e1");
-		}
-	});
-
-	test("visible — returns error for stale ref", async () => {
-		clearRefs();
-		assignRefs([{ role: "button", name: "Submit" }], "default");
-		markStale();
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["visible", "@e1"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("stale");
-		}
-	});
-
-	test("visible — returns error for unknown ref", async () => {
-		clearRefs();
-		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({});
-
-		const result = await handleWait(page, ["visible", "@e99"]);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown ref");
-		}
-	});
-});
-
-test("matches an existing URL against a safe regular expression", async () => {
-	const page = { url: () => "https://example.test/dashboard/42" } as Page;
-	const result = await handleWait(
-		page,
-		["url-pattern", "/dashboard/\\d+$"],
-		100,
-	);
-	expect(result).toMatchObject({
-		ok: true,
-		data: expect.stringContaining("URL matches"),
-	});
-});
-
-test("aborts a polling wait when execution is cancelled", async () => {
-	const page = { url: () => "https://example.test/" } as Page;
-	const controller = new AbortController();
-	const result = handleWait(
-		page,
-		["url", "/missing"],
-		30_000,
-		controller.signal,
-	);
-	controller.abort();
-	expect(await result).toMatchObject({ ok: false });
 });

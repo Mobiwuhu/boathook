@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { handleLogin } from "../packages/core/src/commands/login.ts";
+import { sessionCommands } from "../packages/core/src/commands/definitions/session.ts";
+import type { handleLogin as login } from "../packages/core/src/commands/login.ts";
 import {
 	type CommandConfig,
 	TRUST_PROJECT_CONFIG_ENV,
 } from "../packages/core/src/config/schema.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const VALID_CONFIG: CommandConfig = {
 	environments: {
@@ -48,7 +50,24 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		waitForSelector: mock(() => Promise.resolve()),
 		screenshot: mock(() => Promise.resolve()),
 		...overrides,
-	} as never;
+	} as unknown as Parameters<typeof login>[1] & {
+		screenshot: Parameters<typeof login>[3];
+	};
+}
+
+function handleLogin(
+	config: CommandConfig | null,
+	page: ReturnType<typeof mockPage>,
+	args: string[],
+) {
+	const call = prepareCli(sessionCommands.login, "login", args);
+	return call.ok
+		? call.run({
+				config,
+				page,
+				environment: { saveImage: page.screenshot },
+			} as never)
+		: call;
 }
 
 describe("login command", () => {
@@ -208,7 +227,8 @@ describe("login command", () => {
 		expect(res.ok).toBe(false);
 		if (!res.ok) {
 			expect(res.error).toContain("Login failed");
-			expect(res.error).toContain("Could not find input field");
+			expect(res.error).toContain("Element not found");
+			expect(page.getByRole).toHaveBeenCalledTimes(1);
 		}
 	});
 });

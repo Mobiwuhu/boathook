@@ -15,6 +15,7 @@ export const callSchema = z.object({
 		)
 		.optional(),
 });
+export const inputHoldId = z.uuid({ version: "v4" });
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
@@ -37,12 +38,19 @@ export const shutdownFailureSchema = shutdownReceiptSchema.extend({
 export type ShutdownFailure = z.infer<typeof shutdownFailureSchema>;
 export type ShutdownReceipt = z.infer<typeof shutdownReceiptSchema>;
 
+export type CommandFields = {
+	args: Record<string, unknown>;
+	options: Record<string, unknown>;
+};
 export type Request = {
+	fields?: CommandFields;
 	cmd: string;
 	args: string[];
 	cwd?: string;
 	tab?: string;
 	snapshotId?: string;
+	inputHold?: string;
+	observe?: boolean;
 	timeout?: number;
 	/** An unsupported in-daemon session target, validated by the dispatcher */
 	session?: string;
@@ -89,17 +97,25 @@ function queueTimeoutField(obj: Record<string, unknown>) {
 		: {};
 }
 
-export type WireRequest = Omit<Request, "cmd" | "args"> &
+export type WireRequest = Omit<Request, "cmd" | "args" | "fields"> &
 	z.infer<typeof callSchema>;
 function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 	const call = callSchema.safeParse(obj);
-	if (!call.success || "cmd" in obj || "args" in obj)
+	if (
+		!call.success ||
+		"cmd" in obj ||
+		"args" in obj ||
+		("observe" in obj && typeof obj.observe !== "boolean") ||
+		("inputHold" in obj && !inputHoldId.safeParse(obj.inputHold).success)
+	)
 		throw new Error("Expected a command path and named input");
 	const common = parseCommonFields(obj);
 	return {
 		...call.data,
+		...(obj.observe === true && { observe: true }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
+		...(typeof obj.inputHold === "string" && { inputHold: obj.inputHold }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
 		timeout: common.timeout,
 		session: common.session,

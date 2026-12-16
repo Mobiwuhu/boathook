@@ -3,5 +3,10 @@
 	"compilerOptions": {
 		"lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"]
 	},
-	"include": ["apps/cli/src", "packages/core/src"]
+	"include": [
+		"apps/cli/src",
+		"apps/cli/build.ts",
+		"apps/cli/standalone.ts",
+		"packages/core/src"
+	]
 }

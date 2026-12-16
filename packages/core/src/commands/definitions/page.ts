@@ -1,53 +1,68 @@
 import { z } from "incur";
+import { singleElement } from "../../browser/refs.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
-import { handleBack } from "../back.ts";
-import { handleClick } from "../click.ts";
+import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
-import { handleEval } from "../eval.ts";
-import { handleExtract } from "../extract.ts";
-import { handleFill } from "../fill.ts";
-import { handleForward } from "../forward.ts";
-import { handleGesture } from "../gesture.ts";
+import { evalArguments, evalStdin, handleEval } from "../eval.ts";
+import {
+	extractLinks,
+	extractMeta,
+	extractSelect,
+	extractTable,
+	prepareLinkFilter,
+} from "../extract.ts";
 import { handleGoto } from "../goto.ts";
-import { handleHover } from "../hover.ts";
+import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
-import { locatorAction } from "../locator-actions.ts";
+import { elementActions, runElementAction } from "../locator-actions.ts";
 import { handlePageEval } from "../page-eval.ts";
-import { handlePress } from "../press.ts";
+import { handlePress, releasedModifiers } from "../press.ts";
 import { handleReload } from "../reload.ts";
-import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
-import { handleScroll } from "../scroll.ts";
-import { handleSelect } from "../select.ts";
+import {
+	handleRun,
+	scriptArguments,
+	scriptInput,
+	scriptOptions,
+	scriptStdin,
+} from "../run.ts";
+import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
 import { handleSnapshot } from "../snapshot.ts";
 import { handleText } from "../text.ts";
 import { handleTitle } from "../title.ts";
 import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
-import { handleViewport } from "../viewport.ts";
-import { handleWait } from "../wait.ts";
+import { describeDisplay, getViewport, resolveViewport } from "../viewport.ts";
 import {
-	argvActions,
-	argvPageCommand,
-	argvSessionPageCommand,
+	handleWait,
+	parseWaitCondition,
+	waitArguments,
+	waitOptions,
+} from "../wait.ts";
+import {
 	callerPath,
-	optionFlags,
+	changePage,
+	commandGroup,
+	inputAction,
+	parsedContextCommand,
 	parsedPageCommand,
-	positionals,
-	sessionCommandGroup,
+	readPage,
 } from "./definition.ts";
-
-const locatorFlags = {
-	"--name": z.string().optional(),
-	"--selector": z.string().optional(),
-	"--index": z.string().optional(),
-};
+import { domCommands } from "./dom.ts";
+import { findCommands } from "./find.ts";
+import { inputCommands } from "./input.ts";
+import {
+	snapshotViewAliases,
+	snapshotViewInput,
+	snapshotViewOptions,
+} from "./snapshot-options.ts";
 
 export const pageCommands = {
+	...domCommands,
 	goto: parsedPageCommand({
-		exclusive: ({ options }) =>
-			Boolean(options.viewport || options.device || options.preset),
-		description: "Navigate to URL, return page title",
+		behavior: changePage,
+		description:
+			"Navigate to a URL and report title, final URL, HTTP status and redirects",
 		args: z.object({ url: z.string().min(1) }),
 		options: z.object({
 			viewport: z
@@ -65,123 +80,157 @@ export const pageCommands = {
 				.min(1)
 				.optional()
 				.describe("Use the mobile, tablet, or desktop preset"),
-			autoSnapshot: z
-				.boolean()
-				.optional()
-				.describe("Refresh element references after navigating"),
 		}),
-		run: ({ page, input }) => handleGoto(page, input.args.url, input.options),
-	}),
-	text: parsedPageCommand({
-		description: "Return visible text content",
-		keepsSnapshot: true,
-		run: ({ page }) => handleText(page),
-	}),
-	snapshot: parsedPageCommand({
-		description: "Show page elements with refs",
-		details: "Default mode shows only interactive elements.",
-		options: z.object({
-			inclusive: z
-				.boolean()
-				.optional()
-				.describe("Include structural nodes with names"),
-			full: z.boolean().optional().describe("Include all nodes in the tree"),
-		}),
-		alias: { inclusive: "i", full: "f" },
-		keepsSnapshot: true,
-		run: async ({ page, request, identity, input: { options } }) => {
-			const snapshot = identity && {
-				tabId: identity.id,
-				snapshotId: `s-${crypto.randomUUID()}`,
+		plan: ({ args, options }) => {
+			const { device, preset, viewport } = options;
+			const display =
+				device || preset || viewport
+					? resolveViewport({ size: viewport, device, preset })
+					: undefined;
+			return {
+				exclusive: !!display,
+				run: async ({ page, environment, request }) => {
+					if (display) await environment.setDisplay(display);
+					return handleGoto(page, args.url, display, request.json);
+				},
 			};
-			const response = await handleSnapshot(page, {
-				mode: options.full
-					? "full"
-					: options.inclusive
-						? "inclusive"
-						: "default",
-				json: request.json,
-				identity: snapshot,
-			});
-			if (identity)
-				identity.snapshotId = response.ok ? snapshot?.snapshotId : undefined;
-			return response;
 		},
 	}),
-	run: argvSessionPageCommand({
+	text: parsedPageCommand({
+		description: "Read rendered text from the document or a single element",
+		usage: "boathook --session NAME text [selector|@ref]",
+		args: z.object({ target: z.string().trim().min(1).optional() }),
+		behavior: elementActions.text.behavior,
+		run: (context) => {
+			const { target } = context.input.args;
+			return target === undefined
+				? handleText(context.target())
+				: runElementAction(
+						context,
+						target,
+						(root) => singleElement(root, target),
+						elementActions.text.run,
+					);
+		},
+	}),
+	snapshot: parsedPageCommand({
+		behavior: readPage,
+		description:
+			"Show the selected document's accessibility tree and element refs",
+		usage: `boathook [--json] --session NAME snapshot [--interactive] [--selector CSS] [--depth N] [--compact] [--urls]
+
+  -i, --interactive   Keep interactive elements, headings, status and dialog context
+  -s, --selector CSS  Show a single subtree in the selected document
+  -d, --depth N       Limit displayed nesting, with root nodes at depth 0
+  -c, --compact       Remove unnamed grouping containers while keeping their contents
+  -u, --urls          Show resolved HTTP(S) link destinations without credentials, queries or fragments
+
+A visible modal limits the default view. Explicit background scopes are read-only.
+Each successful snapshot replaces the previous refs in this tab.`,
+		options: snapshotViewOptions,
+		alias: snapshotViewAliases,
+		run: ({
+			target,
+			request,
+			identity,
+			signal,
+			executionDeadline,
+			input: { options },
+		}) =>
+			handleSnapshot(target(), {
+				...snapshotViewInput(options),
+				deadline: executionDeadline,
+				json: request.json,
+				identity,
+				signal,
+			}),
+	}),
+	run: parsedContextCommand({
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
 		args: scriptArguments,
-		options: optionFlags(scriptOptions),
-		syntax: "script",
-		run: ({ page, sessionContext, request, signal }) =>
-			handleRun(page, sessionContext, request.args, signal),
+		options: scriptOptions,
+		syntax: "delimited",
+		readCliInput: scriptStdin,
+		plan: ({ args, options }) => {
+			const read = scriptInput(options);
+			return {
+				run: async ({ request, config, withPage, sessionContext, signal }) => {
+					const data = await read(
+						request.cwd ?? config?.projectDir ?? process.cwd(),
+					);
+					return withPage(({ page }) =>
+						handleRun(page, sessionContext, args, data, signal),
+					);
+				},
+			};
+		},
 	}),
-	click: argvPageCommand({
-		syntax: "locator",
-		description: "Click an element by ref, accessible name, or selector",
-		usage:
-			"boathook --session NAME click <@ref | --name NAME | --selector SELECTOR> [--index N | --near TEXT] [--auto-snapshot]",
-		args: positionals("ref?"),
-		options: z.object({
-			...locatorFlags,
-			"--near": z.string().optional(),
-			"--auto-snapshot": z.boolean().optional(),
+	...inputCommands,
+	find: findCommands,
+	scroll: parsedPageCommand({
+		behavior: inputAction("direct"),
+		syntax: "delimited",
+		description:
+			"Scroll the selected frame or a container and report actual movement",
+		usage: `boathook --session NAME scroll [up|down|left|right] [distance] [--selector CSS_OR_REF]
+boathook --session NAME scroll <top|bottom>
+boathook --session NAME scroll <x> <y>
+
+Distances and coordinates are in CSS pixels. Without a distance, up and down
+scroll the frame by one viewport height. Bare scroll, left, right, and an
+explicit container default to 300 pixels.`,
+		args: z.object({
+			target: z
+				.string()
+				.optional()
+				.describe("Direction, top, bottom, or the horizontal coordinate"),
+			distanceOrY: z
+				.string()
+				.optional()
+				.describe("Relative distance in CSS pixels or the vertical coordinate"),
 		}),
-		run: ({ page, request }) =>
-			locatorAction(page, "click", request.args) ??
-			handleClick(page, request.args, {
-				autoSnapshot: request.args.includes("--auto-snapshot"),
+		options: z.object({
+			selector: z
+				.string()
+				.optional()
+				.describe(
+					"Scroll only this container in the selected frame, addressed by CSS or @ref",
+				),
+		}),
+		plan: ({ args, options: { selector } }) => {
+			if (selector?.trim() === "")
+				throw new Error("Provide a non-empty --selector.");
+			const operation = parseScroll(args.target, args.distanceOrY, selector);
+			return {
+				run: ({ target, request, executionDeadline }) =>
+					handleScroll(target(), operation, {
+						selector,
+						deadline: executionDeadline,
+						json: request.json,
+					}),
+			};
+		},
+	}),
+	scrollintoview: parsedPageCommand({
+		behavior: inputAction("direct"),
+		description:
+			"Scroll a CSS selector or element reference into view in the selected frame",
+		args: z.object({
+			target: z
+				.string()
+				.refine((value) => value.trim() !== "", "Provide a non-empty target.")
+				.describe("CSS selector or @ref"),
+		}),
+		run: ({ target, request, input, executionDeadline }) =>
+			handleScrollIntoView(target(), input.args.target, {
+				deadline: executionDeadline,
+				json: request.json,
 			}),
 	}),
-	hover: argvPageCommand({
-		description: "Hover over an element by ref",
-		usage: `boathook --session NAME hover <@ref> [--duration <ms>]
-
-Flags:
-  --duration <ms>   Hold the hover for the given duration (useful for delayed tooltips)`,
-		args: positionals("ref"),
-		options: z.object({ "--duration": z.string().optional() }),
-
-		run: ({ page, request }) => handleHover(page, request.args),
-	}),
-	fill: argvPageCommand({
-		description: "Fill an input by ref, accessible name, or selector",
-		usage:
-			"boathook --session NAME fill <@ref | --name NAME | --selector SELECTOR> [--index N] <value>",
-		args: positionals("ref", "value+"),
-		options: z.object(locatorFlags),
-		syntax: "locator",
-		run: ({ page, request }) =>
-			locatorAction(page, "fill", request.args) ??
-			handleFill(page, request.args),
-	}),
-	select: argvPageCommand({
-		description:
-			"Select a dropdown option by ref, accessible name, or selector",
-		usage:
-			"boathook --session NAME select <@ref | --name NAME | --selector SELECTOR> [--index N] <option>",
-		args: positionals("ref", "option+"),
-		options: z.object(locatorFlags),
-		syntax: "locator",
-		run: ({ page, request }) =>
-			locatorAction(page, "select", request.args) ??
-			handleSelect(page, request.args),
-	}),
-	scroll: argvPageCommand({
-		description: "Scroll the page or an element into view",
-		usage: `boathook --session NAME scroll down               Scroll down one viewport height
-boathook --session NAME scroll up                 Scroll up one viewport height
-boathook --session NAME scroll top                Scroll to top of page
-boathook --session NAME scroll bottom             Scroll to bottom of page
-boathook --session NAME scroll <@ref>             Scroll element into view
-boathook --session NAME scroll <x> <y>            Scroll to coordinates`,
-		args: positionals("target", "y?"),
-
-		run: ({ page, request }) => handleScroll(page, request.args),
-	}),
-	press: argvPageCommand({
+	press: parsedPageCommand({
+		behavior: changePage,
 		description: "Send keyboard key presses",
 		usage: `boathook --session NAME press <key> [key ...]
 
@@ -198,19 +247,21 @@ Examples:
   boathook --session NAME press Control+a           Select all
 
 Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
-		args: positionals("keys+"),
-		options: z.object({ "--auto-snapshot": z.boolean().optional() }),
-
-		run: ({ page, request }) =>
-			handlePress(page, request.args, {
-				autoSnapshot: request.args.includes("--auto-snapshot"),
-			}),
+		args: z.object({ keys: z.array(z.string()).min(1) }),
+		plan: ({ args: { keys } }) => ({
+			behavior: {
+				effect: "change",
+				inputUse: { releasedModifiers: releasedModifiers(keys) },
+			},
+			run: ({ page }) => handlePress(page, keys),
+		}),
 	}),
-	viewport: sessionCommandGroup(
+	viewport: commandGroup(
 		{
-			description: "Get or set browser viewport size",
+			description:
+				"Inspect the actual viewport or configure this tab and future tabs",
 			usage: `boathook --session NAME viewport get              Show current viewport size
-boathook --session NAME viewport set <width> <height>  Set viewport (e.g. 320 568)
+boathook --session NAME viewport set <width> <height> [scale]   Set viewport and optional pixel ratio
 boathook --session NAME viewport set <WxH>            Set viewport (e.g. 320x568)
 
 Flags:
@@ -219,45 +270,76 @@ Flags:
 		},
 		{
 			get: parsedPageCommand({
-				description: "Show the current viewport",
-				run: ({ page }) => handleViewport(page, {}),
+				behavior: readPage,
+				description:
+					"Show actual geometry, settings, new-tab defaults and differences",
+				plan: () => ({ inspection: true }),
+				run: ({ environment, request }) =>
+					getViewport(environment, request.json),
 			}),
 			set: parsedPageCommand({
+				behavior: { effect: "invalidate" },
 				description: "Set the viewport size",
-				exclusive: ({ args, options }) => {
-					if (!args.size && !options.device && !options.preset)
-						throw new Error("Specify size, --device or --preset.");
-					return true;
-				},
-				args: positionals("size?", "height?"),
+				args: z.object({
+					size: z.string().optional(),
+					height: z.string().optional(),
+					scale: z.string().optional(),
+				}),
 				options: z.object({
 					device: z.string().optional(),
 					preset: z.string().optional(),
 				}),
 
-				run: ({ page, input }) =>
-					handleViewport(page, { ...input.args, ...input.options }),
+				plan: ({ args, options }) => {
+					if (!args.size && !options.device && !options.preset)
+						throw new Error("Specify size, --device or --preset.");
+					const display = resolveViewport({ ...args, ...options });
+					return {
+						exclusive: true,
+						run: async ({ environment }) => {
+							await environment.setDisplay(display);
+							return {
+								ok: true,
+								data: `Viewport set to ${describeDisplay(display)}`,
+							};
+						},
+					};
+				},
 			}),
 		},
 	),
-	eval: argvPageCommand({
-		description: "Run JavaScript in the page context",
+	eval: parsedPageCommand({
+		behavior: { effect: "invalidate" },
+		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
+boathook --session NAME eval --stdin
 
-Evaluates a JavaScript expression in the browser page context using page.evaluate().
-Returns the result as a string (objects are JSON-stringified).
+Evaluates an expression in the selected frame. Use page-eval for the whole Page.
+Provide one expression or read UTF-8 from stdin. The size limit is 128 KiB.
 
 Examples:
   boathook --session NAME eval "document.title"
   boathook --session NAME eval "document.querySelector('h1').textContent"
   boathook --session NAME eval "window.innerWidth"
   boathook --session NAME eval "getComputedStyle(document.body).backgroundColor"`,
-		args: positionals("expression+"),
+		args: z.object({
+			expression: z.array(z.string()).optional().meta({ literal: true }),
+		}),
+		options: z.object({
+			stdin: z
+				.boolean()
+				.optional()
+				.describe("Read the expression from standard input (CLI only)"),
+		}),
 
-		syntax: "expression",
-		run: ({ page, request }) => handleEval(page, request.args),
+		syntax: "delimited",
+		readCliInput: evalStdin,
+		plan: ({ args, options }) => {
+			const expression = evalArguments(args.expression ?? [], !!options.stdin);
+			return { run: ({ target }) => handleEval(target(), expression) };
+		},
 	}),
-	"page-eval": argvSessionPageCommand({
+	"page-eval": parsedContextCommand({
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 
@@ -269,177 +351,256 @@ Examples:
   boathook --session NAME page-eval "page.url()"
   boathook --session NAME page-eval "page.viewportSize()"
   boathook --session NAME page-eval "await page.evaluate(() => document.title)"`,
-		args: positionals("expression+"),
-
-		syntax: "expression",
-		run: ({ page, request }) => handlePageEval(page, request.args),
-	}),
-	wait: argvPageCommand({
-		description: "Wait for a condition before proceeding",
-		usage: `boathook --session NAME wait url <substring>        Wait until URL contains substring
-boathook --session NAME wait url-pattern <regex>  Wait until URL matches a regular expression
-boathook --session NAME wait text <string>          Wait until page text contains string
-boathook --session NAME wait visible <selector|@ref>    Wait until element is visible
-boathook --session NAME wait hidden <selector|@ref>     Wait until element disappears
-boathook --session NAME wait network-idle           Wait until no pending network requests
-boathook --session NAME wait delay <ms>                   Wait for a fixed delay (last resort)
-
-Set --timeout before the command to change the deadline. Polls at 100ms intervals.`,
-		...argvActions({
-			url: { args: positionals("substring") },
-			"url-pattern": { args: positionals("regex") },
-			text: { args: positionals("text") },
-			visible: { args: positionals("selector") },
-			hidden: { args: positionals("selector") },
-			"network-idle": {},
-			delay: { args: z.object({ ms: z.string().regex(/^[1-9]\d*$/) }) },
+		args: z.object({
+			expression: z
+				.array(z.string(), "Missing expression.")
+				.min(1, "Missing expression.")
+				.refine((words) => !!words.join(" ").trim(), "Missing expression.")
+				.meta({ literal: true }),
 		}),
-		run: ({ page, request, config, executionDeadline, signal }) =>
-			handleWait(
-				page,
-				request.args,
-				executionDeadline === undefined
-					? resolveTimeout(request.timeout, config?.timeout)
-					: Math.max(1, executionDeadline - performance.now()),
-				signal,
+		syntax: "delimited",
+		run: ({ withPage, input }) =>
+			withPage(({ page }) => handlePageEval(page, input.args.expression)),
+	}),
+	download: parsedPageCommand({
+		behavior: { effect: "activate", inputUse: "pointer" },
+		description:
+			"Click a single target and save its new download after checking the file",
+		args: z.object({
+			selector: z.string().trim().min(1),
+			path: callerPath().min(1).meta({ callerPath: true }),
+		}),
+		options: downloadOptions,
+		run: (ctx) =>
+			handleDownload(
+				ctx,
+				ctx.input.options,
+				ctx.input.args.path,
+				ctx.input.args.selector,
 			),
 	}),
+	wait: parsedPageCommand({
+		behavior: { effect: "invalidate" },
+		description:
+			"Wait for a condition in the selected document or a fixed duration",
+		usage: `boathook --session NAME wait <selector|@ref> [--state visible|hidden|attached|detached]
+boathook --session NAME wait <ms>
+boathook --session NAME wait --text <text>
+boathook --session NAME wait --url <pattern> [--url-match glob|substring|regex]
+boathook --session NAME wait --load <load|domcontentloaded|networkidle>
+boathook --session NAME wait --fn <expression>
+boathook --session NAME wait --download [path] [--expect-type MIME] [--expect-min-size BYTES] [--expect-max-size BYTES]
+
+--download claims the oldest unclaimed download on this tab, or waits for the next one.
+Without a path the returned file lasts only for the current browser context.
+
+Choose one mode. --state only applies to selectors and defaults to visible.
+Multiple matches fail. A missing selector satisfies hidden or detached.
+A ref must still identify its original node when the wait begins.
+--text matches a case-sensitive substring of visible body text.
+--url checks the selected document. It uses a glob if the pattern contains *, otherwise a literal substring.
+Glob matches the whole URL and * spans any characters. Use --url-match to
+choose an explicit mode. Regex uses JavaScript regular expression source.
+--load checks the selected document's current load state. Use networkidle
+only when the page is expected to become quiet.
+--fn waits for a truthy synchronous JavaScript expression in the selected frame.
+Set global --timeout before wait to change the execution budget.`,
+		args: waitArguments,
+		options: waitOptions,
+		plan: ({ args, options }) => {
+			const {
+				download,
+				expectType,
+				expectMinSize,
+				expectMaxSize,
+				...conditions
+			} = options;
+			if (download !== undefined) {
+				if (
+					args.target !== undefined ||
+					Object.values(conditions).some((v) => v !== undefined)
+				)
+					throw new Error(
+						"--download cannot be combined with another wait condition.",
+					);
+				return { run: (ctx) => handleDownload(ctx, options, download) };
+			}
+			if (
+				expectType !== undefined ||
+				expectMinSize !== undefined ||
+				expectMaxSize !== undefined
+			)
+				throw new Error("File expectations require --download.");
+			const condition = parseWaitCondition(args.target, options);
+			if ("error" in condition) throw new Error(condition.error);
+			return {
+				run: ({ target, request, config, executionDeadline, signal }) =>
+					handleWait(
+						target,
+						args.target,
+						options,
+						executionDeadline === undefined
+							? resolveTimeout(request.timeout, config?.timeout)
+							: Math.max(1, executionDeadline - performance.now()),
+						signal,
+						!!request.json,
+						condition,
+					),
+			};
+		},
+	}),
 	url: parsedPageCommand({
-		description: "Print the current page URL",
-		keepsSnapshot: true,
+		behavior: readPage,
+		description: "Print the top-level tab URL, independent of frame selection",
 		run: ({ page }) => handleUrl(page),
 	}),
 	back: parsedPageCommand({
+		behavior: changePage,
 		description: "Navigate back in history",
-		run: ({ page }) => handleBack(page),
+		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
+		behavior: changePage,
 		description: "Navigate forward in history",
-		run: ({ page }) => handleForward(page),
+		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
-	reload: argvPageCommand({
+	reload: parsedPageCommand({
+		behavior: changePage,
 		description: "Reload the current page",
 		usage: `boathook --session NAME reload [--hard]
 
 Flags:
   --hard   Clear browser cache before reloading`,
-		options: z.object({ "--hard": z.boolean().optional() }),
+		options: z.object({ hard: z.boolean().optional() }),
+		plan: ({ options }) => ({ exclusive: options.hard }),
 
-		run: ({ page, request }) => handleReload(page, request.args),
+		run: ({ page, input }) => handleReload(page, input.options.hard),
 	}),
-	attr: argvPageCommand({
-		description: "Read element attributes by ref",
-		usage: `boathook --session NAME attr <@ref> [attribute]
-
-Examples:
-  boathook --session NAME attr @e1 href              Get a single attribute value
-  boathook --session NAME attr @e1 aria-current      Check ARIA attributes
-  boathook --session NAME attr @e1 class             Get class list
-  boathook --session NAME attr @e1                   Show all attributes as key=value pairs`,
-		args: positionals("ref", "attribute?"),
-
-		keepsSnapshot: true,
-		run: ({ page, request }) => handleAttr(page, request.args),
+	attr: parsedPageCommand({
+		behavior: readPage,
+		description:
+			"Read one attribute or list all attributes on a single element",
+		usage: "boathook --session NAME attr <selector|@ref> [attribute]",
+		args: z.object({
+			target: z.string().trim().min(1),
+			attribute: z.string().trim().min(1).optional(),
+		}),
+		run: ({ target, request, input }) =>
+			handleAttr(
+				target(),
+				input.args.target,
+				input.args.attribute,
+				request.json,
+			),
 	}),
-	upload: argvPageCommand({
-		description: "Set file(s) on a file input by ref",
-		usage: `boathook --session NAME upload <@ref> <file> [file ...]
+	upload: parsedPageCommand({
+		behavior: changePage,
+		description: "Set file(s) on a file input by selector or ref",
+		usage: `boathook --session NAME upload <selector|@ref> <file> [file ...]
 
 Sets one or more files on an <input type="file"> element using Playwright's setInputFiles().
 
 Examples:
   boathook --session NAME upload @e5 /path/to/file.pdf
-  boathook --session NAME upload @e5 /path/to/a.jpg /path/to/b.jpg`,
-		args: z.object({ ref: z.string(), files: z.array(callerPath()).min(1) }),
+  boathook --session NAME upload '#files' /path/to/a.jpg /path/to/b.jpg`,
+		args: z.object({
+			target: z.string().min(1),
+			files: z.array(callerPath().min(1).meta({ callerPath: true })).min(1),
+		}),
 
-		run: ({ page, request }) => handleUpload(page, request.args),
+		run: ({ target, input, executionDeadline }) =>
+			handleUpload(target(), input.args, executionDeadline),
 	}),
-	html: argvPageCommand({
-		description: "Get page or element HTML",
-		usage: `boathook --session NAME html [selector|@ref]
+	html: parsedPageCommand({
+		behavior: readPage,
+		description: "Read document or element HTML",
+		usage: `boathook --session NAME html [selector|@ref] [--inner]
 
-Without arguments, returns full page HTML.
-With a selector or ref, returns outerHTML of that element.`,
-		args: positionals("target?"),
-
-		keepsSnapshot: true,
-		run: ({ page, request }) => handleHtml(page, request.args),
+Defaults to the document root or the specified element. Use --inner to read its contents.`,
+		args: z.object({ target: z.string().trim().min(1).optional() }),
+		options: z.object({ inner: z.boolean().optional() }),
+		run: ({ target, request, input, executionDeadline }) =>
+			handleHtml(target(), input.args.target, {
+				inner: input.options.inner,
+				json: request.json,
+				deadline: executionDeadline,
+			}),
 	}),
 	title: parsedPageCommand({
-		description: "Get the page title",
-		keepsSnapshot: true,
+		behavior: readPage,
+		description: "Get the top-level tab title, independent of frame selection",
 		run: ({ page }) => handleTitle(page),
 	}),
-	"element-count": argvPageCommand({
+	"element-count": parsedPageCommand({
+		behavior: readPage,
 		description: "Count elements matching a selector",
 		usage: `boathook --session NAME element-count <selector|@ref>
 
 Returns the number of elements matching the selector.`,
-		args: positionals("target"),
-
-		keepsSnapshot: true,
-		run: ({ page, request }) => handleElementCount(page, request.args),
-	}),
-	gesture: argvPageCommand({
-		description: "Perform touch gestures",
-		usage: `boathook --session NAME gesture <type> [args]
-
-Types:
-  swipe <direction> [@ref]     Swipe left/right/up/down
-  long-press <@ref>            Long press an element
-  double-tap <@ref>            Double tap an element
-  drag <@ref> --to <@ref>      Drag element to another
-
-Flags:
-  --speed <fast|slow>    Swipe speed
-  --duration <ms>        Long press duration (default: 500)
-  --distance <px>        Swipe distance (default: 200)`,
-		args: positionals("type", "operands*"),
-		options: z.object({
-			"--speed": z.string().optional(),
-			"--duration": z.string().optional(),
-			"--distance": z.string().optional(),
-			"--to": z.string().optional(),
+		args: z.object({
+			target: z.string("Usage: element-count <selector|@ref>").trim().min(1),
 		}),
 
-		run: ({ page, request }) => handleGesture(page, request.args),
+		run: ({ target, input, request }) =>
+			handleElementCount(target(), input.args.target, request.json),
 	}),
-	extract: argvPageCommand({
-		description: "Extract structured data from the page",
-		usage: `boathook [--json] --session NAME extract <subcommand> [args]
-
-Subcommands:
-  table <selector|@ref>              Extract HTML table as structured data
-  links [--filter <pattern>]         Extract all links with href and text
-  meta                               Extract meta tags, Open Graph, Twitter Card, JSON-LD
-  select <selector> [--attr <name>]  Extract matching elements' text or attribute
-
-Flags:
-  --json (global)  Output as JSON
-  --csv               Output table as CSV (table subcommand only)
-  --filter <pattern>  Filter links by URL pattern (links subcommand only)
-  --attr <name>       Extract specific attribute (select subcommand only)
-
-Examples:
-  boathook --session NAME extract table "table.results"
-  boathook --session NAME extract links --filter "example\\.com"
-  boathook --json --session NAME extract meta
-  boathook --session NAME extract select "h2" --attr id`,
-		...argvActions({
-			table: {
-				args: positionals("selector"),
-				options: z.object({ "--csv": z.boolean().optional() }),
-			},
-			links: { options: z.object({ "--filter": z.string().optional() }) },
-			meta: {},
-			select: {
-				args: positionals("selector"),
-				options: z.object({ "--attr": z.string().optional() }),
-			},
-		}),
-		run: ({ page, request }) =>
-			handleExtract(page, request.args, {
-				json: request.json,
+	extract: commandGroup(
+		{
+			description: "Extract structured data from the page",
+			usage: `boathook [--json] --session NAME extract table <selector|@ref> [--csv]
+boathook [--json] --session NAME extract links [--filter <regex>]
+boathook [--json] --session NAME extract meta
+boathook [--json] --session NAME extract select <selector|@ref> [--attr <name>]`,
+		},
+		{
+			table: parsedPageCommand({
+				behavior: readPage,
+				description: "Extract one HTML table as structured data",
+				args: z.object({ selector: z.string().trim().min(1) }),
+				options: z.object({ csv: z.boolean().optional() }),
+				run: ({ target, input, request, executionDeadline }) =>
+					extractTable(target(), input.args.selector, {
+						csv: input.options.csv,
+						json: request.json,
+						deadline: executionDeadline,
+					}),
 			}),
-	}),
+			links: parsedPageCommand({
+				behavior: readPage,
+				description:
+					"Extract link text and addresses, optionally filtering the addresses with a regex",
+				options: z.object({ filter: z.string().min(1).optional() }),
+				plan: ({ options }) => {
+					const filter = prepareLinkFilter(options.filter);
+					return {
+						run: ({ target, request }) =>
+							extractLinks(target(), filter, request.json),
+					};
+				},
+			}),
+			meta: parsedPageCommand({
+				behavior: readPage,
+				description: "Extract metadata from the document",
+				run: ({ target, request }) => extractMeta(target(), request.json),
+			}),
+			select: parsedPageCommand({
+				behavior: readPage,
+				description: "Extract the matching elements' text or an attribute",
+				args: z.object({ selector: z.string().trim().min(1) }),
+				options: z.object({
+					attr: z
+						.string()
+						.regex(/^\S+$/, "Expected an attribute name.")
+						.optional(),
+				}),
+				run: ({ target, input, request }) =>
+					extractSelect(
+						target(),
+						input.args.selector,
+						input.options.attr,
+						request.json,
+					),
+			}),
+		},
+	),
 };

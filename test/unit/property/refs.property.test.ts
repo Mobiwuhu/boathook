@@ -2,10 +2,9 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
-	isInteractive,
 } from "../../../packages/core/src/browser/refs.ts";
+import { assignRefs } from "../../support/refs.ts";
 
 const INTERACTIVE_ROLES = [
 	"link",
@@ -45,7 +44,7 @@ const ALL_ROLES = [...INTERACTIVE_ROLES, ...NON_INTERACTIVE_ROLES];
 /** Arbitrary for a leaf AccessibilityNode */
 const arbNode: fc.Arbitrary<AccessibilityNode> = fc.record({
 	role: fc.constantFrom(...ALL_ROLES),
-	name: fc.string({ minLength: 1, maxLength: 20 }),
+	name: fc.string({ maxLength: 20 }),
 });
 
 /** Arbitrary for a tree of AccessibilityNodes (max depth 3) */
@@ -53,18 +52,18 @@ function arbTree(maxDepth: number): fc.Arbitrary<AccessibilityNode> {
 	if (maxDepth <= 0) return arbNode;
 	return fc.record({
 		role: fc.constantFrom(...ALL_ROLES),
-		name: fc.string({ minLength: 1, maxLength: 20 }),
+		name: fc.string({ maxLength: 20 }),
 		children: fc.option(fc.array(arbTree(maxDepth - 1), { maxLength: 5 }), {
 			nil: undefined,
 		}),
 	});
 }
 
-/** Collect all interactive nodes from a tree in depth-first order */
-function collectInteractive(nodes: AccessibilityNode[]): AccessibilityNode[] {
+/** Collect eligible default-view nodes from a tree in depth-first order */
+function collectDefault(nodes: AccessibilityNode[]): AccessibilityNode[] {
 	const result: AccessibilityNode[] = [];
 	function walk(node: AccessibilityNode): void {
-		if (isInteractive(node.role) && node.name) {
+		if (node.name || INTERACTIVE_ROLES.includes(node.role)) {
 			result.push(node);
 		}
 		if (node.children) {
@@ -125,31 +124,31 @@ describe("ref assignment — property-based tests", () => {
 		);
 	});
 
-	test("only interactive roles receive refs", () => {
+	test("interactive view issues refs to controls and heading context", () => {
 		fc.assert(
 			fc.property(
 				fc.array(arbTree(2), { minLength: 1, maxLength: 10 }),
 				(tree) => {
 					clearRefs();
-					const refs = assignRefs(tree, "default");
+					const refs = assignRefs(tree, "interactive");
 
 					for (const entry of refs.values()) {
-						expect(isInteractive(entry.role)).toBe(true);
+						expect([...INTERACTIVE_ROLES, "heading"]).toContain(entry.role);
 					}
 				},
 			),
 		);
 	});
 
-	test("ref count equals number of interactive named nodes in tree", () => {
+	test("default ref count matches eligible nodes in the tree", () => {
 		fc.assert(
 			fc.property(
 				fc.array(arbTree(2), { minLength: 0, maxLength: 10 }),
 				(tree) => {
 					clearRefs();
 					const refs = assignRefs(tree, "default");
-					const interactive = collectInteractive(tree);
-					expect(refs.size).toBe(interactive.length);
+					const eligible = collectDefault(tree);
+					expect(refs.size).toBe(eligible.length);
 				},
 			),
 		);
@@ -162,12 +161,12 @@ describe("ref assignment — property-based tests", () => {
 				(tree) => {
 					clearRefs();
 					const refs = assignRefs(tree, "default");
-					const interactive = collectInteractive(tree);
+					const eligible = collectDefault(tree);
 
 					const refEntries = [...refs.values()];
 					for (let i = 0; i < refEntries.length; i++) {
-						expect(refEntries[i].role).toBe(interactive[i].role);
-						expect(refEntries[i].name).toBe(interactive[i].name);
+						expect(refEntries[i].role).toBe(eligible[i].role);
+						expect(refEntries[i].name).toBe(eligible[i].name);
 					}
 				},
 			),

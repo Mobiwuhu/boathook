@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { commandOperands } from "../packages/core/src/commands/call.ts";
+import { artifactsCommands } from "../packages/core/src/commands/definitions/artifacts.ts";
 import { createRecordHandler } from "../packages/core/src/commands/record/handler.ts";
 import {
-	buildTarget,
 	convertToFlowSteps,
 	createRecorder,
 	deduplicateSteps,
 	getInjectedScript,
+	recorderBindingName,
 	replaceBaseUrl,
 } from "../packages/core/src/commands/record/recorder.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const recorder = createRecorder();
 const record = createRecordHandler(recorder);
@@ -29,47 +32,54 @@ const {
 } = recorder;
 
 function handleRecord(page: Page, args: string[]) {
-	return record(args, (run) => run(page, async (observe) => observe()));
+	const [action, ...operands] = args;
+	const definition = artifactsCommands.record.actions[action ?? ""];
+	if (!definition || !("prepare" in definition))
+		throw new Error("Missing record leaf");
+	const prepared = prepareCli(definition, `record ${action}`, operands);
+	return prepared.ok
+		? prepared.run({
+				record,
+				request: {},
+				withContext: (run: (context: object) => unknown) => run({}),
+				withPage: (run: any) =>
+					run({
+						page,
+						withPageLifetime: async (observe: () => unknown) => observe(),
+					}),
+			} as never)
+		: prepared;
 }
 
 // --- recorder.ts unit tests ---
 
-describe("buildTarget", () => {
-	test("prefers accessible name", () => {
+describe("recorded event boundary", () => {
+	test("accepts one Flow locator, rejects missing, conflicting and stale descriptors", () => {
+		const recorder = createRecorder();
+		recorder.startSession("validation", "out.json");
+		const parse = (event: object) =>
+			recorder.parseRecordedEventPayload(
+				JSON.stringify({
+					nonce: recorder.getRecorderNonce(),
+					event: { type: "click", timestamp: 1, ...event },
+				}),
+			);
+		for (const target of [
+			{},
+			{ selector: "  " },
+			{ name: "A", selector: "#b" },
+			{ placeholder: "old" },
+			{ name: "x".repeat(4097) },
+		])
+			expect(parse({ target })).toBeNull();
+		expect(parse({ type: "fill", target: { selector: "#a" } })).toBeNull();
 		expect(
-			buildTarget({
-				accessibleName: "Submit",
-				ariaLabel: "submit-btn",
-				selector: "button.submit",
-			}),
-		).toBe("Submit");
-	});
-
-	test("falls back to aria-label", () => {
+			parse({ type: "navigation", url: "https://example.com/" }),
+		).toBeNull();
 		expect(
-			buildTarget({ ariaLabel: "close-dialog", selector: "button.close" }),
-		).toBe("close-dialog");
-	});
-
-	test("falls back to placeholder", () => {
-		expect(
-			buildTarget({ placeholder: "Enter email", selector: "input.email" }),
-		).toBe("Enter email");
-	});
-
-	test("falls back to data-testid", () => {
-		expect(buildTarget({ testId: "login-btn", selector: "button" })).toBe(
-			'[data-testid="login-btn"]',
-		);
-	});
-
-	test("falls back to CSS selector", () => {
-		expect(buildTarget({ selector: "button.primary" })).toBe("button.primary");
-	});
-
-	test("returns unknown for empty target", () => {
-		expect(buildTarget(undefined)).toBe("unknown");
-		expect(buildTarget({})).toBe("unknown");
+			parse({ type: "fill", target: { selector: "#a" }, value: "" }),
+		).toMatchObject({ target: { selector: "#a" }, value: "" });
+		recorder.stopSession();
 	});
 });
 
@@ -79,7 +89,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "t",
 					timestamp: 1000,
 				},
@@ -87,7 +97,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "te",
 					timestamp: 1100,
 				},
@@ -95,7 +105,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "test",
 					timestamp: 1200,
 				},
@@ -111,7 +121,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "a@b.com",
 					timestamp: 1000,
 				},
@@ -119,7 +129,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Password" },
+					target: { name: "Password" },
 					value: "secret",
 					timestamp: 1100,
 				},
@@ -134,7 +144,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "a",
 					timestamp: 1000,
 				},
@@ -142,7 +152,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "ab",
 					timestamp: 5000,
 				},
@@ -163,7 +173,7 @@ describe("convertToFlowSteps", () => {
 			{
 				event: {
 					type: "click",
-					target: { accessibleName: "Login" },
+					target: { name: "Login" },
 					timestamp: 1000,
 				},
 			},
@@ -176,7 +186,7 @@ describe("convertToFlowSteps", () => {
 			{
 				event: {
 					type: "fill",
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "test@example.com",
 					timestamp: 1000,
 				},
@@ -192,14 +202,17 @@ describe("convertToFlowSteps", () => {
 			{
 				event: {
 					type: "select",
-					target: { accessibleName: "Country" },
+					target: { name: "Country" },
 					value: "US",
 					timestamp: 1000,
 				},
 			},
 		]);
 		expect(steps).toEqual([
-			{ command: "select", input: { name: "Country", option: "US" } },
+			{
+				command: "select",
+				input: { name: "Country", option: ["US"], by: "value" },
+			},
 		]);
 	});
 
@@ -323,7 +336,7 @@ describe("recording session state", () => {
 
 		pushEvent({
 			type: "click",
-			target: { accessibleName: "A" },
+			target: { name: "A" },
 			timestamp: 1000,
 		});
 		expect(getStepCount()).toBe(1);
@@ -331,7 +344,7 @@ describe("recording session state", () => {
 		pauseSession();
 		pushEvent({
 			type: "click",
-			target: { accessibleName: "B" },
+			target: { name: "B" },
 			timestamp: 2000,
 		});
 		expect(getStepCount()).toBe(1);
@@ -339,7 +352,7 @@ describe("recording session state", () => {
 		resumeSession();
 		pushEvent({
 			type: "click",
-			target: { accessibleName: "C" },
+			target: { name: "C" },
 			timestamp: 3000,
 		});
 		expect(getStepCount()).toBe(2);
@@ -388,14 +401,14 @@ describe("recording session state", () => {
 					nonce,
 					event: {
 						type: "click",
-						target: { accessibleName: "Save", extra: "ignored" },
+						target: { name: "Save", extra: "ignored" },
 						timestamp: 1000,
 					},
 				}),
 			),
 		).toEqual({
 			type: "click",
-			target: { accessibleName: "Save" },
+			target: { name: "Save" },
 			timestamp: 1000,
 		});
 
@@ -412,6 +425,7 @@ describe("recording session state", () => {
 					nonce,
 					event: {
 						type: "fill",
+						target: { selector: "#field" },
 						value: "x".repeat(5000),
 						timestamp: 1000,
 					},
@@ -486,22 +500,61 @@ describe("handleRecord", () => {
 		};
 	}
 
-	test("returns usage when no subcommand", async () => {
-		const page = createMockPage();
-		const result = await handleRecord(page as any, []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage:");
-		}
+	test("stopping an empty recording reports failure and creates no Flow file", async () => {
+		const page = createMockPage() as unknown as Page;
+		expect((await handleRecord(page, startArgs)).ok).toBe(true);
+		const result = await handleRecord(page, ["stop"]);
+		expect(result).toMatchObject({
+			ok: false,
+			error: "No replayable steps were recorded.",
+		});
+		expect(existsSync(join(directory, "recording.flow.json"))).toBe(false);
 	});
 
-	test("returns error for unknown subcommand", async () => {
-		const page = createMockPage();
-		const result = await handleRecord(page as any, ["unknown"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown record subcommand");
-		}
+	test("saved click, fill and select reuse standard named Flow operands", async () => {
+		const page = createMockPage() as unknown as Page;
+		await handleRecord(page, startArgs);
+		pushEvent({ type: "click", target: { selector: "#open" }, timestamp: 1 });
+		pushEvent({
+			type: "fill",
+			target: { selector: "#field" },
+			value: "",
+			timestamp: 2,
+		});
+		pushEvent({
+			type: "select",
+			target: { selector: "#choice" },
+			value: "a",
+			timestamp: 3,
+		});
+		expect((await handleRecord(page, ["stop"])).ok).toBe(true);
+		const { steps } = await Bun.file(
+			join(directory, "recording.flow.json"),
+		).json();
+		expect(
+			steps.map((step: Parameters<typeof commandOperands>[0]) =>
+				commandOperands(step),
+			),
+		).toEqual([
+			{
+				cmd: "click",
+				args: [],
+				fields: { args: { selector: "#open" }, options: {} },
+			},
+			{
+				cmd: "fill",
+				args: [],
+				fields: { args: { selector: "#field", value: "" }, options: {} },
+			},
+			{
+				cmd: "select",
+				args: [],
+				fields: {
+					args: { selector: "#choice", option: ["a"] },
+					options: { by: "value" },
+				},
+			},
+		]);
 	});
 
 	test("start exposes function and injects script", async () => {
@@ -526,11 +579,11 @@ describe("handleRecord", () => {
 		if (isRecording()) stopSession();
 
 		await handleRecord(page as any, startArgs);
-		const callback = page._exposed.__boathookRecordEvent;
+		const callback = page._exposed[recorderBindingName(getRecorderNonce())];
 		callback(
 			JSON.stringify({
 				type: "click",
-				target: { accessibleName: "Forged" },
+				target: { name: "Forged" },
 				timestamp: 1000,
 			}),
 		);
@@ -541,7 +594,7 @@ describe("handleRecord", () => {
 				nonce: getRecorderNonce(),
 				event: {
 					type: "click",
-					target: { accessibleName: "Real" },
+					target: { name: "Real" },
 					timestamp: 1000,
 				},
 			}),

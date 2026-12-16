@@ -1,109 +1,93 @@
-import { devices, type Page } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
+import { CommandError } from "@boathook/plugin-sdk";
+import { type Display, desktop, desktopSize } from "../browser/display.ts";
+import type { PageEnvironment } from "../browser/environment.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { deviceProfile } from "./devices.ts";
 
-export const PRESETS: Record<string, { width: number; height: number }> = {
+const presets = {
 	mobile: { width: 375, height: 667 },
 	tablet: { width: 768, height: 1024 },
-	desktop: { width: 1440, height: 900 },
+	desktop: desktopSize,
 };
-
-export type ViewportParsedArgs =
-	| { action: "show" }
-	| { action: "set"; width: number; height: number; label?: string }
-	| { error: string };
 
 type ViewportInput = {
 	size?: string;
 	height?: string;
+	scale?: string;
 	device?: string;
 	preset?: string;
 };
-
-function resolveViewport({
+function invalid(message: string): never {
+	throw new CommandError("INVALID_ARGUMENTS", message, 2);
+}
+export function resolveViewport({
 	size,
-	height: heightArg,
+	height,
+	scale,
 	device,
 	preset,
-}: ViewportInput): ViewportParsedArgs {
-	if (device && preset) {
-		return { error: "--device and --preset are mutually exclusive." };
-	}
-
-	if (device) {
-		const descriptor = devices[device];
-		if (!descriptor?.viewport) {
-			return { error: `Unknown device: "${device}".` };
-		}
+}: ViewportInput): Display {
+	if (
+		[size, device, preset].filter((v) => v !== undefined).length !== 1 ||
+		(height !== undefined && size === undefined) ||
+		(scale !== undefined && height === undefined)
+	)
+		invalid(
+			"Specify a size, --device or --preset. They are mutually exclusive.",
+		);
+	if (device !== undefined)
+		return (
+			deviceProfile(device) ??
+			invalid(`Unknown device: "${device}". Run boathook devices list.`)
+		);
+	if (preset !== undefined) {
+		if (!Object.hasOwn(presets, preset))
+			invalid(`Unknown preset: "${preset}". Use mobile, tablet or desktop.`);
 		return {
-			action: "set",
-			width: descriptor.viewport.width,
-			height: descriptor.viewport.height,
-			label: device,
+			...desktop(presets[preset as keyof typeof presets]),
+			name: preset,
 		};
 	}
-
-	if (preset) {
-		const size = PRESETS[preset];
-		if (!size) {
-			const valid = Object.keys(PRESETS).join(", ");
-			return { error: `Unknown preset: "${preset}". Valid presets: ${valid}.` };
-		}
-		return { action: "set", ...size, label: preset };
-	}
-
-	if (size === undefined) {
-		return { action: "show" };
-	}
-
-	// Try WxH format
-	if (heightArg === undefined) {
-		const match = size.match(/^(\d+)[xX](\d+)$/);
-		if (match) {
-			const width = Number(match[1]);
-			const height = Number(match[2]);
-			if (width > 0 && height > 0) {
-				return { action: "set", width, height };
-			}
-			return { error: "Width and height must be positive integers." };
-		}
-		return { error: "Expected WxH format or separate width and height." };
-	}
-
-	const width = Number(size);
-	const height = Number(heightArg);
-
+	const dimensions =
+		height === undefined ? size?.split(/[xX]/) : [size, height];
+	if (dimensions?.length !== 2)
+		invalid("Expected WxH or separate width and height.");
+	const [width, h] = dimensions.map((value) => Number(value));
 	if (
-		!Number.isInteger(width) ||
-		!Number.isInteger(height) ||
-		width <= 0 ||
-		height <= 0
-	) {
-		return { error: "Width and height must be positive integers." };
-	}
-
-	return { action: "set", width, height };
+		!dimensions.every((value) => /^\d+$/.test(value ?? "")) ||
+		!width ||
+		!h ||
+		width > 10_000_000 ||
+		h > 10_000_000
+	)
+		invalid("Width and height must be positive integers up to 10000000.");
+	const dpr = Number(scale ?? 1);
+	if (
+		!Number.isFinite(dpr) ||
+		dpr <= 0 ||
+		!/^(?:\d+\.?\d*|\.\d+)$/.test(scale ?? "1")
+	)
+		invalid("Scale must be a positive number.");
+	return desktop({ width, height: h }, dpr);
 }
 
-export async function handleViewport(
-	page: Page,
-	input: ViewportInput,
+export function describeDisplay(display: Display) {
+	return `${display.width}x${display.height}${display.dpr === 1 ? "" : ` @${display.dpr}x`}${display.name ? ` (${display.name})` : ""}`;
+}
+export async function getViewport(
+	environment: PageEnvironment,
+	json = false,
 ): Promise<Response> {
-	const parsed = resolveViewport(input);
-
-	if ("error" in parsed) {
-		return { ok: false, error: parsed.error };
-	}
-
-	if (parsed.action === "show") {
-		const size = page.viewportSize();
-		if (!size) {
-			return { ok: false, error: "No viewport size available." };
-		}
-		return { ok: true, data: `${size.width}x${size.height}` };
-	}
-
-	const { width, height, label } = parsed;
-	await page.setViewportSize({ width, height });
-	const suffix = label ? ` (${label})` : "";
-	return { ok: true, data: `Viewport set to ${width}x${height}${suffix}` };
+	const report = await environment.inspect();
+	if (json) return jsonResponse(report);
+	const { actual, applied, defaults, differences } = report;
+	return {
+		ok: true,
+		data: [
+			`${actual.width}x${actual.height} @${actual.dpr}x`,
+			`Applied: ${describeDisplay(applied)}`,
+			`New tabs: ${describeDisplay(defaults)}`,
+			...(differences.length ? [`Changed: ${differences.join(", ")}`] : []),
+		].join("\n"),
+	};
 }

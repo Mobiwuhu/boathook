@@ -1,6 +1,6 @@
 import {
 	BUILTIN_COMMANDS,
-	commandCall,
+	cliCommandCall,
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
@@ -9,16 +9,15 @@ import {
 	indexCommands,
 	matchCommand,
 } from "@boathook/plugin-sdk";
-import { completeFromShell, generateCompletions } from "./cli/completions.ts";
+import { completeFromShell } from "./cli/completions.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { createProgram } from "./cli/program.ts";
-import { formatVersion } from "./cli/version.ts";
 
-async function run(argv: string[]): Promise<void> {
+export async function run(argv: string[]): Promise<void> {
 	if (argv[0] === "--boathook-daemon") {
 		const { runSessionDaemon } = await import("@boathook/core/daemon");
 		await runSessionDaemon();
@@ -33,7 +32,16 @@ async function run(argv: string[]): Promise<void> {
 	let json: boolean | undefined;
 	try {
 		const parsed = parseArgs(prefix);
-		const { cmd, args, session: selected, tab, snapshotId, timeout } = parsed;
+		const {
+			cmd,
+			args,
+			session: selected,
+			tab,
+			snapshotId,
+			inputHold,
+			timeout,
+			observe,
+		} = parsed;
 		command = cmd;
 		json = parsed.json;
 		session = selected;
@@ -42,69 +50,10 @@ async function run(argv: string[]): Promise<void> {
 		const help =
 			["help", "--help", "-h"].includes(cmd) ||
 			args.some((arg) => arg === "--help" || arg === "-h");
-		if (
-			!help &&
-			!discovery &&
-			!daemonCommand &&
-			cmd !== "plugin" &&
-			!(cmd === "config" && args[0] === "inspect") &&
-			(selected || tab || snapshotId || timeout !== undefined)
-		)
-			throw new CommandError(
-				"INVALID_ARGUMENTS",
-				"Browser selectors cannot target this command.",
-				2,
-			);
-		if (
-			!help &&
-			!daemonCommand &&
-			(tab || snapshotId) &&
-			(cmd === "config" ||
-				(cmd === "plugin" &&
-					["enable", "disable", "list", "install"].includes(args[0] ?? "")))
-		)
-			throw new CommandError(
-				"INVALID_ARGUMENTS",
-				"A tab selector requires a browser command.",
-				2,
-			);
-		if (!help && cmd !== "run" && cmd !== "plugin" && separator !== -1)
-			throw new CommandError(
-				"INVALID_ARGUMENTS",
-				"Unexpected -- separator.",
-				2,
-			);
-		if ((cmd === "version" || cmd === "--version") && !help && args.length)
-			throw new CommandError("INVALID_ARGUMENTS", "Usage: boathook version", 2);
-		const pluginHelp = help && (cmd === "help" ? args[0] : cmd) === "plugin";
-		if (parsed.draft && (!help || pluginHelp)) {
-			if (
-				!daemonCommand &&
-				!pluginHelp &&
-				!discovery &&
-				!(cmd === "plugin" && args[0] !== "install")
-			)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					"命令前的 --draft NAME 只选择登录草稿。派生会话请用 session start NAME --template TEMPLATE。",
-				);
-			session = await requireTemplateLoginSession(parsed.draft);
-		}
-		if (!help && (cmd === "--version" || cmd === "version")) {
-			const version = formatVersion();
-			writeResult("version", { version }, { json, text: version });
-			return;
-		}
-		if (discovery || help || cmd === "completions") {
-			if (!help && cmd === "completions") {
-				if (args.length > 1)
-					throw new CommandError("INVALID_ARGUMENTS", "Expected one shell.", 2);
-				const script = generateCompletions(args[0] ?? "bash");
-				if (!script)
-					throw new CommandError("INVALID_SHELL", "请使用 bash、zsh 或 fish。");
-				writeResult(cmd, { script }, { json, text: script.trimEnd() });
-				return;
-			}
+		if (discovery || help) {
+			const pluginHelp = help && (cmd === "help" ? args[0] : cmd) === "plugin";
+			if ((discovery || pluginHelp) && parsed.draft)
+				session = await requireTemplateLoginSession(parsed.draft);
 			const commands = await describeCommands(
 				discovery || pluginHelp
 					? { session: session ?? process.env.BOATHOOK_SESSION, timeout }
@@ -121,6 +70,7 @@ async function run(argv: string[]): Promise<void> {
 							`Global options before the command: ${globalFlags.join(" ")}`,
 							"Use --session NAME for a session or --draft NAME for a template login draft.",
 							"Use --tab NAME or --tab ID to select a tab for this command.",
+							"Use --observe before a page action to include a snapshot, requests and page errors.",
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(
@@ -130,13 +80,50 @@ async function run(argv: string[]): Promise<void> {
 			);
 			return;
 		}
-		if (cmd === "plugin") {
-			session ??=
-				args[0] === "install" ? undefined : process.env.BOATHOOK_SESSION;
-			command = [cmd, ...args.slice(0, 1)].join(" ");
+		if (!daemonCommand) {
+			const local = indexCommands(createProgram(json));
+			const words = [cmd === "--version" ? "version" : cmd, ...args];
+			const match = matchCommand(local, words);
+			if (match) {
+				command = match.command.name;
+				if (separator !== -1)
+					throw new CommandError(
+						"INVALID_ARGUMENTS",
+						"Unexpected -- separator.",
+						2,
+					);
+				await match.command.execute(match.argv, parsed);
+				return;
+			}
+			const group = words.join(" ");
+			if (Array.from(local.keys()).some((path) => path.startsWith(`${group} `)))
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					`Missing subcommand. Run 'boathook help ${group}' for usage.`,
+					2,
+				);
+			if (cmd !== "plugin")
+				throw new CommandError(
+					"COMMAND_NOT_FOUND",
+					`Unknown command: ${[cmd, args[0]].filter(Boolean).join(" ")}`,
+					2,
+				);
+			if (inputHold || observe)
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					"Input holds and observations require a built-in page command.",
+					2,
+				);
+		}
+		session = parsed.draft
+			? await requireTemplateLoginSession(parsed.draft)
+			: selectSession(session);
+		const operands = separator === -1 ? args : [...args, "--", ...rawArgs];
+		if (!daemonCommand) {
+			command = [cmd, args[0]].join(" ");
 			await runPluginCommand({
 				session,
-				args: separator === -1 ? args : [...args, "--", ...rawArgs],
+				args: operands,
 				json,
 				timeout,
 				tab,
@@ -147,43 +134,15 @@ async function run(argv: string[]): Promise<void> {
 			});
 			return;
 		}
-		if (!daemonCommand) {
-			const match = matchCommand(indexCommands(createProgram(json, parsed)), [
-				cmd,
-				...args,
-			]);
-			if (!match)
-				throw new CommandError(
-					"COMMAND_NOT_FOUND",
-					`Unknown command: ${[cmd, args[0]].filter(Boolean).join(" ")}`,
-					2,
-				);
-			command = match.command.name;
-			await match.command.execute(match.argv);
-			return;
-		}
-		session = selectSession(session);
 		const cwd = process.cwd();
-		const call = commandCall([
-			cmd,
-			...args,
-			...(separator === -1 ? [] : ["--", ...rawArgs]),
-		]);
-		if (cmd === "run" && call.input?.input === "-") {
-			if (call.input.inputJson !== undefined)
-				throw new CommandError(
-					"INVALID_INPUT",
-					"请只选择 --input 或 --input-json。",
-					2,
-				);
-			delete call.input.input;
-			call.input.inputJson = await Bun.stdin.text();
-		}
+		const call = await cliCommandCall([cmd, ...operands], Bun.stdin);
 		const response = await sessionRequest(session, {
 			...call,
 			cwd,
 			...(tab !== undefined && { tab }),
 			...(snapshotId !== undefined && { snapshotId }),
+			...(inputHold !== undefined && { inputHold }),
+			...(observe && { observe }),
 			...(timeout !== undefined && { timeout }),
 			json,
 		});

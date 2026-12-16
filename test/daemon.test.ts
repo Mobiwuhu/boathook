@@ -12,6 +12,8 @@ import {
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
+import { displayFixture } from "./support/display.ts";
+import { documentFixture } from "./support/refs.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
 import { socketCall, socketTestDirectory } from "./support/socket-command.ts";
 
@@ -50,6 +52,15 @@ function mockContext(overrides: Record<string, unknown> = {}) {
 		newPage: mock(() => Promise.resolve(mockPage())),
 		...overrides,
 	} as never;
+}
+
+function displayDeps(overrides: Record<string, unknown> = {}) {
+	const { methods, client, actual, send } = displayFixture();
+	const page = mockPage({ ...methods, ...overrides });
+	const deps = mockDeps(page, {
+		context: mockContext({ newCDPSession: async () => client }),
+	});
+	return { page, deps, actual, send };
 }
 
 function mockDeps(
@@ -398,7 +409,9 @@ describe("daemon server", () => {
 		const config = testPaths();
 		const ariaSnapshot = mock(() => Promise.resolve('- button "Save"'));
 		const page = mockPage({
+			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
+				evaluateAll: async () => -1,
 				ariaSnapshot,
 			})),
 		});
@@ -479,7 +492,10 @@ describe("daemon server", () => {
 			const response = await sendCommand(config.socketPath, "goto", [
 				"https://example.com",
 			]);
-			expect(response).toEqual({ ok: true, data: "Mock Title" });
+			expect(response).toEqual({
+				ok: true,
+				data: "Mock Title\nURL https://example.com",
+			});
 			expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 				waitUntil: "domcontentloaded",
 				timeout: 30_000,
@@ -821,15 +837,8 @@ describe("daemon server", () => {
 
 	test("handles screenshot command", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			screenshot: mock(() => Promise.resolve()),
-			evaluate: mock(() => Promise.resolve(500)),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
@@ -873,8 +882,10 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "network");
-			expect(response).toEqual({ ok: true, data: "No failed requests." });
+			const response = await sendCommand(config.socketPath, "network", [
+				"requests",
+			]);
+			expect(response).toEqual({ ok: true, data: "No matching requests." });
 		} finally {
 			await shutdown();
 		}
@@ -1041,15 +1052,9 @@ describe("daemon server", () => {
 	test("validates goto's URL and viewport option before navigating", async () => {
 		const config = testPaths();
 		const goto = mock(() => Promise.resolve());
-		const page = mockPage({
-			goto,
-			setViewportSize: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const finalUrl = "https://example.com/landing";
+		const { deps } = displayDeps({ goto, url: () => finalUrl });
+		const { shutdown } = await startServer(deps, config, async () => {});
 		try {
 			const url = "https://example.com";
 			for (const args of [[], [url, "extra"], [url, "--viewport"]]) {
@@ -1068,7 +1073,10 @@ describe("daemon server", () => {
 					"640x480",
 					url,
 				]),
-			).toMatchObject({ ok: true, data: "Mock Title [640x480]" });
+			).toMatchObject({
+				ok: true,
+				data: `Mock Title [640x480]\nURL ${finalUrl}`,
+			});
 			expect(goto).toHaveBeenCalledWith(url, expect.any(Object));
 		} finally {
 			await shutdown();
@@ -1100,20 +1108,15 @@ describe("daemon server", () => {
 
 	test("accepts known flags on screenshot", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			screenshot: mock(() => Promise.resolve()),
-			evaluate: mock(() => Promise.resolve(500)),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "screenshot", [
 				"take",
-				"--viewport",
+				"--full",
+				"--out",
+				join(config.dir, "full.png"),
 			]);
 			expect(response.ok).toBe(true);
 		} finally {
@@ -1170,14 +1173,8 @@ describe("daemon server", () => {
 
 	test("goto with --viewport resizes before navigating", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			setViewportSize: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps, actual, page } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "goto", [
@@ -1186,7 +1183,7 @@ describe("daemon server", () => {
 				"320x568",
 			]);
 			expect(response.ok).toBe(true);
-			expect(page.setViewportSize).toHaveBeenCalledWith({
+			expect(actual).toMatchObject({
 				width: 320,
 				height: 568,
 			});
@@ -1201,14 +1198,8 @@ describe("daemon server", () => {
 
 	test("goto with --preset resizes before navigating", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			setViewportSize: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps, actual } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "goto", [
@@ -1217,7 +1208,7 @@ describe("daemon server", () => {
 				"mobile",
 			]);
 			expect(response.ok).toBe(true);
-			expect(page.setViewportSize).toHaveBeenCalledWith({
+			expect(actual).toMatchObject({
 				width: 375,
 				height: 667,
 			});
@@ -1228,14 +1219,8 @@ describe("daemon server", () => {
 
 	test("goto with --device resizes before navigating", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			setViewportSize: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps, actual, page } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "goto", [
@@ -1244,7 +1229,12 @@ describe("daemon server", () => {
 				"iPhone SE",
 			]);
 			expect(response.ok).toBe(true);
-			expect(page.setViewportSize).toHaveBeenCalled();
+			expect(actual).toMatchObject({
+				width: 320,
+				height: 568,
+				touchPoints: 5,
+				dpr: 2,
+			});
 			expect(page.goto).toHaveBeenCalled();
 		} finally {
 			await shutdown();
@@ -1253,14 +1243,8 @@ describe("daemon server", () => {
 
 	test("goto with invalid --viewport returns error", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			setViewportSize: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps, send, page } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "goto", [
@@ -1269,6 +1253,10 @@ describe("daemon server", () => {
 				"notasize",
 			]);
 			expect(response.ok).toBe(false);
+			expect(page.goto).not.toHaveBeenCalled();
+			expect(
+				send.mock.calls.some(([name]) => name.startsWith("Emulation.")),
+			).toBe(false);
 			if (!response.ok) {
 				expect(response.error).toContain("Expected WxH");
 			}
@@ -1279,14 +1267,8 @@ describe("daemon server", () => {
 
 	test("goto includes viewport size in response", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			setViewportSize: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
+		const { deps } = displayDeps();
+		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
 			const response = await sendCommand(config.socketPath, "goto", [
@@ -1349,11 +1331,14 @@ describe("daemon server", () => {
 	test("handles back command", async () => {
 		const config = testPaths();
 		const cdpClient = {
+			once() {},
+			on() {},
 			send: mock(() => Promise.resolve({ currentIndex: 1, entries: [{}, {}] })),
 			detach: mock(() => Promise.resolve()),
 		};
 		const page = mockPage({
 			goBack: mock(() => Promise.resolve()),
+			evaluate: mock(async () => {}),
 		});
 		const context = mockContext({
 			newCDPSession: mock(() => Promise.resolve(cdpClient)),
@@ -1375,11 +1360,14 @@ describe("daemon server", () => {
 	test("handles forward command", async () => {
 		const config = testPaths();
 		const cdpClient = {
+			once() {},
+			on() {},
 			send: mock(() => Promise.resolve({ currentIndex: 0, entries: [{}, {}] })),
 			detach: mock(() => Promise.resolve()),
 		};
 		const page = mockPage({
 			goForward: mock(() => Promise.resolve()),
+			evaluate: mock(async () => {}),
 		});
 		const context = mockContext({
 			newCDPSession: mock(() => Promise.resolve(cdpClient)),
@@ -1427,34 +1415,34 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "wait", [
-				"delay",
-				"50",
-			]);
+			const response = await sendCommand(config.socketPath, "wait", ["50"]);
 			expect(response.ok).toBe(true);
 		} finally {
 			await shutdown();
 		}
 	});
 
-	test("handles attr command with missing ref", async () => {
+	test("attr validates a missing target and accepts CSS at the daemon boundary", async () => {
 		const config = testPaths();
-		const page = mockPage();
+		const locator = mock(() => ({
+			count: async () => 1,
+			evaluateAll: async () => [{ value: "btn" }],
+		}));
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage({ locator })),
 			config,
 			async () => {},
 		);
-
 		try {
-			const response = await sendCommand(config.socketPath, "attr", [
-				".btn",
-				"class",
-			]);
-			expect(response.ok).toBe(false);
-			if (!response.ok) {
-				expect(response.error).toContain("@");
-			}
+			expect(await sendCommand(config.socketPath, "attr", [])).toMatchObject({
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+			});
+			expect(locator).not.toHaveBeenCalled();
+			expect(
+				await sendCommand(config.socketPath, "attr", [".btn", "class"]),
+			).toMatchObject({ ok: true, data: "btn" });
+			expect(locator).toHaveBeenCalledWith(".btn");
 		} finally {
 			await shutdown();
 		}
@@ -1480,26 +1468,6 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles healthcheck command without config", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "healthcheck");
-			expect(response.ok).toBe(false);
-			if (!response.ok) {
-				expect(response.error).toContain("session configuration");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("handles assert command with missing args", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -1514,31 +1482,6 @@ describe("daemon server", () => {
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
 				expect(response.error).toContain("Usage");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
-	test("handles wipe command", async () => {
-		const config = testPaths();
-		const page = mockPage({
-			evaluate: mock(() => Promise.resolve()),
-		});
-		const ctx = mockContext({
-			clearCookies: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page, { context: ctx }),
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "wipe");
-			expect(response.ok).toBe(true);
-			if (response.ok) {
-				expect(response.data).toContain("Session wiped");
 			}
 		} finally {
 			await shutdown();

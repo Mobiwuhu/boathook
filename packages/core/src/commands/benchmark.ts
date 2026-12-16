@@ -1,10 +1,11 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import { assignRefs, parseAriaSnapshot } from "../browser/refs.ts";
+import { indexRefs, parseAriaSnapshot } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
 
 export type BenchmarkDeps = {
 	context: BrowserContext;
@@ -20,13 +21,14 @@ const TEST_PAGE = `data:text/html,<html><body>
 </form>
 </body></html>`;
 
-export function parseIterations(args: string[]): number {
-	const raw = flagValue(args, "--iterations");
-	if (raw === undefined) return 10;
-
-	const val = Number.parseInt(raw, 10);
-	return Number.isNaN(val) || val <= 0 ? 10 : val;
-}
+export const benchmarkOptions = z.object({
+	iterations: z
+		.string()
+		.regex(/^[0-9]+$/, "Expected a positive decimal integer.")
+		.transform(Number)
+		.pipe(z.number().int().positive())
+		.optional(),
+});
 
 export function computePercentiles(sorted: number[]): {
 	p50: number;
@@ -78,18 +80,17 @@ async function measureOp(
 
 export async function handleBenchmark(
 	deps: BenchmarkDeps,
-	args: string[],
-	options?: { json?: boolean },
+	{ iterations = 10, json }: { iterations?: number; json?: boolean } = {},
 ): Promise<Response> {
-	const { context } = deps;
-	const iterations = parseIterations(args);
-	const screenshotPath = join(tmpdir(), "boathook-benchmark.png");
-
-	// Create a temporary page so benchmark navigation doesn't pollute
-	// the main page's history stack (see issue #52).
-	const page = deps.scratchPage ?? (await context.newPage());
-
+	let directory: string | undefined;
+	let openedPage: Page | undefined;
+	let result: Response;
 	try {
+		directory = await mkdtemp(join(tmpdir(), "boathook-benchmark-"));
+		const screenshotPath = join(directory, "capture.png");
+		// Keep benchmark navigation out of the selected tab's history.
+		const page = deps.scratchPage ?? (await deps.context.newPage());
+		openedPage = page;
 		// Navigate to test page
 		await page.goto(TEST_PAGE);
 
@@ -105,9 +106,9 @@ export async function handleBenchmark(
 
 		// snapshot
 		const snapshotDurations = await measureOp(async () => {
-			const snapshot = await page.locator("body").ariaSnapshot();
+			const snapshot = await page.locator("body").ariaSnapshot({ mode: "ai" });
 			const tree = parseAriaSnapshot(snapshot);
-			assignRefs(tree, "default");
+			indexRefs(tree, "default");
 		}, iterations);
 		results.push({
 			name: "snapshot",
@@ -136,26 +137,35 @@ export async function handleBenchmark(
 		}, iterations);
 		results.push({ name: "fill", ...computePercentiles(fillDurations) });
 
-		if (options?.json) {
-			return jsonResponse(
-				{
-					iterations,
-					results,
-					target: "p95 < 200ms for non-screenshot commands.",
-				},
-				2,
-			);
-		}
-
-		return { ok: true, data: formatBenchmarkResults(results, iterations) };
+		result = json
+			? jsonResponse(
+					{
+						iterations,
+						results,
+						target: "p95 < 200ms for non-screenshot commands.",
+					},
+					2,
+				)
+			: { ok: true, data: formatBenchmarkResults(results, iterations) };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Benchmark failed: ${message}` };
-	} finally {
-		if (deps.scratchPage) {
-			await page.goto("about:blank").catch(() => {});
-		} else {
-			await page.close().catch(() => {});
-		}
+		result = { ok: false, error: `Benchmark failed: ${message}` };
 	}
+	const cleanup = await Promise.allSettled([
+		deps.scratchPage ? openedPage?.goto("about:blank") : openedPage?.close(),
+		directory && rm(directory, { recursive: true, force: true }),
+	]);
+	const failures = cleanup.flatMap((step) =>
+		step.status === "rejected" ? [String(step.reason)] : [],
+	);
+	if (!failures.length) return result;
+	return {
+		ok: false,
+		error: [
+			result.ok ? undefined : result.error,
+			`Benchmark cleanup failed: ${failures.join("; ")}`,
+		]
+			.filter(Boolean)
+			.join("\n"),
+	};
 }

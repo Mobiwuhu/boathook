@@ -19,7 +19,7 @@ export async function stageNetworkExtension(directory: string): Promise<void> {
 export async function loadNetworkExtension(
 	context: BrowserContext,
 	directory: string,
-): Promise<NetworkRuleStore> {
+) {
 	const browser = context.browser();
 	if (!browser) throw new Error("Chrome 调试会话不可用。");
 	const cdp = await browser.newBrowserCDPSession();

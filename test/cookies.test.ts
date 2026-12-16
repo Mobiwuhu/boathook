@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { handleCookies } from "../packages/core/src/commands/cookies.ts";
+import { getCookies } from "../packages/core/src/commands/cookies.ts";
 
 function mockContext(
 	cookies: Array<{
@@ -16,7 +16,7 @@ function mockContext(
 	} as never;
 }
 
-describe("cookies --json", () => {
+describe("cookies get --json", () => {
 	test("returns JSON array of cookies when json is true", async () => {
 		const ctx = mockContext([
 			{
@@ -29,14 +29,14 @@ describe("cookies --json", () => {
 			},
 		]);
 
-		const res = await handleCookies(ctx, [], { json: true });
+		const res = await getCookies(ctx, undefined, true);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			const parsed = res.data;
 			expect(Array.isArray(parsed)).toBe(true);
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0].name).toBe("sid");
-			expect(parsed[0].value).toBe("abc123");
+			expect(parsed[0]).not.toHaveProperty("value");
 			expect(parsed[0].domain).toBe(".example.com");
 		}
 	});
@@ -44,7 +44,7 @@ describe("cookies --json", () => {
 	test("returns empty JSON array when no cookies and json is true", async () => {
 		const ctx = mockContext([]);
 
-		const res = await handleCookies(ctx, [], { json: true });
+		const res = await getCookies(ctx, undefined, true);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			const parsed = res.data;
@@ -72,9 +72,7 @@ describe("cookies --json", () => {
 			},
 		]);
 
-		const res = await handleCookies(ctx, ["--domain", "example.com"], {
-			json: true,
-		});
+		const res = await getCookies(ctx, "example.com", true);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			const parsed = res.data;

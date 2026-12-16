@@ -1,7 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
-	assignRefs,
 	clearRefs,
 	getRefs,
 	getRefsGeneration,
@@ -11,6 +10,7 @@ import {
 	resolveLocator,
 	resolveRef,
 } from "../packages/core/src/browser/refs.ts";
+import { assignRefs } from "./support/refs.ts";
 
 function makeNode(
 	role: string,
@@ -43,6 +43,13 @@ describe("parseAriaSnapshot", () => {
 		expect(nodes[0].children?.[0].name).toBe("Home");
 	});
 
+	test("never interprets an unlabeled field value as its name", () => {
+		const nodes = parseAriaSnapshot(
+			'- textbox [active] [ref=e1]: private\n- searchbox [ref=e2]: private\n- textbox "Label" [ref=e3]: private',
+		);
+		expect(nodes.map((node) => node.name)).toEqual(["", "", "Label"]);
+		expect(JSON.stringify(nodes)).not.toContain("private");
+	});
 	test("parses text content as name", () => {
 		const snapshot = `- paragraph: Welcome back.`;
 		const nodes = parseAriaSnapshot(snapshot);
@@ -85,17 +92,18 @@ describe("assignRefs", () => {
 		expect(refs.get("@e3")?.role).toBe("textbox");
 	});
 
-	test("skips non-interactive elements", () => {
+	test("interactive mode skips prose and keeps heading context", () => {
 		const nodes = [
 			makeNode("heading", "Title"),
 			makeNode("paragraph", "Some text"),
 			makeNode("button", "Click me"),
 		];
 
-		const refs = assignRefs(nodes, "default");
+		const refs = assignRefs(nodes, "interactive");
 
-		expect(refs.size).toBe(1);
-		expect(refs.get("@e1")?.role).toBe("button");
+		expect(refs.size).toBe(2);
+		expect(refs.get("@e1")?.role).toBe("heading");
+		expect(refs.get("@e2")?.role).toBe("button");
 	});
 
 	test("walks tree depth-first for nested nodes", () => {
@@ -109,9 +117,10 @@ describe("assignRefs", () => {
 
 		const refs = assignRefs(nodes, "default");
 
-		expect(refs.get("@e1")?.name).toBe("Home");
-		expect(refs.get("@e2")?.name).toBe("About");
-		expect(refs.get("@e3")?.name).toBe("Submit");
+		expect(refs.get("@e1")?.name).toBe("Nav");
+		expect(refs.get("@e2")?.name).toBe("Home");
+		expect(refs.get("@e3")?.name).toBe("About");
+		expect(refs.get("@e4")?.name).toBe("Submit");
 	});
 
 	test("increments generation on each call", () => {
@@ -139,13 +148,13 @@ describe("assignRefs", () => {
 		expect(isStale()).toBe(false);
 	});
 
-	test("skips unnamed elements", () => {
+	test("assigns original-node refs to unnamed interactive controls", () => {
 		const nodes = [makeNode("button", ""), makeNode("button", "Valid")];
 
 		const refs = assignRefs(nodes, "default");
 
-		expect(refs.size).toBe(1);
-		expect(refs.get("@e1")?.name).toBe("Valid");
+		expect(refs.size).toBe(2);
+		expect(refs.get("@e2")?.name).toBe("Valid");
 	});
 
 	test("handles duplicate role+name by tracking count", () => {
@@ -268,7 +277,7 @@ describe("resolveLocator", () => {
 		}
 	});
 
-	test("returns role-based locator for ref string", () => {
+	test("targets the driver node directly for ref strings", () => {
 		clearRefs();
 		assignRefs([makeNode("button", "Submit")], "default");
 		const page = mockPage();
@@ -276,7 +285,8 @@ describe("resolveLocator", () => {
 		const result = resolveLocator(page as any, "@e1");
 		expect("locator" in result).toBe(true);
 		if ("locator" in result) {
-			expect(page.getByRole).toHaveBeenCalled();
+			expect(page.locator).toHaveBeenCalledWith("aria-ref=e1");
+			expect(page.getByRole).not.toHaveBeenCalled();
 		}
 	});
 

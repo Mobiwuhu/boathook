@@ -128,9 +128,6 @@ describe("session configuration", () => {
 					denied: { textContains: "Denied" },
 				},
 			},
-			healthcheck: {
-				pages: [{ url: "https://example.test/status", console: "error" }],
-			},
 			artifacts: {
 				retention: {
 					default: "7d",

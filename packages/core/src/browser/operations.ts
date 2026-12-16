@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommandError } from "@boathook/plugin-sdk";
 import type {
-	Browser,
 	BrowserContext,
 	Dialog,
 	Page,
@@ -26,6 +25,7 @@ class Operation {
 		readonly resource: Resource,
 		readonly signal: AbortSignal | undefined,
 		readonly lifecycle: boolean,
+		private readonly notice?: (dialog: PendingDialog) => void,
 	) {}
 
 	track<T>(invoke: () => T): T {
@@ -42,6 +42,11 @@ class Operation {
 		const settled = () => this.dialogs.delete(pending);
 		void pending.settled.then(settled, settled);
 		if (this.cancelled) pending.answer({ action: "dismiss" });
+		// Give synchronous auto-answers priority over an interactive handoff.
+		else if (this.notice)
+			queueMicrotask(() => {
+				if (pending.waiting) this.notice?.(pending);
+			});
 	}
 
 	cancel = (): void => {
@@ -208,6 +213,7 @@ export class BrowserOperations {
 		resource: Resource,
 		signal: AbortSignal | undefined,
 		invoke: (signal: AbortSignal) => T,
+		notice?: (dialog: PendingDialog) => void,
 	): Promise<Awaited<T>> {
 		signal?.throwIfAborted();
 		const conflicts =
@@ -218,7 +224,12 @@ export class BrowserOperations {
 			throw new Error("Overlapping browser operations for the same resource");
 		}
 		const cancellation = new AbortController();
-		const operation = new Operation(resource, cancellation.signal, false);
+		const operation = new Operation(
+			resource,
+			cancellation.signal,
+			false,
+			notice,
+		);
 		const cancel = () => {
 			// An abort callback may release input held by this operation.
 			this.current.run({ operation }, () => cancellation.abort(signal?.reason));
@@ -300,26 +311,6 @@ export class BrowserOperations {
 				return await run(this.expose(page));
 			} finally {
 				if (!reuse) await closePage(page);
-			}
-		});
-	}
-
-	async withTemporaryContext<T>(
-		options: Parameters<Browser["newContext"]>[0],
-		run: (context: BrowserContext) => Promise<T>,
-	): Promise<T> {
-		const { operation } = this.authorize(this.context, "newContext");
-		const chrome = this.context.browser();
-		if (!chrome) throw new Error("The session browser is unavailable.");
-		return operation.track(async () => {
-			const context = await chrome.newContext(options);
-			try {
-				const browser = new BrowserOperations(context);
-				return await browser.run(context, operation.signal, () =>
-					run(browser.expose(context)),
-				);
-			} finally {
-				await context.close();
 			}
 		});
 	}

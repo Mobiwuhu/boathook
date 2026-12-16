@@ -1,9 +1,20 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
-import { resolveLocator } from "../browser/refs.ts";
-import type { AssertCondition, CommandConfig } from "../config/schema.ts";
-import { interpolateVars, parseVars } from "../flows/variables.ts";
+import { requireLiveDocument } from "../browser/document.ts";
+import {
+	attachedTarget,
+	targetLocator,
+	targetMatches,
+	validateMatches,
+} from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
+import type {
+	AssertCondition,
+	CommandConfig,
+	FlowCondition,
+} from "../config/schema.ts";
+import { interpolateVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
 
 export type AssertResult = {
 	passed: boolean;
@@ -15,253 +26,123 @@ export type ParsedAssert =
 	| {
 			permission: { name: string; direction: "granted" | "denied" };
 			vars: Record<string, string>;
-	  }
-	| { error: string };
+	  };
 
-export function parseAssertArgs(args: string[]): ParsedAssert {
-	if (args.length === 0) {
-		return {
-			error:
-				"Usage: boathook --session NAME assert <type> <args...>\nTypes: visible, not-visible, text-contains, text-not-contains, url-contains, url-pattern, element-text, element-count, permission",
-		};
-	}
+async function elementVisible(page: DocumentRoot, selector: string) {
+	const locator = targetLocator(page, selector);
+	const visible = await locator.isVisible();
+	if (selector.startsWith("@"))
+		validateMatches(page, selector, await locator.count());
+	// Playwright can report false when a frame detaches during the visibility query.
+	requireLiveDocument(page);
+	return visible;
+}
 
-	const subcommand = args[0];
+async function bodyContains(
+	page: DocumentRoot,
+	text: string,
+	deadline?: number,
+) {
+	const body = await page.innerText("body", {
+		timeout: browserTimeout(deadline),
+	});
+	requireLiveDocument(page);
+	return body.includes(text);
+}
 
-	switch (subcommand) {
-		case "visible":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert visible <selector|@ref>",
-				};
-			return { condition: { visible: args[1] } };
-
-		case "not-visible":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert not-visible <selector|@ref>",
-				};
-			return { condition: { notVisible: args[1] } };
-
-		case "text-contains":
-			if (!args[1])
-				return {
-					error: "Usage: boathook --session NAME assert text-contains <text>",
-				};
-			return { condition: { textContains: args[1] } };
-
-		case "text-not-contains":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert text-not-contains <text>",
-				};
-			return { condition: { textNotContains: args[1] } };
-
-		case "url-contains":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert url-contains <substring>",
-				};
-			return { condition: { urlContains: args[1] } };
-
-		case "url-pattern":
-			if (!args[1])
-				return {
-					error: "Usage: boathook --session NAME assert url-pattern <regex>",
-				};
-			return { condition: { urlPattern: args[1] } };
-
-		case "element-text":
-			if (!args[1] || !args[2])
-				return {
-					error:
-						"Usage: boathook --session NAME assert element-text <selector|@ref> <text>",
-				};
-			return {
-				condition: { elementText: { selector: args[1], contains: args[2] } },
-			};
-
-		case "element-count": {
-			if (!args[1] || !args[2])
-				return {
-					error:
-						"Usage: boathook --session NAME assert element-count <selector|@ref> <count>",
-				};
-			const count = Number.parseInt(args[2], 10);
-			if (Number.isNaN(count))
-				return {
-					error: `Invalid count: '${args[2]}'. Must be a number.`,
-				};
-			return {
-				condition: { elementCount: { selector: args[1], count } },
-			};
-		}
-
-		case "permission": {
-			if (!args[1] || !args[2])
-				return {
-					error:
-						"Usage: boathook --session NAME assert permission <name> granted|denied [--var key=value ...]",
-				};
-			const direction = args[2];
-			if (direction !== "granted" && direction !== "denied") {
-				return {
-					error: `Expected 'granted' or 'denied', got '${direction}'. Usage: boathook --session NAME assert permission <name> granted|denied`,
-				};
-			}
-			const vars = parseVars(args.slice(3));
-			return { permission: { name: args[1], direction }, vars };
-		}
-
-		default:
-			return {
-				error: `Unknown assert type: '${subcommand}'. Valid types: visible, not-visible, text-contains, text-not-contains, url-contains, url-pattern, element-text, element-count, permission`,
-			};
-	}
+export async function evaluateFlowCondition(
+	page: DocumentRoot,
+	condition: FlowCondition,
+	deadline?: number,
+): Promise<boolean> {
+	if ("urlContains" in condition)
+		return page.url().includes(condition.urlContains);
+	if ("urlPattern" in condition)
+		return compileSafePattern(condition.urlPattern).test(page.url());
+	if ("textVisible" in condition)
+		return bodyContains(page, condition.textVisible, deadline);
+	if ("elementVisible" in condition)
+		return elementVisible(page, condition.elementVisible);
+	if ("elementNotVisible" in condition)
+		return !(await elementVisible(page, condition.elementNotVisible));
+	return false;
 }
 
 export async function evaluateAssertCondition(
-	page: Page,
+	page: DocumentRoot,
 	condition: AssertCondition,
+	deadline?: number,
 ): Promise<AssertResult> {
-	if ("visible" in condition) {
-		const resolved = resolveLocator(page, condition.visible);
-		if ("error" in resolved) {
-			return { passed: false, reason: resolved.error };
+	const fail = (reason: string) => ({ passed: false, reason });
+	const pass = { passed: true, reason: "" };
+	try {
+		if ("visible" in condition)
+			return (await elementVisible(page, condition.visible))
+				? pass
+				: fail("Element not found or not visible.");
+
+		if ("notVisible" in condition)
+			return (await elementVisible(page, condition.notVisible))
+				? fail("Element is visible (expected not visible).")
+				: pass;
+
+		if ("textContains" in condition)
+			return (await bodyContains(page, condition.textContains, deadline))
+				? pass
+				: fail(`Page text does not contain "${condition.textContains}".`);
+
+		if ("textNotContains" in condition)
+			return (await bodyContains(page, condition.textNotContains, deadline))
+				? fail(
+						`Page text contains "${condition.textNotContains}" (expected it not to).`,
+					)
+				: pass;
+
+		if ("urlContains" in condition) {
+			const url = page.url();
+			return url.includes(condition.urlContains)
+				? pass
+				: fail(
+						`URL does not contain "${condition.urlContains}". Current URL: ${url}`,
+					);
 		}
-		try {
-			const visible = await resolved.locator.first().isVisible();
-			if (visible) {
-				return { passed: true, reason: "" };
-			}
-			return {
-				passed: false,
-				reason: "Element not found or not visible.",
-			};
-		} catch {
-			return {
-				passed: false,
-				reason: "Element not found or not visible.",
-			};
+
+		if ("urlPattern" in condition) {
+			const url = page.url();
+			return compileSafePattern(condition.urlPattern).test(url)
+				? pass
+				: fail(
+						`URL does not match pattern "${condition.urlPattern}". Current URL: ${url}`,
+					);
 		}
+
+		if ("elementText" in condition) {
+			const { selector, contains } = condition.elementText;
+			const locator = await attachedTarget(page, selector);
+			const text = await locator.innerText({
+				timeout: browserTimeout(deadline),
+			});
+			return text.includes(contains)
+				? pass
+				: fail(
+						`Element "${selector}" text does not contain "${contains}". Got: "${text}"`,
+					);
+		}
+
+		if ("elementCount" in condition) {
+			const { selector, count: expected } = condition.elementCount;
+			const { count } = await targetMatches(page, selector);
+			return count === expected
+				? pass
+				: fail(
+						`Element "${selector}" count is ${count}, expected ${expected}.`,
+					);
+		}
+	} catch (error) {
+		return fail(error instanceof Error ? error.message : String(error));
 	}
 
-	if ("notVisible" in condition) {
-		const resolved = resolveLocator(page, condition.notVisible);
-		if ("error" in resolved) {
-			return { passed: false, reason: resolved.error };
-		}
-		try {
-			const visible = await resolved.locator.first().isVisible();
-			if (!visible) {
-				return { passed: true, reason: "" };
-			}
-			return {
-				passed: false,
-				reason: "Element is visible (expected not visible).",
-			};
-		} catch {
-			// Element not found = not visible = pass
-			return { passed: true, reason: "" };
-		}
-	}
-
-	if ("textContains" in condition) {
-		const bodyText = await page.innerText("body");
-		if (bodyText.toLowerCase().includes(condition.textContains.toLowerCase())) {
-			return { passed: true, reason: "" };
-		}
-		return {
-			passed: false,
-			reason: `Page text does not contain "${condition.textContains}".`,
-		};
-	}
-
-	if ("textNotContains" in condition) {
-		const bodyText = await page.innerText("body");
-		if (
-			!bodyText.toLowerCase().includes(condition.textNotContains.toLowerCase())
-		) {
-			return { passed: true, reason: "" };
-		}
-		return {
-			passed: false,
-			reason: `Page text contains "${condition.textNotContains}" (expected it not to).`,
-		};
-	}
-
-	if ("urlContains" in condition) {
-		const url = page.url();
-		if (url.includes(condition.urlContains)) {
-			return { passed: true, reason: "" };
-		}
-		return {
-			passed: false,
-			reason: `URL does not contain "${condition.urlContains}". Current URL: ${url}`,
-		};
-	}
-
-	if ("urlPattern" in condition) {
-		const url = page.url();
-		if (compileSafePattern(condition.urlPattern).test(url)) {
-			return { passed: true, reason: "" };
-		}
-		return {
-			passed: false,
-			reason: `URL does not match pattern "${condition.urlPattern}". Current URL: ${url}`,
-		};
-	}
-
-	if ("elementText" in condition) {
-		const resolved = resolveLocator(page, condition.elementText.selector);
-		if ("error" in resolved) {
-			return { passed: false, reason: resolved.error };
-		}
-		try {
-			const text = await resolved.locator.first().innerText();
-			if (text.includes(condition.elementText.contains)) {
-				return { passed: true, reason: "" };
-			}
-			return {
-				passed: false,
-				reason: `Element "${condition.elementText.selector}" text does not contain "${condition.elementText.contains}". Got: "${text}"`,
-			};
-		} catch {
-			return {
-				passed: false,
-				reason: `Element "${condition.elementText.selector}" not found.`,
-			};
-		}
-	}
-
-	if ("elementCount" in condition) {
-		const selector = condition.elementCount.selector;
-		const resolved = resolveLocator(page, selector);
-		if ("error" in resolved) {
-			return { passed: false, reason: resolved.error };
-		}
-		try {
-			const count = await resolved.locator.count();
-			if (count === condition.elementCount.count) {
-				return { passed: true, reason: "" };
-			}
-			return {
-				passed: false,
-				reason: `Element "${selector}" count is ${count}, expected ${condition.elementCount.count}.`,
-			};
-		} catch {
-			return {
-				passed: false,
-				reason: `Element "${selector}" not found.`,
-			};
-		}
-	}
-
-	return { passed: false, reason: "Unknown assert condition." };
+	return fail("Unknown assert condition.");
 }
 
 function formatConditionLabel(condition: AssertCondition): string {
@@ -283,15 +164,10 @@ function formatConditionLabel(condition: AssertCondition): string {
 
 export async function handleAssert(
 	config: CommandConfig | null,
-	page: Page,
-	args: string[],
+	page: DocumentRoot,
+	parsed: ParsedAssert,
+	deadline?: number,
 ): Promise<Response> {
-	const parsed = parseAssertArgs(args);
-
-	if ("error" in parsed) {
-		return { ok: false, error: parsed.error };
-	}
-
 	// Permission assertion
 	if ("permission" in parsed) {
 		if (!config?.permissions) {
@@ -301,7 +177,9 @@ export async function handleAssert(
 			};
 		}
 
-		const permConfig = config.permissions[parsed.permission.name];
+		const permConfig = Object.hasOwn(config.permissions, parsed.permission.name)
+			? config.permissions[parsed.permission.name]
+			: undefined;
 		if (!permConfig) {
 			const keys = Object.keys(config.permissions);
 			const available = keys.length > 0 ? keys.join(", ") : "(none)";
@@ -311,12 +189,14 @@ export async function handleAssert(
 			};
 		}
 
-		const pageUrl = interpolateVars(permConfig.page, parsed.vars);
+		const pageUrl = interpolateVars(permConfig.page, parsed.vars, (key) => {
+			throw new Error(`Missing permission variable '${key}'.`);
+		});
 
 		try {
 			await page.goto(pageUrl, {
 				waitUntil: "domcontentloaded",
-				timeout: 30_000,
+				timeout: browserTimeout(deadline),
 			});
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
@@ -331,7 +211,7 @@ export async function handleAssert(
 				? permConfig.granted
 				: permConfig.denied;
 
-		const result = await evaluateAssertCondition(page, condition);
+		const result = await evaluateAssertCondition(page, condition, deadline);
 		const condLabel = formatConditionLabel(condition);
 
 		if (result.passed) {
@@ -350,7 +230,7 @@ export async function handleAssert(
 	// General assertion
 	const condition = parsed.condition;
 	const label = formatConditionLabel(condition);
-	const result = await evaluateAssertCondition(page, condition);
+	const result = await evaluateAssertCondition(page, condition, deadline);
 
 	if (result.passed) {
 		return { ok: true, data: `PASS: ${label}` };

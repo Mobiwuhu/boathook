@@ -1,0 +1,360 @@
+import { CommandError, isCommandError } from "@boathook/plugin-sdk";
+import type { CDPSession, Page } from "playwright";
+
+import { type CaptureOptions, PageImages } from "./capture.ts";
+import {
+	type Display,
+	desktop,
+	differences,
+	measure,
+	PageDisplay,
+	prepareDisplay,
+} from "./display.ts";
+import { applyKeepMode, type KeepMode } from "./lifecycle.ts";
+import type { StealthOpts } from "./stealth.ts";
+import { type TouchContact, touchContact } from "./touch.ts";
+
+export type Throttle = {
+	preset?: string;
+	download: number;
+	upload: number;
+	latency: number;
+};
+
+type Attached = {
+	client: CDPSession;
+	images: PageImages;
+	controller: PageDisplay;
+	display: Display;
+	disconnected: boolean;
+	networkUnknown: boolean;
+	keepMode: KeepMode | "unknown";
+	inputUnknown?: boolean;
+	limit?: Throttle;
+};
+
+function connected(target: Attached) {
+	if (target.disconnected)
+		throw new CommandError(
+			"ENVIRONMENT_DISCONNECTED",
+			"Chrome detached the page connection. Reopen the tab before using emulation.",
+		);
+	return target.client;
+}
+
+async function network(
+	target: Attached,
+	offline: boolean,
+	limit: Throttle | undefined,
+) {
+	await connected(target).send("Network.emulateNetworkConditions", {
+		offline,
+		downloadThroughput: limit?.download ?? -1,
+		uploadThroughput: limit?.upload ?? -1,
+		latency: limit?.latency ?? 0,
+	});
+	connected(target);
+	target.networkUnknown = false;
+}
+
+// A managed Page owns its CDP session. Commands only borrow the settings for
+// their admitted page. The session scheduler admits shared changes exclusively.
+export class BrowserEnvironment {
+	private readonly pages = new Map<Page, Attached>();
+	private offline = false;
+	private readonly initial: Display;
+	private defaults: Display;
+	constructor(private readonly opts?: StealthOpts) {
+		this.initial = this.defaults = desktop(undefined, 1, opts?.userAgent);
+	}
+	private pending = Promise.resolve();
+
+	// Browser-created popups can arrive even during an exclusive command. Order
+	// their initial settings with commits without waiting for navigation or hooks.
+	private serialize(run: () => Promise<void>) {
+		const result = this.pending.then(run);
+		this.pending = result.catch(() => {});
+		return result;
+	}
+
+	async attach(page: Page, client: CDPSession, managed = true) {
+		const controller = new PageDisplay(client, this.initial);
+		const target: Attached = {
+			client,
+			controller,
+			images: new PageImages(controller),
+			display: this.initial,
+			disconnected: false,
+			networkUnknown: false,
+			keepMode: "throttled",
+		};
+		client.once("close", () => {
+			target.disconnected = true;
+		});
+		await this.serialize(async () => {
+			if (this.opts) await prepareDisplay(client);
+			if (managed) target.display = this.defaults;
+			if (this.opts || target.display !== this.initial)
+				await controller.apply(target.display, this.opts);
+			if (this.offline) await network(target, true, undefined);
+			connected(target);
+			if (page.isClosed())
+				throw new Error("Page closed during environment preparation.");
+			this.pages.set(page, target);
+		});
+	}
+
+	release(page: Page) {
+		// Chrome closes target sessions with the page. Never detach a live session
+		// after an individual command: that would undo emulation in Chrome.
+		this.pages.delete(page);
+	}
+
+	private async changeNetwork(
+		targets: Iterable<Attached>,
+		offline: boolean,
+		limitFor: (target: Attached) => Throttle | undefined,
+		signal?: AbortSignal,
+	) {
+		const touched: Attached[] = [];
+		try {
+			for (const target of targets) {
+				signal?.throwIfAborted();
+				connected(target);
+				touched.push(target);
+				await network(target, offline, limitFor(target));
+			}
+			signal?.throwIfAborted();
+		} catch (error) {
+			let failures = 0;
+			for (const target of touched) {
+				try {
+					await network(target, this.offline, target.limit);
+				} catch {
+					target.networkUnknown = true;
+					failures++;
+				}
+			}
+			if (failures)
+				throw new CommandError(
+					"NETWORK_ROLLBACK_FAILED",
+					`${String(error)}. Could not restore network settings on ${failures} page(s). Reapply offline mode or reopen disconnected tabs.`,
+				);
+			throw error;
+		}
+	}
+
+	setOffline(offline: boolean, signal?: AbortSignal) {
+		return this.serialize(async () => {
+			await this.changeNetwork(
+				this.pages.values(),
+				offline,
+				(target) => target.limit,
+				signal,
+			);
+			this.offline = offline;
+		});
+	}
+
+	forPage(raw: Page, signal?: AbortSignal, page = raw) {
+		const target = this.pages.get(raw);
+		if (!target)
+			throw new CommandError("TAB_GONE", "Page environment is unavailable.");
+		return {
+			// Chromium pauses animation frames on hidden pages. Keep Playwright's
+			// actionability checks running for the duration of input, without selecting
+			// a different tab or permanently defeating Chrome's background scheduling.
+			withInputFocus: async <T>(
+				run: () => T | Promise<T>,
+				modifiers: readonly string[] = [],
+			): Promise<{ value: T; recovery?: CommandError }> => {
+				if (target.inputUnknown)
+					throw new CommandError(
+						"INPUT_CLEANUP_FAILED",
+						"Reopen this tab before sending input. The previous input could not be released safely.",
+					);
+				if (target.keepMode !== "live" && target.keepMode !== "throttled")
+					throw new CommandError(
+						"TAB_NOT_ACTIVE",
+						"Use tab switch to resume this tab in front, or tab keep throttled to resume it in the background.",
+						2,
+					);
+				const temporaryFocus = target.keepMode === "throttled";
+				const focus = (enabled: boolean) =>
+					connected(target).send("Emulation.setFocusEmulationEnabled", {
+						enabled,
+					});
+				const pressed: string[] = [];
+				// The public driver restores click modifiers on success only. Own both
+				// ends of each key pair through cancellation and driver settlement.
+				const perform = async () => {
+					if (temporaryFocus) await focus(true);
+					for (const key of modifiers) {
+						signal?.throwIfAborted();
+						pressed.push(key);
+						await raw.keyboard.down(key);
+					}
+					signal?.throwIfAborted();
+					return run();
+				};
+				const result = await perform().then(
+					(value) => ({ value }),
+					(error) => ({ error }),
+				);
+				// Resuming Chrome's scheduling cannot release an uncertain physical input.
+				if (
+					"error" in result &&
+					isCommandError(result.error) &&
+					result.error.code === "INPUT_CLEANUP_FAILED"
+				)
+					target.inputUnknown = true;
+				const failures: string[] = [];
+				for (const key of pressed.reverse()) {
+					if (raw.isClosed()) break;
+					try {
+						await raw.keyboard.up(key);
+					} catch (error) {
+						if (!raw.isClosed()) {
+							target.inputUnknown = true;
+							failures.push(
+								`Could not release ${key}. Reopen the tab. ${error}`,
+							);
+						}
+					}
+				}
+				if (temporaryFocus && !raw.isClosed()) {
+					try {
+						await focus(false);
+					} catch (error) {
+						if (!raw.isClosed()) {
+							target.keepMode = "unknown";
+							failures.push(
+								`Could not restore background scheduling after input. Resume or reopen this tab. ${error}`,
+							);
+						}
+					}
+				}
+				if (!failures.length) {
+					if ("error" in result) throw result.error;
+					return result;
+				}
+				const code = target.inputUnknown
+					? "INPUT_CLEANUP_FAILED"
+					: "TAB_KEEP_ROLLBACK_FAILED";
+				if ("error" in result)
+					throw new CommandError(
+						code,
+						[String(result.error), ...failures].join("\n"),
+					);
+				return {
+					...result,
+					recovery: new CommandError(code, failures.join("\n")),
+				};
+			},
+			async resumeForForeground() {
+				if (target.keepMode === "frozen" || target.keepMode === "unknown")
+					await this.setKeep("throttled");
+			},
+			setKeep: async (mode: KeepMode) => {
+				signal?.throwIfAborted();
+				const previous = target.keepMode;
+				try {
+					const result = await applyKeepMode(connected(target), mode, signal);
+					signal?.throwIfAborted();
+					connected(target);
+					target.keepMode = mode;
+					return result;
+				} catch (error) {
+					try {
+						await applyKeepMode(
+							connected(target),
+							previous === "unknown" ? "throttled" : previous,
+						);
+						target.keepMode = previous === "unknown" ? "throttled" : previous;
+					} catch (restore) {
+						target.keepMode = "unknown";
+						throw new CommandError(
+							"TAB_KEEP_ROLLBACK_FAILED",
+							String(error) +
+								"\nCould not restore the previous Chrome tab policy: " +
+								String(restore),
+						);
+					}
+					throw error;
+				}
+			},
+			touch: (contact: TouchContact) =>
+				touchContact(connected(target), contact, signal),
+			capture: (options: CaptureOptions) => {
+				connected(target);
+				return target.images.take(page, options, signal);
+			},
+			sampleImage: (options: Pick<CaptureOptions, "viewport" | "locator">) => {
+				connected(target);
+				return target.images.sample(page, options, signal);
+			},
+			saveImage: (options: Pick<CaptureOptions, "path" | "viewport">) => {
+				connected(target);
+				return target.images.save(page, options, signal);
+			},
+			imagePoint: (id: string, point: { x: number; y: number }) =>
+				target.images.point(page, id, point),
+			inspect: async () => {
+				const actual = await measure(page);
+				connected(target);
+				return {
+					defaults: this.defaults,
+					applied: target.display,
+					actual,
+					differences: differences(target.display, actual),
+					driver: page.viewportSize(),
+				};
+			},
+			setDisplay: (display: Display) =>
+				this.serialize(async () => {
+					signal?.throwIfAborted();
+					connected(target);
+					const desired = {
+						...display,
+						userAgent: display.userAgent || this.initial.userAgent,
+					};
+					try {
+						await target.controller.apply(desired, this.opts);
+						const delta = differences(desired, await measure(page));
+						if (delta.length)
+							throw new Error(`Chrome did not apply ${delta.join(", ")}`);
+						signal?.throwIfAborted();
+						connected(target);
+						target.display = this.defaults = desired;
+					} catch (error) {
+						try {
+							await target.controller.apply(target.display, this.opts);
+							const delta = differences(target.display, await measure(raw));
+							if (delta.length) throw new Error(delta.join(", "));
+						} catch (restore) {
+							throw new CommandError(
+								"DISPLAY_ROLLBACK_FAILED",
+								`${String(error)}. Could not restore display: ${String(restore)}. Check viewport get.`,
+							);
+						}
+						throw error;
+					}
+				}),
+			networkStatus: () => {
+				connected(target);
+				if (target.networkUnknown)
+					throw new CommandError(
+						"NETWORK_UNKNOWN",
+						"Reapply the network settings before checking status.",
+					);
+				return { offline: this.offline, limit: target.limit };
+			},
+			throttle: async (limit?: Throttle) => {
+				await this.changeNetwork([target], this.offline, () => limit, signal);
+				target.limit = limit;
+			},
+		};
+	}
+}
+
+export type PageEnvironment = ReturnType<BrowserEnvironment["forPage"]>;

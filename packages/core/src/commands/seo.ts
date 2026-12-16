@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { loadCheckPage } from "./goto.ts";
 
 type SeoCheck = {
 	category: string;
@@ -13,23 +14,36 @@ type SeoCheck = {
 type SeoReport = {
 	url: string;
 	checks: SeoCheck[];
-	score: number;
+	score?: number | null;
 };
+
+export function parseSeoChecks(raw?: string): Set<string> | undefined {
+	if (raw === undefined) return;
+	const allowed = new Set(["Meta", "Headings", "Images", "Links"]);
+	return new Set(
+		raw.split(",").map((value) => {
+			const key = value.trim().toLowerCase();
+			const category = key.slice(0, 1).toUpperCase() + key.slice(1);
+			if (!allowed.has(category))
+				throw new Error(`Unknown SEO category: ${JSON.stringify(value)}.`);
+			return category;
+		}),
+	);
+}
 
 export async function handleSeo(
 	page: Page,
-	args: string[],
-	options?: { json?: boolean },
+	options: {
+		url?: string;
+		checks?: Set<string>;
+		score?: boolean;
+		json?: boolean;
+		deadline?: number;
+	} = {},
 ): Promise<Response> {
-	const jsonOutput = options?.json ?? false;
-	const targetUrl = args.find((a) => a.startsWith("http"));
-
 	try {
-		if (targetUrl) {
-			await page.goto(targetUrl, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
+		if (options.url !== undefined) {
+			await loadCheckPage(page, options.url, options.deadline);
 		}
 
 		const pageUrl = page.url();
@@ -446,21 +460,24 @@ export async function handleSeo(
 		// Score
 		let score = 0;
 		let maxScore = 0;
-		for (const check of checks) {
+		const selected = options.checks
+			? checks.filter(({ category }) => options.checks?.has(category))
+			: checks;
+		for (const check of selected) {
 			maxScore += 2;
 			if (check.status === "pass") score += 2;
 			else if (check.status === "warn") score += 1;
 		}
 		const normalizedScore =
-			maxScore > 0 ? Math.round((score / maxScore) * 100) : 100;
+			maxScore > 0 ? Math.round((score / maxScore) * 100) : null;
 
 		const report: SeoReport = {
 			url: pageUrl,
-			checks,
-			score: normalizedScore,
+			checks: selected,
+			...(options.score && { score: normalizedScore }),
 		};
 
-		if (jsonOutput) {
+		if (options.json) {
 			return jsonResponse(report);
 		}
 
@@ -504,6 +521,9 @@ function formatSeoReport(report: SeoReport): string {
 		lines.push("");
 	}
 
-	lines.push(`Score: ${report.score}/100`);
+	if (report.score !== undefined)
+		lines.push(
+			report.score === null ? "Score: N/A" : `Score: ${report.score}/100`,
+		);
 	return lines.join("\n");
 }

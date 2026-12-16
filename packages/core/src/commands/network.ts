@@ -1,38 +1,147 @@
-import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { NetworkEntry } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
+import type {
+	NetworkRequest,
+	PageDiagnostics,
+} from "../browser/page-diagnostics.ts";
+import type { ContentMode } from "../browser/response-content.ts";
+import type { Response } from "../ipc/result.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
-function formatNetworkEntries(entries: NetworkEntry[]): string {
-	return entries
-		.map((entry) => `[${entry.status}] ${entry.method} ${entry.url}`)
-		.join("\n");
+const RESOURCE_TYPES = new Set([
+	"document",
+	"stylesheet",
+	"image",
+	"media",
+	"font",
+	"script",
+	"texttrack",
+	"xhr",
+	"fetch",
+	"eventsource",
+	"websocket",
+	"manifest",
+	"other",
+]);
+
+export function resourceTypes(value: string) {
+	const types = new Set(
+		value
+			.toLowerCase()
+			.split(",")
+			.map((type) => type.trim()),
+	);
+	return [...types].every((type) => RESOURCE_TYPES.has(type))
+		? types
+		: undefined;
 }
 
-export function handleNetwork(
-	buffer: RingBuffer<NetworkEntry>,
-	args: string[],
-	options?: { json?: boolean },
+function statusRange(value: string): [number, number] | undefined {
+	if (/^[1-5][xX]{2}$/.test(value)) {
+		const start = Number(value[0]) * 100;
+		return [start, start + 99];
+	}
+	if (!/^[1-5][0-9]{2}(-[1-5][0-9]{2})?$/.test(value)) return;
+	const [first, second = first] = value.split("-");
+	const start = Number(first);
+	const end = Number(second);
+	if (start <= end) return [start, end];
+}
+
+type RequestFilters = {
+	filter?: string;
+	type?: string;
+	method?: string;
+	status?: string;
+	clear: boolean;
+};
+
+function formatRequest(entry: NetworkRequest) {
+	return [
+		entry.id,
+		`[${entry.state}:${entry.status ?? "-"}]`,
+		entry.method,
+		entry.resourceType,
+		entry.url,
+	].join(" ");
+}
+
+export function prepareRequestFilters(filters: RequestFilters) {
+	if (
+		filters.clear &&
+		[filters.filter, filters.type, filters.method, filters.status].some(
+			(value) => value !== undefined,
+		)
+	)
+		throw new Error("Use --clear without filters.");
+	const types =
+		filters.type === undefined ? undefined : resourceTypes(filters.type);
+	if (filters.type !== undefined && !types)
+		throw new Error("Invalid resource type list.");
+	const range =
+		filters.status === undefined ? undefined : statusRange(filters.status);
+	if (filters.status !== undefined && !range)
+		throw new Error(
+			"Expected an HTTP status, class (2xx), or range (400-499).",
+		);
+	const method = filters.method?.toUpperCase();
+	if (
+		filters.method !== undefined &&
+		!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(filters.method)
+	)
+		throw new Error("Expected an HTTP method.");
+	return { filter: filters.filter, clear: filters.clear, types, range, method };
+}
+
+export function listNetwork(
+	diagnostics: PageDiagnostics,
+	{
+		filter,
+		clear,
+		types,
+		range,
+		method,
+	}: ReturnType<typeof prepareRequestFilters>,
+	json?: boolean,
 ): Response {
-	let all = false;
-	let keep = false;
+	if (clear) diagnostics.clearRequests();
+	const matches = diagnostics
+		.list()
+		.filter(
+			(entry) =>
+				entry.url.includes(filter ?? "") &&
+				(!types || types.has(entry.resourceType)) &&
+				(!method || method === entry.method) &&
+				(!range ||
+					(entry.status !== undefined &&
+						entry.status >= range[0] &&
+						entry.status <= range[1])),
+		);
+	return json
+		? jsonResponse(matches)
+		: {
+				ok: true,
+				data:
+					matches.map(formatRequest).join(String.fromCharCode(10)) ||
+					(clear ? "Network requests cleared." : "No matching requests."),
+			};
+}
 
-	for (const arg of args) {
-		if (arg === "--all") all = true;
-		if (arg === "--keep") keep = true;
+export async function networkDetail(
+	diagnostics: PageDiagnostics,
+	id: string,
+	mode: ContentMode = "none",
+): Promise<Response> {
+	const entry = diagnostics.detail(id);
+	if (entry) {
+		if (mode === "none") return jsonResponse(entry, 2);
+		const body = await diagnostics.readBody(entry, mode);
+		return jsonResponse({ ...entry, responseBody: body ?? null }, 2);
 	}
-
-	const filter = all ? undefined : (entry: NetworkEntry) => entry.status >= 400;
-
-	const entries = keep ? buffer.peek(filter) : buffer.drain(filter);
-
-	if (options?.json) {
-		return jsonResponse(entries);
-	}
-
-	if (entries.length === 0) {
-		return { ok: true, data: all ? "No requests." : "No failed requests." };
-	}
-
-	return { ok: true, data: formatNetworkEntries(entries) };
+	const expired = diagnostics.wasRecorded(id);
+	return {
+		ok: false,
+		code: expired ? "REQUEST_EVICTED" : "REQUEST_NOT_FOUND",
+		error: expired
+			? "Request is no longer retained."
+			: "Unknown request ID for this tab.",
+	};
 }

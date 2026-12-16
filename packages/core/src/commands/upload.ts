@@ -1,57 +1,40 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import type { Page } from "playwright";
-import { refLocator, resolveRef } from "../browser/refs.ts";
+import { stat } from "node:fs/promises";
+import { pluginError } from "@boathook/plugin-sdk";
+import { attachedTarget } from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
 
 export async function handleUpload(
-	page: Page,
-	args: string[],
+	page: DocumentRoot,
+	{ target, files: paths }: { target: string; files: string[] },
+	deadline?: number,
 ): Promise<Response> {
-	const ref = args[0];
-	if (!ref || !ref.startsWith("@")) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME upload <@ref> <file> [file ...]",
-		};
-	}
-
-	const filePaths = args.slice(1);
-	if (filePaths.length === 0) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME upload <@ref> <file> [file ...]",
-		};
-	}
-
-	const resolved = resolveRef(ref);
-	if ("error" in resolved) {
-		return { ok: false, error: resolved.error };
-	}
-
-	// Resolve and validate all file paths
-	const absolutePaths: string[] = [];
-	for (const fp of filePaths) {
-		const abs = resolve(fp);
-		if (!existsSync(abs)) {
-			return { ok: false, error: `File does not exist: ${fp}` };
-		}
-		absolutePaths.push(abs);
-	}
-
 	try {
-		const locator = refLocator(page, resolved);
-
-		await locator.setInputFiles(absolutePaths, { timeout: 10_000 });
-
-		const count = absolutePaths.length;
-		const label = count === 1 ? "1 file" : `${count} files`;
+		const locator = await attachedTarget(page, target);
+		let directory = false;
+		for (const path of paths) {
+			const entry = await stat(path).catch(() => undefined);
+			if (!entry)
+				return {
+					ok: false,
+					error: `File does not exist or is inaccessible: ${path}`,
+				};
+			if (entry.isDirectory()) directory = true;
+			else if (!entry.isFile())
+				return { ok: false, error: `Not a regular file or directory: ${path}` };
+		}
+		await locator.setInputFiles(paths, {
+			timeout: browserTimeout(deadline),
+		});
+		if (directory)
+			return { ok: true, data: `Uploaded directory to ${target}.` };
+		const count = paths.length;
 		return {
 			ok: true,
-			data: `Uploaded ${label} to ${ref} [${resolved.role}] "${resolved.name}"`,
+			data: `Uploaded ${count} ${count === 1 ? "file" : "files"} to ${target}.`,
 		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: message };
+	} catch (error) {
+		return pluginError(error);
 	}
 }

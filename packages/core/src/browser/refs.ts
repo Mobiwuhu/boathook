@@ -6,7 +6,15 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Locator, Page } from "playwright";
+import { CommandError } from "@boathook/plugin-sdk";
+import type { Locator } from "playwright";
+import {
+	type DocumentHandle,
+	releaseDocuments,
+	requireLiveDocument,
+	sameDocument,
+} from "./document.ts";
+import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
 	role: string;
@@ -14,19 +22,27 @@ export type AccessibilityNode = {
 	children?: AccessibilityNode[];
 	level?: number;
 	value?: string;
+	hint?: string;
+	url?: string;
+	checked?: boolean | "mixed";
+	selected?: boolean;
+	disabled?: boolean;
+	expanded?: boolean;
+	truncated?: boolean;
 	/** Extra attributes from the aria snapshot (e.g., "selected", "placeholder") */
 	attrs?: Record<string, string>;
 };
 
 export type RefEntry = {
 	ref: string;
+	driverRef: string;
 	role: string;
 	name: string;
 	nthMatch: number;
 	totalMatches: number;
 };
 
-export type SnapshotMode = "default" | "inclusive" | "full";
+export type SnapshotMode = "default" | "interactive";
 
 const INTERACTIVE_ROLES = new Set([
 	"link",
@@ -41,52 +57,82 @@ const INTERACTIVE_ROLES = new Set([
 	"spinbutton",
 	"switch",
 	"menuitem",
+	"menuitemcheckbox",
+	"menuitemradio",
+	"treeitem",
 	"option",
 	"tab",
 ]);
 
-const STRUCTURAL_ROLES = new Set([
+const INTERACTIVE_CONTEXT = new Set([
 	"heading",
-	"paragraph",
-	"list",
-	"listitem",
-	"img",
-	"image",
-	"table",
-	"cell",
-	"row",
-	"columnheader",
-	"rowheader",
-	"text",
+	"dialog",
+	"alertdialog",
+	"alert",
+	"status",
 ]);
 
 export type RefState = {
+	snapshotId?: string;
 	entries: Map<string, RefEntry>;
+	documents: DocumentHandle[];
 	generation: number;
+	signature?: bigint;
+	navigation: number;
+	verified: number;
 	stale: boolean;
 };
 
 export function createRefState(): RefState {
-	return { entries: new Map(), generation: 0, stale: false };
+	return {
+		entries: new Map(),
+		documents: [],
+		generation: 0,
+		navigation: 0,
+		verified: 0,
+		stale: false,
+	};
 }
 
 const defaultRefs = createRefState();
-const scopedRefs = new AsyncLocalStorage<RefState>();
+const staleRefsMessage =
+	"Refs are stale after navigation or a failed snapshot. Run 'boathook --session NAME snapshot' to refresh.";
+const scopedRefs = new AsyncLocalStorage<{
+	state: RefState;
+	signal?: AbortSignal;
+}>();
+let nextRef = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
 
 function refState(): RefState {
-	return scopedRefs.getStore() ?? defaultRefs;
+	return scopedRefs.getStore()?.state ?? defaultRefs;
 }
 
-export function withRefState<T>(state: RefState | undefined, run: () => T): T {
-	return state ? scopedRefs.run(state, run) : run();
+export function withRefState<T>(
+	state: RefState,
+	run: () => T,
+	signal?: AbortSignal,
+): T {
+	return scopedRefs.run({ state, signal }, run);
+}
+
+// A navigation event includes history.pushState and fragment changes. Verify
+// actual document handles on the next admission, under the tab's execution lock.
+export async function verifyDocuments(state: RefState): Promise<boolean> {
+	const revision = state.navigation;
+	if (state.verified === revision || !state.documents.length)
+		return !state.stale;
+	const live = await Promise.all(state.documents.map(sameDocument));
+	if (!live.every(Boolean) || revision !== state.navigation) {
+		clearRefs(state);
+		markStale(state);
+		return false;
+	}
+	state.verified = revision;
+	return true;
 }
 
 export function isInteractive(role: string): boolean {
 	return INTERACTIVE_ROLES.has(role);
-}
-
-export function isStructural(role: string): boolean {
-	return STRUCTURAL_ROLES.has(role);
 }
 
 /**
@@ -109,7 +155,11 @@ export function parseAriaSnapshot(snapshot: string): AccessibilityNode[] {
 		if (leadingSpace === undefined) continue;
 
 		const indent = leadingSpace.length;
-		const content = line.slice(indent + 2); // Skip "- "
+		const content = line
+			.slice(indent + 2)
+			.replace(/^'((?:[^']|'')*)'(?=:|$)/, (_, key: string) =>
+				key.replaceAll("''", "'"),
+			);
 
 		const node = parseLine(content);
 		if (!node) continue;
@@ -144,18 +194,24 @@ function parseLine(content: string): AccessibilityNode | null {
 	// or: role "name" [attrs]
 	// or: role "name"
 	const match = content.match(
-		/^(\w+)(?:\s+"([^"]*)")?(?:\s+\[([^\]]*)\])?(?::\s*(.*))?$/,
+		/^([\w-]+)(?:\s+"((?:[^"\\]|\\.)*)")?((?:\s+\[[^\]]*\])*)(?::\s*(.*))?$/,
 	);
 	if (!match) return null;
 
 	const role = match[1];
 	if (!role) return null;
-	let name = match[2] ?? "";
-	const attrStr = match[3];
+	let name = (match[2] ?? "").replace(/\\(["\\])/g, "$1");
+	const attrStr = match[3]?.replace(/[[\]]/g, " ").trim();
 	const trailingText = match[4]?.trim() ?? "";
 
 	// If no quoted name but has trailing text, use trailing text as name
-	if (!name && trailingText) {
+	// AI-mode textboxes append their current value even for passwords. A
+	// missing label never turns a field value into an accessible name.
+	if (
+		!name &&
+		trailingText &&
+		!["textbox", "searchbox", "spinbutton", "combobox"].includes(role)
+	) {
 		// Remove surrounding quotes if present
 		name = trailingText.replace(/^"(.*)"$/, "$1");
 	}
@@ -181,13 +237,21 @@ function parseLine(content: string): AccessibilityNode | null {
 	return node;
 }
 
+export function shouldIncludeNode(node: AccessibilityNode, mode: SnapshotMode) {
+	return (
+		mode === "default" ||
+		isInteractive(node.role) ||
+		INTERACTIVE_CONTEXT.has(node.role)
+	);
+}
+
 /**
- * Assign refs to interactive elements found in the accessibility tree.
- * Returns the current ref map. Also updates the module-level registry.
+ * Assign refs to the displayed, driver-linked nodes.
+ * Build the new index off to the side. Only driver-linked nodes are actionable.
  */
-export function assignRefs(
+export function indexRefs(
 	tree: AccessibilityNode | AccessibilityNode[],
-	_mode: SnapshotMode,
+	mode: SnapshotMode,
 	nodeRefs?: WeakMap<AccessibilityNode, string>,
 ): Map<string, RefEntry> {
 	const newRefs = new Map<string, RefEntry>();
@@ -195,9 +259,13 @@ export function assignRefs(
 
 	const nodes = Array.isArray(tree) ? tree : (tree.children ?? [tree]);
 
-	// Collect all interactive elements depth-first
+	// Collect eligible nodes in display order
 	function walk(node: AccessibilityNode): void {
-		if (isInteractive(node.role) && node.name) {
+		if (
+			shouldIncludeNode(node, mode) &&
+			(node.name || isInteractive(node.role)) &&
+			/^(?:f\d+)?e\d+$/.test(node.attrs?.ref ?? "")
+		) {
 			entries.push(node);
 		}
 		if (node.children) {
@@ -220,31 +288,169 @@ export function assignRefs(
 
 	// Assign refs with duplicate tracking
 	const seen = new Map<string, number>();
-	let refIndex = 1;
+	const scoped = scopedRefs.getStore();
 
 	for (const entry of entries) {
 		const key = `${entry.role}::${entry.name}`;
 		const nthMatch = seen.get(key) ?? 0;
 		seen.set(key, nthMatch + 1);
 
-		const ref = `@e${refIndex}`;
+		const ref = `@e${scoped ? ++nextRef : newRefs.size + 1}`;
 		nodeRefs?.set(entry, ref);
 		newRefs.set(ref, {
 			ref,
+			driverRef: entry.attrs?.ref as string,
 			role: entry.role,
 			name: entry.name,
 			nthMatch,
 			totalMatches: counts.get(key) ?? 1,
 		});
-		refIndex++;
 	}
 
-	const state = refState();
-	state.entries = newRefs;
-	state.generation++;
-	state.stale = false;
-
 	return newRefs;
+}
+
+export function publishRefs(
+	entries: Map<string, RefEntry>,
+	documents: DocumentHandle[],
+	snapshotId?: string,
+) {
+	const state = refState();
+	state.snapshotId = snapshotId;
+	releaseDocuments(state.documents);
+	state.entries = entries;
+	state.documents = documents;
+	state.generation++;
+	state.verified = state.navigation;
+	state.stale = false;
+}
+
+// Capture a document handle per participating frame, never one per element.
+// Delay publication until the title, tree, bindings and response are complete.
+export async function captureSnapshot<T>(
+	root: DocumentRoot,
+	options: {
+		source: Locator;
+		timeout: number;
+		scope: unknown;
+		publish?: false;
+		snapshotId?: string;
+		expectedNavigation?: number;
+		blocked: boolean;
+		project: (nodes: AccessibilityNode[]) => Promise<AccessibilityNode[]>;
+	},
+	render: (
+		title: string,
+		nodes: AccessibilityNode[],
+		refs: Map<string, RefEntry>,
+		nodeRefs: WeakMap<AccessibilityNode, string>,
+		version: {
+			revision: number;
+			kind: "full" | "unchanged";
+			baseRevision?: number;
+		},
+		verify: () => Promise<void>,
+	) => T | Promise<T>,
+): Promise<T> {
+	const state = refState();
+	const revision = options.expectedNavigation ?? state.navigation;
+	const documents: DocumentHandle[] = [];
+	let replacing = false;
+	try {
+		if (state.navigation !== revision)
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		// A plain object avoids Chrome adopting Document handles into a new realm.
+		const rootDocument = await root.evaluateHandle(() => ({ doc: document }));
+		documents.push(rootDocument);
+		// AI snapshots replace the driver's lookup table even when a later
+		// operation (projection, title, annotation or cancellation) fails.
+		replacing = options.publish !== false;
+		const raw = await options.source.ariaSnapshot({
+			mode: "ai",
+			timeout: options.timeout,
+		});
+		const parsed = parseAriaSnapshot(raw);
+		const nodes = await options.project(parsed);
+		const nodeRefs = new WeakMap<AccessibilityNode, string>();
+		const refs =
+			options.blocked || options.publish === false
+				? new Map<string, RefEntry>()
+				: indexRefs(nodes, "default", nodeRefs);
+		const seenFrames = new Set<string>();
+		for (const { driverRef } of refs.values()) {
+			const frame = driverRef.match(/^f\d+/)?.[0];
+			if (frame && !seenFrames.has(frame)) seenFrames.add(frame);
+			else continue;
+			const element = await root
+				.locator(`aria-ref=${driverRef}`)
+				.elementHandle({ timeout: Math.min(1500, options.timeout) });
+			if (!element)
+				throw new Error(
+					"Child frame changed during snapshot. Run snapshot again.",
+				);
+			try {
+				documents.push(
+					await element.evaluateHandle((el) => ({ doc: el.ownerDocument })),
+				);
+			} finally {
+				await element.dispose();
+			}
+		}
+		const title = await root.title();
+		if (options.publish === false && !(await sameDocument(rootDocument)))
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		if (state.navigation !== revision)
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		scopedRefs.getStore()?.signal?.throwIfAborted();
+		// The signature covers this view, without holding a copy of its contents.
+		const signature = Bun.hash.wyhash(
+			JSON.stringify(
+				[
+					options.scope,
+					title,
+					Bun.hash
+						.wyhash(raw.replace(/ (?:\[active\] )?\[ref=(?:f\d+)?e\d+\]/g, ""))
+						.toString(),
+					nodes,
+				],
+				(key, value) => (key === "attrs" ? undefined : value),
+			),
+		);
+		const verify = async () => {
+			const live = await Promise.all(documents.map(sameDocument));
+			scopedRefs.getStore()?.signal?.throwIfAborted();
+			if (state.navigation !== revision || !live.every(Boolean))
+				throw new Error("Document changed during screenshot annotation.");
+		};
+		const value = await render(
+			title,
+			nodes,
+			refs,
+			nodeRefs,
+			{
+				revision: state.generation + 1,
+				...(signature === state.signature
+					? { kind: "unchanged", baseRevision: state.generation }
+					: { kind: "full" }),
+			},
+			verify,
+		);
+		if (state.navigation !== revision)
+			throw new Error("Document changed during snapshot. Run snapshot again.");
+		scopedRefs.getStore()?.signal?.throwIfAborted();
+		if (replacing) {
+			publishRefs(refs, documents, options.snapshotId);
+			state.signature = signature;
+		} else releaseDocuments(documents);
+		return value;
+	} catch (error) {
+		releaseDocuments(documents);
+		if (replacing) {
+			clearRefs(state);
+			markStale(state);
+		}
+		throw error;
+	}
 }
 
 /**
@@ -253,10 +459,7 @@ export function assignRefs(
 export function resolveRef(ref: string): RefEntry | { error: string } {
 	const state = refState();
 	if (state.stale) {
-		return {
-			error:
-				"Refs are stale after navigation. Run 'boathook --session NAME snapshot' to refresh.",
-		};
+		return { error: staleRefsMessage };
 	}
 
 	const entry = state.entries.get(ref);
@@ -282,15 +485,12 @@ export function isStale(): boolean {
 }
 
 export function markStale(state = refState()): void {
+	state.snapshotId = undefined;
 	state.stale = true;
 }
 
-export function refLocator(page: Page, resolved: RefEntry) {
-	const locator = page.getByRole(
-		resolved.role as Parameters<Page["getByRole"]>[0],
-		{ name: resolved.name, exact: true },
-	);
-	return resolved.totalMatches > 1 ? locator.nth(resolved.nthMatch) : locator;
+export function refLocator(page: DocumentRoot, resolved: RefEntry) {
+	return page.locator(`aria-ref=${resolved.driverRef}`);
 }
 
 /**
@@ -299,7 +499,7 @@ export function refLocator(page: Page, resolved: RefEntry) {
  * Otherwise, treat it as a CSS selector via page.locator().
  */
 export function resolveLocator(
-	page: Page,
+	page: DocumentRoot,
 	selectorOrRef: string,
 ): { locator: Locator } | { error: string } {
 	if (!selectorOrRef.startsWith("@")) {
@@ -314,7 +514,77 @@ export function resolveLocator(
 	return { locator: refLocator(page, resolved) };
 }
 
+export function targetLocator(page: DocumentRoot, target: string): Locator {
+	const resolved = resolveLocator(page, target);
+	if ("error" in resolved)
+		throw new CommandError("STALE_REF", resolved.error, 2);
+	return resolved.locator;
+}
+
+export function requireAttachedRef(count: number): void {
+	if (count === 0)
+		throw new CommandError(
+			"STALE_REF",
+			"The original node is gone (detached or replaced). Run snapshot again.",
+			2,
+		);
+}
+
+export async function requireCurrentRefs(): Promise<void> {
+	if (!(await verifyDocuments(refState())))
+		throw new CommandError("STALE_REF", staleRefsMessage, 2);
+}
+
 export function clearRefs(state = refState()): void {
+	releaseDocuments(state.documents);
+	state.snapshotId = undefined;
+	state.documents = [];
+	state.signature = undefined;
 	state.entries = new Map();
 	state.stale = false;
+}
+
+// Selectors describe a set (possibly empty). A ref denotes one already-bound
+// node and must never silently turn into an empty set or a new CSS search.
+export function validateMatches(
+	root: DocumentRoot,
+	target: string,
+	count: number,
+) {
+	requireLiveDocument(root);
+	if (target.startsWith("@")) requireAttachedRef(count);
+}
+export async function targetMatches(root: DocumentRoot, target: string) {
+	const locator = targetLocator(root, target);
+	const count = await locator.count();
+	validateMatches(root, target, count);
+	return { locator, count };
+}
+
+export async function singleElement(
+	root: DocumentRoot,
+	selector: string,
+): Promise<Locator> {
+	const { locator, count } = await targetMatches(root, selector);
+	if (count !== 1) {
+		if (!count)
+			throw new CommandError(
+				"ELEMENT_NOT_FOUND",
+				`No element matches the selector: ${selector}`,
+				2,
+			);
+		throw new CommandError(
+			"AMBIGUOUS_TARGET",
+			`Matched ${count} elements. Use a unique selector or snapshot ref.`,
+			2,
+		);
+	}
+	return locator;
+}
+
+export async function attachedTarget(root: DocumentRoot, target: string) {
+	// Leave normal CSS waiting/actionability to Playwright.
+	return target.startsWith("@")
+		? (await targetMatches(root, target)).locator
+		: targetLocator(root, target);
 }

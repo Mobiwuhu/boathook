@@ -1,114 +1,14 @@
 import { describe, expect, mock, test } from "bun:test";
-import { assignRefs, clearRefs } from "../packages/core/src/browser/refs.ts";
+import { clearRefs } from "../packages/core/src/browser/refs.ts";
 import {
 	evaluateAssertCondition,
-	handleAssert,
-	parseAssertArgs,
+	evaluateFlowCondition,
+	type handleAssert,
 } from "../packages/core/src/commands/assert.ts";
+import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
-
-describe("parseAssertArgs", () => {
-	test("parses visible subcommand", () => {
-		const result = parseAssertArgs(["visible", ".btn"]);
-		expect(result).toEqual({ condition: { visible: ".btn" } });
-	});
-
-	test("parses not-visible subcommand", () => {
-		const result = parseAssertArgs(["not-visible", ".btn"]);
-		expect(result).toEqual({ condition: { notVisible: ".btn" } });
-	});
-
-	test("parses text-contains subcommand", () => {
-		const result = parseAssertArgs(["text-contains", "Welcome back"]);
-		expect(result).toEqual({ condition: { textContains: "Welcome back" } });
-	});
-
-	test("parses text-not-contains subcommand", () => {
-		const result = parseAssertArgs(["text-not-contains", "Error"]);
-		expect(result).toEqual({ condition: { textNotContains: "Error" } });
-	});
-
-	test("parses url-contains subcommand", () => {
-		const result = parseAssertArgs(["url-contains", "/dashboard"]);
-		expect(result).toEqual({ condition: { urlContains: "/dashboard" } });
-	});
-
-	test("parses url-pattern subcommand", () => {
-		const result = parseAssertArgs(["url-pattern", "^https://"]);
-		expect(result).toEqual({ condition: { urlPattern: "^https://" } });
-	});
-
-	test("parses element-text subcommand", () => {
-		const result = parseAssertArgs(["element-text", "h1", "Welcome"]);
-		expect(result).toEqual({
-			condition: { elementText: { selector: "h1", contains: "Welcome" } },
-		});
-	});
-
-	test("parses element-count subcommand", () => {
-		const result = parseAssertArgs(["element-count", "li", "5"]);
-		expect(result).toEqual({
-			condition: { elementCount: { selector: "li", count: 5 } },
-		});
-	});
-
-	test("returns error for unknown subcommand", () => {
-		const result = parseAssertArgs(["badcmd", "arg"]);
-		expect(result).toHaveProperty("error");
-		expect((result as { error: string }).error).toContain(
-			"Unknown assert type",
-		);
-	});
-
-	test("returns error for missing arguments", () => {
-		const result = parseAssertArgs(["visible"]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("returns error for empty args", () => {
-		const result = parseAssertArgs([]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("parses element-text with missing text arg as error", () => {
-		const result = parseAssertArgs(["element-text", "h1"]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("parses element-count with non-numeric count as error", () => {
-		const result = parseAssertArgs(["element-count", "li", "abc"]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("parses permission subcommand", () => {
-		const result = parseAssertArgs(["permission", "Create User", "granted"]);
-		expect(result).toEqual({
-			permission: { name: "Create User", direction: "granted" },
-			vars: {},
-		});
-	});
-
-	test("parses permission subcommand with vars", () => {
-		const result = parseAssertArgs([
-			"permission",
-			"Create User",
-			"granted",
-			"--var",
-			"base_url=https://example.com",
-		]);
-		expect(result).toEqual({
-			permission: { name: "Create User", direction: "granted" },
-			vars: { base_url: "https://example.com" },
-		});
-	});
-
-	test("returns error for invalid permission direction", () => {
-		const result = parseAssertArgs(["permission", "Create User", "allow"]);
-		expect(result).toHaveProperty("error");
-		expect((result as { error: string }).error).toContain("granted");
-		expect((result as { error: string }).error).toContain("denied");
-	});
-});
+import { prepareCli } from "./support/commands.ts";
+import { assignRefs } from "./support/refs.ts";
 
 // Mock page for evaluateAssertCondition tests
 function createMockPage(opts: {
@@ -117,23 +17,10 @@ function createMockPage(opts: {
 	visibleSelectors?: Set<string>;
 	elementTexts?: Record<string, string>;
 	elementCounts?: Record<string, number>;
-	/** Roles that are visible/have text for getByRole-based lookups (ref resolution) */
-	visibleRoles?: Set<string>;
-	roleTexts?: Record<string, string>;
-	roleCounts?: Record<string, number>;
 }) {
 	const makeLocator = (visible: boolean, text: string, count: number) => ({
-		first: () => ({
-			isVisible: mock(async () => visible),
-			innerText: mock(async () => text),
-		}),
-		nth: (_n: number) => ({
-			first: () => ({
-				isVisible: mock(async () => visible),
-				innerText: mock(async () => text),
-			}),
-			count: mock(async () => count),
-		}),
+		isVisible: mock(async () => visible),
+		innerText: mock(async () => text),
 		count: mock(async () => count),
 	});
 
@@ -147,16 +34,9 @@ function createMockPage(opts: {
 			makeLocator(
 				opts.visibleSelectors?.has(selector) ?? false,
 				opts.elementTexts?.[selector] ?? "",
-				opts.elementCounts?.[selector] ?? 0,
+				opts.elementCounts?.[selector] ??
+					(selector.startsWith("aria-ref=") ? 1 : 0),
 			),
-		getByRole: (_role: string, roleOpts?: { name: string; exact: boolean }) => {
-			const key = roleOpts?.name ?? _role;
-			return makeLocator(
-				opts.visibleRoles?.has(key) ?? false,
-				opts.roleTexts?.[key] ?? "",
-				opts.roleCounts?.[key] ?? 0,
-			);
-		},
 	} as any;
 }
 
@@ -194,12 +74,12 @@ describe("evaluateAssertCondition", () => {
 		expect(result.passed).toBe(true);
 	});
 
-	test("textContains — case-insensitive", async () => {
+	test("textContains — case-sensitive", async () => {
 		const page = createMockPage({ bodyText: "welcome BACK" });
 		const result = await evaluateAssertCondition(page, {
 			textContains: "Welcome back",
 		});
-		expect(result.passed).toBe(true);
+		expect(result.passed).toBe(false);
 	});
 
 	test("textContains — fails when text absent", async () => {
@@ -299,7 +179,7 @@ describe("evaluateAssertCondition", () => {
 	test("visible — passes when ref element is visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set(["Submit"]) });
+		const page = createMockPage({ visibleSelectors: new Set(["aria-ref=e1"]) });
 		const result = await evaluateAssertCondition(page, { visible: "@e1" });
 		expect(result.passed).toBe(true);
 	});
@@ -307,7 +187,7 @@ describe("evaluateAssertCondition", () => {
 	test("visible — fails when ref element is not visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set() });
+		const page = createMockPage({ visibleSelectors: new Set() });
 		const result = await evaluateAssertCondition(page, { visible: "@e1" });
 		expect(result.passed).toBe(false);
 	});
@@ -315,7 +195,7 @@ describe("evaluateAssertCondition", () => {
 	test("notVisible — passes when ref element is not visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set() });
+		const page = createMockPage({ visibleSelectors: new Set() });
 		const result = await evaluateAssertCondition(page, { notVisible: "@e1" });
 		expect(result.passed).toBe(true);
 	});
@@ -323,7 +203,7 @@ describe("evaluateAssertCondition", () => {
 	test("notVisible — fails when ref element is visible", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ visibleRoles: new Set(["Submit"]) });
+		const page = createMockPage({ visibleSelectors: new Set(["aria-ref=e1"]) });
 		const result = await evaluateAssertCondition(page, { notVisible: "@e1" });
 		expect(result.passed).toBe(false);
 	});
@@ -331,7 +211,9 @@ describe("evaluateAssertCondition", () => {
 	test("elementText — passes with ref", async () => {
 		clearRefs();
 		assignRefs([{ role: "button", name: "Submit" }], "default");
-		const page = createMockPage({ roleTexts: { Submit: "Submit Form" } });
+		const page = createMockPage({
+			elementTexts: { "aria-ref=e1": "Submit Form" },
+		});
 		const result = await evaluateAssertCondition(page, {
 			elementText: { selector: "@e1", contains: "Submit" },
 		});
@@ -347,9 +229,9 @@ describe("evaluateAssertCondition", () => {
 			],
 			"default",
 		);
-		const page = createMockPage({ roleCounts: { Delete: 2 } });
+		const page = createMockPage({ elementCounts: { "aria-ref=e1": 1 } });
 		const result = await evaluateAssertCondition(page, {
-			elementCount: { selector: "@e1", count: 2 },
+			elementCount: { selector: "@e1", count: 1 },
 		});
 		expect(result.passed).toBe(true);
 	});
@@ -382,60 +264,66 @@ describe("evaluateAssertCondition", () => {
 		expect(result.reason).toBe("Unknown assert condition.");
 	});
 
-	test("elementText — returns not found error when locator throws", async () => {
+	test("assertions preserve locator errors and negative Flow conditions propagate them", async () => {
+		const failedSelector = async () => {
+			throw new Error("strict mode violation: locator resolved to 2 elements");
+		};
 		const page = {
 			...createMockPage({}),
-			locator: (_sel: string) => ({
-				first: () => ({
-					innerText: mock(async () => {
-						throw new Error("Element detached");
-					}),
-				}),
-				count: mock(async () => 0),
+			locator: () => ({
+				isVisible: failedSelector,
+				innerText: failedSelector,
+				count: failedSelector,
 			}),
-		} as any;
-		const result = await evaluateAssertCondition(page, {
-			elementText: { selector: ".missing", contains: "hello" },
-		});
-		expect(result.passed).toBe(false);
-		expect(result.reason).toContain("not found");
+		};
+		for (const condition of [
+			{ visible: ".ambiguous" },
+			{ notVisible: ".ambiguous" },
+			{ elementText: { selector: ".ambiguous", contains: "Hello" } },
+			{ elementCount: { selector: ".invalid", count: 0 } },
+		])
+			expect(await evaluateAssertCondition(page, condition)).toEqual({
+				passed: false,
+				reason: "strict mode violation: locator resolved to 2 elements",
+			});
+		await expect(
+			evaluateFlowCondition(page, { elementNotVisible: ".ambiguous" }),
+		).rejects.toThrow("strict mode violation");
 	});
 
-	test("elementCount — returns not found error when locator throws", async () => {
-		const page = {
-			...createMockPage({}),
-			locator: (_sel: string) => ({
-				first: () => ({
-					isVisible: mock(async () => false),
-				}),
-				count: mock(async () => {
-					throw new Error("Element detached");
-				}),
-			}),
-		} as any;
-		const result = await evaluateAssertCondition(page, {
-			elementCount: { selector: ".missing", count: 3 },
-		});
-		expect(result.passed).toBe(false);
-		expect(result.reason).toContain("not found");
+	test("missing CSS matches a negative condition, but a gone ref does not", async () => {
+		clearRefs();
+		try {
+			assignRefs([{ role: "button", name: "Removed" }], "default");
+			const page = createMockPage({ elementCounts: { "aria-ref=e1": 0 } });
+			expect(
+				await evaluateFlowCondition(page, { elementNotVisible: "#missing" }),
+			).toBe(true);
+			await expect(
+				evaluateFlowCondition(page, { elementNotVisible: "@e1" }),
+			).rejects.toThrow("The original node is gone");
+			expect(
+				await evaluateAssertCondition(page, { notVisible: "@e1" }),
+			).toMatchObject({
+				passed: false,
+				reason: expect.stringContaining("The original node is gone"),
+			});
+		} finally {
+			clearRefs();
+		}
 	});
 
-	test("visible — returns not found error when locator throws", async () => {
-		const page = {
-			...createMockPage({}),
-			locator: (_sel: string) => ({
-				first: () => ({
-					isVisible: mock(async () => {
-						throw new Error("Element detached");
-					}),
-				}),
-			}),
-		} as any;
-		const result = await evaluateAssertCondition(page, {
-			visible: ".exploding",
+	test("detached selected frame does not satisfy negative conditions", async () => {
+		const frame = { ...createMockPage({}), isDetached: () => true };
+		await expect(
+			evaluateFlowCondition(frame, { elementNotVisible: "#node" }),
+		).rejects.toMatchObject({ code: "FRAME_DETACHED" });
+		expect(
+			await evaluateAssertCondition(frame, { notVisible: "#node" }),
+		).toMatchObject({
+			passed: false,
+			reason: expect.stringContaining("Selected frame is detached"),
 		});
-		expect(result.passed).toBe(false);
-		expect(result.reason).toContain("not found or not visible");
 	});
 });
 
@@ -459,19 +347,81 @@ const PERM_CONFIG: CommandConfig = {
 	},
 };
 
-describe("handleAssert", () => {
-	test("returns error for empty args", async () => {
-		const page = createMockPage({});
-		const result = await handleAssert(null, page, []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
+function prepare(...args: string[]) {
+	const match = selectBuiltinCommand("assert", args);
+	if (!match) throw Error("Missing assert");
+	if (match.failure) return match.failure;
+	if (match.definition.scope !== "page")
+		throw Error("Expected a page assertion");
+	return prepareCli(
+		match.definition,
+		["assert", ...match.prefix].join(" "),
+		match.args,
+	);
+}
 
+test.each([
+	["visible", ".btn"],
+	["not-visible", ".absent"],
+	["text-contains", "Welcome back"],
+	["text-not-contains", "Error"],
+	["url-contains", "/dashboard"],
+	["url-pattern", "^https://"],
+	["element-text", "h1", "Welcome"],
+	["element-count", "li", "5"],
+])("runs the declared %s condition against the document", async (...args) => {
+	const page = createMockPage({
+		visibleSelectors: new Set([".btn"]),
+		bodyText: "Welcome back",
+		elementTexts: { h1: "Welcome" },
+		elementCounts: { li: 5 },
+	});
+	expect((await runAssert(null, page, args)).ok).toBe(true);
+});
+
+test.each([
+	[],
+	["badcmd", "arg"],
+	["visible"],
+	["element-text", "h1"],
+	["element-count", "li", "abc"],
+	["visible", ".btn", "extra"],
+	["element-count", "li", "2x"],
+	["element-count", "li", "2.5"],
+	["element-count", "li", "9007199254740992"],
+	["element-count", "li", "-1"],
+	["url-pattern", "["],
+	["visible", ".btn", "--var", "a=b"],
+	["permission", "Create User", "allow"],
+	["permission", "Create User", "granted", "--var", "missing-value"],
+])("rejects invalid assert inputs before browser admission: %s", (...args) => {
+	expect(prepare(...args)).toMatchObject({
+		ok: false,
+		code: "INVALID_ARGUMENTS",
+	});
+});
+
+function runAssert(
+	config: CommandConfig | null,
+	page: Parameters<typeof handleAssert>[1],
+	args: string[],
+	variables?: string[],
+) {
+	const prepared = prepare(
+		...args,
+		...(variables ?? []).flatMap((value) => ["--var", value]),
+	);
+	if (!prepared.ok) throw new Error(prepared.error);
+	if (!("run" in prepared)) throw Error("Expected a runnable assertion");
+	return prepared.run({ config, page, target: () => page } as Parameters<
+		typeof prepared.run
+	>[0]);
+}
+
+describe("handleAssert", () => {
 	test("passes for visible assertion when element is visible", async () => {
 		const page = createMockPage({ visibleSelectors: new Set([".btn"]) });
-		const result = await handleAssert(null, page, ["visible", ".btn"]);
+		const result = await runAssert(null, page, ["visible", ".btn"]);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("PASS");
@@ -481,7 +431,7 @@ describe("handleAssert", () => {
 
 	test("fails for visible assertion with reason in error", async () => {
 		const page = createMockPage({ visibleSelectors: new Set() });
-		const result = await handleAssert(null, page, ["visible", ".btn"]);
+		const result = await runAssert(null, page, ["visible", ".btn"]);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("FAIL");
@@ -494,7 +444,7 @@ describe("handleAssert", () => {
 		const configNoPerms: CommandConfig = {
 			environments: PERM_CONFIG.environments,
 		};
-		const result = await handleAssert(configNoPerms, page, [
+		const result = await runAssert(configNoPerms, page, [
 			"permission",
 			"Create User",
 			"granted",
@@ -507,7 +457,7 @@ describe("handleAssert", () => {
 
 	test("permission assertion with unknown permission name returns error", async () => {
 		const page = createMockPage({});
-		const result = await handleAssert(PERM_CONFIG, page, [
+		const result = await runAssert(PERM_CONFIG, page, [
 			"permission",
 			"Delete User",
 			"granted",
@@ -525,7 +475,7 @@ describe("handleAssert", () => {
 			environments: PERM_CONFIG.environments,
 			permissions: {},
 		};
-		const result = await handleAssert(configEmptyPerms, page, [
+		const result = await runAssert(configEmptyPerms, page, [
 			"permission",
 			"Nonexistent",
 			"granted",
@@ -543,13 +493,12 @@ describe("handleAssert", () => {
 		});
 		// Mock goto for the permission page navigation
 		page.goto = mock(async () => null);
-		const result = await handleAssert(PERM_CONFIG, page, [
-			"permission",
-			"Create User",
-			"granted",
-			"--var",
-			"base_url=https://example.com",
-		]);
+		const result = await runAssert(
+			PERM_CONFIG,
+			page,
+			["permission", "Create User", "granted"],
+			["base_url=https://example.com"],
+		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("PASS");
@@ -562,18 +511,25 @@ describe("handleAssert", () => {
 		// "denied" condition is textContains "Access Denied", but the page body has no such text
 		const page = createMockPage({ bodyText: "Welcome to Admin" });
 		page.goto = mock(async () => null);
-		const result = await handleAssert(PERM_CONFIG, page, [
-			"permission",
-			"Create User",
-			"denied",
-			"--var",
-			"base_url=https://example.com",
-		]);
+		const result = await runAssert(
+			PERM_CONFIG,
+			page,
+			["permission", "Create User", "denied"],
+			["base_url=https://example.com"],
+		);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("FAIL");
 			expect(result.error).toContain("Create User");
 			expect(result.error).toContain("denied");
 		}
+	});
+	test("does not navigate with an unresolved permission URL", async () => {
+		const page = createMockPage({});
+		page.goto = mock(async () => null);
+		await expect(
+			runAssert(PERM_CONFIG, page, ["permission", "Create User", "granted"]),
+		).rejects.toThrow("Missing permission variable 'base_url'.");
+		expect(page.goto).not.toHaveBeenCalled();
 	});
 });

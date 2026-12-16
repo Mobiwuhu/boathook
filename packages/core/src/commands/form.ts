@@ -1,227 +1,137 @@
-import type { Page } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
-import { handleSnapshot } from "./snapshot.ts";
+import type { Locator } from "playwright";
+import type { DocumentRoot } from "../browser/tabs.ts";
+import type { Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import type { PageInvocation } from "./definitions/definition.ts";
+import {
+	type ElementInvocation,
+	elementActions,
+	namedElementTarget,
+	runElementAction,
+} from "./locator-actions.ts";
+import { handleSelect } from "./select.ts";
 
-const FILLABLE_ROLES = ["textbox", "searchbox", "spinbutton", "combobox"];
-const SELECTABLE_ROLES = ["combobox", "listbox"];
-const CHECKABLE_ROLES = ["checkbox", "radio", "switch"];
+type Field = { key: string; name: string; value: string | boolean };
 
-/** Strip trailing colons/punctuation and trim whitespace so users can write
- *  keys like "Username:" or " Email " and still match the accessible name. */
-function normaliseKey(key: string): string {
-	return key.replace(/[:]+$/, "").trim();
+export function parseFormData(text: string): Field[] {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		throw new Error(
+			'Invalid JSON for --data. Expected an object such as {"field":"value"}.',
+		);
+	}
+	if (typeof data !== "object" || data === null || Array.isArray(data))
+		throw new Error(
+			"Invalid --data: must be a JSON object mapping field names to values.",
+		);
+	const names = new Set<string>();
+	return Object.entries(data).map(([key, value]) => {
+		const name = key.trim().replace(/:+$/, "").trim();
+		if (!name || (typeof value !== "string" && typeof value !== "boolean"))
+			throw new Error(`${key}: expected a field name and a string or boolean`);
+		if (names.has(name)) throw new Error(`${key}: duplicate form field name`);
+		names.add(name);
+		return { key, name, value };
+	});
 }
 
-/**
- * Bulk form fill: fill multiple fields in one command.
- *
- * Usage:
- *   boathook --session NAME form @formRef --data '{"email":"test@example.com","password":"secret"}'
- *   boathook --session NAME form --data '{"email":"test@example.com","password":"secret"}'
- *
- * Matches field names/labels to data keys using Playwright's role-based locators.
- * Supports text inputs, selects, checkboxes, and radio buttons.
- */
-export async function handleForm(
-	page: Page,
-	args: string[],
-): Promise<Response> {
-	// Parse --data flag
-	let dataStr: string | undefined;
-	let autoSnapshot = false;
-	const positional: string[] = [];
+type PreparedField = {
+	key: string;
+	locator: Locator;
+	checked?: boolean;
+	run: (element: ElementInvocation) => Promise<Response>;
+};
 
-	const unknownFlags: string[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--data") {
-			dataStr = args[i + 1];
-			i++;
-		} else if (arg === "--auto-snapshot") {
-			autoSnapshot = true;
-		} else if (arg.startsWith("--")) {
-			unknownFlags.push(arg);
-		} else {
-			positional.push(arg);
-		}
-	}
-
-	if (unknownFlags.length > 0) {
+async function prepareField(
+	root: DocumentRoot,
+	{ key, name, value }: Field,
+	deadline?: number,
+): Promise<PreparedField> {
+	const locator = namedElementTarget(
+		root,
+		typeof value === "boolean" ? ["check"] : ["fill", "select"],
+		name,
+	);
+	if (!(await locator.count())) throw new Error("no matching form field found");
+	const timeout = browserTimeout(deadline);
+	// The strict reads validate the targets before the batch starts writing.
+	if (typeof value === "boolean") {
+		await locator.isChecked({ timeout });
+		const action = value ? elementActions.check : elementActions.uncheck;
 		return {
-			ok: false,
-			error: `Unknown flag${unknownFlags.length > 1 ? "s" : ""}: ${unknownFlags.join(", ")}. Run 'boathook help form' for usage.`,
+			key,
+			locator,
+			checked: value,
+			run: (element) => action.run({ ...element, json: false }),
 		};
 	}
+	const menu = await locator.evaluate(
+		(el) =>
+			el instanceof HTMLSelectElement ||
+			el.matches('[role="listbox"], [role="combobox"]:not(input)'),
+		undefined,
+		{ timeout },
+	);
+	return {
+		key,
+		locator,
+		run: (element) =>
+			menu
+				? handleSelect(element.locator, [value])
+				: elementActions.fill.run({ ...element, json: false }, value),
+	};
+}
 
-	if (!dataStr) {
-		return {
-			ok: false,
-			error:
-				'Usage: boathook --session NAME form --data \'{"field":"value",...}\' [--auto-snapshot]\n\nFills multiple form fields in one command. Keys are matched against field labels/names.',
-		};
-	}
-
-	let data: Record<string, string | boolean>;
-	try {
-		data = JSON.parse(dataStr);
-	} catch {
-		return {
-			ok: false,
-			error: 'Invalid JSON for --data. Expected: {"field": "value", ...}',
-		};
-	}
-
-	if (typeof data !== "object" || data === null || Array.isArray(data)) {
-		return {
-			ok: false,
-			error:
-				"Invalid --data: must be a JSON object mapping field names to values.",
-		};
-	}
-
-	const filled: string[] = [];
-	const errors: string[] = [];
-
-	for (const [fieldName, value] of Object.entries(data)) {
-		const matchName = normaliseKey(fieldName);
-		try {
-			if (typeof value === "boolean") {
-				// Handle checkbox/switch/radio
-				let checked = false;
-				for (const role of CHECKABLE_ROLES) {
-					const locator = page.getByRole(
-						role as Parameters<Page["getByRole"]>[0],
-						{ name: matchName },
-					);
-					if ((await locator.count()) > 0) {
-						if (value) {
-							await locator.first().check({ timeout: 5_000 });
-						} else if (role !== "radio") {
-							// Radio buttons cannot be unchecked
-							await locator.first().uncheck({ timeout: 5_000 });
-						}
-						filled.push(`${fieldName}: ${value} (${role})`);
-						checked = true;
-						break;
-					}
-				}
-				if (!checked) {
-					errors.push(
-						`${fieldName}: no checkbox/switch/radio found with this label`,
-					);
-				}
-				continue;
-			}
-
-			// Try fillable roles first (text inputs)
-			let fieldFilled = false;
-			for (const role of FILLABLE_ROLES) {
-				const locator = page.getByRole(
-					role as Parameters<Page["getByRole"]>[0],
-					{ name: matchName },
-				);
-				if ((await locator.count()) > 0) {
-					await locator.first().fill(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (${role})`);
-					fieldFilled = true;
-					break;
-				}
-			}
-
-			if (fieldFilled) continue;
-
-			// Try selectable roles (dropdowns)
-			for (const role of SELECTABLE_ROLES) {
-				const locator = page.getByRole(
-					role as Parameters<Page["getByRole"]>[0],
-					{ name: matchName },
-				);
-				if ((await locator.count()) > 0) {
-					await locator.first().selectOption(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (${role})`);
-					fieldFilled = true;
-					break;
-				}
-			}
-
-			if (fieldFilled) continue;
-
-			// Try by label as fallback
-			const labelLocator = page.getByLabel(matchName);
-			if ((await labelLocator.count()) > 0) {
-				const tagName = await labelLocator
-					.first()
-					.evaluate((el) => el.tagName.toLowerCase());
-				if (tagName === "select") {
-					await labelLocator
-						.first()
-						.selectOption(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (select by label)`);
-				} else {
-					await labelLocator.first().fill(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (by label)`);
-				}
-				continue;
-			}
-
-			// Try by placeholder as final fallback
-			const placeholderLocator = page.getByPlaceholder(matchName);
-			if ((await placeholderLocator.count()) > 0) {
-				const tagName = await placeholderLocator
-					.first()
-					.evaluate((el) => el.tagName.toLowerCase());
-				if (tagName === "select") {
-					await placeholderLocator
-						.first()
-						.selectOption(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (select by placeholder)`);
-				} else {
-					await placeholderLocator
-						.first()
-						.fill(String(value), { timeout: 5_000 });
-					filled.push(`${fieldName}: "${value}" (by placeholder)`);
-				}
-				continue;
-			}
-
-			errors.push(`${fieldName}: no matching form field found`);
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			errors.push(`${fieldName}: ${message}`);
-		}
-	}
-
+function report(filled: string[], errors: string[]): Response {
 	const lines: string[] = [];
 	if (filled.length > 0) {
 		lines.push(
-			`Filled ${filled.length} field${filled.length !== 1 ? "s" : ""}:`,
+			`Filled ${filled.length} field${filled.length === 1 ? "" : "s"}:`,
+			...filled,
 		);
-		for (const f of filled) {
-			lines.push(`  ✓ ${f}`);
-		}
 	}
 	if (errors.length > 0) {
 		lines.push(
-			`Failed ${errors.length} field${errors.length !== 1 ? "s" : ""}:`,
+			`Failed ${errors.length} field${errors.length === 1 ? "" : "s"}:`,
+			...errors,
 		);
-		for (const e of errors) {
-			lines.push(`  ✗ ${e}`);
+		return { ok: false, error: lines.join("\n") };
+	}
+	return { ok: true, data: lines.join("\n") };
+}
+
+export async function handleForm(
+	context: PageInvocation,
+	fields: Field[],
+): Promise<Response> {
+	const root = context.target();
+	const prepared: PreparedField[] = [];
+	const errors: string[] = [];
+	for (const field of fields) {
+		context.signal?.throwIfAborted();
+		try {
+			prepared.push(await prepareField(root, field, context.executionDeadline));
+		} catch (error) {
+			errors.push(
+				`  ✗ ${field.key}: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
-
-	let result = lines.join("\n");
-
-	if (autoSnapshot) {
-		const snapshotResult = await handleSnapshot(page);
-		if (snapshotResult.ok) {
-			result += `\n\n${snapshotResult.data}`;
-		}
+	if (errors.length) return report([], errors);
+	const filled: string[] = [];
+	for (const field of prepared) {
+		context.signal?.throwIfAborted();
+		const result = await runElementAction(
+			context,
+			field.key,
+			() => field.locator,
+			field.run,
+		);
+		if (!result.ok)
+			return report(filled, [`  ✗ ${field.key}: ${result.error}`]);
+		filled.push(`  ✓ ${field.key}: ${field.checked ?? result.data}`);
 	}
-
-	if (errors.length > 0) {
-		return { ok: false, error: result };
-	}
-
-	return { ok: true, data: result };
+	return report(filled, []);
 }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
 import { handleTestMatrix } from "../packages/core/src/commands/test-matrix.ts";
 import {
 	type CommandConfig,
@@ -9,6 +10,7 @@ import {
 } from "../packages/core/src/config/schema.ts";
 import { CustomReporterRegistry } from "../packages/core/src/flows/custom-reporter.ts";
 import type { FlowRuntime } from "../packages/core/src/flows/runner.ts";
+import { prepareCli } from "./support/commands.ts";
 
 const TEST_USER_ENV = "BOATHOOK_TEST_MATRIX_USER";
 const TEST_PASS_ENV = "BOATHOOK_TEST_MATRIX_PASS";
@@ -40,11 +42,30 @@ function runRole<T>(
 		async execute() {
 			return { ok: true, data: "Dashboard" };
 		},
-		async usePage() {
+		async readCondition() {
 			throw new Error("Reporter fixture does not use browser conditions.");
 		},
 	});
 }
+
+test.each([
+	["--flow", "smoke"],
+	["--roles", "admin,admin", "--flow", "smoke"],
+	["--roles", "admin,,viewer", "--flow", "smoke"],
+	["--roles", "admin,viewer", "--flow", "smoke", "--var", "missing-value"],
+	[
+		"--roles",
+		"admin,viewer",
+		"--flow",
+		"smoke",
+		"--junit-property",
+		"suite=smoke",
+	],
+])("rejects invalid matrix input before admission: %s", (...args) => {
+	expect(
+		prepareCli(workflowsCommands["test-matrix"], "test-matrix", args),
+	).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+});
 
 describe("handleTestMatrix reporter support", () => {
 	const trust = process.env[TRUST_PROJECT_CONFIG_ENV];
@@ -67,7 +88,7 @@ describe("handleTestMatrix reporter support", () => {
 		const result = await handleTestMatrix(
 			{ ...BASE_CONFIG, projectDir },
 
-			["--roles", "admin,viewer", "--flow", "smoke", "--reporter", "csv"],
+			{ roles: ["admin", "viewer"], flow: "smoke", reporter: "csv" },
 
 			{ runRole },
 		);
@@ -91,7 +112,7 @@ describe("handleTestMatrix reporter support", () => {
 			const result = await handleTestMatrix(
 				{ ...BASE_CONFIG, projectDir },
 
-				["--roles", "admin,viewer", "--flow", "smoke", "--reporter", "tap"],
+				{ roles: ["admin", "viewer"], flow: "smoke", reporter: "tap" },
 
 				{ runRole },
 			);
@@ -128,18 +149,12 @@ describe("handleTestMatrix reporter support", () => {
 			const result = await handleTestMatrix(
 				{ ...BASE_CONFIG, projectDir },
 
-				[
-					"--roles",
-					"admin,viewer",
-					"--flow",
-					"smoke",
-					"--reporter",
-					"junit",
-					"--junit-property",
-					"environment=ci",
-					"--junit-property",
-					"browser=chrome",
-				],
+				{
+					roles: ["admin", "viewer"],
+					flow: "smoke",
+					reporter: "junit",
+					junitProperty: ["environment=ci", "browser=chrome"],
+				},
 
 				{ runRole },
 			);
@@ -184,14 +199,7 @@ describe("handleTestMatrix reporter support", () => {
 			const result = await handleTestMatrix(
 				{ ...BASE_CONFIG, projectDir },
 
-				[
-					"--roles",
-					"admin,viewer",
-					"--flow",
-					"smoke",
-					"--reporter",
-					"teamcity",
-				],
+				{ roles: ["admin", "viewer"], flow: "smoke", reporter: "teamcity" },
 
 				{ runRole, customReporters: reporters },
 			);
@@ -213,5 +221,37 @@ describe("handleTestMatrix reporter support", () => {
 				process.env[TEST_PASS_ENV] = previousPass;
 			}
 		}
+	});
+	test("reports successful branches with different commands as different", async () => {
+		await Bun.write(
+			join(projectDir, "flows", "smoke.json"),
+			JSON.stringify({
+				steps: [
+					{
+						if: {
+							condition: { urlContains: "/admin" },
+							// biome-ignore lint/suspicious/noThenProperty: This is a Flow branch fixture.
+							then: [{ command: "title" }],
+							else: [{ command: "url" }],
+						},
+					},
+				],
+			}),
+		);
+		const result = await handleTestMatrix(
+			{ ...BASE_CONFIG, projectDir },
+			{ roles: ["admin", "viewer"], flow: "smoke" },
+			{
+				runRole: (environment, run) =>
+					run({
+						readCondition: async () => environment === "admin",
+						execute: async () => ({ ok: true, data: "fixture" }),
+					}),
+			},
+		);
+		expect(result).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("admin ran title while viewer ran url"),
+		});
 	});
 });

@@ -1,261 +1,239 @@
-import { describe, expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { pluginError } from "@boathook/plugin-sdk";
+import { devices } from "playwright";
+import { desktop } from "../packages/core/src/browser/display.ts";
+import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+import {
+	describeDevice,
+	listDevices,
+} from "../packages/core/src/commands/devices.ts";
+import { resolveViewport } from "../packages/core/src/commands/viewport.ts";
+import { prepareCli } from "./support/commands.ts";
+import { displayFixture } from "./support/display.ts";
 
-function handleViewport(page: PageInvocation["page"], argv: string[]) {
-	const prepared = pageCommands.viewport.actions[
-		argv.length ? "set" : "get"
-	].prepare("viewport", argv);
-	return prepared.ok ? prepared.run({ page } as PageInvocation) : prepared;
+async function setup(session = new BrowserEnvironment(), managed = true) {
+	const fixture = displayFixture();
+	const { page, client } = fixture;
+	await session.attach(page, client, managed);
+	const environment = session.forPage(page);
+	async function run(argv: string[], json = false) {
+		const action = prepareCli(
+			pageCommands.viewport.actions[argv.length ? "set" : "get"],
+			"viewport",
+			argv,
+		);
+		if (!action.ok) return action;
+		try {
+			return await action.run({
+				environment,
+				request: { json },
+			} as PageInvocation);
+		} catch (error) {
+			return pluginError(error);
+		}
+	}
+	return { ...fixture, environment, session, run };
 }
 
-test("viewport reads run on the selected tab and writes are session exclusive", () => {
-	expect(
-		pageCommands.viewport.actions.get.prepare("viewport", []),
-	).toMatchObject({
-		ok: true,
-		exclusive: undefined,
-	});
-	expect(
-		pageCommands.viewport.actions.set.prepare("viewport", ["320x568"]),
-	).toMatchObject({
+test("viewport reads are scoped to the selected tab and writes are session exclusive", () => {
+	const { get, set } = pageCommands.viewport.actions;
+	const read = prepareCli(get, "viewport", []);
+	expect(read).toMatchObject({ ok: true, inspection: true });
+	expect(read.ok && read.exclusive).not.toBe(true);
+	expect(prepareCli(set, "viewport", ["320x568"])).toMatchObject({
 		ok: true,
 		exclusive: true,
 	});
 });
 
-function mockPage(
-	viewport: { width: number; height: number } | null = {
-		width: 1440,
-		height: 900,
-	},
-) {
-	return {
-		viewportSize: mock(() => viewport),
-		setViewportSize: mock(() => Promise.resolve()),
-	} as never;
-}
-
-describe("viewport command", () => {
-	describe("show current viewport", () => {
-		test("returns current dimensions when no args", async () => {
-			const page = mockPage({ width: 1440, height: 900 });
-			const res = await handleViewport(page, []);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("1440x900");
-			}
-		});
-
-		test("returns error when viewport is null", async () => {
-			const page = mockPage(null);
-			const res = await handleViewport(page, []);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("No viewport");
-			}
-		});
+test("viewport shows actual geometry independently of the driver and new tabs", async () => {
+	const { run, methods, actual } = await setup();
+	expect(await run([])).toMatchObject({
+		ok: true,
+		data: expect.stringContaining("1440x900 @1x"),
 	});
-
-	describe("set viewport with two positional args", () => {
-		test("sets width and height", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["320", "568"]);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("Viewport set to 320x568");
-			}
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 320,
-				height: 568,
-			});
-		});
+	methods.viewportSize.mockReturnValue(null);
+	actual.width = 900;
+	expect(await run([], true)).toMatchObject({
+		ok: true,
+		data: {
+			driver: null,
+			actual: { width: 900 },
+			defaults: { width: 1440 },
+			applied: { width: 1440 },
+			differences: ["width"],
+		},
 	});
-
-	describe("set viewport with WxH format", () => {
-		test("parses WxH string", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["320x568"]);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("Viewport set to 320x568");
-			}
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 320,
-				height: 568,
-			});
-		});
-
-		test("parses WXH string (uppercase X)", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["768X1024"]);
-
-			expect(res.ok).toBe(true);
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 768,
-				height: 1024,
-			});
-		});
+	expect(await run([])).toMatchObject({
+		data: expect.stringContaining("Changed: width"),
 	});
+});
 
-	describe("--device flag", () => {
-		test("sets viewport from Playwright device descriptor", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--device", "iPhone SE"]);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("Viewport set to 320x568 (iPhone SE)");
-			}
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 320,
-				height: 568,
-			});
-		});
-
-		test("returns error for unknown device", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--device", "Nokia 3310"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("Unknown device");
-			}
-		});
-
-		test("returns error when --device has no value", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--device"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("device");
-			}
-		});
+test.each([
+	[["320", "568"], 320, 568, 1],
+	[["320x568"], 320, 568, 1],
+	[["768X1024"], 768, 1024, 1],
+	[["--device", "iPhone SE"], 320, 568, 2],
+	[["--preset", "mobile"], 375, 667, 1],
+	[["--preset", "tablet"], 768, 1024, 1],
+	[["--preset", "desktop"], 1440, 900, 1],
+	[["640", "480", "1.25"], 640, 480, 1.25],
+] as [
+	string[],
+	number,
+	number,
+	number,
+][])("applies %j and reads back the measured dimensions", async (args, width, height, dpr) => {
+	const { run, actual, environment } = await setup();
+	expect(await run(args)).toMatchObject({
+		ok: true,
+		data: expect.stringContaining(`Viewport set to ${width}x${height}`),
 	});
-
-	describe("--preset flag", () => {
-		test("mobile preset sets 375x667", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--preset", "mobile"]);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("Viewport set to 375x667 (mobile)");
-			}
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 375,
-				height: 667,
-			});
-		});
-
-		test("tablet preset sets 768x1024", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--preset", "tablet"]);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("Viewport set to 768x1024 (tablet)");
-			}
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 768,
-				height: 1024,
-			});
-		});
-
-		test("desktop preset sets 1440x900", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--preset", "desktop"]);
-
-			expect(res.ok).toBe(true);
-			if (res.ok) {
-				expect(res.data).toBe("Viewport set to 1440x900 (desktop)");
-			}
-			expect(page.setViewportSize).toHaveBeenCalledWith({
-				width: 1440,
-				height: 900,
-			});
-		});
-
-		test("returns error for unknown preset", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--preset", "watch"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("Unknown preset");
-				expect(res.error).toContain("mobile");
-				expect(res.error).toContain("tablet");
-				expect(res.error).toContain("desktop");
-			}
-		});
-
-		test("returns error when --preset has no value", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["--preset"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("preset");
-			}
-		});
+	expect(actual).toMatchObject({ width, height, dpr });
+	expect(await environment.inspect()).toMatchObject({
+		defaults: { width, height, dpr },
+		differences: [],
 	});
+});
 
-	describe("validation errors", () => {
-		test("rejects non-numeric width", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["abc", "568"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("must be positive integers");
-			}
-		});
-
-		test("rejects zero width", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["0", "568"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("must be positive integers");
-			}
-		});
-
-		test("rejects negative height", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["320", "-1"]);
-
-			expect(res).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
-		});
-
-		test("rejects width only without height", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, ["320"]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("height");
-			}
-		});
-
-		test("--device and --preset are mutually exclusive", async () => {
-			const page = mockPage();
-			const res = await handleViewport(page, [
-				"--device",
-				"iPhone SE",
-				"--preset",
-				"mobile",
-			]);
-
-			expect(res.ok).toBe(false);
-			if (!res.ok) {
-				expect(res.error).toContain("mutually exclusive");
-			}
-		});
+test.each(
+	[
+		["--device", "Nokia 3310"],
+		["--device"],
+		["--preset", "watch"],
+		["--preset"],
+		["--preset", "constructor"],
+		["abc", "568"],
+		["0", "568"],
+		["320", "-1"],
+		["320"],
+		["320", "568", "0"],
+		["320", "568", "Infinity"],
+		["0x10", "480"],
+		["555", "480", "0xff"],
+		["480e2", "600"],
+		["1", "10000001"],
+		["320", "568", "2", "3"],
+		["--device", "iPhone SE", "--preset", "mobile"],
+		["--device", "iPhone SE", "--device", "iPhone SE"],
+		["320x568", "--preset", "tablet"],
+		["320x568", "2"],
+	].map((args) => ({ args })),
+)("rejects invalid size or preset %j before applying any changes", async ({
+	args,
+}) => {
+	const { run, send } = await setup();
+	expect(await run(args)).toMatchObject({
+		ok: false,
+		code: "INVALID_ARGUMENTS",
 	});
+	expect(send).not.toHaveBeenCalled();
+});
+
+test("list, search, info and display selection share every installed descriptor", async () => {
+	const all = listDevices("", true);
+	expect(all.ok).toBe(true);
+	if (!all.ok || !Array.isArray(all.data)) throw new Error("missing catalog");
+	expect(all.data).toHaveLength(Object.keys(devices).length);
+	for (const [name, device] of Object.entries(devices)) {
+		const selected = resolveViewport({ device: name });
+		const screen =
+			(device as typeof device & { screen?: typeof device.viewport }).screen ??
+			device.viewport;
+		expect(selected).toEqual({
+			...(device.isMobile ? screen : device.viewport),
+			screen,
+			name,
+			touchPoints: device.hasTouch ? 5 : 0,
+			mobile: device.isMobile,
+			dpr: device.deviceScaleFactor,
+			userAgent: device.userAgent,
+		});
+		expect(all.data).toContainEqual(selected);
+		expect(describeDevice(name.toLowerCase(), true)).toMatchObject({
+			ok: true,
+			data: selected,
+		});
+	}
+	expect(listDevices("IPHONE 14", true)).toMatchObject({
+		ok: true,
+		data: all.data.filter((d) => d.name.includes("iPhone 14")),
+	});
+});
+
+test("new pages are prepared in order, scratch and existing pages keep their display", async () => {
+	const a = await setup();
+	const b = await setup(a.session);
+	const [, c] = await Promise.all([
+		b.run(["--device", "iPhone 14"]),
+		setup(a.session),
+	]);
+	const scratch = await setup(a.session, false);
+	const phone = {
+		width: 390,
+		height: 844,
+		dpr: 3,
+		touchPoints: 5,
+		userAgent: devices["iPhone 14"]?.userAgent,
+	};
+	expect(b.actual).toMatchObject(phone);
+	expect(c.actual).toMatchObject(phone);
+	expect(scratch.actual.width).toBe(1440);
+	expect(a.actual.width).toBe(1440);
+	await b.run(["640", "480", "2"]);
+	expect(b.actual).toMatchObject({
+		width: 640,
+		height: 480,
+		dpr: 2,
+		touchPoints: 0,
+		userAgent: "Desktop",
+	});
+	expect((await c.environment.inspect()).defaults).toMatchObject({
+		width: 640,
+		height: 480,
+		dpr: 2,
+		mobile: false,
+	});
+	expect(c.actual).toMatchObject(phone);
+});
+
+test("partial emulation failure and cancellation restore the previous settings", async () => {
+	const { session, run, send, actual, methods, page } = await setup();
+	const previous = structuredClone(actual);
+	send
+		.mockResolvedValueOnce({})
+		.mockRejectedValueOnce(new Error("touch failed"));
+	expect(await run(["--device", "iPhone 14"])).toMatchObject({
+		ok: false,
+		error: expect.stringContaining("touch failed"),
+	});
+	expect(actual).toEqual(previous);
+	const controller = new AbortController();
+	methods.evaluate.mockImplementationOnce(async () => {
+		controller.abort(new Error("stop"));
+		return actual;
+	});
+	await expect(
+		session
+			.forPage(page, controller.signal)
+			.setDisplay(desktop({ width: 800, height: 600 })),
+	).rejects.toThrow("stop");
+	expect(actual).toEqual(previous);
+	expect((await setup(session)).actual).toEqual(previous);
+});
+
+test("mismatched measurements and failed rollbacks are observable and never committed", async () => {
+	const { methods, session, environment, actual } = await setup();
+	methods.evaluate
+		.mockResolvedValueOnce({ ...actual, dpr: 2 })
+		.mockResolvedValueOnce({ ...actual, width: 1 });
+	await expect(
+		environment.setDisplay(desktop({ width: 500, height: 500 })),
+	).rejects.toMatchObject({
+		code: "DISPLAY_ROLLBACK_FAILED",
+		message: expect.stringContaining("width"),
+	});
+	expect((await setup(session)).actual.width).toBe(1440);
 });

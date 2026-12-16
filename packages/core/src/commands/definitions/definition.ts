@@ -1,13 +1,24 @@
-import { parseCommandInput } from "@boathook/plugin-sdk";
-import { Errors, type Parser, z } from "incur";
+import { type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import type { TabState } from "../../browser/tabs.ts";
+import type { PageEnvironment } from "../../browser/environment.ts";
+import type {
+	InputUse,
+	ModifiedPointer,
+	PageInputHolds,
+} from "../../browser/input-holds.ts";
+import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
 import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
 import type { FlowRuntime } from "../../flows/runner.ts";
-import type { CommandFailure, Request } from "../../ipc/protocol.ts";
+import type {
+	CommandFailure,
+	CommandFields,
+	Request,
+	WireRequest,
+} from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
-import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
+import type { SessionClipboard } from "../clipboard.ts";
+import type { DialogInput } from "../dialog.ts";
 import type { PublishedState } from "../queries.ts";
 import type { createRecordHandler } from "../record/handler.ts";
 import type { TabRegistry } from "../tab.ts";
@@ -15,6 +26,7 @@ import type { createTraceRecorder } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
 type SessionCommandServices = {
+	clipboard: SessionClipboard;
 	config: CommandConfig | null;
 	customReporters?: CustomReporterRegistry;
 	videoState: ReturnType<typeof createVideoState>;
@@ -39,28 +51,31 @@ export type PageInvocation = Pick<
 	SessionInvocation,
 	"config" | "request" | "executionDeadline" | "signal"
 > & {
+	clipboard: SessionClipboard;
 	page: Page;
 	activeTabState: TabState;
+	inputHolds: PageInputHolds;
+	environment: PageEnvironment;
+	target: () => DocumentRoot;
 	identity: TabState["identity"];
 	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
 };
 type UsePage = <T>(run: (page: PageInvocation) => T | Promise<T>) => Promise<T>;
 type BrowserInvocation = {
 	sessionContext: BrowserContext;
+	setOffline: (offline: boolean) => Promise<void>;
 	signal: AbortSignal;
 	tabs: TabRegistry;
 	tabPage: (tab: TabState) => Page;
+	resumeTab: (tab: TabState) => Promise<void>;
 	withPage: UsePage;
 	withScratchPage: <T>(
 		run: (page: Page) => Promise<T>,
 		options?: { reuse?: boolean },
 	) => Promise<T>;
-	withTemporaryContext: <T>(
-		run: (context: BrowserContext) => Promise<T>,
-	) => Promise<T>;
 };
-type ContextInvocation = SessionInvocation & BrowserInvocation;
-type SessionPageInvocation = ContextInvocation & PageInvocation;
+type SessionServices = Omit<SessionInvocation, "withContext">;
+export type ContextInvocation = SessionServices & BrowserInvocation;
 type Inventory = {
 	request: Readonly<Request>;
 	config: CommandConfig | null;
@@ -71,21 +86,18 @@ type Inventory = {
 	>;
 };
 export type RunInventory = Run<Inventory>;
-type PageInventory = {
-	listFrames: () => Promise<Response>;
-	listIntercepts: () => Promise<Response>;
-};
-type ActionInput = {
-	inspect?: Run<Inventory>;
-	inspectPage?: Run<PageInventory>;
-	args?: z.ZodObject;
-	options?: z.ZodObject;
-};
-export type OperandSyntax = "script" | "expression" | "locator";
+export type OperandSyntax = "delimited";
+export type ReadCliInput = (
+	input: NonNullable<WireRequest["input"]>,
+	stdin: Bun.BunFile,
+) => Promise<void>;
 type CommandMetadata = {
+	// Unmarked commands can be called both directly and from a flow.
+	entry?: "standalone" | "step";
 	syntax?: OperandSyntax;
+	readCliInput?: ReadCliInput;
+	requiresTab?: boolean;
 
-	actionInputs?: Record<string, ActionInput>;
 	description: string;
 	usage?: string;
 	details?: string;
@@ -94,23 +106,48 @@ type CommandMetadata = {
 	subcommands?: readonly string[];
 	timeoutExempt?: boolean;
 	keepsSnapshot?: boolean;
+	behavior?: PageBehavior;
 };
+
+// One page action selects one complete policy. A reader cannot request input
+// focus, and following a popup always requires pointer admission.
+export type PageBehavior =
+	| { effect: "read"; inputUse?: never }
+	| { effect: "activate"; inputUse: "pointer" | ModifiedPointer }
+	| { effect: "change"; inputUse?: InputUse }
+	| { effect: "invalidate"; inputUse?: "unheld" };
+
+export const readPage = { effect: "read" } as const;
+export const changePage = { effect: "change" } as const;
+export const inputAction = (inputUse: InputUse): PageBehavior => ({
+	effect: "change",
+	inputUse,
+});
+export function observable(behavior?: PageBehavior) {
+	return behavior?.effect === "activate" || behavior?.effect === "change";
+}
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
 type Prepared<Context> =
-	| {
+	| (ExecutionPlan & {
 			ok: true;
-			exclusive?: boolean;
-			inspect?: Run<Inventory>;
-			inspectPage?: Run<PageInventory>;
 			run: Run<Context>;
-	  }
+	  })
 	| CommandFailure;
 type Command<Context> = CommandMetadata & {
-	prepare: (name: string, argv: string[]) => Prepared<Context>;
+	prepare: (
+		name: string,
+		fields: CommandFields,
+		globals?: Pick<Request, "tab">,
+	) => Prepared<Context>;
 };
-type PageCommand = Command<PageInvocation> & {
+export type PageCommand = Omit<Command<PageInvocation>, "prepare"> & {
 	scope: "page";
+	prepare(
+		...args: Parameters<Command<PageInvocation>["prepare"]>
+	):
+		| CommandFailure
+		| (Prepared<PageInvocation> & { ok: true; behavior: PageBehavior });
 };
 type SessionCommand = Command<SessionInvocation> & {
 	scope: "session";
@@ -119,32 +156,39 @@ type InspectionCommand = Command<Inventory> & { scope: "inspect" };
 type QueryCommand = Command<PublishedState> & {
 	scope: "query";
 };
+// Replies can release a pending native dialog without starting a second browser operation.
+type DialogControl = CommandMetadata & {
+	scope: "page";
+	prepare: (
+		name: string,
+		fields: CommandFields,
+	) => CommandFailure | { ok: true; dialog: DialogInput };
+};
 export type BuiltinCommand =
+	| DialogControl
 	| PageCommand
 	| SessionCommand
 	| QueryCommand
 	| InspectionCommand;
 
-export function sessionCommandGroup(
-	metadata: Pick<CommandMetadata, "description" | "usage" | "timeoutExempt">,
-	actions: Record<string, BuiltinCommand>,
-) {
-	return {
-		...metadata,
-		scope: "session" as const,
-		actions,
-		...groupSchema(actions),
+type GroupMetadata = Pick<
+	CommandMetadata,
+	"description" | "usage" | "timeoutExempt" | "entry"
+>;
+export type CommandGroup = GroupMetadata &
+	ReturnType<typeof groupSchema> & {
+		actions: Record<string, BuiltinCommand | CommandGroup>;
 	};
+
+export function commandGroup(
+	metadata: GroupMetadata,
+	actions: CommandGroup["actions"],
+): CommandGroup {
+	return { ...metadata, actions, ...groupSchema(actions) };
 }
 
-// Argv handlers receive the original action word. Give each action its own
-// argument contract while keeping the handler and its execution scope intact.
-export function argvActions(actionInputs: Record<string, ActionInput>) {
-	return { actionInputs, ...groupSchema(actionInputs) };
-}
-
-function groupSchema(actionInputs: Record<string, ActionInput>) {
-	const subcommands = Object.keys(actionInputs);
+function groupSchema(actions: Record<string, unknown>) {
+	const subcommands = Object.keys(actions);
 	return {
 		subcommands,
 		options: undefined,
@@ -156,216 +200,119 @@ function groupSchema(actionInputs: Record<string, ActionInput>) {
 	};
 }
 
-type ArgvCommand<Context> = CommandMetadata & {
-	run: Run<Context>;
-	exclusive?: boolean;
-};
-
-function invalidArguments(error: string): CommandFailure {
+export function invalidArguments(error: string): CommandFailure {
 	return { ok: false, code: "INVALID_ARGUMENTS", exitCode: 2, error };
 }
 
-function validateArgv(name: string, argv: string[], spec: ActionInput) {
-	const flags = spec.options?.shape ?? {};
-	const unknown = checkUnknownFlags(argv, Object.keys(flags));
-	if (unknown.length) return invalidArguments(unknownFlagsError(name, unknown));
-	const fields = Object.values(spec.args?.shape ?? {});
-	const seen = new Set<string>();
-	let count = 0;
-	for (let i = 0; i < argv.length; i++) {
-		const token = argv[i] as string;
-		if (!Object.hasOwn(flags, token)) {
-			count++;
-			continue;
-		}
-		const option = flags[token];
-		if (seen.has(token) && !isVariadic(option))
-			return invalidArguments(`Repeated option: ${token}`);
-		seen.add(token);
-		const field = option instanceof z.ZodOptional ? option.unwrap() : option;
-		if (!(field instanceof z.ZodBoolean)) {
-			const value = argv[i + 1];
-			if (value === undefined || value.startsWith("--"))
-				return invalidArguments(`Missing value for ${token}.`);
-			i++;
-		}
-	}
-	for (const [key, field] of Object.entries(flags))
-		if (!seen.has(key) && !field.isOptional())
-			return invalidArguments(`Missing required option: ${key}`);
-	if (fields.slice(count).some((field) => !field.isOptional()))
-		return invalidArguments(
-			`Missing required argument. Usage: boathook help ${name}`,
-		);
-	if (count > fields.length && !isVariadic(fields.at(-1)))
-		return invalidArguments(
-			"Unexpected positional arguments. Run 'boathook help " +
-				name +
-				"' for usage.",
-		);
-}
-
-function argvCommand<Context>({
-	run,
-	exclusive,
-	...metadata
-}: ArgvCommand<Context>): Command<Context> {
-	return {
-		...metadata,
-		prepare(name, argv) {
-			if (!metadata.syntax) {
-				const action = argv[0];
-				const inputs = metadata.actionInputs;
-				if (inputs && (!action || !Object.hasOwn(inputs, action))) {
-					return invalidArguments(`Usage: ${commandUsage(name, metadata)}`);
-				}
-				const spec: ActionInput | undefined =
-					inputs && action ? inputs[action] : metadata;
-				const failure = validateArgv(
-					name,
-					inputs ? argv.slice(1) : argv,
-					spec ?? {},
-				);
-				if (failure) return failure;
-				if (spec?.args && !spec.options) {
-					const fields = Object.values(spec.args.shape);
-					const value = argv[inputs ? 1 : 0];
-					if (
-						fields.length === 1 &&
-						value &&
-						!isVariadic(fields[0]) &&
-						!fields[0]?.safeParse(value).success
-					)
-						return invalidArguments(`Invalid argument for ${name}`);
-				}
-				if (spec?.inspect || spec?.inspectPage)
-					return {
-						ok: true,
-						run,
-						inspect: spec.inspect,
-						inspectPage: spec.inspectPage,
-					};
-			}
-			return { ok: true, run, exclusive };
-		},
-	};
-}
-
-export function argvPageCommand(
-	definition: ArgvCommand<PageInvocation>,
-): PageCommand {
-	return { ...argvCommand(definition), scope: "page" };
-}
-
-export function argvSessionCommand(
-	definition: ArgvCommand<SessionInvocation>,
-): SessionCommand {
-	return { ...argvCommand(definition), scope: "session" };
-}
-
-export function argvContextCommand({
-	run,
-	...definition
-}: ArgvCommand<ContextInvocation>): SessionCommand {
-	return argvSessionCommand({
-		...definition,
-		run: (invocation) =>
-			invocation.withContext((context) => run({ ...invocation, ...context })),
-	});
-}
-
-export function argvSessionPageCommand({
-	run,
-	...definition
-}: ArgvCommand<SessionPageInvocation>): SessionCommand {
-	return argvContextCommand({
-		...definition,
-		run: (invocation) =>
-			invocation.withPage((page) => run({ ...invocation, ...page })),
-	});
-}
-
 type Schema = z.ZodObject | undefined;
+export type ExecutionPlan = {
+	exclusive?: boolean;
+	inspection?: boolean;
+	// Session-wide work requires idle input unless it is safe to run during a hold.
+	allowHeldInput?: true;
+	behavior?: PageBehavior;
+};
 type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	CommandMetadata,
 	| "description"
 	| "usage"
+	| "entry"
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"
+	| "behavior"
 	| "subcommands"
+	| "syntax"
+	| "requiresTab"
+	| "readCliInput"
 > & {
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
-	negated?: readonly string[];
-	exclusive?: (input: Parser.parse.ReturnType<Args, Options>) => boolean;
+	plan?: (input: Parser.parse.ReturnType<Args, Options>) => ExecutionPlan;
 	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
 };
 
-function flagName(key: string, alias?: string, negated = false) {
+// A plan can close over validated inputs when execution needs a resolved value.
+// Both forms produce the same prepared call before scheduler admission.
+type PreparedDefinition<C, A extends Schema, O extends Schema> =
+	| ParsedCommand<C, A, O>
+	| (Omit<ParsedCommand<C, A, O>, "run" | "plan"> & {
+			run?: never;
+			plan(
+				input: Parser.parse.ReturnType<A, O>,
+			): ExecutionPlan & { run: Run<C> };
+	  });
+
+function flagName(key: string, alias?: string) {
 	return alias
 		? `-${alias}`
-		: `--${negated ? "no-" : ""}${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+		: `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
-export function optionFlags(
-	options?: z.ZodObject,
-	alias?: Record<string, string>,
-	negated?: readonly string[],
-) {
+function optionFlags(options?: z.ZodObject, alias?: Record<string, string>) {
 	return z.object(
 		Object.fromEntries(
-			Object.entries(options?.shape ?? {}).map(([key, schema]) => [
-				flagName(key, alias?.[key], negated?.includes(key)),
-				alias?.[key]
-					? schema.meta({ ...schema.meta(), inputName: key })
-					: schema,
-			]),
+			Object.entries(options?.shape ?? {}).flatMap(([key, schema]) => {
+				const short = alias?.[key];
+				const entries = [
+					[
+						flagName(key, short),
+						short ? schema.meta({ ...schema.meta(), inputName: key }) : schema,
+					] as const,
+				];
+				if (short) entries.push([flagName(key), schema]);
+				return entries;
+			}),
 		),
 	);
 }
 
-function isVariadic(field: unknown): boolean {
+function optionType(field: unknown): unknown {
 	while (field instanceof z.ZodType && "innerType" in field.def)
 		field = field.def.innerType;
-	return field instanceof z.ZodArray;
+	return field;
 }
 
-function parsedCommand<Context, Args extends Schema, Options extends Schema>({
-	args,
-	options,
-	alias,
-	negated,
-	exclusive,
-	run,
-	...metadata
-}: ParsedCommand<Context, Args, Options>): Command<Context> {
-	const flags = optionFlags(options, alias, negated);
+function withParsedInput<A extends Schema, O extends Schema, Result>(
+	{
+		args,
+		options,
+		alias,
+		...metadata
+	}: Omit<ParsedCommand<never, A, O>, "plan" | "run">,
+	bind: (input: Parser.parse.ReturnType<A, O>) => Result,
+) {
+	const flags = optionFlags(options, alias);
+	const validation = {
+		error: (issue: z.core.$ZodRawIssue) =>
+			issue.input === undefined ? "Missing required value" : undefined,
+	};
 	return {
 		...metadata,
 		args,
 		options: flags,
-		prepare(name, argv) {
+		prepare(
+			name: string,
+			fields: CommandFields,
+			globals?: Pick<Request, "tab">,
+		) {
+			if (metadata.requiresTab && !globals?.tab)
+				return invalidArguments(`${name} requires --tab NAME or --tab ID.`);
 			try {
-				const unknown = checkUnknownFlags(argv, Object.keys(flags.shape));
-				if (unknown.length)
-					return invalidArguments(unknownFlagsError(name, unknown));
-				const input = parseCommandInput<Args, Options>(
-					argv,
-					args,
-					options,
-					alias,
-				);
-				return {
-					ok: true,
-					exclusive: exclusive?.(input),
-					run: (context) => run({ ...context, input }),
-				};
+				return bind({
+					args: args?.parse(fields.args, validation) ?? {},
+					options: options?.parse(fields.options, validation) ?? {},
+				} as Parser.parse.ReturnType<A, O>);
 			} catch (error) {
 				const message =
-					error instanceof Errors.BaseError
-						? error.shortMessage
+					error instanceof z.ZodError
+						? error.issues
+								.map((issue) => {
+									const field = issue.path.join(".");
+									return field ? `${field}: ${issue.message}` : issue.message;
+								})
+								.join(" ")
 						: error instanceof Error
 							? error.message
 							: String(error);
@@ -377,32 +324,92 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	};
 }
 
+function parsedCommand<Context, A extends Schema, O extends Schema>({
+	plan,
+	run,
+	...metadata
+}: PreparedDefinition<Context, A, O>): Command<Context> {
+	return withParsedInput<A, O, Prepared<Context>>(metadata, (input) => {
+		if (!run) return { ok: true, ...plan(input) };
+		return {
+			ok: true,
+			...plan?.(input),
+			run: (context) => run({ ...context, input }),
+		};
+	});
+}
+export function dialogControl<
+	A extends Schema = undefined,
+	O extends Schema = undefined,
+>({
+	reply,
+	...metadata
+}: Omit<ParsedCommand<never, A, O>, "run" | "plan"> & {
+	reply: (input: Parser.parse.ReturnType<A, O>) => DialogInput;
+}): DialogControl {
+	return {
+		scope: "page",
+		...withParsedInput<A, O, { ok: true; dialog: DialogInput }>(
+			metadata,
+			(input) => ({ ok: true, dialog: reply(input) }),
+		),
+	};
+}
 export function parsedPageCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->(definition: ParsedCommand<PageInvocation, Args, Options>): PageCommand {
-	return { ...parsedCommand(definition), scope: "page" };
+>(
+	definition: PreparedDefinition<PageInvocation, Args, Options> & {
+		behavior: PageBehavior;
+		keepsSnapshot?: never;
+	},
+): PageCommand {
+	const { prepare, ...metadata } = parsedCommand(definition);
+	return {
+		...metadata,
+		scope: "page",
+		prepare(...args) {
+			const prepared = prepare(...args);
+			if (!prepared.ok) return prepared;
+			return {
+				...prepared,
+				behavior: prepared.behavior ?? definition.behavior,
+			};
+		},
+	};
 }
 
 export function parsedSessionCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->(definition: ParsedCommand<SessionInvocation, Args, Options>): SessionCommand {
+>(
+	definition: PreparedDefinition<SessionServices, Args, Options>,
+): SessionCommand {
 	return { ...parsedCommand(definition), scope: "session" };
 }
 
+// Attach the browser operation once, including its cancellation signal. A planned
+// command and a direct handler receive exactly the same operation-scoped services.
 export function parsedContextCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->({
-	run,
-	...definition
-}: ParsedCommand<ContextInvocation, Args, Options>): SessionCommand {
-	return parsedSessionCommand<Args, Options>({
-		...definition,
-		run: (invocation) =>
-			invocation.withContext((context) => run({ ...invocation, ...context })),
-	});
+>(
+	definition: PreparedDefinition<ContextInvocation, Args, Options>,
+): SessionCommand {
+	const { prepare, ...metadata } = parsedCommand(definition);
+	return {
+		...metadata,
+		scope: "session",
+		prepare(name, fields, globals) {
+			const prepared = prepare(name, fields, globals);
+			if (!prepared.ok) return prepared;
+			return {
+				...prepared,
+				run: ({ withContext, ...session }) =>
+					withContext((context) => prepared.run({ ...session, ...context })),
+			};
+		},
+	};
 }
 
 export function inspectCommand<
@@ -418,13 +425,16 @@ export function parsedQueryCommand(
 }
 
 export function commandUsage(name: string, command: CommandMetadata): string {
-	if (command.usage) return command.usage;
+	const prefix = observable(command.behavior)
+		? "boathook [--observe]"
+		: "boathook";
+	if (command.usage) return command.usage.replace(/^boathook\b/, prefix);
 	const argumentsHelp = Object.entries(command.args?.shape ?? {}).map(
 		([key, schema]) => (schema.isOptional() ? `[${key}]` : `<${key}>`),
 	);
 	const flagsHelp = Object.entries(command.options?.shape ?? {}).map(
 		([flag, schema]) => {
-			const inner = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
+			const inner = optionType(schema);
 			const token =
 				inner instanceof z.ZodBoolean
 					? flag
@@ -433,7 +443,7 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 		},
 	);
 	const invocation = [
-		"boathook [--json] --session NAME",
+		`${prefix} [--json] --session NAME${command.requiresTab ? " --tab TAB" : ""}`,
 		name,
 		...argumentsHelp,
 		...flagsHelp,
@@ -442,16 +452,3 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 }
 
 export { callerPath } from "@boathook/plugin-sdk";
-
-export function positionals(...fields: string[]) {
-	return z.object(
-		Object.fromEntries(
-			fields.map((field) => {
-				const name = field.replace(/[?+*]$/, "");
-				if (field.endsWith("+")) return [name, z.array(z.string()).min(1)];
-				if (field.endsWith("*")) return [name, z.array(z.string()).optional()];
-				return [name, field.endsWith("?") ? z.string().optional() : z.string()];
-			}),
-		),
-	);
-}

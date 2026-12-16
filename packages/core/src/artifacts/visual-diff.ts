@@ -10,7 +10,7 @@ import {
  * Handles uncompressed (after zlib inflate) interlaced=0 PNGs with
  * color type 6 (RGBA) or color type 2 (RGB, treated as RGBA with alpha=255).
  */
-function decodePng(buffer: Uint8Array): {
+export function decodePng(buffer: Uint8Array): {
 	width: number;
 	height: number;
 	data: Uint8Array;
@@ -204,7 +204,7 @@ function decodePng(buffer: Uint8Array): {
 /**
  * Encode raw RGBA pixel data as an uncompressed (deflate store) PNG.
  */
-function encodePng(
+export function encodePng(
 	width: number,
 	height: number,
 	data: Uint8Array,
@@ -292,35 +292,20 @@ function encodePng(
 	return result;
 }
 
-export type DiffResult = {
-	similarity: number;
-	diffPixels: number;
-	totalPixels: number;
-	diffImagePath?: string;
-	dimensionMismatch?: boolean;
-};
+const outsideColor = new Uint8Array([0, 0, 255, 255]);
+const changedColor = new Uint8Array([255, 0, 0, 255]);
 
-/**
- * Compare two PNG screenshots and produce a diff image.
- * Returns similarity score (0-100), diff pixel count, and path to diff image.
- */
-export function compareScreenshots(
-	currentPath: string,
-	baselinePath: string,
-	threshold = 10,
-): DiffResult {
-	if (!existsSync(baselinePath)) {
-		throw new Error(`Baseline not found: ${baselinePath}`);
-	}
-	if (!existsSync(currentPath)) {
-		throw new Error(`Screenshot not found: ${currentPath}`);
-	}
+type DecodedImage = ReturnType<typeof decodePng>;
 
-	const currentBuf = readFileSync(currentPath);
-	const baselineBuf = readFileSync(baselinePath);
-
-	const current = decodePng(new Uint8Array(currentBuf));
-	const baseline = decodePng(new Uint8Array(baselineBuf));
+export function comparePixels(
+	current: DecodedImage,
+	baseline: DecodedImage,
+	options: {
+		colorTolerance: number;
+		render?: boolean;
+		requireSameSize?: boolean;
+	},
+) {
 	const currentPixels = new DataView(current.data.buffer);
 	const baselinePixels = new DataView(baseline.data.buffer);
 
@@ -332,7 +317,9 @@ export function compareScreenshots(
 		current.width !== baseline.width || current.height !== baseline.height;
 
 	// Build diff image
-	const diffData = new Uint8Array(width * height * 4);
+	const diffData = options.render
+		? new Uint8Array(width * height * 4)
+		: undefined;
 	let diffPixels = 0;
 
 	for (let y = 0; y < height; y++) {
@@ -343,12 +330,13 @@ export function compareScreenshots(
 			const inCurrent = x < current.width && y < current.height;
 			const inBaseline = x < baseline.width && y < baseline.height;
 
-			if (!inCurrent || !inBaseline) {
+			if (
+				!inCurrent ||
+				!inBaseline ||
+				(dimensionMismatch && options.requireSameSize)
+			) {
 				// Pixel only exists in one image — mark as diff (blue)
-				diffData[diffIdx] = 0;
-				diffData[diffIdx + 1] = 0;
-				diffData[diffIdx + 2] = 255;
-				diffData[diffIdx + 3] = 255;
+				diffData?.set(outsideColor, diffIdx);
 				diffPixels++;
 				continue;
 			}
@@ -369,14 +357,11 @@ export function compareScreenshots(
 
 			const maxDiff = Math.max(dr, dg, db, da);
 
-			if (maxDiff > threshold) {
+			if (maxDiff > options.colorTolerance) {
 				// Different pixel — highlight in red
-				diffData[diffIdx] = 255;
-				diffData[diffIdx + 1] = 0;
-				diffData[diffIdx + 2] = 0;
-				diffData[diffIdx + 3] = 255;
+				diffData?.set(changedColor, diffIdx);
 				diffPixels++;
-			} else {
+			} else if (diffData) {
 				// Same pixel — render as dimmed grayscale
 				const gray = Math.round(r * 0.299 + g * 0.587 + b * 0.114);
 				const dimmed = Math.round(gray * 0.3);
@@ -388,24 +373,64 @@ export function compareScreenshots(
 		}
 	}
 
-	const similarity =
-		totalPixels > 0
-			? Math.round(((totalPixels - diffPixels) / totalPixels) * 10000) / 100
-			: 100;
+	return {
+		diffPixels,
+		totalPixels,
+		dimensionMismatch,
+		image: diffData && encodePng(width, height, diffData),
+	};
+}
 
-	// Write diff image next to the current screenshot
-	const diffImagePath = /\.png$/i.test(currentPath)
-		? currentPath.replace(/\.png$/i, "-diff.png")
-		: `${currentPath}-diff.png`;
+export type DiffResult = {
+	similarity: number;
+	diffPixels: number;
+	totalPixels: number;
+	diffImagePath?: string;
+	dimensionMismatch?: boolean;
+};
+
+/**
+ * Compare two PNG screenshots and produce a diff image.
+ * Returns similarity score (0-100), diff pixel count, and path to diff image.
+ */
+export function compareScreenshots(
+	currentPath: string,
+	baselinePath: string,
+	threshold = 10,
+	outputPath?: string,
+): DiffResult {
+	if (!existsSync(baselinePath)) {
+		throw new Error(`Baseline not found: ${baselinePath}`);
+	}
+	if (!existsSync(currentPath)) {
+		throw new Error(`Screenshot not found: ${currentPath}`);
+	}
+
+	const currentBuf = readFileSync(currentPath);
+	const baselineBuf = readFileSync(baselinePath);
+
+	const result = comparePixels(decodePng(currentBuf), decodePng(baselineBuf), {
+		colorTolerance: threshold,
+		render: true,
+	});
+	const similarity =
+		Math.round(
+			((result.totalPixels - result.diffPixels) / result.totalPixels) * 10000,
+		) / 100;
+
+	const diffImagePath =
+		outputPath ??
+		(/\.png$/i.test(currentPath)
+			? currentPath.replace(/\.png$/i, "-diff.png")
+			: `${currentPath}-diff.png`);
 	mkdirSync(dirname(diffImagePath), { recursive: true });
-	const pngData = encodePng(width, height, diffData);
-	writeFileSync(diffImagePath, pngData);
+	if (result.image) writeFileSync(diffImagePath, result.image);
 
 	return {
 		similarity,
-		diffPixels,
-		totalPixels,
+		diffPixels: result.diffPixels,
+		totalPixels: result.totalPixels,
 		diffImagePath,
-		dimensionMismatch,
+		dimensionMismatch: result.dimensionMismatch,
 	};
 }

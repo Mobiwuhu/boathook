@@ -1,7 +1,5 @@
 import type { StepResult as ReporterStep } from "@boathook/plugin-sdk";
 import { isCommandError } from "@boathook/plugin-sdk";
-import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
 import type {
 	FlowCommand,
 	FlowCondition,
@@ -14,7 +12,7 @@ import { interpolateVars } from "./variables.ts";
 export type StepResult = ReporterStep & { response?: Response };
 
 export type FlowRuntime = {
-	usePage: <T>(read: (page: Page) => Promise<T>) => Promise<T>;
+	readCondition: (condition: FlowCondition) => Promise<boolean>;
 	execute: (step: FlowCommand) => Promise<Response>;
 	signal?: AbortSignal;
 };
@@ -40,49 +38,6 @@ function stepDescription(step: FlowStep): string {
 	return [kind, name, value].join(" ");
 }
 
-async function evaluateFlowCondition(
-	page: Page,
-	condition: FlowCondition,
-): Promise<boolean> {
-	if ("urlContains" in condition) {
-		return page.url().includes(condition.urlContains);
-	}
-	if ("urlPattern" in condition) {
-		return compileSafePattern(condition.urlPattern).test(page.url());
-	}
-	if ("elementVisible" in condition) {
-		try {
-			const visible = await page
-				.locator(condition.elementVisible)
-				.first()
-				.isVisible();
-			return visible;
-		} catch {
-			return false;
-		}
-	}
-	if ("elementNotVisible" in condition) {
-		try {
-			const visible = await page
-				.locator(condition.elementNotVisible)
-				.first()
-				.isVisible();
-			return !visible;
-		} catch {
-			return true;
-		}
-	}
-	if ("textVisible" in condition) {
-		try {
-			const bodyText = await page.innerText("body");
-			return bodyText.includes(condition.textVisible);
-		} catch {
-			return false;
-		}
-	}
-	return false;
-}
-
 export function dryRunFlow(
 	flow: FlowConfig,
 	vars: Record<string, string>,
@@ -90,16 +45,15 @@ export function dryRunFlow(
 	const lines = [`Dry run: ${flow.steps.length} steps`, ""];
 	function preview(steps: FlowStep[], indent: string) {
 		for (const step of steps) {
-			const description =
-				"command" in step
-					? [
-							step.command,
-							step.input && JSON.stringify(interpolateStep(step.input, vars)),
-						]
-							.filter(Boolean)
-							.join(" ")
-					: interpolateVars(stepDescription(step), vars);
-			lines.push(indent + description);
+			if ("command" in step) {
+				const { command, input } = interpolateStep(step, vars);
+				lines.push(
+					indent +
+						[command, input && JSON.stringify(input)].filter(Boolean).join(" "),
+				);
+				continue;
+			}
+			lines.push(indent + interpolateVars(stepDescription(step), vars));
 			if ("if" in step) {
 				preview(step.if.then, `${indent}  `);
 				if (step.if.else) {
@@ -119,13 +73,15 @@ export async function runFlow(
 	runtime: FlowRuntime,
 	{ continueOnError = false }: { continueOnError?: boolean } = {},
 ) {
-	const results: StepResult[] = [];
+	const results: (StepResult & { response: Response })[] = [];
 
 	async function shouldRun(condition: FlowCondition) {
 		runtime.signal?.throwIfAborted();
-		return runtime.usePage((page) =>
-			evaluateFlowCondition(page, interpolateStep(condition, vars)),
+		const result = await runtime.readCondition(
+			interpolateStep(condition, vars),
 		);
+		runtime.signal?.throwIfAborted();
+		return result;
 	}
 
 	async function perform(step: FlowStep): Promise<boolean> {

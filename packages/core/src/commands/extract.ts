@@ -1,17 +1,15 @@
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
-import { resolveRef } from "../browser/refs.ts";
+import {
+	singleElement,
+	targetLocator,
+	validateMatches,
+} from "../browser/refs.ts";
+import type { DocumentRoot } from "../browser/tabs.ts";
+
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
-
-function parseFilter(args: string[]): string | null {
-	return flagValue(args, "--filter") ?? null;
-}
-
-function parseAttr(args: string[]): string | null {
-	return flagValue(args, "--attr") ?? null;
-}
+import { browserTimeout } from "../runtime/timeout.ts";
+import { readFields } from "./dom-read.ts";
 
 export function formatTable(
 	headers: string[],
@@ -20,7 +18,7 @@ export function formatTable(
 ): string {
 	if (csv) {
 		const escapeCsvCell = (cell: string): string => {
-			if (cell.includes(",") || cell.includes('"') || cell.includes("\n")) {
+			if (/[,"\r\n]/.test(cell)) {
 				return `"${cell.replace(/"/g, '""')}"`;
 			}
 			return cell;
@@ -33,8 +31,11 @@ export function formatTable(
 	}
 
 	// Plain text table
-	const widths = headers.map((h, i) =>
-		Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)),
+	const widths = headers.map((header, index) =>
+		rows.reduce(
+			(width, row) => Math.max(width, row[index]?.length ?? 0),
+			header.length,
+		),
 	);
 
 	const lines: string[] = [];
@@ -51,27 +52,17 @@ export function formatTable(
 
 export function formatLinks(
 	links: { href: string; text: string }[],
-	filter: string | null,
+	filter?: string,
 ): string {
-	let filtered = links;
-	if (filter) {
-		try {
-			const re = compileSafePattern(filter);
-			filtered = links.filter((l) => re.test(l.href));
-		} catch {
-			filtered = links.filter((l) => l.href.includes(filter));
-		}
-	}
-
-	if (filtered.length === 0) {
+	if (links.length === 0) {
 		return filter ? `No links matching "${filter}".` : "No links found.";
 	}
 
 	const lines = [
-		`${filtered.length} link${filtered.length === 1 ? "" : "s"} found:`,
+		`${links.length} link${links.length === 1 ? "" : "s"} found:`,
 		"",
 	];
-	for (const l of filtered) {
+	for (const l of links) {
 		const label = l.text.trim() || "(no text)";
 		lines.push(`  ${label}`);
 		lines.push(`    ${l.href}`);
@@ -80,152 +71,108 @@ export function formatLinks(
 	return lines.join("\n");
 }
 
-async function extractTable(
-	page: Page,
-	selectorArg: string,
-	args: string[],
-	jsonOutput: boolean,
+export async function extractTable(
+	page: DocumentRoot,
+	selector: string,
+	options: { csv?: boolean; json?: boolean; deadline?: number } = {},
 ): Promise<Response> {
-	const csv = args.includes("--csv");
-
-	// Resolve @ref if needed
-	let selector = selectorArg;
-	let nthIndex = 0;
-	if (selectorArg.startsWith("@")) {
-		const resolved = resolveRef(selectorArg);
-		if ("error" in resolved) {
-			return { ok: false, error: resolved.error };
-		}
-		if (resolved.role !== "table") {
-			return {
-				ok: false,
-				error: `Ref ${selectorArg} points to a "${resolved.role}" element, not a table.`,
-			};
-		}
-		// Target this specific table by its 0-based document-order index
-		selector = "table";
-		nthIndex = resolved.nthMatch;
-	}
-
-	const tableData = await page.evaluate(
-		({ sel, index }) => {
-			const table = document.querySelectorAll(sel)[index];
-			if (!table) return null;
-
-			const headers: string[] = [];
-			const rows: string[][] = [];
-
-			const ths = table.querySelectorAll(
-				"thead th, thead td, tr:first-child th",
-			);
-			if (ths.length > 0) {
-				for (const th of ths) {
-					headers.push(
-						(th as HTMLElement).innerText?.trim() ??
-							th.textContent?.trim() ??
-							"",
-					);
-				}
+	const locator = await singleElement(page, selector);
+	const tableData = await locator.evaluate(
+		(table) => {
+			if (!(table instanceof HTMLTableElement)) return null;
+			const cellText = (cell: HTMLTableCellElement) => cell.innerText.trim();
+			const headerRows = Array.from(table.tHead?.rows ?? []);
+			const bodyRows = table.tBodies.length
+				? Array.from(table.tBodies).flatMap((body) => Array.from(body.rows))
+				: Array.from(table.rows).filter((row) => !headerRows.includes(row));
+			const firstCells = Array.from(bodyRows[0]?.cells ?? []);
+			const firstIsHeader =
+				!headerRows.length &&
+				firstCells.length > 0 &&
+				firstCells.every((cell) => cell.tagName === "TH");
+			const headers = headerRows.length
+				? headerRows.flatMap((row) => Array.from(row.cells, cellText))
+				: firstIsHeader
+					? firstCells.map(cellText)
+					: [];
+			if (firstIsHeader) bodyRows.shift();
+			const rows = bodyRows
+				.map((row) => Array.from(row.cells, cellText))
+				.filter((row) => row.length);
+			if (!headers.length) {
+				const width = rows.reduce(
+					(maximum, row) => Math.max(maximum, row.length),
+					0,
+				);
+				for (let index = 0; index < width; index++)
+					headers.push(`col${index + 1}`);
 			}
-
-			// Select body rows, excluding any inside thead
-			const hasTbody = table.querySelector("tbody");
-			const allRows = hasTbody
-				? table.querySelectorAll("tbody tr")
-				: table.querySelectorAll("tr");
-			let bodyRows = Array.from(allRows).filter((tr) => !tr.closest("thead"));
-			// Skip first row if it's header-like (all th cells) and headers were already captured
-			const firstBodyRow = bodyRows[0];
-			if (
-				headers.length > 0 &&
-				firstBodyRow &&
-				firstBodyRow.querySelectorAll("th").length > 0 &&
-				firstBodyRow.querySelectorAll("td").length === 0
-			) {
-				bodyRows = bodyRows.slice(1);
-			}
-
-			for (const bodyRow of bodyRows) {
-				const cells = bodyRow.querySelectorAll("td, th");
-				const row: string[] = [];
-				for (const cell of cells) {
-					row.push(
-						(cell as HTMLElement).innerText?.trim() ??
-							cell.textContent?.trim() ??
-							"",
-					);
-				}
-				if (row.length > 0) {
-					rows.push(row);
-				}
-			}
-
-			// If no headers found, use column indices
-			const firstRow = rows[0];
-			if (headers.length === 0 && firstRow) {
-				for (let i = 0; i < firstRow.length; i++) {
-					headers.push(`col${i + 1}`);
-				}
-			}
-
 			return { headers, rows };
 		},
-		{ sel: selector, index: nthIndex },
+		undefined,
+		{ timeout: browserTimeout(options.deadline) },
 	);
 
-	if (!tableData) {
-		return { ok: false, error: `No table found matching "${selector}".` };
+	if (!tableData)
+		return {
+			ok: false,
+			error: `Expected an HTML table matching "${selector}".`,
+		};
+	const { headers, rows } = tableData;
+	if (options.json) {
+		if (new Set(headers).size !== headers.length)
+			return {
+				ok: false,
+				error:
+					"The table has repeated column names. Choose --csv for repeated headings.",
+			};
+		if (rows.some((row) => row.length > headers.length))
+			return {
+				ok: false,
+				error:
+					"The table has rows wider than its headings. Choose --csv to extract all cells.",
+			};
+		return jsonResponse(
+			rows.map((row) =>
+				Object.fromEntries(
+					headers.map((header, index) => [header, row[index] ?? ""]),
+				),
+			),
+		);
 	}
-
-	if (jsonOutput) {
-		const objects = tableData.rows.map((row) => {
-			const obj: Record<string, string> = {};
-			for (const [i, header] of tableData.headers.entries()) {
-				obj[header] = row[i] ?? "";
-			}
-			return obj;
-		});
-		return jsonResponse(objects);
-	}
-
-	return {
-		ok: true,
-		data: formatTable(tableData.headers, tableData.rows, csv),
-	};
+	return { ok: true, data: formatTable(headers, rows, options.csv ?? false) };
 }
 
-async function extractLinks(
-	page: Page,
-	args: string[],
-	jsonOutput: boolean,
-): Promise<Response> {
-	const filter = parseFilter(args);
+export function prepareLinkFilter(source: string | undefined) {
+	return source === undefined
+		? undefined
+		: { source, regex: compileSafePattern(source) };
+}
 
+export async function extractLinks(
+	page: DocumentRoot,
+	filter?: ReturnType<typeof prepareLinkFilter>,
+	jsonOutput = false,
+): Promise<Response> {
 	const links = await page.evaluate(() => {
-		const anchors = document.querySelectorAll("a[href]");
-		return Array.from(anchors).map((a) => ({
-			href: (a as HTMLAnchorElement).href,
-			text: (a as HTMLElement).innerText?.trim() ?? a.textContent?.trim() ?? "",
+		const anchors = document.querySelectorAll<HTMLAnchorElement>("a[href]");
+		return Array.from(anchors).map((anchor) => ({
+			href: anchor.href,
+			text: anchor.innerText?.trim() ?? anchor.textContent?.trim() ?? "",
 		}));
 	});
-
-	if (jsonOutput) {
-		let filtered = links;
-		if (filter) {
-			try {
-				const re = compileSafePattern(filter);
-				filtered = links.filter((l) => re.test(l.href));
-			} catch {
-				filtered = links.filter((l) => l.href.includes(filter));
-			}
-		}
-		return jsonResponse(filtered);
-	}
-
-	return { ok: true, data: formatLinks(links, filter) };
+	const matches = filter
+		? links.filter(({ href }) => filter.regex.test(href))
+		: links;
+	return jsonOutput
+		? jsonResponse(matches)
+		: { ok: true, data: formatLinks(matches, filter?.source) };
 }
 
-async function extractMeta(page: Page, jsonOutput: boolean): Promise<Response> {
+export async function extractMeta(
+	page: DocumentRoot,
+	jsonOutput = false,
+): Promise<Response> {
 	const meta = await page.evaluate(() => {
 		const result: Record<string, unknown> = {};
 
@@ -334,27 +281,27 @@ async function extractMeta(page: Page, jsonOutput: boolean): Promise<Response> {
 	return { ok: true, data: lines.join("\n").trimEnd() };
 }
 
-async function extractSelect(
-	page: Page,
+export async function extractSelect(
+	page: DocumentRoot,
 	selector: string,
-	args: string[],
-	jsonOutput: boolean,
+	attrName?: string,
+	jsonOutput = false,
 ): Promise<Response> {
-	const attrName = parseAttr(args);
+	const locator = targetLocator(page, selector);
+	const elements = attrName
+		? (await readFields(locator, { kind: "attribute", name: attrName })).map(
+				(item) => (item?.redacted ? "[redacted]" : (item?.value ?? "")),
+			)
+		: await locator.evaluateAll((els) =>
+				els.map(
+					(el) =>
+						(el as HTMLElement).innerText?.trim() ??
+						el.textContent?.trim() ??
+						"",
+				),
+			);
 
-	const elements = await page.evaluate(
-		({ sel, attr }) => {
-			const els = document.querySelectorAll(sel);
-			return Array.from(els).map((el) => {
-				const htmlEl = el as HTMLElement;
-				if (attr) {
-					return el.getAttribute(attr) ?? "";
-				}
-				return htmlEl.innerText?.trim() ?? el.textContent?.trim() ?? "";
-			});
-		},
-		{ sel: selector, attr: attrName },
-	);
+	validateMatches(page, selector, elements.length);
 
 	if (jsonOutput) {
 		return jsonResponse(elements);
@@ -373,49 +320,4 @@ async function extractSelect(
 	}
 
 	return { ok: true, data: lines.join("\n") };
-}
-
-export async function handleExtract(
-	page: Page,
-	args: string[],
-	options?: { json?: boolean },
-): Promise<Response> {
-	const jsonOutput = options?.json ?? false;
-
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME extract <subcommand> [args]\n\nSubcommands:\n  table <selector|@ref>    Extract HTML table as JSON/CSV\n  links [--filter <pat>]   Extract all links\n  meta                     Extract meta tags, Open Graph, JSON-LD\n  select <selector>        Extract matching elements",
-		};
-	}
-
-	const subcommand = args[0];
-	const subArgs = args.slice(1);
-
-	switch (subcommand) {
-		case "table": {
-			const selector = subArgs[0] ?? "table";
-			return extractTable(page, selector, subArgs, jsonOutput);
-		}
-		case "links":
-			return extractLinks(page, subArgs, jsonOutput);
-		case "meta":
-			return extractMeta(page, jsonOutput);
-		case "select": {
-			if (!subArgs[0]) {
-				return {
-					ok: false,
-					error:
-						"Usage: boathook --session NAME extract select <selector> [--attr <name>]",
-				};
-			}
-			return extractSelect(page, subArgs[0], subArgs, jsonOutput);
-		}
-		default:
-			return {
-				ok: false,
-				error: `Unknown extract subcommand: "${subcommand}". Use: table, links, meta, select`,
-			};
-	}
 }

@@ -26,6 +26,11 @@ import {
 	getFlowTemplate,
 	getFlowTemplateNames,
 } from "../flows/templates.ts";
+import {
+	flowVariableAssignment,
+	missingFlowVariables,
+	parseAssignments,
+} from "../flows/variables.ts";
 import { formatFlowWebhookPayload, sendWebhook } from "../flows/webhook.ts";
 import { commandText, jsonResponse, type Response } from "../ipc/result.ts";
 
@@ -33,28 +38,29 @@ const assignment = z.string().regex(/^[^=]+=.*$/s, "Expected key=value.");
 export const flowArguments = z.object({
 	target: z.string().min(1),
 });
-export const flowOptions = z.object({
-	var: z.array(assignment).optional(),
-	continueOnError: z.boolean().optional(),
-	reporter: z.string().min(1).optional(),
-	junitProperty: z.array(assignment).optional(),
-	dryRun: z.boolean().optional(),
-	stream: z.boolean().optional(),
+export const flowOptions = z
+	.object({
+		var: z.array(flowVariableAssignment).optional(),
+		continueOnError: z.boolean().optional(),
+		reporter: z.string().min(1).optional(),
+		junitProperty: z.array(assignment).optional(),
+		dryRun: z.boolean().optional(),
+		stream: z.boolean().optional(),
 
-	webhook: z.string().url().optional(),
-});
+		webhook: z.string().url().optional(),
+	})
+	.refine(
+		({ junitProperty, reporter }) =>
+			!junitProperty?.length || reporter === "junit",
+		"--junit-property requires --reporter junit.",
+	)
+	.refine(
+		({ stream, reporter }) => !stream || !reporter,
+		"Choose --stream or --reporter.",
+	);
 
 type FlowArguments = z.infer<typeof flowArguments>;
 type FlowOptions = z.infer<typeof flowOptions>;
-
-function parseAssignments(values: string[] = []): Record<string, string> {
-	return Object.fromEntries(
-		values.map((value) => {
-			const equals = value.indexOf("=");
-			return [value.slice(0, equals), value.slice(equals + 1)];
-		}),
-	);
-}
 
 const FLOW_INIT_USAGE = `Usage: boathook --session NAME flow init <template> [name] [--force]
 
@@ -197,27 +203,11 @@ export async function handleFlow(
 			exitCode: 2,
 		};
 	}
-	if (junitProperty && reporter !== "junit")
-		return {
-			ok: false,
-			code: "INVALID_ARGUMENTS",
-			error: "--junit-property requires --reporter junit.",
-			exitCode: 2,
-		};
-	if (stream && reporter)
-		return {
-			ok: false,
-			code: "INVALID_ARGUMENTS",
-			error: "Choose --stream or --reporter.",
-			exitCode: 2,
-		};
-
 	const { flow, error } = resolveFlow(target, projectDir, cwd);
 	if (!flow) return { ok: false, code: "INVALID_FLOW", error, exitCode: 2 };
 	const flowName = isFlowPath(target) ? basename(target, ".json") : target;
 	const vars = parseAssignments(options.var);
-	const missing =
-		flow.variables?.filter((variable) => !Object.hasOwn(vars, variable)) ?? [];
+	const missing = missingFlowVariables(flow.variables, vars);
 	if (missing.length)
 		return {
 			ok: false,

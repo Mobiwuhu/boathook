@@ -1,275 +1,231 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { BrowserContext, Page } from "playwright";
+import { CommandError } from "@boathook/plugin-sdk";
+import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
-import type { ConsoleEntry } from "../browser/cdp-console.ts";
-import type { NetworkEntry } from "../browser/tabs.ts";
-import type { CommandConfig } from "../config/schema.ts";
+import type { CommandConfig, FlowConfig, FlowStep } from "../config/schema.ts";
 import { resolveFlow } from "../flows/loader.ts";
-import { interpolateVars, parseVars } from "../flows/variables.ts";
+import {
+	interpolateVars,
+	missingFlowVariables,
+	parseAssignments,
+} from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
-export type DiffDeps = {
-	consoleBuffer: RingBuffer<ConsoleEntry>;
-	networkBuffer: RingBuffer<NetworkEntry>;
-	scratchPage?: Page;
-	cwd?: string;
+import { loadCapturePage } from "./goto.ts";
+import { readSnapshotTree, type SnapshotView } from "./snapshot.ts";
+import {
+	compareSnapshotTrees,
+	formatSnapshotChanges,
+	hasSnapshotChanges,
+	type SnapshotChanges,
+} from "./snapshot-diff.ts";
+
+type Options = SnapshotView & {
+	flow?: string;
+	vars?: string[];
+	waitUntil?: "load" | "domcontentloaded" | "networkidle";
+	screenshot?: boolean;
+	full?: boolean;
+	threshold?: number;
 };
 
-type PageDiffResult = {
-	name: string;
-	url: string;
+type PagePair = { baseline: string; current: string; name: string };
+type VisualDiff = ReturnType<typeof compareScreenshots> & {
 	baselineScreenshot: string;
 	currentScreenshot: string;
-	similarity: number;
-	diffPixels: number;
-	totalPixels: number;
-	diffImagePath?: string;
+};
+type PageDiff = PagePair & {
+	changes?: SnapshotChanges;
+	visual?: VisualDiff;
 	error?: string;
 };
 
-/**
- * Diff screenshots across two deployments (e.g., branches, environments).
- *
- * Usage:
- *   boathook --session NAME diff --baseline https://main.example.com --current https://feature.example.com --flow healthcheck
- *   boathook --session NAME diff --baseline https://staging.app --current http://localhost:3000 --flow smoke --threshold 5
- *
- * Takes screenshots at each page visited by the flow on both deployments,
- * then produces a visual diff report showing what changed.
- */
-export async function handleDiff(
-	config: CommandConfig | null,
-	_page: Page,
-	args: string[],
-	deps: DiffDeps,
-	context: BrowserContext,
+function deploymentUrl(value: string, path: string) {
+	const absolute = URL.parse(path);
+	if (absolute)
+		return new URL(absolute.pathname + absolute.search + absolute.hash, value)
+			.href;
+	const url = new URL(value);
+	return new URL(
+		`${url.pathname.replace(/\/$/, "")}/${path.replace(/^\//, "")}`,
+		url.origin,
+	).href;
+}
+
+function containsNavigation(step: FlowStep): boolean {
+	if ("command" in step) return step.command === "goto";
+	if ("while" in step) return step.while.steps.some(containsNavigation);
+	return (
+		step.if.then.some(containsNavigation) ||
+		!!step.if.else?.some(containsNavigation)
+	);
+}
+
+export function comparisonPaths(
+	flow: FlowConfig,
+	assignments?: string[],
+): string[] {
+	const vars = parseAssignments(assignments);
+	const missing = missingFlowVariables(flow.variables, vars);
+	if (missing.length)
+		throw new CommandError(
+			"MISSING_FLOW_VARIABLE",
+			`Missing variables for comparison Flow: ${missing.join(", ")}`,
+		);
+	const pages: string[] = [];
+	for (const step of flow.steps) {
+		if (!("command" in step)) {
+			if (containsNavigation(step))
+				throw new Error("Comparison Flow goto steps must be at the top level.");
+			continue;
+		}
+		if (step.command !== "goto") continue;
+		const input = step.input?.url;
+		if (typeof input !== "string" || !input.trim())
+			throw new Error(
+				"Each comparison Flow goto step needs a non-empty url input.",
+			);
+		const path = interpolateVars(input, vars, (key) => {
+			throw new CommandError(
+				"MISSING_FLOW_VARIABLE",
+				`Missing variable in comparison Flow goto URL: ${key}`,
+			);
+		});
+		if (!path.trim())
+			throw new Error("Comparison Flow goto URL is empty after interpolation.");
+		const absolute = URL.parse(path);
+		if (
+			(absolute &&
+				absolute.protocol !== "http:" &&
+				absolute.protocol !== "https:") ||
+			(!absolute && /^[a-z][a-z\d+.-]*:/i.test(path)) ||
+			path.startsWith("//")
+		)
+			throw new Error(
+				"Comparison Flow goto steps require HTTP(S) URLs or relative paths.",
+			);
+		pages.push(path);
+	}
+	if (!pages.length)
+		throw new Error("The comparison Flow must contain at least one goto step.");
+	return pages;
+}
+
+export async function handleDiffUrl(
+	page: Page,
+	baseline: string,
+	current: string,
+	options: Options,
+	context: {
+		config: CommandConfig | null;
+		cwd?: string;
+		json?: boolean;
+		deadline?: number;
+		signal?: AbortSignal;
+	},
 ): Promise<Response> {
-	// Parse args
-	let baselineUrl: string | undefined;
-	let currentUrl: string | undefined;
-	let flowName: string | undefined;
-	let threshold = 10;
-	const vars = parseVars(args);
-
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === "--baseline") {
-			baselineUrl = args[i + 1];
-			i++;
-		} else if (arg === "--current") {
-			currentUrl = args[i + 1];
-			i++;
-		} else if (arg === "--flow") {
-			flowName = args[i + 1];
-			i++;
-		} else if (arg === "--threshold") {
-			const val = Number(args[i + 1]);
-			if (!Number.isNaN(val)) threshold = val;
-			i++;
-		}
-	}
-
-	if (!baselineUrl || !currentUrl) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME diff --baseline <url> --current <url> [--flow <name>] [--threshold <n>]\n\nCompares screenshots between two deployments.",
-		};
-	}
-
-	// If flow specified, validate it exists
-	let flowPages: string[] = [];
-	if (flowName) {
-		const { flow, error } = resolveFlow(flowName, config?.projectDir, deps.cwd);
+	const pairs: PagePair[] = [{ baseline, current, name: "page" }];
+	if (options.flow) {
+		const { flow, error } = resolveFlow(
+			options.flow,
+			context.config?.projectDir,
+			context.cwd,
+		);
 		if (!flow) return { ok: false, error };
-		for (const step of flow.steps) {
-			if (
-				"command" in step &&
-				step.command === "goto" &&
-				typeof step.input?.url === "string"
-			) {
-				flowPages.push(interpolateVars(step.input.url, vars));
+		const pages = comparisonPaths(flow, options.vars);
+		pairs.length = 0;
+		for (const path of pages)
+			pairs.push({
+				baseline: deploymentUrl(baseline, path),
+				current: deploymentUrl(current, path),
+				name: path,
+			});
+	}
+	const diffDir = options.screenshot ? artifactDirectory("diffs") : undefined;
+	if (diffDir) mkdirSync(diffDir, { recursive: true });
+	const results: PageDiff[] = [];
+	const waitUntil = options.waitUntil ?? "load";
+	const fullPage = options.full ?? !!options.flow;
+	for (const pair of pairs) {
+		context.signal?.throwIfAborted();
+		const result: PageDiff = { ...pair };
+		results.push(result);
+		const directory = diffDir ? mkdtempSync(join(diffDir, "url-")) : undefined;
+		const paths = directory
+			? {
+					baselineScreenshot: join(directory, "baseline.png"),
+					currentScreenshot: join(directory, "current.png"),
+				}
+			: undefined;
+		try {
+			const read = async (url: string, path?: string) => {
+				const capture = await loadCapturePage(page, url, {
+					deadline: context.deadline,
+					waitUntil,
+				});
+				const tree = await readSnapshotTree(page, {
+					...options,
+					deadline: context.deadline,
+					signal: context.signal,
+				});
+				if (path) await capture(path, fullPage);
+				return tree;
+			};
+			const before = await read(pair.baseline, paths?.baselineScreenshot);
+			const after = await read(pair.current, paths?.currentScreenshot);
+			result.changes = compareSnapshotTrees(before, after);
+			if (paths) {
+				result.visual = {
+					...paths,
+					...compareScreenshots(
+						paths.currentScreenshot,
+						paths.baselineScreenshot,
+						(options.threshold ?? 0.1) * 255,
+					),
+				};
 			}
+		} catch (error) {
+			if (directory) rmSync(directory, { recursive: true, force: true });
+			context.signal?.throwIfAborted();
+			result.error = error instanceof Error ? error.message : String(error);
 		}
 	}
-
-	// If no flow, use healthcheck pages or just compare the base URLs
-	if (flowPages.length === 0 && config?.healthcheck?.pages) {
-		flowPages = config.healthcheck.pages.map((p) =>
-			interpolateVars(p.url, vars),
-		);
-	}
-
-	if (flowPages.length === 0) {
-		// Just compare the two URLs directly
-		flowPages = ["/"];
-	}
-
-	const diffDir = artifactDirectory("diffs");
-	mkdirSync(diffDir, { recursive: true });
-	const timestamp = Date.now();
-
-	const results: PageDiffResult[] = [];
-
-	// Use a temporary page to avoid mutating the caller's active tab
-	const diffPage = deps.scratchPage ?? (await context.newPage());
-
-	try {
-		for (const relativePath of flowPages) {
-			let baseUrl: string;
-			let currUrl: string;
-
-			if (relativePath.startsWith("http")) {
-				// Absolute URL — rebase onto each deployment origin
-				const parsed = new URL(relativePath);
-				const baseOrigin = new URL(baselineUrl);
-				const currOrigin = new URL(currentUrl);
-				baseUrl = `${baseOrigin.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
-				currUrl = `${currOrigin.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
-			} else {
-				const path = relativePath.startsWith("/")
-					? relativePath
-					: `/${relativePath}`;
-				baseUrl = `${baselineUrl.replace(/\/$/, "")}${path}`;
-				currUrl = `${currentUrl.replace(/\/$/, "")}${path}`;
-			}
-
-			const pageName =
-				relativePath.replace(/[^a-zA-Z0-9]/g, "-").replace(/^-|-$/g, "") ||
-				"home";
-
-			// Screenshot baseline
-			const baselinePath = join(
-				diffDir,
-				`diff-${timestamp}-${pageName}-baseline.png`,
-			);
-			const currentPath = join(
-				diffDir,
-				`diff-${timestamp}-${pageName}-current.png`,
-			);
-
-			try {
-				await diffPage.goto(baseUrl, {
-					waitUntil: "domcontentloaded",
-					timeout: 30_000,
-				});
-				await diffPage.screenshot({ path: baselinePath, fullPage: true });
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				results.push({
-					name: pageName,
-					url: baseUrl,
-					baselineScreenshot: "",
-					currentScreenshot: "",
-					similarity: 0,
-					diffPixels: 0,
-					totalPixels: 0,
-					error: `Baseline load failed: ${message}`,
-				});
-				continue;
-			}
-
-			try {
-				await diffPage.goto(currUrl, {
-					waitUntil: "domcontentloaded",
-					timeout: 30_000,
-				});
-				await diffPage.screenshot({ path: currentPath, fullPage: true });
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				results.push({
-					name: pageName,
-					url: currUrl,
-					baselineScreenshot: baselinePath,
-					currentScreenshot: "",
-					similarity: 0,
-					diffPixels: 0,
-					totalPixels: 0,
-					error: `Current load failed: ${message}`,
-				});
-				continue;
-			}
-
-			// Compare screenshots
-			try {
-				const diffResult = compareScreenshots(
-					currentPath,
-					baselinePath,
-					threshold,
-				);
-				results.push({
-					name: pageName,
-					url: relativePath,
-					baselineScreenshot: baselinePath,
-					currentScreenshot: currentPath,
-					similarity: diffResult.similarity,
-					diffPixels: diffResult.diffPixels,
-					totalPixels: diffResult.totalPixels,
-					diffImagePath: diffResult.diffImagePath,
-				});
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				results.push({
-					name: pageName,
-					url: relativePath,
-					baselineScreenshot: baselinePath,
-					currentScreenshot: currentPath,
-					similarity: 0,
-					diffPixels: 0,
-					totalPixels: 0,
-					error: `Comparison failed: ${message}`,
-				});
-			}
-		}
-	} finally {
-		if (deps.scratchPage) {
-			await diffPage.goto("about:blank").catch(() => {});
-		} else {
-			await diffPage.close().catch(() => {});
-		}
-	}
-
-	// Format report
-	const lines: string[] = [];
-	lines.push(`Visual Diff Report: ${baselineUrl} → ${currentUrl}`);
-	lines.push(`Threshold: ${threshold}, Pages: ${results.length}`);
-	lines.push("");
-
-	let hasChanges = false;
-	for (const result of results) {
-		const isIdentical = result.similarity >= 99.9;
-		const mark = isIdentical ? "✓" : "△";
-		if (!isIdentical) hasChanges = true;
-
-		lines.push(
-			`  ${mark} ${result.name}: ${result.similarity.toFixed(1)}% similar`,
-		);
-		if (result.error) {
-			lines.push(`    Error: ${result.error}`);
-		}
-		if (!isIdentical && result.diffPixels > 0) {
-			lines.push(
-				`    Changed pixels: ${result.diffPixels}/${result.totalPixels}`,
-			);
-		}
-		if (result.diffImagePath) {
-			lines.push(`    Diff: ${result.diffImagePath}`);
-		}
-		if (result.baselineScreenshot) {
-			lines.push(`    Baseline: ${result.baselineScreenshot}`);
-		}
-		if (result.currentScreenshot) {
-			lines.push(`    Current: ${result.currentScreenshot}`);
-		}
-	}
-
-	if (!hasChanges) {
-		lines.push("");
-		lines.push("No visual differences detected.");
-	}
-
-	return { ok: true, data: lines.join("\n") };
+	const changed = results.some(
+		({ changes, visual }) =>
+			(changes && hasSnapshotChanges(changes)) ||
+			(visual && visual.diffPixels > 0),
+	);
+	const report = context.json
+		? jsonResponse({ changed, pages: results })
+		: {
+				ok: true as const,
+				data: results
+					.map((result) => {
+						const lines = [`${result.baseline} → ${result.current}`];
+						if (result.changes)
+							lines.push(formatSnapshotChanges(result.changes));
+						if (result.visual) {
+							lines.push(
+								"Visual similarity " +
+									result.visual.similarity.toFixed(1) +
+									"%",
+							);
+							lines.push(
+								result.visual.baselineScreenshot,
+								result.visual.currentScreenshot,
+							);
+							if (result.visual.diffImagePath)
+								lines.push(result.visual.diffImagePath);
+						}
+						if (result.error) lines.push(result.error);
+						return lines.join("\n");
+					})
+					.join("\n\n"),
+			};
+	return results.some(({ error }) => error)
+		? { ok: false, error: "One or more URL comparisons failed.", report }
+		: report;
 }

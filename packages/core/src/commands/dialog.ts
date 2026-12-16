@@ -4,19 +4,28 @@ import type {
 	PendingDialog,
 } from "../browser/dialogs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 
-export function readDialogInput({
-	cmd,
-	args: [action, text],
-}: Request): "status" | DialogAnswer | undefined {
-	if (cmd !== "dialog") return;
-	if (action === "status") return "status";
-	if (action === "accept") return { action, text };
-	if (action === "dismiss") return { action };
-}
+export type DialogInput =
+	| { action: "status"; actionId?: string }
+	| (DialogAnswer & { dialogId?: string });
 
-export function dialogStatus(dialogs: PageDialogs): Response {
+export function dialogStatus(
+	dialogs: PageDialogs,
+	{ json, tabId }: Pick<Request, "json"> & { tabId: string },
+	actionId?: string,
+): Response {
 	const { pending, autoMode } = dialogs;
+	if (json)
+		return jsonResponse({
+			autoMode,
+			tabId,
+			waitingForDialog: !!pending,
+			actionId,
+			dialogId: pending?.id,
+			type: pending?.type,
+			message: pending?.message,
+		});
 	return {
 		ok: true,
 		data: pending
@@ -36,23 +45,19 @@ export async function answerDialog(
 	return { ok: true, data: `Dialog ${outcome}: "${pending.message}"` };
 }
 
-export function configureDialogs(state: PageDialogs, args: string[]): Response {
-	const subcommand = args[0];
-	switch (subcommand) {
-		case "auto-accept":
-			state.autoMode = "accept";
-			return { ok: true, data: "Dialog auto-mode set to accept." };
-		case "auto-dismiss":
-			state.autoMode = "dismiss";
-			return { ok: true, data: "Dialog auto-mode set to dismiss." };
-		case "auto-off":
-			state.autoMode = "none";
-			return { ok: true, data: "Dialog auto-mode disabled." };
-		default:
-			return {
-				ok: false,
-				error:
-					"Usage: boathook --session NAME dialog <accept|dismiss|status|auto-accept|auto-dismiss|auto-off>",
-			};
-	}
+export function configureDialogs(
+	state: PageDialogs,
+	autoMode: PageDialogs["autoMode"],
+	json: boolean | undefined,
+	tabId: string,
+): Response {
+	state.autoMode = autoMode;
+	if (json) return jsonResponse({ tabId, autoMode });
+	return {
+		ok: true,
+		data:
+			autoMode === "none"
+				? "Dialog auto-mode disabled."
+				: `Dialog auto-mode set to ${autoMode}.`,
+	};
 }

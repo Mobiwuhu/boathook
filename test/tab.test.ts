@@ -6,6 +6,8 @@ import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
 import { listTabs, tabCommands } from "../packages/core/src/commands/tab.ts";
+import { prepareCli } from "./support/commands.ts";
+import { documentFixture } from "./support/refs.ts";
 import { startTestServer } from "./support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -20,6 +22,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		bringToFront: mock(() => Promise.resolve()),
 		goto: mock(() => Promise.resolve()),
 		on: mock(() => {}),
+		off: mock(() => {}),
 		once: mock(() => {}),
 		isClosed: () => false,
 		opener: mock(async () => null),
@@ -27,18 +30,29 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 	} as unknown as Page;
 }
 
-async function handleTab(tabs: ManagedTabs, args: string[], tab?: string) {
+async function handleTab(
+	tabs: ManagedTabs,
+	args: string[],
+	tab?: string,
+	options: { json?: boolean; signal?: AbortSignal } = {},
+) {
 	try {
 		const [action, ...argv] = args;
 		const command = tabCommands.actions[action];
 		if (!command) throw new Error(tabCommands.usage);
-		const prepared = command.prepare(`tab ${action}`, argv);
+		const prepared = prepareCli(command, `tab ${action}`, argv, { tab });
 		if (!prepared.ok) return prepared;
 		const tabPage = (tab) => tabs.page(tab);
 		return await prepared.run({
-			request: { cmd: "tab", args: argv, tab: tabs.pin(tab) },
+			request: {
+				cmd: "tab",
+				args: argv,
+				tab: tabs.pin(tab),
+				json: options.json,
+			},
+			signal: options.signal,
 			listTabs: () => listTabs(tabs, tabPage, false),
-			withContext: (run) => run({ tabs, tabPage }),
+			withContext: (run) => run({ tabs, tabPage, resumeTab: async () => {} }),
 		} as never);
 	} catch (error) {
 		return pluginError(error);
@@ -77,7 +91,6 @@ async function createTabs(
 	}
 	for (const page of pages) withContext(page);
 	const tabs = new ManagedTabs(context, {
-		attach() {},
 		changed,
 		prepare,
 		error() {},
@@ -91,6 +104,101 @@ async function createTabs(
 }
 
 describe("tab command", () => {
+	for (const scenario of [
+		"unique",
+		"pinned",
+		"reselected",
+		"cancelled",
+		"not ready",
+		"failed preparation",
+		"background",
+		"closed",
+		"failed action",
+		"two popups",
+	]) {
+		test(`popup selection: ${scenario}`, async () => {
+			const { tabs } = await createTabs(3);
+			const [source, child, other] = tabs.list();
+			const signal = new AbortController();
+			const events = new EventEmitter();
+			const page = mockPage({
+				on: events.on.bind(events),
+				once: events.once.bind(events),
+				off: events.off.bind(events),
+			});
+			const prepare = Promise.withResolvers<void>();
+			const { opened } = await tabs.trackActivation(
+				source,
+				scenario === "pinned",
+				signal.signal,
+				scenario === "not ready" ? performance.now() : undefined,
+				async () => {
+					const openings = source.openings;
+					if (!openings) throw new Error("No active input");
+					openings.clicked();
+					openings.intent(scenario !== "background");
+					openings.opened(child.identity.id, page, prepare.promise);
+					if (scenario === "reselected") {
+						tabs.activate(other);
+						tabs.activate(source);
+					}
+					if (scenario === "cancelled") signal.abort();
+					if (scenario === "closed") await tabs.close(child);
+					if (scenario === "two popups") {
+						openings.intent(true);
+						openings.opened(other.identity.id, page, Promise.resolve());
+					}
+					if (scenario === "failed preparation")
+						prepare.reject(new Error("fixture"));
+					else if (scenario !== "not ready") prepare.resolve();
+					return { ok: scenario !== "failed action" };
+				},
+			);
+			prepare.resolve();
+			const expected = scenario === "unique" ? child : source;
+			expect(opened?.activeTabId).toBe(expected.identity.id);
+			expect(opened?.openedTabIds).toEqual(
+				scenario === "two popups"
+					? [child.identity.id, other.identity.id]
+					: [child.identity.id],
+			);
+			expect(tabs.find()).toBe(expected);
+			expect(source.openings).toBeUndefined();
+			expect(events.eventNames()).toEqual([]);
+			expect(tabs.page(child).bringToFront).not.toHaveBeenCalled();
+		});
+	}
+	test("a failed click cannot leave an opener for an unrelated page", async () => {
+		const { tabs } = await createTabs();
+		const [source] = tabs.list();
+		await expect(
+			tabs.trackActivation(
+				source,
+				false,
+				new AbortController().signal,
+				undefined,
+				async () => {
+					throw new Error("click failure");
+				},
+			),
+		).rejects.toThrow("click failure");
+		expect(source.openings).toBeUndefined();
+	});
+	test("closing a tab retires the selected frame and published document handles", async () => {
+		const { tabs } = await createTabs(2);
+		const tab = tabs.find();
+		if (!tab) throw new Error("missing tab");
+		tab.selectedFrame = {} as never;
+		tab.identity.refs.snapshotId = "s-test";
+		const refs = tab.identity.refs;
+		refs.documents.push(documentFixture() as never);
+		await tabs.close(tab);
+		expect(tab.selectedFrame).toBeUndefined();
+		expect(tab.identity.refs.snapshotId).toBeUndefined();
+		expect(tab.identity.refs).not.toBe(refs);
+		expect(tab.identity.refs.documents).toHaveLength(0);
+		expect(tabs.find()?.identity.id).not.toBe(tab.identity.id);
+	});
 	test("returns error when no subcommand provided", async () => {
 		const { tabs } = await createTabs();
 		const res = await handleTab(tabs, []);
@@ -178,6 +286,72 @@ describe("tab command", () => {
 			}
 		});
 
+		test("reports the selected identity after bringing it to the foreground", async () => {
+			const { tabs } = await createTabs(2);
+			const target = tabs.find(1);
+			if (!target) throw new Error("missing target tab");
+			tabs.rename(target, "docs");
+			const tabId = target.identity.id;
+			expect(
+				await handleTab(tabs, ["switch"], "docs", { json: true }),
+			).toMatchObject({
+				ok: true,
+				format: "json",
+				data: {
+					tabId,
+					activeTabId: tabId,
+					index: 2,
+					name: "docs",
+					title: "Page 2",
+					url: "https://example.com/page2",
+				},
+			});
+			expect(tabs.find()).toBe(target);
+			expect(tabs.page(target).bringToFront).toHaveBeenCalledTimes(1);
+		});
+
+		test("commits the new selection only after Chrome accepts the switch", async () => {
+			const { tabs, changed } = await createTabs(2);
+			const original = tabs.find();
+			const target = tabs.find(1);
+			if (!target) throw new Error("missing target tab");
+			tabs.page(target).bringToFront = async () => {
+				expect(tabs.find()).toBe(original);
+				throw new Error("Cannot activate target");
+			};
+			expect(
+				await handleTab(tabs, ["switch"], target.identity.id),
+			).toMatchObject({ ok: false, error: "Cannot activate target" });
+			expect(tabs.find()).toBe(original);
+			expect(changed).not.toHaveBeenCalled();
+		});
+
+		test("cancelling while the switch reads the target does not update selection", async () => {
+			const { tabs } = await createTabs(2);
+			const original = tabs.find();
+			const target = tabs.find(1);
+			if (!target) throw new Error("missing target tab");
+			const controller = new AbortController();
+			const entered = Promise.withResolvers<void>();
+			const title = Promise.withResolvers<string>();
+			tabs.page(target).title = () => {
+				entered.resolve();
+				return title.promise;
+			};
+			const switchTab = handleTab(tabs, ["switch"], target.identity.id, {
+				signal: controller.signal,
+			});
+			await entered.promise;
+			controller.abort(new Error("Cancelled switch"));
+			title.resolve("Page 2");
+			expect(await switchTab).toMatchObject({
+				ok: false,
+				error: "Cancelled switch",
+			});
+			expect(tabs.page(target).bringToFront).not.toHaveBeenCalled();
+			expect(tabs.find()).toBe(original);
+		});
+
 		test("returns error for out-of-range index", async () => {
 			const { tabs } = await createTabs(2);
 
@@ -212,7 +386,11 @@ describe("tab command", () => {
 			const socketPath = join(dir, "daemon.sock");
 			const snapshotPage = () =>
 				mockPage({
-					locator: () => ({ ariaSnapshot: async () => '- button "Fixture"' }),
+					evaluateHandle: async () => documentFixture(),
+					locator: () => ({
+						ariaSnapshot: async () => '- button "Fixture"',
+						evaluateAll: async () => -1,
+					}),
 				});
 			const first = snapshotPage();
 			const second = snapshotPage();
@@ -263,14 +441,14 @@ describe("tab command", () => {
 					snapshotId,
 				});
 				expect(switched).toMatchObject({ ok: true });
-				expect(first.bringToFront).not.toHaveBeenCalled();
+				expect(first.bringToFront).toHaveBeenCalledTimes(1);
 				const switchedBack = await sendSocketRequest(socketPath, {
 					cmd: "tab",
 					args: ["switch"],
 					tab: secondTab.tabId,
 				});
 				expect(switchedBack).toMatchObject({ ok: true });
-				expect(second.bringToFront).not.toHaveBeenCalled();
+				expect(second.bringToFront).toHaveBeenCalledTimes(1);
 				const conflicting = await sendSocketRequest(socketPath, {
 					cmd: "tab",
 					args: ["close", "2"],
@@ -414,7 +592,6 @@ describe("named tab registration", () => {
 		});
 		const onPage = mock(() => {});
 		const tabs = new ManagedTabs(context, {
-			attach() {},
 			onPage,
 			prepare,
 			changed() {},
@@ -452,7 +629,6 @@ describe("named tab registration", () => {
 			await released.promise;
 		});
 		const tabs = new ManagedTabs(context, {
-			attach() {},
 			beforeClose,
 			afterClose,
 			changed() {},

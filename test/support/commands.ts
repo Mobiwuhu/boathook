@@ -1,0 +1,34 @@
+import {
+	bindFields,
+	readOperands,
+} from "../../packages/core/src/commands/call.ts";
+import { inputSchema } from "../../packages/core/src/commands/catalog.ts";
+import {
+	type BuiltinCommand,
+	invalidArguments,
+} from "../../packages/core/src/commands/definitions/definition.ts";
+import type { Request } from "../../packages/core/src/ipc/protocol.ts";
+
+/** Exercise CLI tokenization and the same named call as the dispatcher. */
+export function prepareCli<T extends BuiltinCommand>(
+	definition: T,
+	name: string,
+	argv: string[],
+	globals?: Pick<Request, "tab">,
+) {
+	const contract = {
+		name,
+		syntax: definition.syntax,
+		schema: inputSchema(definition),
+	};
+	try {
+		const { input } = readOperands(contract, argv);
+		return definition.prepare(
+			name,
+			bindFields(contract, input),
+			globals,
+		) as ReturnType<T["prepare"]>;
+	} catch (error) {
+		return invalidArguments(String(error));
+	}
+}

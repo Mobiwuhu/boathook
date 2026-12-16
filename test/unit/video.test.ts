@@ -11,10 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Page } from "playwright";
-import {
-	createVideoState,
-	handleVideo,
-} from "../../packages/core/src/commands/video.ts";
+import { artifactsCommands } from "../../packages/core/src/commands/definitions/artifacts.ts";
+import { createVideoState } from "../../packages/core/src/commands/video.ts";
+import { prepareCli } from "../support/commands.ts";
 
 let directory: string;
 
@@ -43,6 +42,7 @@ function mockPage({ failStart = false, noOutput = false } = {}) {
 	const page = {
 		screencast,
 		viewportSize: () => ({ width: 1440, height: 900 }),
+		evaluate: async () => ({ visual: { width: 390, height: 844 } }),
 	} as unknown as Page;
 	return { page, screencast, finish };
 }
@@ -52,15 +52,26 @@ function setup(retention?: string) {
 	const withPage = mock(async () => {
 		throw new Error("No Page is bound for this command");
 	});
-	const withContext = mock<Parameters<typeof handleVideo>[2]["withContext"]>(
-		(run) => run(),
-	);
+	const withContext = mock((run: (context: object) => unknown) => run({}));
 	function run(args: string[], page?: Page) {
-		return handleVideo(video, args, {
-			withPage: page ? (start) => start(page) : withPage,
-			withContext,
-		});
+		const [action, ...options] = args;
+		const definition = artifactsCommands.video.actions[action ?? ""];
+		if (!definition || !("prepare" in definition))
+			throw new Error("Missing video leaf");
+		const prepared = prepareCli(definition, `video ${action}`, options);
+		return prepared.ok
+			? prepared.run({
+					videoState: video,
+					trace: { capturesScreens: false },
+					request: {},
+					withPage: page
+						? (start: (context: { page: Page }) => unknown) => start({ page })
+						: withPage,
+					withContext,
+				} as never)
+			: prepared;
 	}
+
 	return { video, run, withPage, withContext };
 }
 
@@ -73,28 +84,16 @@ function createOldVideo() {
 }
 
 describe("video commands", () => {
-	test("returns usage or an error for an unrecognized action", async () => {
-		const { run } = setup();
-		expect(await run([])).toMatchObject({
-			ok: false,
-			error: expect.stringContaining("Usage:"),
-		});
-		expect(await run(["unknown"])).toMatchObject({
-			ok: false,
-			error: expect.stringContaining("Unknown video subcommand"),
-		});
-	});
-
 	test("uses the original page and viewport by default", async () => {
 		const { page, screencast } = mockPage();
 		const { video, run } = setup();
 		expect(await run(["start"], page)).toMatchObject({
 			ok: true,
-			data: expect.stringContaining("1440x900"),
+			data: expect.stringContaining("390x844"),
 		});
 		expect(screencast.start).toHaveBeenCalledWith({
 			path: expect.stringMatching(/recording[.]webm$/),
-			size: { width: 1440, height: 900 },
+			size: { width: 390, height: 844 },
 		});
 		await video.finish(page);
 	});

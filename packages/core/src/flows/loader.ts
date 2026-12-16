@@ -152,8 +152,15 @@ export function resolveFlow(
 	cwd = process.cwd(),
 ): LoadedFlow {
 	if (isFlowPath(name)) return loadFlowFile(resolve(cwd, name));
+	return loadNamedFlow(name, discoverFlowDirectories(projectDir));
+}
+
+export function loadNamedFlow(
+	name: string,
+	directories: FlowDirectory[],
+): LoadedFlow {
 	if (isValidFlowName(name)) {
-		for (const { path } of discoverFlowDirectories(projectDir)) {
+		for (const { path } of directories) {
 			const file = join(path, `${name}.json`);
 			if (existsSync(file)) return loadFlowFile(file);
 		}

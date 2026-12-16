@@ -4,7 +4,6 @@ ARG BUN_VERSION
 FROM oven/bun:${BUN_VERSION} AS deps
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
-COPY patches ./patches
 COPY apps/cli/package.json ./apps/cli/package.json
 COPY packages/core/package.json ./packages/core/package.json
 COPY packages/plugin-sdk/package.json ./packages/plugin-sdk/package.json
@@ -20,7 +19,7 @@ RUN bun run build
 FROM oven/bun:${BUN_VERSION}-debian AS runtime
 WORKDIR /work
 USER root
-# Use the same patched browser dependency as the compiled CLI.
+# Use the same browser dependency as the compiled CLI.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/boathook-browsers
 RUN --mount=from=deps,source=/app,target=/app bun /app/node_modules/playwright/cli.js install chrome --with-deps
 COPY --from=build /app/dist/boathook /usr/local/bin/boathook

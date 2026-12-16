@@ -7,16 +7,31 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 	return {
 		goto: mock(() => Promise.resolve()),
 		title: mock(() => Promise.resolve("Example Domain")),
+		url: mock(() => "https://example.com"),
 		innerText: mock(() => Promise.resolve("Hello World")),
 		...overrides,
 	};
 }
 
 describe("handleGoto", () => {
-	test("navigates and returns page title", async () => {
+	test("navigates and returns the page receipt", async () => {
 		const page = mockPage();
-		const result = await handleGoto(page as never, "https://example.com");
-		expect(result).toEqual({ ok: true, data: "Example Domain" });
+		const result = await handleGoto(
+			page as never,
+			"https://example.com",
+			undefined,
+			true,
+		);
+		expect(result).toEqual({
+			ok: true,
+			format: "json",
+			data: {
+				title: "Example Domain",
+				url: "https://example.com",
+				status: null,
+				redirects: [],
+			},
+		});
 		expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 			waitUntil: "domcontentloaded",
 			timeout: 30_000,
@@ -49,6 +64,7 @@ describe("handleGoto", () => {
 			goto: mock(() =>
 				Promise.resolve({
 					status: () => 403,
+					request: () => ({ redirectedFrom: () => null }),
 					headers: () => ({ server: "AkamaiGHost" }),
 					url: () => "https://www.war.gov/UFO/",
 				}),
@@ -70,6 +86,7 @@ describe("handleGoto", () => {
 			expect(result.error).toContain(
 				"Navigation blocked by CDN/access controls",
 			);
+			expect(result.code).toBe("HTTP_ACCESS_BLOCKED");
 			expect(result.error).toContain("Server: AkamaiGHost");
 			expect(result.error).toContain("boathook --version");
 		}

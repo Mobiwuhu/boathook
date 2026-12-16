@@ -149,6 +149,7 @@ export async function runSessionDaemon(): Promise<void> {
 		daemon = await startServer(
 			{
 				sessionName: record.name,
+				stealth: browser.stealth,
 				page,
 				context,
 				config,

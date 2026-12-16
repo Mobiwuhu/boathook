@@ -3,51 +3,9 @@ import { workflowsCommands } from "../packages/core/src/commands/definitions/wor
 import type { StepResult } from "../packages/core/src/flows/runner.ts";
 import {
 	formatFlowWebhookPayload,
-	formatHealthcheckWebhookPayload,
-	parseWebhookFlag,
 	sendWebhook,
 } from "../packages/core/src/flows/webhook.ts";
-
-describe("parseWebhookFlag", () => {
-	test("extracts URL from --webhook flag", () => {
-		const result = parseWebhookFlag([
-			"--webhook",
-			"https://hooks.slack.com/test",
-		]);
-		expect(result.url).toBe("https://hooks.slack.com/test");
-		expect(result.error).toBeUndefined();
-	});
-
-	test("returns undefined when --webhook is absent", () => {
-		const result = parseWebhookFlag(["--reporter", "junit"]);
-		expect(result.url).toBeUndefined();
-		expect(result.error).toBeUndefined();
-	});
-
-	test("returns error when --webhook has no value", () => {
-		const result = parseWebhookFlag(["--webhook"]);
-		expect(result.url).toBeUndefined();
-		expect(result.error).toContain("Missing value for --webhook");
-	});
-
-	test("returns error when --webhook value starts with --", () => {
-		const result = parseWebhookFlag(["--webhook", "--reporter"]);
-		expect(result.url).toBeUndefined();
-		expect(result.error).toContain("Missing value for --webhook");
-	});
-
-	test("works alongside other flags", () => {
-		const result = parseWebhookFlag([
-			"--reporter",
-			"junit",
-			"--webhook",
-			"https://example.com/hook",
-			"--continue-on-error",
-		]);
-		expect(result.url).toBe("https://example.com/hook");
-		expect(result.error).toBeUndefined();
-	});
-});
+import { prepareCli } from "./support/commands.ts";
 
 describe("formatFlowWebhookPayload", () => {
 	test("formats a passing flow payload", () => {
@@ -92,80 +50,6 @@ describe("formatFlowWebhookPayload", () => {
 		expect(payload.failures).toHaveLength(1);
 		expect(payload.failures[0].step).toBe(2);
 		expect(payload.failures[0].error).toBe("Text not found: Dashboard");
-	});
-});
-
-describe("formatHealthcheckWebhookPayload", () => {
-	test("formats a passing healthcheck payload", () => {
-		const results = [
-			{
-				name: "Homepage",
-				url: "https://example.com",
-				passed: true,
-				consoleErrors: [],
-				consoleWarnings: [],
-				assertionResults: [],
-			},
-			{
-				name: "API Health",
-				url: "https://example.com/api/health",
-				passed: true,
-				consoleErrors: [],
-				consoleWarnings: [],
-				assertionResults: [],
-			},
-		];
-		const payload = formatHealthcheckWebhookPayload(results, 2000);
-
-		expect(payload.type).toBe("healthcheck");
-		expect(payload.status).toBe("passed");
-		expect(payload.summary.total).toBe(2);
-		expect(payload.summary.passed).toBe(2);
-		expect(payload.summary.failed).toBe(0);
-		expect(payload.duration_ms).toBe(2000);
-		expect(payload.failures).toEqual([]);
-		expect(payload.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-	});
-
-	test("formats a failing healthcheck payload with failure details", () => {
-		const results = [
-			{
-				name: "Dashboard",
-				url: "https://example.com/dashboard",
-				passed: false,
-				error: "Navigation failed: net::ERR_CONNECTION_REFUSED",
-				consoleErrors: [],
-				consoleWarnings: [],
-				assertionResults: [],
-			},
-			{
-				name: "Settings",
-				url: "https://example.com/settings",
-				passed: false,
-				consoleErrors: [],
-				consoleWarnings: [],
-				assertionResults: [
-					{
-						label: 'visible ".settings-form"',
-						passed: false,
-						reason: "Element not visible",
-					},
-				],
-			},
-		];
-		const payload = formatHealthcheckWebhookPayload(results, 3000);
-
-		expect(payload.status).toBe("failed");
-		expect(payload.summary.total).toBe(2);
-		expect(payload.summary.passed).toBe(0);
-		expect(payload.summary.failed).toBe(2);
-		expect(payload.failures).toHaveLength(2);
-		expect(payload.failures[0].page).toBe("Dashboard");
-		expect(payload.failures[0].error).toBe(
-			"Navigation failed: net::ERR_CONNECTION_REFUSED",
-		);
-		expect(payload.failures[1].page).toBe("Settings");
-		expect(payload.failures[1].error).toContain("Element not visible");
 	});
 });
 
@@ -228,12 +112,13 @@ describe("sendWebhook", () => {
 	});
 });
 
-// --- Integration tests: --webhook flag in commands ---
-
-describe("healthcheck --webhook", () => {
+describe("flow run --webhook", () => {
 	test("accepts a URL and rejects an omitted value at the command boundary", () => {
 		const prepare = (args: string[]) =>
-			workflowsCommands.healthcheck.prepare("healthcheck", args);
+			prepareCli(workflowsCommands.flow.actions.run, "flow run", [
+				"smoke",
+				...args,
+			]);
 		expect(prepare(["--webhook", "https://hooks.example.com/test"]).ok).toBe(
 			true,
 		);

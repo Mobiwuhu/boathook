@@ -1,25 +1,26 @@
 import { CommandError } from "@boathook/plugin-sdk";
-import type { Page } from "playwright";
+import type { CDPSession, Page } from "playwright";
+import { PageActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
+import { BrowserEnvironment } from "../browser/environment.ts";
+import { InputHolds, type InputOwner } from "../browser/input-holds.ts";
+import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
-import { withRefState } from "../browser/refs.ts";
-import { ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { verifyDocuments, withRefState } from "../browser/refs.ts";
+import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { evaluateFlowCondition } from "../commands/assert.ts";
 import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
+	ExecutionPlan,
+	PageBehavior,
 	PageInvocation,
 	RunInventory,
 	SessionInvocation,
 } from "../commands/definitions/definition.ts";
-import {
-	answerDialog,
-	dialogStatus,
-	readDialogInput,
-} from "../commands/dialog.ts";
-import { handleFrame } from "../commands/frame.ts";
-import { handleIntercept } from "../commands/intercept.ts";
+import { observable } from "../commands/definitions/definition.ts";
+import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { handleLogin } from "../commands/login.ts";
-import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
 import { listTabs } from "../commands/tab.ts";
 import { createTraceRecorder } from "../commands/trace.ts";
@@ -34,48 +35,56 @@ import {
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
-import { preparePluginInvocation } from "../plugins/invocation.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
 	CommandTimeout,
 	resolveTimeout,
 	withTimeout,
 } from "../runtime/timeout.ts";
+import { completedAction } from "./action-result.ts";
+import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
+import { observe } from "./observe.ts";
 import { withRoleBrowser } from "./roles.ts";
-import type { CommandExecution, Scheduled } from "./scheduler.ts";
+import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
 
+type CommandExecution = Budget & {
+	inputOwner?: InputOwner;
+	noticeDialog?: DialogNotice;
+};
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
-	| (Scheduled<RunCommand> & {
-			inspection?: true;
-			handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
-	  })
+	| (Scheduled<RunCommand> &
+			Pick<ExecutionPlan, "inspection" | "allowHeldInput"> & {
+				handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
+			})
 	| { response: Response | Promise<Response> };
 
-function attachPageDiagnostics(
-	{ consoleBuffer, networkBuffer }: TabState,
+async function attachPageDiagnostics(
+	tab: TabState,
 	page: Page,
-): void {
+	client: CDPSession,
+): Promise<void> {
+	const { consoleBuffer, diagnostics } = tab;
 	// Patchright omits Runtime.enable on its own session.
-	attachCDPConsoleCapture(page, consoleBuffer).catch(() => {
-		page.on("console", (msg) => {
-			consoleBuffer.push({
-				level: msg.type(),
-				text: msg.text(),
-				location: msg.location(),
-				timestamp: Date.now(),
+	const runtime = await attachCDPConsoleCapture(client, consoleBuffer).then(
+		() => true,
+		() => {
+			page.on("console", (msg) => {
+				consoleBuffer.push({
+					level: msg.type(),
+					text: msg.text(),
+					location: msg.location(),
+					timestamp: Date.now(),
+				});
 			});
-		});
-	});
-	page.on("response", (response) => {
-		networkBuffer.push({
-			status: response.status(),
-			method: response.request().method(),
-			url: response.url(),
-			timestamp: Date.now(),
-		});
-	});
+			return false;
+		},
+	);
+	if (page.isClosed()) return;
+	diagnostics.attach(page, client, runtime);
+	// Unsupported targets remain listed by opener, without changing selection.
+	await watchActivation(client, tab).catch(() => {});
 }
 
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {
@@ -105,7 +114,7 @@ async function withStepBudget(
 	let running: Promise<Response> | undefined;
 	try {
 		return await withTimeout((executionDeadline) => {
-			running = run({ executionDeadline, signal });
+			running = run({ ...execution, executionDeadline, signal });
 			return running;
 		}, timeout);
 	} catch (error) {
@@ -127,6 +136,7 @@ export function createSessionCommands(
 	onTabsChanged: () => void,
 ) {
 	const { context, config, browserSettings = {} } = deps;
+	const replies = new DialogReplies();
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
 	const trace = createTraceRecorder({
@@ -145,14 +155,25 @@ export function createSessionCommands(
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
+	const environment = new BrowserEnvironment(deps.stealth);
+	const holds = new InputHolds((error) =>
+		logger.warn("Input hold cleanup failed", { error: String(error) }),
+	);
 	const tabs = new ManagedTabs(context, {
-		attach: attachPageDiagnostics,
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
-		prepare: plugins?.preparePage,
+		async prepare(page, tab) {
+			const client = await context.newCDPSession(page);
+			await environment.attach(page, client, !!tab);
+			if (tab) await attachPageDiagnostics(tab, page, client);
+			await plugins?.preparePage?.(page, tab?.identity.id);
+		},
 		async beforeClose(page) {
+			await holds.close(page);
 			await browser.lifecycle(page, () => videos.finish(browser.expose(page)));
 		},
 		afterClose(page) {
+			holds.closed(page);
+			environment.release(page);
 			return browser.lifecycle(page, async () => {
 				try {
 					await videos.interrupt(browser.expose(page));
@@ -166,6 +187,7 @@ export function createSessionCommands(
 			logger.warn("Managed tab operation failed", { error: String(error) }),
 	});
 	const services = {
+		clipboard: {} as SessionInvocation["clipboard"],
 		config,
 		customReporters: plugins?.customReporters,
 		videoState: videos,
@@ -193,6 +215,112 @@ export function createSessionCommands(
 		};
 	}
 
+	async function runPage(
+		tab: TabState,
+		request: Request,
+		execution: CommandExecution,
+		definition: PageBehavior,
+		run: (page: PageInvocation) => Response | Promise<Response>,
+	): Promise<Response> {
+		const page = tabs.page(tab);
+		holds.assertCompatible(page, definition.inputUse);
+		const activity =
+			request.observe && observable(definition)
+				? new PageActivity(tab.diagnostics)
+				: undefined;
+		try {
+			let recovery: CommandError | undefined;
+			const invoke = () =>
+				browser.run(
+					page,
+					execution.signal,
+					(signal) =>
+						usePage(
+							tab,
+							request,
+							{ ...execution, signal },
+							definition.effect === "read",
+							async (invocation) => {
+								const use = definition.inputUse;
+								if (!use) return run(invocation);
+								const result = await invocation.environment.withInputFocus(
+									() => run(invocation),
+									typeof use === "object" && "modifiers" in use
+										? use.modifiers
+										: undefined,
+								);
+								recovery = result.recovery;
+								return result.value;
+							},
+						),
+					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
+				);
+			const { value, opened, followed } =
+				definition.effect === "activate"
+					? await tabs.trackActivation(
+							tab,
+							request.tab !== undefined,
+							execution.signal,
+							execution.executionDeadline,
+							invoke,
+						)
+					: { value: await invoke() };
+			// Input handlers can return a failure after dispatch instead of throwing.
+			// Retire the hold in either case. The owner drains it after settlement.
+			if (recovery || (definition.inputUse && !value.ok))
+				void holds.close(page);
+			if (recovery) {
+				if (!value.ok)
+					return { ...value, error: `${value.error}\n${recovery.message}` };
+				return {
+					ok: false,
+					code: recovery.code,
+					error:
+						"Action completed. Do not repeat it. Held input is being released. " +
+						recovery.message,
+					report: completedAction(value, true, {
+						tabId: tab.identity.id,
+						openedTabIds: opened?.openedTabIds,
+						activeTabId: tabs.find()?.identity.id,
+					}),
+				};
+			}
+			if (!value.ok || (!opened && !activity)) return value;
+			const target = followed ?? tab;
+			const observation =
+				activity &&
+				(await observe(
+					target,
+					target === tab ||
+						holds.owns(
+							tabs.page(target),
+							execution.inputOwner ?? request.inputHold,
+						)
+						? activity.forPage(target.diagnostics)
+						: undefined,
+					execution,
+					(signal, read) =>
+						browser.run(tabs.page(target), signal, (current) =>
+							usePage(
+								target,
+								{ ...request, snapshotId: undefined },
+								{ ...execution, signal: current },
+								true,
+								read,
+							),
+						),
+				));
+			return completedAction(value, !!request.json, {
+				tabId: tab.identity.id,
+				openedTabIds: opened?.openedTabIds,
+				activeTabId: tabs.find()?.identity.id,
+				observation,
+			});
+		} finally {
+			activity?.dispose();
+		}
+	}
+
 	async function usePage<T>(
 		tab: TabState,
 		request: Request,
@@ -204,22 +332,37 @@ export function createSessionCommands(
 		const page = tabs.page(tab);
 		await tabs.ready(page);
 		checkBudget(execution);
+		await verifyDocuments(tab.identity.refs);
+		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
+		const exposed = browser.expose(page);
 		try {
-			return await withRefState(tab.identity.refs, () =>
-				run({
-					page: browser.expose(page),
-					activeTabState: tab,
-					identity: tab.identity,
-					withPageLifetime: (run) => browser.withPageLifetime(page, run),
-					request,
-					config,
-					...execution,
-				}),
+			return await withRefState(
+				tab.identity.refs,
+				() =>
+					run({
+						page: exposed,
+						clipboard: services.clipboard,
+						activeTabState: tab,
+						inputHolds: holds.forPage(
+							page,
+							exposed,
+							tab.identity.id,
+							execution.signal,
+						),
+						environment: environment.forPage(page, execution.signal, exposed),
+						target: () => documentRoot(exposed, tab),
+						identity: tab.identity,
+						withPageLifetime: (run) => browser.withPageLifetime(page, run),
+						request,
+						config,
+						...execution,
+					}),
+				execution.signal,
 			);
 		} finally {
 			onTabsChanged();
-			if (!keepsSnapshot) tabs.setSnapshotId(tab);
+			if (!keepsSnapshot) tab.identity.refs.snapshotId = undefined;
 		}
 	}
 
@@ -247,16 +390,18 @@ export function createSessionCommands(
 				return browser.run(context, execution.signal, (signal) =>
 					run({
 						sessionContext: browser.expose(context),
+						setOffline: (offline) => environment.setOffline(offline, signal),
 						signal,
 						tabs,
 						tabPage: (tab) => browser.expose(tabs.page(tab)),
+						resumeTab: async (tab) => {
+							const page = tabs.page(tab);
+							await tabs.ready(page);
+							signal.throwIfAborted();
+							await environment.forPage(page, signal).resumeForForeground();
+						},
 						withScratchPage: (use, scratch) =>
 							browser.withScratchPage(use, scratch),
-						withTemporaryContext: (use) =>
-							browser.withTemporaryContext(
-								{ proxy: browserSettings.proxy },
-								use,
-							),
 						withPage: (read) =>
 							useSelected((tab) =>
 								usePage(
@@ -279,6 +424,7 @@ export function createSessionCommands(
 	function inspect(request: Request, read: RunInventory): CommandPlan {
 		return {
 			inspection: true,
+			allowHeldInput: true,
 			run: async (execution) =>
 				read({
 					request,
@@ -302,13 +448,18 @@ export function createSessionCommands(
 		const selected = selectBuiltinCommand(request.cmd, request.args);
 		if (selected?.failure) return { response: selected.failure };
 		const definition = selected?.definition;
-		if (selected) request = { ...request, args: selected.args };
+		const fields = request.fields ?? { args: {}, options: {} };
+
+		const path = [
+			request.cmd,
+			...(selected?.definition ? selected.prefix : []),
+		].join(" ");
 		if (request.cmd === pluginInfoCommand && plugins)
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
 		if (definition?.scope === "query") {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, fields, request);
 			return {
 				response: prepared.ok
 					? prepared.run({
@@ -320,64 +471,84 @@ export function createSessionCommands(
 		}
 		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "inspect") {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, fields, request);
 			return prepared.ok
 				? inspect(pinned, prepared.run)
 				: { response: prepared };
 		}
 		if (definition?.scope === "session") {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, fields, request);
 			if (!prepared.ok) return { response: prepared };
-			if (prepared.inspect) return inspect(pinned, prepared.inspect);
 			return {
+				inspection: prepared.inspection,
+				allowHeldInput: prepared.allowHeldInput,
 				async run(execution) {
 					checkBudget(execution);
-					return prepared.run(
-						sessionInvocation(pinned, execution, !!definition.keepsSnapshot),
-					);
+					// Any session command can run page steps through its FlowRuntime.
+					// Keep their input private to this invocation.
+					const inputOwner = Symbol("Session command input");
+					try {
+						return await prepared.run(
+							sessionInvocation(
+								pinned,
+								{ ...execution, inputOwner },
+								!!definition.keepsSnapshot,
+							),
+						);
+					} finally {
+						await holds.release(inputOwner);
+					}
 				},
 			};
 		}
 		if (definition) {
-			const prepared = definition.prepare(request.cmd, request.args);
+			const prepared = definition.prepare(path, fields, request);
 			if (!prepared.ok) return { response: prepared };
-			if (prepared.inspect) return inspect(pinned, prepared.inspect);
-			const read = prepared.inspectPage;
-			if (read)
-				return {
-					inspection: true,
-					...onTab(
-						pinned,
-						(tab) => (execution) =>
-							browser.run(tabs.page(tab), execution.signal, (signal) =>
-								usePage(
-									tab,
-									pinned,
-									{ ...execution, signal },
-									true,
-									({ page }) =>
-										read({
-											listFrames: () =>
-												handleFrame(page, ["list"], tab, pinned.json),
-											listIntercepts: () =>
-												handleIntercept(
-													{ page, interceptState: tab.interceptState },
-													["list"],
-													pinned.json,
-												),
-										}),
-								),
-							),
-					),
-				};
-			const dialog = readDialogInput(pinned);
-			if (dialog) {
+			if ("dialog" in prepared) {
+				const { dialog } = prepared;
+				if (dialog.action === "status" && dialog.actionId !== undefined)
+					return {
+						response: replies.status(
+							dialog.actionId,
+							pinned.tab,
+							!!pinned.json,
+						),
+					};
 				const tab = resolveTab(pinned);
-				if (dialog === "status") return { response: dialogStatus(tab.dialogs) };
 				const pending = tab.dialogs.pending;
-				if (!pending || pending.owned)
-					return { response: answerDialog(pending, dialog) };
-				const reply = () => answerDialog(pending, dialog);
+				if (dialog.action === "status")
+					return {
+						response: dialogStatus(
+							tab.dialogs,
+							{ json: pinned.json, tabId: tab.identity.id },
+							replies.actionId(pending),
+						),
+					};
+				if (dialog.dialogId !== undefined && dialog.dialogId !== pending?.id)
+					return {
+						response: {
+							ok: false,
+							code: "STALE_DIALOG",
+							error: "Dialog is no longer pending on this tab.",
+						},
+					};
+				// Only an explicit reply to this handed-off dialog can pass an input
+				// owner. It grants no authority to run any other command on the tab.
+				const delegated =
+					dialog.dialogId !== undefined &&
+					pending?.waiting &&
+					replies.actionId(pending) !== undefined;
+				if (!delegated && !holds.owns(tabs.page(tab), pinned.inputHold))
+					throw new CommandError(
+						"INPUT_HELD",
+						"This tab has input held by another caller.",
+						2,
+					);
+				const reply = () =>
+					replies.answer(pending, !!pinned.json, () =>
+						answerDialog(pending, dialog),
+					);
+				if (!pending || pending.owned) return { response: reply() };
 				return {
 					...onTab(
 						{ ...pinned, tab: tab.identity.id },
@@ -392,18 +563,15 @@ export function createSessionCommands(
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					browser.run(tabs.page(tab), execution.signal, (signal) =>
-						usePage(
-							tab,
-							pinned,
-							{ ...execution, signal },
-							!!definition.keepsSnapshot,
-							prepared.run,
-						),
-					);
-			return prepared.exclusive
+					runPage(tab, pinned, execution, prepared.behavior, prepared.run);
+			const scheduled: Scheduled<RunCommand> = prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
+			return {
+				...scheduled,
+				inspection: prepared.inspection,
+				allowHeldInput: prepared.allowHeldInput,
+			};
 		}
 		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
 		if (!plugin)
@@ -413,6 +581,7 @@ export function createSessionCommands(
 		if (plugin.scope === "inspect")
 			return {
 				inspection: true,
+				allowHeldInput: true,
 				run: async (execution) => plugin.run({ request: pinned, ...execution }),
 			};
 		if (plugin.scope !== "page")
@@ -451,25 +620,54 @@ export function createSessionCommands(
 		const prepared = prepare(request);
 		if ("response" in prepared) return prepared;
 		const admit =
-			(run: RunCommand): RunCommand =>
+			(run: RunCommand, tabId?: string): RunCommand =>
 			async (execution) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
-				if (nested || prepared.inspection) return run(execution);
-				markUsed();
-				try {
-					return await run(execution);
-				} finally {
+				const scoped = async (current: CommandExecution) => {
+					if (nested || prepared.inspection) return run(current);
 					markUsed();
+					try {
+						return await run(current);
+					} finally {
+						markUsed();
+					}
+				};
+				if (tabId) {
+					const page = tabs.page(resolveTab({ tab: tabId }));
+					return holds.run(
+						page,
+						execution.inputOwner ?? request.inputHold,
+						execution.signal,
+						(signal) => scoped({ ...execution, signal }),
+					);
 				}
+				if (request.inputHold)
+					throw new CommandError(
+						"INVALID_ARGUMENTS",
+						"An input hold ID can target only one tab.",
+						2,
+					);
+				if (!prepared.allowHeldInput) holds.assertIdle();
+				return scoped(execution);
 			};
 		return "select" in prepared
 			? {
-					handoff: prepared.handoff,
-					select: prepared.select,
-					bind: (id) => admit(prepared.bind(id)),
+					...prepared,
+					bind: (id) => admit(prepared.bind(id), id),
 				}
-			: { run: admit(prepared.run) };
+			: { ...prepared, run: admit(prepared.run) };
+	}
+
+	function requirePlugin(id: string | undefined) {
+		const manifest = id ? plugins?.manifest(id) : undefined;
+		if (!manifest)
+			throw new CommandError(
+				"PLUGIN_NOT_ENABLED",
+				id ? `Plugin not enabled: ${id}` : "Expected a plugin ID.",
+				2,
+			);
+		return manifest;
 	}
 
 	async function decode({
@@ -484,35 +682,17 @@ export function createSessionCommands(
 				args: typeof input?.id === "string" ? [input.id] : [],
 			};
 		const [root, id] = command.split(" ");
-		const manifest =
-			root === "plugin" && id ? plugins?.manifest(id) : undefined;
-		if (root === "plugin" && !manifest)
-			throw new CommandError(
-				"PLUGIN_NOT_ENABLED",
-				`Plugin not enabled: ${id}`,
-				2,
-			);
-		const { cmd, args } = commandOperands({ command, input }, manifest);
+		const manifest = root === "plugin" ? requirePlugin(id) : undefined;
 		const cwd = target.cwd ?? config?.projectDir ?? process.cwd();
-		const prepared = manifest
-			? preparePluginInvocation(
-					manifest,
-					[...command.split(" ").slice(2), ...args],
-					cwd,
-				).args
-			: await prepareCommandArgs(cmd, args, cwd);
-		return { ...target, cmd, args: prepared };
+		return { ...target, ...commandOperands({ command, input }, manifest, cwd) };
 	}
 	async function prepareStep(
 		step: FlowCommand,
 		outer: Request,
 	): Promise<Request> {
 		const [root] = step.command.split(" ");
-		if (
-			!root ||
-			(root !== "plugin" &&
-				(!builtinCommand(root) || root === "flow" || root === "test-matrix"))
-		)
+		const command = root && builtinCommand(root);
+		if (root !== "plugin" && (!command || command.entry === "standalone"))
 			throw new CommandError(
 				"INVALID_FLOW_COMMAND",
 				`Flow cannot invoke '${step.command}'.`,
@@ -524,6 +704,7 @@ export function createSessionCommands(
 			tab: step.tab ?? outer.tab,
 			snapshotId: step.snapshotId ?? outer.snapshotId,
 			json: step.json ?? outer.json,
+			observe: step.observe ?? outer.observe,
 		});
 	}
 
@@ -533,26 +714,51 @@ export function createSessionCommands(
 	): FlowRuntime {
 		return {
 			signal: execution.signal,
-			usePage: async (read) => {
+			readCondition: async (condition) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
 				const tab = resolveTab(outer);
-				return browser.run(tabs.page(tab), execution.signal, (signal) =>
-					usePage(tab, outer, { ...execution, signal }, true, ({ page }) =>
-						read(page),
-					),
+				const page = tabs.page(tab);
+				return holds.run(
+					page,
+					execution.inputOwner,
+					execution.signal,
+					(allowed) =>
+						browser.run(page, allowed, (signal) =>
+							usePage(
+								tab,
+								outer,
+								{ ...execution, signal },
+								true,
+								({ target, executionDeadline }) =>
+									evaluateFlowCondition(target(), condition, executionDeadline),
+							),
+						),
 				);
 			},
-			execute: (step) =>
-				withStepBudget(execution, step.timeout, async (budget) => {
-					const request = await prepareStep(step, outer);
-					checkBudget(budget);
-					const planned = plan(request, true);
-					if ("response" in planned) return planned.response;
-					const run =
-						"select" in planned ? planned.bind(planned.select()) : planned.run;
-					return run(budget);
-				}),
+			execute: async (step) => {
+				try {
+					return await withStepBudget(
+						execution,
+						step.timeout,
+						async (budget) => {
+							const request = await prepareStep(step, outer);
+							checkBudget(budget);
+							const planned = plan(request, true);
+							if ("response" in planned) return planned.response;
+							const run =
+								"select" in planned
+									? planned.bind(planned.select())
+									: planned.run;
+							return run(budget);
+						},
+					);
+				} finally {
+					// The action receipt is final. A timed-out observation must drain before
+					// the next step, outside the deadline that produced the receipt.
+					await execution.settleReads?.();
+				}
+			},
 		};
 	}
 
@@ -584,7 +790,7 @@ export function createSessionCommands(
 				return await run(
 					isolated.flowRuntime(
 						{ ...request, tab: undefined, snapshotId: undefined },
-						execution,
+						{ ...execution, inputOwner: Symbol("Role input hold") },
 					),
 				);
 			} finally {
@@ -598,6 +804,7 @@ export function createSessionCommands(
 	}
 
 	return {
+		replies,
 		plan,
 		decode,
 		flowRuntime,
@@ -610,19 +817,33 @@ export function createSessionCommands(
 			);
 			await tabs.restore(deps.page, navigation);
 		},
-		close() {
+		async close() {
 			tabs.stopRegistration();
+			await holds.release();
 			return browser.lifecycle(context, () => videos.finish());
 		},
-		login(environment: string, execution: CommandExecution) {
-			return browser.run(context, execution.signal, () =>
-				handleLogin(config, browser.expose(deps.page), ["--env", environment]),
-			);
+		login(name: string, execution: CommandExecution) {
+			return browser.run(context, execution.signal, (signal) => {
+				const page = browser.expose(deps.page);
+				return handleLogin(
+					config,
+					page,
+					name,
+					environment.forPage(deps.page, signal, page).saveImage,
+				);
+			});
 		},
 		snapshot: () => tabs.snapshot(),
-		clearMemory: (allowRefClear: boolean) => tabs.clearMemory(allowRefClear),
+		clearMemory: (allowRefClear: boolean) =>
+			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
 		deadline(request: Request) {
-			if (builtinCommand(request.cmd)?.timeoutExempt) return undefined;
+			const selected = selectBuiltinCommand(request.cmd, request.args);
+			if (
+				request.timeout === undefined &&
+				selected?.definition &&
+				selected.timeoutExempt
+			)
+				return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);
 		},
 	};

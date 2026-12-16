@@ -3,14 +3,16 @@ import type { Response } from "../ipc/protocol.ts";
 
 export async function handleReload(
 	page: Page,
-	args: string[],
+	hard = false,
 ): Promise<Response> {
 	try {
-		const hard = args.includes("--hard");
 		if (hard) {
 			const client = await page.context().newCDPSession(page);
-			await client.send("Network.clearBrowserCache");
-			await client.detach();
+			try {
+				await client.send("Network.clearBrowserCache");
+			} finally {
+				await client.detach();
+			}
 		}
 		await page.reload({ waitUntil: "domcontentloaded" });
 		const title = await page.title();

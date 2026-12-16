@@ -1,14 +1,68 @@
 import type { Page } from "playwright";
+import { inputModifier } from "../browser/input-holds.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { handleSnapshot } from "./snapshot.ts";
+
+function chordKeys(chord: string): string[] {
+	const keys: string[] = [];
+	// Playwright treats + as a literal key when it starts a token (Shift++).
+	let token = "";
+	for (const char of chord) {
+		if (char === "+" && token) {
+			keys.push(token);
+			token = "";
+		} else {
+			token += char;
+		}
+	}
+	keys.push(token);
+	return keys;
+}
+
+export function releasedModifiers(
+	keys: readonly string[],
+): ReadonlySet<string> {
+	const modifiers = new Set<string>();
+	for (const key of keys.flatMap(chordKeys)) {
+		const modifier = inputModifier(key);
+		if (modifier) modifiers.add(modifier);
+	}
+	return modifiers;
+}
+
+async function pressKey(keyboard: Page["keyboard"], chord: string) {
+	try {
+		await keyboard.press(chord);
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		const keys = chordKeys(chord);
+		// Playwright has dispatched every key before the one it failed to resolve.
+		const driverMessage = error.message.replace(/^keyboard.press: /, "");
+		const rejected = keys.findIndex(
+			(key) => driverMessage === `Unknown key: "${key}"`,
+		);
+		if (rejected <= 0) throw error;
+		const failures: string[] = [];
+		for (const key of keys.slice(0, rejected).reverse()) {
+			try {
+				await keyboard.up(key);
+			} catch (cleanupError) {
+				const message =
+					cleanupError instanceof Error
+						? cleanupError.message
+						: String(cleanupError);
+				failures.push(`Could not release ${key}: ${message}`);
+			}
+		}
+		if (failures.length)
+			throw new Error([error.message, ...failures].join("\n"));
+		throw error;
+	}
+}
 
 export async function handlePress(
 	page: Page,
-	args: string[],
-	options?: { autoSnapshot?: boolean },
+	keys: readonly string[],
 ): Promise<Response> {
-	const keys = args.filter((a) => !a.startsWith("--"));
-
 	if (keys.length === 0) {
 		return {
 			ok: false,
@@ -21,7 +75,7 @@ export async function handlePress(
 		const urlBefore = page.url();
 
 		for (const key of keys) {
-			await page.keyboard.press(key);
+			await pressKey(page.keyboard, key);
 		}
 
 		const label = keys.length === 1 ? keys[0] : keys.join(", ");
@@ -37,13 +91,6 @@ export async function handlePress(
 
 		if (didNavigate) {
 			result += `\nNavigated to: ${page.url()}`;
-
-			if (options?.autoSnapshot) {
-				const snapshotResult = await handleSnapshot(page);
-				if (snapshotResult.ok) {
-					return { ok: true, data: `${result}\n\n${snapshotResult.data}` };
-				}
-			}
 		}
 
 		return { ok: true, data: result };

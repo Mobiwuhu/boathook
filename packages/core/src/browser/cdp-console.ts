@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
-import type { CDPSession, Page } from "playwright";
+import type { CDPSession } from "playwright";
 export type ConsoleEntry = {
 	level: string;
 	text: string;
@@ -110,23 +110,17 @@ export function handleCDPLogEvent(
 }
 
 /**
- * Attach a CDP session to a page and enable Runtime + Log domains
+ * Enable Runtime + Log domains on the managed page connection
  * so that console messages from user JavaScript are captured.
  *
  * Patchright (the Playwright fork used by boathook) omits the
  * `Runtime.enable` call that standard Playwright makes, which
- * prevents execution-context tracking and silently drops all
- * Runtime.consoleAPICalled events. This function works around
- * that by opening our own CDP session and forwarding events
- * directly into the ring buffer.
- *
- * Returns the CDP session so callers can detach it if needed.
+ * so this session forwards Runtime.consoleAPICalled events to the buffer.
  */
 export async function attachCDPConsoleCapture(
-	page: Page,
+	client: CDPSession,
 	buffer: RingBuffer<ConsoleEntry>,
-): Promise<CDPSession> {
-	const client = await page.context().newCDPSession(page);
+): Promise<void> {
 	await client.send("Runtime.enable");
 	await client.send("Log.enable");
 
@@ -137,6 +131,4 @@ export async function attachCDPConsoleCapture(
 	client.on("Log.entryAdded", (event: CDPLogEvent) => {
 		handleCDPLogEvent(event, buffer);
 	});
-
-	return client;
 }

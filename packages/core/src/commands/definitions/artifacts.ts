@@ -1,100 +1,208 @@
+import { statSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import { z } from "incur";
-import { handleDocCapture } from "../doc-capture.ts";
+import {
+	type ArtifactKind,
+	artifactCleanOptions,
+	artifactDirectory,
+	cleanArtifactFiles,
+	SCREENSHOT_ARTIFACT_KIND,
+	TRACE_ARTIFACT_KIND,
+	VIDEO_ARTIFACT_KIND,
+} from "../../artifacts/store.ts";
+import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handlePdf } from "../pdf.ts";
 import { traceStatus } from "../queries.ts";
-import { handleReplay } from "../replay.ts";
-import { handleReport } from "../report.ts";
 import { handleScreenshot } from "../screenshot.ts";
-import { handleScreenshots } from "../screenshots.ts";
-import { cleanTraces, listTraces, viewTrace } from "../trace.ts";
-import { handleVideo, listVideos, videoUsage } from "../video.ts";
+import { countScreenshots, listScreenshots } from "../screenshots.ts";
+import { listTraces, viewTrace } from "../trace.ts";
 import {
-	argvActions,
-	argvContextCommand,
-	argvPageCommand,
-	argvSessionCommand,
+	listVideos,
+	parseVideoSize,
+	startVideo,
+	stopVideo,
+	videoUsage,
+} from "../video.ts";
+import {
 	callerPath,
+	commandGroup,
 	inspectCommand,
 	parsedContextCommand,
+	parsedPageCommand,
 	parsedQueryCommand,
 	parsedSessionCommand,
-	positionals,
-	sessionCommandGroup,
+	readPage,
+	type SessionInvocation,
 } from "./definition.ts";
 
+export const colorThreshold = z
+	.number()
+	.min(0)
+	.max(1)
+	.optional()
+	.describe("Per-channel color tolerance from 0 to 1 (default 0.1)");
+
+// Check a caller-supplied destination before acquiring the page or publishing
+// new driver refs. The artifact store still commits via a temporary file.
+function imageOutput(path: string | undefined, extensions: string[]) {
+	if (path === undefined) return;
+	const extension = extname(path).toLowerCase();
+	if (!path || !extensions.includes(extension))
+		throw new Error(
+			`Expected an image path ending in ${extensions.join(", ")}.`,
+		);
+	const existing = statSync(path, { throwIfNoEntry: false });
+	if (existing && !existing.isFile())
+		throw new Error("Image output must be a file.");
+}
+
+export const screenshotDiffCommand = parsedPageCommand({
+	behavior: readPage,
+	description: "Compare the current screenshot with a baseline image",
+	usage:
+		"boathook --session NAME diff screenshot --baseline FILE [--output PNG] [--threshold 0..1] [--full | --selector CSS_OR_REF]",
+	options: z
+		.object({
+			baseline: callerPath(),
+			output: callerPath().optional(),
+			threshold: colorThreshold,
+			full: z.boolean().optional().describe("Compare the whole page"),
+			selector: z
+				.string()
+				.min(1)
+				.optional()
+				.describe("Compare one element in the selected frame"),
+		})
+		.refine(
+			({ full, selector }) => !full || !selector,
+			"Choose --full or --selector.",
+		),
+	plan: ({ options: { baseline, output } }) => {
+		imageOutput(output, [".png"]);
+		if (output && resolve(output) === resolve(baseline))
+			throw new Error("Choose an output path different from the baseline.");
+		return {};
+	},
+	run: ({ environment, target, input, request, signal }) =>
+		handleScreenshotDiff(
+			{ sampleImage: environment.sampleImage, target },
+			input.options,
+			{ json: request.json, signal },
+		),
+});
+
+function cleanCommand(
+	kind: ArtifactKind,
+	directory: (context: Pick<SessionInvocation, "videoState">) => string = () =>
+		artifactDirectory(kind.plural),
+	timeoutExempt?: boolean,
+) {
+	return parsedSessionCommand({
+		description: `Delete saved ${kind.plural}`,
+		timeoutExempt,
+		options: artifactCleanOptions,
+		run: (context) =>
+			cleanArtifactFiles({
+				kind,
+				dir: directory(context),
+				json: context.request.json,
+				...context.input.options,
+			}),
+	});
+}
+
 export const artifactsCommands = {
-	screenshot: sessionCommandGroup(
+	screenshot: commandGroup(
 		{
 			description: "Capture and manage screenshots",
-			usage: `boathook --session NAME screenshot take [--out PATH] [--viewport] [--selector CSS] [--diff PATH] [--threshold N]
+			usage: `boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]
 boathook --session NAME screenshot list
 boathook --session NAME screenshot count
 boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 		},
 		{
-			take: argvPageCommand({
-				description: "Take a screenshot",
-				usage: `boathook --session NAME screenshot take [--out <path>] [--viewport] [--selector <css-selector>] [--diff <baseline>] [--threshold <n>]
-
-Flags:
-  --viewport              Screenshot only the viewport (not full page)
-  --selector <selector>   Screenshot only the element matching the selector
-  --diff <baseline.png>   Compare against a baseline image and produce a diff image + similarity score
-  --threshold <n>         Per-channel diff threshold (0-255, default: 10). Pixels with all channel diffs below this are considered identical.
-
-If no path is given, saves to the session artifacts/screenshots directory with a timestamp.
-With --diff, outputs similarity percentage, diff pixel count, and path to the diff image.`,
-
-				options: z.object({
-					"--out": callerPath().optional(),
-					"--viewport": z.boolean().optional(),
-					"--selector": z.string().optional(),
-					"--diff": callerPath().optional(),
-					"--threshold": z.string().optional(),
-				}),
-
-				run: ({ page, request, config }) =>
-					handleScreenshot(page, request.args, {
-						retention:
-							config?.artifacts?.retention?.screenshots ??
-							config?.artifacts?.retention?.default,
-					}),
+			take: parsedPageCommand({
+				behavior: readPage,
+				description: "Take a screenshot and report measured pixel bounds",
+				usage:
+					"boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]",
+				options: z
+					.object({
+						out: callerPath().optional(),
+						full: z
+							.boolean()
+							.optional()
+							.describe("Capture the whole page (default viewport)"),
+						selector: z
+							.string()
+							.min(1)
+							.optional()
+							.describe("Capture one element in the selected frame"),
+						annotate: z
+							.boolean()
+							.optional()
+							.describe(
+								"Label the visible references from a fresh interactive snapshot",
+							),
+					})
+					.refine(
+						({ full, selector }) => !full || !selector,
+						"Choose --full or --selector.",
+					),
+				plan: ({ options }) => {
+					const out =
+						options.out && !extname(options.out)
+							? `${options.out}.png`
+							: options.out;
+					imageOutput(out, [".png", ".jpg", ".jpeg"]);
+					return {
+						run: ({
+							environment,
+							identity,
+							request,
+							config,
+							target,
+							signal,
+							executionDeadline,
+						}) =>
+							handleScreenshot(
+								{ capture: environment.capture, target },
+								{ ...options, out },
+								{
+									identity,
+									json: request.json,
+									signal,
+									deadline: executionDeadline,
+									retention:
+										config?.artifacts?.retention?.screenshots ??
+										config?.artifacts?.retention?.default,
+								},
+							),
+					};
+				},
 			}),
 			list: inspectCommand({
 				description: "List screenshots",
-				run: ({ request }) =>
-					handleScreenshots(["list"], undefined, request.json),
+				run: ({ request }) => listScreenshots(request.json),
 			}),
 			count: inspectCommand({
 				description: "Count screenshots",
-				run: ({ request }) =>
-					handleScreenshots(["count"], undefined, request.json),
+				run: ({ request }) => countScreenshots(request.json),
 			}),
-			clean: argvSessionCommand({
-				description: "Delete saved screenshots",
-				options: z.object({
-					"--older-than": z.string().optional(),
-					"--dry-run": z.boolean().optional(),
-				}),
-				run: ({ request }) =>
-					handleScreenshots(
-						["clean", ...request.args],
-						undefined,
-						request.json,
-					),
-			}),
+			clean: cleanCommand(SCREENSHOT_ARTIFACT_KIND),
 		},
 	),
-	pdf: argvPageCommand({
+	pdf: parsedPageCommand({
+		behavior: readPage,
 		description: "Export page as PDF",
 		usage: `boathook --session NAME pdf [--out <path>]
 
 If no path given, saves to the session artifacts/exports directory with a timestamp.`,
-		options: z.object({ "--out": callerPath().optional() }),
+		options: z.object({ out: callerPath().optional() }),
 
-		run: ({ page, request }) => handlePdf(page, request.args),
+		run: ({ page, input }) => handlePdf(page, input.options.out),
 	}),
-	trace: sessionCommandGroup(
+	trace: commandGroup(
 		{
 			description: "Record, view, and manage Playwright traces",
 			usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
@@ -148,95 +256,63 @@ Flags:
 				run: ({ input }) =>
 					viewTrace({ path: input.args.target, ...input.options }),
 			}),
-			clean: argvSessionCommand({
-				description: "Delete saved traces",
-				options: z.object({
-					"--older-than": z.string().optional(),
-					"--dry-run": z.boolean().optional(),
-				}),
-				run: ({ request }) =>
-					cleanTraces(request.args, undefined, request.json),
-			}),
+			clean: cleanCommand(TRACE_ARTIFACT_KIND),
 		},
 	),
-	report: argvSessionCommand({
-		description: "Generate an HTML QA report",
-		usage: `boathook --session NAME report --out <path> [--title <title>] [--screenshots <dir>]
-
-Flags:
-  --out <path>          Output path for the HTML report (required)
-  --title <title>       Report title (default: "boathook QA Report")
-  --screenshots <dir>   Directory containing screenshots (default: the session artifacts/screenshots directory)`,
-		options: z.object({
-			"--out": callerPath().optional(),
-			"--title": z.string().optional(),
-			"--screenshots": callerPath().optional(),
-		}),
-
-		timeoutExempt: true,
-		run: ({ request }) => handleReport(request.args),
-	}),
-	replay: sessionCommandGroup(
+	video: commandGroup(
 		{
-			description: "Generate interactive session replay HTML",
-			usage: `boathook --session NAME replay create [label] [--out <path>]     Generate replay from screenshots
-boathook --session NAME replay list               List available replay recordings
-
-Generates a standalone HTML page with an interactive timeline of the session,
-including embedded screenshots, navigation controls, and keyboard shortcuts.
-
-Flags:
-  --out <path>   Output path for the HTML file (default: the session artifacts/replays directory)
-
-Keyboard shortcuts in the viewer:
-  ← / →          Navigate between events
-  Space           Auto-play / pause`,
-			timeoutExempt: true,
+			description: "Record a tab as WebM and manage saved videos",
+			usage: videoUsage,
 		},
 		{
-			create: argvSessionCommand({
-				description: "Generate replay HTML",
-				args: positionals("label?"),
-				options: z.object({ "--out": callerPath().optional() }),
-				run: ({ request }) => handleReplay(["create", ...request.args]),
+			start: parsedSessionCommand({
+				description: "Start recording the selected tab",
+				timeoutExempt: true,
+				options: z.object({ size: z.string().optional() }),
+				plan: ({ options }) => {
+					const size =
+						options.size === undefined
+							? undefined
+							: parseVideoSize(options.size);
+					if (options.size !== undefined && !size)
+						throw new Error(
+							"Invalid size format. Expected WxH (e.g. 1280x720).",
+						);
+					return {
+						run: ({ withPage, videoState, trace }) =>
+							withPage(({ page }) =>
+								startVideo(videoState, page, size, trace.capturesScreens),
+							),
+					};
+				},
+			}),
+			stop: parsedContextCommand({
+				description: "Stop recording and save the WebM file",
+				timeoutExempt: true,
+				options: z.object({ out: callerPath().min(1).optional() }),
+				run: ({ input, videoState }) =>
+					stopVideo(videoState, input.options.out),
+			}),
+			status: inspectCommand({
+				description: "Show the active video recording status",
+				run: ({ videoState }) => ({ ok: true, data: videoState.status() }),
 			}),
 			list: inspectCommand({
-				description: "List replays",
-				run: ({ request }) => handleReplay(["list"], request.json),
+				description: "List saved videos",
+				run: ({ videoState, request }) =>
+					listVideos(videoState.directory, request.json),
 			}),
+			clean: cleanCommand(
+				VIDEO_ARTIFACT_KIND,
+				({ videoState }) => videoState.directory,
+				true,
+			),
 		},
 	),
-	video: argvSessionCommand({
-		description: "Record a tab as WebM and manage saved videos",
-		usage: videoUsage,
-		...argvActions({
-			start: { options: z.object({ "--size": z.string().optional() }) },
-			stop: { options: z.object({ "--out": callerPath().optional() }) },
-			status: {
-				inspect: ({ videoState }) => ({ ok: true, data: videoState.status() }),
-			},
-			list: {
-				inspect: ({ videoState, request }) =>
-					listVideos(videoState.directory, request.json),
-			},
-			clean: {
-				options: z.object({
-					"--older-than": z.string().optional(),
-					"--dry-run": z.boolean().optional(),
-				}),
-			},
-		}),
-		timeoutExempt: true,
-		run: ({ request, videoState, withPage, withContext }) =>
-			handleVideo(videoState, request.args, {
-				json: request.json,
-				withPage: (run) => withPage(({ page }) => run(page)),
-				withContext,
-			}),
-	}),
-	record: argvContextCommand({
-		description: "Record browser interactions as a flow JSON file",
-		usage: `boathook --session NAME record <subcommand> [args]
+	record: commandGroup(
+		{
+			description: "Record browser interactions as a flow JSON file",
+			usage: `boathook --session NAME record <subcommand> [args]
 
 Subcommands:
   start [--out file.flow.json] [--name "flow-name"]   Start recording interactions
@@ -256,44 +332,45 @@ Examples:
   boathook --session NAME record pause
   boathook --session NAME record resume
   boathook --session NAME record stop`,
-		...argvActions({
-			start: {
+		},
+		{
+			start: parsedContextCommand({
+				description: "Start recording browser interactions",
+				timeoutExempt: true,
 				options: z.object({
-					"--out": callerPath().optional(),
-					"--name": z.string().optional(),
+					out: callerPath().min(1).optional(),
+					name: z.string().trim().min(1).optional(),
 				}),
-			},
-			stop: {},
-			pause: {},
-			resume: {},
-		}),
-		timeoutExempt: true,
-		run: ({ record, request, withPage }) =>
-			record(request.args, (run) =>
-				withPage(({ page, withPageLifetime }) => run(page, withPageLifetime)),
-			),
-	}),
-	"doc-capture": argvPageCommand({
-		description: "Capture annotated screenshots for documentation",
-		usage: `boathook --session NAME doc-capture --flow <flow.json> --out <dir> [--markdown <file>] [--update]
-
-Flags:
-  --flow <path>        Doc-capture flow file
-  --out <dir>       Output directory for screenshots
-  --markdown <file>    Generate markdown with image references
-  --update             Only overwrite changed screenshots
-  --var key=value      Pass variables to flow`,
-		options: z.object({
-			"--flow": callerPath().optional(),
-			"--out": callerPath().optional(),
-			"--markdown": callerPath().optional(),
-			"--update": z.boolean().optional(),
-			"--var": z.array(z.string()).optional(),
-		}),
-
-		run: ({ page, request }) =>
-			handleDocCapture(page, request.args, {
-				json: request.json,
+				run: ({ record, request, withPage, input }) =>
+					withPage(({ page, withPageLifetime }) =>
+						record.start(
+							page,
+							{
+								out: resolve(
+									request.cwd ?? process.cwd(),
+									input.options.out ?? "recording.flow.json",
+								),
+								name: input.options.name ?? "recorded-flow",
+							},
+							withPageLifetime,
+						),
+					),
 			}),
-	}),
+			stop: parsedContextCommand({
+				description: "Stop recording and save the Flow file",
+				timeoutExempt: true,
+				run: ({ record }) => record.stop(),
+			}),
+			pause: parsedContextCommand({
+				description: "Pause event capture",
+				timeoutExempt: true,
+				run: ({ record }) => record.pause(),
+			}),
+			resume: parsedContextCommand({
+				description: "Resume event capture",
+				timeoutExempt: true,
+				run: ({ record }) => record.resume(),
+			}),
+		},
+	),
 };

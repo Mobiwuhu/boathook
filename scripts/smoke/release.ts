@@ -207,19 +207,40 @@ try {
 			const trace = join(storage, "release-smoke.zip");
 			const scope = [binary, "--session", "qa"];
 			await run([...scope, "trace", "start", "--screenshots"]);
-			await run([...scope, "video", "start", "--size", "640x480"]);
+			assert.match(
+				await run([...scope, "video", "start", "--size", "640x480"]),
+				/--size does not apply/,
+			);
 			const html = "<title>Release smoke</title><h1>Recording Chrome</h1>";
 			await run([
 				...scope,
 				"goto",
 				`data:text/html,${encodeURIComponent(html)}`,
 			]);
-			await run([...scope, "video", "stop", "--out", video]);
+			assert.match(
+				await run([...scope, "video", "stop", "--out", video]),
+				/\(\d+x\d+,/,
+			);
 			await run([...scope, "trace", "stop", "--out", trace]);
 			const header = await Bun.file(video).slice(0, 4).arrayBuffer();
 			assert.deepEqual([...new Uint8Array(header)], [0x1a, 0x45, 0xdf, 0xa3]);
 			const events = await run(["unzip", "-p", trace, "trace.trace"]);
 			assert.match(events, /"type":"screencast-frame"/);
+			assert.match(
+				await run([...scope, "video", "start", "--size", "640x480"]),
+				/640x480/,
+			);
+			await run([...scope, "goto", "data:text/html,<h1>Standalone</h1>"]);
+			assert.match(
+				await run([
+					...scope,
+					"video",
+					"stop",
+					"--out",
+					join(storage, "solo.webm"),
+				]),
+				/\(640x480,/,
+			);
 		} finally {
 			await run([binary, "session", "stop", "qa"]);
 		}

@@ -1,6 +1,7 @@
 import {
 	DEFAULT_SESSION_IDLE_SECONDS,
-	handleDevices,
+	describeDevice,
+	listDevices,
 	listSessions,
 	positiveDurationMs,
 	profileNameSchema,
@@ -12,7 +13,7 @@ import {
 	stopSession,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { Completions, z } from "incur";
 import { ciOptions, initCI } from "./ci-init.ts";
 import {
 	configJsonOption,
@@ -21,11 +22,12 @@ import {
 } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { local } from "./local.ts";
-
+import { completionShell } from "./options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./output.ts";
-import type { CommandTarget } from "./parse.ts";
+import { createPluginProgram } from "./plugins.ts";
 import { createTemplateProgram } from "./template.ts";
 import { upgrade, upgradeOptions } from "./upgrade.ts";
+import { formatVersion } from "./version.ts";
 
 async function launchOptions(options: {
 	url?: string;
@@ -55,7 +57,7 @@ async function launchOptions(options: {
 	};
 }
 
-export function createProgram(json: boolean, target: CommandTarget = {}) {
+export function createProgram(json: boolean) {
 	const requiredName = z.object({ name: profileNameSchema.describe("会话名") });
 
 	const sessionOptions = z.object({
@@ -96,18 +98,21 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 		T extends {
 			name: string;
 			state: string;
-			lastUsedAt?: string | null;
 			pendingTemplateDraft?: string;
 			activeCommand?: { command: string; elapsedMs: number };
 			restartRequired?: boolean;
 			checkpoint?: "saved" | "retained";
 		},
-	>(command: string, name: string | undefined, action: () => Promise<T>) {
+	>(
+		command: string,
+		name: string | undefined,
+		action: () => Promise<T>,
+		details?: (data: T) => string,
+	) {
 		try {
 			const data = await action();
 			let text = `${data.name}\t${data.state}`;
-			if (command === "session status")
-				text += `\nLAST USED\t${data.lastUsedAt ?? "-"}`;
+			if (details) text += details(data);
 			if (data.activeCommand) {
 				const { command, elapsedMs } = data.activeCommand;
 				text += `\n正在执行 ${command}，已运行 ${elapsedMs} 毫秒。`;
@@ -134,34 +139,47 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			);
 	}
 	return [
+		local("version", {
+			description: "查看版本",
+			run() {
+				const version = formatVersion();
+				writeResult("version", { version }, { json, text: version });
+			},
+		}),
+		local("completions", {
+			description: "生成 Shell 补全脚本",
+			usage: "boathook completions [bash|zsh|fish]",
+			args: z.object({ shell: completionShell.default("bash") }),
+			run({ args }) {
+				// macOS still ships Bash 3.2, which lacks the nosort option.
+				const script = `${Completions.register(args.shell, "boathook").replace(" -o nosort", "")}\n`;
+				writeResult(
+					"completions",
+					{ script },
+					{ json, text: script.trimEnd() },
+				);
+			},
+		}),
 		local("devices list", {
 			description: "List all device profiles",
 			run: async () =>
-				writeCommandResponse(
-					"devices list",
-					await handleDevices(["list"], json),
-					{ json },
-				),
+				writeCommandResponse("devices list", listDevices("", json), { json }),
 		}),
 		local("devices search", {
 			description: "Search device profiles",
-			args: z.object({ query: z.string() }),
+			args: z.object({ query: z.string().trim().min(1) }),
 			run: async ({ args }) =>
-				writeCommandResponse(
-					"devices search",
-					await handleDevices(["search", args.query], json),
-					{ json },
-				),
+				writeCommandResponse("devices search", listDevices(args.query, json), {
+					json,
+				}),
 		}),
 		local("devices info", {
 			description: "Show device details",
-			args: z.object({ name: z.string() }),
+			args: z.object({ name: z.string().trim().min(1) }),
 			run: async ({ args }) =>
-				writeCommandResponse(
-					"devices info",
-					await handleDevices(["info", args.name], json),
-					{ json },
-				),
+				writeCommandResponse("devices info", describeDevice(args.name, json), {
+					json,
+				}),
 		}),
 		local("doctor", {
 			description: "检查 Chrome 能否启动并运行页面命令",
@@ -212,7 +230,8 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			},
 		}),
 		...createTemplateProgram(json),
-		...createConfigProgram(json, target),
+		...createConfigProgram(json),
+		...createPluginProgram(json),
 		local("session start", {
 			description: "启动或恢复浏览器会话",
 			args: requiredName,
@@ -231,7 +250,12 @@ export function createProgram(json: boolean, target: CommandTarget = {}) {
 			description: "查看浏览器会话状态",
 			args: requiredName,
 			run: (c) =>
-				report("session status", c.args.name, () => sessionStatus(c.args.name)),
+				report(
+					"session status",
+					c.args.name,
+					() => sessionStatus(c.args.name),
+					(data) => `\nLAST USED\t${data.lastUsedAt ?? "-"}`,
+				),
 		}),
 		local("session stop", {
 			description: "关闭浏览器会话并保留可恢复的状态",
