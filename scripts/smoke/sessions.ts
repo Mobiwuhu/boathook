@@ -324,6 +324,19 @@ async function checkOfflineQueries(): Promise<void> {
 		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	// A known namespace without an action is an argument error, with or without a session.
+	const groups = new Set<string>();
+	for (const { name } of discovered.commands) {
+		const words = name.split(" ");
+		for (let end = 1; end < words.length; end++)
+			groups.add(words.slice(0, end).join(" "));
+	}
+	for (const group of groups) {
+		const result = await command(["--json", ...group.split(" ")]);
+		assert.equal(result.code, 2, group);
+		assert.equal(JSON.parse(result.out).error.code, "INVALID_ARGUMENTS", group);
+	}
+
 	assert(discovered.globals.includes("--observe"));
 	for (const path of [
 		["click"],

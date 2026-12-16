@@ -81,10 +81,9 @@ async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		if (!daemonCommand) {
-			const match = matchCommand(indexCommands(createProgram(json)), [
-				cmd === "--version" ? "version" : cmd,
-				...args,
-			]);
+			const local = indexCommands(createProgram(json));
+			const words = [cmd === "--version" ? "version" : cmd, ...args];
+			const match = matchCommand(local, words);
 			if (match) {
 				command = match.command.name;
 				if (separator !== -1)
@@ -96,6 +95,13 @@ async function run(argv: string[]): Promise<void> {
 				await match.command.execute(match.argv, parsed);
 				return;
 			}
+			const group = words.join(" ");
+			if (Array.from(local.keys()).some((path) => path.startsWith(`${group} `)))
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					`Missing subcommand. Run 'boathook help ${group}' for usage.`,
+					2,
+				);
 			if (cmd !== "plugin")
 				throw new CommandError(
 					"COMMAND_NOT_FOUND",
