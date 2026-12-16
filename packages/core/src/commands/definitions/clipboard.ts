@@ -1,9 +1,9 @@
 import { z } from "incur";
 import { clipboardCommand } from "../clipboard.ts";
 import {
+	commandGroup,
 	parsedPageCommand,
 	parsedSessionCommand,
-	sessionCommandGroup,
 } from "./definition.ts";
 
 const clipboardOptions = z.object({
@@ -11,7 +11,7 @@ const clipboardOptions = z.object({
 	origin: z.string().optional(),
 });
 
-export const clipboardCommands = sessionCommandGroup(
+export const clipboardCommands = commandGroup(
 	{
 		description: "Read and write text in the clipboard",
 		usage: "boathook --session NAME clipboard <read|write|copy|paste>",

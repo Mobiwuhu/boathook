@@ -25,10 +25,10 @@ import {
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	commandGroup,
 	inspectCommand,
 	parsedPageCommand,
 	positionals,
-	sessionCommandGroup,
 } from "./definition.ts";
 
 export const diagnosticsCommands = {
@@ -52,7 +52,7 @@ Flags:
 				throw new Error("Choose --level or --exceptions.");
 			if (options.level && options.clear)
 				throw new Error("Choose --level or --clear.");
-			return {};
+			return { inspection: !options.clear };
 		},
 		run: ({ request, activeTabState, input: { options } }) =>
 			options.exceptions
@@ -67,7 +67,7 @@ Flags:
 						json: request.json,
 					}),
 	}),
-	network: sessionCommandGroup(
+	network: commandGroup(
 		{
 			description: "Inspect requests recorded for the selected tab",
 			usage: "boathook --session NAME network <requests|request>",
@@ -85,6 +85,7 @@ Flags:
 					clear: z.boolean().default(false),
 				}),
 				keepsSnapshot: true,
+				plan: ({ options }) => ({ inspection: !options.clear }),
 				run: ({ activeTabState, input, request }) =>
 					listNetwork(activeTabState.diagnostics, input.options, request.json),
 			}),
@@ -97,6 +98,7 @@ Flags:
 					content: z.enum(["none", "text", "all"]).default("none"),
 				}),
 				keepsSnapshot: true,
+				plan: () => ({ inspection: true }),
 				run: ({ activeTabState, input }) =>
 					networkDetail(
 						activeTabState.diagnostics,
@@ -466,7 +468,7 @@ Flags:
 				json: request.json,
 			}),
 	}),
-	monitor: sessionCommandGroup(
+	monitor: commandGroup(
 		{
 			description: "Scheduled site monitoring with alerts",
 			usage: `boathook --session NAME monitor check [--config monitor.json]

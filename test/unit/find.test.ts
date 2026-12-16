@@ -47,3 +47,71 @@ test("find preserves negative indexes and literal flag-like values", () => {
 		commandCall(["find", "label", "Email", "fill", "--value"]),
 	).toThrow();
 });
+
+test("direct, semantic, and indexed checks share page behavior and receipts", async () => {
+	const direct = pageCommands.check.prepare("check", ["--", "#c"]);
+	const testid = pageCommands.find.actions.testid.prepare("find testid", [
+		"--",
+		"box-c",
+		"check",
+	]);
+	const nth = pageCommands.find.actions.nth.prepare("find nth", [
+		"--",
+		"0",
+		"#c",
+		"check",
+	]);
+	const locator = {
+		nth: () => locator,
+		elementHandle: async () => ({
+			isChecked: async () => false,
+			isDisabled: async () => false,
+			setChecked: async (value: boolean) => expect(value).toBe(true),
+			dispose: async () => {},
+		}),
+	};
+	const root = { locator: () => locator, getByTestId: () => locator };
+	const context = { target: () => root, request: { json: true } } as never;
+	for (const action of [direct, testid, nth]) {
+		if (!action.ok) throw new Error(action.error);
+		expect(action.behavior).toEqual({ effect: "change", inputUse: "pointer" });
+		expect(await action.run(context)).toEqual({
+			ok: true,
+			format: "json",
+			data: { checked: true, changed: true },
+		});
+	}
+});
+
+test("click is the default find action and retains driver strictness details", async () => {
+	const direct = pageCommands.click.prepare("click", ["--", ".buttons"]);
+	const implicit = pageCommands.find.actions.testid.prepare("find testid", [
+		"--",
+		"button",
+	]);
+	const explicit = pageCommands.find.actions.testid.prepare("find testid", [
+		"--",
+		"button",
+		"click",
+	]);
+	const details =
+		"locator.click: Error: strict mode violation: resolved to 2 elements";
+	const locator = {
+		click: async () => {
+			throw new Error(details);
+		},
+	};
+	const root = { locator: () => locator, getByTestId: () => locator };
+	const context = { target: () => root, request: {} } as never;
+	for (const action of [direct, implicit, explicit]) {
+		if (!action.ok) throw new Error(action.error);
+		expect(action.behavior).toEqual({
+			effect: "activate",
+			inputUse: "pointer",
+		});
+		expect(await action.run(context)).toMatchObject({
+			ok: false,
+			error: details,
+		});
+	}
+});

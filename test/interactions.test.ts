@@ -7,7 +7,7 @@ import {
 import { handleClick } from "../packages/core/src/commands/click.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 import { handleFill } from "../packages/core/src/commands/fill.ts";
-import { locatorAction } from "../packages/core/src/commands/locator-actions.ts";
+import { resolveElementTarget } from "../packages/core/src/commands/locator-actions.ts";
 import { handlePress } from "../packages/core/src/commands/press.ts";
 import { chooseOptions } from "../packages/core/src/commands/select.ts";
 import { assignRefs } from "./support/refs.ts";
@@ -89,38 +89,32 @@ describe("strict action targets", () => {
 		const click = mock(async () => {});
 		const locate = mock(() => ({ count: async () => 1, click }));
 		const page = { locator: locate } as never;
-		const result = await locatorAction(page, "click", "@e1", {}, (locator) =>
-			handleClick(page, locator, "@e1"),
-		);
+		const locator = await resolveElementTarget(page, "@e1");
+		const result = await handleClick(page, locator, "@e1");
 		expect(result).toEqual({ ok: true, data: "Clicked @e1" });
 		expect(locate).toHaveBeenCalledWith("aria-ref=e2");
 		expect(click).toHaveBeenCalledWith({ timeout: 30_000 });
 	});
-	test.each([
-		"click",
-		"fill",
-		"select",
-	] as const)("%s rejects unknown, stale and missing nodes before acting", async (action) => {
+	test("rejects unknown, stale and missing references before acting", async () => {
 		clearRefs();
 		assignRefs(
 			makeTree({ role: "textbox", name: "Code", children: [] }),
 			"default",
 		);
-		const actionFn = mock(async () => ({ ok: true as const, data: "unsafe" }));
 		const page = { locator: () => ({ count: async () => 0 }) } as never;
-		const run = (target: string) =>
-			locatorAction(page, action, target, {}, actionFn);
-		expect(await run("@e2")).toMatchObject({
-			ok: false,
-			error: expect.stringContaining("Unknown ref"),
+		await expect(resolveElementTarget(page, "@e2")).rejects.toMatchObject({
+			code: "STALE_REF",
+			message: expect.stringContaining("Unknown ref"),
 		});
-		expect(await run("@e1")).toMatchObject({ ok: false, code: "STALE_REF" });
+		await expect(resolveElementTarget(page, "@e1")).rejects.toMatchObject({
+			code: "STALE_REF",
+			message: expect.stringContaining("detached or replaced"),
+		});
 		markStale();
-		expect(await run("@e1")).toMatchObject({
-			ok: false,
-			error: expect.stringContaining("stale"),
+		await expect(resolveElementTarget(page, "@e1")).rejects.toMatchObject({
+			code: "STALE_REF",
+			message: expect.stringContaining("stale"),
 		});
-		expect(actionFn).not.toHaveBeenCalled();
 	});
 	test.each([
 		"",

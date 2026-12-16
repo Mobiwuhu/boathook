@@ -1510,9 +1510,7 @@ describe("daemon server", () => {
 
 	test("handles wipe command", async () => {
 		const config = testPaths();
-		const page = mockPage({
-			evaluate: mock(() => Promise.resolve()),
-		});
+		const page = mockPage();
 		const ctx = mockContext({
 			clearCookies: mock(() => Promise.resolve()),
 		});
@@ -1520,6 +1518,7 @@ describe("daemon server", () => {
 			mockDeps(page, { context: ctx }),
 			config,
 			async () => {},
+			{ clearWebStorage: async () => {} },
 		);
 
 		try {

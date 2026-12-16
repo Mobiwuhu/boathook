@@ -33,10 +33,9 @@ async function setup(session = new BrowserEnvironment(), managed = true) {
 
 test("viewport reads are scoped to the selected tab and writes are session exclusive", () => {
 	const { get, set } = pageCommands.viewport.actions;
-	expect(get.prepare("viewport", [])).toMatchObject({
-		ok: true,
-		exclusive: undefined,
-	});
+	const read = get.prepare("viewport", []);
+	expect(read).toMatchObject({ ok: true, inspection: true });
+	expect(read.ok && read.exclusive).not.toBe(true);
 	expect(set.prepare("viewport", ["320x568"])).toMatchObject({
 		ok: true,
 		exclusive: true,

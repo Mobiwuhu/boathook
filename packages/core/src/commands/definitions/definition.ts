@@ -55,6 +55,7 @@ export type PageInvocation = Pick<
 type UsePage = <T>(run: (page: PageInvocation) => T | Promise<T>) => Promise<T>;
 type BrowserInvocation = {
 	sessionContext: BrowserContext;
+	clearWebStorage?: () => Promise<void>;
 	setOffline: (offline: boolean) => Promise<void>;
 	signal: AbortSignal;
 	tabs: TabRegistry;
@@ -69,7 +70,7 @@ type BrowserInvocation = {
 		run: (context: BrowserContext) => Promise<T>,
 	) => Promise<T>;
 };
-type ContextInvocation = SessionInvocation & BrowserInvocation;
+export type ContextInvocation = SessionInvocation & BrowserInvocation;
 type SessionPageInvocation = ContextInvocation & PageInvocation;
 type Inventory = {
 	request: Readonly<Request>;
@@ -81,13 +82,9 @@ type Inventory = {
 	>;
 };
 export type RunInventory = Run<Inventory>;
-type PageInventory = {
-	listFrames: () => Promise<Response>;
-	listIntercepts: () => Promise<Response>;
-};
 type ActionInput = {
 	inspect?: Run<Inventory>;
-	inspectPage?: Run<PageInventory>;
+	inspection?: boolean;
 	args?: z.ZodObject;
 	options?: z.ZodObject;
 };
@@ -115,14 +112,11 @@ export type PageBehavior = Pick<
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;
 type Prepared<Context> =
-	| {
+	| (ExecutionPlan & {
 			ok: true;
-			exclusive?: boolean;
-			behavior?: PageBehavior;
 			inspect?: Run<Inventory>;
-			inspectPage?: Run<PageInventory>;
 			run: Run<Context>;
-	  }
+	  })
 	| CommandFailure;
 type Command<Context> = CommandMetadata & {
 	prepare: (name: string, argv: string[]) => Prepared<Context>;
@@ -149,15 +143,14 @@ type GroupMetadata = Pick<
 >;
 export type CommandGroup = GroupMetadata &
 	ReturnType<typeof groupSchema> & {
-		scope: "session";
 		actions: Record<string, BuiltinCommand | CommandGroup>;
 	};
 
-export function sessionCommandGroup(
+export function commandGroup(
 	metadata: GroupMetadata,
 	actions: CommandGroup["actions"],
 ): CommandGroup {
-	return { ...metadata, scope: "session", actions, ...groupSchema(actions) };
+	return { ...metadata, actions, ...groupSchema(actions) };
 }
 
 // Argv handlers receive the original action word. Give each action its own
@@ -261,12 +254,12 @@ function argvCommand<Context>({
 					)
 						return invalidArguments(`Invalid argument for ${name}`);
 				}
-				if (spec?.inspect || spec?.inspectPage)
+				if (spec?.inspect || spec?.inspection)
 					return {
 						ok: true,
 						run,
 						inspect: spec.inspect,
-						inspectPage: spec.inspectPage,
+						inspection: spec.inspection,
 					};
 			}
 			return { ok: true, run, exclusive };
@@ -309,6 +302,11 @@ export function argvSessionPageCommand({
 }
 
 type Schema = z.ZodObject | undefined;
+type ExecutionPlan = {
+	exclusive?: boolean;
+	inspection?: boolean;
+	behavior?: PageBehavior;
+};
 type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	CommandMetadata,
 	| "description"
@@ -325,12 +323,20 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	options?: Options;
 	alias?: Record<string, string>;
 	negated?: readonly string[];
-	plan?: (input: Parser.parse.ReturnType<Args, Options>) => {
-		exclusive?: boolean;
-		behavior?: PageBehavior;
-	};
+	plan?: (input: Parser.parse.ReturnType<Args, Options>) => ExecutionPlan;
 	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
 };
+
+// A plan can close over validated inputs when execution needs a resolved value.
+// Both forms produce the same prepared call before scheduler admission.
+type PreparedDefinition<C, A extends Schema, O extends Schema> =
+	| ParsedCommand<C, A, O>
+	| (Omit<ParsedCommand<C, A, O>, "run" | "plan"> & {
+			run?: never;
+			plan(
+				input: Parser.parse.ReturnType<A, O>,
+			): ExecutionPlan & { run: Run<C> };
+	  });
 
 function flagName(key: string, alias?: string, negated = false) {
 	return alias
@@ -379,7 +385,7 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 	plan,
 	run,
 	...metadata
-}: ParsedCommand<Context, Args, Options>): Command<Context> {
+}: PreparedDefinition<Context, Args, Options>): Command<Context> {
 	const flags = optionFlags(options, alias, negated);
 	return {
 		...metadata,
@@ -416,11 +422,10 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 						).options,
 					} as Parser.parse.ReturnType<Args, Options>;
 				}
-				const { exclusive, behavior } = plan?.(input) ?? {};
+				if (!run) return { ok: true, ...plan(input) };
 				return {
 					ok: true,
-					exclusive,
-					behavior,
+					...plan?.(input),
 					run: (context) => run({ ...context, input }),
 				};
 			} catch (error) {
@@ -441,7 +446,7 @@ function parsedCommand<Context, Args extends Schema, Options extends Schema>({
 export function parsedPageCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,
->(definition: ParsedCommand<PageInvocation, Args, Options>): PageCommand {
+>(definition: PreparedDefinition<PageInvocation, Args, Options>): PageCommand {
 	return { ...parsedCommand(definition), scope: "page" };
 }
 

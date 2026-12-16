@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { clearRefs } from "../packages/core/src/browser/refs.ts";
 import {
 	evaluateAssertCondition,
+	evaluateFlowCondition,
 	handleAssert,
 	parseAssertArgs,
 } from "../packages/core/src/commands/assert.ts";
@@ -120,17 +121,8 @@ function createMockPage(opts: {
 	elementCounts?: Record<string, number>;
 }) {
 	const makeLocator = (visible: boolean, text: string, count: number) => ({
-		first: () => ({
-			isVisible: mock(async () => visible),
-			innerText: mock(async () => text),
-		}),
-		nth: (_n: number) => ({
-			first: () => ({
-				isVisible: mock(async () => visible),
-				innerText: mock(async () => text),
-			}),
-			count: mock(async () => count),
-		}),
+		isVisible: mock(async () => visible),
+		innerText: mock(async () => text),
 		count: mock(async () => count),
 	});
 
@@ -144,7 +136,8 @@ function createMockPage(opts: {
 			makeLocator(
 				opts.visibleSelectors?.has(selector) ?? false,
 				opts.elementTexts?.[selector] ?? "",
-				opts.elementCounts?.[selector] ?? 0,
+				opts.elementCounts?.[selector] ??
+					(selector.startsWith("aria-ref=") ? 1 : 0),
 			),
 	} as any;
 }
@@ -183,12 +176,12 @@ describe("evaluateAssertCondition", () => {
 		expect(result.passed).toBe(true);
 	});
 
-	test("textContains — case-insensitive", async () => {
+	test("textContains — case-sensitive", async () => {
 		const page = createMockPage({ bodyText: "welcome BACK" });
 		const result = await evaluateAssertCondition(page, {
 			textContains: "Welcome back",
 		});
-		expect(result.passed).toBe(true);
+		expect(result.passed).toBe(false);
 	});
 
 	test("textContains — fails when text absent", async () => {
@@ -373,60 +366,66 @@ describe("evaluateAssertCondition", () => {
 		expect(result.reason).toBe("Unknown assert condition.");
 	});
 
-	test("elementText — returns not found error when locator throws", async () => {
+	test("assertions preserve locator errors and negative Flow conditions propagate them", async () => {
+		const failedSelector = async () => {
+			throw new Error("strict mode violation: locator resolved to 2 elements");
+		};
 		const page = {
 			...createMockPage({}),
-			locator: (_sel: string) => ({
-				first: () => ({
-					innerText: mock(async () => {
-						throw new Error("Element detached");
-					}),
-				}),
-				count: mock(async () => 0),
+			locator: () => ({
+				isVisible: failedSelector,
+				innerText: failedSelector,
+				count: failedSelector,
 			}),
-		} as any;
-		const result = await evaluateAssertCondition(page, {
-			elementText: { selector: ".missing", contains: "hello" },
-		});
-		expect(result.passed).toBe(false);
-		expect(result.reason).toContain("not found");
+		};
+		for (const condition of [
+			{ visible: ".ambiguous" },
+			{ notVisible: ".ambiguous" },
+			{ elementText: { selector: ".ambiguous", contains: "Hello" } },
+			{ elementCount: { selector: ".invalid", count: 0 } },
+		])
+			expect(await evaluateAssertCondition(page, condition)).toEqual({
+				passed: false,
+				reason: "strict mode violation: locator resolved to 2 elements",
+			});
+		await expect(
+			evaluateFlowCondition(page, { elementNotVisible: ".ambiguous" }),
+		).rejects.toThrow("strict mode violation");
 	});
 
-	test("elementCount — returns not found error when locator throws", async () => {
-		const page = {
-			...createMockPage({}),
-			locator: (_sel: string) => ({
-				first: () => ({
-					isVisible: mock(async () => false),
-				}),
-				count: mock(async () => {
-					throw new Error("Element detached");
-				}),
-			}),
-		} as any;
-		const result = await evaluateAssertCondition(page, {
-			elementCount: { selector: ".missing", count: 3 },
-		});
-		expect(result.passed).toBe(false);
-		expect(result.reason).toContain("not found");
+	test("missing CSS matches a negative condition, but a gone ref does not", async () => {
+		clearRefs();
+		try {
+			assignRefs([{ role: "button", name: "Removed" }], "default");
+			const page = createMockPage({ elementCounts: { "aria-ref=e1": 0 } });
+			expect(
+				await evaluateFlowCondition(page, { elementNotVisible: "#missing" }),
+			).toBe(true);
+			await expect(
+				evaluateFlowCondition(page, { elementNotVisible: "@e1" }),
+			).rejects.toThrow("The original node is gone");
+			expect(
+				await evaluateAssertCondition(page, { notVisible: "@e1" }),
+			).toMatchObject({
+				passed: false,
+				reason: expect.stringContaining("The original node is gone"),
+			});
+		} finally {
+			clearRefs();
+		}
 	});
 
-	test("visible — returns not found error when locator throws", async () => {
-		const page = {
-			...createMockPage({}),
-			locator: (_sel: string) => ({
-				first: () => ({
-					isVisible: mock(async () => {
-						throw new Error("Element detached");
-					}),
-				}),
-			}),
-		} as any;
-		const result = await evaluateAssertCondition(page, {
-			visible: ".exploding",
+	test("detached selected frame does not satisfy negative conditions", async () => {
+		const frame = { ...createMockPage({}), isDetached: () => true };
+		await expect(
+			evaluateFlowCondition(frame, { elementNotVisible: "#node" }),
+		).rejects.toMatchObject({ code: "FRAME_DETACHED" });
+		expect(
+			await evaluateAssertCondition(frame, { notVisible: "#node" }),
+		).toMatchObject({
+			passed: false,
+			reason: expect.stringContaining("Selected frame is detached"),
 		});
-		expect(result.passed).toBe(false);
-		expect(result.reason).toContain("not found or not visible");
 	});
 });
 

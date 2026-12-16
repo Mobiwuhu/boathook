@@ -198,10 +198,7 @@ function mockPage(
 			const count = elementCounts[selector] ?? (isVisible ? 1 : 0);
 			const text = elementTexts[selector] ?? "";
 			return {
-				first: () => ({
-					isVisible: () => Promise.resolve(isVisible),
-					innerText: () => Promise.resolve(text),
-				}),
+				isVisible: () => Promise.resolve(isVisible),
 				count: () => Promise.resolve(count),
 				innerText: () => Promise.resolve(text),
 			};

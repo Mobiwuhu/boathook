@@ -1,24 +1,18 @@
 import { parseCommandInput } from "@boathook/plugin-sdk";
 import { type Parser, z } from "incur";
-import type { Locator, Page } from "playwright";
-import { type InputUse, MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
-import type { DocumentRoot } from "../../browser/tabs.ts";
+import { MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
 import { jsonResponse, type Response } from "../../ipc/result.ts";
 import { browserTimeout } from "../../runtime/timeout.ts";
-import { handleClick } from "../click.ts";
 import { singleElement } from "../dom-read.ts";
-import { handleFill } from "../fill.ts";
+import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
 import { handleTouch } from "../gesture.ts";
-import { handleHover } from "../hover.ts";
-import {
-	handleCheck,
-	handleFocus,
-	handleKeyboard,
-	handleType,
-} from "../keyboard.ts";
+import { handleFocus, handleKeyboard, handleType } from "../keyboard.ts";
 import {
 	type Action,
-	locatorAction,
+	type ElementInvocation,
+	elementActions,
+	resolveElementTarget,
+	runElementAction,
 	type TargetOptions,
 } from "../locator-actions.ts";
 import {
@@ -34,71 +28,65 @@ import {
 import { handleSelect } from "../select.ts";
 import {
 	argvPageCommand,
+	commandGroup,
 	invalidArguments,
 	optionFlags,
+	type PageBehavior,
 	type PageCommand,
 	parsedPageCommand,
 	positionals,
-	sessionCommandGroup,
 } from "./definition.ts";
 
 const locatorOptions = z.object({
 	name: z.string().min(1).optional(),
-	selector: z.string().min(1).optional(),
 	exact: z.boolean().optional(),
 	index: z.string().optional(),
 });
-const locatorInputs: Record<Action, InputUse> = {
-	click: "pointer",
-	check: "pointer",
-	uncheck: "pointer",
-	select: "pointer",
-	fill: "keyboard",
-	type: "keyboard",
-	focus: "direct",
-};
 
 function locatorCommand<O extends z.ZodObject>(
 	action: Action,
 	spec: {
 		description: string;
 		usage: string;
+		behavior: PageBehavior;
 		args: z.ZodObject;
 		options: O;
-		run: (input: {
-			page: DocumentRoot;
-			tabPage: Page;
-			deadline?: number;
-			signal?: AbortSignal;
-			locator: Locator;
-			target: string;
-			values: string[];
-			options: Parser.parse.ReturnType<undefined, O>["options"];
-			json: boolean;
-		}) => Promise<Response>;
+		plan?: (
+			options: Parser.parse.ReturnType<undefined, O>["options"],
+		) => PageBehavior;
+		run: (
+			element: ElementInvocation,
+			values: string[],
+			options: Parser.parse.ReturnType<undefined, O>["options"],
+		) => Promise<Response>;
 	},
 ): PageCommand {
-	const effect = action === "click" ? "activate" : "change";
+	const flags = optionFlags(spec.options);
 	return {
 		scope: "page",
-		effect,
+		...spec.behavior,
 		syntax: "locator",
 		description: spec.description,
 		usage: spec.usage,
 		args: spec.args,
-		options: optionFlags(spec.options),
-		prepare(_name, argv) {
+		options: flags,
+		prepare(command, argv) {
 			const end = argv.indexOf("--");
 			if (end < 0) return invalidArguments("Missing target operands.");
+			const head = argv.slice(0, end);
+			const unknown = checkUnknownFlags(head, Object.keys(flags.shape));
+			if (unknown.length)
+				return invalidArguments(unknownFlagsError(command, unknown));
 			try {
 				const { options } = parseCommandInput<undefined, O>(
-					argv.slice(0, end),
+					head,
 					undefined,
 					spec.options,
 				);
-				const { name, selector, exact, index, near } = options as TargetOptions;
+				const targetOptions = options as TargetOptions & { near?: string };
+				const { name, exact, index, near } = targetOptions;
 				const values = argv.slice(end + 1);
-				const address = name ?? selector ?? values.shift();
+				const address = name ?? values.shift();
 				if (!address?.trim())
 					return invalidArguments("Provide a non-empty target.");
 				if (exact && !name) return invalidArguments("--exact requires --name.");
@@ -117,35 +105,15 @@ function locatorCommand<O extends z.ZodObject>(
 					return invalidArguments("Cannot disambiguate an element reference.");
 				return {
 					ok: true,
-					behavior: {
-						effect,
-						inputUse:
-							"modifiers" in options && options.modifiers !== undefined
-								? "unheld"
-								: locatorInputs[action],
-					},
-					run: ({
-						target,
-						page: tabPage,
-						request,
-						executionDeadline,
-						signal,
-					}) => {
-						const page = target();
-						return locatorAction(page, action, address, options, (locator) =>
-							spec.run({
-								deadline: executionDeadline,
-								signal,
-								page,
-								tabPage,
-								locator,
-								target: address,
-								values,
-								options,
-								json: !!request.json,
-							}),
-						);
-					},
+					behavior: spec.plan?.(options) ?? spec.behavior,
+					run: (context) =>
+						runElementAction(
+							context,
+							address,
+							(root) =>
+								resolveElementTarget(root, address, action, targetOptions),
+							(element) => spec.run(element, values, options),
+						),
 				};
 			} catch (err) {
 				return invalidArguments(
@@ -154,6 +122,22 @@ function locatorCommand<O extends z.ZodObject>(
 			}
 		},
 	};
+}
+
+function clickCommand(name: "click" | "dblclick", description: string) {
+	return locatorCommand("click", {
+		description,
+		usage: `boathook --session NAME ${name} <@ref | CSS | --name NAME [--exact]> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N] [--duration MS]`,
+		behavior: elementActions.click.behavior,
+		plan: elementActions.click.plan,
+		args: positionals("selector?"),
+		options: locatorOptions.extend({
+			...clickOptions.shape,
+			near: z.string().optional(),
+		}),
+		run: (element, _values, options) =>
+			elementActions.click.run(element, options, name === "dblclick"),
+	});
 }
 
 function keyboardInput(method: "type" | "inserttext", description: string) {
@@ -230,7 +214,7 @@ export const inputCommands = {
 				await inputHolds.up({ kind: "keyboard", value: input.args.key }),
 			),
 	}),
-	input: sessionCommandGroup(
+	input: commandGroup(
 		{ description: "Manage this caller's held input" },
 		{
 			cancel: parsedPageCommand({
@@ -242,40 +226,9 @@ export const inputCommands = {
 			}),
 		},
 	),
-	click: locatorCommand("click", {
-		description: "Click one element with the mouse",
-		usage:
-			"boathook --session NAME click <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N] [--duration MS]",
-		args: positionals("ref?"),
-		options: locatorOptions.extend({
-			...clickOptions.shape,
-			near: z.string().optional(),
-		}),
-		run: ({ page, locator, target, options, deadline }) =>
-			handleClick(page, locator, target, {
-				near: options.near,
-				deadline,
-				input: options,
-			}),
-	}),
-	dblclick: locatorCommand("click", {
-		description: "Double-click one element with the mouse",
-		usage:
-			"boathook --session NAME dblclick <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N] [--duration MS]",
-		args: positionals("ref?"),
-		options: locatorOptions.extend({
-			...clickOptions.shape,
-			near: z.string().optional(),
-		}),
-		run: ({ page, locator, target, options, deadline }) =>
-			handleClick(page, locator, target, {
-				near: options.near,
-				deadline,
-				input: options,
-				double: true,
-			}),
-	}),
-	gesture: sessionCommandGroup(
+	click: clickCommand("click", "Click one element with the mouse"),
+	dblclick: clickCommand("dblclick", "Double-click one element with the mouse"),
+	gesture: commandGroup(
 		{
 			description: "Perform touch gestures or a mouse drag",
 			usage:
@@ -369,7 +322,7 @@ export const inputCommands = {
 			}),
 		},
 	),
-	mouse: sessionCommandGroup(
+	mouse: commandGroup(
 		{
 			description:
 				"Send pointer movement, buttons and wheel input in the tab viewport",
@@ -428,37 +381,38 @@ export const inputCommands = {
 		},
 	),
 	hover: parsedPageCommand({
-		inputUse: "pointer",
-		effect: "change",
+		...elementActions.hover.behavior,
 		description: "Hover over a CSS selector or snapshot reference",
 		args: targetArgs,
 		options: z.object({ duration: holdDuration }),
-		run: ({ target, executionDeadline, signal, input: { args, options } }) =>
-			locatorAction(target(), "click", args.target, {}, (locator) =>
-				handleHover(
-					locator,
-					args.target,
-					executionDeadline,
-					Number(options.duration ?? 0),
-					signal,
-				),
-			),
+		run: (context) => {
+			const { args, options } = context.input;
+			return runElementAction(
+				context,
+				args.target,
+				(root) => resolveElementTarget(root, args.target),
+				(element) =>
+					elementActions.hover.run(element, Number(options.duration ?? 0)),
+			);
+		},
 	}),
 	fill: locatorCommand("fill", {
 		description:
 			"Replace one field's contents. An empty string clears the field.",
 		usage:
-			"boathook --session NAME fill <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--] <value>",
-		args: positionals("ref?", "value"),
+			"boathook --session NAME fill <@ref | CSS | --name NAME [--exact]> [--index N] [--] <value>",
+		behavior: elementActions.fill.behavior,
+		args: positionals("selector?", "value"),
 		options: locatorOptions,
-		run: ({ locator, values, json }) =>
-			handleFill(locator, values[0] as string, json),
+		run: (element, values) =>
+			elementActions.fill.run(element, values[0] as string),
 	}),
 	focus: locatorCommand("focus", {
 		description: "Give an element keyboard focus without clicking",
 		usage:
-			"boathook --session NAME focus <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N]",
-		args: positionals("ref?"),
+			"boathook --session NAME focus <@ref | CSS | --name NAME [--exact]> [--index N]",
+		behavior: { effect: "change", inputUse: "direct" },
+		args: positionals("selector?"),
 		options: locatorOptions,
 		run: ({ locator, target, deadline, signal, json }) =>
 			handleFocus(locator, target, { deadline, signal, json }),
@@ -466,13 +420,14 @@ export const inputCommands = {
 	type: locatorCommand("type", {
 		description: "Append text to an element one character at a time",
 		usage:
-			"boathook --session NAME type <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--clear] [--delay MS] [--] <text>",
-		args: positionals("ref?", "text"),
+			"boathook --session NAME type <@ref | CSS | --name NAME [--exact]> [--index N] [--clear] [--delay MS] [--] <text>",
+		behavior: { effect: "change", inputUse: "keyboard" },
+		args: positionals("selector?", "text"),
 		options: locatorOptions.extend({
 			clear: z.boolean().optional().describe("Clear the field before typing"),
 			delay: durationMs.optional().describe("Milliseconds between keystrokes"),
 		}),
-		run: ({ tabPage, locator, values, options, deadline, signal, json }) => {
+		run: ({ tabPage, locator, deadline, signal, json }, values, options) => {
 			return handleType(tabPage, locator, values[0] as string, {
 				clear: options.clear,
 				delay: Number(options.delay ?? 0),
@@ -482,7 +437,7 @@ export const inputCommands = {
 			});
 		},
 	}),
-	keyboard: sessionCommandGroup(
+	keyboard: commandGroup(
 		{
 			description: "Send text to the element that currently has keyboard focus",
 			usage: "boathook --session NAME keyboard <type|inserttext> <text>",
@@ -501,30 +456,29 @@ export const inputCommands = {
 	check: locatorCommand("check", {
 		description: "Set a checkable control to checked",
 		usage:
-			"boathook --session NAME check <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N]",
-		args: positionals("ref?"),
+			"boathook --session NAME check <@ref | CSS | --name NAME [--exact]> [--index N]",
+		...elementActions.check,
+		args: positionals("selector?"),
 		options: locatorOptions,
-		run: ({ locator, deadline, signal, json }) =>
-			handleCheck(locator, true, { deadline, signal, json }),
 	}),
 	uncheck: locatorCommand("uncheck", {
 		description: "Set a checkable control to unchecked",
 		usage:
-			"boathook --session NAME uncheck <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N]",
-		args: positionals("ref?"),
+			"boathook --session NAME uncheck <@ref | CSS | --name NAME [--exact]> [--index N]",
+		...elementActions.uncheck,
+		args: positionals("selector?"),
 		options: locatorOptions,
-		run: ({ locator, deadline, signal, json }) =>
-			handleCheck(locator, false, { deadline, signal, json }),
 	}),
 	select: locatorCommand("select", {
 		description: "Choose unique options by value or exact label",
 		usage:
-			"boathook --session NAME select <@ref | CSS | --name NAME [--exact] | --selector CSS> [--index N] [--by value|label] [--] <option...>",
-		args: positionals("ref?", "option+"),
+			"boathook --session NAME select <@ref | CSS | --name NAME [--exact]> [--index N] [--by value|label] [--] <option...>",
+		behavior: { effect: "change", inputUse: "pointer" },
+		args: positionals("selector?", "option+"),
 		options: locatorOptions.extend({
 			by: z.enum(["value", "label"]).optional(),
 		}),
-		run: ({ locator, values, options }) =>
+		run: ({ locator }, values, options) =>
 			handleSelect(locator, values, options.by),
 	}),
 };

@@ -68,7 +68,7 @@ export async function launchChrome(options: BrowserOptions) {
 	try {
 		await applyStealthScripts(context, stealth.chromeFullVersion);
 		const page = context.pages()[0] ?? (await context.newPage());
-		const networkRules = await loadNetworkExtension(
+		const extension = await loadNetworkExtension(
 			context,
 			extensionDirectory,
 		).catch((error: unknown) => {
@@ -77,7 +77,13 @@ export async function launchChrome(options: BrowserOptions) {
 			});
 			return undefined;
 		});
-		return { context, page, stealth, networkRules };
+		return {
+			context,
+			page,
+			stealth,
+			networkRules: extension?.networkRules,
+			clearWebStorage: extension?.clearWebStorage,
+		};
 	} catch (error) {
 		await closeProfileBrowser(context, profile).catch((error: unknown) => {
 			createLogger().warn("Failed to close Chrome after launch failure", {

@@ -1,5 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
-import { clearRefs } from "../packages/core/src/browser/refs.ts";
+import type { DocumentHandle } from "../packages/core/src/browser/document.ts";
+import {
+	clearRefs,
+	createRefState,
+	publishRefs,
+	withRefState,
+} from "../packages/core/src/browser/refs.ts";
 import type { DocumentRoot } from "../packages/core/src/browser/tabs.ts";
 import { handleWait } from "../packages/core/src/commands/wait.ts";
 import { assignRefs } from "./support/refs.ts";
@@ -18,8 +24,10 @@ function fixture() {
 			_isolated: boolean,
 		): Promise<boolean | { error: string }> => true,
 	);
+	const count = mock(async () => 1);
 	const locator = mock((_selector: string) => ({
-		first: () => ({ waitFor }),
+		waitFor,
+		count,
 		evaluate,
 	}));
 	const url = mock(() => "https://example.com/one/two?tag=*");
@@ -35,6 +43,7 @@ function fixture() {
 	return {
 		target,
 		waitFor,
+		count,
 		waitForLoadState,
 		evaluate,
 		innerText,
@@ -92,7 +101,7 @@ describe("wait", () => {
 	});
 
 	test("resolves references and reports stale references", async () => {
-		const { target, locator } = fixture();
+		const { target, locator, count } = fixture();
 		clearRefs();
 		try {
 			assignRefs([{ role: "button", name: "Ready" }], "default");
@@ -103,9 +112,40 @@ describe("wait", () => {
 			expect(
 				await handleWait(target, "@e99", { state: "hidden" }, 100),
 			).toMatchObject({ code: "STALE_REF" });
+			count.mockResolvedValue(0);
+			expect(
+				await handleWait(target, "@e1", { state: "detached" }, 100),
+			).toMatchObject({ code: "STALE_REF" });
 		} finally {
 			clearRefs();
 		}
+	});
+
+	test("navigation during a wait invalidates the original ref", async () => {
+		const { target, waitFor } = fixture();
+		const state = createRefState();
+		await withRefState(state, async () => {
+			const entries = assignRefs(
+				[{ role: "button", name: "Ready" }],
+				"default",
+			);
+			const ref = entries.keys().next().value;
+			expect(ref).toBeDefined();
+			const oldDocument = {
+				evaluate: async () => false,
+				dispose: async () => {},
+			} as unknown as DocumentHandle;
+			publishRefs(entries, [oldDocument]);
+			waitFor.mockImplementationOnce(async () => {
+				state.navigation++;
+			});
+			expect(
+				await handleWait(target, ref, { state: "detached" }, 200),
+			).toMatchObject({
+				code: "STALE_REF",
+				error: expect.stringContaining("stale after navigation"),
+			});
+		});
 	});
 
 	test("uses case-sensitive substrings, anchored asterisk globs and explicit regexes", async () => {

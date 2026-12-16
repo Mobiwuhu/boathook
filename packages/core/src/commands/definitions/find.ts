@@ -1,8 +1,8 @@
 import { z } from "incur";
 import type { DocumentRoot } from "../../browser/tabs.ts";
-import { findActions, handleFind } from "../find.ts";
-import { locatorAction } from "../locator-actions.ts";
-import { parsedPageCommand, sessionCommandGroup } from "./definition.ts";
+import { findActions } from "../find.ts";
+import { resolveElementTarget, runElementAction } from "../locator-actions.ts";
+import { commandGroup, parsedPageCommand } from "./definition.ts";
 
 const exactOption = z.object({
 	exact: z
@@ -24,8 +24,8 @@ const indexArg = z
 	.describe("Zero-based index. Negative indexes count from the end.");
 const actionArgs = {
 	action: z
-		.enum(findActions)
-		.optional()
+		.enum(Object.keys(findActions) as (keyof typeof findActions)[])
+		.default("click")
 		.describe("Action to perform (default: click)"),
 	value: z
 		.string()
@@ -72,10 +72,9 @@ function findCommand(kind: LocatorKind, description: string) {
 		...actionArgs,
 	});
 	return parsedPageCommand({
-		effect: "activate",
-		inputUse: "pointer",
+		...findActions.click.behavior,
 		syntax: "delimited",
-		description,
+		description: `${description}. The default action is click.`,
 		args,
 		options:
 			kind === "role"
@@ -93,47 +92,28 @@ function findCommand(kind: LocatorKind, description: string) {
 				throw new Error("The fill action requires a value.");
 			if (args.action !== "fill" && args.value !== undefined)
 				throw new Error("Only the fill action accepts a value.");
-			if (args.action === "text")
-				return {
-					behavior: {
-						keepsSnapshot: true,
-					},
-				};
-			if (args.action === "hover" || args.action === "fill")
-				return {
-					behavior: {
-						effect: "change",
-						inputUse: args.action === "fill" ? "keyboard" : "pointer",
-					},
-				};
-			return {};
+			return { behavior: findActions[args.action].behavior };
 		},
-		run: ({ target, executionDeadline, request, input: { args, options } }) => {
-			const root = target();
+		run: (context) => {
+			const { args, options } = context.input;
 			const value = (args as Record<string, unknown>)[operand] as string;
 			const { name } = options as FindOptions;
-			const receipt = { deadline: executionDeadline, json: !!request.json };
-			const perform = (locator: ReturnType<DocumentRoot["locator"]>) =>
-				handleFind(
-					root,
-					locator,
-					name ?? value,
-					args.action,
-					args.value,
-					receipt,
-				);
-			if (kind === "nth")
-				return locatorAction(root, "click", value, {}, (locator) =>
-					perform(locator.nth(Number(args.index))),
-				);
-			return perform(semanticLocators[kind](root, value, options));
+			return runElementAction(
+				context,
+				name ?? value,
+				async (root) =>
+					kind === "nth"
+						? (await resolveElementTarget(root, value)).nth(Number(args.index))
+						: semanticLocators[kind](root, value, options),
+				(element) => findActions[args.action].run(element, args.value ?? ""),
+			);
 		},
 	});
 }
 
-export const findCommands = sessionCommandGroup(
+export const findCommands = commandGroup(
 	{
-		description: "Locate an element and act on it",
+		description: "Locate an element and perform an action. Defaults to click.",
 		usage:
 			"boathook --session NAME find <role|text|label|testid> <target> [click|fill|check|hover|text] [value]\n" +
 			"boathook --session NAME find nth <index> <selector> [click|fill|check|hover|text] [value]",

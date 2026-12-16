@@ -25,7 +25,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
  <select id="list"><option value="v">Display</option></select>
  <label id="verify-label">One-time verification code</label><input id="verification" aria-labelledby="verify-label" value="fixture-demo"><input id="pwd" aria-label="Confidential" type="password" value="fixture-secret"><input id="otp" autocomplete="one-time-code" value="fixture-otp">
  <input id="payment" autocomplete="section-a cc-number" value="fixture-payment"><input id="file" type="file"><input id="hidden" type="hidden" value="fixture-hidden">
- <section id="block" style="color:rgb(10,20,30)" data-empty=""><b>Visible</b><span hidden>Hidden</span></section>
+ <section id="block" style="color:rgb(10,20,30);--accent:tomato" data-empty=""><b>Visible</b><span hidden>Hidden</span></section>
  <span id="empty"></span><div style="color:rgb(5,6,7)"><span id="inherited">I</span></div>
  <fieldset disabled><button id="disabled">Disabled</button></fieldset><input type="checkbox" id="choice">
  <button id="mark" onclick="this.dataset.hit='yes'">Mark</button><button id="other">Other</button>
@@ -129,6 +129,11 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			(await data("get", "styles", "#inherited")).styles.color,
 			"rgb(255, 0, 0)",
 		);
+		for (const args of [["--accent"], ["--", "--accent"]])
+			assert.deepEqual(
+				(await data("get", "styles", "#block", ...args)).styles,
+				{ "--accent": "tomato" },
+			);
 		assert.equal((await data("element-count", ".item")).count, 2);
 		assert.equal((await data("element-count", "#absent")).count, 0);
 		assert.deepEqual(await data("extract", "select", ".item"), ["One", "Two"]);
@@ -137,6 +142,50 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			["a", "b"],
 		);
 		assert.match(await fail("text", ".item"), /AMBIGUOUS_TARGET/);
+		// One hidden match must not mask the visible one in a negative check.
+		await cli(
+			"eval",
+			"document.body.insertAdjacentHTML('beforeend','<button class=dup hidden>Delete</button><button class=dup>Delete</button>')",
+		);
+		for (const args of [
+			["assert", "not-visible", ".dup"],
+			["wait", ".dup", "--state", "hidden"],
+			["wait", ".dup", "--state", "visible"],
+		])
+			assert.match(await fail(...args), /strict mode violation/);
+		assert.match(await fail("is", "visible", ".dup"), /AMBIGUOUS_TARGET/);
+		const branch = join(scratch, "ambiguous.json");
+		await Bun.write(
+			branch,
+			JSON.stringify({
+				steps: [
+					{
+						if: {
+							condition: { elementNotVisible: ".dup" },
+							// biome-ignore lint/suspicious/noThenProperty: Flow branch.
+							then: [{ command: "click", input: { selector: "#mark" } }],
+						},
+					},
+				],
+			}),
+		);
+		assert.match(await fail("flow", "run", branch), /strict mode violation/);
+		assert.equal(
+			await cli(
+				"eval",
+				"document.querySelector('#mark').hasAttribute('data-hit')",
+			),
+			"false",
+		);
+		await cli("eval", "document.querySelector('.dup').hidden=false");
+		assert.match(
+			await fail("find", "text", "Delete", "click"),
+			/strict mode violation/,
+		);
+		await cli(
+			"eval",
+			"document.querySelectorAll('.dup').forEach(node=>node.remove())",
+		);
 		assert.deepEqual(await data("text", '[data-label="b"]'), {
 			text: "Two",
 		});
@@ -198,6 +247,11 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 				command: "get styles",
 				input: { selector: "#inherited", property: "color" },
 				argv: ["#inherited", "color"],
+			},
+			{
+				command: "get styles",
+				input: { selector: "#block", property: "--accent" },
+				argv: ["#block", "--accent"],
 			},
 			{ command: "get box", input: { selector: "#mark" }, argv: ["#mark"] },
 			{

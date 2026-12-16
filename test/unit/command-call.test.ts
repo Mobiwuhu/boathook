@@ -143,8 +143,8 @@ test("action operands keep option order separate from literal values and refs", 
 			["--by", "label", "--", "#a", "one", "two"],
 		],
 		[
-			["select", "--selector", "#a", "--by", "value", "--", "--by"],
-			["--selector", "#a", "--by", "value", "--", "--by"],
+			["select", "#a", "--by", "value", "--", "--by"],
+			["--by", "value", "--", "#a", "--by"],
 		],
 	] as [string[], string[]][])
 		expect(commandOperands(commandCall(words)).args).toEqual(expected);
@@ -163,6 +163,59 @@ test("action operands keep option order separate from literal values and refs", 
 		input: { role: "button", action: "click", name: "click", exact: true },
 	});
 });
+test("actions take one positional target or a name, with the same operands in Flow", () => {
+	for (const command of [
+		"click",
+		"dblclick",
+		"fill",
+		"focus",
+		"type",
+		"select",
+		"check",
+		"uncheck",
+	]) {
+		const values = ["fill", "type", "select"].includes(command) ? ["x"] : [];
+		const direct = commandCall([command, "@e2", ...values]);
+		expect(direct.input.selector).toBe("@e2");
+		expect(commandOperands(direct).args).toEqual(["--", "@e2", ...values]);
+		const { selector, ...rest } = direct.input;
+		expect(
+			commandOperands({ command, input: { ...rest, ref: selector } }),
+		).toEqual(commandOperands(direct));
+		expect(
+			commandOperands(commandCall([command, "--name", "Save", ...values])).args,
+		).toEqual(["--name", "Save", "--", ...values]);
+		expect(() =>
+			commandCall([command, "--selector", "#save", ...values]),
+		).toThrow();
+	}
+});
+
+test("only a literal CSS property accepts a flag-like argument without a separator", () => {
+	const flow = {
+		command: "get styles",
+		input: { selector: "main", property: "--accent" },
+	};
+	for (const separator of [[], ["--"]]) {
+		const call = commandCall([
+			"get",
+			"styles",
+			"main",
+			...separator,
+			"--accent",
+		]);
+		expect(call).toEqual(flow);
+		expect(commandOperands(call).args).toEqual([
+			"styles",
+			"--",
+			"main",
+			"--accent",
+		]);
+	}
+	expect(() => commandCall(["get", "styles", "--accent"])).toThrow();
+	expect(() => commandCall(["get", "value", "main", "--accent"])).toThrow();
+});
+
 test("invalid action inputs fail before a browser command runs", () => {
 	for (const words of [
 		["fill", "@e1"],

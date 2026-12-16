@@ -180,6 +180,7 @@ export async function runSessionDaemon(): Promise<void> {
 				statePath: paths.statePath,
 				navigation,
 				networkRules,
+				clearWebStorage: browser.clearWebStorage,
 				plugins,
 				readStatus: async () =>
 					jsonResponse(

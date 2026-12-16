@@ -47,7 +47,9 @@ test("a failed API assertion stops a JSON flow", async () => {
 		},
 		{},
 		{
-			usePage: (read) => read(page),
+			readCondition: async () => {
+				throw new Error("No condition needs a page.");
+			},
 			execute: (step) => handleApiAssert(page, step.args ?? [], { json: true }),
 		},
 	);

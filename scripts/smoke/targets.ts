@@ -206,7 +206,7 @@ export async function checkTargets({
 		await cli("wait", "#only-parent", "--state", "hidden");
 		await fail("wait", "[", "--state", "hidden");
 		await fail("assert", "not-visible", "[");
-		await cli("click", "--selector", ".act");
+		await cli("click", ".act");
 		assert.equal(
 			await cli("eval", `document.querySelector('.act').dataset.clicked`),
 			"yes",
@@ -267,7 +267,7 @@ export async function checkTargets({
 			"page-eval",
 			`page.frameLocator('#child').locator('.act').waitFor({state:'attached'})`,
 		);
-		assert.match(await fail("click", "--selector", ".act"), /detached/i);
+		assert.match(await fail("click", ".act"), /detached/i);
 		assert.equal(
 			await cli(
 				"page-eval",
@@ -433,7 +433,7 @@ export async function checkTargets({
 			warning: "value_truncated",
 		});
 		assert.equal(await value("short"), "123");
-		const receipt = await cli("fill", "--selector", "#short", "sensitive");
+		const receipt = await cli("fill", "#short", "sensitive");
 		assert.match(receipt, /value_truncated.*9.*3/);
 		assert.doesNotMatch(receipt, /sensitive/);
 		assert.doesNotMatch(await fail("fill", "#bad", "sensitive"), /sensitive/);
@@ -447,7 +447,7 @@ export async function checkTargets({
 		assert.equal(await value("note"), "");
 		await cli("fill", "#note", "click");
 		assert.equal(await value("note"), "click");
-		await cli("fill", "--selector", "#note", "");
+		await cli("fill", "#note", "");
 		assert.equal(await value("note"), "");
 		console.log(
 			"PASS: empty, missing, literal and sensitive fill values, readback separates maxlength truncation from page rewrites",
@@ -472,7 +472,7 @@ export async function checkTargets({
 			await fail("select", ...args);
 		assert.match(await fail("select", selectRef, "Choice"), /ambiguous/);
 		assert.match(
-			await fail("select", "--selector", "#native", "Choice", "--by", "label"),
+			await fail("select", "#native", "Choice", "--by", "label"),
 			/ambiguous/,
 		);
 		assert.equal(await value("native"), "none");

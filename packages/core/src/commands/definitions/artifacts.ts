@@ -15,13 +15,13 @@ import {
 	argvPageCommand,
 	argvSessionCommand,
 	callerPath,
+	commandGroup,
 	inspectCommand,
 	parsedContextCommand,
 	parsedPageCommand,
 	parsedQueryCommand,
 	parsedSessionCommand,
 	positionals,
-	sessionCommandGroup,
 } from "./definition.ts";
 
 export const colorThreshold = z
@@ -61,7 +61,7 @@ export const screenshotDiffCommand = parsedPageCommand({
 });
 
 export const artifactsCommands = {
-	screenshot: sessionCommandGroup(
+	screenshot: commandGroup(
 		{
 			description: "Capture and manage screenshots",
 			usage: `boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]
@@ -156,7 +156,7 @@ If no path given, saves to the session artifacts/exports directory with a timest
 
 		run: ({ page, request }) => handlePdf(page, request.args),
 	}),
-	trace: sessionCommandGroup(
+	trace: commandGroup(
 		{
 			description: "Record, view, and manage Playwright traces",
 			usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
@@ -238,7 +238,7 @@ Flags:
 		timeoutExempt: true,
 		run: ({ request }) => handleReport(request.args),
 	}),
-	replay: sessionCommandGroup(
+	replay: commandGroup(
 		{
 			description: "Generate interactive session replay HTML",
 			usage: `boathook --session NAME replay create [label] [--out <path>]     Generate replay from screenshots

@@ -19,7 +19,7 @@ export async function stageNetworkExtension(directory: string): Promise<void> {
 export async function loadNetworkExtension(
 	context: BrowserContext,
 	directory: string,
-): Promise<NetworkRuleStore> {
+) {
 	const browser = context.browser();
 	if (!browser) throw new Error("Chrome 调试会话不可用。");
 	const cdp = await browser.newBrowserCDPSession();
@@ -41,7 +41,16 @@ export async function loadNetworkExtension(
 			predicate: isLoadedWorker,
 			timeout: 5000,
 		}));
-	return new NetworkRuleStore(worker);
+	return {
+		networkRules: new NetworkRuleStore(worker),
+		// Chrome's local storage removal also clears the profile's session storage.
+		clearWebStorage: () =>
+			worker.evaluate(() =>
+				chrome.browsingData.removeLocalStorage({
+					originTypes: { unprotectedWeb: true, protectedWeb: true },
+				}),
+			),
+	};
 }
 
 export class NetworkRuleStore {

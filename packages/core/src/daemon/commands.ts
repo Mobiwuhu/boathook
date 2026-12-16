@@ -8,6 +8,7 @@ import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
+import { evaluateFlowCondition } from "../commands/assert.ts";
 import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
@@ -21,8 +22,6 @@ import {
 	dialogStatus,
 	readDialogInput,
 } from "../commands/dialog.ts";
-import { handleFrame } from "../commands/frame.ts";
-import { handleIntercept } from "../commands/intercept.ts";
 import { handleLogin } from "../commands/login.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
@@ -60,7 +59,7 @@ type CommandExecution = Budget & {
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
 	| (Scheduled<RunCommand> & {
-			inspection?: true;
+			inspection?: boolean;
 			handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
 	  })
 	| { response: Response | Promise<Response> };
@@ -368,6 +367,7 @@ export function createSessionCommands(
 					run({
 						sessionContext: browser.expose(context),
 						setOffline: (offline) => environment.setOffline(offline, signal),
+						clearWebStorage: options?.clearWebStorage,
 						signal,
 						tabs,
 						tabPage: (tab) => browser.expose(tabs.page(tab)),
@@ -484,34 +484,6 @@ export function createSessionCommands(
 			const prepared = definition.prepare(path, request.args);
 			if (!prepared.ok) return { response: prepared };
 			if (prepared.inspect) return inspect(pinned, prepared.inspect);
-			const read = prepared.inspectPage;
-			if (read)
-				return {
-					inspection: true,
-					...onTab(
-						pinned,
-						(tab) => (execution) =>
-							browser.run(tabs.page(tab), execution.signal, (signal) =>
-								usePage(
-									tab,
-									pinned,
-									{ ...execution, signal },
-									true,
-									({ page }) =>
-										read({
-											listFrames: () =>
-												handleFrame(page, ["list"], tab, pinned.json),
-											listIntercepts: () =>
-												handleIntercept(
-													{ page, interceptState: tab.interceptState },
-													["list"],
-													pinned.json,
-												),
-										}),
-								),
-							),
-					),
-				};
 			const dialog = readDialogInput(pinned);
 			if (dialog) {
 				if (dialog.action === "status" && dialog.actionId !== undefined)
@@ -577,7 +549,7 @@ export function createSessionCommands(
 					);
 			return prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
-				: onTab(pinned, bind);
+				: { ...onTab(pinned, bind), inspection: prepared.inspection };
 		}
 		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
 		if (!plugin)
@@ -732,7 +704,7 @@ export function createSessionCommands(
 	): FlowRuntime {
 		return {
 			signal: execution.signal,
-			usePage: async (read) => {
+			readCondition: async (condition) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
 				const tab = resolveTab(outer);
@@ -748,7 +720,8 @@ export function createSessionCommands(
 								outer,
 								{ ...execution, signal },
 								true,
-								({ target }) => read(target()),
+								({ target, executionDeadline }) =>
+									evaluateFlowCondition(target(), condition, executionDeadline),
 							),
 						),
 				);
@@ -782,6 +755,7 @@ export function createSessionCommands(
 				{
 					plugins: rolePlugins,
 					networkRules: role.networkRules,
+					clearWebStorage: role.clearWebStorage,
 					pluginUrl: config?.environments?.[environment]?.loginUrl,
 				},
 				() => {},

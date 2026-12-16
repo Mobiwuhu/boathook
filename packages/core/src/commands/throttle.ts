@@ -47,12 +47,7 @@ function limitFor(
 	};
 }
 
-export async function handleThrottle(
-	environment: PageEnvironment,
-	preset: Mode,
-	options: Options,
-	json = false,
-): Promise<Response> {
+export function resolveThrottle(preset: Mode, options: Options) {
 	const custom = Object.values(options).some((v) => v !== undefined);
 	if (Boolean(preset) === custom)
 		throw new CommandError(
@@ -60,15 +55,23 @@ export async function handleThrottle(
 			"Specify one throttle preset, status, off or custom flags alone.",
 			2,
 		);
-	if (preset !== "status")
-		await environment.throttle(
-			preset === "off" ? undefined : limitFor(preset, options),
-		);
+	return preset === "off" || preset === "status"
+		? preset
+		: limitFor(preset, options);
+}
+
+export async function handleThrottle(
+	environment: PageEnvironment,
+	mode: ReturnType<typeof resolveThrottle>,
+	json = false,
+): Promise<Response> {
+	if (mode !== "status")
+		await environment.throttle(mode === "off" ? undefined : mode);
 	const { limit, offline } = environment.networkStatus();
 	if (json) return jsonResponse({ offline, throttle: limit ?? null });
 	const status = limit
 		? `${limit.preset ?? "custom"} (${limit.download / 1024} KB/s ↓, ${limit.upload / 1024} KB/s ↑, ${limit.latency}ms latency)`
-		: preset === "off"
+		: mode === "off"
 			? "disabled"
 			: "off";
 	return {

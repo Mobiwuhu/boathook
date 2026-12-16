@@ -26,6 +26,7 @@ export async function checkOpenings({
       <a target="_blank" href="/new">New</a>
       <script>document.body.dataset.binding = typeof window.boathookClick</script>
       <button onclick="window.open('/one')">One</button>
+      <input type="checkbox" id="box" data-testid="box-c" onclick="window.open('/checked')">
       <button id="many" onclick="window.open('/a');window.open('/b')">Many</button>
       <button id="later" onclick="setTimeout(()=>{window.open('/later');document.querySelector('#next').disabled=false},600)">Later</button>
       <button id="next" disabled onclick="document.title='Next'">Next</button>
@@ -49,6 +50,26 @@ export async function checkOpenings({
 			await cli("eval", "document.body.dataset.binding"),
 			"undefined",
 		);
+		for (const args of [
+			["check", "#box"],
+			["find", "testid", "box-c", "check"],
+			["find", "nth", "0", "#box", "check"],
+		]) {
+			await cli("eval", "document.querySelector('#box').checked=false");
+			assert.deepEqual(await data(...args), { checked: true, changed: true });
+			assert.equal(await cli("title"), "Source");
+			const deadline = performance.now() + 5000;
+			let popup: Entry | undefined;
+			do {
+				const tabs = await list();
+				assert.equal(tabs.find((tab) => tab.active)?.tabId, source);
+				popup = tabs.find((tab) => tab.url.endsWith("/checked"));
+				if (!popup) await Bun.sleep(40);
+			} while (!popup && performance.now() < deadline);
+			assert.equal(popup?.openerTabId, source, args.join(" "));
+			assert.ok(popup);
+			await cli("--tab", popup.tabId, "tab", "close");
+		}
 		const original = snapshotRefs((await data("snapshot")).nodes).find(
 			(node: { name: string }) => node.name === "One",
 		).ref;

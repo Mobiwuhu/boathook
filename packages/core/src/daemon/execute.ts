@@ -61,6 +61,7 @@ export type ServerOptions = {
 	navigation?: NavigationPlan;
 	pluginUrl?: string;
 	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
+	clearWebStorage?: () => Promise<void>;
 	plugins?: SessionPluginHost;
 	readStatus?: () => Promise<Response>;
 };

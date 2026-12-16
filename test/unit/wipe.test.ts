@@ -7,7 +7,6 @@ function mockPage() {
 	return {
 		url: () => "https://example.com",
 		goto: mock(async (_url: string) => {}),
-		evaluate: mock(async () => {}),
 		close: mock(async () => {}),
 		on() {},
 		off() {},
@@ -18,6 +17,7 @@ function mockPage() {
 
 async function setup(pages = [mockPage()]) {
 	const clearCookies = mock(async () => {});
+	const clearWebStorage = mock(async () => {});
 	const context = {
 		clearCookies,
 		pages: () => pages,
@@ -32,24 +32,37 @@ async function setup(pages = [mockPage()]) {
 	await tabs.restore(page as unknown as Page);
 	return {
 		clearCookies,
+		clearWebStorage,
 		page,
 		tabs,
-		wipe: () => handleWipe(context, tabs, (tab) => tabs.page(tab)),
+		wipe: (storage?: () => Promise<void>) =>
+			handleWipe({
+				sessionContext: context,
+				tabs,
+				tabPage: (tab) => tabs.page(tab),
+				clearWebStorage: storage,
+				resumeTab: async () => {},
+				clipboard: {},
+				signal: new AbortController().signal,
+			}),
 	};
 }
 
 describe("handleWipe", () => {
 	test("navigates the remaining tab and clears cookies and storage", async () => {
-		const { wipe, clearCookies, page } = await setup();
+		const { wipe, clearCookies, clearWebStorage, page } = await setup();
 
-		expect(await wipe()).toEqual({ ok: true, data: "Session wiped." });
+		expect(await wipe(clearWebStorage)).toEqual({
+			ok: true,
+			data: "Session wiped.",
+		});
 		expect(page.goto).toHaveBeenCalledWith("about:blank");
 		expect(clearCookies).toHaveBeenCalled();
-		expect(page.evaluate).toHaveBeenCalled();
+		expect(clearWebStorage).toHaveBeenCalled();
 	});
 
 	test("clears diagnostic buffers and invalidates tab references", async () => {
-		const { wipe, tabs } = await setup();
+		const { wipe, tabs, clearWebStorage } = await setup();
 		const tab = tabs.find();
 		if (!tab?.identity) throw new Error("Missing fixture tab");
 		tab.consoleBuffer.push({
@@ -67,9 +80,11 @@ describe("handleWipe", () => {
 			totalMatches: 1,
 		});
 		tabs.setSnapshotId(tab, "snapshot");
+		tab.selectedFrame = {} as never;
 
-		await wipe();
+		await wipe(clearWebStorage);
 
+		expect(tab.selectedFrame).toBeUndefined();
 		expect(tab.consoleBuffer.peek()).toEqual([]);
 		expect(clearDiagnostics).toHaveBeenCalledTimes(1);
 		expect(tab.identity.refs.entries.size).toBe(0);
@@ -82,12 +97,12 @@ describe("handleWipe", () => {
 	test("closes extra tabs and activates the remaining tab", async () => {
 		const first = mockPage();
 		const extra = mockPage();
-		const { wipe, tabs } = await setup([first, extra]);
+		const { wipe, tabs, clearWebStorage } = await setup([first, extra]);
 		const active = tabs.find(1);
 		if (!active) throw new Error("Missing fixture tab");
 		tabs.activate(active);
 
-		await wipe();
+		await wipe(clearWebStorage);
 
 		expect(extra.close).toHaveBeenCalled();
 		expect(first.close).not.toHaveBeenCalled();
@@ -95,33 +110,52 @@ describe("handleWipe", () => {
 		expect(tabs.find()).toBe(tabs.list()[0]);
 	});
 
-	test("reports partial success if clearing storage fails", async () => {
-		const { wipe, page } = await setup();
-		page.evaluate.mockRejectedValueOnce(new Error("storage error"));
+	test("reports an incomplete wipe if Chrome cannot clear storage", async () => {
+		const { wipe, clearWebStorage, clearCookies } = await setup();
+		clearWebStorage.mockRejectedValueOnce(new Error("storage error"));
+
+		expect(await wipe(clearWebStorage)).toMatchObject({
+			ok: false,
+			code: "WIPE_INCOMPLETE",
+			error: expect.stringContaining(
+				"Failed to clear web storage: storage error",
+			),
+		});
+		expect(clearCookies).toHaveBeenCalled();
+	});
+
+	test("reports unavailable browser storage cleanup", async () => {
+		const { wipe } = await setup();
 
 		expect(await wipe()).toMatchObject({
-			ok: true,
-			data: expect.stringContaining("Failed to clear storage: storage error"),
+			ok: false,
+			code: "WIPE_INCOMPLETE",
+			error: expect.stringContaining(
+				"The managed Chrome extension is unavailable.",
+			),
 		});
 	});
 
-	test("reports partial success if clearing cookies fails", async () => {
-		const { wipe, clearCookies } = await setup();
+	test("continues clearing browser storage after the cookies operation fails", async () => {
+		const { wipe, clearCookies, clearWebStorage } = await setup();
 		clearCookies.mockRejectedValueOnce(new Error("cookie error"));
 
-		expect(await wipe()).toMatchObject({
-			ok: true,
-			data: expect.stringContaining("Failed to clear cookies: cookie error"),
+		expect(await wipe(clearWebStorage)).toMatchObject({
+			ok: false,
+			code: "WIPE_INCOMPLETE",
+			error: expect.stringContaining("Failed to clear cookies: cookie error"),
 		});
+		expect(clearWebStorage).toHaveBeenCalled();
 	});
 
-	test("reports partial success if navigating to about:blank fails", async () => {
-		const { wipe, page } = await setup();
+	test("reports an incomplete wipe if blank navigation fails", async () => {
+		const { wipe, page, clearWebStorage } = await setup();
 		page.goto.mockRejectedValueOnce(new Error("navigation failed"));
 
-		expect(await wipe()).toMatchObject({
-			ok: true,
-			data: expect.stringContaining(
+		expect(await wipe(clearWebStorage)).toMatchObject({
+			ok: false,
+			code: "WIPE_INCOMPLETE",
+			error: expect.stringContaining(
 				"Failed to navigate to about:blank: navigation failed",
 			),
 		});

@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
 import {
 	type DocumentHandle,
@@ -92,6 +93,8 @@ export function createRefState(): RefState {
 }
 
 const defaultRefs = createRefState();
+const staleRefsMessage =
+	"Refs are stale after navigation. Run 'boathook --session NAME snapshot' to refresh.";
 const scopedRefs = new AsyncLocalStorage<{
 	state: RefState;
 	signal?: AbortSignal;
@@ -443,10 +446,7 @@ export async function captureSnapshot<T>(
 export function resolveRef(ref: string): RefEntry | { error: string } {
 	const state = refState();
 	if (state.stale) {
-		return {
-			error:
-				"Refs are stale after navigation. Run 'boathook --session NAME snapshot' to refresh.",
-		};
+		return { error: staleRefsMessage };
 	}
 
 	const entry = state.entries.get(ref);
@@ -498,6 +498,27 @@ export function resolveLocator(
 	}
 
 	return { locator: refLocator(page, resolved) };
+}
+
+export function targetLocator(page: DocumentRoot, target: string): Locator {
+	const resolved = resolveLocator(page, target);
+	if ("error" in resolved)
+		throw new CommandError("STALE_REF", resolved.error, 2);
+	return resolved.locator;
+}
+
+export function requireAttachedRef(count: number): void {
+	if (count === 0)
+		throw new CommandError(
+			"STALE_REF",
+			"The original node is gone (detached or replaced). Run snapshot again.",
+			2,
+		);
+}
+
+export async function requireCurrentRefs(): Promise<void> {
+	if (!(await verifyDocuments(refState())))
+		throw new CommandError("STALE_REF", staleRefsMessage, 2);
 }
 
 export function clearRefs(state = refState()): void {

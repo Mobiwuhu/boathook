@@ -218,6 +218,7 @@ boathook --session qa attr '#email'
 boathook --session qa text '#submit'
 boathook --session qa html '#submit' --inner
 boathook --session qa get styles '#submit' color
+boathook --session qa get styles main --accent
 boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
 ```
@@ -225,6 +226,8 @@ boathook --session qa is enabled '#submit'
 `text [target]` 读取渲染文字。`html` 返回文档，`html TARGET` 包含元素本身，`html TARGET --inner` 只读内部 HTML。原始 HTML 可能包含隐私数据。`attr TARGET` 列出全部属性，`attr TARGET NAME` 读取单个属性，JSON 区分空字符串和缺失属性（`null`）。`get value` 读取控件当前值。读取控件值和 `value` 属性时会遮蔽密码、隐藏和文件输入框，以及标记为验证码或支付信息的字段。
 
 `get box` 返回相对主视口的 CSS 像素坐标，已计入子帧偏移，另附帧序号和设备像素比。`get styles` 省略属性名时返回全部计算样式。`is visible`、`is enabled` 和 `is checked` 返回布尔值。隐藏元素的可见性为 `false`，找不到元素则报错。
+
+自定义属性可以直接写成 `--accent`。Flow 中使用 `{"command":"get styles","input":{"selector":"main","property":"--accent"}}`。
 
 ### 在子帧内操作
 
@@ -241,9 +244,13 @@ boathook --session qa frame main
 
 DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run`、`page-eval` 和插件仍使用整个标签页。
 
+`title` 和 `url` 读取顶层页面。`wait`、`assert` 和 Flow 的条件使用选中文档的网址和正文。正文包含判断区分大小写，健康检查中的同类断言也遵循此规则。
+
 ### 等待页面条件
 
 每次选择一种等待方式。选择器状态可用 visible、hidden、attached 或 detached，默认为 visible。元素不存在时，hidden 和 detached 均满足。文本按区分大小写的可见正文子串匹配。URL 默认按字面子串匹配，含星号时按整条 URL 的 glob 匹配，星号可跨任意字符。用 `--url-match substring` 匹配字面星号，用 `--url-match regex` 匹配 JavaScript 正则源。加载状态等待针对选中文档的当前状态。`--fn` 在选中文档的主世界求值同步表达式。对于会进入网络空闲的页面，可用 `networkidle`。在 `wait` 前设置全局 `--timeout` 可调整执行预算。
+
+单元素操作、读取、等待、断言和 Flow 可见性条件遇到多个匹配项会报错。普通选择器匹配不到元素时，隐藏和移除条件可以成立。开始等待时已经失效的 `@ref` 会报错，请重新获取快照。可以等待仍在页面中的原节点消失。`assert element-count` 统计所有匹配项。
 
 ```bash
 boathook --session qa wait '#summary' --state attached
@@ -279,6 +286,8 @@ boathook --session qa fill '#email' ""
 boathook --json --session qa fill --name Email --exact 'user@example.org'
 boathook --session qa select '#country' --by value US
 ```
+
+`click`、`dblclick`、`fill`、`focus`、`type`、`select`、`check` 和 `uncheck` 直接接收 CSS 选择器或 `@ref`，也可以改用 `--name NAME` 按名称定位。
 
 `--exact` 能区分 “Save” 和 “Save draft”。多个元素同时命中时会拒绝写入。请改用唯一选择器，或用从 0 开始的 `--index N` 指定目标。元素换序和同文档历史变化后，引用仍指向原节点。刷新页面或替换节点后需要重新获取快照。
 
@@ -382,7 +391,7 @@ boathook --session qa tab list
 
 - 会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。标签页名称沿用这些规则，区分大小写，在会话内唯一。序号仅用于展示，`t-` 前缀留给自动生成的 ID。
 - `tab list` 列出从 1 开始的序号、ID、名称、标题、网址和当前页标记。收到命令时，boathook 把 `--tab NAME` 解析为 ID。改名保留 ID，排队期间目标页关闭则返回 `TAB_GONE`。省略 `--tab` 时，轮到命令执行才确定当前页。
-- 网页弹出的新窗口会登记为未命名标签页。`tab list` 显示来源页。用 `click` 或 `find role` 操作当前页时，只有 Chrome 确认了一次用户手势、唯一新页准备完成且期间未重新选页，才跟随新页。显式 `--tab`、多个候选、延迟或归属不明确的弹窗均保留原选择。切换后请在新页重新获取快照。
+- 网页弹出的新窗口会登记为未命名标签页。`tab list` 显示来源页。直接或通过 `find` 在当前页执行 `click` 时，只有 Chrome 确认了一次用户手势、唯一新页准备完成且期间未重新选页，才跟随新页。直接或通过 `find` 执行 `check` 都保留原选择。显式 `--tab`、多个候选、延迟或归属不明确的弹窗均保留原选择。切换后请在新页重新获取快照。
 - 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。用 `tab switch` 同时切换 Chrome 前台和 CLI 当前页。
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
 - 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
@@ -409,7 +418,9 @@ boathook session status qa
 boathook --json session list --idle 7d
 ```
 
-`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。 参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。Flow 按最外层任务计时，直到实际收尾。
+`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。Flow 按最外层任务计时，直到实际收尾。
+
+查看 `viewport get`、`throttle status`、`frame list`、`intercept list`、`console`、`network requests` 和 `network request` 也不会续期。使用 `--clear` 清除记录会更新时间。
 
 `--idle`、`--older-than` 和 `monitor history --last` 均接受整数分钟（`30m`）、小时（`24h`）或天（`7d`）。一天固定按 24 小时计算，跨夏令时切换也一样。
 
@@ -469,6 +480,8 @@ boathook --session qa --tab checkout upload '#files' first.txt 'second document.
 ```
 
 剪贴板默认保存在具名会话的内存中，同一会话的标签共享。停止或清理会话会清除这份文本。`clipboard read` 默认只返回文本元数据，加 `--text` 可读取内容。复制读取所选文档的实际选区。粘贴向该文档当前获得焦点的编辑区域派发纯文本粘贴事件。页面允许默认动作时由浏览器插入文本，页面取消事件时由它自己的处理器决定如何插入。
+
+`wipe` 会关闭多余标签页，恢复首个标签页并选中空白主文档，并清除当前会话浏览器资料中的 Cookie、localStorage、sessionStorage、诊断记录、元素引用和会话剪贴板。首个标签页的拦截规则和下载回执保留。清理 Web Storage 需要内置 Chrome 扩展的 `browsingData` 权限。清理不完整时返回 `WIPE_INCOMPLETE`。
 
 加 `--system --origin https://example.com` 可通过 Chrome 访问指定来源的系统剪贴板。所选文档来源必须一致，Chrome 必须已经授予对应权限。访问失败会返回错误。
 

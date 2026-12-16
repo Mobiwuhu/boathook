@@ -205,7 +205,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令定义依据已校验的参数确定实际动作，读取保留快照。键鼠和表单命令共用目标解析与命令时限。双 URL 比对通过临时页比较文档结构和可选截图，保留当前 Tab 的引用。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
+          Command catalog 提供内置命令和参数声明。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令组只组织路径，可执行命令声明作用域。定位方式只选择元素，同一动作共享弹窗跟随与输入策略。单目标操作要求唯一匹配。键鼠和表单命令共用目标解析与命令时限。双 URL 比对通过临时页比较文档结构和可选截图，保留当前 Tab 的引用。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。监控历史、文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -238,7 +238,7 @@ model {
           编排步骤，把回执和附件交给报告器。
         '
         description '
-          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。Runner 处理变量和条件，通过宿主提供的步骤接口在同一次会话执行内选页和顺序执行步骤，默认遇错停止，也可明确选择继续。Flow 持有本次运行的按压，在成功、失败和中止时统一释放。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
+          按名称查询项目或用户目录中的 Flow，也接受 JSON 文件路径。Runner 处理变量和分支，通过宿主在同一次会话执行内选页、判断条件和顺序执行步骤，默认遇错停止，也可明确选择继续。Flow 持有本次运行的按压，在成功、失败和中止时统一释放。报告器消费步骤回执中的附件，包括失败步骤生成的证据。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/loader.ts 'Flow discovery and loading'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/flows/runner.ts 'Step execution'
@@ -323,13 +323,13 @@ model {
         }
       }
 
-      network-rules = component '网络规则' {
+      network-rules = component 'Chrome 内置扩展' {
         technology 'CDP · Chrome DNR'
         summary '
-          按插件 ID 应用会话网络规则。
+          按插件 ID 应用网络规则，为会话清理提供 Web Storage 操作。
         '
         description '
-          加载内置 Chrome 扩展。Rule store 按插件分配并跟踪规则 ID，通过 extension worker 串行替换规则。插件通过自己的 networkRules 接口更新规则。
+          加载内置 Chrome 扩展。Rule store 按插件分配并跟踪规则 ID，通过 extension worker 串行替换规则。插件通过自己的 networkRules 接口更新规则。仅内置 wipe 能调用宿主提供的清理操作，范围限当前会话的 Chrome profile。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/network-rules.ts 'Network rules API and ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/network-extension/worker.js 'Browser extension service worker'
@@ -594,7 +594,7 @@ model {
     }
   }
 
-  boathook.daemon.network-rules -> chrome '替换 DNR 网络规则' {
+  boathook.daemon.network-rules -> chrome '替换网络规则、清理 Web Storage' {
     technology 'Chrome DNR'
     style {
       line dashed

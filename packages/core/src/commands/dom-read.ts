@@ -1,6 +1,6 @@
 import { CommandError } from "@boathook/plugin-sdk";
 import type { Locator, Page } from "playwright";
-import { resolveLocator } from "../browser/refs.ts";
+import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
@@ -34,16 +34,10 @@ export async function singleElement(
 	root: DocumentRoot,
 	selector: string,
 ): Promise<Locator> {
-	const match = resolveLocator(root, selector);
-	if ("error" in match) throw new CommandError("STALE_REF", match.error, 2);
-	const count = await match.locator.count();
+	const locator = targetLocator(root, selector);
+	const count = await locator.count();
+	if (selector.startsWith("@")) requireAttachedRef(count);
 	if (count !== 1) {
-		if (selector.startsWith("@"))
-			throw new CommandError(
-				"STALE_REF",
-				"The original node is gone. Run snapshot again.",
-				2,
-			);
 		if (!count)
 			throw new CommandError(
 				"ELEMENT_NOT_FOUND",
@@ -56,7 +50,7 @@ export async function singleElement(
 			2,
 		);
 	}
-	return match.locator;
+	return locator;
 }
 
 type Field =

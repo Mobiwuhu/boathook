@@ -1,76 +1,67 @@
-import type { BrowserContext, Page } from "playwright";
-import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import type { TabRegistry } from "./tab.ts";
+import type { ContextInvocation } from "./definitions/definition.ts";
 
-/**
- * Clear all session data without killing the daemon.
- * Continues through failures and reports warnings for any step that errors.
- */
-export async function handleWipe(
-	context: BrowserContext,
-	tabs: TabRegistry,
-	pageFor: (tab: TabState) => Page,
-	signal?: AbortSignal,
-): Promise<Response> {
-	const warnings: string[] = [];
-	const [initialTab, ...otherTabs] = tabs.list();
-	const first = initialTab ?? (await tabs.newTab());
-
-	for (const tab of otherTabs.reverse()) {
-		signal?.throwIfAborted();
+export async function handleWipe({
+	clipboard,
+	sessionContext,
+	tabs,
+	tabPage,
+	resumeTab,
+	clearWebStorage,
+	signal,
+}: Pick<
+	ContextInvocation,
+	| "clipboard"
+	| "sessionContext"
+	| "tabs"
+	| "tabPage"
+	| "resumeTab"
+	| "clearWebStorage"
+	| "signal"
+>): Promise<Response> {
+	const failures: string[] = [];
+	async function attempt(action: string, run: () => Promise<unknown>) {
+		signal.throwIfAborted();
 		try {
-			await tabs.close(tab);
-		} catch (err) {
-			warnings.push(
-				`Failed to close tab: ${err instanceof Error ? err.message : String(err)}`,
+			await run();
+		} catch (error) {
+			failures.push(
+				`Failed to ${action}: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
-	}
-	signal?.throwIfAborted();
-	tabs.activate(first);
-
-	const page = pageFor(first);
-	try {
-		await page.goto("about:blank");
-	} catch (err) {
-		warnings.push(
-			`Failed to navigate to about:blank: ${err instanceof Error ? err.message : String(err)}`,
-		);
+		signal.throwIfAborted();
 	}
 
+	signal.throwIfAborted();
 	try {
-		await context.clearCookies();
-	} catch (err) {
-		warnings.push(
-			`Failed to clear cookies: ${err instanceof Error ? err.message : String(err)}`,
-		);
-	}
-
-	try {
-		await page.evaluate(() => {
-			try {
-				localStorage.clear();
-			} catch {}
-			try {
-				sessionStorage.clear();
-			} catch {}
+		const [initialTab, ...otherTabs] = tabs.list();
+		const first = initialTab ?? (await tabs.newTab());
+		for (const tab of otherTabs.reverse()) {
+			await attempt("close tab", () => tabs.close(tab));
+		}
+		await attempt("navigate to about:blank", async () => {
+			await resumeTab(first);
+			tabs.activate(first);
+			await tabPage(first).goto("about:blank");
+			// Only an explicit reset discards a detached selection.
+			first.selectedFrame = undefined;
 		});
-	} catch (err) {
-		warnings.push(
-			`Failed to clear storage: ${err instanceof Error ? err.message : String(err)}`,
-		);
+		await attempt("clear cookies", () => sessionContext.clearCookies());
+		await attempt("clear web storage", async () => {
+			if (!clearWebStorage)
+				throw new Error("The managed Chrome extension is unavailable.");
+			await clearWebStorage();
+		});
+	} finally {
+		delete clipboard.text;
+		tabs.clearMemory(true);
 	}
 
-	tabs.clearMemory(true);
-
-	if (warnings.length > 0) {
-		const warningLines = warnings.map((w) => `  ⚠ ${w}`).join("\n");
+	if (failures.length > 0)
 		return {
-			ok: true,
-			data: `Session wiped (with warnings).\n${warningLines}`,
+			ok: false,
+			code: "WIPE_INCOMPLETE",
+			error: ["Session wipe incomplete.", ...failures].join("\n"),
 		};
-	}
-
 	return { ok: true, data: "Session wiped." };
 }

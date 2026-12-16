@@ -48,14 +48,18 @@ export type DocumentRoot = Page | Frame;
 // Resolve only for DOM operations. A detached selection must never redirect a write
 // to the main document. Navigation and recovery still have access to the Page.
 export function documentRoot(page: Page, tab: TabState): DocumentRoot {
-	const frame = tab.selectedFrame;
-	if (frame?.isDetached())
+	const root = tab.selectedFrame ?? page;
+	requireLiveDocument(root);
+	return root;
+}
+
+export function requireLiveDocument(root: DocumentRoot): void {
+	if ("isDetached" in root && root.isDetached())
 		throw new CommandError(
 			"FRAME_DETACHED",
 			"Selected frame is detached. Use frame main or frame switch to select a live frame.",
 			2,
 		);
-	return frame ?? page;
 }
 
 type TabEvents = {

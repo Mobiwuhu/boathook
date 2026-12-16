@@ -8,10 +8,10 @@ import { jsonResponse } from "../ipc/result.ts";
 import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { tabNameSchema } from "../session/name.ts";
 import {
+	commandGroup,
 	inspectCommand,
 	parsedContextCommand,
 	parsedPageCommand,
-	sessionCommandGroup,
 } from "./definitions/definition.ts";
 
 export type TabRegistry = Pick<
@@ -37,7 +37,7 @@ boathook --session NAME [--tab TAB] tab keep <live|throttled|frozen>
 TAB is a tab name or ID. Tab positions start at 1. --tab selects one command.
 To keep using the same tab across calls, reuse its ID from tab list.`;
 
-export const tabCommands = sessionCommandGroup(
+export const tabCommands = commandGroup(
 	{ description: "Manage browser tabs", usage: tabUsage },
 	{
 		list: inspectCommand({

@@ -70,15 +70,18 @@ describe("integration: wipe", () => {
 		const config = testPaths();
 		const page = mockPage();
 		const ctx = mockContext();
+		const clearWebStorage = mock(async () => {});
 		const { shutdown } = await startServer(
 			{ page, context: ctx, config: null },
 			config,
 			async () => {},
+			{ clearWebStorage },
 		);
 
 		try {
 			const response = await sendCommand(config.socketPath, "wipe");
 			expect(response).toEqual({ ok: true, data: "Session wiped." });
+			expect(clearWebStorage).toHaveBeenCalled();
 		} finally {
 			await shutdown();
 		}
@@ -92,6 +95,7 @@ describe("integration: wipe", () => {
 			{ page, context: ctx, config: null },
 			config,
 			async () => {},
+			{ clearWebStorage: async () => {} },
 		);
 
 		try {
@@ -110,6 +114,7 @@ describe("integration: wipe", () => {
 			{ page, context: ctx, config: null },
 			config,
 			async () => {},
+			{ clearWebStorage: async () => {} },
 		);
 
 		try {
@@ -132,6 +137,7 @@ describe("integration: wipe", () => {
 			{ page, context: ctx, config: null },
 			config,
 			async () => {},
+			{ clearWebStorage: async () => {} },
 		);
 
 		try {
@@ -166,7 +172,7 @@ describe("integration: wipe", () => {
 			},
 			paths,
 			async () => {},
-			{ statePath },
+			{ statePath, clearWebStorage: async () => {} },
 		);
 
 		try {
@@ -176,7 +182,11 @@ describe("integration: wipe", () => {
 				},
 			);
 			const wipe = await sendCommand(paths.socketPath, "wipe");
-			expect(wipe.ok && wipe.data).toContain("close failed");
+			expect(wipe).toMatchObject({
+				ok: false,
+				code: "WIPE_INCOMPLETE",
+				error: expect.stringContaining("close failed"),
+			});
 			const listed = await sendSocketRequest<{ data: { tabId: string }[] }>(
 				paths.socketPath,
 				{
@@ -214,10 +224,11 @@ describe("integration: wipe", () => {
 		}
 	});
 
-	test("flow with wipe step calls clearCookies end-to-end", async () => {
+	test("flow with wipe step clears cookies and web storage end-to-end", async () => {
 		const paths = testPaths();
 		const page = mockPage();
 		const ctx = mockContext();
+		const clearWebStorage = mock(async () => {});
 		const flow = join(paths.dir, "clean.json");
 		await Bun.write(
 			flow,
@@ -232,6 +243,7 @@ describe("integration: wipe", () => {
 			{ page, context: ctx, config: null },
 			paths,
 			async () => {},
+			{ clearWebStorage },
 		);
 
 		try {
@@ -240,9 +252,8 @@ describe("integration: wipe", () => {
 				flow,
 			]);
 			expect(response.ok).toBe(true);
-			// The wipe step should have routed through handleWipe,
-			// which calls context.clearCookies().
 			expect(ctx.clearCookies).toHaveBeenCalled();
+			expect(clearWebStorage).toHaveBeenCalled();
 			if (response.ok) {
 				expect(response.data).toContain("2/2 steps completed");
 				expect(response.data).toContain("wipe");

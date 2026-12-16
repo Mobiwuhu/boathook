@@ -15,7 +15,13 @@ type FlowCommand = Pick<WireRequest, "command" | "input">;
 type Fields = {
 	properties?: Record<
 		string,
-		boolean | { type?: unknown; inputName?: string; implicitValue?: string }
+		| boolean
+		| {
+				type?: unknown;
+				inputName?: string;
+				implicitValue?: string;
+				literal?: boolean;
+		  }
 	>;
 	required?: string[];
 };
@@ -72,6 +78,7 @@ export function commandCall(
 	const { command, argv } = hit;
 	const input: Input = Object.create(null);
 	const flags = flagsOf(command);
+	const positionals = Object.entries(command.schema.args?.properties ?? {});
 	const unknown: string[] = [];
 	const args: string[] = [];
 	for (let i = 0; i < argv.length; i++) {
@@ -94,7 +101,12 @@ export function commandCall(
 			(f) => f.flag === key || (plugin && `--${f.name}` === key),
 		);
 		if (!spec) {
-			if (/^--?[^0-9.]/.test(word) && command.syntax !== "expression") {
+			const field = positionals[args.length]?.[1];
+			if (
+				/^--?[^0-9.]/.test(word) &&
+				command.syntax !== "expression" &&
+				!(typeof field === "object" && field.literal)
+			) {
 				unknown.push(key);
 				continue;
 			}
@@ -128,14 +140,12 @@ export function commandCall(
 		} else input[name] = value;
 	}
 	if (unknown.length) return invalid(unknownFlagsError(command.name, unknown));
-	for (const [key, field] of Object.entries(
-		command.schema.args?.properties ?? {},
-	)) {
+	for (const [key, field] of positionals) {
 		if (!args.length) break;
 		if (
 			command.syntax === "locator" &&
-			key === "ref" &&
-			(input.name !== undefined || input.selector !== undefined)
+			key === "selector" &&
+			input.name !== undefined
 		)
 			continue;
 		input[key] =
@@ -166,6 +176,18 @@ export function commandOperands(
 			`Unknown command: ${command}`,
 			2,
 		);
+	if (contract.syntax === "locator") {
+		if (
+			[input.name, input.selector, input.ref].filter(
+				(value) => value !== undefined,
+			).length !== 1
+		)
+			return invalid("Provide exactly one target or --name.");
+		if (input.ref !== undefined) {
+			const { ref, ...params } = input;
+			input = { ...params, selector: ref };
+		}
+	}
 	const remaining = new Set(Object.keys(input));
 	const options: string[] = [];
 	const args: string[] = [];
@@ -196,8 +218,8 @@ export function commandOperands(
 	)) {
 		if (
 			contract.syntax === "locator" &&
-			key === "ref" &&
-			(input.name !== undefined || input.selector !== undefined)
+			key === "selector" &&
+			input.name !== undefined
 		)
 			continue;
 		if (!remaining.delete(key)) {
@@ -234,12 +256,6 @@ export function commandOperands(
 		);
 	const [cmd, ...prefix] = command.split(" ");
 	if (contract.syntax === "locator") {
-		if (
-			[input.name, input.selector, input.ref].filter(
-				(value) => value !== undefined,
-			).length !== 1
-		)
-			return invalid("Provide exactly one target, --name or --selector.");
 		if (input.near !== undefined && input.index !== undefined)
 			return invalid("Choose --near or --index.");
 		for (const field of contract.schema.args?.required ?? []) {

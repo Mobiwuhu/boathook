@@ -96,7 +96,7 @@ const env = {
 };
 const fixtureHtml = `<!doctype html>
 <title>Smoke ready</title>
-<button onclick="localStorage.setItem('clicked', 'yes'); document.title='Smoke clicked'">Run check</button>
+<button id="run-check" onclick="localStorage.setItem('clicked', 'yes'); document.title='Smoke clicked'">Run check</button>
 <button onclick="window.open('/popup', '_blank')">Open popup</button>
 <script>
 	if (localStorage.clicked) document.title = "Smoke restored";
@@ -469,7 +469,22 @@ async function checkSessions(url: string) {
 		);
 	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
 	assert.match(await run("session", "status", "qa"), /LAST USED/);
-	await run("--session", "qa", "tab", "list");
+	for (const cmd of [
+		["tab", "list"],
+		["frame", "list"],
+		["intercept", "list"],
+		["throttle", "status"],
+		["viewport", "get"],
+		["console", "--exceptions"],
+		["network", "requests"],
+	]) {
+		await run("--session", "qa", ...cmd);
+		assert.equal(
+			(await inventory()).lastUsedAt,
+			first.lastUsedAt,
+			cmd.join(" "),
+		);
+	}
 	const history = await run(
 		"--json",
 		"--session",
@@ -490,6 +505,12 @@ async function checkSessions(url: string) {
 		["wait", "delay", "50"],
 		["wait", "#status", "--state", "unknown"],
 		["viewport"],
+		["viewport", "set", "0x0"],
+		["viewport", "set", "--device", "unknown-device"],
+		["viewport", "set", "100", "200", "--preset", "mobile"],
+		["goto", url, "--viewport", "0x0"],
+		["throttle", "status", "--latency", "2"],
+		["wait", "#status", "--text", "mixed"],
 	]) {
 		const rejected = await command(["--json", "--session", "qa", ...argv]);
 		assert.equal(rejected.code, 2, rejected.out);
@@ -1232,7 +1253,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const healthcheckPage = {
 		name: "Smoke page",
 		url,
-		assertions: [{ visible: "button" }],
+		assertions: [{ visible: "#run-check" }],
 	};
 	const settings = {
 		url,
@@ -1243,7 +1264,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 		permissions: {
 			check: {
 				page: url,
-				granted: { visible: "button" },
+				granted: { visible: "#run-check" },
 				denied: { textContains: "Denied" },
 			},
 		},
@@ -1263,7 +1284,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	for (const [name, step] of Object.entries({
 		local: {
 			command: "assert",
-			input: { type: "visible", operands: ["button"] },
+			input: { type: "visible", operands: ["#run-check"] },
 		},
 		"login-fixture": { command: "login", input: { env: "admin" } },
 		"signed-in-fixture": { command: "plugin roles verify" },
@@ -4452,7 +4473,10 @@ try {
 		join(flows, "fixture.json"),
 		JSON.stringify({
 			steps: [
-				{ command: "assert", input: { type: "visible", operands: ["button"] } },
+				{
+					command: "assert",
+					input: { type: "visible", operands: ["#run-check"] },
+				},
 				{ command: "screenshot take" },
 			],
 		}),

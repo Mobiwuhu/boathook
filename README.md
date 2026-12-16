@@ -218,6 +218,7 @@ boathook --session qa attr '#email'
 boathook --session qa text '#submit'
 boathook --session qa html '#submit' --inner
 boathook --session qa get styles '#submit' color
+boathook --session qa get styles main --accent
 boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
 ```
@@ -225,6 +226,8 @@ boathook --session qa is enabled '#submit'
 `text [target]` reads rendered text. `html` returns the document, `html TARGET` includes the element itself, and `html TARGET --inner` reads its contents. Raw HTML can include private data. `attr TARGET` lists attributes. `attr TARGET NAME` distinguishes an empty string from a missing attribute (`null` in JSON). `get value` reads the live control value. Value and value-attribute reads mask passwords, hidden and file inputs, one-time codes and payment fields.
 
 `get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error.
+
+Pass custom properties such as `--accent` directly. In a Flow use `{"command":"get styles","input":{"selector":"main","property":"--accent"}}`.
 
 ### Work inside a frame
 
@@ -241,9 +244,13 @@ boathook --session qa frame main
 
 DOM actions, element waits and flow conditions use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run`, `page-eval` and plugins use the whole tab.
 
+`title` and `url` read the top-level page. Conditions in `wait`, `assert` and Flow use the selected document’s URL and text. Body text comparisons are case-sensitive, including in health checks.
+
 ### Wait for a page condition
 
 Choose one wait mode. A selector accepts visible, hidden, attached or detached, and defaults to visible. An absent element satisfies hidden and detached. Text checks a case-sensitive substring of visible body text. URL checks a literal substring unless it contains an asterisk, which matches any characters in a whole-URL glob. Set `--url-match substring` to search for a literal asterisk or `--url-match regex` to use JavaScript regex source. Load waits observe the selected document’s current state. `--fn` evaluates a synchronous expression in the selected document’s main world. Use `networkidle` on pages that become quiet. Set global `--timeout` before `wait` to change its execution budget.
+
+Single-element actions, reads, waits, assertions and Flow visibility conditions reject multiple matches. A missing selector can satisfy a negative visibility or detachment check. A stale `@ref` fails the check. A wait can observe an attached node disappearing after the wait starts. Take a new snapshot to refresh it. `assert element-count` counts every match.
 
 ```bash
 boathook --session qa wait '#summary' --state attached
@@ -279,6 +286,8 @@ boathook --session qa fill '#email' ""
 boathook --json --session qa fill --name Email --exact 'user@example.org'
 boathook --session qa select '#country' --by value US
 ```
+
+For `click`, `dblclick`, `fill`, `focus`, `type`, `select`, `check` and `uncheck`, pass CSS or an `@ref` as the target, or use `--name NAME` to locate by name.
 
 `--exact` distinguishes “Save” from “Save draft”. An ambiguous write fails. Choose a unique selector or give `--index N` (zero-based) for repeated matches. A reference tracks the original node through reordering and same-document history changes. Take another snapshot after a reload or node replacement.
 
@@ -382,7 +391,7 @@ boathook --session qa tab list
 
 - Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Positions are for display only. The `t-` prefix is reserved for IDs.
 - `tab list` shows positions starting at 1, IDs, names, titles, URLs, and the current tab. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
-- Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` or `find role` on the current tab follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
+- Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` on the current tab, directly or via `find`, follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. The `check` action keeps the original selection with either locator. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
 - The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. Use `tab switch` to align the CLI selection with Chrome’s foreground tab.
 - `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
 - Native dialogs default to manual reply. Use `boathook --session qa --tab "$TAB_ID" dialog auto-accept`, `dialog auto-dismiss` or `dialog auto-off` to change how that tab handles future dialogs. Alerts resume with either automatic answer. Accepting gives confirms `true`, submits a prompt’s default value and allows navigation past beforeunload. Dismissing gives confirms `false`, returns `null` from prompts and cancels beforeunload navigation. The policy belongs to the live tab and resets when the tab is rebuilt. Use `dialog status` to check it.
@@ -410,6 +419,8 @@ boathook --json session list --idle 7d
 ```
 
 `LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. A flow counts once, including cleanup. Plugin inspections such as `plugin headers list` leave the timestamp intact.
+
+Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests` and `network request` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
 
 Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle`, `--older-than` and `monitor history --last`. A day is always 24 elapsed hours, even across daylight saving changes.
 
@@ -469,6 +480,8 @@ boathook --session qa --tab checkout upload '#files' first.txt 'second document.
 ```
 
 The clipboard defaults to memory in the named session. Tabs in that session share it. Its contents expire on session stop or wipe. `clipboard read` reports text metadata. Add `--text` to return the contents. Copy uses the selected document's text selection. Paste dispatches a synthetic plain-text paste event to its focused editor. The browser inserts the text if the page leaves the default action available. A canceled event leaves insertion to the page's handler.
+
+`wipe` closes extra tabs, resumes the first tab and selects its blank main document and clears cookies, localStorage, sessionStorage, diagnostic history, references and the clipboard for this session. The first tab keeps its interception rules and download receipts. Web Storage cleanup requires the bundled Chrome extension’s `browsingData` permission. Partial cleanup returns `WIPE_INCOMPLETE`.
 
 Add `--system --origin https://example.com` to use the Chrome system clipboard for that origin. Access requires a matching selected document and the corresponding clipboard permission already granted by Chrome. Clipboard read or write failures return an error.
 

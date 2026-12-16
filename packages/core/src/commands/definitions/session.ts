@@ -7,7 +7,12 @@ import { handleIntercept } from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleStorage, type StorageType } from "../storage.ts";
 import { tabCommands } from "../tab.ts";
-import { handleThrottle, throttleArgs, throttleOptions } from "../throttle.ts";
+import {
+	handleThrottle,
+	resolveThrottle,
+	throttleArgs,
+	throttleOptions,
+} from "../throttle.ts";
 import { handleWipe } from "../wipe.ts";
 import { clipboardCommands } from "./clipboard.ts";
 import {
@@ -16,16 +21,16 @@ import {
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	commandGroup,
 	parsedContextCommand,
 	parsedPageCommand,
 	parsedQueryCommand,
 	positionals,
-	sessionCommandGroup,
 } from "./definition.ts";
 
 function storageCommands(type: StorageType) {
 	const area = type === "local" ? "localStorage" : "sessionStorage";
-	return sessionCommandGroup(
+	return commandGroup(
 		{
 			description: `Inspect and manage ${area}`,
 			usage: `boathook --session NAME storage ${type} <get|set|clear>`,
@@ -121,13 +126,10 @@ Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting t
 	tab: tabCommands,
 
 	wipe: argvContextCommand({
-		description: "Clear all session data",
+		description: "Clear session browsing data without changing configuration",
 		usage:
-			"boathook --session NAME wipe\n\nClears cookies, localStorage, sessionStorage, extra tabs, buffers, and the session clipboard without stopping the daemon.",
-		run: ({ clipboard, sessionContext, tabs, tabPage, signal }) => {
-			delete clipboard.text;
-			return handleWipe(sessionContext, tabs, tabPage, signal);
-		},
+			"boathook --session NAME wipe\n\nClears cookies, localStorage and sessionStorage across the session profile, closes extra tabs and clears diagnostic history, references and the session clipboard. The first tab keeps its interception rules. Web Storage cleanup requires the managed Chrome extension. Incomplete cleanup returns WIPE_INCOMPLETE.",
+		run: handleWipe,
 	}),
 	dialog: argvPageCommand({
 		keepsSnapshot: true,
@@ -165,7 +167,7 @@ Use --tab TAB to select the target. The policy applies to later alert, confirm, 
 boathook --session NAME frame switch <target|--selector CSS>  Use an index, name, URL substring or a child frame selector
 boathook --session NAME frame main                Return to the main document`,
 		...argvActions({
-			list: { inspectPage: ({ listFrames }) => listFrames() },
+			list: { inspection: true },
 			switch: {
 				args: positionals("target?"),
 				options: z.object({ "--selector": z.string().min(1).optional() }),
@@ -208,7 +210,7 @@ Examples:
 				}),
 			},
 			remove: { args: positionals("pattern") },
-			list: { inspectPage: ({ listIntercepts }) => listIntercepts() },
+			list: { inspection: true },
 			clear: {},
 		}),
 		run: ({ page, request, activeTabState, withPageLifetime }) =>
@@ -220,7 +222,7 @@ Examples:
 				),
 			),
 	}),
-	cookies: sessionCommandGroup(
+	cookies: commandGroup(
 		{
 			description: "Inspect and manage cookies",
 			usage: "boathook --session NAME cookies <get|set|clear>",
@@ -278,7 +280,7 @@ Examples:
 			}),
 		},
 	),
-	storage: sessionCommandGroup(
+	storage: commandGroup(
 		{
 			description: "Inspect and manage Web Storage",
 			usage: "boathook --session NAME storage <local|session> <get|set|clear>",
@@ -317,13 +319,14 @@ Examples:
   boathook --session NAME throttle off`,
 		args: throttleArgs,
 		options: throttleOptions,
-		run: ({ environment, input, request }) =>
-			handleThrottle(
-				environment,
-				input.args.preset,
-				input.options,
-				request.json,
-			),
+		plan: ({ args, options }) => {
+			const mode = resolveThrottle(args.preset, options);
+			return {
+				inspection: mode === "status",
+				run: ({ environment, request }) =>
+					handleThrottle(environment, mode, request.json),
+			};
+		},
 	}),
 	offline: argvContextCommand({
 		keepsSnapshot: true,

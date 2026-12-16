@@ -7,7 +7,7 @@ import {
 	readStyles,
 	singleElement,
 } from "../dom-read.ts";
-import { parsedPageCommand, sessionCommandGroup } from "./definition.ts";
+import { commandGroup, parsedPageCommand } from "./definition.ts";
 
 const selector = z.object({ selector: z.string().trim().min(1) });
 
@@ -28,7 +28,7 @@ function read(description: string, key: ElementProperty) {
 }
 
 export const domCommands = {
-	get: sessionCommandGroup(
+	get: commandGroup(
 		{
 			description: "Read a single element in the selected document",
 			usage: `boathook --session NAME get <value|box|styles> <selector|@ref>
@@ -57,10 +57,11 @@ Use text, html and attr for content, element-count for counts, and extract selec
 			}),
 			styles: parsedPageCommand({
 				description:
-					"Read computed CSS properties, optionally limited to one property",
+					"Read computed CSS properties, including a custom property such as --accent",
+				syntax: "delimited",
 				keepsSnapshot: true,
 				args: selector.extend({
-					property: z.string().trim().min(1).optional(),
+					property: z.string().trim().min(1).optional().meta({ literal: true }),
 				}),
 				run: async ({ target, input }) =>
 					readStyles(
@@ -70,7 +71,7 @@ Use text, html and attr for content, element-count for counts, and extract selec
 			}),
 		},
 	),
-	is: sessionCommandGroup(
+	is: commandGroup(
 		{
 			description:
 				"Query a single element's state without asserting or changing it",

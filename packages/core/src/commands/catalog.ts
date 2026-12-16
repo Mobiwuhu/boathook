@@ -107,13 +107,29 @@ export type CommandDescription = {
 	name: string;
 	description: string;
 	usage: string;
-	scope: "session" | "page" | "inspect";
+	scope?: "session" | "page" | "inspect";
 	syntax?: BuiltinCommand["syntax"];
 	flags: string[];
 	subcommands?: readonly string[];
 	actions?: Record<string, CommandDescription>;
 	schema: ReturnType<typeof commandSchema>;
 };
+
+function publicScope(
+	definition: CatalogEntry | Input,
+	parent?: CatalogEntry,
+): CommandDescription["scope"] {
+	if (
+		"actions" in definition ||
+		("actionInputs" in definition && definition.actionInputs)
+	)
+		return;
+	if ("inspect" in definition || "inspection" in definition) return "inspect";
+	// Legacy argv actions with input schemas alone run in the parent handler.
+	const handler = "scope" in definition ? definition : parent;
+	if (handler && "scope" in handler)
+		return handler.scope === "query" ? "session" : handler.scope;
+}
 
 function describeActions(
 	name: string,
@@ -128,12 +144,6 @@ function describeActions(
 	return Object.fromEntries(
 		Object.entries(inputs).map(([action, definition]) => {
 			const path = [name, action].join(" ");
-			const scope =
-				"scope" in definition
-					? definition.scope
-					: "inspect" in definition || "inspectPage" in definition
-						? ("inspect" as const)
-						: command.scope;
 			const description =
 				"description" in definition
 					? definition.description
@@ -154,7 +164,7 @@ function describeActions(
 					syntax: "syntax" in definition ? definition.syntax : undefined,
 					description,
 					usage,
-					scope: scope === "query" ? "session" : scope,
+					scope: publicScope(definition, command),
 					flags: Object.keys(definition.options?.shape ?? {}),
 					schema: inputSchema(definition),
 					...("actions" in definition && {
@@ -180,7 +190,7 @@ export const commandDescriptions: CommandDescription[] = publishedCommands.map(
 		name,
 		description: command.description,
 		syntax: command.syntax,
-		scope: command.scope === "query" ? "session" : command.scope,
+		scope: publicScope(command),
 		usage: commandUsage(name, command),
 		flags: Object.keys(command.options?.shape ?? {}),
 		subcommands: command.subcommands,

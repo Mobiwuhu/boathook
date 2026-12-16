@@ -1,7 +1,5 @@
 import type { StepResult as ReporterStep } from "@boathook/plugin-sdk";
 import { isCommandError } from "@boathook/plugin-sdk";
-import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Frame, Page } from "playwright";
 import type {
 	FlowCommand,
 	FlowCondition,
@@ -14,7 +12,7 @@ import { interpolateVars } from "./variables.ts";
 export type StepResult = ReporterStep & { response?: Response };
 
 export type FlowRuntime = {
-	usePage: <T>(read: (page: Page | Frame) => Promise<T>) => Promise<T>;
+	readCondition: (condition: FlowCondition) => Promise<boolean>;
 	execute: (step: FlowCommand) => Promise<Response>;
 	signal?: AbortSignal;
 };
@@ -38,30 +36,6 @@ function stepDescription(step: FlowStep): string {
 		"if" in step ? ["if", step.if.condition] : ["while", step.while.condition];
 	const [name, value] = Object.entries(condition)[0] ?? [];
 	return [kind, name, value].join(" ");
-}
-
-async function evaluateFlowCondition(
-	page: Page | Frame,
-	condition: FlowCondition,
-): Promise<boolean> {
-	if ("urlContains" in condition) {
-		return page.url().includes(condition.urlContains);
-	}
-	if ("urlPattern" in condition) {
-		return compileSafePattern(condition.urlPattern).test(page.url());
-	}
-	if ("textVisible" in condition)
-		return (await page.innerText("body")).includes(condition.textVisible);
-	// A bad selector or a detached frame is an execution error, including for
-	// negative conditions. Only a successful query can select a Flow branch.
-	if ("elementVisible" in condition)
-		return page.locator(condition.elementVisible).first().isVisible();
-	if ("elementNotVisible" in condition)
-		return !(await page
-			.locator(condition.elementNotVisible)
-			.first()
-			.isVisible());
-	return false;
 }
 
 export function dryRunFlow(
@@ -104,9 +78,11 @@ export async function runFlow(
 
 	async function shouldRun(condition: FlowCondition) {
 		runtime.signal?.throwIfAborted();
-		return runtime.usePage((page) =>
-			evaluateFlowCondition(page, interpolateStep(condition, vars)),
+		const result = await runtime.readCondition(
+			interpolateStep(condition, vars),
 		);
+		runtime.signal?.throwIfAborted();
+		return result;
 	}
 
 	async function perform(step: FlowStep): Promise<boolean> {

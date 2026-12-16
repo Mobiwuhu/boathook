@@ -1,7 +1,7 @@
 import { z } from "incur";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
-import { readProperty, singleElement } from "../dom-read.ts";
+import { singleElement } from "../dom-read.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
 import { handleEval } from "../eval.ts";
@@ -9,6 +9,7 @@ import { handleExtract } from "../extract.ts";
 import { handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
+import { elementActions, runElementAction } from "../locator-actions.ts";
 import { handlePageEval } from "../page-eval.ts";
 import { handlePress } from "../press.ts";
 import { handleReload } from "../reload.ts";
@@ -20,17 +21,22 @@ import { handleTitle } from "../title.ts";
 import { handleUpload } from "../upload.ts";
 import { handleUrl } from "../url.ts";
 import { describeDisplay, getViewport, resolveViewport } from "../viewport.ts";
-import { handleWait, waitArguments, waitOptions } from "../wait.ts";
+import {
+	handleWait,
+	parseWaitCondition,
+	waitArguments,
+	waitOptions,
+} from "../wait.ts";
 import {
 	argvActions,
 	argvPageCommand,
 	argvSessionPageCommand,
 	callerPath,
+	commandGroup,
 	invalidArguments,
 	optionFlags,
 	parsedPageCommand,
 	positionals,
-	sessionCommandGroup,
 } from "./definition.ts";
 import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
@@ -45,9 +51,6 @@ export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
 		effect: "change",
-		plan: ({ options }) => ({
-			exclusive: Boolean(options.viewport || options.device || options.preset),
-		}),
 		description:
 			"Navigate to a URL and report title, final URL, HTTP status and redirects",
 		args: z.object({ url: z.string().min(1) }),
@@ -68,29 +71,37 @@ export const pageCommands = {
 				.optional()
 				.describe("Use the mobile, tablet, or desktop preset"),
 		}),
-		run: async ({ page, environment, input, request }) => {
-			const { device, preset, viewport } = input.options;
-			if (!device && !preset && !viewport)
-				return handleGoto(page, input.args.url, undefined, request.json);
-			const display = resolveViewport({ size: viewport, device, preset });
-			await environment.setDisplay(display);
-			return handleGoto(page, input.args.url, display, request.json);
+		plan: ({ args, options }) => {
+			const { device, preset, viewport } = options;
+			const display =
+				device || preset || viewport
+					? resolveViewport({ size: viewport, device, preset })
+					: undefined;
+			return {
+				exclusive: !!display,
+				run: async ({ page, environment, request }) => {
+					if (display) await environment.setDisplay(display);
+					return handleGoto(page, args.url, display, request.json);
+				},
+			};
 		},
 	}),
 	text: parsedPageCommand({
 		description: "Read rendered text from the document or a single element",
 		usage: "boathook --session NAME text [selector|@ref]",
 		args: z.object({ target: z.string().trim().min(1).optional() }),
-		keepsSnapshot: true,
-		run: async ({ target, request, input, executionDeadline }) =>
-			input.args.target === undefined
-				? handleText(target())
-				: readProperty(
-						await singleElement(target(), input.args.target),
-						"text",
-						!!request.json,
-						executionDeadline,
-					),
+		...elementActions.text.behavior,
+		run: (context) => {
+			const { target } = context.input.args;
+			return target === undefined
+				? handleText(context.target())
+				: runElementAction(
+						context,
+						target,
+						(root) => singleElement(root, target),
+						elementActions.text.run,
+					);
+		},
 	}),
 	snapshot: parsedPageCommand({
 		description:
@@ -226,7 +237,7 @@ Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
 		args: positionals("keys+"),
 		run: ({ page, request }) => handlePress(page, request.args),
 	}),
-	viewport: sessionCommandGroup(
+	viewport: commandGroup(
 		{
 			description:
 				"Inspect the actual viewport or configure this tab and future tabs",
@@ -243,28 +254,31 @@ Flags:
 				description:
 					"Show actual geometry, settings, new-tab defaults and differences",
 				keepsSnapshot: true,
+				plan: () => ({ inspection: true }),
 				run: ({ environment, request }) =>
 					getViewport(environment, request.json),
 			}),
 			set: parsedPageCommand({
 				description: "Set the viewport size",
-				plan: ({ args, options }) => {
-					if (!args.size && !options.device && !options.preset)
-						throw new Error("Specify size, --device or --preset.");
-					return { exclusive: true };
-				},
 				args: positionals("size?", "height?", "scale?"),
 				options: z.object({
 					device: z.string().optional(),
 					preset: z.string().optional(),
 				}),
 
-				run: async ({ environment, input }) => {
-					const display = resolveViewport({ ...input.args, ...input.options });
-					await environment.setDisplay(display);
+				plan: ({ args, options }) => {
+					if (!args.size && !options.device && !options.preset)
+						throw new Error("Specify size, --device or --preset.");
+					const display = resolveViewport({ ...args, ...options });
 					return {
-						ok: true,
-						data: `Viewport set to ${describeDisplay(display)}`,
+						exclusive: true,
+						run: async ({ environment }) => {
+							await environment.setDisplay(display);
+							return {
+								ok: true,
+								data: `Viewport set to ${describeDisplay(display)}`,
+							};
+						},
 					};
 				},
 			}),
@@ -344,8 +358,10 @@ boathook --session NAME wait --download [path] [--expect-type MIME] [--expect-mi
 Without a path the returned file lasts only for the current browser context.
 
 Choose one mode. --state only applies to selectors and defaults to visible.
+Multiple matches fail. A missing selector satisfies hidden or detached.
+A ref must still identify its original node when the wait begins.
 --text matches a case-sensitive substring of visible body text.
---url uses a glob if the pattern contains *, otherwise a literal substring.
+--url checks the selected document. It uses a glob if the pattern contains *, otherwise a literal substring.
 Glob matches the whole URL and * spans any characters. Use --url-match to
 choose an explicit mode. Regex uses JavaScript regular expression source.
 --load checks the selected document's current load state. Use networkidle
@@ -370,32 +386,34 @@ Set global --timeout before wait to change the execution budget.`,
 					throw new Error(
 						"--download cannot be combined with another wait condition.",
 					);
-			} else if (
+				return { run: (ctx) => handleDownload(ctx, options, download) };
+			}
+			if (
 				expectType !== undefined ||
 				expectMinSize !== undefined ||
 				expectMaxSize !== undefined
 			)
 				throw new Error("File expectations require --download.");
-			return {};
-		},
-		run: (ctx) => {
-			const { target, request, config, executionDeadline, signal, input } = ctx;
-			if (input.options.download !== undefined)
-				return handleDownload(ctx, input.options, input.options.download);
-			return handleWait(
-				target,
-				input.args.target,
-				input.options,
-				executionDeadline === undefined
-					? resolveTimeout(request.timeout, config?.timeout)
-					: Math.max(1, executionDeadline - performance.now()),
-				signal,
-				!!request.json,
-			);
+			const condition = parseWaitCondition(args.target, options);
+			if ("error" in condition) throw new Error(condition.error);
+			return {
+				run: ({ target, request, config, executionDeadline, signal }) =>
+					handleWait(
+						target,
+						args.target,
+						options,
+						executionDeadline === undefined
+							? resolveTimeout(request.timeout, config?.timeout)
+							: Math.max(1, executionDeadline - performance.now()),
+						signal,
+						!!request.json,
+						condition,
+					),
+			};
 		},
 	}),
 	url: parsedPageCommand({
-		description: "Print the current page URL",
+		description: "Print the top-level tab URL, independent of frame selection",
 		keepsSnapshot: true,
 		run: ({ page }) => handleUrl(page),
 	}),
@@ -470,7 +488,7 @@ Defaults to the document root or the specified element. Use --inner to read its 
 			}),
 	}),
 	title: parsedPageCommand({
-		description: "Get the page title",
+		description: "Get the top-level tab title, independent of frame selection",
 		keepsSnapshot: true,
 		run: ({ page }) => handleTitle(page),
 	}),

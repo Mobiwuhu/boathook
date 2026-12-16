@@ -26,12 +26,12 @@ import {
 	argvSessionCommand,
 	argvSessionPageCommand,
 	callerPath,
+	commandGroup,
 	inspectCommand,
 	invalidArguments,
 	parsedContextCommand,
 	parsedSessionCommand,
 	positionals,
-	sessionCommandGroup,
 } from "./definition.ts";
 import {
 	snapshotViewAliases,
@@ -60,7 +60,7 @@ function shareFlow(action: "export" | "import" | "publish" | "install") {
 	});
 }
 export const workflowsCommands = {
-	flow: sessionCommandGroup(
+	flow: commandGroup(
 		{
 			description: "Run, list, or scaffold reusable command flows",
 			usage: `boathook --session NAME flow run <name|./file.json> [--var key=value ...] [--continue-on-error] [--reporter <format>] [--junit-property key=value ...] [--dry-run] [--stream] [--webhook <url>]
@@ -125,12 +125,15 @@ Built-in templates: smoke, login-smoke.`,
 Types:
   visible <selector|@ref>              Element is visible
   not-visible <selector|@ref>          Element is not visible
-  text-contains <text>                 Page contains text
-  text-not-contains <text>             Page does not contain text
-  url-contains <substring>             URL contains substring
-  url-pattern <regex>                  URL matches regex
+  text-contains <text>                 Selected document contains text (case-sensitive)
+  text-not-contains <text>             Selected document does not contain text (case-sensitive)
+  url-contains <substring>             Selected document URL contains substring
+  url-pattern <regex>                  Selected document URL matches regex
   element-text <selector|@ref> <text>  Element text contains value
   element-count <selector|@ref> <n>    Element count matches
+
+Element assertions use the selected document. Only element-count accepts
+multiple matches. A missing selector satisfies not-visible. A stale ref fails.
   permission <name> granted|denied [--var k=v ...]
 
 Flags:
@@ -138,11 +141,12 @@ Flags:
 		args: positionals("type", "operands+"),
 		options: z.object({ "--var": z.array(z.string()).optional() }),
 
-		run: ({ page, target, request, config }) =>
+		run: ({ page, target, request, config, executionDeadline }) =>
 			handleAssert(
 				config,
 				request.args[0] === "permission" ? page : target(),
 				request.args,
+				executionDeadline,
 			),
 	}),
 	healthcheck: parsedContextCommand({
@@ -259,7 +263,7 @@ Examples:
 		run: ({ page, request, environment }) =>
 			handleAssertAi(page, request.args, environment.saveImage),
 	}),
-	diff: sessionCommandGroup(
+	diff: commandGroup(
 		{
 			description: "Compare screenshots or page URLs",
 			usage: "boathook --session NAME diff <screenshot|url>",

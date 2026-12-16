@@ -1,10 +1,14 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { callerPath } from "@boathook/plugin-sdk";
+import { callerPath, isCommandError } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import { errors } from "playwright";
-import { resolveLocator } from "../browser/refs.ts";
-import type { DocumentRoot } from "../browser/tabs.ts";
+import {
+	requireAttachedRef,
+	requireCurrentRefs,
+	targetLocator,
+} from "../browser/refs.ts";
+import { type DocumentRoot, requireLiveDocument } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { downloadOptions } from "./download.ts";
@@ -46,6 +50,45 @@ function matchesGlob(url: string, glob: string): boolean {
 	return offset <= end;
 }
 
+export function parseWaitCondition(
+	operand: string | undefined,
+	{ state, text, url, urlMatch, load, fn }: Options,
+): { duration?: number; regex?: RegExp } | { error: string } {
+	if (
+		[operand, text, url, load, fn].filter((value) => value !== undefined)
+			.length !== 1
+	)
+		return {
+			error:
+				"Provide exactly one selector, duration, --text, --url, --load, or --fn.",
+		};
+	const numeric = operand !== undefined && /^[+-]?\d+(?:\.\d+)?$/.test(operand);
+	if (state && (operand === undefined || numeric))
+		return { error: "--state requires a selector or element reference." };
+	if (urlMatch && url === undefined)
+		return { error: "--url-match requires --url." };
+	if (operand !== undefined && !operand.trim())
+		return { error: "Provide a non-empty selector or duration." };
+	if (fn !== undefined && !fn.trim())
+		return { error: "Provide a non-empty JavaScript expression." };
+	if (numeric) {
+		const duration = Number(operand);
+		if (!/^[0-9]+$/.test(operand) || duration > MAX_TIMEOUT_MS)
+			return {
+				error: `Duration must be a whole number from 0 to ${MAX_TIMEOUT_MS} milliseconds.`,
+			};
+		return { duration };
+	}
+	if (url !== undefined && urlMatch === "regex") {
+		try {
+			return { regex: compileSafePattern(url) };
+		} catch (error) {
+			return { error: error instanceof Error ? error.message : String(error) };
+		}
+	}
+	return {};
+}
+
 export async function handleWait(
 	target: () => DocumentRoot,
 	operand: string | undefined,
@@ -53,30 +96,16 @@ export async function handleWait(
 	budgetMs: number,
 	signal?: AbortSignal,
 	json = false,
+	condition = parseWaitCondition(operand, options),
 ): Promise<Response> {
 	const { state, text, url, urlMatch, load, fn } = options;
-	const invalid = (error: string): Response => ({
-		ok: false,
-		code: "INVALID_ARGUMENTS",
-		exitCode: 2,
-		error,
-	});
-	if (
-		[operand, text, url, load, fn].filter((value) => value !== undefined)
-			.length !== 1
-	)
-		return invalid(
-			"Provide exactly one selector, duration, --text, --url, --load, or --fn.",
-		);
-	const numeric = operand !== undefined && /^[+-]?\d+(?:\.\d+)?$/.test(operand);
-	if (state && (operand === undefined || numeric))
-		return invalid("--state requires a selector or element reference.");
-	if (urlMatch && url === undefined)
-		return invalid("--url-match requires --url.");
-	if (operand !== undefined && !operand.trim())
-		return invalid("Provide a non-empty selector or duration.");
-	if (fn !== undefined && !fn.trim())
-		return invalid("Provide a non-empty JavaScript expression.");
+	if ("error" in condition)
+		return {
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+			exitCode: 2,
+			error: condition.error,
+		};
 
 	const success = (message: string, data: object): Response =>
 		json ? jsonResponse(data) : { ok: true, data: message };
@@ -113,12 +142,8 @@ export async function handleWait(
 
 	try {
 		signal?.throwIfAborted();
-		if (numeric) {
-			const ms = Number(operand);
-			if (!/^[0-9]+$/.test(operand) || ms > MAX_TIMEOUT_MS)
-				return invalid(
-					`Duration must be a whole number from 0 to ${MAX_TIMEOUT_MS} milliseconds.`,
-				);
+		if (condition.duration !== undefined) {
+			const ms = condition.duration;
 			if (ms >= budgetMs) {
 				await sleep(Math.max(1, Math.floor(remaining)), undefined, { signal });
 				return timedOut(`a ${ms}ms delay`);
@@ -129,20 +154,34 @@ export async function handleWait(
 		if (operand !== undefined) {
 			const selector = operand;
 			const expected = state ?? "visible";
-			return await poll(
-				`element "${selector}" to become ${expected}`,
-				async (timeout) => {
-					const resolved = resolveLocator(target(), selector);
-					if ("error" in resolved)
-						return { ok: false, code: "STALE_REF", error: resolved.error };
-					await resolved.locator.first().waitFor({ state: expected, timeout });
-					return success(`Element "${selector}" is ${expected}`, {
-						waited: "selector",
-						selector,
-						state: expected,
-					});
-				},
-			);
+			const isRef = selector.startsWith("@");
+			let checkRef = isRef;
+			const description = `element "${selector}" to become ${expected}`;
+			return await poll(description, async (timeout) => {
+				const root = target();
+				if (isRef) await requireCurrentRefs();
+				const locator = targetLocator(root, selector);
+				// A ref must identify an attached node when the wait starts.
+				// That node may then detach while a negative wait is in progress.
+				if (checkRef) {
+					requireAttachedRef(await locator.count());
+					checkRef = false;
+				}
+				signal?.throwIfAborted();
+				const left = Math.floor(deadline - performance.now());
+				if (left <= 0) return timedOut(description);
+				await locator.waitFor({
+					state: expected,
+					timeout: Math.min(timeout, left),
+				});
+				requireLiveDocument(root);
+				if (isRef) await requireCurrentRefs();
+				return success(`Element "${selector}" is ${expected}`, {
+					waited: "selector",
+					selector,
+					state: expected,
+				});
+			});
 		}
 		if (load) {
 			return await poll(`load state ${load}`, async (timeout) => {
@@ -153,16 +192,7 @@ export async function handleWait(
 		if (url !== undefined) {
 			const pattern = url;
 			const match = urlMatch ?? (pattern.includes("*") ? "glob" : "substring");
-			let regex: RegExp | undefined;
-			if (match === "regex") {
-				try {
-					regex = compileSafePattern(pattern);
-				} catch (error) {
-					return invalid(
-						error instanceof Error ? error.message : String(error),
-					);
-				}
-			}
+			const { regex } = condition;
 			return await poll(`URL to match "${pattern}" (${match})`, async () => {
 				const actual = target().url();
 				const matched = regex
@@ -226,7 +256,11 @@ export async function handleWait(
 			},
 		);
 	} catch (error) {
-		if (!signal?.aborted) throw error;
+		if (!signal?.aborted) {
+			if (isCommandError(error) && error.code === "STALE_REF")
+				return { ok: false, code: error.code, error: error.message };
+			throw error;
+		}
 		return {
 			ok: false,
 			code: "WAIT_CANCELLED",

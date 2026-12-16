@@ -1,8 +1,15 @@
-import { CommandError, pluginError } from "@boathook/plugin-sdk";
-import type { Locator } from "playwright";
-import { resolveLocator } from "../browser/refs.ts";
+import { pluginError } from "@boathook/plugin-sdk";
+import type { Locator, Page } from "playwright";
+import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
+import { handleClick } from "./click.ts";
+import type { PageBehavior, PageInvocation } from "./definitions/definition.ts";
+import { readProperty } from "./dom-read.ts";
+import { handleFill } from "./fill.ts";
+import { handleHover } from "./hover.ts";
+import { handleCheck } from "./keyboard.ts";
+import type { ClickInput } from "./pointer.ts";
 
 const textRoles = ["textbox", "searchbox", "combobox", "spinbutton"] as const;
 const checkedRoles = [
@@ -33,10 +40,8 @@ export type Action = keyof typeof roles;
 type Role = Parameters<DocumentRoot["getByRole"]>[0];
 export type TargetOptions = {
 	name?: string;
-	selector?: string;
 	exact?: boolean;
 	index?: string;
-	near?: string;
 };
 
 export function namedLocator(
@@ -50,45 +55,107 @@ export function namedLocator(
 		.reduce((a, b) => a.or(b));
 }
 
-export async function locatorAction(
+export async function resolveElementTarget(
 	page: DocumentRoot,
-	action: Action,
 	target: string,
-	options: TargetOptions,
-	run: (locator: Locator) => Promise<Response>,
+	action?: Action,
+	{ name, exact, index }: TargetOptions = {},
+): Promise<Locator> {
+	let locator: Locator;
+	if (name && action) {
+		locator = namedLocator(page, roles[action], name, exact);
+		if (action !== "click")
+			locator = locator
+				.or(page.getByLabel(name, { exact }))
+				.or(page.getByPlaceholder(name, { exact }));
+	} else {
+		locator = targetLocator(page, target);
+		if (target.startsWith("@")) requireAttachedRef(await locator.count());
+	}
+	return index === undefined ? locator : locator.nth(Number(index));
+}
+
+export type ElementInvocation = {
+	page: DocumentRoot;
+	tabPage: Page;
+	locator: Locator;
+	target: string;
+	deadline?: number;
+	signal?: AbortSignal;
+	json: boolean;
+};
+
+export async function runElementAction(
+	context: PageInvocation,
+	target: string,
+	locate: (root: DocumentRoot) => Locator | Promise<Locator>,
+	run: (element: ElementInvocation) => Promise<Response>,
 ): Promise<Response> {
 	try {
-		const { name, exact, index } = options;
-		let locator: Locator;
-		if (name) {
-			locator = namedLocator(page, roles[action], name, exact);
-			if (action !== "click")
-				locator = locator
-					.or(page.getByLabel(name, { exact }))
-					.or(page.getByPlaceholder(name, { exact }));
-		} else {
-			const result = resolveLocator(page, target);
-			if ("error" in result)
-				return { ok: false, error: result.error, code: "STALE_REF" };
-			locator = result.locator;
-			if (target.startsWith("@")) {
-				if ((await locator.count()) !== 1)
-					return {
-						ok: false,
-						code: "STALE_REF",
-						error:
-							"The original node is detached or replaced. Run snapshot again.",
-					};
-			}
-		}
-		if (index !== undefined) locator = locator.nth(Number(index));
-		// Keep Playwright's strictness and actionability checks on the final operation.
-		return await run(locator);
-	} catch (err) {
-		if (err instanceof CommandError) return pluginError(err);
-		return {
-			ok: false,
-			error: err instanceof Error ? err.message : String(err),
-		};
+		const page = context.target();
+		// Use Playwright's strictness and actionability checks on the final operation.
+		return await run({
+			page,
+			tabPage: context.page,
+			locator: await locate(page),
+			target,
+			deadline: context.executionDeadline,
+			signal: context.signal,
+			json: !!context.request.json,
+		});
+	} catch (error) {
+		return pluginError(error);
 	}
 }
+
+function setChecked(checked: boolean) {
+	return {
+		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
+		run: ({ locator, deadline, signal, json }: ElementInvocation) =>
+			handleCheck(locator, checked, { deadline, signal, json }),
+	};
+}
+
+function clickBehavior(options: ClickInput = {}): PageBehavior {
+	return {
+		effect: "activate",
+		inputUse: options.modifiers === undefined ? "pointer" : "unheld",
+	};
+}
+
+export const elementActions = {
+	click: {
+		behavior: clickBehavior(),
+		plan: clickBehavior,
+		run: (
+			{ page, locator, target, deadline }: ElementInvocation,
+			input: ClickInput & { near?: string } = {},
+			double = false,
+		) =>
+			handleClick(page, locator, target, {
+				near: input.near,
+				deadline,
+				input,
+				double,
+			}),
+	},
+	fill: {
+		behavior: { effect: "change", inputUse: "keyboard" } satisfies PageBehavior,
+		run: ({ locator, json }: ElementInvocation, value: string) =>
+			handleFill(locator, value, json),
+	},
+	check: setChecked(true),
+	uncheck: setChecked(false),
+	hover: {
+		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
+		run: (
+			{ locator, target, deadline, signal }: ElementInvocation,
+			duration = 0,
+		) => handleHover(locator, target, deadline, duration, signal),
+	},
+	text: {
+		behavior: { keepsSnapshot: true } satisfies PageBehavior,
+		run: ({ locator, json, deadline }: ElementInvocation) =>
+			readProperty(locator, "text", json, deadline),
+	},
+};

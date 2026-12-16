@@ -110,13 +110,22 @@ export async function checkKeyboard({
 		await run("session", "start", name, "--url", server.url.href);
 		const discovery = JSON.parse(await run("--json", "--llms-full")).data
 			.commands;
-		for (const path of ["focus", "type", "check", "uncheck", "select"]) {
-			assert.match(await run("help", path), /--selector/);
-			assert.ok(
-				discovery
-					.find((item: { name: string }) => item.name === path)
-					?.flags.includes("--selector"),
+		for (const path of [
+			"click",
+			"dblclick",
+			"fill",
+			"focus",
+			"type",
+			"check",
+			"uncheck",
+			"select",
+		]) {
+			assert.doesNotMatch(await run("help", path), /--selector/);
+			const leaf = discovery.find(
+				(item: { name: string }) => item.name === path,
 			);
+			assert.ok(leaf.schema.args.properties.selector);
+			assert.ok(!leaf.flags.includes("--selector"));
 		}
 		assert.deepEqual(
 			Object.keys(

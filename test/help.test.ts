@@ -27,10 +27,14 @@ test("each daemon command advertises its input and help", () => {
 	expect(commandDescriptions.map(({ name }) => name).sort()).toEqual(
 		[...BUILTIN_COMMANDS].sort(),
 	);
-	for (const { description, usage, scope, schema } of commandDescriptions) {
+	const remaining = [...commandDescriptions];
+	for (const { description, usage, scope, schema, actions } of remaining) {
 		expect(description.length).toBeGreaterThan(0);
 		expect(usage.length).toBeGreaterThan(0);
-		expect(["page", "session"]).toContain(scope);
+		if (actions) {
+			expect(scope).toBeUndefined();
+			remaining.push(...Object.values(actions));
+		} else expect(["page", "session", "inspect"]).toContain(scope);
 		expect(schema.args.type).toBe("object");
 		expect(schema.options.type).toBe("object");
 	}
@@ -60,7 +64,8 @@ test("snapshot advertises the same inputs through long and short flags", () => {
 
 test("tab help and schema come from its session actions", () => {
 	const tab = commandDescriptions.find(({ name }) => name === "tab");
-	expect(tab?.scope).toBe("session");
+	expect(tab?.scope).toBeUndefined();
+	expect(tab?.actions?.new?.scope).toBe("session");
 	expect(tab?.subcommands).toEqual([
 		"list",
 		"keep",
