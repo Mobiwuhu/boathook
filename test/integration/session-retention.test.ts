@@ -48,6 +48,21 @@ async function seed(name: string, age = week + 1000, idleTimeout = 600) {
 	return paths;
 }
 
+test("default removal waits ten full days from last use and honors an explicit override", async () => {
+	const day = 86_400_000;
+	const eightDays = await seed("eight-days", 8 * day);
+	const recent = await seed("recent", 10 * day - 60_000);
+	const due = await seed("due", 10 * day);
+	await configure({ session: { stopAfter: "10m" } });
+	await sweepSessions(removeExpiredSession);
+	expect(existsSync(eightDays.dir)).toBe(true);
+	expect(existsSync(recent.dir)).toBe(true);
+	expect(existsSync(due.dir)).toBe(false);
+	await configure(policy);
+	await sweepSessions(removeExpiredSession);
+	expect(existsSync(eightDays.dir)).toBe(false);
+});
+
 test("fresh login drafts and probes alone do not keep a worker running", async () => {
 	await configure(policy);
 	const draft = await writeLoginDraft(
@@ -116,7 +131,7 @@ test("only stopped, expired ordinary sessions in the configured root are removed
 });
 
 test("removal rechecks both last use and local consent under the session lock", async () => {
-	for (const change of ["reuse", "disable", "extend"]) {
+	for (const change of ["reuse", "disable", "opt-out", "reset", "extend"]) {
 		await configure(policy);
 		const paths = await seed(change);
 		let attempted = false;
@@ -128,6 +143,9 @@ test("removal rechecks both last use and local consent under the session lock", 
 					lastUsedAt: new Date().toISOString(),
 				});
 			else if (change === "disable") await configure({});
+			else if (change === "opt-out")
+				await configure({ session: { removeAfter: false } });
+			else if (change === "reset") await configure({ session: {} });
 			else await configure({ session: { removeAfter: "30d" } });
 			return removeExpiredSession(name);
 		});

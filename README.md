@@ -440,16 +440,17 @@ To share a policy across bots, merge the `session` field below into `~/.boathook
 {
   "session": {
     "stopAfter": "10m",
-    "removeAfter": "7d"
+    "removeAfter": "10d"
   }
 }
 ```
 
-Both deadlines start at `LAST USED`. If the last action finishes at 9 a.m. Monday, Chrome stops at 9:10 a.m. and the profile remains available. After seven full days of inactivity the session becomes eligible for removal. Reopening it restarts both clocks. Status and tab listings leave the clocks unchanged. In-flight work finishes before an idle stop.
+Both deadlines start at `LAST USED`. If the last action finishes at 9 a.m. Monday, Chrome stops at 9:10 a.m. and the profile remains available. After ten full days (240 hours) of inactivity the session becomes eligible for removal. Reopening it restarts both clocks. Status and tab listings leave the clocks unchanged. In-flight work finishes before an idle stop.
 
 - `stopAfter` defaults to `24h`. Regular sessions read it at launch and restart. Use `boathook session restart qa --idle-timeout 1800` to override it in seconds for one session. The override persists across restarts.
-- **Automatic removal is off by default.** Set `removeAfter` longer than `stopAfter`. Both take a positive integer followed by `m`, `h` or `d`. Preview idle sessions with `boathook session list --idle 7d` first. Enabling removal covers existing and new regular sessions in this state directory. It permanently deletes the session profile, tab records and session artifacts. Login templates and drafts are preserved. Omit `removeAfter` to release memory only.
-- After configuration or a reboot, the first `session start` or `session restart` starts one shared cleanup process from the same executable. It checks for overdue sessions immediately and rechecks at most a minute apart. Before deletion it checks the policy and activity again, and verifies that the session stopped and released its profile. Running, locked and uncertain sessions and those without usage history are skipped. Removing `removeAfter` or exhausting the work lets the process exit at the next check. See `run/retention.log` in the state directory for cleanup records.
+- **With `session` configured, `removeAfter` defaults to `10d`.** Set `"removeAfter": false` to stop sessions without deleting them. Omitting the entire `session` section disables automatic removal. Durations take a positive integer followed by `m`, `h` or `d`. The removal interval must exceed the stop interval.
+- Preview idle sessions with `boathook session list --idle 10d` first. Enabling removal covers existing and new regular sessions in this state directory. It permanently deletes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
+- With automatic removal enabled, the first `session start` or `session restart` starts one shared cleanup process from the same executable. After a reboot the same commands restart it. It checks for overdue sessions immediately and rechecks at most a minute apart. Before deletion it checks the policy and activity again, and verifies that the session stopped and released its profile. Running, locked and uncertain sessions and those without usage history are skipped. Disabling removal or exhausting the work lets the process exit at the next check. See `run/retention.log` in the state directory for cleanup records.
 
 ## Reuse a login
 

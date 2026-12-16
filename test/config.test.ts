@@ -32,16 +32,26 @@ describe("session configuration", () => {
 		expect(configInputSchema.safeParse({ session }).success).toBe(false);
 		const write = (value: object) =>
 			Bun.write(join(root, "config.json"), JSON.stringify({ session: value }));
+		await write({});
+		expect((await readLocalConfig()).session?.removeAfter).toBe(864_000_000);
+		await write({ stopAfter: "10m" });
+		expect((await readLocalConfig()).session).toEqual({
+			stopAfter: 600_000,
+			removeAfter: 864_000_000,
+		});
 		await write(session);
 		expect((await readLocalConfig()).session).toEqual({
 			stopAfter: 600_000,
 			removeAfter: 604_800_000,
 		});
-		await write({ stopAfter: "30d" });
-		expect((await readLocalConfig()).session?.removeAfter).toBeUndefined();
+		await write({ stopAfter: "30d", removeAfter: false });
+		expect((await readLocalConfig()).session?.removeAfter).toBe(false);
 		for (const value of [
 			{ stopAfter: "0m" },
 			{ stopAfter: "0.5h" },
+			{ stopAfter: "10d" },
+			{ stopAfter: "11d" },
+			{ removeAfter: true },
 			{ removeAfter: "1d" },
 			{ stopAfter: "2h", removeAfter: "120m" },
 			{ stopAfter: "1d", removeAfter: "10m" },

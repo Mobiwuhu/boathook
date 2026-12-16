@@ -820,20 +820,20 @@ async function checkRetention() {
 		return JSON.parse(result.out).data;
 	};
 	try {
-		await writeFile(policy, JSON.stringify({ session: { stopAfter: "10m" } }));
+		await writeFile(
+			policy,
+			JSON.stringify({ session: { stopAfter: "10m", removeAfter: false } }),
+		);
 		assert.equal((await runSession("start", "expired")).idleTimeout, 600);
 		await runSession("stop", "expired");
 		assert.equal(existsSync(owner), false);
 		await writeFile(
 			join(expired, "usage.json"),
 			JSON.stringify({
-				lastUsedAt: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+				lastUsedAt: new Date(Date.now() - 10 * 86_400_000).toISOString(),
 			}),
 		);
-		await writeFile(
-			policy,
-			JSON.stringify({ session: { stopAfter: "10m", removeAfter: "7d" } }),
-		);
+		await writeFile(policy, JSON.stringify({ session: { stopAfter: "10m" } }));
 		assert.equal(
 			(await runSession("start", "active", "--idle-timeout", "120"))
 				.idleTimeout,
@@ -852,7 +852,7 @@ async function checkRetention() {
 		}
 		assert.equal((await runSession("status", "active")).state, "running");
 		console.log(
-			"PASS: local idle policy, explicit override, single cleanup worker and stopped profile removal",
+			"PASS: ten-day default, explicit opt-out, idle override, one worker and stopped profile removal",
 		);
 	} finally {
 		await rm(policy, { force: true });
