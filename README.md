@@ -532,6 +532,8 @@ For agents, `boathook --json --llms-full` lists available commands. Put global f
 
 Plugins are optional. Use [headers](packages/headers/README.md) to set a request header for one session. Without a host filter it applies to all hosts in that session.
 
+`plugin list` shows installed packages. Select a session to list its enabled plugins. `plugin install` runs locally. Enabling or disabling a plugin requires a session. `--observe` and `--input-hold` apply only to supported built-in page actions.
+
 ```bash
 boathook plugin install @boathook/headers
 boathook session start preview --plugin headers

@@ -532,6 +532,8 @@ Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等�
 
 插件按需安装。例如，[headers](packages/headers/README.zh-CN.md) 可以给单个会话设置请求头。省略域名过滤条件时，规则对该会话访问的所有主机生效。
 
+`plugin list` 列出本机已安装的插件，选择会话后列出该会话启用的插件。`plugin install` 在本机执行。启用和停用插件需要选择会话。`--observe` 和 `--input-hold` 仅用于支持它们的内置页面动作。
+
 ```bash
 boathook plugin install @boathook/headers
 boathook session start preview --plugin headers

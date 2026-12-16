@@ -12,7 +12,7 @@ import {
 	selectBuiltinCommand,
 } from "../../packages/core/src/commands/catalog.ts";
 
-test("new groups use complete paths and stop matching at a leaf", () => {
+test("new groups use complete paths and stop matching at a leaf", async () => {
 	const action = local("profile nested list", {
 		description: "test",
 		args: z.object({ name: z.string() }),
@@ -24,8 +24,8 @@ test("new groups use complete paths and stop matching at a leaf", () => {
 		"list",
 		"list",
 	]);
-	expect(match?.command.execute(match.argv)).toBe("list");
-	expect(() => action.execute(["one", "two"])).toThrow();
+	expect(await match?.command.execute(match.argv)).toBe("list");
+	await expect(action.execute(["one", "two"])).rejects.toThrow();
 	for (const names of [
 		["tab", "tab close"],
 		["tab close", "tab"],
@@ -353,4 +353,41 @@ test("the command tree owns Flow entry points, caller paths, and effective leaf 
 		cmd: "run",
 		args: ["--", "script.ts", "--input", "relative", "--"],
 	});
+});
+
+test("a local leaf owns its session and timeout requirements regardless of its path", async () => {
+	const query = local("sample nested query", {
+		description: "read a session",
+		session: "required",
+		timeout: true,
+		run: (_input, target) => target,
+	});
+	const change = local("sample nested change", {
+		description: "change a session",
+		session: "required",
+		run: (_input, target) => target.session,
+	});
+	const offline = local("sample list", {
+		description: "offline",
+		run: () => "offline",
+	});
+	const target = { session: "test", timeout: 500 };
+	expect(await query.execute([], target)).toEqual(target);
+	expect(await change.execute([], { session: "test" })).toBe("test");
+	await expect(change.execute([], target)).rejects.toMatchObject({
+		code: "INVALID_ARGUMENTS",
+	});
+	await expect(offline.execute([], { session: "test" })).rejects.toMatchObject({
+		code: "INVALID_ARGUMENTS",
+	});
+	for (const command of [query, change, offline])
+		for (const selector of [
+			{ tab: "t" },
+			{ snapshotId: "s" },
+			{ observe: true },
+			{ inputHold: "h" },
+		])
+			await expect(command.execute([], selector)).rejects.toMatchObject({
+				code: "INVALID_ARGUMENTS",
+			});
 });

@@ -7,6 +7,8 @@ import {
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
+export const completionShell = z.enum(["bash", "zsh", "fish"]);
+
 export const globalOptions = z.object({
 	observe: z
 		.boolean()

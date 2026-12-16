@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { BUILTIN_COMMANDS, commandDescriptions } from "@boathook/core";
+import { indexCommands } from "@boathook/plugin-sdk";
 import {
 	commandHelp,
 	describeCommands,
+	flattenCommands,
 	helpFor,
 } from "../apps/cli/src/cli/discovery.ts";
 
@@ -135,4 +137,20 @@ test("DOM reader and find help advertise the streamlined commands", async () => 
 	expect(
 		helpFor(commands, "help", ["find", "testid"]).matches[0]?.flags,
 	).toEqual([]);
+});
+
+test("every public executable is unique and never a parent of another command", async () => {
+	const commands = await describeCommands();
+	const leaves = flattenCommands(commands, true);
+	const paths = indexCommands(leaves);
+	expect(paths.size).toBe(leaves.length);
+	expect(paths.has("plugin")).toBe(false);
+	expect(paths.get("plugin install")?.schema?.args?.required).toEqual([
+		"source",
+	]);
+	for (const key of ["plugin enable", "plugin disable"]) {
+		expect(paths.get(key)?.schema?.args?.required).toEqual(["id"]);
+		expect(paths.get(key)?.scope).toBe("session");
+	}
+	expect(paths.get("config inspect")?.scope).toBe("session");
 });

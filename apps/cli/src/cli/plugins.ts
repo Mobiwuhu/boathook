@@ -7,18 +7,64 @@ import {
 	setSessionPluginEnabled,
 } from "@boathook/core";
 import { CommandError } from "@boathook/plugin-sdk";
+import { z } from "incur";
+import { local } from "./local.ts";
 import { writeCommandResponse, writeResult } from "./output.ts";
 
-export const pluginSwitches = {
-	enable: {
-		description: "为会话启用插件",
-		usage: "boathook --session NAME plugin enable ID",
-	},
-	disable: {
-		description: "停用会话插件并保留配置",
-		usage: "boathook --session NAME plugin disable ID",
-	},
-} as const;
+export function createPluginProgram(json: boolean) {
+	function toggle(action: "enable" | "disable", description: string) {
+		const command = `plugin ${action}`;
+		return local(command, {
+			description,
+			session: "required",
+			usage: `boathook --session NAME ${command} ID`,
+			args: z.object({ id: z.string().min(1) }),
+			async run({ args }, { session }) {
+				const result = await setSessionPluginEnabled(
+					session,
+					args.id,
+					action === "enable",
+				);
+				const status = result.enabled ? "已启用" : "已停用";
+				writeResult(command, result, {
+					json,
+					session,
+					text: `${result.id}\t${status}${result.restarted ? "，已重开会话" : ""}`,
+				});
+			},
+		});
+	}
+	return [
+		local("plugin install", {
+			description: "安装插件包",
+			usage: "boathook plugin install SOURCE",
+			args: z.object({ source: z.string().min(1) }),
+			async run({ args }) {
+				writeResult("plugin install", await installPlugin(args.source), {
+					json,
+				});
+			},
+		}),
+		local("plugin list", {
+			description: "列出已安装或会话启用的插件",
+			session: "optional",
+			timeout: true,
+			usage: "boathook [--session NAME] plugin list",
+			async run(_, { session, timeout }) {
+				const plugins = session
+					? await sessionPluginManifests(session, timeout)
+					: [...(await installedPlugins()).values()];
+				writeResult(
+					"plugin list",
+					plugins.map(({ commands: _, ...plugin }) => plugin),
+					{ json, session },
+				);
+			},
+		}),
+		toggle("enable", "为会话启用插件"),
+		toggle("disable", "停用会话插件并保留配置"),
+	];
+}
 
 export async function runPluginCommand({
 	session,
@@ -29,7 +75,7 @@ export async function runPluginCommand({
 	snapshotId,
 	onCommand,
 }: {
-	session?: string;
+	session: string;
 	args: string[];
 	json: boolean;
 	timeout?: number;
@@ -38,74 +84,13 @@ export async function runPluginCommand({
 	onCommand?: (command: string) => void;
 }): Promise<void> {
 	const [id, ...path] = args;
-	if (!id || (id === "list" && path.length))
+	if (!id)
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
 			"Use boathook help plugin for usage.",
 			2,
 		);
-	if (id === "install") {
-		const [source] = path;
-		if (!source || source.startsWith("-") || path.length !== 1 || session)
-			throw new CommandError(
-				"INVALID_ARGUMENTS",
-				"请使用 boathook plugin install SOURCE。",
-			);
-		writeResult("plugin install", await installPlugin(source), { json });
-		return;
-	}
-	if (id === "enable" || id === "disable") {
-		const command = `plugin ${id}`;
-		onCommand?.(command);
-		const definition = pluginSwitches[id];
-		const [plugin] = path;
-		if (!plugin || path.length !== 1)
-			throw new CommandError("INVALID_ARGUMENTS", definition.usage, 2);
-		if (!session)
-			throw new CommandError(
-				"SESSION_REQUIRED",
-				"请用 --session NAME 选择要操作的会话。",
-			);
-		const result = await setSessionPluginEnabled(
-			session,
-			plugin,
-			id === "enable",
-		);
-		const status = result.enabled ? "已启用" : "已停用";
-		writeResult(command, result, {
-			json,
-			session,
-			text: `${result.id}\t${status}${result.restarted ? "，已重开会话" : ""}`,
-		});
-		return;
-	}
-	if (!session) {
-		const installed = await installedPlugins();
-		if (id === "list") {
-			writeResult(
-				"plugin list",
-				[...installed.values()].map(
-					({ commands: _commands, ...plugin }) => plugin,
-				),
-				{ json },
-			);
-			return;
-		}
-		throw new CommandError(
-			"SESSION_REQUIRED",
-			"请用 --session NAME 选择要操作的会话。",
-		);
-	}
-
 	const plugins = await sessionPluginManifests(session, timeout);
-	if (id === "list") {
-		writeResult(
-			"plugin list",
-			plugins.map(({ commands: _commands, ...plugin }) => plugin),
-			{ json, session },
-		);
-		return;
-	}
 	const plugin = plugins.find((plugin) => plugin.id === id);
 	if (!plugin)
 		throw new CommandError(

@@ -3,7 +3,7 @@ export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,
 } from "./commands/catalog.ts";
-export { handleDevices } from "./commands/devices.ts";
+export { describeDevice, listDevices } from "./commands/devices.ts";
 export { prepareCommandArgs } from "./commands/prepare.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
 export {

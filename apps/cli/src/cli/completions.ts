@@ -6,20 +6,8 @@ import {
 	describeCommands,
 	flattenCommands,
 } from "./discovery.ts";
-import { globalFlags } from "./options.ts";
+import { completionShell, globalFlags } from "./options.ts";
 import { globalArgsEnd, parseArgs } from "./parse.ts";
-
-type Shell = "bash" | "zsh" | "fish";
-
-function isShell(value?: string): value is Shell {
-	return value === "bash" || value === "zsh" || value === "fish";
-}
-
-export function generateCompletions(shell: string): string | null {
-	if (!isShell(shell)) return null;
-	// macOS still ships Bash 3.2, which lacks the nosort option.
-	return `${Completions.register(shell, "boathook").replace(" -o nosort", "")}\n`;
-}
 
 type CompletionNode = {
 	description?: string;
@@ -66,8 +54,8 @@ function completionTree(descriptions: CommandDescription[]) {
 }
 
 export async function completeFromShell(argv: string[]): Promise<boolean> {
-	const shell = process.env.COMPLETE;
-	if (!isShell(shell) || argv[0] !== "--") return false;
+	const shell = completionShell.safeParse(process.env.COMPLETE).data;
+	if (!shell || argv[0] !== "--") return false;
 
 	const words = argv.slice(1);
 	const configuredIndex = process.env._COMPLETE_INDEX;

@@ -258,6 +258,11 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.ok((await run("help", "help")).includes("boathook help [COMMAND]"));
 	assert.match(await run("help", "version"), /boathook version/);
 	assert.match(await run("help", "plugin"), /boathook plugin install SOURCE/);
+	assert.equal(
+		await run("plugin", "install", "example", "--help"),
+		await run("help", "plugin", "install"),
+	);
+	assert.equal(await run("completions"), await run("completions", "bash"));
 	assert.match(await run("help", "tab"), /tab rename/);
 	const flowHelp = await run("help", "flow");
 	assert.ok(flowHelp.includes("flow init <template> [name] [--force]"));
@@ -407,6 +412,16 @@ async function checkOfflineQueries(): Promise<void> {
 		["--observe", "--observe", "title"],
 		["template", "ls"],
 		["plugin", "list", "--typo"],
+		["plugin", "list", "extra"],
+		["plugin", "list", "--"],
+		["--tab", "B", "plugin", "list"],
+		["--session", "missing", "plugin", "install", "unused"],
+		["--session", "missing", "--timeout", "50", "plugin", "enable", "unused"],
+		["--observe", "plugin", "unused", "action"],
+		["--timeout", "1", "plugin", "list"],
+		["--tab", "B", "config", "inspect"],
+		["devices", "search", "   "],
+		["devices", "info", "   "],
 		["tab", "typo", "--help"],
 		["help", "trace", "typo"],
 		["--format=json", "session", "list"],

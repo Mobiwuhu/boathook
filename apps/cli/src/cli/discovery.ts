@@ -6,7 +6,6 @@ import {
 import { indexCommands } from "@boathook/plugin-sdk";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
-import { pluginSwitches } from "./plugins.ts";
 import { createProgram } from "./program.ts";
 
 type Properties = {
@@ -28,36 +27,11 @@ export type CommandDescription = {
 	schema?: { args?: Properties; options?: Properties };
 };
 
-const controls: CommandDescription[] = [
-	{
-		name: "plugin",
-		description: "安装、启停和调用插件",
-		usage:
-			"boathook plugin list | install SOURCE\nboathook --session NAME plugin list | enable ID | disable ID | ID COMMAND",
-	},
-	{ name: "plugin list", description: "列出已安装或会话启用的插件" },
-	{
-		name: "plugin install",
-		description: "安装插件包",
-		usage: "boathook plugin install SOURCE",
-	},
-	...Object.entries(pluginSwitches).map(([name, definition]) => ({
-		name: `plugin ${name}`,
-		...definition,
-		scope: "session" as const,
-	})),
-	{
-		name: "completions",
-		description: "生成 Shell 补全脚本",
-		usage: "boathook completions bash|zsh|fish",
-	},
-	{
-		name: "help",
-		description: "查看命令用法",
-		usage: "boathook help [COMMAND]",
-	},
-	{ name: "version", description: "查看版本", usage: "boathook version" },
-];
+const helpCommand: CommandDescription = {
+	name: "help",
+	description: "查看命令用法",
+	usage: "boathook help [COMMAND]",
+};
 
 export function flattenCommands(
 	commands: CommandDescription[],
@@ -74,12 +48,16 @@ export function flattenCommands(
 }
 
 export async function describeProductCommands(): Promise<CommandDescription[]> {
-	return createProgram(false).map(({ name, description, schema }) => ({
-		name,
-		description,
-		schema,
-		flags: commandFlags({ name, description, schema }),
-	}));
+	return createProgram(false).map(
+		({ name, description, schema, scope, usage }) => ({
+			scope,
+			usage,
+			name,
+			description,
+			schema,
+			flags: commandFlags({ name, description, schema }),
+		}),
+	);
 }
 
 export async function describeCommands({
@@ -111,10 +89,10 @@ export async function describeCommands({
 	indexCommands([
 		...product,
 		...flattenCommands(pages, true),
-		...controls.filter((c) => c.name !== "plugin"),
+		helpCommand,
 		...pluginCommands,
 	]);
-	return [...product, ...pages, ...controls, ...pluginCommands].sort((a, b) =>
+	return [...product, ...pages, helpCommand, ...pluginCommands].sort((a, b) =>
 		a.name.localeCompare(b.name),
 	);
 }
@@ -165,6 +143,7 @@ export function commandHelp(command: CommandDescription): string {
 		command.usage ??
 		[
 			"boathook",
+			...(command.scope === "session" ? ["--session NAME"] : []),
 			command.name,
 			...args.map((name) =>
 				command.schema?.args?.required?.includes(name)

@@ -5,7 +5,10 @@ import { desktop } from "../packages/core/src/browser/display.ts";
 import { BrowserEnvironment } from "../packages/core/src/browser/environment.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
-import { handleDevices } from "../packages/core/src/commands/devices.ts";
+import {
+	describeDevice,
+	listDevices,
+} from "../packages/core/src/commands/devices.ts";
 import { resolveViewport } from "../packages/core/src/commands/viewport.ts";
 import { displayFixture } from "./support/display.ts";
 
@@ -127,7 +130,7 @@ test.each(
 });
 
 test("list, search, info and display selection share every installed descriptor", async () => {
-	const all = await handleDevices(["list"], true);
+	const all = listDevices("", true);
 	expect(all.ok).toBe(true);
 	if (!all.ok || !Array.isArray(all.data)) throw new Error("missing catalog");
 	expect(all.data).toHaveLength(Object.keys(devices).length);
@@ -146,11 +149,12 @@ test("list, search, info and display selection share every installed descriptor"
 			userAgent: device.userAgent,
 		});
 		expect(all.data).toContainEqual(selected);
-		expect(
-			await handleDevices(["info", name.toLowerCase()], true),
-		).toMatchObject({ ok: true, data: selected });
+		expect(describeDevice(name.toLowerCase(), true)).toMatchObject({
+			ok: true,
+			data: selected,
+		});
 	}
-	expect(await handleDevices(["search", "IPHONE 14"], true)).toMatchObject({
+	expect(listDevices("IPHONE 14", true)).toMatchObject({
 		ok: true,
 		data: all.data.filter((d) => d.name.includes("iPhone 14")),
 	});

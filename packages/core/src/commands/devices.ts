@@ -30,38 +30,30 @@ export function deviceProfile(name: string) {
 	);
 }
 
-export async function handleDevices(
-	[action, ...args]: string[],
-	json = false,
-): Promise<Response> {
-	const name = args.join(" ").trim();
-	if (action === "info" && name) {
-		const device = deviceProfile(name);
-		if (!device)
-			return {
-				ok: false,
-				error: `Device "${name}" not found. Run boathook devices list.`,
-			};
-		if (json) return jsonResponse(device);
-		return {
-			ok: true,
-			data: [
-				`Device: ${device.name}`,
-				`Viewport: ${device.width}x${device.height}`,
-				`Screen: ${device.screen.width}x${device.screen.height}`,
-				`Scale: ${device.dpr}x`,
-				`Mobile: ${device.mobile}`,
-				`Touch points: ${device.touchPoints}`,
-				`User Agent: ${device.userAgent}`,
-				`Usage: boathook --session NAME viewport set --device "${device.name}"`,
-			].join("\n"),
-		};
-	}
-	if (action !== "list" && (action !== "search" || !name))
+export function describeDevice(name: string, json = false): Response {
+	const device = deviceProfile(name);
+	if (!device)
 		return {
 			ok: false,
-			error: "Usage: boathook devices list | search QUERY | info NAME",
+			error: `Device "${name}" not found. Run boathook devices list.`,
 		};
+	if (json) return jsonResponse(device);
+	return {
+		ok: true,
+		data: [
+			`Device: ${device.name}`,
+			`Viewport: ${device.width}x${device.height}`,
+			`Screen: ${device.screen.width}x${device.screen.height}`,
+			`Scale: ${device.dpr}x`,
+			`Mobile: ${device.mobile}`,
+			`Touch points: ${device.touchPoints}`,
+			`User Agent: ${device.userAgent}`,
+			`Usage: boathook --session NAME viewport set --device "${device.name}"`,
+		].join("\n"),
+	};
+}
+
+export function listDevices(name: string, json = false): Response {
 	const matches = profiles.filter((profile) =>
 		profile.name.toLowerCase().includes(name.toLowerCase()),
 	);

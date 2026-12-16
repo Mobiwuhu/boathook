@@ -5,9 +5,7 @@ import {
 } from "@boathook/core";
 import { z } from "incur";
 import { local } from "./local.ts";
-import { selectSession } from "./options.ts";
 import { writeError, writeResult } from "./output.ts";
-import type { CommandTarget } from "./parse.ts";
 
 export const configJsonOption = z
 	.string()
@@ -18,7 +16,7 @@ export async function readConfigJson(value: string) {
 	return parseConfigJson(text);
 }
 
-export function createConfigProgram(json: boolean, target: CommandTarget) {
+export function createConfigProgram(json: boolean) {
 	return [
 		local("config validate", {
 			description: "校验启动 JSON 和插件选项",
@@ -38,26 +36,18 @@ export function createConfigProgram(json: boolean, target: CommandTarget) {
 			},
 		}),
 		local("config inspect", {
+			session: "required",
+			timeout: true,
 			description: "查看会话配置的位置、生效版本与插件",
 			options: z.object({
 				plugin: z.string().min(1).optional().describe("查看指定插件保存的选项"),
 			}),
-			async run(c) {
-				let session: string | undefined;
-				try {
-					session = selectSession(target.session);
-					writeResult(
-						"config inspect",
-						await inspectSessionConfig(
-							session,
-							c.options.plugin,
-							target.timeout,
-						),
-						{ json, session },
-					);
-				} catch (error) {
-					writeError("config inspect", error, json, session);
-				}
+			async run(c, { session, timeout }) {
+				writeResult(
+					"config inspect",
+					await inspectSessionConfig(session, c.options.plugin, timeout),
+					{ json, session },
+				);
 			},
 		}),
 	];
