@@ -53,8 +53,12 @@ export async function checkNavigation({
 	try {
 		await run("session", "start", name, "--url", url("/"));
 		assert.equal(await cli("title"), "Guide");
-		for (const alias of ["open", "navigate"])
-			assert.equal((await fail(alias, url("/"))).code, "INVALID_ARGUMENTS");
+		for (const alias of ["open", "navigate"]) {
+			const offline = await command(["--json", alias, url("/")]);
+			assert.equal(offline.code, 2);
+			assert.equal(JSON.parse(offline.out).error.code, "COMMAND_NOT_FOUND");
+			assert.equal((await fail(alias, url("/"))).code, "COMMAND_NOT_FOUND");
+		}
 		const redirect = await data("goto", url("/start"));
 		assert.deepEqual(redirect, {
 			url: url("/missing"),
