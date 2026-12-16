@@ -479,16 +479,13 @@ Use the full command path and named fields in a step. For example, `{"command":"
 
 `form --data` resolves and checks all fields before the first edit. If the page changes during input, the command can fail after earlier edits have taken effect. Check the page before retrying.
 
-### Review screenshots
-
-`report` creates a gallery. `replay create` puts the same screenshots in a timeline by file modification time. Both HTML files embed the images and require at least one screenshot. Use Flow results to check which steps passed and how long they took.
+### Check accessibility and save screenshots
 
 ```bash
 boathook --session qa a11y audit main --standard wcag2aa
 boathook --session qa a11y headings
 boathook --session qa screenshot take
-boathook --session qa report --out report.html
-boathook --session qa replay create qa --out timeline.html
+boathook --session qa screenshot list
 ```
 
 ### Copy, paste, and upload files

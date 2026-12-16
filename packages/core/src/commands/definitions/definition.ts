@@ -210,7 +210,6 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
-	negated?: readonly string[];
 	plan?: (input: Parser.parse.ReturnType<Args, Options>) => ExecutionPlan;
 	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
 };
@@ -226,29 +225,24 @@ type PreparedDefinition<C, A extends Schema, O extends Schema> =
 			): ExecutionPlan & { run: Run<C> };
 	  });
 
-function flagName(key: string, alias?: string, negated = false) {
+function flagName(key: string, alias?: string) {
 	return alias
 		? `-${alias}`
-		: `--${negated ? "no-" : ""}${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+		: `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
-function optionFlags(
-	options?: z.ZodObject,
-	alias?: Record<string, string>,
-	negated?: readonly string[],
-) {
+function optionFlags(options?: z.ZodObject, alias?: Record<string, string>) {
 	return z.object(
 		Object.fromEntries(
 			Object.entries(options?.shape ?? {}).flatMap(([key, schema]) => {
 				const short = alias?.[key];
-				const inverse = negated?.includes(key);
 				const entries = [
 					[
-						flagName(key, short, inverse),
+						flagName(key, short),
 						short ? schema.meta({ ...schema.meta(), inputName: key }) : schema,
 					] as const,
 				];
-				if (short) entries.push([flagName(key, undefined, inverse), schema]);
+				if (short) entries.push([flagName(key), schema]);
 				return entries;
 			}),
 		),
@@ -270,12 +264,11 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 		args,
 		options,
 		alias,
-		negated,
 		...metadata
 	}: Omit<ParsedCommand<never, A, O>, "plan" | "run">,
 	bind: (input: Parser.parse.ReturnType<A, O>) => Result,
 ) {
-	const flags = optionFlags(options, alias, negated);
+	const flags = optionFlags(options, alias);
 	return {
 		...metadata,
 		args,

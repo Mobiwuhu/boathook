@@ -10,13 +10,6 @@ import { Openings } from "./openings.ts";
 import { PageDiagnostics } from "./page-diagnostics.ts";
 import { clearRefs, createRefState, type RefState } from "./refs.ts";
 
-export type NetworkEntry = {
-	status: number;
-	method: string;
-	url: string;
-	timestamp: number;
-};
-
 type InterceptRule = {
 	abort?: true;
 	status?: number;

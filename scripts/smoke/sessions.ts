@@ -284,7 +284,7 @@ async function checkOfflineQueries(): Promise<void> {
 		const roots = await complete(shell, "");
 		assert.doesNotMatch(
 			roots,
-			/(?:^|[\t\v])(errors|tap|do|compliance|security|security-scan|design-audit|i18n)(?:[:\t\v]|$)/m,
+			/(?:^|[\t\v])(errors|tap|do|compliance|security|security-scan|design-audit|i18n|report|replay|healthcheck)(?:[:\t\v]|$)/m,
 		);
 		assert.match(await complete(shell, "gesture", "ta"), /^tap(?:[:\t\v]|$)/m);
 		const consoleFlags = await complete(shell, "console", "--");
@@ -595,7 +595,6 @@ async function checkSessions(url: string) {
 		"video",
 		"trace",
 		"screenshot",
-		"replay",
 		"flow",
 		"frame",
 		"intercept",
@@ -1280,17 +1279,11 @@ async function checkCommandConfig(url: string): Promise<void> {
 			},
 		});`,
 	);
-	const healthcheckPage = {
-		name: "Smoke page",
-		url,
-		assertions: [{ visible: "#run-check" }],
-	};
 	const settings = {
 		url,
 		browser: { chrome: { args: ["--blink-settings=defaultFontSize=23"] } },
 		plugins: [{ id: "roles", entry: rolePlugin }],
 		timeout: 60_000,
-		healthcheck: { pages: [healthcheckPage] },
 		permissions: {
 			check: {
 				page: url,
@@ -1361,12 +1354,17 @@ async function checkCommandConfig(url: string): Promise<void> {
 	);
 	assert.equal(longCommand, "long command completed");
 	console.log("PASS: session timeout applies to the CLI and daemon");
-	const healthcheck = () => run(...scoped, "healthcheck", "--no-screenshots");
-	assert.match(await healthcheck(), /Smoke page/);
-	assert.match(
-		await run(...scoped, "assert", "permission", "check", "granted"),
-		/PASS: permission/,
-	);
+	const verifyPermission = async (permission: string) => {
+		const result = await run(
+			...scoped,
+			"assert",
+			"permission",
+			permission,
+			"granted",
+		);
+		assert(result.includes(`PASS: permission "${permission}" granted`), result);
+	};
+	await verifyPermission("check");
 	assert.match(await run(...scoped, "flow", "list"), /local.*\[file:/);
 	assert.match(
 		await run(...scoped, "flow", "run", "local"),
@@ -1418,22 +1416,24 @@ async function checkCommandConfig(url: string): Promise<void> {
 	await run(...scoped, "screenshot", "take");
 	assert.equal(await Bun.file(expired).exists(), false);
 
-	healthcheckPage.name = "Updated smoke page";
-	const next = JSON.stringify(settings);
+	const next = JSON.stringify({
+		...settings,
+		permissions: { updated: settings.permissions.check },
+	});
 	const rejected = await command(
 		["--json", "session", "start", name, "--config-json", next],
 		undefined,
 		dir,
 	);
 	assert.equal(JSON.parse(rejected.out).error.code, "RESTART_REQUIRED");
-	assert.match(await healthcheck(), /Smoke page/);
+	await verifyPermission("check");
 	const restarted = await command(
 		["session", "restart", name, "--config-json", next],
 		undefined,
 		dir,
 	);
 	assert.equal(restarted.code, 0, restarted.out + restarted.err);
-	assert.match(await healthcheck(), /Updated smoke page/);
+	await verifyPermission("updated");
 	await run("session", "stop", name);
 	env.BOATHOOK_TRUST_PROJECT_CONFIG = "1";
 	try {
@@ -1441,7 +1441,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	} finally {
 		env.BOATHOOK_TRUST_PROJECT_CONFIG = "0";
 	}
-	assert.match(await healthcheck(), /Updated smoke page/);
+	await verifyPermission("updated");
 	assert.match(
 		await run(...scoped, "login", "--env", "admin"),
 		/Logged in to admin/,
@@ -2278,11 +2278,6 @@ async function checkTabExecution() {
 			JSON.stringify({
 				url: site.url.href,
 				plugins: [{ id: pluginId, entry }],
-				healthcheck: {
-					pages: ["/healthcheck-first", "/healthcheck-next"].map((path) => ({
-						url: new URL(path, site.url).href,
-					})),
-				},
 			}),
 		);
 		await run(...scope, "tab", "rename", "codem");
@@ -2648,7 +2643,7 @@ async function checkTabExecution() {
 		const nextNavigation = Promise.withResolvers<void>();
 		const nextRelease = Promise.withResolvers<void>();
 		nextRelease.resolve();
-		gates.set("/healthcheck-next", {
+		gates.set("/comparison-next", {
 			entered: nextNavigation,
 			release: nextRelease,
 		});
@@ -2656,27 +2651,25 @@ async function checkTabExecution() {
 		void nextNavigation.promise.then(() => {
 			nextRequested = true;
 		});
-		const healthcheck = gatedCommand("/healthcheck-first", [
+		const comparison = gatedCommand("/comparison-first", [
 			...scope,
 			"--timeout",
-			"1500",
-			"healthcheck",
-			"--parallel",
-			"--concurrency",
-			"1",
-			"--no-screenshots",
+			"3000",
+			"diff",
+			"url",
+			new URL("/comparison-first", site.url).href,
+			new URL("/comparison-next", site.url).href,
 		]);
-		await healthcheck.started;
-		assert.equal(
-			JSON.parse((await healthcheck.result).out).error.code,
-			"COMMAND_OUTCOME_UNKNOWN",
-		);
-		healthcheck.release();
-		const afterHealthcheck = JSON.parse(
+		await comparison.started;
+		const failure = await comparison.result;
+		comparison.release();
+		assert.notEqual(failure.code, 0);
+		assert.match(failure.out, /COMMAND_OUTCOME_UNKNOWN|timeout|timed out/i);
+		const afterComparison = JSON.parse(
 			await run("--json", ...scope, "tab", "list"),
 		).data;
 		assert.deepEqual(
-			afterHealthcheck.map(({ name }: { name: string }) => name),
+			afterComparison.map(({ name }: { name: string }) => name),
 			["codem", "wbs"],
 		);
 		assert.equal(
@@ -2685,7 +2678,7 @@ async function checkTabExecution() {
 		);
 		assert.equal(nextRequested, false);
 		console.log(
-			"PASS: parallel healthcheck drains its scratch page after timeout without dispatching another navigation",
+			"PASS: URL comparison releases its scratch page after timeout without dispatching another navigation",
 		);
 
 		const pattern = "**/tab-data";

@@ -1468,26 +1468,6 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles healthcheck command without config", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "healthcheck");
-			expect(response.ok).toBe(false);
-			if (!response.ok) {
-				expect(response.error).toContain("session configuration");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("handles assert command with missing args", async () => {
 		const config = testPaths();
 		const page = mockPage();

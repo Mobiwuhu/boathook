@@ -198,12 +198,6 @@ export class PageDiagnostics {
 		return /^[1-9][0-9]*$/.test(suffix) && Number(suffix) <= this.sequence;
 	}
 
-	peek() {
-		return this.list().flatMap(({ status, method, url, timestamp }) =>
-			status === undefined ? [] : [{ status, method, url, timestamp }],
-		);
-	}
-
 	pageErrors(clear = false) {
 		return clear ? this.errors.drain() : this.errors.peek();
 	}

@@ -17,7 +17,6 @@ import {
 	planFlowShare,
 } from "../flow-share.ts";
 import { handleForm, parseFormData } from "../form.ts";
-import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
 import { handleTestMatrix, testMatrixOptions } from "../test-matrix.ts";
 import {
 	vrtBaseline,
@@ -129,30 +128,6 @@ Built-in templates: smoke, login-smoke.`,
 		},
 	),
 	assert: assertCommands,
-	healthcheck: parsedContextCommand({
-		description: "Run healthcheck across configured pages",
-		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
-
-Flags:
-  --var key=value       Pass variables for URL interpolation (repeatable)
-  --no-screenshots      Skip screenshot capture
-  --reporter <format>   Output format: junit (JUnit XML), json (structured JSON), markdown (human-readable Markdown)
-  --junit-property k=v  Add JUnit testsuite metadata (repeatable, requires --reporter junit)
-  --parallel            Check pages concurrently using separate browser tabs
-  --concurrency <N>     Max pages to check in parallel (default: 5, requires --parallel)
-  --webhook <url>       POST a JSON result payload to the URL on completion
-
-Pages are defined in the session configuration.`,
-		options: healthcheckOptions,
-		negated: ["screenshots"],
-
-		run: ({ input: { options }, config, signal, withPage, withScratchPage }) =>
-			options.parallel
-				? handleHealthcheck(config, options, { withScratchPage }, signal)
-				: withPage(({ page, activeTabState: { consoleBuffer } }) =>
-						handleHealthcheck(config, options, { page, consoleBuffer }, signal),
-					),
-	}),
 	form: parsedPageCommand({
 		inputUse: "unheld",
 		effect: "change",

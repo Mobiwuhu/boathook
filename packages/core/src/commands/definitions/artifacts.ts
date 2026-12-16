@@ -12,8 +12,6 @@ import {
 import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handlePdf } from "../pdf.ts";
 import { traceStatus } from "../queries.ts";
-import { createReplay, listReplays } from "../replay.ts";
-import { handleReport } from "../report.ts";
 import { handleScreenshot } from "../screenshot.ts";
 import { countScreenshots, listScreenshots } from "../screenshots.ts";
 import { listTraces, viewTrace } from "../trace.ts";
@@ -228,52 +226,6 @@ Flags:
 					viewTrace({ path: input.args.target, ...input.options }),
 			}),
 			clean: cleanCommand(TRACE_ARTIFACT_KIND),
-		},
-	),
-	report: parsedSessionCommand({
-		description: "Generate an HTML QA report",
-		usage: `boathook --session NAME report --out <path> [--title <title>] [--screenshots <dir>]
-
-Flags:
-  --out <path>          Output path for the HTML report (required)
-  --title <title>       Report title (default: "boathook QA Report")
-  --screenshots <dir>   Directory containing screenshots (default: the session artifacts/screenshots directory)`,
-		options: z.object({
-			out: callerPath().min(1).meta({ callerPath: true }),
-			title: z.string().optional(),
-			screenshots: callerPath().optional(),
-		}),
-		timeoutExempt: true,
-		run: ({ input, signal }) => handleReport(input.options, signal),
-	}),
-	replay: commandGroup(
-		{
-			description: "Generate an interactive screenshot timeline",
-			usage: `boathook --session NAME replay create [label] [--out <path>]     Generate replay from screenshots
-boathook --session NAME replay list               List saved screenshot timelines
-
-Embeds screenshots in modification-time order. Use Flow receipts for command results.
-
-Flags:
-  --out <path>   Output path for the HTML file (default: the session artifacts/replays directory)
-
-Keyboard shortcuts in the viewer:
-  ← / →          Navigate between screenshots
-  Space           Auto-play / pause`,
-			timeoutExempt: true,
-		},
-		{
-			create: parsedSessionCommand({
-				description: "Generate a screenshot timeline",
-				args: z.object({ label: z.string().optional() }),
-				options: z.object({ out: callerPath().optional() }),
-				run: ({ input, signal }) =>
-					createReplay(input.args.label, input.options.out, signal),
-			}),
-			list: inspectCommand({
-				description: "List screenshot timelines",
-				run: ({ request }) => listReplays(request.json),
-			}),
 		},
 	),
 	video: commandGroup(

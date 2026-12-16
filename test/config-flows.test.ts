@@ -146,69 +146,21 @@ describe("Project config — permissions", () => {
 	});
 });
 
-describe("Project config — healthcheck", () => {
-	test("accepts config with healthcheck", () => {
-		const result = configInputSchema.safeParse({
-			...MINIMAL_ENVS,
-			healthcheck: {
-				pages: [
-					{
-						url: "{{base_url}}/api/health",
-						name: "API Health",
-						screenshot: false,
-					},
-					{ url: "{{base_url}}/dashboard", name: "Dashboard" },
-				],
-			},
-		});
-		expect(result.success).toBe(true);
-	});
-
-	test("rejects healthcheck with empty pages", () => {
-		const result = configInputSchema.safeParse({
-			...MINIMAL_ENVS,
-			healthcheck: { pages: [] },
-		});
-		expect(result.success).toBe(false);
-		if (result.error)
-			expect(z.prettifyError(result.error)).toContain("healthcheck");
-		if (result.error) expect(z.prettifyError(result.error)).toContain("pages");
-	});
-
-	test("rejects healthcheck page missing url", () => {
-		const result = configInputSchema.safeParse({
-			...MINIMAL_ENVS,
-			healthcheck: {
-				pages: [{ name: "Missing URL" }],
-			},
-		});
-		expect(result.success).toBe(false);
-		if (result.error) expect(z.prettifyError(result.error)).toContain("url");
-	});
-
-	test("accepts healthcheck pages with assertions", () => {
-		const result = configInputSchema.safeParse({
-			...MINIMAL_ENVS,
-			healthcheck: {
-				pages: [
-					{
-						url: "{{base_url}}/health",
-						assertions: [{ textContains: "ok" }],
-					},
-				],
-			},
-		});
-		expect(result.success).toBe(true);
-	});
-});
-
 describe("Project config — optional settings", () => {
+	test("rejects retired session settings", () => {
+		const result = configInputSchema.safeParse({
+			healthcheck: { pages: [{ url: "https://example.test/" }] },
+		});
+		expect(result.success).toBe(false);
+		if (!result.success)
+			expect(z.prettifyError(result.error)).toContain("healthcheck");
+	});
 	test("accepts configuration with only login environments", () => {
 		const result = configInputSchema.safeParse(MINIMAL_ENVS);
 		expect(result.success).toBe(true);
 	});
 
-	test("accepts permissions and healthcheck together", () => {
+	test("accepts permissions with login environments", () => {
 		const result = configInputSchema.safeParse({
 			...MINIMAL_ENVS,
 			permissions: {
@@ -217,9 +169,6 @@ describe("Project config — optional settings", () => {
 					granted: { visible: "form" },
 					denied: { textContains: "denied" },
 				},
-			},
-			healthcheck: {
-				pages: [{ url: "{{base_url}}/health" }],
 			},
 		});
 		expect(result.success).toBe(true);

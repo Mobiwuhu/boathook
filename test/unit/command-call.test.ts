@@ -135,6 +135,9 @@ test("one public path per operation in both the CLI and Flow", () => {
 		["security-scan"],
 		["design-audit", "--extract"],
 		["i18n"],
+		["report", "--out", "summary.html"],
+		["replay"],
+		["healthcheck"],
 		["wipe"],
 		["watch", "flow.json"],
 		["dev", "start"],
@@ -144,6 +147,8 @@ test("one public path per operation in both the CLI and Flow", () => {
 		expect(() => commandOperands({ command: name })).toThrow();
 	}
 	for (const command of [
+		"replay list",
+		"replay create",
 		"i18n locales",
 		"i18n check-keys",
 		"i18n rtl-check",

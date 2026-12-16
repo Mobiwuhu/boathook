@@ -479,16 +479,13 @@ Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on
 
 `form --data` 在首次输入前定位并检查所有字段。如果页面在输入期间发生变化，命令可能中途失败，已写入的字段会保留。重试前请先核对页面。
 
-### 回看截图
-
-`report` 生成截图画廊。`replay create` 用同一批截图按文件修改时间生成时间线。两个 HTML 文件都内嵌图片，至少需要一张截图。每一步的执行结果和耗时请查看 Flow 回执。
+### 检查无障碍与保存截图
 
 ```bash
 boathook --session qa a11y audit main --standard wcag2aa
 boathook --session qa a11y headings
 boathook --session qa screenshot take
-boathook --session qa report --out report.html
-boathook --session qa replay create qa --out timeline.html
+boathook --session qa screenshot list
 ```
 
 ### 复制、粘贴与上传文件
