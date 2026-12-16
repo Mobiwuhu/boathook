@@ -32,6 +32,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 		return JSON.parse(result.out).error.code;
 	};
 	const page = (tab: string, ...args: string[]) => cli("--tab", tab, ...args);
+	const eventLog = "document.documentElement.dataset.events || '[]'";
 	const events = async (
 		tab: string,
 		hold?: string,
@@ -44,7 +45,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 				...(hold ? ["--input-hold", hold] : []),
 				"eval",
 				key === undefined
-					? "document.documentElement.dataset.events || '[]'"
+					? eventLog
 					: "localStorage.getItem(" +
 							JSON.stringify(`events:?${key}`) +
 							") || '[]'",
@@ -262,7 +263,8 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			),
 			"INPUT_HOLD_NOT_FOUND",
 		);
-		assert.equal(last(await events(first), "mouseup")?.buttons, 0);
+		const beforeTimeout = await events(first);
+		assert.equal(last(beforeTimeout, "mouseup")?.buttons, 0);
 		const timeout = await begin(first, "mouse", "down", "left");
 		assert.ok(
 			["COMMAND_OUTCOME_UNKNOWN", "COMMAND_FAILED"].includes(
@@ -282,7 +284,25 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 				),
 			),
 		);
-		assert.equal(last(await events(first), "mouseup")?.buttons, 0);
+		// The 200 ms deadline applies to the caller. The native 240-step move
+		// can outlive the default queue budget on a background CI tab. The
+		// read must wait behind it and see exactly this press and release.
+		const drained: InputEvent[] = JSON.parse(
+			await page(first, "--timeout", "120000", "eval", eventLog),
+		);
+		const motion = drained
+			.slice(beforeTimeout.length)
+			.filter((e) => e.type.startsWith("mouse"));
+		assert.deepEqual(
+			motion
+				.filter((e) => e.type !== "mousemove")
+				.map((e) => [e.type, e.button, e.buttons]),
+			[
+				["mousedown", 0, 1],
+				["mouseup", 0, 0],
+			],
+		);
+		assert.equal(motion.at(-1)?.type, "mouseup");
 		console.log(
 			"PASS: explicit cancel, abandoned receipt expiry and command-timeout cleanup",
 		);
