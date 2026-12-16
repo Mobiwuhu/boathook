@@ -54,10 +54,6 @@ type RequestFilters = {
 	clear: boolean;
 };
 
-function invalid(error: string): Response {
-	return { ok: false, error, code: "INVALID_ARGUMENTS", exitCode: 2 };
-}
-
 function formatRequest(entry: NetworkRequest) {
 	return [
 		entry.id,
@@ -68,34 +64,50 @@ function formatRequest(entry: NetworkRequest) {
 	].join(" ");
 }
 
-export function listNetwork(
-	diagnostics: PageDiagnostics,
-	filters: RequestFilters,
-	json?: boolean,
-): Response {
+export function prepareRequestFilters(filters: RequestFilters) {
 	if (
 		filters.clear &&
 		[filters.filter, filters.type, filters.method, filters.status].some(
 			(value) => value !== undefined,
 		)
 	)
-		return invalid("Use --clear without filters.");
+		throw new Error("Use --clear without filters.");
 	const types =
 		filters.type === undefined ? undefined : resourceTypes(filters.type);
 	if (filters.type !== undefined && !types)
-		return invalid("Invalid resource type list.");
+		throw new Error("Invalid resource type list.");
 	const range =
 		filters.status === undefined ? undefined : statusRange(filters.status);
 	if (filters.status !== undefined && !range)
-		return invalid("Expected an HTTP status, class (2xx), or range (400-499).");
+		throw new Error(
+			"Expected an HTTP status, class (2xx), or range (400-499).",
+		);
 	const method = filters.method?.toUpperCase();
-	if (method === "") return invalid("Expected an HTTP method.");
-	if (filters.clear) diagnostics.clearRequests();
+	if (
+		filters.method !== undefined &&
+		!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(filters.method)
+	)
+		throw new Error("Expected an HTTP method.");
+	return { filter: filters.filter, clear: filters.clear, types, range, method };
+}
+
+export function listNetwork(
+	diagnostics: PageDiagnostics,
+	{
+		filter,
+		clear,
+		types,
+		range,
+		method,
+	}: ReturnType<typeof prepareRequestFilters>,
+	json?: boolean,
+): Response {
+	if (clear) diagnostics.clearRequests();
 	const matches = diagnostics
 		.list()
 		.filter(
 			(entry) =>
-				entry.url.includes(filters.filter ?? "") &&
+				entry.url.includes(filter ?? "") &&
 				(!types || types.has(entry.resourceType)) &&
 				(!method || method === entry.method) &&
 				(!range ||
@@ -109,9 +121,7 @@ export function listNetwork(
 				ok: true,
 				data:
 					matches.map(formatRequest).join(String.fromCharCode(10)) ||
-					(filters.clear
-						? "Network requests cleared."
-						: "No matching requests."),
+					(clear ? "Network requests cleared." : "No matching requests."),
 			};
 }
 

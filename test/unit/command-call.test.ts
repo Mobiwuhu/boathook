@@ -9,6 +9,7 @@ import {
 import {
 	commandDescriptions,
 	commandLeaves,
+	selectBuiltinCommand,
 } from "../../packages/core/src/commands/catalog.ts";
 
 test("new groups use complete paths and stop matching at a leaf", () => {
@@ -38,8 +39,15 @@ test("new groups use complete paths and stop matching at a leaf", () => {
 test("every published browser path has a unique callable leaf", () => {
 	const names = commandLeaves(commandDescriptions).map(({ name }) => name);
 	expect(new Set(names).size).toBe(names.length);
-	for (const path of names)
-		expect(commandCall(path.split(" ")).command).toBe(path);
+	for (const leaf of commandLeaves(commandDescriptions)) {
+		const [name, ...actions] = leaf.name.split(" ");
+		expect(commandCall([name, ...actions]).command).toBe(leaf.name);
+		const selected = selectBuiltinCommand(name, actions);
+		expect(selected?.prefix).toEqual(actions);
+		expect(selected?.args).toEqual([]);
+		const scope = selected?.definition?.scope;
+		expect(scope === "query" ? "session" : scope).toBe(leaf.scope);
+	}
 	const i18n = commandDescriptions.find(({ name }) => name === "i18n");
 	expect(i18n?.flags).toEqual([]);
 	expect(i18n?.actions?.["check-keys"]?.flags).toEqual(["--url", "--pattern"]);
@@ -98,7 +106,11 @@ test("terminal spelling and named input agree without smuggling options into pos
 	] as [string[], string, Record<string, string | boolean | string[]>][]) {
 		expect(commandCall(words)).toEqual({ command, input });
 		const { cmd, args } = commandOperands({ command, input });
-		expect([cmd, ...args]).toEqual(words);
+		expect([cmd, ...args]).toEqual(
+			command === "run"
+				? ["run", "--", "demo.ts", "--json", "two words"]
+				: words,
+		);
 	}
 	expect(() =>
 		commandOperands({ command: "tab close", input: { name: "other" } }),
@@ -116,9 +128,25 @@ test("one public path per operation in both the CLI and Flow", () => {
 	for (const [name, ...args] of [
 		["tap", "@e1"],
 		["errors", "--clear"],
+		["doc-capture", "--flow", "unused.json"],
+		["wipe"],
+		["watch", "flow.json"],
+		["dev", "start"],
+		["monitor", "check"],
 	]) {
 		expect(() => commandCall([name, ...args])).toThrow();
 		expect(() => commandOperands({ command: name })).toThrow();
+	}
+	for (const command of [
+		"dev start",
+		"dev status",
+		"dev stop",
+		"monitor check",
+		"monitor history",
+		"monitor status",
+	]) {
+		expect(() => commandCall(command.split(" "))).toThrow();
+		expect(() => commandOperands({ command })).toThrow();
 	}
 	for (const args of [
 		["gesture", "tap", "a", "b"],
@@ -179,9 +207,9 @@ test("actions take one positional target or a name, with the same operands in Fl
 		expect(direct.input.selector).toBe("@e2");
 		expect(commandOperands(direct).args).toEqual(["--", "@e2", ...values]);
 		const { selector, ...rest } = direct.input;
-		expect(
+		expect(() =>
 			commandOperands({ command, input: { ...rest, ref: selector } }),
-		).toEqual(commandOperands(direct));
+		).toThrow(/Unknown input|Missing preceding/);
 		expect(
 			commandOperands(commandCall([command, "--name", "Save", ...values])).args,
 		).toEqual(["--name", "Save", "--", ...values]);
@@ -216,6 +244,14 @@ test("only a literal CSS property accepts a flag-like argument without a separat
 	expect(() => commandCall(["get", "value", "main", "--accent"])).toThrow();
 });
 
+function prepareAction(call: ReturnType<typeof commandCall>) {
+	const { cmd, args } = commandOperands(call);
+	const selected = selectBuiltinCommand(cmd, args);
+	if (!selected?.definition) throw Error("Unknown command");
+	const plan = selected.definition.prepare(call.command, selected.args);
+	if (!plan.ok) throw Error(plan.error);
+}
+
 test("invalid action inputs fail before a browser command runs", () => {
 	for (const words of [
 		["fill", "@e1"],
@@ -227,9 +263,9 @@ test("invalid action inputs fail before a browser command runs", () => {
 		["click", "--name", "Name", "--selector", "#x"],
 		["goto", "--", "home"],
 	])
-		expect(() => commandOperands(commandCall(words))).toThrow();
+		expect(() => prepareAction(commandCall(words))).toThrow();
 	for (const [command, input] of [
-		["click", { ref: "@e1", newTab: true }],
+		["click", { selector: "@e1", newTab: true }],
 		["mouse move", { x: 1, y: 2, inputMode: "smooth" }],
 		["gesture drag", { source: "#a", to: "#b", human: true }],
 		["eval", { base64: "MQ==" }],
@@ -248,7 +284,7 @@ test("invalid action inputs fail before a browser command runs", () => {
 		{ ref: "@e1", value: ["a", "b"] },
 		{ selector: "#x" },
 	])
-		expect(() => commandOperands({ command: "fill", input })).toThrow();
+		expect(() => prepareAction({ command: "fill", input })).toThrow();
 });
 
 test("nested paths keep literal operands and expose defaulted booleans as switches", () => {
@@ -291,4 +327,30 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		["cookies", "set", "name", "value", "--http-only", "--http-only"],
 	])
 		expect(() => commandCall(argv)).toThrow();
+});
+
+test("the command tree owns Flow entry points, caller paths, and effective leaf timeouts", () => {
+	expect(selectBuiltinCommand("status", [])?.definition?.entry).toBe("step");
+	expect(() => commandCall(["status"])).toThrow();
+	expect(commandOperands({ command: "status" })).toEqual({
+		cmd: "status",
+		args: [],
+	});
+	expect(() =>
+		commandOperands({ command: "status", input: { unexpected: true } }),
+	).toThrow();
+	expect(selectBuiltinCommand("video", ["start"])?.timeoutExempt).toBe(true);
+	expect(selectBuiltinCommand("trace", ["stop"])?.timeoutExempt).toBe(true);
+	expect(selectBuiltinCommand("video", ["status"])?.timeoutExempt).not.toBe(
+		true,
+	);
+	expect(() => commandCall(["run", "script.ts", "extra"])).toThrow();
+	expect(
+		commandOperands(
+			commandCall(["run", "script.ts", "--", "--input", "relative", "--"]),
+		),
+	).toEqual({
+		cmd: "run",
+		args: ["--", "script.ts", "--input", "relative", "--"],
+	});
 });

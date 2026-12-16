@@ -31,41 +31,6 @@ const DEFAULT_CONFIG: VrtConfig = {
 	waitAfterNavigation: "domcontentloaded",
 };
 
-export async function handleVrt(
-	page: Page,
-	args: string[],
-	options?: { json?: boolean },
-): Promise<Response> {
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME vrt <init|baseline|check|update|list>\n\nSubcommands:\n  init                  Initialize VRT in project\n  baseline [--url ...]  Capture baseline screenshots\n  check [--threshold N] Compare against baselines\n  update [--all]        Accept current as new baselines\n  list                  List current baselines",
-		};
-	}
-
-	const sub = args[0];
-	const subArgs = args.slice(1);
-
-	switch (sub) {
-		case "init":
-			return vrtInit();
-		case "baseline":
-			return vrtBaseline(page, subArgs);
-		case "check":
-			return vrtCheck(page, subArgs, options?.json ?? false);
-		case "update":
-			return vrtUpdate(subArgs);
-		case "list":
-			return vrtList(options?.json ?? false);
-		default:
-			return {
-				ok: false,
-				error: `Unknown vrt subcommand: "${sub}". Use: init, baseline, check, update, list`,
-			};
-	}
-}
-
 function loadConfig(): VrtConfig {
 	const configPath = join(DEFAULT_VRT_DIR, "config.json");
 	if (existsSync(configPath)) {
@@ -89,7 +54,7 @@ function loadConfig(): VrtConfig {
 	return { ...DEFAULT_CONFIG };
 }
 
-function vrtInit(): Response {
+export function vrtInit(): Response {
 	const dirs = [
 		DEFAULT_VRT_DIR,
 		join(DEFAULT_VRT_DIR, "baselines"),
@@ -112,36 +77,40 @@ function vrtInit(): Response {
 	};
 }
 
-function parseUrlArgs(args: string[]): { name: string; url: string }[] {
-	const pages: { name: string; url: string }[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const url = args[i + 1];
-		if (args[i] === "--url" && url !== undefined) {
-			// Derive a name from the URL
-			try {
-				const parsed = new URL(url);
-				const pathName =
-					parsed.pathname.replace(/\//g, "-").replace(/^-|-$/g, "") || "home";
-				pages.push({ name: pathName, url });
-			} catch {
-				pages.push({ name: `page-${pages.length + 1}`, url });
-			}
-			i++;
+function captureTargets(config: VrtConfig, urls: readonly string[]) {
+	const pages = urls.length
+		? urls.map((url) => ({
+				url,
+				name:
+					new URL(url).pathname.replace(/\//g, "-").replace(/^-|-$/g, "") ||
+					"home",
+			}))
+		: config.pages;
+	const targets = new Map<
+		string,
+		{ url: string; viewport: VrtConfig["viewports"][number] }
+	>();
+	for (const { name, url } of pages) {
+		for (const viewport of config.viewports) {
+			const filename = `${name}-${viewport.name}.png`;
+			if (targets.has(filename))
+				throw new Error(
+					`Multiple VRT targets produce ${filename}. Use distinct page and viewport names.`,
+				);
+			targets.set(filename, { url, viewport });
 		}
 	}
-	return pages;
+	return targets;
 }
 
-async function vrtBaseline(page: Page, args: string[]): Promise<Response> {
+export async function vrtBaseline(
+	page: Page,
+	urls: readonly string[] = [],
+): Promise<Response> {
 	const config = loadConfig();
-	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
-	mkdirSync(baselinesDir, { recursive: true });
+	const targets = captureTargets(config, urls);
 
-	// Determine which pages to capture
-	const urlPages = parseUrlArgs(args);
-	const pages = urlPages.length > 0 ? urlPages : config.pages;
-
-	if (pages.length === 0) {
+	if (targets.size === 0) {
 		return {
 			ok: false,
 			error:
@@ -149,6 +118,8 @@ async function vrtBaseline(page: Page, args: string[]): Promise<Response> {
 		};
 	}
 
+	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
+	mkdirSync(baselinesDir, { recursive: true });
 	const captured: string[] = [];
 	const waitEvent = (config.waitAfterNavigation ?? "domcontentloaded") as
 		| "load"
@@ -156,16 +127,17 @@ async function vrtBaseline(page: Page, args: string[]): Promise<Response> {
 		| "networkidle"
 		| "commit";
 
-	for (const p of pages) {
-		for (const vp of config.viewports) {
-			await page.setViewportSize({ width: vp.width, height: vp.height });
-			await page.goto(p.url, { waitUntil: waitEvent });
-
-			const filename = `${p.name}-${vp.name}.png`;
-			const filepath = join(baselinesDir, filename);
-			await page.screenshot({ path: filepath, fullPage: true });
-			captured.push(filename);
-		}
+	for (const [filename, { url, viewport }] of targets) {
+		await page.setViewportSize({
+			width: viewport.width,
+			height: viewport.height,
+		});
+		await page.goto(url, { waitUntil: waitEvent });
+		await page.screenshot({
+			path: join(baselinesDir, filename),
+			fullPage: true,
+		});
+		captured.push(filename);
 	}
 
 	return {
@@ -174,10 +146,9 @@ async function vrtBaseline(page: Page, args: string[]): Promise<Response> {
 	};
 }
 
-async function vrtCheck(
+export async function vrtCheck(
 	page: Page,
-	args: string[],
-	json: boolean,
+	options: { url?: readonly string[]; threshold?: number; json?: boolean } = {},
 ): Promise<Response> {
 	const config = loadConfig();
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
@@ -192,19 +163,12 @@ async function vrtCheck(
 		};
 	}
 
-	mkdirSync(currentDir, { recursive: true });
-	mkdirSync(diffsDir, { recursive: true });
-
-	// Parse --threshold
-	let threshold = config.threshold;
-	for (let i = 0; i < args.length; i++) {
-		const value = args[i + 1];
-		if (args[i] === "--threshold" && value !== undefined) {
-			threshold = Number.parseInt(value, 10);
-			if (Number.isNaN(threshold)) threshold = config.threshold;
-			i++;
-		}
-	}
+	const threshold = options.threshold ?? config.threshold;
+	if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)
+		return {
+			ok: false,
+			error: "VRT threshold must be a percentage from 0 to 100.",
+		};
 
 	// List baseline files
 	const baselineFiles = readdirSync(baselinesDir).filter((f) =>
@@ -217,9 +181,25 @@ async function vrtCheck(
 		};
 	}
 
-	// Determine pages from config and/or --url args for navigation
-	const urlPages = parseUrlArgs(args);
-	const configPages = urlPages.length > 0 ? urlPages : config.pages;
+	const targets = captureTargets(config, options.url ?? []);
+	const unmatched = baselineFiles.find((filename) => !targets.has(filename));
+	if (unmatched)
+		return {
+			ok: false,
+			error: `No matching URL and viewport for ${unmatched}. Configure its page or repeat --url from vrt baseline.`,
+		};
+	const baselineNames = new Set(baselineFiles);
+	const missing = [...targets.keys()].filter(
+		(filename) => !baselineNames.has(filename),
+	);
+	if (missing.length)
+		return {
+			ok: false,
+			error: `Missing baseline screenshots: ${missing.join(", ")}. Run vrt baseline for these targets.`,
+		};
+
+	mkdirSync(currentDir, { recursive: true });
+	mkdirSync(diffsDir, { recursive: true });
 	const waitEvent = (config.waitAfterNavigation ?? "domcontentloaded") as
 		| "load"
 		| "domcontentloaded"
@@ -235,25 +215,8 @@ async function vrtCheck(
 		diffImagePath?: string;
 	}[] = [];
 
-	const targets = new Map<
-		string,
-		{ url: string; viewport: VrtConfig["viewports"][number] }
-	>(
-		configPages.flatMap(({ name, url }) =>
-			config.viewports.map(
-				(viewport) => [`${name}-${viewport.name}`, { url, viewport }] as const,
-			),
-		),
-	);
-	for (const baselineFile of baselineFiles) {
+	for (const [baselineFile, target] of targets) {
 		const nameWithoutExt = baselineFile.replace(/\.png$/, "");
-
-		const target = targets.get(nameWithoutExt);
-		if (!target)
-			return {
-				ok: false,
-				error: `No matching URL and viewport for ${baselineFile}. Configure its page or repeat --url from vrt baseline.`,
-			};
 		await page.setViewportSize({
 			width: target.viewport.width,
 			height: target.viewport.height,
@@ -269,16 +232,16 @@ async function vrtCheck(
 		// (0-255), so keep the library default there rather than conflating
 		// the two meanings.
 		const baselinePath = join(baselinesDir, baselineFile);
-		const diffResult = compareScreenshots(currentPath, baselinePath);
-
-		// Copy diff image to diffs dir if it was generated
 		const diffDstPath = join(
 			diffsDir,
 			baselineFile.replace(/\.png$/, "-diff.png"),
 		);
-		if (diffResult.diffImagePath && existsSync(diffResult.diffImagePath)) {
-			copyFileSync(diffResult.diffImagePath, diffDstPath);
-		}
+		const diffResult = compareScreenshots(
+			currentPath,
+			baselinePath,
+			undefined,
+			diffDstPath,
+		);
 
 		const pass = diffResult.similarity >= 100 - threshold;
 		results.push({
@@ -287,7 +250,7 @@ async function vrtCheck(
 			similarity: diffResult.similarity,
 			diffPixels: diffResult.diffPixels,
 			totalPixels: diffResult.totalPixels,
-			diffImagePath: diffDstPath,
+			diffImagePath: diffResult.diffImagePath,
 		});
 	}
 
@@ -295,7 +258,7 @@ async function vrtCheck(
 	const passCount = results.filter((r) => r.pass).length;
 	const failCount = results.filter((r) => !r.pass).length;
 
-	if (json) {
+	if (options.json) {
 		const report = { pass: allPass, passCount, failCount, results };
 		return allPass
 			? jsonResponse(report, 2)
@@ -329,7 +292,9 @@ async function vrtCheck(
 	return { ok: false, error: lines.join("\n") };
 }
 
-function vrtUpdate(args: string[]): Response {
+export function vrtUpdate(
+	selection: { all: true } | { name: string },
+): Response {
 	const currentDir = join(DEFAULT_VRT_DIR, "current");
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
 
@@ -343,30 +308,16 @@ function vrtUpdate(args: string[]): Response {
 
 	mkdirSync(baselinesDir, { recursive: true });
 
-	const updateAll = args.includes("--all");
-	const onlyNames: string[] = [];
-
-	// Parse --only flag
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--only" && i + 1 < args.length) {
-			// Collect all following args until next flag
-			for (const value of args.slice(i + 1)) {
-				if (value.startsWith("--")) break;
-				onlyNames.push(value);
-			}
-		}
-	}
-
-	if (!updateAll && onlyNames.length === 0) {
-		return {
-			ok: false,
-			error:
-				"Specify --all to update all baselines, or --only <names> for specific ones.",
-		};
-	}
-
-	const currentFiles = readdirSync(currentDir).filter((f) =>
-		f.endsWith(".png"),
+	const baselineFiles = new Set(
+		readdirSync(baselinesDir).filter((file) => file.endsWith(".png")),
+	);
+	const previousDiffs = new Set(
+		[...baselineFiles].map((file) => file.replace(/\.png$/, "-diff.png")),
+	);
+	const currentFiles = readdirSync(currentDir).filter(
+		(file) =>
+			file.endsWith(".png") &&
+			(!previousDiffs.has(file) || baselineFiles.has(file)),
 	);
 
 	if (currentFiles.length === 0) {
@@ -381,9 +332,9 @@ function vrtUpdate(args: string[]): Response {
 	for (const file of currentFiles) {
 		const nameWithoutExt = file.replace(/\.png$/, "");
 		if (
-			updateAll ||
-			onlyNames.includes(nameWithoutExt) ||
-			onlyNames.includes(file)
+			"all" in selection ||
+			selection.name === nameWithoutExt ||
+			selection.name === file
 		) {
 			copyFileSync(join(currentDir, file), join(baselinesDir, file));
 			updated.push(file);
@@ -393,7 +344,7 @@ function vrtUpdate(args: string[]): Response {
 	if (updated.length === 0) {
 		return {
 			ok: false,
-			error: `No matching screenshots found for: ${onlyNames.join(", ")}`,
+			error: `No matching screenshots found for: ${"name" in selection ? selection.name : "all"}`,
 		};
 	}
 

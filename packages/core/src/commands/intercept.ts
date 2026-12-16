@@ -1,56 +1,87 @@
+import { MIMEType } from "node:util";
 import type { Page, Route } from "playwright";
 import type { TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { resourceTypes } from "./network.ts";
-
-function invalid(error: string): Response {
-	return { ok: false, code: "INVALID_ARGUMENTS", exitCode: 2, error };
-}
+import { httpOrigin } from "./web-origin.ts";
 
 type Interception = Pick<TabState, "interceptState"> & { page: Page };
 
-async function addRule(
-	{ page, interceptState: rules }: Interception,
-	pattern: string,
-	args: string[],
-): Promise<Response> {
-	const flags = new Map<string, string>();
-	for (let i = 0; i < args.length; i++) {
-		const flag = args[i];
-		if (flag) flags.set(flag, flag === "--abort" ? "true" : (args[++i] ?? ""));
+export function validInterceptPattern(pattern: string): boolean {
+	if (!pattern.trim() || /[\r\n\0]/.test(pattern)) return false;
+	let groups = 0;
+	// Playwright treats unescaped braces as alternative groups.
+	for (const [token] of pattern.matchAll(/\\[\s\S]|[{}]/g)) {
+		if (token === "{") groups++;
+		if (token === "}" && --groups < 0) return false;
 	}
-	const abort = flags.has("--abort");
+	return groups === 0;
+}
+
+type RuleOptions = {
+	abort?: boolean;
+	status?: string;
+	body?: string;
+	contentType?: string;
+	resourceType?: string;
+	allowOrigin?: string;
+};
+
+export function prepareInterceptRule(options: RuleOptions) {
+	const { abort, status, body, contentType, resourceType, allowOrigin } =
+		options;
 	if (
 		abort &&
-		["--status", "--body", "--content-type", "--allow-origin"].some((flag) =>
-			flags.has(flag),
+		[status, body, contentType, allowOrigin].some(
+			(value) => value !== undefined,
 		)
 	)
-		return invalid("--abort cannot be combined with mock response options.");
-	const code = flags.get("--status") ?? "200";
+		throw new Error("--abort cannot be combined with mock response options.");
+	const code = status ?? "200";
+	const type = contentType ?? "application/json";
 	if (!/^[1-5][0-9]{2}$/.test(code))
-		return invalid("Expected an HTTP status from 100 to 599.");
-	const status = Number(code);
-	const body = flags.get("--body") ?? "";
-	const contentType = flags.get("--content-type") ?? "application/json";
-	const typeList = flags.get("--resource-type");
-	const types = typeList === undefined ? undefined : resourceTypes(typeList);
-	if (typeList !== undefined && !types)
-		return invalid("Invalid resource type list.");
-	const allowOrigin = flags.get("--allow-origin");
-	if (allowOrigin !== undefined) {
-		const url = URL.parse(allowOrigin);
-		if (
-			!url ||
-			!["http:", "https:"].includes(url.protocol) ||
-			url.origin !== allowOrigin
-		)
-			return invalid(
-				"--allow-origin expects an exact HTTP(S) origin, with no path or wildcard.",
-			);
+		throw new Error("Expected an HTTP status from 100 to 599.");
+	const types =
+		resourceType === undefined ? undefined : resourceTypes(resourceType);
+	if (resourceType !== undefined && !types)
+		throw new Error("Invalid resource type list.");
+	if (
+		allowOrigin !== undefined &&
+		httpOrigin(allowOrigin)?.origin !== allowOrigin
+	)
+		throw new Error(
+			"--allow-origin expects an exact HTTP(S) origin, with no path or wildcard.",
+		);
+	try {
+		new MIMEType(type);
+	} catch {
+		throw new Error("--content-type must be a valid MIME type.");
 	}
+	if (/[\r\n\0]/.test(type))
+		throw new Error("--content-type must be a valid MIME type.");
+	return {
+		abort,
+		status: Number(code),
+		body: body ?? "",
+		contentType: type,
+		types,
+		allowOrigin,
+	};
+}
 
+export async function addInterceptRule(
+	{ page, interceptState: rules }: Interception,
+	pattern: string,
+	{
+		abort,
+		status,
+		body,
+		contentType,
+		types,
+		allowOrigin,
+	}: ReturnType<typeof prepareInterceptRule>,
+): Promise<Response> {
 	const handler = async (route: Route) => {
 		// Navigation and page closure can cancel a route in any branch.
 		const request = route.request();
@@ -89,55 +120,45 @@ async function addRule(
 	return { ok: true, data: `Intercept added: ${pattern} -> ${behavior}` };
 }
 
-export async function handleIntercept(
-	context: Interception,
-	args: string[],
-	json = false,
+export async function removeInterceptRule(
+	{ page, interceptState: rules }: Interception,
+	pattern: string,
 ): Promise<Response> {
-	const { page, interceptState: rules } = context;
-	const [subcommand, pattern, ...options] = args;
-	switch (subcommand) {
-		case "add":
-			return pattern
-				? addRule(context, pattern, options)
-				: invalid("Missing URL pattern.");
-		case "remove": {
-			if (!pattern) return invalid("Missing URL pattern.");
-			const rule = rules.get(pattern);
-			if (!rule)
-				return { ok: false, error: `No intercept rule for: ${pattern}` };
-			await page.unroute(pattern, rule.handler);
-			rules.delete(pattern);
-			return { ok: true, data: `Intercept removed: ${pattern}` };
-		}
-		case "list": {
-			const entries = Array.from(
-				rules,
-				([pattern, { handler: _handler, ...rule }]) => ({ pattern, ...rule }),
-			);
-			if (json) return jsonResponse(entries);
-			const lines = entries.map(
-				(rule) =>
-					"  " +
-					rule.pattern +
-					" -> " +
-					(rule.abort ? "abort" : `${rule.status} (${rule.contentType})`) +
-					(rule.resourceTypes ? ` [${rule.resourceTypes.join(",")}]` : "") +
-					(rule.allowOrigin ? ` origin=${rule.allowOrigin}` : ""),
-			);
-			return {
-				ok: true,
-				data: lines.join(String.fromCharCode(10)) || "No intercept rules.",
-			};
-		}
-		case "clear": {
-			for (const [pattern, rule] of rules) {
-				await page.unroute(pattern, rule.handler);
-				rules.delete(pattern);
-			}
-			return { ok: true, data: "All intercept rules cleared." };
-		}
-		default:
-			return invalid("Choose intercept add, remove, list, or clear.");
+	const rule = rules.get(pattern);
+	if (!rule) return { ok: false, error: `No intercept rule for: ${pattern}` };
+	await page.unroute(pattern, rule.handler);
+	rules.delete(pattern);
+	return { ok: true, data: `Intercept removed: ${pattern}` };
+}
+
+export function listInterceptRules(
+	rules: TabState["interceptState"],
+	json = false,
+): Response {
+	const entries = Array.from(
+		rules,
+		([pattern, { handler: _handler, ...rule }]) => ({ pattern, ...rule }),
+	);
+	if (json) return jsonResponse(entries);
+	const lines = entries.map(
+		(rule) =>
+			"  " +
+			rule.pattern +
+			" -> " +
+			(rule.abort ? "abort" : `${rule.status} (${rule.contentType})`) +
+			(rule.resourceTypes ? ` [${rule.resourceTypes.join(",")}]` : "") +
+			(rule.allowOrigin ? ` origin=${rule.allowOrigin}` : ""),
+	);
+	return { ok: true, data: lines.join("\n") || "No intercept rules." };
+}
+
+export async function clearInterceptRules({
+	page,
+	interceptState: rules,
+}: Interception): Promise<Response> {
+	for (const [pattern, rule] of rules) {
+		await page.unroute(pattern, rule.handler);
+		rules.delete(pattern);
 	}
+	return { ok: true, data: "All intercept rules cleared." };
 }

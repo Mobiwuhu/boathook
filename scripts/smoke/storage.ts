@@ -399,23 +399,6 @@ export async function checkStorage({
 		);
 		assert.equal(await echo(main, "/echo"), "");
 		assert.equal(await echo(outside, "/echo"), "outside=separate");
-
-		// Revisit both the surviving tab's origin and an origin closed before wipe.
-		await cli(...main, "eval", "sessionStorage.setItem('marker','one')");
-		await cli(...outside, "eval", "localStorage.setItem('marker','two')");
-		await cli(...outside, "tab", "close");
-		await cli("wipe");
-		for (const host of [origin, other]) {
-			await cli(...main, "goto", host);
-			assert.equal(
-				await cli(
-					...main,
-					"eval",
-					"[localStorage.length,sessionStorage.length,document.cookie.length].join(',')",
-				),
-				"0,0,0",
-			);
-		}
 	} finally {
 		fixture.stop(true);
 	}

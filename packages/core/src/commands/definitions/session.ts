@@ -1,9 +1,23 @@
 import { z } from "incur";
-import { handleAuthState } from "../auth-state.ts";
-import { clearCookies, getCookies, setCookie } from "../cookies.ts";
+import { loadAuthState, saveAuthState } from "../auth-state.ts";
+import {
+	clearCookies,
+	cookieName,
+	cookiePath,
+	cookieValue,
+	getCookies,
+	setCookie,
+} from "../cookies.ts";
 import { configureDialogs } from "../dialog.ts";
-import { handleFrame } from "../frame.ts";
-import { handleIntercept } from "../intercept.ts";
+import { listFrames, prepareFrameTarget, selectFrame } from "../frame.ts";
+import {
+	addInterceptRule,
+	clearInterceptRules,
+	listInterceptRules,
+	prepareInterceptRule,
+	removeInterceptRule,
+	validInterceptPattern,
+} from "../intercept.ts";
 import { handleLogin } from "../login.ts";
 import { handleStorage, type StorageType } from "../storage.ts";
 import { tabCommands } from "../tab.ts";
@@ -13,20 +27,32 @@ import {
 	throttleArgs,
 	throttleOptions,
 } from "../throttle.ts";
-import { handleWipe } from "../wipe.ts";
+import { httpOrigin } from "../web-origin.ts";
 import { clipboardCommands } from "./clipboard.ts";
 import {
-	argvActions,
-	argvContextCommand,
-	argvPageCommand,
-	argvSessionPageCommand,
-	callerPath,
 	commandGroup,
+	dialogControl,
 	parsedContextCommand,
 	parsedPageCommand,
 	parsedQueryCommand,
-	positionals,
 } from "./definition.ts";
+
+const storageOrigin = z
+	.string("Provide --origin with the selected tab’s HTTP(S) origin.")
+	.refine(
+		(value) => !!httpOrigin(value),
+		"--origin must be an HTTP(S) origin.",
+	);
+const cookieOrigin = z
+	.string("Provide --url with the selected tab’s HTTP(S) origin.")
+	.refine((value) => !!httpOrigin(value), "--url must be an HTTP(S) origin.");
+const interceptPattern = z
+	.string()
+	.refine(validInterceptPattern, "Expected a non-empty, valid URL pattern.");
+const cookieOptions = z.object({
+	url: cookieOrigin,
+	path: cookiePath.optional(),
+});
 
 function storageCommands(type: StorageType) {
 	const area = type === "local" ? "localStorage" : "sessionStorage";
@@ -56,20 +82,21 @@ function storageCommands(type: StorageType) {
 					"Store a value after confirming the selected tab's top-level origin",
 				syntax: "delimited",
 				args: z.object({ key: z.string(), value: z.string() }),
-				options: z.object({
-					origin: z.string(
-						"Provide --origin with the selected tab’s HTTP(S) origin.",
-					),
-				}),
-				plan: () => ({ exclusive: type === "local" }),
+				options: z.object({ origin: storageOrigin }),
 				keepsSnapshot: true,
-				run: ({ page, input, request }) =>
-					handleStorage(
-						page,
-						type,
-						{ action: "set", ...input.args, ...input.options },
-						request.json,
-					),
+				plan: ({ args, options }) => {
+					const origin = new URL(options.origin).origin;
+					return {
+						exclusive: type === "local",
+						run: ({ page, request }) =>
+							handleStorage(
+								page,
+								type,
+								{ action: "set", ...args, origin },
+								request.json,
+							),
+					};
+				},
 			}),
 			clear: parsedPageCommand({
 				description:
@@ -77,39 +104,91 @@ function storageCommands(type: StorageType) {
 				syntax: "delimited",
 				args: z.object({ key: z.string().optional() }),
 				options: z.object({
-					origin: z.string(
-						"Provide --origin with the selected tab’s HTTP(S) origin.",
-					),
+					origin: storageOrigin,
 					dryRun: z.boolean().default(false),
 				}),
-				plan: () => ({ exclusive: type === "local" }),
 				keepsSnapshot: true,
-				run: ({ page, input, request }) =>
-					handleStorage(
-						page,
-						type,
-						{ action: "clear", ...input.args, ...input.options },
-						request.json,
-					),
+				plan: ({ args, options }) => {
+					const origin = new URL(options.origin).origin;
+					return {
+						exclusive: type === "local",
+						run: ({ page, request }) =>
+							handleStorage(
+								page,
+								type,
+								{ action: "clear", ...args, origin, dryRun: options.dryRun },
+								request.json,
+							),
+					};
+				},
 			}),
 		},
 	);
 }
 
+const authPath = z.object({
+	path: z
+		.string("Provide an auth-state path.")
+		.min(1)
+		.meta({ callerPath: true }),
+});
+const dialogId = z.object({ dialogId: z.string().min(1).optional() });
+function dialogPolicy(
+	mode: "accept" | "dismiss" | "none",
+	description: string,
+) {
+	return parsedPageCommand({
+		description,
+		keepsSnapshot: true,
+		run: ({ activeTabState, request }) =>
+			configureDialogs(
+				activeTabState.dialogs,
+				mode,
+				request.json,
+				activeTabState.identity.id,
+			),
+	});
+}
+function offlineMode(offline: boolean) {
+	return parsedContextCommand({
+		description: offline
+			? "Disconnect this session"
+			: "Restore connectivity in this session",
+		keepsSnapshot: true,
+		run: async ({ setOffline }) => {
+			await setOffline(offline);
+			return {
+				ok: true,
+				data: offline ? "Offline mode: on" : "Offline mode: off",
+			};
+		},
+	});
+}
 export const sessionCommands = {
 	clipboard: clipboardCommands,
-	"auth-state": argvSessionPageCommand({
-		description: "Save or load auth state",
-		usage: `boathook --session NAME auth-state save <path>   Save cookies and localStorage to file
-boathook --session NAME auth-state load <path>   Load cookies and localStorage from file`,
-		...argvActions({
-			save: { args: z.object({ path: callerPath() }) },
-			load: { args: z.object({ path: callerPath() }) },
-		}),
-		run: ({ page, request, sessionContext }) =>
-			handleAuthState(sessionContext, page, request.args),
-	}),
-	login: argvPageCommand({
+	"auth-state": commandGroup(
+		{
+			description: "Save or load auth state",
+			usage: "boathook --session NAME auth-state <save|load> <path>",
+		},
+		{
+			save: parsedContextCommand({
+				description: "Save cookies and localStorage to a file",
+				args: authPath,
+				run: ({ sessionContext, input }) =>
+					saveAuthState(sessionContext, input.args.path),
+			}),
+			load: parsedContextCommand({
+				description: "Load cookies and localStorage from a file",
+				args: authPath,
+				run: ({ sessionContext, input, withPage }) =>
+					withPage(({ page }) =>
+						loadAuthState(sessionContext, page, input.args.path),
+					),
+			}),
+		},
+	),
+	login: parsedPageCommand({
 		inputUse: "unheld",
 		description: "Log in using configured environment",
 		usage: `boathook --session NAME login --env <environment>
@@ -118,23 +197,20 @@ Flags:
   --env <environment>   Required. Environment name from the session configuration
 
 Set the credential variables and BOATHOOK_TRUST_PROJECT_CONFIG=1 when starting the session.`,
-		options: z.object({ "--env": z.string() }),
+		options: z.object({
+			env: z.string("Provide --env.").trim().min(1, "Provide --env."),
+		}),
 
-		run: ({ page, request, config, environment }) =>
-			handleLogin(config, page, request.args, environment.saveImage),
+		run: ({ page, input, config, environment }) =>
+			handleLogin(config, page, input.options.env, environment.saveImage),
 	}),
 	tab: tabCommands,
 
-	wipe: argvContextCommand({
-		description: "Clear session browsing data without changing configuration",
-		usage:
-			"boathook --session NAME wipe\n\nClears cookies, localStorage and sessionStorage across the session profile, closes extra tabs and clears diagnostic history, references and the session clipboard. The first tab keeps its interception rules. Web Storage cleanup requires the managed Chrome extension. Incomplete cleanup returns WIPE_INCOMPLETE.",
-		run: handleWipe,
-	}),
-	dialog: argvPageCommand({
-		keepsSnapshot: true,
-		description: "Handle native browser dialogs and set a tab’s dialog policy",
-		usage: `boathook --session NAME dialog accept [text] [--dialog-id ID]  Accept pending dialog (optional input text)
+	dialog: commandGroup(
+		{
+			description:
+				"Handle native browser dialogs and set a tab’s dialog policy",
+			usage: `boathook --session NAME dialog accept [text] [--dialog-id ID]  Accept pending dialog (optional input text)
 boathook --session NAME dialog dismiss [--dialog-id ID]   Dismiss pending dialog
 boathook --session NAME dialog status [--action-id ID]    Show the pending dialog or a handed-off action (terminal status for 60s)
 boathook --session NAME dialog auto-accept        Automatically accept future dialogs on the selected tab
@@ -142,44 +218,79 @@ boathook --session NAME dialog auto-dismiss       Automatically dismiss future d
 boathook --session NAME dialog auto-off           Leave future dialogs open for manual reply (default)
 
 Use --tab TAB to select the target. The policy applies to later alert, confirm, prompt and beforeunload dialogs in that tab.`,
-		...argvActions({
-			accept: {
-				args: positionals("text?"),
-				options: z.object({ "--dialog-id": z.string().optional() }),
-			},
-			dismiss: { options: z.object({ "--dialog-id": z.string().optional() }) },
-			status: { options: z.object({ "--action-id": z.string().optional() }) },
-			"auto-accept": {},
-			"auto-dismiss": {},
-			"auto-off": {},
-		}),
-		run: ({ request, activeTabState }) =>
-			configureDialogs(
-				activeTabState.dialogs,
-				request,
-				activeTabState.identity.id,
+		},
+		{
+			accept: dialogControl({
+				description: "Accept the pending dialog",
+				args: z.object({ text: z.string().optional() }),
+				options: dialogId,
+				reply: ({ args, options }) => ({
+					action: "accept",
+					...args,
+					...options,
+				}),
+			}),
+			dismiss: dialogControl({
+				description: "Dismiss the pending dialog",
+				options: dialogId,
+				reply: ({ options }) => ({ action: "dismiss", ...options }),
+			}),
+			status: dialogControl({
+				description: "Inspect the pending dialog or a handed-off action",
+				options: z.object({ actionId: z.string().min(1).optional() }),
+				reply: ({ options }) => ({ action: "status", ...options }),
+			}),
+			"auto-accept": dialogPolicy(
+				"accept",
+				"Accept future dialogs on this tab",
 			),
-	}),
-	frame: argvPageCommand({
-		description: "Select a document for DOM commands in this tab",
-		keepsSnapshot: true,
-		usage: `boathook --session NAME frame list                 List all frames
+			"auto-dismiss": dialogPolicy(
+				"dismiss",
+				"Dismiss future dialogs on this tab",
+			),
+			"auto-off": dialogPolicy("none", "Wait for manual replies on this tab"),
+		},
+	),
+	frame: commandGroup(
+		{
+			description: "Select a document for DOM commands in this tab",
+			usage: `boathook --session NAME frame list                 List all frames
 boathook --session NAME frame switch <target|--selector CSS>  Use an index, name, URL substring or a child frame selector
 boathook --session NAME frame main                Return to the main document`,
-		...argvActions({
-			list: { inspection: true },
-			switch: {
-				args: positionals("target?"),
-				options: z.object({ "--selector": z.string().min(1).optional() }),
-			},
-			main: {},
-		}),
-		run: ({ page, request, activeTabState }) =>
-			handleFrame(page, request.args, activeTabState, request.json),
-	}),
-	intercept: argvPageCommand({
-		description: "Mock or block network requests",
-		usage: `boathook --session NAME intercept add <pattern> [--status N] [--body data] [--content-type type] [--resource-type types] [--allow-origin origin]
+		},
+		{
+			list: parsedPageCommand({
+				description: "List all frames",
+				keepsSnapshot: true,
+				plan: () => ({ inspection: true }),
+				run: ({ page, activeTabState, request }) =>
+					listFrames(page, activeTabState, request.json),
+			}),
+			switch: parsedPageCommand({
+				description:
+					"Select a frame by index, name, URL substring or CSS selector",
+				args: z.object({ target: z.string().optional() }),
+				options: z.object({ selector: z.string().optional() }),
+				keepsSnapshot: true,
+				plan: ({ args, options }) => {
+					const selection = prepareFrameTarget(args.target, options.selector);
+					return {
+						run: ({ page, activeTabState }) =>
+							selectFrame(page, activeTabState, selection),
+					};
+				},
+			}),
+			main: parsedPageCommand({
+				description: "Return to the main document",
+				keepsSnapshot: true,
+				run: ({ page, activeTabState }) => selectFrame(page, activeTabState),
+			}),
+		},
+	),
+	intercept: commandGroup(
+		{
+			description: "Mock or block network requests",
+			usage: `boathook --session NAME intercept add <pattern> [--status N] [--body data] [--content-type type] [--resource-type types] [--allow-origin origin]
 boathook --session NAME intercept add <pattern> --abort [--resource-type types]
 boathook --session NAME intercept remove <pattern>
 boathook --session NAME intercept list
@@ -197,31 +308,63 @@ Examples:
   boathook --session NAME intercept add "**/api/users" --body '{"users":[]}'
   boathook --session NAME intercept add "**/analytics/**" --status 204
   boathook --session NAME intercept clear`,
-		...argvActions({
-			add: {
-				args: positionals("pattern"),
+		},
+		{
+			add: parsedPageCommand({
+				description: "Mock or block requests matching a URL pattern",
+				args: z.object({ pattern: interceptPattern }),
 				options: z.object({
-					"--status": z.string().optional(),
-					"--abort": z.boolean().optional(),
-					"--resource-type": z.string().optional(),
-					"--allow-origin": z.string().optional(),
-					"--body": z.string().optional(),
-					"--content-type": z.string().optional(),
+					status: z.string().optional(),
+					abort: z.boolean().optional(),
+					resourceType: z.string().optional(),
+					allowOrigin: z.string().optional(),
+					body: z.string().optional(),
+					contentType: z.string().optional(),
 				}),
-			},
-			remove: { args: positionals("pattern") },
-			list: { inspection: true },
-			clear: {},
-		}),
-		run: ({ page, request, activeTabState, withPageLifetime }) =>
-			withPageLifetime(() =>
-				handleIntercept(
-					{ page, interceptState: activeTabState.interceptState },
-					request.args,
-					request.json,
-				),
-			),
-	}),
+				plan: ({ args, options }) => {
+					const rule = prepareInterceptRule(options);
+					return {
+						run: ({ page, activeTabState, withPageLifetime }) =>
+							withPageLifetime(() =>
+								addInterceptRule(
+									{ page, interceptState: activeTabState.interceptState },
+									args.pattern,
+									rule,
+								),
+							),
+					};
+				},
+			}),
+			remove: parsedPageCommand({
+				description: "Remove the rule for a URL pattern",
+				args: z.object({ pattern: interceptPattern }),
+				run: ({ page, activeTabState, withPageLifetime, input: { args } }) =>
+					withPageLifetime(() =>
+						removeInterceptRule(
+							{ page, interceptState: activeTabState.interceptState },
+							args.pattern,
+						),
+					),
+			}),
+			list: parsedPageCommand({
+				description: "List interception rules in this tab",
+				keepsSnapshot: true,
+				plan: () => ({ inspection: true }),
+				run: ({ activeTabState, request }) =>
+					listInterceptRules(activeTabState.interceptState, request.json),
+			}),
+			clear: parsedPageCommand({
+				description: "Remove all interception rules in this tab",
+				run: ({ page, activeTabState, withPageLifetime }) =>
+					withPageLifetime(() =>
+						clearInterceptRules({
+							page,
+							interceptState: activeTabState.interceptState,
+						}),
+					),
+			}),
+		},
+	),
 	cookies: commandGroup(
 		{
 			description: "Inspect and manage cookies",
@@ -238,13 +381,16 @@ Examples:
 			set: parsedContextCommand({
 				description: "Set a host-only cookie for the selected tab's origin",
 				syntax: "delimited",
-				args: z.object({ name: z.string(), value: z.string() }),
-				options: z.object({
-					url: z.string(
-						"Provide --url with the selected tab’s HTTP(S) origin.",
-					),
-					path: z.string().optional(),
-					expires: z.number().int().optional(),
+				args: z.object({ name: cookieName, value: cookieValue }),
+				options: cookieOptions.extend({
+					expires: z
+						.number()
+						.int()
+						.refine(
+							(value) => value > Date.now() / 1000,
+							"--expires must be a future Unix time in seconds.",
+						)
+						.optional(),
 					secure: z.boolean().default(false),
 					httpOnly: z.boolean().default(false),
 					sameSite: z.enum(["Strict", "Lax", "None"]).optional(),
@@ -265,13 +411,7 @@ Examples:
 			clear: parsedContextCommand({
 				description:
 					"Delete unpartitioned host-only cookies for the selected tab's origin",
-				options: z.object({
-					url: z.string(
-						"Provide --url with the selected tab’s HTTP(S) origin.",
-					),
-					path: z.string().optional(),
-					name: z.string().min(1).optional(),
-				}),
+				options: cookieOptions.extend({ name: cookieName.optional() }),
 				keepsSnapshot: true,
 				run: ({ withPage, sessionContext, input, request }) =>
 					withPage(({ page }) =>
@@ -328,10 +468,10 @@ Examples:
 			};
 		},
 	}),
-	offline: argvContextCommand({
-		keepsSnapshot: true,
-		description: "Set offline mode for the session",
-		usage: `boathook --session NAME offline <on|off>
+	offline: commandGroup(
+		{
+			description: "Set offline mode for the session",
+			usage: `boathook --session NAME offline <on|off>
 
 Applies to open pages and new tabs until disabled or the session stops.
 Restoring connectivity preserves each tab’s throttle. Cached content may still load.
@@ -339,13 +479,11 @@ Restoring connectivity preserves each tab’s throttle. Cached content may still
 Examples:
   boathook --session NAME offline on     Enable offline mode
   boathook --session NAME offline off    Disable offline mode`,
-		...argvActions({ on: {}, off: {} }),
-		run: async ({ setOffline, request }) => {
-			await setOffline(request.args[0] === "on");
-			return { ok: true, data: `Offline mode: ${request.args[0]}` };
 		},
-	}),
+		{ on: offlineMode(true), off: offlineMode(false) },
+	),
 	status: parsedQueryCommand({
+		entry: "step",
 		description: "Inspect a running session",
 		usage: "boathook session status NAME",
 		run: async ({ readStatus }) =>

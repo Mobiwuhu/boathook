@@ -71,40 +71,6 @@ export function isKnownFlowReporter(
 	return isFlowReporter(value) || customReporters?.has(value) === true;
 }
 
-export function parseJUnitProperties(args: string[]): {
-	suiteProperties?: Record<string, string>;
-	error?: string;
-} {
-	const suiteProperties: Record<string, string> = {};
-
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] !== "--junit-property") {
-			continue;
-		}
-
-		const next = args[i + 1];
-		if (!next || next.startsWith("--")) {
-			return {
-				error: "Missing value for --junit-property. Expected key=value.",
-			};
-		}
-
-		const separatorIndex = next.indexOf("=");
-		if (separatorIndex <= 0) {
-			return {
-				error: "Invalid value for --junit-property. Expected key=value.",
-			};
-		}
-
-		suiteProperties[next.slice(0, separatorIndex)] = next.slice(
-			separatorIndex + 1,
-		);
-		i++;
-	}
-
-	return Object.keys(suiteProperties).length > 0 ? { suiteProperties } : {};
-}
-
 /**
  * Format flow results as JUnit XML.
  */

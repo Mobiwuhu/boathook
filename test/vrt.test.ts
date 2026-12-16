@@ -1,20 +1,50 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { handleVrt } from "../packages/core/src/commands/vrt.ts";
+import type { Page } from "playwright";
+import { encodePng } from "../packages/core/src/artifacts/visual-diff.ts";
+import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
+import {
+	vrtBaseline,
+	vrtCheck,
+	vrtInit,
+	vrtList,
+	vrtUpdate,
+} from "../packages/core/src/commands/vrt.ts";
 
 const TEST_VRT_DIR = ".boathook/vrt";
 
-// We can't easily mock the Page object for baseline/check, so we test
-// the subcommands that don't require a real browser: init, update, list.
+function screenshotPage(red = 0) {
+	const png = Buffer.from(encodePng(1, 1, Uint8Array.of(red, 0, 0, 255)));
+	const screenshot = mock(async ({ path }: { path: string }) => {
+		writeFileSync(path, png);
+		return png;
+	});
+	const page = {
+		goto: mock(async () => {}),
+		setViewportSize: mock(async () => {}),
+		screenshot,
+	};
+	return { page: page as unknown as Page, screenshot };
+}
+
+function prepare(...args: string[]) {
+	const selected = selectBuiltinCommand("vrt", args);
+	if (!selected?.definition) return selected?.failure;
+	return selected.definition.prepare(
+		["vrt", ...selected.prefix].join(" "),
+		selected.args,
+	);
+}
 
 describe("vrt", () => {
 	let originalDirectory: string;
@@ -30,27 +60,38 @@ describe("vrt", () => {
 		rmSync(projectDirectory, { recursive: true, force: true });
 	});
 
-	test("no args returns usage error", async () => {
-		const result = await handleVrt(null as any, []);
-		expect(result.ok).toBe(false);
-		expect((result as any).error).toContain(
-			"Usage: boathook --session NAME vrt",
-		);
+	test("requires a known subcommand", () => {
+		expect(prepare()).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Usage: boathook --session NAME vrt"),
+		});
+		expect(prepare("unknown")).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Unknown vrt subcommand"),
+		});
 	});
 
-	test("unknown subcommand returns error", async () => {
-		const result = await handleVrt(null as any, ["unknown"]);
-		expect(result.ok).toBe(false);
-		expect((result as any).error).toContain(
-			'Unknown vrt subcommand: "unknown"',
-		);
+	test("validates leaf options before admission", () => {
+		for (const args of [
+			["init", "extra"],
+			["baseline", "--url", "not-a-url"],
+			["check", "--threshold", "1junk"],
+			["check", "--threshold", "101"],
+			["update"],
+			["update", "--all", "--only", "page-mobile"],
+			["list", "--threshold", "1"],
+		])
+			expect(prepare(...args)).toMatchObject({
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+			});
 	});
 
 	describe("init", () => {
 		test("creates directory structure and config", async () => {
-			const result = await handleVrt(null as any, ["init"]);
+			const result = vrtInit();
 			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("VRT initialized");
+			expect(result.ok && result.data).toContain("VRT initialized");
 
 			expect(existsSync(join(TEST_VRT_DIR, "baselines"))).toBe(true);
 			expect(existsSync(join(TEST_VRT_DIR, "current"))).toBe(true);
@@ -59,7 +100,7 @@ describe("vrt", () => {
 		});
 
 		test("config contains default values", async () => {
-			await handleVrt(null as any, ["init"]);
+			vrtInit();
 			const config = JSON.parse(
 				readFileSync(join(TEST_VRT_DIR, "config.json"), "utf-8"),
 			);
@@ -78,7 +119,7 @@ describe("vrt", () => {
 				JSON.stringify(customConfig),
 			);
 
-			await handleVrt(null as any, ["init"]);
+			vrtInit();
 
 			const config = JSON.parse(
 				readFileSync(join(TEST_VRT_DIR, "config.json"), "utf-8"),
@@ -89,16 +130,20 @@ describe("vrt", () => {
 
 	describe("list", () => {
 		test("returns message when no baselines dir", async () => {
-			const result = await handleVrt(null as any, ["list"]);
+			const result = vrtList(false);
 			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("No baselines directory found");
+			expect(result.ok && result.data).toContain(
+				"No baselines directory found",
+			);
 		});
 
 		test("returns message when baselines dir is empty", async () => {
 			mkdirSync(join(TEST_VRT_DIR, "baselines"), { recursive: true });
-			const result = await handleVrt(null as any, ["list"]);
+			const result = vrtList(false);
 			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("No baseline screenshots found");
+			expect(result.ok && result.data).toContain(
+				"No baseline screenshots found",
+			);
 		});
 
 		test("lists baseline files with sizes", async () => {
@@ -108,9 +153,9 @@ describe("vrt", () => {
 			writeFileSync(join(baselinesDir, "home-desktop.png"), Buffer.alloc(1024));
 			writeFileSync(join(baselinesDir, "home-mobile.png"), Buffer.alloc(2048));
 
-			const result = await handleVrt(null as any, ["list"]);
+			const result = vrtList(false);
 			expect(result.ok).toBe(true);
-			const data = (result as any).data as string;
+			const data = (result.ok && result.data) as string;
 			expect(data).toContain("2 baseline(s)");
 			expect(data).toContain("home-desktop.png");
 			expect(data).toContain("home-mobile.png");
@@ -120,20 +165,11 @@ describe("vrt", () => {
 
 	describe("update", () => {
 		test("returns error when no current dir", async () => {
-			const result = await handleVrt(null as any, ["update", "--all"]);
+			const result = vrtUpdate({ all: true });
 			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("No current screenshots found");
-		});
-
-		test("returns error when no flags given", async () => {
-			mkdirSync(join(TEST_VRT_DIR, "current"), { recursive: true });
-			writeFileSync(
-				join(TEST_VRT_DIR, "current", "test.png"),
-				Buffer.alloc(100),
+			expect(!result.ok && result.error).toContain(
+				"No current screenshots found",
 			);
-			const result = await handleVrt(null as any, ["update"]);
-			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("Specify --all");
 		});
 
 		test("--all copies all current to baselines", async () => {
@@ -145,9 +181,9 @@ describe("vrt", () => {
 			writeFileSync(join(currentDir, "page-desktop.png"), Buffer.from("new1"));
 			writeFileSync(join(currentDir, "page-mobile.png"), Buffer.from("new2"));
 
-			const result = await handleVrt(null as any, ["update", "--all"]);
+			const result = vrtUpdate({ all: true });
 			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("Updated 2 baseline(s)");
+			expect(result.ok && result.data).toContain("Updated 2 baseline(s)");
 			expect(existsSync(join(baselinesDir, "page-desktop.png"))).toBe(true);
 			expect(existsSync(join(baselinesDir, "page-mobile.png"))).toBe(true);
 			expect(
@@ -164,13 +200,9 @@ describe("vrt", () => {
 			writeFileSync(join(currentDir, "page-desktop.png"), Buffer.from("d"));
 			writeFileSync(join(currentDir, "page-mobile.png"), Buffer.from("m"));
 
-			const result = await handleVrt(null as any, [
-				"update",
-				"--only",
-				"page-desktop",
-			]);
+			const result = vrtUpdate({ name: "page-desktop" });
 			expect(result.ok).toBe(true);
-			expect((result as any).data).toContain("Updated 1 baseline(s)");
+			expect(result.ok && result.data).toContain("Updated 1 baseline(s)");
 			expect(existsSync(join(baselinesDir, "page-desktop.png"))).toBe(true);
 			expect(existsSync(join(baselinesDir, "page-mobile.png"))).toBe(false);
 		});
@@ -180,23 +212,84 @@ describe("vrt", () => {
 			mkdirSync(currentDir, { recursive: true });
 			writeFileSync(join(currentDir, "page-desktop.png"), Buffer.from("d"));
 
-			const result = await handleVrt(null as any, [
-				"update",
-				"--only",
-				"nonexistent",
-			]);
+			const result = vrtUpdate({ name: "nonexistent" });
 			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("No matching screenshots");
+			expect(!result.ok && result.error).toContain("No matching screenshots");
 		});
 	});
 
 	describe("baseline", () => {
 		test("returns error when no pages configured", async () => {
-			await handleVrt(null as any, ["init"]);
+			vrtInit();
 			// baseline without --url and empty config.pages should fail
-			const result = await handleVrt(null as any, ["baseline"]);
+			const result = await vrtBaseline(screenshotPage().page);
 			expect(result.ok).toBe(false);
-			expect((result as any).error).toContain("No pages configured");
+			expect(!result.ok && result.error).toContain("No pages configured");
 		});
+	});
+
+	test("check fails before capturing if any requested target lacks a baseline", async () => {
+		const home = "https://example.com/";
+		const second = "https://example.com/second";
+		await vrtBaseline(screenshotPage().page, [home]);
+		const { page, screenshot } = screenshotPage();
+
+		expect(await vrtCheck(page, { url: [home, second] })).toMatchObject({
+			ok: false,
+			error: expect.stringContaining(
+				"Missing baseline screenshots: second-mobile.png",
+			),
+		});
+		expect(screenshot).not.toHaveBeenCalled();
+	});
+
+	test("baseline rejects two URLs that map to the same screenshot filename", async () => {
+		const { page, screenshot } = screenshotPage();
+		await expect(
+			vrtBaseline(page, ["https://example.com/", "https://example.net/"]),
+		).rejects.toThrow("Multiple VRT targets produce home-mobile.png");
+		expect(screenshot).not.toHaveBeenCalled();
+	});
+
+	test("check and update treat screenshots and diff artifacts separately", async () => {
+		const url = "https://example.com/";
+		vrtInit();
+		writeFileSync(
+			join(TEST_VRT_DIR, "config.json"),
+			JSON.stringify({
+				viewports: [
+					{ name: "desktop-diff", width: 1440, height: 900 },
+					{ name: "desktop", width: 1440, height: 900 },
+				],
+			}),
+		);
+		await vrtBaseline(screenshotPage().page, [url]);
+		expect(
+			await vrtCheck(screenshotPage(255).page, { url: [url] }),
+		).toMatchObject({ ok: false });
+		const currentDir = join(TEST_VRT_DIR, "current");
+		const diffsDir = join(TEST_VRT_DIR, "diffs");
+		const screenshots = ["home-desktop-diff.png", "home-desktop.png"];
+		expect(readdirSync(currentDir).sort()).toEqual(screenshots);
+		expect(readdirSync(diffsDir).sort()).toEqual([
+			"home-desktop-diff-diff.png",
+			"home-desktop-diff.png",
+		]);
+
+		// Older versions also left these generated images alongside the screenshots.
+		writeFileSync(
+			join(currentDir, "home-desktop-diff-diff.png"),
+			Buffer.from("stale diff"),
+		);
+		expect(vrtUpdate({ all: true })).toMatchObject({
+			ok: true,
+			data: expect.stringContaining("Updated 2 baseline(s)"),
+		});
+		expect(readdirSync(join(TEST_VRT_DIR, "baselines")).sort()).toEqual(
+			screenshots,
+		);
+		expect(
+			await vrtCheck(screenshotPage(255).page, { url: [url], json: true }),
+		).toMatchObject({ ok: true, data: { passCount: 2 } });
 	});
 });

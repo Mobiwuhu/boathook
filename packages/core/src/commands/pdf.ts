@@ -4,11 +4,10 @@ import type { Page } from "playwright";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 
-export async function handlePdf(page: Page, args: string[]): Promise<Response> {
+export async function handlePdf(page: Page, out?: string): Promise<Response> {
 	try {
 		const outputPath =
-			args[1] ||
-			defaultArtifactPath(artifactDirectory("exports"), "page", "pdf");
+			out || defaultArtifactPath(artifactDirectory("exports"), "page", "pdf");
 
 		// Ensure directory exists
 		const dir = dirname(outputPath);

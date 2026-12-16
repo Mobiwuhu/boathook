@@ -1,201 +1,59 @@
 import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import { artifactDirectory } from "../artifacts/store.ts";
+	noScreenshots,
+	type ScreenshotImage,
+	screenshotImages,
+} from "../artifacts/screenshots.ts";
+import {
+	artifactDirectory,
+	defaultArtifactPath,
+	listArtifactFiles,
+	writeArtifact,
+} from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
-type ReplayEntry = {
-	timestamp: number;
-	command: string;
-	args: string[];
-	result: { ok: boolean; data?: string; error?: string };
-	screenshotPath?: string;
-	duration: number;
-};
-
-/**
- * Session replay viewer: generates an interactive HTML timeline of a session.
- *
- * The daemon records commands to a session log file. This command reads
- * that log and produces a standalone HTML page with:
- * - Timeline of commands with timestamps
- * - Screenshots embedded inline
- * - Command results (pass/fail)
- * - Filtering and navigation
- *
- * Usage:
- *   boathook --session NAME replay create --out report.html    Generate replay HTML from recent session
- *   boathook --session NAME replay list                 List available session recordings
- */
-export async function handleReplay(
-	[subcommand, ...args]: string[],
-	json = false,
+export async function createReplay(
+	label = "Session",
+	out = defaultArtifactPath(artifactDirectory("replays"), "replay", "html"),
+	signal?: AbortSignal,
 ): Promise<Response> {
-	let outPath: string | undefined;
-
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--out") {
-			outPath = args[i + 1];
-			i++;
-		}
-	}
-
-	const replayDir = artifactDirectory("replays");
-
-	if (subcommand === "list") {
-		return listReplays(replayDir, json);
-	}
-
-	mkdirSync(replayDir, { recursive: true });
-	// Optional label for the replay (positional arg, e.g. "boathook --session NAME replay create my-session")
-	const sessionLabel = args[0] !== "--out" ? args[0] : undefined;
-
-	const screenshotsDir = artifactDirectory("screenshots");
-	const screenshots = getScreenshots(screenshotsDir);
-
-	if (screenshots.length === 0) {
-		return {
-			ok: false,
-			error:
-				"No screenshots found. Run some boathook commands first to generate session data.\nScreenshots are used to reconstruct the session timeline.",
-		};
-	}
-
-	// Build replay entries from screenshots (timestamp-ordered)
-	const entries: ReplayEntry[] = screenshots.map((s, _i) => ({
-		timestamp: s.timestamp,
-		command: "screenshot",
-		args: [],
-		result: { ok: true, data: s.path },
-		screenshotPath: s.path,
-		duration: 0,
-	}));
-
-	// Generate HTML
-	const html = generateReplayHtml(entries, sessionLabel ?? "session");
-
-	if (!outPath) {
-		const pad = (n: number, len = 2) => String(n).padStart(len, "0");
-		const now = new Date();
-		const ts = [
-			now.getFullYear(),
-			pad(now.getMonth() + 1),
-			pad(now.getDate()),
-			"-",
-			pad(now.getHours()),
-			pad(now.getMinutes()),
-			pad(now.getSeconds()),
-		].join("");
-		outPath = join(replayDir, `replay-${ts}.html`);
-	}
-
-	mkdirSync(join(outPath, ".."), { recursive: true });
-	writeFileSync(outPath, html, "utf-8");
-
+	const screenshots = screenshotImages().reverse();
+	if (!screenshots.length) return noScreenshots;
+	await writeArtifact(
+		out,
+		Buffer.from(generateReplayHtml(screenshots, Bun.escapeHTML(label))),
+		signal,
+	);
 	return {
 		ok: true,
-		data: `Session replay generated: ${outPath}\nOpen in a browser to view the interactive timeline.\n\nContains ${entries.length} events with ${screenshots.length} screenshots.`,
+		data: `Screenshot timeline generated: ${out} (${screenshots.length} screenshots)`,
 	};
 }
 
-function listReplays(replayDir: string, json: boolean): Response {
-	if (!existsSync(replayDir)) {
-		if (json) return jsonResponse([]);
-		return { ok: true, data: "No replay recordings found." };
-	}
-
-	const files = readdirSync(replayDir)
-		.filter((f) => f.endsWith(".html"))
-		.sort()
-		.reverse();
-
-	if (json)
-		return jsonResponse(
-			files.map((name) => ({ name, path: join(replayDir, name) })),
-		);
-	if (files.length === 0) {
-		return { ok: true, data: "No replay recordings found." };
-	}
-
-	const lines = files.map((f) => `  ${join(replayDir, f)}`);
-	return { ok: true, data: `Replay recordings:\n${lines.join("\n")}` };
-}
-
-type ScreenshotInfo = {
-	path: string;
-	filename: string;
-	timestamp: number;
-};
-
-function getScreenshots(dir: string): ScreenshotInfo[] {
-	if (!existsSync(dir)) return [];
-
-	const files = readdirSync(dir)
-		.filter((f) => f.endsWith(".png"))
-		.sort();
-
-	return files.map((f) => {
-		const match = f.match(
-			/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})/,
-		);
-		let timestamp = Date.now();
-		if (match) {
-			timestamp = new Date(
-				Number(match[1]),
-				Number(match[2]) - 1,
-				Number(match[3]),
-				Number(match[4]),
-				Number(match[5]),
-				Number(match[6]),
-				Number(match[7]),
-			).getTime();
-		}
-		return {
-			path: join(dir, f),
-			filename: f,
-			timestamp,
-		};
+export function listReplays(json = false): Response {
+	const files = listArtifactFiles(artifactDirectory("replays"), {
+		singular: "replay",
+		plural: "replays",
+		extensions: new Set([".html"]),
 	});
+	if (json)
+		return jsonResponse(files.map(({ name, path }) => ({ name, path })));
+	return {
+		ok: true,
+		data: files.length
+			? files.map((f) => f.path).join("\n")
+			: "No screenshot timelines found.",
+	};
 }
 
-function generateReplayHtml(
-	entries: ReplayEntry[],
-	sessionName: string,
-): string {
-	// Embed screenshots as base64 data URIs
-	const screenshotData: Record<string, string> = {};
-	for (const entry of entries) {
-		if (entry.screenshotPath && existsSync(entry.screenshotPath)) {
-			try {
-				const data = readFileSync(entry.screenshotPath).toString("base64");
-				screenshotData[entry.screenshotPath] = data;
-			} catch {
-				// Skip unreadable screenshots
-			}
-		}
-	}
-
-	const entriesJson = JSON.stringify(
-		entries.map((e) => ({
-			...e,
-			screenshotBase64: e.screenshotPath
-				? screenshotData[e.screenshotPath]
-				: undefined,
-		})),
-	);
-
+function generateReplayHtml(entries: ScreenshotImage[], sessionName: string) {
+	const entriesJson = JSON.stringify(entries).replaceAll("<", "\\u003c");
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>boathook Session Replay — ${sessionName}</title>
+<title>boathook Screenshot Timeline — ${sessionName}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #c9d1d9; }
@@ -209,13 +67,9 @@ function generateReplayHtml(
   .timeline-entry.active { background: #1f6feb22; border-left: 3px solid #58a6ff; }
   .timeline-entry .time { font-size: 11px; color: #8b949e; font-family: monospace; }
   .timeline-entry .cmd { font-size: 14px; font-weight: 500; margin-top: 2px; }
-  .timeline-entry .status { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-  .timeline-entry .status.pass { background: #3fb950; }
-  .timeline-entry .status.fail { background: #f85149; }
   .viewer { flex: 1; overflow: auto; padding: 24px; display: flex; flex-direction: column; align-items: center; }
   .viewer img { max-width: 100%; border: 1px solid #30363d; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
   .viewer .detail { margin-top: 16px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; width: 100%; max-width: 900px; }
-  .viewer .detail pre { font-size: 13px; white-space: pre-wrap; word-break: break-all; color: #c9d1d9; }
   .controls { padding: 12px 16px; background: #161b22; border-top: 1px solid #30363d; display: flex; gap: 8px; align-items: center; }
   .controls button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
   .controls button:hover { background: #30363d; }
@@ -225,13 +79,13 @@ function generateReplayHtml(
 </head>
 <body>
 <div class="header">
-  <h1>boathook Session Replay</h1>
-  <span class="meta">${sessionName} — ${entries.length} events</span>
+  <h1>boathook Screenshot Timeline</h1>
+  <span class="meta">${sessionName} — ${entries.length} screenshots</span>
 </div>
 <div class="container">
   <div class="timeline" id="timeline"></div>
   <div class="viewer" id="viewer">
-    <div class="empty">Select an event from the timeline to view details</div>
+    <div class="empty">Select a screenshot from the timeline to view details</div>
   </div>
 </div>
 <div class="controls">
@@ -242,28 +96,32 @@ function generateReplayHtml(
 </div>
 <script>
 const entries = ${entriesJson};
-let current = -1;
+let current = 0;
 let playing = false;
 let playInterval = null;
 
 function render() {
   const timeline = document.getElementById('timeline');
-  timeline.innerHTML = entries.map((e, i) => {
-    const time = new Date(e.timestamp).toLocaleTimeString();
-    const status = e.result.ok ? 'pass' : 'fail';
-    const active = i === current ? 'active' : '';
-    const label = e.screenshotPath ? e.screenshotPath.split('/').pop() : e.command;
-    return '<div class="timeline-entry ' + active + '" onclick="select(' + i + ')">' +
-      '<span class="time">' + time + '</span>' +
-      '<div class="cmd"><span class="status ' + status + '"></span>' + label + '</div>' +
-      '</div>';
-  }).join('');
+  timeline.replaceChildren(...entries.map((entry,i)=>{
+    const item=document.createElement('div');
+    item.className='timeline-entry' + (current===i?' active':'');
+    item.onclick=()=>select(i);
+    const stamp=document.createElement('time');
+    stamp.className='time';
+    stamp.dateTime=entry.mtime;
+    stamp.textContent=new Date(entry.mtime).toLocaleString();
+    const filename=document.createElement('div');
+    filename.className='cmd';
+    filename.textContent=entry.name;
+    item.append(stamp,filename);
+    return item;
+  }));
 
   const viewer = document.getElementById('viewer');
   const counter = document.getElementById('counter');
 
   if (current < 0 || current >= entries.length) {
-    viewer.innerHTML = '<div class="empty">Select an event from the timeline to view details</div>';
+    viewer.innerHTML = '<div class="empty">Select a screenshot from the timeline to view details</div>';
     counter.textContent = '';
     return;
   }
@@ -271,12 +129,13 @@ function render() {
   const e = entries[current];
   counter.textContent = (current + 1) + ' / ' + entries.length;
 
-  let html = '';
-  if (e.screenshotBase64) {
-    html += '<img src="data:image/png;base64,' + e.screenshotBase64 + '" alt="Screenshot">';
-  }
-  html += '<div class="detail"><pre>' + JSON.stringify(e.result, null, 2) + '</pre></div>';
-  viewer.innerHTML = html;
+  const image=document.createElement('img');
+  image.src=e.base64;
+  image.alt=e.name;
+  const caption=document.createElement('div');
+  caption.className='detail';
+  caption.textContent=e.name+'  ·  '+e.mtime;
+  viewer.replaceChildren(image,caption);
 
   // Scroll timeline entry into view
   const activeEl = timeline.querySelector('.active');

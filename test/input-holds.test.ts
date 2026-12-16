@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { Page } from "playwright";
 import { InputHolds } from "../packages/core/src/browser/input-holds.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 
 const signal = () => new AbortController().signal;
 const key = { kind: "keyboard", value: "Shift" } as const;
@@ -80,4 +81,33 @@ test("failed cleanup and failed tab close keep the tab unavailable to all caller
 	expect(work).not.toHaveBeenCalled();
 	holds.closed(page);
 	holds.assertIdle();
+});
+
+test("press declares the modifiers it would release from its validated keys", async () => {
+	const { holds, page } = fixture();
+	await holds.run(page, undefined, signal(), (current) =>
+		holds.forPage(page, page, "tab", current).down({
+			kind: "keyboard",
+			value: "ShiftLeft",
+		}),
+	);
+
+	try {
+		const compatible = pageCommands.press.prepare("press", ["ArrowDown", "+"]);
+		const conflict = pageCommands.press.prepare("press", [
+			"Tab",
+			"ShiftRight++",
+		]);
+		expect(compatible.ok).toBe(true);
+		expect(conflict.ok).toBe(true);
+		if (!compatible.ok || !conflict.ok) return;
+		expect(() =>
+			holds.assertCompatible(page, compatible.behavior?.inputUse),
+		).not.toThrow();
+		expect(() =>
+			holds.assertCompatible(page, conflict.behavior?.inputUse),
+		).toThrow("This action can release held input");
+	} finally {
+		await holds.release();
+	}
 });

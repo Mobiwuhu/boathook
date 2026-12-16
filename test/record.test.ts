@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { commandOperands } from "../packages/core/src/commands/call.ts";
+import { artifactsCommands } from "../packages/core/src/commands/definitions/artifacts.ts";
 import { createRecordHandler } from "../packages/core/src/commands/record/handler.ts";
 import {
 	buildTarget,
@@ -10,6 +12,7 @@ import {
 	createRecorder,
 	deduplicateSteps,
 	getInjectedScript,
+	recorderBindingName,
 	replaceBaseUrl,
 } from "../packages/core/src/commands/record/recorder.ts";
 
@@ -29,7 +32,23 @@ const {
 } = recorder;
 
 function handleRecord(page: Page, args: string[]) {
-	return record(args, (run) => run(page, async (observe) => observe()));
+	const [action, ...operands] = args;
+	const definition = artifactsCommands.record.actions[action ?? ""];
+	if (!definition || !("prepare" in definition))
+		throw new Error("Missing record leaf");
+	const prepared = definition.prepare(`record ${action}`, operands);
+	return prepared.ok
+		? prepared.run({
+				record,
+				request: {},
+				withContext: (run: (context: object) => unknown) => run({}),
+				withPage: (run: any) =>
+					run({
+						page,
+						withPageLifetime: async (observe: () => unknown) => observe(),
+					}),
+			} as never)
+		: prepared;
 }
 
 // --- recorder.ts unit tests ---
@@ -42,34 +61,36 @@ describe("buildTarget", () => {
 				ariaLabel: "submit-btn",
 				selector: "button.submit",
 			}),
-		).toBe("Submit");
+		).toEqual({ name: "Submit" });
 	});
 
 	test("falls back to aria-label", () => {
 		expect(
 			buildTarget({ ariaLabel: "close-dialog", selector: "button.close" }),
-		).toBe("close-dialog");
+		).toEqual({ name: "close-dialog" });
 	});
 
 	test("falls back to placeholder", () => {
 		expect(
 			buildTarget({ placeholder: "Enter email", selector: "input.email" }),
-		).toBe("Enter email");
+		).toEqual({ name: "Enter email" });
 	});
 
 	test("falls back to data-testid", () => {
-		expect(buildTarget({ testId: "login-btn", selector: "button" })).toBe(
-			'[data-testid="login-btn"]',
-		);
+		expect(buildTarget({ testId: "login-btn", selector: "button" })).toEqual({
+			selector: '[data-testid="login-btn"]',
+		});
 	});
 
 	test("falls back to CSS selector", () => {
-		expect(buildTarget({ selector: "button.primary" })).toBe("button.primary");
+		expect(buildTarget({ selector: "button.primary" })).toEqual({
+			selector: "button.primary",
+		});
 	});
 
-	test("returns unknown for empty target", () => {
-		expect(buildTarget(undefined)).toBe("unknown");
-		expect(buildTarget({})).toBe("unknown");
+	test("returns no target for empty input", () => {
+		expect(buildTarget(undefined)).toBeUndefined();
+		expect(buildTarget({})).toBeUndefined();
 	});
 });
 
@@ -201,7 +222,7 @@ describe("convertToFlowSteps", () => {
 		expect(steps).toEqual([
 			{
 				command: "select",
-				input: { name: "Country", option: "US", by: "value" },
+				input: { name: "Country", option: ["US"], by: "value" },
 			},
 		]);
 	});
@@ -489,22 +510,46 @@ describe("handleRecord", () => {
 		};
 	}
 
-	test("returns usage when no subcommand", async () => {
-		const page = createMockPage();
-		const result = await handleRecord(page as any, []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage:");
-		}
+	test("stopping an empty recording reports failure and creates no Flow file", async () => {
+		const page = createMockPage() as unknown as Page;
+		expect((await handleRecord(page, startArgs)).ok).toBe(true);
+		const result = await handleRecord(page, ["stop"]);
+		expect(result).toMatchObject({
+			ok: false,
+			error: "No replayable steps were recorded.",
+		});
+		expect(existsSync(join(directory, "recording.flow.json"))).toBe(false);
 	});
 
-	test("returns error for unknown subcommand", async () => {
-		const page = createMockPage();
-		const result = await handleRecord(page as any, ["unknown"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown record subcommand");
-		}
+	test("saved click, fill and select reuse standard named Flow operands", async () => {
+		const page = createMockPage() as unknown as Page;
+		await handleRecord(page, startArgs);
+		pushEvent({ type: "click", target: { selector: "#open" }, timestamp: 1 });
+		pushEvent({
+			type: "fill",
+			target: { selector: "#field" },
+			value: "",
+			timestamp: 2,
+		});
+		pushEvent({
+			type: "select",
+			target: { selector: "#choice" },
+			value: "a",
+			timestamp: 3,
+		});
+		expect((await handleRecord(page, ["stop"])).ok).toBe(true);
+		const { steps } = await Bun.file(
+			join(directory, "recording.flow.json"),
+		).json();
+		expect(
+			steps.map((step: Parameters<typeof commandOperands>[0]) =>
+				commandOperands(step),
+			),
+		).toEqual([
+			{ cmd: "click", args: ["--", "#open"] },
+			{ cmd: "fill", args: ["--", "#field", ""] },
+			{ cmd: "select", args: ["--by", "value", "--", "#choice", "a"] },
+		]);
 	});
 
 	test("start exposes function and injects script", async () => {
@@ -529,7 +574,7 @@ describe("handleRecord", () => {
 		if (isRecording()) stopSession();
 
 		await handleRecord(page as any, startArgs);
-		const callback = page._exposed.__boathookRecordEvent;
+		const callback = page._exposed[recorderBindingName(getRecorderNonce())];
 		callback(
 			JSON.stringify({
 				type: "click",

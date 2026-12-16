@@ -6,9 +6,13 @@ import {
 import type { WireRequest } from "../ipc/protocol.ts";
 
 import type { PluginManifest } from "../plugins/manifest.ts";
-import { commandDescriptions, commandLeaves } from "./catalog.ts";
+import {
+	commandDescriptions,
+	commandLeaves,
+	internalCommands,
+	selectBuiltinCommand,
+} from "./catalog.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
-import { evalArguments } from "./eval.ts";
 import { unknownFlagsError } from "./flags.ts";
 
 type FlowCommand = Pick<WireRequest, "command" | "input">;
@@ -21,6 +25,8 @@ type Fields = {
 				inputName?: string;
 				implicitValue?: string;
 				literal?: boolean;
+				alternative?: string;
+				afterSeparator?: boolean;
 		  }
 	>;
 	required?: string[];
@@ -32,6 +38,10 @@ type Contract = {
 };
 type Input = NonNullable<FlowCommand["input"]>;
 const actions = indexCommands<Contract>(commandLeaves(commandDescriptions));
+const wireActions = indexCommands<Contract>([
+	...actions.values(),
+	...internalCommands,
+]);
 const invalid = (reason: string): never => {
 	throw new CommandError("INVALID_ARGUMENTS", reason, 2);
 };
@@ -41,6 +51,16 @@ function pluginActions(plugin: PluginManifest) {
 			name: ["plugin", plugin.id, ...path].join(" "),
 			schema: { args, options: flags },
 		})),
+	);
+}
+function suppliedByOption(
+	field: NonNullable<Fields["properties"]>[string],
+	input: Input,
+) {
+	return (
+		typeof field === "object" &&
+		field.alternative !== undefined &&
+		Object.hasOwn(input, field.alternative)
 	);
 }
 function flagsOf({ schema }: Contract) {
@@ -78,20 +98,19 @@ export function commandCall(
 	const { command, argv } = hit;
 	const input: Input = Object.create(null);
 	const flags = flagsOf(command);
-	const positionals = Object.entries(command.schema.args?.properties ?? {});
+	const fields = Object.entries(command.schema.args?.properties ?? {});
+	const trailing = fields.find(
+		([, field]) => typeof field === "object" && field.afterSeparator,
+	);
+	const positionals = fields.filter((field) => field !== trailing);
 	const unknown: string[] = [];
 	const args: string[] = [];
 	for (let i = 0; i < argv.length; i++) {
 		const word = argv[i] as string;
 		if (word === "--") {
-			if (
-				!plugin &&
-				command.syntax !== "script" &&
-				command.syntax !== "locator" &&
-				command.syntax !== "delimited"
-			)
+			if (!plugin && command.syntax !== "delimited")
 				return invalid("Unexpected -- separator.");
-			if (command.syntax === "script") input.args = argv.slice(i + 1);
+			if (trailing) input[trailing[0]] = argv.slice(i + 1);
 			else args.push(...argv.slice(i + 1));
 			break;
 		}
@@ -101,10 +120,12 @@ export function commandCall(
 			(f) => f.flag === key || (plugin && `--${f.name}` === key),
 		);
 		if (!spec) {
-			const field = positionals[args.length]?.[1];
+			const last = positionals.at(-1)?.[1];
+			const field =
+				positionals[args.length]?.[1] ??
+				(typeof last === "object" && last.type === "array" ? last : undefined);
 			if (
 				/^--?[^0-9.]/.test(word) &&
-				command.syntax !== "expression" &&
 				!(typeof field === "object" && field.literal)
 			) {
 				unknown.push(key);
@@ -142,12 +163,7 @@ export function commandCall(
 	if (unknown.length) return invalid(unknownFlagsError(command.name, unknown));
 	for (const [key, field] of positionals) {
 		if (!args.length) break;
-		if (
-			command.syntax === "locator" &&
-			key === "selector" &&
-			input.name !== undefined
-		)
-			continue;
+		if (suppliedByOption(field, input)) continue;
 		input[key] =
 			typeof field === "object" && field.type === "array"
 				? args.splice(0)
@@ -161,33 +177,32 @@ export function commandCall(
 		);
 	return { command: command.name, input };
 }
+// Only the CLI can consume a terminal stream. Flow and IPC always carry data.
+export async function cliCommandCall(words: string[], stdin: Bun.BunFile) {
+	const call = commandCall(words);
+	const [root, ...actions] = call.command.split(" ");
+	const selected = selectBuiltinCommand(root as string, actions);
+	if (call.input) await selected?.definition?.readCliInput?.(call.input, stdin);
+	return call;
+}
 // Existing browser handlers consume ordered operands. Keep that representation
 // inside this adapter, never in a saved flow or a socket message.
 export function commandOperands(
 	{ command, input = {} }: FlowCommand,
 	plugin?: PluginManifest,
 ) {
-	if (command === "status" && !Object.keys(input).length)
-		return { cmd: "status", args: [] };
-	const contract = (plugin ? pluginActions(plugin) : actions).get(command);
+	const contract = (plugin ? pluginActions(plugin) : wireActions).get(command);
+	if (!contract && !plugin) {
+		const [root, ...prefix] = command.split(" ");
+		const failure = root && selectBuiltinCommand(root, prefix)?.failure;
+		if (failure) return invalid(failure.error);
+	}
 	if (!contract)
 		throw new CommandError(
 			"COMMAND_NOT_FOUND",
 			`Unknown command: ${command}`,
 			2,
 		);
-	if (contract.syntax === "locator") {
-		if (
-			[input.name, input.selector, input.ref].filter(
-				(value) => value !== undefined,
-			).length !== 1
-		)
-			return invalid("Provide exactly one target or --name.");
-		if (input.ref !== undefined) {
-			const { ref, ...params } = input;
-			input = { ...params, selector: ref };
-		}
-	}
 	const remaining = new Set(Object.keys(input));
 	const options: string[] = [];
 	const args: string[] = [];
@@ -216,12 +231,7 @@ export function commandOperands(
 	for (const [key, field] of Object.entries(
 		contract.schema.args?.properties ?? {},
 	)) {
-		if (
-			contract.syntax === "locator" &&
-			key === "selector" &&
-			input.name !== undefined
-		)
-			continue;
+		if (suppliedByOption(field, input)) continue;
 		if (!remaining.delete(key)) {
 			missing = true;
 			continue;
@@ -236,44 +246,19 @@ export function commandOperands(
 		for (const item of Array.isArray(value) ? value : [value]) {
 			if (typeof item === "boolean" || item === undefined)
 				return invalid(`Invalid argument: ${key}`);
-			if (
-				String(item).startsWith("--") &&
-				contract.syntax !== "expression" &&
-				contract.syntax !== "locator" &&
-				contract.syntax !== "delimited"
-			)
+			if (String(item).startsWith("--") && contract.syntax !== "delimited")
 				return invalid(`Invalid argument: ${key}`);
 			args.push(String(item));
 		}
-	}
-	if (contract.syntax === "script" && remaining.delete("args")) {
-		if (!Array.isArray(input.args)) return invalid("Expected script arguments");
-		options.push("--", ...input.args);
 	}
 	if (remaining.size)
 		return invalid(
 			`Unknown input for ${command}: ${[...remaining].join(", ")}`,
 		);
 	const [cmd, ...prefix] = command.split(" ");
-	if (contract.syntax === "locator") {
-		if (input.near !== undefined && input.index !== undefined)
-			return invalid("Choose --near or --index.");
-		for (const field of contract.schema.args?.required ?? []) {
-			const value = input[field];
-			if (value === undefined || (Array.isArray(value) && value.length === 0))
-				return invalid(`Missing ${field}.`);
-		}
-	}
-	if (command === "eval")
-		return {
-			cmd: "eval",
-			args: evalArguments(args, input.stdin === true),
-		};
 	// Preserve every positional literally, including empty strings and flag-like text.
-	if (contract.syntax === "locator" || contract.syntax === "delimited")
+	if (contract.syntax === "delimited")
 		return { cmd: cmd as string, args: [...prefix, ...options, "--", ...args] };
-	if (contract.syntax === "expression" && !args.length)
-		return invalid("Missing expression.");
 	const operands = [...args, ...options];
 	return plugin
 		? { cmd: prefix.join(":"), args: operands }

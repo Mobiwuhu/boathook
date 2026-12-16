@@ -4,7 +4,6 @@ import type { BrowserContext } from "playwright";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
-	cleanArtifacts,
 	defaultArtifactPath,
 	formatArtifactBytes,
 	listArtifactFiles,
@@ -138,18 +137,6 @@ export function listTraces(
 			`${trace.name}  ${formatArtifactBytes(trace.sizeBytes)}  ${new Date(trace.mtimeMs).toISOString()}`,
 	);
 	return { ok: true, data: `${traces.length} trace(s):\n${lines.join("\n")}` };
-}
-
-export function cleanTraces(
-	args: string[],
-	tracesDir = tracesDirectory,
-	json = false,
-): Response {
-	return cleanArtifacts(args, {
-		dir: tracesDir,
-		kind: TRACE_ARTIFACT_KIND,
-		json,
-	});
 }
 
 export type SpawnFn = (

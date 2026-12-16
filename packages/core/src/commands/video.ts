@@ -5,7 +5,6 @@ import type { Page } from "playwright";
 import {
 	applyArtifactRetention,
 	artifactDirectory,
-	cleanArtifacts,
 	defaultArtifactPath,
 	formatArtifactBytes,
 	listArtifactFiles,
@@ -156,7 +155,7 @@ export function createVideoState({
 	};
 }
 
-function parseSize(value: string): Size | undefined {
+export function parseVideoSize(value: string): Size | undefined {
 	const match = /^(\d+)x(\d+)$/.exec(value);
 	if (!match) return;
 	const width = Number(match[1]);
@@ -183,89 +182,49 @@ export function listVideos(directory: string, json = false): Response {
 		data: `${videos.length} video(s):\n${lines.join("\n")}`,
 	};
 }
-export async function handleVideo(
+export async function startVideo(
 	video: ReturnType<typeof createVideoState>,
-	args: string[],
-	resources: {
-		json?: boolean;
-		withPage: (run: (page: Page) => Promise<Response>) => Promise<Response>;
-		withContext: (run: () => Promise<Response>) => Promise<Response>;
-	},
+	page: Page,
+	parsedSize?: Size,
 ): Promise<Response> {
-	const subcommand = args[0];
-	if (!subcommand) return { ok: false, error: `Usage: ${videoUsage}` };
-
-	if (subcommand === "status") return { ok: true, data: video.status() };
-
-	if (subcommand === "list") return listVideos(video.directory, resources.json);
-
-	if (subcommand === "clean") {
-		return cleanArtifacts(args.slice(1), {
-			dir: video.directory,
-			kind: VIDEO_ARTIFACT_KIND,
-			json: resources.json,
-		});
+	try {
+		const { width, height } = parsedSize ?? (await measure(page)).visual;
+		const size = { width: Math.round(width), height: Math.round(height) };
+		await video.start(page, size);
+		return {
+			ok: true,
+			data: `Video recording started (${size.width}x${size.height}). Use 'boathook --session NAME video stop --out video.webm' to save.`,
+		};
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			ok: false,
+			error: `Failed to start video recording: ${message}`,
+		};
 	}
+}
 
-	if (subcommand === "start") {
-		const index = args.indexOf("--size");
-		const value = index < 0 ? undefined : args[index + 1];
-		const parsedSize = value === undefined ? undefined : parseSize(value);
-		if (index >= 0 && !parsedSize) {
-			return {
-				ok: false,
-				error: `Invalid size format: '${value ?? ""}'. Expected WxH (e.g. 1280x720).`,
-			};
-		}
-		return resources.withPage(async (page) => {
-			try {
-				const { width, height } = parsedSize ?? (await measure(page)).visual;
-				const size = { width: Math.round(width), height: Math.round(height) };
-				await video.start(page, size);
-				return {
+export async function stopVideo(
+	video: ReturnType<typeof createVideoState>,
+	out?: string,
+): Promise<Response> {
+	try {
+		const file = await video.finish(undefined, out);
+		return file
+			? {
 					ok: true,
-					data: `Video recording started (${size.width}x${size.height}). Use 'boathook --session NAME video stop --out video.webm' to save.`,
-				};
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				return {
+					data: `Video saved to ${file.path} (${file.elapsed}s, ${formatArtifactBytes(file.sizeBytes)})`,
+				}
+			: {
 					ok: false,
-					error: `Failed to start video recording: ${message}`,
+					error:
+						"No video recording in progress. Start one with 'boathook --session NAME video start'.",
 				};
-			}
-		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			ok: false,
+			error: `Failed to stop video recording: ${message}`,
+		};
 	}
-
-	if (subcommand === "stop") {
-		const index = args.indexOf("--out");
-		const out = index < 0 ? undefined : args[index + 1];
-		if (index >= 0 && !out)
-			return { ok: false, error: "Missing path for --out." };
-		return resources.withContext(async () => {
-			try {
-				const file = await video.finish(undefined, out);
-				return file
-					? {
-							ok: true,
-							data: `Video saved to ${file.path} (${file.elapsed}s, ${formatArtifactBytes(file.sizeBytes)})`,
-						}
-					: {
-							ok: false,
-							error:
-								"No video recording in progress. Start one with 'boathook --session NAME video start'.",
-						};
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				return {
-					ok: false,
-					error: `Failed to stop video recording: ${message}`,
-				};
-			}
-		});
-	}
-
-	return {
-		ok: false,
-		error: `Unknown video subcommand: '${subcommand}'. Use start, stop, status, list, or clean.`,
-	};
 }

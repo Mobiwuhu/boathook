@@ -5,7 +5,12 @@ import { withTimeout } from "../runtime/timeout.ts";
 export const MAX_INPUT_HOLD_MS = 30_000;
 export const DEFAULT_INPUT_HOLD_MS = 10_000;
 export type InputOwner = string | symbol;
-export type InputUse = "direct" | "pointer" | "unheld" | "keyboard" | "chords";
+export type InputUse =
+	| "direct"
+	| "pointer"
+	| "unheld"
+	| "keyboard"
+	| { releasedModifiers: ReadonlySet<string> };
 export type HeldInput =
 	| { kind: "keyboard"; value: string }
 	| { kind: "mouse"; value: "left" | "middle" | "right" };
@@ -23,6 +28,12 @@ type Work = {
 	cancellation: AbortController;
 	settled: PromiseWithResolvers<void>;
 };
+
+export function inputModifier(key: string): string | undefined {
+	if (key === "ControlOrMeta")
+		return process.platform === "darwin" ? "Meta" : "Control";
+	return /^(Alt|Control|Meta|Shift)(?:Left|Right)?$/.exec(key)?.[1];
+}
 
 function send(page: Page, input: HeldInput, phase: "down" | "up") {
 	return input.kind === "keyboard"
@@ -66,7 +77,7 @@ export class InputHolds {
 		return !lease || (lease.owner === owner && !lease.cleaning);
 	}
 
-	assertCompatible(page: Page, use: InputUse | undefined, args: string[]) {
+	assertCompatible(page: Page, use: InputUse | undefined) {
 		if (!use || use === "direct") return;
 		const inputs = this.leases.get(page)?.inputs;
 		if (!inputs) return;
@@ -83,20 +94,10 @@ export class InputHolds {
 		}
 		const key = inputs.find(({ kind }) => kind === "keyboard")?.value;
 		if (!key) return;
-		const modifier = /^(Alt|Control|Meta|Shift)(Left|Right)?$/.exec(key)?.[1];
-		if (!modifier) throw conflict();
+		const modifier = inputModifier(key);
 		if (
-			use === "chords" &&
-			args.some((chord) =>
-				chord
-					.split("+")
-					.some(
-						(part) =>
-							part.startsWith(modifier) ||
-							(part === "ControlOrMeta" &&
-								["Control", "Meta"].includes(modifier)),
-					),
-			)
+			!modifier ||
+			(typeof use === "object" && use.releasedModifiers.has(modifier))
 		)
 			throw conflict();
 	}

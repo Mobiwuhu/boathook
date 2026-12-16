@@ -413,20 +413,4 @@ describe("parseArgs", () => {
 			false,
 		);
 	});
-
-	test("preserves the monitor command config path", () => {
-		const result = parseArgs([
-			"--timeout",
-			"8000",
-			"monitor",
-			"check",
-			"--config",
-			"/tmp/cfg.json",
-		]);
-		expect(result).toMatchObject({
-			cmd: "monitor",
-			args: ["check", "--config", "/tmp/cfg.json"],
-			timeout: 8000,
-		});
-	});
 });

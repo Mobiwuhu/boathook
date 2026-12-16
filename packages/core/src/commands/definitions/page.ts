@@ -4,16 +4,28 @@ import { handleAttr } from "../attr.ts";
 import { singleElement } from "../dom-read.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
-import { handleEval } from "../eval.ts";
-import { handleExtract } from "../extract.ts";
+import { evalArguments, evalStdin, handleEval } from "../eval.ts";
+import {
+	extractLinks,
+	extractMeta,
+	extractSelect,
+	extractTable,
+	prepareLinkFilter,
+} from "../extract.ts";
 import { handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
 import { handlePageEval } from "../page-eval.ts";
-import { handlePress } from "../press.ts";
+import { handlePress, releasedModifiers } from "../press.ts";
 import { handleReload } from "../reload.ts";
-import { handleRun, scriptArguments, scriptOptions } from "../run.ts";
+import {
+	handleRun,
+	scriptArguments,
+	scriptInput,
+	scriptOptions,
+	scriptStdin,
+} from "../run.ts";
 import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
 import { handleSnapshot } from "../snapshot.ts";
 import { handleText } from "../text.ts";
@@ -28,15 +40,11 @@ import {
 	waitOptions,
 } from "../wait.ts";
 import {
-	argvActions,
-	argvPageCommand,
-	argvSessionPageCommand,
 	callerPath,
 	commandGroup,
 	invalidArguments,
-	optionFlags,
+	parsedContextCommand,
 	parsedPageCommand,
-	positionals,
 } from "./definition.ts";
 import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
@@ -135,15 +143,27 @@ Each successful snapshot replaces the previous refs in this tab.`,
 				signal,
 			}),
 	}),
-	run: argvSessionPageCommand({
+	run: parsedContextCommand({
 		description: "Run a project script on the active page",
 		usage:
 			"boathook --session NAME run FILE [--input-json JSON | --input FILE] [-- ARG…]",
 		args: scriptArguments,
-		options: optionFlags(scriptOptions),
-		syntax: "script",
-		run: ({ page, sessionContext, request, signal }) =>
-			handleRun(page, sessionContext, request.args, signal),
+		options: scriptOptions,
+		syntax: "delimited",
+		readCliInput: scriptStdin,
+		plan: ({ args, options }) => {
+			const read = scriptInput(options);
+			return {
+				run: async ({ request, config, withPage, sessionContext, signal }) => {
+					const data = await read(
+						request.cwd ?? config?.projectDir ?? process.cwd(),
+					);
+					return withPage(({ page }) =>
+						handleRun(page, sessionContext, args, data, signal),
+					);
+				},
+			};
+		},
 	}),
 	...inputCommands,
 	find: findCommands,
@@ -215,8 +235,7 @@ explicit container default to 300 pixels.`,
 				json: request.json,
 			}),
 	}),
-	press: argvPageCommand({
-		inputUse: "chords",
+	press: parsedPageCommand({
 		effect: "change",
 		description: "Send keyboard key presses",
 		usage: `boathook --session NAME press <key> [key ...]
@@ -234,8 +253,14 @@ Examples:
   boathook --session NAME press Control+a           Select all
 
 Key names follow Playwright conventions (Tab, Enter, Escape, ArrowDown, etc.).`,
-		args: positionals("keys+"),
-		run: ({ page, request }) => handlePress(page, request.args),
+		args: z.object({ keys: z.array(z.string()).min(1) }),
+		plan: ({ args: { keys } }) => ({
+			behavior: {
+				effect: "change",
+				inputUse: { releasedModifiers: releasedModifiers(keys) },
+			},
+			run: ({ page }) => handlePress(page, keys),
+		}),
 	}),
 	viewport: commandGroup(
 		{
@@ -260,7 +285,11 @@ Flags:
 			}),
 			set: parsedPageCommand({
 				description: "Set the viewport size",
-				args: positionals("size?", "height?", "scale?"),
+				args: z.object({
+					size: z.string().optional(),
+					height: z.string().optional(),
+					scale: z.string().optional(),
+				}),
 				options: z.object({
 					device: z.string().optional(),
 					preset: z.string().optional(),
@@ -284,7 +313,7 @@ Flags:
 			}),
 		},
 	),
-	eval: argvPageCommand({
+	eval: parsedPageCommand({
 		description: "Run JavaScript in the selected document",
 		usage: `boathook --session NAME eval <expression>
 boathook --session NAME eval --stdin
@@ -297,18 +326,24 @@ Examples:
   boathook --session NAME eval "document.querySelector('h1').textContent"
   boathook --session NAME eval "window.innerWidth"
   boathook --session NAME eval "getComputedStyle(document.body).backgroundColor"`,
-		args: z.object({ expression: z.array(z.string()).optional() }),
+		args: z.object({
+			expression: z.array(z.string()).optional().meta({ literal: true }),
+		}),
 		options: z.object({
-			"--stdin": z
+			stdin: z
 				.boolean()
 				.optional()
 				.describe("Read the expression from standard input (CLI only)"),
 		}),
 
-		syntax: "expression",
-		run: ({ target, request }) => handleEval(target(), request.args),
+		syntax: "delimited",
+		readCliInput: evalStdin,
+		plan: ({ args, options }) => {
+			const expression = evalArguments(args.expression ?? [], !!options.stdin);
+			return { run: ({ target }) => handleEval(target(), expression) };
+		},
 	}),
-	"page-eval": argvSessionPageCommand({
+	"page-eval": parsedContextCommand({
 		description: "Run Playwright page-level operations",
 		usage: `boathook --session NAME page-eval <expression>
 
@@ -320,10 +355,16 @@ Examples:
   boathook --session NAME page-eval "page.url()"
   boathook --session NAME page-eval "page.viewportSize()"
   boathook --session NAME page-eval "await page.evaluate(() => document.title)"`,
-		args: positionals("expression+"),
-
-		syntax: "expression",
-		run: ({ page, request }) => handlePageEval(page, request.args),
+		args: z.object({
+			expression: z
+				.array(z.string(), "Missing expression.")
+				.min(1, "Missing expression.")
+				.refine((words) => !!words.join(" ").trim(), "Missing expression.")
+				.meta({ literal: true }),
+		}),
+		syntax: "delimited",
+		run: ({ withPage, input }) =>
+			withPage(({ page }) => handlePageEval(page, input.args.expression)),
 	}),
 	download: parsedPageCommand({
 		inputUse: "pointer",
@@ -427,16 +468,17 @@ Set global --timeout before wait to change the execution budget.`,
 		description: "Navigate forward in history",
 		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
-	reload: argvPageCommand({
+	reload: parsedPageCommand({
 		effect: "change",
 		description: "Reload the current page",
 		usage: `boathook --session NAME reload [--hard]
 
 Flags:
   --hard   Clear browser cache before reloading`,
-		options: z.object({ "--hard": z.boolean().optional() }),
+		options: z.object({ hard: z.boolean().optional() }),
+		plan: ({ options }) => ({ exclusive: options.hard }),
 
-		run: ({ page, request }) => handleReload(page, request.args),
+		run: ({ page, input }) => handleReload(page, input.options.hard),
 	}),
 	attr: parsedPageCommand({
 		description:
@@ -455,7 +497,7 @@ Flags:
 				request.json,
 			),
 	}),
-	upload: argvPageCommand({
+	upload: parsedPageCommand({
 		effect: "change",
 		description: "Set file(s) on a file input by selector or ref",
 		usage: `boathook --session NAME upload <selector|@ref> <file> [file ...]
@@ -467,10 +509,11 @@ Examples:
   boathook --session NAME upload '#files' /path/to/a.jpg /path/to/b.jpg`,
 		args: z.object({
 			target: z.string().min(1),
-			files: z.array(callerPath()).min(1),
+			files: z.array(callerPath().min(1).meta({ callerPath: true })).min(1),
 		}),
 
-		run: ({ target, request }) => handleUpload(target(), request.args),
+		run: ({ target, input, executionDeadline }) =>
+			handleUpload(target(), input.args, executionDeadline),
 	}),
 	html: parsedPageCommand({
 		description: "Read document or element HTML",
@@ -492,53 +535,76 @@ Defaults to the document root or the specified element. Use --inner to read its 
 		keepsSnapshot: true,
 		run: ({ page }) => handleTitle(page),
 	}),
-	"element-count": argvPageCommand({
+	"element-count": parsedPageCommand({
 		description: "Count elements matching a selector",
 		usage: `boathook --session NAME element-count <selector|@ref>
 
 Returns the number of elements matching the selector.`,
-		args: positionals("target"),
+		args: z.object({
+			target: z.string("Usage: element-count <selector|@ref>").trim().min(1),
+		}),
 
 		keepsSnapshot: true,
-		run: ({ target, request }) =>
-			handleElementCount(target(), request.args, request.json),
+		run: ({ target, input, request }) =>
+			handleElementCount(target(), input.args.target, request.json),
 	}),
-	extract: argvPageCommand({
-		description: "Extract structured data from the page",
-		usage: `boathook [--json] --session NAME extract <subcommand> [args]
-
-Subcommands:
-  table <selector|@ref>              Extract HTML table as structured data
-  links [--filter <pattern>]         Extract all links with href and text
-  meta                               Extract meta tags, Open Graph, Twitter Card, JSON-LD
-  select <selector> [--attr <name>]  Extract matching elements' text or attribute
-
-Flags:
-  --json (global)  Output as JSON
-  --csv               Output table as CSV (table subcommand only)
-  --filter <pattern>  Filter links by URL pattern (links subcommand only)
-  --attr <name>       Extract specific attribute (select subcommand only)
-
-Examples:
-  boathook --session NAME extract table "table.results"
-  boathook --session NAME extract links --filter "example\\.com"
-  boathook --json --session NAME extract meta
-  boathook --session NAME extract select "h2" --attr id`,
-		...argvActions({
-			table: {
-				args: positionals("selector"),
-				options: z.object({ "--csv": z.boolean().optional() }),
-			},
-			links: { options: z.object({ "--filter": z.string().optional() }) },
-			meta: {},
-			select: {
-				args: positionals("selector"),
-				options: z.object({ "--attr": z.string().optional() }),
-			},
-		}),
-		run: ({ target, request }) =>
-			handleExtract(target(), request.args, {
-				json: request.json,
+	extract: commandGroup(
+		{
+			description: "Extract structured data from the page",
+			usage: `boathook [--json] --session NAME extract table <selector|@ref> [--csv]
+boathook [--json] --session NAME extract links [--filter <regex>]
+boathook [--json] --session NAME extract meta
+boathook [--json] --session NAME extract select <selector|@ref> [--attr <name>]`,
+		},
+		{
+			table: parsedPageCommand({
+				description: "Extract one HTML table as structured data",
+				args: z.object({ selector: z.string().trim().min(1) }),
+				options: z.object({ csv: z.boolean().optional() }),
+				keepsSnapshot: true,
+				run: ({ target, input, request, executionDeadline }) =>
+					extractTable(target(), input.args.selector, {
+						csv: input.options.csv,
+						json: request.json,
+						deadline: executionDeadline,
+					}),
 			}),
-	}),
+			links: parsedPageCommand({
+				description:
+					"Extract link text and addresses, optionally filtering the addresses with a regex",
+				options: z.object({ filter: z.string().min(1).optional() }),
+				keepsSnapshot: true,
+				plan: ({ options }) => {
+					const filter = prepareLinkFilter(options.filter);
+					return {
+						run: ({ target, request }) =>
+							extractLinks(target(), filter, request.json),
+					};
+				},
+			}),
+			meta: parsedPageCommand({
+				description: "Extract metadata from the document",
+				keepsSnapshot: true,
+				run: ({ target, request }) => extractMeta(target(), request.json),
+			}),
+			select: parsedPageCommand({
+				description: "Extract the matching elements' text or an attribute",
+				args: z.object({ selector: z.string().trim().min(1) }),
+				options: z.object({
+					attr: z
+						.string()
+						.regex(/^\S+$/, "Expected an attribute name.")
+						.optional(),
+				}),
+				keepsSnapshot: true,
+				run: ({ target, input, request }) =>
+					extractSelect(
+						target(),
+						input.args.selector,
+						input.options.attr,
+						request.json,
+					),
+			}),
+		},
+	),
 };

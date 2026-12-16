@@ -1,137 +1,137 @@
+import type { Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
-
-import type { Response } from "../ipc/protocol.ts";
-import { handleFill } from "./fill.ts";
-import { namedLocator } from "./locator-actions.ts";
+import type { Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import type { PageInvocation } from "./definitions/definition.ts";
+import {
+	type ElementInvocation,
+	elementActions,
+	namedElementTarget,
+	runElementAction,
+} from "./locator-actions.ts";
 import { handleSelect } from "./select.ts";
 
-/** Strip trailing colons/punctuation and trim whitespace so users can write
- *  keys like "Username:" or " Email " and still match the accessible name. */
-function normaliseKey(key: string): string {
-	return key.trim().replace(/:+$/, "").trim();
+type Field = { key: string; name: string; value: string | boolean };
+
+export function parseFormData(text: string): Field[] {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		throw new Error(
+			'Invalid JSON for --data. Expected an object such as {"field":"value"}.',
+		);
+	}
+	if (typeof data !== "object" || data === null || Array.isArray(data))
+		throw new Error(
+			"Invalid --data: must be a JSON object mapping field names to values.",
+		);
+	const names = new Set<string>();
+	return Object.entries(data).map(([key, value]) => {
+		const name = key.trim().replace(/:+$/, "").trim();
+		if (!name || (typeof value !== "string" && typeof value !== "boolean"))
+			throw new Error(`${key}: expected a field name and a string or boolean`);
+		if (names.has(name)) throw new Error(`${key}: duplicate form field name`);
+		names.add(name);
+		return { key, name, value };
+	});
 }
 
-export async function handleForm(
-	page: DocumentRoot,
-	args: string[],
-): Promise<Response> {
-	// Parse --data flag
-	let dataStr: string | undefined;
+type PreparedField = {
+	key: string;
+	locator: Locator;
+	checked?: boolean;
+	run: (element: ElementInvocation) => Promise<Response>;
+};
 
-	const unknownFlags: string[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--data") {
-			dataStr = args[i + 1];
-			i++;
-		} else if (arg.startsWith("--")) {
-			unknownFlags.push(arg);
-		} else {
-			return { ok: false, error: "Unexpected form argument." };
-		}
-	}
-
-	if (unknownFlags.length > 0) {
+async function prepareField(
+	root: DocumentRoot,
+	{ key, name, value }: Field,
+	deadline?: number,
+): Promise<PreparedField> {
+	const locator = namedElementTarget(
+		root,
+		typeof value === "boolean" ? ["check"] : ["fill", "select"],
+		name,
+	);
+	if (!(await locator.count())) throw new Error("no matching form field found");
+	const timeout = browserTimeout(deadline);
+	// The strict reads validate the targets before the batch starts writing.
+	if (typeof value === "boolean") {
+		await locator.isChecked({ timeout });
+		const action = value ? elementActions.check : elementActions.uncheck;
 		return {
-			ok: false,
-			error: `Unknown flag${unknownFlags.length > 1 ? "s" : ""}: ${unknownFlags.join(", ")}. Run 'boathook help form' for usage.`,
+			key,
+			locator,
+			checked: value,
+			run: (element) => action.run({ ...element, json: false }),
 		};
 	}
+	const menu = await locator.evaluate(
+		(el) =>
+			el instanceof HTMLSelectElement ||
+			el.matches('[role="listbox"], [role="combobox"]:not(input)'),
+		undefined,
+		{ timeout },
+	);
+	return {
+		key,
+		locator,
+		run: (element) =>
+			menu
+				? handleSelect(element.locator, [value])
+				: elementActions.fill.run({ ...element, json: false }, value),
+	};
+}
 
-	if (!dataStr) {
-		return {
-			ok: false,
-			error:
-				'Usage: boathook --session NAME form --data \'{"field":"value",...}\'\n\nFills multiple form fields in one command. Keys are matched against field labels/names.',
-		};
-	}
-
-	let data: Record<string, string | boolean>;
-	try {
-		data = JSON.parse(dataStr);
-	} catch {
-		return {
-			ok: false,
-			error: 'Invalid JSON for --data. Expected: {"field": "value", ...}',
-		};
-	}
-
-	if (typeof data !== "object" || data === null || Array.isArray(data)) {
-		return {
-			ok: false,
-			error:
-				"Invalid --data: must be a JSON object mapping field names to values.",
-		};
-	}
-
-	const filled: string[] = [];
-	const errors: string[] = [];
-	for (const [fieldName, value] of Object.entries(data)) {
-		const name = normaliseKey(fieldName);
-		if (!name || (typeof value !== "boolean" && typeof value !== "string")) {
-			errors.push(
-				`${fieldName}: expected a field name and a string or boolean`,
-			);
-			continue;
-		}
-		try {
-			const field =
-				typeof value === "boolean"
-					? namedLocator(page, ["checkbox", "radio", "switch"], name)
-					: namedLocator(
-							page,
-							["textbox", "searchbox", "spinbutton", "combobox", "listbox"],
-							name,
-						)
-							.or(page.getByLabel(name))
-							.or(page.getByPlaceholder(name));
-			if (!(await field.count()))
-				throw new Error("no matching form field found");
-			if (typeof value === "boolean") {
-				await field.setChecked(value, { timeout: 5000 });
-				filled.push(`${fieldName}: ${value}`);
-				continue;
-			}
-			const menu = await field.evaluate(
-				(el) =>
-					el instanceof HTMLSelectElement ||
-					el.matches('[role="listbox"], [role="combobox"]:not(input)'),
-			);
-			const result = menu
-				? await handleSelect(field, [value])
-				: await handleFill(field, value);
-			if (!result.ok) throw new Error(result.error);
-			filled.push(`${fieldName}: ${result.data}`);
-		} catch (err) {
-			errors.push(
-				`${fieldName}: ${err instanceof Error ? err.message : String(err)}`,
-			);
-		}
-	}
-
+function report(filled: string[], errors: string[]): Response {
 	const lines: string[] = [];
 	if (filled.length > 0) {
 		lines.push(
-			`Filled ${filled.length} field${filled.length !== 1 ? "s" : ""}:`,
+			`Filled ${filled.length} field${filled.length === 1 ? "" : "s"}:`,
+			...filled,
 		);
-		for (const f of filled) {
-			lines.push(`  ✓ ${f}`);
-		}
 	}
 	if (errors.length > 0) {
 		lines.push(
-			`Failed ${errors.length} field${errors.length !== 1 ? "s" : ""}:`,
+			`Failed ${errors.length} field${errors.length === 1 ? "" : "s"}:`,
+			...errors,
 		);
-		for (const e of errors) {
-			lines.push(`  ✗ ${e}`);
+		return { ok: false, error: lines.join("\n") };
+	}
+	return { ok: true, data: lines.join("\n") };
+}
+
+export async function handleForm(
+	context: PageInvocation,
+	fields: Field[],
+): Promise<Response> {
+	const root = context.target();
+	const prepared: PreparedField[] = [];
+	const errors: string[] = [];
+	for (const field of fields) {
+		context.signal?.throwIfAborted();
+		try {
+			prepared.push(await prepareField(root, field, context.executionDeadline));
+		} catch (error) {
+			errors.push(
+				`  ✗ ${field.key}: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
-
-	const result = lines.join("\n");
-	if (errors.length > 0) {
-		return { ok: false, error: result };
+	if (errors.length) return report([], errors);
+	const filled: string[] = [];
+	for (const field of prepared) {
+		context.signal?.throwIfAborted();
+		const result = await runElementAction(
+			context,
+			field.key,
+			() => field.locator,
+			field.run,
+		);
+		if (!result.ok)
+			return report(filled, [`  ✗ ${field.key}: ${result.error}`]);
+		filled.push(`  ✓ ${field.key}: ${field.checked ?? result.data}`);
 	}
-
-	return { ok: true, data: result };
+	return report(filled, []);
 }

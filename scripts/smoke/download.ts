@@ -157,7 +157,7 @@ export async function checkDownload({
 			flow,
 			JSON.stringify({
 				steps: [
-					{ command: "click", input: { ref: "#b" } },
+					{ command: "click", input: { selector: "#b" } },
 					{
 						command: "wait",
 						input: { download: "flow-b.txt", expectMinSize: 4 },

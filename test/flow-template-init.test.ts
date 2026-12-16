@@ -59,6 +59,16 @@ afterEach(() => {
 });
 
 describe("handleFlow - flow init", () => {
+	test("login-smoke checks sign-in without clearing existing session state", async () => {
+		const { root, config } = createProject();
+		expect((await initFlow(config, "login-smoke", "login")).ok).toBe(true);
+		const { flow } = loadFlowFile(join(root, "flows", "login.json"));
+		expect(flow?.steps.map((step) => step.command)).toEqual([
+			"login",
+			"assert text-contains",
+			"screenshot take",
+		]);
+	});
 	test("shows usage and available templates when the template is missing", async () => {
 		const { config } = createProject();
 

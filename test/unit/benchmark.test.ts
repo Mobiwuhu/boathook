@@ -1,27 +1,33 @@
 import { describe, expect, mock, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import {
 	type BenchmarkDeps,
 	computePercentiles,
 	formatBenchmarkResults,
 	handleBenchmark,
-	parseIterations,
 } from "../../packages/core/src/commands/benchmark.ts";
+import { diagnosticsCommands } from "../../packages/core/src/commands/definitions/diagnostics.ts";
 
-describe("parseIterations", () => {
-	test("returns default 10 when no args", () => {
-		expect(parseIterations([])).toBe(10);
+describe("benchmark arguments", () => {
+	const prepare = (...args: string[]) =>
+		diagnosticsCommands.benchmark.prepare("benchmark", args);
+	test("accepts the omitted option and a positive integer", () => {
+		expect(prepare().ok).toBe(true);
+		expect(prepare("--iterations", "20").ok).toBe(true);
 	});
-
-	test("parses --iterations flag", () => {
-		expect(parseIterations(["--iterations", "20"])).toBe(20);
-	});
-
-	test("returns default for invalid number", () => {
-		expect(parseIterations(["--iterations", "abc"])).toBe(10);
-	});
-
-	test("returns default when --iterations has no value", () => {
-		expect(parseIterations(["--iterations"])).toBe(10);
+	test.each([
+		"0",
+		"-1",
+		"2.5",
+		"2junk",
+		"9e2",
+		"9007199254740992",
+	])("rejects an invalid iteration count %s", (count) => {
+		expect(prepare("--iterations", count)).toMatchObject({
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+		});
 	});
 });
 
@@ -78,7 +84,9 @@ describe("handleBenchmark", () => {
 		return {
 			goto: mock(() => Promise.resolve()),
 			title: mock(() => Promise.resolve("Test")),
-			screenshot: mock(() => Promise.resolve(Buffer.from(""))),
+			screenshot: mock((_options: { path: string }) =>
+				Promise.resolve(Buffer.from("")),
+			),
 			locator: mock(() => ({
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
@@ -98,14 +106,14 @@ describe("handleBenchmark", () => {
 
 	test("completes without error", async () => {
 		const deps = makeDeps();
-		const result = await handleBenchmark(deps, ["--iterations", "2"]);
+		const result = await handleBenchmark(deps, { iterations: 2 });
 
 		expect(result.ok).toBe(true);
 	});
 
 	test("output contains all expected operations", async () => {
 		const deps = makeDeps();
-		const result = await handleBenchmark(deps, ["--iterations", "2"]);
+		const result = await handleBenchmark(deps, { iterations: 2 });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -119,7 +127,7 @@ describe("handleBenchmark", () => {
 
 	test("output contains percentile values", async () => {
 		const deps = makeDeps();
-		const result = await handleBenchmark(deps, ["--iterations", "2"]);
+		const result = await handleBenchmark(deps, { iterations: 2 });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -131,7 +139,7 @@ describe("handleBenchmark", () => {
 
 	test("respects --iterations flag", async () => {
 		const deps = makeDeps();
-		const result = await handleBenchmark(deps, ["--iterations", "3"]);
+		const result = await handleBenchmark(deps, { iterations: 3 });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -141,9 +149,7 @@ describe("handleBenchmark", () => {
 
 	test("returns structured JSON when requested", async () => {
 		const deps = makeDeps();
-		const result = await handleBenchmark(deps, ["--iterations", "2"], {
-			json: true,
-		});
+		const result = await handleBenchmark(deps, { iterations: 2, json: true });
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -178,7 +184,7 @@ describe("handleBenchmark", () => {
 			context: contextMock as never,
 		};
 
-		const result = await handleBenchmark(deps, ["--iterations", "2"]);
+		const result = await handleBenchmark(deps, { iterations: 2 });
 
 		expect(result.ok).toBe(true);
 		// Should have created a new page from context
@@ -201,10 +207,27 @@ describe("handleBenchmark", () => {
 			context: contextMock as never,
 		};
 
-		const result = await handleBenchmark(deps, ["--iterations", "1"]);
+		const result = await handleBenchmark(deps, { iterations: 1 });
 
 		expect(result.ok).toBe(false);
 		// Must close temp page even on failure
 		expect(tempPage.close).toHaveBeenCalled();
+	});
+
+	test("concurrent benchmarks use distinct temporary outputs and remove both", async () => {
+		const left = mockTempPage();
+		const right = mockTempPage();
+		const results = await Promise.all([
+			handleBenchmark(makeDeps(left), { iterations: 1 }),
+			handleBenchmark(makeDeps(right), { iterations: 1 }),
+		]);
+		expect(results.every((result) => result.ok)).toBe(true);
+		const first = left.screenshot.mock.calls[0]?.[0]?.path;
+		const second = right.screenshot.mock.calls[0]?.[0]?.path;
+		if (!first || !second)
+			throw new Error("Benchmark did not use its screenshot output.");
+		expect(first).not.toBe(second);
+		expect(existsSync(dirname(first))).toBe(false);
+		expect(existsSync(dirname(second))).toBe(false);
 	});
 });

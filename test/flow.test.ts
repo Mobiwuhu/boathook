@@ -3,14 +3,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
+import { comparisonPaths } from "../packages/core/src/commands/diff.ts";
 import { handleFlow, listFlows } from "../packages/core/src/commands/flow.ts";
+import { planFlowShare } from "../packages/core/src/commands/flow-share.ts";
 import type { FlowCommand } from "../packages/core/src/config/schema.ts";
 import type { Response } from "../packages/core/src/ipc/result.ts";
 
 let projectDir: string;
 const execute = mock(
 	async ({ command }: FlowCommand): Promise<Response> =>
-		command === "assert"
+		command === "assert visible"
 			? { ok: false, error: "Visible element missing" }
 			: { ok: true, data: "Result" },
 );
@@ -31,7 +33,7 @@ beforeEach(async () => {
 			variables: ["url"],
 			steps: [
 				{ command: "goto", input: { url: "{{url}}" } },
-				{ command: "assert", input: { type: "visible", operands: ["main"] } },
+				{ command: "assert visible", input: { selector: "main" } },
 			],
 		}),
 	);
@@ -39,6 +41,60 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	await rm(projectDir, { recursive: true, force: true });
+});
+
+test("comparison Flows use named assignments and reject incomplete navigation plans", () => {
+	const flow = {
+		variables: ["path"],
+		steps: [{ command: "goto", input: { url: "{{path}}" } }],
+	};
+	expect(comparisonPaths(flow, ["path=/page?key=a=b"])).toEqual([
+		"/page?key=a=b",
+	]);
+	expect(() => comparisonPaths(flow)).toThrow("path");
+	expect(() => comparisonPaths(flow, ["path="])).toThrow(
+		"empty after interpolation",
+	);
+	expect(() =>
+		comparisonPaths({ steps: [...flow.steps, { command: "goto" }] }, [
+			"path=/page",
+		]),
+	).toThrow("non-empty url");
+	expect(() =>
+		comparisonPaths(
+			{
+				steps: [
+					...flow.steps,
+					{ while: { condition: { urlContains: "docs" }, steps: flow.steps } },
+				],
+			},
+			["path=/page"],
+		),
+	).toThrow("top level");
+});
+
+test("flow sharing validates names, local paths and GitHub coordinates separately", () => {
+	expect(planFlowShare("publish", "project-check")).toEqual({
+		action: "publish",
+		name: "project-check",
+	});
+	expect(planFlowShare("import", "./subdir/project-check.json")).toEqual({
+		action: "import",
+		name: "project-check",
+		path: "./subdir/project-check.json",
+	});
+	expect(() => planFlowShare("publish", "./subdir/project-check.json")).toThrow(
+		"Invalid flow name",
+	);
+	expect(() => planFlowShare("export", "./subdir/project-check.json")).toThrow(
+		"Invalid flow name",
+	);
+	expect(planFlowShare("install", "org/repo/check")).toEqual({
+		action: "install",
+		owner: "org",
+		repo: "repo",
+		name: "check",
+	});
 });
 
 test("discovers project flow files and executes edits without a restart", async () => {
@@ -136,4 +192,13 @@ test("flow options use the command parser for validation", () => {
 		ok: false,
 		code: "INVALID_ARGUMENTS",
 	});
+	for (const args of [
+		["check", "--reporter", "json", "--stream"],
+		["check", "--reporter", "json", "--junit-property", "env=ci"],
+		["check", "--junit-property", "env=ci"],
+	])
+		expect(prepare(args)).toMatchObject({
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+		});
 });

@@ -422,7 +422,7 @@ boathook --json session list --idle 7d
 
 Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests` and `network request` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
 
-Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle`, `--older-than` and `monitor history --last`. A day is always 24 elapsed hours, even across daylight saving changes.
+Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--older-than`. A day is always 24 elapsed hours, even across daylight saving changes.
 
 `--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
 
@@ -452,7 +452,7 @@ Save these steps in `flows/check.json` in the project where you started `qa`. Th
   "variables": ["url"],
   "steps": [
     { "command": "goto", "input": { "url": "{{url}}" } },
-    { "command": "assert", "input": { "type": "visible", "operands": ["h1"] } },
+    { "command": "assert visible", "input": { "selector": "h1" } },
     { "command": "screenshot take" }
   ]
 }
@@ -467,7 +467,25 @@ Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a 
 
 Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
+Generate a sign-in check with `flow init login-smoke`. For a signed-out start, use a new session name without a template and supply the required environment settings. The flow leaves existing browser data in place.
+
 Flow steps run in order and stop at the first failure. Use `--continue-on-error` to run later steps after an ordinary failure. The exit code still reports failure. Use `--json` to inspect individual results.
+
+Use the full command path and named fields in a step. For example, `{"command":"assert visible","input":{"selector":"@e1"}}` checks a reference from the current snapshot. The same `selector` field also accepts CSS. Run `boathook help assert` and `boathook help a11y` to list the available checks.
+
+`form --data` resolves and checks all fields before the first edit. If the page changes during input, the command can fail after earlier edits have taken effect. Check the page before retrying.
+
+### Review screenshots
+
+`report` creates a gallery. `replay create` puts the same screenshots in a timeline by file modification time. Both HTML files embed the images and require at least one screenshot. Use Flow results to check which steps passed and how long they took.
+
+```bash
+boathook --session qa a11y audit main --standard wcag2aa
+boathook --session qa a11y headings
+boathook --session qa screenshot take
+boathook --session qa report --out report.html
+boathook --session qa replay create qa --out timeline.html
+```
 
 ### Copy, paste, and upload files
 
@@ -479,9 +497,7 @@ boathook --session qa --tab checkout clipboard paste
 boathook --session qa --tab checkout upload '#files' first.txt 'second document.txt'
 ```
 
-The clipboard defaults to memory in the named session. Tabs in that session share it. Its contents expire on session stop or wipe. `clipboard read` reports text metadata. Add `--text` to return the contents. Copy uses the selected document's text selection. Paste dispatches a synthetic plain-text paste event to its focused editor. The browser inserts the text if the page leaves the default action available. A canceled event leaves insertion to the page's handler.
-
-`wipe` closes extra tabs, resumes the first tab and selects its blank main document and clears cookies, localStorage, sessionStorage, diagnostic history, references and the clipboard for this session. The first tab keeps its interception rules and download receipts. Web Storage cleanup requires the bundled Chrome extension’s `browsingData` permission. Partial cleanup returns `WIPE_INCOMPLETE`.
+The clipboard defaults to memory in the named session. Tabs in that session share it. Its contents expire on session stop. `clipboard read` reports text metadata. Add `--text` to return the contents. Copy uses the selected document's text selection. Paste dispatches a synthetic plain-text paste event to its focused editor. The browser inserts the text if the page leaves the default action available. A canceled event leaves insertion to the page's handler.
 
 Add `--system --origin https://example.com` to use the Chrome system clipboard for that origin. Access requires a matching selected document and the corresponding clipboard permission already granted by Chrome. Clipboard read or write failures return an error.
 
@@ -504,7 +520,7 @@ boathook --json --session qa \
   screenshot take --out page.png
 ```
 
-Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass data with `--input-json` and forward `signal` to cancellable operations.
+Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass JSON with `--input-json JSON`, `--input FILE` or `--input -` for stdin. Words after `--` reach `args` unchanged. In a Flow, set `input.file` and `input.args` directly. Forward `signal` to cancellable operations.
 
 For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
 

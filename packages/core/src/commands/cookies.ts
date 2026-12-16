@@ -1,7 +1,7 @@
+import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { httpOrigin } from "./web-origin.ts";
 
 export async function getCookies(
 	context: BrowserContext,
@@ -34,23 +34,30 @@ export async function getCookies(
 	}
 }
 
+export const cookieName = z
+	.string()
+	.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "Invalid cookie name.");
+export const cookieValue = z
+	.string()
+	.regex(
+		/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/,
+		"Invalid cookie value.",
+	);
+export const cookiePath = z
+	.string()
+	.refine(
+		(path) => path.startsWith("/") && !/[;\r\n\0]/.test(path),
+		"--path must be an absolute cookie path.",
+	);
+
 type CookieScope = { url: string; path?: string };
-function selectedOrigin(page: Page, { url, path }: CookieScope): URL {
-	const origin = httpOrigin(url);
+function selectedOrigin(page: Page, url: string): URL | undefined {
+	const origin = new URL(url);
 	const current = URL.parse(page.url());
-	if (
-		!origin ||
-		current?.protocol !== origin.protocol ||
-		current.origin !== origin.origin
-	) {
-		throw new Error(
-			"--url must match the selected tab's top-level HTTP(S) origin.",
-		);
-	}
-	if (path !== undefined && (!path.startsWith("/") || /[;\r\n\0]/.test(path))) {
-		throw new Error("--path must be an absolute cookie path.");
-	}
-	return origin;
+	return current?.protocol === origin.protocol &&
+		current.origin === origin.origin
+		? origin
+		: undefined;
 }
 
 export async function setCookie(
@@ -73,24 +80,13 @@ export async function setCookie(
 	},
 	json?: boolean,
 ): Promise<Response> {
-	let origin: URL;
-	try {
-		origin = selectedOrigin(page, { url, path });
-	} catch (error) {
-		return { ok: false, error: (error as Error).message };
-	}
-	if (!name || /[^!#$%&'*+.^_`|~0-9A-Za-z-]/.test(name)) {
-		return { ok: false, error: "Invalid cookie name." };
-	}
-	if (/[^\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]/.test(value)) {
-		return { ok: false, error: "Invalid cookie value." };
-	}
-	if (expires !== undefined && expires <= Date.now() / 1000) {
+	const origin = selectedOrigin(page, url);
+	if (!origin)
 		return {
 			ok: false,
-			error: "--expires must be a future Unix time in seconds.",
+			error: "--url must match the selected tab's top-level HTTP(S) origin.",
 		};
-	}
+
 	try {
 		await context.addCookies([
 			{
@@ -140,12 +136,12 @@ export async function clearCookies(
 	{ url, path, name }: CookieScope & { name?: string },
 	json?: boolean,
 ): Promise<Response> {
-	let origin: URL;
-	try {
-		origin = selectedOrigin(page, { url, path });
-	} catch (error) {
-		return { ok: false, error: (error as Error).message };
-	}
+	const origin = selectedOrigin(page, url);
+	if (!origin)
+		return {
+			ok: false,
+			error: "--url must match the selected tab's top-level HTTP(S) origin.",
+		};
 	let count = 0;
 	try {
 		const cookies = (await context.cookies()).filter(

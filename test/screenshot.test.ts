@@ -128,12 +128,9 @@ describe("screenshot command", () => {
 		try {
 			const results = await Promise.all(
 				["first", "second"].map((capture) =>
-					handlePdf(
-						{
-							pdf: ({ path }: { path: string }) => Bun.write(path, capture),
-						} as never,
-						[],
-					),
+					handlePdf({
+						pdf: ({ path }: { path: string }) => Bun.write(path, capture),
+					} as never),
 				),
 			);
 			const captures = await Promise.all(

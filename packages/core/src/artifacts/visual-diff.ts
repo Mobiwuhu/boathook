@@ -397,6 +397,7 @@ export function compareScreenshots(
 	currentPath: string,
 	baselinePath: string,
 	threshold = 10,
+	outputPath?: string,
 ): DiffResult {
 	if (!existsSync(baselinePath)) {
 		throw new Error(`Baseline not found: ${baselinePath}`);
@@ -417,10 +418,11 @@ export function compareScreenshots(
 			((result.totalPixels - result.diffPixels) / result.totalPixels) * 10000,
 		) / 100;
 
-	// Write diff image next to the current screenshot
-	const diffImagePath = /\.png$/i.test(currentPath)
-		? currentPath.replace(/\.png$/i, "-diff.png")
-		: `${currentPath}-diff.png`;
+	const diffImagePath =
+		outputPath ??
+		(/\.png$/i.test(currentPath)
+			? currentPath.replace(/\.png$/i, "-diff.png")
+			: `${currentPath}-diff.png`);
 	mkdirSync(dirname(diffImagePath), { recursive: true });
 	if (result.image) writeFileSync(diffImagePath, result.image);
 

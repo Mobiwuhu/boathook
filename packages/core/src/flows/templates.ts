@@ -14,25 +14,24 @@ const FLOW_TEMPLATES: Record<string, FlowTemplateDefinition> = {
 			steps: [
 				{ command: "goto", input: { url: "{{url}}" } },
 				{
-					command: "assert",
-					input: { type: "text-contains", operands: ["{{expected_text}}"] },
+					command: "assert text-contains",
+					input: { text: "{{expected_text}}" },
 				},
 				{ command: "screenshot take" },
 			],
 		},
 	},
 	"login-smoke": {
-		summary: "Sign in to an environment and verify a post-login cue",
+		summary: "Test sign-in in a fresh session without a template",
 		flow: {
 			description:
-				"Log in to a configured environment and verify a post-login cue",
+				"Use a new session without a template to check sign-in from a clean profile",
 			variables: ["environment", "expected_text"],
 			steps: [
-				{ command: "wipe" },
 				{ command: "login", input: { env: "{{environment}}" } },
 				{
-					command: "assert",
-					input: { type: "text-contains", operands: ["{{expected_text}}"] },
+					command: "assert text-contains",
+					input: { text: "{{expected_text}}" },
 				},
 				{ command: "screenshot take" },
 			],

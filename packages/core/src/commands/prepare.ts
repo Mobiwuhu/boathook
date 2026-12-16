@@ -1,8 +1,6 @@
 import { resolve } from "node:path";
-import { CommandError, parseCommandInput } from "@boathook/plugin-sdk";
-import { Errors, type z } from "incur";
+import type { z } from "incur";
 import { inputSchema, selectBuiltinCommand } from "./catalog.ts";
-import { scriptArguments, scriptOptions } from "./run.ts";
 
 function longFlag(name: string): string {
 	return `--${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
@@ -74,13 +72,18 @@ export function resolveCallerPaths(
 		if (when) paths.push({ index, offset, when });
 	}
 
+	let literal = false;
 	let position = 0;
 	let action: string | undefined;
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === undefined) continue;
+		if (!literal && arg === "--") {
+			literal = true;
+			continue;
+		}
 		const eq = input.plugin && arg.startsWith("--") ? arg.indexOf("=") : -1;
-		const flag = flags.get(eq < 0 ? arg : arg.slice(0, eq));
+		const flag = !literal && flags.get(eq < 0 ? arg : arg.slice(0, eq));
 		if (flag) {
 			if (eq >= 0) mark(flag, i, eq + 1);
 			else if (flag.type !== "boolean" && flag.count !== true) {
@@ -91,9 +94,10 @@ export function resolveCallerPaths(
 			continue;
 		}
 		if (
-			input.plugin
+			!literal &&
+			(input.plugin
 				? arg.length > 1 && arg.startsWith("-")
-				: flags.size > 0 && arg.startsWith("--")
+				: flags.size > 0 && arg.startsWith("--"))
 		)
 			continue;
 		action ??= arg;
@@ -112,87 +116,21 @@ export function resolveCallerPaths(
 	return result;
 }
 
-async function readInput(
-	input: string | undefined,
-	inputJson: string | undefined,
-	cwd: string,
-	readStdin: (() => Promise<string>) | undefined,
-): Promise<string> {
-	if (input !== undefined && inputJson !== undefined) {
-		throw new CommandError(
-			"INVALID_INPUT",
-			"请只选择 --input 或 --input-json。",
-		);
-	}
-	let value = inputJson;
-	if (input !== undefined) {
-		if (input === "-") {
-			if (!readStdin)
-				throw new CommandError(
-					"INVALID_INPUT",
-					"Flow steps require a file path or --input-json.",
-				);
-			value = await readStdin();
-		} else {
-			value = await Bun.file(resolve(cwd, input)).text();
-		}
-	}
-	if (value === undefined) return "";
-	try {
-		JSON.parse(value);
-		return value;
-	} catch {
-		throw new CommandError("INVALID_INPUT", "请输入有效的 JSON。");
-	}
-}
-
 export async function prepareCommandArgs(
 	command: string,
 	argv: string[],
 	cwd: string,
-	readStdin?: () => Promise<string>,
 ): Promise<string[]> {
-	if (command !== "run") {
-		const resolved = selectBuiltinCommand(command, argv);
-		if (!resolved?.definition) return argv;
-		const first = resolved.args[0];
-		const inputs = resolved.definition.actionInputs;
-		const action =
-			first && inputs && Object.hasOwn(inputs, first)
-				? inputs[first]
-				: undefined;
-		const schema = inputSchema(action ?? resolved.definition);
-		const operands = resolveCallerPaths(
-			action ? resolved.args.slice(1) : resolved.args,
+	const selected = selectBuiltinCommand(command, argv);
+	if (!selected?.definition) return argv;
+	const { definition, prefix, args } = selected;
+	const schema = inputSchema(definition);
+	return [
+		...prefix,
+		...resolveCallerPaths(
+			args,
 			{ args: schema.args, flags: schema.options },
 			cwd,
-		);
-		return [
-			...resolved.prefix,
-			...(action && first ? [first] : []),
-			...operands,
-		];
-	}
-	const separator = argv.indexOf("--");
-	try {
-		const parsed = parseCommandInput(
-			separator < 0 ? argv : argv.slice(0, separator),
-			scriptArguments,
-			scriptOptions,
-		);
-		return [
-			resolve(cwd, parsed.args.file),
-			await readInput(
-				parsed.options.input,
-				parsed.options.inputJson,
-				cwd,
-				readStdin,
-			),
-			...(separator < 0 ? [] : argv.slice(separator + 1)),
-		];
-	} catch (error) {
-		if (error instanceof Errors.BaseError)
-			throw new CommandError("INVALID_ARGUMENTS", error.shortMessage);
-		throw error;
-	}
+		),
+	];
 }

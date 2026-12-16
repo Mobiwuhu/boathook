@@ -39,7 +39,7 @@ async function handleTab(
 		const [action, ...argv] = args;
 		const command = tabCommands.actions[action];
 		if (!command) throw new Error(tabCommands.usage);
-		const prepared = command.prepare(`tab ${action}`, argv);
+		const prepared = command.prepare(`tab ${action}`, argv, { tab });
 		if (!prepared.ok) return prepared;
 		const tabPage = (tab) => tabs.page(tab);
 		return await prepared.run({

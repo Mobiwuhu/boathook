@@ -4,7 +4,7 @@ import { documentRoot, type TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
-function listFrames(page: Page, tab: TabState, json: boolean): Response {
+export function listFrames(page: Page, tab: TabState, json = false): Response {
 	const main = page.mainFrame();
 	const active = tab.selectedFrame ?? main;
 	const frames = page.frames().map((frame, index) => ({
@@ -24,24 +24,24 @@ function listFrames(page: Page, tab: TabState, json: boolean): Response {
 	return { ok: true, data: lines.join("\n") };
 }
 
+export function prepareFrameTarget(target?: string, selector?: string) {
+	if (target !== undefined && selector === undefined && target.trim())
+		return { target };
+	if (selector !== undefined && target === undefined && selector.trim())
+		return { selector };
+	throw new Error(
+		"Specify exactly one frame index, name, URL substring or --selector CSS.",
+	);
+}
+
 async function resolveFrame(
 	page: Page,
 	tab: TabState,
-	args: string[],
+	selection: ReturnType<typeof prepareFrameTarget>,
 ): Promise<Frame> {
-	const [target, selector] = args;
-	if (
-		!target ||
-		(target === "--selector"
-			? args.length !== 2 || !selector?.trim()
-			: args.length !== 1)
-	)
-		throw new Error(
-			"Specify exactly one frame index, name, URL substring or --selector CSS.",
-		);
-	if (target === "--selector" && selector) {
+	if (selection.selector !== undefined) {
 		const element = await documentRoot(page, tab)
-			.locator(selector)
+			.locator(selection.selector)
 			.elementHandle({ timeout: 5000 });
 		if (!element) throw new Error("Frame element was not found.");
 		try {
@@ -53,6 +53,7 @@ async function resolveFrame(
 			await element.dispose();
 		}
 	}
+	const { target } = selection;
 	const frames = page.frames();
 	const named = frames.filter((f) => f.name() === target);
 	const matches = /^\d+$/.test(target)
@@ -72,22 +73,14 @@ async function resolveFrame(
 	return frame;
 }
 
-export async function handleFrame(
+export async function selectFrame(
 	page: Page,
-	args: string[],
 	tab: TabState,
-	json = false,
+	selection?: ReturnType<typeof prepareFrameTarget>,
 ): Promise<Response> {
-	if (args[0] === "list") return listFrames(page, tab, json);
-	if (args[0] !== "main" && args[0] !== "switch")
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME frame <list|switch|main>",
-		};
 	try {
 		const main = page.mainFrame();
-		const frame =
-			args[0] === "main" ? main : await resolveFrame(page, tab, args.slice(1));
+		const frame = selection ? await resolveFrame(page, tab, selection) : main;
 		const index = page.frames().indexOf(frame);
 		if (index < 0 || frame.isDetached())
 			throw new Error(

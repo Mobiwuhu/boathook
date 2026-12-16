@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { FlowConfig, FlowStep } from "../../config/schema.ts";
+import type { FlowCommand, FlowConfig, FlowStep } from "../../config/schema.ts";
 
 /** Raw event from the injected browser script. */
 export type RecordedEvent = {
@@ -37,29 +37,19 @@ type RawStep = {
  * Build the best available target string for an element.
  * Priority: accessible name > aria-label > placeholder > data-testid > CSS selector.
  */
-export function buildTarget(target?: RecordedEvent["target"]): string {
-	if (!target) return "unknown";
-	if (target.accessibleName) return target.accessibleName;
-	if (target.ariaLabel) return target.ariaLabel;
-	if (target.placeholder) return target.placeholder;
-	if (target.testId) return `[data-testid="${target.testId}"]`;
-	if (target.selector) return target.selector;
-	return "unknown";
-}
-
-/**
- * Did buildTarget fall back to a CSS selector (rather than an accessible
- * name)? Selector targets must be emitted as `{ selector }` flow steps —
- * the replay side treats plain strings as accessible names.
- */
-function isSelectorTarget(target?: RecordedEvent["target"]): boolean {
-	if (!target) return false;
-	return (
-		!target.accessibleName &&
-		!target.ariaLabel &&
-		!target.placeholder &&
-		Boolean(target.testId || target.selector)
-	);
+export function buildTarget(
+	target?: RecordedEvent["target"],
+): { name: string } | { selector: string } | undefined {
+	if (!target) return;
+	const name = [
+		target.accessibleName,
+		target.ariaLabel,
+		target.placeholder,
+	].find((value) => value?.trim());
+	if (name) return { name };
+	if (target.testId?.trim())
+		return { selector: `[data-testid=${JSON.stringify(target.testId)}]` };
+	if (target.selector?.trim()) return { selector: target.selector };
 }
 
 /**
@@ -105,7 +95,10 @@ export function deduplicateSteps(rawSteps: RawStep[]): RawStep[] {
 		if (
 			prev?.event.type === "fill" &&
 			curr.event.type === "fill" &&
-			buildTarget(prev.event.target) === buildTarget(curr.event.target) &&
+			JSON.stringify(buildTarget(prev.event.target)) ===
+				JSON.stringify(buildTarget(curr.event.target)) &&
+			(!prev.event.target?.selector ||
+				prev.event.target.selector === curr.event.target?.selector) &&
 			curr.event.timestamp - prev.event.timestamp < 2000
 		) {
 			// Replace previous with current (keeps latest value)
@@ -132,13 +125,11 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 			if (event.url) steps.push({ command: "goto", input: { url: event.url } });
 			continue;
 		}
-		const input: Record<string, string> = {
-			[isSelectorTarget(event.target) ? "selector" : "name"]: buildTarget(
-				event.target,
-			),
-		};
+		const target = buildTarget(event.target);
+		if (!target) continue;
+		const input: NonNullable<FlowCommand["input"]> = { ...target };
 		if (event.type === "select") {
-			input.option = event.value ?? "";
+			input.option = [event.value ?? ""];
 			input.by = "value";
 		} else if (event.type === "fill") input.value = event.value ?? "";
 		steps.push({ command: event.type, input });
@@ -218,13 +209,16 @@ export function createRecorder() {
 		if (!recording || paused) return;
 
 		// Detect base URL from first navigation
-		if (event.type === "navigation" && event.url && !detectedBaseUrl) {
-			try {
-				const parsed = new URL(event.url);
-				detectedBaseUrl = `${parsed.protocol}//${parsed.host}`;
-			} catch {
-				// ignore invalid URLs
-			}
+		if (event.type === "navigation") {
+			const url = event.url && URL.parse(event.url);
+			if (!url) return;
+			if (
+				!detectedBaseUrl &&
+				(url.protocol === "http:" || url.protocol === "https:")
+			)
+				detectedBaseUrl = url.origin;
+		} else if (!buildTarget(event.target)) {
+			return;
 		}
 
 		rawSteps.push({ event });
@@ -347,9 +341,13 @@ function validateRecordedEvent(value: unknown): RecordedEvent | null {
  * and forwards them via the exposed __boathookRecordEvent function.
  */
 export const stopInjectedScript = "window.__boathookStopRecorder?.()";
+export function recorderBindingName(nonce: string) {
+	return `__boathookRecordEvent_${nonce}`;
+}
 
 export function getInjectedScript(nonce = ""): string {
 	const encodedNonce = JSON.stringify(nonce);
+	const binding = JSON.stringify(recorderBindingName(nonce));
 	return `
 (function() {
 	window.__boathookStopRecorder?.();
@@ -360,66 +358,44 @@ export function getInjectedScript(nonce = ""): string {
 
 	function getTargetInfo(el) {
 		if (!el || !el.tagName) return {};
-		const info = {};
-
-		// Accessible name: aria-label, then label association, then text content for buttons
-		const ariaLabel = el.getAttribute('aria-label');
-		if (ariaLabel) {
-			info.ariaLabel = ariaLabel;
-		}
-
-		// Check for associated label
-		const id = el.getAttribute('id');
-		if (id) {
-			const label = document.querySelector('label[for="' + id + '"]');
-			if (label) {
-				info.accessibleName = label.textContent.trim();
-			}
-		}
-
-		// For buttons, use text content as accessible name
-		if ((el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && !info.accessibleName) {
-			const text = el.textContent.trim();
-			if (text && text.length < 100) {
-				info.accessibleName = text;
-			}
-		}
-
-		// For links, use text content
-		if (el.tagName === 'A' && !info.accessibleName) {
-			const text = el.textContent.trim();
-			if (text && text.length < 100) {
-				info.accessibleName = text;
-			}
-		}
-
-		const placeholder = el.getAttribute('placeholder');
-		if (placeholder) info.placeholder = placeholder;
-
-		const testId = el.getAttribute('data-testid');
-		if (testId) info.testId = testId;
-
-		// CSS selector as fallback
-		let selector = el.tagName.toLowerCase();
 		if (el.id) {
-			selector = '#' + el.id;
-		} else if (el.className && typeof el.className === 'string') {
-			const classes = el.className.trim().split(/\\s+/).slice(0, 2).join('.');
-			if (classes) selector += '.' + classes;
+			const selector = '#' + CSS.escape(el.id);
+			if (document.querySelectorAll(selector).length === 1) return { selector };
 		}
-		info.selector = selector;
-
-		return info;
+		const testId = el.getAttribute('data-testid');
+		if (testId) {
+			const selector = '[data-testid=' + CSS.escape(testId) + ']';
+			if (document.querySelectorAll(selector).length === 1) return { selector };
+		}
+		const clickable = 'button, a[href], [role="button"], [role="link"]';
+		const nameOf = (node) => (node.getAttribute('aria-label') || node.textContent).trim();
+		if (el.matches(clickable)) {
+			const name = nameOf(el);
+			const peers = Array.from(document.querySelectorAll(clickable));
+			if (name && name.length < 100 && peers.filter((peer) => nameOf(peer).toLowerCase().includes(name.toLowerCase())).length === 1)
+				return { accessibleName: name };
+		}
+		const path = [];
+		for (let node = el; node; node = node.parentElement) {
+			let index = 1;
+			for (let previous = node.previousElementSibling; previous; previous = previous.previousElementSibling)
+				if (previous.localName === node.localName) index++;
+			path.unshift(CSS.escape(node.localName) + ':nth-of-type(' + index + ')');
+			const selector = path.join(' > ');
+			if (document.querySelectorAll(selector).length === 1) return { selector };
+		}
+		return {};
 	}
 
 	function send(event) {
-		window.__boathookRecordEvent(JSON.stringify({ nonce, event }));
+		window[${binding}](JSON.stringify({ nonce, event }));
 	}
 
 	// Click handler
 	document.addEventListener('click', function(e) {
-		const target = e.target;
+		const target = e.target?.closest?.('button, a[href], [role="button"], [role="link"]') ?? e.target;
 		if (!target || !target.tagName) return;
+		if (target.tagName === 'SELECT' || target.tagName === 'OPTION') return;
 		try {
 			send({
 				type: 'click',
@@ -434,7 +410,7 @@ export function getInjectedScript(nonce = ""): string {
 		const target = e.target;
 		if (!target) return;
 		const tag = target.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA') {
+		if ((tag === 'INPUT' && ['email', 'number', 'password', 'search', 'tel', 'text', 'url'].includes(target.type)) || tag === 'TEXTAREA') {
 			try {
 				send({
 					type: 'fill',

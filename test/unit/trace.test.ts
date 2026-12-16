@@ -8,14 +8,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	cleanArtifactFiles,
+	TRACE_ARTIFACT_KIND,
+} from "../../packages/core/src/artifacts/store.ts";
 import { selectBuiltinCommand } from "../../packages/core/src/commands/catalog.ts";
 import { traceStatus } from "../../packages/core/src/commands/queries.ts";
 import {
-	cleanTraces,
 	createTraceRecorder,
 	listTraces,
 	viewTrace,
 } from "../../packages/core/src/commands/trace.ts";
+import { durationMs } from "../../packages/core/src/runtime/duration.ts";
 
 const fixtures: string[] = [];
 function fixtureDirectory(): string {
@@ -153,7 +157,12 @@ describe("saved traces", () => {
 			),
 		});
 		expect(
-			cleanTraces(["--older-than", "1h", "--dry-run"], tracesDir),
+			cleanArtifactFiles({
+				dir: tracesDir,
+				kind: TRACE_ARTIFACT_KIND,
+				olderThan: durationMs.parse("1h"),
+				dryRun: true,
+			}),
 		).toMatchObject({ data: expect.stringContaining("Would delete 1 trace") });
 		expect(existsSync(oldPath)).toBe(true);
 		expect(existsSync(newPath)).toBe(true);

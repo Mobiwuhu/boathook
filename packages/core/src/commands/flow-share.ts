@@ -2,17 +2,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { FlowConfig } from "../config/schema.ts";
 import {
+	discoverFlowDirectories,
 	isValidFlowName,
 	loadFlowFile,
+	loadNamedFlow,
 	parseFlow,
-	resolveFlow,
 } from "../flows/loader.ts";
 import type { Response } from "../ipc/result.ts";
 import { stateRoot } from "../storage/paths.ts";
-
-function sharedFlowsDirectory(): string {
-	return join(stateRoot(), "flows");
-}
 
 async function saveFlow(path: string, flow: FlowConfig): Promise<Response> {
 	await mkdir(dirname(path), { recursive: true });
@@ -20,22 +17,39 @@ async function saveFlow(path: string, flow: FlowConfig): Promise<Response> {
 	return { ok: true, data: path };
 }
 
-function installFlow(name: string, flow: FlowConfig): Promise<Response> {
-	return saveFlow(join(sharedFlowsDirectory(), `${name}.json`), flow);
+export type FlowShareAction = "export" | "import" | "publish" | "install";
+type FlowShareSource =
+	| { action: "export" | "publish"; name: string }
+	| { action: "import"; name: string; path: string }
+	| { action: "install"; name: string; owner: string; repo: string };
+
+export function planFlowShare(
+	action: FlowShareAction,
+	target: string,
+): FlowShareSource {
+	if (action === "install") {
+		const [owner, repo, name, ...extra] = target.split("/");
+		if (
+			!owner ||
+			!repo ||
+			!name ||
+			extra.length ||
+			![owner, repo, name].every(isValidFlowName)
+		)
+			throw new Error("Expected <owner/repo/flow-name>.");
+		return { action, owner, repo, name };
+	}
+	const name = action === "import" ? basename(target, ".json") : target;
+	if (!isValidFlowName(name)) throw new Error(`Invalid flow name: ${name}`);
+	return action === "import"
+		? { action, name, path: target }
+		: { action, name };
 }
 
 async function fromGitHub(
-	shorthand: string,
+	{ owner, repo, name }: Extract<FlowShareSource, { action: "install" }>,
 	signal?: AbortSignal,
-): Promise<Response> {
-	const [owner, repo, name = "default", ...extra] = shorthand.split("/");
-	if (
-		!owner ||
-		!repo ||
-		extra.length ||
-		![owner, repo, name].every(isValidFlowName)
-	)
-		return { ok: false, error: "Expected <owner/repo/flow-name>." };
+): Promise<ReturnType<typeof parseFlow>> {
 	for (const branch of ["main", "master"]) {
 		for (const directory of ["flows/", ""]) {
 			const url =
@@ -53,47 +67,40 @@ async function fromGitHub(
 			if (response.status === 404) continue;
 			if (!response.ok)
 				return {
-					ok: false,
+					flow: null,
 					error: `读取 GitHub 流程失败，HTTP ${response.status}。`,
 				};
-			const { flow, error } = parseFlow(await response.text(), url);
-			return flow ? installFlow(name, flow) : { ok: false, error };
+			return parseFlow(await response.text(), url);
 		}
 	}
 	return {
-		ok: false,
+		flow: null,
 		error: `Flow '${name}' was not found in ${owner}/${repo}.`,
 	};
 }
 
 export async function handleFlowShare(
-	args: string[],
+	source: FlowShareSource,
 	projectDir?: string,
 	cwd = process.cwd(),
 	signal?: AbortSignal,
 ): Promise<Response> {
-	const [action, target, ...extra] = args;
+	const { action, name } = source;
 	try {
-		if (!target || extra.length)
-			return { ok: false, error: "Run 'boathook help flow' for usage." };
-		if (action === "install") return await fromGitHub(target, signal);
-		if (action === "import") {
-			const source = resolve(cwd, target);
-			const name = basename(source, ".json");
-			if (!isValidFlowName(name))
-				return { ok: false, error: `Invalid flow name: ${name}` };
-			const { flow, error } = loadFlowFile(source);
-			return flow ? await installFlow(name, flow) : { ok: false, error };
-		}
-		if (action === "export" || action === "publish") {
-			const { flow, error } = resolveFlow(target, projectDir, cwd);
-			if (!flow) return { ok: false, error };
-			const name = basename(target, ".json");
-			return action === "export"
-				? await saveFlow(join(cwd, `${name}.json`), flow)
-				: await installFlow(name, flow);
-		}
-		return { ok: false, error: "Run 'boathook help flow' for usage." };
+		const { flow, error } =
+			action === "install"
+				? await fromGitHub(source, signal)
+				: action === "import"
+					? loadFlowFile(resolve(cwd, source.path))
+					: loadNamedFlow(
+							name,
+							discoverFlowDirectories(projectDir).filter(
+								({ type }) => action === "export" || type === "local",
+							),
+						);
+		if (!flow) return { ok: false, error };
+		const directory = action === "export" ? cwd : join(stateRoot(), "flows");
+		return await saveFlow(join(directory, `${name}.json`), flow);
 	} catch (error) {
 		return {
 			ok: false,

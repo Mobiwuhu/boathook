@@ -39,6 +39,7 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { checkClipboard } from "./clipboard.ts";
+import { checkConditions } from "./conditions.ts";
 import { checkDialogs } from "./dialogs.ts";
 import { checkDiffUrl } from "./diff-url.ts";
 import { checkDisplay } from "./display.ts";
@@ -342,7 +343,11 @@ async function checkOfflineQueries(): Promise<void> {
 		({ name }: { name: string }) => name === "run",
 	);
 	assert.equal(scripts.length, 1);
-	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), ["file"]);
+	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), [
+		"file",
+		"args",
+	]);
+	assert.equal(scripts[0].schema.args.properties.args.afterSeparator, true);
 	assert.deepEqual(scripts[0].flags, ["--input-json", "--input"]);
 	const snapshot = discovered.commands.find(
 		({ name }: { name: string }) => name === "snapshot",
@@ -485,18 +490,14 @@ async function checkSessions(url: string) {
 			cmd.join(" "),
 		);
 	}
-	const history = await run(
-		"--json",
-		"--session",
-		"qa",
-		"monitor",
-		"history",
-		"--last",
-		"7d",
-	);
-	assert.deepEqual(JSON.parse(history).data, []);
 	for (const argv of [
-		["monitor", "history", "--last", "7"],
+		["clipboard", "paste", "--origin", "invalid"],
+		["clipboard", "read", "--origin", "invalid"],
+		["network", "requests", "--clear", "--status", "200"],
+		["form", "--data", "invalid"],
+		["frame", "switch"],
+		["storage", "local", "clear", "--origin", "invalid", "--dry-run"],
+		["cookies", "clear", "--url", "invalid"],
 		["tab", "rename"],
 		["tab", "rename", "t-reserved"],
 		["tab", "missing"],
@@ -1155,8 +1156,8 @@ async function checkFlow(): Promise<void> {
 		JSON.stringify({
 			steps: [
 				{
-					command: "assert",
-					input: { type: "visible", operands: ["#absent"] },
+					command: "assert visible",
+					input: { selector: "#absent" },
 				},
 			],
 		}),
@@ -1283,8 +1284,8 @@ async function checkCommandConfig(url: string): Promise<void> {
 	};
 	for (const [name, step] of Object.entries({
 		local: {
-			command: "assert",
-			input: { type: "visible", operands: ["#run-check"] },
+			command: "assert visible",
+			input: { selector: "#run-check" },
 		},
 		"login-fixture": { command: "login", input: { env: "admin" } },
 		"signed-in-fixture": { command: "plugin roles verify" },
@@ -4474,8 +4475,8 @@ try {
 		JSON.stringify({
 			steps: [
 				{
-					command: "assert",
-					input: { type: "visible", operands: ["#run-check"] },
+					command: "assert visible",
+					input: { selector: "#run-check" },
 				},
 				{ command: "screenshot take" },
 			],
@@ -4527,6 +4528,7 @@ try {
 	await checkNavigation({ run, command, sessions, scratch });
 	await checkPinAndDialogs({ command, scratch });
 	await checkFlowInventory({ command, scratch });
+	await checkConditions({ run, command, sessions, scratch });
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

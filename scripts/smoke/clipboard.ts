@@ -349,9 +349,6 @@ export async function checkClipboard({
 			source: "session",
 			text: "",
 		});
-		await cli("clipboard", "write", "wipe-me");
-		await cli("wipe");
-		assert.equal((await data("clipboard", "read")).hasText, false);
 		await cli("clipboard", "write", "stop-me");
 		await run("session", "stop", first);
 		await run("session", "start", first, "--url", site.url.href);

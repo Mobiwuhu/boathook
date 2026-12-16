@@ -17,7 +17,6 @@ import {
 export type TabRegistry = Pick<
 	ManagedTabs,
 	| "activate"
-	| "clearMemory"
 	| "close"
 	| "find"
 	| "indexOf"
@@ -94,17 +93,12 @@ export const tabCommands = commandGroup(
 			},
 		}),
 		switch: parsedContextCommand({
+			requiresTab: true,
 			description:
 				"Bring the tab to the foreground and select it for subsequent commands",
 			details:
 				"Switching resumes a frozen tab under Chrome's native scheduling. Ordinary --tab actions keep the current selection and foreground tab.",
 			run: async ({ tabs, tabPage: pageFor, resumeTab, request, signal }) => {
-				if (!request.tab)
-					throw new CommandError(
-						"INVALID_ARGUMENTS",
-						"Select a tab with --tab NAME or --tab ID to switch to it.",
-						2,
-					);
 				const selected = resolveTabTarget(tabs, request);
 				await resumeTab(selected);
 				const page = pageFor(selected);
@@ -131,6 +125,7 @@ export const tabCommands = commandGroup(
 		}),
 		close: parsedContextCommand({
 			description: "Close the selected tab",
+			plan: () => ({ inputHolds: "release" }),
 			run: async ({ tabs, tabPage: pageFor, request, signal }) => {
 				const selected = resolveTabTarget(tabs, request);
 				const index = tabs.indexOf(selected) + 1;

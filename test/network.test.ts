@@ -6,6 +6,7 @@ import { PageDiagnostics } from "../packages/core/src/browser/page-diagnostics.t
 import {
 	listNetwork,
 	networkDetail,
+	prepareRequestFilters,
 } from "../packages/core/src/commands/network.ts";
 
 function fixture() {
@@ -83,15 +84,25 @@ describe("network request history", () => {
 		const expected = diagnostics.list()[0];
 		for (const status of ["4xx", "404", "400-499"]) {
 			expect(
-				listNetwork(diagnostics, { ...filters, status }, true),
+				listNetwork(
+					diagnostics,
+					prepareRequestFilters({ ...filters, status }),
+					true,
+				),
 			).toMatchObject({ ok: true, data: [expected] });
 		}
-		expect(
-			listNetwork(diagnostics, { ...filters, status: "499-400" }, true),
-		).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
-		expect(
-			listNetwork(diagnostics, { ...filters, type: "fetch,invalid" }, true),
-		).toMatchObject({ ok: false });
+		expect(() =>
+			prepareRequestFilters({ ...filters, status: "499-400" }),
+		).toThrow("HTTP status");
+		expect(() =>
+			prepareRequestFilters({ ...filters, type: "fetch,invalid" }),
+		).toThrow("resource type");
+		expect(() =>
+			prepareRequestFilters({ ...filters, method: "GET POST" }),
+		).toThrow("HTTP method");
+		expect(() => prepareRequestFilters({ ...filters, clear: true })).toThrow(
+			"without filters",
+		);
 		expect(expected?.url).toBe("http://fixture.test/api?token=%5Bredacted%5D");
 		const detail = await networkDetail(diagnostics, expected?.id ?? "");
 		expect(JSON.stringify(detail)).not.toContain("test-secret");
@@ -125,7 +136,9 @@ describe("network request history", () => {
 			code: "REQUEST_NOT_FOUND",
 		});
 		const last = diagnostics.list().at(-1)?.id ?? "";
-		expect(listNetwork(diagnostics, { clear: true }, true)).toMatchObject({
+		expect(
+			listNetwork(diagnostics, prepareRequestFilters({ clear: true }), true),
+		).toMatchObject({
 			ok: true,
 			data: [],
 		});

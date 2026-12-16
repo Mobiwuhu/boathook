@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { Parser } from "incur";
 import type { Page } from "playwright";
@@ -185,6 +186,13 @@ function mockPage(
 	} = opts;
 
 	const page: any = {
+		context: () => ({
+			newCDPSession: async () =>
+				Object.assign(new EventEmitter(), {
+					send: mock(async () => {}),
+					detach: mock(async () => {}),
+				}),
+		}),
 		goto: gotoFn,
 		screenshot: mock(() => Promise.resolve()),
 		innerText: mock((sel: string) => {
@@ -233,7 +241,14 @@ describe("handleHealthcheck — successful navigation", () => {
 		let peak = 0;
 		const checked: string[] = [];
 		const options = Parser.parse(
-			["--parallel", "--concurrency", "2", "--no-screenshots"],
+			[
+				"--parallel",
+				"--concurrency",
+				"2",
+				"--no-screenshots",
+				"--var",
+				"base_url=https://example.com",
+			],
 			{ options: healthcheckOptions },
 		).options;
 		const result = await handleHealthcheck(BASE_CONFIG, options, {
@@ -255,10 +270,46 @@ describe("handleHealthcheck — successful navigation", () => {
 		});
 		expect(result.ok).toBe(true);
 		expect(checked).toEqual(
-			BASE_CONFIG.healthcheck?.pages.map(({ url }) => url),
+			BASE_CONFIG.healthcheck?.pages.map(({ url }) =>
+				url.replace("{{base_url}}", "https://example.com"),
+			),
 		);
 		expect(peak).toBe(2);
 		expect(active).toBe(0);
+	});
+
+	test("reports failing HTTP status even without a configured assertion", async () => {
+		const page = mockPage({ gotoFn: async () => ({ status: () => 503 }) });
+		expect(
+			await handleHealthcheck(singlePageConfig(), {}, { page }),
+		).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("HTTP 503"),
+		});
+	});
+
+	test("fails a parallel page if it logs the explicitly configured console level", async () => {
+		const page = mockPage();
+		const client = await page.context().newCDPSession();
+		page.context = () => ({ newCDPSession: async () => client });
+		page.goto = mock(async () => {
+			client.emit("Runtime.consoleAPICalled", {
+				type: "error",
+				args: [{ value: "scratch failure" }],
+			});
+		});
+		const result = await handleHealthcheck(
+			singlePageConfig({ console: "error" }),
+			{ parallel: true },
+			{
+				withScratchPage: (run) => run(page),
+			},
+		);
+		expect(result).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("scratch failure"),
+		});
+		expect(client.detach).toHaveBeenCalled();
 	});
 
 	test("returns ok when all pages pass", async () => {
@@ -372,6 +423,21 @@ describe("handleHealthcheck — screenshots", () => {
 			expect(result.data).toContain("healthcheck-home-");
 			// Screenshots section at the bottom
 			expect(result.data).toContain("Screenshots:");
+		}
+	});
+
+	test("reports capture failure without claiming a screenshot was produced", async () => {
+		const page = mockPage();
+		page.screenshot.mockRejectedValueOnce(new Error("capture failed"));
+		const result = await handleHealthcheck(
+			singlePageConfig({ screenshot: true }),
+			{},
+			{ page },
+		);
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error).toContain("Screenshot failed: capture failed");
+			expect(result.error).not.toContain("Screenshots:");
 		}
 	});
 
@@ -679,7 +745,7 @@ describe("handleHealthcheck — variable interpolation", () => {
 		);
 	});
 
-	test("uses raw URL when no vars provided for template", async () => {
+	test("fails without visiting a URL with a missing template variable", async () => {
 		const config: CommandConfig = {
 			environments: BASE_CONFIG.environments,
 			healthcheck: {
@@ -695,10 +761,12 @@ describe("handleHealthcheck — variable interpolation", () => {
 		const page = mockPage();
 		const deps = makeDeps();
 
-		const _result = await handleHealthcheck(config, {}, { page, ...deps });
-
-		// Unresolved template is passed through as-is
-		expect(page.goto).toHaveBeenCalledTimes(1);
+		const result = await handleHealthcheck(config, {}, { page, ...deps });
+		expect(result).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Missing healthcheck variable 'base_url'"),
+		});
+		expect(page.goto).not.toHaveBeenCalled();
 	});
 });
 

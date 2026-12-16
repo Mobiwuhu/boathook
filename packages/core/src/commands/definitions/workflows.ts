@@ -1,9 +1,8 @@
 import { z } from "incur";
 import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
-import { handleAssert } from "../assert.ts";
+import { flowVariableAssignment } from "../../flows/variables.ts";
 import { handleAssertAi } from "../assert-ai.ts";
-import { handleCrawl } from "../crawl/handler.ts";
-import { handleDev } from "../dev.ts";
+import { crawlArgs, crawlOptions, handleCrawl } from "../crawl/handler.ts";
 import { handleDiffUrl } from "../diff.ts";
 import { handleDo } from "../do.ts";
 import {
@@ -13,33 +12,40 @@ import {
 	initFlowFromTemplate,
 	listFlows,
 } from "../flow.ts";
-import { handleFlowShare } from "../flow-share.ts";
-import { handleForm } from "../form.ts";
-import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
-import { handleTestMatrix } from "../test-matrix.ts";
-import { handleVrt, vrtList } from "../vrt.ts";
-import { handleWatch } from "../watch.ts";
-import { colorThreshold, screenshotDiffCommand } from "./artifacts.ts";
 import {
-	argvActions,
-	argvPageCommand,
-	argvSessionCommand,
-	argvSessionPageCommand,
+	type FlowShareAction,
+	handleFlowShare,
+	planFlowShare,
+} from "../flow-share.ts";
+import { handleForm, parseFormData } from "../form.ts";
+import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
+import { modelOptions, resolveModel } from "../model-options.ts";
+import { handleTestMatrix, testMatrixOptions } from "../test-matrix.ts";
+import { vrtBaseline, vrtCheck, vrtInit, vrtList, vrtUpdate } from "../vrt.ts";
+import {
+	artifactsCommands,
+	colorThreshold,
+	screenshotDiffCommand,
+} from "./artifacts.ts";
+import { assertCommands } from "./assert.ts";
+import {
 	callerPath,
 	commandGroup,
+	commandUsage,
 	inspectCommand,
-	invalidArguments,
 	parsedContextCommand,
+	parsedPageCommand,
 	parsedSessionCommand,
-	positionals,
 } from "./definition.ts";
+import { pageCommands } from "./page.ts";
+import { sessionCommands } from "./session.ts";
 import {
 	snapshotViewAliases,
 	snapshotViewInput,
 	snapshotViewOptions,
 } from "./snapshot-options.ts";
 
-function shareFlow(action: "export" | "import" | "publish" | "install") {
+function shareFlow(action: FlowShareAction) {
 	return parsedSessionCommand({
 		description: {
 			export: "Copy a flow to the current directory",
@@ -50,18 +56,57 @@ function shareFlow(action: "export" | "import" | "publish" | "install") {
 		args: z.object({
 			target: action === "import" ? callerPath() : z.string().min(1),
 		}),
-		run: ({ request, config, signal, input }) =>
-			handleFlowShare(
-				[action, input.args.target],
-				config?.projectDir,
-				request.cwd,
-				signal,
-			),
+		plan: ({ args }) => {
+			const source = planFlowShare(action, args.target);
+			return {
+				run: ({ request, config, signal }) =>
+					handleFlowShare(source, config?.projectDir, request.cwd, signal),
+			};
+		},
 	});
+}
+const promptWords = z
+	.array(z.string())
+	.min(1)
+	.refine((words) => !!words.join(" ").trim(), "Provide a nonempty prompt.");
+// The planner only suggests a small set of browser actions. Their syntax comes from the real leaves.
+export function plannerUsage(): string {
+	const choices = {
+		...pageCommands,
+		login: sessionCommands.login,
+		"assert visible": assertCommands.actions.visible,
+		"screenshot take": artifactsCommands.screenshot.actions.take,
+	};
+	const keys = [
+		"goto",
+		"snapshot",
+		"click",
+		"fill",
+		"select",
+		"scroll",
+		"press",
+		"screenshot take",
+		"text",
+		"assert visible",
+		"wait",
+		"back",
+		"forward",
+		"reload",
+		"login",
+	] as const;
+	return keys
+		.map((key) => {
+			const command = choices[key];
+			if (!command) throw Error(`Missing action: ${key}`);
+			const synopsis = commandUsage(key, command).split("\n")[0] ?? key;
+			return `- ${synopsis.slice(synopsis.indexOf(key))} — ${command.description}`;
+		})
+		.join("\n");
 }
 export const workflowsCommands = {
 	flow: commandGroup(
 		{
+			entry: "standalone",
 			description: "Run, list, or scaffold reusable command flows",
 			usage: `boathook --session NAME flow run <name|./file.json> [--var key=value ...] [--continue-on-error] [--reporter <format>] [--junit-property key=value ...] [--dry-run] [--stream] [--webhook <url>]
 boathook --session NAME flow list [--shared]
@@ -118,37 +163,7 @@ Built-in templates: smoke, login-smoke.`,
 			}),
 		},
 	),
-	assert: argvPageCommand({
-		description: "Assert a condition (PASS/FAIL)",
-		usage: `boathook [--json] --session NAME assert <type> <args...>
-
-Types:
-  visible <selector|@ref>              Element is visible
-  not-visible <selector|@ref>          Element is not visible
-  text-contains <text>                 Selected document contains text (case-sensitive)
-  text-not-contains <text>             Selected document does not contain text (case-sensitive)
-  url-contains <substring>             Selected document URL contains substring
-  url-pattern <regex>                  Selected document URL matches regex
-  element-text <selector|@ref> <text>  Element text contains value
-  element-count <selector|@ref> <n>    Element count matches
-
-Element assertions use the selected document. Only element-count accepts
-multiple matches. A missing selector satisfies not-visible. A stale ref fails.
-  permission <name> granted|denied [--var k=v ...]
-
-Flags:
-  --json (global)  Output as JSON`,
-		args: positionals("type", "operands+"),
-		options: z.object({ "--var": z.array(z.string()).optional() }),
-
-		run: ({ page, target, request, config, executionDeadline }) =>
-			handleAssert(
-				config,
-				request.args[0] === "permission" ? page : target(),
-				request.args,
-				executionDeadline,
-			),
-	}),
+	assert: assertCommands,
 	healthcheck: parsedContextCommand({
 		description: "Run healthcheck across configured pages",
 		usage: `boathook --session NAME healthcheck [--var k=v ...] [--no-screenshots] [--reporter <format>] [--junit-property key=value ...] [--parallel] [--concurrency N] [--webhook <url>]
@@ -173,7 +188,7 @@ Pages are defined in the session configuration.`,
 						handleHealthcheck(config, options, { page, consoleBuffer }, signal),
 					),
 	}),
-	form: argvPageCommand({
+	form: parsedPageCommand({
 		inputUse: "unheld",
 		effect: "change",
 		description: "Bulk fill form fields in one command",
@@ -189,12 +204,15 @@ Examples:
   boathook --session NAME form --data '{"Email":"test@example.com","Password":"secret"}'
   boathook --session NAME form --data '{"Name":"John","Country":"US","Newsletter":true}'`,
 		options: z.object({
-			"--data": z.string().optional(),
+			data: z.string(),
 		}),
-
-		run: ({ target, request }) => handleForm(target(), request.args),
+		plan: ({ options }) => {
+			const fields = parseFormData(options.data);
+			return { run: (context) => handleForm(context, fields) };
+		},
 	}),
-	"test-matrix": argvSessionCommand({
+	"test-matrix": parsedSessionCommand({
+		entry: "standalone",
 		description: "Run same flow across multiple roles in parallel",
 		usage: `boathook --session NAME test-matrix --roles <role1,role2,...> --flow <flow-name> [--env <env>] [--reporter <format>] [--junit-property key=value ...]
 
@@ -212,24 +230,17 @@ Flags:
 Examples:
   boathook --session NAME test-matrix --roles admin,viewer,guest --flow checkout
   boathook --session NAME test-matrix --roles admin,viewer --flow dashboard --reporter junit`,
-		options: z.object({
-			"--roles": z.string().optional(),
-			"--flow": z.string().optional(),
-			"--var": z.array(z.string()).optional(),
-			"--env": z.string().optional(),
-			"--reporter": z.string().optional(),
-			"--junit-property": z.array(z.string()).optional(),
-		}),
+		options: testMatrixOptions,
 
 		timeoutExempt: true,
-		run: ({ request, config, customReporters, runRole }) =>
-			handleTestMatrix(config, request.args, {
+		run: ({ request, config, customReporters, runRole, input }) =>
+			handleTestMatrix(config, input.options, {
 				customReporters,
 				cwd: request.cwd,
 				runRole,
 			}),
 	}),
-	"assert-ai": argvPageCommand({
+	"assert-ai": parsedPageCommand({
 		description: "AI-powered visual assertion using a vision model",
 		usage: `boathook --session NAME assert-ai "<assertion>" [--model <model>] [--provider <anthropic|openai>] [--base-url <url>]
 
@@ -253,15 +264,20 @@ Examples:
   boathook --session NAME assert-ai "there should be no error banners visible"
   boathook --session NAME assert-ai "the login form has email and password fields" --provider openai
   boathook --session NAME assert-ai "page looks correct" --base-url https://openrouter.ai/api/v1 --model anthropic/claude-sonnet-4-20250514`,
-		args: positionals("assertion+"),
-		options: z.object({
-			"--model": z.string().optional(),
-			"--provider": z.string().optional(),
-			"--base-url": z.string().optional(),
-		}),
-
-		run: ({ page, request, environment }) =>
-			handleAssertAi(page, request.args, environment.saveImage),
+		args: z.object({ assertion: promptWords }),
+		options: modelOptions,
+		plan: ({ args, options }) => {
+			const model = resolveModel(options);
+			return {
+				run: ({ page, environment }) =>
+					handleAssertAi(
+						page,
+						args.assertion.join(" "),
+						model,
+						environment.saveImage,
+					),
+			};
+		},
 	}),
 	diff: commandGroup(
 		{
@@ -284,13 +300,23 @@ Examples:
 					full: z.boolean().optional(),
 					threshold: colorThreshold,
 					flow: z.string().trim().min(1).optional(),
-					var: z.array(z.string().regex(/^\w+=/)).optional(),
+					var: z.array(flowVariableAssignment).optional(),
 					waitUntil: z
 						.enum(["load", "domcontentloaded", "networkidle"])
 						.optional(),
 				}),
 				alias: snapshotViewAliases,
 				keepsSnapshot: true,
+				plan: ({ options }) => {
+					if (
+						!options.screenshot &&
+						(options.full || options.threshold !== undefined)
+					)
+						throw new Error("--full and --threshold require --screenshot.");
+					if (options.var?.length && !options.flow)
+						throw new Error("--var requires --flow.");
+					return {};
+				},
 				run: ({
 					withScratchPage,
 					request,
@@ -298,17 +324,8 @@ Examples:
 					executionDeadline,
 					signal,
 					input: { args, options },
-				}) => {
-					if (
-						!options.screenshot &&
-						(options.full || options.threshold !== undefined)
-					)
-						return invalidArguments(
-							"--full and --threshold require --screenshot.",
-						);
-					if (options.var?.length && !options.flow)
-						return invalidArguments("--var requires --flow.");
-					return withScratchPage((page) =>
+				}) =>
+					withScratchPage((page) =>
 						handleDiffUrl(
 							page,
 							args.baseline,
@@ -326,12 +343,11 @@ Examples:
 								signal,
 							},
 						),
-					);
-				},
+					),
 			}),
 		},
 	),
-	crawl: argvPageCommand({
+	crawl: parsedContextCommand({
 		description: "Multi-page crawl and scrape pipeline",
 		usage: `boathook --session NAME crawl <url> [options]
 
@@ -351,7 +367,7 @@ Flags:
   --same-origin            Only follow links to the same origin (default)
   --allow-external         Allow following links to other public origins
   --allow-private-network  Allow external links to private-network hosts
-  --dry-run                Collect URLs without extracting data
+  --dry-run                Skip extraction. Link discovery still loads parent pages.
   --json (global)  Output as JSON
 
 Examples:
@@ -362,41 +378,26 @@ Examples:
   boathook --session NAME crawl https://example.com --rate-limit 2/s --out results.json
   boathook --session NAME crawl https://example.com --include "*blog*" --exclude "*admin*"
   boathook --session NAME crawl https://example.com --depth 3 --dry-run`,
-		args: positionals("url"),
-		options: z.object({
-			"--depth": z.string().optional(),
-			"--extract": z.string().optional(),
-			"--paginate": z.string().optional(),
-			"--max-pages": z.string().optional(),
-			"--rate-limit": z.string().optional(),
-			"--out": callerPath().optional(),
-			"--include": z.string().optional(),
-			"--exclude": z.string().optional(),
-			"--same-origin": z.boolean().optional(),
-			"--allow-external": z.boolean().optional(),
-			"--allow-private-network": z.boolean().optional(),
-			"--dry-run": z.boolean().optional(),
-			"--robots": z.boolean().optional(),
-		}),
-
-		run: ({ page, request }) =>
-			handleCrawl(page, request.args, {
-				json: request.json,
-			}),
+		args: crawlArgs,
+		options: crawlOptions,
+		keepsSnapshot: true,
+		run: ({ withScratchPage, input, request }) =>
+			withScratchPage((page) =>
+				handleCrawl(page, input.args.url, input.options, request.json),
+			),
 	}),
-	do: argvPageCommand({
-		description: "Natural language browser automation via LLM",
-		usage: `boathook --session NAME do "<instruction>" [--dry-run] [--provider <anthropic|openai>] [--model <model>] [--base-url <url>] [--verbose] [--env <name>]
+	do: parsedPageCommand({
+		description: "Suggest browser commands without running them",
+		usage: `boathook --session NAME do "<instruction>" [--dry-run] [--provider <anthropic|openai>] [--model <model>] [--base-url <url>] [--env <name>]
 
 Translates a natural language instruction into a sequence of boathook commands
 using an LLM, then returns the planned commands for execution.
 
 Flags:
-  --dry-run              Show planned commands without executing
+  --dry-run              Print just the suggested commands
   --provider <provider>  AI provider: anthropic (default), openai
   --model <model>        Model to use (default: claude-sonnet-4-20250514 for Anthropic, gpt-4o for OpenAI)
   --base-url <url>       Custom API base URL for OpenAI-compatible providers
-  --verbose              Show additional details
   --env <name>           Environment name for login steps
 
 Environment variables:
@@ -408,22 +409,29 @@ Examples:
   boathook --session NAME do "fill in the search box with hello and press Enter" --dry-run
   boathook --session NAME do "log in and navigate to settings" --env staging
   boathook --session NAME do "take a screenshot of the homepage" --provider openai`,
-		args: positionals("instruction+"),
-		options: z.object({
-			"--dry-run": z.boolean().optional(),
-			"--provider": z.string().optional(),
-			"--model": z.string().optional(),
-			"--base-url": z.string().optional(),
-			"--verbose": z.boolean().optional(),
-			"--env": z.string().optional(),
+		args: z.object({ instruction: promptWords }),
+		options: modelOptions.extend({
+			dryRun: z.boolean().optional(),
+			env: z.string().min(1).optional(),
 		}),
-
-		run: ({ page, request }) => handleDo(page, request.args),
-	}),
-	vrt: argvSessionPageCommand({
 		keepsSnapshot: true,
-		description: "Visual regression testing workflow",
-		usage: `boathook --session NAME vrt <init|baseline|check|update|list>
+		plan: ({ args, options }) => {
+			const model = resolveModel(options);
+			return {
+				run: ({ page }) =>
+					handleDo(
+						page,
+						args.instruction.join(" "),
+						{ ...model, dryRun: options.dryRun, env: options.env },
+						plannerUsage(),
+					),
+			};
+		},
+	}),
+	vrt: commandGroup(
+		{
+			description: "Visual regression testing workflow",
+			usage: `boathook --session NAME vrt <init|baseline|check|update|list>
 
 Subcommands:
   init                  Initialize VRT directory structure and config
@@ -433,10 +441,10 @@ Subcommands:
   list                  List current baseline screenshots
 
 Flags:
-  --url <url>        URL to capture (repeatable, for baseline)
+  --url <url>        URL to capture (repeatable, for baseline and check)
   --threshold <n>    Diff threshold percentage (default: from config, typically 5)
   --all              Update all baselines (for update)
-  --only <names>     Update specific baselines (for update)
+  --only <name>      Update a specific baseline (for update)
   --json (global)  Output results as JSON (for check)
 
 Configuration is stored in .boathook/vrt/config.json. Captures run on a temporary page.
@@ -448,63 +456,45 @@ Examples:
   boathook --session NAME vrt check --threshold 3
   boathook --session NAME vrt update --all
   boathook --session NAME vrt list`,
-		...argvActions({
-			init: {},
-			baseline: {
-				options: z.object({ "--url": z.array(z.string()).optional() }),
-			},
-			check: {
-				options: z.object({
-					"--threshold": z.string().optional(),
-					"--url": z.array(z.string()).optional(),
-				}),
-			},
-			update: {
-				options: z.object({
-					"--all": z.boolean().optional(),
-					"--only": z.string().optional(),
-				}),
-			},
-			list: { inspect: ({ request }) => vrtList(request.json ?? false) },
-		}),
-		run: ({ page, request, withScratchPage }) => {
-			const execute = (target: typeof page) =>
-				handleVrt(target, request.args, { json: request.json });
-			return request.args[0] === "baseline" || request.args[0] === "check"
-				? withScratchPage(execute)
-				: execute(page);
 		},
-	}),
-	watch: argvPageCommand({
-		description: "Watch a flow file and re-run on changes",
-		usage: `boathook --session NAME watch <flow-file.json> [--var key=value]
-
-Watches a flow file for changes and re-runs it automatically.`,
-		args: z.object({ flowFile: callerPath() }),
-		options: z.object({ "--var": z.array(z.string()).optional() }),
-
-		timeoutExempt: true,
-		run: ({ page, request }) => handleWatch(page, request.args),
-	}),
-	dev: argvSessionCommand({
-		description: "Manage dev server lifecycle",
-		usage: `boathook --session NAME dev <start|stop|status>
-
-Configure in the session configuration:
-  { "devServer": { "command": "npm run dev", "url": "http://localhost:3000" } }
-
-Subcommands:
-  start    Start the dev server and wait for readiness
-  stop     Stop the dev server
-  status   Check if dev server is running`,
-		...argvActions({
-			start: {},
-			stop: {},
-			status: { inspect: ({ config }) => handleDev(["status"], { config }) },
-		}),
-		run: ({ request, config }) =>
-			handleDev(request.args, {
-				config,
+		{
+			init: parsedSessionCommand({
+				description: "Initialize the VRT directory and configuration",
+				run: () => vrtInit(),
 			}),
-	}),
+			baseline: parsedContextCommand({
+				description: "Capture baseline screenshots on a temporary page",
+				options: z.object({ url: z.array(z.url()).optional() }),
+				run: ({ input, withScratchPage }) =>
+					withScratchPage((page) => vrtBaseline(page, input.options.url)),
+			}),
+			check: parsedContextCommand({
+				description: "Compare temporary-page screenshots with their baselines",
+				options: z.object({
+					threshold: z.number().min(0).max(100).optional(),
+					url: z.array(z.url()).optional(),
+				}),
+				run: ({ input, request, withScratchPage }) =>
+					withScratchPage((page) =>
+						vrtCheck(page, { ...input.options, json: request.json }),
+					),
+			}),
+			update: parsedSessionCommand({
+				description: "Accept the latest screenshots as new baselines",
+				options: z.object({
+					all: z.boolean().optional(),
+					only: z.string().min(1).optional(),
+				}),
+				plan: ({ options: { all, only } }) => {
+					if (all && !only) return { run: () => vrtUpdate({ all: true }) };
+					if (only && !all) return { run: () => vrtUpdate({ name: only }) };
+					throw new Error("Specify either --all or --only <name>.");
+				},
+			}),
+			list: inspectCommand({
+				description: "List baseline screenshot files",
+				run: ({ request }) => vrtList(request.json ?? false),
+			}),
+		},
+	),
 };

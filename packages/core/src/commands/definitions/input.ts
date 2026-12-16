@@ -1,10 +1,8 @@
-import { parseCommandInput } from "@boathook/plugin-sdk";
 import { type Parser, z } from "incur";
 import { MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
 import { jsonResponse, type Response } from "../../ipc/result.ts";
 import { browserTimeout } from "../../runtime/timeout.ts";
 import { singleElement } from "../dom-read.ts";
-import { checkUnknownFlags, unknownFlagsError } from "../flags.ts";
 import { handleTouch } from "../gesture.ts";
 import { handleFocus, handleKeyboard, handleType } from "../keyboard.ts";
 import {
@@ -27,14 +25,10 @@ import {
 } from "../pointer.ts";
 import { handleSelect } from "../select.ts";
 import {
-	argvPageCommand,
 	commandGroup,
-	invalidArguments,
-	optionFlags,
 	type PageBehavior,
 	type PageCommand,
 	parsedPageCommand,
-	positionals,
 } from "./definition.ts";
 
 const locatorOptions = z.object({
@@ -43,85 +37,68 @@ const locatorOptions = z.object({
 	index: z.string().optional(),
 });
 
-function locatorCommand<O extends z.ZodObject>(
+const locatorArgs = z.object({
+	selector: z.string().optional().meta({ alternative: "name" }),
+});
+function locatorCommand<A extends z.ZodObject, O extends z.ZodObject>(
 	action: Action,
 	spec: {
 		description: string;
 		usage: string;
 		behavior: PageBehavior;
-		args: z.ZodObject;
+		args: A;
 		options: O;
 		plan?: (
 			options: Parser.parse.ReturnType<undefined, O>["options"],
 		) => PageBehavior;
 		run: (
 			element: ElementInvocation,
-			values: string[],
+			values: Parser.parse.ReturnType<A, O>["args"],
 			options: Parser.parse.ReturnType<undefined, O>["options"],
 		) => Promise<Response>;
 	},
 ): PageCommand {
-	const flags = optionFlags(spec.options);
-	return {
-		scope: "page",
+	return parsedPageCommand<A, O>({
 		...spec.behavior,
-		syntax: "locator",
+		syntax: "delimited",
 		description: spec.description,
 		usage: spec.usage,
 		args: spec.args,
-		options: flags,
-		prepare(command, argv) {
-			const end = argv.indexOf("--");
-			if (end < 0) return invalidArguments("Missing target operands.");
-			const head = argv.slice(0, end);
-			const unknown = checkUnknownFlags(head, Object.keys(flags.shape));
-			if (unknown.length)
-				return invalidArguments(unknownFlagsError(command, unknown));
-			try {
-				const { options } = parseCommandInput<undefined, O>(
-					head,
-					undefined,
-					spec.options,
-				);
-				const targetOptions = options as TargetOptions & { near?: string };
-				const { name, exact, index, near } = targetOptions;
-				const values = argv.slice(end + 1);
-				const address = name ?? values.shift();
-				if (!address?.trim())
-					return invalidArguments("Provide a non-empty target.");
-				if (exact && !name) return invalidArguments("--exact requires --name.");
-				if (
-					index !== undefined &&
-					(!/^[0-9]+$/.test(index) || !Number.isSafeInteger(Number(index)))
-				)
-					return invalidArguments("--index requires a zero-based integer.");
-				if (near !== undefined && !near.trim())
-					return invalidArguments("Provide non-empty --near text.");
-				if (
-					!name &&
-					address.startsWith("@") &&
-					(near !== undefined || index !== undefined)
-				)
-					return invalidArguments("Cannot disambiguate an element reference.");
-				return {
-					ok: true,
-					behavior: spec.plan?.(options) ?? spec.behavior,
-					run: (context) =>
-						runElementAction(
-							context,
-							address,
-							(root) =>
-								resolveElementTarget(root, address, action, targetOptions),
-							(element) => spec.run(element, values, options),
-						),
-				};
-			} catch (err) {
-				return invalidArguments(
-					err instanceof Error ? err.message : String(err),
-				);
-			}
+		options: spec.options,
+		plan({ args, options }) {
+			const targetOptions = options as TargetOptions & { near?: string };
+			const { name, exact, index, near } = targetOptions;
+			const address = name ?? (args as { selector?: string }).selector;
+			if (!address?.trim()) throw new Error("Provide a non-empty target.");
+			if (exact && !name) throw new Error("--exact requires --name.");
+			if (
+				index !== undefined &&
+				(!/^[0-9]+$/.test(index) || !Number.isSafeInteger(Number(index)))
+			)
+				throw new Error("--index requires a zero-based integer.");
+			if (near !== undefined && index !== undefined)
+				throw new Error("Choose --near or --index.");
+			if (near !== undefined && !near.trim())
+				throw new Error("Provide non-empty --near text.");
+			if (
+				!name &&
+				address.startsWith("@") &&
+				(near !== undefined || index !== undefined)
+			)
+				throw new Error("Cannot disambiguate an element reference.");
+			return {
+				behavior: spec.plan?.(options) ?? spec.behavior,
+				run: (context) =>
+					runElementAction(
+						context,
+						address,
+						(root) =>
+							resolveElementTarget(root, address, action, targetOptions),
+						(element) => spec.run(element, args, options),
+					),
+			};
 		},
-	};
+	});
 }
 
 function clickCommand(name: "click" | "dblclick", description: string) {
@@ -130,7 +107,7 @@ function clickCommand(name: "click" | "dblclick", description: string) {
 		usage: `boathook --session NAME ${name} <@ref | CSS | --name NAME [--exact]> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N] [--duration MS]`,
 		behavior: elementActions.click.behavior,
 		plan: elementActions.click.plan,
-		args: positionals("selector?"),
+		args: locatorArgs,
 		options: locatorOptions.extend({
 			...clickOptions.shape,
 			near: z.string().optional(),
@@ -141,16 +118,21 @@ function clickCommand(name: "click" | "dblclick", description: string) {
 }
 
 function keyboardInput(method: "type" | "inserttext", description: string) {
-	return argvPageCommand({
+	return parsedPageCommand({
 		inputUse: "keyboard",
 		effect: "change",
 		description,
-		syntax: "expression",
-		args: positionals("text"),
-		run: ({ page, request, executionDeadline, signal }) => {
-			const [text] = request.args;
-			if (text === undefined || request.args.length !== 1)
-				return invalidArguments("Provide one text argument.");
+		syntax: "delimited",
+		args: z.object({ text: z.string().meta({ literal: true }) }),
+		run: ({
+			page,
+			request,
+			executionDeadline,
+			signal,
+			input: {
+				args: { text },
+			},
+		}) => {
 			return handleKeyboard(page, method, text, {
 				deadline: executionDeadline,
 				signal,
@@ -402,17 +384,16 @@ export const inputCommands = {
 		usage:
 			"boathook --session NAME fill <@ref | CSS | --name NAME [--exact]> [--index N] [--] <value>",
 		behavior: elementActions.fill.behavior,
-		args: positionals("selector?", "value"),
+		args: locatorArgs.extend({ value: elementActions.fill.value }),
 		options: locatorOptions,
-		run: (element, values) =>
-			elementActions.fill.run(element, values[0] as string),
+		run: (element, values) => elementActions.fill.run(element, values.value),
 	}),
 	focus: locatorCommand("focus", {
 		description: "Give an element keyboard focus without clicking",
 		usage:
 			"boathook --session NAME focus <@ref | CSS | --name NAME [--exact]> [--index N]",
 		behavior: { effect: "change", inputUse: "direct" },
-		args: positionals("selector?"),
+		args: locatorArgs,
 		options: locatorOptions,
 		run: ({ locator, target, deadline, signal, json }) =>
 			handleFocus(locator, target, { deadline, signal, json }),
@@ -422,13 +403,13 @@ export const inputCommands = {
 		usage:
 			"boathook --session NAME type <@ref | CSS | --name NAME [--exact]> [--index N] [--clear] [--delay MS] [--] <text>",
 		behavior: { effect: "change", inputUse: "keyboard" },
-		args: positionals("selector?", "text"),
+		args: locatorArgs.extend({ text: z.string() }),
 		options: locatorOptions.extend({
 			clear: z.boolean().optional().describe("Clear the field before typing"),
 			delay: durationMs.optional().describe("Milliseconds between keystrokes"),
 		}),
 		run: ({ tabPage, locator, deadline, signal, json }, values, options) => {
-			return handleType(tabPage, locator, values[0] as string, {
+			return handleType(tabPage, locator, values.text, {
 				clear: options.clear,
 				delay: Number(options.delay ?? 0),
 				deadline,
@@ -458,7 +439,7 @@ export const inputCommands = {
 		usage:
 			"boathook --session NAME check <@ref | CSS | --name NAME [--exact]> [--index N]",
 		...elementActions.check,
-		args: positionals("selector?"),
+		args: locatorArgs,
 		options: locatorOptions,
 	}),
 	uncheck: locatorCommand("uncheck", {
@@ -466,7 +447,7 @@ export const inputCommands = {
 		usage:
 			"boathook --session NAME uncheck <@ref | CSS | --name NAME [--exact]> [--index N]",
 		...elementActions.uncheck,
-		args: positionals("selector?"),
+		args: locatorArgs,
 		options: locatorOptions,
 	}),
 	select: locatorCommand("select", {
@@ -474,11 +455,11 @@ export const inputCommands = {
 		usage:
 			"boathook --session NAME select <@ref | CSS | --name NAME [--exact]> [--index N] [--by value|label] [--] <option...>",
 		behavior: { effect: "change", inputUse: "pointer" },
-		args: positionals("selector?", "option+"),
+		args: locatorArgs.extend({ option: z.array(z.string()).min(1) }),
 		options: locatorOptions.extend({
 			by: z.enum(["value", "label"]).optional(),
 		}),
 		run: ({ locator }, values, options) =>
-			handleSelect(locator, values, options.by),
+			handleSelect(locator, values.option, options.by),
 	}),
 };

@@ -1,29 +1,23 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Frame, Page } from "playwright";
+import { flowSchema } from "../../config/schema.ts";
 import type { Response } from "../../ipc/protocol.ts";
-import { flagValue } from "../flags.ts";
 import {
 	createRecorder,
 	getInjectedScript,
+	recorderBindingName,
 	stopInjectedScript,
 } from "./recorder.ts";
 
 type Observe = <T>(run: () => T) => Promise<Awaited<T>>;
-
-function parseFlag(args: string[], flag: string): string | null {
-	const value = flagValue(args, flag);
-	// Don't swallow another flag as a value
-	if (value === undefined || value.startsWith("--")) return null;
-	return value;
-}
 
 export function createRecordHandler(recorder = createRecorder()) {
 	let detach: (() => Promise<void>) | undefined;
 
 	async function recordStart(
 		page: Page,
-		args: string[],
+		{ out: output, name }: { out: string; name: string },
 		observe: Observe,
 	): Promise<Response> {
 		if (recorder.isRecording()) {
@@ -33,16 +27,14 @@ export function createRecordHandler(recorder = createRecorder()) {
 			};
 		}
 
-		const output = parseFlag(args, "--out") ?? "recording.flow.json";
-		const name = parseFlag(args, "--name") ?? "recorded-flow";
-
 		recorder.startSession(name, output);
+		const nonce = recorder.getRecorderNonce();
 
 		try {
 			const observers = await observe(async () => {
 				await using install = new AsyncDisposableStack();
 				const binding = await page.exposeFunction(
-					"__boathookRecordEvent",
+					recorderBindingName(nonce),
 					(raw: string) => {
 						const event = recorder.parseRecordedEventPayload(raw);
 						if (event) recorder.pushEvent(event);
@@ -61,7 +53,7 @@ export function createRecordHandler(recorder = createRecorder()) {
 				install.defer(() => {
 					page.off("framenavigated", onNavigation);
 				});
-				const script = getInjectedScript(recorder.getRecorderNonce());
+				const script = getInjectedScript(nonce);
 				const init = await page.addInitScript(script);
 				install.defer(async () => {
 					await init.dispose();
@@ -101,10 +93,11 @@ export function createRecordHandler(recorder = createRecorder()) {
 		detach = undefined;
 
 		const resolvedPath = resolve(outputPath);
-		const json = JSON.stringify(config, null, 2);
-
 		try {
-			writeFileSync(resolvedPath, json, "utf-8");
+			if (!config.steps.length)
+				return { ok: false, error: "No replayable steps were recorded." };
+			const validated = flowSchema.parse(config);
+			writeFileSync(resolvedPath, JSON.stringify(validated, null, 2), "utf-8");
 		} catch (err) {
 			return {
 				ok: false,
@@ -147,38 +140,10 @@ export function createRecordHandler(recorder = createRecorder()) {
 		return { ok: true, data: "Recording resumed." };
 	}
 
-	async function handleRecord(
-		args: string[],
-		withPage: (
-			run: (page: Page, observe: Observe) => Promise<Response>,
-		) => Promise<Response>,
-	): Promise<Response> {
-		if (args.length === 0) {
-			return {
-				ok: false,
-				error:
-					'Usage: boathook --session NAME record <subcommand>\n\nSubcommands:\n  start [--out file.flow.json] [--name "flow-name"]   Start recording\n  stop                                                   Stop and save\n  pause                                                  Pause capture\n  resume                                                 Resume capture',
-			};
-		}
-
-		const subcommand = args[0];
-		const subArgs = args.slice(1);
-
-		switch (subcommand) {
-			case "start":
-				return withPage((page, observe) => recordStart(page, subArgs, observe));
-			case "stop":
-				return recordStop();
-			case "pause":
-				return recordPause();
-			case "resume":
-				return recordResume();
-			default:
-				return {
-					ok: false,
-					error: `Unknown record subcommand: "${subcommand}". Use: start, stop, pause, resume`,
-				};
-		}
-	}
-	return handleRecord;
+	return {
+		start: recordStart,
+		stop: recordStop,
+		pause: recordPause,
+		resume: recordResume,
+	};
 }

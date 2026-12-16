@@ -1508,30 +1508,6 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles wipe command", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const ctx = mockContext({
-			clearCookies: mock(() => Promise.resolve()),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page, { context: ctx }),
-			config,
-			async () => {},
-			{ clearWebStorage: async () => {} },
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "wipe");
-			expect(response.ok).toBe(true);
-			if (response.ok) {
-				expect(response.data).toContain("Session wiped");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("handles page-eval command with missing expression", async () => {
 		const config = testPaths();
 		const page = mockPage();

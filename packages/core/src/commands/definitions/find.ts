@@ -88,25 +88,24 @@ function findCommand(kind: LocatorKind, description: string) {
 				throw new Error("--exact requires --name.");
 			if (name !== undefined && !name.trim())
 				throw new Error("Provide a non-empty accessible name.");
-			if (args.action === "fill" && args.value === undefined)
-				throw new Error("The fill action requires a value.");
-			if (args.action !== "fill" && args.value !== undefined)
-				throw new Error("Only the fill action accepts a value.");
-			return { behavior: findActions[args.action].behavior };
-		},
-		run: (context) => {
-			const { args, options } = context.input;
 			const value = (args as Record<string, unknown>)[operand] as string;
-			const { name } = options as FindOptions;
-			return runElementAction(
-				context,
-				name ?? value,
-				async (root) =>
-					kind === "nth"
-						? (await resolveElementTarget(root, value)).nth(Number(args.index))
-						: semanticLocators[kind](root, value, options),
-				(element) => findActions[args.action].run(element, args.value ?? ""),
-			);
+			const action = findActions[args.action];
+			const runAction = action.prepare(args.value);
+			return {
+				behavior: action.behavior,
+				run: (context) =>
+					runElementAction(
+						context,
+						name ?? value,
+						async (root) =>
+							kind === "nth"
+								? (await resolveElementTarget(root, value)).nth(
+										Number(args.index),
+									)
+								: semanticLocators[kind](root, value, options),
+						runAction,
+					),
+			};
 		},
 	});
 }

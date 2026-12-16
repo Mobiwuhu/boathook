@@ -4,7 +4,13 @@ import {
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
-import { handleUpload } from "../packages/core/src/commands/upload.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
+
+function handleUpload(page: never, args: string[]) {
+	const call = pageCommands.upload.prepare("upload", args);
+	return call.ok ? call.run({ target: () => page } as never) : call;
+}
+
 import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
@@ -31,7 +37,7 @@ describe("handleUpload", () => {
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.error).toContain("Usage");
+			expect(result.code).toBe("INVALID_ARGUMENTS");
 		}
 	});
 
@@ -52,7 +58,7 @@ describe("handleUpload", () => {
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.error).toContain("Usage");
+			expect(result.code).toBe("INVALID_ARGUMENTS");
 		}
 	});
 

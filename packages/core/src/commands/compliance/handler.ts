@@ -2,7 +2,6 @@ import type { BrowserContext, Page } from "playwright";
 import type { NetworkEntry } from "../../browser/tabs.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
-import { flagValue } from "../flags.ts";
 import { classifyCookie, classifyDomain } from "./trackers.ts";
 
 export type ComplianceDeps = {
@@ -29,24 +28,15 @@ type ComplianceReport = {
 
 export async function handleCompliance(
 	page: Page,
-	args: string[],
+	{
+		url: targetUrl,
+		standard,
+	}: { url?: string; standard: "gdpr" | "ccpa" | "eprivacy" },
 	deps: ComplianceDeps,
 	options?: { json?: boolean },
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
 
-	// Parse --standard flag
-	const standard = flagValue(args, "--standard") ?? "gdpr";
-
-	const validStandards = ["gdpr", "ccpa", "eprivacy"];
-	if (!validStandards.includes(standard)) {
-		return {
-			ok: false,
-			error: `Unknown standard: "${standard}". Supported: ${validStandards.join(", ")}`,
-		};
-	}
-
-	const targetUrl = args.find((a) => a.startsWith("http"));
 	try {
 		if (!targetUrl) {
 			return await audit(
@@ -61,10 +51,15 @@ export async function handleCompliance(
 			const auditPage = await context.newPage();
 			const requests: string[] = [];
 			auditPage.on("request", (request) => requests.push(request.url()));
-			await auditPage.goto(targetUrl, {
+			const response = await auditPage.goto(targetUrl, {
 				waitUntil: "networkidle",
 				timeout: 30_000,
 			});
+			if (!response?.ok())
+				return {
+					ok: false as const,
+					error: `Audit page failed to load (${response?.status() ?? "no response"}).`,
+				};
 			return audit(auditPage, context, () => requests, standard, jsonOutput);
 		});
 	} catch (error) {

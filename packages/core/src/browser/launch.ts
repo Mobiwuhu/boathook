@@ -68,7 +68,7 @@ export async function launchChrome(options: BrowserOptions) {
 	try {
 		await applyStealthScripts(context, stealth.chromeFullVersion);
 		const page = context.pages()[0] ?? (await context.newPage());
-		const extension = await loadNetworkExtension(
+		const networkRules = await loadNetworkExtension(
 			context,
 			extensionDirectory,
 		).catch((error: unknown) => {
@@ -81,8 +81,7 @@ export async function launchChrome(options: BrowserOptions) {
 			context,
 			page,
 			stealth,
-			networkRules: extension?.networkRules,
-			clearWebStorage: extension?.clearWebStorage,
+			networkRules,
 		};
 	} catch (error) {
 		await closeProfileBrowser(context, profile).catch((error: unknown) => {

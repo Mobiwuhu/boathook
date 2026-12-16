@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { z } from "incur";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { durationMs } from "../runtime/duration.ts";
@@ -52,7 +53,7 @@ export async function writeArtifact(
 	}
 }
 
-type ArtifactKind = {
+export type ArtifactKind = {
 	singular: string;
 	plural: string;
 	extensions: Set<string>;
@@ -121,62 +122,27 @@ export function listArtifactFiles(
 		.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-function resolveCutoff(duration: string | undefined): number | null | Response {
-	if (!duration) return null;
+export const artifactCleanOptions = z.object({
+	olderThan: durationMs.optional(),
+	dryRun: z.boolean().optional(),
+});
 
-	const parsed = durationMs.safeParse(duration);
-	if (!parsed.success) {
-		return {
-			ok: false,
-			code: "INVALID_ARGUMENTS",
-			exitCode: 2,
-			error: `Invalid duration format: "${duration}". Use formats like "7d", "24h", "30m".`,
-		};
-	}
-
-	return Date.now() - parsed.data;
-}
-
-export function cleanArtifacts(
-	args: string[],
-	options: {
-		dir: string;
-		kind: ArtifactKind;
-		json?: boolean;
-	},
-): Response {
-	let duration: string | undefined;
-	let dryRun = false;
-	for (let i = 0; i < args.length; i++) {
-		const token = args[i];
-		if (token === "--dry-run" && !dryRun) dryRun = true;
-		else if (token === "--older-than" && duration === undefined) {
-			duration = args[++i];
-			if (!duration || duration.startsWith("-"))
-				return {
-					ok: false,
-					code: "INVALID_ARGUMENTS",
-					exitCode: 2,
-					error: "Missing duration value for --older-than",
-				};
-		} else
-			return {
-				ok: false,
-				code: "INVALID_ARGUMENTS",
-				exitCode: 2,
-				error: "Expected clean [--older-than DURATION] [--dry-run].",
-			};
-	}
-	const cutoff = resolveCutoff(duration);
-	if (cutoff && typeof cutoff !== "number") return cutoff;
-
+export function cleanArtifactFiles(options: {
+	dir: string;
+	kind: ArtifactKind;
+	olderThan?: number;
+	dryRun?: boolean;
+	json?: boolean;
+}): Response {
+	const { olderThan, dryRun = false } = options;
+	const cutoff = olderThan === undefined ? undefined : Date.now() - olderThan;
 	if (!options.json && !existsSync(options.dir))
 		return {
 			ok: true,
 			data: `No ${options.kind.plural} directory found.`,
 		};
 	const matched = listArtifactFiles(options.dir, options.kind).filter(
-		(entry) => (typeof cutoff === "number" ? entry.mtimeMs < cutoff : true),
+		(entry) => cutoff === undefined || entry.mtimeMs < cutoff,
 	);
 
 	if (!dryRun) {
@@ -214,14 +180,13 @@ export function applyArtifactRetention(
 		return 0;
 	}
 
-	const cutoff = resolveCutoff(retention);
-	if (cutoff && typeof cutoff !== "number") {
-		return 0;
-	}
+	const duration = durationMs.safeParse(retention);
+	if (!duration.success) return 0;
+	const cutoff = Date.now() - duration.data;
 
 	let deleted = 0;
 	for (const entry of listArtifactFiles(dir, kind)) {
-		if (typeof cutoff === "number" && entry.mtimeMs < cutoff) {
+		if (entry.mtimeMs < cutoff) {
 			unlinkSync(entry.path);
 			deleted++;
 		}

@@ -6,8 +6,40 @@ import {
 import type { DocumentRoot } from "../browser/tabs.ts";
 
 import type { Response } from "../ipc/protocol.ts";
+import type { ReadCliInput } from "./definitions/definition.ts";
 
-export const EVAL_SOURCE_LIMIT = 128 * 1024;
+const EVAL_SOURCE_LIMIT = 128 * 1024;
+
+export const evalStdin: ReadCliInput = async (input, stdin) => {
+	if (input.stdin !== true) return;
+	if (input.expression !== undefined)
+		throw invalidSource("Choose an expression or --stdin.");
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	const source: string[] = [];
+	let total = 0;
+	try {
+		for await (const chunk of stdin.stream()) {
+			total += chunk.byteLength;
+			if (total > EVAL_SOURCE_LIMIT)
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					"The eval source exceeds 128 KiB.",
+					2,
+				);
+			source.push(decoder.decode(chunk, { stream: true }));
+		}
+		source.push(decoder.decode());
+	} catch (error) {
+		if (error instanceof CommandError) throw error;
+		throw new CommandError(
+			"INVALID_ARGUMENTS",
+			"Could not read a UTF-8 eval expression from standard input.",
+			2,
+		);
+	}
+	delete input.stdin;
+	input.expression = [source.join("")];
+};
 
 export function evalArguments(args: string[], stdin: boolean) {
 	if (stdin)

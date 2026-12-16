@@ -3,8 +3,6 @@ import { dirname } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 
-const VALID_SUBCOMMANDS = ["save", "load"] as const;
-
 function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 	let count = 0;
 	for (const origin of origins) {
@@ -13,45 +11,10 @@ function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 	return count;
 }
 
-export async function handleAuthState(
+export async function saveAuthState(
 	context: BrowserContext,
-	page: Page,
-	args: string[],
+	path: string,
 ): Promise<Response> {
-	const subcommand = args[0];
-
-	if (
-		!subcommand ||
-		!VALID_SUBCOMMANDS.includes(
-			subcommand as (typeof VALID_SUBCOMMANDS)[number],
-		)
-	) {
-		return {
-			ok: false,
-			error: `Usage: boathook --session NAME auth-state <save|load> <path>. Valid subcommands: ${VALID_SUBCOMMANDS.join(", ")}.`,
-		};
-	}
-
-	if (subcommand === "save") {
-		return handleSave(context, args);
-	}
-
-	return handleLoad(context, page, args);
-}
-
-async function handleSave(
-	context: BrowserContext,
-	args: string[],
-): Promise<Response> {
-	const path = args[1];
-	if (!path) {
-		return {
-			ok: false,
-			error:
-				"Missing path. Usage: boathook --session NAME auth-state save <path>",
-		};
-	}
-
 	try {
 		mkdirSync(dirname(path), { recursive: true });
 
@@ -72,20 +35,11 @@ async function handleSave(
 	}
 }
 
-async function handleLoad(
+export async function loadAuthState(
 	context: BrowserContext,
 	page: Page,
-	args: string[],
+	path: string,
 ): Promise<Response> {
-	const path = args[1];
-	if (!path) {
-		return {
-			ok: false,
-			error:
-				"Missing path. Usage: boathook --session NAME auth-state load <path>",
-		};
-	}
-
 	if (!existsSync(path)) {
 		return { ok: false, error: `File not found: ${path}` };
 	}

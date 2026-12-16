@@ -393,7 +393,7 @@ export class CrawlEngine {
 
 		frontier.add(startUrl, 0);
 
-		// Dry-run mode: discover URLs without visiting
+		// Dry runs load only the pages required to discover links.
 		if (this.options.dryRun) {
 			return this.dryRunCrawl(page, startUrl, frontier);
 		}
@@ -409,10 +409,12 @@ export class CrawlEngine {
 			}
 
 			try {
-				await page.goto(entry.url, {
+				const response = await page.goto(entry.url, {
 					waitUntil: "networkidle",
 					timeout: this.options.timeout,
 				});
+				if (!response?.ok())
+					throw Error(`HTTP ${response?.status() ?? "no response"}`);
 			} catch (err) {
 				// Log warning, continue crawling
 				results.push({
@@ -483,17 +485,19 @@ export class CrawlEngine {
 				url: entry.url,
 				depth: entry.depth,
 				timestamp: new Date().toISOString(),
-				data: "(dry-run: not visited)",
+				data: "(dry-run: extraction skipped)",
 			});
 			pagesVisited++;
 
 			// For depth > 0, we need to visit to discover links
 			if (entry.depth < this.options.depth) {
 				try {
-					await page.goto(entry.url, {
+					const response = await page.goto(entry.url, {
 						waitUntil: "networkidle",
 						timeout: this.options.timeout,
 					});
+					if (!response?.ok())
+						throw Error(`HTTP ${response?.status() ?? "no response"}`);
 					const links = await discoverLinks(
 						page,
 						this.options.sameOrigin,
@@ -503,8 +507,9 @@ export class CrawlEngine {
 					for (const link of links) {
 						frontier.add(link, entry.depth + 1);
 					}
-				} catch {
-					// Skip link discovery on failure in dry-run
+				} catch (error) {
+					const result = results.at(-1);
+					if (result) result.data = { error: String(error) };
 				}
 			}
 		}
@@ -526,8 +531,8 @@ export class CrawlEngine {
 
 		while (results.length < remainingBudget) {
 			try {
-				const element = await page.$(selector);
-				if (!element) break;
+				const element = page.locator(selector);
+				if (!(await element.count())) break;
 
 				const isDisabled = await element.evaluate((el) => {
 					const htmlEl = el as HTMLElement;
@@ -550,7 +555,13 @@ export class CrawlEngine {
 					timestamp: new Date().toISOString(),
 					data,
 				});
-			} catch {
+			} catch (error) {
+				results.push({
+					url: baseUrl,
+					depth,
+					timestamp: new Date().toISOString(),
+					data: { error: String(error) },
+				});
 				break;
 			}
 		}

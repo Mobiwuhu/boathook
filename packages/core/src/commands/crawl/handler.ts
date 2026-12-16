@@ -1,26 +1,52 @@
 import { writeFileSync } from "node:fs";
+import { callerPath } from "@boathook/plugin-sdk";
+import { z } from "incur";
 import type { Page } from "playwright";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
-import { flagValue } from "../flags.ts";
 import { CrawlEngine, type CrawlOptions, type CrawlResult } from "./engine.ts";
 
-function parseFlag(args: string[], flag: string): string | null {
-	return flagValue(args, flag) ?? null;
-}
-
-function parseMultiFlag(args: string[], flag: string): string[] {
-	const values: string[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const value = args[i + 1];
-		if (args[i] === flag && value !== undefined) {
-			values.push(value);
-			i++;
-		}
-	}
-	return values;
-}
-
+export const crawlArgs = z.object({
+	url: z
+		.string()
+		.trim()
+		.min(1)
+		.transform((value) => (value.includes("://") ? value : `https://${value}`))
+		.pipe(z.url({ protocol: /^https?$/ })),
+});
+const count = z
+	.string()
+	.regex(/^\d+$/)
+	.transform(Number)
+	.pipe(z.number().int().nonnegative());
+export const crawlOptions = z
+	.object({
+		depth: count.optional(),
+		maxPages: count.refine((n) => n > 0).optional(),
+		extract: z.enum(["table", "links", "meta", "text"]).optional(),
+		paginate: z.string().trim().min(1).optional(),
+		rateLimit: z
+			.string()
+			.regex(/^\d+(?:\.\d+)?(?:\/s)?$/i)
+			.transform((value) => Number(value.split("/")[0]))
+			.pipe(z.number().positive())
+			.optional(),
+		out: callerPath().optional(),
+		include: z.array(z.string().min(1)).optional(),
+		exclude: z.array(z.string().min(1)).optional(),
+		sameOrigin: z.boolean().optional(),
+		allowExternal: z.boolean().optional(),
+		allowPrivateNetwork: z.boolean().optional(),
+		dryRun: z.boolean().optional(),
+	})
+	.refine(
+		(options) => !(options.sameOrigin && options.allowExternal),
+		"Choose --same-origin or --allow-external.",
+	)
+	.refine(
+		(options) => !options.allowPrivateNetwork || options.allowExternal,
+		"--allow-private-network needs --allow-external.",
+	);
 function formatResults(results: CrawlResult[]): string {
 	if (results.length === 0) {
 		return "No pages crawled.";
@@ -59,105 +85,31 @@ function formatResults(results: CrawlResult[]): string {
 
 export async function handleCrawl(
 	page: Page,
-	args: string[],
-	options?: { json?: boolean },
+	url: string,
+	options: z.output<typeof crawlOptions>,
+	jsonOutput = false,
 ): Promise<Response> {
-	const jsonOutput = options?.json ?? false;
-
-	let [url] = args;
-	if (url === undefined) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME crawl <url> [--depth N] [--extract table|links|meta|text] [--paginate <selector>] [--max-pages N] [--rate-limit N/s] [--out file] [--include pattern] [--exclude pattern] [--allow-external] [--allow-private-network] [--dry-run]",
-		};
-	}
-
-	// Find the URL (first non-flag argument)
-	if (url.startsWith("--")) {
-		return {
-			ok: false,
-			error:
-				"First argument must be a URL. Usage: boathook --session NAME crawl <url> [options]",
-		};
-	}
-
-	// Prepend https:// if no protocol
-	if (!url.startsWith("http://") && !url.startsWith("https://")) {
-		url = `https://${url}`;
-	}
-
-	// Parse options
-	const depthStr = parseFlag(args, "--depth");
-	const depth = depthStr ? Number.parseInt(depthStr, 10) : 1;
-	if (Number.isNaN(depth) || depth < 0) {
-		return {
-			ok: false,
-			error: "Invalid --depth value. Must be a non-negative integer.",
-		};
-	}
-
-	const extract = parseFlag(args, "--extract") ?? "text";
-	const validExtracts = ["table", "links", "meta", "text"];
-	if (!validExtracts.includes(extract)) {
-		return {
-			ok: false,
-			error: `Invalid --extract value: "${extract}". Use: ${validExtracts.join(", ")}`,
-		};
-	}
-
-	const paginate = parseFlag(args, "--paginate") ?? undefined;
-
-	const maxPagesStr = parseFlag(args, "--max-pages");
-	const maxPages = maxPagesStr ? Number.parseInt(maxPagesStr, 10) : 100;
-	if (Number.isNaN(maxPages) || maxPages < 1) {
-		return {
-			ok: false,
-			error: "Invalid --max-pages value. Must be a positive integer.",
-		};
-	}
-
-	let rateLimit: number | undefined;
-	const rateLimitStr = parseFlag(args, "--rate-limit");
-	if (rateLimitStr) {
-		// Accept "N/s" or just "N"
-		const cleaned = rateLimitStr.replace(/\/s$/i, "");
-		rateLimit = Number.parseFloat(cleaned);
-		if (Number.isNaN(rateLimit) || rateLimit <= 0) {
-			return {
-				ok: false,
-				error:
-					"Invalid --rate-limit value. Must be a positive number (e.g., 2/s or 5).",
-			};
-		}
-	}
-
-	const output = parseFlag(args, "--out") ?? undefined;
-	const include = parseMultiFlag(args, "--include");
-	const exclude = parseMultiFlag(args, "--exclude");
-	const sameOrigin =
-		args.includes("--same-origin") || !args.includes("--allow-external");
-	const allowPrivateNetwork = args.includes("--allow-private-network");
-	const dryRun = args.includes("--dry-run");
-
-	const timeoutStr = parseFlag(args, "--timeout");
-	const timeout = timeoutStr ? Number.parseInt(timeoutStr, 10) : 30000;
-
+	const {
+		out: output,
+		depth = 1,
+		extract = "text",
+		maxPages = 100,
+		allowExternal = false,
+		allowPrivateNetwork = false,
+		dryRun = false,
+		...rest
+	} = options;
 	const crawlOptions: CrawlOptions = {
+		...rest,
+		output,
 		depth,
 		extract,
-		paginate,
 		maxPages,
-		rateLimit,
-		output,
-		include,
-		exclude,
-		sameOrigin,
+		sameOrigin: !allowExternal,
 		allowPrivateNetwork,
 		dryRun,
-		timeout,
+		timeout: 30_000,
 	};
-
 	const engine = new CrawlEngine(crawlOptions);
 
 	try {
@@ -175,6 +127,17 @@ export async function handleCrawl(
 			}
 		}
 
+		const failed = results.filter(
+			({ data }) => data && typeof data === "object" && "error" in data,
+		);
+		if (failed.length)
+			return {
+				ok: false,
+				error: `${failed.length} page(s) failed to load.`,
+				report: jsonOutput
+					? jsonResponse(results)
+					: { ok: true, data: formatResults(results) },
+			};
 		return jsonOutput
 			? jsonResponse(results)
 			: { ok: true, data: formatResults(results) };

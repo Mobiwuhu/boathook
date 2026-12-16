@@ -151,20 +151,20 @@ export async function checkDisplay({
 		assert.deepEqual(state.defaults, info);
 		assert.deepEqual(state.applied, info);
 		await captures("D", 390, 844, 3);
-		const docs = join(scratch, "capture-flow.json");
+		const captureFlow = join(scratch, "display.flow.json");
+		const file = join(scratch, "device.png");
 		await Bun.write(
-			docs,
+			captureFlow,
 			JSON.stringify({
-				name: "display",
-				steps: [{ capture: { filename: "device" } }],
+				steps: [
+					{ command: "screenshot take", input: { out: file, full: true } },
+				],
 			}),
 		);
-		await cli("doc-capture", "--flow", docs, "--out", scratch);
-		const doc = Buffer.from(
-			await Bun.file(join(scratch, "device.png")).arrayBuffer(),
-		);
+		await cli("--tab", "D", "flow", "run", captureFlow);
+		const png = Buffer.from(await Bun.file(file).arrayBuffer());
 		assert.deepEqual(
-			[doc.readUInt32BE(16), doc.readUInt32BE(20)],
+			[png.readUInt32BE(16), png.readUInt32BE(20)],
 			[1170, 4800],
 		);
 		assert.deepEqual(await report("D"), state);

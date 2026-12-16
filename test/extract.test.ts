@@ -1,8 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
+	extractLinks,
+	extractMeta,
+	extractSelect,
+	extractTable,
 	formatLinks,
 	formatTable,
-	handleExtract,
+	prepareLinkFilter,
 } from "../packages/core/src/commands/extract.ts";
 
 describe("formatTable", () => {
@@ -46,58 +50,29 @@ describe("formatLinks", () => {
 			{ href: "https://example.com", text: "Example" },
 			{ href: "https://test.com", text: "Test" },
 		];
-		const output = formatLinks(links, null);
+		const output = formatLinks(links);
 		expect(output).toContain("2 links found");
 		expect(output).toContain("Example");
 		expect(output).toContain("https://example.com");
 	});
 
-	test("filters links by pattern", () => {
-		const links = [
-			{ href: "https://example.com/about", text: "About" },
-			{ href: "https://test.com/contact", text: "Contact" },
-		];
-		const output = formatLinks(links, "example");
-		expect(output).toContain("1 link found");
-		expect(output).toContain("About");
-		expect(output).not.toContain("Contact");
-	});
-
 	test("shows message when no links match filter", () => {
-		const links = [{ href: "https://example.com", text: "Example" }];
-		const output = formatLinks(links, "nomatch");
+		const output = formatLinks([], "nomatch");
 		expect(output).toContain("No links matching");
 	});
 
 	test("shows message when no links found", () => {
-		const output = formatLinks([], null);
+		const output = formatLinks([]);
 		expect(output).toContain("No links found");
 	});
 });
 
-describe("handleExtract", () => {
-	test("shows usage when no subcommand", async () => {
-		const page = {} as never;
-		const result = await handleExtract(page, []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage:");
-		}
-	});
-
-	test("rejects unknown subcommand", async () => {
-		const page = {} as never;
-		const result = await handleExtract(page, ["unknown"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Unknown extract subcommand");
-		}
-	});
-
+describe("extract", () => {
 	test("extract table returns table data", async () => {
 		const page = {
 			locator: () => ({
-				evaluateAll: mock(() =>
+				count: async () => 1,
+				evaluate: mock(() =>
 					Promise.resolve({
 						headers: ["Name", "Value"],
 						rows: [
@@ -109,7 +84,7 @@ describe("handleExtract", () => {
 			}),
 		} as never;
 
-		const result = await handleExtract(page, ["table", "table.data"]);
+		const result = await extractTable(page, "table.data");
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Name");
@@ -121,7 +96,8 @@ describe("handleExtract", () => {
 	test("extract table returns JSON when requested", async () => {
 		const page = {
 			locator: () => ({
-				evaluateAll: mock(() =>
+				count: async () => 1,
+				evaluate: mock(() =>
 					Promise.resolve({
 						headers: ["Name", "Value"],
 						rows: [["key1", "val1"]],
@@ -130,7 +106,7 @@ describe("handleExtract", () => {
 			}),
 		} as never;
 
-		const result = await handleExtract(page, ["table"], { json: true });
+		const result = await extractTable(page, "table", { json: true });
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			const parsed = result.data;
@@ -139,16 +115,38 @@ describe("handleExtract", () => {
 		}
 	});
 
-	test("extract table returns error when no table found", async () => {
-		const page = {
-			locator: () => ({ evaluateAll: mock(() => Promise.resolve(null)) }),
-		} as never;
-
-		const result = await handleExtract(page, ["table", ".nonexistent"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("No table found");
+	test("extract table rejects missing or ambiguous elements before reading them", async () => {
+		for (const [count, code] of [
+			[0, "ELEMENT_NOT_FOUND"],
+			[2, "AMBIGUOUS_TARGET"],
+		] as const) {
+			const page = { locator: () => ({ count: async () => count }) } as never;
+			await expect(extractTable(page, "table")).rejects.toMatchObject({ code });
 		}
+	});
+
+	test("extract table rejects non-table elements and repeated JSON column names", async () => {
+		const page = (tableData: object | null) =>
+			({
+				locator: () => ({
+					count: async () => 1,
+					evaluate: async () => tableData,
+				}),
+			}) as never;
+		expect(await extractTable(page(null), "#not-table")).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Expected an HTML table"),
+		});
+		expect(
+			await extractTable(
+				page({ headers: ["Column", "Column"], rows: [["a", "b"]] }),
+				"table",
+				{ json: true },
+			),
+		).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("repeated column names"),
+		});
 	});
 
 	test("extract links returns links", async () => {
@@ -161,7 +159,7 @@ describe("handleExtract", () => {
 			),
 		} as never;
 
-		const result = await handleExtract(page, ["links"]);
+		const result = await extractLinks(page);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("2 links found");
@@ -178,7 +176,7 @@ describe("handleExtract", () => {
 			),
 		} as never;
 
-		const result = await handleExtract(page, ["links", "--filter", "example"]);
+		const result = await extractLinks(page, prepareLinkFilter("example"));
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("1 link found");
@@ -200,7 +198,7 @@ describe("handleExtract", () => {
 			),
 		} as never;
 
-		const result = await handleExtract(page, ["meta"]);
+		const result = await extractMeta(page);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Test Page");
@@ -218,7 +216,7 @@ describe("handleExtract", () => {
 			}),
 		} as never;
 
-		const result = await handleExtract(page, ["select", ".item"]);
+		const result = await extractSelect(page, ".item");
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("3 elements found");
@@ -235,25 +233,11 @@ describe("handleExtract", () => {
 			}),
 		} as never;
 
-		const result = await handleExtract(page, [
-			"select",
-			"a.nav",
-			"--attr",
-			"href",
-		]);
+		const result = await extractSelect(page, "a.nav", "href");
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("/page1");
 			expect(result.data).toContain("/page2");
-		}
-	});
-
-	test("extract select shows usage without selector", async () => {
-		const page = {} as never;
-		const result = await handleExtract(page, ["select"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage:");
 		}
 	});
 });

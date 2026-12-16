@@ -1,7 +1,6 @@
 import {
 	BUILTIN_COMMANDS,
-	commandCall,
-	EVAL_SOURCE_LIMIT,
+	cliCommandCall,
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
@@ -18,33 +17,6 @@ import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
 import { runPluginCommand } from "./cli/plugins.ts";
 import { createProgram } from "./cli/program.ts";
 import { formatVersion } from "./cli/version.ts";
-
-async function evalStdin(): Promise<string> {
-	const decoder = new TextDecoder("utf-8", { fatal: true });
-	const source: string[] = [];
-	let total = 0;
-	try {
-		for await (const chunk of Bun.stdin.stream()) {
-			total += chunk.byteLength;
-			if (total > EVAL_SOURCE_LIMIT)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					"The eval source exceeds 128 KiB.",
-					2,
-				);
-			source.push(decoder.decode(chunk, { stream: true }));
-		}
-		source.push(decoder.decode());
-	} catch (error) {
-		if (error instanceof CommandError) throw error;
-		throw new CommandError(
-			"INVALID_ARGUMENTS",
-			"Could not read a UTF-8 eval expression from standard input.",
-			2,
-		);
-	}
-	return source.join("");
-}
 
 async function run(argv: string[]): Promise<void> {
 	if (argv[0] === "--boathook-daemon") {
@@ -208,31 +180,10 @@ async function run(argv: string[]): Promise<void> {
 		}
 		session = selectSession(session);
 		const cwd = process.cwd();
-		const call = commandCall([
-			cmd,
-			...args,
-			...(separator === -1 ? [] : ["--", ...rawArgs]),
-		]);
-		if (cmd === "run" && call.input?.input === "-") {
-			if (call.input.inputJson !== undefined)
-				throw new CommandError(
-					"INVALID_INPUT",
-					"请只选择 --input 或 --input-json。",
-					2,
-				);
-			delete call.input.input;
-			call.input.inputJson = await Bun.stdin.text();
-		}
-		if (cmd === "eval" && call.input?.stdin === true) {
-			if (call.input.expression !== undefined)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					"Choose an expression or --stdin.",
-					2,
-				);
-			delete call.input.stdin;
-			call.input.expression = [await evalStdin()];
-		}
+		const call = await cliCommandCall(
+			[cmd, ...args, ...(separator === -1 ? [] : ["--", ...rawArgs])],
+			Bun.stdin,
+		);
 		const response = await sessionRequest(session, {
 			...call,
 			cwd,

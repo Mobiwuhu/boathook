@@ -22,7 +22,7 @@ function makeMetrics(overrides: Record<string, number> = {}) {
 
 describe("parseBudget", () => {
 	test("parses comma-separated budget rules", () => {
-		const rules = parseBudget(["--budget", "lcp=2500,cls=0.1,fcp=1800"]);
+		const rules = parseBudget("lcp=2500,cls=0.1,fcp=1800");
 		expect(rules).toEqual([
 			{ metric: "lcp", threshold: 2500 },
 			{ metric: "cls", threshold: 0.1 },
@@ -31,12 +31,19 @@ describe("parseBudget", () => {
 	});
 
 	test("returns empty array when no --budget flag", () => {
-		expect(parseBudget([])).toEqual([]);
-		expect(parseBudget(["--json"])).toEqual([]);
+		expect(parseBudget()).toEqual([]);
 	});
 
-	test("returns empty array when --budget has no value", () => {
-		expect(parseBudget(["--budget"])).toEqual([]);
+	test("rejects malformed, repeated and unknown budget rules", () => {
+		for (const input of [
+			"",
+			"load=0ms",
+			"lcp=10=20",
+			"load=1,load=2",
+			"unknown=1",
+			"load=-1",
+		])
+			expect(() => parseBudget(input)).toThrow();
 	});
 });
 
@@ -130,15 +137,16 @@ describe("handlePerf", () => {
 			evaluate: mock(() => Promise.resolve(makeMetrics({ lcp: 3000 }))),
 		} as never;
 
-		const result = await handlePerf(page, ["--budget", "lcp=2500"], {
+		const result = await handlePerf(page, parseBudget("lcp=2500"), {
 			json: true,
 		});
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			const parsed = result.data;
-			expect(parsed.budget.pass).toBe(false);
-			expect(parsed.budget.failures).toHaveLength(1);
-		}
+		expect(result).toMatchObject({
+			ok: false,
+			code: "PERF_BUDGET_FAILED",
+			report: {
+				data: { budget: { pass: false, failures: [{ metric: "LCP" }] } },
+			},
+		});
 	});
 
 	test("handles page.evaluate failure", async () => {

@@ -6,7 +6,7 @@ import type {
 	CommandConfig,
 	FlowCondition,
 } from "../config/schema.ts";
-import { interpolateVars, parseVars } from "../flows/variables.ts";
+import { interpolateVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 
@@ -20,114 +20,7 @@ export type ParsedAssert =
 	| {
 			permission: { name: string; direction: "granted" | "denied" };
 			vars: Record<string, string>;
-	  }
-	| { error: string };
-
-export function parseAssertArgs(args: string[]): ParsedAssert {
-	if (args.length === 0) {
-		return {
-			error:
-				"Usage: boathook --session NAME assert <type> <args...>\nTypes: visible, not-visible, text-contains, text-not-contains, url-contains, url-pattern, element-text, element-count, permission",
-		};
-	}
-
-	const subcommand = args[0];
-
-	switch (subcommand) {
-		case "visible":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert visible <selector|@ref>",
-				};
-			return { condition: { visible: args[1] } };
-
-		case "not-visible":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert not-visible <selector|@ref>",
-				};
-			return { condition: { notVisible: args[1] } };
-
-		case "text-contains":
-			if (!args[1])
-				return {
-					error: "Usage: boathook --session NAME assert text-contains <text>",
-				};
-			return { condition: { textContains: args[1] } };
-
-		case "text-not-contains":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert text-not-contains <text>",
-				};
-			return { condition: { textNotContains: args[1] } };
-
-		case "url-contains":
-			if (!args[1])
-				return {
-					error:
-						"Usage: boathook --session NAME assert url-contains <substring>",
-				};
-			return { condition: { urlContains: args[1] } };
-
-		case "url-pattern":
-			if (!args[1])
-				return {
-					error: "Usage: boathook --session NAME assert url-pattern <regex>",
-				};
-			return { condition: { urlPattern: args[1] } };
-
-		case "element-text":
-			if (!args[1] || !args[2])
-				return {
-					error:
-						"Usage: boathook --session NAME assert element-text <selector|@ref> <text>",
-				};
-			return {
-				condition: { elementText: { selector: args[1], contains: args[2] } },
-			};
-
-		case "element-count": {
-			if (!args[1] || !args[2])
-				return {
-					error:
-						"Usage: boathook --session NAME assert element-count <selector|@ref> <count>",
-				};
-			const count = Number.parseInt(args[2], 10);
-			if (Number.isNaN(count))
-				return {
-					error: `Invalid count: '${args[2]}'. Must be a number.`,
-				};
-			return {
-				condition: { elementCount: { selector: args[1], count } },
-			};
-		}
-
-		case "permission": {
-			if (!args[1] || !args[2])
-				return {
-					error:
-						"Usage: boathook --session NAME assert permission <name> granted|denied [--var key=value ...]",
-				};
-			const direction = args[2];
-			if (direction !== "granted" && direction !== "denied") {
-				return {
-					error: `Expected 'granted' or 'denied', got '${direction}'. Usage: boathook --session NAME assert permission <name> granted|denied`,
-				};
-			}
-			const vars = parseVars(args.slice(3));
-			return { permission: { name: args[1], direction }, vars };
-		}
-
-		default:
-			return {
-				error: `Unknown assert type: '${subcommand}'. Valid types: visible, not-visible, text-contains, text-not-contains, url-contains, url-pattern, element-text, element-count, permission`,
-			};
-	}
-}
+	  };
 
 async function elementVisible(page: DocumentRoot, selector: string) {
 	const locator = targetLocator(page, selector);
@@ -269,15 +162,9 @@ function formatConditionLabel(condition: AssertCondition): string {
 export async function handleAssert(
 	config: CommandConfig | null,
 	page: DocumentRoot,
-	args: string[],
+	parsed: ParsedAssert,
 	deadline?: number,
 ): Promise<Response> {
-	const parsed = parseAssertArgs(args);
-
-	if ("error" in parsed) {
-		return { ok: false, error: parsed.error };
-	}
-
 	// Permission assertion
 	if ("permission" in parsed) {
 		if (!config?.permissions) {
@@ -287,7 +174,9 @@ export async function handleAssert(
 			};
 		}
 
-		const permConfig = config.permissions[parsed.permission.name];
+		const permConfig = Object.hasOwn(config.permissions, parsed.permission.name)
+			? config.permissions[parsed.permission.name]
+			: undefined;
 		if (!permConfig) {
 			const keys = Object.keys(config.permissions);
 			const available = keys.length > 0 ? keys.join(", ") : "(none)";
@@ -297,7 +186,9 @@ export async function handleAssert(
 			};
 		}
 
-		const pageUrl = interpolateVars(permConfig.page, parsed.vars);
+		const pageUrl = interpolateVars(permConfig.page, parsed.vars, (key) => {
+			throw new Error(`Missing permission variable '${key}'.`);
+		});
 
 		try {
 			await page.goto(pageUrl, {

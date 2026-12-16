@@ -45,16 +45,15 @@ export function dryRunFlow(
 	const lines = [`Dry run: ${flow.steps.length} steps`, ""];
 	function preview(steps: FlowStep[], indent: string) {
 		for (const step of steps) {
-			const description =
-				"command" in step
-					? [
-							step.command,
-							step.input && JSON.stringify(interpolateStep(step.input, vars)),
-						]
-							.filter(Boolean)
-							.join(" ")
-					: interpolateVars(stepDescription(step), vars);
-			lines.push(indent + description);
+			if ("command" in step) {
+				const { command, input } = interpolateStep(step, vars);
+				lines.push(
+					indent +
+						[command, input && JSON.stringify(input)].filter(Boolean).join(" "),
+				);
+				continue;
+			}
+			lines.push(indent + interpolateVars(stepDescription(step), vars));
 			if ("if" in step) {
 				preview(step.if.then, `${indent}  `);
 				if (step.if.else) {

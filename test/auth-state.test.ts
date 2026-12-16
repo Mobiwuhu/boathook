@@ -7,7 +7,31 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { handleAuthState } from "../packages/core/src/commands/auth-state.ts";
+import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
+
+async function handleAuthState(
+	sessionContext: never,
+	page: never,
+	argv: string[],
+) {
+	const match = selectBuiltinCommand("auth-state", argv);
+	if (!match) throw Error("Missing auth-state group");
+	if (match.failure) return match.failure;
+	if (match.definition.scope !== "session")
+		throw Error("Expected a session command");
+	const plan = match.definition.prepare(
+		["auth-state", ...match.prefix].join(" "),
+		match.args,
+	);
+	if (!plan.ok) return plan;
+	return plan.run({
+		withContext: (run: (context: unknown) => unknown) =>
+			run({
+				sessionContext,
+				withPage: (fn: (context: unknown) => unknown) => fn({ page }),
+			}),
+	} as never);
+}
 
 const TEST_DIR = join(import.meta.dir, ".tmp-auth-state");
 

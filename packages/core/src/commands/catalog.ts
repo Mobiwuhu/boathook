@@ -33,7 +33,9 @@ const commands = Array.from(
 );
 // Flow steps can inspect their enclosing session. The CLI owns the named
 // session status command and also supports stopped sessions.
-const publishedCommands = commands.filter(([name]) => name !== "status");
+const publishedCommands = commands.filter(
+	([, command]) => command.entry !== "step",
+);
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
 	publishedCommands.map(([name]) => name),
 );
@@ -46,6 +48,7 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 	let definition = builtinCommand(name);
 	if (!definition) return;
 	const prefix: string[] = [];
+	let timeoutExempt = definition.timeoutExempt;
 	while ("actions" in definition) {
 		const action = args[prefix.length];
 		const leaf: CatalogEntry | undefined =
@@ -56,9 +59,11 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 			return invalidSubcommand([name, ...prefix].join(" "), definition, action);
 		prefix.push(action);
 		definition = leaf;
+		timeoutExempt = leaf.timeoutExempt ?? timeoutExempt;
 	}
 	return {
 		definition,
+		timeoutExempt,
 		args: args.slice(prefix.length),
 		prefix,
 		failure: undefined,
@@ -115,66 +120,30 @@ export type CommandDescription = {
 	schema: ReturnType<typeof commandSchema>;
 };
 
-function publicScope(
-	definition: CatalogEntry | Input,
-	parent?: CatalogEntry,
-): CommandDescription["scope"] {
-	if (
-		"actions" in definition ||
-		("actionInputs" in definition && definition.actionInputs)
-	)
-		return;
-	if ("inspect" in definition || "inspection" in definition) return "inspect";
-	// Legacy argv actions with input schemas alone run in the parent handler.
-	const handler = "scope" in definition ? definition : parent;
-	if (handler && "scope" in handler)
-		return handler.scope === "query" ? "session" : handler.scope;
-}
-
-function describeActions(
-	name: string,
-	command: CatalogEntry,
-): CommandDescription["actions"] {
-	const inputs: Record<string, Input | CatalogEntry> | undefined =
-		"actions" in command ? command.actions : command.actionInputs;
-	if (!inputs) return;
-	const lines = command.usage
-		?.split("\n")
-		.filter((line) => line.startsWith("boathook "));
-	return Object.fromEntries(
-		Object.entries(inputs).map(([action, definition]) => {
-			const path = [name, action].join(" ");
-			const description =
-				"description" in definition
-					? definition.description
-					: command.description;
-			const synopsis = lines?.find(
-				(line) => line.includes(` ${path} `) || line.endsWith(` ${path}`),
-			);
-			const usage = commandUsage(path, {
-				...definition,
-				description,
-				usage:
-					("usage" in definition ? definition.usage : undefined) ?? synopsis,
-			});
-			return [
+function describe(name: string, command: CatalogEntry): CommandDescription {
+	const common = {
+		name,
+		description: command.description,
+		syntax: command.syntax,
+		usage: commandUsage(name, command),
+		flags: Object.keys(command.options?.shape ?? {}),
+		schema: inputSchema(command),
+	};
+	if (!("actions" in command))
+		return {
+			...common,
+			scope: command.scope === "query" ? "session" : command.scope,
+		};
+	return {
+		...common,
+		subcommands: command.subcommands,
+		actions: Object.fromEntries(
+			Object.entries(command.actions).map(([action, child]) => [
 				action,
-				{
-					name: path,
-					syntax: "syntax" in definition ? definition.syntax : undefined,
-					description,
-					usage,
-					scope: publicScope(definition, command),
-					flags: Object.keys(definition.options?.shape ?? {}),
-					schema: inputSchema(definition),
-					...("actions" in definition && {
-						subcommands: definition.subcommands,
-						actions: describeActions(path, definition),
-					}),
-				} as const,
-			];
-		}),
-	);
+				describe(`${name} ${action}`, child),
+			]),
+		),
+	};
 }
 
 export function commandLeaves<T extends { actions?: Record<string, T> }>(
@@ -185,16 +154,10 @@ export function commandLeaves<T extends { actions?: Record<string, T> }>(
 	);
 }
 
-export const commandDescriptions: CommandDescription[] = publishedCommands.map(
-	([name, command]) => ({
-		name,
-		description: command.description,
-		syntax: command.syntax,
-		scope: publicScope(command),
-		usage: commandUsage(name, command),
-		flags: Object.keys(command.options?.shape ?? {}),
-		subcommands: command.subcommands,
-		actions: describeActions(name, command),
-		schema: inputSchema(command),
-	}),
+export const commandDescriptions = publishedCommands.map(([name, command]) =>
+	describe(name, command),
 );
+
+export const internalCommands = commands
+	.filter(([, command]) => command.entry === "step")
+	.map(([name, command]) => describe(name, command));

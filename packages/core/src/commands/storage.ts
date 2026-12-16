@@ -1,7 +1,6 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { httpOrigin } from "./web-origin.ts";
 
 export type StorageType = "local" | "session";
 type Operation =
@@ -16,12 +15,7 @@ export async function handleStorage(
 	json?: boolean,
 ): Promise<Response> {
 	const area = type === "local" ? "localStorage" : "sessionStorage";
-	if (operation.action !== "get") {
-		const url = httpOrigin(operation.origin);
-		if (!url)
-			return { ok: false, error: "--origin must be an HTTP(S) origin." };
-		operation = { ...operation, origin: url.origin };
-	}
+
 	try {
 		const result = await page.evaluate(
 			({ area, operation }) => {

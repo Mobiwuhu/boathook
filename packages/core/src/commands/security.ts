@@ -202,11 +202,10 @@ export function detectMixedContent(
 
 export async function handleSecurity(
 	page: Page,
-	args: string[],
 	deps: SecurityDeps,
 	options?: { json?: boolean },
 ): Promise<Response> {
-	const jsonOutput = options?.json ?? args.includes("--json");
+	const jsonOutput = options?.json ?? false;
 
 	try {
 		const pageUrl = page.url();

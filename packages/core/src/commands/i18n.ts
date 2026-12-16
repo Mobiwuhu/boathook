@@ -1,309 +1,209 @@
+import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
+import { z } from "incur";
 import type { Page } from "playwright";
-import type { Response } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
 
-type I18nCheck = {
-	locale: string;
-	untranslatedKeys: string[];
-	overflows: {
-		element: string;
-		contentWidth: number;
-		containerWidth: number;
-	}[];
-	isRtl: boolean;
-	rtlIssues: string[];
-};
+const translationKeys = /[A-Z][A-Z_]+\.[A-Z_]+/g;
+type CheckOptions = { deadline?: number; signal?: AbortSignal; json?: boolean };
 
-export async function handleI18n(
+export const i18nUrl = z.string().refine((value) => {
+	const url = URL.parse(value);
+	return !!url && /^https?:\/\//i.test(value) && !url.username && !url.password;
+}, "Provide an absolute HTTP(S) URL.");
+
+export function parseLocale(locale: string): string {
+	try {
+		return new Intl.Locale(locale.trim()).toString();
+	} catch {
+		throw new Error(`Invalid locale: ${JSON.stringify(locale)}.`);
+	}
+}
+
+export function prepareTranslationPattern(source: string) {
+	return { source, regex: new RegExp(compileSafePattern(source).source, "g") };
+}
+
+async function loadPage(
 	page: Page,
-	args: string[],
-	options?: { json?: boolean },
+	url: string,
+	options: CheckOptions,
+	locale?: string,
+) {
+	options.signal?.throwIfAborted();
+	if (locale) await page.setExtraHTTPHeaders({ "Accept-Language": locale });
+	const response = await page.goto(url, {
+		waitUntil: "domcontentloaded",
+		timeout: browserTimeout(options.deadline),
+	});
+	if (!response) throw new Error("Navigation returned no HTTP response.");
+	if (!response.ok())
+		throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+}
+
+async function readLayout(page: Page, limit: number, includeText: boolean) {
+	return page.evaluate(
+		({ limit, includeText }) => {
+			const html = document.documentElement;
+			const dir = html.getAttribute("dir") ?? "";
+			const computedDir = getComputedStyle(html).direction;
+			const text = includeText ? document.body.innerText : "";
+			const overflows = [];
+			for (const element of document.querySelectorAll<HTMLElement>(
+				"p, h1, h2, h3, span, a, button, label, li",
+			)) {
+				if (
+					!(element instanceof HTMLElement) ||
+					element.scrollWidth <= element.clientWidth + 2
+				)
+					continue;
+				overflows.push({
+					element: `${element.tagName.toLowerCase()}: "${element.innerText.slice(0, 40)}"`,
+					contentWidth: element.scrollWidth,
+					containerWidth: element.clientWidth,
+				});
+				if (overflows.length >= limit) break;
+			}
+			return {
+				dir,
+				computedDir,
+				isRtl: computedDir === "rtl",
+				overflows,
+				text,
+			};
+		},
+		{ limit, includeText },
+	);
+}
+
+export async function checkTranslationKeys(
+	page: Page,
+	url: string,
+	pattern: ReturnType<typeof prepareTranslationPattern>,
+	options: CheckOptions,
 ): Promise<Response> {
-	const jsonOutput = options?.json ?? false;
+	await loadPage(page, url, options);
+	const text = await page
+		.locator("body")
+		.innerText({ timeout: browserTimeout(options.deadline) });
+	const untranslatedKeys = [...new Set(text.match(pattern.regex) ?? [])];
+	if (options.json)
+		return jsonResponse({
+			url,
+			pattern: pattern.source,
+			untranslatedKeys,
+			count: untranslatedKeys.length,
+		});
+	const data = untranslatedKeys.length
+		? [
+				`Found ${untranslatedKeys.length} potential untranslated key(s):`,
+				...untranslatedKeys.map((key) => `  - ${key}`),
+			].join("\n")
+		: `No untranslated keys found matching pattern: ${pattern.source}`;
+	return { ok: true, data };
+}
 
-	if (args.length === 0) {
-		return {
-			ok: false,
-			error: `Usage: boathook --session NAME i18n locales [--url <url>] --locales <en,fr,de,...>
-
-Check pages across multiple locales for translation and layout issues.
-
-Subcommands:
-  check-keys --url <url> --pattern <regex>   Check for untranslated string patterns
-  rtl-check --url <url> --locale <locale>    Verify RTL layout
-
-Flags:
-  --locales <list>    Comma-separated locale codes
-  --url <url>         URL to test
-  --pattern <regex>   Regex pattern for untranslated keys (default: uppercase SNAKE_CASE)
-  --json              Global JSON output option`,
-		};
-	}
-
-	const sub = args[0];
-	const targetUrl = flagValue(args, "--url");
-
-	const locales = flagValue(args, "--locales")?.split(",") ?? [];
-
-	const keyPattern = flagValue(args, "--pattern") ?? "[A-Z][A-Z_]+\\.[A-Z_]+";
-
-	if (sub === "check-keys") {
-		if (!targetUrl) {
-			return { ok: false, error: "Missing --url flag" };
-		}
-
-		try {
-			await page.goto(targetUrl, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
-
-			const untranslated = await page.evaluate((pattern) => {
-				const regex = new RegExp(pattern, "g");
-				const text = document.body.innerText;
-				const matches = text.match(regex) ?? [];
-				return [...new Set(matches)];
-			}, keyPattern);
-
-			if (jsonOutput) {
-				return jsonResponse({
-					url: targetUrl,
-					pattern: keyPattern,
-					untranslatedKeys: untranslated,
-					count: untranslated.length,
-				});
-			}
-
-			if (untranslated.length === 0) {
-				return {
-					ok: true,
-					data: `No untranslated keys found matching pattern: ${keyPattern}`,
-				};
-			}
-
-			const lines = [
-				`Found ${untranslated.length} potential untranslated key(s):`,
-			];
-			for (const key of untranslated) {
-				lines.push(`  - ${key}`);
-			}
-			return { ok: true, data: lines.join("\n") };
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { ok: false, error: `i18n check failed: ${message}` };
-		}
-	}
-
-	if (sub === "rtl-check") {
-		const locale = flagValue(args, "--locale") ?? "ar";
-
-		if (!targetUrl) {
-			return { ok: false, error: "Missing --url flag" };
-		}
-
-		try {
-			// Apply the requested locale before navigating so the server
-			// can respond with locale-appropriate content/direction.
-			await page.setExtraHTTPHeaders({ "Accept-Language": locale });
-			await page.goto(targetUrl, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
-
-			// Set the document lang attribute to match the requested locale
-			// so that CSS :lang() selectors and RTL behaviour activate.
-			await page.evaluate((loc) => {
-				document.documentElement.setAttribute("lang", loc);
-			}, locale);
-
-			const rtlInfo = await page.evaluate(() => {
-				const html = document.documentElement;
-				const dir = html.getAttribute("dir") || "";
-				const computedDir = getComputedStyle(html).direction;
-				const isRtl = dir === "rtl" || computedDir === "rtl";
-
-				// Check for overflow issues
-				const overflows: {
-					element: string;
-					contentWidth: number;
-					containerWidth: number;
-				}[] = [];
-				const elements = document.querySelectorAll(
-					"p, h1, h2, h3, span, a, button, label, li",
-				);
-				for (const el of elements) {
-					const htmlEl = el as HTMLElement;
-					if (htmlEl.scrollWidth > htmlEl.clientWidth + 2) {
-						overflows.push({
-							element: `${el.tagName.toLowerCase()}: "${htmlEl.innerText?.slice(0, 40)}"`,
-							contentWidth: htmlEl.scrollWidth,
-							containerWidth: htmlEl.clientWidth,
-						});
-					}
-				}
-
-				return { isRtl, dir, computedDir, overflows: overflows.slice(0, 10) };
-			});
-
-			if (jsonOutput) {
-				return jsonResponse({
-					locale,
-					url: targetUrl,
-					...rtlInfo,
-				});
-			}
-
-			const lines = [`RTL Check (${locale}): ${targetUrl}`];
+export async function checkRtlLayout(
+	page: Page,
+	url: string,
+	locale: string,
+	options: CheckOptions,
+): Promise<Response> {
+	await loadPage(page, url, options, locale);
+	const { dir, computedDir, isRtl, overflows } = await readLayout(
+		page,
+		10,
+		false,
+	);
+	if (options.json)
+		return jsonResponse({ locale, url, dir, computedDir, isRtl, overflows });
+	const lines = [
+		`RTL Check (${locale}): ${url}`,
+		`  Direction: ${isRtl ? "RTL" : "LTR"} (dir="${dir}", computed="${computedDir}")`,
+	];
+	if (!isRtl)
+		lines.push(`  [WARN] Page direction is not RTL for locale ${locale}`);
+	if (overflows.length) {
+		lines.push(`  [WARN] ${overflows.length} element(s) with text overflow:`);
+		for (const overflow of overflows)
 			lines.push(
-				`  Direction: ${rtlInfo.isRtl ? "RTL" : "LTR"} (dir="${rtlInfo.dir}", computed="${rtlInfo.computedDir}")`,
+				`    - ${overflow.element} (${overflow.contentWidth}px content, ${overflow.containerWidth}px container)`,
 			);
+	} else lines.push("  [PASS] No text overflow detected");
+	return { ok: true, data: lines.join("\n") };
+}
 
-			if (!rtlInfo.isRtl) {
-				lines.push(`  [WARN] Page direction is not RTL for locale ${locale}`);
-			}
-
-			if (rtlInfo.overflows.length > 0) {
-				lines.push(
-					`  [WARN] ${rtlInfo.overflows.length} element(s) with text overflow:`,
-				);
-				for (const ov of rtlInfo.overflows) {
-					lines.push(
-						`    - ${ov.element} (${ov.contentWidth}px content, ${ov.containerWidth}px container)`,
-					);
-				}
-			} else {
-				lines.push("  [PASS] No text overflow detected");
-			}
-
-			// Reset headers after RTL check
-			await page.setExtraHTTPHeaders({});
-
-			return { ok: true, data: lines.join("\n") };
-		} catch (err) {
-			// Reset headers even on failure
-			await page.setExtraHTTPHeaders({}).catch(() => {});
-			const message = err instanceof Error ? err.message : String(err);
-			return { ok: false, error: `RTL check failed: ${message}` };
-		}
-	}
-
-	// Multi-locale comparison
-	if (locales.length === 0) {
-		return {
-			ok: false,
-			error: "Provide --locales <en,fr,de,...> for multi-locale testing",
-		};
-	}
-
-	if (!targetUrl) {
-		return { ok: false, error: "Provide --url <url> for multi-locale testing" };
-	}
-
-	const results: I18nCheck[] = [];
-
+export async function compareLocales(
+	page: Page,
+	url: string,
+	locales: string[],
+	options: CheckOptions,
+): Promise<Response> {
+	const results = [];
 	for (const locale of locales) {
 		try {
-			// Navigate with locale header
-			await page.setExtraHTTPHeaders({ "Accept-Language": locale });
-			await page.goto(targetUrl, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
-
-			const checkResult = await page.evaluate(
-				(opts) => {
-					const regex = new RegExp(opts.pattern, "g");
-					const text = document.body.innerText;
-					const untranslated = [...new Set(text.match(regex) ?? [])];
-
-					const isRtl =
-						document.documentElement.getAttribute("dir") === "rtl" ||
-						getComputedStyle(document.documentElement).direction === "rtl";
-
-					const overflows: {
-						element: string;
-						contentWidth: number;
-						containerWidth: number;
-					}[] = [];
-					const elements = document.querySelectorAll(
-						"p, h1, h2, h3, span, a, button, label",
-					);
-					for (const el of elements) {
-						const htmlEl = el as HTMLElement;
-						if (htmlEl.scrollWidth > htmlEl.clientWidth + 2) {
-							overflows.push({
-								element: `${el.tagName.toLowerCase()}: "${htmlEl.innerText?.slice(0, 30)}"`,
-								contentWidth: htmlEl.scrollWidth,
-								containerWidth: htmlEl.clientWidth,
-							});
-						}
-					}
-
-					return {
-						untranslated,
-						isRtl,
-						overflows: overflows.slice(0, 5),
-					};
-				},
-				{ pattern: keyPattern },
-			);
-
+			await loadPage(page, url, options, locale);
+			const { text, overflows, isRtl } = await readLayout(page, 5, true);
+			const untranslatedKeys = [...new Set(text.match(translationKeys) ?? [])];
 			results.push({
 				locale,
-				untranslatedKeys: checkResult.untranslated,
-				overflows: checkResult.overflows,
-				isRtl: checkResult.isRtl,
+				untranslatedKeys,
+				overflows,
+				isRtl,
 				rtlIssues: [],
 			});
-		} catch {
+		} catch (error) {
+			options.signal?.throwIfAborted();
+			const message = error instanceof Error ? error.message : String(error);
 			results.push({
 				locale,
 				untranslatedKeys: [],
 				overflows: [],
 				isRtl: false,
-				rtlIssues: [`Failed to load page for locale ${locale}`],
+				rtlIssues: [message],
 			});
 		}
 	}
-
-	// Reset headers
-	await page.setExtraHTTPHeaders({});
-
-	if (jsonOutput) {
-		return jsonResponse({ url: targetUrl, locales: results });
-	}
-
-	const lines = [`i18n Comparison: ${targetUrl}`];
-	lines.push(`Locales: ${locales.join(", ")}`);
-	lines.push("");
-
+	const failed = results.filter((result) => result.rtlIssues.length);
+	const lines = [
+		`i18n Comparison: ${url}`,
+		`Locales: ${locales.join(", ")}`,
+		"",
+	];
 	for (const result of results) {
 		lines.push(`Locale: ${result.locale}`);
-		if (result.untranslatedKeys.length > 0) {
+		if (result.rtlIssues.length)
+			lines.push(`  [FAIL] ${result.rtlIssues.join("; ")}`);
+		else {
 			lines.push(
-				`  [FAIL] ${result.untranslatedKeys.length} untranslated key(s): ${result.untranslatedKeys.slice(0, 5).join(", ")}`,
+				result.untranslatedKeys.length
+					? `  [FAIL] ${result.untranslatedKeys.length} untranslated key(s): ${result.untranslatedKeys.slice(0, 5).join(", ")}`
+					: "  [PASS] No untranslated keys found",
 			);
-		} else {
-			lines.push("  [PASS] No untranslated keys found");
-		}
-		if (result.overflows.length > 0) {
-			lines.push(`  [WARN] ${result.overflows.length} text overflow(s)`);
+			if (result.overflows.length)
+				lines.push(`  [WARN] ${result.overflows.length} text overflow(s)`);
 		}
 		lines.push("");
 	}
-
 	const totalKeys = results.reduce(
-		(sum, r) => sum + r.untranslatedKeys.length,
+		(sum, result) => sum + result.untranslatedKeys.length,
 		0,
 	);
 	const totalOverflows = results.reduce(
-		(sum, r) => sum + r.overflows.length,
+		(sum, result) => sum + result.overflows.length,
 		0,
 	);
 	lines.push(
 		`Summary: ${totalKeys} untranslated key(s), ${totalOverflows} overflow(s)`,
 	);
-
-	return { ok: true, data: lines.join("\n") };
+	const report = options.json
+		? jsonResponse({ url, locales: results })
+		: { ok: true as const, data: lines.join("\n") };
+	if (!failed.length) return report;
+	return {
+		ok: false,
+		code: "I18N_CHECK_FAILED",
+		error: `Could not check locale(s): ${failed.map(({ locale }) => locale).join(", ")}.`,
+		report,
+	};
 }

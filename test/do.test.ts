@@ -1,127 +1,83 @@
 import { describe, expect, test } from "bun:test";
 import {
+	plannerUsage,
+	workflowsCommands,
+} from "../packages/core/src/commands/definitions/workflows.ts";
+import {
 	buildSystemPrompt,
 	buildUserPrompt,
 	capCommands,
 	formatDryRun,
 	formatPlan,
 	parseCommandList,
-	parseDoFlags,
 } from "../packages/core/src/commands/do.ts";
 
-describe("parseDoFlags", () => {
-	test("parses positional args as instruction", () => {
-		const result = parseDoFlags(["click", "the", "login", "button"]);
-		expect(result.positional).toEqual(["click", "the", "login", "button"]);
-		expect(result.dryRun).toBe(false);
-		expect(result.verbose).toBe(false);
-		expect(result.provider).toBeUndefined();
-		expect(result.model).toBeUndefined();
-		expect(result.baseUrl).toBeUndefined();
-		expect(result.env).toBeUndefined();
-	});
-
-	test("parses --dry-run flag", () => {
-		const result = parseDoFlags(["navigate", "to", "home", "--dry-run"]);
-		expect(result.positional).toEqual(["navigate", "to", "home"]);
-		expect(result.dryRun).toBe(true);
-	});
-
-	test("parses --verbose flag", () => {
-		const result = parseDoFlags(["--verbose", "do", "something"]);
-		expect(result.verbose).toBe(true);
-		expect(result.positional).toEqual(["do", "something"]);
-	});
-
-	test("parses --provider flag", () => {
-		const result = parseDoFlags(["--provider", "openai", "click", "login"]);
-		expect(result.provider).toBe("openai");
-		expect(result.positional).toEqual(["click", "login"]);
-	});
-
-	test("parses --model flag", () => {
-		const result = parseDoFlags(["--model", "gpt-4o", "do", "stuff"]);
-		expect(result.model).toBe("gpt-4o");
-		expect(result.positional).toEqual(["do", "stuff"]);
-	});
-
-	test("parses --base-url flag", () => {
-		const result = parseDoFlags([
-			"--base-url",
-			"https://openrouter.ai/api/v1",
-			"search",
-		]);
-		expect(result.baseUrl).toBe("https://openrouter.ai/api/v1");
-		expect(result.positional).toEqual(["search"]);
-	});
-
-	test("parses --env flag", () => {
-		const result = parseDoFlags(["--env", "staging", "log", "in"]);
-		expect(result.env).toBe("staging");
-		expect(result.positional).toEqual(["log", "in"]);
-	});
-
-	test("handles all flags combined", () => {
-		const result = parseDoFlags([
-			"--dry-run",
-			"--verbose",
-			"--provider",
-			"anthropic",
-			"--model",
-			"claude-sonnet-4-20250514",
-			"--base-url",
-			"https://example.com",
+test("do and assert-ai reject invalid model inputs at preparation", () => {
+	for (const name of ["do", "assert-ai"] as const) {
+		const cmd = workflowsCommands[name];
+		for (const args of [
+			[],
+			["   "],
+			["goal", "--verbose"],
+			["goal", "--provider", "unknown"],
+			["goal", "--provider", "anthropic", "--base-url", "https://example.com"],
+			["goal", "--model", "first", "--model", "second"],
+		])
+			expect(cmd.prepare(name, args).ok).toBe(false);
+		expect(
+			cmd.prepare(name, [
+				"click",
+				"login",
+				"--base-url",
+				"http://localhost:65531",
+				"--model",
+				"fixture",
+			]).ok,
+		).toBe(true);
+	}
+	expect(
+		workflowsCommands.do.prepare("do", [
+			"click",
+			"login",
 			"--env",
-			"prod",
-			"fill",
-			"form",
-		]);
-		expect(result.dryRun).toBe(true);
-		expect(result.verbose).toBe(true);
-		expect(result.provider).toBe("anthropic");
-		expect(result.model).toBe("claude-sonnet-4-20250514");
-		expect(result.baseUrl).toBe("https://example.com");
-		expect(result.env).toBe("prod");
-		expect(result.positional).toEqual(["fill", "form"]);
-	});
-
-	test("ignores unknown flags starting with --", () => {
-		const result = parseDoFlags(["--unknown", "hello"]);
-		expect(result.positional).toEqual(["hello"]);
-	});
+			"qa",
+			"--dry-run",
+		]).ok,
+	).toBe(true);
 });
-
 describe("buildSystemPrompt", () => {
 	test("includes available commands", () => {
-		const prompt = buildSystemPrompt(undefined);
+		const prompt = buildSystemPrompt(undefined, plannerUsage());
 		expect(prompt).toContain("Available boathook commands:");
 		expect(prompt).toContain("goto <url>");
 		expect(prompt).toContain("snapshot");
-		expect(prompt).toContain("click <@ref>");
+		expect(prompt).toContain("click <@ref");
+		expect(prompt).toContain("screenshot take");
+		expect(prompt).not.toContain("screenshot [path]");
 	});
 
 	test("includes max steps rule", () => {
-		const prompt = buildSystemPrompt(undefined);
+		const prompt = buildSystemPrompt(undefined, plannerUsage());
 		expect(prompt).toContain("Maximum 20 commands");
 	});
 
 	test("includes env info when provided", () => {
-		const prompt = buildSystemPrompt("staging");
+		const prompt = buildSystemPrompt("staging", plannerUsage());
 		expect(prompt).toContain("Available environment for login: staging");
 	});
 
 	test("omits env line when not provided", () => {
-		const prompt = buildSystemPrompt(undefined);
+		const prompt = buildSystemPrompt(undefined, plannerUsage());
 		expect(prompt).not.toContain("Available environment for login");
 	});
 
 	test("includes JSON output instruction", () => {
-		const prompt = buildSystemPrompt(undefined);
+		const prompt = buildSystemPrompt(undefined, plannerUsage());
 		expect(prompt).toContain("JSON array of command strings");
 	});
 
-	test("prohibits quit, wipe, record commands", () => {
-		const prompt = buildSystemPrompt(undefined);
+	test("limits the plan to the advertised commands", () => {
+		const prompt = buildSystemPrompt(undefined, plannerUsage());
 		expect(prompt).toContain("Use only the commands listed above");
 	});
 });
@@ -142,6 +98,10 @@ describe("buildUserPrompt", () => {
 });
 
 describe("parseCommandList", () => {
+	test("rejects non-command values", () => {
+		for (const raw of ["[{}]", '[" "]', "[null]"])
+			expect(parseCommandList(raw)).toBeNull();
+	});
 	test("parses valid JSON array", () => {
 		const result = parseCommandList(
 			'["goto https://example.com", "snapshot", "click @e1"]',

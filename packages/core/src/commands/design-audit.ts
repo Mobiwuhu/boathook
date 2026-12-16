@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
-import type { Page } from "playwright";
+import { readFileSync } from "node:fs";
+import { z } from "incur";
+import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import { singleElement } from "./dom-read.ts";
 
 type DesignAuditResult = {
 	url: string;
@@ -19,123 +21,136 @@ type DesignAuditResult = {
 	deadTokens: string[];
 };
 
+const tokenGroup = z.record(z.string(), z.string());
+const tokenSchema = z.object({
+	colors: tokenGroup.optional(),
+	fonts: tokenGroup.optional(),
+	fontSize: tokenGroup.optional(),
+});
+
+export function prepareDesignAudit(options: {
+	tokens?: string;
+	extract?: boolean;
+	check?: string;
+	selector?: string;
+}) {
+	if ((options.tokens !== undefined) === !!options.extract)
+		throw new Error("Choose --tokens or --extract.");
+	const checks = options.check?.split(",").map((value) => value.trim()) ?? [
+		"colors",
+		"fonts",
+	];
+	if (checks.some((value) => value !== "colors" && value !== "fonts"))
+		throw new Error("Choose design categories from colors,fonts.");
+	const tokens =
+		options.tokens === undefined
+			? undefined
+			: tokenSchema.parse(JSON.parse(readFileSync(options.tokens, "utf-8")));
+	return {
+		selector: options.selector ?? "body",
+		tokens,
+		includeColors: checks.includes("colors"),
+		includeFonts: checks.includes("fonts"),
+	};
+}
+
 export async function handleDesignAudit(
-	page: Page,
-	args: string[],
-	options?: { json?: boolean },
+	page: DocumentRoot,
+	{
+		selector,
+		tokens,
+		includeColors,
+		includeFonts,
+	}: ReturnType<typeof prepareDesignAudit>,
+	options?: { json?: boolean; deadline?: number },
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
-
-	const tokensPath = flagValue(args, "--tokens");
-	const extractOnly = args.includes("--extract");
-
-	if (!extractOnly && tokensPath === undefined) {
-		return {
-			ok: false,
-			error: `Usage: boathook [--json] --session NAME design-audit --tokens <tokens.json> [--check colors,fonts] [--selector <sel>]
-       boathook [--json] --session NAME design-audit --extract
-
-Compares live page computed styles against design tokens.
-
-Token file format:
-  {
-    "colors": { "primary": "#1a73e8", "secondary": "#5f6368" },
-    "fonts": { "heading": "Inter, sans-serif", "body": "Roboto, sans-serif" },
-    "fontSize": { "sm": "14px", "base": "16px", "lg": "18px" }
-  }`,
-		};
-	}
-
-	const selector = flagValue(args, "--selector") ?? "body";
-
+	const locator = await singleElement(page, selector);
 	try {
-		// Extract computed styles from the page
-		const styles = await page.evaluate((sel) => {
-			const colorMap = new Map<string, number>();
-			const fontMap = new Map<string, number>();
-			const sizeMap = new Map<string, number>();
+		const styles = await locator.evaluate(
+			(root, { includeColors, includeFonts }) => {
+				const colorMap = new Map<string, number>();
+				const fontMap = new Map<string, number>();
+				const sizeMap = new Map<string, number>();
 
-			const root = document.querySelector(sel);
-			if (!root) return { colors: [], fonts: [], fontSizes: [] };
+				const elements = [root, ...root.querySelectorAll("*")];
+				for (const el of elements) {
+					const computed = getComputedStyle(el);
 
-			const elements = root.querySelectorAll("*");
-			for (const el of elements) {
-				const computed = getComputedStyle(el);
+					// Colors
+					for (const prop of includeColors
+						? ["color", "background-color", "border-color"]
+						: []) {
+						const val = computed.getPropertyValue(prop);
+						if (val && val !== "rgba(0, 0, 0, 0)" && val !== "transparent") {
+							colorMap.set(val, (colorMap.get(val) ?? 0) + 1);
+						}
+					}
 
-				// Colors
-				for (const prop of ["color", "backgroundColor", "borderColor"]) {
-					const val = computed.getPropertyValue(
-						prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`),
-					);
-					if (val && val !== "rgba(0, 0, 0, 0)" && val !== "transparent") {
-						colorMap.set(val, (colorMap.get(val) ?? 0) + 1);
+					// Fonts
+					const fontFamily = includeFonts ? computed.fontFamily : "";
+					if (fontFamily) {
+						const primary = fontFamily
+							.split(",", 1)[0]
+							?.trim()
+							.replace(/['"]/g, "");
+						if (primary !== undefined)
+							fontMap.set(primary, (fontMap.get(primary) ?? 0) + 1);
+					}
+
+					// Font sizes
+					const fontSize = includeFonts ? computed.fontSize : "";
+					if (fontSize) {
+						sizeMap.set(fontSize, (sizeMap.get(fontSize) ?? 0) + 1);
 					}
 				}
 
-				// Fonts
-				const fontFamily = computed.fontFamily;
-				if (fontFamily) {
-					const primary = fontFamily
-						.split(",", 1)[0]
-						?.trim()
-						.replace(/['"]/g, "");
-					if (primary !== undefined)
-						fontMap.set(primary, (fontMap.get(primary) ?? 0) + 1);
-				}
+				return {
+					colors: [...colorMap.entries()]
+						.map(([value, count]) => ({ value, count }))
+						.sort((a, b) => b.count - a.count)
+						.slice(0, 30),
+					fonts: [...fontMap.entries()]
+						.map(([value, count]) => ({ value, count }))
+						.sort((a, b) => b.count - a.count),
+					fontSizes: [...sizeMap.entries()]
+						.map(([value, count]) => ({ value, count }))
+						.sort((a, b) => b.count - a.count),
+				};
+			},
+			{ includeColors, includeFonts },
+			{ timeout: browserTimeout(options?.deadline) },
+		);
 
-				// Font sizes
-				const fontSize = computed.fontSize;
-				if (fontSize) {
-					sizeMap.set(fontSize, (sizeMap.get(fontSize) ?? 0) + 1);
-				}
-			}
-
-			return {
-				colors: [...colorMap.entries()]
-					.map(([value, count]) => ({ value, count }))
-					.sort((a, b) => b.count - a.count)
-					.slice(0, 30),
-				fonts: [...fontMap.entries()]
-					.map(([value, count]) => ({ value, count }))
-					.sort((a, b) => b.count - a.count),
-				fontSizes: [...sizeMap.entries()]
-					.map(([value, count]) => ({ value, count }))
-					.sort((a, b) => b.count - a.count),
-			};
-		}, selector);
-
-		if (extractOnly) {
+		if (!tokens) {
 			if (jsonOutput) {
-				return jsonResponse(styles);
+				return jsonResponse({
+					...(includeColors && { colors: styles.colors }),
+					...(includeFonts && {
+						fonts: styles.fonts,
+						fontSizes: styles.fontSizes,
+					}),
+				});
 			}
 			const lines = ["Extracted Styles:"];
-			lines.push("\nColors:");
+			if (includeColors) lines.push("\nColors:");
 			for (const c of styles.colors) {
 				lines.push(`  ${c.value} (${c.count} uses)`);
 			}
-			lines.push("\nFonts:");
+			if (includeFonts) lines.push("\nFonts:");
 			for (const f of styles.fonts) {
 				lines.push(`  ${f.value} (${f.count} uses)`);
 			}
-			lines.push("\nFont Sizes:");
+			if (includeFonts) lines.push("\nFont Sizes:");
 			for (const s of styles.fontSizes) {
 				lines.push(`  ${s.value} (${s.count} uses)`);
 			}
 			return { ok: true, data: lines.join("\n") };
 		}
 
-		// Load tokens
-		if (tokensPath === undefined || !existsSync(tokensPath)) {
-			return {
-				ok: false,
-				error: `Token file not found: ${tokensPath}`,
-			};
-		}
-
-		const tokens = JSON.parse(readFileSync(tokensPath, "utf-8"));
-		const tokenColors = (tokens.colors ?? {}) as Record<string, string>;
-		const tokenFonts = (tokens.fonts ?? {}) as Record<string, string>;
-		const tokenFontSizes = (tokens.fontSize ?? {}) as Record<string, string>;
+		const tokenColors = includeColors ? (tokens.colors ?? {}) : {};
+		const tokenFonts = includeFonts ? (tokens.fonts ?? {}) : {};
+		const tokenFontSizes = includeFonts ? (tokens.fontSize ?? {}) : {};
 
 		// Compare colors
 		const usedTokenColors = new Set<string>();
@@ -195,10 +210,25 @@ Token file format:
 		};
 
 		if (jsonOutput) {
-			return jsonResponse(result);
+			const {
+				colors,
+				fonts,
+				fontSizes,
+				unmatchedColors,
+				unmatchedFonts,
+				...details
+			} = result;
+			return jsonResponse({
+				...details,
+				...(includeColors && { colors, unmatchedColors }),
+				...(includeFonts && { fonts, fontSizes, unmatchedFonts }),
+			});
 		}
 
-		return { ok: true, data: formatDesignReport(result) };
+		return {
+			ok: true,
+			data: formatDesignReport(result, includeColors, includeFonts),
+		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return {
@@ -208,13 +238,17 @@ Token file format:
 	}
 }
 
-function formatDesignReport(result: DesignAuditResult): string {
+function formatDesignReport(
+	result: DesignAuditResult,
+	includeColors: boolean,
+	includeFonts: boolean,
+): string {
 	const lines: string[] = [];
 	lines.push(`Design Token Audit: ${result.url}`);
 	lines.push("=".repeat(50));
 	lines.push("");
 
-	lines.push("Colors");
+	if (includeColors) lines.push("Colors");
 	for (const c of result.colors.slice(0, 15)) {
 		if (c.matchedToken) {
 			lines.push(`  [PASS] ${c.value} → "${c.matchedToken}" (${c.count} uses)`);
@@ -224,7 +258,7 @@ function formatDesignReport(result: DesignAuditResult): string {
 	}
 	lines.push("");
 
-	lines.push("Fonts");
+	if (includeFonts) lines.push("Fonts");
 	for (const f of result.fonts) {
 		if (f.matchedToken) {
 			lines.push(`  [PASS] ${f.value} → "${f.matchedToken}" (${f.count} uses)`);
@@ -234,7 +268,7 @@ function formatDesignReport(result: DesignAuditResult): string {
 	}
 	lines.push("");
 
-	lines.push("Font Sizes");
+	if (includeFonts) lines.push("Font Sizes");
 	for (const s of result.fontSizes.slice(0, 10)) {
 		if (s.matchedToken) {
 			lines.push(`  [PASS] ${s.value} → "${s.matchedToken}" (${s.count} uses)`);
@@ -249,9 +283,12 @@ function formatDesignReport(result: DesignAuditResult): string {
 		lines.push("");
 	}
 
-	lines.push(
-		`Summary: ${result.unmatchedColors} unmatched color(s), ${result.unmatchedFonts} unmatched font(s), ${result.deadTokens.length} dead token(s)`,
-	);
+	const summary = [
+		includeColors && `${result.unmatchedColors} unmatched color(s)`,
+		includeFonts && `${result.unmatchedFonts} unmatched font(s)`,
+		`${result.deadTokens.length} dead token(s)`,
+	].filter(Boolean);
+	lines.push(`Summary: ${summary.join(", ")}`);
 	return lines.join("\n");
 }
 

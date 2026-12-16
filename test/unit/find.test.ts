@@ -48,6 +48,36 @@ test("find preserves negative indexes and literal flag-like values", () => {
 	).toThrow();
 });
 
+test("find prepares the action operands and keeps an intentional empty fill value", async () => {
+	const { label } = pageCommands.find.actions;
+	for (const operands of [
+		["Email", "fill"],
+		["Email", "click", "extra"],
+	]) {
+		expect(label.prepare("find label", ["--", ...operands])).toMatchObject({
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+		});
+	}
+	const action = label.prepare("find label", ["--", "Email", "fill", ""]);
+	if (!action.ok) throw new Error(action.error);
+	const root = {
+		getByLabel: () => ({
+			elementHandle: async () => ({
+				fill: async (value: string) => expect(value).toBe(""),
+				evaluate: async () => ({ actualLength: 0 }),
+				dispose: async () => {},
+			}),
+		}),
+	};
+	expect(
+		await action.run({ target: () => root, request: { json: true } } as never),
+	).toMatchObject({
+		ok: true,
+		data: { requestedLength: 0, actualLength: 0 },
+	});
+});
+
 test("direct, semantic, and indexed checks share page behavior and receipts", async () => {
 	const direct = pageCommands.check.prepare("check", ["--", "#c"]);
 	const testid = pageCommands.find.actions.testid.prepare("find testid", [

@@ -1,9 +1,12 @@
 import { mkdirSync } from "node:fs";
-import type { RingBuffer } from "@boathook/plugin-sdk/utilities";
+import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import type { Page } from "playwright";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
-import type { ConsoleEntry } from "../browser/cdp-console.ts";
+import {
+	attachCDPConsoleCapture,
+	type ConsoleEntry,
+} from "../browser/cdp-console.ts";
 import type {
 	AssertCondition,
 	CommandConfig,
@@ -128,13 +131,11 @@ export async function handleHealthcheck(
 		pageConfig: HealthcheckPage,
 	): Promise<PageResult> {
 		signal?.throwIfAborted();
-		const url = interpolateVars(pageConfig.url, vars);
-		const name = pageConfig.name ?? url.replace(/^https?:\/\/[^/]+/, "");
 		const shouldScreenshot = screenshots && pageConfig.screenshot !== false;
 
 		const result: PageResult = {
-			name,
-			url,
+			name: pageConfig.name ?? pageConfig.url,
+			url: pageConfig.url,
 			passed: true,
 			consoleErrors: [],
 			consoleWarnings: [],
@@ -143,10 +144,19 @@ export async function handleHealthcheck(
 
 		// Navigate
 		try {
-			await checkPageInstance.goto(url, {
+			result.url = interpolateVars(pageConfig.url, vars, (key) => {
+				throw new Error(`Missing healthcheck variable '${key}'.`);
+			});
+			result.name =
+				pageConfig.name ?? result.url.replace(/^https?:\/\/[^/]+/, "");
+			const response = await checkPageInstance.goto(result.url, {
 				waitUntil: "domcontentloaded",
 				timeout: 30_000,
 			});
+			if (response && response.status() >= 400) {
+				result.passed = false;
+				result.error = `HTTP ${response.status()}`;
+			}
 		} catch (err) {
 			signal?.throwIfAborted();
 			const message = err instanceof Error ? err.message : String(err);
@@ -158,14 +168,19 @@ export async function handleHealthcheck(
 		// Screenshot
 		if (shouldScreenshot) {
 			try {
-				const screenshotPath = generateHealthcheckScreenshotPath(name);
+				const screenshotPath = generateHealthcheckScreenshotPath(result.name);
 				await checkPageInstance.screenshot({
 					path: screenshotPath,
 					fullPage: true,
 				});
 				result.screenshotPath = screenshotPath;
-			} catch {
-				// Screenshot failure doesn't fail the page
+			} catch (error) {
+				signal?.throwIfAborted();
+				const message = error instanceof Error ? error.message : String(error);
+				result.passed = false;
+				result.error = [result.error, `Screenshot failed: ${message}`]
+					.filter(Boolean)
+					.join("\n");
 			}
 		}
 
@@ -191,13 +206,43 @@ export async function handleHealthcheck(
 		return result;
 	}
 
+	async function checkWithConsole(
+		page: Page,
+		pageConfig: HealthcheckPage,
+		buffer?: RingBuffer<ConsoleEntry>,
+	): Promise<PageResult> {
+		buffer?.drain();
+		const result = await checkPage(page, pageConfig);
+		if (!buffer) return result;
+
+		await Bun.sleep(200);
+		signal?.throwIfAborted();
+		const entries = buffer.drain(
+			(entry) => entry.level === (pageConfig.console ?? "error"),
+		);
+		if (entries.length && pageConfig.console !== undefined)
+			result.passed = false;
+		if (pageConfig.console === "error") result.consoleErrors = entries;
+		else result.consoleWarnings = entries;
+		return result;
+	}
+
 	if ("withScratchPage" in browser) {
 		for (let offset = 0; offset < pages.length; offset += concurrency) {
 			signal?.throwIfAborted();
 			const batch = pages.slice(offset, offset + concurrency);
 			const checked = await Promise.allSettled(
 				batch.map((config) =>
-					browser.withScratchPage((page) => checkPage(page, config)),
+					browser.withScratchPage(async (page) => {
+						const buffer = new RingBuffer<ConsoleEntry>();
+						const client = await page.context().newCDPSession(page);
+						try {
+							await attachCDPConsoleCapture(client, buffer);
+							return await checkWithConsole(page, config, buffer);
+						} finally {
+							await client.detach();
+						}
+					}),
 				),
 			);
 			for (const result of checked) {
@@ -207,35 +252,8 @@ export async function handleHealthcheck(
 		}
 	} else {
 		const { page, consoleBuffer } = browser;
-		for (const pageConfig of pages) {
-			consoleBuffer?.drain();
-
-			const result = await checkPage(page, pageConfig);
-
-			if (consoleBuffer) {
-				const consoleLevel = pageConfig.console ?? "error";
-				await new Promise((resolve) => setTimeout(resolve, 200));
-				const entries = consoleBuffer.drain(
-					(entry) => entry.level === consoleLevel,
-				);
-				if (entries.length > 0) {
-					if (pageConfig.console !== undefined) {
-						// Explicitly configured: fail the page
-						if (pageConfig.console === "error") {
-							result.consoleErrors = entries;
-						} else {
-							result.consoleWarnings = entries;
-						}
-						result.passed = false;
-					} else {
-						// Not configured: report as warnings, don't fail
-						result.consoleWarnings = entries;
-					}
-				}
-			}
-
-			results.push(result);
-		}
+		for (const pageConfig of pages)
+			results.push(await checkWithConsole(page, pageConfig, consoleBuffer));
 	}
 	signal?.throwIfAborted();
 

@@ -7,10 +7,7 @@ import {
 
 describe("parseBreakpoints", () => {
 	test("parses custom breakpoints", () => {
-		const result = parseBreakpoints([
-			"--breakpoints",
-			"320x568,768x1024,1920x1080",
-		]);
+		const result = parseBreakpoints("320x568,768x1024,1920x1080");
 		expect(result).toEqual([
 			{ name: "320x568", width: 320, height: 568 },
 			{ name: "768x1024", width: 768, height: 1024 },
@@ -18,13 +15,18 @@ describe("parseBreakpoints", () => {
 		]);
 	});
 
-	test("returns null when no --breakpoints flag", () => {
-		expect(parseBreakpoints([])).toBeNull();
-		expect(parseBreakpoints(["--json"])).toBeNull();
+	test("uses default breakpoints when none are supplied", () => {
+		expect(parseBreakpoints().map(({ name }) => name)).toEqual([
+			"mobile",
+			"tablet",
+			"desktop",
+			"wide",
+		]);
 	});
 
-	test("returns null for invalid breakpoints", () => {
-		expect(parseBreakpoints(["--breakpoints", "invalid"])).toBeNull();
+	test("rejects incomplete, zero-sized and repeated breakpoints", () => {
+		for (const input of ["", "320x200,invalid", "0x400", "100x200,100X200"])
+			expect(() => parseBreakpoints(input)).toThrow();
 	});
 });
 
@@ -55,11 +57,11 @@ describe("handleResponsive", () => {
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(
-			page,
-			["--out", "/tmp/test-responsive"],
-			{ url: "https://example.org/" },
-		);
+		const result = await handleResponsive(page, {
+			breakpoints: parseBreakpoints(),
+			out: "/tmp/test-responsive",
+			url: "https://example.org/",
+		});
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("4 breakpoints captured");
@@ -78,11 +80,11 @@ describe("handleResponsive", () => {
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(
-			page,
-			["--breakpoints", "320x568,1920x1080", "--out", "/tmp/test-responsive"],
-			{ url: "https://example.org/" },
-		);
+		const result = await handleResponsive(page, {
+			breakpoints: parseBreakpoints("320x568,1920x1080"),
+			out: "/tmp/test-responsive",
+			url: "https://example.org/",
+		});
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -101,18 +103,11 @@ describe("handleResponsive", () => {
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		await handleResponsive(
-			page,
-			[
-				"--url",
-				"https://example.com",
-				"--breakpoints",
-				"375x667",
-				"--out",
-				"/tmp/test-responsive",
-			],
-			{ url: "https://example.org/" },
-		);
+		await handleResponsive(page, {
+			breakpoints: parseBreakpoints("375x667"),
+			out: "/tmp/test-responsive",
+			url: "https://example.com",
+		});
 
 		expect(gotoUrls).toHaveLength(1);
 		expect(gotoUrls[0]).toBe("https://example.com");
@@ -125,11 +120,12 @@ describe("handleResponsive", () => {
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(
-			page,
-			["--breakpoints", "375x667", "--out", "/tmp/test-responsive"],
-			{ json: true, url: "https://example.org/" },
-		);
+		const result = await handleResponsive(page, {
+			breakpoints: parseBreakpoints("375x667"),
+			out: "/tmp/test-responsive",
+			url: "https://example.org/",
+			json: true,
+		});
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -151,11 +147,11 @@ describe("handleResponsive", () => {
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
-		const result = await handleResponsive(
-			page,
-			["--breakpoints", "375x667", "--out", "/tmp/test-responsive"],
-			{ url: "https://example.org/" },
-		);
+		const result = await handleResponsive(page, {
+			breakpoints: parseBreakpoints("375x667"),
+			out: "/tmp/test-responsive",
+			url: "https://example.org/",
+		});
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -163,4 +159,27 @@ describe("handleResponsive", () => {
 		}
 		expect(viewportRestored).toBe(false);
 	});
+});
+
+test("HTTP navigation errors produce no screenshot", async () => {
+	const screenshot = mock();
+	const page = {
+		setViewportSize: async () => {},
+		goto: async () => ({
+			ok: () => false,
+			status: () => 404,
+			url: () => "http://fixture.test/missing",
+		}),
+		screenshot,
+	} as never;
+	const result = await handleResponsive(page, {
+		url: "http://fixture.test/missing",
+		breakpoints: parseBreakpoints("320x200"),
+		out: "/tmp/test-responsive",
+	});
+	expect(result).toMatchObject({
+		ok: false,
+		error: expect.stringContaining("HTTP 404"),
+	});
+	expect(screenshot).not.toHaveBeenCalled();
 });

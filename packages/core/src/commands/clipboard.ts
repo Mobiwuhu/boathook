@@ -1,39 +1,40 @@
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
+import { httpOrigin } from "./web-origin.ts";
 
 export type SessionClipboard = { text?: string };
-export type ClipboardScope = { system?: boolean; origin?: string };
 type Operation =
 	| { action: "read" | "copy" }
 	| { action: "write"; text: string }
 	| { action: "paste"; text?: string };
 
+export function prepareClipboardOrigin({
+	system,
+	origin,
+}: {
+	system?: boolean;
+	origin?: string;
+}) {
+	if (!system) {
+		if (origin !== undefined) throw new Error("--origin requires --system.");
+		return undefined;
+	}
+	const url = origin === undefined ? undefined : httpOrigin(origin);
+	if (!url)
+		throw new Error(
+			"Provide --origin with the selected document’s HTTP(S) origin when using --system.",
+		);
+	return url.origin;
+}
+
 export async function clipboardCommand(
 	clipboard: SessionClipboard,
 	operation: Operation,
-	scope: ClipboardScope,
+	expectedOrigin: string | undefined,
 	getDocument: () => DocumentRoot,
 	options: { json?: boolean; reveal?: boolean; signal?: AbortSignal },
 ): Promise<Response> {
-	const { system, origin } = scope;
-	let expectedOrigin: string | undefined;
-	if (system) {
-		const url = origin === undefined ? null : URL.parse(origin);
-		if (
-			!url ||
-			!["http:", "https:"].includes(url.protocol) ||
-			url.href !== `${url.origin}/`
-		) {
-			return {
-				ok: false,
-				error:
-					"Provide --origin with the selected document’s HTTP(S) origin when using --system.",
-			};
-		}
-		expectedOrigin = url.origin;
-	} else if (origin !== undefined) {
-		return { ok: false, error: "--origin requires --system." };
-	}
+	const system = expectedOrigin !== undefined;
 	const source = system ? "system" : "session";
 	const respond = (data: object, message: string) =>
 		options.json

@@ -202,7 +202,7 @@ describe("handleSecurity", () => {
 			),
 		} as never;
 
-		const result = await handleSecurity(page, [], {
+		const result = await handleSecurity(page, {
 			context,
 			networkBuffer,
 		});
@@ -225,7 +225,7 @@ describe("handleSecurity", () => {
 
 		const context = {} as never;
 
-		const result = await handleSecurity(page, [], {
+		const result = await handleSecurity(page, {
 			context,
 			networkBuffer,
 		});

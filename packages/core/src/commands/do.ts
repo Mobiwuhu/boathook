@@ -1,70 +1,17 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import type { ModelSettings } from "./model-options.ts";
 
 const MAX_STEPS = 20;
 
-const AVAILABLE_COMMANDS = `Available boathook commands:
-- goto <url> — Navigate to URL
-- snapshot — Show interactive elements with @refs
-- click <@ref> — Click an element
-- fill <@ref> <value> — Fill a text input
-- select <@ref> <option> — Select dropdown option
-- scroll <direction> — Scroll page (up/down/top/bottom)
-- press <key> — Press keyboard key
-- screenshot [path] — Take screenshot
-- text — Get visible text
-- assert text-contains <text> — Assert page contains text
-- assert url-contains <text> — Assert URL contains text
-- assert visible <selector> — Assert element visible
-- wait <selector|ms|--text TEXT|--url PATTERN|--load STATE|--fn EXPR> — Wait for a condition
-- back/forward/reload — Navigation
-- login --env <name> — Log in using configured environment
-`;
-
-export function parseDoFlags(args: string[]): {
-	positional: string[];
-	dryRun: boolean;
-	provider: string | undefined;
-	model: string | undefined;
-	baseUrl: string | undefined;
-	verbose: boolean;
-	env: string | undefined;
-} {
-	const positional: string[] = [];
-	let dryRun = false;
-	let provider: string | undefined;
-	let model: string | undefined;
-	let baseUrl: string | undefined;
-	let verbose = false;
-	let env: string | undefined;
-
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === undefined) continue;
-		if (arg === "--dry-run") {
-			dryRun = true;
-		} else if (arg === "--verbose") {
-			verbose = true;
-		} else if (arg === "--provider" && i + 1 < args.length) {
-			provider = args[++i];
-		} else if (arg === "--model" && i + 1 < args.length) {
-			model = args[++i];
-		} else if (arg === "--base-url" && i + 1 < args.length) {
-			baseUrl = args[++i];
-		} else if (arg === "--env" && i + 1 < args.length) {
-			env = args[++i];
-		} else if (!arg.startsWith("--")) {
-			positional.push(arg);
-		}
-	}
-
-	return { positional, dryRun, provider, model, baseUrl, verbose, env };
-}
-
-export function buildSystemPrompt(env: string | undefined): string {
+export function buildSystemPrompt(
+	env: string | undefined,
+	usage: string,
+): string {
 	return `You are a browser automation planner. Given a user's instruction and the current page state, output a JSON array of boathook CLI commands to achieve the goal.
 
-${AVAILABLE_COMMANDS}
+Available boathook commands:
+${usage}
 
 Rules:
 - Output ONLY a JSON array of command strings, nothing else
@@ -92,7 +39,16 @@ export function parseCommandList(raw: string): string[] | null {
 
 	try {
 		const parsed = JSON.parse(jsonMatch[0]);
-		if (!Array.isArray(parsed)) return null;
+		if (
+			!Array.isArray(parsed) ||
+			parsed.some(
+				(command) =>
+					typeof command !== "string" ||
+					!command.trim() ||
+					/[\r\n]/.test(command),
+			)
+		)
+			return null;
 		return parsed;
 	} catch {
 		return null;
@@ -120,52 +76,27 @@ export function formatPlan(commands: string[]): string {
 	return `Planned ${commands.length} commands:\n${lines.join("\n")}\n\nExecute these commands sequentially to complete the task.`;
 }
 
-export async function handleDo(page: Page, args: string[]): Promise<Response> {
-	const { positional, dryRun, provider, model, baseUrl, env } =
-		parseDoFlags(args);
-
-	const instruction = positional.join(" ");
-	if (!instruction) {
-		return {
-			ok: false,
-			error:
-				'Usage: boathook --session NAME do "<instruction>" [--dry-run] [--provider anthropic|openai] [--model <model>]',
-		};
-	}
-
-	// Determine provider and API key (same as assert-ai)
-	const resolvedProvider = provider ?? (baseUrl ? "openai" : "anthropic");
-	let apiKey: string | undefined;
-
-	if (resolvedProvider === "anthropic") {
-		apiKey = process.env.ANTHROPIC_API_KEY;
-		if (!apiKey) {
-			return {
-				ok: false,
-				error:
-					"ANTHROPIC_API_KEY environment variable is required for the 'do' command.",
-			};
-		}
-	} else if (resolvedProvider === "openai") {
-		apiKey = process.env.OPENAI_API_KEY;
-		if (!apiKey) {
-			return {
-				ok: false,
-				error: "OPENAI_API_KEY environment variable is required.",
-			};
-		}
-	} else {
-		return {
-			ok: false,
-			error: `Unknown provider: ${resolvedProvider}`,
-		};
-	}
-
+export async function handleDo(
+	page: Page,
+	instruction: string,
+	{
+		dryRun,
+		env,
+		model,
+		baseUrl,
+		resolvedProvider,
+		key,
+	}: ModelSettings & { dryRun?: boolean; env?: string },
+	usage: string,
+): Promise<Response> {
+	const apiKey = process.env[key];
+	if (!apiKey)
+		return { ok: false, error: `${key} environment variable is required.` };
 	// Get current page context
 	const currentUrl = page.url();
 
 	// Build prompts
-	const systemPrompt = buildSystemPrompt(env);
+	const systemPrompt = buildSystemPrompt(env, usage);
 	const userPrompt = buildUserPrompt(currentUrl, instruction);
 
 	try {
@@ -180,7 +111,7 @@ export async function handleDo(page: Page, args: string[]): Promise<Response> {
 					"anthropic-version": "2023-06-01",
 				},
 				body: JSON.stringify({
-					model: model ?? "claude-sonnet-4-20250514",
+					model: model,
 					max_tokens: 1024,
 					system: systemPrompt,
 					messages: [{ role: "user", content: userPrompt }],
@@ -200,11 +131,10 @@ export async function handleDo(page: Page, args: string[]): Promise<Response> {
 		} else {
 			// Base URL is expected to already include the API version segment
 			// (e.g. https://openrouter.ai/api/v1), matching assert-ai
-			const apiBase = (
-				baseUrl ??
-				process.env.OPENAI_BASE_URL ??
-				"https://api.openai.com/v1"
-			).replace(/\/$/, "");
+			const apiBase = (baseUrl ?? "https://api.openai.com/v1").replace(
+				/\/$/,
+				"",
+			);
 			const resp = await fetch(`${apiBase}/chat/completions`, {
 				method: "POST",
 				headers: {
@@ -212,7 +142,7 @@ export async function handleDo(page: Page, args: string[]): Promise<Response> {
 					Authorization: `Bearer ${apiKey}`,
 				},
 				body: JSON.stringify({
-					model: model ?? "gpt-4o",
+					model: model,
 					messages: [
 						{ role: "system", content: systemPrompt },
 						{ role: "user", content: userPrompt },

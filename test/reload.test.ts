@@ -22,7 +22,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 describe("handleReload", () => {
 	test("reloads the page and returns title", async () => {
 		const page = mockPage();
-		const result = await handleReload(page as never, []);
+		const result = await handleReload(page as never);
 		expect(result).toEqual({ ok: true, data: "Reloaded Page" });
 		expect(page.reload).toHaveBeenCalledWith({
 			waitUntil: "domcontentloaded",
@@ -31,7 +31,7 @@ describe("handleReload", () => {
 
 	test("clears cache before reloading with --hard", async () => {
 		const page = mockPage();
-		const result = await handleReload(page as never, ["--hard"]);
+		const result = await handleReload(page as never, true);
 		expect(result).toEqual({ ok: true, data: "Reloaded Page" });
 		expect(page._mockClient.send).toHaveBeenCalledWith(
 			"Network.clearBrowserCache",
@@ -42,11 +42,18 @@ describe("handleReload", () => {
 		});
 	});
 
+	test("a failed hard reload releases its CDP session", async () => {
+		const page = mockPage();
+		page._mockClient.send.mockRejectedValueOnce(new Error("cache unavailable"));
+		expect((await handleReload(page as never, true)).ok).toBe(false);
+		expect(page._mockClient.detach).toHaveBeenCalledTimes(1);
+		expect(page.reload).not.toHaveBeenCalled();
+	});
 	test("returns error when reload throws", async () => {
 		const page = mockPage({
 			reload: mock(() => Promise.reject(new Error("Page crashed"))),
 		});
-		const result = await handleReload(page as never, []);
+		const result = await handleReload(page as never);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Page crashed");

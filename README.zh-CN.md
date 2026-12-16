@@ -422,7 +422,7 @@ boathook --json session list --idle 7d
 
 查看 `viewport get`、`throttle status`、`frame list`、`intercept list`、`console`、`network requests` 和 `network request` 也不会续期。使用 `--clear` 清除记录会更新时间。
 
-`--idle`、`--older-than` 和 `monitor history --last` 均接受整数分钟（`30m`）、小时（`24h`）或天（`7d`）。一天固定按 24 小时计算，跨夏令时切换也一样。
+`--idle` 和 `--older-than` 均接受整数分钟（`30m`）、小时（`24h`）或天（`7d`）。一天固定按 24 小时计算，跨夏令时切换也一样。
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
@@ -452,7 +452,7 @@ boathook session start regression --template work
   "variables": ["url"],
   "steps": [
     { "command": "goto", "input": { "url": "{{url}}" } },
-    { "command": "assert", "input": { "type": "visible", "operands": ["h1"] } },
+    { "command": "assert visible", "input": { "selector": "h1" } },
     { "command": "screenshot take" }
   ]
 }
@@ -467,7 +467,25 @@ boathook --session qa flow run check \
 
 用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
 
+用 `flow init login-smoke` 生成登录验收流程。需要从未登录状态开始时，用新名称创建不带模板的临时会话，传入所需的环境配置。流程保留已有浏览器数据。
+
 Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on-error` 可在普通失败后继续执行，退出码仍会反映失败。使用 `--json` 查看每一步的结果。
+
+步骤使用完整命令路径和具名字段。例如 `{"command":"assert visible","input":{"selector":"@e1"}}` 检查当前快照里的引用。`selector` 也接受 CSS。用 `boathook help assert` 和 `boathook help a11y` 查看可用的检查项。
+
+`form --data` 在首次输入前定位并检查所有字段。如果页面在输入期间发生变化，命令可能中途失败，已写入的字段会保留。重试前请先核对页面。
+
+### 回看截图
+
+`report` 生成截图画廊。`replay create` 用同一批截图按文件修改时间生成时间线。两个 HTML 文件都内嵌图片，至少需要一张截图。每一步的执行结果和耗时请查看 Flow 回执。
+
+```bash
+boathook --session qa a11y audit main --standard wcag2aa
+boathook --session qa a11y headings
+boathook --session qa screenshot take
+boathook --session qa report --out report.html
+boathook --session qa replay create qa --out timeline.html
+```
 
 ### 复制、粘贴与上传文件
 
@@ -479,9 +497,7 @@ boathook --session qa --tab checkout clipboard paste
 boathook --session qa --tab checkout upload '#files' first.txt 'second document.txt'
 ```
 
-剪贴板默认保存在具名会话的内存中，同一会话的标签共享。停止或清理会话会清除这份文本。`clipboard read` 默认只返回文本元数据，加 `--text` 可读取内容。复制读取所选文档的实际选区。粘贴向该文档当前获得焦点的编辑区域派发纯文本粘贴事件。页面允许默认动作时由浏览器插入文本，页面取消事件时由它自己的处理器决定如何插入。
-
-`wipe` 会关闭多余标签页，恢复首个标签页并选中空白主文档，并清除当前会话浏览器资料中的 Cookie、localStorage、sessionStorage、诊断记录、元素引用和会话剪贴板。首个标签页的拦截规则和下载回执保留。清理 Web Storage 需要内置 Chrome 扩展的 `browsingData` 权限。清理不完整时返回 `WIPE_INCOMPLETE`。
+剪贴板默认保存在具名会话的内存中，同一会话的标签共享。停止会话后这份文本会被清除。`clipboard read` 默认只返回文本元数据，加 `--text` 可读取内容。复制读取所选文档的实际选区。粘贴向该文档当前获得焦点的编辑区域派发纯文本粘贴事件。页面允许默认动作时由浏览器插入文本，页面取消事件时由它自己的处理器决定如何插入。
 
 加 `--system --origin https://example.com` 可通过 Chrome 访问指定来源的系统剪贴板。所选文档来源必须一致，Chrome 必须已经授予对应权限。访问失败会返回错误。
 
@@ -504,7 +520,7 @@ boathook --json --session qa \
   screenshot take --out page.png
 ```
 
-脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。用 `--input-json` 传入数据，把 `signal` 交给支持取消的操作。
+脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。Flow 可直接填写 `input.file` 和 `input.args`。把 `signal` 交给支持取消的操作。
 
 Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
 

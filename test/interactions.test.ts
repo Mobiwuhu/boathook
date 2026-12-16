@@ -20,6 +20,7 @@ function mockPage() {
 	return {
 		keyboard: {
 			press: mock((_key: string) => Promise.resolve()),
+			up: mock((_key: string) => Promise.resolve()),
 		},
 		url: mock(() => "https://example.com"),
 		waitForURL: mock(async () => {
@@ -283,6 +284,26 @@ describe("handlePress", () => {
 			expect(result.data).toContain("Shift+Tab");
 		}
 		expect(page.keyboard.press).toHaveBeenCalledWith("Shift+Tab");
+		expect(page.keyboard.up).not.toHaveBeenCalled();
+	});
+
+	test("releases only the keys dispatched before an unknown chord key", async () => {
+		const page = mockPage();
+		(page.keyboard.press as ReturnType<typeof mock>).mockRejectedValueOnce(
+			new Error('keyboard.press: Unknown key: "Unknown"'),
+		);
+
+		expect(
+			await handlePress(page, ["Control+Shift+Unknown+Alt", "Tab"]),
+		).toEqual({
+			ok: false,
+			error: 'keyboard.press: Unknown key: "Unknown"',
+		});
+		expect(page.keyboard.press).toHaveBeenCalledTimes(1);
+		expect((page.keyboard.up as ReturnType<typeof mock>).mock.calls).toEqual([
+			["Shift"],
+			["Control"],
+		]);
 	});
 
 	test("returns error when no key is provided", async () => {

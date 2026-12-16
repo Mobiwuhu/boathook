@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { handleLogin as login } from "../packages/core/src/commands/login.ts";
+import { sessionCommands } from "../packages/core/src/commands/definitions/session.ts";
+import type { handleLogin as login } from "../packages/core/src/commands/login.ts";
 import {
 	type CommandConfig,
 	TRUST_PROJECT_CONFIG_ENV,
@@ -58,7 +59,14 @@ function handleLogin(
 	page: ReturnType<typeof mockPage>,
 	args: string[],
 ) {
-	return login(config, page, args, page.screenshot);
+	const call = sessionCommands.login.prepare("login", args);
+	return call.ok
+		? call.run({
+				config,
+				page,
+				environment: { saveImage: page.screenshot },
+			} as never)
+		: call;
 }
 
 describe("login command", () => {
@@ -218,7 +226,8 @@ describe("login command", () => {
 		expect(res.ok).toBe(false);
 		if (!res.ok) {
 			expect(res.error).toContain("Login failed");
-			expect(res.error).toContain("Could not find input field");
+			expect(res.error).toContain("Element not found");
+			expect(page.getByRole).toHaveBeenCalledTimes(1);
 		}
 	});
 });

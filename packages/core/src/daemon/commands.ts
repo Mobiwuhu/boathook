@@ -12,16 +12,13 @@ import { evaluateFlowCondition } from "../commands/assert.ts";
 import { commandOperands } from "../commands/call.ts";
 import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
+	ExecutionPlan,
 	PageBehavior,
 	PageInvocation,
 	RunInventory,
 	SessionInvocation,
 } from "../commands/definitions/definition.ts";
-import {
-	answerDialog,
-	dialogStatus,
-	readDialogInput,
-} from "../commands/dialog.ts";
+import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { handleLogin } from "../commands/login.ts";
 import { prepareCommandArgs } from "../commands/prepare.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
@@ -58,10 +55,10 @@ type CommandExecution = Budget & {
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
-	| (Scheduled<RunCommand> & {
-			inspection?: boolean;
-			handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
-	  })
+	| (Scheduled<RunCommand> &
+			Pick<ExecutionPlan, "inspection" | "inputHolds"> & {
+				handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
+			})
 	| { response: Response | Promise<Response> };
 
 async function attachPageDiagnostics(
@@ -226,7 +223,7 @@ export function createSessionCommands(
 		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
 	): Promise<Response> {
-		holds.assertCompatible(tabs.page(tab), definition.inputUse, request.args);
+		holds.assertCompatible(tabs.page(tab), definition.inputUse);
 		const activity =
 			request.observe && definition.effect
 				? new PageActivity(tab.diagnostics)
@@ -367,7 +364,6 @@ export function createSessionCommands(
 					run({
 						sessionContext: browser.expose(context),
 						setOffline: (offline) => environment.setOffline(offline, signal),
-						clearWebStorage: options?.clearWebStorage,
 						signal,
 						tabs,
 						tabPage: (tab) => browser.expose(tabs.page(tab)),
@@ -406,6 +402,7 @@ export function createSessionCommands(
 	function inspect(request: Request, read: RunInventory): CommandPlan {
 		return {
 			inspection: true,
+			inputHolds: "preserve",
 			run: async (execution) =>
 				read({
 					request,
@@ -439,7 +436,7 @@ export function createSessionCommands(
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
 		if (definition?.scope === "query") {
-			const prepared = definition.prepare(path, request.args);
+			const prepared = definition.prepare(path, request.args, request);
 			return {
 				response: prepared.ok
 					? prepared.run({
@@ -451,16 +448,17 @@ export function createSessionCommands(
 		}
 		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "inspect") {
-			const prepared = definition.prepare(path, request.args);
+			const prepared = definition.prepare(path, request.args, request);
 			return prepared.ok
 				? inspect(pinned, prepared.run)
 				: { response: prepared };
 		}
 		if (definition?.scope === "session") {
-			const prepared = definition.prepare(path, request.args);
+			const prepared = definition.prepare(path, request.args, request);
 			if (!prepared.ok) return { response: prepared };
-			if (prepared.inspect) return inspect(pinned, prepared.inspect);
 			return {
+				inspection: prepared.inspection,
+				inputHolds: prepared.inputHolds,
 				async run(execution) {
 					checkBudget(execution);
 					// Any session command can run page steps through its FlowRuntime.
@@ -481,11 +479,10 @@ export function createSessionCommands(
 			};
 		}
 		if (definition) {
-			const prepared = definition.prepare(path, request.args);
+			const prepared = definition.prepare(path, request.args, request);
 			if (!prepared.ok) return { response: prepared };
-			if (prepared.inspect) return inspect(pinned, prepared.inspect);
-			const dialog = readDialogInput(pinned);
-			if (dialog) {
+			if ("dialog" in prepared) {
+				const { dialog } = prepared;
 				if (dialog.action === "status" && dialog.actionId !== undefined)
 					return {
 						response: replies.status(
@@ -547,9 +544,14 @@ export function createSessionCommands(
 						prepared.behavior ?? definition,
 						prepared.run,
 					);
-			return prepared.exclusive
+			const scheduled: Scheduled<RunCommand> = prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
-				: { ...onTab(pinned, bind), inspection: prepared.inspection };
+				: onTab(pinned, bind);
+			return {
+				...scheduled,
+				inspection: prepared.inspection,
+				inputHolds: prepared.inputHolds,
+			};
 		}
 		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
 		if (!plugin)
@@ -559,6 +561,7 @@ export function createSessionCommands(
 		if (plugin.scope === "inspect")
 			return {
 				inspection: true,
+				inputHolds: "preserve",
 				run: async (execution) => plugin.run({ request: pinned, ...execution }),
 			};
 		if (plugin.scope !== "page")
@@ -625,17 +628,15 @@ export function createSessionCommands(
 						"An input hold ID can target only one tab.",
 						2,
 					);
-				const closesTab = request.cmd === "tab" && request.args[0] === "close";
-				if (!prepared.inspection && !closesTab) holds.assertIdle();
+				if (!prepared.inputHolds) holds.assertIdle();
 				return scoped(execution);
 			};
 		return "select" in prepared
 			? {
-					handoff: prepared.handoff,
-					select: prepared.select,
+					...prepared,
 					bind: (id) => admit(prepared.bind(id), id),
 				}
-			: { run: admit(prepared.run) };
+			: { ...prepared, run: admit(prepared.run) };
 	}
 
 	function requirePlugin(id: string | undefined) {
@@ -678,11 +679,8 @@ export function createSessionCommands(
 		outer: Request,
 	): Promise<Request> {
 		const [root] = step.command.split(" ");
-		if (
-			!root ||
-			(root !== "plugin" &&
-				(!builtinCommand(root) || root === "flow" || root === "test-matrix"))
-		)
+		const command = root && builtinCommand(root);
+		if (root !== "plugin" && (!command || command.entry === "standalone"))
 			throw new CommandError(
 				"INVALID_FLOW_COMMAND",
 				`Flow cannot invoke '${step.command}'.`,
@@ -755,7 +753,6 @@ export function createSessionCommands(
 				{
 					plugins: rolePlugins,
 					networkRules: role.networkRules,
-					clearWebStorage: role.clearWebStorage,
 					pluginUrl: config?.environments?.[environment]?.loginUrl,
 				},
 				() => {},
@@ -806,7 +803,7 @@ export function createSessionCommands(
 				return handleLogin(
 					config,
 					page,
-					["--env", name],
+					name,
 					environment.forPage(deps.page, signal, page).saveImage,
 				);
 			});
@@ -815,7 +812,13 @@ export function createSessionCommands(
 		clearMemory: (allowRefClear: boolean) =>
 			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
 		deadline(request: Request) {
-			if (builtinCommand(request.cmd)?.timeoutExempt) return undefined;
+			const selected = selectBuiltinCommand(request.cmd, request.args);
+			if (
+				request.timeout === undefined &&
+				selected?.definition &&
+				selected.timeoutExempt
+			)
+				return undefined;
 			return resolveTimeout(request.timeout, config?.timeout);
 		},
 	};

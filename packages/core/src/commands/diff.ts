@@ -1,11 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
-import type { CommandConfig } from "../config/schema.ts";
+import type { CommandConfig, FlowConfig, FlowStep } from "../config/schema.ts";
 import { resolveFlow } from "../flows/loader.ts";
-import { interpolateVars, parseVars } from "../flows/variables.ts";
+import {
+	interpolateVars,
+	missingFlowVariables,
+	parseAssignments,
+} from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
@@ -49,6 +54,65 @@ function deploymentUrl(value: string, path: string) {
 	).href;
 }
 
+function containsNavigation(step: FlowStep): boolean {
+	if ("command" in step) return step.command === "goto";
+	if ("while" in step) return step.while.steps.some(containsNavigation);
+	return (
+		step.if.then.some(containsNavigation) ||
+		!!step.if.else?.some(containsNavigation)
+	);
+}
+
+export function comparisonPaths(
+	flow: FlowConfig,
+	assignments?: string[],
+): string[] {
+	const vars = parseAssignments(assignments);
+	const missing = missingFlowVariables(flow.variables, vars);
+	if (missing.length)
+		throw new CommandError(
+			"MISSING_FLOW_VARIABLE",
+			`Missing variables for comparison Flow: ${missing.join(", ")}`,
+		);
+	const pages: string[] = [];
+	for (const step of flow.steps) {
+		if (!("command" in step)) {
+			if (containsNavigation(step))
+				throw new Error("Comparison Flow goto steps must be at the top level.");
+			continue;
+		}
+		if (step.command !== "goto") continue;
+		const input = step.input?.url;
+		if (typeof input !== "string" || !input.trim())
+			throw new Error(
+				"Each comparison Flow goto step needs a non-empty url input.",
+			);
+		const path = interpolateVars(input, vars, (key) => {
+			throw new CommandError(
+				"MISSING_FLOW_VARIABLE",
+				`Missing variable in comparison Flow goto URL: ${key}`,
+			);
+		});
+		if (!path.trim())
+			throw new Error("Comparison Flow goto URL is empty after interpolation.");
+		const absolute = URL.parse(path);
+		if (
+			(absolute &&
+				absolute.protocol !== "http:" &&
+				absolute.protocol !== "https:") ||
+			(!absolute && /^[a-z][a-z\d+.-]*:/i.test(path)) ||
+			path.startsWith("//")
+		)
+			throw new Error(
+				"Comparison Flow goto steps require HTTP(S) URLs or relative paths.",
+			);
+		pages.push(path);
+	}
+	if (!pages.length)
+		throw new Error("The comparison Flow must contain at least one goto step.");
+	return pages;
+}
+
 export async function handleDiffUrl(
 	page: Page,
 	baseline: string,
@@ -70,21 +134,7 @@ export async function handleDiffUrl(
 			context.cwd,
 		);
 		if (!flow) return { ok: false, error };
-		const vars = parseVars(
-			(options.vars ?? []).flatMap((entry) => ["--var", entry]),
-		);
-		const pages = flow.steps.flatMap((step) =>
-			"command" in step &&
-			step.command === "goto" &&
-			typeof step.input?.url === "string"
-				? [interpolateVars(step.input.url, vars)]
-				: [],
-		);
-		if (!pages.length)
-			return {
-				ok: false,
-				error: "The comparison Flow must contain at least one goto step.",
-			};
+		const pages = comparisonPaths(flow, options.vars);
 		pairs.length = 0;
 		for (const path of pages)
 			pairs.push({

@@ -1,25 +1,17 @@
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
 import { resolveLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
 
 export async function handleUpload(
 	page: DocumentRoot,
-	args: string[],
+	{ target, files: paths }: { target: string; files: string[] },
+	deadline?: number,
 ): Promise<Response> {
-	const [target, ...files] = args;
-	if (!target || !files.length) {
-		return {
-			ok: false,
-			error:
-				"Usage: boathook --session NAME upload <selector|@ref> <file> [file ...]",
-		};
-	}
 	try {
 		const result = resolveLocator(page, target);
 		if ("error" in result) return { ok: false, error: result.error };
-		const paths = files.map((file) => resolve(file));
 		let directory = false;
 		for (const path of paths) {
 			const entry = await stat(path).catch(() => undefined);
@@ -32,7 +24,9 @@ export async function handleUpload(
 			else if (!entry.isFile())
 				return { ok: false, error: `Not a regular file or directory: ${path}` };
 		}
-		await result.locator.setInputFiles(paths, { timeout: 10_000 });
+		await result.locator.setInputFiles(paths, {
+			timeout: browserTimeout(deadline),
+		});
 		if (directory)
 			return { ok: true, data: `Uploaded directory to ${target}.` };
 		const count = paths.length;

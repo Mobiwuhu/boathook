@@ -1,184 +1,133 @@
-import { describe, expect, mock, test } from "bun:test";
-import { handleForm } from "../packages/core/src/commands/form.ts";
+import { expect, mock, test } from "bun:test";
+import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
 
-function mockFormPage(
-	fields: Record<string, { role: string }> = {},
-	labels: Record<string, { tagName: string }> = {},
-	placeholders: Record<string, { tagName: string }> = {},
-) {
-	const match = (found: boolean) => ({
-		found,
-		or(other: { found: boolean }) {
-			return match(found || other.found);
-		},
-		count: async () => Number(found),
-		setChecked: mock(async () => {}),
-		evaluate: async () => false,
-		elementHandle: async () => ({
-			fill: mock(async () => {}),
-			evaluate: async () => ({ actualLength: 0 }),
-			dispose: async () => {},
-		}),
-	});
-	return {
+type Field = {
+	name: string;
+	role?: string;
+	label?: boolean;
+	placeholder?: boolean;
+	checked?: boolean;
+};
+
+function formContext(...fields: Field[]) {
+	const fill = mock(async (_value: string) => {});
+	const setChecked = mock(async (value: boolean) => value);
+	function match(nodes: Field[]) {
+		const unique = () => {
+			if (nodes.length !== 1) throw new Error("strict mode violation");
+			return nodes[0] as Field;
+		};
+		return {
+			nodes,
+			or(other: { nodes: Field[] }) {
+				return match([...new Set([...nodes, ...other.nodes])]);
+			},
+			count: async () => nodes.length,
+			isChecked: async () => unique().checked ?? false,
+			evaluate: async () => {
+				unique();
+				return false;
+			},
+			elementHandle: async () => {
+				const field = unique();
+				return {
+					fill,
+					isChecked: async () => field.checked ?? false,
+					isDisabled: async () => false,
+					setChecked,
+					dispose: async () => {},
+					evaluate: async () => ({ actualLength: 0 }),
+				};
+			},
+		};
+	}
+	const root = {
 		getByRole: (role: string, { name }: { name: string }) =>
-			match(fields[name]?.role === role),
-		getByLabel: (name: string) => match(Object.hasOwn(labels, name)),
+			match(
+				fields.filter((field) => field.name === name && field.role === role),
+			),
+		getByLabel: (name: string) =>
+			match(fields.filter((field) => field.name === name && field.label)),
 		getByPlaceholder: (name: string) =>
-			match(Object.hasOwn(placeholders, name)),
-	} as never;
+			match(fields.filter((field) => field.name === name && field.placeholder)),
+	};
+	return {
+		context: { target: () => root, request: {} } as never,
+		fill,
+		setChecked,
+	};
 }
 
-describe("handleForm", () => {
-	// ── Argument validation ──────────────────────────────────────────
+const prepare = (args: string[]) =>
+	workflowsCommands.form.prepare("form", args);
 
-	test("returns error when --data is missing", async () => {
-		const page = mockFormPage();
-		const result = await handleForm(page, []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toContain("Usage");
+test.each([
+	[[]],
+	[["--data"]],
+	[["--data", "not-json"]],
+	[["--data", "[1,2,3]"]],
+	[["--data", "null"]],
+	[["--data", '{"Email":"value","Label":4}']],
+	[["--data", '{"Label":4,"Email":"value"}']],
+	[["--data", '{"Email":"value"," : ":true}']],
+	[["--data", '{"Email":"value"," Email:":"duplicate"}']],
+	[["--data", '{"Email":"value"}', "--bogus"]],
+	[["--data", "{}", "--data", "{}"]],
+	[["--data", '{"Email":"value"}', "surplus"]],
+])("rejects invalid form arguments during preparation %j", (args) => {
+	expect(prepare(args)).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+});
+
+test("form resolves accessible names, labels and placeholders using the element actions", async () => {
+	const { context, fill, setChecked } = formContext(
+		{ name: "Code", role: "textbox" },
+		{ name: "Email", label: true },
+		{ name: "Search", placeholder: true },
+		{ name: "One", role: "menuitemcheckbox" },
+		{ name: "Remember me", role: "checkbox", checked: true },
+	);
+	const action = prepare([
+		"--data",
+		'{" Code: ":"sensitive","Email":"email","Search":"","One":true,"Remember me":false}',
+	]);
+	if (!action.ok) throw new Error(action.error);
+	const result = await action.run(context);
+	expect(result).toMatchObject({
+		ok: true,
+		data: expect.stringContaining("Filled 5 fields"),
 	});
+	expect(JSON.stringify(result)).not.toContain("sensitive");
+	expect(fill.mock.calls.map(([value]) => value)).toEqual([
+		"sensitive",
+		"email",
+		"",
+	]);
+	expect(setChecked.mock.calls.map(([value]) => value)).toEqual([true, false]);
+});
 
-	test("returns error for invalid JSON", async () => {
-		const page = mockFormPage();
-		const result = await handleForm(page, ["--data", "not-json"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toContain("Invalid JSON");
-	});
-
-	test("returns error for non-object JSON", async () => {
-		const page = mockFormPage();
-		const result = await handleForm(page, ["--data", "[1,2,3]"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toContain("must be a JSON object");
-	});
-
-	test("returns error for unknown flags", async () => {
-		const page = mockFormPage();
-		const result = await handleForm(page, ["--data", '{"x":"y"}', "--bogus"]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toContain("Unknown flag");
-	});
-
-	// ── Role-based matching (existing behaviour) ─────────────────────
-
-	test("fills a textbox matched by accessible name", async () => {
-		const page = mockFormPage({ Username: { role: "textbox" } });
-		const result = await handleForm(page, [
-			"--data",
-			'{"Username":"testuser"}',
-		]);
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Username");
-			expect(result.data).not.toContain("testuser");
-			expect(result.data).toContain("Filled");
-		}
-	});
-
-	test("checks a checkbox matched by accessible name", async () => {
-		const page = mockFormPage({ Subscribe: { role: "checkbox" } });
-		const result = await handleForm(page, ["--data", '{"Subscribe":true}']);
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Subscribe");
-			expect(result.data).toContain("true");
-		}
-	});
-
-	// ── Label fallback (existing behaviour) ──────────────────────────
-
-	test("fills via getByLabel when role matching misses", async () => {
-		const page = mockFormPage({}, { Email: { tagName: "input" } });
-		const result = await handleForm(page, ["--data", '{"Email":"a@b.com"}']);
-		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).not.toContain("a@b.com");
-	});
-
-	// ── Key normalisation: trailing colon ────────────────────────────
-
-	test("strips trailing colon from field key before matching", async () => {
-		const page = mockFormPage({ Username: { role: "textbox" } });
-		const result = await handleForm(page, [
-			"--data",
-			'{"Username:":"testuser"}',
-		]);
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Username:");
-			expect(result.data).toContain("Filled");
-		}
-	});
-
-	test("strips trailing colon from boolean field key", async () => {
-		const page = mockFormPage({ "Remember me": { role: "checkbox" } });
-		const result = await handleForm(page, ["--data", '{"Remember me:":true}']);
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Remember me:");
-			expect(result.data).toContain("true");
-		}
-	});
-
-	// ── Key normalisation: whitespace ────────────────────────────────
-
-	test("trims whitespace from field key before matching", async () => {
-		const page = mockFormPage({ Email: { role: "textbox" } });
-		const result = await handleForm(page, ["--data", '{" Email ":"a@b.com"}']);
-		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("Filled");
-	});
-
-	// ── Placeholder fallback ─────────────────────────────────────────
-
-	test("fills via getByPlaceholder when role and label both miss", async () => {
-		const page = mockFormPage(
-			{},
-			{},
-			{ "Enter your email": { tagName: "input" } },
-		);
-		const result = await handleForm(page, [
-			"--data",
-			'{"Enter your email":"a@b.com"}',
-		]);
-		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("Filled");
-	});
-
-	test("fills via getByPlaceholder for normalised key", async () => {
-		const page = mockFormPage({}, {}, { "Search here": { tagName: "input" } });
-		const result = await handleForm(page, [
-			"--data",
-			'{"Search here:":"query"}',
-		]);
-		expect(result.ok).toBe(true);
-		if (result.ok) expect(result.data).toContain("Filled");
-	});
-
-	// ── Error when nothing matches ───────────────────────────────────
-
-	test("reports error with original key when no matching field found", async () => {
-		const page = mockFormPage();
-		const result = await handleForm(page, ["--data", '{"Nonexistent:":"val"}']);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Nonexistent:");
-			expect(result.error).toContain("no matching form field found");
-		}
-	});
-
-	// ── Mixed success / failure ──────────────────────────────────────
-
-	test("reports partial failure when some fields match and others don't", async () => {
-		const page = mockFormPage({ Username: { role: "textbox" } });
-		const result = await handleForm(page, [
-			"--data",
-			'{"Username":"user","Missing":"val"}',
-		]);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("✓ Username");
-			expect(result.error).toContain("✗ Missing");
-		}
-	});
+test.each([
+	{
+		fields: [{ name: "Code", role: "textbox" }],
+		error: "no matching form field found",
+	},
+	{
+		fields: [
+			{ name: "Code", role: "textbox" },
+			{ name: "Email", role: "textbox" },
+			{ name: "Email", label: true },
+		],
+		error: "strict mode violation",
+	},
+])("form validates every target before filling (%j)", async ({
+	fields,
+	error,
+}) => {
+	const { context, fill } = formContext(...fields);
+	const action = prepare(["--data", '{"Code":"value","Email:":"second"}']);
+	if (!action.ok) throw new Error(action.error);
+	const result = await action.run(context);
+	if (result.ok) throw new Error("Expected field error");
+	expect(result.error).toContain("Email:");
+	expect(result.error).toContain(error);
+	expect(fill).not.toHaveBeenCalled();
 });

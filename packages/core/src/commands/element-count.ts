@@ -4,17 +4,9 @@ import { jsonResponse, type Response } from "../ipc/result.ts";
 
 export async function handleElementCount(
 	page: DocumentRoot,
-	args: string[],
+	selector: string,
 	json = false,
 ): Promise<Response> {
-	const selector = args[0];
-	if (!selector) {
-		return {
-			ok: false,
-			error: "Usage: boathook --session NAME element-count <selector|@ref>",
-		};
-	}
-
 	try {
 		const resolved = resolveLocator(page, selector);
 		if ("error" in resolved) {

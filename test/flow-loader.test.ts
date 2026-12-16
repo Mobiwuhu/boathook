@@ -107,29 +107,6 @@ describe("loadFlowFile", () => {
 		expect(error).toContain("missing.json");
 	});
 
-	test("accepts wipe step", () => {
-		const flowPath = join(testDir, "wipe-flow.json");
-		writeFileSync(
-			flowPath,
-			JSON.stringify({
-				description: "Login page renders for unauthenticated users",
-				steps: [
-					{ command: "wipe" },
-					{ command: "goto", input: { url: "https://example.com/login" } },
-					{
-						command: "assert",
-						input: { type: "text-contains", operands: ["Log in"] },
-					},
-				],
-			}),
-		);
-
-		const { flow, error } = loadFlowFile(flowPath);
-		expect(error).toBeNull();
-		expect(flow).not.toBeNull();
-		expect(flow?.steps).toHaveLength(3);
-	});
-
 	test("validates nested if/while steps", () => {
 		const flowPath = join(testDir, "conditional.json");
 		writeFileSync(

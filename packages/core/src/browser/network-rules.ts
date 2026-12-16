@@ -41,16 +41,7 @@ export async function loadNetworkExtension(
 			predicate: isLoadedWorker,
 			timeout: 5000,
 		}));
-	return {
-		networkRules: new NetworkRuleStore(worker),
-		// Chrome's local storage removal also clears the profile's session storage.
-		clearWebStorage: () =>
-			worker.evaluate(() =>
-				chrome.browsingData.removeLocalStorage({
-					originTypes: { unprotectedWeb: true, protectedWeb: true },
-				}),
-			),
-	};
+	return new NetworkRuleStore(worker);
 }
 
 export class NetworkRuleStore {

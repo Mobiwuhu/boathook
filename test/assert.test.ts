@@ -3,114 +3,11 @@ import { clearRefs } from "../packages/core/src/browser/refs.ts";
 import {
 	evaluateAssertCondition,
 	evaluateFlowCondition,
-	handleAssert,
-	parseAssertArgs,
+	type handleAssert,
 } from "../packages/core/src/commands/assert.ts";
+import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
 import type { CommandConfig } from "../packages/core/src/config/schema.ts";
 import { assignRefs } from "./support/refs.ts";
-
-describe("parseAssertArgs", () => {
-	test("parses visible subcommand", () => {
-		const result = parseAssertArgs(["visible", ".btn"]);
-		expect(result).toEqual({ condition: { visible: ".btn" } });
-	});
-
-	test("parses not-visible subcommand", () => {
-		const result = parseAssertArgs(["not-visible", ".btn"]);
-		expect(result).toEqual({ condition: { notVisible: ".btn" } });
-	});
-
-	test("parses text-contains subcommand", () => {
-		const result = parseAssertArgs(["text-contains", "Welcome back"]);
-		expect(result).toEqual({ condition: { textContains: "Welcome back" } });
-	});
-
-	test("parses text-not-contains subcommand", () => {
-		const result = parseAssertArgs(["text-not-contains", "Error"]);
-		expect(result).toEqual({ condition: { textNotContains: "Error" } });
-	});
-
-	test("parses url-contains subcommand", () => {
-		const result = parseAssertArgs(["url-contains", "/dashboard"]);
-		expect(result).toEqual({ condition: { urlContains: "/dashboard" } });
-	});
-
-	test("parses url-pattern subcommand", () => {
-		const result = parseAssertArgs(["url-pattern", "^https://"]);
-		expect(result).toEqual({ condition: { urlPattern: "^https://" } });
-	});
-
-	test("parses element-text subcommand", () => {
-		const result = parseAssertArgs(["element-text", "h1", "Welcome"]);
-		expect(result).toEqual({
-			condition: { elementText: { selector: "h1", contains: "Welcome" } },
-		});
-	});
-
-	test("parses element-count subcommand", () => {
-		const result = parseAssertArgs(["element-count", "li", "5"]);
-		expect(result).toEqual({
-			condition: { elementCount: { selector: "li", count: 5 } },
-		});
-	});
-
-	test("returns error for unknown subcommand", () => {
-		const result = parseAssertArgs(["badcmd", "arg"]);
-		expect(result).toHaveProperty("error");
-		expect((result as { error: string }).error).toContain(
-			"Unknown assert type",
-		);
-	});
-
-	test("returns error for missing arguments", () => {
-		const result = parseAssertArgs(["visible"]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("returns error for empty args", () => {
-		const result = parseAssertArgs([]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("parses element-text with missing text arg as error", () => {
-		const result = parseAssertArgs(["element-text", "h1"]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("parses element-count with non-numeric count as error", () => {
-		const result = parseAssertArgs(["element-count", "li", "abc"]);
-		expect(result).toHaveProperty("error");
-	});
-
-	test("parses permission subcommand", () => {
-		const result = parseAssertArgs(["permission", "Create User", "granted"]);
-		expect(result).toEqual({
-			permission: { name: "Create User", direction: "granted" },
-			vars: {},
-		});
-	});
-
-	test("parses permission subcommand with vars", () => {
-		const result = parseAssertArgs([
-			"permission",
-			"Create User",
-			"granted",
-			"--var",
-			"base_url=https://example.com",
-		]);
-		expect(result).toEqual({
-			permission: { name: "Create User", direction: "granted" },
-			vars: { base_url: "https://example.com" },
-		});
-	});
-
-	test("returns error for invalid permission direction", () => {
-		const result = parseAssertArgs(["permission", "Create User", "allow"]);
-		expect(result).toHaveProperty("error");
-		expect((result as { error: string }).error).toContain("granted");
-		expect((result as { error: string }).error).toContain("denied");
-	});
-});
 
 // Mock page for evaluateAssertCondition tests
 function createMockPage(opts: {
@@ -449,19 +346,80 @@ const PERM_CONFIG: CommandConfig = {
 	},
 };
 
-describe("handleAssert", () => {
-	test("returns error for empty args", async () => {
-		const page = createMockPage({});
-		const result = await handleAssert(null, page, []);
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Usage");
-		}
-	});
+function prepare(...args: string[]) {
+	const match = selectBuiltinCommand("assert", args);
+	if (!match) throw Error("Missing assert");
+	if (match.failure) return match.failure;
+	if (match.definition.scope !== "page")
+		throw Error("Expected a page assertion");
+	return match.definition.prepare(
+		["assert", ...match.prefix].join(" "),
+		match.args,
+	);
+}
 
+test.each([
+	["visible", ".btn"],
+	["not-visible", ".absent"],
+	["text-contains", "Welcome back"],
+	["text-not-contains", "Error"],
+	["url-contains", "/dashboard"],
+	["url-pattern", "^https://"],
+	["element-text", "h1", "Welcome"],
+	["element-count", "li", "5"],
+])("runs the declared %s condition against the document", async (...args) => {
+	const page = createMockPage({
+		visibleSelectors: new Set([".btn"]),
+		bodyText: "Welcome back",
+		elementTexts: { h1: "Welcome" },
+		elementCounts: { li: 5 },
+	});
+	expect((await runAssert(null, page, args)).ok).toBe(true);
+});
+
+test.each([
+	[],
+	["badcmd", "arg"],
+	["visible"],
+	["element-text", "h1"],
+	["element-count", "li", "abc"],
+	["visible", ".btn", "extra"],
+	["element-count", "li", "2x"],
+	["element-count", "li", "2.5"],
+	["element-count", "li", "9007199254740992"],
+	["element-count", "li", "-1"],
+	["url-pattern", "["],
+	["visible", ".btn", "--var", "a=b"],
+	["permission", "Create User", "allow"],
+	["permission", "Create User", "granted", "--var", "missing-value"],
+])("rejects invalid assert inputs before browser admission: %s", (...args) => {
+	expect(prepare(...args)).toMatchObject({
+		ok: false,
+		code: "INVALID_ARGUMENTS",
+	});
+});
+
+function runAssert(
+	config: CommandConfig | null,
+	page: Parameters<typeof handleAssert>[1],
+	args: string[],
+	variables?: string[],
+) {
+	const prepared = prepare(
+		...args,
+		...(variables ?? []).flatMap((value) => ["--var", value]),
+	);
+	if (!prepared.ok) throw new Error(prepared.error);
+	if (!("run" in prepared)) throw Error("Expected a runnable assertion");
+	return prepared.run({ config, page, target: () => page } as Parameters<
+		typeof prepared.run
+	>[0]);
+}
+
+describe("handleAssert", () => {
 	test("passes for visible assertion when element is visible", async () => {
 		const page = createMockPage({ visibleSelectors: new Set([".btn"]) });
-		const result = await handleAssert(null, page, ["visible", ".btn"]);
+		const result = await runAssert(null, page, ["visible", ".btn"]);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("PASS");
@@ -471,7 +429,7 @@ describe("handleAssert", () => {
 
 	test("fails for visible assertion with reason in error", async () => {
 		const page = createMockPage({ visibleSelectors: new Set() });
-		const result = await handleAssert(null, page, ["visible", ".btn"]);
+		const result = await runAssert(null, page, ["visible", ".btn"]);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("FAIL");
@@ -484,7 +442,7 @@ describe("handleAssert", () => {
 		const configNoPerms: CommandConfig = {
 			environments: PERM_CONFIG.environments,
 		};
-		const result = await handleAssert(configNoPerms, page, [
+		const result = await runAssert(configNoPerms, page, [
 			"permission",
 			"Create User",
 			"granted",
@@ -497,7 +455,7 @@ describe("handleAssert", () => {
 
 	test("permission assertion with unknown permission name returns error", async () => {
 		const page = createMockPage({});
-		const result = await handleAssert(PERM_CONFIG, page, [
+		const result = await runAssert(PERM_CONFIG, page, [
 			"permission",
 			"Delete User",
 			"granted",
@@ -515,7 +473,7 @@ describe("handleAssert", () => {
 			environments: PERM_CONFIG.environments,
 			permissions: {},
 		};
-		const result = await handleAssert(configEmptyPerms, page, [
+		const result = await runAssert(configEmptyPerms, page, [
 			"permission",
 			"Nonexistent",
 			"granted",
@@ -533,13 +491,12 @@ describe("handleAssert", () => {
 		});
 		// Mock goto for the permission page navigation
 		page.goto = mock(async () => null);
-		const result = await handleAssert(PERM_CONFIG, page, [
-			"permission",
-			"Create User",
-			"granted",
-			"--var",
-			"base_url=https://example.com",
-		]);
+		const result = await runAssert(
+			PERM_CONFIG,
+			page,
+			["permission", "Create User", "granted"],
+			["base_url=https://example.com"],
+		);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("PASS");
@@ -552,18 +509,25 @@ describe("handleAssert", () => {
 		// "denied" condition is textContains "Access Denied", but the page body has no such text
 		const page = createMockPage({ bodyText: "Welcome to Admin" });
 		page.goto = mock(async () => null);
-		const result = await handleAssert(PERM_CONFIG, page, [
-			"permission",
-			"Create User",
-			"denied",
-			"--var",
-			"base_url=https://example.com",
-		]);
+		const result = await runAssert(
+			PERM_CONFIG,
+			page,
+			["permission", "Create User", "denied"],
+			["base_url=https://example.com"],
+		);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("FAIL");
 			expect(result.error).toContain("Create User");
 			expect(result.error).toContain("denied");
 		}
+	});
+	test("does not navigate with an unresolved permission URL", async () => {
+		const page = createMockPage({});
+		page.goto = mock(async () => null);
+		await expect(
+			runAssert(PERM_CONFIG, page, ["permission", "Create User", "granted"]),
+		).rejects.toThrow("Missing permission variable 'base_url'.");
+		expect(page.goto).not.toHaveBeenCalled();
 	});
 });

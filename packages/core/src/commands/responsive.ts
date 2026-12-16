@@ -4,7 +4,8 @@ import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { flagValue } from "./flags.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
+import { resolveViewport } from "./viewport.ts";
 
 type Breakpoint = {
 	name: string;
@@ -19,32 +20,16 @@ const DEFAULT_BREAKPOINTS: Breakpoint[] = [
 	{ name: "wide", width: 1920, height: 1080 },
 ];
 
-export function parseBreakpoints(args: string[]): Breakpoint[] | null {
-	const raw = flagValue(args, "--breakpoints");
-	if (raw === undefined) return null;
-	const breakpoints: Breakpoint[] = [];
-
-	for (const part of raw.split(",")) {
-		const trimmed = part.trim();
-		const [, width, height] = trimmed.match(/^(\d+)x(\d+)$/) ?? [];
-		if (width && height) {
-			breakpoints.push({
-				name: `${width}x${height}`,
-				width: Number.parseInt(width, 10),
-				height: Number.parseInt(height, 10),
-			});
-		}
-	}
-
-	return breakpoints.length > 0 ? breakpoints : null;
-}
-
-function parseOutputDir(args: string[]): string | null {
-	return flagValue(args, "--out") ?? null;
-}
-
-function parseUrl(args: string[]): string | null {
-	return flagValue(args, "--url") ?? null;
+export function parseBreakpoints(raw?: string): Breakpoint[] {
+	if (raw === undefined) return DEFAULT_BREAKPOINTS;
+	const seen = new Set<string>();
+	return raw.split(",").map((part) => {
+		const { width, height } = resolveViewport({ size: part.trim() });
+		const name = `${width}x${height}`;
+		if (seen.has(name)) throw new Error(`Duplicate breakpoint: ${name}.`);
+		seen.add(name);
+		return { name, width, height };
+	});
 }
 
 export function formatResponsiveResults(
@@ -68,15 +53,16 @@ export function formatResponsiveResults(
 
 export async function handleResponsive(
 	page: Page,
-	args: string[],
-	options: { url: string; json?: boolean },
+	options: {
+		url: string;
+		breakpoints: Breakpoint[];
+		out?: string;
+		json?: boolean;
+		deadline?: number;
+	},
 ): Promise<Response> {
-	const jsonOutput = options.json ?? false;
-	const breakpoints = parseBreakpoints(args) ?? DEFAULT_BREAKPOINTS;
-	const outDir = parseOutputDir(args) ?? artifactDirectory("responsive");
-	const targetUrl = parseUrl(args) ?? options.url;
-
-	mkdirSync(outDir, { recursive: true });
+	const { url, breakpoints, out, json, deadline } = options;
+	const outDir = out ?? artifactDirectory("responsive");
 	const timestamp = Date.now();
 
 	const results: {
@@ -90,16 +76,23 @@ export async function handleResponsive(
 		for (const bp of breakpoints) {
 			await page.setViewportSize({ width: bp.width, height: bp.height });
 
-			await page.goto(targetUrl, {
+			const response = await page.goto(url, {
 				waitUntil: "domcontentloaded",
-				timeout: 30_000,
+				timeout: browserTimeout(deadline),
 			});
+			if (response && !response.ok())
+				throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+			mkdirSync(outDir, { recursive: true });
 
 			const screenshotPath = join(
 				outDir,
 				`responsive-${timestamp}-${bp.name}.png`,
 			);
-			await page.screenshot({ path: screenshotPath, fullPage: true });
+			await page.screenshot({
+				path: screenshotPath,
+				fullPage: true,
+				timeout: browserTimeout(deadline),
+			});
 
 			results.push({
 				name: bp.name,
@@ -109,7 +102,7 @@ export async function handleResponsive(
 			});
 		}
 
-		if (jsonOutput) {
+		if (json) {
 			return jsonResponse({ breakpoints: results });
 		}
 

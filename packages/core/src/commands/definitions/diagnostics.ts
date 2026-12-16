@@ -1,36 +1,59 @@
 import { z } from "incur";
-import { positiveDurationMs } from "../../runtime/duration.ts";
-import { handleA11y } from "../a11y/handler.ts";
-import { handleApiAssert as handleApiAssertCmd } from "../api-assert.ts";
-import { handleBenchmark } from "../benchmark.ts";
+import {
+	a11yStandards,
+	auditCoverage,
+	auditHeadings,
+	auditTabOrder,
+	auditTree,
+	handleA11y,
+} from "../a11y/handler.ts";
+import {
+	apiAssertOptions,
+	handleApiAssert,
+	prepareApiAssert,
+} from "../api-assert.ts";
+import { benchmarkOptions, handleBenchmark } from "../benchmark.ts";
 import { handleCompliance } from "../compliance/handler.ts";
 import { handleConsole, listExceptions } from "../console.ts";
-import { handleDesignAudit } from "../design-audit.ts";
-import { handleI18n } from "../i18n.ts";
-import { runMonitorChecks, showHistory, showStatus } from "../monitor.ts";
-import { listNetwork, networkDetail } from "../network.ts";
-import { handlePerf } from "../perf.ts";
-import { handleResponsive } from "../responsive.ts";
+import { handleDesignAudit, prepareDesignAudit } from "../design-audit.ts";
+import {
+	checkRtlLayout,
+	checkTranslationKeys,
+	compareLocales,
+	i18nUrl,
+	parseLocale,
+	prepareTranslationPattern,
+} from "../i18n.ts";
+import {
+	listNetwork,
+	networkDetail,
+	prepareRequestFilters,
+} from "../network.ts";
+import { handlePerf, parseBudget } from "../perf.ts";
+import { handleResponsive, parseBreakpoints } from "../responsive.ts";
 import { handleSecurity } from "../security.ts";
 import { handleSecurityScan } from "../security-scan.ts";
-import { handleSeo } from "../seo.ts";
+import { handleSeo, parseSeoChecks } from "../seo.ts";
 import {
 	handleSubscribe,
 	SUBSCRIBE_DEFAULT_IDLE_SECONDS,
 	SUBSCRIBE_MAX_CAPTURE_SECONDS,
 } from "../subscribe.ts";
 import {
-	argvActions,
-	argvContextCommand,
-	argvPageCommand,
-	argvSessionPageCommand,
 	callerPath,
 	commandGroup,
-	inspectCommand,
+	parsedContextCommand,
 	parsedPageCommand,
-	positionals,
 } from "./definition.ts";
 
+function accessibilityView(description: string, read: typeof auditTree) {
+	return parsedContextCommand({
+		description,
+		keepsSnapshot: true,
+		run: ({ request, withPage }) =>
+			withPage(({ page }) => read(page, !!request.json)),
+	});
+}
 export const diagnosticsCommands = {
 	console: parsedPageCommand({
 		description:
@@ -85,9 +108,14 @@ Flags:
 					clear: z.boolean().default(false),
 				}),
 				keepsSnapshot: true,
-				plan: ({ options }) => ({ inspection: !options.clear }),
-				run: ({ activeTabState, input, request }) =>
-					listNetwork(activeTabState.diagnostics, input.options, request.json),
+				plan: ({ options }) => {
+					const filters = prepareRequestFilters(options);
+					return {
+						inspection: !filters.clear,
+						run: ({ activeTabState, request }) =>
+							listNetwork(activeTabState.diagnostics, filters, request.json),
+					};
+				},
 			}),
 			request: parsedPageCommand({
 				description: "Show redacted request and response metadata by ID",
@@ -108,50 +136,59 @@ Flags:
 			}),
 		},
 	),
-	a11y: argvPageCommand({
-		description: "Run accessibility audit (axe-core)",
-		usage: `boathook a11y [options] [@ref]
-
-Flags:
-  --standard <std>   WCAG standard: wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa, best-practice
-  --json (global)  Output results as JSON (for CI)
-  --include <sel>    Scope audit to a CSS selector
-  --exclude <sel>    Exclude a CSS selector from audit
-
-Scoping:
-  boathook a11y @e5                    Audit a specific element by ref
-  boathook a11y --include ".main"      Audit a CSS selector region
-  boathook a11y --exclude ".ads"       Exclude a region
-
-Examples:
-  boathook a11y                        Full page audit
-  boathook a11y --standard wcag2aa     WCAG 2.0 AA only
-  boathook a11y --standard wcag21aa    WCAG 2.1 AA
-  boathook --json --session NAME a11y                 Machine-readable output`,
-		args: positionals("ref?"),
-		options: z.object({
-			"--standard": z.string().optional(),
-			"--include": z.string().optional(),
-			"--exclude": z.string().optional(),
-		}),
-
-		keepsSnapshot: true,
-		run: ({ page, request }) =>
-			handleA11y(page, request.args, undefined, {
-				json: request.json,
+	a11y: commandGroup(
+		{
+			description: "Inspect page accessibility",
+			usage:
+				"boathook --session NAME a11y <audit|coverage|tree|tab-order|headings>",
+		},
+		{
+			audit: parsedContextCommand({
+				description:
+					"Run axe-core on the page or a CSS region or snapshot reference",
+				details:
+					"Use a selector or @ref in the top document. --standard accepts " +
+					a11yStandards.join(", ") +
+					".",
+				args: z.object({ selector: z.string().trim().min(1).optional() }),
+				options: z.object({
+					standard: z.enum(a11yStandards).optional(),
+					exclude: z.string().trim().min(1).optional(),
+				}),
+				keepsSnapshot: true,
+				run: ({ withPage, input, request }) =>
+					withPage(({ page }) =>
+						handleA11y(page, { ...input.args, ...input.options }, undefined, {
+							json: request.json,
+						}),
+					),
 			}),
-	}),
-	benchmark: argvContextCommand({
+			coverage: accessibilityView(
+				"Measure accessibility coverage",
+				auditCoverage,
+			),
+			tree: accessibilityView("Read the accessibility tree", auditTree),
+			"tab-order": accessibilityView(
+				"Check keyboard traversal and restore focus",
+				auditTabOrder,
+			),
+			headings: accessibilityView(
+				"Check the page heading hierarchy",
+				auditHeadings,
+			),
+		},
+	),
+	benchmark: parsedContextCommand({
 		description: "Measure command latency",
 		usage: `boathook [--json] --session NAME benchmark [--iterations N]
 
 Flags:
   --iterations N   Number of iterations (default: 10)
   --json (global)  Emit structured benchmark output for automation`,
-		options: z.object({ "--iterations": z.string().optional() }),
+		options: benchmarkOptions,
 
 		timeoutExempt: true,
-		run: ({ request, sessionContext, withScratchPage }) =>
+		run: ({ request, sessionContext, input, withScratchPage }) =>
 			withScratchPage(
 				(scratchPage) =>
 					handleBenchmark(
@@ -159,15 +196,12 @@ Flags:
 							context: sessionContext,
 							scratchPage,
 						},
-						request.args,
-						{
-							json: request.json,
-						},
+						{ iterations: input.options.iterations, json: request.json },
 					),
 				{ reuse: true },
 			),
 	}),
-	perf: argvPageCommand({
+	perf: parsedPageCommand({
 		description: "Measure page performance (Core Web Vitals)",
 		usage: `boathook [--json] --session NAME perf [--budget <spec>]
 
@@ -184,15 +218,17 @@ Examples:
   boathook --session NAME perf
   boathook --session NAME perf --budget lcp=2500,cls=0.1,fcp=1800
   boathook --json --session NAME perf`,
-		options: z.object({ "--budget": z.string().optional() }),
-
+		options: z.object({ budget: z.string().optional() }),
 		keepsSnapshot: true,
-		run: ({ page, request }) =>
-			handlePerf(page, request.args, {
-				json: request.json,
-			}),
+		plan: ({ options }) => {
+			const budget = parseBudget(options.budget);
+			return {
+				run: ({ page, request }) =>
+					handlePerf(page, budget, { json: request.json }),
+			};
+		},
 	}),
-	security: argvSessionPageCommand({
+	security: parsedContextCommand({
 		description: "Run security audit (headers, cookies, mixed content)",
 		usage: `boathook [--json] --session NAME security
 
@@ -208,18 +244,19 @@ Examples:
   boathook --session NAME security
   boathook --json --session NAME security`,
 		keepsSnapshot: true,
-		run: ({ page, request, activeTabState, sessionContext }) =>
-			handleSecurity(
-				page,
-				request.args,
-				{
-					context: sessionContext,
-					networkBuffer: activeTabState.diagnostics,
-				},
-				{ json: request.json },
+		run: ({ withPage, sessionContext, request }) =>
+			withPage(({ page, activeTabState }) =>
+				handleSecurity(
+					page,
+					{
+						context: sessionContext,
+						networkBuffer: activeTabState.diagnostics,
+					},
+					{ json: request.json },
+				),
 			),
 	}),
-	responsive: argvSessionPageCommand({
+	responsive: parsedContextCommand({
 		keepsSnapshot: true,
 		description: "Capture screenshots across viewport breakpoints",
 		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
@@ -239,20 +276,40 @@ Examples:
   boathook --session NAME responsive --breakpoints 320x568,768x1024,1920x1080
   boathook --session NAME responsive --url https://example.com --out ./screenshots`,
 		options: z.object({
-			"--breakpoints": z.string().optional(),
-			"--url": z.string().optional(),
-			"--out": callerPath().optional(),
+			breakpoints: z.string().optional(),
+			url: z
+				.string()
+				.refine((value) => {
+					const url = URL.parse(value);
+					return (
+						!!url &&
+						["http:", "https:", "about:", "data:", "file:"].includes(
+							url.protocol,
+						)
+					);
+				}, "Expected an absolute page URL.")
+				.optional(),
+			out: callerPath().optional(),
 		}),
-
-		run: ({ page, request, withScratchPage }) =>
-			withScratchPage((scratch) =>
-				handleResponsive(scratch, request.args, {
-					url: page.url(),
-					json: request.json,
-				}),
-			),
+		plan: ({ options }) => {
+			const breakpoints = parseBreakpoints(options.breakpoints);
+			return {
+				run: ({ withPage, withScratchPage, request, executionDeadline }) =>
+					withPage(({ page }) =>
+						withScratchPage((scratch) =>
+							handleResponsive(scratch, {
+								url: options.url ?? page.url(),
+								out: options.out,
+								breakpoints,
+								deadline: executionDeadline,
+								json: request.json,
+							}),
+						),
+					),
+			};
+		},
 	}),
-	seo: argvPageCommand({
+	seo: parsedContextCommand({
 		description: "Run SEO audit on the current page",
 		usage: `boathook [--json] --session NAME seo [url] [--check <categories>] [--score]
 
@@ -266,16 +323,35 @@ Flags:
 Examples:
   boathook --session NAME seo
   boathook --json --session NAME seo https://example.com`,
-		args: positionals("url?"),
+		args: z.object({ url: i18nUrl.optional() }),
 		options: z.object({
-			"--check": z.string().optional(),
-			"--score": z.boolean().optional(),
+			check: z.string().optional(),
+			score: z.boolean().optional(),
 		}),
-
-		run: ({ page, request }) =>
-			handleSeo(page, request.args, {
-				json: request.json,
-			}),
+		keepsSnapshot: true,
+		plan: ({ args: { url }, options }) => {
+			const checks = parseSeoChecks(options.check);
+			return {
+				run: ({ withScratchPage, withPage, request, executionDeadline }) =>
+					url === undefined
+						? withPage(({ page }) =>
+								handleSeo(page, {
+									checks,
+									score: options.score,
+									json: request.json,
+								}),
+							)
+						: withScratchPage((page) =>
+								handleSeo(page, {
+									url,
+									checks,
+									score: options.score,
+									json: request.json,
+									deadline: executionDeadline,
+								}),
+							),
+			};
+		},
 	}),
 	subscribe: parsedPageCommand({
 		description: "Collect browser events until the page goes quiet",
@@ -312,7 +388,7 @@ Flags:
 				executionDeadline,
 			),
 	}),
-	compliance: argvSessionPageCommand({
+	compliance: parsedContextCommand({
 		description: "Run cookie consent and privacy compliance audit",
 		usage: `boathook [--json] --session NAME compliance [url] [--standard <gdpr|ccpa|eprivacy>]
 
@@ -325,31 +401,26 @@ Flags:
 Examples:
   boathook --session NAME compliance https://example.com
   boathook --json --session NAME compliance --standard gdpr`,
-		args: positionals("url?"),
+		args: z.object({ url: z.url({ protocol: /^https?$/ }).optional() }),
 		options: z.object({
-			"--standard": z.string().optional(),
-			"--check": z.string().optional(),
+			standard: z.enum(["gdpr", "ccpa", "eprivacy"]).default("gdpr"),
 		}),
-
-		run: ({
-			page,
-			request,
-			activeTabState,
-			sessionContext,
-			withTemporaryContext,
-		}) =>
-			handleCompliance(
-				page,
-				request.args,
-				{
-					context: sessionContext,
-					networkBuffer: activeTabState.diagnostics,
-					withTemporaryContext,
-				},
-				{ json: request.json },
+		keepsSnapshot: true,
+		run: ({ request, withPage, sessionContext, withTemporaryContext, input }) =>
+			withPage(({ page, activeTabState }) =>
+				handleCompliance(
+					page,
+					{ ...input.args, ...input.options },
+					{
+						context: sessionContext,
+						networkBuffer: activeTabState.diagnostics,
+						withTemporaryContext,
+					},
+					{ json: request.json },
+				),
 			),
 	}),
-	"security-scan": argvPageCommand({
+	"security-scan": parsedPageCommand({
 		description: "Run active security scans (XSS, CSRF, clickjacking)",
 		usage: `boathook [--json] --session NAME security-scan [--checks <types>] [--verbose]
 
@@ -362,8 +433,8 @@ Flags:
 
 Note: Only run against applications you have permission to test.`,
 		options: z.object({
-			"--checks": z.string().optional(),
-			"--verbose": z.boolean().optional(),
+			checks: z.string().optional(),
+			verbose: z.boolean().optional(),
 		}),
 
 		run: ({ page, request }) =>
@@ -371,45 +442,70 @@ Note: Only run against applications you have permission to test.`,
 				json: request.json,
 			}),
 	}),
-	i18n: argvPageCommand({
-		description: "Multi-locale testing and translation checks",
-		usage: `boathook [--json] --session NAME i18n locales --locales <en,fr,de,...> [--url <url>]
+	i18n: commandGroup(
+		{
+			description: "Check translated text and layout across requested locales",
+			usage: `boathook [--json] --session NAME i18n locales --url <url> --locales <en,fr,de,...>
+boathook [--json] --session NAME i18n check-keys --url <url> --pattern <regex>
+boathook [--json] --session NAME i18n rtl-check --url <url> --locale <locale>
 
-Subcommands:
-  check-keys --url <url> --pattern <regex>   Check for untranslated strings
-  rtl-check --url <url> --locale <locale>    Verify RTL layout
-
-Flags:
-  --locales <list>     Comma-separated locale codes
-  --url <url>          URL to test
-  --pattern <regex>    Regex for untranslated keys (default: UPPER_SNAKE_CASE)
-  --json (global)  Output as JSON`,
-		...argvActions({
-			locales: {
-				options: z.object({
-					"--locales": z.string(),
-					"--url": z.string().optional(),
-				}),
-			},
-			"check-keys": {
-				options: z.object({
-					"--url": z.string(),
-					"--pattern": z.string(),
-				}),
-			},
-			"rtl-check": {
-				options: z.object({
-					"--url": z.string(),
-					"--locale": z.string(),
-				}),
-			},
-		}),
-		run: ({ page, request }) =>
-			handleI18n(page, request.args, {
-				json: request.json,
+Locale checks send Accept-Language to the server in a temporary tab.`,
+		},
+		{
+			locales: parsedContextCommand({
+				description: "Compare translated text and layout across locales",
+				options: z.object({ locales: z.string(), url: i18nUrl }),
+				plan: ({ options }) => {
+					const locales = options.locales.split(",").map(parseLocale);
+					return {
+						run: ({ withScratchPage, request, signal, executionDeadline }) =>
+							withScratchPage((page) =>
+								compareLocales(page, options.url, locales, {
+									deadline: executionDeadline,
+									signal,
+									json: request.json,
+								}),
+							),
+					};
+				},
 			}),
-	}),
-	"api-assert": argvPageCommand({
+			"check-keys": parsedContextCommand({
+				description: "Find visible text matching an untranslated-key regex",
+				options: z.object({ url: i18nUrl, pattern: z.string().min(1) }),
+				plan: ({ options }) => {
+					const pattern = prepareTranslationPattern(options.pattern);
+					return {
+						run: ({ withScratchPage, request, signal, executionDeadline }) =>
+							withScratchPage((page) =>
+								checkTranslationKeys(page, options.url, pattern, {
+									deadline: executionDeadline,
+									signal,
+									json: request.json,
+								}),
+							),
+					};
+				},
+			}),
+			"rtl-check": parsedContextCommand({
+				description: "Read the computed direction and find text overflow",
+				options: z.object({ url: i18nUrl, locale: z.string() }),
+				plan: ({ options }) => {
+					const locale = parseLocale(options.locale);
+					return {
+						run: ({ withScratchPage, request, signal, executionDeadline }) =>
+							withScratchPage((page) =>
+								checkRtlLayout(page, options.url, locale, {
+									deadline: executionDeadline,
+									signal,
+									json: request.json,
+								}),
+							),
+					};
+				},
+			}),
+		},
+	),
+	"api-assert": parsedPageCommand({
 		description: "Assert on API request/response from the browser",
 		usage: `boathook [--json] --session NAME api-assert <url-pattern> [--status <code>] [--timing "<Nms"] [--schema <path>]
 
@@ -418,34 +514,30 @@ Waits for a matching network request and validates assertions.
 Flags:
   --status <code>            Expected HTTP status code
   --method <method>          Match HTTP method
-  --schema <path>            JSON Schema file for response validation
+  --schema <path>            JSON Schema file (type, required, properties, items, enum, pattern)
   --timing "<Nms"            Max response time
   --body-contains <string>   Response must contain string
   --max-size <size>          Max response size (e.g., 500kb)
-  --header <name: value>     Expected response header
+  --header <name: value>     Expected response header (repeatable, * tests presence)
   --timeout <ms>             Global command deadline
 
 Examples:
   boathook --session NAME api-assert /api/users --status 200 --timing "<500ms"
   boathook --session NAME api-assert /api/submit --method POST --status 201`,
-		args: positionals("pattern"),
-		options: z.object({
-			"--status": z.string().optional(),
-			"--method": z.string().optional(),
-			"--schema": callerPath().optional(),
-			"--timing": z.string().optional(),
-			"--body-contains": z.string().optional(),
-			"--body-not-contains": z.string().optional(),
-			"--max-size": z.string().optional(),
-			"--header": z.array(z.string()).optional(),
-		}),
-
-		run: ({ page, request }) =>
-			handleApiAssertCmd(page, request.args, {
-				json: request.json,
-			}),
+		args: z.object({ pattern: z.string().min(1) }),
+		options: apiAssertOptions,
+		plan: ({ args, options }) => {
+			const prepared = prepareApiAssert(options);
+			return {
+				run: ({ page, request, executionDeadline }) =>
+					handleApiAssert(page, args.pattern, prepared, {
+						json: request.json,
+						deadline: executionDeadline,
+					}),
+			};
+		},
 	}),
-	"design-audit": argvPageCommand({
+	"design-audit": parsedPageCommand({
 		description: "Compare page styles against design tokens",
 		usage: `boathook [--json] --session NAME design-audit --tokens <tokens.json> [--check colors,fonts] [--selector <sel>]
 boathook [--json] --session NAME design-audit --extract
@@ -457,55 +549,21 @@ Flags:
   --extract            Extract styles only (no comparison)
   --json (global)  Output as JSON`,
 		options: z.object({
-			"--tokens": callerPath().optional(),
-			"--check": z.string().optional(),
-			"--selector": z.string().optional(),
-			"--extract": z.boolean().optional(),
+			tokens: callerPath().optional(),
+			check: z.string().optional(),
+			selector: z.string().trim().min(1).optional(),
+			extract: z.boolean().optional(),
 		}),
-
-		run: ({ page, request }) =>
-			handleDesignAudit(page, request.args, {
-				json: request.json,
-			}),
+		keepsSnapshot: true,
+		plan: ({ options }) => {
+			const audit = prepareDesignAudit(options);
+			return {
+				run: ({ target, request, executionDeadline }) =>
+					handleDesignAudit(target(), audit, {
+						json: request.json,
+						deadline: executionDeadline,
+					}),
+			};
+		},
 	}),
-	monitor: commandGroup(
-		{
-			description: "Scheduled site monitoring with alerts",
-			usage: `boathook --session NAME monitor check [--config monitor.json]
-boathook --session NAME monitor history [--last 24h] [--site NAME]
-boathook --session NAME monitor status [--config monitor.json]
-
-Flags:
-  --config <path>      Monitor config file (default: monitor.json)
-  --last <duration>    Filter by elapsed time (e.g., 30m, 24h, 7d)
-  --site <name>        Filter by site name
-  --json (global)      Format monitor results as JSON`,
-			timeoutExempt: true,
-		},
-		{
-			check: parsedPageCommand({
-				description: "Run all site checks once",
-				options: z.object({ config: callerPath().optional() }),
-				run: ({ page, request, input }) =>
-					runMonitorChecks(
-						page,
-						request.json ?? false,
-						input.options.config ?? "monitor.json",
-					),
-			}),
-			history: inspectCommand({
-				description: "View recent check history",
-				options: z.object({
-					last: positiveDurationMs.optional(),
-					site: z.string().optional(),
-				}),
-				run: ({ input, request }) => showHistory(input.options, request.json),
-			}),
-			status: inspectCommand({
-				description: "Show monitor configuration",
-				options: z.object({ config: callerPath().optional() }),
-				run: ({ input }) => showStatus(input.options.config ?? "monitor.json"),
-			}),
-		},
-	),
 };

@@ -65,7 +65,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([criticalViolation, seriousViolation]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, [], axe.constructor);
+		const result = await handleA11y(page, {}, axe.constructor);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -83,7 +83,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, [], axe.constructor);
+		const result = await handleA11y(page, {}, axe.constructor);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -95,7 +95,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		await handleA11y(page, ["--standard", "wcag2aa"], axe.constructor);
+		await handleA11y(page, { standard: "wcag2aa" }, axe.constructor);
 
 		expect(axe.instance.withTags).toHaveBeenCalledWith(["wcag2aa"]);
 	});
@@ -104,37 +104,9 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		await handleA11y(page, ["--standard", "wcag21aa"], axe.constructor);
+		await handleA11y(page, { standard: "wcag21aa" }, axe.constructor);
 
 		expect(axe.instance.withTags).toHaveBeenCalledWith(["wcag21aa"]);
-	});
-
-	test("rejects invalid --standard value", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		const result = await handleA11y(
-			page,
-			["--standard", "invalid"],
-			axe.constructor,
-		);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("Invalid standard");
-		}
-	});
-
-	test("returns error when --standard has no value", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		const result = await handleA11y(page, ["--standard"], axe.constructor);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("--standard");
-		}
 	});
 
 	test("returns JSON when json option is true", async () => {
@@ -142,7 +114,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([violation]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, [], axe.constructor, {
+		const result = await handleA11y(page, {}, axe.constructor, {
 			json: true,
 		});
 
@@ -159,7 +131,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, [], axe.constructor, {
+		const result = await handleA11y(page, {}, axe.constructor, {
 			json: true,
 		});
 
@@ -171,11 +143,11 @@ describe("handleA11y", () => {
 		}
 	});
 
-	test("passes --include selector to AxeBuilder", async () => {
+	test("passes a CSS region to AxeBuilder", async () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		await handleA11y(page, ["--include", ".main"], axe.constructor);
+		await handleA11y(page, { selector: ".main" }, axe.constructor);
 
 		expect(axe.instance.include).toHaveBeenCalledWith(".main");
 	});
@@ -184,33 +156,9 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		await handleA11y(page, ["--exclude", ".third-party"], axe.constructor);
+		await handleA11y(page, { exclude: ".third-party" }, axe.constructor);
 
 		expect(axe.instance.exclude).toHaveBeenCalledWith(".third-party");
-	});
-
-	test("returns error when --include has no value", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		const result = await handleA11y(page, ["--include"], axe.constructor);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("--include");
-		}
-	});
-
-	test("returns error when --exclude has no value", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		const result = await handleA11y(page, ["--exclude"], axe.constructor);
-
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("--exclude");
-		}
 	});
 
 	test("scopes audit to @ref element", async () => {
@@ -234,7 +182,7 @@ describe("handleA11y", () => {
 			})),
 		} as never;
 
-		const result = await handleA11y(page, ["@e1"], axe.constructor);
+		const result = await handleA11y(page, { selector: "@e1" }, axe.constructor);
 
 		expect(result.ok).toBe(true);
 		expect(axe.instance.include).toHaveBeenCalled();
@@ -250,7 +198,11 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, ["@e99"], axe.constructor);
+		const result = await handleA11y(
+			page,
+			{ selector: "@e99" },
+			axe.constructor,
+		);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -269,7 +221,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, ["@e1"], axe.constructor);
+		const result = await handleA11y(page, { selector: "@e1" }, axe.constructor);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -283,7 +235,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([v1, v2]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, [], axe.constructor);
+		const result = await handleA11y(page, {}, axe.constructor);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -311,7 +263,7 @@ describe("handleA11y", () => {
 		const axe = createMockAxeBuilder([violation]);
 		const page = {} as never;
 
-		const result = await handleA11y(page, [], axe.constructor);
+		const result = await handleA11y(page, {}, axe.constructor);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -325,7 +277,7 @@ describe("handleA11y", () => {
 
 		const result = await handleA11y(
 			page,
-			["--standard", "wcag2aa", "--include", ".main", "--exclude", ".ad"],
+			{ standard: "wcag2aa", selector: ".main", exclude: ".ad" },
 			axe.constructor,
 			{ json: true },
 		);

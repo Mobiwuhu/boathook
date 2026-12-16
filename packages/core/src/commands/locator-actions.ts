@@ -1,4 +1,5 @@
 import { pluginError } from "@boathook/plugin-sdk";
+import { z } from "incur";
 import type { Locator, Page } from "playwright";
 import { requireAttachedRef, targetLocator } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
@@ -44,15 +45,23 @@ export type TargetOptions = {
 	index?: string;
 };
 
-export function namedLocator(
+export function namedElementTarget(
 	page: DocumentRoot,
-	roles: readonly Role[],
+	actions: readonly Action[],
 	name: string,
 	exact = false,
 ) {
-	return roles
+	const matchingRoles = new Set<Role>(
+		actions.flatMap((action) => roles[action]),
+	);
+	const locator = Array.from(matchingRoles)
 		.map((role) => page.getByRole(role, { name, exact }))
 		.reduce((a, b) => a.or(b));
+	return actions.some((action) => action !== "click")
+		? locator
+				.or(page.getByLabel(name, { exact }))
+				.or(page.getByPlaceholder(name, { exact }))
+		: locator;
 }
 
 export async function resolveElementTarget(
@@ -63,11 +72,7 @@ export async function resolveElementTarget(
 ): Promise<Locator> {
 	let locator: Locator;
 	if (name && action) {
-		locator = namedLocator(page, roles[action], name, exact);
-		if (action !== "click")
-			locator = locator
-				.or(page.getByLabel(name, { exact }))
-				.or(page.getByPlaceholder(name, { exact }));
+		locator = namedElementTarget(page, [action], name, exact);
 	} else {
 		locator = targetLocator(page, target);
 		if (target.startsWith("@")) requireAttachedRef(await locator.count());
@@ -141,6 +146,7 @@ export const elementActions = {
 	},
 	fill: {
 		behavior: { effect: "change", inputUse: "keyboard" } satisfies PageBehavior,
+		value: z.string().describe("An empty string clears the field."),
 		run: ({ locator, json }: ElementInvocation, value: string) =>
 			handleFill(locator, value, json),
 	},

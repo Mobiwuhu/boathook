@@ -85,11 +85,17 @@ test("a failed action stops by default and keeps all earlier responses", async (
 			throw new Error("No condition needs a page.");
 		},
 		async execute({ command }: FlowCommand): Promise<Response> {
-			return command === "assert" ? failure : { ok: true, data: command };
+			return command === "assert visible"
+				? failure
+				: { ok: true, data: command };
 		},
 	};
 	const flow = {
-		steps: [{ command: "title" }, { command: "assert" }, { command: "url" }],
+		steps: [
+			{ command: "title" },
+			{ command: "assert visible" },
+			{ command: "url" },
+		],
 	};
 	const stopped = await runFlow(flow, {}, runtime);
 	expect(stopped.completed).toBe(false);
