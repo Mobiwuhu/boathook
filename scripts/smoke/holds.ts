@@ -145,6 +145,10 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 		);
 		assert.equal(
 			await fail("--input-hold", key, "output", "read", crypto.randomUUID()),
+			"COMMAND_NOT_FOUND",
+		);
+		assert.equal(
+			await fail("--input-hold", key, "config", "inspect"),
 			"INVALID_ARGUMENTS",
 		);
 		assert.equal(await fail("flow", "run", "another-flow"), "INPUT_HELD");
