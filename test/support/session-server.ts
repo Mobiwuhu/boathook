@@ -43,14 +43,8 @@ export async function startTestServer(
 	try {
 		return await startServer(
 			{ sessionName: "qa", ...deps },
-			{ socket, instance, idleTimeoutMs },
-			async () => {
-				try {
-					await onShutdown();
-				} finally {
-					socket.close();
-				}
-			},
+			{ socket, instance, idleTimeoutMs, release: async () => socket.close() },
+			onShutdown,
 			options,
 		);
 	} catch (error) {

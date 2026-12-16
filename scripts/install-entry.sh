@@ -63,3 +63,13 @@ link_command_entry() {
   fi
   rmdir -- "$stage"
 }
+
+# Called by the installer while registration and cleanup are suspended.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  set -euo pipefail
+  umask 077
+  resolve_install_paths
+  check_command_entry
+  if [[ -n ${2-} ]]; then ln -sfn -- "$2" "$1"; fi
+  link_command_entry "$1"
+fi

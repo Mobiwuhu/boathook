@@ -785,14 +785,25 @@ async function checkIdleShutdown(url: string) {
 	);
 	assert.ok(receipt.ok && "data" in receipt, JSON.stringify(receipt));
 	assert.equal(receipt.data, "Smoke restored");
-	const usage = Bun.file(
-		join(state, "sessions", storageId("qa"), "usage.json"),
+	const usagePath = join(
+		state,
+		"sessions",
+		storageId("qa"),
+		"stopped-usage.json",
 	);
-	const { lastUsedAt } = await usage.json();
+	const live = await sendPayload(
+		socketPath,
+		{ token, command: instanceCommand },
+		2_000,
+	);
+	assert.ok(live.ok && "data" in live);
+	const { lastUsedAt } = live.data as { lastUsedAt: string };
 	assert.ok(lastUsedAt > restarted.lastUsedAt);
+	assert.equal(existsSync(usagePath), false);
 
 	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
+	assert.deepEqual(await Bun.file(usagePath).json(), { lastUsedAt });
 	const current = JSON.parse(
 		await run("--json", "session", "status", "qa"),
 	).data;
@@ -844,7 +855,7 @@ async function checkRetention() {
 		await runSession("stop", "expired");
 		assert.equal(existsSync(owner), false);
 		await writeFile(
-			join(expired, "usage.json"),
+			join(expired, "stopped-usage.json"),
 			JSON.stringify({
 				lastUsedAt: new Date(Date.now() - 7 * 86_400_000).toISOString(),
 			}),
@@ -2969,7 +2980,12 @@ async function checkTemplate(url: string) {
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
 	await run("session", "stop", "derived");
+	const beforeReseed = Date.now();
 	await run("session", "reseed", "derived", "--template", "saved", "--yes");
+	const reseeded = JSON.parse(
+		await run("--json", "session", "status", "derived"),
+	).data;
+	assert.ok(Date.parse(reseeded.lastUsedAt) >= beforeReseed);
 	await run("session", "start", "derived");
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
 	assert.equal(

@@ -208,5 +208,5 @@ BOATHOOK_STATE_DIR="$store" run_bun -e '
 if [[ -n $previous ]]; then
   BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" --check-stopped
 fi
-link_command_entry "$release/bin/boathook"
+BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$entry" --activate "$release/bin/boathook"
 printf '安装完成。运行 %s --version 检查命令入口。\n' "$entry"

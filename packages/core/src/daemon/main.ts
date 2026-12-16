@@ -100,29 +100,42 @@ export async function runSessionDaemon(): Promise<void> {
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 	for (const signal of signals) process.on(signal, onSignal);
 
-	const resources = new AsyncDisposableStack();
-	resources.defer(() => {
+	// Keep the instance published until the browser and its usage checkpoint
+	// have settled. A new daemon can take over as soon as the socket closes.
+	const owner = new AsyncDisposableStack();
+	owner.defer(() => {
 		for (const signal of signals) process.off(signal, onSignal);
 	});
-	resources.defer(socket.close);
-	resources.defer(() => cleanupToken(paths.tokenPath));
+	owner.defer(socket.close);
+	owner.defer(() => cleanupToken(paths.tokenPath));
 	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
 	let browserClosed = false;
-	resources.defer(async () => {
+	owner.defer(async () => {
 		// Recovery needs the instance marker while the profile's Chrome may still exist.
 		if (!browser || browserClosed) await rm(paths.processPath, { force: true });
 	});
-	async function closeBrowser() {
+	function onDisconnect() {
+		logger.error("Chrome 已断开，正在关闭会话。");
+		terminate(false, 1, "Chrome 在会话就绪前断开。");
+	}
+	async function closeBrowser(expectConnected = true) {
 		if (!browser || browserClosed) return;
+		const connection = browser.context.browser();
+		connection?.off("disconnected", onDisconnect);
+		const disconnected = connection?.isConnected() === false;
 		await closeProfileBrowser(browser.context, paths.profilePath);
 		browserClosed = true;
+		if (expectConnected && disconnected)
+			throw new Error("Chrome 在会话关停时意外断开。");
 	}
+	const resources = owner.use(new AsyncDisposableStack());
 	resources.defer(closeBrowser);
-	const release = () => resources.disposeAsync();
+	const release = () => owner.disposeAsync();
 
 	try {
 		startup.signal.throwIfAborted();
 		resources.defer(plugins.cleanup);
+		const usage = await createUsageClock(paths.usagePath);
 		browser = await launchChrome({
 			instanceArgument: instanceArgument(paths.socketPath, id),
 			profilePath: paths.profilePath,
@@ -133,19 +146,11 @@ export async function runSessionDaemon(): Promise<void> {
 		});
 		const { context, page, networkRules } = browser;
 		const connection = context.browser();
-		const onDisconnect = () => {
-			logger.error("Chrome 已断开，正在关闭会话。");
-			terminate(false, 1, "Chrome 在会话就绪前断开。");
-		};
 		if (connection) {
 			connection.once("disconnected", onDisconnect);
-			resources.defer(() => {
-				connection.off("disconnected", onDisconnect);
-			});
 			if (!connection.isConnected()) onDisconnect();
 		}
 		startup.signal.throwIfAborted();
-		const usage = await createUsageClock(paths.usagePath);
 		daemon = await startServer(
 			{
 				sessionName: record.name,
@@ -156,15 +161,12 @@ export async function runSessionDaemon(): Promise<void> {
 				token: generateToken(paths.tokenPath),
 				browserSettings,
 			},
-			{ socket, instance, idleTimeoutMs: record.idleTimeout * 1000 },
+			{ socket, instance, release, idleTimeoutMs: record.idleTimeout * 1000 },
 			async (drained) => {
 				try {
-					if (!drained) {
-						connection?.off("disconnected", onDisconnect);
-						await closeBrowser();
-					}
+					if (!drained) await closeBrowser(false);
 				} finally {
-					await release();
+					await resources.disposeAsync();
 				}
 			},
 			{

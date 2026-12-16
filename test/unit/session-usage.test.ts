@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { positiveDurationMs } from "../../packages/core/src/runtime/duration.ts";
@@ -13,7 +13,7 @@ const dirs: string[] = [];
 async function usageFile() {
 	const dir = await mkdtemp(join(tmpdir(), "boathook-clock-"));
 	dirs.push(dir);
-	return join(dir, "usage.json");
+	return join(dir, "stopped-usage.json");
 }
 afterEach(async () => {
 	for (const dir of dirs.splice(0))
@@ -32,7 +32,8 @@ test("overlapping tab operations cannot move the UTC clock backwards across rest
 		clock.touch();
 	}
 	const slow = slowTab();
-	expect(await readLastUsed(path)).toBe("2026-11-01T05:59:59.999Z");
+	expect(clock.lastUsedAt).toBe("2026-11-01T05:59:59.999Z");
+	expect(await readLastUsed(path)).toBeNull();
 	now++;
 	clock.touch();
 	clock.touch();
@@ -40,25 +41,37 @@ test("overlapping tab operations cannot move the UTC clock backwards across rest
 	gate.resolve();
 	await slow;
 	expect(clock.lastUsedAt).toBe("2026-11-01T06:00:00.000Z");
+	await clock.save();
+	expect(await readLastUsed(path)).toBe(clock.lastUsedAt);
 	const reopened = await createUsageClock(path, () => now);
 	reopened.touch();
-	expect(await readLastUsed(path)).toBe(clock.lastUsedAt);
+	expect(reopened.lastUsedAt).toBe(clock.lastUsedAt);
+	expect(await readLastUsed(path)).toBeNull();
 	now = first + 2;
 	reopened.touch();
+	expect(await readLastUsed(path)).toBeNull();
+	now += 60_000;
+	await reopened.save();
 	expect(await readLastUsed(path)).toBe("2026-11-01T06:00:00.001Z");
 });
 
-test("a failed write cannot leave a live daemon eligible under its previous timestamp", async () => {
+test("a crash or failed shutdown write cannot expose the previous run's timestamp", async () => {
 	const path = await usageFile();
-	let now = Date.now();
-	const usage = await createUsageClock(path, () => now);
-	usage.touch();
-	const before = await readLastUsed(path);
+	const first = await createUsageClock(path);
+	first.touch();
+	await first.save();
+	const next = await createUsageClock(path);
+	expect(await readLastUsed(path)).toBeNull();
 	await rm(dirname(path), { recursive: true });
-	now += 60_000;
-	expect(() => usage.touch()).toThrow();
-	expect(usage.lastUsedAt).not.toBe(before);
-	expect(usage.lastUsedAt).toBe(new Date(now).toISOString());
+	next.touch();
+	await expect(next.save()).rejects.toThrow();
+	expect(await readLastUsed(path)).toBeNull();
+});
+
+test("a session cannot start if its previous checkpoint cannot be revoked", async () => {
+	const path = await usageFile();
+	await mkdir(path);
+	await expect(createUsageClock(path)).rejects.toThrow();
 });
 
 test("unknown history is never inferred from file timestamps", async () => {

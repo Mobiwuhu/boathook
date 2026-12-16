@@ -92,6 +92,7 @@ export async function startServer(
 	lifecycle: {
 		socket: SessionSocket;
 		instance: ProcessRecord;
+		release: () => Promise<void>;
 		idleTimeoutMs: number;
 	},
 	onShutdown: (drained: boolean) => Promise<void>,
@@ -132,11 +133,7 @@ export async function startServer(
 			idleExpired = false;
 			idleTimer?.reset();
 		}
-		try {
-			options?.usage?.touch();
-		} catch (error) {
-			logger.warn("Cannot persist last use", { error: String(error) });
-		}
+		options?.usage?.touch();
 	}
 	const commands = createSessionCommands(deps, { ...options, markUsed }, () => {
 		scheduleSessionStatePersist();
@@ -206,10 +203,11 @@ export async function startServer(
 		canRetry: boolean,
 	): Promise<ShutdownSettlement> {
 		const drained = await drainCommands(saveTabs);
-		const graceful = saveTabs && drained;
+		const graceful =
+			saveTabs && drained && context.browser?.()?.isConnected() !== false;
 		let checkpoint: ShutdownReceipt["checkpoint"] = "retained";
 		let failure: CommandError | undefined;
-		if (graceful && statePath && context.browser?.()?.isConnected() !== false) {
+		if (graceful && statePath) {
 			try {
 				await persistTabState();
 				checkpoint = "saved";
@@ -222,11 +220,24 @@ export async function startServer(
 			}
 		}
 		try {
+			await using ownership = new AsyncDisposableStack();
+			ownership.defer(lifecycle.release);
 			try {
 				await persistInFlight;
 				if (graceful) await commands.close();
 			} finally {
 				await onShutdown(graceful);
+			}
+			if (graceful && !failure && exitCode === 0) {
+				try {
+					await options?.usage?.save();
+				} catch (error) {
+					logger.error("无法保存会话最后使用时间。", { error: String(error) });
+					failure = new CommandError(
+						"STOP_FAILED",
+						"会话已停止，最后使用时间保存失败。会话资料将保留，请检查会话目录和 daemon.log。",
+					);
+				}
 			}
 		} catch (error) {
 			logger.error("会话关闭失败。", { error: String(error) });

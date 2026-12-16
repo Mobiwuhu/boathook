@@ -14,9 +14,21 @@ import {
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
 import { sweepSessions } from "../../packages/core/src/session/retention.ts";
+import {
+	activateRetention,
+	runRetentionWorker,
+	scheduleRemoval,
+} from "../../packages/core/src/session/retention-worker.ts";
 import { writeRecord } from "../../packages/core/src/session/store.ts";
-import { removeExpiredSession } from "../../packages/core/src/session/supervisor.ts";
-import { writeLoginDraft } from "../../packages/core/src/session/templates.ts";
+import {
+	removeExpiredSession,
+	reseedSession,
+} from "../../packages/core/src/session/supervisor.ts";
+import {
+	editTemplate,
+	saveProfileTemplate,
+	writeLoginDraft,
+} from "../../packages/core/src/session/templates.ts";
 import { createUsageClock } from "../../packages/core/src/session/usage.ts";
 import { startTestServer } from "../support/session-server.ts";
 import { sendSocketRequest } from "../support/socket-command.ts";
@@ -61,13 +73,47 @@ async function seed(
 test("deletion waits seven full days from last use and honors a shorter delete-only rule", async () => {
 	const recent = await seed("recent", week - 60_000);
 	const due = await seed("due", week);
+	const unverified = await seed("unverified", week);
+	await rm(unverified.usagePath);
+	await writeRecord(join(unverified.dir, "usage.json"), {
+		lastUsedAt: new Date(Date.now() - week).toISOString(),
+	});
 	await configure(policy);
 	await sweepSessions(removeExpiredSession);
 	expect(existsSync(recent.dir)).toBe(true);
 	expect(existsSync(due.dir)).toBe(false);
+	expect(existsSync(unverified.dir)).toBe(true);
 	await configure({ session: { deleteIfIdleFor: "3d" } });
 	await sweepSessions(removeExpiredSession);
 	expect(existsSync(recent.dir)).toBe(false);
+});
+
+test("replacing an expired profile starts a new idle interval, a failed replacement preserves the old one", async () => {
+	const paths = await seed("old");
+	const previous = await Bun.file(paths.usagePath).json();
+	await expect(reseedSession("old", "missing")).rejects.toMatchObject({
+		code: "TEMPLATE_NOT_FOUND",
+	});
+	expect(await Bun.file(paths.usagePath).json()).toEqual(previous);
+	expect(await Bun.file(join(paths.profilePath, "sentinel")).text()).toBe(
+		"keep",
+	);
+	const source = join(root, "source");
+	await Bun.write(join(source, "sentinel"), "new");
+	await editTemplate("saved", (dir) =>
+		saveProfileTemplate(dir, "saved", source, "about:blank"),
+	);
+	const before = Date.now();
+	const current = await reseedSession("old", "saved");
+	expect(Date.parse(current.lastUsedAt ?? "")).toBeGreaterThanOrEqual(before);
+	expect(await Bun.file(paths.usagePath).json()).toEqual({
+		lastUsedAt: current.lastUsedAt,
+	});
+	await configure(policy);
+	expect(await removeExpiredSession("old")).toBe(false);
+	expect(await Bun.file(join(paths.profilePath, "sentinel")).text()).toBe(
+		"new",
+	);
 });
 
 test("a session without an idle timer follows the current global removal policy", async () => {
@@ -120,6 +166,7 @@ test.each([
 	await configure({ session: { stopIfIdleFor, deleteIfIdleFor: "7d" } });
 	const token = generateToken(paths.tokenPath);
 	const usage = await createUsageClock(paths.usagePath);
+	expect(existsSync(paths.usagePath)).toBe(false);
 	let closed = false;
 	const { shutdown } = await startTestServer(
 		{
@@ -231,6 +278,104 @@ test("removal rechecks both last use and local consent under the session lock", 
 		expect(attempted).toBe(true);
 		expect(existsSync(paths.dir)).toBe(true);
 	}
+});
+
+async function registerWorker() {
+	const file = join(root, "run", "retention.json");
+	const current = {
+		pid: process.pid,
+		id: crypto.randomUUID(),
+		revision: crypto.randomUUID(),
+	};
+	await writeRecord(file, current);
+	return { file, current };
+}
+
+test("a malformed policy pauses removal until repaired without restarting the worker", async () => {
+	const paths = await seed("repair");
+	const { file, current } = await registerWorker();
+	await configure({ session: { deleteIfIdleFor: "bad" } });
+	const pauses: number[] = [];
+	await runRetentionWorker(
+		current.id,
+		() => sweepSessions(removeExpiredSession),
+		async (delay) => {
+			pauses.push(delay);
+			if (pauses.length > 1) throw new Error("worker failed to resume");
+			expect(existsSync(paths.dir)).toBe(true);
+			await configure(policy);
+		},
+	);
+	expect(pauses).toEqual([60000]);
+	expect(existsSync(paths.dir)).toBe(false);
+	expect(existsSync(file)).toBe(false);
+});
+
+test("a restart between revocation and daemon readiness keeps a single worker alive", async () => {
+	const paths = await seed("between");
+	await configure(policy);
+	await withPathLock(paths.lockPath, async () => {
+		await createUsageClock(paths.usagePath);
+		expect(await sweepSessions(removeExpiredSession)).toBeGreaterThan(0);
+	});
+	// Without a transition in progress, unknown history alone needs no timer.
+	expect(await sweepSessions(removeExpiredSession)).toBeUndefined();
+	expect(existsSync(paths.profilePath)).toBe(true);
+});
+
+test("a newly registered session invalidates an empty scan before the worker exits", async () => {
+	await seed("revision");
+	const { file, current } = await registerWorker();
+	let scans = 0;
+	await runRetentionWorker(current.id, async () => {
+		if (++scans === 1)
+			await writeRecord(file, { ...current, revision: crypto.randomUUID() });
+		return undefined;
+	});
+	expect(scans).toBe(2);
+	expect(existsSync(file)).toBe(false);
+});
+
+test("activation drains cleanup, restores the previous owner on failure and rejects stale registrations", async () => {
+	await seed("handoff");
+	const { file, current } = await registerWorker();
+	const previous = { entry: process.execPath };
+	const binding = join(root, "run", "retention-entry.json");
+	await writeRecord(binding, previous);
+	const next = import.meta.path;
+	await expect(
+		activateRetention(next, next, async () => {
+			throw new Error("link failed");
+		}),
+	).rejects.toThrow("link failed");
+	expect(await Bun.file(binding).json()).toEqual(previous);
+	expect(await Bun.file(file).json()).toEqual(current);
+	const entered = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const switched = Promise.withResolvers<void>();
+	const steps: string[] = [];
+	const worker = runRetentionWorker(
+		current.id,
+		async () => {
+			entered.resolve();
+			await finish.promise;
+			steps.push("drained");
+			return 1;
+		},
+		() => switched.promise,
+	);
+	await entered.promise;
+	const activation = activateRetention(next, next, async () => {
+		steps.push("activate");
+	});
+	await Bun.sleep(30);
+	finish.resolve();
+	await activation.finally(switched.resolve);
+	await worker;
+	expect(steps).toEqual(["drained", "activate"]);
+	await configure(policy);
+	await scheduleRemoval();
+	expect(existsSync(file)).toBe(false);
 });
 
 test("missing policy, invalid policy and foreign directories never authorize deletion", async () => {

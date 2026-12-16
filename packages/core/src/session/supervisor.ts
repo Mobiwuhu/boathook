@@ -20,7 +20,6 @@ import {
 	compiledExecutable,
 	releaseDirectory,
 } from "../runtime/executables.ts";
-import { createLogger } from "../runtime/logger.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
@@ -44,8 +43,14 @@ import {
 	stopRunning,
 	waitForBrowserShutdown,
 } from "./recovery.ts";
-import { profileInUse, requireSession, running } from "./request.ts";
-import { ensureRetentionWorker, runRetentionWorker } from "./retention.ts";
+import {
+	profileInUse,
+	requireSession,
+	running,
+	sessionActivity,
+} from "./request.ts";
+import { removalCandidate, sweepSessions } from "./retention.ts";
+import { runRetentionWorker, scheduleRemoval } from "./retention-worker.ts";
 import type { StartupResult } from "./startup.ts";
 import {
 	listSessionRecords,
@@ -56,7 +61,7 @@ import {
 } from "./store.ts";
 import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
-import { isIdle, readLastUsed } from "./usage.ts";
+import { isIdle, saveLastUsed } from "./usage.ts";
 
 const daemonPrepareTimeoutMs = 30_000;
 const browserStartTimeoutMs = 45_000;
@@ -101,17 +106,16 @@ async function inspect(
 	record: SessionRecord,
 	{ allowUnknown = false, includeActiveCommand = false } = {},
 ) {
-	const active = await running(paths).catch((error: unknown) => {
+	const activity = await sessionActivity(paths).catch((error: unknown) => {
 		if (allowUnknown && isCommandError(error) && error.code === "SESSION_BUSY")
 			return undefined;
 		throw error;
 	});
+	const active = activity?.instance;
 	const { config, ...session } = record;
 	return {
 		...session,
-		lastUsedAt: active
-			? (active.lastUsedAt ?? null)
-			: await readLastUsed(paths.usagePath),
+		lastUsedAt: activity?.lastUsedAt ?? null,
 		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
 		state: active === undefined ? "unknown" : active ? "running" : "stopped",
@@ -313,13 +317,7 @@ export async function startSession(
 			startLocked,
 			startLockWaitMs,
 		);
-		if (!options.editingTemplate && local.session?.deleteIfIdleFor) {
-			await ensureRetentionWorker().catch((error: unknown) => {
-				createLogger().warn("会话已启动，无法启动闲置会话清理。", {
-					error: String(error),
-				});
-			});
-		}
+		if (!options.editingTemplate) await scheduleRemoval();
 		return started;
 	} finally {
 		if (options.config || options.pluginIds?.length)
@@ -570,10 +568,10 @@ function updateStoppedSession<T>(
 	);
 }
 
-export function renameSession(name: string, newName: string) {
+export async function renameSession(name: string, newName: string) {
 	const paths = sessionPaths(name);
 	const target = sessionPaths(newName);
-	return withOrderedLocks(
+	const renamed = await withOrderedLocks(
 		prepareSessionLock(paths),
 		prepareSessionLock(target),
 		async () => {
@@ -600,6 +598,8 @@ export function renameSession(name: string, newName: string) {
 			return inspect(target, next);
 		},
 	);
+	if (name !== newName && renamed.lastUsedAt) await scheduleRemoval();
+	return renamed;
 }
 
 async function removeStoppedSession(paths: SessionPaths, name: string) {
@@ -618,12 +618,14 @@ export async function removeSession(name: string): Promise<void> {
 	await collectUnusedPluginPackages();
 }
 
-async function expiredUsage(paths: SessionPaths) {
-	const last = await readLastUsed(paths.usagePath);
-	const duration = (await readLocalConfig()).session?.deleteIfIdleFor;
-	return last && duration && Date.parse(last) + duration <= Date.now()
-		? last
-		: null;
+async function expiredSession(paths: SessionPaths, name: string) {
+	const record = await requireSession(paths, name);
+	const candidate = await removalCandidate(
+		paths,
+		record,
+		(await readLocalConfig()).session?.deleteIfIdleFor,
+	);
+	if (candidate?.due) return candidate;
 }
 
 // The scan is only a hint. Serialize with start, rename and template save.
@@ -633,18 +635,10 @@ export function removeExpiredSession(name: string) {
 	return withSessionLock(
 		paths,
 		async () => {
-			const record = await requireSession(paths, name);
-			if (record.profileProbe) return false;
-			await requireOrdinarySession(name);
-			const last = await expiredUsage(paths);
-			if (!last) return false;
-			const instance = await running(paths);
-			if (
-				instance &&
-				(instance.activeCommand ||
-					instance.lastUsedAt !== last ||
-					!(await stopIfStillIdle(paths, instance.id, last)))
-			)
+			const candidate = await expiredSession(paths, name);
+			if (!candidate) return false;
+			const { instance, lastUsedAt } = candidate;
+			if (instance && !(await stopIfStillIdle(paths, instance.id, lastUsedAt)))
 				return false;
 			// Automatic removal needs positive evidence that even an unknown
 			// or stale Chrome owner has released the profile.
@@ -652,9 +646,11 @@ export function removeExpiredSession(name: string) {
 				existsSync(paths.processPath) ||
 				existsSync(paths.tokenPath) ||
 				(await readProfileLock(paths.profilePath)) !== undefined ||
-				(await profileInUse(paths)) ||
-				(await expiredUsage(paths)) !== last
+				(await profileInUse(paths))
 			)
+				return false;
+			const stopped = await expiredSession(paths, name);
+			if (stopped?.instance !== null || stopped.lastUsedAt !== lastUsedAt)
 				return false;
 			await removeStoppedSession(paths, name);
 			return true;
@@ -664,7 +660,7 @@ export function removeExpiredSession(name: string) {
 }
 
 export function runSessionRetention(id: string) {
-	return runRetentionWorker(id, removeExpiredSession);
+	return runRetentionWorker(id, () => sweepSessions(removeExpiredSession));
 }
 
 export async function discardLoginSession(name: string) {
@@ -684,8 +680,8 @@ async function requireOrdinarySession(name: string) {
 		);
 }
 
-export function reseedSession(name: string, templateName: string) {
-	return updateStoppedSession(name, async (paths, previous) => {
+export async function reseedSession(name: string, templateName: string) {
+	const reseeded = await updateStoppedSession(name, async (paths, previous) => {
 		await requireOrdinarySession(name);
 		const stage = await mkdtemp(join(paths.dir, ".reseed-"));
 		const nextProfile = join(stage, "next-profile");
@@ -697,6 +693,9 @@ export function reseedSession(name: string, templateName: string) {
 		let next: SessionRecord;
 		try {
 			const template = await deriveTemplate(templateName, nextProfile);
+			// Revoke the old profile's expiry before replacing any of its data.
+			if (existsSync(paths.usagePath))
+				await move(paths.usagePath, join(stage, "previous-usage.json"));
 			if (existsSync(paths.profilePath))
 				await move(paths.profilePath, join(stage, "previous-profile"));
 			if (existsSync(paths.statePath))
@@ -707,6 +706,8 @@ export function reseedSession(name: string, templateName: string) {
 				template: template.name,
 				templateVersion: template.version,
 			};
+			await saveLastUsed(paths.usagePath, new Date().toISOString());
+			undo.push(() => rm(paths.usagePath, { force: true }));
 			await writeRecord(paths.sessionPath, next);
 		} catch (error) {
 			for (const restore of undo.reverse()) await restore();
@@ -716,4 +717,6 @@ export function reseedSession(name: string, templateName: string) {
 		await rm(stage, { recursive: true, force: true });
 		return inspect(paths, next);
 	});
+	await scheduleRemoval();
+	return reseeded;
 }

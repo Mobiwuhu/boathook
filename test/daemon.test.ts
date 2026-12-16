@@ -668,7 +668,7 @@ describe("daemon server", () => {
 		});
 		let now = Date.now();
 		const usage = await createUsageClock(
-			join(config.dir, "usage.json"),
+			join(config.dir, "stopped-usage.json"),
 			() => now,
 		);
 		usage.touch();
@@ -708,6 +708,52 @@ describe("daemon server", () => {
 			release.resolve();
 			await shutdown();
 		}
+	});
+
+	test.each([
+		"normal",
+		"crash",
+		"cleanup",
+		"write",
+	])("activity is committed after browser cleanup and before socket release: %s", async (scenario) => {
+		const config = testPaths();
+		const path = join(config.dir, "stopped-usage.json");
+		const clock = await createUsageClock(path);
+		clock.touch();
+		let cleaned = false;
+		const save = mock(async () => {
+			expect(cleaned).toBe(true);
+			expect(existsSync(config.socketPath)).toBe(true);
+			if (scenario === "write") throw new Error("disk full");
+			await clock.save();
+		});
+		const exit = mock((_code: number) => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {
+				if (scenario === "cleanup") throw new Error("cleanup failed");
+				cleaned = true;
+			},
+			{ usage: { ...clock, save }, onExit: exit },
+		);
+		if (scenario === "crash") await shutdown({ saveTabs: false, exitCode: 1 });
+		else {
+			const response = await sendCommand(config.socketPath, shutdownCommand);
+			expect(response.ok).toBe(scenario === "normal");
+			if (scenario === "write")
+				expect(response).toMatchObject({
+					code: "STOP_FAILED",
+					error: expect.stringContaining("会话已停止"),
+				});
+		}
+		await waitUntilCalled(exit);
+		expect(exit).toHaveBeenCalledWith(scenario === "normal" ? 0 : 1);
+		expect(save).toHaveBeenCalledTimes(
+			["normal", "write"].includes(scenario) ? 1 : 0,
+		);
+		expect(existsSync(path)).toBe(scenario === "normal");
+		expect(existsSync(config.socketPath)).toBe(false);
 	});
 
 	test("handles the shutdown request and cleans up", async () => {
