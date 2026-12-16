@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -26,14 +26,44 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
-	test("only this user's local config can opt into session removal", async () => {
+	test("installation enables retention only for a fresh state directory", async () => {
+		const config = join(root, "config.json");
+		const initialize = () => {
+			const result = Bun.spawnSync([
+				"bash",
+				"-euc",
+				'source "$1"; store="$2"; initialize_local_config',
+				"install-test",
+				join(import.meta.dir, "../scripts/install-entry.sh"),
+				root,
+			]);
+			expect(result.exitCode).toBe(0);
+		};
+		initialize();
+		expect((await readLocalConfig()).session).toEqual({
+			stopAfter: 86_400_000,
+			removeAfter: 604_800_000,
+		});
+		const custom = '{"browser":{"chrome":{"args":[]}}}';
+		await Bun.write(config, custom);
+		initialize();
+		expect(await Bun.file(config).text()).toBe(custom);
+		await rm(config);
+		await mkdir(join(root, "sessions"));
+		initialize();
+		expect(await Bun.file(config).exists()).toBe(false);
+	});
+	test("only the local session section supplies idle stop and removal defaults", async () => {
 		const session = { stopAfter: "10m", removeAfter: "14d" };
 		expect((await readLocalConfig()).session).toBeUndefined();
 		expect(configInputSchema.safeParse({ session }).success).toBe(false);
 		const write = (value: object) =>
 			Bun.write(join(root, "config.json"), JSON.stringify({ session: value }));
 		await write({});
-		expect((await readLocalConfig()).session?.removeAfter).toBe(604_800_000);
+		expect((await readLocalConfig()).session).toEqual({
+			stopAfter: 86_400_000,
+			removeAfter: 604_800_000,
+		});
 		await write({ stopAfter: "10m" });
 		expect((await readLocalConfig()).session).toEqual({
 			stopAfter: 600_000,

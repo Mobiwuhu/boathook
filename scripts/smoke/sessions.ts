@@ -497,7 +497,7 @@ async function checkSessions(url: string) {
 	]);
 	const first = JSON.parse(one).data;
 	assert.equal(first.state, "running");
-	assert.equal(first.idleTimeout, defaultIdleSeconds);
+	assert.equal(first.idleTimeout, 0, "no local session policy means no timer");
 	assert.equal(new Date(first.lastUsedAt).toISOString(), first.lastUsedAt);
 	const inventory = async () =>
 		JSON.parse(await run("--json", "session", "list")).data.find(
@@ -822,9 +822,15 @@ async function checkRetention() {
 	try {
 		await writeFile(
 			policy,
+			JSON.stringify({ browser: { chrome: { args: [] } } }),
+		);
+		assert.equal((await runSession("start", "expired")).idleTimeout, 0);
+		assert.equal(existsSync(owner), false);
+		await writeFile(
+			policy,
 			JSON.stringify({ session: { stopAfter: "10m", removeAfter: false } }),
 		);
-		assert.equal((await runSession("start", "expired")).idleTimeout, 600);
+		assert.equal((await runSession("restart", "expired")).idleTimeout, 600);
 		await runSession("stop", "expired");
 		assert.equal(existsSync(owner), false);
 		await writeFile(
@@ -856,7 +862,7 @@ async function checkRetention() {
 		}
 		assert.equal((await runSession("status", "active")).state, "running");
 		console.log(
-			"PASS: one-day idle stop and seven-day removal defaults, opt-out, idle override and one worker",
+			"PASS: no limits without session, one-day stop and seven-day removal defaults, opt-out, idle override and one worker",
 		);
 	} finally {
 		await rm(policy, { force: true });

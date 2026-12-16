@@ -55,10 +55,10 @@ model {
     retention = container '闲置会话清理' {
       technology 'Bun · 每个状态目录按需运行一个进程'
       summary '
-        普通会话默认闲置 1 天后停机。本机配置 session 后默认回收闲置满 7 天的已停机普通会话，removeAfter 为 false 时关闭回收。
+        共享进程按本机 session.removeAfter 回收已停机普通会话。全新安装默认闲置满 7 天后删除，移除 session 或设置 removeAfter 为 false 可关闭删除。
       '
       description '
-        启动后检查到期记录。删除前持有与启动相同的会话锁，复查本机策略、最后使用时间、登录草稿和 profile 占用。状态不确定时保留数据。没有待清理会话或撤销配置时退出。
+        启动后检查到期记录。删除前持有与启动相同的会话锁，复查本机策略、最后使用时间、登录草稿和 profile 占用。通过 profileProbe 标记排除临时验证会话，普通会话的停机时长不影响删除资格。状态不确定时保留数据。没有待清理会话或撤销配置时退出。
       '
       metadata {
         sources ['packages/core/src/session/retention.ts']
@@ -370,9 +370,9 @@ model {
         保存本机启动参数、会话和 Chrome profile。
       '
       description '
-        默认目录为 ~/.boathook。首次安装命令入口时，发行包与源码安装器共用同一段逻辑创建 config.json，已有文件保持不变。CLI 读取其中的 browser.chrome.args 作为新会话默认值。本机 session.stopAfter 和 session.removeAfter 决定停机与删除时限。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
+        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器共用同一段逻辑创建 config.json，写入 browser.chrome.args、session.stopAfter（1 天）和 session.removeAfter（7 天），保留已有配置。普通会话启动和重启时读取停机期限，显式指定的会话超时优先。省略 session 时无全局停机和删除限制。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
       '
-      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser settings'
+      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/paths.ts 'Session paths'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/files.ts 'Private and atomic file operations'

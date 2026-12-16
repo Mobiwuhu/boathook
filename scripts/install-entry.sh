@@ -19,21 +19,28 @@ check_command_entry() {
   fi
 }
 
-initialize_browser_config() (
+initialize_local_config() (
   local config="$store/config.json" tmp
-  if [[ -e $config || -L $config ]]; then return; fi
+  # Re-linking an existing state directory must not opt its sessions into removal.
+  if [[ -e $config || -L $config || -d $store/sessions ]]; then return; fi
   tmp=$(mktemp "$store/.config.json.XXXXXX")
   trap 'rm -- "$tmp"' EXIT
-  printf '%s\n' '{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}' > "$tmp"
+  cat > "$tmp" <<'JSON'
+{
+  "browser": {"chrome": {"args": ["--disable-features=LocalNetworkAccessChecks"]}},
+  "session": {"stopAfter": "1d", "removeAfter": "7d"}
+}
+JSON
   ln -- "$tmp" "$config"
-  printf '已创建 %s。新会话默认关闭 Chrome 本地网络访问检查。\n' "$config"
+  printf '已创建 %s。普通会话闲置 1 天后停机，闲置满 7 天后自动删除会话资料。移除 session 字段可关闭两项限制。\n' "$config"
+  printf '新会话默认关闭 Chrome 本地网络访问检查。\n'
 )
 
 link_command_entry() {
   check_command_entry
   mkdir -p -- "$entry_dir"
   if [[ ! -L $entry ]]; then
-    initialize_browser_config
+    initialize_local_config
     ln -s -- "$1" "$entry"
     return
   fi

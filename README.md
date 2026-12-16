@@ -21,6 +21,8 @@ bash -o pipefail -c '
 '
 ```
 
+> **Session retention** · A fresh install stops regular sessions after one idle day and deletes their data after seven idle days. [Change or disable these defaults](#automatic-stop-and-removal).
+>
 > **Local network access** · A fresh install disables Chrome’s local network access checks for all sites in new sessions. [Restore the checks](#chrome-launch-arguments) before visiting untrusted sites.
 
 Add `~/.local/bin` to your `PATH` if needed. Open a page and inspect the accessibility tree.
@@ -384,7 +386,7 @@ If the action completed and observation reports `busy`, `failed` or `timeout`, r
 
 ### Resume a session
 
-Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
+Closing your terminal leaves Chrome running. When an idle timer expires or you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
 
 ```bash
 boathook session stop qa
@@ -434,10 +436,11 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 
 ### Automatic stop and removal
 
-To share a policy across bots, merge the `session` field below into `~/.boathook/config.json`, keeping any other settings. With `BOATHOOK_STATE_DIR`, use `config.json` in that directory. Only the local file can enable automatic removal. Project files and `--config-json` cannot enable it.
+On a fresh install, the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). All bots using the same state directory share these defaults, including the [Chrome launch arguments](#chrome-launch-arguments). Reinstalls and upgrades preserve existing settings.
 
 ```json
 {
+  "browser": {"chrome": {"args": ["--disable-features=LocalNetworkAccessChecks"]}},
   "session": {
     "stopAfter": "1d",
     "removeAfter": "7d"
@@ -447,8 +450,9 @@ To share a policy across bots, merge the `session` field below into `~/.boathook
 
 An empty `"session": {}` uses the same defaults. Both deadlines start at `LAST USED`. If the last action finishes at 9 a.m. on Monday, Chrome stops at 9 a.m. on Tuesday and the profile remains available. The stopped session becomes eligible for removal at 9 a.m. the following Monday, after 168 hours of inactivity. Reopening it restarts both clocks. Status and tab listings leave the clocks unchanged. In-flight work finishes before an idle stop.
 
-- `stopAfter` defaults to `1d`. Regular sessions read it at launch and restart. Use `boathook session restart qa --idle-timeout 1800` to override it in seconds for one session. The override persists across restarts.
-- **With `session` configured, `removeAfter` defaults to `7d`.** Set `"removeAfter": false` to stop sessions without deleting them. Omitting the entire `session` section disables automatic removal. Durations take a positive integer followed by `m`, `h` or `d`. The removal interval must exceed the stop interval.
+- **Remove the entire `session` field to disable both the idle stop and automatic removal.** A missing file has the same effect. Only the local file can enable removal. Project files and `--config-json` cannot enable it.
+- Regular sessions read `stopAfter` at launch and restart. Use `boathook session restart qa --idle-timeout 1800` to set a timeout in seconds for one session. This override persists across restarts and takes precedence over the global setting.
+- Set `"removeAfter": false` to stop sessions and keep their data. Inside `session`, omitted `stopAfter` and `removeAfter` values default to `1d` and `7d` respectively. Durations take a positive integer followed by `m`, `h` or `d`. The removal interval must exceed the stop interval.
 - Preview idle sessions with `boathook session list --idle 7d` first. Enabling removal covers existing and new regular sessions in this state directory. It permanently deletes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
 - With automatic removal enabled, the first `session start` or `session restart` starts one shared cleanup process from the same executable. After a reboot the same commands restart it. It checks for overdue sessions immediately and rechecks at most a minute apart. Before deletion it checks the policy and activity again, and verifies that the session stopped and released its profile. Running, locked and uncertain sessions and those without usage history are skipped. Disabling removal or exhausting the work lets the process exit at the next check. See `run/retention.log` in the state directory for cleanup records.
 
@@ -566,13 +570,8 @@ Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or 
 
 ### Chrome launch arguments
 
-On first install, the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) if missing. Reinstalls and upgrades preserve it.
-
-```json
-{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
-```
-
-To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` in that file for future sessions, or override it for one new session.
+The `browser.chrome.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
+To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` for future sessions, or override it for one new session.
 
 ```bash
 boathook session start plain --config-json \

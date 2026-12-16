@@ -32,14 +32,19 @@ afterEach(async () => {
 	await rm(root, { recursive: true, force: true });
 });
 
-async function seed(name: string, age = week + 1000, idleTimeout = 600) {
+async function seed(
+	name: string,
+	age = week + 1000,
+	options: { idleTimeout?: number; profileProbe?: true } = {},
+) {
 	const paths = sessionPaths(name);
 	prepareSessionDirectories(paths);
 	await writeRecord(paths.sessionPath, {
 		name,
 		headed: false,
 		config: await resolveConfig({ plugins: [] }),
-		idleTimeout,
+		idleTimeout: 600,
+		...options,
 	});
 	await writeRecord(paths.usagePath, {
 		lastUsedAt: new Date(Date.now() - age).toISOString(),
@@ -60,7 +65,18 @@ test("default removal waits seven full days from last use and honors an explicit
 	expect(existsSync(recent.dir)).toBe(false);
 });
 
-test("fresh login drafts and probes alone do not keep a worker running", async () => {
+test("a session without an idle timer follows the current global removal policy", async () => {
+	const ordinary = await seed("unlimited", week, { idleTimeout: 0 });
+	await configure({ browser: { chrome: { args: [] } } });
+	expect(await sweepSessions(removeExpiredSession)).toBeUndefined();
+	expect(await removeExpiredSession("unlimited")).toBe(false);
+	expect(existsSync(ordinary.dir)).toBe(true);
+	await configure({ session: {} });
+	await sweepSessions(removeExpiredSession);
+	expect(existsSync(ordinary.dir)).toBe(false);
+});
+
+test("login drafts and profile probes alone do not keep a worker running", async () => {
 	await configure(policy);
 	const draft = await writeLoginDraft(
 		join(root, "templates", namedId("source")),
@@ -69,8 +85,12 @@ test("fresh login drafts and probes alone do not keep a worker running", async (
 		"about:blank",
 	);
 	const login = await seed(draft.loginSession, 0);
-	const probe = await seed("probe", 0, 0);
+	const probe = await seed("probe", week, {
+		idleTimeout: 0,
+		profileProbe: true,
+	});
 	expect(await sweepSessions(removeExpiredSession)).toBeUndefined();
+	expect(await removeExpiredSession("probe")).toBe(false);
 	expect(existsSync(login.dir)).toBe(true);
 	expect(existsSync(probe.dir)).toBe(true);
 });

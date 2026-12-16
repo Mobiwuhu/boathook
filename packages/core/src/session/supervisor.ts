@@ -64,10 +64,7 @@ export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
 
 export type StartOptions = Partial<
-	Omit<
-		SessionRecord,
-		"name" | "templateVersion" | "config" | "idleTimeoutExplicit"
-	>
+	Pick<SessionRecord, "url" | "headed" | "idleTimeout" | "template">
 > & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
 
 async function withSessionLock<T>(
@@ -365,7 +362,9 @@ export async function startSession(
 		const explicit =
 			options.idleTimeout ??
 			(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
-		const stopAfter = !options.editingTemplate && local.session?.stopAfter;
+		const defaultIdleTimeout = options.editingTemplate
+			? DEFAULT_SESSION_IDLE_SECONDS
+			: (local.session?.stopAfter ?? 0) / 1000;
 		const record: SessionRecord = {
 			name,
 			url:
@@ -374,9 +373,7 @@ export async function startSession(
 					? previous.url
 					: (config.url ?? previous?.url)),
 			headed: options.headed ?? previous?.headed ?? false,
-			idleTimeout:
-				explicit ??
-				(stopAfter ? stopAfter / 1000 : DEFAULT_SESSION_IDLE_SECONDS),
+			idleTimeout: explicit ?? defaultIdleTimeout,
 			idleTimeoutExplicit: explicit === undefined ? undefined : true,
 			template: previous?.template,
 			templateVersion: previous?.templateVersion,
@@ -528,6 +525,7 @@ export async function withProfileProbe<T>(
 				url,
 				headed: false,
 				idleTimeout: 0,
+				profileProbe: true,
 				config: await references.resolve(loadConfig),
 			};
 			try {
@@ -631,7 +629,7 @@ export function removeExpiredSession(name: string) {
 			// Automatic removal needs positive evidence that even an unknown
 			// or stale Chrome owner has released the profile.
 			if (
-				record.idleTimeout === 0 ||
+				record.profileProbe ||
 				existsSync(paths.processPath) ||
 				existsSync(paths.tokenPath) ||
 				(await readProfileLock(paths.profilePath)) !== undefined

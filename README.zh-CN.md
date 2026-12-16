@@ -21,6 +21,8 @@ bash -o pipefail -c '
 '
 ```
 
+> **会话保留期限** · 全新安装后，普通会话默认闲置 1 天停机，闲置满 7 天自动删除会话资料。[调整或关闭自动清理](#自动停机和删除)。
+>
 > **本地网络访问** · 首次安装后，新会话默认对所有站点关闭本地网络访问检查。访问不可信站点前，请先[恢复检查](#chrome-启动参数)。
 
 默认安装目录是 `~/.local/bin`。确保它在 `PATH` 中，然后打开网页，查看无障碍树。
@@ -384,7 +386,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 ### 恢复会话
 
-关掉终端后，Chrome 仍在运行。会话默认空闲 24 小时后关闭，也可以手动执行 `session stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。
+关掉终端后，Chrome 仍在运行。达到闲置停机期限时会话自动关闭，也可以手动执行 `session stop`。两种方式都会保存用户资料和标签页地址。用同一个名字启动时，boathook 会重新打开这些网址，恢复标签页名称、ID 和当前选择。停止前请先保存页面中尚未提交的内容。
 
 ```bash
 boathook session stop qa
@@ -434,10 +436,11 @@ boathook --json session list --idle 7d
 
 ### 自动停机和删除
 
-需要让多个 Bot 共用回收策略时，把下面的 `session` 字段合并到 `~/.boathook/config.json`，保留文件里的其他设置。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。只有本机配置能开启自动删除，项目和 `--config-json` 不能开启。
+全新安装时，发行包安装器和 `setup.sh` 会创建 `~/.boathook/config.json`。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。所有使用同一状态目录的 Bot 共用下列默认配置，其中 `browser.chrome.args` 控制 [Chrome 启动参数](#chrome-启动参数)。重装和升级保留已有配置。
 
 ```json
 {
+  "browser": {"chrome": {"args": ["--disable-features=LocalNetworkAccessChecks"]}},
   "session": {
     "stopAfter": "1d",
     "removeAfter": "7d"
@@ -447,9 +450,10 @@ boathook --json session list --idle 7d
 
 只写 `"session": {}` 也会使用上面的默认值。两段期限都从 `LAST USED` 算起。假设最后一次操作在周一上午 9 点结束，此后一直闲置，周二上午 9 点关闭 Chrome 并保留资料，到下周一上午 9 点（闲置满 168 小时）才可删除已停机的会话。中途重开会话会重新计时。持续查看状态和标签不会续期，正在执行的操作会等到收尾。
 
-- `stopAfter` 默认 `1d`。普通会话启动和重启时读取此值。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，同名重开沿用该值。
-- **配置 `session` 后，省略 `removeAfter` 默认按 `7d` 删除。** 只想停机时请设 `"removeAfter": false`。未配置 `session` 时不会自动删除。期限接受正整数加 `m`、`h` 或 `d`，删除期限必须长于停机期限。
-- 启用前先用 `boathook session list --idle 7d` 检查范围。删除适用于该状态目录中已有和新建的普通会话，会永久删除会话的登录资料、标签记录和会话内的取证文件。模板和登录草稿保留。
+- **移除整个 `session` 字段可同时关闭闲置停机和自动删除。** 缺少配置文件时效果相同。只有本机配置能启用自动删除，项目文件和 `--config-json` 不能启用。
+- `stopAfter` 在普通会话启动或重启时生效。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，该值随会话保存，优先于全局设置。
+- 只想停机并保留资料时，设置 `"removeAfter": false`。在 `session` 内省略 `stopAfter` 或 `removeAfter` 时，分别取 `1d` 和 `7d`。期限接受正整数加 `m`、`h` 或 `d`，删除期限必须长于停机期限。
+- 用 `boathook session list --idle 7d` 查看已到期的会话。删除适用于该状态目录中已有和新建的普通会话，会永久删除会话的登录资料、标签记录和会话内的取证文件。模板和登录草稿保留。
 - 开启自动删除后，第一次执行 `session start` 或 `session restart` 会启动该目录共用的清理进程。开机后也通过这一步恢复检查。它使用同一份 boathook 可执行文件，启动时补查到期会话，此后每分钟内检查一次。删除前会复查配置和使用记录，只删除已确认停机并释放 profile 的会话。运行中、被锁定、缺少使用记录或状态不明的会话会跳过。关闭自动删除或没有待回收会话时，进程会在检查后退出。清理记录位于状态目录的 `run/retention.log`。
 
 ## 复用登录态
@@ -566,13 +570,8 @@ boathook --session preview \
 
 ### Chrome 启动参数
 
-首次安装时，发行包安装器和 `setup.sh` 会在文件缺失时创建 `~/.boathook/config.json`。指定状态目录时使用 `$BOATHOOK_STATE_DIR/config.json`。重装和升级保留已有文件。
-
-```json
-{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
-```
-
-要保留 Chrome 的本地网络访问检查，把文件中的 `browser.chrome.args` 设为 `[]`，对之后创建的会话生效。也可以只为一个新会话取消默认参数。
+[全局配置](#自动停机和删除)中的 `browser.chrome.args` 指定新会话的默认启动参数。
+要保留 Chrome 的本地网络访问检查，只需把 `browser.chrome.args` 设为 `[]`。也可以只为一个新会话取消默认参数。
 
 ```bash
 boathook session start plain --config-json \

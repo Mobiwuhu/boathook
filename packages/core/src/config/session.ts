@@ -52,15 +52,14 @@ const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
 const defaultRemoveAfter = "7d";
 const localSessionPolicy = z
 	.strictObject({
-		stopAfter: positiveDurationMs.optional(),
+		stopAfter: positiveDurationMs.default(DEFAULT_SESSION_IDLE_SECONDS * 1000),
 		removeAfter: positiveDurationMs
 			.or(z.literal(false))
 			.prefault(defaultRemoveAfter),
 	})
 	.refine(
 		({ stopAfter, removeAfter }) =>
-			removeAfter === false ||
-			removeAfter > (stopAfter ?? DEFAULT_SESSION_IDLE_SECONDS * 1000),
+			removeAfter === false || removeAfter > stopAfter,
 		{
 			path: ["removeAfter"],
 			message: `删除期限（默认 ${defaultRemoveAfter}）须长于停机期限（默认 1d）。仅停机请将 removeAfter 设为 false。`,

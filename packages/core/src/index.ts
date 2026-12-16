@@ -28,7 +28,6 @@ export {
 	parseProfileName,
 	profileNameSchema,
 } from "./session/name.ts";
-export { DEFAULT_SESSION_IDLE_SECONDS } from "./session/process.ts";
 export {
 	inspectSessionConfig,
 	sessionPluginManifests,

@@ -1,5 +1,4 @@
 import {
-	DEFAULT_SESSION_IDLE_SECONDS,
 	describeDevice,
 	listDevices,
 	listSessions,
@@ -77,7 +76,7 @@ export function createProgram(json: boolean) {
 			.max(2_147_483)
 			.optional()
 			.describe(
-				`覆盖本机 session.stopAfter 的空闲停机秒数，未配置时默认 ${DEFAULT_SESSION_IDLE_SECONDS}`,
+				"设置并保存此会话的闲置停机秒数，优先于本机 session.stopAfter。未配置 session 且没有单独指定秒数时不限时。",
 			),
 	});
 	const listOptions = z.object({

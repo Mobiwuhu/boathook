@@ -96,7 +96,7 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 			if (
 				!record ||
 				sessionPaths(record.name).dir !== dir ||
-				record.idleTimeout === 0 ||
+				record.profileProbe ||
 				(await isPendingLoginSession(record.name))
 			)
 				continue;
