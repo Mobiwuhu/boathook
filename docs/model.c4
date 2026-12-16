@@ -55,7 +55,7 @@ model {
     retention = container '闲置会话清理' {
       technology 'Bun · 每个状态目录按需运行一个进程'
       summary '
-        本机配置 session 后默认回收闲置满 10 天的已停机普通会话，removeAfter 为 false 时关闭回收。
+        普通会话默认闲置 1 天后停机。本机配置 session 后默认回收闲置满 7 天的已停机普通会话，removeAfter 为 false 时关闭回收。
       '
       description '
         启动后检查到期记录。删除前持有与启动相同的会话锁，复查本机策略、最后使用时间、登录草稿和 profile 占用。状态不确定时保留数据。没有待清理会话或撤销配置时退出。

@@ -830,16 +830,20 @@ async function checkRetention() {
 		await writeFile(
 			join(expired, "usage.json"),
 			JSON.stringify({
-				lastUsedAt: new Date(Date.now() - 10 * 86_400_000).toISOString(),
+				lastUsedAt: new Date(Date.now() - 7 * 86_400_000).toISOString(),
 			}),
 		);
-		await writeFile(policy, JSON.stringify({ session: { stopAfter: "10m" } }));
+		await writeFile(policy, JSON.stringify({ session: {} }));
 		assert.equal(
-			(await runSession("start", "active", "--idle-timeout", "120"))
+			(await runSession("start", "active")).idleTimeout,
+			defaultIdleSeconds,
+		);
+		const first = await Bun.file(owner).json();
+		assert.equal(
+			(await runSession("restart", "active", "--idle-timeout", "120"))
 				.idleTimeout,
 			120,
 		);
-		const first = await Bun.file(owner).json();
 		assert.equal((await runSession("start", "active")).idleTimeout, 120);
 		assert.equal((await Bun.file(owner).json()).id, first.id);
 		const until = performance.now() + 10_000;
@@ -852,7 +856,7 @@ async function checkRetention() {
 		}
 		assert.equal((await runSession("status", "active")).state, "running");
 		console.log(
-			"PASS: ten-day default, explicit opt-out, idle override, one worker and stopped profile removal",
+			"PASS: one-day idle stop and seven-day removal defaults, opt-out, idle override and one worker",
 		);
 	} finally {
 		await rm(policy, { force: true });

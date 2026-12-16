@@ -27,30 +27,30 @@ afterEach(async () => {
 
 describe("session configuration", () => {
 	test("only this user's local config can opt into session removal", async () => {
-		const session = { stopAfter: "10m", removeAfter: "7d" };
+		const session = { stopAfter: "10m", removeAfter: "14d" };
 		expect((await readLocalConfig()).session).toBeUndefined();
 		expect(configInputSchema.safeParse({ session }).success).toBe(false);
 		const write = (value: object) =>
 			Bun.write(join(root, "config.json"), JSON.stringify({ session: value }));
 		await write({});
-		expect((await readLocalConfig()).session?.removeAfter).toBe(864_000_000);
+		expect((await readLocalConfig()).session?.removeAfter).toBe(604_800_000);
 		await write({ stopAfter: "10m" });
 		expect((await readLocalConfig()).session).toEqual({
 			stopAfter: 600_000,
-			removeAfter: 864_000_000,
+			removeAfter: 604_800_000,
 		});
 		await write(session);
 		expect((await readLocalConfig()).session).toEqual({
 			stopAfter: 600_000,
-			removeAfter: 604_800_000,
+			removeAfter: 1_209_600_000,
 		});
 		await write({ stopAfter: "30d", removeAfter: false });
 		expect((await readLocalConfig()).session?.removeAfter).toBe(false);
 		for (const value of [
 			{ stopAfter: "0m" },
 			{ stopAfter: "0.5h" },
-			{ stopAfter: "10d" },
-			{ stopAfter: "11d" },
+			{ stopAfter: "7d" },
+			{ stopAfter: "8d" },
 			{ removeAfter: true },
 			{ removeAfter: "1d" },
 			{ stopAfter: "2h", removeAfter: "120m" },
