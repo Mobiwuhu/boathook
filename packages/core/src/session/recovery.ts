@@ -4,6 +4,7 @@ import { profileBrowserProcess } from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
 import { sendPayload, socketListening } from "../ipc/client.ts";
 import {
+	idleShutdownCommand,
 	type ShutdownFailure,
 	type ShutdownReceipt,
 	shutdownCommand,
@@ -138,6 +139,28 @@ export class SessionStopError extends CommandError {
 	) {
 		super("STOP_FAILED", `会话已停止（${data.checkpoint}）。${message}`, 1);
 	}
+}
+
+// Automatic expiry must never fall back to signaling processes or an
+// unconditional stop if ownership, activity or the reply changed.
+export async function stopIfStillIdle(
+	paths: SessionPaths,
+	id: string,
+	lastUsedAt: string,
+): Promise<boolean> {
+	const token = readToken(paths.tokenPath);
+	if (!token) return false;
+	const response = await sendPayload(
+		paths.socketPath,
+		{ command: idleShutdownCommand, token, input: { id, lastUsedAt } },
+		stopReplyMs,
+	);
+	if (!response.ok) {
+		if (response.code === "COMMAND_NOT_STARTED") return false;
+		throw new CommandError("STOP_FAILED", response.error, 1);
+	}
+	shutdownReceiptSchema.parse(response.data);
+	return true;
 }
 
 export async function stopRunning(

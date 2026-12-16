@@ -785,6 +785,11 @@ async function checkIdleShutdown(url: string) {
 	);
 	assert.ok(receipt.ok && "data" in receipt, JSON.stringify(receipt));
 	assert.equal(receipt.data, "Smoke restored");
+	const usage = Bun.file(
+		join(state, "sessions", storageId("qa"), "usage.json"),
+	);
+	const { lastUsedAt } = await usage.json();
+	assert.ok(lastUsedAt > restarted.lastUsedAt);
 
 	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
@@ -793,6 +798,11 @@ async function checkIdleShutdown(url: string) {
 	).data;
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
+	assert.equal(
+		current.lastUsedAt,
+		lastUsedAt,
+		"idle shutdown must not renew LAST USED",
+	);
 
 	await run(
 		"session",
@@ -828,7 +838,7 @@ async function checkRetention() {
 		assert.equal(existsSync(owner), false);
 		await writeFile(
 			policy,
-			JSON.stringify({ session: { stopAfter: "10m", removeAfter: false } }),
+			'{"session": {"stopIfIdleFor": "10m", // "deleteIfIdleFor": "7d"\n}}',
 		);
 		assert.equal((await runSession("restart", "expired")).idleTimeout, 600);
 		await runSession("stop", "expired");
@@ -839,7 +849,12 @@ async function checkRetention() {
 				lastUsedAt: new Date(Date.now() - 7 * 86_400_000).toISOString(),
 			}),
 		);
-		await writeFile(policy, JSON.stringify({ session: {} }));
+		await writeFile(
+			policy,
+			JSON.stringify({
+				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
+			}),
+		);
 		assert.equal(
 			(await runSession("start", "active")).idleTimeout,
 			defaultIdleSeconds,
@@ -862,7 +877,7 @@ async function checkRetention() {
 		}
 		assert.equal((await runSession("status", "active")).state, "running");
 		console.log(
-			"PASS: no limits without session, one-day stop and seven-day removal defaults, opt-out, idle override and one worker",
+			"PASS: independent idle rules, commented-out deletion, one-day stop, seven-day deletion, idle override and one worker",
 		);
 	} finally {
 		await rm(policy, { force: true });

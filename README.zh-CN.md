@@ -436,25 +436,32 @@ boathook --json session list --idle 7d
 
 ### 自动停机和删除
 
-全新安装时，发行包安装器和 `setup.sh` 会创建 `~/.boathook/config.json`。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。所有使用同一状态目录的 Bot 共用下列默认配置，其中 `browser.chrome.args` 控制 [Chrome 启动参数](#chrome-启动参数)。重装和升级保留已有配置。
+全新安装后，普通会话**闲置 1 天自动停机，累计闲置满 7 天后永久删除**。两项都从 `LAST USED` 起算。假设周一上午 9 点完成最后一次操作，周二上午 9 点关闭 Chrome，下周一上午 9 点达到删除条件。自动停机和查看状态都不会刷新时间。中途重新启动浏览器会重新计时。
 
-```json
+发行包安装器和 `setup.sh` 首次安装时会写入 `~/.boathook/config.json`。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。同一目录的所有 Bot 共用一份配置。文件支持 JSONC 注释和末尾逗号，重装和升级会保留原文件。浏览器部分见 [Chrome 启动参数](#chrome-启动参数)。
+
+```jsonc
 {
-  "browser": {"chrome": {"args": ["--disable-features=LocalNetworkAccessChecks"]}},
+  "browser": {
+    // 改为 [] 可保留 Chrome 的本地网络访问检查。
+    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+  },
   "session": {
-    "stopAfter": "1d",
-    "removeAfter": "7d"
+    // 两个时间都从最后一次使用起算。注释掉哪条，就关闭哪条。
+    // 闲置 1 天后关闭 Chrome，保留会话资料。
+    "stopIfIdleFor": "1d",
+
+    // 闲置满 7 天后永久删除会话。如果 Chrome 还在运行，会先正常关闭。
+    "deleteIfIdleFor": "7d"
   }
 }
 ```
 
-只写 `"session": {}` 也会使用上面的默认值。两段期限都从 `LAST USED` 算起。假设最后一次操作在周一上午 9 点结束，此后一直闲置，周二上午 9 点关闭 Chrome 并保留资料，到下周一上午 9 点（闲置满 168 小时）才可删除已停机的会话。中途重开会话会重新计时。持续查看状态和标签不会续期，正在执行的操作会等到收尾。
-
-- **移除整个 `session` 字段可同时关闭闲置停机和自动删除。** 缺少配置文件时效果相同。只有本机配置能启用自动删除，项目文件和 `--config-json` 不能启用。
-- `stopAfter` 在普通会话启动或重启时生效。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，该值随会话保存，优先于全局设置。
-- 只想停机并保留资料时，设置 `"removeAfter": false`。在 `session` 内省略 `stopAfter` 或 `removeAfter` 时，分别取 `1d` 和 `7d`。期限接受正整数加 `m`、`h` 或 `d`，删除期限必须长于停机期限。
+- **两条规则可单独使用。** 只想停机并保留资料，注释掉 `deleteIfIdleFor`。只想在删除时关闭 Chrome，省略 `stopIfIdleFor`。将 `session` 留空为 `{}`、移除整个 `session` 或缺少配置文件时，两项全局限制都关闭。
+- 期限填正整数加 `m`、`h` 或 `d`，先后顺序不限。例如 `stopIfIdleFor` 设为 `7d`、`deleteIfIdleFor` 设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
+- 普通会话在启动或重启时读取 `stopIfIdleFor`。正在执行的操作会等到收尾。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，该值随会话保存，优先于全局停机设置。只有全局文件能启用自动删除，`--config-json` 仍要求严格 JSON。
 - 用 `boathook session list --idle 7d` 查看已到期的会话。删除适用于该状态目录中已有和新建的普通会话，会永久删除会话的登录资料、标签记录和会话内的取证文件。模板和登录草稿保留。
-- 开启自动删除后，第一次执行 `session start` 或 `session restart` 会启动该目录共用的清理进程。开机后也通过这一步恢复检查。它使用同一份 boathook 可执行文件，启动时补查到期会话，此后每分钟内检查一次。删除前会复查配置和使用记录，只删除已确认停机并释放 profile 的会话。运行中、被锁定、缺少使用记录或状态不明的会话会跳过。关闭自动删除或没有待回收会话时，进程会在检查后退出。清理记录位于状态目录的 `run/retention.log`。
+- 开启自动删除后，第一次执行 `session start` 或 `session restart` 会启动该目录共用的清理进程。开机后也通过这一步恢复检查。启动时立即检查，此后最多间隔一分钟。命令执行和收尾期间视为使用中，完成后重新计时。删除前会关闭仍在运行的闲置浏览器，复查配置、使用时间和浏览器资料是否已释放。被锁定、缺少使用记录或状态不明的会话会跳过。关闭自动删除或没有待回收会话时，进程会在检查后退出。清理记录位于状态目录的 `run/retention.log`。
 
 ## 复用登录态
 

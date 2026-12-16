@@ -40,6 +40,7 @@ import {
 import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
 import {
 	clearAbandonedSocket,
+	stopIfStillIdle,
 	stopRunning,
 	waitForBrowserShutdown,
 } from "./recovery.ts";
@@ -312,7 +313,7 @@ export async function startSession(
 			startLocked,
 			startLockWaitMs,
 		);
-		if (!options.editingTemplate && local.session?.removeAfter) {
+		if (!options.editingTemplate && local.session?.deleteIfIdleFor) {
 			await ensureRetentionWorker().catch((error: unknown) => {
 				createLogger().warn("会话已启动，无法启动闲置会话清理。", {
 					error: String(error),
@@ -364,7 +365,7 @@ export async function startSession(
 			(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
 		const defaultIdleTimeout = options.editingTemplate
 			? DEFAULT_SESSION_IDLE_SECONDS
-			: (local.session?.stopAfter ?? 0) / 1000;
+			: (local.session?.stopIfIdleFor ?? 0) / 1000;
 		const record: SessionRecord = {
 			name,
 			url:
@@ -562,13 +563,10 @@ async function requireStoppedSession(paths: SessionPaths, name: string) {
 function updateStoppedSession<T>(
 	name: string,
 	update: (paths: SessionPaths, record: SessionRecord) => Promise<T>,
-	waitMs?: number,
 ): Promise<T> {
 	const paths = sessionPaths(name);
-	return withSessionLock(
-		paths,
-		async () => update(paths, await requireStoppedSession(paths, name)),
-		waitMs,
+	return withSessionLock(paths, async () =>
+		update(paths, await requireStoppedSession(paths, name)),
 	);
 }
 
@@ -620,26 +618,42 @@ export async function removeSession(name: string): Promise<void> {
 	await collectUnusedPluginPackages();
 }
 
-// The scan is only a hint. Session start, rename, template save and removal
-// share this lock. Never stop an owner to make a profile eligible.
+async function expiredUsage(paths: SessionPaths) {
+	const last = await readLastUsed(paths.usagePath);
+	const duration = (await readLocalConfig()).session?.deleteIfIdleFor;
+	return last && duration && Date.parse(last) + duration <= Date.now()
+		? last
+		: null;
+}
+
+// The scan is only a hint. Serialize with start, rename and template save.
+// A running daemon owns admission until it accepts the conditional stop.
 export function removeExpiredSession(name: string) {
-	return updateStoppedSession(
-		name,
-		async (paths, record) => {
+	const paths = sessionPaths(name);
+	return withSessionLock(
+		paths,
+		async () => {
+			const record = await requireSession(paths, name);
+			if (record.profileProbe) return false;
+			await requireOrdinarySession(name);
+			const last = await expiredUsage(paths);
+			if (!last) return false;
+			const instance = await running(paths);
+			if (
+				instance &&
+				(instance.activeCommand ||
+					instance.lastUsedAt !== last ||
+					!(await stopIfStillIdle(paths, instance.id, last)))
+			)
+				return false;
 			// Automatic removal needs positive evidence that even an unknown
 			// or stale Chrome owner has released the profile.
 			if (
-				record.profileProbe ||
 				existsSync(paths.processPath) ||
 				existsSync(paths.tokenPath) ||
-				(await readProfileLock(paths.profilePath)) !== undefined
-			)
-				return false;
-			const lastUsedAt = await readLastUsed(paths.usagePath);
-			const removeAfter = (await readLocalConfig()).session?.removeAfter;
-			if (
-				!removeAfter ||
-				!isIdle({ state: "stopped", lastUsedAt }, Date.now() - removeAfter)
+				(await readProfileLock(paths.profilePath)) !== undefined ||
+				(await profileInUse(paths)) ||
+				(await expiredUsage(paths)) !== last
 			)
 				return false;
 			await removeStoppedSession(paths, name);

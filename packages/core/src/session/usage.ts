@@ -23,11 +23,13 @@ export async function createUsageClock(
 	function touch() {
 		const next = new Date(now()).toISOString();
 		if (lastUsedAt && next <= lastUsedAt) return;
+		// A failed disk write must not let a stale cleanup request match the
+		// activity of a running session.
+		lastUsedAt = next;
 		writeFileAtomic.sync(path, `${JSON.stringify({ lastUsedAt: next })}\n`, {
 			mode: 0o600,
 			fsync: false,
 		});
-		lastUsedAt = next;
 	}
 	return {
 		touch,

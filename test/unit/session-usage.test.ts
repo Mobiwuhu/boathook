@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { positiveDurationMs } from "../../packages/core/src/runtime/duration.ts";
 import {
 	createUsageClock,
@@ -46,6 +46,19 @@ test("overlapping tab operations cannot move the UTC clock backwards across rest
 	now = first + 2;
 	reopened.touch();
 	expect(await readLastUsed(path)).toBe("2026-11-01T06:00:00.001Z");
+});
+
+test("a failed write cannot leave a live daemon eligible under its previous timestamp", async () => {
+	const path = await usageFile();
+	let now = Date.now();
+	const usage = await createUsageClock(path, () => now);
+	usage.touch();
+	const before = await readLastUsed(path);
+	await rm(dirname(path), { recursive: true });
+	now += 60_000;
+	expect(() => usage.touch()).toThrow();
+	expect(usage.lastUsedAt).not.toBe(before);
+	expect(usage.lastUsedAt).toBe(new Date(now).toISOString());
 });
 
 test("unknown history is never inferred from file timestamps", async () => {

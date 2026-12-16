@@ -55,10 +55,10 @@ model {
     retention = container '闲置会话清理' {
       technology 'Bun · 每个状态目录按需运行一个进程'
       summary '
-        共享进程按本机 session.removeAfter 回收已停机普通会话。全新安装默认闲置满 7 天后删除，移除 session 或设置 removeAfter 为 false 可关闭删除。
+        本机设置 session.deleteIfIdleFor 后，按最后使用时间清理闲置的普通会话。删除期限独立于停机期限，适用于运行中和已停机的会话。
       '
       description '
-        启动后检查到期记录。删除前持有与启动相同的会话锁，复查本机策略、最后使用时间、登录草稿和 profile 占用。通过 profileProbe 标记排除临时验证会话，普通会话的停机时长不影响删除资格。状态不确定时保留数据。没有待清理会话或撤销配置时退出。
+        启动后检查到期记录。持有会话锁，排除登录草稿和临时验证会话，复查删除期限和最后使用时间。若浏览器还在运行，请求对应 daemon 仅在仍然闲置时正常关停。释放浏览器后再次核对使用记录和策略，确认 profile 已释放才删除。状态不确定时保留资料。没有待清理会话或撤销配置时退出。
       '
       metadata {
         sources ['packages/core/src/session/retention.ts']
@@ -86,7 +86,7 @@ model {
           协调启动、保存标签页状态和关停。
         '
         description '
-          每个会话仅由本进程更新 usage.json，启动成功和浏览器操作起止时保留最大的 UTC 时间并重置空闲期限。查询不续期。达到停机期限时等待在途命令收尾。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。超时可先断开浏览器并保留原检查点。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
+          每个会话仅由本进程更新 usage.json，启动成功和浏览器操作起止时保留最大的 UTC 时间并重置空闲期限。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。超时可先断开浏览器并保留原检查点。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
@@ -370,7 +370,7 @@ model {
         保存本机启动参数、会话和 Chrome profile。
       '
       description '
-        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器共用同一段逻辑创建 config.json，写入 browser.chrome.args、session.stopAfter（1 天）和 session.removeAfter（7 天），保留已有配置。普通会话启动和重启时读取停机期限，显式指定的会话超时优先。省略 session 时无全局停机和删除限制。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
+        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器在 config.json 中写入带注释的 browser.chrome.args、session.stopIfIdleFor（1 天）和 session.deleteIfIdleFor（7 天），保留已有配置。两条规则从最后使用时间独立计时，省略的规则不生效。普通会话启动和重启时读取停机期限，显式指定的会话超时优先。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
@@ -414,7 +414,11 @@ model {
     technology 'Bun.spawn'
   }
 
-  boathook.retention -> boathook.storage '在会话锁内回收已停止的会话' {
+  boathook.retention -> boathook.daemon.socket '请求仍然闲置的实例关停' {
+    technology 'Unix socket'
+  }
+
+  boathook.retention -> boathook.storage '在会话锁内复查并删除到期资料' {
     technology 'Filesystem'
   }
 

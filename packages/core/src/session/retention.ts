@@ -84,8 +84,8 @@ export async function ensureRetentionWorker() {
 // A scan only nominates candidates. The supervisor checks the live policy
 // and the current profile again inside the same lock as manual removal.
 export async function sweepSessions(removeExpired: RemoveExpired) {
-	const removeAfter = (await readLocalConfig()).session?.removeAfter;
-	if (!removeAfter) return;
+	const deleteIfIdleFor = (await readLocalConfig()).session?.deleteIfIdleFor;
+	if (!deleteIfIdleFor) return;
 	const logger = createLogger();
 	let removed = false;
 	let next = Infinity;
@@ -102,7 +102,7 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 				continue;
 			const last = await readLastUsed(join(dir, "usage.json"));
 			if (!last) continue;
-			const deadline = Date.parse(last) + removeAfter;
+			const deadline = Date.parse(last) + deleteIfIdleFor;
 			if (deadline > Date.now()) {
 				next = Math.min(next, deadline);
 				continue;

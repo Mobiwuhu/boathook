@@ -40,57 +40,78 @@ describe("session configuration", () => {
 			expect(result.exitCode).toBe(0);
 		};
 		initialize();
-		expect((await readLocalConfig()).session).toEqual({
-			stopAfter: 86_400_000,
-			removeAfter: 604_800_000,
+		const installed = await Bun.file(config).text();
+		expect(installed).toContain("//");
+		expect(await readLocalConfig()).toEqual({
+			browser: {
+				chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+			},
+			session: { stopIfIdleFor: 86_400_000, deleteIfIdleFor: 604_800_000 },
 		});
-		const custom = '{"browser":{"chrome":{"args":[]}}}';
+		// Comment out just the delete rule, leaving a trailing comma.
+		const custom = installed.replace(
+			'"deleteIfIdleFor"',
+			'// "deleteIfIdleFor"',
+		);
 		await Bun.write(config, custom);
 		initialize();
 		expect(await Bun.file(config).text()).toBe(custom);
+		expect((await readLocalConfig()).session).toEqual({
+			stopIfIdleFor: 86_400_000,
+		});
 		await rm(config);
 		await mkdir(join(root, "sessions"));
 		initialize();
 		expect(await Bun.file(config).exists()).toBe(false);
 	});
-	test("only the local session section supplies idle stop and removal defaults", async () => {
-		const session = { stopAfter: "10m", removeAfter: "14d" };
+	test("only explicit local rules enable idle stop and deletion independently", async () => {
+		const session = { stopIfIdleFor: "10m", deleteIfIdleFor: "14d" };
 		expect((await readLocalConfig()).session).toBeUndefined();
 		expect(configInputSchema.safeParse({ session }).success).toBe(false);
-		const write = (value: object) =>
-			Bun.write(join(root, "config.json"), JSON.stringify({ session: value }));
-		await write({});
-		expect((await readLocalConfig()).session).toEqual({
-			stopAfter: 86_400_000,
-			removeAfter: 604_800_000,
+		const read = async (value: object) => {
+			await Bun.write(
+				join(root, "config.json"),
+				JSON.stringify({ session: value }),
+			);
+			return (await readLocalConfig()).session;
+		};
+		expect(await read({})).toEqual({});
+		expect(await read({ stopIfIdleFor: "8d" })).toEqual({
+			stopIfIdleFor: 691_200_000,
 		});
-		await write({ stopAfter: "10m" });
-		expect((await readLocalConfig()).session).toEqual({
-			stopAfter: 600_000,
-			removeAfter: 604_800_000,
+		expect(await read({ deleteIfIdleFor: "30m" })).toEqual({
+			deleteIfIdleFor: 1_800_000,
 		});
-		await write(session);
-		expect((await readLocalConfig()).session).toEqual({
-			stopAfter: 600_000,
-			removeAfter: 1_209_600_000,
+		expect(await read(session)).toEqual({
+			stopIfIdleFor: 600_000,
+			deleteIfIdleFor: 1_209_600_000,
 		});
-		await write({ stopAfter: "30d", removeAfter: false });
-		expect((await readLocalConfig()).session?.removeAfter).toBe(false);
+		expect(
+			await read({ stopIfIdleFor: "2h", deleteIfIdleFor: "120m" }),
+		).toEqual({
+			stopIfIdleFor: 7_200_000,
+			deleteIfIdleFor: 7_200_000,
+		});
+		expect(await read({ stopIfIdleFor: "7d", deleteIfIdleFor: "1d" })).toEqual({
+			stopIfIdleFor: 604_800_000,
+			deleteIfIdleFor: 86_400_000,
+		});
+	});
+	test("rejects invalid durations and unknown idle settings", async () => {
 		for (const value of [
-			{ stopAfter: "0m" },
-			{ stopAfter: "0.5h" },
-			{ stopAfter: "7d" },
-			{ stopAfter: "8d" },
-			{ removeAfter: true },
-			{ removeAfter: "1d" },
-			{ stopAfter: "2h", removeAfter: "120m" },
-			{ stopAfter: "1d", removeAfter: "10m" },
-			{ removeAfter: "7" },
-			{ removeAfter: 7 },
-			{ removeAfter: "9999999999999d" },
-			{ remove: "7d" },
+			{ stopIfIdleFor: "0m" },
+			{ stopIfIdleFor: "0.5h" },
+			{ deleteIfIdleFor: false },
+			{ deleteIfIdleFor: "7" },
+			{ deleteIfIdleFor: 7 },
+			{ deleteIfIdleFor: "9999999999999d" },
+			{ stopAfter: "1d" },
+			{ removeAfter: "7d" },
 		]) {
-			await write(value);
+			await Bun.write(
+				join(root, "config.json"),
+				JSON.stringify({ session: value }),
+			);
 			await expect(readLocalConfig()).rejects.toMatchObject({
 				code: "INVALID_CONFIG",
 			});

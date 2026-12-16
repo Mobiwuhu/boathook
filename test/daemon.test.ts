@@ -8,10 +8,12 @@ import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
 import { socketListening } from "../packages/core/src/ipc/client.ts";
 import {
+	idleShutdownCommand,
 	instanceCommand,
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
+import { createUsageClock } from "../packages/core/src/session/usage.ts";
 import { displayFixture } from "./support/display.ts";
 import { documentFixture } from "./support/refs.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
@@ -649,6 +651,61 @@ describe("daemon server", () => {
 		} finally {
 			release.resolve();
 			await response.catch(() => {});
+			await shutdown();
+		}
+	});
+
+	test("idle shutdown rejects a different instance, in-flight work and stale usage", async () => {
+		const config = { ...testPaths(), idleTimeoutMs: 0 };
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const page = mockPage({
+			title: async () => {
+				entered.resolve();
+				await release.promise;
+				return "Done";
+			},
+		});
+		let now = Date.now();
+		const usage = await createUsageClock(
+			join(config.dir, "usage.json"),
+			() => now,
+		);
+		usage.touch();
+		const stopped = mock(async () => {});
+		const { shutdown } = await startServer(mockDeps(page), config, stopped, {
+			usage,
+		});
+		const stop = (input?: object) =>
+			sendRawRequest(config.socketPath, { cmd: idleShutdownCommand, input });
+		const skipped = { ok: false, code: "COMMAND_NOT_STARTED" };
+		try {
+			const reply = await sendCommand(config.socketPath, instanceCommand);
+			if (!reply.ok) throw new Error(reply.error);
+			const { id, lastUsedAt } = reply.data as {
+				id: string;
+				lastUsedAt: string;
+			};
+			await expect(stop()).resolves.toMatchObject(skipped);
+			await expect(
+				stop({ id: crypto.randomUUID(), lastUsedAt }),
+			).resolves.toMatchObject(skipped);
+			const work = sendCommand(config.socketPath, "title");
+			await entered.promise;
+			// The stamp still matches while the command owns the scheduler.
+			await expect(stop({ id, lastUsedAt })).resolves.toMatchObject(skipped);
+			now += 1_000;
+			release.resolve();
+			await expect(work).resolves.toMatchObject({ ok: true, data: "Done" });
+			expect(usage.lastUsedAt).not.toBe(lastUsedAt);
+			await expect(stop({ id, lastUsedAt })).resolves.toMatchObject(skipped);
+			expect(stopped).not.toHaveBeenCalled();
+			await expect(
+				stop({ id, lastUsedAt: usage.lastUsedAt }),
+			).resolves.toMatchObject({ ok: true });
+			expect(stopped).toHaveBeenCalledTimes(1);
+		} finally {
+			release.resolve();
 			await shutdown();
 		}
 	});

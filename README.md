@@ -436,25 +436,32 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 
 ### Automatic stop and removal
 
-On a fresh install, the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). All bots using the same state directory share these defaults, including the [Chrome launch arguments](#chrome-launch-arguments). Reinstalls and upgrades preserve existing settings.
+On first install, boathook stops Chrome after **one idle day** and permanently deletes the session after **seven idle days in total**. Both intervals start at `LAST USED`. If your last action finishes at 9 a.m. Monday, Chrome stops at 9 a.m. Tuesday. The session becomes eligible for deletion at 9 a.m. the following Monday. Stopping and checking status leave `LAST USED` unchanged. Starting the browser again resets it.
 
-```json
+The release installer and `setup.sh` write these settings to `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). All bots sharing this directory use the same file. It accepts JSON with comments and trailing commas. Reinstalling or upgrading preserves the file. See [Chrome launch arguments](#chrome-launch-arguments) for browser settings.
+
+```jsonc
 {
-  "browser": {"chrome": {"args": ["--disable-features=LocalNetworkAccessChecks"]}},
+  "browser": {
+    // Use [] to keep Chrome's local network access checks enabled.
+    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+  },
   "session": {
-    "stopAfter": "1d",
-    "removeAfter": "7d"
+    // Both times count from last use. Comment out either rule to disable it.
+    // Stop Chrome after one idle day and keep the session data.
+    "stopIfIdleFor": "1d",
+
+    // After seven idle days, close Chrome if needed and delete the session.
+    "deleteIfIdleFor": "7d"
   }
 }
 ```
 
-An empty `"session": {}` uses the same defaults. Both deadlines start at `LAST USED`. If the last action finishes at 9 a.m. on Monday, Chrome stops at 9 a.m. on Tuesday and the profile remains available. The stopped session becomes eligible for removal at 9 a.m. the following Monday, after 168 hours of inactivity. Reopening it restarts both clocks. Status and tab listings leave the clocks unchanged. In-flight work finishes before an idle stop.
-
-- **Remove the entire `session` field to disable both the idle stop and automatic removal.** A missing file has the same effect. Only the local file can enable removal. Project files and `--config-json` cannot enable it.
-- Regular sessions read `stopAfter` at launch and restart. Use `boathook session restart qa --idle-timeout 1800` to set a timeout in seconds for one session. This override persists across restarts and takes precedence over the global setting.
-- Set `"removeAfter": false` to stop sessions and keep their data. Inside `session`, omitted `stopAfter` and `removeAfter` values default to `1d` and `7d` respectively. Durations take a positive integer followed by `m`, `h` or `d`. The removal interval must exceed the stop interval.
+- **Each rule is optional.** Comment out `deleteIfIdleFor` to keep session data. Omit `stopIfIdleFor` to leave Chrome running until deletion. An empty or missing `session` section or a missing file disables both global rules.
+- Use a positive integer followed by `m`, `h` or `d`. The rules can expire in any order. For example, with `stopIfIdleFor` set to `7d` and `deleteIfIdleFor` to `1d`, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
+- Regular sessions read `stopIfIdleFor` at startup and restart. In-flight work finishes before an idle stop. A per-session setting such as `boathook session restart qa --idle-timeout 1800` takes precedence and persists in seconds across restarts. Only the global file can enable deletion. The `--config-json` option takes strict JSON.
 - Preview idle sessions with `boathook session list --idle 7d` first. Enabling removal covers existing and new regular sessions in this state directory. It permanently deletes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
-- With automatic removal enabled, the first `session start` or `session restart` starts one shared cleanup process from the same executable. After a reboot the same commands restart it. It checks for overdue sessions immediately and rechecks at most a minute apart. Before deletion it checks the policy and activity again, and verifies that the session stopped and released its profile. Running, locked and uncertain sessions and those without usage history are skipped. Disabling removal or exhausting the work lets the process exit at the next check. See `run/retention.log` in the state directory for cleanup records.
+- With automatic removal enabled, the first `session start` or `session restart` launches one shared cleanup process. These commands also restart it after a reboot. It checks immediately, then at most a minute apart. Commands in progress count as use, and the idle period restarts when they finish. The worker closes an idle browser if needed and rechecks the rules, activity and profile ownership before deleting anything. It skips locked sessions, unknown owners and missing usage records. It exits when removal is disabled or no work remains. See `run/retention.log` in the state directory.
 
 ## Reuse a login
 

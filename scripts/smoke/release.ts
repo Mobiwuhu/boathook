@@ -122,11 +122,11 @@ try {
 		if (index === 0) assert.equal(await Bun.file(localConfig).exists(), false);
 		await run(["bash", "install.sh"], release);
 		if (index === 0) {
-			assert.deepEqual(await Bun.file(localConfig).json(), {
+			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
 				browser: {
 					chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
 				},
-				session: { stopAfter: "1d", removeAfter: "7d" },
+				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 			});
 			assert.equal((await stat(localConfig)).mode & 0o777, 0o600);
 		}

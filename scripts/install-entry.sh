@@ -25,14 +25,24 @@ initialize_local_config() (
   if [[ -e $config || -L $config || -d $store/sessions ]]; then return; fi
   tmp=$(mktemp "$store/.config.json.XXXXXX")
   trap 'rm -- "$tmp"' EXIT
-  cat > "$tmp" <<'JSON'
+  cat > "$tmp" <<'JSONC'
 {
-  "browser": {"chrome": {"args": ["--disable-features=LocalNetworkAccessChecks"]}},
-  "session": {"stopAfter": "1d", "removeAfter": "7d"}
+  "browser": {
+    // Use [] to keep Chrome's local network access checks enabled.
+    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+  },
+  "session": {
+    // Both times count from last use. Comment out either rule to disable it.
+    // Stop Chrome after one idle day and keep the session data.
+    "stopIfIdleFor": "1d",
+
+    // After seven idle days, close Chrome if needed and delete the session.
+    "deleteIfIdleFor": "7d"
+  }
 }
-JSON
+JSONC
   ln -- "$tmp" "$config"
-  printf '已创建 %s。普通会话闲置 1 天后停机，闲置满 7 天后自动删除会话资料。移除 session 字段可关闭两项限制。\n' "$config"
+  printf '已创建 %s。普通会话闲置 1 天后停机，闲置满 7 天后永久删除会话资料。注释掉 deleteIfIdleFor 可保留资料。\n' "$config"
   printf '新会话默认关闭 Chrome 本地网络访问检查。\n'
 )
 

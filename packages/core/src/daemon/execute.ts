@@ -6,6 +6,7 @@ import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
+	idleShutdownCommand,
 	instanceCommand,
 	type Request,
 	type Response,
@@ -383,7 +384,22 @@ export async function startServer(
 				await connection.send(serialiseResponse(notStarted()));
 				return;
 			}
-			if (wire.command === shutdownCommand) {
+			if (
+				wire.command === shutdownCommand ||
+				wire.command === idleShutdownCommand
+			) {
+				// Check activity and close admission in the same turn. A command may
+				// have started or completed since the worker read the usage record.
+				if (
+					wire.command === idleShutdownCommand &&
+					(scheduler.busy ||
+						wire.input?.id !== lifecycle.instance.id ||
+						!options?.usage?.lastUsedAt ||
+						wire.input.lastUsedAt !== options.usage.lastUsedAt)
+				) {
+					await connection.send(serialiseResponse(notStarted()));
+					return;
+				}
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),

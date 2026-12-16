@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import { openSessionSocket } from "../../packages/core/src/daemon/server.ts";
+import { generateToken } from "../../packages/core/src/ipc/auth.ts";
+import { instanceCommand } from "../../packages/core/src/ipc/protocol.ts";
 import { withPathLock } from "../../packages/core/src/session/lock.ts";
 import {
 	namedId,
@@ -15,11 +17,14 @@ import { sweepSessions } from "../../packages/core/src/session/retention.ts";
 import { writeRecord } from "../../packages/core/src/session/store.ts";
 import { removeExpiredSession } from "../../packages/core/src/session/supervisor.ts";
 import { writeLoginDraft } from "../../packages/core/src/session/templates.ts";
+import { createUsageClock } from "../../packages/core/src/session/usage.ts";
+import { startTestServer } from "../support/session-server.ts";
+import { sendSocketRequest } from "../support/socket-command.ts";
 
 let root: string;
 const previous = process.env.BOATHOOK_STATE_DIR;
 const week = 7 * 86_400_000;
-const policy = { session: { stopAfter: "10m", removeAfter: "7d" } };
+const policy = { session: { stopIfIdleFor: "10m", deleteIfIdleFor: "7d" } };
 const configure = (settings: object) =>
 	writeRecord(join(root, "config.json"), settings);
 beforeEach(async () => {
@@ -53,25 +58,31 @@ async function seed(
 	return paths;
 }
 
-test("default removal waits seven full days from last use and honors an explicit override", async () => {
+test("deletion waits seven full days from last use and honors a shorter delete-only rule", async () => {
 	const recent = await seed("recent", week - 60_000);
 	const due = await seed("due", week);
-	await configure({ session: {} });
+	await configure(policy);
 	await sweepSessions(removeExpiredSession);
 	expect(existsSync(recent.dir)).toBe(true);
 	expect(existsSync(due.dir)).toBe(false);
-	await configure({ session: { removeAfter: "3d" } });
+	await configure({ session: { deleteIfIdleFor: "3d" } });
 	await sweepSessions(removeExpiredSession);
 	expect(existsSync(recent.dir)).toBe(false);
 });
 
 test("a session without an idle timer follows the current global removal policy", async () => {
 	const ordinary = await seed("unlimited", week, { idleTimeout: 0 });
-	await configure({ browser: { chrome: { args: [] } } });
-	expect(await sweepSessions(removeExpiredSession)).toBeUndefined();
-	expect(await removeExpiredSession("unlimited")).toBe(false);
-	expect(existsSync(ordinary.dir)).toBe(true);
-	await configure({ session: {} });
+	for (const settings of [
+		{ browser: { chrome: { args: [] } } },
+		{ session: {} },
+		{ session: { stopIfIdleFor: "1d" } },
+	]) {
+		await configure(settings);
+		expect(await sweepSessions(removeExpiredSession)).toBeUndefined();
+		expect(await removeExpiredSession("unlimited")).toBe(false);
+		expect(existsSync(ordinary.dir)).toBe(true);
+	}
+	await configure({ session: { deleteIfIdleFor: "7d" } });
 	await sweepSessions(removeExpiredSession);
 	expect(existsSync(ordinary.dir)).toBe(false);
 });
@@ -95,7 +106,58 @@ test("login drafts and profile probes alone do not keep a worker running", async
 	expect(existsSync(probe.dir)).toBe(true);
 });
 
-test("only stopped, expired ordinary sessions in the configured root are removed", async () => {
+test.each([
+	"delete-only",
+	"earlier",
+	"equal",
+	"disable-during-close",
+	"reuse-during-close",
+])("running idle session: %s", async (scenario) => {
+	const name = "idle";
+	const paths = await seed(name);
+	const stopIfIdleFor =
+		scenario === "earlier" ? "8d" : scenario === "equal" ? "7d" : undefined;
+	await configure({ session: { stopIfIdleFor, deleteIfIdleFor: "7d" } });
+	const token = generateToken(paths.tokenPath);
+	const usage = await createUsageClock(paths.usagePath);
+	let closed = false;
+	const { shutdown } = await startTestServer(
+		{
+			page: {
+				on() {},
+				mainFrame: () => ({}),
+				url: () => "about:blank",
+			} as never,
+			context: {} as never,
+			config: null,
+			token,
+		},
+		{ socketPath: paths.socketPath, idleTimeoutMs: 0 },
+		async () => {
+			expect(existsSync(paths.dir)).toBe(true);
+			if (scenario === "disable-during-close") await configure({});
+			if (scenario === "reuse-during-close") usage.touch();
+			await rm(paths.tokenPath);
+			await rm(paths.processPath);
+			closed = true;
+		},
+		{ usage },
+	);
+	try {
+		const { data } = await sendSocketRequest<{ data: object }>(
+			paths.socketPath,
+			{ cmd: instanceCommand, token },
+		);
+		await writeRecord(paths.processPath, data);
+		await sweepSessions(removeExpiredSession);
+		expect(closed).toBe(true);
+		expect(existsSync(paths.dir)).toBe(scenario.endsWith("during-close"));
+	} finally {
+		await shutdown();
+	}
+});
+
+test("removal skips protected sessions and uncertain ownership or usage", async () => {
 	const expired = await seed("expired");
 	const recent = await seed("recent", week - 60_000);
 	const missing = await seed("missing");
@@ -149,7 +211,7 @@ test("only stopped, expired ordinary sessions in the configured root are removed
 
 test("removal rechecks both last use and local consent under the session lock", async () => {
 	for (const change of ["reuse", "disable", "opt-out", "reset", "extend"]) {
-		await configure({ session: { removeAfter: "3d" } });
+		await configure({ session: { deleteIfIdleFor: "3d" } });
 		const paths = await seed(change, week - 60_000);
 		let attempted = false;
 		await sweepSessions(async (name) => {
@@ -161,9 +223,9 @@ test("removal rechecks both last use and local consent under the session lock", 
 				});
 			else if (change === "disable") await configure({});
 			else if (change === "opt-out")
-				await configure({ session: { removeAfter: false } });
+				await configure({ session: { stopIfIdleFor: "1d" } });
 			else if (change === "reset") await configure({ session: {} });
-			else await configure({ session: { removeAfter: "30d" } });
+			else await configure({ session: { deleteIfIdleFor: "30d" } });
 			return removeExpiredSession(name);
 		});
 		expect(attempted).toBe(true);
@@ -173,7 +235,7 @@ test("removal rechecks both last use and local consent under the session lock", 
 
 test("missing policy, invalid policy and foreign directories never authorize deletion", async () => {
 	const paths = await seed("safe", week - 600_000);
-	await configure({ session: { removeAfter: "0d" } });
+	await configure({ session: { deleteIfIdleFor: "0d" } });
 	await expect(sweepSessions(removeExpiredSession)).rejects.toMatchObject({
 		code: "INVALID_CONFIG",
 	});

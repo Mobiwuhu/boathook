@@ -76,7 +76,7 @@ export function createProgram(json: boolean) {
 			.max(2_147_483)
 			.optional()
 			.describe(
-				"设置并保存此会话的闲置停机秒数，优先于本机 session.stopAfter。未配置 session 且没有单独指定秒数时不限时。",
+				"设置并保存此会话的闲置停机秒数，覆盖本机 session.stopIfIdleFor，不影响 session.deleteIfIdleFor。",
 			),
 	});
 	const listOptions = z.object({

@@ -9,8 +9,6 @@ import {
 } from "../plugins/modules.ts";
 import { positiveDurationMs } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { DEFAULT_SESSION_IDLE_SECONDS } from "../session/process.ts";
-import { readJson } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
@@ -49,22 +47,11 @@ const chromeArg = z
 	);
 const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
 const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
-const defaultRemoveAfter = "7d";
-const localSessionPolicy = z
-	.strictObject({
-		stopAfter: positiveDurationMs.default(DEFAULT_SESSION_IDLE_SECONDS * 1000),
-		removeAfter: positiveDurationMs
-			.or(z.literal(false))
-			.prefault(defaultRemoveAfter),
-	})
-	.refine(
-		({ stopAfter, removeAfter }) =>
-			removeAfter === false || removeAfter > stopAfter,
-		{
-			path: ["removeAfter"],
-			message: `删除期限（默认 ${defaultRemoveAfter}）须长于停机期限（默认 1d）。仅停机请将 removeAfter 设为 false。`,
-		},
-	);
+// Only the installer supplies defaults. Omitting a rule must disable it.
+const localSessionPolicy = z.strictObject({
+	stopIfIdleFor: positiveDurationMs.optional(),
+	deleteIfIdleFor: positiveDurationMs.optional(),
+});
 const localConfigSchema = z.strictObject({
 	browser: browserDefaults.optional(),
 	session: localSessionPolicy.optional(),
@@ -75,12 +62,16 @@ export async function readLocalConfig(): Promise<
 > {
 	const path = join(stateRoot(), "config.json");
 	try {
-		return (await readJson(path, localConfigSchema)) ?? {};
+		return localConfigSchema.parse(
+			Bun.JSONC.parse(await Bun.file(path).text()),
+		);
 	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
 		const detail =
 			error instanceof z.ZodError
 				? z.prettifyError(error)
-				: ((error as NodeJS.ErrnoException).code ?? "请输入有效的 JSON。");
+				: ((error as NodeJS.ErrnoException).code ??
+					"请输入有效的 JSON 或带注释的 JSONC。");
 		throw new CommandError(
 			"INVALID_CONFIG",
 			`无法读取本机配置 ${path}。\n${detail}`,
