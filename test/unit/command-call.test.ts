@@ -48,11 +48,11 @@ test("every published browser path has a unique callable leaf", () => {
 		const scope = selected?.definition?.scope;
 		expect(scope === "query" ? "session" : scope).toBe(leaf.scope);
 	}
-	const i18n = commandDescriptions.find(({ name }) => name === "i18n");
-	expect(i18n?.flags).toEqual([]);
-	expect(i18n?.actions?.["check-keys"]?.flags).toEqual(["--url", "--pattern"]);
+	const network = commandDescriptions.find(({ name }) => name === "network");
+	expect(network?.flags).toEqual([]);
+	expect(network?.actions?.request?.flags).toEqual(["--content"]);
 	expect(() =>
-		commandCall(["i18n", "check-keys", "--locales", "en"]),
+		commandCall(["network", "request", "1", "--status", "200"]),
 	).toThrow();
 });
 
@@ -129,6 +129,12 @@ test("one public path per operation in both the CLI and Flow", () => {
 		["tap", "@e1"],
 		["errors", "--clear"],
 		["doc-capture", "--flow", "unused.json"],
+		["do", "click login"],
+		["compliance"],
+		["security"],
+		["security-scan"],
+		["design-audit", "--extract"],
+		["i18n"],
 		["wipe"],
 		["watch", "flow.json"],
 		["dev", "start"],
@@ -138,6 +144,9 @@ test("one public path per operation in both the CLI and Flow", () => {
 		expect(() => commandOperands({ command: name })).toThrow();
 	}
 	for (const command of [
+		"i18n locales",
+		"i18n check-keys",
+		"i18n rtl-check",
 		"dev start",
 		"dev status",
 		"dev stop",

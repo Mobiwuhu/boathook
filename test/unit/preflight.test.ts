@@ -118,15 +118,11 @@ test("prepares valid named targets and filters and rejects conflicts", () => {
 	});
 });
 
-test("rejects incomplete extraction and i18n requests before using a tab", () => {
+test("rejects incomplete extraction requests before using a tab", () => {
 	for (const [command, ...args] of [
 		["extract", "table"],
 		["extract", "select", ""],
 		["extract", "links", "--filter", "["],
-		["i18n", "locales", "--locales", "fr"],
-		["i18n", "locales", "--url", "https://fixture.test", "--locales", "fr,"],
-		["i18n", "check-keys", "--url", "https://fixture.test", "--pattern", "["],
-		["i18n", "rtl-check", "--url", "not-a-url", "--locale", "ar"],
 	] as const)
 		expect(prepare(command, args)).toMatchObject({
 			ok: false,
@@ -142,9 +138,6 @@ test("validates page diagnostics before browser admission", () => {
 		["a11y", "audit", "--exclude"],
 		["a11y", "audit", "--include"],
 		["a11y", "headings", "--standard", "wcag2aa"],
-		["compliance", "file:///tmp/example"],
-		["compliance", "--standard", "invalid"],
-		["compliance", "--check", "all"],
 		["crawl", "https://example.test/", "--robots"],
 		["crawl", "https://example.test/", "--max-pages", "0"],
 		["crawl", "https://example.test/", "--same-origin", "--allow-external"],
@@ -153,13 +146,37 @@ test("validates page diagnostics before browser admission", () => {
 		["responsive", "--breakpoints", "0x400"],
 		["perf", "--budget", "lcp=5000ms"],
 		["seo", "not-a-url"],
+		["seo", "file:///tmp/example"],
+		["seo", "https://user@fixture.test/"],
 		["seo", "--check", "images,unknown"],
-		["design-audit"],
-		["design-audit", "--extract", "--tokens", "tokens.json"],
-		["design-audit", "--extract", "--check", "unknown"],
 	] as const)
 		expect(prepare(command, args)).toMatchObject({
 			ok: false,
 			code: "INVALID_ARGUMENTS",
 		});
+});
+
+test("assert-ai validates prompts and model settings before browser admission", () => {
+	for (const args of [
+		[],
+		["   "],
+		["goal", "--verbose"],
+		["goal", "--provider", "unknown"],
+		["goal", "--provider", "anthropic", "--base-url", "https://example.com"],
+		["goal", "--model", "first", "--model", "second"],
+	])
+		expect(prepare("assert-ai", args)).toMatchObject({
+			ok: false,
+			code: "INVALID_ARGUMENTS",
+		});
+	expect(
+		prepare("assert-ai", [
+			"login",
+			"visible",
+			"--base-url",
+			"http://localhost:65531",
+			"--model",
+			"fixture",
+		]).ok,
+	).toBe(true);
 });

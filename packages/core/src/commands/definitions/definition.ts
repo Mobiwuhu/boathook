@@ -70,9 +70,6 @@ type BrowserInvocation = {
 		run: (page: Page) => Promise<T>,
 		options?: { reuse?: boolean },
 	) => Promise<T>;
-	withTemporaryContext: <T>(
-		run: (context: BrowserContext) => Promise<T>,
-	) => Promise<T>;
 };
 type SessionServices = Omit<SessionInvocation, "withContext">;
 export type ContextInvocation = SessionServices & BrowserInvocation;

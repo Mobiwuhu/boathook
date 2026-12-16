@@ -375,11 +375,6 @@ export function createSessionCommands(
 						},
 						withScratchPage: (use, scratch) =>
 							browser.withScratchPage(use, scratch),
-						withTemporaryContext: (use) =>
-							browser.withTemporaryContext(
-								{ proxy: browserSettings.proxy },
-								use,
-							),
 						withPage: (read) =>
 							useSelected((tab) =>
 								usePage(

@@ -282,7 +282,10 @@ async function checkOfflineQueries(): Promise<void> {
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
 		assert.match(await complete(shell, "--obs"), /--observe/);
 		const roots = await complete(shell, "");
-		assert.doesNotMatch(roots, /(?:^|[\t\v])(errors|tap)(?:[:\t\v]|$)/m);
+		assert.doesNotMatch(
+			roots,
+			/(?:^|[\t\v])(errors|tap|do|compliance|security|security-scan|design-audit|i18n)(?:[:\t\v]|$)/m,
+		);
 		assert.match(await complete(shell, "gesture", "ta"), /^tap(?:[:\t\v]|$)/m);
 		const consoleFlags = await complete(shell, "console", "--");
 		for (const flag of ["--level", "--exceptions", "--clear"])
@@ -529,8 +532,6 @@ async function checkSessions(url: string) {
 		["tab", "rename"],
 		["tab", "rename", "t-reserved"],
 		["tab", "missing"],
-		["i18n", "check-keys"],
-		["i18n", "check-keys", "--pattern", "x"],
 		["wait", "delay", "50"],
 		["wait", "#status", "--state", "unknown"],
 		["viewport"],
@@ -2123,14 +2124,10 @@ async function checkPageResources(url: string) {
 	]);
 	await run(...first, "intercept", "remove", "**/mock-response");
 	assert.notEqual(await run(...first, "eval", fetchMock), "first tab");
-	const audit = JSON.parse(
-		await run("--json", ...first, "compliance", otherUrl),
-	);
-	assert.equal(audit.data.url, otherUrl);
 	assert.equal(await run(...first, "url"), pageUrl);
 	await run("session", "stop", name);
 	console.log(
-		"PASS: recording setup and cleanup own their page dialogs, interception stays on its page, and URL audit uses a fresh context",
+		"PASS: recording setup and cleanup own their page dialogs and interception stays on its page",
 	);
 }
 

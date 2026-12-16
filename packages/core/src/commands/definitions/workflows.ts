@@ -1,10 +1,9 @@
 import { z } from "incur";
 import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
 import { flowVariableAssignment } from "../../flows/variables.ts";
-import { handleAssertAi } from "../assert-ai.ts";
+import { handleAssertAi, modelOptions, resolveModel } from "../assert-ai.ts";
 import { crawlArgs, crawlOptions, handleCrawl } from "../crawl/handler.ts";
 import { handleDiffUrl } from "../diff.ts";
-import { handleDo } from "../do.ts";
 import {
 	flowArguments,
 	flowOptions,
@@ -19,7 +18,6 @@ import {
 } from "../flow-share.ts";
 import { handleForm, parseFormData } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
-import { modelOptions, resolveModel } from "../model-options.ts";
 import { handleTestMatrix, testMatrixOptions } from "../test-matrix.ts";
 import {
 	vrtBaseline,
@@ -29,23 +27,16 @@ import {
 	vrtThreshold,
 	vrtUpdate,
 } from "../vrt.ts";
-import {
-	artifactsCommands,
-	colorThreshold,
-	screenshotDiffCommand,
-} from "./artifacts.ts";
+import { colorThreshold, screenshotDiffCommand } from "./artifacts.ts";
 import { assertCommands } from "./assert.ts";
 import {
 	callerPath,
 	commandGroup,
-	commandUsage,
 	inspectCommand,
 	parsedContextCommand,
 	parsedPageCommand,
 	parsedSessionCommand,
 } from "./definition.ts";
-import { pageCommands } from "./page.ts";
-import { sessionCommands } from "./session.ts";
 import {
 	snapshotViewAliases,
 	snapshotViewInput,
@@ -76,40 +67,7 @@ const promptWords = z
 	.array(z.string())
 	.min(1)
 	.refine((words) => !!words.join(" ").trim(), "Provide a nonempty prompt.");
-// The planner only suggests a small set of browser actions. Their syntax comes from the real leaves.
-export function plannerUsage(): string {
-	const choices = {
-		...pageCommands,
-		login: sessionCommands.login,
-		"assert visible": assertCommands.actions.visible,
-		"screenshot take": artifactsCommands.screenshot.actions.take,
-	};
-	const keys = [
-		"goto",
-		"snapshot",
-		"click",
-		"fill",
-		"select",
-		"scroll",
-		"press",
-		"screenshot take",
-		"text",
-		"assert visible",
-		"wait",
-		"back",
-		"forward",
-		"reload",
-		"login",
-	] as const;
-	return keys
-		.map((key) => {
-			const command = choices[key];
-			if (!command) throw Error(`Missing action: ${key}`);
-			const synopsis = commandUsage(key, command).split("\n")[0] ?? key;
-			return `- ${synopsis.slice(synopsis.indexOf(key))} — ${command.description}`;
-		})
-		.join("\n");
-}
+
 export const workflowsCommands = {
 	flow: commandGroup(
 		{
@@ -392,48 +350,6 @@ Examples:
 			withScratchPage((page) =>
 				handleCrawl(page, input.args.url, input.options, request.json),
 			),
-	}),
-	do: parsedPageCommand({
-		description: "Suggest browser commands without running them",
-		usage: `boathook --session NAME do "<instruction>" [--dry-run] [--provider <anthropic|openai>] [--model <model>] [--base-url <url>] [--env <name>]
-
-Translates a natural language instruction into a sequence of boathook commands
-using an LLM, then returns the planned commands for execution.
-
-Flags:
-  --dry-run              Print just the suggested commands
-  --provider <provider>  AI provider: anthropic (default), openai
-  --model <model>        Model to use (default: claude-sonnet-4-20250514 for Anthropic, gpt-4o for OpenAI)
-  --base-url <url>       Custom API base URL for OpenAI-compatible providers
-  --env <name>           Environment name for login steps
-
-Environment variables:
-  ANTHROPIC_API_KEY      Required for Anthropic provider (default)
-  OPENAI_API_KEY         Required for OpenAI provider
-
-Examples:
-  boathook --session NAME do "go to example.com and click the login button"
-  boathook --session NAME do "fill in the search box with hello and press Enter" --dry-run
-  boathook --session NAME do "log in and navigate to settings" --env staging
-  boathook --session NAME do "take a screenshot of the homepage" --provider openai`,
-		args: z.object({ instruction: promptWords }),
-		options: modelOptions.extend({
-			dryRun: z.boolean().optional(),
-			env: z.string().min(1).optional(),
-		}),
-		keepsSnapshot: true,
-		plan: ({ args, options }) => {
-			const model = resolveModel(options);
-			return {
-				run: ({ page }) =>
-					handleDo(
-						page,
-						args.instruction.join(" "),
-						{ ...model, dryRun: options.dryRun, env: options.env },
-						plannerUsage(),
-					),
-			};
-		},
 	}),
 	vrt: commandGroup(
 		{

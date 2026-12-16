@@ -13,17 +13,7 @@ import {
 	prepareApiAssert,
 } from "../api-assert.ts";
 import { benchmarkOptions, handleBenchmark } from "../benchmark.ts";
-import { handleCompliance } from "../compliance/handler.ts";
 import { handleConsole, listExceptions } from "../console.ts";
-import { handleDesignAudit, prepareDesignAudit } from "../design-audit.ts";
-import {
-	checkRtlLayout,
-	checkTranslationKeys,
-	compareLocales,
-	i18nUrl,
-	parseLocale,
-	prepareTranslationPattern,
-} from "../i18n.ts";
 import {
 	listNetwork,
 	networkDetail,
@@ -31,8 +21,6 @@ import {
 } from "../network.ts";
 import { handlePerf, parseBudget } from "../perf.ts";
 import { handleResponsive, parseBreakpoints } from "../responsive.ts";
-import { handleSecurity } from "../security.ts";
-import { handleSecurityScan } from "../security-scan.ts";
 import { handleSeo, parseSeoChecks } from "../seo.ts";
 import {
 	handleSubscribe,
@@ -228,34 +216,6 @@ Examples:
 			};
 		},
 	}),
-	security: parsedContextCommand({
-		description: "Run security audit (headers, cookies, mixed content)",
-		usage: `boathook [--json] --session NAME security
-
-Audits the current page for common security issues:
-  - Security headers (HSTS, CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy)
-  - Cookie security flags (Secure, HttpOnly, SameSite)
-  - Mixed content detection (HTTP resources on HTTPS pages)
-
-Flags:
-  --json (global)  Output as JSON
-
-Examples:
-  boathook --session NAME security
-  boathook --json --session NAME security`,
-		keepsSnapshot: true,
-		run: ({ withPage, sessionContext, request }) =>
-			withPage(({ page, activeTabState }) =>
-				handleSecurity(
-					page,
-					{
-						context: sessionContext,
-						networkBuffer: activeTabState.diagnostics,
-					},
-					{ json: request.json },
-				),
-			),
-	}),
 	responsive: parsedContextCommand({
 		keepsSnapshot: true,
 		description: "Capture screenshots across viewport breakpoints",
@@ -323,7 +283,20 @@ Flags:
 Examples:
   boathook --session NAME seo
   boathook --json --session NAME seo https://example.com`,
-		args: z.object({ url: i18nUrl.optional() }),
+		args: z.object({
+			url: z
+				.string()
+				.refine((value) => {
+					const url = URL.parse(value);
+					return (
+						!!url &&
+						/^https?:\/\//i.test(value) &&
+						!url.username &&
+						!url.password
+					);
+				}, "Provide an absolute HTTP(S) URL.")
+				.optional(),
+		}),
 		options: z.object({
 			check: z.string().optional(),
 			score: z.boolean().optional(),
@@ -388,130 +361,6 @@ Flags:
 				executionDeadline,
 			),
 	}),
-	compliance: parsedContextCommand({
-		description: "Run cookie consent and privacy compliance audit",
-		usage: `boathook [--json] --session NAME compliance [url] [--standard <gdpr|ccpa|eprivacy>]
-
-Checks: pre-consent cookies, consent banner, third-party trackers, privacy policy links.
-
-Flags:
-  --standard <std>   Compliance standard (default: gdpr)
-  --json (global)  Output as JSON
-
-Examples:
-  boathook --session NAME compliance https://example.com
-  boathook --json --session NAME compliance --standard gdpr`,
-		args: z.object({ url: z.url({ protocol: /^https?$/ }).optional() }),
-		options: z.object({
-			standard: z.enum(["gdpr", "ccpa", "eprivacy"]).default("gdpr"),
-		}),
-		keepsSnapshot: true,
-		run: ({
-			request,
-			withPage,
-			sessionContext,
-			withTemporaryContext,
-			input,
-			executionDeadline,
-		}) =>
-			withPage(({ page, activeTabState }) =>
-				handleCompliance(
-					page,
-					{ ...input.args, ...input.options },
-					{
-						context: sessionContext,
-						networkBuffer: activeTabState.diagnostics,
-						withTemporaryContext,
-					},
-					{ json: request.json, deadline: executionDeadline },
-				),
-			),
-	}),
-	"security-scan": parsedPageCommand({
-		description: "Run active security scans (XSS, CSRF, clickjacking)",
-		usage: `boathook [--json] --session NAME security-scan [--checks <types>] [--verbose]
-
-Active security testing: XSS probing, CSP analysis, clickjacking, form security.
-
-Flags:
-  --checks <types>   Comma-separated scan types: xss,redirect,clickjack,csp,forms
-  --verbose          Show every payload tested
-  --json (global)  Output as JSON
-
-Note: Only run against applications you have permission to test.`,
-		options: z.object({
-			checks: z.string().optional(),
-			verbose: z.boolean().optional(),
-		}),
-
-		run: ({ page, request }) =>
-			handleSecurityScan(page, request.args, {
-				json: request.json,
-			}),
-	}),
-	i18n: commandGroup(
-		{
-			description: "Check translated text and layout across requested locales",
-			usage: `boathook [--json] --session NAME i18n locales --url <url> --locales <en,fr,de,...>
-boathook [--json] --session NAME i18n check-keys --url <url> --pattern <regex>
-boathook [--json] --session NAME i18n rtl-check --url <url> --locale <locale>
-
-Locale checks send Accept-Language to the server in a temporary tab.`,
-		},
-		{
-			locales: parsedContextCommand({
-				description: "Compare translated text and layout across locales",
-				options: z.object({ locales: z.string(), url: i18nUrl }),
-				plan: ({ options }) => {
-					const locales = options.locales.split(",").map(parseLocale);
-					return {
-						run: ({ withScratchPage, request, signal, executionDeadline }) =>
-							withScratchPage((page) =>
-								compareLocales(page, options.url, locales, {
-									deadline: executionDeadline,
-									signal,
-									json: request.json,
-								}),
-							),
-					};
-				},
-			}),
-			"check-keys": parsedContextCommand({
-				description: "Find visible text matching an untranslated-key regex",
-				options: z.object({ url: i18nUrl, pattern: z.string().min(1) }),
-				plan: ({ options }) => {
-					const pattern = prepareTranslationPattern(options.pattern);
-					return {
-						run: ({ withScratchPage, request, signal, executionDeadline }) =>
-							withScratchPage((page) =>
-								checkTranslationKeys(page, options.url, pattern, {
-									deadline: executionDeadline,
-									signal,
-									json: request.json,
-								}),
-							),
-					};
-				},
-			}),
-			"rtl-check": parsedContextCommand({
-				description: "Read the computed direction and find text overflow",
-				options: z.object({ url: i18nUrl, locale: z.string() }),
-				plan: ({ options }) => {
-					const locale = parseLocale(options.locale);
-					return {
-						run: ({ withScratchPage, request, signal, executionDeadline }) =>
-							withScratchPage((page) =>
-								checkRtlLayout(page, options.url, locale, {
-									deadline: executionDeadline,
-									signal,
-									json: request.json,
-								}),
-							),
-					};
-				},
-			}),
-		},
-	),
 	"api-assert": parsedPageCommand({
 		description: "Assert on API request/response from the browser",
 		usage: `boathook [--json] --session NAME api-assert <url-pattern> [--status <code>] [--timing "<Nms"] [--schema <path>]
@@ -538,35 +387,6 @@ Examples:
 			return {
 				run: ({ page, request, executionDeadline }) =>
 					handleApiAssert(page, args.pattern, prepared, {
-						json: request.json,
-						deadline: executionDeadline,
-					}),
-			};
-		},
-	}),
-	"design-audit": parsedPageCommand({
-		description: "Compare page styles against design tokens",
-		usage: `boathook [--json] --session NAME design-audit --tokens <tokens.json> [--check colors,fonts] [--selector <sel>]
-boathook [--json] --session NAME design-audit --extract
-
-Flags:
-  --tokens <path>      Design tokens JSON file
-  --check <list>       Audit categories (colors, fonts)
-  --selector <sel>     Scope to CSS selector
-  --extract            Extract styles only (no comparison)
-  --json (global)  Output as JSON`,
-		options: z.object({
-			tokens: callerPath().optional(),
-			check: z.string().optional(),
-			selector: z.string().trim().min(1).optional(),
-			extract: z.boolean().optional(),
-		}),
-		keepsSnapshot: true,
-		plan: ({ options }) => {
-			const audit = prepareDesignAudit(options);
-			return {
-				run: ({ target, request, executionDeadline }) =>
-					handleDesignAudit(target(), audit, {
 						json: request.json,
 						deadline: executionDeadline,
 					}),
