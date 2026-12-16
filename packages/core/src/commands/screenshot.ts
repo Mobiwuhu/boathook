@@ -1,4 +1,4 @@
-import { extname, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
 import { pluginError } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
@@ -10,7 +10,7 @@ import {
 	SCREENSHOT_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
-import { targetMatches } from "../browser/refs.ts";
+import { singleElement } from "../browser/refs.ts";
 import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { handleSnapshot } from "./snapshot.ts";
@@ -26,28 +26,7 @@ export async function screenshotLocator(
 	target: () => DocumentRoot,
 	selector?: string,
 ): Promise<Locator | undefined> {
-	if (!selector) return;
-	const { locator, count } = await targetMatches(target(), selector);
-	if (count === 0)
-		throw new Error(`No element matching screenshot selector: ${selector}`);
-	if (count > 1)
-		throw new Error(
-			"Screenshot selector matched " +
-				count +
-				" elements. Use a unique selector or snapshot ref.",
-		);
-	return locator;
-}
-
-function outputFor(input: ScreenshotOptions, directory: string) {
-	const extension = input.out && extname(input.out).toLowerCase();
-	if (extension && ![".png", ".jpg", ".jpeg"].includes(extension))
-		throw new Error("Screenshot paths must end in .png, .jpg or .jpeg.");
-	return input.out
-		? extension
-			? input.out
-			: `${input.out}.png`
-		: defaultArtifactPath(directory, "screenshot", "png");
+	return selector ? singleElement(target(), selector) : undefined;
 }
 
 export async function handleScreenshot(
@@ -67,7 +46,8 @@ export async function handleScreenshot(
 ): Promise<Response> {
 	const directory = options.defaultDir ?? artifactDirectory("screenshots");
 	try {
-		const path = outputFor(input, directory);
+		const path =
+			input.out ?? defaultArtifactPath(directory, "screenshot", "png");
 		const locator = await screenshotLocator(target, input.selector);
 		async function take(
 			annotations?: Annotation[],

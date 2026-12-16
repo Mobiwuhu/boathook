@@ -570,7 +570,7 @@ export async function singleElement(
 		if (!count)
 			throw new CommandError(
 				"ELEMENT_NOT_FOUND",
-				"No element matches the selector.",
+				`No element matches the selector: ${selector}`,
 				2,
 			);
 		throw new CommandError(

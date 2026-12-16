@@ -139,9 +139,11 @@ export async function checkImages({
 		);
 		const badOutput = path("cannot-replace.png");
 		await mkdir(badOutput);
-		assert.ok(
-			await fail("screenshot", "take", "--out", badOutput, "--annotate"),
+		assert.equal(
+			(await fail("screenshot", "take", "--out", badOutput, "--annotate")).code,
+			"INVALID_ARGUMENTS",
 		);
+		await cli("--snapshot-id", baselineRefs.snapshotId, "title");
 		assert.equal(
 			(await readdir(scratch)).some((entry) =>
 				entry.startsWith(".cannot-replace.png."),
@@ -264,6 +266,9 @@ export async function checkImages({
 
 		for (const args of [
 			["screenshot", "take", "--full", "--selector", "#primary"],
+			["screenshot", "take", "--out", "unsupported.webp"],
+			["diff", "screenshot", "--baseline", "a.png", "--output", "a.png"],
+			["diff", "screenshot", "--baseline", "a.png", "--output", "a.jpg"],
 			["screenshot", "take", "--selector"],
 			["screenshot", "take", "--viewport"],
 			["screenshot", "take", "--diff", "a.png"],

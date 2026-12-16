@@ -1,4 +1,3 @@
-import { extname, resolve } from "node:path";
 import {
 	artifactDirectory,
 	defaultArtifactPath,
@@ -36,13 +35,6 @@ export async function handleScreenshotDiff(
 ): Promise<Response> {
 	const path =
 		output ?? defaultArtifactPath(artifactDirectory("diffs"), "diff", "png");
-	if (extname(path).toLowerCase() !== ".png")
-		return { ok: false, error: "Screenshot diff output must end in .png." };
-	if (resolve(path) === resolve(baseline))
-		return {
-			ok: false,
-			error: "Choose an output path different from the baseline.",
-		};
 	const file = Bun.file(baseline);
 	if (!(await file.exists()))
 		return {

@@ -1,4 +1,5 @@
-import { resolve } from "node:path";
+import { statSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import { z } from "incur";
 import {
 	type ArtifactKind,
@@ -41,6 +42,20 @@ export const colorThreshold = z
 	.optional()
 	.describe("Per-channel color tolerance from 0 to 1 (default 0.1)");
 
+// Check a caller-supplied destination before acquiring the page or publishing
+// new driver refs. The artifact store still commits via a temporary file.
+function imageOutput(path: string | undefined, extensions: string[]) {
+	if (path === undefined) return;
+	const extension = extname(path).toLowerCase();
+	if (!path || !extensions.includes(extension))
+		throw new Error(
+			`Expected an image path ending in ${extensions.join(", ")}.`,
+		);
+	const existing = statSync(path, { throwIfNoEntry: false });
+	if (existing && !existing.isFile())
+		throw new Error("Image output must be a file.");
+}
+
 export const screenshotDiffCommand = parsedPageCommand({
 	behavior: readPage,
 	description: "Compare the current screenshot with a baseline image",
@@ -62,6 +77,12 @@ export const screenshotDiffCommand = parsedPageCommand({
 			({ full, selector }) => !full || !selector,
 			"Choose --full or --selector.",
 		),
+	plan: ({ options: { baseline, output } }) => {
+		imageOutput(output, [".png"]);
+		if (output && resolve(output) === resolve(baseline))
+			throw new Error("Choose an output path different from the baseline.");
+		return {};
+	},
 	run: ({ environment, target, input, request, signal }) =>
 		handleScreenshotDiff(
 			{ sampleImage: environment.sampleImage, target },
@@ -128,29 +149,37 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 						({ full, selector }) => !full || !selector,
 						"Choose --full or --selector.",
 					),
-				run: ({
-					environment,
-					identity,
-					request,
-					config,
-					target,
-					input,
-					signal,
-					executionDeadline,
-				}) =>
-					handleScreenshot(
-						{ capture: environment.capture, target },
-						input.options,
-						{
+				plan: ({ options }) => {
+					const out =
+						options.out && !extname(options.out)
+							? `${options.out}.png`
+							: options.out;
+					imageOutput(out, [".png", ".jpg", ".jpeg"]);
+					return {
+						run: ({
+							environment,
 							identity,
-							json: request.json,
+							request,
+							config,
+							target,
 							signal,
-							deadline: executionDeadline,
-							retention:
-								config?.artifacts?.retention?.screenshots ??
-								config?.artifacts?.retention?.default,
-						},
-					),
+							executionDeadline,
+						}) =>
+							handleScreenshot(
+								{ capture: environment.capture, target },
+								{ ...options, out },
+								{
+									identity,
+									json: request.json,
+									signal,
+									deadline: executionDeadline,
+									retention:
+										config?.artifacts?.retention?.screenshots ??
+										config?.artifacts?.retention?.default,
+								},
+							),
+					};
+				},
 			}),
 			list: inspectCommand({
 				description: "List screenshots",

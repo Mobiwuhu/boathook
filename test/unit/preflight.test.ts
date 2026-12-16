@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import { selectBuiltinCommand } from "../../packages/core/src/commands/catalog.ts";
 import type { FlowCommand } from "../../packages/core/src/config/schema.ts";
@@ -16,6 +19,25 @@ function prepare(cmd: string, args: string[]) {
 	);
 }
 
+test("invalid output directories fail before an annotated screenshot can replace refs", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "boathook-output-"));
+	try {
+		const path = join(dir, "out.png");
+		await Bun.write(join(path, "fixture"), "keep");
+		for (const [cmd, args] of [
+			["screenshot", ["take", "--annotate", "--out", path]],
+			["diff", ["screenshot", "--baseline", "baseline.png", "--output", path]],
+		] as const) {
+			expect(prepare(cmd, [...args])).toMatchObject({
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+			});
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
 test.each(
 	[
 		["network", "requests", "--clear", "--status", "200"],
@@ -24,6 +46,9 @@ test.each(
 		["network", "requests", "--method", "GET POST"],
 		["scroll", "top", "1"],
 		["scroll", "bottom", "0"],
+		["screenshot", "take", "--out", "unsupported.webp"],
+		["diff", "screenshot", "--baseline", "a.png", "--output", "a.png"],
+		["diff", "screenshot", "--baseline", "a.png", "--output", "a.jpg"],
 		["frame", "switch"],
 		["frame", "switch", "0", "--selector", "iframe"],
 		["frame", "switch", "--selector", " "],
