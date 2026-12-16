@@ -30,7 +30,7 @@ function screenshotPage(red = 0) {
 		return png;
 	});
 	const page = {
-		goto: mock(async () => {}),
+		goto: mock(async () => ({ ok: () => true })),
 		setViewportSize: mock(async () => {}),
 		screenshot,
 	};
@@ -172,12 +172,15 @@ describe("vrt", () => {
 			);
 		});
 
-		test("--all copies all current to baselines", async () => {
+		test("--all only updates known baselines", async () => {
 			const currentDir = join(TEST_VRT_DIR, "current");
 			const baselinesDir = join(TEST_VRT_DIR, "baselines");
 			mkdirSync(currentDir, { recursive: true });
 			mkdirSync(baselinesDir, { recursive: true });
 
+			for (const file of ["page-desktop.png", "page-mobile.png"])
+				writeFileSync(join(baselinesDir, file), "original");
+			writeFileSync(join(currentDir, "unrelated.png"), "unrelated");
 			writeFileSync(join(currentDir, "page-desktop.png"), Buffer.from("new1"));
 			writeFileSync(join(currentDir, "page-mobile.png"), Buffer.from("new2"));
 
@@ -198,13 +201,17 @@ describe("vrt", () => {
 			mkdirSync(baselinesDir, { recursive: true });
 
 			writeFileSync(join(currentDir, "page-desktop.png"), Buffer.from("d"));
+			for (const file of ["page-desktop.png", "page-mobile.png"])
+				writeFileSync(join(baselinesDir, file), "original");
 			writeFileSync(join(currentDir, "page-mobile.png"), Buffer.from("m"));
 
 			const result = vrtUpdate({ name: "page-desktop" });
 			expect(result.ok).toBe(true);
 			expect(result.ok && result.data).toContain("Updated 1 baseline(s)");
 			expect(existsSync(join(baselinesDir, "page-desktop.png"))).toBe(true);
-			expect(existsSync(join(baselinesDir, "page-mobile.png"))).toBe(false);
+			expect(readFileSync(join(baselinesDir, "page-mobile.png"), "utf-8")).toBe(
+				"original",
+			);
 		});
 
 		test("--only with no matches returns error", async () => {
@@ -219,6 +226,50 @@ describe("vrt", () => {
 	});
 
 	describe("baseline", () => {
+		test("rejects malformed files, invalid dimensions, path components and unknown fields before capture", async () => {
+			vrtInit();
+			const { page, screenshot } = screenshotPage();
+			for (const raw of [
+				"{",
+				...[
+					{ unknown: true },
+					{ viewports: [{ name: "bad", width: 0, height: 480 }] },
+					{ pages: [{ name: "../outside", url: "https://example.com" }] },
+					{ waitAfterNavigation: "unknown" },
+				].map((v) => JSON.stringify(v)),
+			]) {
+				writeFileSync(join(TEST_VRT_DIR, "config.json"), raw);
+				await expect(
+					vrtBaseline(page, ["https://example.com/"]),
+				).rejects.toThrow();
+			}
+			expect(screenshot).not.toHaveBeenCalled();
+		});
+		test("a second failed load cannot publish a partial baseline or comparison", async () => {
+			vrtInit();
+			const url = "https://example.com/";
+			await vrtBaseline(screenshotPage(0).page, [url]);
+			const dir = join(TEST_VRT_DIR, "baselines");
+			const name = join(dir, "home-mobile.png");
+			const initial = readFileSync(name);
+			for (const run of [
+				(page: Page) => vrtBaseline(page, [url]),
+				(page: Page) => vrtCheck(page, { url: [url] }),
+			]) {
+				let calls = 0;
+				const { page } = screenshotPage(255);
+				page.goto = async () =>
+					({
+						ok: () => ++calls === 1,
+						status: () => 404,
+						url: () => url,
+					}) as never;
+				await expect(run(page)).rejects.toThrow("HTTP 404");
+				expect(readFileSync(name)).toEqual(initial);
+				expect(readdirSync(dir)).toHaveLength(2);
+				expect(readdirSync(join(TEST_VRT_DIR, "current"))).toEqual([]);
+			}
+		});
 		test("returns error when no pages configured", async () => {
 			vrtInit();
 			// baseline without --url and empty config.pages should fail
@@ -276,7 +327,7 @@ describe("vrt", () => {
 			"home-desktop-diff.png",
 		]);
 
-		// Older versions also left these generated images alongside the screenshots.
+		// Ignore unrelated images regardless of naming convention.
 		writeFileSync(
 			join(currentDir, "home-desktop-diff-diff.png"),
 			Buffer.from("stale diff"),

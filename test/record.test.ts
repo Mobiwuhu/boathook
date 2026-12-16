@@ -7,7 +7,6 @@ import { commandOperands } from "../packages/core/src/commands/call.ts";
 import { artifactsCommands } from "../packages/core/src/commands/definitions/artifacts.ts";
 import { createRecordHandler } from "../packages/core/src/commands/record/handler.ts";
 import {
-	buildTarget,
 	convertToFlowSteps,
 	createRecorder,
 	deduplicateSteps,
@@ -53,44 +52,33 @@ function handleRecord(page: Page, args: string[]) {
 
 // --- recorder.ts unit tests ---
 
-describe("buildTarget", () => {
-	test("prefers accessible name", () => {
+describe("recorded event boundary", () => {
+	test("accepts one Flow locator, rejects missing, conflicting and stale descriptors", () => {
+		const recorder = createRecorder();
+		recorder.startSession("validation", "out.json");
+		const parse = (event: object) =>
+			recorder.parseRecordedEventPayload(
+				JSON.stringify({
+					nonce: recorder.getRecorderNonce(),
+					event: { type: "click", timestamp: 1, ...event },
+				}),
+			);
+		for (const target of [
+			{},
+			{ selector: "  " },
+			{ name: "A", selector: "#b" },
+			{ placeholder: "old" },
+			{ name: "x".repeat(4097) },
+		])
+			expect(parse({ target })).toBeNull();
+		expect(parse({ type: "fill", target: { selector: "#a" } })).toBeNull();
 		expect(
-			buildTarget({
-				accessibleName: "Submit",
-				ariaLabel: "submit-btn",
-				selector: "button.submit",
-			}),
-		).toEqual({ name: "Submit" });
-	});
-
-	test("falls back to aria-label", () => {
+			parse({ type: "navigation", url: "https://example.com/" }),
+		).toBeNull();
 		expect(
-			buildTarget({ ariaLabel: "close-dialog", selector: "button.close" }),
-		).toEqual({ name: "close-dialog" });
-	});
-
-	test("falls back to placeholder", () => {
-		expect(
-			buildTarget({ placeholder: "Enter email", selector: "input.email" }),
-		).toEqual({ name: "Enter email" });
-	});
-
-	test("falls back to data-testid", () => {
-		expect(buildTarget({ testId: "login-btn", selector: "button" })).toEqual({
-			selector: '[data-testid="login-btn"]',
-		});
-	});
-
-	test("falls back to CSS selector", () => {
-		expect(buildTarget({ selector: "button.primary" })).toEqual({
-			selector: "button.primary",
-		});
-	});
-
-	test("returns no target for empty input", () => {
-		expect(buildTarget(undefined)).toBeUndefined();
-		expect(buildTarget({})).toBeUndefined();
+			parse({ type: "fill", target: { selector: "#a" }, value: "" }),
+		).toMatchObject({ target: { selector: "#a" }, value: "" });
+		recorder.stopSession();
 	});
 });
 
@@ -100,7 +88,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "t",
 					timestamp: 1000,
 				},
@@ -108,7 +96,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "te",
 					timestamp: 1100,
 				},
@@ -116,7 +104,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "test",
 					timestamp: 1200,
 				},
@@ -132,7 +120,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "a@b.com",
 					timestamp: 1000,
 				},
@@ -140,7 +128,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Password" },
+					target: { name: "Password" },
 					value: "secret",
 					timestamp: 1100,
 				},
@@ -155,7 +143,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "a",
 					timestamp: 1000,
 				},
@@ -163,7 +151,7 @@ describe("deduplicateSteps", () => {
 			{
 				event: {
 					type: "fill" as const,
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "ab",
 					timestamp: 5000,
 				},
@@ -184,7 +172,7 @@ describe("convertToFlowSteps", () => {
 			{
 				event: {
 					type: "click",
-					target: { accessibleName: "Login" },
+					target: { name: "Login" },
 					timestamp: 1000,
 				},
 			},
@@ -197,7 +185,7 @@ describe("convertToFlowSteps", () => {
 			{
 				event: {
 					type: "fill",
-					target: { accessibleName: "Email" },
+					target: { name: "Email" },
 					value: "test@example.com",
 					timestamp: 1000,
 				},
@@ -213,7 +201,7 @@ describe("convertToFlowSteps", () => {
 			{
 				event: {
 					type: "select",
-					target: { accessibleName: "Country" },
+					target: { name: "Country" },
 					value: "US",
 					timestamp: 1000,
 				},
@@ -347,7 +335,7 @@ describe("recording session state", () => {
 
 		pushEvent({
 			type: "click",
-			target: { accessibleName: "A" },
+			target: { name: "A" },
 			timestamp: 1000,
 		});
 		expect(getStepCount()).toBe(1);
@@ -355,7 +343,7 @@ describe("recording session state", () => {
 		pauseSession();
 		pushEvent({
 			type: "click",
-			target: { accessibleName: "B" },
+			target: { name: "B" },
 			timestamp: 2000,
 		});
 		expect(getStepCount()).toBe(1);
@@ -363,7 +351,7 @@ describe("recording session state", () => {
 		resumeSession();
 		pushEvent({
 			type: "click",
-			target: { accessibleName: "C" },
+			target: { name: "C" },
 			timestamp: 3000,
 		});
 		expect(getStepCount()).toBe(2);
@@ -412,14 +400,14 @@ describe("recording session state", () => {
 					nonce,
 					event: {
 						type: "click",
-						target: { accessibleName: "Save", extra: "ignored" },
+						target: { name: "Save", extra: "ignored" },
 						timestamp: 1000,
 					},
 				}),
 			),
 		).toEqual({
 			type: "click",
-			target: { accessibleName: "Save" },
+			target: { name: "Save" },
 			timestamp: 1000,
 		});
 
@@ -436,6 +424,7 @@ describe("recording session state", () => {
 					nonce,
 					event: {
 						type: "fill",
+						target: { selector: "#field" },
 						value: "x".repeat(5000),
 						timestamp: 1000,
 					},
@@ -578,7 +567,7 @@ describe("handleRecord", () => {
 		callback(
 			JSON.stringify({
 				type: "click",
-				target: { accessibleName: "Forged" },
+				target: { name: "Forged" },
 				timestamp: 1000,
 			}),
 		);
@@ -589,7 +578,7 @@ describe("handleRecord", () => {
 				nonce: getRecorderNonce(),
 				event: {
 					type: "click",
-					target: { accessibleName: "Real" },
+					target: { name: "Real" },
 					timestamp: 1000,
 				},
 			}),

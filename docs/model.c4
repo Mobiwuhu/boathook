@@ -206,7 +206,7 @@ model {
           实现页面操作、脚本、诊断和取证。
         '
         description '
-          目录、帮助、补全和调用都从同一棵命令树读取叶子节点的参数与执行范围。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令组只组织路径，可执行命令声明作用域。定位方式只选择元素，同一动作共享弹窗跟随与输入策略。单目标操作要求唯一匹配。键鼠和表单命令共用目标解析与命令时限。表单在首次写入前检查所有字段。需要独立导航的诊断用临时页面或上下文，结束后清理。双 URL 比对通过临时页比较文档结构和可选截图，保留当前 Tab 的引用。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
+          目录、帮助、补全和调用都从同一棵命令树读取叶子节点的参数与执行范围。运行时提供绑定页和按需解析的 DOM 范围。元素操作、页面表达式与 Flow 条件使用所选文档。命令组只组织路径，可执行命令声明作用域。定位方式只选择元素，同一动作共享弹窗跟随与输入策略。单目标操作要求唯一匹配。键鼠和表单命令共用目标解析与命令时限。表单在首次写入前检查所有字段。需要独立导航的诊断用临时页面或上下文，结束后清理。双 URL 比对通过临时页比较文档结构和可选截图，保留当前 Tab 的引用。文档诊断和视觉回归共用导航检查，HTTP 错误中止校验。视觉回归完成全部拍摄后再替换图片。恢复登录态用拦截的临时空文档按来源合并存储，再刷新原页。录制器只选择一次定位方式，直接生成 Flow 使用的参数。下载命令按页领取并校验文件，验证通过后才写入用户指定的路径。导航、整页截图、page-eval 和插件仍使用绑定 Page。run 脚本使用会话执行权内的 Page 和 Context。剪贴板文本默认只保存在当前 daemon 的内存中。读取与写入独占会话，复制与粘贴使用绑定页所选文档的实际选区与焦点。明确选择系统剪贴板时，由页面来源及 Chrome 的剪贴板权限控制访问。Cookie 写入与定向删除独占会话，删除通过绑定页的 CDP 会话按域、路径和名称执行。网页存储使用绑定页的顶层文档，修改前在同一浏览器回调核对来源。localStorage 修改独占会话，sessionStorage 按标签调度。截图和 trace 在命令回执中提供结构化的附件信息。文件保留与会话空闲筛选共用时长解析，ms 将天、小时和分钟转换为固定时长。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/catalog.ts 'Command catalog'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/definitions/page.ts 'Page actions and scripts'
@@ -227,6 +227,8 @@ model {
             'packages/core/src/commands/snapshot.ts', 'packages/core/src/commands/dom-read.ts',
             'packages/core/src/commands/run.ts',
             'packages/core/src/commands/definitions/diagnostics.ts',
+            'packages/core/src/commands/vrt.ts', 'packages/core/src/commands/auth-state.ts',
+            'packages/core/src/commands/record/recorder.ts', 'packages/core/src/commands/record/handler.ts',
             'packages/core/src/runtime/duration.ts',
             'packages/core/src/commands/network.ts', 'packages/core/src/commands/intercept.ts',
             'packages/core/src/commands/clipboard.ts', 'packages/core/src/commands/upload.ts',

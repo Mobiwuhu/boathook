@@ -2,56 +2,60 @@ import {
 	copyFileSync,
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
-	readFileSync,
+	renameSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { z } from "incur";
 import type { Page } from "playwright";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-
-type VrtConfig = {
-	threshold: number;
-	viewports: { name: string; width: number; height: number }[];
-	pages: { name: string; url: string }[];
-	waitAfterNavigation?: string;
-};
+import { browserTimeout } from "../runtime/timeout.ts";
+import { readJson } from "../storage/files.ts";
+import { loadCheckPage } from "./goto.ts";
 
 const DEFAULT_VRT_DIR = ".boathook/vrt";
-const DEFAULT_CONFIG: VrtConfig = {
-	threshold: 5,
-	viewports: [
-		{ name: "mobile", width: 375, height: 667 },
-		{ name: "desktop", width: 1440, height: 900 },
-	],
-	pages: [],
-	waitAfterNavigation: "domcontentloaded",
-};
-
-function loadConfig(): VrtConfig {
-	const configPath = join(DEFAULT_VRT_DIR, "config.json");
-	if (existsSync(configPath)) {
-		try {
-			const raw = readFileSync(configPath, "utf-8");
-			const parsed = JSON.parse(raw) as Partial<VrtConfig>;
-			return {
-				threshold: parsed.threshold ?? DEFAULT_CONFIG.threshold,
-				viewports:
-					parsed.viewports && parsed.viewports.length > 0
-						? parsed.viewports
-						: DEFAULT_CONFIG.viewports,
-				pages: parsed.pages ?? DEFAULT_CONFIG.pages,
-				waitAfterNavigation:
-					parsed.waitAfterNavigation ?? DEFAULT_CONFIG.waitAfterNavigation,
-			};
-		} catch {
-			return { ...DEFAULT_CONFIG };
-		}
-	}
-	return { ...DEFAULT_CONFIG };
+const filenamePart = z
+	.string()
+	.trim()
+	.min(1)
+	.regex(/^[^/\\\0]+$/);
+const dimension = z.number().int().positive().max(10_000_000);
+export const vrtThreshold = z.number().min(0).max(100);
+const vrtConfig = z.strictObject({
+	threshold: vrtThreshold.default(5),
+	viewports: z
+		.array(
+			z.strictObject({
+				name: filenamePart,
+				width: dimension,
+				height: dimension,
+			}),
+		)
+		.min(1)
+		.default([
+			{ name: "mobile", width: 375, height: 667 },
+			{ name: "desktop", width: 1440, height: 900 },
+		]),
+	pages: z
+		.array(z.strictObject({ name: filenamePart, url: z.url() }))
+		.default([]),
+	waitAfterNavigation: z
+		.enum(["load", "domcontentloaded", "networkidle", "commit"])
+		.default("domcontentloaded"),
+});
+type VrtConfig = z.output<typeof vrtConfig>;
+const DEFAULT_CONFIG = vrtConfig.parse({});
+async function loadConfig() {
+	return (
+		(await readJson(join(DEFAULT_VRT_DIR, "config.json"), vrtConfig)) ??
+		DEFAULT_CONFIG
+	);
 }
 
 export function vrtInit(): Response {
@@ -103,11 +107,46 @@ function captureTargets(config: VrtConfig, urls: readonly string[]) {
 	return targets;
 }
 
+// Publish captures only after every target has loaded and rendered. Failed
+// runs must never replace an existing baseline with a partial set or error page.
+async function captureSet(
+	page: Page,
+	config: VrtConfig,
+	targets: ReturnType<typeof captureTargets>,
+	directory: string,
+	deadline?: number,
+) {
+	mkdirSync(directory, { recursive: true });
+	const staging = mkdtempSync(join(directory, ".capture-"));
+	try {
+		for (const [
+			filename,
+			{
+				url,
+				viewport: { width, height },
+			},
+		] of targets) {
+			await page.setViewportSize({ width, height });
+			await loadCheckPage(page, url, deadline, config.waitAfterNavigation);
+			await page.screenshot({
+				path: join(staging, filename),
+				fullPage: true,
+				timeout: browserTimeout(deadline),
+			});
+		}
+		for (const name of targets.keys())
+			renameSync(join(staging, name), join(directory, name));
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+	}
+}
+
 export async function vrtBaseline(
 	page: Page,
 	urls: readonly string[] = [],
+	deadline?: number,
 ): Promise<Response> {
-	const config = loadConfig();
+	const config = await loadConfig();
 	const targets = captureTargets(config, urls);
 
 	if (targets.size === 0) {
@@ -119,27 +158,8 @@ export async function vrtBaseline(
 	}
 
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
-	mkdirSync(baselinesDir, { recursive: true });
-	const captured: string[] = [];
-	const waitEvent = (config.waitAfterNavigation ?? "domcontentloaded") as
-		| "load"
-		| "domcontentloaded"
-		| "networkidle"
-		| "commit";
-
-	for (const [filename, { url, viewport }] of targets) {
-		await page.setViewportSize({
-			width: viewport.width,
-			height: viewport.height,
-		});
-		await page.goto(url, { waitUntil: waitEvent });
-		await page.screenshot({
-			path: join(baselinesDir, filename),
-			fullPage: true,
-		});
-		captured.push(filename);
-	}
-
+	await captureSet(page, config, targets, baselinesDir, deadline);
+	const captured = [...targets.keys()];
 	return {
 		ok: true,
 		data: `Captured ${captured.length} baseline screenshot(s):\n${captured.map((f) => `  ${f}`).join("\n")}`,
@@ -148,9 +168,14 @@ export async function vrtBaseline(
 
 export async function vrtCheck(
 	page: Page,
-	options: { url?: readonly string[]; threshold?: number; json?: boolean } = {},
+	options: {
+		url?: readonly string[];
+		threshold?: number;
+		json?: boolean;
+		deadline?: number;
+	} = {},
 ): Promise<Response> {
-	const config = loadConfig();
+	const config = await loadConfig();
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
 	const currentDir = join(DEFAULT_VRT_DIR, "current");
 	const diffsDir = join(DEFAULT_VRT_DIR, "diffs");
@@ -198,14 +223,8 @@ export async function vrtCheck(
 			error: `Missing baseline screenshots: ${missing.join(", ")}. Run vrt baseline for these targets.`,
 		};
 
-	mkdirSync(currentDir, { recursive: true });
+	await captureSet(page, config, targets, currentDir, options.deadline);
 	mkdirSync(diffsDir, { recursive: true });
-	const waitEvent = (config.waitAfterNavigation ?? "domcontentloaded") as
-		| "load"
-		| "domcontentloaded"
-		| "networkidle"
-		| "commit";
-
 	const results: {
 		name: string;
 		pass: boolean;
@@ -215,18 +234,9 @@ export async function vrtCheck(
 		diffImagePath?: string;
 	}[] = [];
 
-	for (const [baselineFile, target] of targets) {
-		const nameWithoutExt = baselineFile.replace(/\.png$/, "");
-		await page.setViewportSize({
-			width: target.viewport.width,
-			height: target.viewport.height,
-		});
-		await page.goto(target.url, { waitUntil: waitEvent });
-
-		// Capture current screenshot
+	for (const baselineFile of targets.keys()) {
+		const nameWithoutExt = baselineFile.slice(0, -4);
 		const currentPath = join(currentDir, baselineFile);
-		await page.screenshot({ path: currentPath, fullPage: true });
-
 		// Compare. The vrt threshold is a pass/fail *percentage*; the third
 		// argument of compareScreenshots is a per-pixel colour tolerance
 		// (0-255), so keep the library default there rather than conflating
@@ -311,19 +321,14 @@ export function vrtUpdate(
 	const baselineFiles = new Set(
 		readdirSync(baselinesDir).filter((file) => file.endsWith(".png")),
 	);
-	const previousDiffs = new Set(
-		[...baselineFiles].map((file) => file.replace(/\.png$/, "-diff.png")),
-	);
-	const currentFiles = readdirSync(currentDir).filter(
-		(file) =>
-			file.endsWith(".png") &&
-			(!previousDiffs.has(file) || baselineFiles.has(file)),
+	const currentFiles = readdirSync(currentDir).filter((file) =>
+		baselineFiles.has(file),
 	);
 
 	if (currentFiles.length === 0) {
 		return {
 			ok: false,
-			error: "No current screenshots to update from.",
+			error: "No matching screenshots for existing baselines.",
 		};
 	}
 

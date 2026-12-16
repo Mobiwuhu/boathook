@@ -106,6 +106,8 @@ boathook --session qa throttle off
 
 `responsive` 在临时页加载当前网址或 `--url` 指定的网址。`vrt baseline` 和 `vrt check` 同样使用临时页，保留原页的文档和视口。用 `--url` 临时指定基线网址时，检查时也要传入相同的网址。
 
+`diff url`、`responsive` 和 VRT 遇到 HTTP 错误会失败。VRT 先校验配置，整组截图成功后才替换基线图片。`vrt update` 使用 `vrt list` 列出的完整基线名称。
+
 ### 跨命令按住键盘键或鼠标键
 
 ```bash
@@ -175,6 +177,8 @@ boathook --session qa --tab checkout storage session clear --origin http://127.0
 `cookies get` 列出会话的 Cookie 元数据，省略 Cookie 值。设置或清理时，`--url` 必须与所选标签的顶层 HTTP(S) 来源一致。设置仅绑定精确主机的 Cookie，`--path` 默认是 `/`，可通过 `--expires` 指定 Unix 秒时间戳，也可设 `--secure`、`--http-only` 和 `--same-site Strict|Lax|None`。清理只匹配该主机的非分区、主机专属 Cookie，可通过 `--path` 和 `--name` 缩小范围。Cookie 在同一主机的不同端口间共享。
 
 `storage local` 和 `storage session` 均支持 `get [KEY]`、`set KEY VALUE` 和 `clear [KEY]`。按键读取时，JSON 用 `""` 表示空字符串，`null` 表示键不存在。批量读取默认列出键，使用 `--values` 查看值。写入和清理时，`--origin` 必须与所选标签的顶层文档来源一致。同源标签共享 localStorage，sessionStorage 按标签和来源隔离。`--dry-run` 可预览会清除多少条记录。键或值以连字符开头时，在选项后加 `--`。
+
+`auth-state save FILE` 将 Cookie 和本地存储保存到私有文件。`auth-state load FILE` 用临时文档合并存储项，保留无关的键，随后在原网址刷新当前页。请勿将状态文件提交到版本库。
 
 ### 设置视口或设备
 

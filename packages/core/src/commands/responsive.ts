@@ -5,6 +5,7 @@ import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
+import { loadCheckPage } from "./goto.ts";
 import { resolveViewport } from "./viewport.ts";
 
 type Breakpoint = {
@@ -76,12 +77,7 @@ export async function handleResponsive(
 		for (const bp of breakpoints) {
 			await page.setViewportSize({ width: bp.width, height: bp.height });
 
-			const response = await page.goto(url, {
-				waitUntil: "domcontentloaded",
-				timeout: browserTimeout(deadline),
-			});
-			if (response && !response.ok())
-				throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+			await loadCheckPage(page, url, deadline);
 			mkdirSync(outDir, { recursive: true });
 
 			const screenshotPath = join(

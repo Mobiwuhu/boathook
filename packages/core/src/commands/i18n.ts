@@ -3,6 +3,7 @@ import { z } from "incur";
 import type { Page } from "playwright";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
+import { loadCheckPage } from "./goto.ts";
 
 const translationKeys = /[A-Z][A-Z_]+\.[A-Z_]+/g;
 type CheckOptions = { deadline?: number; signal?: AbortSignal; json?: boolean };
@@ -32,13 +33,7 @@ async function loadPage(
 ) {
 	options.signal?.throwIfAborted();
 	if (locale) await page.setExtraHTTPHeaders({ "Accept-Language": locale });
-	const response = await page.goto(url, {
-		waitUntil: "domcontentloaded",
-		timeout: browserTimeout(options.deadline),
-	});
-	if (!response) throw new Error("Navigation returned no HTTP response.");
-	if (!response.ok())
-		throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+	await loadCheckPage(page, url, options.deadline);
 }
 
 async function readLayout(page: Page, limit: number, includeText: boolean) {

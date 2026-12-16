@@ -28,6 +28,7 @@ async function handleAuthState(
 		withContext: (run: (context: unknown) => unknown) =>
 			run({
 				sessionContext,
+				withScratchPage: (run: (page: unknown) => unknown) => run(mockPage()),
 				withPage: (fn: (context: unknown) => unknown) => fn({ page }),
 			}),
 	} as never);
@@ -65,6 +66,7 @@ function mockContext(
 
 function mockPage() {
 	return {
+		route: mock(() => Promise.resolve()),
 		evaluate: mock(() => Promise.resolve()),
 		goto: mock(() => Promise.resolve()),
 		reload: mock(() => Promise.resolve()),
@@ -192,6 +194,28 @@ describe("auth-state command", () => {
 			}
 		});
 
+		test("rejects a URL with a path before applying any entries", async () => {
+			const ctx = mockContext();
+			const page = mockPage();
+			const path = join(TEST_DIR, "invalid-origin.json");
+			writeFileSync(
+				path,
+				JSON.stringify({
+					cookies: [
+						{
+							name: "test",
+							value: "fixture",
+							domain: "example.com",
+							path: "/",
+						},
+					],
+					origins: [{ origin: "https://example.com/other", localStorage: [] }],
+				}),
+			);
+			expect((await handleAuthState(ctx, page, ["load", path])).ok).toBe(false);
+			expect(ctx.addCookies).not.toHaveBeenCalled();
+			expect(page.reload).not.toHaveBeenCalled();
+		});
 		test("loads auth state and applies cookies", async () => {
 			const path = join(TEST_DIR, "auth.json");
 			const state = {
@@ -225,6 +249,8 @@ describe("auth-state command", () => {
 			}
 
 			expect(ctx.addCookies).toHaveBeenCalledWith(state.cookies);
+			expect(page.goto).not.toHaveBeenCalled();
+			expect(page.reload).toHaveBeenCalledTimes(1);
 		});
 	});
 });

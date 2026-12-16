@@ -21,7 +21,14 @@ import { handleForm, parseFormData } from "../form.ts";
 import { handleHealthcheck, healthcheckOptions } from "../healthcheck.ts";
 import { modelOptions, resolveModel } from "../model-options.ts";
 import { handleTestMatrix, testMatrixOptions } from "../test-matrix.ts";
-import { vrtBaseline, vrtCheck, vrtInit, vrtList, vrtUpdate } from "../vrt.ts";
+import {
+	vrtBaseline,
+	vrtCheck,
+	vrtInit,
+	vrtList,
+	vrtThreshold,
+	vrtUpdate,
+} from "../vrt.ts";
 import {
 	artifactsCommands,
 	colorThreshold,
@@ -453,7 +460,7 @@ For ad hoc baselines, pass the same --url when checking.
 Examples:
   boathook --session NAME vrt init
   boathook --session NAME vrt baseline --url https://example.com
-  boathook --session NAME vrt check --threshold 3
+  boathook --session NAME vrt check --url https://example.com --threshold 3
   boathook --session NAME vrt update --all
   boathook --session NAME vrt list`,
 		},
@@ -465,18 +472,24 @@ Examples:
 			baseline: parsedContextCommand({
 				description: "Capture baseline screenshots on a temporary page",
 				options: z.object({ url: z.array(z.url()).optional() }),
-				run: ({ input, withScratchPage }) =>
-					withScratchPage((page) => vrtBaseline(page, input.options.url)),
+				run: ({ input, withScratchPage, executionDeadline }) =>
+					withScratchPage((page) =>
+						vrtBaseline(page, input.options.url, executionDeadline),
+					),
 			}),
 			check: parsedContextCommand({
 				description: "Compare temporary-page screenshots with their baselines",
 				options: z.object({
-					threshold: z.number().min(0).max(100).optional(),
+					threshold: vrtThreshold.optional(),
 					url: z.array(z.url()).optional(),
 				}),
-				run: ({ input, request, withScratchPage }) =>
+				run: ({ input, request, withScratchPage, executionDeadline }) =>
 					withScratchPage((page) =>
-						vrtCheck(page, { ...input.options, json: request.json }),
+						vrtCheck(page, {
+							...input.options,
+							json: request.json,
+							deadline: executionDeadline,
+						}),
 					),
 			}),
 			update: parsedSessionCommand({

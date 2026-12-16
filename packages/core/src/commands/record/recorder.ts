@@ -7,50 +7,29 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "incur";
 import type { FlowCommand, FlowConfig, FlowStep } from "../../config/schema.ts";
 
-/** Raw event from the injected browser script. */
-export type RecordedEvent = {
-	type: "click" | "fill" | "select" | "navigation";
-	/** Target descriptor with targeting info. */
-	target?: {
-		accessibleName?: string;
-		ariaLabel?: string;
-		placeholder?: string;
-		testId?: string;
-		selector?: string;
-	};
-	/** Value for fill / select events. */
-	value?: string;
-	/** URL for navigation events. */
-	url?: string;
-	/** Timestamp in ms since epoch. */
-	timestamp: number;
-};
+const MAX_RECORDED_EVENT_BYTES = 16 * 1024;
+const field = z.string().max(4096);
+const locator = field.refine((value) => !!value.trim());
+// The page chooses a single replay target. Keep it unchanged through Flow export.
+const interaction = z.object({
+	timestamp: z.number(),
+	target: z.xor([z.object({ selector: locator }), z.object({ name: locator })]),
+});
+const recordedInteraction = z.discriminatedUnion("type", [
+	interaction.extend({ type: z.literal("click") }),
+	interaction.extend({ type: z.literal("fill"), value: field }),
+	interaction.extend({ type: z.literal("select"), value: field }),
+]);
+// Navigation is observed by the host on the bound main frame.
+export type RecordedEvent =
+	| z.output<typeof recordedInteraction>
+	| { type: "navigation"; url: string; timestamp: number };
 
-/** Internal recorded step before post-processing. */
-type RawStep = {
-	event: RecordedEvent;
-};
-
-/**
- * Build the best available target string for an element.
- * Priority: accessible name > aria-label > placeholder > data-testid > CSS selector.
- */
-export function buildTarget(
-	target?: RecordedEvent["target"],
-): { name: string } | { selector: string } | undefined {
-	if (!target) return;
-	const name = [
-		target.accessibleName,
-		target.ariaLabel,
-		target.placeholder,
-	].find((value) => value?.trim());
-	if (name) return { name };
-	if (target.testId?.trim())
-		return { selector: `[data-testid=${JSON.stringify(target.testId)}]` };
-	if (target.selector?.trim()) return { selector: target.selector };
-}
+type RawStep = { event: RecordedEvent };
 
 /**
  * Convert absolute URLs to {{base_url}} variables.
@@ -95,10 +74,8 @@ export function deduplicateSteps(rawSteps: RawStep[]): RawStep[] {
 		if (
 			prev?.event.type === "fill" &&
 			curr.event.type === "fill" &&
-			JSON.stringify(buildTarget(prev.event.target)) ===
-				JSON.stringify(buildTarget(curr.event.target)) &&
-			(!prev.event.target?.selector ||
-				prev.event.target.selector === curr.event.target?.selector) &&
+			isDeepStrictEqual(prev.event.target, curr.event.target) &&
+			curr.event.timestamp >= prev.event.timestamp &&
 			curr.event.timestamp - prev.event.timestamp < 2000
 		) {
 			// Replace previous with current (keeps latest value)
@@ -122,25 +99,19 @@ export function convertToFlowSteps(rawSteps: RawStep[]): FlowStep[] {
 		const { event } = raw;
 
 		if (event.type === "navigation") {
-			if (event.url) steps.push({ command: "goto", input: { url: event.url } });
+			steps.push({ command: "goto", input: { url: event.url } });
 			continue;
 		}
-		const target = buildTarget(event.target);
-		if (!target) continue;
-		const input: NonNullable<FlowCommand["input"]> = { ...target };
+		const input: NonNullable<FlowCommand["input"]> = { ...event.target };
 		if (event.type === "select") {
-			input.option = [event.value ?? ""];
+			input.option = [event.value];
 			input.by = "value";
-		} else if (event.type === "fill") input.value = event.value ?? "";
+		} else if (event.type === "fill") input.value = event.value;
 		steps.push({ command: event.type, input });
 	}
 
 	return steps;
 }
-
-const MAX_RECORDED_EVENT_BYTES = 16 * 1024;
-const MAX_RECORDED_STRING_LENGTH = 4096;
-const RECORDED_EVENT_TYPES = new Set(["click", "fill", "select", "navigation"]);
 
 export function createRecorder() {
 	let recording = false;
@@ -217,8 +188,6 @@ export function createRecorder() {
 				(url.protocol === "http:" || url.protocol === "https:")
 			)
 				detectedBaseUrl = url.origin;
-		} else if (!buildTarget(event.target)) {
-			return;
 		}
 
 		rawSteps.push({ event });
@@ -257,7 +226,7 @@ export function createRecorder() {
 
 		const envelope = payload as Record<string, unknown>;
 		if (envelope.nonce !== recordNonce) return null;
-		return validateRecordedEvent(envelope.event);
+		return recordedInteraction.safeParse(envelope.event).data ?? null;
 	}
 
 	return {
@@ -272,68 +241,6 @@ export function createRecorder() {
 		getRecorderNonce,
 		parseRecordedEventPayload,
 	};
-}
-
-function safeString(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	return value.length <= MAX_RECORDED_STRING_LENGTH ? value : undefined;
-}
-
-function validateRecordedEvent(value: unknown): RecordedEvent | null {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		return null;
-	}
-	const raw = value as Record<string, unknown>;
-	if (
-		typeof raw.type !== "string" ||
-		!RECORDED_EVENT_TYPES.has(raw.type) ||
-		typeof raw.timestamp !== "number" ||
-		!Number.isFinite(raw.timestamp)
-	) {
-		return null;
-	}
-
-	const event: RecordedEvent = {
-		type: raw.type as RecordedEvent["type"],
-		timestamp: raw.timestamp,
-	};
-
-	if (raw.target !== undefined) {
-		if (
-			typeof raw.target !== "object" ||
-			raw.target === null ||
-			Array.isArray(raw.target)
-		) {
-			return null;
-		}
-		const target = raw.target as Record<string, unknown>;
-		const sanitizedTarget: NonNullable<RecordedEvent["target"]> = {};
-		for (const key of [
-			"accessibleName",
-			"ariaLabel",
-			"placeholder",
-			"testId",
-			"selector",
-		] as const) {
-			const str = safeString(target[key]);
-			if (str !== undefined) sanitizedTarget[key] = str;
-		}
-		event.target = sanitizedTarget;
-	}
-
-	if (raw.value !== undefined) {
-		const value = safeString(raw.value);
-		if (value === undefined) return null;
-		event.value = value;
-	}
-
-	if (raw.url !== undefined) {
-		const url = safeString(raw.url);
-		if (url === undefined) return null;
-		event.url = url;
-	}
-
-	return event;
 }
 
 /**
@@ -373,7 +280,7 @@ export function getInjectedScript(nonce = ""): string {
 			const name = nameOf(el);
 			const peers = Array.from(document.querySelectorAll(clickable));
 			if (name && name.length < 100 && peers.filter((peer) => nameOf(peer).toLowerCase().includes(name.toLowerCase())).length === 1)
-				return { accessibleName: name };
+				return { name };
 		}
 		const path = [];
 		for (let node = el; node; node = node.parentElement) {

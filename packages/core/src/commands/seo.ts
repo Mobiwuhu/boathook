@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
+import { loadCheckPage } from "./goto.ts";
 
 type SeoCheck = {
 	category: string;
@@ -43,13 +43,7 @@ export async function handleSeo(
 ): Promise<Response> {
 	try {
 		if (options.url !== undefined) {
-			const response = await page.goto(options.url, {
-				waitUntil: "domcontentloaded",
-				timeout: browserTimeout(options.deadline),
-			});
-			if (!response) throw new Error("Navigation returned no HTTP response.");
-			if (!response.ok())
-				throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+			await loadCheckPage(page, options.url, options.deadline);
 		}
 
 		const pageUrl = page.url();

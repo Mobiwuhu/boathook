@@ -2090,7 +2090,9 @@ async function checkPageResources(url: string) {
 	await recordThroughDialog(...second, "record", "stop");
 	assert.equal(await run(...scope, "url"), otherUrl);
 	const { steps } = await Bun.file(recording).json();
-	assert.deepEqual(steps, [{ command: "click", input: { name: "Run check" } }]);
+	assert.deepEqual(steps, [
+		{ command: "click", input: { selector: "#run-check" } },
+	]);
 	await run(...first, "intercept", "remove", "**/mock-response");
 	assert.notEqual(await run(...first, "eval", fetchMock), "first tab");
 	const audit = JSON.parse(

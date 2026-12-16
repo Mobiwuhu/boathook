@@ -14,6 +14,7 @@ import {
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
+import { loadCheckPage } from "./goto.ts";
 import { readSnapshotTree, type SnapshotView } from "./snapshot.ts";
 import {
 	compareSnapshotTrees,
@@ -158,10 +159,7 @@ export async function handleDiffUrl(
 			currentScreenshot: join(directory, "current.png"),
 		};
 		try {
-			await page.goto(pair.baseline, {
-				waitUntil,
-				timeout: browserTimeout(context.deadline),
-			});
+			await loadCheckPage(page, pair.baseline, context.deadline, waitUntil);
 			const before = await readSnapshotTree(page, {
 				...options,
 				deadline: context.deadline,
@@ -174,10 +172,7 @@ export async function handleDiffUrl(
 					timeout: browserTimeout(context.deadline),
 				});
 			}
-			await page.goto(pair.current, {
-				waitUntil,
-				timeout: browserTimeout(context.deadline),
-			});
+			await loadCheckPage(page, pair.current, context.deadline, waitUntil);
 			const after = await readSnapshotTree(page, {
 				...options,
 				deadline: context.deadline,

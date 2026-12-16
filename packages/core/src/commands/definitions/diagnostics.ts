@@ -406,7 +406,14 @@ Examples:
 			standard: z.enum(["gdpr", "ccpa", "eprivacy"]).default("gdpr"),
 		}),
 		keepsSnapshot: true,
-		run: ({ request, withPage, sessionContext, withTemporaryContext, input }) =>
+		run: ({
+			request,
+			withPage,
+			sessionContext,
+			withTemporaryContext,
+			input,
+			executionDeadline,
+		}) =>
 			withPage(({ page, activeTabState }) =>
 				handleCompliance(
 					page,
@@ -416,7 +423,7 @@ Examples:
 						networkBuffer: activeTabState.diagnostics,
 						withTemporaryContext,
 					},
-					{ json: request.json },
+					{ json: request.json, deadline: executionDeadline },
 				),
 			),
 	}),

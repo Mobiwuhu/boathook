@@ -49,7 +49,7 @@ describe("handleResponsive", () => {
 	test("captures screenshots at default breakpoints", async () => {
 		const viewportChanges: { width: number; height: number }[] = [];
 		const page = {
-			goto: mock(() => Promise.resolve()),
+			goto: mock(() => Promise.resolve({ ok: () => true })),
 			setViewportSize: mock((size: { width: number; height: number }) => {
 				viewportChanges.push(size);
 				return Promise.resolve();
@@ -76,7 +76,7 @@ describe("handleResponsive", () => {
 	test("uses custom breakpoints", async () => {
 		const page = {
 			setViewportSize: mock(() => Promise.resolve()),
-			goto: mock(() => Promise.resolve()),
+			goto: mock(() => Promise.resolve({ ok: () => true })),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 
@@ -98,7 +98,7 @@ describe("handleResponsive", () => {
 			setViewportSize: mock(() => Promise.resolve()),
 			goto: mock((url: string) => {
 				gotoUrls.push(url);
-				return Promise.resolve();
+				return Promise.resolve({ ok: () => true });
 			}),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
@@ -116,7 +116,7 @@ describe("handleResponsive", () => {
 	test("returns JSON when requested", async () => {
 		const page = {
 			setViewportSize: mock(() => Promise.resolve()),
-			goto: mock(() => Promise.resolve()),
+			goto: mock(() => Promise.resolve({ ok: () => true })),
 			screenshot: mock(() => Promise.resolve()),
 		} as never;
 

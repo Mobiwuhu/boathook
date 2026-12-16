@@ -1,7 +1,29 @@
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import type { Display } from "../browser/display.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
 import { describeDisplay } from "./viewport.ts";
+
+// A diagnostic needs a usable document. Interactive goto returns the HTTP
+// status to its caller so an error page can still be inspected deliberately.
+export async function loadCheckPage(
+	page: Page,
+	url: string,
+	deadline?: number,
+	waitUntil: NonNullable<
+		Parameters<Page["goto"]>[1]
+	>["waitUntil"] = "domcontentloaded",
+) {
+	const response = await page.goto(url, {
+		waitUntil,
+		timeout: browserTimeout(deadline),
+	});
+	if (response && !response.ok())
+		throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+	// Playwright returns null for fragment navigation and about:blank.
+	if (!response && /^https?:/i.test(url) && !url.includes("#"))
+		throw new Error("Navigation returned no HTTP response.");
+}
 
 function trimSnippet(text: string): string {
 	return text.replace(/\s+/g, " ").trim().slice(0, 500);

@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from "playwright";
 import type { NetworkEntry } from "../../browser/tabs.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
+import { loadCheckPage } from "../goto.ts";
 import { classifyCookie, classifyDomain } from "./trackers.ts";
 
 export type ComplianceDeps = {
@@ -33,7 +34,7 @@ export async function handleCompliance(
 		standard,
 	}: { url?: string; standard: "gdpr" | "ccpa" | "eprivacy" },
 	deps: ComplianceDeps,
-	options?: { json?: boolean },
+	options?: { json?: boolean; deadline?: number },
 ): Promise<Response> {
 	const jsonOutput = options?.json ?? false;
 
@@ -51,15 +52,12 @@ export async function handleCompliance(
 			const auditPage = await context.newPage();
 			const requests: string[] = [];
 			auditPage.on("request", (request) => requests.push(request.url()));
-			const response = await auditPage.goto(targetUrl, {
-				waitUntil: "networkidle",
-				timeout: 30_000,
-			});
-			if (!response?.ok())
-				return {
-					ok: false as const,
-					error: `Audit page failed to load (${response?.status() ?? "no response"}).`,
-				};
+			await loadCheckPage(
+				auditPage,
+				targetUrl,
+				options?.deadline,
+				"networkidle",
+			);
 			return audit(auditPage, context, () => requests, standard, jsonOutput);
 		});
 	} catch (error) {

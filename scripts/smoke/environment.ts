@@ -21,6 +21,7 @@ export async function checkEnvironment({
 	};
 	const received = new Map<string, number>();
 	let slowRequests = 0;
+	let sampleStatus = 200;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -34,6 +35,7 @@ export async function checkEnvironment({
 			return new Response(
 				`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Environment</title><body style="margin:0">${pathname}</body>`,
 				{
+					status: pathname === "/sample" ? sampleStatus : 200,
 					headers: { "Content-Type": "text/html", "Cache-Control": "no-store" },
 				},
 			);
@@ -44,6 +46,21 @@ export async function checkEnvironment({
 		await run("session", "start", name, "--url", url("/original"));
 		await cli("tab", "rename", "A");
 		await cli("viewport", "set", "1920x1080");
+		const saved = join(scratch, "saved-state.json");
+		await cli("eval", "localStorage.setItem('probe','ok')");
+		await cli("auth-state", "save", saved);
+		await cli(
+			"eval",
+			"localStorage.clear(); localStorage.setItem('unrelated','kept')",
+		);
+		const previous = received.get("/");
+		await cli("auth-state", "load", saved);
+		assert.equal(await cli("url"), url("/original"));
+		assert.equal(received.get("/"), previous);
+		assert.equal(
+			await cli("eval", "localStorage.probe + '/' + localStorage.unrelated"),
+			"ok/kept",
+		);
 		await cli("eval", "document.title = 'Kept'");
 		const unchanged = async () => {
 			assert.equal(await cli("title"), "Kept");
@@ -64,6 +81,17 @@ export async function checkEnvironment({
 			2,
 		);
 		await unchanged();
+		sampleStatus = 404;
+		for (const action of ["check", "baseline"])
+			assert.match(
+				await failure("vrt", action, "--url", url("/sample")),
+				/HTTP 404/,
+			);
+		assert.match(
+			await failure("diff", "url", url("/sample"), url("/sample")),
+			/HTTP 404/,
+		);
+		sampleStatus = 200;
 		await failure("vrt", "check", "--url", url("/unrelated"));
 		await unchanged();
 		await failure(

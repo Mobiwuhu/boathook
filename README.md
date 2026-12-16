@@ -106,6 +106,8 @@ boathook --session qa throttle off
 
 `responsive` loads the current URL or `--url` in a temporary page. `vrt baseline` and `vrt check` also use temporary pages, leaving the selected document and viewport untouched. Repeat ad hoc `--url` values when checking baselines.
 
+`diff url`, `responsive` and VRT fail on HTTP error responses. VRT validates its configuration and finishes all captures before replacing baseline images. Use the exact baseline name shown by `vrt list` for `vrt update`.
+
 ### Hold a key or mouse button across commands
 
 ```bash
@@ -175,6 +177,8 @@ Console reads preserve the selected tab's history. `console --clear` returns and
 `cookies get` lists session cookie metadata with values omitted. For setting or clearing cookies, `--url` must match the selected tab's top-level HTTP(S) origin. Set creates a host-only cookie at `--path` (default `/`), with optional `--expires` in Unix seconds, `--secure`, `--http-only` and `--same-site Strict|Lax|None`. Clear targets the host's unpartitioned, host-only cookies. Use `--path` and `--name` to narrow the selection. Cookies are shared across ports on the same host.
 
 Both `storage local` and `storage session` support `get [KEY]`, `set KEY VALUE` and `clear [KEY]`. A single-key JSON read returns `""` for an empty string and `null` for a missing key. Bulk reads list keys by default. Add `--values` to include values. Writes and clears require `--origin` matching the selected tab's top-level document. Local storage is shared by tabs at that origin. Session storage is scoped to that tab and origin. Use `--dry-run` to see the number of affected keys before clearing, or `--` after the options to pass keys or values that start with a dash.
+
+`auth-state save FILE` writes a private snapshot of cookies and local storage. `auth-state load FILE` merges those entries through temporary documents and reloads the selected page at its original URL. Other storage keys are preserved. Keep the file out of version control.
 
 ### Set a viewport or device
 

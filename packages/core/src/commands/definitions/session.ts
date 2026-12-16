@@ -181,9 +181,9 @@ export const sessionCommands = {
 			load: parsedContextCommand({
 				description: "Load cookies and localStorage from a file",
 				args: authPath,
-				run: ({ sessionContext, input, withPage }) =>
-					withPage(({ page }) =>
-						loadAuthState(sessionContext, page, input.args.path),
+				run: (context) =>
+					context.withPage(({ page }) =>
+						loadAuthState(context, page, context.input.args.path),
 					),
 			}),
 		},
