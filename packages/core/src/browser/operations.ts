@@ -15,7 +15,7 @@ import {
 	type BrowserResource as Resource,
 } from "./playwright-views.ts";
 
-class Operation {
+class BrowserOperation {
 	accepting = true;
 	private readonly pending = new Set<Promise<void>>();
 	private readonly dialogs = new Set<PendingDialog>();
@@ -63,7 +63,7 @@ class PageUse {
 	private pending = 0;
 
 	constructor(
-		readonly operation: Operation,
+		readonly operation: BrowserOperation,
 		private readonly release: () => void,
 	) {}
 
@@ -173,20 +173,21 @@ const observationMethods = new Set([
 ]);
 
 type PageLifecycle = {
+	usePage?: (page: Page) => (() => void) | undefined;
 	adoptPage?: (page: Page) => void | Promise<void>;
 	newScratchPage?: () => Promise<Page>;
 	closePage?: (page: Page, options?: { reason?: string }) => Promise<void>;
 };
 
 type BrowserExecution = {
-	operation: Operation;
+	operation: BrowserOperation;
 	observationOnly?: boolean;
 	persistentPage?: Page;
 };
 
 export class BrowserOperations {
 	private readonly current = new AsyncLocalStorage<BrowserExecution>();
-	private readonly active = new Map<Resource, Operation>();
+	private readonly active = new Map<Resource, BrowserOperation>();
 	private readonly pageUses = new Map<Page, PageUse>();
 	private readonly dialogs = new Map<Page, PageDialogs>();
 	private readonly adopted = new WeakMap<Page, Promise<void>>();
@@ -224,7 +225,7 @@ export class BrowserOperations {
 			throw new Error("Overlapping browser operations for the same resource");
 		}
 		const cancellation = new AbortController();
-		const operation = new Operation(
+		const operation = new BrowserOperation(
 			resource,
 			cancellation.signal,
 			false,
@@ -250,7 +251,7 @@ export class BrowserOperations {
 		affected: Resource = resource,
 	): Promise<Awaited<T>> {
 		const run = () =>
-			this.execute(new Operation(resource, undefined, true), invoke);
+			this.execute(new BrowserOperation(resource, undefined, true), invoke);
 		const owner =
 			affected === this.context
 				? this.current.getStore()?.operation
@@ -259,7 +260,7 @@ export class BrowserOperations {
 	}
 
 	private async execute<T>(
-		operation: Operation,
+		operation: BrowserOperation,
 		invoke: () => T,
 	): Promise<Awaited<T>> {
 		const { signal, cancel } = operation;
@@ -386,12 +387,20 @@ export class BrowserOperations {
 		return ready;
 	}
 
-	private usePage<T>(page: Page, operation: Operation, invoke: () => T): T {
+	private usePage<T>(
+		page: Page,
+		operation: BrowserOperation,
+		invoke: () => T,
+	): T {
 		let use = this.pageUses.get(page);
 		if (use && use.operation !== operation)
 			throw new Error("Overlapping work on the same browser page");
 		if (!use) {
-			use = new PageUse(operation, () => this.pageUses.delete(page));
+			const release = this.pages.usePage?.(page);
+			use = new PageUse(operation, () => {
+				release?.();
+				this.pageUses.delete(page);
+			});
 			this.pageUses.set(page, use);
 		}
 		const owned = use;
@@ -443,14 +452,15 @@ export class BrowserOperations {
 					return this.views.wrap(value, resource);
 				});
 			};
-			if (
-				resource === this.context ||
-				operation.lifecycle ||
-				modalSafeMethods.has(name) ||
-				!asynchronous
-			)
+			if (resource === this.context || operation.lifecycle || !asynchronous)
 				return operation.track(dispatch);
 			const page = resource as Page;
+			// Cleanup may run with a modal open. It must not claim the modal or
+			// wait for itself, but its outstanding driver call still has an owner.
+			if (modalSafeMethods.has(name)) {
+				const retire = this.pages.usePage?.(page);
+				return operation.track(() => onSettlement(dispatch, () => retire?.()));
+			}
 			return this.usePage(page, operation, async () => {
 				await this.ready(page);
 				const dialogs = this.dialogs.get(page);

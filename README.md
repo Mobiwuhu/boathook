@@ -94,6 +94,12 @@ boathook --session qa --tab home tab keep throttled
 
 Chrome can still slow down background rendering and pointer input with focus emulation enabled. All steps in a Flow share one timeout. For a long sequence of background gestures, allow extra time with `boathook --session qa --tab home --timeout 60000 flow run gestures.json`.
 
+### Recover after a timeout
+
+Check `activeCommand.phase` with `boathook --json session status qa`. The phases are `running`, `draining` during cancellation, and `recovering` during isolation. A request that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. If the main thread cannot send a receipt before termination, the client may see `SESSION_DISCONNECTED`. In either case the operation may have taken effect. Check the result before retrying. boathook never replays the command automatically.
+
+Cancellation allows up to three seconds for cleanup. If a browser call stalls, boathook tries to close the page used by that call, including inside a Flow. A Flow retains its session reservation until its steps and cleanup finish. A slow client reading the reply does not hold the reservation. If shared work stalls or cleanup remains unconfirmed three seconds after starting the close, the session stops accepting work and exits. An independent thread enforces a final deadline if the daemon's main thread stalls. Unsaved page state can be lost. Run `boathook session start qa` to reopen the latest saved tabs. An abnormal exit does not publish a stopped-session record for idle deletion.
+
 ### Test the network and layout
 
 `offline on` blocks network access on managed pages, including new tabs. Cached responses can still load. `throttle` sets limits on one tab. Reconnecting keeps that tab's limits until you turn them off or close it. A session restart clears both settings.
@@ -398,7 +404,7 @@ boathook --session qa tab list
 <summary>Names, popups, and dialogs</summary>
 
 - Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Positions are for display only. The `t-` prefix is reserved for IDs.
-- `tab list` shows positions starting at 1, IDs, names, titles, URLs, and the current tab. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
+- `tab list` shows positions starting at 1, IDs, names, last loaded titles, URLs, and the current tab. The list reads local metadata. Unknown titles appear as `null` in JSON. Use `title` for a live read. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
 - Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` on the current tab, directly or via `find`, follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. The `check` action keeps the original selection with either locator. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
 - The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. Use `tab switch` to align the CLI selection with Chrome’s foreground tab.
 - `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
@@ -652,11 +658,15 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
+The [bounded drain model](test/model/BoundedDrain.tla) allows a browser never to reply. The `drain` scenario checks that the closing tab stays reserved and submitted requests eventually settle or reach a fenced session. The `flow-close` trace shows a Flow closing only the page used by its step. `by-admission` incorrectly chooses the reservation as the target and violates `LiveUse`. Removing recovery in `unbounded` produces a counterexample. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
+
 The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 
 </details>
 
 ### Architecture
+
+The [scheduler](packages/core/src/daemon/scheduler.ts) reserves access and waits for settlement. The [supervisor](packages/core/src/daemon/supervisor.ts) reports command progress and the earliest active deadline. [Operations](packages/core/src/runtime/operation.ts) own child work and cancellation. A resource owner can register an interrupt for the duration of a use and revoke it when that use ends. The [stream tests](test/operation.test.ts) exercise the same protocol without a browser.
 
 The [software map](docs/model.c4) and its [views](docs/views.c4) trace a command from the CLI to a tab, including session storage and plugin lifecycles. Update and preview the model before changing component boundaries, ownership, or dependencies.
 

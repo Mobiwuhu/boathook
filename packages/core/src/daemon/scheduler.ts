@@ -1,80 +1,48 @@
-import type { CommandFailure, Response } from "../ipc/protocol.ts";
+import type { Work } from "../runtime/operation.ts";
 import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
 
-export type CommandExecution = {
-	executionDeadline?: number;
-	signal: AbortSignal;
-	// A follow-up may borrow an idle tab, but never waits while owning another.
-	settleReads?: () => Promise<unknown>;
-	tryRead?: <T>(tab: string, read: () => Promise<T>) => Promise<T> | undefined;
+export type Reservation = {
+	readonly tab?: string;
+	tryBorrow: <T>(tab: string, start: () => Work<T>) => Promise<T> | undefined;
 };
 
-export type ExecuteCommand = (
-	command: string,
-	run: (execution: CommandExecution) => Promise<Response>,
-	timeout?: number,
-) => Promise<Response>;
+type ActiveRequest = {
+	resources: Reservation;
+	settled: Promise<void>;
+};
 
 export type Scheduled<Run> =
 	| { run: Run }
 	| { select: () => string; bind: (tabId: string) => Run };
 
-type RunRequest = (execute: ExecuteCommand) => Promise<void>;
-
-type PendingRequest = {
-	work: Scheduled<RunRequest>;
+type PendingRequest<Run> = {
+	work: Scheduled<Run>;
 	result: PromiseWithResolvers<boolean>;
 	deadline?: number;
 	timer?: ReturnType<typeof setTimeout>;
 	unsubscribe?: () => void;
 };
 
-type RequestActivity = {
-	cancellation: AbortController;
-	reads: Set<Promise<void>>;
-	operation?: { command: string; startedAt: number; settled: Promise<void> };
-};
-type ActiveRequest = { activity: RequestActivity; settled: Promise<void> };
-
-export function notStarted(): CommandFailure {
-	return {
-		ok: false,
-		code: "COMMAND_NOT_STARTED",
-		error: "等待命令开始超时，操作尚未执行。",
-		exitCode: 3,
-	};
-}
-
-export class CommandScheduler {
-	private readonly pending = new Set<PendingRequest>();
+export class CommandScheduler<Run> {
+	private readonly pending = new Set<PendingRequest<Run>>();
 	private readonly active = new Map<string | undefined, ActiveRequest>();
-	private readonly reading = new Set<string>();
-
-	constructor(private readonly onSettled: () => void) {}
-
-	get busy(): boolean {
+	private readonly borrowed = new Set<string>();
+	constructor(
+		private readonly startWork: (
+			run: Run,
+			resources: Reservation,
+		) => Work<void>,
+		private readonly onSettled: () => void,
+	) {}
+	get busy() {
 		return this.active.size > 0;
 	}
 
-	get activeCommand() {
-		let oldest: RequestActivity["operation"];
-		for (const { activity } of this.active.values()) {
-			const { operation } = activity;
-			if (operation && (!oldest || operation.startedAt < oldest.startedAt))
-				oldest = operation;
-		}
-		if (!oldest) return undefined;
-		const { command, startedAt } = oldest;
-		return { command, elapsedMs: Math.floor(performance.now() - startedAt) };
-	}
-
-	cancelAll(): void {
+	cancelPending(): void {
 		for (const request of this.pending) {
 			this.dequeue(request);
 			request.result.resolve(false);
 		}
-		for (const { activity } of this.active.values())
-			activity.cancellation.abort();
 	}
 
 	async waitForActiveRequests(timeout: number): Promise<boolean> {
@@ -93,12 +61,12 @@ export class CommandScheduler {
 	}
 
 	enqueue(
-		work: Scheduled<RunRequest>,
+		work: Scheduled<Run>,
 		timeout?: number,
 		closed?: AbortSignal,
 	): Promise<boolean> {
 		if (closed?.aborted) return Promise.resolve(false);
-		const request: PendingRequest = {
+		const request: PendingRequest<Run> = {
 			work,
 			result: Promise.withResolvers<boolean>(),
 		};
@@ -120,7 +88,7 @@ export class CommandScheduler {
 		return request.result.promise;
 	}
 
-	private dequeue(request: PendingRequest): void {
+	private dequeue(request: PendingRequest<Run>): void {
 		this.pending.delete(request);
 		clearTimeout(request.timer);
 		request.unsubscribe?.();
@@ -149,7 +117,7 @@ export class CommandScheduler {
 			}
 			try {
 				const tab = work.select();
-				if (!this.active.has(tab) && !this.reading.has(tab))
+				if (!this.active.has(tab) && !this.borrowed.has(tab))
 					this.start(request, work.bind(tab), tab);
 			} catch (error) {
 				this.dequeue(request);
@@ -158,89 +126,54 @@ export class CommandScheduler {
 		}
 	}
 
-	private start(request: PendingRequest, run: RunRequest, tab?: string): void {
+	private start(request: PendingRequest<Run>, run: Run, tab?: string) {
 		this.dequeue(request);
-		const activity: RequestActivity = {
-			cancellation: new AbortController(),
-			reads: new Set(),
+		const resources: Reservation = {
+			tab,
+			tryBorrow: (id, start) => this.tryBorrow(resources, id, start),
 		};
-		const settled = Promise.resolve()
-			.then(() =>
-				run((command, run, timeout) =>
-					this.execute(activity, command, run, timeout),
-				),
+		// Publish the reservation before invoking any user code, even on reentry.
+		const work = Promise.resolve().then(() => this.startWork(run, resources));
+		const settled = work
+			.then(
+				(task) => task.settled,
+				() => {},
 			)
-			.then(() => request.result.resolve(true), request.result.reject)
-			// A timed-out request retains its lane through operation cleanup.
-			.then(() => activity.operation?.settled)
-			.then(async () => {
-				await Promise.all(activity.reads);
-			})
 			.finally(() => {
 				this.active.delete(tab);
 				this.onSettled();
 				this.drainQueue();
 			});
-		this.active.set(tab, { activity, settled });
+		this.active.set(tab, { resources, settled });
+		void work
+			.then((task) => task.result)
+			.then(() => request.result.resolve(true), request.result.reject);
 	}
 
-	private tryRead<T>(
-		activity: RequestActivity,
+	private tryBorrow<T>(
+		resources: Reservation,
 		tab: string,
-		read: () => Promise<T>,
+		start: () => Work<T>,
 	) {
 		const owner = this.active.get(tab);
-		if ((owner && owner.activity !== activity) || this.reading.has(tab)) return;
-		this.reading.add(tab);
-		const result = Promise.resolve().then(read);
+		if (
+			this.active.get(resources.tab)?.resources !== resources ||
+			(owner && owner.resources !== resources) ||
+			this.borrowed.has(tab)
+		)
+			return;
+		this.borrowed.add(tab);
 		const release = () => {
-			activity.reads.delete(settled);
-			this.reading.delete(tab);
+			this.borrowed.delete(tab);
 			this.drainQueue();
 		};
-		const settled = result.then(release, release);
-		activity.reads.add(settled);
-		return result;
-	}
-	private async execute(
-		activity: RequestActivity,
-		command: string,
-		run: (execution: CommandExecution) => Promise<Response>,
-		timeout?: number,
-	): Promise<Response> {
-		const { cancellation } = activity;
-		const start = (executionDeadline?: number) => {
-			const operation = Promise.resolve().then(() => {
-				cancellation.signal.throwIfAborted();
-				return run({
-					executionDeadline,
-					signal: cancellation.signal,
-					tryRead: (tab, read) => this.tryRead(activity, tab, read),
-					settleReads: () => Promise.all(activity.reads),
-				});
-			});
-			const release = () => {
-				delete activity.operation;
-			};
-			activity.operation = {
-				command,
-				startedAt: performance.now(),
-				settled: operation.then(release, release),
-			};
-			return operation;
-		};
-		if (timeout === undefined) return start();
 		try {
-			return await withTimeout(start, timeout);
+			const work = start();
+			void work.settled.then(release, release);
+			return work.result;
 		} catch (error) {
-			if (!(error instanceof CommandTimeout)) throw error;
-			cancellation.abort(error);
-			return {
-				ok: false,
-				code: "COMMAND_OUTCOME_UNKNOWN",
-				error: `命令已开始，等待结果超过 ${timeout} 毫秒。请先检查会话状态再决定是否重试。`,
-				exitCode: 3,
-			};
+			release();
+			throw error;
 		}
 	}
 }

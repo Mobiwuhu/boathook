@@ -31,12 +31,13 @@ import type { ProcessRecord } from "../session/store.ts";
 import type { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
+import { CommandScheduler } from "./scheduler.ts";
+import { notStarted, readSocketRequest, type SessionSocket } from "./server.ts";
 import {
-	CommandScheduler,
+	CommandSupervisor,
+	drainGraceMs,
 	type ExecuteCommand,
-	notStarted,
-} from "./scheduler.ts";
-import { readSocketRequest, type SessionSocket } from "./server.ts";
+} from "./supervisor.ts";
 
 export type ServerDeps = {
 	sessionName: string;
@@ -54,6 +55,7 @@ export type ServerDeps = {
  */
 export type ServerOptions = {
 	onExit?: (exitCode: number) => void;
+	watchDeadline?: (deadline: number | undefined) => void;
 	startupSignal?: AbortSignal;
 	publish?: () => Promise<void>;
 	usage?: Awaited<ReturnType<typeof createUsageClock>>;
@@ -113,7 +115,25 @@ export async function startServer(
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
-	const scheduler = new CommandScheduler(() => {
+	const supervisor = new CommandSupervisor({
+		graceMs: drainGraceMs,
+		watch: (deadline) => {
+			if (canAcceptCommands())
+				options?.watchDeadline?.(
+					deadline === undefined
+						? undefined
+						: deadline + 2 * drainGraceMs + stopDrainMs,
+				);
+		},
+		fail(error) {
+			if (!canAcceptCommands()) return;
+			logger.error("命令无法安全收尾，正在关闭会话并保留上次检查点。", {
+				error: error instanceof Error ? error.message : undefined,
+			});
+			void shutdown({ saveTabs: false, exitCode: 1 });
+		},
+	});
+	const scheduler = new CommandScheduler(supervisor.start, () => {
 		if (canAcceptCommands()) {
 			// Let the scheduler admit queued work before deciding the session is idle.
 			if (idleExpired) queueMicrotask(stopIfIdle);
@@ -184,7 +204,8 @@ export async function startServer(
 	}
 
 	async function drainCommands(waitForActive: boolean): Promise<boolean> {
-		scheduler.cancelAll();
+		scheduler.cancelPending();
+		supervisor.cancelAll();
 		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
@@ -274,11 +295,18 @@ export async function startServer(
 	} = {}) {
 		if (shutdownPromise) return shutdownPromise;
 		acceptingCommands = false;
+		// Only an in-flight command needs a hard limit. Idle shutdown must
+		// never turn a slow checkpoint or plugin cleanup into a forced stop.
+		if (scheduler.busy)
+			options?.watchDeadline?.(
+				performance.now() + (saveTabs ? 2 : 1) * stopDrainMs,
+			);
 		shutdownPromise = Promise.resolve()
 			.then(() => settleShutdown(saveTabs, exitCode, acknowledge !== undefined))
 			.then(async (settlement) => {
 				const retry = "retry" in settlement;
 				if (retry) {
+					options?.watchDeadline?.(undefined);
 					shutdownPromise = undefined;
 					acceptingCommands = true;
 					idleTimer?.reset();
@@ -337,7 +365,7 @@ export async function startServer(
 						heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
 					});
 				}
-				logger.info("Command completed", {
+				logger.info("Command response", {
 					traceId,
 					cmd: requestLabel,
 					ok: response.ok,
@@ -381,7 +409,7 @@ export async function startServer(
 					serialiseResponse(
 						jsonResponse({
 							...lifecycle.instance,
-							activeCommand: scheduler.activeCommand,
+							activeCommand: supervisor.activeCommand,
 							lastUsedAt: options?.usage?.lastUsedAt,
 							...(options?.plugins?.restartRequired && {
 								restartRequired: true,

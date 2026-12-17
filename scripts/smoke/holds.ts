@@ -16,12 +16,17 @@ type InputEvent = {
 };
 
 export async function checkHolds({ run, command, sessions, scratch }: Harness) {
+	const navigate = Promise.withResolvers<void>();
 	const resumeMove = Promise.withResolvers<void>();
 	let moving = false;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
+			if (new URL(request.url).pathname === "/navigate") {
+				await navigate.promise;
+				return new Response(null, { status: 204 });
+			}
 			if (new URL(request.url).pathname === "/pending-move") {
 				moving = true;
 				await resumeMove.promise;
@@ -476,10 +481,10 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			first,
 			nav,
 			"eval",
-			"setTimeout(()=>location.href='?after', 100); 'scheduled'",
+			"void fetch('/navigate').then(()=>location.href='?after'); 'scheduled'",
 		);
-		// Chrome can coalesce a hidden tab's timer. Wait for the committed URL,
-		// still well inside the hold lifetime, before asserting automatic release.
+		// Trigger navigation after the response, independent of hidden-page timers.
+		navigate.resolve();
 		const deadline = performance.now() + 5000;
 		while (
 			(await data("tab", "list")).find(
@@ -515,6 +520,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			"PASS: document navigation, managed tab close and session shutdown clear input before reuse",
 		);
 	} finally {
+		navigate.resolve();
 		server.stop(true);
 	}
 }

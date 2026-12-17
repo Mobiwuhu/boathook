@@ -2102,6 +2102,139 @@ async function checkTabs() {
 	);
 }
 
+async function checkCommandRecovery(fixtureUrl: string) {
+	const name = "stalled-command";
+	sessions.add(name);
+	const scope = ["--session", name];
+	const status = async () =>
+		JSON.parse(await run("--json", "session", "status", name)).data;
+	const tabs = async () =>
+		JSON.parse(
+			await run("--json", ...scope, "--timeout", "1500", "tab", "list"),
+		).data;
+	const timeout = async (...args: string[]) => {
+		const result = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"500",
+			...args,
+		]);
+		assert.equal(result.code, 3, result.out);
+		assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+	};
+	await run("session", "start", name, "--url", fixtureUrl);
+	await run(...scope, "tab", "rename", "healthy");
+	await run(...scope, "tab", "new", "about:blank", "--name", "stuck");
+	const [, stuck] = await tabs();
+	// Recovery must not wait for the held key to be released by this very command.
+	const hold = JSON.parse(
+		await run("--json", ...scope, "--tab", "stuck", "keydown", "Shift"),
+	).data.inputHold;
+	await timeout(
+		"--tab",
+		"stuck",
+		"--input-hold",
+		hold,
+		"eval",
+		"new Promise(() => {})",
+	);
+	const active = (await status()).activeCommand;
+	assert.equal(active?.phase, "draining");
+	assert.equal(active.tabId, stuck.tabId);
+	assert.equal((await tabs()).length, 2);
+	const title = () =>
+		run(...scope, "--tab", "healthy", "--timeout", "1500", "title");
+	assert.equal(await title(), "Smoke ready");
+	const deadline = performance.now() + 10_000;
+	while ((await status()).activeCommand) {
+		assert(performance.now() < deadline, "page recovery did not finish");
+		await Bun.sleep(100);
+	}
+	const remaining = await tabs();
+	assert.equal(remaining.length, 1);
+	assert.equal(remaining[0].name, "healthy");
+	assert.equal(await title(), "Smoke ready");
+
+	// Flow reserves the session, but the stalled driver belongs to the step's page.
+	const file = join(scratch, "stalled-step.json");
+	await run(...scope, "tab", "new", "about:blank", "--name", "step");
+	const [peer, step] = await tabs();
+	await Bun.write(
+		file,
+		JSON.stringify({
+			steps: [
+				{
+					command: "eval",
+					tab: "step",
+					input: { expression: "new Promise(() => {})" },
+					timeout: 500,
+				},
+			],
+		}),
+	);
+	const reply = await command([
+		"--json",
+		...scope,
+		"--timeout",
+		"25000",
+		"flow",
+		"run",
+		file,
+	]);
+	assert.equal(JSON.parse(reply.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+	const current = await status();
+	assert.equal(current.activeCommand.tabId, step.tabId);
+	const until = performance.now() + 10000;
+	while ((await status()).activeCommand) {
+		assert(performance.now() < until, "Flow did not release its reservation");
+		await Bun.sleep(100);
+	}
+	assert.equal((await status()).pid, current.pid);
+	assert.deepEqual(
+		(await tabs()).map((tab: { tabId: string }) => tab.tabId),
+		[peer.tabId],
+	);
+	assert.equal(await title(), "Smoke ready");
+	console.log(
+		"PASS: direct and Flow timeouts retire only the page with an outstanding call",
+	);
+
+	await timeout("page-eval", "await new Promise(() => {})");
+	const stopBy = performance.now() + 15_000;
+	while ((await status()).state !== "stopped") {
+		assert(
+			performance.now() < stopBy,
+			"exclusive command stranded the session",
+		);
+		await Bun.sleep(150);
+	}
+	assert(
+		!existsSync(join(state, "sessions", storageId(name), "stopped-usage.json")),
+	);
+	await run("session", "start", name);
+	assert.equal(await title(), "Smoke ready");
+	// Block the JS thread beyond the watchdog deadline. The finite loop also
+	// lets the test harness clean up if the worker ever fails to start.
+	const instance = await Bun.file(runtimeFiles(name).process).json();
+	const marker = instanceArgument(instance.socketPath, instance.id);
+	await timeout(
+		"page-eval",
+		"const end = performance.now() + 25000; while (performance.now() < end) {}",
+	);
+	const killBy = performance.now() + 15_000;
+	while (inspectProcess(instance.pid)?.hasArgument(marker)) {
+		assert(performance.now() < killBy, "blocked daemon outlived the watchdog");
+		await Bun.sleep(200);
+	}
+	await run("session", "start", name);
+	assert.equal(await title(), "Smoke ready");
+	await run("session", "stop", name);
+	console.log(
+		"PASS: bounded page recovery, live inventory and exclusive shutdown without a deletion record",
+	);
+}
+
 async function checkNamedTabs(fixtureUrl: string) {
 	const name = "named-tabs";
 	sessions.add(name);
@@ -4693,6 +4826,7 @@ try {
 	await checkPinAndDialogs({ command, scratch });
 	await checkFlowInventory({ command, scratch });
 	await checkConditions({ run, command, sessions, scratch });
+	await checkCommandRecovery(fixture.url.href);
 	await checkNamedTabs(fixture.url.href);
 	await checkPageResources(fixture.url.href);
 	await checkTabExecution();

@@ -1,5 +1,12 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
-import type { BrowserContext, Frame, Page, Route } from "playwright";
+import type {
+	BrowserContext,
+	CDPSession,
+	Frame,
+	Page,
+	Route,
+} from "playwright";
+import { onInterrupt } from "../runtime/operation.ts";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
@@ -31,6 +38,7 @@ export type TabState = {
 	readonly consoleBuffer: ConsoleBuffer;
 	readonly diagnostics: PageDiagnostics;
 	name?: string;
+	title?: string;
 	selectedFrame?: Frame;
 	openerTabId?: string;
 	openings?: Openings;
@@ -59,6 +67,7 @@ type RegisteredPage = {
 	readonly tab?: TabState;
 	readonly ready: Promise<void>;
 	closing?: Promise<void>;
+	physicalClose?: Promise<void>;
 	released?: Promise<void>;
 };
 type CloseOptions = { reason?: string };
@@ -77,6 +86,20 @@ export class ManagedTabs {
 	private readonly tabPages = new WeakMap<TabState, Page>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
 	private closing = false;
+	// The existing page connection publishes metadata on load. List never
+	// waits on Chrome, even if a renderer stops responding during navigation.
+	trackTitle(tab: TabState, client: CDPSession) {
+		const refresh = async () => {
+			try {
+				const { targetInfo } = await client.send("Target.getTargetInfo");
+				tab.title = targetInfo.title;
+			} catch {
+				// A closing or unsupported target can have no known title.
+			}
+		};
+		this.page(tab).on("domcontentloaded", refresh);
+		void refresh();
+	}
 
 	constructor(
 		private readonly context: BrowserContext,
@@ -140,7 +163,11 @@ export class ManagedTabs {
 	private isOpen(page: Page): boolean {
 		const entry = this.pages.get(page);
 		return Boolean(
-			entry && !entry.closing && !entry.released && !page.isClosed(),
+			entry &&
+				!entry.closing &&
+				!entry.physicalClose &&
+				!entry.released &&
+				!page.isClosed(),
 		);
 	}
 
@@ -325,6 +352,31 @@ export class ManagedTabs {
 		if (!existing) await this.prepare(entry);
 	}
 
+	// Admission deliberately hides closing pages. Recovery stays bound to the
+	// original entry and can bypass a beforeClose hook waiting on this very use.
+	use(page: Page) {
+		const entry = this.pages.get(page);
+		if (!entry || entry.released) return;
+		return onInterrupt(async () => {
+			await this.closeDriver(entry, {
+				reason: "Command recovery deadline exceeded",
+			});
+			await this.release(entry);
+		}, entry.tab?.identity.id);
+	}
+
+	private closeDriver(entry: RegisteredPage, options?: CloseOptions) {
+		entry.physicalClose ??= Promise.resolve()
+			.then(async () => {
+				if (!entry.page.isClosed()) await entry.page.close(options);
+			})
+			.catch((error: unknown) => {
+				entry.physicalClose = undefined;
+				throw error;
+			});
+		return entry.physicalClose;
+	}
+
 	close(tab: TabState): Promise<void> {
 		return this.closePage(this.page(tab));
 	}
@@ -348,11 +400,16 @@ export class ManagedTabs {
 		entry.closing ??= Promise.resolve()
 			.then(async () => {
 				const { page } = entry;
-				await entry.ready.catch(() => {});
+				const retire = this.use(page);
 				try {
+					await entry.ready.catch(() => {});
 					if (!page.isClosed()) await this.events.beforeClose?.(page);
 				} finally {
-					if (!page.isClosed()) await page.close(options);
+					try {
+						await this.closeDriver(entry, options);
+					} finally {
+						retire?.();
+					}
 					await this.release(entry);
 				}
 			})

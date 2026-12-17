@@ -1,17 +1,23 @@
 import { describe, expect, mock, test } from "bun:test";
+import { CommandScheduler } from "../packages/core/src/daemon/scheduler.ts";
 import {
-	CommandScheduler,
+	CommandSupervisor,
 	type ExecuteCommand,
-} from "../packages/core/src/daemon/scheduler.ts";
+} from "../packages/core/src/daemon/supervisor.ts";
 import type { Response } from "../packages/core/src/ipc/protocol.ts";
+import { childOperation } from "../packages/core/src/runtime/operation.ts";
 
 function onTab(tab: string, run: (execute: ExecuteCommand) => Promise<void>) {
 	return { select: () => tab, bind: () => run };
 }
 
+function createQueue() {
+	return new CommandScheduler(new CommandSupervisor().start, () => {});
+}
+
 describe("command scheduler", () => {
 	test("an observation never waits for another busy tab and keeps a borrowed tab through read cleanup", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();
 		const busy = Promise.withResolvers<void>();
 		const entered = Promise.withResolvers<void>();
@@ -22,16 +28,26 @@ describe("command scheduler", () => {
 			}),
 		);
 		await entered.promise;
-		const readBusy = mock(async () => true);
+		const readBusy = mock(() => {
+			throw new Error("occupied");
+		});
 		const pending = mock(async () => {});
 		try {
 			await scheduler.enqueue(
 				onTab("source", async (execute) => {
-					await execute("click", async ({ tryRead }) => {
+					await execute("click", async ({ tryRead, signal }) => {
 						if (!tryRead) throw new Error("Missing follow-up admission");
 						expect(tryRead("busy", readBusy)).toBeUndefined();
-						expect(await tryRead("source", async () => true)).toBe(true);
-						expect(tryRead("new", () => release.promise)).toBeDefined();
+						expect(
+							await tryRead("source", () =>
+								childOperation(signal, undefined, async () => true),
+							),
+						).toBe(true);
+						expect(
+							tryRead("new", () =>
+								childOperation(signal, undefined, () => release.promise),
+							),
+						).toBeDefined();
 						expect(tryRead("new", readBusy)).toBeUndefined();
 						return { ok: true, data: "observation timed out" };
 					});
@@ -54,9 +70,12 @@ describe("command scheduler", () => {
 		expect(await scheduler.enqueue(onTab("new", pending), 500)).toBe(true);
 		expect(pending).toHaveBeenCalledTimes(1);
 	});
-	test("keeps a completed operation busy until its reply is sent", async () => {
+	test("releases a settled operation while its reply is still being sent", async () => {
 		const settled = mock(() => {});
-		const scheduler = new CommandScheduler(settled);
+		const scheduler = new CommandScheduler(
+			new CommandSupervisor().start,
+			settled,
+		);
 		const replying = Promise.withResolvers<void>();
 		const sent = Promise.withResolvers<void>();
 		const request = scheduler.enqueue({
@@ -71,9 +90,9 @@ describe("command scheduler", () => {
 		});
 		await replying.promise;
 		try {
-			expect(scheduler.busy).toBe(true);
-			expect(settled).not.toHaveBeenCalled();
-			expect(await scheduler.waitForActiveRequests(20)).toBe(false);
+			expect(await scheduler.waitForActiveRequests(200)).toBe(true);
+			expect(settled).toHaveBeenCalledTimes(1);
+			expect(scheduler.busy).toBe(false);
 		} finally {
 			sent.resolve();
 			await request;
@@ -84,7 +103,8 @@ describe("command scheduler", () => {
 	});
 
 	test("a timed-out operation owns the queue until it actually settles", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const supervisor = new CommandSupervisor();
+		const scheduler = new CommandScheduler(supervisor.start, () => {});
 		const lane = "same-tab";
 		const operation = Promise.withResolvers<Response>();
 		let response: Response | undefined;
@@ -107,8 +127,8 @@ describe("command scheduler", () => {
 		const second = scheduler.enqueue(onTab(lane, next));
 		try {
 			expect(aborted).toHaveBeenCalledTimes(1);
-			expect(scheduler.activeCommand?.command).toBe("run");
-			expect(scheduler.activeCommand?.elapsedMs).toBeGreaterThanOrEqual(0);
+			expect(supervisor.activeCommand?.command).toBe("run");
+			expect(supervisor.activeCommand?.elapsedMs).toBeGreaterThanOrEqual(0);
 			expect(scheduler.busy).toBe(true);
 			expect(
 				await scheduler.enqueue(
@@ -125,11 +145,11 @@ describe("command scheduler", () => {
 		}
 		expect(next).toHaveBeenCalledTimes(1);
 		expect(scheduler.busy).toBe(false);
-		expect(scheduler.activeCommand).toBeUndefined();
+		expect(supervisor.activeCommand).toBeUndefined();
 	});
 
 	test("expires queued work without running it after the active request", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();
 		const first = scheduler.enqueue({ run: () => release.promise });
 		const expired = mock(async () => {});
@@ -144,7 +164,7 @@ describe("command scheduler", () => {
 	});
 
 	test("releases rejected operations and failed replies for the next request", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		await expect(
 			scheduler.enqueue({
 				async run(execute) {
@@ -171,7 +191,7 @@ describe("command scheduler", () => {
 	});
 
 	test("drains earlier lanes before an exclusive request and holds later work", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const lane = "same-tab";
 		const releaseFirst = Promise.withResolvers<void>();
 		const releaseExclusive = Promise.withResolvers<void>();
@@ -208,7 +228,7 @@ describe("command scheduler", () => {
 	});
 
 	test("expires an exclusive request and unblocks idle lanes", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();
 		const first = scheduler.enqueue(
 			onTab(crypto.randomUUID(), () => release.promise),
@@ -230,7 +250,7 @@ describe("command scheduler", () => {
 	});
 
 	test("removes a disconnected exclusive request and unblocks another tab", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();
 		const first = scheduler.enqueue(
 			onTab(crypto.randomUUID(), () => release.promise),
@@ -258,7 +278,7 @@ describe("command scheduler", () => {
 	});
 
 	test("defers tab binding behind an exclusive request", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();
 		const exclusive = scheduler.enqueue({ run: () => release.promise });
 		const select = mock(() => "tab");
@@ -277,7 +297,7 @@ describe("command scheduler", () => {
 	});
 
 	test("binds implicit work to the current tab when it can be admitted", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();
 		const first = scheduler.enqueue(onTab("A", () => release.promise));
 		let current = "A";
@@ -296,7 +316,8 @@ describe("command scheduler", () => {
 	});
 
 	test("cancels every active request and drops queued requests", async () => {
-		const scheduler = new CommandScheduler(() => {});
+		const supervisor = new CommandSupervisor();
+		const scheduler = new CommandScheduler(supervisor.start, () => {});
 		const releases = [
 			Promise.withResolvers<Response>(),
 			Promise.withResolvers<Response>(),
@@ -319,13 +340,14 @@ describe("command scheduler", () => {
 		const pending = mock(async () => {});
 		const queued = scheduler.enqueue({ run: pending });
 		try {
-			expect(scheduler.activeCommand?.command).toBe("0");
-			scheduler.cancelAll();
+			expect(supervisor.activeCommand?.command).toBe("0");
+			scheduler.cancelPending();
+			supervisor.cancelAll();
 			expect(signals.every(({ aborted }) => aborted)).toBe(true);
 			expect(await queued).toBe(false);
 			releases[0].resolve({ ok: true });
 			await commands[0];
-			expect(scheduler.activeCommand?.command).toBe("1");
+			expect(supervisor.activeCommand?.command).toBe("1");
 			expect(await scheduler.waitForActiveRequests(20)).toBe(false);
 		} finally {
 			for (const release of releases) release.resolve({ ok: true });
@@ -335,4 +357,28 @@ describe("command scheduler", () => {
 		expect(pending).not.toHaveBeenCalled();
 		expect(scheduler.busy).toBe(false);
 	});
+});
+
+test("admission accepts work with no command or browser runtime", async () => {
+	const gate = Promise.withResolvers<void>();
+	const scheduler = new CommandScheduler(
+		(run: () => Promise<void>) => ({
+			result: Promise.resolve(),
+			settled: run(),
+		}),
+		() => {},
+	);
+	const submit = (id: string, run: () => Promise<void>) =>
+		scheduler.enqueue({ select: () => id, bind: () => run }, 25);
+	const peer = mock(async () => {});
+	try {
+		expect(await submit("a", () => gate.promise)).toBe(true);
+		expect(await submit("b", peer)).toBe(true);
+		expect(await submit("a", peer)).toBe(false);
+		expect(peer).toHaveBeenCalledTimes(1);
+	} finally {
+		gate.resolve();
+		await scheduler.waitForActiveRequests(500);
+	}
+	expect(await submit("a", peer)).toBe(true);
 });

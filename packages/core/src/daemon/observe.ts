@@ -2,8 +2,9 @@ import type { PageActivity } from "../browser/activity.ts";
 import type { TabState } from "../browser/tabs.ts";
 import type { PageInvocation } from "../commands/definitions/definition.ts";
 import { handleSnapshot } from "../commands/snapshot.ts";
-import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
-import type { CommandExecution } from "./scheduler.ts";
+import { childOperation } from "../runtime/operation.ts";
+import { CommandTimeout } from "../runtime/timeout.ts";
+import type { CommandExecution } from "./supervisor.ts";
 
 async function snapshot({ target, identity }: PageInvocation) {
 	const root = target();
@@ -48,11 +49,11 @@ export async function observe(
 	);
 	if (budget <= 0) return { tabId, status: "timeout" };
 	if (!activity) return { tabId, status: "busy" };
-	const cancellation = new AbortController();
-	const signal = AbortSignal.any([execution.signal, cancellation.signal]);
-	try {
-		return await withTimeout(async () => {
-			const read = async (): Promise<Observation> => {
+	const start = () =>
+		childOperation(
+			execution.signal,
+			budget,
+			async (signal): Promise<Observation> => {
 				const waited = await activity.settle(signal);
 				signal.throwIfAborted();
 				const result = await usePage(signal, snapshot);
@@ -62,21 +63,20 @@ export async function observe(
 					...result,
 					network: activity.summary(waited),
 				};
-			};
-			const result = execution.tryRead
-				? execution.tryRead(tabId, read)
-				: read();
-			return result ?? { tabId, status: "busy" as const };
-		}, budget);
+			},
+		);
+	try {
+		const result = execution.tryRead
+			? execution.tryRead(tabId, start)
+			: start().result;
+		return result ? await result : { tabId, status: "busy" };
 	} catch (error) {
 		return {
 			tabId,
 			status:
-				error instanceof CommandTimeout || signal.aborted
+				error instanceof CommandTimeout || execution.signal.aborted
 					? "timeout"
 					: "failed",
 		};
-	} finally {
-		cancellation.abort();
 	}
 }

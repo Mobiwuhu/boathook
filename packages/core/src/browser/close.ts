@@ -1,7 +1,7 @@
 import { readlink, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext } from "playwright";
-import { inspectProcess } from "../runtime/process-identity.ts";
+import { inspectProcess, signalProcess } from "../runtime/process-identity.ts";
 
 export function readProfileLock(profile: string) {
 	return readlink(join(profile, "SingletonLock")).catch(
@@ -27,6 +27,20 @@ export async function profileBrowserProcess(profile: string) {
 		.map((path) => `--user-data-dir=${path}`)
 		.find((argument) => identity?.hasArgument(argument));
 	if (profileArgument) return { pid, profileArgument };
+}
+
+// A profile lock is evidence of use, not permission to kill its owner.
+// Recheck both the profile and this daemon's random instance marker at signal time.
+export function terminateOwnedChrome(
+	browser: Awaited<ReturnType<typeof profileBrowserProcess>>,
+	marker: string | undefined,
+) {
+	if (!browser || !marker) return false;
+	const { pid, profileArgument } = browser;
+	const owner = inspectProcess(pid);
+	if (!owner?.hasArgument(marker) || !owner.hasArgument(profileArgument))
+		return false;
+	return signalProcess(owner.group === pid ? -pid : pid, "SIGKILL");
 }
 
 export async function closeProfileBrowser(

@@ -6,6 +6,13 @@ export function instanceArgument(socket: string, id: string): string {
 	return `--boathook-instance=${identity.digest("hex")}`;
 }
 
+// Linux Chrome can replace argv with a single process title. Split that
+// representation only at flag boundaries so a profile may contain spaces.
+export function linuxProcessArguments(cmdline: string) {
+	const raw = cmdline.replace(/\0+$/, "");
+	return raw.includes("\0") ? raw.split("\0") : raw.split(/ (?=--)/);
+}
+
 export function inspectProcess(pid: number) {
 	if (process.platform === "linux") {
 		const directory = `/proc/${pid}`;
@@ -14,7 +21,9 @@ export function inspectProcess(pid: number) {
 			const stat = readFileSync(`${directory}/stat`, "utf8");
 			const [state, , group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 			if (state === "Z" || state === "X") return undefined;
-			const args = readFileSync(`${directory}/cmdline`, "utf8").split("\0");
+			const args = linuxProcessArguments(
+				readFileSync(`${directory}/cmdline`, "utf8"),
+			);
 			return {
 				group: Number(group),
 				hasArgument: (arg: string) => args.includes(arg),

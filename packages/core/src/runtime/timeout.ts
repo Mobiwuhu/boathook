@@ -11,7 +11,7 @@ export function browserTimeout(deadline?: number) {
 }
 
 export class CommandTimeout extends Error {
-	constructor(ms: number) {
+	constructor(readonly ms: number) {
 		super(`Command timed out after ${ms}ms`);
 	}
 }

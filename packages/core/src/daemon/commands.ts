@@ -36,17 +36,15 @@ import {
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
-import {
-	CommandTimeout,
-	resolveTimeout,
-	withTimeout,
-} from "../runtime/timeout.ts";
+import { childOperation } from "../runtime/operation.ts";
+import { CommandTimeout, resolveTimeout } from "../runtime/timeout.ts";
 import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 import { observe } from "./observe.ts";
 import { withRoleBrowser } from "./roles.ts";
-import type { CommandExecution as Budget, Scheduled } from "./scheduler.ts";
+import type { Scheduled } from "./scheduler.ts";
+import type { CommandExecution as Budget } from "./supervisor.ts";
 
 type CommandExecution = Budget & {
 	inputOwner?: InputOwner;
@@ -103,28 +101,33 @@ async function withStepBudget(
 	run: RunCommand,
 ): Promise<Response> {
 	checkBudget(execution);
-	if (
-		!timeout ||
-		(execution.executionDeadline !== undefined &&
-			execution.executionDeadline - performance.now() <= timeout)
-	)
-		return run(execution);
-	const cancellation = new AbortController();
-	const signal = AbortSignal.any([execution.signal, cancellation.signal]);
-	let running: Promise<Response> | undefined;
+	const budget =
+		timeout &&
+		(execution.executionDeadline ?? Infinity) - performance.now() > timeout
+			? timeout
+			: undefined;
+	const work = childOperation(execution.signal, budget, (signal, deadline) =>
+		run({
+			...execution,
+			signal,
+			executionDeadline: deadline ?? execution.executionDeadline,
+		}),
+	);
 	try {
-		return await withTimeout((executionDeadline) => {
-			running = run({ ...execution, executionDeadline, signal });
-			return running;
-		}, timeout);
+		const response = await work.result;
+		// Sibling roles have independent children. Only join this step's observations.
+		await work.settled;
+		return response;
 	} catch (error) {
-		if (!(error instanceof CommandTimeout)) throw error;
-		cancellation.abort(error);
-		await running?.catch(() => {});
+		if (!(error instanceof CommandTimeout)) {
+			await work.settled;
+			throw error;
+		}
+
 		return {
 			ok: false,
 			code: "COMMAND_OUTCOME_UNKNOWN",
-			error: `步骤执行超过 ${timeout} 毫秒。请先检查会话状态再决定是否重试。`,
+			error: `步骤执行超过 ${error.ms} 毫秒。请先检查会话状态再决定是否重试。`,
 			exitCode: 3,
 		};
 	}
@@ -152,6 +155,7 @@ export function createSessionCommands(
 			config?.artifacts?.retention?.default,
 	});
 	const browser = new BrowserOperations(context, {
+		usePage: (page): (() => void) | undefined => tabs.use(page),
 		adoptPage: (page): Promise<void> => tabs.adopt(page),
 		newScratchPage: (): Promise<Page> => tabs.newScratchPage(),
 		closePage: (page, closeOptions): Promise<void> =>
@@ -166,7 +170,10 @@ export function createSessionCommands(
 		async prepare(page, tab) {
 			const client = await context.newCDPSession(page);
 			await environment.attach(page, client, !!tab);
-			if (tab) await attachPageDiagnostics(tab, page, client);
+			if (tab) {
+				tabs.trackTitle(tab, client);
+				await attachPageDiagnostics(tab, page, client);
+			}
 			await plugins?.preparePage?.(page, tab?.identity.id);
 		},
 		async beforeClose(page) {
@@ -427,7 +434,7 @@ export function createSessionCommands(
 		return {
 			inspection: true,
 			allowHeldInput: true,
-			run: async (execution) =>
+			run: async () =>
 				read({
 					request,
 					config,
@@ -435,14 +442,6 @@ export function createSessionCommands(
 						directory: videos.directory,
 						status: () => videos.status(),
 					},
-					listTabs: () =>
-						browser.run(context, execution.signal, () =>
-							listTabs(
-								tabs,
-								(tab) => browser.expose(tabs.page(tab)),
-								request.json ?? false,
-							),
-						),
 				}),
 		};
 	}
@@ -460,18 +459,19 @@ export function createSessionCommands(
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
+		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "query") {
 			const prepared = definition.prepare(path, fields, request);
 			return {
 				response: prepared.ok
 					? prepared.run({
 							readStatus: options?.readStatus,
+							listTabs: () => listTabs(tabs, !!request.json),
 							traceStartedAt: trace.startedAt,
 						})
 					: prepared,
 			};
 		}
-		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "inspect") {
 			const prepared = definition.prepare(path, fields, request);
 			return prepared.ok
@@ -731,29 +731,16 @@ export function createSessionCommands(
 						),
 				);
 			},
-			execute: async (step) => {
-				try {
-					return await withStepBudget(
-						execution,
-						step.timeout,
-						async (budget) => {
-							const request = await prepareStep(step, outer);
-							checkBudget(budget);
-							const planned = plan(request, true);
-							if ("response" in planned) return planned.response;
-							const run =
-								"select" in planned
-									? planned.bind(planned.select())
-									: planned.run;
-							return run(budget);
-						},
-					);
-				} finally {
-					// The action receipt is final. A timed-out observation must drain before
-					// the next step, outside the deadline that produced the receipt.
-					await execution.settleReads?.();
-				}
-			},
+			execute: (step) =>
+				withStepBudget(execution, step.timeout, async (budget) => {
+					const request = await prepareStep(step, outer);
+					checkBudget(budget);
+					const planned = plan(request, true);
+					if ("response" in planned) return planned.response;
+					const run =
+						"select" in planned ? planned.bind(planned.select()) : planned.run;
+					return run(budget);
+				}),
 		};
 	}
 
@@ -782,12 +769,16 @@ export function createSessionCommands(
 				checkBudget(execution);
 				const login = await isolated.login(environment, execution);
 				if (!login.ok) throw new Error(`Login failed: ${login.error}`);
-				return await run(
-					isolated.flowRuntime(
-						{ ...request, tab: undefined, snapshotId: undefined },
-						{ ...execution, inputOwner: Symbol("Role input hold") },
+				// Join this role's steps before disposing its plugins and profile.
+				const work = childOperation(execution.signal, undefined, (signal) =>
+					run(
+						isolated.flowRuntime(
+							{ ...request, tab: undefined, snapshotId: undefined },
+							{ ...execution, signal, inputOwner: Symbol("Role input hold") },
+						),
 					),
 				);
+				return await work.result.finally(() => work.settled);
 			} finally {
 				try {
 					await isolated.close();

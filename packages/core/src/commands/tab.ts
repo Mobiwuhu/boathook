@@ -9,9 +9,9 @@ import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { tabNameSchema } from "../session/name.ts";
 import {
 	commandGroup,
-	inspectCommand,
 	parsedContextCommand,
 	parsedPageCommand,
+	parsedQueryCommand,
 	readPage,
 } from "./definitions/definition.ts";
 
@@ -40,8 +40,9 @@ To keep using the same tab across calls, reuse its ID from tab list.`;
 export const tabCommands = commandGroup(
 	{ description: "Manage browser tabs", usage: tabUsage },
 	{
-		list: inspectCommand({
-			description: "List open tabs",
+		list: parsedQueryCommand({
+			description:
+				"List open tabs with their last known titles. Use title for a live read.",
 			run: ({ listTabs }) => listTabs(),
 		}),
 		keep: parsedPageCommand({
@@ -157,30 +158,17 @@ function resolveTabTarget(
 	return resolved.tab;
 }
 
-export async function listTabs(
-	tabs: TabRegistry,
-	pageFor: (tab: TabState) => Page,
-	json: boolean,
-): Promise<Response> {
+export function listTabs(tabs: ManagedTabs, json: boolean): Response {
 	const activeTab = tabs.find();
-	const outcomes = await Promise.allSettled(
-		tabs.list().map(async (tab, index) => {
-			const page = pageFor(tab);
-			return {
-				index: index + 1,
-				tabId: tab.identity.id,
-				name: tab.name,
-				openerTabId: tab.openerTabId,
-				active: tab === activeTab,
-				title: await tabTitle(tab, page),
-				url: page.url(),
-			};
-		}),
-	);
-	const entries = outcomes.map((outcome) => {
-		if (outcome.status === "rejected") throw outcome.reason;
-		return outcome.value;
-	});
+	const entries = tabs.list().map((tab, index) => ({
+		index: index + 1,
+		tabId: tab.identity.id,
+		name: tab.name,
+		openerTabId: tab.openerTabId,
+		active: tab === activeTab,
+		title: tab.dialogs.pending ? "(dialog open)" : (tab.title ?? null),
+		url: tabs.page(tab).url(),
+	}));
 	if (json) return jsonResponse(entries);
 	return {
 		ok: true,
@@ -189,7 +177,7 @@ export async function listTabs(
 				const label = name ? `${name} (${tabId})` : tabId;
 				const marker = active ? " [active]" : "";
 				const opener = openerTabId ? ` [opened by ${openerTabId}]` : "";
-				return `  ${index}. ${label}${marker}${opener} "${title}" (${url})`;
+				return `  ${index}. ${label}${marker}${opener} "${title ?? ""}" (${url})`;
 			})
 			.join("\n"),
 	};
