@@ -2156,6 +2156,50 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	assert.equal(remaining[0].name, "healthy");
 	assert.equal(await title(), "Smoke ready");
 
+	// Flow reserves the session, but the stalled driver belongs to the step's page.
+	const file = join(scratch, "stalled-step.json");
+	await run(...scope, "tab", "new", "about:blank", "--name", "step");
+	const [peer, step] = await tabs();
+	await Bun.write(
+		file,
+		JSON.stringify({
+			steps: [
+				{
+					command: "eval",
+					tab: "step",
+					input: { expression: "new Promise(() => {})" },
+					timeout: 500,
+				},
+			],
+		}),
+	);
+	const reply = await command([
+		"--json",
+		...scope,
+		"--timeout",
+		"25000",
+		"flow",
+		"run",
+		file,
+	]);
+	assert.equal(JSON.parse(reply.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+	const current = await status();
+	assert.equal(current.activeCommand.tabId, step.tabId);
+	const until = performance.now() + 10000;
+	while ((await status()).activeCommand) {
+		assert(performance.now() < until, "Flow did not release its reservation");
+		await Bun.sleep(100);
+	}
+	assert.equal((await status()).pid, current.pid);
+	assert.deepEqual(
+		(await tabs()).map((tab: { tabId: string }) => tab.tabId),
+		[peer.tabId],
+	);
+	assert.equal(await title(), "Smoke ready");
+	console.log(
+		"PASS: direct and Flow timeouts retire only the page with an outstanding call",
+	);
+
 	await timeout("page-eval", "await new Promise(() => {})");
 	const stopBy = performance.now() + 15_000;
 	while ((await status()).state !== "stopped") {

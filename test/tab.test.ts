@@ -6,6 +6,7 @@ import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
 import { listTabs, tabCommands } from "../packages/core/src/commands/tab.ts";
+import { Operation } from "../packages/core/src/runtime/operation.ts";
 import { prepareCli } from "./support/commands.ts";
 import { documentFixture } from "./support/refs.ts";
 import { startTestServer } from "./support/session-server.ts";
@@ -621,6 +622,62 @@ describe("named tab registration", () => {
 		expect(tabs.find()).toBe(tabs.list()[0]);
 		expect(prepare).toHaveBeenCalledTimes(3);
 		expect(onPage).toHaveBeenCalledTimes(3);
+	});
+
+	test("recovery can interrupt a closing instance hidden from normal selection", async () => {
+		const events = new EventEmitter();
+		const driverClosed = Promise.withResolvers<void>();
+		const cleaning = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const fail = mock(() => {});
+		let closed = false;
+		const close = mock(async () => {
+			closed = true;
+			events.emit("close");
+			driverClosed.resolve();
+		});
+		const page = mockPage({
+			once: events.once.bind(events),
+			close,
+			isClosed: () => closed,
+		});
+		const context = {
+			on() {},
+			pages: () => [page],
+		} as unknown as BrowserContext;
+		page.context = () => context;
+		const afterClose = mock(async () => {
+			cleaning.resolve();
+			await finish.promise;
+		});
+		const tabs = new ManagedTabs(context, {
+			changed() {},
+			error: fail,
+			beforeClose: () => driverClosed.promise,
+			afterClose,
+		});
+		await tabs.restore(page);
+		const tab = tabs.list()[0];
+		const op = new Operation({ graceMs: 100, fail, changed() {} });
+		const work = op.start(undefined, 10, () => tabs.close(tab));
+		let released = false;
+		void work.settled.then(() => {
+			released = true;
+		});
+		try {
+			await expect(work.result).rejects.toThrow("timed out");
+			expect(tabs.find(tab.identity.id)).toBeUndefined();
+			await cleaning.promise;
+			expect(released).toBe(false);
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(afterClose).toHaveBeenCalledTimes(1);
+		} finally {
+			driverClosed.resolve();
+			finish.resolve();
+			await work.settled;
+		}
+		expect(released).toBe(true);
+		expect(fail).not.toHaveBeenCalled();
 	});
 
 	test("joins concurrent closure through page cleanup", async () => {

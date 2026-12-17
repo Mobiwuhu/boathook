@@ -1,8 +1,20 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { parseRequest, serialiseResponse } from "../ipc/protocol.ts";
-import { notStarted } from "./scheduler.ts";
+import {
+	type CommandFailure,
+	parseRequest,
+	serialiseResponse,
+} from "../ipc/protocol.ts";
+
+export function notStarted(): CommandFailure {
+	return {
+		ok: false,
+		code: "COMMAND_NOT_STARTED",
+		error: "等待命令开始超时，操作尚未执行。",
+		exitCode: 3,
+	};
+}
 
 export const MAX_SOCKET_REQUEST_BYTES = 1024 * 1024;
 

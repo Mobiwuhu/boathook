@@ -98,7 +98,7 @@ boathook --session qa --tab home tab keep throttled
 
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。正常执行时为 `running`，超时取消后为 `draining`，开始隔离时为 `recovering`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。主线程卡死、来不及发送回执时，也可能收到 `SESSION_DISCONNECTED`。两种情况下操作都可能已生效，boathook 不会自动重放。重试前先核对结果。
 
-取消后最多留 3 秒收尾。若能确定故障只涉及一个标签页，boathook 尝试关闭该页，其他标签页可以继续工作。共享操作无法收尾，或开始关页后再等 3 秒仍不能确认释放时，会话停止接收命令并退出。主线程卡死时，独立线程在最终期限终止本实例。未保存的页面内容可能丢失。用 `boathook session start qa` 从最近保存的标签记录重新启动。异常退出不会写入授权闲置删除的停机记录。
+取消后最多留 3 秒收尾。仍有浏览器调用挂起时，boathook 尝试关闭该调用实际使用的页面。Flow 步骤也遵循这条规则。Flow 仍会独占会话直到步骤和清理结束。客户端读取回执慢不会占用执行权。共享操作无法收尾，或开始关页后再等 3 秒仍不能确认释放时，会话停止接收命令并退出。主线程卡死时，独立线程在最终期限终止本实例。未保存的页面内容可能丢失。用 `boathook session start qa` 从最近保存的标签记录重新启动。异常退出不会写入授权闲置删除的停机记录。
 
 ### 验证网络与布局
 
@@ -658,13 +658,15 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
-[超时收尾模型](test/model/BoundedDrain.tla)允许浏览器一直不响应。`drain` 检查故障页关闭期间执行权仍受保护，已接收的请求最终结算或进入禁止准入的隔离状态。`unbounded` 去掉恢复步骤，TLC 应给出永远无法收尾的反例。模型将期限抽象成事件，实际时长由编译版测试验证。
+[超时收尾模型](test/model/BoundedDrain.tla)允许浏览器一直不响应。`drain` 检查故障页关闭期间执行权仍受保护，已接收的请求最终结算或进入禁止准入的隔离状态。`flow-close` 展示 Flow 只关闭步骤实际使用的页面。`by-admission` 误用准入范围决定关闭目标，触发 `LiveUse` 反例。`unbounded` 去掉恢复步骤，TLC 应给出永远无法收尾的反例。模型将期限抽象成事件，实际时长由编译版测试验证。
 
 用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
 
 </details>
 
 ### 架构
+
+[调度器](packages/core/src/daemon/scheduler.ts)管理资源预留，等待收尾后放行。[命令监督器](packages/core/src/daemon/supervisor.ts)报告进度和最早期限。[操作](packages/core/src/runtime/operation.ts)管理子任务与取消。资源持有者按每次实际使用登记中断回调，使用结束就撤销。[流读取测试](test/operation.test.ts)用浏览器以外的资源验证了这套规则。
 
 [软件地图](docs/model.c4)及其[视图](docs/views.c4)展示一条命令如何从 CLI 到达标签页，以及会话存储和插件生命周期。调整组件边界、状态归属或依赖关系前，先更新模型并预览。
 

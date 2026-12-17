@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { BrowserContext, Page } from "playwright";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
 import { CommandScheduler } from "../packages/core/src/daemon/scheduler.ts";
+import { CommandSupervisor } from "../packages/core/src/daemon/supervisor.ts";
 import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
 import { documentFixture } from "./support/refs.ts";
 
@@ -133,7 +134,10 @@ test("a Flow preserves a completed action and drains its timed-out driver read b
 		started.resolve();
 		return finish.promise;
 	};
-	const scheduler = new CommandScheduler(() => {});
+	const scheduler = new CommandScheduler(
+		new CommandSupervisor().start,
+		() => {},
+	);
 	const work = scheduler.enqueue({
 		run: async (execute) => {
 			await execute("flow run", async (execution) => {

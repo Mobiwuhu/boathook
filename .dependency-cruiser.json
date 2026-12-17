@@ -77,15 +77,20 @@
 			}
 		},
 		{
-			"name": "scheduler-depends-on-execution-protocol",
+			"name": "scheduler-only-runs-queue-timeouts",
 			"severity": "error",
-			"from": {
-				"path": "^packages/core/src/daemon/scheduler[.]ts$"
-			},
+			"from": { "path": "^packages/core/src/daemon/scheduler[.]ts$" },
 			"to": {
-				"path": "^packages/core/src/",
-				"pathNot": "^packages/core/src/(?:ipc|runtime)/"
+				"path": "^packages/",
+				"pathNot": "^packages/core/src/runtime/timeout[.]ts$",
+				"dependencyTypesNot": ["type-only"]
 			}
+		},
+		{
+			"name": "operations-do-not-depend-on-resource-implementations",
+			"severity": "error",
+			"from": { "path": "^packages/core/src/runtime/operation[.]ts$" },
+			"to": { "path": "^packages/", "pathNot": "^packages/core/src/runtime/" }
 		},
 		{
 			"name": "browser-does-not-depend-on-command-orchestration",

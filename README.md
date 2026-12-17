@@ -98,7 +98,7 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 Check `activeCommand.phase` with `boathook --json session status qa`. The phases are `running`, `draining` during cancellation, and `recovering` during isolation. A request that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. If the main thread cannot send a receipt before termination, the client may see `SESSION_DISCONNECTED`. In either case the operation may have taken effect. Check the result before retrying. boathook never replays the command automatically.
 
-Cancellation allows up to three seconds for cleanup. If a single tab owns the stalled work, boathook tries to close it while other tabs can continue. If shared work stalls or cleanup remains unconfirmed three seconds after starting the close, the session stops accepting work and exits. An independent thread enforces a final deadline if the daemon's main thread stalls. Unsaved page state can be lost. Run `boathook session start qa` to reopen the latest saved tabs. An abnormal exit does not publish a stopped-session record for idle deletion.
+Cancellation allows up to three seconds for cleanup. If a browser call stalls, boathook tries to close the page used by that call, including inside a Flow. A Flow retains its session reservation until its steps and cleanup finish. A slow client reading the reply does not hold the reservation. If shared work stalls or cleanup remains unconfirmed three seconds after starting the close, the session stops accepting work and exits. An independent thread enforces a final deadline if the daemon's main thread stalls. Unsaved page state can be lost. Run `boathook session start qa` to reopen the latest saved tabs. An abnormal exit does not publish a stopped-session record for idle deletion.
 
 ### Test the network and layout
 
@@ -658,13 +658,15 @@ sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
-The [bounded drain model](test/model/BoundedDrain.tla) allows a browser never to reply. The `drain` scenario checks that the closing tab stays reserved and submitted requests eventually settle or reach a fenced session. Removing recovery in `unbounded` produces a counterexample. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
+The [bounded drain model](test/model/BoundedDrain.tla) allows a browser never to reply. The `drain` scenario checks that the closing tab stays reserved and submitted requests eventually settle or reach a fenced session. The `flow-close` trace shows a Flow closing only the page used by its step. `by-admission` incorrectly chooses the reservation as the target and violates `LiveUse`. Removing recovery in `unbounded` produces a counterexample. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
 
 The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 
 </details>
 
 ### Architecture
+
+The [scheduler](packages/core/src/daemon/scheduler.ts) reserves access and waits for settlement. The [supervisor](packages/core/src/daemon/supervisor.ts) reports command progress and the earliest active deadline. [Operations](packages/core/src/runtime/operation.ts) own child work and cancellation. A resource owner can register an interrupt for the duration of a use and revoke it when that use ends. The [stream tests](test/operation.test.ts) exercise the same protocol without a browser.
 
 The [software map](docs/model.c4) and its [views](docs/views.c4) trace a command from the CLI to a tab, including session storage and plugin lifecycles. Update and preview the model before changing component boundaries, ownership, or dependencies.
 

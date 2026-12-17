@@ -31,13 +31,13 @@ import type { ProcessRecord } from "../session/store.ts";
 import type { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
+import { CommandScheduler } from "./scheduler.ts";
+import { notStarted, readSocketRequest, type SessionSocket } from "./server.ts";
 import {
-	CommandScheduler,
+	CommandSupervisor,
 	drainGraceMs,
 	type ExecuteCommand,
-	notStarted,
-} from "./scheduler.ts";
-import { readSocketRequest, type SessionSocket } from "./server.ts";
+} from "./supervisor.ts";
 
 export type ServerDeps = {
 	sessionName: string;
@@ -115,36 +115,31 @@ export async function startServer(
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
-	const scheduler = new CommandScheduler(
-		() => {
-			if (canAcceptCommands()) {
-				// Let the scheduler admit queued work before deciding the session is idle.
-				if (idleExpired) queueMicrotask(stopIfIdle);
-				runMemoryPressureMitigation(!scheduler.busy);
-			}
+	const supervisor = new CommandSupervisor({
+		graceMs: drainGraceMs,
+		watch: (deadline) => {
+			if (canAcceptCommands())
+				options?.watchDeadline?.(
+					deadline === undefined
+						? undefined
+						: deadline + 2 * drainGraceMs + stopDrainMs,
+				);
 		},
-		{
-			graceMs: drainGraceMs,
-			watch: (deadline) => {
-				if (canAcceptCommands())
-					options?.watchDeadline?.(
-						deadline === undefined
-							? undefined
-							: deadline + 2 * drainGraceMs + stopDrainMs,
-					);
-			},
-			async closePage(id) {
-				if (!canAcceptCommands()) return;
-				logger.warn("命令收尾超时，正在关闭故障标签页。", { tabId: id });
-				await commands.closePage(id);
-			},
-			fail() {
-				if (!canAcceptCommands()) return;
-				logger.error("命令无法安全收尾，正在关闭会话并保留上次检查点。");
-				void shutdown({ saveTabs: false, exitCode: 1 });
-			},
+		fail(error) {
+			if (!canAcceptCommands()) return;
+			logger.error("命令无法安全收尾，正在关闭会话并保留上次检查点。", {
+				error: error instanceof Error ? error.message : undefined,
+			});
+			void shutdown({ saveTabs: false, exitCode: 1 });
 		},
-	);
+	});
+	const scheduler = new CommandScheduler(supervisor.start, () => {
+		if (canAcceptCommands()) {
+			// Let the scheduler admit queued work before deciding the session is idle.
+			if (idleExpired) queueMicrotask(stopIfIdle);
+			runMemoryPressureMitigation(!scheduler.busy);
+		}
+	});
 	function stopIfIdle() {
 		if (idleExpired && canAcceptCommands() && !scheduler.busy) void shutdown();
 	}
@@ -209,7 +204,8 @@ export async function startServer(
 	}
 
 	async function drainCommands(waitForActive: boolean): Promise<boolean> {
-		scheduler.cancelAll();
+		scheduler.cancelPending();
+		supervisor.cancelAll();
 		idleTimer?.clear();
 		if (persistTimer) {
 			clearTimeout(persistTimer);
@@ -413,7 +409,7 @@ export async function startServer(
 					serialiseResponse(
 						jsonResponse({
 							...lifecycle.instance,
-							activeCommand: scheduler.activeCommand,
+							activeCommand: supervisor.activeCommand,
 							lastUsedAt: options?.usage?.lastUsedAt,
 							...(options?.plugins?.restartRequired && {
 								restartRequired: true,

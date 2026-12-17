@@ -16,17 +16,21 @@ check() {
   fault=none
   violation=''
   case "$name" in
-    drain|unbounded)
+    drain|unbounded|by-admission|flow-close)
       model=BoundedDrain
       spec=Guarded
       if [ "$name" = unbounded ]; then spec=NoRecovery; violation=Resolved; fi
+      extra=''
+      if [ "$name" = by-admission ]; then fault=byAdmission; violation=LiveUse; fi
+      if [ "$name" = flow-close ]; then extra='INVARIANT NoFlowClose'; violation=NoFlowClose; fi
       config="$work_dir/$name.cfg"
       cat > "$config" <<EOF
-CONSTANTS Scenario = "wait" Fault = "none"
+CONSTANTS Scenario = "wait" Fault = "$fault"
 CHECK_DEADLOCK FALSE
 SPECIFICATION $spec
 INVARIANTS TypeOK Exclusive QueueBarrier WorkCoverage FencedShutdown KeepClaim KeepFence
-PROPERTIES SafeRelease SafeRetirement Resolved
+PROPERTIES LiveUse SafeRelease SafeRetirement Resolved
+$extra
 EOF
       run_model
       return
@@ -97,7 +101,7 @@ run_model() {
   ) > "$log" 2>&1 || status=$?
 
   printf '\n%s\n' "$name"
-  if [ -n "$violation" ] && [ "$status" -ne 0 ] && grep -Fq -e "Invariant $violation is violated." -e "Temporal property $violation was violated" "$log"; then
+  if [ -n "$violation" ] && [ "$status" -ne 0 ] && grep -Fq -e "Invariant $violation is violated." -e "Action property $violation is violated." -e "Temporal property $violation was violated" "$log"; then
     if [ "$requested" = all ]; then
       printf 'Expected trace found for %s\n' "$violation"
     else
@@ -159,7 +163,7 @@ EOF
 
 requested=${1:-all}
 if [ "$requested" = all ]; then
-  for scenario_name in drain unbounded queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in drain unbounded by-admission flow-close queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
   for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap returned unsafe-resume; do
