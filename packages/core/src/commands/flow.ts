@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
 import {
@@ -34,7 +35,9 @@ import {
 import { formatFlowWebhookPayload, sendWebhook } from "../flows/webhook.ts";
 import { commandText, jsonResponse, type Response } from "../ipc/result.ts";
 
-const assignment = z.string().regex(/^[^=]+=.*$/s, "Expected key=value.");
+const assignment = z
+	.string()
+	.regex(/^[^=]+=.*$/s, { error: () => t("commands.flow.expectedKeyValue") });
 export const flowArguments = z.object({
 	target: z.string().min(1),
 });
@@ -52,20 +55,19 @@ export const flowOptions = z
 	.refine(
 		({ junitProperty, reporter }) =>
 			!junitProperty?.length || reporter === "junit",
-		"--junit-property requires --reporter junit.",
+		{ error: () => t("commands.flow.junitPropertyRequiresReporterJunit") },
 	)
-	.refine(
-		({ stream, reporter }) => !stream || !reporter,
-		"Choose --stream or --reporter.",
-	);
+	.refine(({ stream, reporter }) => !stream || !reporter, {
+		error: () => t("commands.flow.chooseStreamOrReporter"),
+	});
 
 type FlowArguments = z.infer<typeof flowArguments>;
 type FlowOptions = z.infer<typeof flowOptions>;
 
-const FLOW_INIT_USAGE = `Usage: boathook --session NAME flow init <template> [name] [--force]
-
-Available templates:
-${formatFlowTemplateList()}`;
+const FLOW_INIT_USAGE = () =>
+	t("commands.flow.usageSessionNameFlowInitTemplate", {
+		value: formatFlowTemplateList(),
+	});
 
 export function initFlowFromTemplate(
 	templateName: string | undefined,
@@ -74,14 +76,17 @@ export function initFlowFromTemplate(
 	projectDir: string | undefined,
 ): Response {
 	if (!templateName) {
-		return { ok: false, error: FLOW_INIT_USAGE };
+		return { ok: false, error: FLOW_INIT_USAGE() };
 	}
 
 	const template = getFlowTemplate(templateName);
 	if (!template) {
 		return {
 			ok: false,
-			error: `Unknown flow template '${templateName}'. Available: ${getFlowTemplateNames().join(", ")}.`,
+			error: t("commands.flow.unknownFlowTemplateAvailable", {
+				templateName,
+				value: getFlowTemplateNames().join(", "),
+			}),
 		};
 	}
 
@@ -89,14 +94,16 @@ export function initFlowFromTemplate(
 	if (!isValidFlowName(resolvedFlowName)) {
 		return {
 			ok: false,
-			error: `Invalid flow name '${resolvedFlowName}'. Use letters, numbers, dots, underscores, or hyphens.`,
+			error: t("commands.flow.invalidFlowNameUseLettersNumbers", {
+				resolvedFlowName,
+			}),
 		};
 	}
 
 	if (!projectDir) {
 		return {
 			ok: false,
-			error: "Start the session from the project directory to create a flow.",
+			error: t("commands.flow.startSessionFromProjectDirectoryCreate"),
 		};
 	}
 
@@ -109,7 +116,9 @@ export function initFlowFromTemplate(
 	if (existsSync(outputPath) && !force) {
 		return {
 			ok: false,
-			error: `${displayPath} already exists. Use --force to overwrite the generated flow.`,
+			error: t("commands.flow.alreadyExistsUseForceOverwriteGenerated", {
+				displayPath,
+			}),
 		};
 	}
 
@@ -122,13 +131,15 @@ export function initFlowFromTemplate(
 	} catch (error) {
 		return {
 			ok: false,
-			error: `Failed to write flow template: ${error instanceof Error ? error.message : String(error)}`,
+			error: t("commands.flow.failedWriteFlowTemplate", {
+				suffix: error instanceof Error ? error.message : String(error),
+			}),
 		};
 	}
 
 	return {
 		ok: true,
-		data: `Created ${displayPath} from template ${templateName}.`,
+		data: t("commands.flow.createdFromTemplate", { displayPath, templateName }),
 	};
 }
 
@@ -154,22 +165,32 @@ export function listFlows(
 			ok: true,
 			data:
 				[...Object.keys(flows), ...errors].join("\n") ||
-				"No shared flows installed.",
+				t("commands.flow.noSharedFlows"),
 		};
 	const lines: string[] = [];
 	for (const [name, flow] of Object.entries(flows)) {
-		const description = flow.description ? ` — ${flow.description}` : "";
-		lines.push(`${name + description}  [file: ${sources.get(name)?.path}]`);
+		const description = flow.description
+			? /* i18n-technical: Machine-readable syntax or value */ ` — ${flow.description}`
+			: "";
+		lines.push(
+			t("commands.flow.nameAndFile", {
+				name: name + description,
+				file: sources.get(name)?.path,
+			}),
+		);
 		if (flow.variables?.length)
-			lines.push(`  Variables: ${flow.variables.join(", ")}`);
+			lines.push(
+				t("commands.flow.variables", { variables: flow.variables.join(", ") }),
+			);
 	}
 	if (errors.length)
-		lines.push("Flow file warnings:", ...errors.map((error) => `  ${error}`));
+		lines.push(
+			t("commands.flow.flowFileWarnings"),
+			...errors.map((error) => `  ${error}`),
+		);
 	return {
 		ok: true,
-		data:
-			lines.join("\n") ||
-			"No flows found. Use 'boathook flow init' to create one.",
+		data: lines.join("\n") || t("commands.flow.noFlows"),
 	};
 }
 
@@ -196,9 +217,9 @@ export async function handleFlow(
 			ok: false,
 			code: "INVALID_ARGUMENTS",
 			error:
-				"Invalid reporter '" +
+				t("commands.flow.invalidReporter") +
 				reporter +
-				"'. Valid reporters: " +
+				t("commands.flow.validReporters") +
 				getFlowReporterNames(reporters),
 			exitCode: 2,
 		};
@@ -212,7 +233,10 @@ export async function handleFlow(
 		return {
 			ok: false,
 			code: "MISSING_FLOW_VARIABLE",
-			error: `Missing variables for flow '${flowName}': ${missing.join(", ")}`,
+			error: t("commands.flow.missingVariablesFlow", {
+				flowName,
+				missing: missing.join(", "),
+			}),
 			exitCode: 2,
 		};
 	if (dryRun) return { ok: true, data: dryRunFlow(flow, vars) };
@@ -268,7 +292,7 @@ export async function handleFlow(
 			failedResponse.code?.startsWith("COMMAND_")
 				? failedResponse.code
 				: "FLOW_FAILED",
-		error: failed?.error ?? "流程已中止。请先检查会话状态。",
+		error: failed?.error ?? t("commands.flow.aborted"),
 		exitCode: failedResponse?.ok === false ? (failedResponse.exitCode ?? 1) : 3,
 		report: output,
 		...evidence,

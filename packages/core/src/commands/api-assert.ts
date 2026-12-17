@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { t } from "@boathook/i18n";
 import { callerPath } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
@@ -21,14 +22,14 @@ const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const sizeUnits = { kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 };
 const decimal = z
 	.string()
-	.regex(/^[0-9]+$/, "Expected a decimal integer.")
+	.regex(/^[0-9]+$/, t("commands.apiAssert.expectedDecimalInteger"))
 	.transform(Number);
 const header = z
 	.string()
 	.refine((entry) => {
 		const separator = entry.indexOf(":");
 		return separator > 0 && httpToken.test(entry.slice(0, separator).trim());
-	}, "Expected a response header as name: value.")
+	}, t("commands.apiAssert.expectedResponseHeaderAsNameValue"))
 	.transform((entry) => {
 		const separator = entry.indexOf(":");
 		return {
@@ -41,13 +42,13 @@ export const apiAssertOptions = z.object({
 	status: decimal.pipe(z.number().int().min(100).max(599)).optional(),
 	method: z
 		.string()
-		.regex(httpToken, "Expected an HTTP method.")
+		.regex(httpToken, t("commands.apiAssert.expectedAnHttpMethod"))
 		.transform((method) => method.toUpperCase())
 		.optional(),
 	schema: callerPath().optional(),
 	timing: z
 		.string()
-		.regex(/^<?[0-9]+ms$/, 'Expected a timing limit such as "<500ms".')
+		.regex(/^<?[0-9]+ms$/, t("commands.apiAssert.expectedTimingLimitSuchAsMs"))
 		.transform((value) => Number(value.replace(/^</, "").slice(0, -2)))
 		.pipe(z.number().int().nonnegative())
 		.optional(),
@@ -55,7 +56,10 @@ export const apiAssertOptions = z.object({
 	bodyNotContains: z.string().min(1).optional(),
 	maxSize: z
 		.string()
-		.regex(/^[0-9]+(kb|mb|gb)?$/i, "Expected a byte limit such as 500kb.")
+		.regex(
+			/^[0-9]+(kb|mb|gb)?$/i,
+			t("commands.apiAssert.expectedByteLimitSuchAsKb"),
+		)
 		.transform((value) => {
 			const unit = value.slice(-2).toLowerCase();
 			return Object.hasOwn(sizeUnits, unit)
@@ -106,7 +110,7 @@ const jsonSchema: z.ZodType<JsonSchema> = z.lazy(() =>
 					} catch {
 						return false;
 					}
-				}, "Invalid or unsafe schema pattern.")
+				}, t("commands.apiAssert.invalidOrUnsafeSchemaPattern"))
 				.optional(),
 			required: z.array(z.string()).optional(),
 			properties: z.record(z.string(), jsonSchema).optional(),
@@ -135,7 +139,12 @@ export function prepareApiAssert({
 		};
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Cannot validate response against ${schema}: ${message}`);
+		throw new Error(
+			t("commands.apiAssert.cannotValidateResponseAgainst", {
+				schema,
+				message,
+			}),
+		);
 	}
 }
 
@@ -182,7 +191,7 @@ export async function handleApiAssert(
 		let bodyFailure: string | undefined;
 		const bytes = await response.body().catch((error: unknown) => {
 			bodyFailure =
-				"Read response body: " +
+				t("commands.apiAssert.readResponseBody") +
 				(error instanceof Error ? error.message : String(error));
 			return null;
 		});
@@ -193,28 +202,31 @@ export async function handleApiAssert(
 		// Status assertion
 		if (expectedStatus !== undefined) {
 			assertions.push({
-				name: "Status",
+				name: t("commands.apiAssert.label.status"),
 				passed: status === expectedStatus,
-				detail: `${status} (expected ${expectedStatus})`,
+				detail: t("commands.apiAssert.expectedStatus", {
+					status,
+					expectedStatus,
+				}),
 			});
 		}
 
 		// Timing assertion
 		if (timingBudget !== undefined) {
 			assertions.push({
-				name: "Timing",
+				name: t("commands.apiAssert.label.timing"),
 				passed: timing !== null && timing <= timingBudget,
 				detail:
 					timing === null
-						? "Response timing unavailable"
-						: `${timing}ms (budget: ${timingBudget}ms max)`,
+						? t("commands.apiAssert.responseTimingUnavailable")
+						: t("commands.apiAssert.msBudgetMsMax", { timing, timingBudget }),
 			});
 		}
 
 		// Body contains
 		if (bodyContains) {
 			assertions.push({
-				name: "Body contains",
+				name: t("commands.apiAssert.bodyContains"),
 				passed: body?.includes(bodyContains) === true,
 				detail: bodyFailure ?? bodyContains,
 			});
@@ -223,7 +235,7 @@ export async function handleApiAssert(
 		// Body not contains
 		if (bodyNotContains) {
 			assertions.push({
-				name: "Body not contains",
+				name: t("commands.apiAssert.bodyNotContains"),
 				passed: body?.includes(bodyNotContains) === false,
 				detail: bodyFailure ?? bodyNotContains,
 			});
@@ -232,12 +244,15 @@ export async function handleApiAssert(
 		// Max size
 		if (maxSize !== undefined) {
 			assertions.push({
-				name: "Size",
+				name: t("commands.apiAssert.label.size"),
 				passed: size !== null && size <= maxSize,
 				detail:
 					size === null
-						? (bodyFailure ?? "Response body unavailable")
-						: `${formatBytes(size)} (max: ${formatBytes(maxSize)})`,
+						? (bodyFailure ?? t("commands.apiAssert.responseBodyUnavailable"))
+						: t("commands.apiAssert.sizeLimit", {
+								size: formatBytes(size),
+								limit: formatBytes(maxSize),
+							}),
 			});
 		}
 
@@ -251,15 +266,22 @@ export async function handleApiAssert(
 
 			if (expectedValue === "*") {
 				assertions.push({
-					name: `Header ${headerName.trim()}`,
+					name: t("commands.apiAssert.headerLabel", {
+						headerName: headerName.trim(),
+					}),
 					passed: actualValue !== null,
-					detail: actualValue ?? "not present",
+					detail: actualValue ?? t("commands.apiAssert.notPresent"),
 				});
 			} else {
 				assertions.push({
-					name: `Header ${headerName.trim()}`,
+					name: t("commands.apiAssert.headerLabel", {
+						headerName: headerName.trim(),
+					}),
 					passed: actualValue === expectedValue,
-					detail: `"${actualValue}" (expected "${expectedValue}")`,
+					detail: t("commands.apiAssert.expectedHeaderValue", {
+						actualValue,
+						expectedValue,
+					}),
 				});
 			}
 		}
@@ -268,21 +290,23 @@ export async function handleApiAssert(
 		if (schema) {
 			try {
 				if (body === undefined)
-					throw new Error(bodyFailure ?? "Response body unavailable");
+					throw new Error(
+						bodyFailure ?? t("commands.apiAssert.responseBodyUnavailable"),
+					);
 				const issues = validateSchema(JSON.parse(body), schema.rules);
 				assertions.push({
-					name: "Schema",
+					name: t("commands.apiAssert.label.schema"),
 					passed: issues.length === 0,
 					detail: issues.length
 						? issues.slice(0, 3).join("; ")
-						: `Valid against ${schema.path}`,
+						: t("commands.apiAssert.validAgainst", { path: schema.path }),
 				});
 			} catch (error) {
 				assertions.push({
-					name: "Schema",
+					name: t("commands.apiAssert.label.schema"),
 					passed: false,
 					detail:
-						"Validation error: " +
+						t("commands.apiAssert.validationError") +
 						(error instanceof Error ? error.message : String(error)),
 				});
 			}
@@ -306,12 +330,19 @@ export async function handleApiAssert(
 		}
 
 		const duration = timing === null ? "" : ` (${timing.toFixed(1)}ms)`;
-		const lines = [`API Assert: ${method} ${url} → ${status}${duration}`];
+		const lines = [
+			t("commands.apiAssert.apiAssert", { method, url, status, duration }),
+		];
 		for (const a of assertions) {
 			lines.push(`  ${a.passed ? "[PASS]" : "[FAIL]"} ${a.name}: ${a.detail}`);
 		}
 		lines.push("");
-		lines.push(`Result: ${passed}/${assertions.length} assertions passed`);
+		lines.push(
+			t("commands.apiAssert.resultAssertionsPassed", {
+				passed,
+				length: assertions.length,
+			}),
+		);
 
 		const report = lines.join("\n");
 		return allPassed
@@ -322,10 +353,16 @@ export async function handleApiAssert(
 		if (err instanceof errors.TimeoutError) {
 			return {
 				ok: false,
-				error: `No matching request for "${urlPattern}" within ${timeout}ms`,
+				error: t("commands.apiAssert.noMatchingRequestWithinMs", {
+					urlPattern,
+					timeout,
+				}),
 			};
 		}
-		return { ok: false, error: `API assertion failed: ${message}` };
+		return {
+			ok: false,
+			error: t("commands.apiAssert.apiAssertionFailed", { message }),
+		};
 	}
 }
 
@@ -344,7 +381,7 @@ function validateSchema(
 	path = "$",
 ): string[] {
 	if (typeof schema === "boolean")
-		return schema ? [] : [`${path}: schema rejects the value`];
+		return schema ? [] : [t("commands.apiAssert.schemaRejectsValue", { path })];
 	const actualType = Array.isArray(data)
 		? "array"
 		: data === null
@@ -355,19 +392,30 @@ function validateSchema(
 		schema.type !== actualType &&
 		!(schema.type === "integer" && Number.isInteger(data))
 	)
-		return [`${path}: expected type "${schema.type}", got "${actualType}"`];
+		return [
+			t("commands.apiAssert.expectedTypeGot", {
+				path,
+				type: schema.type,
+				actualType,
+			}),
+		];
 	const issues: string[] = [];
 	if (
 		schema.enum &&
 		!schema.enum.some((value) => isDeepStrictEqual(value, data))
 	)
-		issues.push(`${path}: value not in enum`);
+		issues.push(t("commands.apiAssert.valueNotInEnum", { path }));
 	if (
 		schema.pattern !== undefined &&
 		typeof data === "string" &&
 		!compileSafePattern(schema.pattern).test(data)
 	)
-		issues.push(`${path}: does not match pattern "${schema.pattern}"`);
+		issues.push(
+			t("commands.apiAssert.doesNotMatchPattern", {
+				path,
+				pattern: schema.pattern,
+			}),
+		);
 	if (Array.isArray(data) && schema.items !== undefined) {
 		const items = schema.items;
 		for (const [index, item] of data.entries())
@@ -376,7 +424,9 @@ function validateSchema(
 		const object = data as Record<string, unknown>;
 		for (const key of schema.required ?? []) {
 			if (!Object.hasOwn(object, key))
-				issues.push(`${path}: missing required property "${key}"`);
+				issues.push(
+					t("commands.apiAssert.missingRequiredProperty", { path, key }),
+				);
 		}
 		for (const [key, rules] of Object.entries(schema.properties ?? {})) {
 			if (Object.hasOwn(object, key))

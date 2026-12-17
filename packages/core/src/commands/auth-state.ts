@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
@@ -31,7 +32,13 @@ export async function saveAuthState(
 
 		return {
 			ok: true,
-			data: `Auth state saved to ${path} (${cookieCount} cookie${cookieCount !== 1 ? "s" : ""}, ${lsCount} localStorage entr${lsCount !== 1 ? "ies" : "y"}).`,
+			data: t("commands.authState.authStateSavedCookieLocalstorageEntr", {
+				path,
+				cookieCount,
+				suffix: cookieCount !== 1 ? "s" : "",
+				lsCount,
+				suffix2: lsCount !== 1 ? "ies" : "y",
+			}),
 		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -72,10 +79,17 @@ export async function loadAuthState(
 	} catch (err) {
 		return {
 			ok: false,
-			error: `Invalid auth state file: ${path} (${err instanceof SyntaxError ? "malformed JSON" : "invalid state"})`,
+			error: t("commands.authState.invalidAuthStateFile", {
+				path,
+				suffix:
+					err instanceof SyntaxError
+						? t("commands.authState.malformedJson")
+						: t("commands.authState.invalidState"),
+			}),
 		};
 	}
-	if (!state) return { ok: false, error: `File not found: ${path}` };
+	if (!state)
+		return { ok: false, error: t("commands.authState.fileNotFound", { path }) };
 	try {
 		const origins = state.origins.filter(
 			({ localStorage }) => localStorage.length > 0,
@@ -88,7 +102,7 @@ export async function loadAuthState(
 				await scratch.route("**/*", (route) =>
 					route.fulfill({
 						contentType: "text/html",
-						body: `<main id="${marker}"></main>`,
+						body: /* i18n-technical: Machine-readable syntax or value */ `<main id="${marker}"></main>`,
 					}),
 				);
 				for (const { origin, localStorage: items } of origins) {
@@ -97,18 +111,23 @@ export async function loadAuthState(
 						timeout: browserTimeout(executionDeadline),
 					});
 					await scratch.evaluate(
-						({ origin, marker, items }) => {
+						({ origin, marker, items, expectedPrivateDocument }) => {
 							if (
 								location.origin !== origin ||
 								!document.getElementById(marker)
 							)
-								throw new Error(
-									"Expected a private document at the requested origin.",
-								);
+								throw new Error(expectedPrivateDocument);
 							for (const { name, value } of items)
 								localStorage.setItem(name, value);
 						},
-						{ origin, marker, items },
+						{
+							origin,
+							marker,
+							items,
+							expectedPrivateDocument: t(
+								"commands.authState.expectedPrivateDocument",
+							),
+						},
 					);
 				}
 			});
@@ -122,7 +141,13 @@ export async function loadAuthState(
 
 		return {
 			ok: true,
-			data: `Auth state loaded from ${path} (${cookieCount} cookie${cookieCount !== 1 ? "s" : ""}, ${lsCount} localStorage entr${lsCount !== 1 ? "ies" : "y"}). Page reloaded.`,
+			data: t("commands.authState.authStateLoadedFromCookieLocalstorage", {
+				path,
+				cookieCount,
+				suffix: cookieCount !== 1 ? "s" : "",
+				lsCount,
+				suffix2: lsCount !== 1 ? "ies" : "y",
+			}),
 		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);

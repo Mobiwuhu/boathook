@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { type Parser, z } from "incur";
 import { MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
 import { singleElement } from "../../browser/refs.ts";
@@ -71,23 +72,24 @@ function locatorCommand<A extends z.ZodObject, O extends z.ZodObject>(
 			const targetOptions = options as TargetOptions & { near?: string };
 			const { name, exact, index, near } = targetOptions;
 			const address = name ?? (args as { selector?: string }).selector;
-			if (!address?.trim()) throw new Error("Provide a non-empty target.");
-			if (exact && !name) throw new Error("--exact requires --name.");
+			if (!address?.trim())
+				throw new Error(t("help.input.provideNonEmptyTarget"));
+			if (exact && !name) throw new Error(t("help.input.exactRequiresName"));
 			if (
 				index !== undefined &&
 				(!/^[0-9]+$/.test(index) || !Number.isSafeInteger(Number(index)))
 			)
-				throw new Error("--index requires a zero-based integer.");
+				throw new Error(t("help.input.indexRequiresZeroBasedInteger"));
 			if (near !== undefined && index !== undefined)
-				throw new Error("Choose --near or --index.");
+				throw new Error(t("help.input.chooseNearOrIndex"));
 			if (near !== undefined && !near.trim())
-				throw new Error("Provide non-empty --near text.");
+				throw new Error(t("help.input.provideNonEmptyNearText"));
 			if (
 				!name &&
 				address.startsWith("@") &&
 				(near !== undefined || index !== undefined)
 			)
-				throw new Error("Cannot disambiguate an element reference.");
+				throw new Error(t("help.input.cannotDisambiguateAnElementReference"));
 			return {
 				behavior: spec.plan?.(options) ?? spec.behavior,
 				run: (context) =>
@@ -106,7 +108,7 @@ function locatorCommand<A extends z.ZodObject, O extends z.ZodObject>(
 function clickCommand(name: "click" | "dblclick", description: string) {
 	return locatorCommand("click", {
 		description,
-		usage: `boathook --session NAME ${name} <@ref | CSS | --name NAME [--exact]> [--index N | --near TEXT] [--button BUTTON] [--modifiers KEYS] [--steps N]`,
+		usage: t("help.input.sessionNameRefCssNameName", { name }),
 		behavior: elementActions.click.behavior,
 		plan: elementActions.click.plan,
 		args: locatorArgs,
@@ -146,15 +148,18 @@ function keyboardInput(method: "type" | "inserttext", description: string) {
 const targetArg = z.string().trim().min(1);
 const targetArgs = z.object({ target: targetArg });
 const holdDuration = durationMs
-	.refine((value) => Number(value) > 0, "Expected a positive duration")
+	.refine(
+		(value) => Number(value) > 0,
+		t("help.input.expectedPositiveDuration"),
+	)
 	.optional()
-	.describe("Hold duration in milliseconds");
+	.describe(t("help.input.holdDurationInMilliseconds"));
 const heldKey = z.object({
 	key: z
 		.string()
 		.min(1)
 		.max(64)
-		.describe("One Playwright key name or character"),
+		.describe(t("help.input.onePlaywrightKeyNameOrCharacter")),
 });
 const heldButton = z.object({
 	button: z.enum(["left", "middle", "right"]).default("left"),
@@ -166,15 +171,13 @@ const holdOptions = z.object({
 		.min(1)
 		.max(MAX_INPUT_HOLD_MS)
 		.optional()
-		.describe(
-			"Initial hold lifetime in milliseconds, default 10000 and maximum 30000",
-		),
+		.describe(t("help.input.initialHoldLifetimeInMillisecondsDefault")),
 });
 export const inputCommands = {
 	keydown: parsedPageCommand({
 		behavior: inputAction("direct"),
-		description: "Press a key and return an input hold ID for this tab",
-		usage: "boathook --session NAME keydown <key> [--hold-for MS]",
+		description: t("help.input.pressKeyAndReturnAnInput"),
+		usage: t("help.input.sessionNameKeydownKeyHoldMs"),
 		args: heldKey,
 		options: holdOptions,
 		run: async ({ inputHolds, input }) =>
@@ -187,8 +190,8 @@ export const inputCommands = {
 	}),
 	keyup: parsedPageCommand({
 		behavior: inputAction("direct"),
-		description: "Release a key held by this caller on the target tab",
-		usage: "boathook --session NAME --input-hold ID keyup <key>",
+		description: t("help.input.releaseKeyHeldByThisCaller"),
+		usage: t("help.input.sessionNameInputHoldIdKeyup"),
 		args: heldKey,
 		run: async ({ inputHolds, input }) =>
 			jsonResponse(
@@ -196,37 +199,37 @@ export const inputCommands = {
 			),
 	}),
 	input: commandGroup(
-		{ description: "Manage this caller's held input" },
+		{ description: t("help.input.manageThisCallerSHeldInput") },
 		{
 			cancel: parsedPageCommand({
 				behavior: changePage,
-				description:
-					"Release the keys and mouse buttons held by this caller on this tab",
-				usage: "boathook --session NAME --input-hold ID input cancel",
+				description: t("help.input.releaseKeysAndMouseButtonsHeld"),
+				usage: t("help.input.sessionNameInputHoldIdInput"),
 				run: async ({ inputHolds }) => jsonResponse(await inputHolds.cancel()),
 			}),
 		},
 	),
-	click: clickCommand("click", "Click one element with the mouse"),
-	dblclick: clickCommand("dblclick", "Double-click one element with the mouse"),
+	click: clickCommand("click", t("help.input.clickOneElementMouse")),
+	dblclick: clickCommand(
+		"dblclick",
+		t("help.input.doubleClickOneElementMouse"),
+	),
 	gesture: commandGroup(
 		{
-			description: "Perform touch gestures or a mouse drag",
-			usage:
-				"boathook --session NAME gesture <tap|swipe|long-press|double-tap|drag>",
+			description: t("help.input.performTouchGesturesOrMouseDrag"),
+			usage: t("help.input.sessionNameGestureTapSwipeLong"),
 		},
 		{
 			tap: parsedPageCommand({
 				behavior: { effect: "activate", inputUse: "pointer" },
-				description: "Send a native touch tap in the selected document",
+				description: t("help.input.sendNativeTouchTapInSelected"),
 				args: targetArgs,
 				run: (ctx) =>
 					handleTouch(ctx, { kind: "tap", target: ctx.input.args.target }),
 			}),
 			swipe: parsedPageCommand({
 				behavior: inputAction("pointer"),
-				description:
-					"Swipe from the viewport center or a target in the selected document",
+				description: t("help.input.swipeFromViewportCenterOrTarget"),
 				args: z.object({
 					direction: z.enum(["left", "right", "up", "down"]),
 					target: targetArg.optional(),
@@ -238,7 +241,7 @@ export const inputCommands = {
 						.regex(/^[1-9][0-9]*$/)
 						.refine((v) => Number.isSafeInteger(Number(v)))
 						.optional()
-						.describe("Distance in CSS pixels (default 200)"),
+						.describe(t("help.input.distanceInCssPixelsDefault")),
 				}),
 				run: (ctx) => {
 					const { args, options } = ctx.input;
@@ -252,7 +255,7 @@ export const inputCommands = {
 			}),
 			"long-press": parsedPageCommand({
 				behavior: inputAction("pointer"),
-				description: "Hold a touch on the target",
+				description: t("help.input.holdTouchTarget"),
 				args: targetArgs,
 				options: z.object({ duration: holdDuration }),
 				run: (ctx) =>
@@ -264,7 +267,7 @@ export const inputCommands = {
 			}),
 			"double-tap": parsedPageCommand({
 				behavior: { effect: "activate", inputUse: "pointer" },
-				description: "Tap the same target twice with touch input",
+				description: t("help.input.tapSameTargetTwiceTouchInput"),
 				args: targetArgs,
 				run: (ctx) =>
 					handleTouch(ctx, {
@@ -274,10 +277,10 @@ export const inputCommands = {
 			}),
 			drag: parsedPageCommand({
 				behavior: inputAction("pointer"),
-				description: "Drag between two CSS selectors or snapshot references",
+				description: t("help.input.dragBetweenTwoCssSelectorsOr"),
 				args: z.object({ source: targetArg }),
 				options: motionOptions.extend({
-					to: targetArg.describe("Drop target (CSS or @ref)"),
+					to: targetArg.describe(t("help.input.dropTargetCssOrRef")),
 				}),
 				run: async ({
 					target,
@@ -296,25 +299,27 @@ export const inputCommands = {
 							browserTimeout(executionDeadline),
 						),
 					);
-					return { ok: true, data: `Dragged ${args.source} to ${options.to}` };
+					return {
+						ok: true,
+						data: t("help.input.dragged", {
+							source: args.source,
+							to: options.to,
+						}),
+					};
 				},
 			}),
 		},
 	),
 	mouse: commandGroup(
 		{
-			description:
-				"Send pointer movement, buttons and wheel input in the tab viewport",
-			usage:
-				"boathook --session NAME mouse move <x> <y> [--steps N]\nboathook --session NAME mouse wheel [dy] [dx]\nboathook --session NAME mouse down [left|middle|right] [--hold-for MS]\nboathook --session NAME --input-hold ID mouse up [left|middle|right]",
+			description: t("help.input.sendPointerMovementButtonsAndWheel"),
+			usage: t("help.input.sessionNameMouseMoveXY"),
 		},
 		{
 			down: parsedPageCommand({
 				behavior: inputAction("direct"),
-				description:
-					"Press a mouse button at the current pointer and return an input hold ID",
-				usage:
-					"boathook --session NAME mouse down [left|middle|right] [--hold-for MS]",
+				description: t("help.input.pressMouseButtonAtCurrentPointer"),
+				usage: t("help.input.sessionNameMouseDownLeftMiddle"),
 				args: heldButton,
 				options: holdOptions,
 				run: async ({ inputHolds, input }) =>
@@ -327,9 +332,8 @@ export const inputCommands = {
 			}),
 			up: parsedPageCommand({
 				behavior: inputAction("direct"),
-				description: "Release this caller's button at the current pointer",
-				usage:
-					"boathook --session NAME --input-hold ID mouse up [left|middle|right]",
+				description: t("help.input.releaseThisCallerSButtonAt"),
+				usage: t("help.input.sessionNameInputHoldIdMouse"),
 				args: heldButton,
 				run: async ({ inputHolds, input }) =>
 					jsonResponse(
@@ -339,7 +343,7 @@ export const inputCommands = {
 			move: parsedPageCommand({
 				behavior: inputAction("direct"),
 				syntax: "delimited",
-				description: "Move the mouse to tab viewport coordinates in CSS pixels",
+				description: t("help.input.moveMouseTabViewportCoordinatesIn"),
 				args: moveArgs,
 				options: motionOptions,
 				run: ({ page, inputHolds, executionDeadline, input }) =>
@@ -350,7 +354,7 @@ export const inputCommands = {
 			wheel: parsedPageCommand({
 				behavior: inputAction("direct"),
 				syntax: "delimited",
-				description: "Send vertical and horizontal wheel deltas at the pointer",
+				description: t("help.input.sendVerticalAndHorizontalWheelDeltas"),
 				args: wheelArgs,
 				run: ({ page, input, executionDeadline }) =>
 					wheelPointer(page, input.args, executionDeadline),
@@ -359,7 +363,7 @@ export const inputCommands = {
 	),
 	hover: parsedPageCommand({
 		behavior: elementActions.hover.behavior,
-		description: "Hover over a CSS selector or snapshot reference",
+		description: t("help.input.hoverOverCssSelectorOrSnapshot"),
 		args: targetArgs,
 		options: z.object({ duration: holdDuration }),
 		run: (context) => {
@@ -374,19 +378,16 @@ export const inputCommands = {
 		},
 	}),
 	fill: locatorCommand("fill", {
-		description:
-			"Replace one field's contents. An empty string clears the field.",
-		usage:
-			"boathook --session NAME fill <@ref | CSS | --name NAME [--exact]> [--index N] [--] <value>",
+		description: t("help.input.replaceOneFieldSContentsAn"),
+		usage: t("help.input.sessionNameFillRefCssName"),
 		behavior: elementActions.fill.behavior,
 		args: locatorArgs.extend({ value: elementActions.fill.value }),
 		options: locatorOptions,
 		run: (element, values) => elementActions.fill.run(element, values.value),
 	}),
 	focus: locatorCommand("focus", {
-		description: "Give an element keyboard focus without clicking",
-		usage:
-			"boathook --session NAME focus <@ref | CSS | --name NAME [--exact]> [--index N]",
+		description: t("help.input.giveAnElementKeyboardFocusWithout"),
+		usage: t("help.input.sessionNameFocusRefCssName"),
 		behavior: { effect: "change", inputUse: "direct" },
 		args: locatorArgs,
 		options: locatorOptions,
@@ -394,14 +395,18 @@ export const inputCommands = {
 			handleFocus(locator, target, { deadline, signal, json }),
 	}),
 	type: locatorCommand("type", {
-		description: "Append text to an element one character at a time",
-		usage:
-			"boathook --session NAME type <@ref | CSS | --name NAME [--exact]> [--index N] [--clear] [--delay MS] [--] <text>",
+		description: t("help.input.appendTextAnElementOneCharacter"),
+		usage: t("help.input.sessionNameTypeRefCssName"),
 		behavior: { effect: "change", inputUse: "keyboard" },
 		args: locatorArgs.extend({ text: z.string() }),
 		options: locatorOptions.extend({
-			clear: z.boolean().optional().describe("Clear the field before typing"),
-			delay: durationMs.optional().describe("Milliseconds between keystrokes"),
+			clear: z
+				.boolean()
+				.optional()
+				.describe(t("help.input.clearFieldBeforeTyping")),
+			delay: durationMs
+				.optional()
+				.describe(t("help.input.millisecondsBetweenKeystrokes")),
 		}),
 		run: ({ tabPage, locator, deadline, signal, json }, values, options) => {
 			return handleType(tabPage, locator, values.text, {
@@ -415,40 +420,34 @@ export const inputCommands = {
 	}),
 	keyboard: commandGroup(
 		{
-			description: "Send text to the element that currently has keyboard focus",
-			usage: "boathook --session NAME keyboard <type|inserttext> <text>",
+			description: t("help.input.sendTextElementThatCurrentlyHas"),
+			usage: t("help.input.sessionNameKeyboardTypeInserttextText"),
 		},
 		{
-			type: keyboardInput(
-				"type",
-				"Type text at the current focus one character at a time",
-			),
+			type: keyboardInput("type", t("help.input.typeTextAtCurrentFocusOne")),
 			inserttext: keyboardInput(
 				"inserttext",
-				"Insert one text value at the current focus without key events",
+				t("help.input.insertOneTextValueAtCurrent"),
 			),
 		},
 	),
 	check: locatorCommand("check", {
-		description: "Set a checkable control to checked",
-		usage:
-			"boathook --session NAME check <@ref | CSS | --name NAME [--exact]> [--index N]",
+		description: t("help.input.setCheckableControlChecked"),
+		usage: t("help.input.sessionNameCheckRefCssName"),
 		...elementActions.check,
 		args: locatorArgs,
 		options: locatorOptions,
 	}),
 	uncheck: locatorCommand("uncheck", {
-		description: "Set a checkable control to unchecked",
-		usage:
-			"boathook --session NAME uncheck <@ref | CSS | --name NAME [--exact]> [--index N]",
+		description: t("help.input.setCheckableControlUnchecked"),
+		usage: t("help.input.sessionNameUncheckRefCssName"),
 		...elementActions.uncheck,
 		args: locatorArgs,
 		options: locatorOptions,
 	}),
 	select: locatorCommand("select", {
-		description: "Choose unique options by value or exact label",
-		usage:
-			"boathook --session NAME select <@ref | CSS | --name NAME [--exact]> [--index N] [--by value|label] [--] <option...>",
+		description: t("help.input.chooseUniqueOptionsByValueOr"),
+		usage: t("help.input.sessionNameSelectRefCssName"),
 		behavior: { effect: "change", inputUse: "pointer" },
 		args: locatorArgs.extend({ option: z.array(z.string()).min(1) }),
 		options: locatorOptions.extend({

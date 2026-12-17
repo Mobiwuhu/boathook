@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
@@ -16,11 +17,16 @@ export const callSchema = z.object({
 		.optional(),
 });
 export const inputHoldId = z.uuid({ version: "v4" });
-export const pluginInfoCommand = "boathook:plugins";
-export const runtimeConfigCommand = "boathook:config:inspect";
-export const shutdownCommand = "boathook:shutdown";
-export const idleShutdownCommand = "boathook:shutdown-if-idle";
-export const instanceCommand = "boathook:instance";
+export const pluginInfoCommand =
+	/* i18n-technical: Machine-readable syntax or value */ "boathook:plugins";
+export const runtimeConfigCommand =
+	/* i18n-technical: Machine-readable syntax or value */ "boathook:config:inspect";
+export const shutdownCommand =
+	/* i18n-technical: Machine-readable syntax or value */ "boathook:shutdown";
+export const idleShutdownCommand =
+	/* i18n-technical: Machine-readable syntax or value */ "boathook:shutdown-if-idle";
+export const instanceCommand =
+	/* i18n-technical: Machine-readable syntax or value */ "boathook:instance";
 export const shutdownReceiptSchema = z.object({
 	checkpoint: z.enum(["saved", "retained"]),
 });
@@ -109,7 +115,7 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		("observe" in obj && typeof obj.observe !== "boolean") ||
 		("inputHold" in obj && !inputHoldId.safeParse(obj.inputHold).success)
 	)
-		throw new Error("Expected a command path and named input");
+		throw new Error(t("ipc.protocol.expectedCommandPathAndNamedInput"));
 	const common = parseCommonFields(obj);
 	return {
 		...call.data,
@@ -131,11 +137,11 @@ export function parseRequest(raw: string): WireRequest {
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
-		throw new Error("Invalid JSON");
+		throw new Error(t("ipc.protocol.invalidJson"));
 	}
 
 	if (typeof parsed !== "object" || parsed === null) {
-		throw new Error("Missing command field");
+		throw new Error(t("ipc.protocol.missingCommandField"));
 	}
 
 	return parseCommandRequest(parsed as Record<string, unknown>);

@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { type Parser, z } from "incur";
+import { t } from "#i18n";
 import { CommandError, isCommandError } from "./errors.ts";
 import { parseCommandInput } from "./input.ts";
 import {
@@ -52,7 +53,7 @@ export function pluginResponse(
 	} catch {
 		throw new CommandError(
 			"INVALID_COMMAND_RESULT",
-			"命令返回值无法序列化为 JSON。",
+			t("sdk.command.commandReturnValueCannotBeSerialized"),
 			1,
 		);
 	}
@@ -143,7 +144,7 @@ function compileCommand<
 	);
 	if (duplicate)
 		throw new Error(
-			`Plugin command ${name} uses ${duplicate} as both an argument and a flag.`,
+			t("sdk.command.pluginCommandUsesAsBothAn", { name, duplicate }),
 		);
 	return {
 		name,
@@ -158,8 +159,9 @@ function compileCommand<
 			} catch {
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					`参数无效，请检查用法。
-${usage ?? name}`,
+					t("sdk.command.invalidParameterPleaseCheckUsage", {
+						usage: usage ?? name,
+					}),
 				);
 			}
 			return (context: Context) => run(context, input);

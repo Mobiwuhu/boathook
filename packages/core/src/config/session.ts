@@ -1,4 +1,5 @@
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
@@ -9,7 +10,7 @@ import {
 } from "../plugins/modules.ts";
 import { positiveDurationMs } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { stateRoot } from "../storage/paths.ts";
+import { localConfigPath } from "../storage/paths.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
 const pluginSchema = z.strictObject({
@@ -33,17 +34,18 @@ export type LoginCheck = z.infer<typeof loginSchema>;
 
 const chromeArg = z
 	.string()
-	.regex(
-		/^--[a-zA-Z0-9][a-zA-Z0-9_-]*(?:=.*)?$/,
-		"请用 --flag 或 --flag=value，每项只传一个参数。",
-	)
-	.refine((arg) => !arg.includes("\0"), "启动参数不能包含空字符。")
+	.regex(/^--[a-zA-Z0-9][a-zA-Z0-9_-]*(?:=.*)?$/, {
+		error: () => t("config.session.useFlagOrFlagValueOnly"),
+	})
+	.refine((arg) => !arg.includes("\0"), {
+		error: () => t("config.session.launchArgumentsCannotContainNullCharacters"),
+	})
 	.refine(
 		(arg) =>
 			!/^--(?:user-data-dir|profile-directory|remote-debugging-[\w-]+|boathook-instance|headless|user-agent|proxy-server|proxy-bypass-list)(?:=|$)/i.test(
 				arg,
 			),
-		"此参数由 boathook 管理。",
+		{ error: () => t("config.session.thisParameterManagedBy") },
 	);
 const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
 const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
@@ -53,6 +55,7 @@ const localSessionPolicy = z.strictObject({
 	deleteIfIdleFor: positiveDurationMs.optional(),
 });
 const localConfigSchema = z.strictObject({
+	language: z.enum(["en", "zh-CN"]).optional(),
 	browser: browserDefaults.optional(),
 	session: localSessionPolicy.optional(),
 });
@@ -60,7 +63,7 @@ const localConfigSchema = z.strictObject({
 export async function readLocalConfig(): Promise<
 	z.infer<typeof localConfigSchema>
 > {
-	const path = join(stateRoot(), "config.json");
+	const path = localConfigPath();
 	try {
 		return localConfigSchema.parse(
 			Bun.JSONC.parse(await Bun.file(path).text()),
@@ -71,10 +74,10 @@ export async function readLocalConfig(): Promise<
 			error instanceof z.ZodError
 				? z.prettifyError(error)
 				: ((error as NodeJS.ErrnoException).code ??
-					"请输入有效的 JSON 或带注释的 JSONC。");
+					t("config.session.invalidJsonOrJsonc"));
 		throw new CommandError(
 			"INVALID_CONFIG",
-			`无法读取本机配置 ${path}。\n${detail}`,
+			t("config.session.failedReadLocalConfiguration", { path, detail }),
 		);
 	}
 }
@@ -92,7 +95,7 @@ const savedPluginSchema = pluginFields.refine(
 	({ enabled, entry }) => !enabled || entry !== undefined,
 	{
 		path: ["entry"],
-		message: "已启用的插件需要入口文件。",
+		error: () => t("config.session.enabledPluginsRequireEntryFiles"),
 	},
 );
 
@@ -145,19 +148,27 @@ export function parseConfigJson(text: string): ConfigInput {
 	try {
 		parsed = JSON.parse(text);
 	} catch {
-		throw new CommandError("INVALID_CONFIG", "请输入有效的配置 JSON。");
+		throw new CommandError(
+			"INVALID_CONFIG",
+			t("config.session.pleaseProvideValidConfigurationJson"),
+		);
 	}
 	const result = configInputSchema.safeParse(parsed);
 	if (!result.success)
 		throw new CommandError(
 			"INVALID_CONFIG",
-			`配置字段无效。\n${z.prettifyError(result.error)}`,
+			t("config.session.invalidConfigurationField", {
+				prettifyError: z.prettifyError(result.error),
+			}),
 		);
 	if (
 		new Set(result.data.plugins.map(({ id }) => id)).size !==
 		result.data.plugins.length
 	)
-		throw new CommandError("INVALID_CONFIG", "配置中的插件 ID 必须唯一。");
+		throw new CommandError(
+			"INVALID_CONFIG",
+			t("config.session.pluginIdsInConfigurationMustBe"),
+		);
 	return result.data;
 }
 
@@ -185,8 +196,13 @@ export async function resolveConfig(
 		} else {
 			logger.warn(
 				spec.entry
-					? `找不到插件 ${spec.id} 的入口 ${spec.entry}，已跳过。请检查文件路径或项目依赖。`
-					: `找不到插件 ${spec.id} 的安装包，已跳过。请用 boathook plugin install <包名> 安装后重新提交配置。`,
+					? t("config.session.cannotFindPluginEntrySkippingPlease", {
+							id: spec.id,
+							entry: spec.entry,
+						})
+					: t("config.session.cannotFindPluginPackageSkippingPlease", {
+							id: spec.id,
+						}),
 			);
 		}
 	}
@@ -231,7 +247,10 @@ function assertUniqueEntries(plugins: PluginSpec[]): void {
 		enabled && entry ? [entry] : [],
 	);
 	if (new Set(entries).size !== entries.length)
-		throw new CommandError("INVALID_CONFIG", "同一个插件入口只能声明一次。");
+		throw new CommandError(
+			"INVALID_CONFIG",
+			t("config.session.pluginEntryCanOnlyBeDeclared"),
+		);
 }
 
 export async function changePluginState(
@@ -240,10 +259,17 @@ export async function changePluginState(
 	enabled: boolean,
 ): Promise<SessionConfig> {
 	if (!pluginIdSchema.safeParse(id).success)
-		throw new CommandError("INVALID_PLUGIN_ID", `无效的插件 ID ${id}。`, 2);
+		throw new CommandError(
+			"INVALID_PLUGIN_ID",
+			t("config.session.invalidPluginId", { id }),
+			2,
+		);
 	const current = config.plugins.find((spec) => spec.id === id);
 	if (!enabled && !current)
-		throw new CommandError("PLUGIN_NOT_ENABLED", `此会话未启用插件 ${id}。`);
+		throw new CommandError(
+			"PLUGIN_NOT_ENABLED",
+			t("config.session.thisSessionDoesNotHavePlugin", { id }),
+		);
 	if (current?.enabled === enabled) return config;
 	const candidate = { ...current, id, enabled };
 	const updated = enabled
@@ -257,8 +283,11 @@ export async function changePluginState(
 		throw new CommandError(
 			candidate.entry ? "PLUGIN_ENTRY_NOT_FOUND" : "PLUGIN_NOT_INSTALLED",
 			candidate.entry
-				? `找不到插件 ${id} 的入口 ${candidate.entry}。请检查文件路径或项目依赖。`
-				: `找不到插件 ${id} 的安装包。请先使用 boathook plugin install <包名> 安装。`,
+				? t("config.session.cannotFindPluginEntryPleaseCheck", {
+						id,
+						entry: candidate.entry,
+					})
+				: t("config.session.cannotFindPluginPackagePleaseInstall", { id }),
 		);
 	const plugins = current
 		? config.plugins.map((spec) => (spec.id === id ? updated : spec))
@@ -272,7 +301,7 @@ export async function requireLoginCheckFile(login?: LoginCheck): Promise<void> {
 	if (login && !(await Bun.file(login.check).exists()))
 		throw new CommandError(
 			"LOGIN_CHECK_NOT_FOUND",
-			"找不到 login.check 脚本，请检查路径。",
+			t("config.session.missingLoginCheckScriptPleaseCheck"),
 		);
 }
 
@@ -331,6 +360,9 @@ export function inspectConfig(
 	if (!id) return { ...configSummary(config), ...state };
 	const plugin = config.plugins.find((spec) => spec.id === id);
 	if (!plugin)
-		throw new CommandError("PLUGIN_NOT_ENABLED", `此会话未启用插件 ${id}。`);
+		throw new CommandError(
+			"PLUGIN_NOT_ENABLED",
+			t("config.session.thisSessionDoesNotHavePlugin", { id }),
+		);
 	return { revision: config.revision, plugin, ...state };
 }

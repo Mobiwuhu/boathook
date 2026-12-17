@@ -123,6 +123,7 @@ try {
 		await run(["bash", "install.sh"], release);
 		if (index === 0) {
 			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
+				language: "en",
 				browser: {
 					chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
 				},

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { readProfileLock } from "../browser/close.ts";
 import { copyProfile } from "../browser/profile.ts";
@@ -222,7 +223,10 @@ async function launch(
 		if (!result)
 			throw new CommandError(
 				"START_FAILED",
-				`会话 ${record.name} 启动失败。请查看 ${paths.logPath}。`,
+				t("session.supervisor.sessionStartupFailedPleaseCheck", {
+					name: record.name,
+					logPath: paths.logPath,
+				}),
 				1,
 			);
 		if (!result.ok)
@@ -295,14 +299,17 @@ async function restartSession(
 			references,
 			() => navigation,
 		).then(
-			() => "已用原配置恢复会话。",
-			() => `恢复原会话失败。请查看 ${paths.logPath}。`,
+			() => t("session.supervisor.restoredSessionUsingOriginalConfiguration"),
+			() =>
+				t("session.supervisor.failedRestoreOriginalSessionPleaseCheck", {
+					logPath: paths.logPath,
+				}),
 		);
 		const failure = isCommandError(error) ? error : undefined;
 		const message = error instanceof Error ? error.message : String(error);
 		throw new CommandError(
 			failure?.code ?? "COMMAND_FAILED",
-			`${message} ${recoveryMessage}`,
+			/* i18n-technical: Machine-readable syntax or value */ `${message} ${recoveryMessage}`,
 			failure?.exitCode ?? 1,
 		);
 	}
@@ -337,7 +344,7 @@ export async function startSession(
 		) {
 			throw new CommandError(
 				"TEMPLATE_MISMATCH",
-				"这个会话已有独立 profile。请用新会话名从其他模板派生。",
+				t("session.supervisor.thisSessionAlreadyHasSeparateProfile"),
 			);
 		}
 		const selectPlugins = async (config: SessionConfig) => {
@@ -390,7 +397,9 @@ export async function startSession(
 			) {
 				throw new CommandError(
 					"RESTART_REQUIRED",
-					`会话 ${name} 已在运行，请用 restart 修改启动设置。`,
+					t("session.supervisor.sessionAlreadyRunningPleaseUseRestart", {
+						name,
+					}),
 				);
 			}
 			return finishStart(
@@ -553,7 +562,7 @@ async function requireStoppedSession(paths: SessionPaths, name: string) {
 	if (await profileInUse(paths)) {
 		throw new CommandError(
 			"SESSION_BUSY",
-			`会话 ${name} 正在运行或关闭，请先执行 stop。`,
+			t("session.supervisor.sessionRunningOrShuttingDownPlease", { name }),
 			3,
 		);
 	}
@@ -583,7 +592,7 @@ export async function renameSession(name: string, newName: string) {
 			await requireOrdinarySession(name);
 			const conflict = new CommandError(
 				"SESSION_EXISTS",
-				`会话名 ${newName} 已被占用，请使用其他名字。`,
+				t("session.supervisor.sessionNameAlreadyInUsePlease", { newName }),
 			);
 			if (paths.dir === target.dir || (await profileInUse(target)))
 				throw conflict;
@@ -678,7 +687,7 @@ async function requireOrdinarySession(name: string) {
 	if (await isPendingLoginSession(name))
 		throw new CommandError(
 			"LOGIN_IN_PROGRESS",
-			"此会话有登录草稿，请先用 template save 保存或 template cancel 放弃。",
+			t("session.supervisor.thisSessionHasLoginDraftPlease"),
 		);
 }
 

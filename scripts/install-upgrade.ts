@@ -1,8 +1,11 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { t, withLanguage } from "@boathook/i18n";
 import { activateRetention } from "../packages/core/src/session/retention-worker.ts";
 import { assertUpgradeCompatibility } from "../packages/core/src/session/upgrade-compatibility.ts";
+
+import { readLocalLanguage } from "../packages/core/src/storage/language.ts";
 
 type RunningSession = { name: string; state: "running"; pid: number };
 type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
@@ -27,7 +30,10 @@ function isSession(value: unknown): value is Session {
 }
 
 async function previousCommand(...args: string[]): Promise<unknown> {
-	if (!entry) throw new Error("找不到升级前的 boathook 命令入口。");
+	if (!entry)
+		throw new Error(
+			t("release.installUpgrade.couldNotFindPreviousCommandEntry"),
+		);
 	const child = Bun.spawn([entry, "--json", ...args], {
 		env,
 		stdin: "ignore",
@@ -47,12 +53,14 @@ async function previousCommand(...args: string[]): Promise<unknown> {
 	try {
 		result = JSON.parse(output);
 	} catch {
-		throw new Error(errors.trim() || "无法读取旧版 boathook 的命令回执。");
+		throw new Error(
+			errors.trim() || t("release.installUpgrade.previousInvalidReply"),
+		);
 	}
 	if (code !== 0 || result?.ok !== true)
 		throw new Error(
 			result?.error?.message ??
-				(errors.trim() || "旧版 boathook 命令执行失败。"),
+				(errors.trim() || t("release.installUpgrade.previousCommandFailed")),
 		);
 	return result.data;
 }
@@ -60,13 +68,15 @@ async function previousCommand(...args: string[]): Promise<unknown> {
 async function runningSessions(): Promise<RunningSession[]> {
 	const sessions = await previousCommand("session", "list");
 	if (!Array.isArray(sessions) || !sessions.every(isSession))
-		throw new Error("旧版 boathook 返回了无效的会话列表。");
+		throw new Error(
+			t("release.installUpgrade.oldReturnedAnInvalidSessionList"),
+		);
 	const unknown = sessions.filter(({ state }) => state === "unknown");
 	if (unknown.length)
 		throw new Error(
-			"无法确认会话状态：" +
+			t("release.installUpgrade.unableConfirmSessionStatus") +
 				unknown.map(({ name }) => name).join("、") +
-				"。请确认这些会话已停止后重试。",
+				t("release.installUpgrade.pleaseConfirmTheseSessionsHaveStopped"),
 		);
 	return sessions.filter(
 		(session): session is RunningSession => session.state === "running",
@@ -76,7 +86,9 @@ async function runningSessions(): Promise<RunningSession[]> {
 async function confirm(names: string): Promise<boolean> {
 	writeFileSync(
 		"/dev/tty",
-		`将关闭正在运行的会话：${names}。浏览器资料和标签页会保存。\n关闭这些会话并继续升级？[y/N] `,
+		t("release.installUpgrade.closingRunningSessionsBrowserProfilesAnd", {
+			names,
+		}),
 	);
 	const lines = createInterface({ input: process.stdin });
 	try {
@@ -98,7 +110,9 @@ async function shutdownCommands() {
 			({ name }) => name === action || name === `session ${action}`,
 		);
 		if (matches?.length !== 1 || !matches[0])
-			throw new Error(`Cannot determine installed command for ${action}`);
+			throw new Error(
+				t("release.installUpgrade.cannotDetermineInstalledCommand", { action }),
+			);
 		return matches[0].name.split(" ");
 	}
 	return { status: resolve("status"), stop: resolve("stop") };
@@ -109,22 +123,28 @@ async function stopForUpgrade() {
 	if (!running.length) return;
 	const names = running.map(({ name }) => name).join("、");
 	if (mode === "--check-stopped")
-		throw new Error(`会话仍在运行，已保留旧版：${names}。请重新执行升级。`);
+		throw new Error(
+			t("release.installUpgrade.sessionsAreStillRunningOldVersion", { names }),
+		);
 	if (mode !== "--yes") {
 		if (!process.stdin.isTTY)
 			throw new Error(
-				"升级需要关闭会话：" +
+				t("release.installUpgrade.upgradeRequiresClosingSessions") +
 					names +
-					"。请传入 --yes 确认，或先停止这些会话。",
+					t("release.installUpgrade.pleasePassYesConfirmOrStop"),
 			);
 		if (!(await confirm(names)))
-			throw new Error("已取消升级，继续使用当前版本。");
+			throw new Error(
+				t("release.installUpgrade.upgradeCancelledContinuingCurrentVersion"),
+			);
 	}
 
 	const approved = new Map(running.map(({ name, pid }) => [name, pid]));
 	const current = await runningSessions();
 	if (current.some(({ name, pid }) => approved.get(name) !== pid))
-		throw new Error("运行中的会话已变化，请重新执行升级。");
+		throw new Error(
+			t("release.installUpgrade.runningSessionsHaveChangedPleaseRerun"),
+		);
 	const commands = await shutdownCommands();
 	const stopped: string[] = [];
 	for (const { name, pid } of current) {
@@ -135,11 +155,17 @@ async function stopForUpgrade() {
 				session.name !== name ||
 				session.state === "unknown"
 			)
-				throw new Error("无法确认当前会话状态。");
+				throw new Error(
+					t("release.installUpgrade.unableConfirmCurrentSessionStatus"),
+				);
 			let receipt: unknown;
 			if (session.state === "running") {
 				if (session.pid !== pid)
-					throw new Error(`会话 ${name} 已重开，请重新确认升级。`);
+					throw new Error(
+						t("release.installUpgrade.sessionHasBeenReopenedPleaseConfirm", {
+							name,
+						}),
+					);
 				receipt = await previousCommand(...commands.stop, name);
 			}
 			stopped.push(name);
@@ -149,20 +175,22 @@ async function stopForUpgrade() {
 				"checkpoint" in receipt &&
 				receipt.checkpoint === "retained"
 			)
-				throw new Error("会话已退出并保留了上次保存的标签页，请确认后重试。");
+				throw new Error(
+					t("release.installUpgrade.sessionHasExitedAndPreservedPreviously"),
+				);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			const pending = current
 				.filter(({ name }) => !stopped.includes(name))
 				.map(({ name }) => name);
 			throw new Error(
-				"会话 " +
+				t("release.installUpgrade.session") +
 					name +
-					" 未完成正常关停，已保留旧版。" +
+					t("release.installUpgrade.notProperlyShutDownOldVersion") +
 					message +
-					"\n已停止：" +
-					(stopped.join("、") || "无") +
-					"\n尚未确认停止：" +
+					t("release.installUpgrade.stopped") +
+					(stopped.join("、") || t("release.installUpgrade.none")) +
+					t("release.installUpgrade.notYetConfirmedStopped") +
 					pending.join("、"),
 			);
 		}
@@ -171,7 +199,8 @@ async function stopForUpgrade() {
 
 async function activate() {
 	const [target, source] = process.argv.slice(4);
-	if (!entry || !target) throw new Error("缺少待切换的 boathook 入口。");
+	if (!entry || !target)
+		throw new Error(t("release.installUpgrade.missingEntrySwitch"));
 	await activateRetention(entry, source ?? target, async () => {
 		const link = Bun.spawn(
 			[
@@ -186,17 +215,20 @@ async function activate() {
 				stderr: "inherit",
 			},
 		);
-		if ((await link.exited) !== 0) throw new Error("切换 boathook 入口失败。");
+		if ((await link.exited) !== 0)
+			throw new Error(t("release.installUpgrade.failedSwitchEntry"));
 	});
 }
 
-try {
-	if (mode === "--activate") await activate();
-	else {
-		await assertUpgradeCompatibility();
-		if (mode !== "--inspect") await stopForUpgrade();
+await withLanguage(await readLocalLanguage(), async () => {
+	try {
+		if (mode === "--activate") await activate();
+		else {
+			await assertUpgradeCompatibility();
+			if (mode !== "--inspect") await stopForUpgrade();
+		}
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exitCode = 1;
 	}
-} catch (error) {
-	console.error(error instanceof Error ? error.message : String(error));
-	process.exitCode = 1;
-}
+});

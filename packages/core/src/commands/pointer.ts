@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Locator, Page } from "playwright";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -9,21 +10,24 @@ const finite = z
 		(value) =>
 			/^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?$/i.test(value) &&
 			Number.isFinite(Number(value)),
-		"Expected a finite number",
+		t("commands.pointer.expectedFiniteNumber"),
 	);
 const stepCount = z
 	.string()
 	.regex(/^[0-9]+$/)
 	.refine(
 		(value) => Number(value) >= 1 && Number(value) <= 240,
-		"Steps must be between 1 and 240",
+		t("commands.pointer.stepsMustBeBetweenAnd"),
 	);
 export const durationMs = z
 	.string()
-	.regex(/^[0-9]+$/, "Expected a non-negative integer number of milliseconds")
+	.regex(
+		/^[0-9]+$/,
+		t("commands.pointer.expectedNonNegativeIntegerNumberMilliseconds"),
+	)
 	.refine(
 		(value) => Number(value) <= MAX_TIMEOUT_MS,
-		"Duration exceeds the supported range",
+		t("commands.pointer.durationExceedsSupportedRange"),
 	);
 const modifiers = new Map<string, "Alt" | "Control" | "Meta" | "Shift">([
 	["alt", "Alt"],
@@ -36,7 +40,9 @@ const modifiers = new Map<string, "Alt" | "Control" | "Meta" | "Shift">([
 ] as const);
 
 export const motionOptions = z.object({
-	steps: stepCount.optional().describe("Number of pointer moves (1-240)"),
+	steps: stepCount
+		.optional()
+		.describe(t("commands.pointer.numberPointerMoves")),
 });
 export const clickOptions = motionOptions.extend({
 	button: z.enum(["left", "right", "middle"]).optional(),
@@ -47,7 +53,7 @@ export const clickOptions = motionOptions.extend({
 				value
 					.split(/[,+]/)
 					.every((key) => modifiers.has(key.trim().toLowerCase())),
-			"Use alt, control, meta or shift, separated by commas or plus signs",
+			t("commands.pointer.useAltControlMetaOrShift"),
 		)
 		.optional(),
 });

@@ -1,6 +1,7 @@
 import { parseProfileName } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { Parser, type z } from "incur";
+import { Errors, Parser, type z } from "incur";
 import { globalOptionSpecs, globalOptions } from "./options.ts";
 
 export type CommandTarget = Pick<
@@ -39,7 +40,7 @@ export function globalArgsEnd(argv: string[], validate = false): number {
 		)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
-				`Invalid or repeated global option: ${flag}`,
+				t("cli.parse.invalidOrRepeatedGlobalOption", { flag }),
 				2,
 			);
 		seen.add(option.name);
@@ -64,7 +65,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		const { parsed } = Parser.parseGlobals(argv.slice(0, end), globalOptions);
 		const { json, session: selected, ...target } = parsed;
 		if (selected && target.draft)
-			throw new Error("请选择 --session NAME 或 --draft NAME 中的一个。");
+			throw new Error(t("cli.parse.pleaseSelectEitherSessionNameOr"));
 		const [cmd = "help", ...args] = argv.slice(end);
 		const options = {
 			...target,
@@ -75,7 +76,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
 	} catch (error) {
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
-			error instanceof Error ? error.message : String(error),
+			error instanceof Errors.BaseError
+				? error.details
+					? t("cli.parse.errorDetails", {
+							message: error.shortMessage,
+							details: error.details,
+						})
+					: error.shortMessage
+				: error instanceof Error
+					? error.message
+					: String(error),
 		);
 	}
 }

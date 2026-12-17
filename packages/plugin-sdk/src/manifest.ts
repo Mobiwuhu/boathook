@@ -1,4 +1,5 @@
 import { z } from "incur";
+import { t } from "#i18n";
 import { indexCommands } from "./plugin/input.ts";
 import type {
 	BoathookPlugin,
@@ -80,7 +81,7 @@ export function describePlugin(
 				usage:
 					command.usage ??
 					[
-						"boathook --session NAME plugin",
+						t("sdk.manifest.sessionNamePlugin"),
 						plugin.name,
 						...path,
 						...positionals,

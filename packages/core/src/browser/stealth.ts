@@ -75,10 +75,12 @@ export function getHighEntropyDefaults(): {
  * Returns the full version string (e.g. "146.0.7680.81").
  */
 async function detectChromeVersion(channel: string): Promise<string | null> {
-	const { execFileSync } = await import("node:child_process");
+	const { execFileSync } = await import(
+		/* i18n-technical: Browser compatibility value */ "node:child_process"
+	);
 	const chromePaths: Record<string, string[]> = {
 		chrome: [
-			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			/* i18n-technical: Browser compatibility value */ "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 			"google-chrome",
 			"google-chrome-stable",
 		],
@@ -120,15 +122,18 @@ export async function buildStealthUA(
 		// Build UA from the installed Chrome version
 		const osInfo =
 			navigatorPlatform === "MacIntel"
-				? "Macintosh; Intel Mac OS X 10_15_7"
+				? /* i18n-technical: Browser compatibility value */ "Macintosh; Intel Mac OS X 10_15_7"
 				: navigatorPlatform === "Win32"
-					? "Windows NT 10.0; Win64; x64"
+					? /* i18n-technical: Browser compatibility value */ "Windows NT 10.0; Win64; x64"
 					: "X11; Linux x86_64";
-		userAgent = `Mozilla/5.0 (${osInfo}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${fullVersion} Safari/537.36`;
+		userAgent = /* i18n-technical: Browser user agent */ `Mozilla/5.0 (${osInfo}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${fullVersion} Safari/537.36`;
 	} else if (context) {
 		// Fallback: detect via CDP after launch
 		const page = context.pages()[0];
-		if (!page) throw new Error("No page available for UA detection");
+		if (!page)
+			throw new Error(
+				/* i18n-technical: Browser compatibility value */ "No page available for UA detection",
+			);
 		const cdp = await context.newCDPSession(page);
 		const { userAgent: rawUA } = (await cdp.send("Browser.getVersion")) as {
 			userAgent: string;
@@ -136,7 +141,9 @@ export async function buildStealthUA(
 		await cdp.detach();
 		userAgent = rawUA.replace("HeadlessChrome", "Chrome");
 	} else {
-		throw new Error("Cannot determine Chrome version");
+		throw new Error(
+			/* i18n-technical: Browser compatibility value */ "Cannot determine Chrome version",
+		);
 	}
 
 	const chromeMajor = extractChromeVersion(userAgent);
@@ -181,7 +188,9 @@ export async function applyStealthScripts(
 					this == null ||
 					(typeof this !== "object" && typeof this !== "function")
 				) {
-					throw new TypeError("Illegal invocation");
+					throw new TypeError(
+						/* i18n-technical: Browser compatibility value */ "Illegal invocation",
+					);
 				}
 				// Walk the prototype chain to check if proto is an ancestor,
 				// matching native getter behaviour without relying on instanceof
@@ -191,7 +200,9 @@ export async function applyStealthScripts(
 					if (p === proto) return valueFn();
 					p = Object.getPrototypeOf(p);
 				}
-				throw new TypeError("Illegal invocation");
+				throw new TypeError(
+					/* i18n-technical: Browser compatibility value */ "Illegal invocation",
+				);
 			};
 			return getter;
 		}
@@ -359,7 +370,7 @@ export async function applyStealthScripts(
 			if (!("connect" in runtime))
 				runtime.connect = makeNativeFunction("connect", function connect() {
 					throw new Error(
-						"Could not establish connection. Receiving end does not exist.",
+						/* i18n-technical: Browser compatibility value */ "Could not establish connection. Receiving end does not exist.",
 					);
 				});
 			if (!("sendMessage" in runtime))
@@ -367,7 +378,7 @@ export async function applyStealthScripts(
 					"sendMessage",
 					function sendMessage() {
 						throw new Error(
-							"Could not establish connection. Receiving end does not exist.",
+							/* i18n-technical: Browser compatibility value */ "Could not establish connection. Receiving end does not exist.",
 						);
 					},
 				);
@@ -376,7 +387,7 @@ export async function applyStealthScripts(
 					"connectNative",
 					function connectNative() {
 						throw new Error(
-							"Access to native messaging requires the nativeMessaging permission.",
+							/* i18n-technical: Browser compatibility value */ "Access to native messaging requires the nativeMessaging permission.",
 						);
 					},
 				);
@@ -385,7 +396,7 @@ export async function applyStealthScripts(
 					"sendNativeMessage",
 					function sendNativeMessage() {
 						throw new Error(
-							"Access to native messaging requires the nativeMessaging permission.",
+							/* i18n-technical: Browser compatibility value */ "Access to native messaging requires the nativeMessaging permission.",
 						);
 					},
 				);

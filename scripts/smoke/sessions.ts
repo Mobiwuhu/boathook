@@ -4157,7 +4157,10 @@ async function checkRollback(url: string) {
 		const { error } = JSON.parse(badRestart.out);
 		assert.equal(error.code, "PLUGIN_PREPARE_FAILED");
 		assert.match(error.message, new RegExp(stage));
-		assert.match(error.message, /已用原配置恢复会话/);
+		assert.match(
+			error.message,
+			/Restored session using original configuration/,
+		);
 		assert.deepEqual(await receipts(phase), [
 			{ value: phase, connected: true },
 		]);
@@ -4207,7 +4210,7 @@ async function checkRollback(url: string) {
 		assert(Number.isInteger(active.activeCommand.elapsedMs));
 		assert.match(
 			await run("session", "status", name),
-			/正在执行 run，已运行 [0-9]+ 毫秒/,
+			/Executing run has been running for [0-9]+ milliseconds/,
 		);
 		process.kill(running.pid, "SIGTERM");
 		await Bun.sleep(100);
@@ -4516,9 +4519,9 @@ async function checkInstalledPlugin(url: string) {
 			enabled: true,
 		},
 	]);
-	assert.match(started.err, /\[WARN\].*uninstalled-fixture.*已跳过/);
-	assert.match(started.err, /\[WARN\].*missing-path.*已跳过/);
-	assert.match(started.err, /\[WARN\].*stale-fixture.*已跳过/);
+	assert.match(started.err, /\[WARN\].*uninstalled-fixture.*Skipping/);
+	assert.match(started.err, /\[WARN\].*missing-path.*Skipping/);
+	assert.match(started.err, /\[WARN\].*stale-fixture.*Skipping/);
 	assert(!started.err.includes(disabled));
 	const scoped = ["--session", name];
 	assert.match(

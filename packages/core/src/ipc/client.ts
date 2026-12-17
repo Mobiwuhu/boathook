@@ -1,4 +1,5 @@
 import { connect } from "node:net";
+import { t } from "@boathook/i18n";
 import type { Response } from "./protocol.ts";
 
 export const probeTimeoutMs = 2_000;
@@ -21,7 +22,7 @@ export function socketListening(path: string): Promise<boolean> {
 			else reject(error);
 		});
 		client.setTimeout(probeTimeoutMs, () => {
-			client.destroy(new Error("Daemon socket probe timed out."));
+			client.destroy(new Error(t("ipc.client.daemonSocketProbeTimedOut")));
 		});
 	});
 }
@@ -63,13 +64,15 @@ export function sendPayload(
 				try {
 					resolve(JSON.parse(line));
 				} catch {
-					reject(new Error("Failed to parse daemon response"));
+					reject(new Error(t("ipc.client.failedParseDaemonResponse")));
 				}
 			});
 		});
 		client.on("end", () => {
 			if (!settled) {
-				settle(() => reject(new Error("Failed to parse daemon response")));
+				settle(() =>
+					reject(new Error(t("ipc.client.failedParseDaemonResponse"))),
+				);
 			}
 		});
 		client.on("error", (err) => {
@@ -77,7 +80,7 @@ export function sendPayload(
 				if (noListener(err)) {
 					reject(new Error("DAEMON_NOT_RUNNING"));
 				} else {
-					reject(new Error("Daemon connection lost."));
+					reject(new Error(t("ipc.client.daemonConnectionLost")));
 				}
 			});
 		});

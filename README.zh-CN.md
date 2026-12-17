@@ -440,6 +440,10 @@ boathook --json session list --idle 7d
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
+### 输出语言
+
+boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）顶层的 `language` 设置为 `"zh-CN"`，即可使用简体中文帮助和提示。设置为 `"en"` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
+
 ### 自动停机和删除
 
 全新安装后，普通会话**闲置 1 天自动停机，累计闲置满 7 天后永久删除**。两项都从 `LAST USED` 起算。假设周一上午 9 点完成最后一次操作，周二上午 9 点关闭 Chrome，下周一上午 9 点达到删除条件。自动停机和查看状态都不会刷新时间。中途重新启动浏览器会重新计时。
@@ -448,6 +452,7 @@ boathook --json session list --idle 7d
 
 ```jsonc
 {
+  "language": "en",
   "browser": {
     // 改为 [] 可保留 Chrome 的本地网络访问检查。
     "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }

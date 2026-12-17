@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import type { FlowConfig } from "../config/schema.ts";
 import {
 	discoverFlowDirectories,
@@ -36,11 +37,12 @@ export function planFlowShare(
 			extra.length ||
 			![owner, repo, name].every(isValidFlowName)
 		)
-			throw new Error("Expected <owner/repo/flow-name>.");
+			throw new Error(t("commands.flowShare.expectedOwnerRepoFlowName"));
 		return { action, owner, repo, name };
 	}
 	const name = action === "import" ? basename(target, ".json") : target;
-	if (!isValidFlowName(name)) throw new Error(`Invalid flow name: ${name}`);
+	if (!isValidFlowName(name))
+		throw new Error(t("commands.flowShare.invalidFlowName", { name }));
 	return action === "import"
 		? { action, name, path: target }
 		: { action, name };
@@ -68,14 +70,16 @@ async function fromGitHub(
 			if (!response.ok)
 				return {
 					flow: null,
-					error: `读取 GitHub 流程失败，HTTP ${response.status}。`,
+					error: t("commands.flowShare.failedReadGithubWorkflowHttp", {
+						status: response.status,
+					}),
 				};
 			return parseFlow(await response.text(), url);
 		}
 	}
 	return {
 		flow: null,
-		error: `Flow '${name}' was not found in ${owner}/${repo}.`,
+		error: t("commands.flowShare.flowWasNotFoundIn", { name, owner, repo }),
 	};
 }
 

@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { inputModifier } from "../browser/input-holds.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -50,7 +51,7 @@ async function pressKey(keyboard: Page["keyboard"], chord: string) {
 					cleanupError instanceof Error
 						? cleanupError.message
 						: String(cleanupError);
-				failures.push(`Could not release ${key}: ${message}`);
+				failures.push(t("commands.press.couldNotRelease", { key, message }));
 			}
 		}
 		if (failures.length)
@@ -66,8 +67,7 @@ export async function handlePress(
 	if (keys.length === 0) {
 		return {
 			ok: false,
-			error:
-				"Usage: boathook --session NAME press <key> [key ...] — e.g. Tab, Escape, Shift+Tab, Control+a",
+			error: t("commands.press.usageSessionNamePressKeyKey"),
 		};
 	}
 
@@ -90,7 +90,7 @@ export async function handlePress(
 			.catch(() => false);
 
 		if (didNavigate) {
-			result += `\nNavigated to: ${page.url()}`;
+			result += t("commands.press.navigated", { url: page.url() });
 		}
 
 		return { ok: true, data: result };

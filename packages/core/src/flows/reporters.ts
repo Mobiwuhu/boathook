@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
 import type { CustomReporterRegistry } from "./custom-reporter.ts";
 import type { StepResult } from "./runner.ts";
@@ -39,12 +40,12 @@ export type JUnitReporterOptions = {
 };
 
 const FLOW_REPORTER_DESCRIPTIONS: Record<FlowReporter, string> = {
-	junit: "JUnit XML",
-	json: "structured JSON",
-	markdown: "human-readable Markdown",
+	junit: t("flows.reporters.junitXml"),
+	json: t("flows.reporters.structuredJson"),
+	markdown: t("flows.reporters.humanReadableMarkdown"),
 	tap: "TAP 13",
-	allure: "Allure-compatible JSON",
-	html: "interactive HTML report",
+	allure: t("flows.reporters.allureCompatibleJson"),
+	html: t("flows.reporters.interactiveHtmlReport"),
 };
 
 export const FLOW_REPORTER_NAMES = FLOW_REPORTERS.join(", ");
@@ -85,9 +86,14 @@ export function formatFlowJUnit(
 	const durationSec = (durationMs / 1000).toFixed(3);
 
 	const lines: string[] = [
-		'<?xml version="1.0" encoding="UTF-8"?>',
+		/* i18n-technical: Machine-readable syntax or value */ '<?xml version="1.0" encoding="UTF-8"?>',
 		`<testsuites>`,
-		`  <testsuite name="${escapeXml(flowName)}" tests="${tests}" failures="${failures}" time="${durationSec}">`,
+		t("flows.reporters.testsuiteNameTestsFailuresTime", {
+			value: escapeXml(flowName),
+			tests,
+			failures,
+			durationSec,
+		}),
 	];
 
 	if (
@@ -97,7 +103,10 @@ export function formatFlowJUnit(
 		lines.push("    <properties>");
 		for (const [key, value] of Object.entries(options.suiteProperties)) {
 			lines.push(
-				`      <property name="${escapeXml(key)}" value="${escapeXml(value)}"/>`,
+				t("flows.reporters.propertyNameValue", {
+					value: escapeXml(key),
+					value2: escapeXml(value),
+				}),
 			);
 		}
 		lines.push("    </properties>");
@@ -106,11 +115,17 @@ export function formatFlowJUnit(
 	for (const result of results) {
 		const testName = `Step ${result.stepNum}: ${escapeXml(result.description)}`;
 		lines.push(
-			`    <testcase name="${testName}" classname="${escapeXml(flowName)}">`,
+			t("flows.reporters.testcaseNameClassname", {
+				testName,
+				value: escapeXml(flowName),
+			}),
 		);
 		if (!result.passed && result.error) {
 			lines.push(
-				`      <failure message="${escapeXml(result.error)}">${escapeXml(result.error)}</failure>`,
+				t("flows.reporters.failureMessageFailure", {
+					value: escapeXml(result.error),
+					value2: escapeXml(result.error),
+				}),
 			);
 		}
 		if (result.attachments?.length) {
@@ -169,21 +184,32 @@ export function formatFlowMarkdown(
 	const durationSec = (durationMs / 1000).toFixed(2);
 	const lines: string[] = [];
 
-	lines.push(`# Flow: ${flowName}`);
+	lines.push(t("flows.reporters.flowHeading", { flowName }));
 	lines.push("");
 	lines.push(
-		`**${passed} passed / ${failed} failed (${results.length} total)** in ${durationSec}s`,
+		t("flows.reporters.markdownSummary", {
+			passed,
+			failed,
+			total: results.length,
+			duration: durationSec,
+		}),
 	);
 	lines.push("");
 
 	if (results.length > 0) {
-		lines.push("## Steps");
+		lines.push(t("flows.reporters.markdownSteps"));
 		lines.push("");
 		for (const r of results) {
 			const mark = r.passed ? "✓" : "✗";
-			lines.push(`- ${mark} **Step ${r.stepNum}:** ${r.description}`);
+			lines.push(
+				t("flows.reporters.markdownStep", {
+					mark,
+					step: r.stepNum,
+					description: r.description,
+				}),
+			);
 			if (r.error) {
-				lines.push(`  - Error: ${r.error}`);
+				lines.push(t("flows.reporters.markdownError", { error: r.error }));
 			}
 			for (const { name, path } of r.attachments ?? []) {
 				lines.push(`  - ${name}: ${path}`);
@@ -196,21 +222,32 @@ export function formatFlowMarkdown(
 
 export function formatFlowTap(flowName: string, results: StepResult[]): string {
 	const lines = [
-		"TAP version 13",
-		`# Flow: ${flowName}`,
+		/* i18n-technical: Machine-readable syntax or value */ "TAP version 13",
+		t("flows.reporters.flowHeading", { flowName }),
 		`1..${results.length}`,
 	];
 	for (const [index, result] of results.entries()) {
-		const status = result.passed ? "ok" : "not ok";
+		const status = result.passed
+			? "ok"
+			: /* i18n-technical: Machine-readable syntax or value */ "not ok";
 		lines.push(
-			`${status} ${index + 1} - Step ${result.stepNum}: ${result.description}`,
+			t("flows.reporters.tapStep", {
+				status,
+				index: index + 1,
+				step: result.stepNum,
+				description: result.description,
+			}),
 		);
 		if (result.error || result.attachments?.length) {
 			lines.push(`  ---`);
 			if (result.error)
-				lines.push(`  message: ${JSON.stringify(result.error)}`);
+				lines.push(
+					/* i18n-technical: TAP diagnostic field */ `  message: ${JSON.stringify(result.error)}`,
+				);
 			if (result.attachments?.length)
-				lines.push(`  attachments: ${JSON.stringify(result.attachments)}`);
+				lines.push(
+					/* i18n-technical: TAP diagnostic field */ `  attachments: ${JSON.stringify(result.attachments)}`,
+				);
 			lines.push(`  ...`);
 		}
 	}
@@ -229,7 +266,10 @@ export function formatFlowAllureJson(
 		stage: "finished",
 		duration: durationMs,
 		steps: results.map((result) => ({
-			name: `Step ${result.stepNum}: ${result.description}`,
+			name: t("flows.reporters.allureStepName", {
+				stepNum: result.stepNum,
+				description: result.description,
+			}),
 			status: result.passed ? "passed" : "failed",
 			...(result.error ? { statusDetails: { message: result.error } } : {}),
 			...(result.attachments?.length && {
@@ -254,21 +294,29 @@ export function formatFlowHtml(
 			const attachments = (result.attachments ?? [])
 				.map(({ name, path }) => escapeHtml(`${name}: ${path}`))
 				.join("<br>");
-			return `<tr data-step="${result.stepNum}" data-status="${status}"><td>${result.stepNum}</td><td>${escapeHtml(result.description)}</td><td>${status}</td><td>${escapeHtml(result.error ?? "")}</td><td>${attachments}</td></tr>`;
+			return t("flows.reporters.trDataStepDataStatusTd", {
+				stepNum: result.stepNum,
+				status,
+				stepNum2: result.stepNum,
+				value: escapeHtml(result.description),
+				status2: status,
+				value2: escapeHtml(result.error ?? ""),
+				attachments,
+			});
 		})
 		.join("");
 	const escapedFlowName = escapeHtml(flowName);
 
-	return `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>boathook report: ${escapedFlowName}</title></head>
+	return /* i18n-technical: Report HTML and client script */ `<!doctype html>
+<html lang="${t("flows.reporters.languageTag")}">
+<head><meta charset="utf-8"><title>${t("flows.reporters.htmlTitle", { flow: escapedFlowName })}</title></head>
 <body>
-  <h1>Flow report: ${escapedFlowName}</h1>
-  <p>Duration: ${durationMs}ms</p>
-  <label for="flow-search">Filter</label>
-  <input id="flow-search" type="search" placeholder="Search steps" />
+  <h1>${t("flows.reporters.htmlHeading", { flow: escapedFlowName })}</h1>
+  <p>${t("flows.reporters.htmlDuration", { duration: durationMs })}</p>
+  <label for="flow-search">${t("flows.reporters.htmlFilter")}</label>
+  <input id="flow-search" type="search" placeholder="${t("flows.reporters.htmlSearch")}" />
   <table>
-    <thead><tr><th>Step</th><th>Description</th><th>Status</th><th>Error</th><th>Attachments</th></tr></thead>
+    <thead><tr><th>${t("flows.reporters.htmlStep")}</th><th>${t("flows.reporters.htmlDescription")}</th><th>${t("flows.reporters.htmlStatus")}</th><th>${t("flows.reporters.htmlError")}</th><th>${t("flows.reporters.htmlAttachments")}</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
   <script>
@@ -328,7 +376,7 @@ export function formatFlowReporter(
 		);
 	}
 
-	throw new Error(`Unknown reporter '${reporter}'.`);
+	throw new Error(t("flows.reporters.unknownReporter", { reporter }));
 }
 
 export function computeFlakySteps(

@@ -1,14 +1,16 @@
 import { cp, lstat, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { readJson, writeRecord } from "../storage/files.ts";
 
 const defaultProfile = "Default";
-const localStateFile = "Local State";
+const localStateFile =
+	/* i18n-technical: Chrome profile file name */ "Local State";
 const excluded = new Set([
 	"Cache",
-	"Code Cache",
+	/* i18n-technical: Chrome profile file name */ "Code Cache",
 	"GPUCache",
 	"DevToolsActivePort",
 ]);
@@ -21,17 +23,17 @@ const loginFiles = [
 	"Network/Cookies",
 	"Network/Cookies-journal",
 	"Network/TransportSecurity",
-	"Network/Trust Tokens",
-	"Login Data",
-	"Login Data-journal",
-	"Login Data For Account",
-	"Login Data For Account-journal",
-	"Web Data",
-	"Web Data-journal",
-	"Local Storage",
+	/* i18n-technical: Chrome profile file name */ "Network/Trust Tokens",
+	/* i18n-technical: Chrome profile file name */ "Login Data",
+	/* i18n-technical: Chrome profile file name */ "Login Data-journal",
+	/* i18n-technical: Chrome profile file name */ "Login Data For Account",
+	/* i18n-technical: Chrome profile file name */ "Login Data For Account-journal",
+	/* i18n-technical: Chrome profile file name */ "Web Data",
+	/* i18n-technical: Chrome profile file name */ "Web Data-journal",
+	/* i18n-technical: Chrome profile file name */ "Local Storage",
 	"IndexedDB",
 	"Storage",
-	"Extension Cookies",
+	/* i18n-technical: Chrome profile file name */ "Extension Cookies",
 ];
 const loginPaths = [
 	localStateFile,
@@ -86,20 +88,22 @@ export async function copyLoginProfile(
 	const source = await realpath(directory).catch(() => {
 		throw new CommandError(
 			"PROFILE_UNREADABLE",
-			"无法读取 --from 的目录，请检查路径和权限。",
+			t("browser.profile.unableReadDirectorySpecifiedByFrom"),
 		);
 	});
 	const profile = await lstat(join(source, defaultProfile)).catch((error) => {
 		if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
 		throw new CommandError(
 			"PROFILE_UNREADABLE",
-			`无法读取 ${defaultProfile}/，请检查目录权限。`,
+			t("browser.profile.unableReadPleaseCheckDirectoryPermissions", {
+				defaultProfile,
+			}),
 		);
 	});
 	if (!profile?.isDirectory()) {
 		throw new CommandError(
 			"INVALID_PROFILE",
-			`请让 --from 指向包含 ${defaultProfile}/ 的 Chrome 用户数据目录。`,
+			t("browser.profile.pleasePointFromChromeUserData", { defaultProfile }),
 		);
 	}
 	await copyProfile(source, target, isLoginPath);
@@ -109,7 +113,7 @@ export async function copyLoginProfile(
 		() => {
 			throw new CommandError(
 				"INVALID_PROFILE",
-				`无法读取 Chrome 的 ${localStateFile}，请检查用户数据目录副本。`,
+				t("browser.profile.failedReadChromeSPleaseCheck", { localStateFile }),
 			);
 		},
 	);

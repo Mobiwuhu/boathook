@@ -440,6 +440,10 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 
 `--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
 
+### Output language
+
+English is the default. Set top-level `"language": "zh-CN"` in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) for Simplified Chinese. Set `"language": "en"` to switch back. The setting controls boathook messages and help. Scripts can continue to use the same flags, JSON fields and error codes.
+
 ### Automatic stop and removal
 
 On first install, boathook stops Chrome after **one idle day** and permanently deletes the session after **seven idle days in total**. Both intervals start at `LAST USED`. If your last action finishes at 9 a.m. Monday, Chrome stops at 9 a.m. Tuesday. The session becomes eligible for deletion at 9 a.m. the following Monday. Stopping and checking status leave `LAST USED` unchanged. Starting the browser again resets it.
@@ -448,6 +452,7 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 
 ```jsonc
 {
+  "language": "en",
   "browser": {
     // Use [] to keep Chrome's local network access checks enabled.
     "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }

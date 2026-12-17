@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
@@ -13,11 +14,16 @@ import type { Response } from "../ipc/protocol.ts";
 
 const DEFAULT_USERNAME_FIELDS = ["Username", "Email"];
 const DEFAULT_PASSWORD_FIELDS = ["Password"];
-const DEFAULT_SUBMIT_BUTTONS = ["Sign in", "Log in"];
+const DEFAULT_SUBMIT_BUTTONS = [
+	/* i18n-technical: Machine-readable syntax or value */ "Sign in",
+	/* i18n-technical: Machine-readable syntax or value */ "Log in",
+];
 
 export function configuredLoginError(): string | undefined {
 	if (!trustsConfiguredLogin()) {
-		return `Login credentials from this config are disabled. Start the session with ${TRUST_PROJECT_CONFIG_ENV}=1 for config files you trust.`;
+		return t("commands.login.loginCredentialsFromThisConfigAre", {
+			TRUST_PROJECT_CONFIG_ENV,
+		});
 	}
 }
 
@@ -30,8 +36,7 @@ export async function handleLogin(
 	if (!config) {
 		return {
 			ok: false,
-			error:
-				"No session configuration loaded. Start the session with JSON containing login environments or use goto + fill + click manually.",
+			error: t("commands.login.noSessionConfigurationLoadedStartSession"),
 		};
 	}
 
@@ -42,7 +47,10 @@ export async function handleLogin(
 		const available = keys.length > 0 ? keys.join(", ") : "(none)";
 		return {
 			ok: false,
-			error: `Unknown environment: '${envName}'. Available: ${available}.`,
+			error: t("commands.login.unknownEnvironmentAvailable", {
+				envName,
+				available,
+			}),
 		};
 	}
 
@@ -56,7 +64,10 @@ export async function handleLogin(
 	if (!username || !password) {
 		return {
 			ok: false,
-			error: `Missing credentials. Set ${envConfig.userEnvVar} and ${envConfig.passEnvVar} environment variables.`,
+			error: t("commands.login.missingCredentialsSetAndEnvironmentVariables", {
+				userEnvVar: envConfig.userEnvVar,
+				passEnvVar: envConfig.passEnvVar,
+			}),
 		};
 	}
 
@@ -91,7 +102,7 @@ export async function handleLogin(
 		const currentUrl = page.url();
 		return {
 			ok: true,
-			data: `Logged in to ${envName}. Current page: ${currentUrl}`,
+			data: t("commands.login.loggedInCurrentPage", { envName, currentUrl }),
 		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -104,14 +115,14 @@ export async function handleLogin(
 				`login-failure-${Date.now()}.png`,
 			);
 			await saveImage({ path: screenshotPath, viewport: true });
-			screenshotInfo = ` Screenshot saved to ${screenshotPath}.`;
+			screenshotInfo = t("commands.login.screenshotSaved", { screenshotPath });
 		} catch {
 			// Ignore screenshot failure
 		}
 
 		return {
 			ok: false,
-			error: `Login failed: ${message}.${screenshotInfo}`,
+			error: t("commands.login.loginFailed", { message, screenshotInfo }),
 		};
 	}
 }
@@ -134,7 +145,11 @@ async function fillField(
 				throw error;
 		}
 	}
-	throw new Error(`Could not find input field matching: ${names.join(", ")}`);
+	throw new Error(
+		t("commands.login.couldNotFindInputFieldMatching", {
+			names: names.join(", "),
+		}),
+	);
 }
 
 async function clickButton(page: Page, names: string[]): Promise<void> {
@@ -149,7 +164,11 @@ async function clickButton(page: Page, names: string[]): Promise<void> {
 				throw error;
 		}
 	}
-	throw new Error(`Could not find submit button matching: ${names.join(", ")}`);
+	throw new Error(
+		t("commands.login.couldNotFindSubmitButtonMatching", {
+			names: names.join(", "),
+		}),
+	);
 }
 
 async function waitForSuccess(

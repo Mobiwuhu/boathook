@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { type Display, desktop, desktopSize } from "../browser/display.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
@@ -32,17 +33,17 @@ export function resolveViewport({
 		(height !== undefined && size === undefined) ||
 		(scale !== undefined && height === undefined)
 	)
-		invalid(
-			"Specify a size, --device or --preset. They are mutually exclusive.",
-		);
+		invalid(t("commands.viewport.specifySizeDeviceOrPresetThey"));
 	if (device !== undefined)
 		return (
 			deviceProfile(device) ??
-			invalid(`Unknown device: "${device}". Run boathook devices list.`)
+			invalid(t("commands.viewport.unknownDeviceRunDevicesList", { device }))
 		);
 	if (preset !== undefined) {
 		if (!Object.hasOwn(presets, preset))
-			invalid(`Unknown preset: "${preset}". Use mobile, tablet or desktop.`);
+			invalid(
+				t("commands.viewport.unknownPresetUseMobileTabletOr", { preset }),
+			);
 		return {
 			...desktop(presets[preset as keyof typeof presets]),
 			name: preset,
@@ -51,7 +52,7 @@ export function resolveViewport({
 	const dimensions =
 		height === undefined ? size?.split(/[xX]/) : [size, height];
 	if (dimensions?.length !== 2)
-		invalid("Expected WxH or separate width and height.");
+		invalid(t("commands.viewport.expectedWxhOrSeparateWidthAnd"));
 	const [width, h] = dimensions.map((value) => Number(value));
 	if (
 		!dimensions.every((value) => /^\d+$/.test(value ?? "")) ||
@@ -60,14 +61,14 @@ export function resolveViewport({
 		width > 10_000_000 ||
 		h > 10_000_000
 	)
-		invalid("Width and height must be positive integers up to 10000000.");
+		invalid(t("commands.viewport.widthAndHeightMustBePositive"));
 	const dpr = Number(scale ?? 1);
 	if (
 		!Number.isFinite(dpr) ||
 		dpr <= 0 ||
 		!/^(?:\d+\.?\d*|\.\d+)$/.test(scale ?? "1")
 	)
-		invalid("Scale must be a positive number.");
+		invalid(t("commands.viewport.scaleMustBePositiveNumber"));
 	return desktop({ width, height: h }, dpr);
 }
 
@@ -85,9 +86,15 @@ export async function getViewport(
 		ok: true,
 		data: [
 			`${actual.width}x${actual.height} @${actual.dpr}x`,
-			`Applied: ${describeDisplay(applied)}`,
-			`New tabs: ${describeDisplay(defaults)}`,
-			...(differences.length ? [`Changed: ${differences.join(", ")}`] : []),
+			t("commands.viewport.applied", { display: describeDisplay(applied) }),
+			t("commands.viewport.newTabs", { value: describeDisplay(defaults) }),
+			...(differences.length
+				? [
+						t("commands.viewport.changed", {
+							differences: differences.join(", "),
+						}),
+					]
+				: []),
 		].join("\n"),
 	};
 }

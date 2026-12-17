@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import { indexRefs, parseAriaSnapshot } from "../browser/refs.ts";
@@ -12,7 +13,7 @@ export type BenchmarkDeps = {
 	scratchPage?: Page;
 };
 
-const TEST_PAGE = `data:text/html,<html><body>
+const TEST_PAGE = /* i18n-technical: Machine-readable syntax or value */ `data:text/html,<html><body>
 <h1>Benchmark</h1>
 <form>
 <input type="text" name="query" placeholder="Search...">
@@ -24,7 +25,7 @@ const TEST_PAGE = `data:text/html,<html><body>
 export const benchmarkOptions = z.object({
 	iterations: z
 		.string()
-		.regex(/^[0-9]+$/, "Expected a positive decimal integer.")
+		.regex(/^[0-9]+$/, t("commands.benchmark.expectedPositiveDecimalInteger"))
 		.transform(Number)
 		.pipe(z.number().int().positive())
 		.optional(),
@@ -48,7 +49,10 @@ export function formatBenchmarkResults(
 	results: { name: string; p50: number; p95: number; p99: number }[],
 	iterations: number,
 ): string {
-	const lines = [`Benchmark (${iterations} iterations each):`, ""];
+	const lines = [
+		t("commands.benchmark.benchmarkIterationsEach", { iterations }),
+		"",
+	];
 
 	const maxName = Math.max(...results.map((r) => r.name.length), 0);
 
@@ -60,7 +64,7 @@ export function formatBenchmarkResults(
 	}
 
 	lines.push("");
-	lines.push("Target: p95 < 200ms for non-screenshot commands.");
+	lines.push(t("commands.benchmark.targetP95MsNonScreenshotCommands"));
 
 	return lines.join("\n");
 }
@@ -102,7 +106,10 @@ export async function handleBenchmark(
 			() => page.goto(TEST_PAGE).then(() => {}),
 			iterations,
 		);
-		results.push({ name: "goto (local)", ...computePercentiles(gotoLocal) });
+		results.push({
+			name: t("commands.benchmark.gotoLocal"),
+			...computePercentiles(gotoLocal),
+		});
 
 		// snapshot
 		const snapshotDurations = await measureOp(async () => {
@@ -142,17 +149,24 @@ export async function handleBenchmark(
 					{
 						iterations,
 						results,
-						target: "p95 < 200ms for non-screenshot commands.",
+						target: t("commands.benchmark.p95MsNonScreenshotCommands"),
 					},
 					2,
 				)
 			: { ok: true, data: formatBenchmarkResults(results, iterations) };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		result = { ok: false, error: `Benchmark failed: ${message}` };
+		result = {
+			ok: false,
+			error: t("commands.benchmark.benchmarkFailed", { message }),
+		};
 	}
 	const cleanup = await Promise.allSettled([
-		deps.scratchPage ? openedPage?.goto("about:blank") : openedPage?.close(),
+		deps.scratchPage
+			? openedPage?.goto(
+					/* i18n-technical: Machine-readable syntax or value */ "about:blank",
+				)
+			: openedPage?.close(),
 		directory && rm(directory, { recursive: true, force: true }),
 	]);
 	const failures = cleanup.flatMap((step) =>
@@ -163,7 +177,9 @@ export async function handleBenchmark(
 		ok: false,
 		error: [
 			result.ok ? undefined : result.error,
-			`Benchmark cleanup failed: ${failures.join("; ")}`,
+			t("commands.benchmark.benchmarkCleanupFailed", {
+				failures: failures.join("; "),
+			}),
 		]
 			.filter(Boolean)
 			.join("\n"),

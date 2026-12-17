@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type {
 	DialogAnswer,
 	PageDialogs,
@@ -29,8 +30,11 @@ export function dialogStatus(
 	return {
 		ok: true,
 		data: pending
-			? `Pending ${pending.type} dialog: "${pending.message}"`
-			: `No pending dialog. Auto-mode: ${autoMode}`,
+			? t("commands.dialog.pendingDialog", {
+					type: pending.type,
+					message: pending.message,
+				})
+			: t("commands.dialog.noPendingDialogAutoMode", { autoMode }),
 	};
 }
 
@@ -39,7 +43,8 @@ export async function answerDialog(
 	answer: DialogAnswer,
 ): Promise<Response> {
 	const result = pending?.answer(answer);
-	if (!pending || !result) return { ok: false, error: "No pending dialog." };
+	if (!pending || !result)
+		return { ok: false, error: t("commands.dialog.noPendingDialog") };
 	await result;
 	const outcome = answer.action === "accept" ? "accepted" : "dismissed";
 	return { ok: true, data: `Dialog ${outcome}: "${pending.message}"` };
@@ -57,7 +62,7 @@ export function configureDialogs(
 		ok: true,
 		data:
 			autoMode === "none"
-				? "Dialog auto-mode disabled."
-				: `Dialog auto-mode set to ${autoMode}.`,
+				? t("commands.dialog.dialogAutoModeDisabled")
+				: t("commands.dialog.dialogAutoModeSet", { autoMode }),
 	};
 }

@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { StepResult as ReporterStep } from "@boathook/plugin-sdk";
 import { isCommandError } from "@boathook/plugin-sdk";
 import type {
@@ -42,7 +43,10 @@ export function dryRunFlow(
 	flow: FlowConfig,
 	vars: Record<string, string>,
 ): string {
-	const lines = [`Dry run: ${flow.steps.length} steps`, ""];
+	const lines = [
+		t("flows.runner.dryRunSteps", { length: flow.steps.length }),
+		"",
+	];
 	function preview(steps: FlowStep[], indent: string) {
 		for (const step of steps) {
 			if ("command" in step) {
@@ -161,7 +165,11 @@ export function formatFlowReport(
 	const lines: string[] = [];
 
 	lines.push(
-		`Flow: ${flowName} (${completed}/${results.length} steps completed)`,
+		t("flows.runner.flowStepsCompleted", {
+			flowName,
+			completed,
+			length: results.length,
+		}),
 	);
 	lines.push("");
 

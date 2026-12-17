@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -28,9 +29,7 @@ export function parseScroll(
 		if (distanceOrY !== undefined) {
 			amount = Number(distanceOrY);
 			if (!distanceOrY.trim() || !Number.isFinite(amount) || amount < 0)
-				throw new Error(
-					"Scroll distance must be a finite, non-negative number of CSS pixels.",
-				);
+				throw new Error(t("commands.scroll.scrollDistanceMustBeFiniteNon"));
 		} else if (
 			target === undefined ||
 			horizontal !== 0 ||
@@ -42,15 +41,13 @@ export function parseScroll(
 	}
 	if (target?.startsWith("@"))
 		throw new Error(
-			"Use scrollintoview TARGET to scroll an element into view.",
+			t("commands.scroll.useScrollintoviewTargetScrollAnElement"),
 		);
 	if (selector !== undefined)
-		throw new Error(
-			"--selector requires a direction (up, down, left or right).",
-		);
+		throw new Error(t("commands.scroll.selectorRequiresDirectionUpDownLeft"));
 	if (target === "top" || target === "bottom") {
 		if (distanceOrY !== undefined)
-			throw new Error("Scroll top and bottom take no distance.");
+			throw new Error(t("commands.scroll.scrollTopAndBottomTakeNo"));
 		return { kind: target };
 	}
 	const x = Number(target);
@@ -61,9 +58,7 @@ export function parseScroll(
 		!Number.isFinite(x) ||
 		!Number.isFinite(y)
 	)
-		throw new Error(
-			"Provide a scroll direction, top, bottom, or two finite coordinates.",
-		);
+		throw new Error(t("commands.scroll.provideScrollDirectionTopBottomOr"));
 	return { kind: "coordinates", x, y };
 }
 
@@ -150,10 +145,14 @@ export async function handleScroll(
 		{ timeout: browserTimeout(deadline) },
 	);
 	if (json) return jsonResponse(movement);
-	const edge = movement.atBoundary ? " (at boundary)" : "";
+	const edge = movement.atBoundary ? t("commands.scroll.atBoundary") : "";
 	return {
 		ok: true,
-		data: `Scrolled ${movement.x}px horizontally, ${movement.y}px vertically${edge}`,
+		data: t("commands.scroll.scrolledPxHorizontallyPxVertically", {
+			x: movement.x,
+			y: movement.y,
+			edge,
+		}),
 	};
 }
 
@@ -168,5 +167,5 @@ export async function handleScrollIntoView(
 	});
 	return json
 		? jsonResponse({ scrolled: target })
-		: { ok: true, data: `Scrolled ${target} into view` };
+		: { ok: true, data: t("commands.scroll.scrolledIntoView", { target }) };
 }

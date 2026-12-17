@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { pluginError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Locator, Page } from "playwright";
@@ -146,7 +147,9 @@ export const elementActions = {
 	},
 	fill: {
 		behavior: { effect: "change", inputUse: "keyboard" } satisfies PageBehavior,
-		value: z.string().describe("An empty string clears the field."),
+		value: z
+			.string()
+			.describe(t("commands.locatorActions.anEmptyStringClearsField")),
 		run: ({ locator, json }: ElementInvocation, value: string) =>
 			handleFill(locator, value, json),
 	},

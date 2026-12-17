@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { callSchema } from "../ipc/protocol.ts";
 import { durationMs } from "../runtime/duration.ts";
@@ -50,7 +51,7 @@ const retentionDuration = z
 	.string()
 	.refine(
 		(value) => durationMs.safeParse(value).success,
-		"Use a duration like 7d, 24h, or 30m.",
+		t("config.schema.useDurationLikeDHOr"),
 	)
 	.optional();
 

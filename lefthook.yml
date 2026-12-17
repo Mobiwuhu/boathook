@@ -4,6 +4,8 @@ pre-commit:
       glob: "*.{js,ts,jsx,tsx,json,jsonc}"
       run: bun x --bun biome check --no-errors-on-unmatched --files-ignore-unknown=true --staged {staged_files}
       stage_fixed: true
+    i18n:
+      run: bun run lint:i18n
 
 commit-msg:
   commands:

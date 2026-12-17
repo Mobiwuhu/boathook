@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { AccessibilityNode } from "../browser/refs.ts";
 
 type SnapshotTree = {
@@ -136,13 +137,18 @@ export function hasSnapshotChanges(changes: SnapshotChanges) {
 }
 
 export function formatSnapshotChanges(changes: SnapshotChanges) {
-	if (!hasSnapshotChanges(changes)) return "No structural changes.";
+	if (!hasSnapshotChanges(changes))
+		return t("commands.snapshotDiff.noStructuralChanges");
 	let text = "";
 	const describe = ({ path, ...fields }: SnapshotChanges["added"][number]) =>
 		`${path.join(".")} ${JSON.stringify(fields)}`;
 	const lines = [
 		...(changes.previousTitle !== undefined
-			? [`Previous title ${JSON.stringify(changes.previousTitle)}`]
+			? [
+					t("commands.snapshotDiff.previousTitle", {
+						previousTitle: JSON.stringify(changes.previousTitle),
+					}),
+				]
 			: []),
 		...changes.removed.map((row) => `- ${describe(row)}`),
 		...changes.changed.map(
@@ -153,7 +159,7 @@ export function formatSnapshotChanges(changes: SnapshotChanges) {
 	];
 	for (const line of lines) {
 		if (text.length + line.length > 10_000)
-			return `${text}[... more changes. Use --json.]`;
+			return t("commands.snapshotDiff.moreChangesUseJson", { text });
 		text += `${line}\n`;
 	}
 	return text.trimEnd();

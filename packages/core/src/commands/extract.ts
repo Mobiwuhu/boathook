@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import {
 	singleElement,
@@ -55,7 +56,9 @@ export function formatLinks(
 	filter?: string,
 ): string {
 	if (links.length === 0) {
-		return filter ? `No links matching "${filter}".` : "No links found.";
+		return filter
+			? t("commands.extract.noLinksMatching", { filter })
+			: t("commands.extract.noLinksFound");
 	}
 
 	const lines = [
@@ -63,7 +66,7 @@ export function formatLinks(
 		"",
 	];
 	for (const l of links) {
-		const label = l.text.trim() || "(no text)";
+		const label = l.text.trim() || t("commands.extract.noText");
 		lines.push(`  ${label}`);
 		lines.push(`    ${l.href}`);
 	}
@@ -116,21 +119,19 @@ export async function extractTable(
 	if (!tableData)
 		return {
 			ok: false,
-			error: `Expected an HTML table matching "${selector}".`,
+			error: t("commands.extract.expectedAnHtmlTableMatching", { selector }),
 		};
 	const { headers, rows } = tableData;
 	if (options.json) {
 		if (new Set(headers).size !== headers.length)
 			return {
 				ok: false,
-				error:
-					"The table has repeated column names. Choose --csv for repeated headings.",
+				error: t("commands.extract.tableHasRepeatedColumnNamesChoose"),
 			};
 		if (rows.some((row) => row.length > headers.length))
 			return {
 				ok: false,
-				error:
-					"The table has rows wider than its headings. Choose --csv to extract all cells.",
+				error: t("commands.extract.tableHasRowsWiderThanIts"),
 			};
 		return jsonResponse(
 			rows.map((row) =>
@@ -235,17 +236,21 @@ export async function extractMeta(
 
 	// Human-readable format
 	const lines: string[] = [];
-	lines.push(`Page Meta: ${(meta.title as string) || "(no title)"}`);
+	lines.push(
+		t("commands.extract.pageMeta", {
+			value: (meta.title as string) || t("commands.extract.noTitle"),
+		}),
+	);
 	lines.push("");
 
 	if (meta.canonical) {
-		lines.push(`Canonical: ${meta.canonical}`);
+		lines.push(t("commands.extract.canonical", { canonical: meta.canonical }));
 		lines.push("");
 	}
 
 	const metaTags = meta.meta as Record<string, string>;
 	if (Object.keys(metaTags).length > 0) {
-		lines.push("Meta Tags:");
+		lines.push(t("commands.extract.metaTags"));
 		for (const [key, value] of Object.entries(metaTags)) {
 			lines.push(`  ${key}: ${value}`);
 		}
@@ -253,7 +258,7 @@ export async function extractMeta(
 	}
 
 	if (meta.openGraph) {
-		lines.push("Open Graph:");
+		lines.push(t("commands.extract.openGraph"));
 		for (const [key, value] of Object.entries(
 			meta.openGraph as Record<string, string>,
 		)) {
@@ -263,7 +268,7 @@ export async function extractMeta(
 	}
 
 	if (meta.twitterCard) {
-		lines.push("Twitter Card:");
+		lines.push(t("commands.extract.twitterCard"));
 		for (const [key, value] of Object.entries(
 			meta.twitterCard as Record<string, string>,
 		)) {
@@ -274,7 +279,10 @@ export async function extractMeta(
 
 	if (meta.jsonLd) {
 		lines.push(
-			`JSON-LD: ${(meta.jsonLd as unknown[]).length} block${(meta.jsonLd as unknown[]).length === 1 ? "" : "s"}`,
+			t("commands.extract.jsonLdBlock", {
+				length: (meta.jsonLd as unknown[]).length,
+				suffix: (meta.jsonLd as unknown[]).length === 1 ? "" : "s",
+			}),
 		);
 	}
 
@@ -308,7 +316,10 @@ export async function extractSelect(
 	}
 
 	if (elements.length === 0) {
-		return { ok: true, data: `No elements found matching "${selector}".` };
+		return {
+			ok: true,
+			data: t("commands.extract.noElementsFoundMatching", { selector }),
+		};
 	}
 
 	const lines = [

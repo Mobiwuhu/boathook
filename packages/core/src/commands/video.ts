@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import {
 	applyArtifactRetention,
@@ -14,22 +15,7 @@ import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
-export const videoUsage = `boathook --session NAME [--tab TAB] video start [--size <WxH>]
-boathook --session NAME video stop [--out <path>]
-boathook --session NAME video status
-boathook --session NAME video list
-boathook --session NAME video clean [--older-than <duration>] [--dry-run]
-
-Record the selected tab to WebM. Closing the tab through boathook or stopping
-the session saves an active recording to the session artifacts/videos directory.
-With an active trace --screenshots, the shared capture size takes precedence
-and video stop reports the dimensions saved to disk.
-
-Flags:
-  --size <WxH>   Video resolution (default: measured visual viewport in CSS pixels)
-  --out <path>   Output path for the video file (default: the session artifacts/videos directory)
-  --older-than   Delete only videos older than the given duration
-  --dry-run      Preview cleanup candidates without deleting them`;
+export const videoUsage = t("commands.video.sessionNameTabTabVideoStart");
 
 type Size = { width: number; height: number };
 // Patchright writes VP8 WebM. Read the first keyframe's coded dimensions
@@ -79,9 +65,7 @@ export function createVideoState({
 
 	async function start(page: Page, size?: Size): Promise<void> {
 		if (recording)
-			throw new Error(
-				"Video recording already in progress. Stop it first with 'boathook --session NAME video stop'.",
-			);
+			throw new Error(t("commands.video.videoRecordingAlreadyInProgressStop"));
 
 		const staging = join(directory, `.recording-${randomUUID()}`);
 		const current = {
@@ -110,7 +94,7 @@ export function createVideoState({
 			await capture.dispose();
 			const staged = Bun.file(join(current.staging, "recording.webm"));
 			if (!(await staged.exists()) || staged.size === 0)
-				throw new Error("The recording did not produce a video file.");
+				throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
 			const size = await videoDimensions(staged);
 			const sizeBytes = await Bun.write(path, staged);
 			applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
@@ -168,11 +152,13 @@ export function createVideoState({
 		status() {
 			if (recording) {
 				const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
-				return `Video recording in progress (${elapsed}s elapsed)`;
+				return t("commands.video.videoRecordingInProgressSElapsed", {
+					elapsed,
+				});
 			}
 			return interrupted
-				? "Video recording interrupted because its tab closed."
-				: "No video recording active.";
+				? t("commands.video.videoRecordingInterruptedBecauseItsTab")
+				: t("commands.video.noVideoRecordingActive");
 		},
 	};
 }
@@ -194,7 +180,8 @@ export function parseVideoSize(value: string): Size | undefined {
 export function listVideos(directory: string, json = false): Response {
 	const videos = listArtifactFiles(directory, VIDEO_ARTIFACT_KIND);
 	if (json) return jsonResponse(videos);
-	if (videos.length === 0) return { ok: true, data: "No videos found." };
+	if (videos.length === 0)
+		return { ok: true, data: t("commands.video.noVideosFound") };
 	const lines = videos.map(
 		(v) =>
 			`${v.name}  ${formatArtifactBytes(v.sizeBytes)}  ${new Date(v.mtimeMs).toISOString()}`,
@@ -215,7 +202,7 @@ export async function startVideo(
 			await video.start(page);
 			return {
 				ok: true,
-				data: "Video recording started at the active trace's frame size. --size does not apply. Video stop reports the saved dimensions.",
+				data: t("commands.video.videoRecordingStartedAtActiveTrace"),
 			};
 		}
 		const { width, height } = parsedSize ?? (await measure(page)).visual;
@@ -223,13 +210,16 @@ export async function startVideo(
 		await video.start(page, size);
 		return {
 			ok: true,
-			data: `Video recording started (${size.width}x${size.height}). Use 'boathook --session NAME video stop --out video.webm' to save.`,
+			data: t("commands.video.videoRecordingStartedXUseSession", {
+				width: size.width,
+				height: size.height,
+			}),
 		};
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return {
 			ok: false,
-			error: `Failed to start video recording: ${message}`,
+			error: t("commands.video.failedStartVideoRecording", { message }),
 		};
 	}
 }
@@ -243,18 +233,22 @@ export async function stopVideo(
 		return file
 			? {
 					ok: true,
-					data: `Video saved to ${file.path} (${file.size ? `${file.size.width}x${file.size.height}, ` : ""}${file.elapsed}s, ${formatArtifactBytes(file.sizeBytes)})`,
+					data: t("commands.video.videoSavedS", {
+						path: file.path,
+						suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
+						elapsed: file.elapsed,
+						value: formatArtifactBytes(file.sizeBytes),
+					}),
 				}
 			: {
 					ok: false,
-					error:
-						"No video recording in progress. Start one with 'boathook --session NAME video start'.",
+					error: t("commands.video.noVideoRecordingInProgressStart"),
 				};
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return {
 			ok: false,
-			error: `Failed to stop video recording: ${message}`,
+			error: t("commands.video.failedStopVideoRecording", { message }),
 		};
 	}
 }

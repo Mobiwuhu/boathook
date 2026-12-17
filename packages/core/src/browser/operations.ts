@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type {
 	BrowserContext,
@@ -222,7 +223,9 @@ export class BrowserOperations {
 				? this.active.size > 0
 				: this.active.has(resource) || this.active.has(this.context);
 		if (conflicts) {
-			throw new Error("Overlapping browser operations for the same resource");
+			throw new Error(
+				t("browser.operations.overlappingBrowserOperationsSameResource"),
+			);
 		}
 		const cancellation = new AbortController();
 		const operation = new BrowserOperation(
@@ -300,7 +303,9 @@ export class BrowserOperations {
 		const { operation } = this.authorize(this.context, "newPage");
 		const { newScratchPage, closePage } = this.pages;
 		if (!newScratchPage || !closePage)
-			throw new Error("Scratch pages require managed browser pages.");
+			throw new Error(
+				t("browser.operations.scratchPagesRequireManagedBrowserPages"),
+			);
 		return operation.track(async () => {
 			const page =
 				reuse && this.scratch && !this.scratch.isClosed()
@@ -357,7 +362,7 @@ export class BrowserOperations {
 		)
 			throw new CommandError(
 				"BROWSER_OPERATION_ENDED",
-				"The browser operation has ended.",
+				t("browser.operations.browserOperationHasEnded"),
 			);
 		const { operation } = execution;
 		if (
@@ -370,7 +375,7 @@ export class BrowserOperations {
 		)
 			throw new CommandError(
 				"BROWSER_OPERATION_SCOPE",
-				"The browser operation does not own this resource.",
+				t("browser.operations.browserOperationDoesNotOwnThis"),
 			);
 		if (!execution.observationOnly && !cleanupMethods.has(method))
 			operation.signal?.throwIfAborted();
@@ -394,7 +399,7 @@ export class BrowserOperations {
 	): T {
 		let use = this.pageUses.get(page);
 		if (use && use.operation !== operation)
-			throw new Error("Overlapping work on the same browser page");
+			throw new Error(t("browser.operations.overlappingWorkSameBrowserPage"));
 		if (!use) {
 			const release = this.pages.usePage?.(page);
 			use = new PageUse(operation, () => {
@@ -427,7 +432,7 @@ export class BrowserOperations {
 			)
 				throw new CommandError(
 					"BROWSER_OPERATION_SCOPE",
-					"This operation owns a browser context. Use its pages and methods.",
+					t("browser.operations.thisOperationOwnsBrowserContextUse"),
 				);
 			// Opening a CDP session through Context addresses the Page or Frame argument.
 			const attachment =
@@ -490,12 +495,12 @@ export class BrowserOperations {
 		if (target === this.context && name === "close")
 			throw new CommandError(
 				"BROWSER_OPERATION_SCOPE",
-				"Use boathook session stop to close the session's browser context.",
+				t("browser.operations.useSessionStopCloseSessionS"),
 			);
 		if (name === "emit")
 			throw new CommandError(
 				"BROWSER_OPERATION_SCOPE",
-				"Only the browser can emit its events.",
+				t("browser.operations.onlyBrowserCanEmitItsEvents"),
 			);
 		if (name === "removeAllListeners")
 			return listeners.clear(target, args[0], args[1], persistent);
@@ -528,7 +533,7 @@ export class BrowserOperations {
 				if (options?.runBeforeUnload)
 					throw new CommandError(
 						"BROWSER_OPERATION_SCOPE",
-						"Managed pages close without a beforeunload prompt.",
+						t("browser.operations.managedPagesCloseWithoutBeforeunloadPrompt"),
 					);
 				return this.pages.closePage(resource as Page, options);
 			}

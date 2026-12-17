@@ -1,9 +1,10 @@
+import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
 import { singleElement } from "./refs.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
 const MODALS =
-	'dialog:modal, [aria-modal="true"]:is(dialog, [role="dialog"], [role="alertdialog"])';
+	/* i18n-technical: CSS selector */ 'dialog:modal, [aria-modal="true"]:is(dialog, [role="dialog"], [role="alertdialog"])';
 
 export async function snapshotScope(
 	root: DocumentRoot,
@@ -91,7 +92,9 @@ export async function snapshotScope(
 	if (!dialog) return { source, blocked: false, modal: false };
 	const handle = await dialog.elementHandle({ timeout });
 	if (!handle)
-		throw new Error("Modal changed during snapshot. Run snapshot again.");
+		throw new Error(
+			t("browser.snapshotScope.modalChangedDuringSnapshotRunSnapshot"),
+		);
 	try {
 		const inside = await source.evaluate(
 			(element, ancestor) => {

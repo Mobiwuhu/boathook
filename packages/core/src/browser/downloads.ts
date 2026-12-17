@@ -1,4 +1,5 @@
 import { EventEmitter, once } from "node:events";
+import { t } from "@boathook/i18n";
 import type { Download, Page } from "playwright";
 
 // BrowserContext owns the temporary files. This page owns only the receipts.
@@ -39,7 +40,8 @@ export class PageDownloads {
 	): Promise<Download> {
 		for (;;) {
 			signal.throwIfAborted();
-			if (this.closed) throw new Error("The download page closed.");
+			if (this.closed)
+				throw new Error(t("browser.downloads.downloadPageClosed"));
 			const index = this.pending.findIndex(
 				({ id, file }) => id > after && matches(file.url()),
 			);

@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 
-fail() { printf '%s\n' "$1" >&2; exit 1; }
+if ! declare -F installer_print >/dev/null; then
+  source "$(dirname -- "${BASH_SOURCE[0]}")/../install.sh"
+fi
 
 resolve_install_paths() {
   store=${BOATHOOK_STATE_DIR:-"$HOME/.boathook"}
   entry_dir=${BOATHOOK_BIN_DIR:-"$HOME/.local/bin"}
-  [[ $store = /* && $entry_dir = /* ]] || fail '请为 BOATHOOK_STATE_DIR 和 BOATHOOK_BIN_DIR 使用绝对路径。'
+  [[ $store = /* && $entry_dir = /* ]] || installer_fail absolutePaths
   entry="$entry_dir/boathook"
 }
 
 check_command_entry() {
   if [[ -n ${BOATHOOK_EXPECTED_ENTRY-} && $(readlink -- "$entry") != "$BOATHOOK_EXPECTED_ENTRY" ]]; then
-    fail 'boathook 命令入口在升级期间已更改，请重新检查版本后重试。'
+    installer_fail entryChanged
   fi
   if [[ -e $entry || -L $entry ]]; then
     [[ -L $entry && ! -d $entry && $(readlink "$entry") == "$store/releases/"*/bin/boathook ]] ||
-      fail "已有其他命令占用 $entry，请指定其他 BOATHOOK_BIN_DIR。"
+      installer_fail entryOccupied "$entry"
   fi
 }
 
@@ -27,6 +29,7 @@ initialize_local_config() (
   trap 'rm -- "$tmp"' EXIT
   cat > "$tmp" <<'JSONC'
 {
+  "language": "en",
   "browser": {
     // Use [] to keep Chrome's local network access checks enabled.
     "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
@@ -42,8 +45,8 @@ initialize_local_config() (
 }
 JSONC
   ln -- "$tmp" "$config"
-  printf '已创建 %s。普通会话闲置 1 天后停机，闲置满 7 天后永久删除会话资料。注释掉 deleteIfIdleFor 可保留资料。\n' "$config"
-  printf '新会话默认关闭 Chrome 本地网络访问检查。\n'
+  installer_print configCreated "$config"
+  installer_print newSessionNetworkChecks
 )
 
 link_command_entry() {
@@ -59,7 +62,7 @@ link_command_entry() {
   if ! ln -s -- "$1" "$stage/boathook" || ! mv -f -- "$stage/boathook" "$entry"; then
     rm -f -- "$stage/boathook"
     rmdir -- "$stage"
-    fail '切换 boathook 命令入口失败，请检查安装目录权限。'
+    installer_fail entryUpdateFailed
   fi
   rmdir -- "$stage"
 }

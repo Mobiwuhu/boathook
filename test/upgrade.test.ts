@@ -90,7 +90,7 @@ esac
 		await chmod(previous, 0o700);
 		const receipt = prepareUpgrade(previous, scratch);
 		expect(receipt.exitCode).toBe(1);
-		expect(receipt.stderr.toString()).toContain("qa-next 已重开");
+		expect(receipt.stderr.toString()).toContain("Session qa-next has reopened");
 		expect((await Bun.file(join(scratch, "stopped")).text()).trim()).toBe(
 			"qa-first",
 		);
@@ -153,7 +153,7 @@ esac
 		const receipt = prepareUpgrade(previous, scratch);
 		const error = receipt.stderr.toString();
 		expect(receipt.exitCode).toBe(1);
-		expect(error).toMatch(/qa-tabs.*标签页.*1.*2/);
+		expect(error).toMatch(/qa-tabs.*tab checkpoint.*1.*2/i);
 		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
@@ -182,7 +182,7 @@ esac
 		await chmod(previous, 0o700);
 		const receipt = prepareUpgrade(previous, scratch);
 		expect(receipt.exitCode).toBe(1);
-		expect(receipt.stderr.toString()).toContain("保留了上次保存的标签页");
+		expect(receipt.stderr.toString()).toContain("retained the last saved tabs");
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

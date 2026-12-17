@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { t } from "@boathook/i18n";
 import { CommandTimeout } from "./timeout.ts";
 
 export type Recovery = {
@@ -85,7 +86,7 @@ export class Operation {
 		run: (signal: AbortSignal, deadline?: number) => Promise<T>,
 	): Work<T> {
 		if (this.parent?.finished)
-			throw new Error("The parent operation has ended");
+			throw new Error(t("runtime.operation.parentOperationHasEnded"));
 		const result = Promise.withResolvers<T>();
 		const { signal } = this.cancellation;
 		const abort = () => this.cancel(outer?.reason);

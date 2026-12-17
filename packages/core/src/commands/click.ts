@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { ElementHandle, Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
@@ -15,7 +16,7 @@ async function withNearest(
 	const box = await anchor.boundingBox({
 		timeout: Math.min(5000, browserTimeout(deadline)),
 	});
-	if (!box) throw new Error("The --near anchor must be visible.");
+	if (!box) throw new Error(t("commands.click.nearAnchorMustBeVisible"));
 	const x = box.x + box.width / 2,
 		y = box.y + box.height / 2;
 	const candidates = await locator.elementHandles();
@@ -35,7 +36,8 @@ async function withNearest(
 				best = match;
 			}
 		}
-		if (!best) throw new Error("No unique visible match near the anchor.");
+		if (!best)
+			throw new Error(t("commands.click.noUniqueVisibleMatchNearAnchor"));
 		return await perform(best);
 	} finally {
 		await Promise.all(

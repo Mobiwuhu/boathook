@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 
@@ -37,7 +38,7 @@ function connected(target: Attached) {
 	if (target.disconnected)
 		throw new CommandError(
 			"ENVIRONMENT_DISCONNECTED",
-			"Chrome detached the page connection. Reopen the tab before using emulation.",
+			t("browser.environment.chromeDetachedPageConnectionReopenTab"),
 		);
 	return target.client;
 }
@@ -99,7 +100,9 @@ export class BrowserEnvironment {
 			if (this.offline) await network(target, true, undefined);
 			connected(target);
 			if (page.isClosed())
-				throw new Error("Page closed during environment preparation.");
+				throw new Error(
+					t("browser.environment.pageClosedDuringEnvironmentPreparation"),
+				);
 			this.pages.set(page, target);
 		});
 	}
@@ -138,7 +141,10 @@ export class BrowserEnvironment {
 			if (failures)
 				throw new CommandError(
 					"NETWORK_ROLLBACK_FAILED",
-					`${String(error)}. Could not restore network settings on ${failures} page(s). Reapply offline mode or reopen disconnected tabs.`,
+					t("browser.environment.couldNotRestoreNetworkSettingsPage", {
+						value: String(error),
+						failures,
+					}),
 				);
 			throw error;
 		}
@@ -159,7 +165,10 @@ export class BrowserEnvironment {
 	forPage(raw: Page, signal?: AbortSignal, page = raw) {
 		const target = this.pages.get(raw);
 		if (!target)
-			throw new CommandError("TAB_GONE", "Page environment is unavailable.");
+			throw new CommandError(
+				"TAB_GONE",
+				t("browser.environment.pageEnvironmentUnavailable"),
+			);
 		return {
 			// Chromium pauses animation frames on hidden pages. Keep Playwright's
 			// actionability checks running for the duration of input, without selecting
@@ -171,12 +180,12 @@ export class BrowserEnvironment {
 				if (target.inputUnknown)
 					throw new CommandError(
 						"INPUT_CLEANUP_FAILED",
-						"Reopen this tab before sending input. The previous input could not be released safely.",
+						t("browser.environment.reopenThisTabBeforeSendingInput"),
 					);
 				if (target.keepMode !== "live" && target.keepMode !== "throttled")
 					throw new CommandError(
 						"TAB_NOT_ACTIVE",
-						"Use tab switch to resume this tab in front, or tab keep throttled to resume it in the background.",
+						t("browser.environment.useTabSwitchResumeThisTab"),
 						2,
 					);
 				const temporaryFocus = target.keepMode === "throttled";
@@ -217,7 +226,10 @@ export class BrowserEnvironment {
 						if (!raw.isClosed()) {
 							target.inputUnknown = true;
 							failures.push(
-								`Could not release ${key}. Reopen the tab. ${error}`,
+								t("browser.environment.couldNotReleaseReopenTab", {
+									key,
+									error,
+								}),
 							);
 						}
 					}
@@ -229,7 +241,10 @@ export class BrowserEnvironment {
 						if (!raw.isClosed()) {
 							target.keepMode = "unknown";
 							failures.push(
-								`Could not restore background scheduling after input. Resume or reopen this tab. ${error}`,
+								t(
+									"browser.environment.couldNotRestoreBackgroundSchedulingAfter",
+									{ error },
+								),
 							);
 						}
 					}
@@ -276,7 +291,7 @@ export class BrowserEnvironment {
 						throw new CommandError(
 							"TAB_KEEP_ROLLBACK_FAILED",
 							String(error) +
-								"\nCould not restore the previous Chrome tab policy: " +
+								t("browser.environment.couldNotRestorePreviousChromeTab") +
 								String(restore),
 						);
 					}
@@ -322,7 +337,11 @@ export class BrowserEnvironment {
 						await target.controller.apply(desired, this.opts);
 						const delta = differences(desired, await measure(page));
 						if (delta.length)
-							throw new Error(`Chrome did not apply ${delta.join(", ")}`);
+							throw new Error(
+								t("browser.environment.chromeDidNotApply", {
+									delta: delta.join(", "),
+								}),
+							);
 						signal?.throwIfAborted();
 						connected(target);
 						target.display = this.defaults = desired;
@@ -334,7 +353,10 @@ export class BrowserEnvironment {
 						} catch (restore) {
 							throw new CommandError(
 								"DISPLAY_ROLLBACK_FAILED",
-								`${String(error)}. Could not restore display: ${String(restore)}. Check viewport get.`,
+								t("browser.environment.couldNotRestoreDisplayCheckViewport", {
+									value: String(error),
+									value2: String(restore),
+								}),
 							);
 						}
 						throw error;
@@ -345,7 +367,7 @@ export class BrowserEnvironment {
 				if (target.networkUnknown)
 					throw new CommandError(
 						"NETWORK_UNKNOWN",
-						"Reapply the network settings before checking status.",
+						t("browser.environment.reapplyNetworkSettingsBeforeCheckingStatus"),
 					);
 				return { offline: this.offline, limit: target.limit };
 			},

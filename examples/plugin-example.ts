@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError, definePlugin } from "@boathook/plugin-sdk";
 
 // From the repository root:
@@ -11,13 +12,13 @@ export default definePlugin({
 			commands: [
 				command.page({
 					name: "timing",
-					summary: "Show page load timing metrics",
+					summary: t("examples.timing.summary"),
 					async run({ page }) {
 						const url = page.url();
 						if (url === "about:blank")
 							throw new CommandError(
 								"NAVIGATION_TIMING_UNAVAILABLE",
-								"Navigate to a page first.",
+								t("examples.timing.navigateFirst"),
 							);
 
 						const timing = await page.evaluate(() => {
@@ -45,7 +46,7 @@ export default definePlugin({
 						if (!timing)
 							throw new CommandError(
 								"NAVIGATION_TIMING_UNAVAILABLE",
-								"No navigation timing data available.",
+								t("examples.timing.noTiming"),
 							);
 						return { url, ...timing };
 					},

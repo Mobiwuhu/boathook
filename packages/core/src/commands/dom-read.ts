@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Locator, Page } from "playwright";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
@@ -116,12 +117,15 @@ export async function readField(
 			: { kind: "attribute", name: attribute },
 	);
 	if (values.length !== 1)
-		return { ok: false, error: "The target changed while reading the field." };
+		return {
+			ok: false,
+			error: t("commands.domRead.targetChangedWhileReadingField"),
+		};
 	const result = values[0];
 	if (!result)
 		return {
 			ok: false,
-			error: "Expected an input, textarea or select element.",
+			error: t("commands.domRead.expectedAnInputTextareaOrSelect"),
 		};
 	return json
 		? jsonResponse(result)
@@ -133,13 +137,16 @@ export async function readField(
 
 export async function readBox(page: Page, locator: Locator): Promise<Response> {
 	const element = await locator.elementHandle({ timeout: 1500 });
-	if (!element) return { ok: false, error: "Element is no longer attached." };
+	if (!element)
+		return { ok: false, error: t("commands.domRead.elementNoLongerAttached") };
 	try {
 		const box = await element.boundingBox();
-		if (!box) return { ok: false, error: "Element has no visible box." };
+		if (!box)
+			return { ok: false, error: t("commands.domRead.elementHasNoVisibleBox") };
 		const owner = await element.ownerFrame();
 		const frame = owner ? page.frames().indexOf(owner) : -1;
-		if (frame < 0) return { ok: false, error: "Element frame is detached." };
+		if (frame < 0)
+			return { ok: false, error: t("commands.domRead.elementFrameDetached") };
 		return jsonResponse({
 			...box,
 			frame,

@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession } from "playwright";
 
@@ -37,7 +38,7 @@ export async function applyKeepMode(
 			if (performance.now() >= deadline)
 				throw new CommandError(
 					"TAB_KEEP_VISIBLE",
-					"Only a hidden background tab can be frozen.",
+					t("browser.lifecycle.onlyHiddenBackgroundTabCanBe"),
 					2,
 				);
 			await Bun.sleep(50);

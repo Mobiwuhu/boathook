@@ -35,7 +35,9 @@ export function writeCommandResponse(
 	);
 	if (response.report && !target.json) {
 		process.exitCode = error.exitCode;
-		process.stdout.write(`${commandText(response.report)}\n`);
+		process.stdout.write(
+			/* i18n-technical: Emit already formatted report */ `${commandText(response.report)}\n`,
+		);
 		return;
 	}
 	writeError(command, error, target.json, target.session, {
@@ -58,7 +60,9 @@ export function writeResult(
 				attachments: options.attachments,
 			})
 		: (options.text ?? JSON.stringify(data));
-	process.stdout.write(`${output}\n`);
+	process.stdout.write(
+		/* i18n-technical: Emit already formatted command response */ `${output}\n`,
+	);
 }
 
 export function writeError(
@@ -73,7 +77,7 @@ export function writeError(
 	process.exitCode = isCommandError(error) ? error.exitCode : 1;
 	if (json) {
 		process.stdout.write(
-			`${JSON.stringify({
+			/* i18n-technical: Emit the JSON error envelope */ `${JSON.stringify({
 				ok: false,
 				command,
 				session,
@@ -83,6 +87,9 @@ export function writeError(
 			})}\n`,
 		);
 	} else {
-		process.stderr.write(options?.text ?? `${code}: ${message}\n`);
+		process.stderr.write(
+			options?.text ??
+				/* i18n-technical: Stable error line format */ `${code}: ${message}\n`,
+		);
 	}
 }

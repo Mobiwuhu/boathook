@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 
 // Bun otherwise resolves require.resolve(package.json) to the build machine's
 // absolute path. Bundle the actual driver manifest alongside the executable.
@@ -36,6 +37,7 @@ const result = await Bun.build({
 		},
 	],
 });
-if (!result.success) throw new AggregateError(result.logs, "CLI build failed");
+if (!result.success)
+	throw new AggregateError(result.logs, t("cli.build.cliBuildFailed"));
 if (metafile && result.metafile)
 	await Bun.write(metafile, JSON.stringify(result.metafile));

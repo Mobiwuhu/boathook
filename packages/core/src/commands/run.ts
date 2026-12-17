@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	callerPath,
@@ -16,7 +17,7 @@ export const scriptStdin: ReadCliInput = async (input, stdin) => {
 	if (input.inputJson !== undefined)
 		throw new CommandError(
 			"INVALID_INPUT",
-			"请只选择 --input 或 --input-json。",
+			t("commands.run.pleaseSpecifyEitherInputOrInput"),
 			2,
 		);
 	delete input.input;
@@ -25,12 +26,16 @@ export const scriptStdin: ReadCliInput = async (input, stdin) => {
 export const scriptArguments = z.object({
 	file: callerPath()
 		.min(1)
-		.meta({ callerPath: true, description: "Script path" }),
+		.meta({ callerPath: true, description: t("commands.run.scriptPath") }),
 	args: z.array(z.string()).optional().meta({ afterSeparator: true }),
 });
 export const scriptOptions = z.object({
-	inputJson: z.string().optional().describe("直接传入 JSON"),
-	input: z.string().min(1).optional().describe("JSON 文件路径，- 代表标准输入"),
+	inputJson: z.string().optional().describe(t("commands.run.passJsonDirectly")),
+	input: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(t("commands.run.pathJsonFileRepresentsStandardInput")),
 });
 
 export function scriptInput({
@@ -38,9 +43,9 @@ export function scriptInput({
 	inputJson,
 }: z.infer<typeof scriptOptions>) {
 	if (input === "-")
-		throw new Error("Flow steps require a file path or --input-json.");
+		throw new Error(t("commands.run.flowStepsRequireFilePathOr"));
 	if (input !== undefined && inputJson !== undefined)
-		throw new Error("Choose --input or --input-json.");
+		throw new Error(t("commands.run.chooseInputOrInputJson"));
 	if (input !== undefined)
 		return async (cwd: string) => Bun.file(resolve(cwd, input)).json();
 	const data: unknown =
@@ -64,13 +69,17 @@ export async function handleRun(
 	signal?: AbortSignal,
 ): Promise<Response> {
 	try {
-		if (!path) return { ok: false, error: "请指定要运行的 TS 或 JS 文件。" };
+		if (!path)
+			return { ok: false, error: t("commands.run.pleaseSpecifyTsOrJsFile") };
 		const info = await stat(path);
 		signal?.throwIfAborted();
 		// Bun preserves the version suffix in filesystem module specifiers.
 		const script = await import(`${path}?boathook=${info.mtimeMs}`);
 		if (typeof script.default !== "function") {
-			return { ok: false, error: "脚本需要默认导出一个函数。" };
+			return {
+				ok: false,
+				error: t("commands.run.scriptMustDefaultExportFunction"),
+			};
 		}
 		signal?.throwIfAborted();
 		const data: unknown = await script.default({

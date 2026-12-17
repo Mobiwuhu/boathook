@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { createLogger } from "../runtime/logger.ts";
 import { readSessionPluginEntries } from "../session/plugin-references.ts";
 import { listDirectories } from "../session/store.ts";
@@ -63,8 +64,11 @@ export async function collectUnusedPluginPackages(): Promise<void> {
 			}
 		});
 	} catch (error) {
-		createLogger().warn("未能回收未引用的插件安装目录。", {
-			error: String(error),
-		});
+		createLogger().warn(
+			t("plugins.retention.failedReleasePluginInstallationDirectoryThat"),
+			{
+				error: String(error),
+			},
+		);
 	}
 }

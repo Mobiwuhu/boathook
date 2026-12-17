@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Page } from "playwright";
@@ -27,29 +28,19 @@ export type TabRegistry = Pick<
 	| "resolve"
 >;
 
-export const tabUsage = `boathook --session NAME tab list                       List tabs and mark the current one
-boathook --session NAME tab new [url] [--name NAME]     Open a tab and set it as current
-boathook --session NAME [--tab TAB] tab rename NAME     Name the selected or current tab
-boathook --session NAME --tab TAB tab switch  Resume and focus the tab in Chrome and select it for later commands
-boathook --session NAME [--tab TAB] tab close   Close the selected or current tab
-boathook --session NAME [--tab TAB] tab keep <live|throttled|frozen>
-
-TAB is a tab name or ID. Tab positions start at 1. --tab selects one command.
-To keep using the same tab across calls, reuse its ID from tab list.`;
+export const tabUsage = t("commands.tab.sessionNameTabListListTabs");
 
 export const tabCommands = commandGroup(
-	{ description: "Manage browser tabs", usage: tabUsage },
+	{ description: t("commands.tab.manageBrowserTabs"), usage: tabUsage },
 	{
 		list: parsedQueryCommand({
-			description:
-				"List open tabs with their last known titles. Use title for a live read.",
+			description: t("commands.tab.listOpenTabsTheirLastKnown"),
 			run: ({ listTabs }) => listTabs(),
 		}),
 		keep: parsedPageCommand({
 			behavior: readPage,
-			description: "Set the selected tab's background execution policy",
-			details:
-				"Modes: live emulates focus and lets work continue. throttled restores Chrome background scheduling. frozen suspends page tasks. The actual Chrome foreground tab stays selected.",
+			description: t("commands.tab.setSelectedTabSBackgroundExecution"),
+			details: t("commands.tab.modesLiveEmulatesFocusAndLets"),
 			args: z.object({ mode: z.enum(keepModes) }),
 			run: async ({ environment, identity, input, request }) => {
 				const result = await environment.setKeep(input.args.mode);
@@ -63,13 +54,13 @@ export const tabCommands = commandGroup(
 								": " +
 								result.mode +
 								(result.focusEmulated
-									? " (emulated focus, background CPU work can continue)."
+									? t("commands.tab.emulatedFocusBackgroundCpuWorkCan")
 									: "."),
 						};
 			},
 		}),
 		new: parsedContextCommand({
-			description: "Open a new tab",
+			description: t("commands.tab.openNewTab"),
 			args: z.object({ url: z.string().optional() }),
 			options: z.object({ name: tabNameSchema.optional() }),
 			run: ({ tabs, tabPage, input, signal, executionDeadline }) =>
@@ -83,23 +74,24 @@ export const tabCommands = commandGroup(
 				),
 		}),
 		rename: parsedContextCommand({
-			description: "Rename the selected tab",
+			description: t("commands.tab.renameSelectedTab"),
 			args: z.object({ name: tabNameSchema }),
 			run: ({ tabs, request, input }) => {
 				const selected = resolveTabTarget(tabs, request);
 				tabs.rename(selected, input.args.name);
 				return {
 					ok: true,
-					data: `Renamed tab ${selected.identity.id} to ${selected.name}.`,
+					data: t("commands.tab.renamedTab", {
+						id: selected.identity.id,
+						name: selected.name,
+					}),
 				};
 			},
 		}),
 		switch: parsedContextCommand({
 			requiresTab: true,
-			description:
-				"Bring the tab to the foreground and select it for subsequent commands",
-			details:
-				"Switching resumes a frozen tab under Chrome's native scheduling. Ordinary --tab actions keep the current selection and foreground tab.",
+			description: t("commands.tab.bringTabForegroundAndSelectIt"),
+			details: t("commands.tab.switchingResumesFrozenTabUnderChrome"),
 			run: async ({ tabs, tabPage: pageFor, resumeTab, request, signal }) => {
 				const selected = resolveTabTarget(tabs, request);
 				await resumeTab(selected);
@@ -121,23 +113,27 @@ export const tabCommands = commandGroup(
 					});
 				return {
 					ok: true,
-					data: `Switched to tab ${index}: "${title}" (${url})`,
+					data: t("commands.tab.switchedTab", { index, title, url }),
 				};
 			},
 		}),
 		close: parsedContextCommand({
-			description: "Close the selected tab",
+			description: t("commands.tab.closeSelectedTab"),
 			plan: () => ({ allowHeldInput: true }),
 			run: async ({ tabs, tabPage: pageFor, request, signal }) => {
 				const selected = resolveTabTarget(tabs, request);
 				const index = tabs.indexOf(selected) + 1;
 				await tabs.close(selected);
 				const activeTab = tabs.find();
-				const data = `Closed tab ${index}.`;
+				const data = t("commands.tab.closedTab", { index });
 				if (!activeTab || signal?.aborted) return { ok: true, data };
 				return {
 					ok: true,
-					data: `${data} Active tab is now ${tabs.indexOf(activeTab) + 1}: "${await tabTitle(activeTab, pageFor(activeTab))}"`,
+					data: t("commands.tab.activeTabNow", {
+						data,
+						indexOf: tabs.indexOf(activeTab) + 1,
+						value: await tabTitle(activeTab, pageFor(activeTab)),
+					}),
 				};
 			},
 		}),
@@ -166,7 +162,9 @@ export function listTabs(tabs: ManagedTabs, json: boolean): Response {
 		name: tab.name,
 		openerTabId: tab.openerTabId,
 		active: tab === activeTab,
-		title: tab.dialogs.pending ? "(dialog open)" : (tab.title ?? null),
+		title: tab.dialogs.pending
+			? t("commands.tab.dialogOpen")
+			: (tab.title ?? null),
 		url: tabs.page(tab).url(),
 	}));
 	if (json) return jsonResponse(entries);
@@ -174,9 +172,13 @@ export function listTabs(tabs: ManagedTabs, json: boolean): Response {
 		ok: true,
 		data: entries
 			.map(({ index, tabId, name, active, title, url, openerTabId }) => {
-				const label = name ? `${name} (${tabId})` : tabId;
+				const label = name
+					? /* i18n-technical: Machine-readable syntax or value */ `${name} (${tabId})`
+					: tabId;
 				const marker = active ? " [active]" : "";
-				const opener = openerTabId ? ` [opened by ${openerTabId}]` : "";
+				const opener = openerTabId
+					? t("commands.tab.openedBy", { openerTabId })
+					: "";
 				return `  ${index}. ${label}${marker}${opener} "${title ?? ""}" (${url})`;
 			})
 			.join("\n"),
@@ -184,7 +186,7 @@ export function listTabs(tabs: ManagedTabs, json: boolean): Response {
 }
 
 function tabTitle(tab: TabState, page: Page): string | Promise<string> {
-	return tab.dialogs.pending ? "(dialog open)" : page.title();
+	return tab.dialogs.pending ? t("commands.tab.dialogOpen") : page.title();
 }
 
 async function handleNew(
@@ -198,8 +200,9 @@ async function handleNew(
 	const tab = await tabs.newTab(name);
 	signal?.throwIfAborted();
 	const index = tabs.activate(tab) + 1;
-	const label = `${index} (${tab.name ?? tab.identity.id})`;
-	if (!url) return { ok: true, data: `Opened tab ${label} (blank)` };
+	const label = /* i18n-technical: Machine-readable syntax or value */ `${index} (${tab.name ?? tab.identity.id})`;
+	if (!url)
+		return { ok: true, data: t("commands.tab.openedTabBlank", { label }) };
 	await pageFor(tab).goto(url, {
 		waitUntil: "domcontentloaded",
 		timeout:
@@ -207,5 +210,5 @@ async function handleNew(
 				? DEFAULT_TIMEOUT_MS
 				: Math.max(1, deadline - performance.now()),
 	});
-	return { ok: true, data: `Opened tab ${label}: ${url}` };
+	return { ok: true, data: t("commands.tab.openedTab", { label, url }) };
 }

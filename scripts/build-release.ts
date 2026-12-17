@@ -1,6 +1,7 @@
 import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { loadProductPlugin } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import {
 	type PluginManifest,
 	pluginManifestFile,
@@ -12,6 +13,7 @@ import {
 	npmArchiveName,
 	npmPackages,
 	readReleaseVersion,
+	stagePluginSdk,
 } from "./release-packages.ts";
 
 const repo = join(import.meta.dir, "..");
@@ -20,7 +22,7 @@ const version = await readReleaseVersion(repo);
 const repository =
 	process.env.BOATHOOK_RELEASE_REPO ?? process.env.GITHUB_REPOSITORY;
 if (repository && !githubRepository.test(repository)) {
-	throw new Error("请为发行包指定有效的 GitHub OWNER/REPO。");
+	throw new Error(t("release.buildRelease.pleaseSpecifyValidGithubOwnerRepo"));
 }
 const chromeVersion = "153.0.8010.12";
 const chromeBuilds = {
@@ -59,7 +61,11 @@ const releasePlatform = `${process.platform}-${process.arch}`;
 const releaseDirectoryName = `boathook-${releasePlatform}`;
 const chromeBuild = chromeBuilds[releasePlatform as keyof typeof chromeBuilds];
 if (!chromeBuild) {
-	throw new Error(`此平台暂不提供 boathook 发行包：${releasePlatform}。`);
+	throw new Error(
+		t("release.buildRelease.thisPlatformDoesNotCurrentlySupport", {
+			releasePlatform,
+		}),
+	);
 }
 const chromeDirectory = `chrome-${chromeBuild.platform}`;
 const chrome = {
@@ -84,7 +90,11 @@ type PackagedPlugin = { id: string; version: string; file: string };
 async function run(args: string[], cwd = repo): Promise<void> {
 	const child = Bun.spawn(args, { cwd, stdout: "inherit", stderr: "inherit" });
 	if ((await child.exited) !== 0)
-		throw new Error(`${args[0]} 执行失败，请检查构建输出。`);
+		throw new Error(
+			t("release.buildRelease.failedExecutePleaseCheckBuildOutput", {
+				value: args[0],
+			}),
+		);
 }
 
 async function checksum(directory: string, file: string): Promise<string> {
@@ -133,7 +143,9 @@ async function packPlugin(
 		`package/${pluginManifestFile}`,
 	]);
 	if (manifest.exitCode !== 0)
-		throw new Error(`${file} must contain ${pluginManifestFile}.`);
+		throw new Error(
+			t("release.buildRelease.mustContain", { file, pluginManifestFile }),
+		);
 	assertPluginManifest(JSON.parse(manifest.stdout.toString()), plugin, file);
 }
 
@@ -170,10 +182,14 @@ async function packageNpmReleases(scratch: string): Promise<void> {
 		if (id === "headers") {
 			const plugin = await buildPlugin(source, "@boathook/headers", scratch);
 			if (plugin.id !== id || plugin.version !== version)
-				throw new Error(`The headers plugin must report version ${version}.`);
+				throw new Error(
+					t("release.buildRelease.headersPluginMustReportVersion", { version }),
+				);
 			await packPlugin(source, file, plugin);
 		} else {
-			await pack(source, file);
+			const staged = join(scratch, id);
+			await stagePluginSdk(repo, staged);
+			await pack(staged, file);
 		}
 	}
 }
@@ -224,12 +240,14 @@ async function writeArchive(
 
 const bunVersion = (await Bun.file(join(repo, ".bun-version")).text()).trim();
 if (Bun.version !== bunVersion)
-	throw new Error(`请使用 Bun ${bunVersion} 构建发行包。`);
+	throw new Error(
+		t("release.buildRelease.pleaseUseBunBuildReleasePackage", { bunVersion }),
+	);
 const flags = process.argv.slice(2);
 if (
 	flags.some((flag) => flag !== "--with-plugins" && flag !== "--npm-packages")
 )
-	throw new Error("用法为 bun run release [--with-plugins] [--npm-packages]。");
+	throw new Error(t("release.buildRelease.usageBunRunReleasePluginsNpm"));
 
 await mkdir(output, { recursive: true });
 const scratch = await mkdtemp(join(output, ".release-"));
@@ -265,7 +283,9 @@ try {
 		{ signal: AbortSignal.timeout(10_000) },
 	);
 	if (!license.ok)
-		throw new Error("无法下载本版 Bun 的许可证，请检查网络后重试。");
+		throw new Error(
+			t("release.buildRelease.failedDownloadLicenseThisVersionBun"),
+		);
 	await Bun.write(join(licenses, "Bun.txt"), license);
 	for (const file of executables) await chmod(join(directory, file), 0o755);
 	const coreFiles = [

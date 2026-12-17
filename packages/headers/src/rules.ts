@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError, type NetworkRule } from "@boathook/plugin-sdk";
 import { RegExpParser, visitRegExpAST } from "@eslint-community/regexpp";
 
@@ -33,7 +34,7 @@ function hostnameFilter(pattern: string): string {
 	const unsupported = () =>
 		new CommandError(
 			"HEADER_REGEX_UNSUPPORTED",
-			`域名正则 ${pattern} 无法转换为 Chrome 支持的匹配条件。请修改正则或使用 --host。`,
+			t("headers.rules.domainRegexCannotBeConvertedChrome", { pattern }),
 		);
 	function restrict(node: { start: number; end: number; raw: string }) {
 		const atom = new RegExp(`^(?:${node.raw})$`);

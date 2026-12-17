@@ -1,5 +1,6 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Parser, type z } from "incur";
+import { t } from "#i18n";
 import { CommandError } from "./errors.ts";
 
 type Schema = z.ZodObject | undefined;
@@ -51,7 +52,7 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 	)
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
-			"Unexpected positional arguments.",
+			t("sdk.input.unexpectedPositionalArguments"),
 			2,
 		);
 	const seen = new Set<string>();
@@ -61,13 +62,13 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 		if (!key)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
-				`Unexpected option: ${token.rawName}`,
+				t("sdk.input.unexpectedOption", { rawName: token.rawName }),
 				2,
 			);
 		if (seen.has(key) && !specs[key]?.multiple)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
-				`Repeated option: ${token.rawName}`,
+				t("sdk.input.repeatedOption", { rawName: token.rawName }),
 				2,
 			);
 		if (
@@ -77,7 +78,7 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 		)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
-				`Missing value for ${token.rawName}`,
+				t("sdk.input.missingValue", { rawName: token.rawName }),
 				2,
 			);
 		seen.add(key);
@@ -101,7 +102,9 @@ export function indexCommands<T extends { name: string }>(items: Iterable<T>) {
 				leaves.get(key)?.name ??
 				(i === words.length ? groups.get(key) : undefined);
 			if (other)
-				throw new Error(`Conflicting commands: ${other} and ${item.name}`);
+				throw new Error(
+					t("sdk.input.conflictingCommandsAnd", { other, name: item.name }),
+				);
 			if (i < words.length) groups.set(key, item.name);
 		}
 		leaves.set(item.name, item);

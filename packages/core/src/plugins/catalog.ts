@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import parsePackageArg from "npm-package-arg";
@@ -104,7 +105,10 @@ async function packageSource({ entry, source }: InstalledPlugin) {
 	if (!name) return undefined;
 	if (isAbsolute(source)) {
 		// A local archive can be distributed at different paths for each release.
-		return [name, source.endsWith(".tgz") ? "local archive" : source];
+		return [
+			name,
+			source.endsWith(".tgz") ? t("plugins.catalog.localArchive") : source,
+		];
 	}
 	const resolved = (await installedPackageResolution(directory, name))
 		?.registry;
@@ -139,7 +143,11 @@ export async function writeInstalledPlugin(
 		) {
 			throw new CommandError(
 				"PLUGIN_ID_CONFLICT",
-				`插件 ID ${plugin.id} 已由 ${existing.source} 使用，无法用 ${plugin.source} 替换。`,
+				t("plugins.catalog.pluginIdAlreadyInUseBy", {
+					id: plugin.id,
+					source: existing.source,
+					source2: plugin.source,
+				}),
 			);
 		}
 	}

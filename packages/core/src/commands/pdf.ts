@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -19,10 +20,10 @@ export async function handlePdf(page: Page, out?: string): Promise<Response> {
 
 		return {
 			ok: true,
-			data: `PDF saved to ${outputPath}`,
+			data: t("commands.pdf.pdfSaved", { outputPath }),
 			attachments: [
 				{
-					name: "PDF",
+					name: t("commands.pdf.attachment.pDF"),
 					path: resolve(outputPath),
 					contentType: "application/pdf",
 				},

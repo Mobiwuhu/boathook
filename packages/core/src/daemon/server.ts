@@ -1,17 +1,19 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
+import { t, withLanguage } from "@boathook/i18n";
 import {
 	type CommandFailure,
 	parseRequest,
 	serialiseResponse,
 } from "../ipc/protocol.ts";
+import { readLocalLanguage } from "../storage/language.ts";
 
 export function notStarted(): CommandFailure {
 	return {
 		ok: false,
 		code: "COMMAND_NOT_STARTED",
-		error: "等待命令开始超时，操作尚未执行。",
+		error: t("daemon.commandNotStarted"),
 		exitCode: 3,
 	};
 }
@@ -28,7 +30,9 @@ export function readSocketRequest(line: string, token: string | undefined) {
 				createHash("sha256").update(token).digest(),
 			))
 	)
-		throw new Error("Authentication failed: invalid or missing token.");
+		throw new Error(
+			t("daemon.server.authenticationFailedInvalidOrMissingToken"),
+		);
 	return request;
 }
 
@@ -94,7 +98,9 @@ export async function openSessionSocket(path: string) {
 	let receive: Receive = (_, connection) =>
 		connection.send(serialiseResponse(notStarted()));
 	const server = createServer((socket) =>
-		receiveLines(socket, (line, connection) => receive(line, connection)),
+		receiveLines(socket, async (line, connection) =>
+			withLanguage(await readLocalLanguage(), () => receive(line, connection)),
+		),
 	);
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);

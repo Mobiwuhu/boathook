@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import type { BrowserContext } from "playwright";
 import {
 	applyArtifactRetention,
@@ -42,8 +43,7 @@ export function createTraceRecorder({
 			if (startedAt !== undefined)
 				return {
 					ok: false,
-					error:
-						"Trace recording already in progress. Stop it first with 'boathook --session NAME trace stop'.",
+					error: t("commands.trace.traceRecordingAlreadyInProgressStop"),
 				};
 			try {
 				await tracing.start({ screenshots, snapshots });
@@ -52,7 +52,9 @@ export function createTraceRecorder({
 			} catch (error) {
 				return {
 					ok: false,
-					error: `Failed to start trace: ${errorMessage(error)}`,
+					error: t("commands.trace.failedStartTrace", {
+						value: errorMessage(error),
+					}),
 				};
 			}
 			const features = [
@@ -62,7 +64,9 @@ export function createTraceRecorder({
 			const detail = features.length ? ` with ${features.join(", ")}` : "";
 			return {
 				ok: true,
-				data: `Trace recording started${detail}. Use 'boathook --session NAME trace stop --out trace.zip' to save.`,
+				data: t("commands.trace.traceRecordingStartedUseSessionName", {
+					detail,
+				}),
 			};
 		},
 		async stop(
@@ -72,8 +76,7 @@ export function createTraceRecorder({
 			if (startedAt === undefined)
 				return {
 					ok: false,
-					error:
-						"No trace recording in progress. Start one with 'boathook --session NAME trace start'.",
+					error: t("commands.trace.noTraceRecordingInProgressStart"),
 				};
 
 			const savePath = out ?? defaultArtifactPath(tracesDir, "trace", "zip");
@@ -82,7 +85,9 @@ export function createTraceRecorder({
 			} catch (error) {
 				return {
 					ok: false,
-					error: `Failed to prepare output directory: ${errorMessage(error)}`,
+					error: t("commands.trace.failedPrepareOutputDirectory", {
+						value: errorMessage(error),
+					}),
 				};
 			}
 
@@ -91,7 +96,9 @@ export function createTraceRecorder({
 			} catch (error) {
 				return {
 					ok: false,
-					error: `Failed to stop trace: ${errorMessage(error)}`,
+					error: t("commands.trace.failedStopTrace", {
+						value: errorMessage(error),
+					}),
 				};
 			}
 			const elapsed = Math.floor((Date.now() - startedAt) / 1000);
@@ -100,11 +107,11 @@ export function createTraceRecorder({
 			if (!existsSync(savePath))
 				return {
 					ok: false,
-					error: `Trace stopped but file was not created at ${savePath}`,
+					error: t("commands.trace.traceStoppedButFileWasNot", { savePath }),
 				};
 			const attachments = [
 				{
-					name: "Trace",
+					name: t("commands.trace.attachment.trace"),
 					path: resolve(savePath),
 					contentType: "application/zip",
 				},
@@ -114,13 +121,19 @@ export function createTraceRecorder({
 			} catch (error) {
 				return {
 					ok: false,
-					error: `Failed to apply trace retention: ${errorMessage(error)}`,
+					error: t("commands.trace.failedApplyTraceRetention", {
+						value: errorMessage(error),
+					}),
 					attachments,
 				};
 			}
 			return {
 				ok: true,
-				data: `Trace saved to ${savePath} (${elapsed}s recording)\nView with: boathook --session NAME trace view ${savePath}`,
+				data: t("commands.trace.traceSavedSRecordingViewSession", {
+					savePath,
+					elapsed,
+					savePath2: savePath,
+				}),
 				attachments,
 			};
 		},
@@ -137,7 +150,8 @@ export function listTraces(
 ): Response {
 	const traces = listArtifactFiles(tracesDir, TRACE_ARTIFACT_KIND);
 	if (json) return jsonResponse(traces);
-	if (!traces.length) return { ok: true, data: "No traces found." };
+	if (!traces.length)
+		return { ok: true, data: t("commands.trace.noTracesFound") };
 	const lines = traces.map(
 		(trace) =>
 			`${trace.name}  ${formatArtifactBytes(trace.sizeBytes)}  ${new Date(trace.mtimeMs).toISOString()}`,
@@ -175,12 +189,15 @@ export function viewTrace(
 		return {
 			ok: false,
 			error: latest
-				? "No trace files found. Record one with 'boathook --session NAME trace start' then 'boathook --session NAME trace stop'."
-				: "Provide a trace file path or use --latest. Usage: boathook --session NAME trace view <path>",
+				? t("commands.trace.noTraceFilesFoundRecordOne")
+				: t("commands.trace.provideTraceFilePathOrUse"),
 		};
 	const tracePath = resolve(selected);
 	if (!existsSync(tracePath))
-		return { ok: false, error: `Trace file not found: ${tracePath}` };
+		return {
+			ok: false,
+			error: t("commands.trace.traceFileNotFound", { tracePath }),
+		};
 	const localBin = join(process.cwd(), "node_modules", ".bin", "playwright");
 	const args = existsSync(localBin)
 		? [localBin, "show-trace"]
@@ -189,14 +206,18 @@ export function viewTrace(
 	args.push(tracePath);
 	try {
 		const { pid } = spawn(process.execPath, args);
-		const parts = [`Trace viewer opened for ${basename(tracePath)}`];
-		if (port) parts.push(`Serving on port ${port}`);
-		if (pid) parts.push(`(PID: ${pid})`);
+		const parts = [
+			t("commands.trace.traceViewerOpened", { value: basename(tracePath) }),
+		];
+		if (port) parts.push(t("commands.trace.servingPort", { port }));
+		if (pid) parts.push(t("commands.trace.pid", { pid }));
 		return { ok: true, data: parts.join("\n") };
 	} catch (error) {
 		return {
 			ok: false,
-			error: `Failed to launch trace viewer: ${errorMessage(error)}`,
+			error: t("commands.trace.failedLaunchTraceViewer", {
+				value: errorMessage(error),
+			}),
 		};
 	}
 }

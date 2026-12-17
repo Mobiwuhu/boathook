@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -139,7 +140,9 @@ export function cleanArtifactFiles(options: {
 	if (!options.json && !existsSync(options.dir))
 		return {
 			ok: true,
-			data: `No ${options.kind.plural} directory found.`,
+			data: t("artifacts.store.noDirectoryFound", {
+				plural: options.kind.plural,
+			}),
 		};
 	const matched = listArtifactFiles(options.dir, options.kind).filter(
 		(entry) => cutoff === undefined || entry.mtimeMs < cutoff,
@@ -160,7 +163,12 @@ export function cleanArtifactFiles(options: {
 	}
 
 	const totalSize = matched.reduce((sum, entry) => sum + entry.sizeBytes, 0);
-	const summary = `Would delete ${matched.length} ${options.kind.singular}${matched.length === 1 ? "" : "s"} (${formatArtifactBytes(totalSize)}).`;
+	const summary = t("artifacts.store.wouldDelete", {
+		length: matched.length,
+		singular: options.kind.singular,
+		suffix: matched.length === 1 ? "" : "s",
+		value: formatArtifactBytes(totalSize),
+	});
 	if (matched.length === 0) {
 		return { ok: true, data: summary };
 	}

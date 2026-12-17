@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { extname, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import {
 	type ArtifactKind,
@@ -40,7 +41,7 @@ export const colorThreshold = z
 	.min(0)
 	.max(1)
 	.optional()
-	.describe("Per-channel color tolerance from 0 to 1 (default 0.1)");
+	.describe(t("help.artifacts.perChannelColorToleranceFromDefault"));
 
 // Check a caller-supplied destination before acquiring the page or publishing
 // new driver refs. The artifact store still commits via a temporary file.
@@ -49,38 +50,42 @@ function imageOutput(path: string | undefined, extensions: string[]) {
 	const extension = extname(path).toLowerCase();
 	if (!path || !extensions.includes(extension))
 		throw new Error(
-			`Expected an image path ending in ${extensions.join(", ")}.`,
+			t("help.artifacts.expectedAnImagePathEndingIn", {
+				extensions: extensions.join(", "),
+			}),
 		);
 	const existing = statSync(path, { throwIfNoEntry: false });
 	if (existing && !existing.isFile())
-		throw new Error("Image output must be a file.");
+		throw new Error(t("help.artifacts.imageOutputMustBeFile"));
 }
 
 export const screenshotDiffCommand = parsedPageCommand({
 	behavior: readPage,
-	description: "Compare the current screenshot with a baseline image",
-	usage:
-		"boathook --session NAME diff screenshot --baseline FILE [--output PNG] [--threshold 0..1] [--full | --selector CSS_OR_REF]",
+	description: t("help.artifacts.compareCurrentScreenshotBaselineImage"),
+	usage: t("help.artifacts.sessionNameDiffScreenshotBaselineFile"),
 	options: z
 		.object({
 			baseline: callerPath(),
 			output: callerPath().optional(),
 			threshold: colorThreshold,
-			full: z.boolean().optional().describe("Compare the whole page"),
+			full: z
+				.boolean()
+				.optional()
+				.describe(t("help.artifacts.compareWholePage")),
 			selector: z
 				.string()
 				.min(1)
 				.optional()
-				.describe("Compare one element in the selected frame"),
+				.describe(t("help.artifacts.compareOneElementInSelectedFrame")),
 		})
 		.refine(
 			({ full, selector }) => !full || !selector,
-			"Choose --full or --selector.",
+			t("help.artifacts.chooseFullOrSelector"),
 		),
 	plan: ({ options: { baseline, output } }) => {
 		imageOutput(output, [".png"]);
 		if (output && resolve(output) === resolve(baseline))
-			throw new Error("Choose an output path different from the baseline.");
+			throw new Error(t("help.artifacts.chooseAnOutputPathDifferentFrom"));
 		return {};
 	},
 	run: ({ environment, target, input, request, signal }) =>
@@ -98,7 +103,7 @@ function cleanCommand(
 	timeoutExempt?: boolean,
 ) {
 	return parsedSessionCommand({
-		description: `Delete saved ${kind.plural}`,
+		description: t("help.artifacts.deleteSaved", { plural: kind.plural }),
 		timeoutExempt,
 		options: artifactCleanOptions,
 		run: (context) =>
@@ -114,40 +119,36 @@ function cleanCommand(
 export const artifactsCommands = {
 	screenshot: commandGroup(
 		{
-			description: "Capture and manage screenshots",
-			usage: `boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]
-boathook --session NAME screenshot list
-boathook --session NAME screenshot count
-boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
+			description: t("help.artifacts.captureAndManageScreenshots"),
+			usage: t("help.artifacts.sessionNameScreenshotTakeOutPath"),
 		},
 		{
 			take: parsedPageCommand({
 				behavior: readPage,
-				description: "Take a screenshot and report measured pixel bounds",
-				usage:
-					"boathook --session NAME screenshot take [--out PATH] [--full | --selector CSS_OR_REF] [--annotate]",
+				description: t("help.artifacts.takeScreenshotAndReportMeasuredPixel"),
+				usage: t("help.artifacts.sessionNameScreenshotTakeOutPath2"),
 				options: z
 					.object({
 						out: callerPath().optional(),
 						full: z
 							.boolean()
 							.optional()
-							.describe("Capture the whole page (default viewport)"),
+							.describe(t("help.artifacts.captureWholePageDefaultViewport")),
 						selector: z
 							.string()
 							.min(1)
 							.optional()
-							.describe("Capture one element in the selected frame"),
+							.describe(t("help.artifacts.captureOneElementInSelectedFrame")),
 						annotate: z
 							.boolean()
 							.optional()
 							.describe(
-								"Label the visible references from a fresh interactive snapshot",
+								t("help.artifacts.labelVisibleReferencesFromFreshInteractive"),
 							),
 					})
 					.refine(
 						({ full, selector }) => !full || !selector,
-						"Choose --full or --selector.",
+						t("help.artifacts.chooseFullOrSelector"),
 					),
 				plan: ({ options }) => {
 					const out =
@@ -182,11 +183,11 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 				},
 			}),
 			list: inspectCommand({
-				description: "List screenshots",
+				description: t("help.artifacts.listScreenshots"),
 				run: ({ request }) => listScreenshots(request.json),
 			}),
 			count: inspectCommand({
-				description: "Count screenshots",
+				description: t("help.artifacts.countScreenshots"),
 				run: ({ request }) => countScreenshots(request.json),
 			}),
 			clean: cleanCommand(SCREENSHOT_ARTIFACT_KIND),
@@ -194,37 +195,21 @@ boathook --session NAME screenshot clean [--older-than DURATION] [--dry-run]`,
 	),
 	pdf: parsedPageCommand({
 		behavior: readPage,
-		description: "Export page as PDF",
-		usage: `boathook --session NAME pdf [--out <path>]
-
-If no path given, saves to the session artifacts/exports directory with a timestamp.`,
+		description: t("help.artifacts.exportPageAsPdf"),
+		usage: t("help.artifacts.sessionNamePdfOutPathIf"),
 		options: z.object({ out: callerPath().optional() }),
 
 		run: ({ page, input }) => handlePdf(page, input.options.out),
 	}),
 	trace: commandGroup(
 		{
-			description: "Record, view, and manage Playwright traces",
-			usage: `boathook --session NAME trace start [--screenshots] [--snapshots]   Start recording
-boathook --session NAME trace stop [--out <path>]                   Stop and save trace
-boathook --session NAME trace view [<path>] [--latest] [--port <n>] Open trace in viewer
-boathook --session NAME trace list                                  List saved traces
-boathook --session NAME trace clean [--older-than <duration>] [--dry-run]  Delete saved traces
-boathook --session NAME trace status                                Check recording status
-
-Flags:
-  --screenshots   Capture screenshots during recording
-  --snapshots     Capture DOM snapshots during recording
-  --out <path>    Output path for trace file (default: the session artifacts/traces directory)
-  --latest        View the most recent trace
-  --port <n>      Serve trace viewer on a specific port
-  --older-than    Delete only traces older than the given duration
-  --dry-run       Preview cleanup candidates without deleting them`,
+			description: t("help.artifacts.recordViewAndManagePlaywrightTraces"),
+			usage: t("help.artifacts.sessionNameTraceStartScreenshotsSnapshots"),
 			timeoutExempt: true,
 		},
 		{
 			start: parsedContextCommand({
-				description: "Start recording a trace",
+				description: t("help.artifacts.startRecordingTrace"),
 				options: z.object({
 					screenshots: z.boolean().optional(),
 					snapshots: z.boolean().optional(),
@@ -233,21 +218,21 @@ Flags:
 					trace.start(sessionContext.tracing, input.options),
 			}),
 			stop: parsedContextCommand({
-				description: "Stop recording and save the trace",
+				description: t("help.artifacts.stopRecordingAndSaveTrace"),
 				options: z.object({ out: callerPath().optional() }),
 				run: ({ sessionContext, trace, input }) =>
 					trace.stop(sessionContext.tracing, input.options.out),
 			}),
 			status: parsedQueryCommand({
-				description: "Read the last published trace recording state",
+				description: t("help.artifacts.readLastPublishedTraceRecordingState"),
 				run: traceStatus,
 			}),
 			list: inspectCommand({
-				description: "List saved traces",
+				description: t("help.artifacts.listSavedTraces"),
 				run: ({ request }) => listTraces(undefined, request.json),
 			}),
 			view: parsedSessionCommand({
-				description: "Open a saved trace in the viewer",
+				description: t("help.artifacts.openSavedTraceInViewer"),
 				args: z.object({ target: callerPath().optional() }),
 				options: z.object({
 					latest: z.boolean().optional(),
@@ -261,12 +246,12 @@ Flags:
 	),
 	video: commandGroup(
 		{
-			description: "Record a tab as WebM and manage saved videos",
+			description: t("help.artifacts.recordTabAsWebmAndManage"),
 			usage: videoUsage,
 		},
 		{
 			start: parsedSessionCommand({
-				description: "Start recording the selected tab",
+				description: t("help.artifacts.startRecordingSelectedTab"),
 				timeoutExempt: true,
 				options: z.object({ size: z.string().optional() }),
 				plan: ({ options }) => {
@@ -275,9 +260,7 @@ Flags:
 							? undefined
 							: parseVideoSize(options.size);
 					if (options.size !== undefined && !size)
-						throw new Error(
-							"Invalid size format. Expected WxH (e.g. 1280x720).",
-						);
+						throw new Error(t("help.artifacts.invalidSizeFormatExpectedWxhE"));
 					return {
 						run: ({ withPage, videoState, trace }) =>
 							withPage(({ page }) =>
@@ -287,18 +270,18 @@ Flags:
 				},
 			}),
 			stop: parsedContextCommand({
-				description: "Stop recording and save the WebM file",
+				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
 				timeoutExempt: true,
 				options: z.object({ out: callerPath().min(1).optional() }),
 				run: ({ input, videoState }) =>
 					stopVideo(videoState, input.options.out),
 			}),
 			status: inspectCommand({
-				description: "Show the active video recording status",
+				description: t("help.artifacts.showActiveVideoRecordingStatus"),
 				run: ({ videoState }) => ({ ok: true, data: videoState.status() }),
 			}),
 			list: inspectCommand({
-				description: "List saved videos",
+				description: t("help.artifacts.listSavedVideos"),
 				run: ({ videoState, request }) =>
 					listVideos(videoState.directory, request.json),
 			}),
@@ -311,31 +294,14 @@ Flags:
 	),
 	record: commandGroup(
 		{
-			description: "Record browser interactions as a flow JSON file",
-			usage: `boathook --session NAME record <subcommand> [args]
-
-Subcommands:
-  start [--out file.flow.json] [--name "flow-name"]   Start recording interactions
-  stop                                                    Stop recording and save flow JSON
-  pause                                                   Pause event capture
-  resume                                                  Resume event capture
-
-Flags:
-  --out <path>   Output file path (default: recording.flow.json)
-  --name <name>     Flow name/description (default: recorded-flow)
-
-Captures clicks, fills, selects, and navigations. Collapses rapid keystrokes
-into single fill steps. Converts absolute URLs to {{base_url}} variables.
-
-Examples:
-  boathook --session NAME record start --out checkout.flow.json --name "checkout flow"
-  boathook --session NAME record pause
-  boathook --session NAME record resume
-  boathook --session NAME record stop`,
+			description: t("help.artifacts.recordBrowserInteractionsAsFlowJson"),
+			usage: t("help.artifacts.sessionNameRecordSubcommandArgsSubcommands", {
+				example: "{{base_url}}",
+			}),
 		},
 		{
 			start: parsedContextCommand({
-				description: "Start recording browser interactions",
+				description: t("help.artifacts.startRecordingBrowserInteractions"),
 				timeoutExempt: true,
 				options: z.object({
 					out: callerPath().min(1).optional(),
@@ -357,17 +323,17 @@ Examples:
 					),
 			}),
 			stop: parsedContextCommand({
-				description: "Stop recording and save the Flow file",
+				description: t("help.artifacts.stopRecordingAndSaveFlowFile"),
 				timeoutExempt: true,
 				run: ({ record }) => record.stop(),
 			}),
 			pause: parsedContextCommand({
-				description: "Pause event capture",
+				description: t("help.artifacts.pauseEventCapture"),
 				timeoutExempt: true,
 				run: ({ record }) => record.pause(),
 			}),
 			resume: parsedContextCommand({
-				description: "Resume event capture",
+				description: t("help.artifacts.resumeEventCapture"),
 				timeoutExempt: true,
 				run: ({ record }) => record.resume(),
 			}),

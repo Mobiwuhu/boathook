@@ -4,9 +4,11 @@
 	"private": true,
 	"exports": {
 		".": "./src/index.ts",
-		"./daemon": "./src/daemon/index.ts"
+		"./daemon": "./src/daemon/index.ts",
+		"./language": "./src/storage/language.ts"
 	},
 	"dependencies": {
+		"@boathook/i18n": "workspace:*",
 		"@axe-core/playwright": "catalog:",
 		"@boathook/plugin-sdk": "workspace:*",
 		"incur": "catalog:",

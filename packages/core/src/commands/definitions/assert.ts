@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { type Parser, z } from "incur";
 import type { AssertCondition } from "../../config/schema.ts";
@@ -33,41 +34,37 @@ const selector = z.string().trim().min(1);
 const text = z.string().min(1);
 export const assertCommands = commandGroup(
 	{
-		description:
-			"Assert a condition in the selected document or check a configured permission",
-		usage: `boathook --session NAME assert <condition> [arguments]
-
-Element assertions require one match. Only element-count accepts multiple matches.
-A missing selector satisfies not-visible. A stale reference fails.`,
+		description: t("help.assert.assertConditionInSelectedDocumentOr"),
+		usage: t("help.assert.sessionNameAssertConditionArgumentsElement"),
 	},
 	{
 		visible: condition(
-			"Check element visibility",
+			t("help.assert.checkElementVisibility"),
 			z.object({ selector }),
 			({ selector }) => ({ visible: selector }),
 		),
 		"not-visible": condition(
-			"Check that an element is hidden or absent",
+			t("help.assert.checkThatAnElementHiddenOr"),
 			z.object({ selector }),
 			({ selector }) => ({ notVisible: selector }),
 		),
 		"text-contains": condition(
-			"Check for case-sensitive document text",
+			t("help.assert.checkCaseSensitiveDocumentText"),
 			z.object({ text }),
 			({ text }) => ({ textContains: text }),
 		),
 		"text-not-contains": condition(
-			"Check that document text is absent",
+			t("help.assert.checkThatDocumentTextAbsent"),
 			z.object({ text }),
 			({ text }) => ({ textNotContains: text }),
 		),
 		"url-contains": condition(
-			"Check for a URL substring",
+			t("help.assert.checkUrlSubstring"),
 			z.object({ substring: text }),
 			({ substring }) => ({ urlContains: substring }),
 		),
 		"url-pattern": condition(
-			"Match a URL against a regular expression",
+			t("help.assert.matchUrlAgainstRegularExpression"),
 			z.object({ pattern: text }),
 			({ pattern }) => {
 				compileSafePattern(pattern);
@@ -75,12 +72,12 @@ A missing selector satisfies not-visible. A stale reference fails.`,
 			},
 		),
 		"element-text": condition(
-			"Check the text of one element",
+			t("help.assert.checkTextOneElement"),
 			z.object({ selector, text }),
 			({ selector, text }) => ({ elementText: { selector, contains: text } }),
 		),
 		"element-count": condition(
-			"Check how many elements match",
+			t("help.assert.checkHowManyElementsMatch"),
 			z.object({
 				selector,
 				count: z
@@ -93,8 +90,7 @@ A missing selector satisfies not-visible. A stale reference fails.`,
 		),
 		permission: parsedPageCommand({
 			behavior: { effect: "invalidate" },
-			description:
-				"Open a configured permission page and check for granted or denied access",
+			description: t("help.assert.openConfiguredPermissionPageAndCheck"),
 			args: z.object({ name: text, direction: z.enum(["granted", "denied"]) }),
 			options: z.object({ var: z.array(flowVariableAssignment).optional() }),
 			run: ({ page, config, executionDeadline, input }) =>

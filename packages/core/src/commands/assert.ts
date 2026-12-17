@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { requireLiveDocument } from "../browser/document.ts";
 import {
@@ -79,22 +80,28 @@ export async function evaluateAssertCondition(
 		if ("visible" in condition)
 			return (await elementVisible(page, condition.visible))
 				? pass
-				: fail("Element not found or not visible.");
+				: fail(t("commands.assert.elementNotFoundOrNotVisible"));
 
 		if ("notVisible" in condition)
 			return (await elementVisible(page, condition.notVisible))
-				? fail("Element is visible (expected not visible).")
+				? fail(t("commands.assert.elementVisibleExpectedNotVisible"))
 				: pass;
 
 		if ("textContains" in condition)
 			return (await bodyContains(page, condition.textContains, deadline))
 				? pass
-				: fail(`Page text does not contain "${condition.textContains}".`);
+				: fail(
+						t("commands.assert.pageTextDoesNotContain", {
+							textContains: condition.textContains,
+						}),
+					);
 
 		if ("textNotContains" in condition)
 			return (await bodyContains(page, condition.textNotContains, deadline))
 				? fail(
-						`Page text contains "${condition.textNotContains}" (expected it not to).`,
+						t("commands.assert.pageTextContainsExpectedItNot", {
+							textNotContains: condition.textNotContains,
+						}),
 					)
 				: pass;
 
@@ -103,7 +110,10 @@ export async function evaluateAssertCondition(
 			return url.includes(condition.urlContains)
 				? pass
 				: fail(
-						`URL does not contain "${condition.urlContains}". Current URL: ${url}`,
+						t("commands.assert.urlDoesNotContainCurrentUrl", {
+							urlContains: condition.urlContains,
+							url,
+						}),
 					);
 		}
 
@@ -112,7 +122,10 @@ export async function evaluateAssertCondition(
 			return compileSafePattern(condition.urlPattern).test(url)
 				? pass
 				: fail(
-						`URL does not match pattern "${condition.urlPattern}". Current URL: ${url}`,
+						t("commands.assert.urlDoesNotMatchPatternCurrent", {
+							urlPattern: condition.urlPattern,
+							url,
+						}),
 					);
 		}
 
@@ -125,7 +138,11 @@ export async function evaluateAssertCondition(
 			return text.includes(contains)
 				? pass
 				: fail(
-						`Element "${selector}" text does not contain "${contains}". Got: "${text}"`,
+						t("commands.assert.elementTextDoesNotContainGot", {
+							selector,
+							contains,
+							text,
+						}),
 					);
 		}
 
@@ -135,14 +152,18 @@ export async function evaluateAssertCondition(
 			return count === expected
 				? pass
 				: fail(
-						`Element "${selector}" count is ${count}, expected ${expected}.`,
+						t("commands.assert.elementCountExpected", {
+							selector,
+							count,
+							expected,
+						}),
 					);
 		}
 	} catch (error) {
 		return fail(error instanceof Error ? error.message : String(error));
 	}
 
-	return fail("Unknown assert condition.");
+	return fail(t("commands.assert.unknownAssertCondition"));
 }
 
 function formatConditionLabel(condition: AssertCondition): string {
@@ -173,7 +194,7 @@ export async function handleAssert(
 		if (!config?.permissions) {
 			return {
 				ok: false,
-				error: "No permissions defined in the session configuration.",
+				error: t("commands.assert.noPermissionsDefinedInSessionConfiguration"),
 			};
 		}
 
@@ -185,12 +206,15 @@ export async function handleAssert(
 			const available = keys.length > 0 ? keys.join(", ") : "(none)";
 			return {
 				ok: false,
-				error: `Unknown permission: '${parsed.permission.name}'. Available: ${available}.`,
+				error: t("commands.assert.unknownPermissionAvailable", {
+					name: parsed.permission.name,
+					available,
+				}),
 			};
 		}
 
 		const pageUrl = interpolateVars(permConfig.page, parsed.vars, (key) => {
-			throw new Error(`Missing permission variable '${key}'.`);
+			throw new Error(t("commands.assert.missingPermissionVariable", { key }));
 		});
 
 		try {
@@ -202,7 +226,7 @@ export async function handleAssert(
 			const message = err instanceof Error ? err.message : String(err);
 			return {
 				ok: false,
-				error: `Failed to navigate to ${pageUrl}: ${message}`,
+				error: t("commands.assert.failedNavigate", { pageUrl, message }),
 			};
 		}
 
@@ -217,13 +241,24 @@ export async function handleAssert(
 		if (result.passed) {
 			return {
 				ok: true,
-				data: `PASS: permission "${parsed.permission.name}" ${parsed.permission.direction}\n  → Navigated to ${pageUrl}\n  → Assertion: ${condLabel} — passed`,
+				data: t("commands.assert.passPermissionNavigatedAssertionPassed", {
+					name: parsed.permission.name,
+					direction: parsed.permission.direction,
+					pageUrl,
+					condLabel,
+				}),
 			};
 		}
 
 		return {
 			ok: false,
-			error: `FAIL: permission "${parsed.permission.name}" ${parsed.permission.direction}\n  → Navigated to ${pageUrl}\n  → Assertion: ${condLabel} — ${result.reason}`,
+			error: t("commands.assert.failPermissionNavigatedAssertion", {
+				name: parsed.permission.name,
+				direction: parsed.permission.direction,
+				pageUrl,
+				condLabel,
+				reason: result.reason,
+			}),
 		};
 	}
 
@@ -233,11 +268,11 @@ export async function handleAssert(
 	const result = await evaluateAssertCondition(page, condition, deadline);
 
 	if (result.passed) {
-		return { ok: true, data: `PASS: ${label}` };
+		return { ok: true, data: t("commands.assert.passed", { label }) };
 	}
 
 	return {
 		ok: false,
-		error: `FAIL: ${label}\n  → ${result.reason}`,
+		error: t("commands.assert.fail", { label, reason: result.reason }),
 	};
 }

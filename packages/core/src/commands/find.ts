@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Response } from "../ipc/result.ts";
 import type { PageBehavior } from "./definitions/definition.ts";
 import { type ElementInvocation, elementActions } from "./locator-actions.ts";
@@ -10,7 +11,7 @@ function withoutValue(action: {
 		behavior: action.behavior,
 		prepare(value?: string) {
 			if (value !== undefined)
-				throw new Error("This action does not accept a value.");
+				throw new Error(t("commands.find.thisActionDoesNotAcceptValue"));
 			return (element: ElementInvocation) => action.run(element);
 		},
 	};
@@ -22,7 +23,8 @@ export const findActions = {
 		behavior: elementActions.fill.behavior,
 		prepare(value?: string) {
 			const parsed = elementActions.fill.value.safeParse(value);
-			if (!parsed.success) throw new Error("The fill action requires a value.");
+			if (!parsed.success)
+				throw new Error(t("commands.find.fillActionRequiresValue"));
 			return (element: ElementInvocation) =>
 				elementActions.fill.run(element, parsed.data);
 		},

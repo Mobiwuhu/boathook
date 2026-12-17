@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import type { NetworkRule, NetworkRules } from "@boathook/plugin-sdk";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Worker } from "playwright";
@@ -8,7 +9,9 @@ import workerSource from "./network-extension/worker.js" with { type: "text" };
 
 export async function stageNetworkExtension(directory: string): Promise<void> {
 	if (typeof workerSource !== "string")
-		throw new Error("Chrome 扩展资源读取失败，请重新构建 boathook。");
+		throw new Error(
+			t("browser.networkRules.failedReadChromeExtensionResourcesPlease"),
+		);
 	ensurePrivateDirectory(directory);
 	await Promise.all([
 		Bun.write(join(directory, "manifest.json"), JSON.stringify(manifest)),
@@ -21,7 +24,10 @@ export async function loadNetworkExtension(
 	directory: string,
 ) {
 	const browser = context.browser();
-	if (!browser) throw new Error("Chrome 调试会话不可用。");
+	if (!browser)
+		throw new Error(
+			t("browser.networkRules.chromeDebuggingSessionUnavailable"),
+		);
 	const cdp = await browser.newBrowserCDPSession();
 	const previousWorkers = new Set(context.serviceWorkers());
 	let id: string;
@@ -72,7 +78,7 @@ export class NetworkRuleStore {
 		if (ids.length === 0) return;
 		this.ids.set(id, ids);
 		const rejected = await this.worker.evaluate(
-			async ({ addRules, removeRuleIds }) => {
+			async ({ addRules, removeRuleIds, unsupportedRegex }) => {
 				const dnr = chrome.declarativeNetRequest;
 				for (const { condition } of addRules) {
 					if (!condition.regexFilter) continue;
@@ -80,7 +86,7 @@ export class NetworkRuleStore {
 						regex: condition.regexFilter,
 						isCaseSensitive: condition.isUrlFilterCaseSensitive,
 					});
-					if (!isSupported) return "Chrome 不支持这条网络规则的正则。";
+					if (!isSupported) return unsupportedRegex;
 				}
 				try {
 					await dnr.updateSessionRules({ addRules, removeRuleIds });
@@ -89,12 +95,18 @@ export class NetworkRuleStore {
 					return error instanceof Error ? error.message : String(error);
 				}
 			},
-			{ addRules, removeRuleIds: ids },
+			{
+				addRules,
+				removeRuleIds: ids,
+				unsupportedRegex: t("browser.networkRules.unsupportedRegex"),
+			},
 		);
 		if (rejected) {
 			throw new CommandError(
 				"NETWORK_RULES_REJECTED",
-				`Chrome 拒绝了网络规则。请检查条件和动作后重试。\n${rejected}`,
+				t("browser.networkRules.chromeRejectedNetworkRulePleaseCheck", {
+					rejected,
+				}),
 			);
 		}
 	}

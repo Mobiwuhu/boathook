@@ -223,6 +223,41 @@ export default async ({ page, context, input }) => {
 	assert.deepEqual(visits.get("/page/plain"), empty);
 	await start("qa", "--config-json", config);
 	assert.deepEqual(visits.get("/page/qa"), initial);
+	const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
+	const help = () => session("qa", "help", "plugin", "headers", "list");
+	const missingOption = () =>
+		command(
+			"--json",
+			"--session",
+			"qa",
+			"plugin",
+			"headers",
+			"replace",
+			"--header",
+		);
+	const activePid = (await run("session", "status", "qa")).pid;
+	const englishHelp = (await help()).commands[0];
+	const englishError = await missingOption();
+	await Bun.write(localConfig, '{"language":"zh-CN"}');
+	const chineseHelp = (await help()).commands[0];
+	const chineseError = await missingOption();
+	assert.equal(chineseHelp.name, englishHelp.name);
+	assert.match(englishHelp.description, /[A-Za-z]/);
+	assert.match(chineseHelp.description, /\p{Script=Han}/u);
+	assert.equal(chineseError.code, englishError.code);
+	assert.equal(
+		JSON.parse(chineseError.stdout).error.code,
+		JSON.parse(englishError.stdout).error.code,
+	);
+	assert.match(
+		JSON.parse(chineseError.stdout).error.message,
+		/\p{Script=Han}/u,
+	);
+	assert.equal((await run("session", "status", "qa")).pid, activePid);
+	await rm(localConfig);
+	console.log(
+		"PASS: running session and headers help switch language without changing command paths or error codes",
+	);
 	const lastUsed = async () =>
 		(await run("session", "status", "qa")).lastUsedAt;
 	const priorUse = await lastUsed();

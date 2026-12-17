@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { clipboardCommand, prepareClipboardOrigin } from "../clipboard.ts";
 import {
@@ -15,12 +16,12 @@ const clipboardOptions = z.object({
 
 export const clipboardCommands = commandGroup(
 	{
-		description: "Read and write text in the clipboard",
-		usage: "boathook --session NAME clipboard <read|write|copy|paste>",
+		description: t("help.clipboard.readAndWriteTextInClipboard"),
+		usage: t("help.clipboard.sessionNameClipboardReadWriteCopy"),
 	},
 	{
 		read: parsedSessionCommand({
-			description: "Read clipboard metadata or explicitly include the text",
+			description: t("help.clipboard.readClipboardMetadataOrExplicitlyInclude"),
 			keepsSnapshot: true,
 			options: clipboardOptions.extend({ text: z.boolean().optional() }),
 			plan: ({ options }) => {
@@ -42,7 +43,7 @@ export const clipboardCommands = commandGroup(
 		}),
 		write: parsedSessionCommand({
 			syntax: "delimited",
-			description: "Write text to the clipboard",
+			description: t("help.clipboard.writeTextClipboard"),
 			keepsSnapshot: true,
 			args: z.object({ text: z.string() }),
 			options: clipboardOptions,
@@ -70,7 +71,7 @@ export const clipboardCommands = commandGroup(
 		}),
 		copy: parsedPageCommand({
 			behavior: readPage,
-			description: "Copy selected text in the current document",
+			description: t("help.clipboard.copySelectedTextInCurrentDocument"),
 			options: clipboardOptions,
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
@@ -86,8 +87,7 @@ export const clipboardCommands = commandGroup(
 		}),
 		paste: parsedPageCommand({
 			behavior: inputAction("keyboard"),
-			description:
-				"Send a paste event and insert clipboard text into the focused editor",
+			description: t("help.clipboard.sendPasteEventAndInsertClipboard"),
 			options: clipboardOptions,
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
@@ -105,5 +105,5 @@ export const clipboardCommands = commandGroup(
 );
 
 function withoutDocument(): never {
-	throw new Error("Clipboard operation requires a document.");
+	throw new Error(t("help.clipboard.clipboardOperationRequiresDocument"));
 }

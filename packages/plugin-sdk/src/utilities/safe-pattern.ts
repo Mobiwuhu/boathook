@@ -1,3 +1,5 @@
+import { t } from "#i18n";
+
 /**
  * Maximum allowed length for user-supplied regex patterns to limit ReDoS risk.
  */
@@ -89,13 +91,17 @@ export function hasNestedUnboundedQuantifier(pattern: string): boolean {
 export function compileSafePattern(pattern: string): RegExp {
 	if (pattern.length > MAX_PATTERN_LENGTH) {
 		throw new Error(
-			`Regex pattern exceeds maximum length of ${MAX_PATTERN_LENGTH} characters.`,
+			t("sdk.safePattern.regexPatternExceedsMaximumLengthCharacters", {
+				MAX_PATTERN_LENGTH,
+			}),
 		);
 	}
 
 	if (hasNestedUnboundedQuantifier(pattern)) {
 		throw new Error(
-			`Regex pattern "${pattern}" contains nested unbounded quantifiers, which can cause catastrophic backtracking.`,
+			t("sdk.safePattern.regexPatternContainsNestedUnboundedQuantifiers", {
+				pattern,
+			}),
 		);
 	}
 
@@ -103,6 +109,8 @@ export function compileSafePattern(pattern: string): RegExp {
 		return new RegExp(pattern);
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		throw new Error(`Invalid regex pattern "${pattern}": ${detail}`);
+		throw new Error(
+			t("sdk.safePattern.invalidRegexPattern", { pattern, detail }),
+		);
 	}
 }

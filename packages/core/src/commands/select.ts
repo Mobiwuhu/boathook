@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator } from "playwright";
 import type { Response } from "../ipc/result.ts";
@@ -19,11 +20,11 @@ export function chooseOptions(
 	multiple: boolean,
 	by?: By,
 ) {
-	if (!inputs.length) throw new Error("Provide an option.");
+	if (!inputs.length) throw new Error(t("commands.select.provideAnOption"));
 	if (!multiple && inputs.length > 1)
 		throw new CommandError(
 			"not_multiple",
-			"not_multiple: the control accepts one option.",
+			t("commands.select.notMultipleControlAcceptsOneOption"),
 		);
 	const chosen = new Set<number>();
 	for (const input of inputs) {
@@ -38,19 +39,23 @@ export function chooseOptions(
 		if (!matches.length)
 			throw new CommandError(
 				"option_not_found",
-				`option_not_found: no match among ${items.length} options.`,
+				t("commands.select.optionNotFoundNoMatchAmong", {
+					length: items.length,
+				}),
 			);
 		const values = new Set(matches.map((i) => items[i]?.value ?? i));
 		if (values.size > 1)
 			throw new CommandError(
 				"ambiguous",
-				`ambiguous: ${matches.length} options match. Specify a unique value with --by value.`,
+				t("commands.select.ambiguousOptionsMatchSpecifyUniqueValue", {
+					length: matches.length,
+				}),
 			);
 		const index = matches.find((i) => !items[i]?.disabled);
 		if (index === undefined)
 			throw new CommandError(
 				"disabled",
-				"disabled: the matching option is disabled.",
+				t("commands.select.disabledMatchingOptionDisabled"),
 			);
 		chosen.add(index);
 	}
@@ -73,13 +78,13 @@ async function customList(
 	if (controls) {
 		const frame = await field.ownerFrame();
 		if (!frame || !/^\S+$/.test(controls))
-			throw new Error("Expected one associated option list.");
+			throw new Error(t("commands.select.expectedOneAssociatedOptionList"));
 		root = frame.locator(`[id=${JSON.stringify(controls)}]`);
 	} else if (
 		(await locator.getAttribute("role")) === "combobox" &&
 		!(await locator.getByRole("option").count())
 	) {
-		throw new Error("The combobox has no associated option list.");
+		throw new Error(t("commands.select.comboboxHasNoAssociatedOptionList"));
 	}
 	await root.waitFor({ state: "visible", timeout: 5000 });
 	const options = root.getByRole("option");
@@ -93,16 +98,19 @@ export async function handleSelect(
 	by?: By,
 ): Promise<Response> {
 	const field = await locator.elementHandle({ timeout: 5000 });
-	if (!field) return { ok: false, error: "Control not found." };
+	if (!field) return { ok: false, error: t("commands.select.controlNotFound") };
 	let options: ElementRef[] = [];
 	try {
 		const kind = await field.evaluate((el) =>
 			el instanceof HTMLSelectElement ? "select" : el.getAttribute("role"),
 		);
 		if (kind !== "select" && kind !== "listbox" && kind !== "combobox")
-			throw new Error("Expected a select, listbox or combobox.");
+			throw new Error(t("commands.select.expectedSelectListboxOrCombobox"));
 		if (await field.isDisabled())
-			throw new CommandError("disabled", "disabled: the control is disabled.");
+			throw new CommandError(
+				"disabled",
+				t("commands.select.disabledControlDisabled"),
+			);
 		const native = kind === "select";
 		const root = native
 			? undefined
@@ -115,41 +123,44 @@ export async function handleSelect(
 		options = root
 			? await root.getByRole("option").elementHandles()
 			: await field.$$("option");
-		const { items, multiple } = await field.evaluate((el, options) => {
-			const first = options[0];
-			const list =
-				first instanceof Element
-					? (first.closest('[role="listbox"]') ?? el)
-					: el;
-			return {
-				multiple:
-					el instanceof HTMLSelectElement
-						? el.multiple
-						: list.getAttribute("aria-multiselectable") === "true",
-				items: options.map((node) => {
-					if (
-						!(node instanceof Element) ||
-						!node.isConnected ||
-						!el.isConnected
-					)
-						throw new Error("Control changed during selection.");
-					if (node instanceof HTMLOptionElement)
+		const { items, multiple } = await field.evaluate(
+			(el, { options, selectionChanged }) => {
+				const first = options[0];
+				const list =
+					first instanceof Element
+						? (first.closest('[role="listbox"]') ?? el)
+						: el;
+				return {
+					multiple:
+						el instanceof HTMLSelectElement
+							? el.multiple
+							: list.getAttribute("aria-multiselectable") === "true",
+					items: options.map((node) => {
+						if (
+							!(node instanceof Element) ||
+							!node.isConnected ||
+							!el.isConnected
+						)
+							throw new Error(selectionChanged);
+						if (node instanceof HTMLOptionElement)
+							return {
+								value: node.value,
+								label: node.label,
+								disabled: node.matches(":disabled"),
+								selected: node.selected,
+							};
 						return {
-							value: node.value,
-							label: node.label,
-							disabled: node.matches(":disabled"),
-							selected: node.selected,
+							value:
+								node.getAttribute("value") ?? node.getAttribute("data-value"),
+							label: null,
+							disabled: !!node.closest("[aria-disabled=true],:disabled"),
+							selected: node.getAttribute("aria-selected") === "true",
 						};
-					return {
-						value:
-							node.getAttribute("value") ?? node.getAttribute("data-value"),
-						label: null,
-						disabled: !!node.closest("[aria-disabled=true],:disabled"),
-						selected: node.getAttribute("aria-selected") === "true",
-					};
-				}),
-			};
-		}, options);
+					}),
+				};
+			},
+			{ options, selectionChanged: t("commands.select.selectionChanged") },
+		);
 		// Let the driver compute accessible names, including hidden labels and
 		// nested markup. Match against the pinned nodes, never their position.
 		if (root && by !== "value") {
@@ -172,7 +183,10 @@ export async function handleSelect(
 				if (multiple && items[index]?.selected) continue;
 				await (options[index] as ElementRef).click({ timeout: 5000 });
 			}
-		return { ok: true, data: `Selected ${indices.length} option(s)` };
+		return {
+			ok: true,
+			data: t("commands.select.selectedOptionS", { length: indices.length }),
+		};
 	} catch (err) {
 		return pluginError(err);
 	} finally {

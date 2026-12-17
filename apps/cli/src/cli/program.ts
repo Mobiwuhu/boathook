@@ -11,6 +11,7 @@ import {
 	startSession,
 	stopSession,
 } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Completions, z } from "incur";
 import { ciOptions, initCI } from "./ci-init.ts";
@@ -40,7 +41,7 @@ async function launchOptions(options: {
 	if (options.headed && options.headless) {
 		throw new CommandError(
 			"INVALID_OPTIONS",
-			"请只选择 --headed 或 --headless。",
+			t("cli.program.pleaseSelectOnlyHeadedOrHeadless"),
 		);
 	}
 	return {
@@ -57,33 +58,41 @@ async function launchOptions(options: {
 }
 
 export function createProgram(json: boolean) {
-	const requiredName = z.object({ name: profileNameSchema.describe("会话名") });
+	const requiredName = z.object({
+		name: profileNameSchema.describe(t("cli.program.sessionName")),
+	});
 
 	const sessionOptions = z.object({
 		configJson: configJsonOption
 			.optional()
-			.describe("会话配置 JSON，- 代表标准输入"),
+			.describe(
+				t("cli.program.sessionConfigurationJsonRepresentsStandardInput"),
+			),
 		plugin: z
 			.array(z.string().min(1))
 			.optional()
-			.describe("按 ID 启用已安装的插件，可重复指定"),
-		headed: z.boolean().optional().describe("打开 Chrome 窗口"),
-		headless: z.boolean().optional().describe("使用无界面 Chrome"),
+			.describe(t("cli.program.enableInstalledPluginsByIdCan")),
+		headed: z.boolean().optional().describe(t("cli.program.openChromeWindow")),
+		headless: z
+			.boolean()
+			.optional()
+			.describe(t("cli.program.useHeadlessChrome")),
 		idleTimeout: z
 			.number()
 			.int()
 			.min(1)
 			.max(2_147_483)
 			.optional()
-			.describe(
-				"设置并保存此会话的闲置停机秒数，覆盖本机 session.stopIfIdleFor，不影响 session.deleteIfIdleFor。",
-			),
+			.describe(t("cli.program.setAndSaveIdleTimeoutIn")),
 	});
 	const listOptions = z.object({
-		running: z.boolean().optional().describe("仅显示运行中的会话"),
+		running: z
+			.boolean()
+			.optional()
+			.describe(t("cli.program.showOnlyRunningSessions")),
 		idle: positiveDurationMs
 			.optional()
-			.describe("仅显示达到空闲时长的会话，例如 7d、24h 或 30m"),
+			.describe(t("cli.program.showOnlySessionsThatHaveReached")),
 	});
 	async function printList({ running, idle }: z.infer<typeof listOptions>) {
 		const sessions = await listSessions(Boolean(running), idle);
@@ -92,7 +101,7 @@ export function createProgram(json: boolean) {
 		);
 		writeResult("session list", sessions, {
 			json,
-			text: ["NAME\tSTATE\tLAST USED", ...lines].join("\n"),
+			text: [t("cli.program.nameStateLastUsed"), ...lines].join("\n"),
 		});
 	}
 	async function report<
@@ -112,23 +121,31 @@ export function createProgram(json: boolean) {
 	) {
 		try {
 			const data = await action();
-			let text = `${data.name}\t${data.state}`;
+			let text = /* i18n-technical: Machine-readable syntax or value */ `${data.name}\t${data.state}`;
 			if (details) text += details(data);
 			if (data.activeCommand) {
 				const { command, elapsedMs, phase } = data.activeCommand;
 				const label =
 					phase === "recovering"
-						? "正在恢复"
+						? t("cli.program.restoring")
 						: phase === "draining"
-							? "正在收尾"
-							: "正在执行";
-				text += `\n${label} ${command}，已运行 ${elapsedMs} 毫秒。`;
+							? t("cli.program.cleaningUp")
+							: t("cli.program.executing");
+				text += t("cli.program.hasBeenRunningMilliseconds", {
+					label,
+					command,
+					elapsedMs,
+				});
 			}
-			if (data.restartRequired) text += "\n该会话的配置需要重启后恢复。";
+			if (data.restartRequired)
+				text += t("cli.program.sessionConfigurationRequiresRestartTakeEffect");
 			if (data.checkpoint === "retained")
-				text += "\n重开时会恢复最后一次成功保存的标签页状态。";
+				text += t("cli.program.reopeningLastSuccessfullySavedTabState");
 			if (data.pendingTemplateDraft)
-				text += `\n已使用模板 ${data.pendingTemplateDraft} 的已保存版本。继续待保存的登录草稿请执行 boathook template login ${data.pendingTemplateDraft}。`;
+				text += t("cli.program.usingSavedVersionTemplatePendingLogin", {
+					pendingTemplateDraft: data.pendingTemplateDraft,
+					pendingTemplateDraft2: data.pendingTemplateDraft,
+				});
 			writeResult(command, data, {
 				json,
 				session: data.name,
@@ -142,20 +159,20 @@ export function createProgram(json: boolean) {
 		if (!yes)
 			throw new CommandError(
 				"CONFIRM_REQUIRED",
-				"请加上 --yes 确认更改此会话的 profile。",
+				t("cli.program.addYesConfirmChangingThisSession"),
 			);
 	}
 	return [
 		local("version", {
-			description: "查看版本",
+			description: t("cli.program.viewVersion"),
 			run() {
 				const version = formatVersion();
 				writeResult("version", { version }, { json, text: version });
 			},
 		}),
 		local("completions", {
-			description: "生成 Shell 补全脚本",
-			usage: "boathook completions [bash|zsh|fish]",
+			description: t("cli.program.generateShellCompletionScript"),
+			usage: t("cli.program.completionsBashZshFish"),
 			args: z.object({ shell: completionShell.default("bash") }),
 			run({ args }) {
 				// macOS still ships Bash 3.2, which lacks the nosort option.
@@ -168,12 +185,12 @@ export function createProgram(json: boolean) {
 			},
 		}),
 		local("devices list", {
-			description: "List all device profiles",
+			description: t("cli.program.listAllDeviceProfiles"),
 			run: async () =>
 				writeCommandResponse("devices list", listDevices("", json), { json }),
 		}),
 		local("devices search", {
-			description: "Search device profiles",
+			description: t("cli.program.searchDeviceProfiles"),
 			args: z.object({ query: z.string().trim().min(1) }),
 			run: async ({ args }) =>
 				writeCommandResponse("devices search", listDevices(args.query, json), {
@@ -181,7 +198,7 @@ export function createProgram(json: boolean) {
 				}),
 		}),
 		local("devices info", {
-			description: "Show device details",
+			description: t("cli.program.showDeviceDetails"),
 			args: z.object({ name: z.string().trim().min(1) }),
 			run: async ({ args }) =>
 				writeCommandResponse("devices info", describeDevice(args.name, json), {
@@ -189,7 +206,7 @@ export function createProgram(json: boolean) {
 				}),
 		}),
 		local("doctor", {
-			description: "检查 Chrome 能否启动并运行页面命令",
+			description: t("cli.program.checkIfChromeCanStartAnd"),
 			async run() {
 				try {
 					writeResult("doctor", await doctor(), { json });
@@ -199,7 +216,7 @@ export function createProgram(json: boolean) {
 			},
 		}),
 		local("upgrade", {
-			description: "检查或升级整套 boathook 发行版",
+			description: t("cli.program.checkOrUpgradeFullDistribution"),
 			options: upgradeOptions,
 			async run({ options }) {
 				try {
@@ -208,16 +225,16 @@ export function createProgram(json: boolean) {
 						!json && Boolean(process.stdin.isTTY),
 					);
 					const status = {
-						current: "当前版本已是最新",
-						available: "有可用更新",
-						upgraded: "已升级",
+						current: t("cli.program.currentVersionAlreadyLatest"),
+						available: t("cli.program.anUpdateAvailable"),
+						upgraded: t("cli.program.upgraded"),
 					};
 					writeResult("upgrade", result, {
 						json,
 						text:
 							result.state === "current"
-								? `${status.current} ${result.fromVersion}`
-								: `${status[result.state]} ${result.fromVersion} → ${result.toVersion}`,
+								? /* i18n-technical: Machine-readable syntax or value */ `${status.current} ${result.fromVersion}`
+								: /* i18n-technical: Machine-readable syntax or value */ `${status[result.state]} ${result.fromVersion} → ${result.toVersion}`,
 					});
 				} catch (error) {
 					writeError("upgrade", error, json);
@@ -225,7 +242,7 @@ export function createProgram(json: boolean) {
 			},
 		}),
 		local("ci init", {
-			description: "为当前项目生成 GitHub Actions 浏览器检查工作流",
+			description: t("cli.program.generateGithubActionsBrowserTestWorkflow"),
 			options: ciOptions,
 			async run({ options }) {
 				try {
@@ -240,84 +257,108 @@ export function createProgram(json: boolean) {
 		...createConfigProgram(json),
 		...createPluginProgram(json),
 		local("session start", {
-			description: "启动或恢复浏览器会话",
+			description: t("cli.program.startOrResumeBrowserSession"),
 			args: requiredName,
 			options: sessionOptions.extend({
-				url: z.string().url().optional().describe("首次打开的网页"),
+				url: z
+					.string()
+					.url()
+					.optional()
+					.describe(t("cli.program.firstPageOpened")),
 				template: profileNameSchema
 					.optional()
-					.describe("用于首次派生的登录模板"),
+					.describe(t("cli.program.loginTemplateUsedInitialDerivation")),
 			}),
 			run: (c) =>
-				report("session start", c.args.name, async () =>
-					startSession(c.args.name, await launchOptions(c.options)),
+				report(
+					/* i18n-technical: Machine-readable syntax or value */ "session start",
+					c.args.name,
+					async () => startSession(c.args.name, await launchOptions(c.options)),
 				),
 		}),
 		local("session status", {
-			description: "查看浏览器会话状态",
+			description: t("cli.program.viewBrowserSessionStatus"),
 			args: requiredName,
 			run: (c) =>
 				report(
-					"session status",
+					/* i18n-technical: Machine-readable syntax or value */ "session status",
 					c.args.name,
 					() => sessionStatus(c.args.name),
-					(data) => `\nLAST USED\t${data.lastUsedAt ?? "-"}`,
+					(data) =>
+						t("cli.program.lastUsed", { lastUsedAt: data.lastUsedAt ?? "-" }),
 				),
 		}),
 		local("session stop", {
-			description: "关闭浏览器会话并保留可恢复的状态",
+			description: t("cli.program.closeBrowserSessionAndRetainRecoverable"),
 			args: requiredName,
 			run: (c) =>
-				report("session stop", c.args.name, () => stopSession(c.args.name)),
+				report(
+					/* i18n-technical: Machine-readable syntax or value */ "session stop",
+					c.args.name,
+					() => stopSession(c.args.name),
+				),
 		}),
 		local("session restart", {
-			description: "用原 profile 重开会话",
+			description: t("cli.program.reopenSessionOriginalProfile"),
 			args: requiredName,
 			options: sessionOptions,
 			run: (c) =>
-				report("session restart", c.args.name, async () =>
-					startSession(c.args.name, await launchOptions(c.options), true),
+				report(
+					/* i18n-technical: Machine-readable syntax or value */ "session restart",
+					c.args.name,
+					async () =>
+						startSession(c.args.name, await launchOptions(c.options), true),
 				),
 		}),
 		local("session list", {
-			description: "列出具名浏览器会话",
+			description: t("cli.program.listNamedBrowserSessions"),
 			options: listOptions,
 			run: (c) => printList(c.options),
 		}),
 		local("session rename", {
-			description: "重命名已停止的会话",
+			description: t("cli.program.renameStoppedSession"),
 			args: requiredName.extend({
-				newName: profileNameSchema.describe("新会话名"),
+				newName: profileNameSchema.describe(t("cli.program.newSessionName")),
 			}),
 			run: (c) =>
-				report("session rename", c.args.name, () =>
-					renameSession(c.args.name, c.args.newName),
+				report(
+					/* i18n-technical: Machine-readable syntax or value */ "session rename",
+					c.args.name,
+					() => renameSession(c.args.name, c.args.newName),
 				),
 		}),
 		local("session reseed", {
-			description: "从模板重新派生已停止会话的 profile",
+			description: t("cli.program.deriveProfileFromTemplateStoppedSession"),
 			args: requiredName,
 			options: z.object({
 				yes: z.boolean().optional(),
 				template: profileNameSchema,
 			}),
 			run: (c) =>
-				report("session reseed", c.args.name, async () => {
-					confirmed(c.options.yes);
-					return reseedSession(c.args.name, c.options.template);
-				}),
+				report(
+					/* i18n-technical: Machine-readable syntax or value */ "session reseed",
+					c.args.name,
+					async () => {
+						confirmed(c.options.yes);
+						return reseedSession(c.args.name, c.options.template);
+					},
+				),
 		}),
 		local("session remove", {
-			description: "删除已停止的会话和它的 profile",
+			description: t("cli.program.deleteStoppedSessionAndItsProfile"),
 			args: requiredName,
 			options: z.object({ yes: z.boolean().optional() }),
 			run: (c) =>
-				report("session remove", c.args.name, async () => {
-					confirmed(c.options.yes);
-					const name = c.args.name;
-					await removeSession(name);
-					return { name, state: "removed" };
-				}),
+				report(
+					/* i18n-technical: Machine-readable syntax or value */ "session remove",
+					c.args.name,
+					async () => {
+						confirmed(c.options.yes);
+						const name = c.args.name;
+						await removeSession(name);
+						return { name, state: "removed" };
+					},
+				),
 		}),
 	];
 }
