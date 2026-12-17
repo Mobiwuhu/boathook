@@ -66,6 +66,7 @@
     },
     "packages/i18n": {
       "name": "@boathook/i18n",
+      "version": "0.0.0",
       "dependencies": {
         "templite": "catalog:",
       },
