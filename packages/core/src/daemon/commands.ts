@@ -111,16 +111,18 @@ async function withStepBudget(
 		return run(execution);
 	const cancellation = new AbortController();
 	const signal = AbortSignal.any([execution.signal, cancellation.signal]);
-	let running: Promise<Response> | undefined;
 	try {
 		return await withTimeout((executionDeadline) => {
-			running = run({ ...execution, executionDeadline, signal });
+			const running = Promise.resolve().then(() =>
+				run({ ...execution, executionDeadline, signal }),
+			);
+			execution.trackStep?.(executionDeadline, running);
 			return running;
 		}, timeout);
 	} catch (error) {
 		if (!(error instanceof CommandTimeout)) throw error;
+		execution.draining?.();
 		cancellation.abort(error);
-		await running?.catch(() => {});
 		return {
 			ok: false,
 			code: "COMMAND_OUTCOME_UNKNOWN",
@@ -166,7 +168,10 @@ export function createSessionCommands(
 		async prepare(page, tab) {
 			const client = await context.newCDPSession(page);
 			await environment.attach(page, client, !!tab);
-			if (tab) await attachPageDiagnostics(tab, page, client);
+			if (tab) {
+				tabs.trackTitle(tab, client);
+				await attachPageDiagnostics(tab, page, client);
+			}
 			await plugins?.preparePage?.(page, tab?.identity.id);
 		},
 		async beforeClose(page) {
@@ -427,7 +432,7 @@ export function createSessionCommands(
 		return {
 			inspection: true,
 			allowHeldInput: true,
-			run: async (execution) =>
+			run: async () =>
 				read({
 					request,
 					config,
@@ -435,14 +440,6 @@ export function createSessionCommands(
 						directory: videos.directory,
 						status: () => videos.status(),
 					},
-					listTabs: () =>
-						browser.run(context, execution.signal, () =>
-							listTabs(
-								tabs,
-								(tab) => browser.expose(tabs.page(tab)),
-								request.json ?? false,
-							),
-						),
 				}),
 		};
 	}
@@ -460,18 +457,19 @@ export function createSessionCommands(
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
+		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "query") {
 			const prepared = definition.prepare(path, fields, request);
 			return {
 				response: prepared.ok
 					? prepared.run({
 							readStatus: options?.readStatus,
+							listTabs: () => listTabs(tabs, !!request.json),
 							traceStartedAt: trace.startedAt,
 						})
 					: prepared,
 			};
 		}
-		const pinned = { ...request, tab: tabs.pin(request.tab) };
 		if (definition?.scope === "inspect") {
 			const prepared = definition.prepare(path, fields, request);
 			return prepared.ok
@@ -800,6 +798,7 @@ export function createSessionCommands(
 
 	return {
 		replies,
+		closePage: (id: string) => tabs.interrupt(id),
 		plan,
 		decode,
 		flowRuntime,

@@ -83,17 +83,17 @@ model {
       lifecycle = component '会话生命周期' {
         technology 'TypeScript'
         summary '
-          协调启动、保存标签页状态和关停。
+          协调启动、保存标签页状态和关停。独立线程监督执行和收尾的最晚期限。
         '
         description '
-          每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。正常停机完成后，在交出实例所有权前原子保存 stopped-usage.json。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。超时可先断开浏览器并保留原检查点。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
+          每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。正常停机完成后，在交出实例所有权前原子保存 stopped-usage.json。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。收尾超出期限时先尝试关闭独占的故障页，无法局部恢复则关闭会话并保留原检查点。主线程失去响应时，监督线程核对实例后终止本会话，异常退出不授权闲置删除。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
         metadata {
           sources [
             'packages/core/src/daemon/main.ts',
-            'packages/core/src/daemon/execute.ts', 'packages/core/src/session/usage.ts', 'packages/core/src/session/process.ts'
+            'packages/core/src/daemon/watchdog.ts', 'packages/core/src/daemon/execute.ts', 'packages/core/src/session/usage.ts', 'packages/core/src/session/process.ts'
           ]
         }
       }
@@ -136,7 +136,7 @@ model {
 
       observations = component '会话状态查询' {
         technology 'TypeScript · 状态快照'
-        summary '读取已发布的录制和会话状态。'
+        summary '读取已发布的标签列表、录制和会话状态。'
         description '
           查询处理器以已发布的值生成回执。录制开始或停止确认后发布录制状态。查询可以在 Flow 等待其页面输入时完成。
         '
@@ -149,7 +149,7 @@ model {
         technology 'TypeScript'
         summary '按 Tab ID 串行同页操作，允许异页并行。'
         description '
-          调度器接收可执行计划，在准入时确定资源和截止时间。会话独占操作等待所有前序工作结算，并阻止后续命令进入。排队超时不派发，执行超时后等在途工作与清理完成才释放。动作后的读取只借用空闲标签，不排队等待第二页。读取超时也要等已派发的调用结算后才释放。
+          调度器接收可执行计划，在准入时确定资源和截止时间。会话独占操作等待所有前序工作结算，并阻止后续命令进入。排队超时不派发，执行超时后取消并限时收尾，超期通知会话生命周期执行隔离。调用和恢复均结束才释放执行权。动作后的读取只借用空闲标签，不排队等待第二页。读取超时也要等已派发的调用结算后才释放。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/scheduler.ts 'Queue and deadlines'
         metadata {
@@ -160,7 +160,7 @@ model {
       tabs = component '标签登记与 Page 生命周期' {
         technology 'Patchright Page'
         summary '
-          管理会话内的 Tab ID、可选名称、当前页和 Page 生命周期。
+          管理会话内的 Tab ID、可选名称、最近已知标题、当前页和 Page 生命周期。
         '
         description '
           每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。检查点保存当前 Tab ID 和有序的标签记录。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。每页在准备时绑定 CDP，保存本页设备、限速和截图几何，关闭即释放。标签页保持策略借用本页 CDP，施加焦点模拟或冻结，可恢复 Chrome 原生后台调度。原生节流时由页面环境在交互期间模拟焦点，收尾时恢复，拒绝向冻结页发送输入。后台策略与单次定向操作保留 CLI 当前页和 Chrome 前台。显式 tab switch 先恢复冻结页的原生调度，成功切到 Chrome 前台后再提交 CLI 当前页。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。默认在当前可见模态框内生成快照，显式查看受阻背景时不发布背景引用。快照验证完成后一次发布元素引用。驱动引用表可能已被替换时，采集失败同时作废引用和快照 ID，释放本次句柄。标注截图在图片像素上绘制，文件写入成功后才发布元素引用。按页登记诊断和拦截规则，关闭时释放。子帧被移除时保留失效状态，避免命中父页。单页关闭由登记模块执行。后台策略仅在本次会话运行期间有效。整个会话退出时仅停止接管新页。
@@ -333,14 +333,14 @@ model {
           打开和关闭持久化 BrowserContext。
         '
         description '
-          主浏览器和临时角色浏览器分别使用独立 profile，共用会话配置中的代理和 Chrome 启动参数。首次导航前挂载内置扩展。关闭时等待会话 profile 释放。
+          主浏览器和临时角色浏览器分别使用独立 profile，共用会话配置中的代理和 Chrome 启动参数。首次导航前挂载内置扩展。关闭时等待会话 profile 释放。强制回收前再次核对进程所属用户、profile 和本次会话标识。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/launch.ts 'Persistent browser launch'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/close.ts 'Browser close and profile release'
         metadata {
           sources [
             'packages/core/src/browser/launch.ts',
-            'packages/core/src/browser/close.ts'
+            'packages/core/src/browser/close.ts', 'packages/core/src/runtime/process-identity.ts'
           ]
         }
       }
@@ -468,7 +468,8 @@ model {
     }
   }
 
-  boathook.daemon.lifecycle -> boathook.daemon.tabs '恢复标签页并生成检查点' {
+  boathook.daemon.scheduler -> boathook.daemon.lifecycle '报告期限与收尾超时'
+  boathook.daemon.lifecycle -> boathook.daemon.tabs '恢复、关闭故障页并生成检查点' {
     description '
       Session lifecycle 通过 Command runtime 获取标签页状态，再写入 tabs.json。
     '

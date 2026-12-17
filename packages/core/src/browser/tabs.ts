@@ -1,5 +1,11 @@
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
-import type { BrowserContext, Frame, Page, Route } from "playwright";
+import type {
+	BrowserContext,
+	CDPSession,
+	Frame,
+	Page,
+	Route,
+} from "playwright";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
@@ -31,6 +37,7 @@ export type TabState = {
 	readonly consoleBuffer: ConsoleBuffer;
 	readonly diagnostics: PageDiagnostics;
 	name?: string;
+	title?: string;
 	selectedFrame?: Frame;
 	openerTabId?: string;
 	openings?: Openings;
@@ -77,6 +84,20 @@ export class ManagedTabs {
 	private readonly tabPages = new WeakMap<TabState, Page>();
 	private readonly pendingRestoreUrls = new WeakMap<TabState, string>();
 	private closing = false;
+	// The existing page connection publishes metadata on load. List never
+	// waits on Chrome, even if a renderer stops responding during navigation.
+	trackTitle(tab: TabState, client: CDPSession) {
+		const refresh = async () => {
+			try {
+				const { targetInfo } = await client.send("Target.getTargetInfo");
+				tab.title = targetInfo.title;
+			} catch {
+				// A closing or unsupported target can have no known title.
+			}
+		};
+		this.page(tab).on("domcontentloaded", refresh);
+		void refresh();
+	}
 
 	constructor(
 		private readonly context: BrowserContext,
@@ -323,6 +344,19 @@ export class ManagedTabs {
 			parent.tab.openings?.opened(entry.tab.identity.id, page, entry.ready);
 		}
 		if (!existing) await this.prepare(entry);
+	}
+
+	// Graceful beforeClose hooks can themselves be waiting for the wedged
+	// command (for example a held mouse button). Follow the same release
+	// path as an unexpected page close, including video and plugin disposal.
+	async interrupt(id: string): Promise<void> {
+		const tab = this.find(id);
+		if (!tab) throw tabGone();
+		const page = this.page(tab);
+		const entry = this.pages.get(page);
+		if (!entry) throw tabGone();
+		await page.close({ reason: "Command recovery deadline exceeded" });
+		await this.release(entry);
 	}
 
 	close(tab: TabState): Promise<void> {

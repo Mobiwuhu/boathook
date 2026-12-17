@@ -10,13 +10,13 @@ const metafile = process.argv
 	.find((arg) => arg.startsWith("--metafile="))
 	?.slice(11);
 const result = await Bun.build({
-	entrypoints: ["standalone.ts"],
+	entrypoints: ["standalone.ts", "../../packages/core/src/daemon/watchdog.ts"],
 	target: "bun",
 	format: "esm",
 	bytecode: true,
 	external: ["electron", "chromium-bidi"],
 	compile: { outfile: "../../dist/boathook", autoloadPackageJson: true },
-	naming: { asset: "driver/[name].[ext]" },
+	naming: { entry: "[name].[ext]", asset: "driver/[name].[ext]" },
 	metafile: !!metafile,
 	plugins: [
 		{

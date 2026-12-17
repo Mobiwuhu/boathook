@@ -79,7 +79,6 @@ export type ContextInvocation = SessionServices & BrowserInvocation;
 type Inventory = {
 	request: Readonly<Request>;
 	config: CommandConfig | null;
-	listTabs: () => Promise<Response>;
 	videoState: Pick<
 		SessionCommandServices["videoState"],
 		"status" | "directory"

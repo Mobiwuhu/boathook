@@ -100,7 +100,7 @@ export function createProgram(json: boolean) {
 			name: string;
 			state: string;
 			pendingTemplateDraft?: string;
-			activeCommand?: { command: string; elapsedMs: number };
+			activeCommand?: { command: string; elapsedMs: number; phase: string };
 			restartRequired?: boolean;
 			checkpoint?: "saved" | "retained";
 		},
@@ -115,8 +115,14 @@ export function createProgram(json: boolean) {
 			let text = `${data.name}\t${data.state}`;
 			if (details) text += details(data);
 			if (data.activeCommand) {
-				const { command, elapsedMs } = data.activeCommand;
-				text += `\n正在执行 ${command}，已运行 ${elapsedMs} 毫秒。`;
+				const { command, elapsedMs, phase } = data.activeCommand;
+				const label =
+					phase === "recovering"
+						? "正在恢复"
+						: phase === "draining"
+							? "正在收尾"
+							: "正在执行";
+				text += `\n${label} ${command}，已运行 ${elapsedMs} 毫秒。`;
 			}
 			if (data.restartRequired) text += "\n该会话的配置需要重启后恢复。";
 			if (data.checkpoint === "retained")

@@ -54,7 +54,7 @@ test("every published browser path has a unique callable leaf", () => {
 				behavior?.effect === "change" || behavior?.effect === "activate",
 			);
 		}
-		expect(scope === "query" ? "session" : scope).toBe(leaf.scope);
+		expect(scope === "query" ? "inspect" : scope).toBe(leaf.scope);
 	}
 	const network = commandDescriptions.find(({ name }) => name === "network");
 	expect(network?.flags).toEqual([]);

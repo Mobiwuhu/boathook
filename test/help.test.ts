@@ -153,4 +153,6 @@ test("every public executable is unique and never a parent of another command", 
 		expect(paths.get(key)?.scope).toBe("session");
 	}
 	expect(paths.get("config inspect")?.scope).toBe("session");
+	for (const name of ["tab list", "trace status"])
+		expect(paths.get(name)?.scope).toBe("inspect");
 });

@@ -336,3 +336,170 @@ describe("command scheduler", () => {
 		expect(scheduler.busy).toBe(false);
 	});
 });
+
+test("after the grace period, a page is held through BOTH close and command settlement", async () => {
+	const started = Promise.withResolvers<string>();
+	const closed = Promise.withResolvers<void>();
+	const command = Promise.withResolvers<Response>();
+	const fail = mock(() => {});
+	const q = new CommandScheduler(() => {}, {
+		graceMs: 100,
+		closePage: async (tab) => {
+			started.resolve(tab);
+			await closed.promise;
+		},
+		fail,
+	});
+	await q.enqueue(
+		onTab("A", async (execute) => {
+			await execute("eval", () => command.promise, 15);
+		}),
+	);
+	expect(q.activeCommand).toMatchObject({ command: "eval", phase: "draining" });
+	expect(await started.promise).toBe("A");
+	expect(q.activeCommand?.phase).toBe("recovering");
+	command.resolve({ ok: true });
+	expect(
+		await q.enqueue(
+			onTab("B", async () => {}),
+			50,
+		),
+	).toBe(true);
+	expect(
+		await q.enqueue(
+			onTab("A", async () => {}),
+			20,
+		),
+	).toBe(false);
+	closed.resolve();
+	expect(await q.waitForActiveRequests(200)).toBe(true);
+	expect(fail).not.toHaveBeenCalled();
+});
+
+test("a stalled follow-up read remains visible and recovers the borrowed page only", async () => {
+	const read = Promise.withResolvers<void>();
+	const closePage = mock(async (_tab: string) => {
+		read.resolve();
+	});
+	const q = new CommandScheduler(() => {}, {
+		graceMs: 30,
+		closePage,
+		fail: () => {
+			throw Error("unexpected escalation");
+		},
+	});
+	await q.enqueue(
+		onTab("A", async (execute) => {
+			await execute("click", async ({ tryRead }) => {
+				tryRead?.("B", () => read.promise);
+				return { ok: true };
+			});
+		}),
+	);
+	expect(q.activeCommand).toMatchObject({
+		command: "click",
+		phase: "draining",
+	});
+	expect(await q.waitForActiveRequests(500)).toBe(true);
+	expect(closePage.mock.calls).toEqual([["B"]]);
+});
+
+test("unconfirmed page closure escalates once and never frees the lane early", async () => {
+	const blocked = Promise.withResolvers<Response>();
+	const close = Promise.withResolvers<void>();
+	const failed = Promise.withResolvers<void>();
+	const fail = mock(() => failed.resolve());
+	const q = new CommandScheduler(() => {}, {
+		graceMs: 20,
+		closePage: () => close.promise,
+		fail,
+	});
+	await q.enqueue(
+		onTab("A", async (execute) => {
+			await execute("eval", () => blocked.promise, 10);
+		}),
+	);
+	await failed.promise;
+	expect(q.busy).toBe(true);
+	expect(fail).toHaveBeenCalledTimes(1);
+	blocked.resolve({ ok: true });
+	close.resolve();
+	expect(await q.waitForActiveRequests(200)).toBe(true);
+});
+
+test("a slow reply cannot close a page after its cancelled command has settled", async () => {
+	const send = Promise.withResolvers<void>();
+	const responding = Promise.withResolvers<void>();
+	const closePage = mock(async () => {});
+	const fail = mock(() => {});
+	const q = new CommandScheduler(() => {}, { graceMs: 20, closePage, fail });
+	const request = q.enqueue(
+		onTab("A", async (execute) => {
+			await execute(
+				"eval",
+				async ({ signal }) => {
+					await new Promise<void>((resolve) =>
+						signal.addEventListener("abort", () => resolve(), { once: true }),
+					);
+					return { ok: true };
+				},
+				10,
+			);
+			responding.resolve();
+			await send.promise;
+		}),
+	);
+	await responding.promise;
+	await Bun.sleep(60);
+	expect(q.busy).toBe(true);
+	expect(closePage).not.toHaveBeenCalled();
+	expect(fail).not.toHaveBeenCalled();
+	send.resolve();
+	await request;
+	await q.waitForActiveRequests(100);
+});
+
+test("nested budgets publish the earliest live deadline and a timed-out step retains the session", async () => {
+	const slow = Promise.withResolvers<Response>();
+	const fast = Promise.withResolvers<Response>();
+	let armed: number | undefined;
+	const fail = mock(() => {});
+	const q = new CommandScheduler(() => {}, {
+		graceMs: 500,
+		closePage: async () => {},
+		fail,
+		watch: (value) => {
+			armed = value;
+		},
+	});
+	const time = performance.now();
+	await q.enqueue({
+		run: async (execute) => {
+			await execute(
+				"flow",
+				async ({ trackStep, draining }) => {
+					trackStep?.(time + 1000, fast.promise);
+					trackStep?.(time + 2000, slow.promise);
+					expect(armed).toBe(time + 1000);
+					fast.resolve({ ok: true });
+					await fast.promise;
+					expect(armed).toBe(time + 2000);
+					draining?.();
+					return { ok: false, error: "Step timed out" };
+				},
+				10_000,
+			);
+		},
+	});
+	expect(q.activeCommand?.phase).toBe("draining");
+	expect(
+		await q.enqueue(
+			onTab("A", async () => {}),
+			20,
+		),
+	).toBe(false);
+	slow.resolve({ ok: true });
+	expect(await q.waitForActiveRequests(200)).toBe(true);
+	expect(armed).toBeUndefined();
+	expect(fail).not.toHaveBeenCalled();
+});

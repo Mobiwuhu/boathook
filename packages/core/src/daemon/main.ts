@@ -9,7 +9,10 @@ import { requireLoginCheckFile } from "../config/session.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
-import { chromeExecutable } from "../runtime/executables.ts";
+import {
+	chromeExecutable,
+	compiledExecutable,
+} from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import {
@@ -59,6 +62,36 @@ function awaitNavigation(): Promise<NavigationPlan> {
 		});
 		signalStartup({ ok: true, phase: "prepared" });
 	});
+}
+
+// One small worker per daemon, no extra command processes. All active
+// requests share the earliest hard deadline. Zero disarms the watchdog.
+function createWatchdog(profile: string, marker: string) {
+	const clock = new BigInt64Array(new SharedArrayBuffer(8));
+	const worker = new Worker(
+		compiledExecutable
+			? "/$bunfs/root/watchdog.js"
+			: new URL("./watchdog.ts", import.meta.url),
+		{ smol: true, ref: false },
+	);
+	worker.postMessage({ clock, profile, marker });
+	return (deadline: number | undefined) => {
+		const value =
+			deadline === undefined
+				? 0n
+				: BigInt(Math.ceil(performance.timeOrigin + deadline));
+		const current = Atomics.load(clock, 0);
+		if (current === value) return;
+		// A watchdog that has claimed the instance owns its final shutdown.
+		if (
+			current === -1n ||
+			Atomics.compareExchange(clock, 0, current, value) !== current
+		) {
+			Atomics.wait(clock, 0, -1n, 1000);
+			process.kill(process.pid, "SIGKILL");
+		}
+		Atomics.notify(clock, 0);
+	};
 }
 
 export async function runSessionDaemon(): Promise<void> {
@@ -171,6 +204,10 @@ export async function runSessionDaemon(): Promise<void> {
 			},
 			{
 				startupSignal: startup.signal,
+				watchDeadline: createWatchdog(
+					paths.profilePath,
+					instanceArgument(paths.socketPath, id),
+				),
 				onExit: (exitCode) => process.exit(exitCode),
 				usage,
 				async publish() {

@@ -51,7 +51,7 @@ async function handleTab(
 				json: options.json,
 			},
 			signal: options.signal,
-			listTabs: () => listTabs(tabs, tabPage, false),
+			listTabs: () => listTabs(tabs, !!options.json),
 			withContext: (run) => run({ tabs, tabPage, resumeTab: async () => {} }),
 		} as never);
 	} catch (error) {
@@ -218,6 +218,21 @@ describe("tab command", () => {
 	});
 
 	describe("list", () => {
+		test("reads local metadata even when the renderer cannot return a title", async () => {
+			const { tabs } = await createTabs(2);
+			const [a, b] = tabs.list();
+			const title = mock(() => new Promise<string>(() => {}));
+			tabs.page(a).title = title;
+			b.title = "cached";
+			const response = await handleTab(tabs, ["list"], undefined, {
+				json: true,
+			});
+			expect(response).toMatchObject({
+				ok: true,
+				data: [{ title: null }, { title: "cached" }],
+			});
+			expect(title).not.toHaveBeenCalled();
+		});
 		test("lists single tab marked as active", async () => {
 			const { tabs } = await createTabs(1);
 			const res = await handleTab(tabs, ["list"]);

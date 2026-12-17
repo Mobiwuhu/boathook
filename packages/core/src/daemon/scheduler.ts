@@ -1,11 +1,15 @@
 import type { CommandFailure, Response } from "../ipc/protocol.ts";
 import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
 
+export const drainGraceMs = 3000;
+
 export type CommandExecution = {
 	executionDeadline?: number;
 	signal: AbortSignal;
 	// A follow-up may borrow an idle tab, but never waits while owning another.
 	settleReads?: () => Promise<unknown>;
+	draining?: () => void;
+	trackStep?: (deadline: number, task: Promise<Response>) => void;
 	tryRead?: <T>(tab: string, read: () => Promise<T>) => Promise<T> | undefined;
 };
 
@@ -31,10 +35,31 @@ type PendingRequest = {
 
 type RequestActivity = {
 	cancellation: AbortController;
-	reads: Set<Promise<void>>;
+	tab?: string;
+	reads: Map<string, Promise<void>>;
+	steps: Map<Promise<void>, number>;
+	deadline?: number;
+	phase: "running" | "draining" | "recovering";
+	timer?: ReturnType<typeof setTimeout>;
+	closing?: Promise<void>;
 	operation?: { command: string; startedAt: number; settled: Promise<void> };
 };
+type Recovery = {
+	graceMs: number;
+	closePage: (tab: string) => Promise<void>;
+	fail: () => void;
+	watch?: (deadline: number | undefined) => void;
+};
 type ActiveRequest = { activity: RequestActivity; settled: Promise<void> };
+
+// A follow-up observation may own a different page than its source action.
+// Ambiguous ownership must never pick an arbitrary page for recovery.
+function targetOf(activity: RequestActivity) {
+	if (!activity.reads.size) return activity.tab;
+	if (activity.reads.size === 1 && !activity.steps.size)
+		return activity.reads.keys().next().value;
+	return undefined;
+}
 
 export function notStarted(): CommandFailure {
 	return {
@@ -50,22 +75,73 @@ export class CommandScheduler {
 	private readonly active = new Map<string | undefined, ActiveRequest>();
 	private readonly reading = new Set<string>();
 
-	constructor(private readonly onSettled: () => void) {}
+	constructor(
+		private readonly onSettled: () => void,
+		private readonly recovery?: Recovery,
+	) {}
 
 	get busy(): boolean {
 		return this.active.size > 0;
 	}
 
 	get activeCommand() {
-		let oldest: RequestActivity["operation"];
+		// Map iteration is admission order. Prefer a stalled request when a
+		// healthy tab was admitted earlier and is still running in parallel.
+		let current: RequestActivity | undefined;
 		for (const { activity } of this.active.values()) {
-			const { operation } = activity;
-			if (operation && (!oldest || operation.startedAt < oldest.startedAt))
-				oldest = operation;
+			if (!activity.operation) continue;
+			current ??= activity;
+			if (activity.phase !== "running") {
+				current = activity;
+				break;
+			}
 		}
-		if (!oldest) return undefined;
-		const { command, startedAt } = oldest;
-		return { command, elapsedMs: Math.floor(performance.now() - startedAt) };
+		if (!current?.operation) return undefined;
+		const { command, startedAt } = current.operation;
+		return {
+			command,
+			phase: current.phase,
+			tabId: targetOf(current),
+			elapsedMs: Math.floor(performance.now() - startedAt),
+		};
+	}
+
+	private publishDeadline() {
+		if (!this.recovery?.watch) return;
+		let earliest = Infinity;
+		for (const { activity } of this.active.values())
+			earliest = Math.min(
+				earliest,
+				activity.deadline ?? Infinity,
+				...activity.steps.values(),
+			);
+		this.recovery.watch(earliest === Infinity ? undefined : earliest);
+	}
+
+	// The recovery path never queues behind the operation it must interrupt.
+	// Keep the reservation until both the old work and the close have settled.
+	private drain(activity: RequestActivity) {
+		if (activity.phase !== "running") return;
+		activity.phase = "draining";
+		const recovery = this.recovery;
+		if (!recovery) return;
+		const { graceMs, fail, closePage } = recovery;
+		activity.deadline = Math.min(
+			activity.deadline ?? Infinity,
+			performance.now(),
+		);
+		this.publishDeadline();
+		activity.timer = setTimeout(() => {
+			activity.phase = "recovering";
+			activity.cancellation.abort();
+			const id = targetOf(activity);
+			if (!id) return fail();
+			activity.timer = setTimeout(fail, graceMs);
+			activity.closing = closePage(id).catch(() => {
+				clearTimeout(activity.timer);
+				fail();
+			});
+		}, graceMs);
 	}
 
 	cancelAll(): void {
@@ -162,7 +238,10 @@ export class CommandScheduler {
 		this.dequeue(request);
 		const activity: RequestActivity = {
 			cancellation: new AbortController(),
-			reads: new Set(),
+			tab,
+			phase: "running",
+			reads: new Map(),
+			steps: new Map(),
 		};
 		const settled = Promise.resolve()
 			.then(() =>
@@ -170,14 +249,16 @@ export class CommandScheduler {
 					this.execute(activity, command, run, timeout),
 				),
 			)
-			.then(() => request.result.resolve(true), request.result.reject)
+			.then(() => {
+				if (activity.phase !== "running") request.result.resolve(true);
+			}, request.result.reject)
 			// A timed-out request retains its lane through operation cleanup.
 			.then(() => activity.operation?.settled)
-			.then(async () => {
-				await Promise.all(activity.reads);
-			})
 			.finally(() => {
+				clearTimeout(activity.timer);
 				this.active.delete(tab);
+				request.result.resolve(true);
+				this.publishDeadline();
 				this.onSettled();
 				this.drainQueue();
 			});
@@ -193,15 +274,17 @@ export class CommandScheduler {
 		if ((owner && owner.activity !== activity) || this.reading.has(tab)) return;
 		this.reading.add(tab);
 		const result = Promise.resolve().then(read);
-		const release = () => {
-			activity.reads.delete(settled);
+		const release = async () => {
+			if (activity.closing) await activity.closing;
+			activity.reads.delete(tab);
 			this.reading.delete(tab);
 			this.drainQueue();
 		};
 		const settled = result.then(release, release);
-		activity.reads.add(settled);
+		activity.reads.set(tab, settled);
 		return result;
 	}
+
 	private async execute(
 		activity: RequestActivity,
 		command: string,
@@ -216,17 +299,57 @@ export class CommandScheduler {
 					executionDeadline,
 					signal: cancellation.signal,
 					tryRead: (tab, read) => this.tryRead(activity, tab, read),
-					settleReads: () => Promise.all(activity.reads),
+					draining: () => this.drain(activity),
+					trackStep: (deadline, task) => {
+						// Parallel roles can have different budgets. The actual step, not
+						// its timeout receipt, owns this reservation until cleanup finishes.
+						const done = () => {
+							activity.steps.delete(settled);
+							this.publishDeadline();
+						};
+						const settled = task.then(done, done);
+						activity.steps.set(settled, deadline);
+						this.publishDeadline();
+					},
+					settleReads: async () => {
+						if (!activity.reads.size) return;
+						const observing = activity.phase === "running";
+						this.drain(activity);
+						await Promise.all(activity.reads.values());
+						// A short observation cleanup must not time out the next Flow step.
+						if (
+							observing &&
+							!cancellation.signal.aborted &&
+							activity.phase === "draining"
+						) {
+							clearTimeout(activity.timer);
+							activity.phase = "running";
+							activity.deadline = executionDeadline;
+							this.publishDeadline();
+						}
+					},
 				});
 			});
-			const release = () => {
-				delete activity.operation;
+			const release = async () => {
+				if (activity.steps.size) await Promise.all(activity.steps.keys());
+				if (activity.reads.size) {
+					this.drain(activity);
+					await Promise.all(activity.reads.values());
+				}
+				if (activity.closing) await activity.closing;
+				// The client may still be receiving the response. Slow socket writes
+				// must never trigger recovery of an already settled browser action.
+				clearTimeout(activity.timer);
+				activity.deadline = undefined;
+				this.publishDeadline();
 			};
 			activity.operation = {
 				command,
 				startedAt: performance.now(),
 				settled: operation.then(release, release),
 			};
+			activity.deadline = executionDeadline;
+			this.publishDeadline();
 			return operation;
 		};
 		if (timeout === undefined) return start();
@@ -234,6 +357,7 @@ export class CommandScheduler {
 			return await withTimeout(start, timeout);
 		} catch (error) {
 			if (!(error instanceof CommandTimeout)) throw error;
+			this.drain(activity);
 			cancellation.abort(error);
 			return {
 				ok: false,

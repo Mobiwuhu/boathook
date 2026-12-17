@@ -132,7 +132,8 @@ function describe(name: string, command: CatalogEntry): CommandDescription {
 	if (!("actions" in command))
 		return {
 			...common,
-			scope: command.scope === "query" ? "session" : command.scope,
+			// Published queries and inventory are both read-only in discovery.
+			scope: command.scope === "query" ? "inspect" : command.scope,
 		};
 	return {
 		...common,

@@ -1,6 +1,9 @@
 import { lstat, rm } from "node:fs/promises";
 import { CommandError } from "@boathook/plugin-sdk";
-import { profileBrowserProcess } from "../browser/close.ts";
+import {
+	profileBrowserProcess,
+	terminateOwnedChrome,
+} from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
 import { sendPayload, socketListening } from "../ipc/client.ts";
 import {
@@ -64,13 +67,13 @@ async function sessionOwners(paths: SessionPaths) {
 		if (identity?.hasArgument(browser.profileArgument))
 			return {
 				pid: browser.pid,
-				group: identity.group,
 				owned: marker !== undefined && identity.hasArgument(marker),
 			};
 	}
 	return {
 		daemon,
 		chrome,
+		terminateChrome: () => terminateOwnedChrome(browser, marker),
 		released: async () =>
 			!daemon() && !chrome() && !(await profileInUse(paths)),
 	};
@@ -96,7 +99,12 @@ export async function waitForBrowserShutdown(
 }
 
 async function stopOwnedProcesses(
-	{ daemon, chrome, released }: Awaited<ReturnType<typeof sessionOwners>>,
+	{
+		daemon,
+		chrome,
+		terminateChrome,
+		released,
+	}: Awaited<ReturnType<typeof sessionOwners>>,
 	acknowledged: boolean,
 ): Promise<boolean> {
 	if (await waitUntil(released, acknowledged ? cleanupGraceMs : 0))
@@ -118,15 +126,7 @@ async function stopOwnedProcesses(
 	if (currentChrome?.owned) {
 		interrupted = signalProcess(currentChrome.pid, "SIGTERM") || interrupted;
 		if (await waitUntil(released, terminationMs)) return interrupted;
-		const stuckChrome = chrome();
-		if (stuckChrome?.owned)
-			interrupted =
-				signalProcess(
-					stuckChrome.group === stuckChrome.pid
-						? -stuckChrome.pid
-						: stuckChrome.pid,
-					"SIGKILL",
-				) || interrupted;
+		interrupted = terminateChrome() || interrupted;
 	}
 	if (!(await waitUntil(released, terminationMs))) throw shutdownBusy();
 	return interrupted;
