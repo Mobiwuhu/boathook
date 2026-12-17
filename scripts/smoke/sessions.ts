@@ -830,13 +830,12 @@ async function checkRetention() {
 	const policy = join(root, "config.json");
 	const owner = join(root, "run", "retention.json");
 	const expired = join(root, "sessions", storageId("expired"));
+	const invoke = (...args: string[]) =>
+		command(["--json", ...args], undefined, scratch, {
+			BOATHOOK_STATE_DIR: root,
+		});
 	const runSession = async (...args: string[]) => {
-		const result = await command(
-			["--json", "session", ...args],
-			undefined,
-			scratch,
-			{ BOATHOOK_STATE_DIR: root },
-		);
+		const result = await invoke("session", ...args);
 		assert.equal(result.code, 0, JSON.stringify(result));
 		return JSON.parse(result.out).data;
 	};
@@ -854,12 +853,52 @@ async function checkRetention() {
 		assert.equal((await runSession("restart", "expired")).idleTimeout, 600);
 		await runSession("stop", "expired");
 		assert.equal(existsSync(owner), false);
+		const saved = await invoke(
+			"template",
+			"save",
+			"seed",
+			"--from-session",
+			"expired",
+		);
+		assert.equal(saved.code, 0, saved.out);
 		await writeFile(
 			join(expired, "stopped-usage.json"),
 			JSON.stringify({
 				lastUsedAt: new Date(Date.now() - 7 * 86_400_000).toISOString(),
 			}),
 		);
+
+		const check = join(root, "expired-login.ts");
+		await writeFile(
+			check,
+			'export default async () => ({ state: "expired" });',
+		);
+		await writeFile(
+			policy,
+			JSON.stringify({ session: { deleteIfIdleFor: "7d" } }),
+		);
+		const denied = await invoke(
+			"session",
+			"start",
+			"needs-login",
+			"--template",
+			"seed",
+			"--config-json",
+			JSON.stringify({ login: { check } }),
+		);
+		assert.equal(JSON.parse(denied.out).error.code, "NEEDS_LOGIN");
+		const pending = await runSession("status", "needs-login");
+		assert.equal(pending.state, "running");
+		assert.equal(pending.idleTimeout, 0);
+		assert.ok(
+			existsSync(owner),
+			"a failed login check must not bypass retention",
+		);
+		const first = await Bun.file(owner).json();
+		console.log(
+			"PASS: a template session awaiting login still registers for idle deletion",
+		);
+
 		await writeFile(
 			policy,
 			JSON.stringify({
@@ -870,7 +909,6 @@ async function checkRetention() {
 			(await runSession("start", "active")).idleTimeout,
 			defaultIdleSeconds,
 		);
-		const first = await Bun.file(owner).json();
 		assert.equal(
 			(await runSession("restart", "active", "--idle-timeout", "120"))
 				.idleTimeout,
@@ -892,7 +930,7 @@ async function checkRetention() {
 		);
 	} finally {
 		await rm(policy, { force: true });
-		for (const name of ["active", "expired"])
+		for (const name of ["active", "expired", "needs-login"])
 			await command(["session", "stop", name], undefined, scratch, {
 				BOATHOOK_STATE_DIR: root,
 			});

@@ -126,13 +126,17 @@ async function inspect(
 	} as const;
 }
 
-async function inspectStarted(
+async function finishStart(
 	paths: SessionPaths,
 	record: SessionRecord,
 	editingTemplate?: boolean,
 ) {
-	if (!editingTemplate && record.template && record.config.login)
-		await requireLogin(record.name, record.config.login);
+	if (!editingTemplate) {
+		// A failed login check leaves the session running for the user to sign in.
+		await scheduleRemoval();
+		if (record.template && record.config.login)
+			await requireLogin(record.name, record.config.login);
+	}
 	return inspect(paths, record);
 }
 
@@ -312,13 +316,11 @@ export async function startSession(
 	const paths = sessionPaths(name);
 	const local = await readLocalConfig();
 	try {
-		const started = await withSessionPluginReferences(
+		return await withSessionPluginReferences(
 			paths,
 			startLocked,
 			startLockWaitMs,
 		);
-		if (!options.editingTemplate) await scheduleRemoval();
-		return started;
 	} finally {
 		if (options.config || options.pluginIds?.length)
 			await collectUnusedPluginPackages();
@@ -391,7 +393,7 @@ export async function startSession(
 					`会话 ${name} 已在运行，请用 restart 修改启动设置。`,
 				);
 			}
-			return inspectStarted(
+			return finishStart(
 				paths,
 				await requireSession(paths, name),
 				options.editingTemplate,
@@ -438,7 +440,7 @@ export async function startSession(
 			}
 		}
 		return {
-			...(await inspectStarted(paths, record, options.editingTemplate)),
+			...(await finishStart(paths, record, options.editingTemplate)),
 			pendingTemplateDraft,
 		};
 	}
