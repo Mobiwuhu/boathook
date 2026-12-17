@@ -27,6 +27,7 @@ afterEach(async () => {
 
 describe("session configuration", () => {
 	test("the standalone installer uses the global language from JSONC", async () => {
+		const unsupported = process.platform === "linux" && process.arch !== "x64";
 		const bootstrap = async () => {
 			const result = Bun.spawnSync(["bash", "-s", "--", "--latest", "--bad"], {
 				stdin: Bun.file(join(import.meta.dir, "../install.sh")),
@@ -35,12 +36,16 @@ describe("session configuration", () => {
 			expect(result.exitCode).toBe(1);
 			return result.stderr.toString();
 		};
-		expect(await bootstrap()).toContain("Usage: bash install.sh");
+		expect(await bootstrap()).toContain(
+			unsupported ? "boathook releases support" : "Usage: bash install.sh",
+		);
 		await Bun.write(
 			join(root, "config.json"),
 			'{"nested":{"language":"en"}, /* comment */ "language":\n "zh-CN",}',
 		);
-		expect(await bootstrap()).toContain("用法为 bash install.sh");
+		expect(await bootstrap()).toContain(
+			unsupported ? "boathook 发行包适用于" : "用法为 bash install.sh",
+		);
 	});
 
 	test("installation enables retention only for a fresh state directory", async () => {
