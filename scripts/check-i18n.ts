@@ -253,6 +253,7 @@ for (const file of ["install.sh", "setup.sh", "scripts/install-entry.sh"]) {
 			problems.push(`${file}: Unknown installer message ${key}`);
 	}
 	for (const line of source.split("\n")) {
+		if (line.trimStart().startsWith("#")) continue;
 		if (
 			/\b(?:echo|printf|fail)\s+['"][^'"]*(?:\p{Script=Han}|[A-Za-z]{2} [A-Za-z]{2})/u.test(
 				line,
