@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import rosetta from "rosetta";
+import templite from "templite";
 import en from "./en.json";
 import zh from "./zh-CN.json";
 
@@ -12,10 +12,10 @@ const shared = globalThis as typeof globalThis & {
 };
 shared[scope] ??= new AsyncLocalStorage<Language>();
 const language = shared[scope];
-const messages = rosetta({
+const messages = {
 	en,
 	"zh-CN": zh satisfies Record<keyof typeof en, string>,
-});
+};
 
 export function withLanguage<T>(value: unknown, run: () => T): T {
 	return language.run(value === "zh-CN" ? "zh-CN" : "en", run);
@@ -29,10 +29,8 @@ export function t(
 	key: keyof typeof en,
 	values?: Record<string, unknown>,
 ): string {
-	const params =
-		values &&
-		Object.fromEntries(
-			Object.entries(values).map(([name, value]) => [name, String(value)]),
-		);
-	return messages.t([key], params, getLanguage());
+	const params = Object.fromEntries(
+		Object.entries(values ?? {}).map(([name, value]) => [name, String(value)]),
+	);
+	return templite(messages[getLanguage()][key], params);
 }
