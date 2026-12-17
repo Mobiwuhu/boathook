@@ -6,7 +6,7 @@ model {
       在命名会话中自动化操作浏览器。
     '
     description '
-      单个 boathook 可执行文件提供 CLI 和 daemon 两个入口。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
+      同一个 boathook 可执行文件运行 CLI、会话 daemon 和按需启动的清理进程。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
     '
     link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry point'
     metadata {
@@ -35,7 +35,7 @@ model {
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/upgrade.ts 'CLI upgrade'
       metadata {
         sources [
-          'apps/cli/src/boathook.ts', 'apps/cli/src/cli/output.ts',
+          'apps/cli/src/boathook.ts', 'apps/cli/src/command.ts', 'apps/cli/src/cli/output.ts',
           'apps/cli/src/cli/local.ts', 'apps/cli/src/cli/program.ts', 'apps/cli/src/cli/plugins.ts',
           'apps/cli/src/cli/discovery.ts', 'apps/cli/src/cli/config.ts', 'apps/cli/src/cli/completions.ts',
           'apps/cli/src/cli/options.ts', 'packages/core/src/commands/devices.ts',
@@ -52,6 +52,19 @@ model {
       }
     }
 
+    retention = container '闲置会话清理' {
+      technology 'Bun · 每个状态目录按需运行一个进程'
+      summary '
+        本机设置 session.deleteIfIdleFor 后，按最后使用时间清理闲置的普通会话。删除期限独立于停机期限，适用于运行中和已停机的会话。
+      '
+      description '
+        扫描时通过 socket 查询运行中会话的最后活动时间，停机后读取 stopped-usage.json。Session supervisor 在会话锁内复查同一规则。排除登录草稿和临时验证会话，请求仍然闲置的 daemon 正常关停。核实停机记录、策略和 profile 已释放后才删除。配置读取失败时暂停清理并重试，没有候选或关闭规则时退出。升级通过独立的清理锁等候旧版结束在途清理，在注册锁内切换命令入口并交给新版。登记前核对安装入口，防止被替换的版本重新接管。
+      '
+      metadata {
+        sources ['packages/core/src/session/retention.ts', 'packages/core/src/session/retention-worker.ts']
+      }
+    }
+
     daemon = container '会话守护进程' {
       technology 'Bun · 每个命名会话一个进程'
       summary '
@@ -63,7 +76,7 @@ model {
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Daemon entry point'
       metadata {
         sources [
-          'packages/core/src/daemon/main.ts'
+          'packages/core/src/daemon/index.ts', 'packages/core/src/daemon/main.ts'
         ]
       }
 
@@ -73,14 +86,14 @@ model {
           协调启动、保存标签页状态和关停。
         '
         description '
-          每个会话仅由本进程更新 usage.json，启动成功和浏览器操作起止时保留最大的 UTC 时间。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。超时可先断开浏览器并保留原检查点。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
+          每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。正常停机完成后，在交出实例所有权前原子保存 stopped-usage.json。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。超时可先断开浏览器并保留原检查点。关闭回执反映标签页保存、插件清理和浏览器释放的结果。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
         metadata {
           sources [
             'packages/core/src/daemon/main.ts',
-            'packages/core/src/daemon/execute.ts', 'packages/core/src/session/usage.ts'
+            'packages/core/src/daemon/execute.ts', 'packages/core/src/session/usage.ts', 'packages/core/src/session/process.ts'
           ]
         }
       }
@@ -357,9 +370,9 @@ model {
         保存本机启动参数、会话和 Chrome profile。
       '
       description '
-        默认目录为 ~/.boathook。首次安装命令入口时，发行包与源码安装器共用同一段逻辑创建 config.json，已有文件保持不变。CLI 读取其中的 browser.chrome.args 作为新会话默认值。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
+        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器在 config.json 中写入带注释的 browser.chrome.args、session.stopIfIdleFor（1 天）和 session.deleteIfIdleFor（7 天），保留已有配置。两条规则从最后使用时间独立计时，省略的规则不生效。普通会话启动和重启时读取停机期限，显式指定的会话超时优先。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
       '
-      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser settings'
+      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/paths.ts 'Session paths'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/files.ts 'Private and atomic file operations'
@@ -395,6 +408,18 @@ model {
     style {
       line dashed
     }
+  }
+
+  boathook.cli -> boathook.retention '启动清理进程，升级时交接' {
+    technology 'Bun.spawn'
+  }
+
+  boathook.retention -> boathook.daemon.socket '查询活动时间，请求闲置实例关停' {
+    technology 'Unix socket'
+  }
+
+  boathook.retention -> boathook.storage '在会话锁内复查并删除到期资料' {
+    technology 'Filesystem'
   }
 
   boathook.cli -> boathook.daemon.socket '发送会话命令' {
@@ -465,7 +490,7 @@ model {
     }
   }
 
-  boathook.daemon.lifecycle -> boathook.storage '写入会话记录和标签页状态' {
+  boathook.daemon.lifecycle -> boathook.storage '写入会话、停机时间和标签页状态' {
     technology 'Filesystem'
     style {
       line dashed

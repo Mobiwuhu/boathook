@@ -1,5 +1,4 @@
 import {
-	DEFAULT_SESSION_IDLE_SECONDS,
 	describeDevice,
 	listDevices,
 	listSessions,
@@ -76,7 +75,9 @@ export function createProgram(json: boolean) {
 			.min(1)
 			.max(2_147_483)
 			.optional()
-			.describe(`空闲关闭秒数，新会话默认 ${DEFAULT_SESSION_IDLE_SECONDS}`),
+			.describe(
+				"设置并保存此会话的闲置停机秒数，覆盖本机 session.stopIfIdleFor，不影响 session.deleteIfIdleFor。",
+			),
 	});
 	const listOptions = z.object({
 		running: z.boolean().optional().describe("仅显示运行中的会话"),

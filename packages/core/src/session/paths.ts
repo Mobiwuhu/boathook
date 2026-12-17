@@ -43,7 +43,7 @@ export function sessionPaths(name: string) {
 		root,
 		dir,
 		...sessionRuntimePaths(join(root, "run", id)),
-		usagePath: join(dir, "usage.json"),
+		usagePath: join(dir, "stopped-usage.json"),
 		sessionPath: join(dir, "session.json"),
 		statePath: join(dir, "tabs.json"),
 		logPath: join(dir, "daemon.log"),

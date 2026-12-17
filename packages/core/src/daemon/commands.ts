@@ -132,7 +132,9 @@ async function withStepBudget(
 
 export function createSessionCommands(
 	deps: ServerDeps,
-	options: ServerOptions | undefined,
+	options:
+		| (Omit<ServerOptions, "usage"> & { markUsed?: () => void })
+		| undefined,
 	onTabsChanged: () => void,
 ) {
 	const { context, config, browserSettings = {} } = deps;
@@ -609,13 +611,6 @@ export function createSessionCommands(
 		);
 	}
 
-	function markUsed() {
-		try {
-			options?.usage?.touch();
-		} catch (error) {
-			logger.warn("Cannot persist last use", { error: String(error) });
-		}
-	}
 	function plan(request: Request, nested = false): CommandPlan {
 		const prepared = prepare(request);
 		if ("response" in prepared) return prepared;
@@ -626,11 +621,11 @@ export function createSessionCommands(
 				checkBudget(execution);
 				const scoped = async (current: CommandExecution) => {
 					if (nested || prepared.inspection) return run(current);
-					markUsed();
+					options?.markUsed?.();
 					try {
 						return await run(current);
 					} finally {
-						markUsed();
+						options?.markUsed?.();
 					}
 				};
 				if (tabId) {

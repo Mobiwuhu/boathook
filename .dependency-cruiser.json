@@ -18,7 +18,7 @@
 			},
 			"to": {
 				"path": "^packages/core/",
-				"pathNot": "^packages/core/src/(?:index[.]ts|daemon/main[.]ts)$"
+				"pathNot": "^packages/core/src/(?:daemon/)?index[.]ts$"
 			}
 		},
 		{

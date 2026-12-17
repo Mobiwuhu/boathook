@@ -583,6 +583,7 @@ test.each([
 				pid: process.pid,
 				socketPath: paths.socketPath,
 			},
+			async release() {},
 			idleTimeoutMs: 60_000,
 		},
 		async () => {},

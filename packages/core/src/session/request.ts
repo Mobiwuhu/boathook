@@ -7,6 +7,7 @@ import type { CommandSuccess } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS, resolveTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readProcess, readSession } from "./store.ts";
+import { readLastUsed } from "./usage.ts";
 
 export async function readSessionProcess(paths: SessionPaths) {
 	const record = await readProcess(paths.processPath);
@@ -53,6 +54,14 @@ export async function running(paths: SessionPaths) {
 		throw busy();
 	if (record?.id !== instance.data.id) throw busy();
 	return instance.data;
+}
+
+export async function sessionActivity(paths: SessionPaths) {
+	const instance = await running(paths);
+	const lastUsedAt = instance
+		? (instance.lastUsedAt ?? null)
+		: await readLastUsed(paths.usagePath);
+	return { instance, lastUsedAt };
 }
 
 export async function requireSession(paths: SessionPaths, name: string) {

@@ -19,6 +19,7 @@ export const inputHoldId = z.uuid({ version: "v4" });
 export const pluginInfoCommand = "boathook:plugins";
 export const runtimeConfigCommand = "boathook:config:inspect";
 export const shutdownCommand = "boathook:shutdown";
+export const idleShutdownCommand = "boathook:shutdown-if-idle";
 export const instanceCommand = "boathook:instance";
 export const shutdownReceiptSchema = z.object({
 	checkpoint: z.enum(["saved", "retained"]),

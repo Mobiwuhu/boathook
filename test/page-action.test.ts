@@ -59,7 +59,7 @@ async function fixture() {
 	}) as unknown as Page;
 	const commands = createSessionCommands(
 		{ page, context, config: null, sessionName: "test" },
-		{ usage: { touch } as never },
+		{ markUsed: touch },
 		() => {},
 	);
 	await commands.restore();

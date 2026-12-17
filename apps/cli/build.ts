@@ -12,6 +12,8 @@ const metafile = process.argv
 const result = await Bun.build({
 	entrypoints: ["standalone.ts"],
 	target: "bun",
+	format: "esm",
+	bytecode: true,
 	external: ["electron", "chromium-bidi"],
 	compile: { outfile: "../../dist/boathook", autoloadPackageJson: true },
 	naming: { asset: "driver/[name].[ext]" },

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
 	enabledPluginSpecs,
 	inspectConfig,
 	parseConfigJson,
+	readLocalConfig,
 	resolveConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
@@ -25,6 +26,97 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
+	test("installation enables retention only for a fresh state directory", async () => {
+		const config = join(root, "config.json");
+		const initialize = () => {
+			const result = Bun.spawnSync([
+				"bash",
+				"-euc",
+				'source "$1"; store="$2"; initialize_local_config',
+				"install-test",
+				join(import.meta.dir, "../scripts/install-entry.sh"),
+				root,
+			]);
+			expect(result.exitCode).toBe(0);
+		};
+		initialize();
+		const installed = await Bun.file(config).text();
+		expect(installed).toContain("//");
+		expect(await readLocalConfig()).toEqual({
+			browser: {
+				chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+			},
+			session: { stopIfIdleFor: 86_400_000, deleteIfIdleFor: 604_800_000 },
+		});
+		// Comment out just the delete rule, leaving a trailing comma.
+		const custom = installed.replace(
+			'"deleteIfIdleFor"',
+			'// "deleteIfIdleFor"',
+		);
+		await Bun.write(config, custom);
+		initialize();
+		expect(await Bun.file(config).text()).toBe(custom);
+		expect((await readLocalConfig()).session).toEqual({
+			stopIfIdleFor: 86_400_000,
+		});
+		await rm(config);
+		await mkdir(join(root, "sessions"));
+		initialize();
+		expect(await Bun.file(config).exists()).toBe(false);
+	});
+	test("only explicit local rules enable idle stop and deletion independently", async () => {
+		const session = { stopIfIdleFor: "10m", deleteIfIdleFor: "14d" };
+		expect((await readLocalConfig()).session).toBeUndefined();
+		expect(configInputSchema.safeParse({ session }).success).toBe(false);
+		const read = async (value: object) => {
+			await Bun.write(
+				join(root, "config.json"),
+				JSON.stringify({ session: value }),
+			);
+			return (await readLocalConfig()).session;
+		};
+		expect(await read({})).toEqual({});
+		expect(await read({ stopIfIdleFor: "8d" })).toEqual({
+			stopIfIdleFor: 691_200_000,
+		});
+		expect(await read({ deleteIfIdleFor: "30m" })).toEqual({
+			deleteIfIdleFor: 1_800_000,
+		});
+		expect(await read(session)).toEqual({
+			stopIfIdleFor: 600_000,
+			deleteIfIdleFor: 1_209_600_000,
+		});
+		expect(
+			await read({ stopIfIdleFor: "2h", deleteIfIdleFor: "120m" }),
+		).toEqual({
+			stopIfIdleFor: 7_200_000,
+			deleteIfIdleFor: 7_200_000,
+		});
+		expect(await read({ stopIfIdleFor: "7d", deleteIfIdleFor: "1d" })).toEqual({
+			stopIfIdleFor: 604_800_000,
+			deleteIfIdleFor: 86_400_000,
+		});
+	});
+	test("rejects invalid durations and unknown idle settings", async () => {
+		for (const value of [
+			{ stopIfIdleFor: "0m" },
+			{ stopIfIdleFor: "0.5h" },
+			{ deleteIfIdleFor: false },
+			{ deleteIfIdleFor: "7" },
+			{ deleteIfIdleFor: 7 },
+			{ deleteIfIdleFor: "9999999999999d" },
+			{ stopAfter: "1d" },
+			{ removeAfter: "7d" },
+		]) {
+			await Bun.write(
+				join(root, "config.json"),
+				JSON.stringify({ session: value }),
+			);
+			await expect(readLocalConfig()).rejects.toMatchObject({
+				code: "INVALID_CONFIG",
+			});
+		}
+	});
 	test("resolves Chrome args once, independently of plugin and proxy settings", async () => {
 		const local = join(root, "config.json");
 		const resolve = (browser: object = {}) =>

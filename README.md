@@ -21,6 +21,8 @@ bash -o pipefail -c '
 '
 ```
 
+> **Session retention** · A fresh install stops regular sessions after one idle day and deletes their data after seven idle days. [Change or disable these defaults](#automatic-stop-and-removal).
+>
 > **Local network access** · A fresh install disables Chrome’s local network access checks for all sites in new sessions. [Restore the checks](#chrome-launch-arguments) before visiting untrusted sites.
 
 Add `~/.local/bin` to your `PATH` if needed. Open a page and inspect the accessibility tree.
@@ -384,7 +386,7 @@ If the action completed and observation reports `busy`, `failed` or `timeout`, r
 
 ### Resume a session
 
-Closing your terminal leaves Chrome running. After 24 idle hours by default, or when you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
+Closing your terminal leaves Chrome running. When an idle timer expires or you run `session stop`, boathook saves the profile and tab URLs. Starting the same name reopens those URLs with their tab names, IDs, and current selection. Save unsent work before stopping.
 
 ```bash
 boathook session stop qa
@@ -431,6 +433,42 @@ Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept 
 Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--older-than`. A day is always 24 elapsed hours, even across daylight saving changes.
 
 `--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
+
+### Automatic stop and removal
+
+On first install, boathook stops Chrome after **one idle day** and permanently deletes the session after **seven idle days in total**. Both intervals start at `LAST USED`. If your last action finishes at 9 a.m. Monday, Chrome stops at 9 a.m. Tuesday. The session becomes eligible for deletion at 9 a.m. the following Monday. Stopping and checking status leave `LAST USED` unchanged. Starting the browser again resets it.
+
+The release installer and `setup.sh` write these settings to `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). All bots sharing this directory use the same file. It accepts JSON with comments and trailing commas. Reinstalling or upgrading preserves the file. See [Chrome launch arguments](#chrome-launch-arguments) for browser settings.
+
+```jsonc
+{
+  "browser": {
+    // Use [] to keep Chrome's local network access checks enabled.
+    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+  },
+  "session": {
+    // Both times count from last use. Comment out either rule to disable it.
+    // Stop Chrome after one idle day and keep the session data.
+    "stopIfIdleFor": "1d",
+
+    // After seven idle days, close Chrome if needed and delete the session.
+    "deleteIfIdleFor": "7d"
+  }
+}
+```
+
+- **Each rule is optional.** Comment out `deleteIfIdleFor` to keep session data. Omit `stopIfIdleFor` to leave Chrome running until deletion. An empty or missing `session` section or a missing file disables both global rules.
+- Use a positive integer followed by `m`, `h` or `d`. The rules can expire in any order. For example, with `stopIfIdleFor` set to `7d` and `deleteIfIdleFor` to `1d`, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
+- Regular sessions read `stopIfIdleFor` at startup and restart. In-flight work finishes before an idle stop. A per-session setting such as `boathook session restart qa --idle-timeout 1800` takes precedence and persists in seconds across restarts. Only the global file can enable deletion. The `--config-json` option takes strict JSON.
+- Preview idle sessions with `boathook session list --idle 7d`. Deletion permanently removes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
+
+A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
+
+**Upgrades and interrupted sessions.** An older `usage.json` cannot confirm a clean shutdown. Sessions left over from an upgrade, a crash or a failed timestamp write can show unknown activity. Automatic deletion skips them. The next successful start and clean stop save a fresh record. Without trusted activity data, a profile may remain indefinitely.
+
+With automatic removal enabled, starting, restarting or reseeding a regular session starts one shared cleanup process per state directory. After a reboot, use `session start` or `session restart` to resume checks. An upgrade waits for the current scan to finish before handing cleanup to the new version. The worker sleeps for up to a minute between scans. At expiry, it requests a clean stop from an idle browser and rechecks the policy, saved activity time and profile ownership before deletion. Active operations, cleanup in progress and uncertain ownership prevent removal.
+
+If configuration parsing or reading fails, the worker pauses deletion and retries every minute. It resumes after the file is fixed, and exits when removal is disabled or there is no work left. See `run/retention.log` in the state directory.
 
 ## Reuse a login
 
@@ -546,13 +584,8 @@ Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or 
 
 ### Chrome launch arguments
 
-On first install, the release installer and `setup.sh` create `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) if missing. Reinstalls and upgrades preserve it.
-
-```json
-{"browser":{"chrome":{"args":["--disable-features=LocalNetworkAccessChecks"]}}}
-```
-
-To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` in that file for future sessions, or override it for one new session.
+The `browser.chrome.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
+To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` for future sessions, or override it for one new session.
 
 ```bash
 boathook session start plain --config-json \

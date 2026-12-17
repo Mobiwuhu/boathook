@@ -7,8 +7,8 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
+import { positiveDurationMs } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { readJson } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
@@ -47,19 +47,31 @@ const chromeArg = z
 	);
 const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
 const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
+// Only the installer supplies defaults. Omitting a rule must disable it.
+const localSessionPolicy = z.strictObject({
+	stopIfIdleFor: positiveDurationMs.optional(),
+	deleteIfIdleFor: positiveDurationMs.optional(),
+});
 const localConfigSchema = z.strictObject({
 	browser: browserDefaults.optional(),
+	session: localSessionPolicy.optional(),
 });
 
-export async function readLocalBrowserDefaults() {
+export async function readLocalConfig(): Promise<
+	z.infer<typeof localConfigSchema>
+> {
 	const path = join(stateRoot(), "config.json");
 	try {
-		return (await readJson(path, localConfigSchema))?.browser;
+		return localConfigSchema.parse(
+			Bun.JSONC.parse(await Bun.file(path).text()),
+		);
 	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
 		const detail =
 			error instanceof z.ZodError
 				? z.prettifyError(error)
-				: ((error as NodeJS.ErrnoException).code ?? "请输入有效的 JSON。");
+				: ((error as NodeJS.ErrnoException).code ??
+					"请输入有效的 JSON 或带注释的 JSONC。");
 		throw new CommandError(
 			"INVALID_CONFIG",
 			`无法读取本机配置 ${path}。\n${detail}`,
@@ -152,9 +164,11 @@ export function parseConfigJson(text: string): ConfigInput {
 export async function resolveConfig(
 	input: ConfigInput,
 	projectDir = process.cwd(),
+	local?: z.infer<typeof localConfigSchema>,
 ): Promise<SessionConfig> {
 	const { plugins: declared, url, browser, login, ...commands } = input;
-	const chrome = browser?.chrome ?? (await readLocalBrowserDefaults())?.chrome;
+	const chrome =
+		browser?.chrome ?? (local ?? (await readLocalConfig())).browser?.chrome;
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
 	const installed = declared.some(({ enabled, entry }) => enabled && !entry)

@@ -1,11 +1,13 @@
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { activateRetention } from "../packages/core/src/session/retention-worker.ts";
 import { assertUpgradeCompatibility } from "../packages/core/src/session/upgrade-compatibility.ts";
 
 type RunningSession = { name: string; state: "running"; pid: number };
 type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
 
-const [previous, mode] = process.argv.slice(2);
+const [entry, mode] = process.argv.slice(2);
 const env: NodeJS.ProcessEnv = { ...process.env, BOATHOOK_SESSION: "" };
 delete env.BUN_BE_BUN;
 
@@ -25,8 +27,8 @@ function isSession(value: unknown): value is Session {
 }
 
 async function previousCommand(...args: string[]): Promise<unknown> {
-	if (!previous) throw new Error("找不到升级前的 boathook 命令入口。");
-	const child = Bun.spawn([previous, "--json", ...args], {
+	if (!entry) throw new Error("找不到升级前的 boathook 命令入口。");
+	const child = Bun.spawn([entry, "--json", ...args], {
 		env,
 		stdin: "ignore",
 		stdout: "pipe",
@@ -167,9 +169,33 @@ async function stopForUpgrade() {
 	}
 }
 
+async function activate() {
+	const [target, source] = process.argv.slice(4);
+	if (!entry || !target) throw new Error("缺少待切换的 boathook 入口。");
+	await activateRetention(entry, source ?? target, async () => {
+		const link = Bun.spawn(
+			[
+				"bash",
+				join(import.meta.dir, "install-entry.sh"),
+				target,
+				...(source ? [source] : []),
+			],
+			{
+				env,
+				stdout: "inherit",
+				stderr: "inherit",
+			},
+		);
+		if ((await link.exited) !== 0) throw new Error("切换 boathook 入口失败。");
+	});
+}
+
 try {
-	await assertUpgradeCompatibility();
-	if (mode !== "--inspect") await stopForUpgrade();
+	if (mode === "--activate") await activate();
+	else {
+		await assertUpgradeCompatibility();
+		if (mode !== "--inspect") await stopForUpgrade();
+	}
 } catch (error) {
 	console.error(error instanceof Error ? error.message : String(error));
 	process.exitCode = 1;

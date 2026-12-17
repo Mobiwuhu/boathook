@@ -8,10 +8,12 @@ import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
 import { socketListening } from "../packages/core/src/ipc/client.ts";
 import {
+	idleShutdownCommand,
 	instanceCommand,
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
+import { createUsageClock } from "../packages/core/src/session/usage.ts";
 import { displayFixture } from "./support/display.ts";
 import { documentFixture } from "./support/refs.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
@@ -285,6 +287,33 @@ function sendOversizedRequest(socketPath: string): Promise<void> {
 }
 
 describe("daemon server", () => {
+	test("inspection traffic cannot keep an otherwise idle session alive", async () => {
+		const config = { ...testPaths(), idleTimeoutMs: 300 };
+		const stopped = mock(async () => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			stopped,
+		);
+		try {
+			const deadline = performance.now() + 1600;
+			let inspections = 0;
+			while (!stopped.mock.calls.length && performance.now() < deadline) {
+				const result = await sendCommand(config.socketPath, "tab", [
+					"list",
+				]).catch((error) => {
+					if (!stopped.mock.calls.length) throw error;
+				});
+				if (result?.ok) inspections++;
+				await Bun.sleep(40);
+			}
+			expect(inspections).toBeGreaterThan(0);
+			expect(stopped).toHaveBeenCalledTimes(1);
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("responds to unknown commands with an error", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -624,6 +653,107 @@ describe("daemon server", () => {
 			await response.catch(() => {});
 			await shutdown();
 		}
+	});
+
+	test("idle shutdown rejects a different instance, in-flight work and stale usage", async () => {
+		const config = { ...testPaths(), idleTimeoutMs: 0 };
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const page = mockPage({
+			title: async () => {
+				entered.resolve();
+				await release.promise;
+				return "Done";
+			},
+		});
+		let now = Date.now();
+		const usage = await createUsageClock(
+			join(config.dir, "stopped-usage.json"),
+			() => now,
+		);
+		usage.touch();
+		const stopped = mock(async () => {});
+		const { shutdown } = await startServer(mockDeps(page), config, stopped, {
+			usage,
+		});
+		const stop = (input?: object) =>
+			sendRawRequest(config.socketPath, { cmd: idleShutdownCommand, input });
+		const skipped = { ok: false, code: "COMMAND_NOT_STARTED" };
+		try {
+			const reply = await sendCommand(config.socketPath, instanceCommand);
+			if (!reply.ok) throw new Error(reply.error);
+			const { id, lastUsedAt } = reply.data as {
+				id: string;
+				lastUsedAt: string;
+			};
+			await expect(stop()).resolves.toMatchObject(skipped);
+			await expect(
+				stop({ id: crypto.randomUUID(), lastUsedAt }),
+			).resolves.toMatchObject(skipped);
+			const work = sendCommand(config.socketPath, "title");
+			await entered.promise;
+			// The stamp still matches while the command owns the scheduler.
+			await expect(stop({ id, lastUsedAt })).resolves.toMatchObject(skipped);
+			now += 1_000;
+			release.resolve();
+			await expect(work).resolves.toMatchObject({ ok: true, data: "Done" });
+			expect(usage.lastUsedAt).not.toBe(lastUsedAt);
+			await expect(stop({ id, lastUsedAt })).resolves.toMatchObject(skipped);
+			expect(stopped).not.toHaveBeenCalled();
+			await expect(
+				stop({ id, lastUsedAt: usage.lastUsedAt }),
+			).resolves.toMatchObject({ ok: true });
+			expect(stopped).toHaveBeenCalledTimes(1);
+		} finally {
+			release.resolve();
+			await shutdown();
+		}
+	});
+
+	test.each([
+		"normal",
+		"crash",
+		"cleanup",
+		"write",
+	])("activity is committed after browser cleanup and before socket release: %s", async (scenario) => {
+		const config = testPaths();
+		const path = join(config.dir, "stopped-usage.json");
+		const clock = await createUsageClock(path);
+		clock.touch();
+		let cleaned = false;
+		const save = mock(async () => {
+			expect(cleaned).toBe(true);
+			expect(existsSync(config.socketPath)).toBe(true);
+			if (scenario === "write") throw new Error("disk full");
+			await clock.save();
+		});
+		const exit = mock((_code: number) => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {
+				if (scenario === "cleanup") throw new Error("cleanup failed");
+				cleaned = true;
+			},
+			{ usage: { ...clock, save }, onExit: exit },
+		);
+		if (scenario === "crash") await shutdown({ saveTabs: false, exitCode: 1 });
+		else {
+			const response = await sendCommand(config.socketPath, shutdownCommand);
+			expect(response.ok).toBe(scenario === "normal");
+			if (scenario === "write")
+				expect(response).toMatchObject({
+					code: "STOP_FAILED",
+					error: expect.stringContaining("会话已停止"),
+				});
+		}
+		await waitUntilCalled(exit);
+		expect(exit).toHaveBeenCalledWith(scenario === "normal" ? 0 : 1);
+		expect(save).toHaveBeenCalledTimes(
+			["normal", "write"].includes(scenario) ? 1 : 0,
+		);
+		expect(existsSync(path)).toBe(scenario === "normal");
+		expect(existsSync(config.socketPath)).toBe(false);
 	});
 
 	test("handles the shutdown request and cleans up", async () => {

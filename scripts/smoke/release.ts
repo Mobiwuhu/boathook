@@ -122,10 +122,11 @@ try {
 		if (index === 0) assert.equal(await Bun.file(localConfig).exists(), false);
 		await run(["bash", "install.sh"], release);
 		if (index === 0) {
-			assert.deepEqual(await Bun.file(localConfig).json(), {
+			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
 				browser: {
 					chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
 				},
+				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 			});
 			assert.equal((await stat(localConfig)).mode & 0o777, 0o600);
 		}
@@ -193,8 +194,23 @@ try {
 			selected.push({ id: "headers" });
 		}
 		const config = JSON.stringify({ plugins: selected });
-		await run([binary, "session", "start", "qa", "--config-json", config]);
+		const started = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				"session",
+				"start",
+				"qa",
+				"--config-json",
+				config,
+			]),
+		);
 		try {
+			assert.equal(
+				started.data.idleTimeout,
+				0,
+				"preserved browser-only configuration has no idle timer",
+			);
 			const active = JSON.parse(
 				await run([binary, "--json", "--session", "qa", "plugin", "list"]),
 			).data;

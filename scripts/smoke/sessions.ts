@@ -497,7 +497,7 @@ async function checkSessions(url: string) {
 	]);
 	const first = JSON.parse(one).data;
 	assert.equal(first.state, "running");
-	assert.equal(first.idleTimeout, defaultIdleSeconds);
+	assert.equal(first.idleTimeout, 0, "no local session policy means no timer");
 	assert.equal(new Date(first.lastUsedAt).toISOString(), first.lastUsedAt);
 	const inventory = async () =>
 		JSON.parse(await run("--json", "session", "list")).data.find(
@@ -785,14 +785,35 @@ async function checkIdleShutdown(url: string) {
 	);
 	assert.ok(receipt.ok && "data" in receipt, JSON.stringify(receipt));
 	assert.equal(receipt.data, "Smoke restored");
+	const usagePath = join(
+		state,
+		"sessions",
+		storageId("qa"),
+		"stopped-usage.json",
+	);
+	const live = await sendPayload(
+		socketPath,
+		{ token, command: instanceCommand },
+		2_000,
+	);
+	assert.ok(live.ok && "data" in live);
+	const { lastUsedAt } = live.data as { lastUsedAt: string };
+	assert.ok(lastUsedAt > restarted.lastUsedAt);
+	assert.equal(existsSync(usagePath), false);
 
 	await waitForSocketRelease(socketPath);
 	await assertRuntimeRemoved("qa", socketPath);
+	assert.deepEqual(await Bun.file(usagePath).json(), { lastUsedAt });
 	const current = JSON.parse(
 		await run("--json", "session", "status", "qa"),
 	).data;
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
+	assert.equal(
+		current.lastUsedAt,
+		lastUsedAt,
+		"idle shutdown must not renew LAST USED",
+	);
 
 	await run(
 		"session",
@@ -802,6 +823,123 @@ async function checkIdleShutdown(url: string) {
 		String(defaultIdleSeconds),
 	);
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
+}
+
+async function checkRetention() {
+	const root = await mkdtemp(join(scratch, "retention-"));
+	const policy = join(root, "config.json");
+	const owner = join(root, "run", "retention.json");
+	const expired = join(root, "sessions", storageId("expired"));
+	const invoke = (...args: string[]) =>
+		command(["--json", ...args], undefined, scratch, {
+			BOATHOOK_STATE_DIR: root,
+		});
+	const runSession = async (...args: string[]) => {
+		const result = await invoke("session", ...args);
+		assert.equal(result.code, 0, JSON.stringify(result));
+		return JSON.parse(result.out).data;
+	};
+	try {
+		await writeFile(
+			policy,
+			JSON.stringify({ browser: { chrome: { args: [] } } }),
+		);
+		assert.equal((await runSession("start", "expired")).idleTimeout, 0);
+		assert.equal(existsSync(owner), false);
+		await writeFile(
+			policy,
+			'{"session": {"stopIfIdleFor": "10m", // "deleteIfIdleFor": "7d"\n}}',
+		);
+		assert.equal((await runSession("restart", "expired")).idleTimeout, 600);
+		await runSession("stop", "expired");
+		assert.equal(existsSync(owner), false);
+		const saved = await invoke(
+			"template",
+			"save",
+			"seed",
+			"--from-session",
+			"expired",
+		);
+		assert.equal(saved.code, 0, saved.out);
+		await writeFile(
+			join(expired, "stopped-usage.json"),
+			JSON.stringify({
+				lastUsedAt: new Date(Date.now() - 7 * 86_400_000).toISOString(),
+			}),
+		);
+
+		const check = join(root, "expired-login.ts");
+		await writeFile(
+			check,
+			'export default async () => ({ state: "expired" });',
+		);
+		await writeFile(
+			policy,
+			JSON.stringify({ session: { deleteIfIdleFor: "7d" } }),
+		);
+		const denied = await invoke(
+			"session",
+			"start",
+			"needs-login",
+			"--template",
+			"seed",
+			"--config-json",
+			JSON.stringify({ login: { check } }),
+		);
+		assert.equal(JSON.parse(denied.out).error.code, "NEEDS_LOGIN");
+		const pending = await runSession("status", "needs-login");
+		assert.equal(pending.state, "running");
+		assert.equal(pending.idleTimeout, 0);
+		assert.ok(
+			existsSync(owner),
+			"a failed login check must not bypass retention",
+		);
+		const first = await Bun.file(owner).json();
+		console.log(
+			"PASS: a template session awaiting login still registers for idle deletion",
+		);
+
+		await writeFile(
+			policy,
+			JSON.stringify({
+				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
+			}),
+		);
+		assert.equal(
+			(await runSession("start", "active")).idleTimeout,
+			defaultIdleSeconds,
+		);
+		assert.equal(
+			(await runSession("restart", "active", "--idle-timeout", "120"))
+				.idleTimeout,
+			120,
+		);
+		assert.equal((await runSession("start", "active")).idleTimeout, 120);
+		assert.equal((await Bun.file(owner).json()).id, first.id);
+		const until = performance.now() + 10_000;
+		while (existsSync(expired)) {
+			assert(
+				performance.now() < until,
+				"retention worker did not remove the expired profile",
+			);
+			await Bun.sleep(100);
+		}
+		assert.equal((await runSession("status", "active")).state, "running");
+		console.log(
+			"PASS: independent idle rules, commented-out deletion, one-day stop, seven-day deletion, idle override and one worker",
+		);
+	} finally {
+		await rm(policy, { force: true });
+		for (const name of ["active", "expired", "needs-login"])
+			await command(["session", "stop", name], undefined, scratch, {
+				BOATHOOK_STATE_DIR: root,
+			});
+		const worker = await Bun.file(owner)
+			.json()
+			.catch(() => undefined);
+		if (worker && inspectProcess(worker.pid)?.hasArgument(worker.id))
+			process.kill(worker.pid, "SIGTERM");
+	}
 }
 
 async function checkColdStart(url: string) {
@@ -2880,7 +3018,12 @@ async function checkTemplate(url: string) {
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
 	assert.equal(await run("--session", "qb", "title"), "Smoke ready");
 	await run("session", "stop", "derived");
+	const beforeReseed = Date.now();
 	await run("session", "reseed", "derived", "--template", "saved", "--yes");
+	const reseeded = JSON.parse(
+		await run("--json", "session", "status", "derived"),
+	).data;
+	assert.ok(Date.parse(reseeded.lastUsedAt) >= beforeReseed);
 	await run("session", "start", "derived");
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
 	assert.equal(
@@ -4504,6 +4647,7 @@ try {
 	);
 	await checkSessions(fixture.url.href);
 	await checkIdleShutdown(fixture.url.href);
+	await checkRetention();
 	await checkColdStart(fixture.url.href);
 	await checkDispatch();
 	await checkPaths();

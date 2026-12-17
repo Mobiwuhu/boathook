@@ -6,6 +6,7 @@ import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
+	idleShutdownCommand,
 	instanceCommand,
 	type Request,
 	type Response,
@@ -91,6 +92,7 @@ export async function startServer(
 	lifecycle: {
 		socket: SessionSocket;
 		instance: ProcessRecord;
+		release: () => Promise<void>;
 		idleTimeoutMs: number;
 	},
 	onShutdown: (drained: boolean) => Promise<void>,
@@ -107,21 +109,33 @@ export async function startServer(
 	const maxRssMb = Number.parseInt(process.env.BOATHOOK_MAX_RSS_MB ?? "0", 10);
 	let acceptingCommands = false;
 	let idleTimer: IdleTimer | undefined;
+	let idleExpired = false;
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
 	const scheduler = new CommandScheduler(() => {
 		if (canAcceptCommands()) {
-			idleTimer?.reset();
+			// Let the scheduler admit queued work before deciding the session is idle.
+			if (idleExpired) queueMicrotask(stopIfIdle);
 			runMemoryPressureMitigation(!scheduler.busy);
 		}
 	});
+	function stopIfIdle() {
+		if (idleExpired && canAcceptCommands() && !scheduler.busy) void shutdown();
+	}
 	let persistTimer: ReturnType<typeof setTimeout> | undefined;
 	let persistInFlight = Promise.resolve();
 
 	startupSignal?.throwIfAborted();
 
-	const commands = createSessionCommands(deps, options, () => {
+	function markUsed() {
+		if (canAcceptCommands()) {
+			idleExpired = false;
+			idleTimer?.reset();
+		}
+		options?.usage?.touch();
+	}
+	const commands = createSessionCommands(deps, { ...options, markUsed }, () => {
 		scheduleSessionStatePersist();
 		scheduler.targetsChanged();
 	});
@@ -189,10 +203,11 @@ export async function startServer(
 		canRetry: boolean,
 	): Promise<ShutdownSettlement> {
 		const drained = await drainCommands(saveTabs);
-		const graceful = saveTabs && drained;
+		const graceful =
+			saveTabs && drained && context.browser?.()?.isConnected() !== false;
 		let checkpoint: ShutdownReceipt["checkpoint"] = "retained";
 		let failure: CommandError | undefined;
-		if (graceful && statePath && context.browser?.()?.isConnected() !== false) {
+		if (graceful && statePath) {
 			try {
 				await persistTabState();
 				checkpoint = "saved";
@@ -205,11 +220,24 @@ export async function startServer(
 			}
 		}
 		try {
+			await using ownership = new AsyncDisposableStack();
+			ownership.defer(lifecycle.release);
 			try {
 				await persistInFlight;
 				if (graceful) await commands.close();
 			} finally {
 				await onShutdown(graceful);
+			}
+			if (graceful && !failure && exitCode === 0) {
+				try {
+					await options?.usage?.save();
+				} catch (error) {
+					logger.error("无法保存会话最后使用时间。", { error: String(error) });
+					failure = new CommandError(
+						"STOP_FAILED",
+						"会话已停止，最后使用时间保存失败。会话资料将保留，请检查会话目录和 daemon.log。",
+					);
+				}
 			}
 		} catch (error) {
 			logger.error("会话关闭失败。", { error: String(error) });
@@ -282,7 +310,6 @@ export async function startServer(
 		run: RunCommand,
 		execute: ExecuteCommand,
 	): Promise<Response> {
-		idleTimer?.reset();
 		runMemoryPressureMitigation(false);
 
 		try {
@@ -368,7 +395,22 @@ export async function startServer(
 				await connection.send(serialiseResponse(notStarted()));
 				return;
 			}
-			if (wire.command === shutdownCommand) {
+			if (
+				wire.command === shutdownCommand ||
+				wire.command === idleShutdownCommand
+			) {
+				// Check activity and close admission in the same turn. A command may
+				// have started or completed since the worker read the usage record.
+				if (
+					wire.command === idleShutdownCommand &&
+					(scheduler.busy ||
+						wire.input?.id !== lifecycle.instance.id ||
+						!options?.usage?.lastUsedAt ||
+						wire.input.lastUsedAt !== options.usage.lastUsedAt)
+				) {
+					await connection.send(serialiseResponse(notStarted()));
+					return;
+				}
 				await shutdown({
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
@@ -378,7 +420,6 @@ export async function startServer(
 			const request = await commands.decode(wire);
 			const plan = commands.plan(request);
 			if ("response" in plan) {
-				idleTimer?.reset();
 				await connection.send(serialiseResponse(await plan.response));
 				return;
 			}
@@ -446,8 +487,8 @@ export async function startServer(
 	});
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
-			if (scheduler.busy) idleTimer?.reset();
-			else void shutdown();
+			idleExpired = true;
+			stopIfIdle();
 		});
 	return { shutdown };
 }

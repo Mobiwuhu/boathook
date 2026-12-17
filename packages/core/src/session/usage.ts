@@ -1,6 +1,6 @@
+import { rm } from "node:fs/promises";
 import { z } from "incur";
-import writeFileAtomic from "write-file-atomic";
-import { readJson } from "../storage/files.ts";
+import { readJson, writeRecord } from "../storage/files.ts";
 
 const usageSchema = z.object({ lastUsedAt: z.iso.datetime({ precision: 3 }) });
 
@@ -13,24 +13,27 @@ export async function readLastUsed(path: string): Promise<string | null> {
 	return record?.lastUsedAt ?? null;
 }
 
-// One daemon owns this directory. Compare and atomically replace without an
-// await between the two, so a slower tab cannot publish an older timestamp.
+export function saveLastUsed(path: string, lastUsedAt: string) {
+	return writeRecord(path, { lastUsedAt });
+}
+
+// Revoke the last checkpoint before opening Chrome. Only a clean shutdown
+// publishes another one. Until then the daemon is the sole activity source.
 export async function createUsageClock(
 	path: string,
 	now: () => number = Date.now,
 ) {
 	let lastUsedAt = await readLastUsed(path);
+	await rm(path, { force: true });
 	function touch() {
 		const next = new Date(now()).toISOString();
-		if (lastUsedAt && next <= lastUsedAt) return;
-		writeFileAtomic.sync(path, `${JSON.stringify({ lastUsedAt: next })}\n`, {
-			mode: 0o600,
-			fsync: false,
-		});
-		lastUsedAt = next;
+		if (!lastUsedAt || next > lastUsedAt) lastUsedAt = next;
 	}
 	return {
 		touch,
+		async save() {
+			if (lastUsedAt) await saveLastUsed(path, lastUsedAt);
+		},
 		get lastUsedAt() {
 			return lastUsedAt;
 		},

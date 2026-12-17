@@ -397,17 +397,20 @@ export default async ({ page, context, input }) => {
 		);
 		await Bun.sleep(25);
 	}
-	assert.equal((await run("session", "status", "qb")).state, "stopped");
+	const disconnected = await run("session", "status", "qb");
+	assert.equal(disconnected.state, "stopped");
+	assert.equal(disconnected.lastUsedAt, null);
 	for (const path of [
 		join(runtime, "process.json"),
 		join(runtime, "daemon.token"),
+		join(dirname(qbConfig), "stopped-usage.json"),
 		socketPath,
 	])
 		await assert.rejects(lstat(path), { code: "ENOENT" });
 	assert.equal(await Bun.file(cleanupMarker).text(), "/page/qb");
 	assert.equal(await Bun.file(tabsPath).text(), tabsBeforeDisconnect);
 	console.log(
-		"PASS: browser disconnect runs plugin cleanup and preserves saved tabs",
+		"PASS: browser disconnect preserves tabs and runs plugin cleanup without authorizing removal",
 	);
 } catch (error) {
 	const directory = join(scratch, "state/sessions");
