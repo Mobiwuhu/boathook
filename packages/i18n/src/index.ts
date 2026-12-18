@@ -1,9 +1,28 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import templite from "templite";
+import { i18nObject } from "typesafe-i18n";
 import en from "./en.json";
 import zh from "./zh-CN.json";
 
 type Language = "en" | "zh-CN";
+type Catalog = Record<keyof typeof en, string>;
+
+// Escape literal braces in command examples before the library parses them.
+const literals = { "\0": "\0", l: "{", r: "}", v: "" } as const;
+
+function createMessages(locale: Language, catalog: Catalog) {
+	const templates = Object.fromEntries(
+		Object.entries(catalog).map(([key, text]) => [
+			key,
+			text.replace(/\{\{([a-zA-Z]\w*)\}\}|[{}\0]/g, (token, name) => {
+				if (name) return `{${name}}`;
+				if (token === "{") return "\0l";
+				if (token === "}") return "\0r";
+				return "\0\0";
+			}),
+		]),
+	) as Catalog;
+	return i18nObject(locale, templates);
+}
 
 // Installed plugins can bundle their own copy of this package.
 const scope = Symbol.for("@boathook/i18n/language");
@@ -13,8 +32,8 @@ const shared = globalThis as typeof globalThis & {
 shared[scope] ??= new AsyncLocalStorage<Language>();
 const language = shared[scope];
 const messages = {
-	en,
-	"zh-CN": zh satisfies Record<keyof typeof en, string>,
+	en: createMessages("en", en),
+	"zh-CN": createMessages("zh-CN", zh),
 };
 
 export function withLanguage<T>(value: unknown, run: () => T): T {
@@ -29,8 +48,17 @@ export function t(
 	key: keyof typeof en,
 	values?: Record<string, unknown>,
 ): string {
+	// The library trims interpolated values. Pad them until rendering is done.
 	const params = Object.fromEntries(
-		Object.entries(values ?? {}).map(([name, value]) => [name, String(value)]),
+		Object.entries(values ?? {}).map(([name, value]) => [
+			name,
+			`\0v${String(value).replaceAll("\0", "\0\0")}\0v`,
+		]),
 	);
-	return templite(messages[getLanguage()][key], params);
+	return messages[getLanguage()]
+		[key](params)
+		.replace(
+			/\0([\0lrv])/g,
+			(_, code: keyof typeof literals) => literals[code],
+		);
 }

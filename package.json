@@ -69,7 +69,7 @@
 			"playwright": "npm:patchright@1.59.4",
 			"playwright-core": "npm:patchright-core@1.59.4",
 			"proper-lockfile": "4.1.2",
-			"templite": "1.2.0",
+			"typesafe-i18n": "5.27.1",
 			"typescript": "^5",
 			"write-file-atomic": "6.0.0"
 		}
