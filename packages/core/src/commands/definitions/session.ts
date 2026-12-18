@@ -40,20 +40,18 @@ import {
 } from "./definition.ts";
 
 const storageOrigin = z
-	.string(t("help.session.provideOriginSelectedTabSHttp"))
-	.refine(
-		(value) => !!httpOrigin(value),
-		t("help.session.originMustBeAnHttpS"),
-	);
+	.string({ error: () => t("help.session.provideOriginSelectedTabSHttp") })
+	.refine((value) => !!httpOrigin(value), {
+		error: () => t("help.session.originMustBeAnHttpS"),
+	});
 const cookieOrigin = z
-	.string(t("help.session.provideUrlSelectedTabSHttp"))
-	.refine((value) => !!httpOrigin(value), t("help.session.urlMustBeAnHttpS"));
-const interceptPattern = z
-	.string()
-	.refine(
-		validInterceptPattern,
-		t("help.session.expectedNonEmptyValidUrlPattern"),
-	);
+	.string({ error: () => t("help.session.provideUrlSelectedTabSHttp") })
+	.refine((value) => !!httpOrigin(value), {
+		error: () => t("help.session.urlMustBeAnHttpS"),
+	});
+const interceptPattern = z.string().refine(validInterceptPattern, {
+	error: () => t("help.session.expectedNonEmptyValidUrlPattern"),
+});
 const cookieOptions = z.object({
 	url: cookieOrigin,
 	path: cookiePath.optional(),
@@ -130,7 +128,7 @@ function storageCommands(type: StorageType) {
 
 const authPath = z.object({
 	path: z
-		.string(t("help.session.provideAnAuthStatePath"))
+		.string({ error: () => t("help.session.provideAnAuthStatePath") })
 		.min(1)
 		.meta({ callerPath: true }),
 });
@@ -198,9 +196,9 @@ export const sessionCommands = {
 		usage: t("help.session.sessionNameLoginEnvEnvironmentFlags"),
 		options: z.object({
 			env: z
-				.string(t("help.session.provideEnv"))
+				.string({ error: () => t("help.session.provideEnv") })
 				.trim()
-				.min(1, t("help.session.provideEnv")),
+				.min(1, { error: () => t("help.session.provideEnv") }),
 		}),
 
 		run: ({ page, input, config, environment }) =>
@@ -366,10 +364,9 @@ export const sessionCommands = {
 					expires: z
 						.number()
 						.int()
-						.refine(
-							(value) => value > Date.now() / 1000,
-							t("help.session.expiresMustBeFutureUnixTime"),
-						)
+						.refine((value) => value > Date.now() / 1000, {
+							error: () => t("help.session.expiresMustBeFutureUnixTime"),
+						})
 						.optional(),
 					secure: z.boolean().default(false),
 					httpOnly: z.boolean().default(false),

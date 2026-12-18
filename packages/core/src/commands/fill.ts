@@ -54,8 +54,12 @@ export async function handleFill(
 		return {
 			ok: true,
 			data: warning
-				? `Filled (${warning}, requested ${value.length}, actual ${lengths.actualLength ?? "unknown"})`
-				: "Filled",
+				? t("commands.fill.warning", {
+						warning,
+						requested: value.length,
+						actual: lengths.actualLength ?? t("commands.fill.unknownLength"),
+					})
+				: t("commands.fill.filled"),
 		};
 	} finally {
 		await field.dispose().catch(() => {});

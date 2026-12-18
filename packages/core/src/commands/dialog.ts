@@ -46,8 +46,14 @@ export async function answerDialog(
 	if (!pending || !result)
 		return { ok: false, error: t("commands.dialog.noPendingDialog") };
 	await result;
-	const outcome = answer.action === "accept" ? "accepted" : "dismissed";
-	return { ok: true, data: `Dialog ${outcome}: "${pending.message}"` };
+	const { message } = pending;
+	return {
+		ok: true,
+		data:
+			answer.action === "accept"
+				? t("commands.dialog.accepted", { message })
+				: t("commands.dialog.dismissed", { message }),
+	};
 }
 
 export function configureDialogs(

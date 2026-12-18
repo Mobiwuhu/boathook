@@ -23,10 +23,9 @@ type FindOptions = z.infer<typeof roleOptions>;
 const indexArg = z
 	.string()
 	.regex(/^-?[0-9]+$/)
-	.refine(
-		(index) => Number.isSafeInteger(Number(index)),
-		t("help.find.indexMustBeSafeInteger"),
-	)
+	.refine((index) => Number.isSafeInteger(Number(index)), {
+		error: () => t("help.find.indexMustBeSafeInteger"),
+	})
 	.describe(t("help.find.zeroBasedIndexNegativeIndexesCount"));
 const actionArgs = {
 	action: z
@@ -64,16 +63,15 @@ function findCommand(kind: LocatorKind, description: string) {
 	const operand = kind === "nth" ? "selector" : kind;
 	const targetArg =
 		kind === "role"
-			? z
-					.string()
-					.regex(/^[a-z][a-z0-9-]*$/i, t("help.find.provideValidAriaRoleName"))
+			? z.string().regex(/^[a-z][a-z0-9-]*$/i, {
+					error: () => t("help.find.provideValidAriaRoleName"),
+				})
 			: z
 					.string()
 					.min(1)
-					.refine(
-						(value) => value.trim().length > 0,
-						t("help.find.provideNonEmptyTarget"),
-					);
+					.refine((value) => value.trim().length > 0, {
+						error: () => t("help.find.provideNonEmptyTarget"),
+					});
 	const args = z.object({
 		...(kind === "nth" && { index: indexArg }),
 		[operand]: targetArg,

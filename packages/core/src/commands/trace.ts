@@ -156,7 +156,13 @@ export function listTraces(
 		(trace) =>
 			`${trace.name}  ${formatArtifactBytes(trace.sizeBytes)}  ${new Date(trace.mtimeMs).toISOString()}`,
 	);
-	return { ok: true, data: `${traces.length} trace(s):\n${lines.join("\n")}` };
+	return {
+		ok: true,
+		data: t("commands.trace.list", {
+			count: traces.length,
+			entries: lines.join("\n"),
+		}),
+	};
 }
 
 export type SpawnFn = (

@@ -48,9 +48,12 @@ function fixture(tls?: { cert: Bun.BunFile; key: Bun.BunFile }) {
 				return;
 			if (pathname.startsWith("/page/")) {
 				visits.set(pathname, received);
-				return new Response("<!doctype html><title>Network fixture</title>", {
-					headers: { "content-type": "text/html" },
-				});
+				return new Response(
+					"<!doctype html><title>Network fixture</title><button id=ok>OK</button>",
+					{
+						headers: { "content-type": "text/html" },
+					},
+				);
 			}
 			return Response.json(received, {
 				headers: { "access-control-allow-origin": "*" },
@@ -244,7 +247,27 @@ export default async ({ page, context, input }) => {
 	const activePid = (await run("session", "status", "qa")).pid;
 	const englishHelp = (await help()).commands[0];
 	const englishError = await missingOption();
+	const validation = async () => {
+		const result = await command(
+			"--json",
+			"--session",
+			"qa",
+			"screenshot",
+			"take",
+			"--full",
+			"--selector",
+			"body",
+		);
+		assert.equal(result.code, 2);
+		return JSON.parse(result.stdout).error.message;
+	};
+	const hover = async () =>
+		(await command("--session", "qa", "hover", "#ok")).stdout.trim();
+	assert.equal(await hover(), "Hovered #ok");
+	assert.match(await validation(), /Choose --full or --selector/);
 	await Bun.write(localConfig, '{"language":"zh-CN"}');
+	assert.equal(await hover(), "已悬停在 #ok 上");
+	assert.match(await validation(), /请选择 --full 或 --selector/);
 	const chineseHelp = (await help()).commands[0];
 	const chineseError = await missingOption();
 	const inspected = await session("qa", "config", "inspect");
@@ -299,6 +322,7 @@ export default async ({ page, context, input }) => {
 	);
 	assert.equal((await run("session", "status", "qa")).pid, activePid);
 	await rm(localConfig);
+	assert.match(await validation(), /Choose --full or --selector/);
 	console.log(
 		"PASS: running session and headers help switch language without changing command paths or error codes",
 	);
@@ -471,6 +495,28 @@ export default async ({ page, context, input }) => {
 	const reset = await run("session", "restart", "plain", "--config", replace);
 	assert.equal(reset.idleTimeout, 0);
 	await verifyTraffic("plain", "127.0.0.1", initial);
+	const defaults = JSON.parse(config);
+	defaults.plugins[0].options.set = { "x-qa-route": "refreshed" };
+	defaults.session = { stopIfIdleFor: "10m" };
+	await Bun.write(localConfig, JSON.stringify(defaults));
+	const toggle = (operation: string) =>
+		session("plain", "plugin", operation, "network-peer");
+	assert.equal((await toggle("disable")).restarted, true);
+	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
+	await verifyTraffic("plain", "127.0.0.1", ["refreshed", null, null]);
+	assert.deepEqual(
+		(await session("plain", "config", "inspect")).settings.plugins.overrides,
+		["network-peer"],
+	);
+	await Bun.write(localConfig, config);
+	assert.equal((await toggle("disable")).restarted, false);
+	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
+	assert.equal((await toggle("enable")).restarted, true);
+	assert.equal((await run("session", "status", "plain")).idleTimeout, 0);
+	await verifyTraffic("plain", "127.0.0.1", initial);
+	console.log(
+		"PASS: plugin restarts refresh unpinned defaults while unchanged commands keep the live session",
+	);
 	await rm(localConfig);
 	console.log(
 		"PASS: global plugins follow by ID, edits pin one ID, [] blocks inheritance and {} restores it",

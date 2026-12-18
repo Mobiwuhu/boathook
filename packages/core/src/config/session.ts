@@ -176,17 +176,32 @@ export async function resolveStartConfig(
 	return revisionConfig(config);
 }
 
-export function launchSettings(config: SessionConfig) {
+// Keep the stored snapshot sparse so an omitted field stays distinguishable from an explicit default.
+export function effectiveSettings(config: SessionConfig): ConfigInput {
+	const values: ConfigInput = mapSettings(fields, (field, path) => {
+		if (field.policy !== "global")
+			return settingAt(config, path) ?? field.fallback;
+	});
+	const retention = values.artifacts?.retention;
+	if (retention?.default) {
+		retention.screenshots ??= retention.default;
+		retention.traces ??= retention.default;
+		retention.videos ??= retention.default;
+	}
+	return values;
+}
+
+export function launchSettings(config: ConfigInput) {
 	const stop = config.session?.stopIfIdleFor;
 	return {
 		url: config.session?.startUrl,
-		headed: config.browser?.headed ?? false,
+		headed: config.browser?.headed ?? fields.browser.headed.fallback,
 		idleTimeout: stop ? milliseconds(stop) / 1000 : 0,
 	};
 }
 
-export function commandTimeoutMs(config: SessionConfig) {
-	const timeout = config.commands?.timeout;
+export function commandTimeoutMs(config: ConfigInput) {
+	const timeout = config.commands?.timeout ?? fields.commands.timeout.fallback;
 	return timeout ? milliseconds(timeout) : undefined;
 }
 
@@ -430,6 +445,7 @@ export async function inspectSettings(
 	sessionPath: string,
 	config: SessionConfig,
 ) {
+	const effective = effectiveSettings(config);
 	const source = await readLocalConfigSource();
 	const local = await readLocalConfig(source).then(
 		(value) => ({ value, error: undefined }),
@@ -449,23 +465,20 @@ export async function inspectSettings(
 				overrides: config.overrides.plugins,
 			};
 		const global = policy === "global";
-		const value = settingAt(global ? local.value : config, path);
+		const raw = settingAt(global ? local.value : config, path);
+		const value = global ? (raw ?? field.fallback) : settingAt(effective, path);
 		const error =
-			global && local.error && value === undefined ? local.error : undefined;
+			global && local.error && raw === undefined ? local.error : undefined;
+		const pathSource = global ? source.path : sessionPath;
 		return {
 			policy,
 			applies,
 			scope: global ? "global" : "session",
-			source:
-				value === undefined && !error
-					? "default"
-					: global
-						? source.path
-						: sessionPath,
+			source: raw === undefined && !error ? "default" : pathSource,
 			...(!global && { overridden: config.overrides.fields.includes(path) }),
 			...(field.sensitive
-				? { configured: value !== undefined }
-				: { value: value ?? field.fallback ?? null }),
+				? { configured: raw !== undefined }
+				: { value: value ?? null }),
 			...(error && { error }),
 		};
 	});

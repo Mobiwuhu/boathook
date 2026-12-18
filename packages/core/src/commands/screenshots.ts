@@ -53,6 +53,10 @@ export function countScreenshots(
 
 	return {
 		ok: true,
-		data: `${count} screenshot${count === 1 ? "" : "s"}, ${formatArtifactBytes(sizeBytes)} total`,
+		data: t("commands.screenshots.total", {
+			count,
+			kind: SCREENSHOT_ARTIFACT_KIND.label(count),
+			size: formatArtifactBytes(sizeBytes),
+		}),
 	};
 }

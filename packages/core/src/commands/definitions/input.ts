@@ -148,10 +148,9 @@ function keyboardInput(method: "type" | "inserttext", description: string) {
 const targetArg = z.string().trim().min(1);
 const targetArgs = z.object({ target: targetArg });
 const holdDuration = durationMs
-	.refine(
-		(value) => Number(value) > 0,
-		t("help.input.expectedPositiveDuration"),
-	)
+	.refine((value) => Number(value) > 0, {
+		error: () => t("help.input.expectedPositiveDuration"),
+	})
 	.optional()
 	.describe(t("help.input.holdDurationInMilliseconds"));
 const heldKey = z.object({

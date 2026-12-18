@@ -78,10 +78,9 @@ export const screenshotDiffCommand = parsedPageCommand({
 				.optional()
 				.describe(t("help.artifacts.compareOneElementInSelectedFrame")),
 		})
-		.refine(
-			({ full, selector }) => !full || !selector,
-			t("help.artifacts.chooseFullOrSelector"),
-		),
+		.refine(({ full, selector }) => !full || !selector, {
+			error: () => t("help.artifacts.chooseFullOrSelector"),
+		}),
 	plan: ({ options: { baseline, output } }) => {
 		imageOutput(output, [".png"]);
 		if (output && resolve(output) === resolve(baseline))
@@ -99,11 +98,11 @@ export const screenshotDiffCommand = parsedPageCommand({
 function cleanCommand(
 	kind: ArtifactKind,
 	directory: (context: Pick<SessionInvocation, "videoState">) => string = () =>
-		artifactDirectory(kind.plural),
+		artifactDirectory(kind.directory),
 	timeoutExempt?: boolean,
 ) {
 	return parsedSessionCommand({
-		description: t("help.artifacts.deleteSaved", { plural: kind.plural }),
+		description: t("help.artifacts.deleteSaved", { plural: kind.label() }),
 		timeoutExempt,
 		options: artifactCleanOptions,
 		run: (context) =>
@@ -146,10 +145,9 @@ export const artifactsCommands = {
 								t("help.artifacts.labelVisibleReferencesFromFreshInteractive"),
 							),
 					})
-					.refine(
-						({ full, selector }) => !full || !selector,
-						t("help.artifacts.chooseFullOrSelector"),
-					),
+					.refine(({ full, selector }) => !full || !selector, {
+						error: () => t("help.artifacts.chooseFullOrSelector"),
+					}),
 				plan: ({ options }) => {
 					const out =
 						options.out && !extname(options.out)
@@ -174,9 +172,7 @@ export const artifactsCommands = {
 									json: request.json,
 									signal,
 									deadline: executionDeadline,
-									retention:
-										config?.artifacts?.retention?.screenshots ??
-										config?.artifacts?.retention?.default,
+									retention: config?.artifacts?.retention?.screenshots,
 								},
 							),
 					};

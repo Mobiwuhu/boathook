@@ -207,15 +207,18 @@ export const diagnosticsCommands = {
 			breakpoints: z.string().optional(),
 			url: z
 				.string()
-				.refine((value) => {
-					const url = URL.parse(value);
-					return (
-						!!url &&
-						["http:", "https:", "about:", "data:", "file:"].includes(
-							url.protocol,
-						)
-					);
-				}, t("help.diagnostics.expectedAnAbsolutePageUrl"))
+				.refine(
+					(value) => {
+						const url = URL.parse(value);
+						return (
+							!!url &&
+							["http:", "https:", "about:", "data:", "file:"].includes(
+								url.protocol,
+							)
+						);
+					},
+					{ error: () => t("help.diagnostics.expectedAnAbsolutePageUrl") },
+				)
 				.optional(),
 			out: callerPath().optional(),
 		}),
@@ -243,15 +246,18 @@ export const diagnosticsCommands = {
 		args: z.object({
 			url: z
 				.string()
-				.refine((value) => {
-					const url = URL.parse(value);
-					return (
-						!!url &&
-						/^https?:\/\//i.test(value) &&
-						!url.username &&
-						!url.password
-					);
-				}, t("help.diagnostics.provideAnAbsoluteHttpSUrl"))
+				.refine(
+					(value) => {
+						const url = URL.parse(value);
+						return (
+							!!url &&
+							/^https?:\/\//i.test(value) &&
+							!url.username &&
+							!url.password
+						);
+					},
+					{ error: () => t("help.diagnostics.provideAnAbsoluteHttpSUrl") },
+				)
 				.optional(),
 		}),
 		options: z.object({

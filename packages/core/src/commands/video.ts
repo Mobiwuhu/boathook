@@ -188,7 +188,10 @@ export function listVideos(directory: string, json = false): Response {
 	);
 	return {
 		ok: true,
-		data: `${videos.length} video(s):\n${lines.join("\n")}`,
+		data: t("commands.video.list", {
+			count: videos.length,
+			entries: lines.join("\n"),
+		}),
 	};
 }
 export async function startVideo(

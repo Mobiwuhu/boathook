@@ -445,9 +445,11 @@ export function setSessionPluginEnabled(
 		if (!active) await waitForBrowserShutdown(paths);
 		const previous = await requireSession(paths, name);
 		const update = (config: SessionConfig) =>
-			enabled
-				? references.resolve(() => changePluginState(config, id, true), config)
-				: changePluginState(config, id, false);
+			references.resolve(async () => {
+				const next = await changePluginState(config, id, enabled);
+				if (!active || next === config) return next;
+				return resolveStartConfig(await readLocalConfig(), {}, next);
+			}, config);
 		const config = await update(previous.config);
 		const changed = config !== previous.config;
 		if (changed) {

@@ -14,6 +14,10 @@ export async function handleHover(
 	signal?.throwIfAborted();
 	await locator.hover({ timeout: browserTimeout(deadline) });
 	if (duration) await sleep(duration, undefined, { signal });
-	const suffix = duration ? t("commands.hover.heldMs", { duration }) : "";
-	return { ok: true, data: `Hovered ${target}${suffix}` };
+	return {
+		ok: true,
+		data: duration
+			? t("commands.hover.heldMs", { target, duration })
+			: t("commands.hover.hovered", { target }),
+	};
 }

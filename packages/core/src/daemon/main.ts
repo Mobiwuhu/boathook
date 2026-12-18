@@ -8,6 +8,7 @@ import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	commandTimeoutMs,
+	effectiveSettings,
 	launchSettings,
 	requireLoginCheckFile,
 } from "../config/session.ts";
@@ -112,20 +113,15 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	const paths = sessionPaths(record.name);
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
-	const {
-		projectDir,
-		environments,
-		permissions,
-		artifacts,
-		browser: options,
-	} = record.config;
-	const { headed, idleTimeout } = launchSettings(record.config);
+	const settings = effectiveSettings(record.config);
+	const { environments, permissions, artifacts, browser: options } = settings;
+	const { headed, idleTimeout } = launchSettings(settings);
 	const config: CommandConfig = {
 		environments,
 		permissions,
 		artifacts,
-		timeout: commandTimeoutMs(record.config),
-		projectDir,
+		timeout: commandTimeoutMs(settings),
+		projectDir: record.config.projectDir,
 	};
 	const browserSettings = {
 		proxy: options?.proxy?.enabled ? options.proxy : undefined,

@@ -48,14 +48,15 @@ export const tabCommands = commandGroup(
 					? jsonResponse({ tabId: identity.id, ...result })
 					: {
 							ok: true,
-							data:
-								"Tab " +
-								identity.id +
-								": " +
-								result.mode +
-								(result.focusEmulated
-									? t("commands.tab.emulatedFocusBackgroundCpuWorkCan")
-									: "."),
+							data: result.focusEmulated
+								? t("commands.tab.emulatedFocusBackgroundCpuWorkCan", {
+										id: identity.id,
+										mode: result.mode,
+									})
+								: t("commands.tab.keepMode", {
+										id: identity.id,
+										mode: result.mode,
+									}),
 						};
 			},
 		}),

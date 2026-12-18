@@ -62,7 +62,9 @@ export async function handleFocus(
 		? jsonResponse({ focused: target, element: result })
 		: {
 				ok: true,
-				data: result.id ? `Focused #${result.id}` : `Focused <${result.tag}>`,
+				data: t("commands.keyboard.focused", {
+					target: result.id ? `#${result.id}` : `<${result.tag}>`,
+				}),
 			};
 }
 
@@ -105,7 +107,10 @@ export async function handleKeyboard(
 		? jsonResponse({ requestedLength: text.length })
 		: {
 				ok: true,
-				data: method === "type" ? "Typed" : t("commands.keyboard.insertedText"),
+				data:
+					method === "type"
+						? t("commands.keyboard.typed")
+						: t("commands.keyboard.insertedText"),
 			};
 }
 
@@ -225,7 +230,12 @@ export async function handleType(
 		};
 		return options.json
 			? jsonResponse(result)
-			: { ok: true, data: warning ? `Typed (${warning})` : "Typed" };
+			: {
+					ok: true,
+					data: warning
+						? t("commands.keyboard.typedWarning", { warning })
+						: t("commands.keyboard.typed"),
+				};
 	} finally {
 		await Promise.all([
 			original.dispose().catch(() => {}),
@@ -258,10 +268,10 @@ export async function handleCheck(
 					ok: true,
 					data: checked
 						? changed
-							? "Checked"
+							? t("commands.keyboard.checked")
 							: t("commands.keyboard.alreadyChecked")
 						: changed
-							? "Unchecked"
+							? t("commands.keyboard.unchecked")
 							: t("commands.keyboard.alreadyUnchecked"),
 				};
 	} finally {

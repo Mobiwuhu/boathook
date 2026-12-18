@@ -10,25 +10,23 @@ const finite = z
 		(value) =>
 			/^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?$/i.test(value) &&
 			Number.isFinite(Number(value)),
-		t("commands.pointer.expectedFiniteNumber"),
+		{ error: () => t("commands.pointer.expectedFiniteNumber") },
 	);
 const stepCount = z
 	.string()
 	.regex(/^[0-9]+$/)
-	.refine(
-		(value) => Number(value) >= 1 && Number(value) <= 240,
-		t("commands.pointer.stepsMustBeBetweenAnd"),
-	);
+	.refine((value) => Number(value) >= 1 && Number(value) <= 240, {
+		error: () => t("commands.pointer.stepsMustBeBetweenAnd"),
+	});
 export const durationMs = z
 	.string()
-	.regex(
-		/^[0-9]+$/,
-		t("commands.pointer.expectedNonNegativeIntegerNumberMilliseconds"),
-	)
-	.refine(
-		(value) => Number(value) <= MAX_TIMEOUT_MS,
-		t("commands.pointer.durationExceedsSupportedRange"),
-	);
+	.regex(/^[0-9]+$/, {
+		error: () =>
+			t("commands.pointer.expectedNonNegativeIntegerNumberMilliseconds"),
+	})
+	.refine((value) => Number(value) <= MAX_TIMEOUT_MS, {
+		error: () => t("commands.pointer.durationExceedsSupportedRange"),
+	});
 const modifiers = new Map<string, "Alt" | "Control" | "Meta" | "Shift">([
 	["alt", "Alt"],
 	["control", "Control"],
@@ -53,7 +51,7 @@ export const clickOptions = motionOptions.extend({
 				value
 					.split(/[,+]/)
 					.every((key) => modifiers.has(key.trim().toLowerCase())),
-			t("commands.pointer.useAltControlMetaOrShift"),
+			{ error: () => t("commands.pointer.useAltControlMetaOrShift") },
 		)
 		.optional(),
 });

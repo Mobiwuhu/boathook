@@ -1,9 +1,9 @@
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 
-export const flowVariableAssignment = z
-	.string()
-	.regex(/^\w+=.*$/s, t("flows.variables.expectedKeyValueWordCharacterKey"));
+export const flowVariableAssignment = z.string().regex(/^\w+=.*$/s, {
+	error: () => t("flows.variables.expectedKeyValueWordCharacterKey"),
+});
 
 export function parseAssignments(
 	values: string[] = [],

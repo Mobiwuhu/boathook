@@ -131,7 +131,9 @@ export async function readField(
 		? jsonResponse(result)
 		: {
 				ok: true,
-				data: result.redacted ? "[redacted]" : (result.value ?? "null"),
+				data: result.redacted
+					? t("commands.domRead.redacted")
+					: String(result.value ?? null),
 			};
 }
 

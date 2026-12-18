@@ -40,14 +40,12 @@ export const crawlOptions = z
 		allowPrivateNetwork: z.boolean().optional(),
 		dryRun: z.boolean().optional(),
 	})
-	.refine(
-		(options) => !(options.sameOrigin && options.allowExternal),
-		t("commands.handler.chooseSameOriginOrAllowExternal"),
-	)
-	.refine(
-		(options) => !options.allowPrivateNetwork || options.allowExternal,
-		t("commands.handler.allowPrivateNetworkNeedsAllowExternal"),
-	);
+	.refine((options) => !(options.sameOrigin && options.allowExternal), {
+		error: () => t("commands.handler.chooseSameOriginOrAllowExternal"),
+	})
+	.refine((options) => !options.allowPrivateNetwork || options.allowExternal, {
+		error: () => t("commands.handler.allowPrivateNetworkNeedsAllowExternal"),
+	});
 function formatResults(results: CrawlResult[]): string {
 	if (results.length === 0) {
 		return t("commands.handler.noPagesCrawled");

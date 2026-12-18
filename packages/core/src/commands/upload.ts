@@ -39,7 +39,10 @@ export async function handleUpload(
 		const count = paths.length;
 		return {
 			ok: true,
-			data: `Uploaded ${count} ${count === 1 ? "file" : "files"} to ${target}.`,
+			data:
+				count === 1
+					? t("commands.upload.file", { target })
+					: t("commands.upload.files", { count, target }),
 		};
 	} catch (error) {
 		return pluginError(error);

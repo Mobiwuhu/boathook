@@ -148,14 +148,10 @@ export function createSessionCommands(
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
 	const trace = createTraceRecorder({
-		retention:
-			config?.artifacts?.retention?.traces ??
-			config?.artifacts?.retention?.default,
+		retention: config?.artifacts?.retention?.traces,
 	});
 	const videos = createVideoState({
-		retention:
-			config?.artifacts?.retention?.videos ??
-			config?.artifacts?.retention?.default,
+		retention: config?.artifacts?.retention?.videos,
 	});
 	const browser = new BrowserOperations(context, {
 		usePage: (page): (() => void) | undefined => tabs.use(page),

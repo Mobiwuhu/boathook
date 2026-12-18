@@ -68,10 +68,9 @@ function shareFlow(action: FlowShareAction) {
 const promptWords = z
 	.array(z.string())
 	.min(1)
-	.refine(
-		(words) => !!words.join(" ").trim(),
-		t("help.workflows.provideNonemptyPrompt"),
-	);
+	.refine((words) => !!words.join(" ").trim(), {
+		error: () => t("help.workflows.provideNonemptyPrompt"),
+	});
 
 export const workflowsCommands = {
 	flow: commandGroup(

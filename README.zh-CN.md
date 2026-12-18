@@ -618,13 +618,13 @@ boathook --json --session qa config inspect
 
 - **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate --config qa.json` 检查同一份配置。
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照。
-- **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。覆盖 `headers` 时请写全主机范围。
+- **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
 
 全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令超时默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
-`artifacts.retention` 下的每一项独立继承。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
+`artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
 
-`config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。
+`config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 
 ### Chrome 启动参数
 
@@ -689,15 +689,18 @@ bun run test:network
 
 最后两条命令会使用 Chrome、独立的用户资料和本地测试服务。网络测试还需要 OpenSSL。
 
-安装 Java 和 [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。`observe` 检查跨页观察只使用空闲标签页，`unsafe-read` 展示移除这一条件后的并发冲突。
+安装 Java 和 [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。`observe` 检查跨页观察只使用空闲标签页，`unsafe-read` 展示移除这一条件后的并发冲突。
 
 ```bash
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
+sh test/model/check.sh config
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
+
+`config` 检查[并发读取](test/model/ConfigRead.tla)与[重启规则](test/model/ConfigRestart.tla)。混用版本、遗漏继承、合并旧覆盖项和丢失快照这四种错误都必须触发对应的反例。
 
 [超时收尾模型](test/model/BoundedDrain.tla)允许浏览器一直不响应。`drain` 检查故障页关闭期间执行权仍受保护，已接收的请求最终结算或进入禁止准入的隔离状态。`flow-close` 展示 Flow 只关闭步骤实际使用的页面。`by-admission` 误用准入范围决定关闭目标，触发 `LiveUse` 反例。`unbounded` 去掉恢复步骤，TLC 应给出永远无法收尾的反例。模型将期限抽象成事件，实际时长由编译版测试验证。
 

@@ -35,24 +35,19 @@ export async function getCookies(
 	}
 }
 
-export const cookieName = z
-	.string()
-	.regex(
-		/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/,
-		t("commands.cookies.invalidCookieName"),
-	);
+export const cookieName = z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, {
+	error: () => t("commands.cookies.invalidCookieName"),
+});
 export const cookieValue = z
 	.string()
-	.regex(
-		/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/,
-		t("commands.cookies.invalidCookieValue"),
-	);
+	.regex(/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/, {
+		error: () => t("commands.cookies.invalidCookieValue"),
+	});
 export const cookiePath = z
 	.string()
-	.refine(
-		(path) => path.startsWith("/") && !/[;\r\n\0]/.test(path),
-		t("commands.cookies.pathMustBeAnAbsoluteCookie"),
-	);
+	.refine((path) => path.startsWith("/") && !/[;\r\n\0]/.test(path), {
+		error: () => t("commands.cookies.pathMustBeAnAbsoluteCookie"),
+	});
 
 type CookieScope = { url: string; path?: string };
 function selectedOrigin(page: Page, url: string): URL | undefined {

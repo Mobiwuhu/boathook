@@ -199,10 +199,9 @@ export const pageCommands = {
 		args: z.object({
 			target: z
 				.string()
-				.refine(
-					(value) => value.trim() !== "",
-					t("help.page.provideNonEmptyTarget"),
-				)
+				.refine((value) => value.trim() !== "", {
+					error: () => t("help.page.provideNonEmptyTarget"),
+				})
 				.describe(t("help.page.cssSelectorOrRef")),
 		}),
 		run: ({ target, request, input, executionDeadline }) =>
@@ -296,12 +295,11 @@ export const pageCommands = {
 		usage: t("help.page.sessionNamePageEvalExpressionEvaluates"),
 		args: z.object({
 			expression: z
-				.array(z.string(), t("help.page.missingExpression"))
-				.min(1, t("help.page.missingExpression"))
-				.refine(
-					(words) => !!words.join(" ").trim(),
-					t("help.page.missingExpression"),
-				)
+				.array(z.string(), { error: () => t("help.page.missingExpression") })
+				.min(1, { error: () => t("help.page.missingExpression") })
+				.refine((words) => !!words.join(" ").trim(), {
+					error: () => t("help.page.missingExpression"),
+				})
 				.meta({ literal: true }),
 		}),
 		syntax: "delimited",
@@ -446,7 +444,7 @@ export const pageCommands = {
 		usage: t("help.page.sessionNameElementCountSelectorRef"),
 		args: z.object({
 			target: z
-				.string(t("help.page.usageElementCountSelectorRef"))
+				.string({ error: () => t("help.page.usageElementCountSelectorRef") })
 				.trim()
 				.min(1),
 		}),
@@ -496,7 +494,9 @@ export const pageCommands = {
 				options: z.object({
 					attr: z
 						.string()
-						.regex(/^\S+$/, t("help.page.expectedAnAttributeName"))
+						.regex(/^\S+$/, {
+							error: () => t("help.page.expectedAnAttributeName"),
+						})
 						.optional(),
 				}),
 				run: ({ target, input, request }) =>

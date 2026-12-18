@@ -25,7 +25,9 @@ const TEST_PAGE = /* i18n-technical: Machine-readable syntax or value */ `data:t
 export const benchmarkOptions = z.object({
 	iterations: z
 		.string()
-		.regex(/^[0-9]+$/, t("commands.benchmark.expectedPositiveDecimalInteger"))
+		.regex(/^[0-9]+$/, {
+			error: () => t("commands.benchmark.expectedPositiveDecimalInteger"),
+		})
 		.transform(Number)
 		.pipe(z.number().int().positive())
 		.optional(),

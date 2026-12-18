@@ -22,14 +22,19 @@ const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const sizeUnits = { kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 };
 const decimal = z
 	.string()
-	.regex(/^[0-9]+$/, t("commands.apiAssert.expectedDecimalInteger"))
+	.regex(/^[0-9]+$/, {
+		error: () => t("commands.apiAssert.expectedDecimalInteger"),
+	})
 	.transform(Number);
 const header = z
 	.string()
-	.refine((entry) => {
-		const separator = entry.indexOf(":");
-		return separator > 0 && httpToken.test(entry.slice(0, separator).trim());
-	}, t("commands.apiAssert.expectedResponseHeaderAsNameValue"))
+	.refine(
+		(entry) => {
+			const separator = entry.indexOf(":");
+			return separator > 0 && httpToken.test(entry.slice(0, separator).trim());
+		},
+		{ error: () => t("commands.apiAssert.expectedResponseHeaderAsNameValue") },
+	)
 	.transform((entry) => {
 		const separator = entry.indexOf(":");
 		return {
@@ -42,13 +47,17 @@ export const apiAssertOptions = z.object({
 	status: decimal.pipe(z.number().int().min(100).max(599)).optional(),
 	method: z
 		.string()
-		.regex(httpToken, t("commands.apiAssert.expectedAnHttpMethod"))
+		.regex(httpToken, {
+			error: () => t("commands.apiAssert.expectedAnHttpMethod"),
+		})
 		.transform((method) => method.toUpperCase())
 		.optional(),
 	schema: callerPath().optional(),
 	timing: z
 		.string()
-		.regex(/^<?[0-9]+ms$/, t("commands.apiAssert.expectedTimingLimitSuchAsMs"))
+		.regex(/^<?[0-9]+ms$/, {
+			error: () => t("commands.apiAssert.expectedTimingLimitSuchAsMs"),
+		})
 		.transform((value) => Number(value.replace(/^</, "").slice(0, -2)))
 		.pipe(z.number().int().nonnegative())
 		.optional(),
@@ -56,10 +65,9 @@ export const apiAssertOptions = z.object({
 	bodyNotContains: z.string().min(1).optional(),
 	maxSize: z
 		.string()
-		.regex(
-			/^[0-9]+(kb|mb|gb)?$/i,
-			t("commands.apiAssert.expectedByteLimitSuchAsKb"),
-		)
+		.regex(/^[0-9]+(kb|mb|gb)?$/i, {
+			error: () => t("commands.apiAssert.expectedByteLimitSuchAsKb"),
+		})
 		.transform((value) => {
 			const unit = value.slice(-2).toLowerCase();
 			return Object.hasOwn(sizeUnits, unit)
@@ -103,14 +111,17 @@ const jsonSchema: z.ZodType<JsonSchema> = z.lazy(() =>
 			enum: z.array(z.unknown()).min(1).optional(),
 			pattern: z
 				.string()
-				.refine((pattern) => {
-					try {
-						compileSafePattern(pattern);
-						return true;
-					} catch {
-						return false;
-					}
-				}, t("commands.apiAssert.invalidOrUnsafeSchemaPattern"))
+				.refine(
+					(pattern) => {
+						try {
+							compileSafePattern(pattern);
+							return true;
+						} catch {
+							return false;
+						}
+					},
+					{ error: () => t("commands.apiAssert.invalidOrUnsafeSchemaPattern") },
+				)
 				.optional(),
 			required: z.array(z.string()).optional(),
 			properties: z.record(z.string(), jsonSchema).optional(),

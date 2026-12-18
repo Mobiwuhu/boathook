@@ -26,6 +26,7 @@ for (const key of new Set([...Object.keys(catalog), ...Object.keys(chinese)])) {
 }
 
 const messageProperties = new Set([
+	"data",
 	"description",
 	"details",
 	"error",
@@ -150,7 +151,7 @@ function checkSource(source: ts.SourceFile) {
 			text?.trim() &&
 			ts.isExpressionNode(node) &&
 			!technical(node, text) &&
-			(prose.test(text) || inMessagePosition(node)) &&
+			(prose.test(text) || (/\p{L}/u.test(text) && inMessagePosition(node))) &&
 			!technicalMarker.test(
 				source.text.slice(node.getFullStart(), node.getStart(source)),
 			)
@@ -158,6 +159,23 @@ function checkSource(source: ts.SourceFile) {
 			report(node, "Use an i18n message key for user-facing text");
 
 		if (ts.isCallExpression(node) && nameOf(node.expression) === "t") {
+			// Shared schemas outlive a request and can serve several languages.
+			const parent =
+				ts.isPropertyAssignment(node.parent) &&
+				/^(?:error|message)$/.test(nameOf(node.parent.name) ?? "")
+					? node.parent.parent.parent
+					: node.parent;
+			if (
+				ts.isCallExpression(parent) &&
+				ts.isPropertyAccessExpression(parent.expression) &&
+				/^(?:array|string|number|enum|min|max|regex|refine|length|positive|int|url|email|nonempty|custom)$/.test(
+					parent.expression.name.text,
+				)
+			)
+				report(
+					node,
+					"Translate validation errors lazily with { error: () => t(...) }",
+				);
 			const [key, values] = node.arguments;
 			if (key && ts.isStringLiteral(key) && !Object.hasOwn(catalog, key.text))
 				report(key, `Unknown i18n message key: ${key.text}`);

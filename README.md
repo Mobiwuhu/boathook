@@ -618,13 +618,13 @@ A session file uses the same nested keys as the global file. For example, save t
 
 - **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate --config qa.json` to check the same input first.
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot.
-- **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. Include the full host scope when overriding `headers`.
+- **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
 Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
 
-Each key under `artifacts.retention` inherits independently. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login`, `environments` and `permissions` each replace a whole value.
+Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login`, `environments` and `permissions` each replace a whole value.
 
-`config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options.
+`config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options. The overview checks that session settings and the running plugin list share one revision. If they still differ after one reread, retry the command (`SESSION_BUSY`).
 
 ### Chrome launch arguments
 
@@ -689,15 +689,18 @@ bun run test:network
 
 The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 
-With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs. The `observe` scenario checks that a follow-up read uses an idle tab. The `unsafe-read` fault demonstrates the conflict when that check is removed.
+With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs. The `observe` scenario checks that a follow-up read uses an idle tab. The `unsafe-read` fault demonstrates the conflict when that check is removed.
 
 ```bash
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
+sh test/model/check.sh config
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
+
+`config` checks [concurrent reads](test/model/ConfigRead.tla) and [restart rules](test/model/ConfigRestart.tla). Four faulty variants must produce counterexamples for mixed revisions, stale inheritance, merged overrides and lost snapshots.
 
 The [bounded drain model](test/model/BoundedDrain.tla) allows a browser never to reply. The `drain` scenario checks that the closing tab stays reserved and submitted requests eventually settle or reach a fenced session. The `flow-close` trace shows a Flow closing only the page used by its step. `by-admission` incorrectly chooses the reservation as the target and violates `LiveUse`. Removing recovery in `unbounded` produces a counterexample. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
 

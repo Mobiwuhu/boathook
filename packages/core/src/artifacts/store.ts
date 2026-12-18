@@ -55,8 +55,8 @@ export async function writeArtifact(
 }
 
 export type ArtifactKind = {
-	singular: string;
-	plural: string;
+	directory: string;
+	label: (count?: number) => string;
 	extensions: Set<string>;
 };
 
@@ -68,20 +68,25 @@ type ArtifactEntry = {
 };
 
 export const SCREENSHOT_ARTIFACT_KIND: ArtifactKind = {
-	singular: "screenshot",
-	plural: "screenshots",
+	directory: "screenshots",
+	label: (count) =>
+		count === 1
+			? t("artifacts.store.screenshot")
+			: t("artifacts.store.screenshots"),
 	extensions: new Set([".png", ".jpg", ".jpeg", ".webp"]),
 };
 
 export const TRACE_ARTIFACT_KIND: ArtifactKind = {
-	singular: "trace",
-	plural: "traces",
+	directory: "traces",
+	label: (count) =>
+		count === 1 ? t("artifacts.store.trace") : t("artifacts.store.traces"),
 	extensions: new Set([".zip"]),
 };
 
 export const VIDEO_ARTIFACT_KIND: ArtifactKind = {
-	singular: "video",
-	plural: "videos",
+	directory: "videos",
+	label: (count) =>
+		count === 1 ? t("artifacts.store.video") : t("artifacts.store.videos"),
 	extensions: new Set([".webm"]),
 };
 
@@ -141,7 +146,7 @@ export function cleanArtifactFiles(options: {
 		return {
 			ok: true,
 			data: t("artifacts.store.noDirectoryFound", {
-				plural: options.kind.plural,
+				plural: options.kind.label(),
 			}),
 		};
 	const matched = listArtifactFiles(options.dir, options.kind).filter(
@@ -155,28 +160,25 @@ export function cleanArtifactFiles(options: {
 	}
 	if (options.json)
 		return jsonResponse({ dryRun, count: matched.length, files: matched });
+	const count = matched.length;
+	const kind = options.kind.label(count);
 	if (!dryRun) {
 		return {
 			ok: true,
-			data: `Deleted ${matched.length} ${options.kind.singular}${matched.length === 1 ? "" : "s"}.`,
+			data: t("artifacts.store.deleted", { count, kind }),
 		};
 	}
 
 	const totalSize = matched.reduce((sum, entry) => sum + entry.sizeBytes, 0);
 	const summary = t("artifacts.store.wouldDelete", {
-		length: matched.length,
-		singular: options.kind.singular,
-		suffix: matched.length === 1 ? "" : "s",
+		count,
+		kind,
 		value: formatArtifactBytes(totalSize),
 	});
-	if (matched.length === 0) {
-		return { ok: true, data: summary };
-	}
-
 	const listing = matched.map(
 		(entry) => `  ${entry.name}  ${formatArtifactBytes(entry.sizeBytes)}`,
 	);
-	return { ok: true, data: `${summary}\n${listing.join("\n")}` };
+	return { ok: true, data: [summary, ...listing].join("\n") };
 }
 
 export function applyArtifactRetention(

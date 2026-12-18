@@ -67,7 +67,9 @@ export async function handleClick(
 		else await element.click(driverOptions);
 		return {
 			ok: true as const,
-			data: (double ? "Double-clicked " : "Clicked ") + target,
+			data: double
+				? t("commands.click.doubleClicked", { target })
+				: t("commands.click.clicked", { target }),
 		};
 	};
 	return near === undefined

@@ -11,10 +11,9 @@ import type { PageInvocation } from "./definitions/definition.ts";
 const bytes = z
 	.string()
 	.regex(/^\d+$/)
-	.refine(
-		(n) => Number.isSafeInteger(Number(n)),
-		t("commands.download.expectedSafeByteCount"),
-	)
+	.refine((n) => Number.isSafeInteger(Number(n)), {
+		error: () => t("commands.download.expectedSafeByteCount"),
+	})
 	.optional();
 export const downloadOptions = z.object({
 	expectType: z
@@ -142,7 +141,12 @@ export async function handleDownload(
 			? jsonResponse(result)
 			: {
 					ok: true,
-					data: `Downloaded "${filename}" to ${result.path} (${size} bytes, ${mimeType})`,
+					data: t("commands.download.saved", {
+						filename,
+						path: result.path,
+						size,
+						mimeType,
+					}),
 				};
 	} catch (error) {
 		if (signal.aborted)

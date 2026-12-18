@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	changePluginState,
 	commandTimeoutMs,
 	configInputSchema,
+	effectiveSettings,
 	enabledPluginSpecs,
 	inspectConfig,
 	inspectSettings,
@@ -21,6 +22,10 @@ import {
 	resolveStartConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
+import { jsonResponse } from "../packages/core/src/ipc/result.ts";
+import { sessionPaths } from "../packages/core/src/session/paths.ts";
+import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
+import * as requests from "../packages/core/src/session/request.ts";
 
 const reopenConfig = (
 	config: Awaited<ReturnType<typeof resolveConfig>>,
@@ -256,7 +261,13 @@ describe("session configuration", () => {
 
 	test("inspects each declared path and distinguishes empty values, snapshots and live settings", async () => {
 		const path = join(root, "session.json");
-		const defaults = await inspectSettings(path, await resolveConfig({}));
+		const empty = await resolveConfig({});
+		expect(effectiveSettings(empty)).toMatchObject({
+			browser: { args: [], headed: false },
+			commands: { timeout: "30s" },
+		});
+		expect(empty.browser).toBeUndefined();
+		const defaults = await inspectSettings(path, empty);
 		expect(defaults).toMatchObject({
 			browser: {
 				args: {
@@ -285,6 +296,45 @@ describe("session configuration", () => {
 		expect(JSON.stringify(cleared)).not.toContain("secret");
 	});
 
+	test("inspection never combines a daemon revision with another snapshot's overrides", async () => {
+		const name = "reading";
+		const { sessionPath, socketPath } = sessionPaths(name);
+		const before = await resolveConfig({});
+		const applied = overridePlugin(before, { id: "headers", enabled: false });
+		const later = overridePlugin(applied, { id: "other", enabled: false });
+		const save = (config: typeof before) =>
+			Bun.write(sessionPath, JSON.stringify({ name, config }));
+		const active = spyOn(requests, "running").mockResolvedValue({
+			id: name,
+			pid: process.pid,
+			socketPath,
+		});
+		const command = spyOn(requests, "sessionCommand");
+		try {
+			for (const next of [applied, later]) {
+				await save(before);
+				command.mockImplementationOnce(async () => {
+					await save(next);
+					return jsonResponse(inspectConfig(applied));
+				});
+				const inspection = inspectSessionConfig(name);
+				if (next === later) {
+					await expect(inspection).rejects.toMatchObject({
+						code: "SESSION_BUSY",
+					});
+				} else {
+					expect(await inspection).toMatchObject({
+						revision: applied.revision,
+						settings: { plugins: { overrides: ["headers"] } },
+					});
+				}
+			}
+		} finally {
+			command.mockRestore();
+			active.mockRestore();
+		}
+	});
+
 	test("inherits independent retention values and keeps opaque objects intact", async () => {
 		const local = {
 			artifacts: {
@@ -309,6 +359,12 @@ describe("session configuration", () => {
 			login: { check: "./new.ts" },
 		};
 		const config = await resolveConfig(input, root, local);
+		expect(effectiveSettings(config).artifacts?.retention).toEqual({
+			default: "7d",
+			screenshots: "1d",
+			traces: "7d",
+			videos: "14d",
+		});
 		expect(config.artifacts?.retention).toEqual({
 			default: "7d",
 			screenshots: "1d",
@@ -325,6 +381,7 @@ describe("session configuration", () => {
 			artifacts: {
 				retention: {
 					screenshots: { overridden: true },
+					traces: { overridden: false, value: "7d", source: "default" },
 					videos: { overridden: false, value: "14d" },
 				},
 			},

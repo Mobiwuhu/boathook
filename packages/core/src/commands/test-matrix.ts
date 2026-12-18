@@ -24,27 +24,30 @@ export const testMatrixOptions = z
 			.string()
 			.transform((input) => input.split(",").map((role) => role.trim()))
 			.pipe(
-				z
-					.array(z.string().min(1))
-					.min(2, t("commands.testMatrix.atLeastRolesAreRequiredMatrix")),
+				z.array(z.string().min(1)).min(2, {
+					error: () => t("commands.testMatrix.atLeastRolesAreRequiredMatrix"),
+				}),
 			)
-			.refine(
-				(roles) => new Set(roles).size === roles.length,
-				t("commands.testMatrix.rolesMustBeUnique"),
-			),
+			.refine((roles) => new Set(roles).size === roles.length, {
+				error: () => t("commands.testMatrix.rolesMustBeUnique"),
+			}),
 		flow: z.string().trim().min(1),
 		var: z.array(flowVariableAssignment).optional(),
 		env: z.string().trim().min(1).optional(),
 		reporter: z.string().trim().min(1).optional(),
 		junitProperty: z
 			.array(
-				z.string().regex(/^[^=]+=/, t("commands.testMatrix.expectedKeyValue")),
+				z.string().regex(/^[^=]+=/, {
+					error: () => t("commands.testMatrix.expectedKeyValue"),
+				}),
 			)
 			.optional(),
 	})
 	.refine(
 		({ junitProperty, reporter }) => !junitProperty || reporter === "junit",
-		t("commands.testMatrix.junitPropertyRequiresReporterJunit"),
+		{
+			error: () => t("commands.testMatrix.junitPropertyRequiresReporterJunit"),
+		},
 	);
 
 type TestMatrixOptions = {

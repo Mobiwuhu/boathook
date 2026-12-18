@@ -94,11 +94,14 @@ export async function handleStorage(
 					key === undefined
 						? t("commands.storage.allKeys")
 						: JSON.stringify(key);
+				const details = { count, area, selection, origin };
 				return json
 					? jsonResponse({ origin, type, key, count, dryRun })
 					: {
 							ok: true,
-							data: `${dryRun ? t("commands.storage.wouldClear") : "Cleared"} ${count} ${area} entries (${selection}) for ${origin}.`,
+							data: dryRun
+								? t("commands.storage.wouldClear", details)
+								: t("commands.storage.cleared", details),
 						};
 			}
 			case "value":
