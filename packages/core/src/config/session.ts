@@ -272,15 +272,6 @@ export async function validateConfigPlugins(
 	);
 }
 
-export async function prepareStartupConfig(
-	input: ConfigInput,
-	local?: LocalConfig,
-): Promise<SessionConfig> {
-	const config = await resolveConfig(input, process.cwd(), local);
-	await validateConfigPlugins(config);
-	return config;
-}
-
 type SessionStartSettings = {
 	url?: string;
 	headed?: boolean;

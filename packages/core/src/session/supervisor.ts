@@ -11,7 +11,7 @@ import {
 	type ConfigInput,
 	changePluginState,
 	configSummary,
-	prepareStartupConfig,
+	resolveConfig,
 	resolveStartSettings,
 	type SessionConfig,
 	validateConfigPlugins,
@@ -364,11 +364,11 @@ export async function startSession(
 		const config = await selectPlugins(
 			input
 				? await references.resolve(
-						() => prepareStartupConfig(input, local),
+						() => resolveConfig(input, process.cwd(), local),
 						previous?.config,
 					)
 				: (previous?.config ??
-						(await prepareStartupConfig({ plugins: [] }, local))),
+						(await resolveConfig({ plugins: [] }, process.cwd(), local))),
 		);
 		const defaultIdleTimeout = options.editingTemplate
 			? DEFAULT_SESSION_IDLE_SECONDS

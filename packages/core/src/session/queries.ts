@@ -5,7 +5,8 @@ import {
 	configSummary,
 	inspectConfig,
 	inspectSettings,
-	prepareStartupConfig,
+	resolveConfig,
+	validateConfigPlugins,
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
@@ -15,7 +16,8 @@ import { requireSession, running, sessionCommand } from "./request.ts";
 
 export async function validateStartupConfig(input: ConfigInput) {
 	return withPluginCatalogLock(async () => {
-		const config = await prepareStartupConfig(input);
+		const config = await resolveConfig(input);
+		await validateConfigPlugins(config);
 		return { valid: true, ...configSummary(config) };
 	});
 }
