@@ -1,5 +1,6 @@
 import { copyFile, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Download, Request } from "playwright";
 import { singleElement } from "./../browser/refs.ts";
@@ -10,7 +11,9 @@ import type { PageInvocation } from "./definitions/definition.ts";
 const bytes = z
 	.string()
 	.regex(/^\d+$/)
-	.refine((n) => Number.isSafeInteger(Number(n)), "Expected a safe byte count")
+	.refine((n) => Number.isSafeInteger(Number(n)), {
+		error: () => t("commands.download.expectedSafeByteCount"),
+	})
 	.optional();
 export const downloadOptions = z.object({
 	expectType: z
@@ -18,9 +21,9 @@ export const downloadOptions = z.object({
 		.trim()
 		.min(1)
 		.optional()
-		.describe("Expected MIME type inferred from the suggested filename"),
-	expectMinSize: bytes.describe("Minimum size in bytes"),
-	expectMaxSize: bytes.describe("Maximum size in bytes"),
+		.describe(t("commands.download.expectedMimeTypeInferredFromSuggested")),
+	expectMinSize: bytes.describe(t("commands.download.minimumSizeInBytes")),
+	expectMaxSize: bytes.describe(t("commands.download.maximumSizeInBytes")),
 });
 type Checks = z.infer<typeof downloadOptions>;
 
@@ -91,7 +94,7 @@ export async function handleDownload(
 			ok: false,
 			code: "INVALID_ARGUMENTS",
 			exitCode: 2,
-			error: "Provide a valid path and ordered size bounds.",
+			error: t("commands.download.provideValidPathAndOrderedSize"),
 		};
 	const deadline =
 		ctx.executionDeadline ??
@@ -114,10 +117,16 @@ export async function handleDownload(
 		const filename = file.suggestedFilename();
 		const mimeType = Bun.file(filename).type.split(";")[0];
 		if (expectType && mimeType !== expectType)
-			throw new Error(`Expected type ${expectType} but got ${mimeType}`);
+			throw new Error(
+				t("commands.download.expectedTypeButGot", { expectType, mimeType }),
+			);
 		if (size < minimum || size > maximum)
 			throw new Error(
-				`Download size ${size} bytes is outside the requested range (${minimum}–${maximum}).`,
+				t("commands.download.downloadSizeBytesOutsideRequestedRange", {
+					size,
+					minimum,
+					maximum,
+				}),
 			);
 		signal.throwIfAborted();
 		if (path) await publish(source, path, signal);
@@ -132,7 +141,12 @@ export async function handleDownload(
 			? jsonResponse(result)
 			: {
 					ok: true,
-					data: `Downloaded "${filename}" to ${result.path} (${size} bytes, ${mimeType})`,
+					data: t("commands.download.saved", {
+						filename,
+						path: result.path,
+						size,
+						mimeType,
+					}),
 				};
 	} catch (error) {
 		if (signal.aborted)
@@ -141,8 +155,8 @@ export async function handleDownload(
 				code: ctx.signal?.aborted ? "WAIT_CANCELLED" : "WAIT_TIMEOUT",
 				exitCode: 3,
 				error: ctx.signal?.aborted
-					? "Download cancelled."
-					: "Timed out waiting for download.",
+					? t("commands.download.downloadCancelled")
+					: t("commands.download.timedOutWaitingDownload"),
 			};
 		throw error;
 	} finally {

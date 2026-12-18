@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { httpOrigin } from "./web-origin.ts";
@@ -16,14 +17,13 @@ export function prepareClipboardOrigin({
 	origin?: string;
 }) {
 	if (!system) {
-		if (origin !== undefined) throw new Error("--origin requires --system.");
+		if (origin !== undefined)
+			throw new Error(t("commands.clipboard.originRequiresSystem"));
 		return undefined;
 	}
 	const url = origin === undefined ? undefined : httpOrigin(origin);
 	if (!url)
-		throw new Error(
-			"Provide --origin with the selected document’s HTTP(S) origin when using --system.",
-		);
+		throw new Error(t("commands.clipboard.provideOriginSelectedDocumentSHttp"));
 	return url.origin;
 }
 
@@ -46,13 +46,18 @@ export async function clipboardCommand(
 			: respond(
 					{ hasText: text !== undefined, length: text?.length ?? 0 },
 					text === undefined
-						? "Clipboard has no text."
-						: `Clipboard contains ${text.length} characters. Use --text to read them.`,
+						? t("commands.clipboard.clipboardHasNoText")
+						: t("commands.clipboard.clipboardContainsCharactersUseTextRead", {
+								length: text.length,
+							}),
 				);
 	const written = (text: string) =>
 		respond(
 			{ length: text.length },
-			`Stored ${text.length} characters in the ${source} clipboard.`,
+			t("commands.clipboard.storedCharactersInClipboard", {
+				length: text.length,
+				source,
+			}),
 		);
 	if (!system && operation.action === "read") return read(clipboard.text);
 	if (!system && operation.action === "write") {
@@ -61,7 +66,10 @@ export async function clipboardCommand(
 	}
 	if (!system && operation.action === "paste") {
 		if (clipboard.text === undefined)
-			return { ok: false, error: "Session clipboard has no text." };
+			return {
+				ok: false,
+				error: t("commands.clipboard.sessionClipboardHasNoText"),
+			};
 		operation = { action: "paste", text: clipboard.text };
 	}
 	try {
@@ -74,8 +82,7 @@ export async function clipboardCommand(
 						!["http:", "https:"].includes(location.protocol))
 				) {
 					return {
-						error:
-							"--origin must match the selected document’s HTTP(S) origin.",
+						code: "wrongOrigin",
 					} as const;
 				}
 				const focusedElement = () => {
@@ -90,7 +97,7 @@ export async function clipboardCommand(
 					active instanceof HTMLInputElement &&
 					active.type === "password"
 				) {
-					return { error: "Cannot copy a password field." } as const;
+					return { code: "passwordField" } as const;
 				}
 				if (operation.action === "paste") {
 					const editor =
@@ -101,8 +108,7 @@ export async function clipboardCommand(
 							: active instanceof HTMLElement && active.isContentEditable;
 					if (!editor || !active)
 						return {
-							error:
-								"Focus a writable text field or editable element before pasting.",
+							code: "editorRequired",
 						} as const;
 				}
 				if (useSystem) {
@@ -119,13 +125,12 @@ export async function clipboardCommand(
 							).state !== "granted"
 						) {
 							return {
-								error:
-									"Chrome has not granted clipboard access to this document.",
+								code: "permissionRequired",
 							} as const;
 						}
 					} catch {
 						return {
-							error: "This document cannot access the system clipboard.",
+							code: "accessUnavailable",
 						} as const;
 					}
 				}
@@ -141,8 +146,7 @@ export async function clipboardCommand(
 					case "copy": {
 						if (focusedElement() !== active)
 							return {
-								error:
-									"The focused element changed while accessing the clipboard.",
+								code: "focusChanged",
 							} as const;
 						const text =
 							active instanceof HTMLInputElement ||
@@ -152,7 +156,7 @@ export async function clipboardCommand(
 										active.selectionEnd ?? 0,
 									)
 								: (window.getSelection()?.toString() ?? "");
-						if (!text.length) return { error: "No text is selected." } as const;
+						if (!text.length) return { code: "noSelection" } as const;
 						if (useSystem) {
 							await navigator.clipboard.writeText(text);
 							return { kind: "written", length: text.length } as const;
@@ -165,8 +169,7 @@ export async function clipboardCommand(
 							: (operation.text ?? "");
 						if (focusedElement() !== active)
 							return {
-								error:
-									"The focused element changed while accessing the clipboard.",
+								code: "focusChanged",
 							} as const;
 						const clipboardData = new DataTransfer();
 						clipboardData.setData("text/plain", text);
@@ -183,8 +186,7 @@ export async function clipboardCommand(
 								!document.execCommand("insertText", false, text)
 							) {
 								return {
-									error:
-										"Chrome could not insert the clipboard text into the focused element.",
+									code: "insertFailed",
 								} as const;
 							}
 						}
@@ -195,7 +197,8 @@ export async function clipboardCommand(
 			{ operation, expectedOrigin },
 		);
 		options.signal?.throwIfAborted();
-		if (result.error) return { ok: false, error: result.error };
+		if (result.code)
+			return { ok: false, error: t(`commands.clipboard.${result.code}`) };
 		switch (result.kind) {
 			case "read":
 				return read(result.text);
@@ -205,20 +208,27 @@ export async function clipboardCommand(
 			case "written":
 				return respond(
 					{ length: result.length },
-					`Stored ${result.length} characters in the system clipboard.`,
+					t("commands.clipboard.storedCharactersInSystemClipboard", {
+						length: result.length,
+					}),
 				);
 			case "pasted":
 				return respond(
 					{ length: result.length, handledByPage: result.handled },
 					result.handled
-						? "The page handled the paste event."
-						: `Pasted ${result.length} characters.`,
+						? t("commands.clipboard.pageHandledPasteEvent")
+						: t("commands.clipboard.pastedCharacters", {
+								length: result.length,
+							}),
 				);
 		}
 	} catch {
 		return {
 			ok: false,
-			error: `Unable to ${operation.action} using the ${source} clipboard.`,
+			error: t("commands.clipboard.unableUsingClipboard", {
+				action: operation.action,
+				source,
+			}),
 		};
 	}
 }

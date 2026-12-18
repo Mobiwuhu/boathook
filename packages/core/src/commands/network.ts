@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type {
 	NetworkRequest,
 	PageDiagnostics,
@@ -71,23 +72,21 @@ export function prepareRequestFilters(filters: RequestFilters) {
 			(value) => value !== undefined,
 		)
 	)
-		throw new Error("Use --clear without filters.");
+		throw new Error(t("commands.network.useClearWithoutFilters"));
 	const types =
 		filters.type === undefined ? undefined : resourceTypes(filters.type);
 	if (filters.type !== undefined && !types)
-		throw new Error("Invalid resource type list.");
+		throw new Error(t("commands.network.invalidResourceTypeList"));
 	const range =
 		filters.status === undefined ? undefined : statusRange(filters.status);
 	if (filters.status !== undefined && !range)
-		throw new Error(
-			"Expected an HTTP status, class (2xx), or range (400-499).",
-		);
+		throw new Error(t("commands.network.expectedAnHttpStatusClassXx"));
 	const method = filters.method?.toUpperCase();
 	if (
 		filters.method !== undefined &&
 		!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(filters.method)
 	)
-		throw new Error("Expected an HTTP method.");
+		throw new Error(t("commands.network.expectedAnHttpMethod"));
 	return { filter: filters.filter, clear: filters.clear, types, range, method };
 }
 
@@ -121,7 +120,9 @@ export function listNetwork(
 				ok: true,
 				data:
 					matches.map(formatRequest).join(String.fromCharCode(10)) ||
-					(clear ? "Network requests cleared." : "No matching requests."),
+					(clear
+						? t("commands.network.networkRequestsCleared")
+						: t("commands.network.noMatchingRequests")),
 			};
 }
 
@@ -141,7 +142,7 @@ export async function networkDetail(
 		ok: false,
 		code: expired ? "REQUEST_EVICTED" : "REQUEST_NOT_FOUND",
 		error: expired
-			? "Request is no longer retained."
-			: "Unknown request ID for this tab.",
+			? t("commands.network.requestNoLongerRetained")
+			: t("commands.network.unknownRequestIdThisTab"),
 	};
 }

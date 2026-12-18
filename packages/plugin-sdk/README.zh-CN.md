@@ -15,8 +15,10 @@ bun add @boathook/plugin-sdk incur
 将下面的插件保存为项目中的 `page-info.ts`。`capture` 命令保存截图，并返回当前标签页的标题。
 
 ```ts
-import { callerPath, definePlugin, pluginResponse } from "@boathook/plugin-sdk";
+import { callerPath, definePlugin, getLanguage, pluginResponse } from "@boathook/plugin-sdk";
 import { z } from "incur";
+
+const screenshotLabel = { en: "Page screenshot", "zh-CN": "页面截图" };
 
 export default definePlugin({
   name: "page-info",
@@ -33,7 +35,7 @@ export default definePlugin({
             const { path, fullPage } = input;
             await page.screenshot({ path, fullPage });
             return pluginResponse({ title: await page.title() }, [
-              { name: "Page screenshot", path, contentType: "image/png" },
+              { name: screenshotLabel[getLanguage()], path, contentType: "image/png" },
             ]);
           },
         }),
@@ -46,8 +48,9 @@ export default definePlugin({
 确认 `boathook` 已在 PATH 中，然后在项目目录运行下面的命令。JSON 回执中的 `data.title` 是页面标题，`attachments` 包含截图。
 
 ```bash
-boathook session start page-info-demo --url https://example.com \
-  --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
+boathook session start page-info-demo --url https://example.com --config - <<'JSON'
+{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}
+JSON
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
 
@@ -60,6 +63,12 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `command.session({ name, summary, args, flags, run })` 将 `{ config, input, execution }` 交给 `run`。命令在会话内独占执行，零页时也可用。`config.current` 提供含默认值的已提交配置。返回 `config.change(saved => ({ options, data }))` 可提交新的配置和成功回执。
 - `input` 由解析后的 `args` 与 `flags` 合并而成，字段名必须唯一。文件参数用 `callerPath()` 按调用 CLI 时的目录解析相对路径。文件列表用 `z.array(callerPath())`。
 - 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。Flow 报告器可以从步骤回执读取附件。
+
+## 插件文案
+
+在命令的 `run` 或校验回调内调用 `getLanguage()`，用返回的 `en`（默认）或 `zh-CN` 查询插件自带的词库。修改全局 `language` 后，下一条命令就能使用新语言。每个实例只执行一次 `create()`，请勿在其中缓存语言。命令名、错误码和 JSON 字段名保持不变。
+
+命令帮助使用随包清单。要提供中文帮助，请将 `boathook.plugin.zh-CN.json` 放在插件入口文件旁。插件 ID、版本、API 版本和命令路径须与英文清单一致。缺少翻译的命令沿用英文帮助。
 
 ## 生命周期
 

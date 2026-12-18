@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { t } from "@boathook/i18n";
 import { callerPath } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Page } from "playwright";
@@ -39,22 +40,23 @@ export const crawlOptions = z
 		allowPrivateNetwork: z.boolean().optional(),
 		dryRun: z.boolean().optional(),
 	})
-	.refine(
-		(options) => !(options.sameOrigin && options.allowExternal),
-		"Choose --same-origin or --allow-external.",
-	)
-	.refine(
-		(options) => !options.allowPrivateNetwork || options.allowExternal,
-		"--allow-private-network needs --allow-external.",
-	);
+	.refine((options) => !(options.sameOrigin && options.allowExternal), {
+		error: () => t("commands.handler.chooseSameOriginOrAllowExternal"),
+	})
+	.refine((options) => !options.allowPrivateNetwork || options.allowExternal, {
+		error: () => t("commands.handler.allowPrivateNetworkNeedsAllowExternal"),
+	});
 function formatResults(results: CrawlResult[]): string {
 	if (results.length === 0) {
-		return "No pages crawled.";
+		return t("commands.handler.noPagesCrawled");
 	}
 
 	const lines: string[] = [];
 	lines.push(
-		`Crawled ${results.length} page${results.length === 1 ? "" : "s"}:`,
+		t("commands.handler.crawledPage", {
+			length: results.length,
+			suffix: results.length === 1 ? "" : "s",
+		}),
 	);
 	lines.push("");
 
@@ -73,7 +75,11 @@ function formatResults(results: CrawlResult[]): string {
 			typeof result.data === "object" &&
 			"error" in (result.data as Record<string, unknown>)
 		) {
-			lines.push(`  ERROR: ${(result.data as Record<string, unknown>).error}`);
+			lines.push(
+				t("commands.crawl.handler.error", {
+					error: (result.data as Record<string, unknown>).error,
+				}),
+			);
 		} else {
 			lines.push(`  ${JSON.stringify(result.data)}`);
 		}
@@ -122,7 +128,10 @@ export async function handleCrawl(
 			} catch (err) {
 				return {
 					ok: false,
-					error: `Failed to write output to "${output}": ${err instanceof Error ? err.message : String(err)}`,
+					error: t("commands.handler.failedWriteOutput", {
+						output,
+						suffix: err instanceof Error ? err.message : String(err),
+					}),
 				};
 			}
 		}
@@ -133,7 +142,7 @@ export async function handleCrawl(
 		if (failed.length)
 			return {
 				ok: false,
-				error: `${failed.length} page(s) failed to load.`,
+				error: t("commands.handler.pageSFailedLoad", { length: failed.length }),
 				report: jsonOutput
 					? jsonResponse(results)
 					: { ok: true, data: formatResults(results) },
@@ -144,7 +153,9 @@ export async function handleCrawl(
 	} catch (err) {
 		return {
 			ok: false,
-			error: `Crawl failed: ${err instanceof Error ? err.message : String(err)}`,
+			error: t("commands.handler.crawlFailed", {
+				suffix: err instanceof Error ? err.message : String(err),
+			}),
 		};
 	}
 }

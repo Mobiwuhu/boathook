@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import type { Display } from "../browser/display.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -19,10 +20,15 @@ export async function loadCheckPage(
 		timeout: browserTimeout(deadline),
 	});
 	if (response && !response.ok())
-		throw new Error(`HTTP ${response.status()} from ${response.url()}.`);
+		throw new Error(
+			t("commands.goto.httpFrom", {
+				status: response.status(),
+				url: response.url(),
+			}),
+		);
 	// Playwright returns null for fragment navigation and about:blank.
 	if (!response && /^https?:/i.test(url) && !url.includes("#"))
-		throw new Error("Navigation returned no HTTP response.");
+		throw new Error(t("commands.goto.navigationReturnedNoHttpResponse"));
 }
 
 // Scratch pages share navigation, viewport and deadline semantics. The caller
@@ -99,19 +105,17 @@ async function cdnBlockDiagnostic(
 	const server = headerValue(headers, "server") ?? "unknown";
 	const finalUrl = response.url();
 	const lines = [
-		`Navigation blocked by CDN/access controls (${status}).`,
-		`URL: ${finalUrl}`,
-		`Server: ${server}`,
-		`Title: ${title || "untitled"}`,
+		t("commands.goto.navigationBlockedByCdnAccessControls", { status }),
+		t("commands.goto.url", { url: finalUrl }),
+		t("commands.goto.server", { server }),
+		t("commands.goto.title", { title: title || t("commands.goto.untitled") }),
 	];
 
 	if (bodySnippet) {
-		lines.push(`Body: ${bodySnippet}`);
+		lines.push(t("commands.goto.body", { body: bodySnippet }));
 	}
 
-	lines.push(
-		"Try a real browser session, configured proxy, or verify that the installed 'boathook' binary is the project CLI with 'boathook --version'.",
-	);
+	lines.push(t("commands.goto.tryRealBrowserSessionConfiguredProxy"));
 
 	return lines.join("\n");
 }
@@ -137,7 +141,7 @@ export async function handleGoto(
 	json?: boolean,
 ): Promise<Response> {
 	if (!url)
-		return { ok: false, error: "Usage: boathook --session NAME goto <url>" };
+		return { ok: false, error: t("commands.goto.usageSessionNameGotoUrl") };
 	function navigationError(
 		error: string,
 		code = "NAVIGATION_FAILED",
@@ -146,7 +150,10 @@ export async function handleGoto(
 			ok: false,
 			code,
 			error: display
-				? `Display ${describeDisplay(display)} applied. Navigation failed: ${error}`
+				? t("commands.goto.displayAppliedNavigationFailed", {
+						value: describeDisplay(display),
+						error,
+					})
 				: error,
 		};
 	}

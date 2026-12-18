@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import {
 	type PluginManifest,
@@ -34,6 +35,9 @@ export function assertPluginManifest(
 	)
 		throw new CommandError(
 			"INVALID_PLUGIN_MANIFEST",
-			`插件 ${actual.id} 的声明与入口不一致，请重新生成清单并打包。${source}`,
+			t("plugins.manifest.declaredEntryPointAndEntryPoint", {
+				id: actual.id,
+				source,
+			}),
 		);
 }

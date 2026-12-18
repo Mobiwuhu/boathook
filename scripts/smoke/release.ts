@@ -79,7 +79,8 @@ async function checkNpmPackages(
 		[
 			process.execPath,
 			"-e",
-			`import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+			`import { definePlugin, getLanguage, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+			if (getLanguage() !== "en") process.exit(1);
 			if (typeof definePlugin !== "function" || PLUGIN_API_VERSION !== ${PLUGIN_API_VERSION}) process.exit(1);`,
 		],
 		project,
@@ -123,8 +124,9 @@ try {
 		await run(["bash", "install.sh"], release);
 		if (index === 0) {
 			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
+				language: "en",
 				browser: {
-					chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+					args: ["--disable-features=LocalNetworkAccessChecks"],
 				},
 				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 			});
@@ -140,7 +142,7 @@ try {
 				async (file) => (await stat(join(installedRelease, file))).ino,
 			),
 		);
-		const custom = '{"browser":{"chrome":{"args":[]}}}';
+		const custom = '{"browser":{"args":[]}}';
 		await Bun.write(localConfig, custom);
 		const listPlugins = async () =>
 			JSON.parse(await run([binary, "--json", "plugin", "list"])).data;
@@ -193,7 +195,8 @@ try {
 			await checkNpmPackages(resolve(npmDirectory), version);
 			selected.push({ id: "headers" });
 		}
-		const config = JSON.stringify({ plugins: selected });
+		const config = join(directory, "session-config.json");
+		await Bun.write(config, JSON.stringify({ plugins: selected }));
 		const started = JSON.parse(
 			await run([
 				binary,
@@ -201,7 +204,7 @@ try {
 				"session",
 				"start",
 				"qa",
-				"--config-json",
+				"--config",
 				config,
 			]),
 		);

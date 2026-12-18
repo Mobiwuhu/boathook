@@ -1,11 +1,16 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { t, withLanguage } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
-import { requireLoginCheckFile } from "../config/session.ts";
+import {
+	commandTimeoutMs,
+	launchSettings,
+	requireLoginCheckFile,
+} from "../config/session.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
@@ -30,11 +35,13 @@ import { openSessionSocket } from "./server.ts";
 
 const launchSchema = z.object({
 	id: z.uuid(),
+	language: z.enum(["en", "zh-CN"]),
 	record: sessionSchema,
 });
 
 function signalStartup(result: StartupResult): void {
-	if (!process.send) throw new Error("缺少会话启动通道。");
+	if (!process.send)
+		throw new Error(t("daemon.main.missingSessionStartupChannel"));
 	process.send(result);
 }
 
@@ -52,13 +59,15 @@ function signalStartupFailure(error: unknown, code: string): void {
 
 function awaitNavigation(): Promise<NavigationPlan> {
 	return new Promise((resolve, reject) => {
-		const disconnected = () => reject(new Error("会话启动已取消。"));
+		const disconnected = () =>
+			reject(new Error(t("daemon.main.sessionStartupWasCancelled")));
 		process.once("disconnect", disconnected);
 		process.once("message", (message) => {
 			process.off("disconnect", disconnected);
 			const result = navigationSchema.safeParse(message);
 			if (result.success) resolve(result.data);
-			else reject(new Error("会话导航参数无效。"));
+			else
+				reject(new Error(t("daemon.main.invalidSessionNavigationParameters")));
 		});
 		signalStartup({ ok: true, phase: "prepared" });
 	});
@@ -95,19 +104,37 @@ function createWatchdog(profile: string, marker: string) {
 }
 
 export async function runSessionDaemon(): Promise<void> {
-	const { id, record } = launchSchema.parse(JSON.parse(await Bun.stdin.text()));
+	const launch = launchSchema.parse(JSON.parse(await Bun.stdin.text()));
+	await withLanguage(launch.language, () => startDaemon(launch));
+}
+
+async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	const paths = sessionPaths(record.name);
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
-	const { projectDir, commands, proxy, chrome } = record.config;
-	const config: CommandConfig = { ...commands, projectDir };
+	const { config: settings } = record;
+	const {
+		environments,
+		permissions,
+		artifacts,
+		browser: options,
+		projectDir,
+	} = settings;
+	const { headed, idleTimeout } = launchSettings(settings);
+	const config: CommandConfig = {
+		environments,
+		permissions,
+		artifacts,
+		timeout: commandTimeoutMs(settings),
+		projectDir,
+	};
 	const browserSettings = {
-		proxy: proxy?.enabled ? proxy : undefined,
-		args: chrome?.args,
+		proxy: options?.proxy?.enabled ? options.proxy : undefined,
+		args: options?.args,
 	};
 	const plugins = await (async () => {
-		await requireLoginCheckFile(record.config.login);
-		return createSessionPlugins(record.config, (config) =>
+		await requireLoginCheckFile(settings.login);
+		return createSessionPlugins(settings, (config) =>
 			writeRecord(paths.sessionPath, { ...record, config }),
 		);
 	})().catch((error: unknown) => {
@@ -129,7 +156,8 @@ export async function runSessionDaemon(): Promise<void> {
 			startup.abort(new Error(reason));
 		}
 	}
-	const onSignal = () => terminate(true, 0, "会话启动已取消。");
+	const onSignal = () =>
+		terminate(true, 0, t("daemon.main.sessionStartupWasCancelled"));
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 	for (const signal of signals) process.on(signal, onSignal);
 
@@ -148,8 +176,12 @@ export async function runSessionDaemon(): Promise<void> {
 		if (!browser || browserClosed) await rm(paths.processPath, { force: true });
 	});
 	function onDisconnect() {
-		logger.error("Chrome 已断开，正在关闭会话。");
-		terminate(false, 1, "Chrome 在会话就绪前断开。");
+		logger.error(t("daemon.main.chromeDisconnectedClosingSession"));
+		terminate(
+			false,
+			1,
+			t("daemon.main.chromeDisconnectedBeforeSessionWasReady"),
+		);
 	}
 	async function closeBrowser(expectConnected = true) {
 		if (!browser || browserClosed) return;
@@ -159,7 +191,9 @@ export async function runSessionDaemon(): Promise<void> {
 		await closeProfileBrowser(browser.context, paths.profilePath);
 		browserClosed = true;
 		if (expectConnected && disconnected)
-			throw new Error("Chrome 在会话关停时意外断开。");
+			throw new Error(
+				t("daemon.main.chromeUnexpectedlyDisconnectedDuringSessionShutdown"),
+			);
 	}
 	const resources = owner.use(new AsyncDisposableStack());
 	resources.defer(closeBrowser);
@@ -172,7 +206,7 @@ export async function runSessionDaemon(): Promise<void> {
 		browser = await launchChrome({
 			instanceArgument: instanceArgument(paths.socketPath, id),
 			profilePath: paths.profilePath,
-			headless: !record.headed,
+			headless: !headed,
 			executablePath: chromeExecutable(),
 			extensionDirectory: join(paths.run, "network-extension"),
 			...browserSettings,
@@ -194,7 +228,7 @@ export async function runSessionDaemon(): Promise<void> {
 				token: generateToken(paths.tokenPath),
 				browserSettings,
 			},
-			{ socket, instance, release, idleTimeoutMs: record.idleTimeout * 1000 },
+			{ socket, instance, release, idleTimeoutMs: idleTimeout * 1000 },
 			async (drained) => {
 				try {
 					if (!drained) await closeBrowser(false);
@@ -228,7 +262,9 @@ export async function runSessionDaemon(): Promise<void> {
 		);
 	} catch (error) {
 		await release().catch((cleanupError: unknown) =>
-			logger.error("会话启动回滚失败。", { error: String(cleanupError) }),
+			logger.error(t("daemon.main.sessionStartupRollbackFailed"), {
+				error: String(cleanupError),
+			}),
 		);
 		signalStartupFailure(error, "START_FAILED");
 		throw error;

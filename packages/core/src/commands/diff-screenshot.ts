@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import {
 	artifactDirectory,
 	defaultArtifactPath,
@@ -40,7 +41,7 @@ export async function handleScreenshotDiff(
 		return {
 			ok: false,
 			code: "FILE_NOT_FOUND",
-			error: `Baseline image not found: ${baseline}`,
+			error: t("commands.diffScreenshot.baselineImageNotFound", { baseline }),
 		};
 	try {
 		const baselineBytes = await file.bytes();
@@ -74,19 +75,29 @@ export async function handleScreenshotDiff(
 			kind: capture.kind,
 			truncated: capture.truncated,
 		};
-		if (!comparison.image) throw new Error("Missing rendered screenshot diff.");
+		if (!comparison.image)
+			throw new Error(
+				t("commands.diffScreenshot.missingRenderedScreenshotDiff"),
+			);
 		await writeArtifact(path, comparison.image, options.signal);
 		const text =
 			(match
-				? "Screenshot matches baseline. "
-				: `Changed pixels: ${diffPixels}/${totalPixels}. `) + path;
+				? t("commands.diffScreenshot.screenshotMatchesBaseline")
+				: t("commands.diffScreenshot.changedPixels", {
+						diffPixels,
+						totalPixels,
+					})) + path;
 		const result = options.json
 			? jsonResponse(data)
 			: { ok: true as const, data: text };
 		return {
 			...result,
 			attachments: [
-				{ path, name: "Screenshot diff", contentType: "image/png" },
+				{
+					path,
+					name: t("commands.diffScreenshot.screenshotDiff"),
+					contentType: "image/png",
+				},
 			],
 		};
 	} catch (error) {

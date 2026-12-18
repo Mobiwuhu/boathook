@@ -83,7 +83,8 @@ export function differences(display: Display, actual: Measurement) {
 function platform(ua: string) {
 	if (ua.includes("iPhone")) return "iPhone";
 	if (ua.includes("iPad")) return "iPad";
-	if (ua.includes("Android")) return "Linux armv8l";
+	if (ua.includes("Android"))
+		return /* i18n-technical: Machine-readable syntax or value */ "Linux armv8l";
 	if (ua.includes("Windows")) return "Win32";
 	if (ua.includes("Macintosh")) return "MacIntel";
 	return "Linux x86_64";
@@ -92,7 +93,11 @@ function platform(ua: string) {
 function desktopAgent(opts: StealthOpts) {
 	const brands = (version: string, other: string) => [
 		{ brand: "Chromium", version },
-		{ brand: "Google Chrome", version },
+		{
+			brand:
+				/* i18n-technical: Machine-readable syntax or value */ "Google Chrome",
+			version,
+		},
 		{ brand: "Not-A.Brand", version: other },
 	];
 	return {

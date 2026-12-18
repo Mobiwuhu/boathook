@@ -1,4 +1,5 @@
 import { basename, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { enabledPluginSpecs } from "../config/session.ts";
 import { importProductPlugin } from "../plugins/modules.ts";
@@ -20,11 +21,20 @@ async function tabIssue(path: string): Promise<string | undefined> {
 				? snapshot.version
 				: undefined;
 		if (version !== undefined && version !== checkpointVersion)
-			return `标签页检查点使用格式 ${version}，目标版本需要格式 ${checkpointVersion}（${path}）。`;
-		return `标签页检查点不符合格式 ${checkpointVersion}（${path}）。`;
+			return t("session.upgradeCompatibility.tabCheckpointFormatShouldBeBut", {
+				version,
+				checkpointVersion,
+				path,
+			});
+		return t("session.upgradeCompatibility.tabCheckpointDoesNotMatchFormat", {
+			checkpointVersion,
+			path,
+		});
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-			return `无法读取标签页检查点（${path}）。`;
+			return t("session.upgradeCompatibility.cannotReadTabCheckpoint", {
+				path,
+			});
 	}
 }
 
@@ -36,7 +46,10 @@ export async function assertUpgradeCompatibility(): Promise<void> {
 		const session = await readSession(path).catch(() => undefined);
 		if (session === undefined) {
 			issues.push(
-				`- ${basename(directory)} 会话记录无法由目标版本读取（${path}）。`,
+				t("session.upgradeCompatibility.sessionRecordCannotBeReadBy", {
+					value: basename(directory),
+					path,
+				}),
 			);
 			continue;
 		}
@@ -48,17 +61,27 @@ export async function assertUpgradeCompatibility(): Promise<void> {
 				await importProductPlugin(entry, id);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				issues.push(`- ${session.name} 的插件 ${id}（${entry}）。${message}`);
+				issues.push(
+					t("session.upgradeCompatibility.plugin", {
+						name: session.name,
+						id,
+						entry,
+						message,
+					}),
+				);
 			}
 		}
 	}
 	if (issues.length) {
 		throw new Error(
 			[
-				`升级兼容性检查失败。目标版本使用标签页格式 ${checkpointVersion} 和插件 API ${PLUGIN_API_VERSION}。`,
+				t(
+					"session.upgradeCompatibility.upgradeCompatibilityCheckFailedTargetVersion",
+					{ checkpointVersion, PLUGIN_API_VERSION },
+				),
 				...issues,
-				"请保留当前版本和会话资料，或在独立的状态目录和命令目录安装新版。",
-				"仅有插件不兼容时，可先用旧版停用清单中的插件，升级后再安装并启用支持目标 API 的版本。",
+				t("session.upgradeCompatibility.pleaseRetainCurrentVersionAndSession"),
+				t("session.upgradeCompatibility.whenOnlyPluginsAreIncompatibleYou"),
 			].join("\n"),
 		);
 	}

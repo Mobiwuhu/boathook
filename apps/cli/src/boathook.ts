@@ -1,10 +1,28 @@
-// Keep the retention process independent of the browser driver and CLI catalog.
+import { withLocalConfig } from "@boathook/core/config";
+import { getLanguage } from "@boathook/i18n";
+
 export async function run(argv: string[]): Promise<void> {
+	if (argv[0] === "--boathook-daemon") return dispatch(argv);
+	return withLocalConfig(
+		() => dispatch(argv),
+		argv[0] === "--boathook-retention",
+	);
+}
+
+async function dispatch(argv: string[]): Promise<void> {
+	// Keep the retention process independent of the browser driver and CLI catalog.
 	if (argv[0] === "--boathook-retention" && argv[1] && argv.length === 2) {
 		const { runSessionRetention } = await import("@boathook/core/daemon");
 		await runSessionRetention(argv[1]);
 		return;
 	}
+	const { z } = await import("incur");
+	const { localeError: english } = z.locales.en();
+	const { localeError: chinese } = z.locales.zhCN();
+	z.config({
+		customError: (issue) =>
+			(getLanguage() === "zh-CN" ? chinese : english)(issue),
+	});
 	if (argv[0] === "--boathook-daemon") {
 		const { runSessionDaemon } = await import("@boathook/core/daemon");
 		await runSessionDaemon();

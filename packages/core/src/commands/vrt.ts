@@ -10,6 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Page } from "playwright";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
@@ -77,7 +78,9 @@ export function vrtInit(): Response {
 
 	return {
 		ok: true,
-		data: `VRT initialized in ${DEFAULT_VRT_DIR}/\n  baselines/  — baseline screenshots\n  current/    — current screenshots\n  diffs/      — diff images\n  config.json — VRT configuration`,
+		data: t("commands.vrt.vrtInitializedInBaselinesBaselineScreenshots", {
+			DEFAULT_VRT_DIR,
+		}),
 	};
 }
 
@@ -99,7 +102,7 @@ function captureTargets(config: VrtConfig, urls: readonly string[]) {
 			const filename = `${name}-${viewport.name}.png`;
 			if (targets.has(filename))
 				throw new Error(
-					`Multiple VRT targets produce ${filename}. Use distinct page and viewport names.`,
+					t("commands.vrt.multipleVrtTargetsProduceUseDistinct", { filename }),
 				);
 			targets.set(filename, { url, viewport });
 		}
@@ -151,8 +154,7 @@ export async function vrtBaseline(
 	if (targets.size === 0) {
 		return {
 			ok: false,
-			error:
-				"No pages configured. Use --url <url> or add pages to .boathook/vrt/config.json",
+			error: t("commands.vrt.noPagesConfiguredUseUrlUrl"),
 		};
 	}
 
@@ -161,7 +163,10 @@ export async function vrtBaseline(
 	const captured = [...targets.keys()];
 	return {
 		ok: true,
-		data: `Captured ${captured.length} baseline screenshot(s):\n${captured.map((f) => `  ${f}`).join("\n")}`,
+		data: t("commands.vrt.capturedBaselineScreenshotS", {
+			length: captured.length,
+			captured: captured.map((f) => `  ${f}`).join("\n"),
+		}),
 	};
 }
 
@@ -182,8 +187,7 @@ export async function vrtCheck(
 	if (!existsSync(baselinesDir)) {
 		return {
 			ok: false,
-			error:
-				"No baselines found. Run 'boathook --session NAME vrt baseline' first.",
+			error: t("commands.vrt.noBaselinesFoundRunSessionName"),
 		};
 	}
 
@@ -191,7 +195,7 @@ export async function vrtCheck(
 	if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)
 		return {
 			ok: false,
-			error: "VRT threshold must be a percentage from 0 to 100.",
+			error: t("commands.vrt.vrtThresholdMustBePercentageFrom"),
 		};
 
 	// List baseline files
@@ -201,7 +205,7 @@ export async function vrtCheck(
 	if (baselineFiles.length === 0) {
 		return {
 			ok: false,
-			error: "No baseline screenshots found in baselines/ directory.",
+			error: t("commands.vrt.noBaselineScreenshotsFoundInBaselines"),
 		};
 	}
 
@@ -210,7 +214,7 @@ export async function vrtCheck(
 	if (unmatched)
 		return {
 			ok: false,
-			error: `No matching URL and viewport for ${unmatched}. Configure its page or repeat --url from vrt baseline.`,
+			error: t("commands.vrt.noMatchingUrlAndViewportConfigure", { unmatched }),
 		};
 	const baselineNames = new Set(baselineFiles);
 	const missing = [...targets.keys()].filter(
@@ -219,7 +223,9 @@ export async function vrtCheck(
 	if (missing.length)
 		return {
 			ok: false,
-			error: `Missing baseline screenshots: ${missing.join(", ")}. Run vrt baseline for these targets.`,
+			error: t("commands.vrt.missingBaselineScreenshotsRunVrtBaseline", {
+				missing: missing.join(", "),
+			}),
 		};
 
 	await captureSet(page, config, targets, currentDir, options.deadline);
@@ -276,23 +282,30 @@ export async function vrtCheck(
 
 	const lines: string[] = [];
 	lines.push(
-		`VRT Check: ${allPass ? "PASS" : "FAIL"} (${passCount}/${results.length} passed)`,
+		t("commands.vrt.vrtCheckPassed", {
+			suffix: allPass ? "PASS" : "FAIL",
+			passCount,
+			length: results.length,
+		}),
 	);
 	lines.push("");
 
 	for (const r of results) {
 		const icon = r.pass ? "PASS" : "FAIL";
 		lines.push(
-			`  [${icon}] ${r.name}: ${r.similarity}% similar (${r.diffPixels} diff pixels)`,
+			t("commands.vrt.similarDiffPixels", {
+				icon,
+				name: r.name,
+				similarity: r.similarity,
+				diffPixels: r.diffPixels,
+			}),
 		);
 	}
 
 	if (!allPass) {
 		lines.push("");
-		lines.push("Diff images saved to .boathook/vrt/diffs/");
-		lines.push(
-			"Run 'boathook --session NAME vrt update --all' to accept current as new baselines.",
-		);
+		lines.push(t("commands.vrt.diffImagesSavedVrtDiffs"));
+		lines.push(t("commands.vrt.runSessionNameVrtUpdateAll"));
 	}
 
 	if (allPass) {
@@ -310,8 +323,7 @@ export function vrtUpdate(
 	if (!existsSync(currentDir)) {
 		return {
 			ok: false,
-			error:
-				"No current screenshots found. Run 'boathook --session NAME vrt check' first.",
+			error: t("commands.vrt.noCurrentScreenshotsFoundRunSession"),
 		};
 	}
 
@@ -327,7 +339,7 @@ export function vrtUpdate(
 	if (currentFiles.length === 0) {
 		return {
 			ok: false,
-			error: "No matching screenshots for existing baselines.",
+			error: t("commands.vrt.noMatchingScreenshotsExistingBaselines"),
 		};
 	}
 
@@ -348,13 +360,18 @@ export function vrtUpdate(
 	if (updated.length === 0) {
 		return {
 			ok: false,
-			error: `No matching screenshots found for: ${"name" in selection ? selection.name : "all"}`,
+			error: t("commands.vrt.noMatchingScreenshotsFound", {
+				suffix: "name" in selection ? selection.name : "all",
+			}),
 		};
 	}
 
 	return {
 		ok: true,
-		data: `Updated ${updated.length} baseline(s):\n${updated.map((f) => `  ${f}`).join("\n")}`,
+		data: t("commands.vrt.updatedBaselineS", {
+			length: updated.length,
+			updated: updated.map((f) => `  ${f}`).join("\n"),
+		}),
 	};
 }
 
@@ -365,7 +382,7 @@ export function vrtList(json: boolean): Response {
 		if (json) return jsonResponse([]);
 		return {
 			ok: true,
-			data: "No baselines directory found. Run 'boathook --session NAME vrt init' first.",
+			data: t("commands.vrt.noBaselinesDirectoryFoundRunSession"),
 		};
 	}
 
@@ -376,7 +393,7 @@ export function vrtList(json: boolean): Response {
 			files.map((name) => ({ name, path: join(baselinesDir, name) })),
 		);
 	if (files.length === 0) {
-		return { ok: true, data: "No baseline screenshots found." };
+		return { ok: true, data: t("commands.vrt.noBaselineScreenshotsFound") };
 	}
 
 	const lines: string[] = [`${files.length} baseline(s):`, ""];

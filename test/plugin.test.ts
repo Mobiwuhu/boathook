@@ -129,7 +129,7 @@ test.each([
 		expect(update).toMatchObject({ ok: false, code: "CONFIG_ROLLBACK_FAILED" });
 	expect(host.restartRequired).toBe(outcome === "rollback-failed");
 	if (outcome === "rollback-failed") {
-		expect(host.requireHealthyConfiguration).toThrow("请重启会话");
+		expect(host.requireHealthyConfiguration).toThrow(/restart the session/i);
 		expect(host.inspectConfiguration(plugin.id)).toMatchObject({
 			ok: true,
 			data: {
@@ -322,7 +322,9 @@ test("reports a disposal failure after releasing the remaining plugin resources"
 	await prepareHost(host);
 	await host.preparePage?.(testPage("first").rawPage);
 	await host.preparePage?.(testPage("broken").rawPage);
-	await expect(host.cleanup()).rejects.toThrow("插件 fixture 的资源释放失败");
+	await expect(host.cleanup()).rejects.toThrow(
+		"Failed to release resources for plugin fixture",
+	);
 	expect(released).toEqual(["broken", "first", "context"]);
 });
 

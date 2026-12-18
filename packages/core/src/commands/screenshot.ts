@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import type { CommandAttachment } from "@boathook/plugin-sdk";
 import { pluginError } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
@@ -63,9 +64,7 @@ export async function handleScreenshot(
 			});
 			const lines = [path];
 			if (receipt.truncated)
-				lines.unshift(
-					"Page too tall for full-page screenshot. Captured viewport only.",
-				);
+				lines.unshift(t("commands.screenshot.pageTooTallFullPageScreenshot"));
 			for (const info of receipt.annotations ?? [])
 				lines.push(
 					"[" +
@@ -88,7 +87,7 @@ export async function handleScreenshot(
 					})
 				: { ok: true as const, data: text };
 			const attachment: CommandAttachment = {
-				name: "Screenshot",
+				name: t("commands.screenshot.attachment.screenshot"),
 				path: resolve(path),
 				contentType: receipt.format === "jpeg" ? "image/jpeg" : "image/png",
 			};

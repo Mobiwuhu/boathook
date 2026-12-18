@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
@@ -73,29 +74,29 @@ export function comparisonPaths(
 	if (missing.length)
 		throw new CommandError(
 			"MISSING_FLOW_VARIABLE",
-			`Missing variables for comparison Flow: ${missing.join(", ")}`,
+			t("commands.diff.missingVariablesComparisonFlow", {
+				missing: missing.join(", "),
+			}),
 		);
 	const pages: string[] = [];
 	for (const step of flow.steps) {
 		if (!("command" in step)) {
 			if (containsNavigation(step))
-				throw new Error("Comparison Flow goto steps must be at the top level.");
+				throw new Error(t("commands.diff.comparisonFlowGotoStepsMustBe"));
 			continue;
 		}
 		if (step.command !== "goto") continue;
 		const input = step.input?.url;
 		if (typeof input !== "string" || !input.trim())
-			throw new Error(
-				"Each comparison Flow goto step needs a non-empty url input.",
-			);
+			throw new Error(t("commands.diff.eachComparisonFlowGotoStepNeeds"));
 		const path = interpolateVars(input, vars, (key) => {
 			throw new CommandError(
 				"MISSING_FLOW_VARIABLE",
-				`Missing variable in comparison Flow goto URL: ${key}`,
+				t("commands.diff.missingVariableInComparisonFlowGoto", { key }),
 			);
 		});
 		if (!path.trim())
-			throw new Error("Comparison Flow goto URL is empty after interpolation.");
+			throw new Error(t("commands.diff.comparisonFlowGotoUrlEmptyAfter"));
 		const absolute = URL.parse(path);
 		if (
 			(absolute &&
@@ -104,13 +105,11 @@ export function comparisonPaths(
 			(!absolute && /^[a-z][a-z\d+.-]*:/i.test(path)) ||
 			path.startsWith("//")
 		)
-			throw new Error(
-				"Comparison Flow goto steps require HTTP(S) URLs or relative paths.",
-			);
+			throw new Error(t("commands.diff.comparisonFlowGotoStepsRequireHttp"));
 		pages.push(path);
 	}
 	if (!pages.length)
-		throw new Error("The comparison Flow must contain at least one goto step.");
+		throw new Error(t("commands.diff.comparisonFlowMustContainAtLeast"));
 	return pages;
 }
 
@@ -209,7 +208,7 @@ export async function handleDiffUrl(
 							lines.push(formatSnapshotChanges(result.changes));
 						if (result.visual) {
 							lines.push(
-								"Visual similarity " +
+								t("commands.diff.visualSimilarity") +
 									result.visual.similarity.toFixed(1) +
 									"%",
 							);
@@ -226,6 +225,10 @@ export async function handleDiffUrl(
 					.join("\n\n"),
 			};
 	return results.some(({ error }) => error)
-		? { ok: false, error: "One or more URL comparisons failed.", report }
+		? {
+				ok: false,
+				error: t("commands.diff.oneOrMoreUrlComparisonsFailed"),
+				report,
+			}
 		: report;
 }

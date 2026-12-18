@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
@@ -27,28 +28,26 @@ export async function getCookies(
 						(cookie) =>
 							`${cookie.name} (domain=${cookie.domain}, path=${cookie.path}, secure=${cookie.secure}, httpOnly=${cookie.httpOnly}, expires=${cookie.expires})`,
 					)
-					.join("\n") || "No cookies.",
+					.join("\n") || t("commands.cookies.none"),
 		};
 	} catch {
-		return { ok: false, error: "Unable to read cookies." };
+		return { ok: false, error: t("commands.cookies.unableReadCookies") };
 	}
 }
 
-export const cookieName = z
-	.string()
-	.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "Invalid cookie name.");
+export const cookieName = z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, {
+	error: () => t("commands.cookies.invalidCookieName"),
+});
 export const cookieValue = z
 	.string()
-	.regex(
-		/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/,
-		"Invalid cookie value.",
-	);
+	.regex(/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/, {
+		error: () => t("commands.cookies.invalidCookieValue"),
+	});
 export const cookiePath = z
 	.string()
-	.refine(
-		(path) => path.startsWith("/") && !/[;\r\n\0]/.test(path),
-		"--path must be an absolute cookie path.",
-	);
+	.refine((path) => path.startsWith("/") && !/[;\r\n\0]/.test(path), {
+		error: () => t("commands.cookies.pathMustBeAnAbsoluteCookie"),
+	});
 
 type CookieScope = { url: string; path?: string };
 function selectedOrigin(page: Page, url: string): URL | undefined {
@@ -84,7 +83,7 @@ export async function setCookie(
 	if (!origin)
 		return {
 			ok: false,
-			error: "--url must match the selected tab's top-level HTTP(S) origin.",
+			error: t("commands.cookies.urlMustMatchSelectedTabS"),
 		};
 
 	try {
@@ -115,18 +114,22 @@ export async function setCookie(
 		if (!entry)
 			return {
 				ok: false,
-				error:
-					"Chrome did not store the cookie with the requested scope and attributes.",
+				error: t("commands.cookies.chromeDidNotStoreCookieRequested"),
 			};
 		const { value: _value, ...cookie } = entry;
 		return json
 			? jsonResponse({ origin: origin.origin, ...cookie })
 			: {
 					ok: true,
-					data: `Set cookie ${name} on ${origin.hostname} at ${path} (expires=${cookie.expires}).`,
+					data: t("commands.cookies.setCookieAtExpires", {
+						name,
+						hostname: origin.hostname,
+						path,
+						expires: cookie.expires,
+					}),
 				};
 	} catch {
-		return { ok: false, error: "Unable to set the cookie." };
+		return { ok: false, error: t("commands.cookies.unableSetCookie") };
 	}
 }
 
@@ -140,7 +143,7 @@ export async function clearCookies(
 	if (!origin)
 		return {
 			ok: false,
-			error: "--url must match the selected tab's top-level HTTP(S) origin.",
+			error: t("commands.cookies.urlMustMatchSelectedTabS"),
 		};
 	let count = 0;
 	try {
@@ -172,12 +175,17 @@ export async function clearCookies(
 				})
 			: {
 					ok: true,
-					data: `Cleared ${count} host-only cookies on ${origin.hostname} (path=${path ?? "all"}, name=${name ?? "all"}).`,
+					data: t("commands.cookies.clearedHostOnlyCookiesPathName", {
+						count,
+						hostname: origin.hostname,
+						path: path ?? "all",
+						name: name ?? "all",
+					}),
 				};
 	} catch {
 		return {
 			ok: false,
-			error: `Cookie clear failed after ${count} deletions.`,
+			error: t("commands.cookies.cookieClearFailedAfterDeletions", { count }),
 		};
 	}
 }

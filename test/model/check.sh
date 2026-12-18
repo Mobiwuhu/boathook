@@ -8,7 +8,7 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/boathook-tlc.XXXXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cp "$model_dir/BoundedDrain.tla" "$model_dir/SessionControl.tla" "$model_dir/InputHolds.tla" "$model_dir/PageAction.tla" "$work_dir/"
+cp "$model_dir"/*.tla "$work_dir/"
 
 check() {
   name=$1
@@ -16,6 +16,26 @@ check() {
   fault=none
   violation=''
   case "$name" in
+    config-read|config-split|config-restart|config-stale|config-merge|config-resample)
+      model=ConfigRestart
+      checks='INVARIANTS Explicit Snapshot Follow'
+      case "$name" in
+        config-read|config-split)
+          model=ConfigRead
+          checks='INVARIANTS OneRevision BusyOnlyOnConflict
+PROPERTY Finishes
+CHECK_DEADLOCK FALSE'
+          if [ "$name" = config-split ]; then fault=split; violation=OneRevision; fi
+          ;;
+        config-stale) fault=stale; violation=Follow ;;
+        config-merge) fault=merge; violation=Explicit ;;
+        config-resample) fault=resample; violation=Snapshot ;;
+      esac
+      config="$work_dir/$name.cfg"
+      printf 'CONSTANT Fault = "%s"\nSPECIFICATION Spec\n%s\n' "$fault" "$checks" > "$config"
+      run_model
+      return
+      ;;
     drain|unbounded|by-admission|flow-close)
       model=BoundedDrain
       spec=Guarded
@@ -102,7 +122,7 @@ run_model() {
 
   printf '\n%s\n' "$name"
   if [ -n "$violation" ] && [ "$status" -ne 0 ] && grep -Fq -e "Invariant $violation is violated." -e "Action property $violation is violated." -e "Temporal property $violation was violated" "$log"; then
-    if [ "$requested" = all ]; then
+    if [ "$requested" = all ] || [ "$requested" = config ]; then
       printf 'Expected trace found for %s\n' "$violation"
     else
       cat "$log"
@@ -162,6 +182,12 @@ EOF
 }
 
 requested=${1:-all}
+if [ "$requested" = all ] || [ "$requested" = config ]; then
+  for scenario_name in config-read config-split config-restart config-stale config-merge config-resample; do
+    check "$scenario_name"
+  done
+  if [ "$requested" = config ]; then exit 0; fi
+fi
 if [ "$requested" = all ]; then
   for scenario_name in drain unbounded by-admission flow-close queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"

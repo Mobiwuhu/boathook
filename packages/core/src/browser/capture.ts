@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { type Annotation, annotateImage } from "../artifacts/annotation.ts";
@@ -38,7 +39,7 @@ function bounds(m: Measurement, viewport: boolean, element?: Bounds | null) {
 		const width = Math.ceil(element.x + m.scroll.x + element.width) - x;
 		const height = Math.ceil(element.y + m.scroll.y + element.height) - y;
 		if (width <= 0 || height <= 0)
-			throw new Error("The selected element has no visible area.");
+			throw new Error(t("browser.capture.selectedElementHasNoVisibleArea"));
 		return { kind: "element", css: { x, y, width, height } };
 	}
 	if (viewport || m.content.height > maxHeight) {
@@ -134,13 +135,14 @@ export class PageImages {
 		const handle = locator
 			? await locator.elementHandle({ timeout: 1500 })
 			: await page.evaluateHandle(() => ({ doc: document }));
-		if (!handle) throw new Error("Screenshot target disappeared.");
+		if (!handle)
+			throw new Error(t("browser.capture.screenshotTargetDisappeared"));
 		try {
 			const before = await measure(page);
 			const element =
 				"boundingBox" in handle ? await handle.boundingBox() : undefined;
 			if (locator && !element)
-				throw new Error("Screenshot target has no visible box.");
+				throw new Error(t("browser.capture.screenshotTargetHasNoVisibleBox"));
 			return await run(
 				{ before, handle, element },
 				bounds(before, viewport, element),
@@ -156,7 +158,9 @@ export class PageImages {
 			const bytes = await this.read("png", source.before, geometry, signal);
 			signal?.throwIfAborted();
 			if (!(await unchanged(page, source)))
-				throw new Error("Screenshot target changed during capture.");
+				throw new Error(
+					t("browser.capture.screenshotTargetChangedDuringCapture"),
+				);
 			return { bytes, ...geometry };
 		});
 	}
@@ -178,7 +182,9 @@ export class PageImages {
 			const pixels = { width, height };
 			const stable = page.url() === url && (await unchanged(page, source));
 			if (annotations && !stable)
-				throw new Error("Screenshot target changed while annotating.");
+				throw new Error(
+					t("browser.capture.screenshotTargetChangedWhileAnnotating"),
+				);
 			const receipt = {
 				...geometry,
 				pixels,
@@ -234,7 +240,7 @@ export class PageImages {
 		if (!saved || saved.id !== id || !(await unchanged(page, saved)))
 			throw new CommandError(
 				"STALE_SCREENSHOT",
-				"The screenshot, page or geometry changed. Take a new screenshot before using its coordinates.",
+				t("browser.capture.screenshotPageOrGeometryChangedTake"),
 				2,
 			);
 		const {
@@ -258,7 +264,7 @@ export class PageImages {
 		)
 			throw new CommandError(
 				"OUTSIDE_VIEWPORT",
-				"Choose a visible pixel or scroll and capture again.",
+				t("browser.capture.chooseVisiblePixelOrScrollAnd"),
 				2,
 			);
 		return { x, y };

@@ -1,5 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { releaseVersion } from "../apps/cli/src/cli/release.ts";
 import { readReleaseVersion, releaseManifests } from "./release-packages.ts";
 
@@ -11,9 +12,7 @@ if (
 	!["initial", "patch", "minor", "major"].includes(type) ||
 	(versionBase && !releaseVersion.test(versionBase))
 )
-	throw new Error(
-		"Usage: bun scripts/prepare-release.ts initial|patch|minor|major [BASE_VERSION]",
-	);
+	throw new Error(t("release.prepareRelease.usageBunScriptsPrepareReleaseTs"));
 
 async function run(args: string[], cwd: string): Promise<void> {
 	const child = Bun.spawn([process.execPath, ...args], {
@@ -22,7 +21,9 @@ async function run(args: string[], cwd: string): Promise<void> {
 		stderr: "inherit",
 	});
 	if ((await child.exited) !== 0)
-		throw new Error(`bun ${args.join(" ")} failed.`);
+		throw new Error(
+			t("release.prepareRelease.bunFailed", { args: args.join(" ") }),
+		);
 }
 
 const current = await readReleaseVersion(repo);
@@ -46,6 +47,6 @@ if (type !== "initial") {
 }
 
 const version = await readReleaseVersion(repo);
-console.log(`Prepared release v${version}`);
+console.log(t("release.prepareRelease.preparedReleaseV", { version }));
 if (process.env.GITHUB_OUTPUT)
 	await appendFile(process.env.GITHUB_OUTPUT, `version=${version}\n`);

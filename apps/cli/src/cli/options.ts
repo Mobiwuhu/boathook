@@ -4,6 +4,7 @@ import {
 	parseProfileName,
 	profileNameSchema,
 } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
@@ -13,20 +14,36 @@ export const globalOptions = z.object({
 	observe: z
 		.boolean()
 		.optional()
-		.describe("动作完成后读取快照、请求和页面异常"),
-	inputHold: inputHoldId.optional().describe("当前标签页的输入按压 ID"),
-	tab: z.string().min(1).optional().describe("目标标签页名称或 ID"),
-	snapshotId: z.string().min(1).optional().describe("元素编号所属的快照 ID"),
-	session: z.string().min(1).optional().describe("目标会话名称"),
-	draft: profileNameSchema.optional().describe("要操作的模板登录草稿"),
+		.describe(t("cli.options.afterActionCompletionReadSnapshotRequest")),
+	inputHold: inputHoldId
+		.optional()
+		.describe(t("cli.options.inputPressIdCurrentTab")),
+	tab: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(t("cli.options.targetTabNameOrId")),
+	snapshotId: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(t("cli.options.snapshotIdElementNumber")),
+	session: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(t("cli.options.targetSessionName")),
+	draft: profileNameSchema
+		.optional()
+		.describe(t("cli.options.templateLoginDraftOperate")),
 	timeout: z
 		.number()
 		.int()
 		.positive()
 		.max(MAX_TIMEOUT_MS)
 		.optional()
-		.describe("命令超时毫秒数"),
-	json: z.boolean().optional().describe("输出 JSON 回执"),
+		.describe(t("cli.options.commandTimeoutInMilliseconds")),
+	json: z.boolean().optional().describe(t("cli.options.outputJsonResponse")),
 });
 
 export function longFlag(name: string): string {
@@ -45,9 +62,6 @@ export const globalFlags = globalOptionSpecs.map(({ flag }) => flag);
 export function selectSession(explicit?: string): string {
 	const name = explicit ?? process.env.BOATHOOK_SESSION;
 	if (!name)
-		throw new CommandError(
-			"SESSION_REQUIRED",
-			"请用 --session NAME 选择会话。",
-		);
+		throw new CommandError("SESSION_REQUIRED", t("cli.sessionRequired"));
 	return parseProfileName(name);
 }

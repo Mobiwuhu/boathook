@@ -1,17 +1,37 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { getLanguage } from "@boathook/i18n";
+import { fields } from "../packages/core/src/config/fields.ts";
+import {
+	readLocalConfig,
+	withLocalConfig,
+} from "../packages/core/src/config/local.ts";
 import {
 	changePluginState,
+	commandTimeoutMs,
 	configInputSchema,
 	enabledPluginSpecs,
 	inspectConfig,
+	inspectSettings,
+	launchSettings,
+	overridePlugin,
 	parseConfigJson,
-	readLocalConfig,
 	resolveConfig,
+	resolveStartConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
+import { jsonResponse } from "../packages/core/src/ipc/result.ts";
+import { sessionPaths } from "../packages/core/src/session/paths.ts";
+import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
+import * as requests from "../packages/core/src/session/request.ts";
+import { writeRecord } from "../packages/core/src/session/store.ts";
+
+const reopenConfig = (
+	config: Awaited<ReturnType<typeof resolveConfig>>,
+	local: Awaited<ReturnType<typeof readLocalConfig>>,
+) => resolveStartConfig(local, {}, config);
 
 const originalState = process.env.BOATHOOK_STATE_DIR;
 let root: string;
@@ -26,6 +46,103 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
+	const cli = async (args: string[], stdin?: string) => {
+		const child = Bun.spawn(
+			[
+				process.execPath,
+				join(import.meta.dir, "../apps/cli/src/boathook.ts"),
+				"--json",
+				...args,
+			],
+			{
+				cwd: root,
+				env: { ...process.env, BOATHOOK_STATE_DIR: root },
+				stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [exit, stdout, stderr] = await Promise.all([
+			child.exited,
+			child.stdout.text(),
+			child.stderr.text(),
+		]);
+		expect(stdout, stderr).not.toBe("");
+		return { exit, out: JSON.parse(stdout) };
+	};
+	const validate = ["config", "validate", "--config"];
+	const config = '{"browser":{"args":[]}}';
+
+	test("reads session JSON from a file or stdin and rejects missing or malformed input", async () => {
+		await Bun.write(join(root, "session config.json"), config);
+		const [file, stdin, missing, malformed] = await Promise.all([
+			cli([...validate, "./session config.json"]),
+			cli([...validate, "-"], config),
+			cli([...validate, "./missing.json"]),
+			cli([...validate, "-"], "{/*comment*/}"),
+		]);
+		expect(file.exit).toBe(0);
+		expect(stdin.exit).toBe(0);
+		expect(file.out.data).toEqual(stdin.out.data);
+		expect(missing.out.error.code).toBe("INVALID_CONFIG");
+		expect(malformed.out.error.code).toBe("INVALID_CONFIG");
+	});
+
+	test("shares invalid global configuration diagnostics between validation and startup", async () => {
+		await Bun.write(join(root, "session config.json"), config);
+		await Bun.write(
+			join(root, "config.json"),
+			'{"language":"zh-CN","session":{"stopIfIdleFor":"invalid"}}',
+		);
+		const [rejected, start] = await Promise.all([
+			cli([...validate, "./session config.json"]),
+			cli(["session", "start", "invalid", "--config", "./session config.json"]),
+		]);
+		expect(rejected.exit).toBe(2);
+		expect(start.exit).toBe(2);
+		expect(rejected.out.error).toEqual(start.out.error);
+		expect(rejected.out.error).toMatchObject({
+			code: "INVALID_CONFIG",
+			message: expect.stringContaining("无法读取本机配置"),
+		});
+	});
+
+	test("an invocation keeps one configuration snapshot while the next sees edits", async () => {
+		const file = join(root, "config.json");
+		await Bun.write(file, '{"language":"en"}');
+		await withLocalConfig(async () => {
+			await Bun.write(file, '{"language":"zh-CN"}');
+			expect(getLanguage()).toBe("en");
+			expect(await readLocalConfig()).toEqual({ language: "en" });
+		});
+		await withLocalConfig(async () => {
+			expect(getLanguage()).toBe("zh-CN");
+			expect(await readLocalConfig()).toEqual({ language: "zh-CN" });
+		});
+	});
+
+	test("the standalone installer uses the global language from JSONC", async () => {
+		const unsupported = process.platform === "linux" && process.arch !== "x64";
+		const bootstrap = async () => {
+			const result = Bun.spawnSync(["bash", "-s", "--", "--latest", "--bad"], {
+				stdin: Bun.file(join(import.meta.dir, "../install.sh")),
+				env: { ...process.env, LANG: "zh_CN.UTF-8" },
+			});
+			expect(result.exitCode).toBe(1);
+			return result.stderr.toString();
+		};
+		expect(await bootstrap()).toContain(
+			unsupported ? "boathook releases support" : "Usage: bash install.sh",
+		);
+		await Bun.write(
+			join(root, "config.json"),
+			'{"nested":{"language":"en"}, /* comment */ "language":\n "zh-CN",}',
+		);
+		expect(await bootstrap()).toContain(
+			unsupported ? "boathook 发行包适用于" : "用法为 bash install.sh",
+		);
+	});
+
 	test("installation enables retention only for a fresh state directory", async () => {
 		const config = join(root, "config.json");
 		const initialize = () => {
@@ -43,10 +160,11 @@ describe("session configuration", () => {
 		const installed = await Bun.file(config).text();
 		expect(installed).toContain("//");
 		expect(await readLocalConfig()).toEqual({
+			language: "en",
 			browser: {
-				chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+				args: ["--disable-features=LocalNetworkAccessChecks"],
 			},
-			session: { stopIfIdleFor: 86_400_000, deleteIfIdleFor: 604_800_000 },
+			session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 		});
 		// Comment out just the delete rule, leaving a trailing comma.
 		const custom = installed.replace(
@@ -57,7 +175,7 @@ describe("session configuration", () => {
 		initialize();
 		expect(await Bun.file(config).text()).toBe(custom);
 		expect((await readLocalConfig()).session).toEqual({
-			stopIfIdleFor: 86_400_000,
+			stopIfIdleFor: "1d",
 		});
 		await rm(config);
 		await mkdir(join(root, "sessions"));
@@ -77,26 +195,340 @@ describe("session configuration", () => {
 		};
 		expect(await read({})).toEqual({});
 		expect(await read({ stopIfIdleFor: "8d" })).toEqual({
-			stopIfIdleFor: 691_200_000,
+			stopIfIdleFor: "8d",
 		});
 		expect(await read({ deleteIfIdleFor: "30m" })).toEqual({
-			deleteIfIdleFor: 1_800_000,
+			deleteIfIdleFor: "30m",
 		});
 		expect(await read(session)).toEqual({
-			stopIfIdleFor: 600_000,
-			deleteIfIdleFor: 1_209_600_000,
+			stopIfIdleFor: "10m",
+			deleteIfIdleFor: "14d",
 		});
 		expect(
 			await read({ stopIfIdleFor: "2h", deleteIfIdleFor: "120m" }),
 		).toEqual({
-			stopIfIdleFor: 7_200_000,
-			deleteIfIdleFor: 7_200_000,
+			stopIfIdleFor: "2h",
+			deleteIfIdleFor: "120m",
 		});
 		expect(await read({ stopIfIdleFor: "7d", deleteIfIdleFor: "1d" })).toEqual({
-			stopIfIdleFor: 604_800_000,
-			deleteIfIdleFor: 86_400_000,
+			stopIfIdleFor: "7d",
+			deleteIfIdleFor: "1d",
 		});
 	});
+	test("reopens snapshots and inherited settings, and replaces all overrides on explicit input", async () => {
+		const local = { session: { stopIfIdleFor: "5m" } };
+		const initial = await resolveStartConfig(
+			{},
+			{ url: "https://cli.test/", headed: false },
+		);
+		expect(launchSettings(initial).idleTimeout).toBe(0);
+		const changed = {
+			...local,
+			browser: { headed: true, args: ["--lang=fr"] },
+		};
+		const reopened = await reopenConfig(initial, changed);
+		expect(launchSettings(reopened)).toEqual({
+			url: "https://cli.test/",
+			headed: false,
+			idleTimeout: 300,
+		});
+		expect(reopened.browser?.args).toEqual([]);
+		const input = parseConfigJson(
+			'{"session":{"stopIfIdleFor":"90s","startUrl":"https://new.test/"},"browser":{"headed":true}}',
+		);
+		const explicit = await resolveStartConfig(
+			{ session: { stopIfIdleFor: "90s" } },
+			{ config: input },
+			initial,
+		);
+		expect(launchSettings(explicit)).toEqual({
+			url: "https://new.test/",
+			headed: true,
+			idleTimeout: 90,
+		});
+		expect(await reopenConfig(explicit, local)).toEqual(explicit);
+		const reset = await resolveStartConfig(local, { config: {} }, explicit);
+		expect(launchSettings(reset)).toEqual({
+			url: undefined,
+			headed: false,
+			idleTimeout: 300,
+		});
+		expect(launchSettings(await reopenConfig(reset, {})).idleTimeout).toBe(0);
+		expect(
+			launchSettings(await resolveStartConfig(local, { editingTemplate: true }))
+				.idleTimeout,
+		).toBe(86400);
+	});
+
+	test("inspects each declared path and distinguishes empty values, snapshots and live settings", async () => {
+		const path = join(root, "session.json");
+		const empty = await resolveConfig({});
+		expect(empty).toMatchObject({
+			browser: { args: [], headed: false },
+			commands: { timeout: "30s" },
+		});
+		const defaults = await inspectSettings(path, empty);
+		expect(defaults).toMatchObject({
+			browser: {
+				args: {
+					value: [],
+					source: "default",
+					policy: "snapshot",
+					overridden: false,
+				},
+				headed: { value: false },
+			},
+			session: {
+				stopIfIdleFor: { value: null, policy: "follow" },
+				deleteIfIdleFor: { policy: "global", applies: "live" },
+			},
+			commands: { timeout: { value: "30s" } },
+		});
+		const config = await resolveConfig({
+			browser: { args: [] },
+			login: { check: "./check", input: { key: "secret" } },
+		});
+		const cleared = await inspectSettings(path, config);
+		expect(cleared).toMatchObject({
+			browser: { args: { value: [], source: path, overridden: true } },
+			login: { configured: true },
+		});
+		expect(JSON.stringify(cleared)).not.toContain("secret");
+	});
+
+	test("equal browser values retain their distinct sources across a reopen", async () => {
+		const input = { browser: { args: [], headed: false } };
+		const defaults = await resolveConfig({}, root);
+		const inherited = await resolveConfig({}, root, input);
+		const explicit = await resolveConfig(input, root);
+		expect(
+			new Set([defaults.revision, inherited.revision, explicit.revision]).size,
+		).toBe(3);
+		for (const config of [defaults, inherited, explicit]) {
+			const saved = await reopenConfig(config, { browser: { headed: true } });
+			expect(saved).toEqual(config);
+			expect(saved.browser).toEqual(input.browser);
+			expect(await inspectSettings("session.json", saved)).toMatchObject({
+				browser: {
+					args: {
+						source: config === defaults ? "default" : "session.json",
+						overridden: config === explicit,
+					},
+				},
+			});
+		}
+	});
+
+	test("only startup resolves session defaults, including the ones used for status and inspection", async () => {
+		const name = "defaults";
+		const paths = sessionPaths(name);
+		const { sessionPath } = paths;
+		const { stopIfIdleFor } = fields.session;
+		const { timeout } = fields.commands;
+		try {
+			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "10m" };
+			const config = await resolveConfig({});
+			await mkdir(dirname(sessionPath), { recursive: true });
+			await writeRecord(sessionPath, { name, config });
+			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "20m" };
+			fields.commands.timeout = { ...timeout, fallback: "45s" };
+			const { config: saved } = await requests.requireSession(paths, name);
+			expect(saved).toEqual(config);
+			expect(saved.session?.stopIfIdleFor).toBe("10m");
+			expect(launchSettings(saved).idleTimeout).toBe(600);
+			expect(commandTimeoutMs(saved)).toBe(30_000);
+			expect(await inspectSettings(sessionPath, saved)).toMatchObject({
+				session: {
+					stopIfIdleFor: { value: "10m", source: "default", overridden: false },
+				},
+				commands: { timeout: { value: "30s", source: "default" } },
+			});
+			const reopened = await reopenConfig(saved, {});
+			expect(launchSettings(reopened).idleTimeout).toBe(1200);
+			expect(commandTimeoutMs(reopened)).toBe(30_000);
+			expect(reopened.revision).not.toBe(saved.revision);
+			const reset = await resolveStartConfig({}, { config: {} }, reopened);
+			expect(commandTimeoutMs(reset)).toBe(45_000);
+		} finally {
+			fields.session.stopIfIdleFor = stopIfIdleFor;
+			fields.commands.timeout = timeout;
+		}
+	});
+
+	test("the declared language default is shared by requests and inspection and stays global", async () => {
+		const { language } = fields;
+		try {
+			fields.language = { ...language, fallback: "zh-CN" };
+			await withLocalConfig(async () => {
+				const config = await resolveConfig({});
+				expect(config).not.toHaveProperty("language");
+				expect(getLanguage()).toBe("zh-CN");
+				expect(await inspectSettings("session.json", config)).toMatchObject({
+					language: { value: "zh-CN", source: "default" },
+				});
+			});
+		} finally {
+			fields.language = language;
+		}
+	});
+
+	test("inspection never combines a daemon revision with another snapshot's overrides", async () => {
+		const name = "reading";
+		const { sessionPath, socketPath } = sessionPaths(name);
+		const before = await resolveConfig({});
+		const applied = overridePlugin(before, { id: "headers", enabled: false });
+		const later = overridePlugin(applied, { id: "other", enabled: false });
+		const save = (config: typeof before) =>
+			Bun.write(sessionPath, JSON.stringify({ name, config }));
+		const active = spyOn(requests, "running").mockResolvedValue({
+			id: name,
+			pid: process.pid,
+			socketPath,
+		});
+		const command = spyOn(requests, "sessionCommand");
+		try {
+			for (const next of [applied, later]) {
+				await save(before);
+				command.mockImplementationOnce(async () => {
+					await save(next);
+					return jsonResponse(inspectConfig(applied));
+				});
+				const inspection = inspectSessionConfig(name);
+				if (next === later) {
+					await expect(inspection).rejects.toMatchObject({
+						code: "SESSION_BUSY",
+					});
+				} else {
+					expect(await inspection).toMatchObject({
+						revision: applied.revision,
+						settings: { plugins: { overrides: ["headers"] } },
+					});
+				}
+			}
+		} finally {
+			command.mockRestore();
+			active.mockRestore();
+		}
+	});
+
+	test("inherits independent retention values and keeps opaque objects intact", async () => {
+		const local = {
+			artifacts: {
+				retention: { default: "7d", screenshots: "3d", videos: "14d" },
+			},
+			browser: {
+				proxy: {
+					server: "http://first.test",
+					enabled: true,
+					username: "a",
+					password: "inherited-sensitive-test-value",
+				},
+			},
+			login: {
+				check: "./original.ts",
+				input: { key: "inherited-sensitive-test-value" },
+			},
+		};
+		const input = {
+			artifacts: { retention: { screenshots: "1d" } },
+			browser: { proxy: { server: "http://next.test", enabled: true } },
+			login: { check: "./new.ts" },
+		};
+		const config = await resolveConfig(input, root, local);
+		expect(config.artifacts?.retention).toEqual({
+			default: "7d",
+			screenshots: "1d",
+			traces: "7d",
+			videos: "14d",
+		});
+		expect(config.browser?.proxy).toEqual(input.browser.proxy);
+		expect(config.login).toEqual({ check: join(root, "new.ts") });
+		expect(JSON.stringify(config)).not.toContain(
+			"inherited-sensitive-test-value",
+		);
+		expect(await reopenConfig(config, {})).toEqual(config);
+		const inspected = await inspectSettings("session.json", config);
+		expect(inspected).toMatchObject({
+			artifacts: {
+				retention: {
+					screenshots: { overridden: true },
+					traces: { overridden: false, value: "7d", source: "default" },
+					videos: { overridden: false, value: "14d" },
+				},
+			},
+		});
+	});
+
+	test("partial replacement drops old overrides before inheriting independent fields", async () => {
+		const before = await resolveConfig({
+			browser: { args: [] },
+			session: { stopIfIdleFor: "90s" },
+			plugins: [],
+		});
+		const global = {
+			browser: { args: ["--lang=fr"] },
+			session: { stopIfIdleFor: "10m" },
+			plugins: [{ id: "demo", enabled: false }],
+		};
+		const config = { session: { startUrl: "https://new.test/" } };
+		const replaced = await resolveStartConfig(global, { config }, before);
+		expect(replaced).toEqual(
+			await resolveConfig(config, process.cwd(), global),
+		);
+		expect(replaced.overrides).toEqual({
+			fields: ["session.startUrl"],
+			plugins: [],
+		});
+		expect(replaced).toMatchObject(global);
+	});
+
+	test("inspection follows the live global policy and retains valid language on errors", async () => {
+		const file = join(root, "config.json");
+		const config = await resolveConfig({});
+		await Bun.write(
+			file,
+			'{"language":"zh-CN","session":{"deleteIfIdleFor":"invalid"}}',
+		);
+		const invalid = await withLocalConfig(() =>
+			inspectSettings("session.json", config),
+		);
+		expect(invalid).toMatchObject({
+			language: { value: "zh-CN" },
+			session: {
+				deleteIfIdleFor: { error: expect.stringContaining("无法读取本机配置") },
+			},
+		});
+		await Bun.write(file, '{"session":{"deleteIfIdleFor":"7d"}}');
+		expect(await inspectSettings("session.json", config)).toMatchObject({
+			session: {
+				deleteIfIdleFor: {
+					value: "7d",
+					source: file,
+					policy: "global",
+					applies: "live",
+				},
+			},
+		});
+	});
+
+	test("parses command timeout units and uses command line start options last", async () => {
+		const config = parseConfigJson(
+			'{"commands":{"timeout":"250ms"},"session":{"startUrl":"https://input.test"},"browser":{"headed":true}}',
+		);
+		const result = await resolveStartConfig(
+			{},
+			{ config, headed: false, url: "https://cli.test" },
+		);
+		expect(launchSettings(result)).toMatchObject({
+			url: "https://cli.test",
+			headed: false,
+		});
+		expect(commandTimeoutMs(result)).toBe(250);
+		expect(
+			commandTimeoutMs(await resolveConfig({ commands: { timeout: "2m" } })),
+		).toBe(120_000);
+	});
+
 	test("rejects invalid durations and unknown idle settings", async () => {
 		for (const value of [
 			{ stopIfIdleFor: "0m" },
@@ -122,22 +554,22 @@ describe("session configuration", () => {
 		const resolve = (browser: object = {}) =>
 			resolveConfig(parseConfigJson(JSON.stringify({ browser })), root);
 		const empty = await resolve();
-		expect(empty.chrome).toBeUndefined();
+		expect(empty.browser).toEqual({ args: [], headed: false });
 		const args = ["--disable-features=First,Second", "--window-size=800,600"];
-		await Bun.write(local, JSON.stringify({ browser: { chrome: { args } } }));
+		await Bun.write(local, JSON.stringify({ browser: { args } }));
 		const inherited = await resolve({
 			proxy: { server: "http://127.0.0.1:8123" },
 		});
-		expect(inherited.chrome?.args).toEqual(args);
-		expect(inherited.proxy?.enabled).toBe(true);
+		expect(inherited.browser?.args).toEqual(args);
+		expect(inherited.browser?.proxy?.enabled).toBe(true);
 		const override = await resolve({
-			chrome: { args: ["--disable-features=Other"] },
+			args: ["--disable-features=Other"],
 		});
-		expect(override.chrome?.args).toEqual(["--disable-features=Other"]);
-		expect((await resolve({ chrome: { args: [] } })).chrome?.args).toEqual([]);
+		expect(override.browser?.args).toEqual(["--disable-features=Other"]);
+		expect((await resolve({ args: [] })).browser?.args).toEqual([]);
 		expect((await resolve()).revision).not.toBe(empty.revision);
-		expect((await resolve()).revision).toEqual(
-			(await resolve({ chrome: { args } })).revision,
+		expect((await resolve()).revision).not.toEqual(
+			(await resolve({ args })).revision,
 		);
 		expect(
 			sessionConfigSchema.parse(JSON.parse(JSON.stringify(inherited))),
@@ -150,8 +582,9 @@ describe("session configuration", () => {
 	test("rejects invalid local defaults before starting a browser", async () => {
 		for (const raw of [
 			"{",
-			'{"plugins":[]}',
-			'{"browser":{"chrome":{"args":["--user-data-dir=bad"]}}}',
+			'{"plugins":[{"id":"headers"},{"id":"headers"}]}',
+			'{"browser":{"proxy":{"server":"invalid"}}}',
+			'{"browser":{"args":["--user-data-dir=bad"]}}',
 		]) {
 			await Bun.write(join(root, "config.json"), raw);
 			await expect(resolveConfig({ plugins: [] }, root)).rejects.toMatchObject({
@@ -178,16 +611,14 @@ describe("session configuration", () => {
 			"--user-agent=bad",
 		]) {
 			expect(() =>
-				parseConfigJson(
-					JSON.stringify({ browser: { chrome: { args: [arg] } } }),
-				),
-			).toThrow("browser.chrome.args");
+				parseConfigJson(JSON.stringify({ browser: { args: [arg] } })),
+			).toThrow("browser.args");
 		}
 	});
 
 	test("rejects malformed JSON", () => {
 		expect(() => parseConfigJson("invalid JSON")).toThrow(
-			"请输入有效的配置 JSON",
+			"Please provide valid configuration JSON",
 		);
 	});
 	test("reports the invalid field", () => {
@@ -199,7 +630,7 @@ describe("session configuration", () => {
 	});
 
 	test("allows a project to omit command settings", () => {
-		expect(configInputSchema.parse({})).toEqual({ plugins: [] });
+		expect(configInputSchema.parse({})).toEqual({});
 	});
 
 	test("preserves validated settings in the session snapshot", async () => {
@@ -228,7 +659,7 @@ describe("session configuration", () => {
 					videos: "30d",
 				},
 			},
-			timeout: 2500,
+			commands: { timeout: "2500ms" },
 		};
 		const config = await resolveConfig(
 			parseConfigJson(
@@ -246,10 +677,126 @@ describe("session configuration", () => {
 			sessionConfigSchema.parse(JSON.parse(JSON.stringify(config))),
 		).toMatchObject({
 			projectDir: root,
-			commands,
+			...commands,
 			login: { check: join(root, "verify.ts") },
-			proxy: { server: "http://127.0.0.1:9876", enabled: false },
+			browser: { proxy: { server: "http://127.0.0.1:9876", enabled: false } },
 		});
+	});
+
+	test("snapshots global settings and resolves paths against the input that supplied them", async () => {
+		const project = join(root, "project");
+		await mkdir(project);
+		for (const dir of [project, root])
+			await Bun.write(join(dir, "plugin.ts"), "export default {};");
+		const defaults = {
+			language: "zh-CN",
+			commands: { timeout: "2500ms" },
+			browser: {
+				headed: true,
+				args: ["--lang=en"],
+				proxy: { server: "http://localhost:9000" },
+			},
+			login: { check: "./verify.ts" },
+			plugins: [{ id: "demo", entry: "./plugin.ts" }],
+			session: {
+				startUrl: "https://example.org/",
+				stopIfIdleFor: "90s",
+				deleteIfIdleFor: "1d",
+			},
+		};
+		await Bun.write(join(root, "config.json"), JSON.stringify(defaults));
+		const local = await readLocalConfig();
+		const initial = await resolveConfig({}, project, local);
+		expect(initial.commands).toEqual({ timeout: "2500ms" });
+		expect(initial.login?.check).toBe(join(root, "verify.ts"));
+		expect(initial.plugins[0].entry).toBe(join(root, "plugin.ts"));
+		expect(launchSettings(initial)).toEqual({
+			url: defaults.session.startUrl,
+			headed: true,
+			idleTimeout: 90,
+		});
+		const reopened = await reopenConfig(initial, {});
+		expect(reopened).toMatchObject({
+			browser: initial.browser,
+			login: initial.login,
+			commands: initial.commands,
+			session: { startUrl: defaults.session.startUrl },
+			plugins: [],
+		});
+		const replacement = await resolveConfig(
+			configInputSchema.parse({
+				browser: { args: [] },
+				commands: { timeout: "1s" },
+				login: defaults.login,
+				plugins: defaults.plugins,
+			}),
+			project,
+			local,
+		);
+		expect(replacement).toMatchObject({
+			browser: { args: [], proxy: initial.browser?.proxy },
+			commands: { timeout: "1s" },
+			login: { check: join(project, "verify.ts") },
+			plugins: [{ entry: join(project, "plugin.ts") }],
+		});
+		expect(await reopenConfig(replacement, local)).toEqual(replacement);
+		const disabled = await resolveConfig({}, project, {
+			plugins: [{ id: "demo", entry: "./plugin.ts", enabled: false }],
+		});
+		const pinned = await changePluginState(disabled, "demo", false);
+		const enabled = await changePluginState(pinned, "demo", true);
+		expect(enabled.plugins[0].entry).toBe(join(root, "plugin.ts"));
+	});
+
+	test("follows global plugins by ID until a session selects, edits or disables that ID", async () => {
+		const item = {
+			id: "demo",
+			entry: "./demo.ts",
+			enabled: true,
+			options: { a: 1, b: 2 },
+		};
+		const peer = { id: "peer", enabled: false };
+		const global = { plugins: [item, peer] };
+		await Bun.write(join(root, "demo.ts"), "export default {};");
+		const initial = await resolveConfig({}, root, global);
+		const changed = { plugins: [{ ...item, options: { a: 3 } }] };
+		const follow = await reopenConfig(initial, changed);
+		expect(follow.plugins).toHaveLength(1);
+		expect(follow.plugins[0].options).toEqual({ a: 3 });
+		expect((await reopenConfig(follow, global)).plugins).toEqual(
+			initial.plugins,
+		);
+		const explicit = await resolveConfig({ plugins: [item] }, root, global);
+		const enabled = await changePluginState(initial, item.id, true);
+		for (const config of [explicit, enabled]) {
+			expect(config.revision).not.toBe(initial.revision);
+			expect((await reopenConfig(config, changed)).plugins).toEqual([
+				initial.plugins[0],
+			]);
+		}
+		const edited = overridePlugin(initial, {
+			...initial.plugins[0],
+			options: { local: true },
+		});
+		expect(
+			(await reopenConfig(edited, changed)).plugins.map((p) => p.options),
+		).toEqual([{ local: true }]);
+		const disabled = await resolveConfig(
+			{ plugins: [{ id: item.id, enabled: false }] },
+			root,
+			global,
+		);
+		expect((await reopenConfig(disabled, changed)).plugins).toEqual([
+			{ id: item.id, enabled: false },
+		]);
+		const empty = await resolveConfig({ plugins: [] }, root, changed);
+		expect((await reopenConfig(empty, global)).plugins).toEqual([]);
+		const skipped = await resolveConfig(
+			{ plugins: [{ ...item, entry: "./absent.ts" }] },
+			root,
+			changed,
+		);
+		expect((await reopenConfig(skipped, global)).plugins).toEqual([peer]);
 	});
 
 	test("retains disabled plugin settings and resolves the entry when enabled", async () => {
@@ -310,6 +857,20 @@ describe("session configuration", () => {
 	});
 
 	test.each([
+		{ url: "https://example.com" },
+		{ headed: true },
+		{ timeout: 2500 },
+		{ browser: { chrome: { args: [] } } },
+		{ commands: { timeout: 2500 } },
+		{ commands: { timeout: "0s" } },
+		{ commands: { timeout: "2147483648ms" } },
+		{ commands: { timeout: "30" } },
+		{ language: "zh-CN" },
+		{ session: { deleteIfIdleFor: "1d" } },
+		{ session: { stopIfIdleFor: "0s" } },
+		{ session: { stopIfIdleFor: "1.5s" } },
+		{ session: { stopIfIdleFor: 90 } },
+		{ plugins: [{ id: "headers" }, { id: "headers" }] },
 		{ browser: "firefox" },
 		{ proxy: { server: "http://127.0.0.1:9876" } },
 		{ playwright: { launchOptions: { executablePath: "./fake-browser" } } },

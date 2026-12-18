@@ -4,6 +4,7 @@ import {
 	deflateSync as zlibDeflateSync,
 	inflateSync as zlibInflateSync,
 } from "node:zlib";
+import { t } from "@boathook/i18n";
 
 /**
  * Minimal PNG decoder that extracts raw RGBA pixel data.
@@ -18,7 +19,8 @@ export function decodePng(buffer: Uint8Array): {
 	// Validate PNG signature
 	const sig = [137, 80, 78, 71, 13, 10, 26, 10];
 	for (let i = 0; i < 8; i++) {
-		if (buffer[i] !== sig[i]) throw new Error("Not a valid PNG file");
+		if (buffer[i] !== sig[i])
+			throw new Error(t("artifacts.visualDiff.notValidPngFile"));
 	}
 
 	let width = 0;
@@ -36,7 +38,7 @@ export function decodePng(buffer: Uint8Array): {
 	while (offset < buffer.length) {
 		// Need at least 12 bytes for length(4) + type(4) + CRC(4)
 		if (offset + 8 > buffer.length) {
-			throw new Error("Invalid PNG: truncated chunk header");
+			throw new Error(t("artifacts.visualDiff.invalidPngTruncatedChunkHeader"));
 		}
 		// Read length as unsigned 32-bit
 		const length = stream.getUint32(offset);
@@ -50,14 +52,19 @@ export function decodePng(buffer: Uint8Array): {
 		// Validate chunk data + CRC fits in buffer
 		if (length > buffer.length - (offset + 12)) {
 			throw new Error(
-				`Invalid PNG: chunk '${type}' length ${length} exceeds available data`,
+				t("artifacts.visualDiff.invalidPngChunkLengthExceedsAvailable", {
+					type,
+					length,
+				}),
 			);
 		}
 
 		if (type === "IHDR") {
 			if (length !== 13) {
 				throw new Error(
-					`Invalid PNG: IHDR chunk length is ${length}, expected 13`,
+					t("artifacts.visualDiff.invalidPngIhdrChunkLengthExpected", {
+						length,
+					}),
 				);
 			}
 			width = stream.getInt32(offset + 8);
@@ -70,27 +77,38 @@ export function decodePng(buffer: Uint8Array): {
 
 			if (compressionMethod !== 0) {
 				throw new Error(
-					`Unsupported PNG compression method: ${compressionMethod} (only 0 is supported)`,
+					t(
+						"artifacts.visualDiff.unsupportedPngCompressionMethodOnlySupported",
+						{ compressionMethod },
+					),
 				);
 			}
 			if (filterMethod !== 0) {
 				throw new Error(
-					`Unsupported PNG filter method: ${filterMethod} (only 0 is supported)`,
+					t("artifacts.visualDiff.unsupportedPngFilterMethodOnlySupported", {
+						filterMethod,
+					}),
 				);
 			}
 			if (interlaceMethod !== 0) {
 				throw new Error(
-					`Unsupported PNG interlace method: ${interlaceMethod} (only non-interlaced is supported)`,
+					t("artifacts.visualDiff.unsupportedPngInterlaceMethodOnlyNon", {
+						interlaceMethod,
+					}),
 				);
 			}
 			if (bitDepth !== 8) {
 				throw new Error(
-					`Unsupported PNG bit depth: ${bitDepth} (only 8 is supported)`,
+					t("artifacts.visualDiff.unsupportedPngBitDepthOnlySupported", {
+						bitDepth,
+					}),
 				);
 			}
 			if (colorType !== 6 && colorType !== 2) {
 				throw new Error(
-					`Unsupported PNG color type: ${colorType} (only 2=RGB and 6=RGBA are supported)`,
+					t("artifacts.visualDiff.unsupportedPngColorTypeOnlyRgb", {
+						colorType,
+					}),
 				);
 			}
 		} else if (type === "IDAT") {
@@ -103,7 +121,7 @@ export function decodePng(buffer: Uint8Array): {
 	}
 
 	if (width === 0 || height === 0) {
-		throw new Error("Invalid PNG: missing IHDR");
+		throw new Error(t("artifacts.visualDiff.invalidPngMissingIhdr"));
 	}
 
 	// Concatenate and decompress IDAT chunks
@@ -125,7 +143,10 @@ export function decodePng(buffer: Uint8Array): {
 	const expectedSize = stride * height;
 	if (decompressed.length < expectedSize) {
 		throw new Error(
-			`Invalid PNG: decompressed data too short (got ${decompressed.length}, expected ${expectedSize})`,
+			t("artifacts.visualDiff.invalidPngDecompressedDataTooShort", {
+				length: decompressed.length,
+				expectedSize,
+			}),
 		);
 	}
 
@@ -153,7 +174,10 @@ export function decodePng(buffer: Uint8Array): {
 		const filterType = input.getUint8(rowStart);
 		if (filterType > 4) {
 			throw new Error(
-				`Invalid PNG: unsupported filter type ${filterType} at row ${y} (expected 0-4)`,
+				t("artifacts.visualDiff.invalidPngUnsupportedFilterTypeAt", {
+					filterType,
+					y,
+				}),
 			);
 		}
 		// Apply filter
@@ -400,10 +424,14 @@ export function compareScreenshots(
 	outputPath?: string,
 ): DiffResult {
 	if (!existsSync(baselinePath)) {
-		throw new Error(`Baseline not found: ${baselinePath}`);
+		throw new Error(
+			t("artifacts.visualDiff.baselineNotFound", { baselinePath }),
+		);
 	}
 	if (!existsSync(currentPath)) {
-		throw new Error(`Screenshot not found: ${currentPath}`);
+		throw new Error(
+			t("artifacts.visualDiff.screenshotNotFound", { currentPath }),
+		);
 	}
 
 	const currentBuf = readFileSync(currentPath);

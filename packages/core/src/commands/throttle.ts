@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { PageEnvironment, Throttle } from "../browser/environment.ts";
@@ -52,7 +53,7 @@ export function resolveThrottle(preset: Mode, options: Options) {
 	if (Boolean(preset) === custom)
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
-			"Specify one throttle preset, status, off or custom flags alone.",
+			t("commands.throttle.specifyOneThrottlePresetStatusOff"),
 			2,
 		);
 	return preset === "off" || preset === "status"
@@ -70,12 +71,20 @@ export async function handleThrottle(
 	const { limit, offline } = environment.networkStatus();
 	if (json) return jsonResponse({ offline, throttle: limit ?? null });
 	const status = limit
-		? `${limit.preset ?? "custom"} (${limit.download / 1024} KB/s ↓, ${limit.upload / 1024} KB/s ↑, ${limit.latency}ms latency)`
+		? t("commands.throttle.kbSKbSMsLatency", {
+				preset: limit.preset ?? "custom",
+				download: limit.download / 1024,
+				upload: limit.upload / 1024,
+				latency: limit.latency,
+			})
 		: mode === "off"
 			? "disabled"
 			: "off";
 	return {
 		ok: true,
-		data: `Throttle: ${status}${offline ? " (session offline)" : ""}`,
+		data: t("commands.throttle.status", {
+			status,
+			offline: offline ? t("commands.throttle.sessionOffline") : "",
+		}),
 	};
 }

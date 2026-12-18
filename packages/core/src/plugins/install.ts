@@ -1,5 +1,6 @@
 import { mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import parsePackageArg from "npm-package-arg";
 import { bunCliEnv } from "../runtime/executables.ts";
@@ -46,12 +47,12 @@ export async function installPlugin(source: string) {
 		if (!packDirectory && !(directory?.isFile() && source.endsWith(".tgz")))
 			throw new CommandError(
 				"INVALID_PLUGIN_SOURCE",
-				"请指定插件目录或 .tgz 包。",
+				t("plugins.install.pleaseSpecifyPluginDirectoryOrTgz"),
 			);
 	} else if (!isRegistryPackage(source)) {
 		throw new CommandError(
 			"INVALID_PLUGIN_SOURCE",
-			"请提供本地插件包或 npm 包名，可附版本。",
+			t("plugins.install.pleaseProvideLocalPluginPackageOr"),
 		);
 	}
 	ensurePrivateDirectory(stateRoot());
@@ -71,7 +72,7 @@ export async function installPlugin(source: string) {
 			if (packed !== 0)
 				throw new CommandError(
 					"PLUGIN_PACK_FAILED",
-					"Bun 打包本地插件失败，请检查包的 package.json 和入口。",
+					t("plugins.install.bunFailedBundleLocalPluginPlease"),
 					1,
 				);
 			input = `./${filename}`;
@@ -84,14 +85,14 @@ export async function installPlugin(source: string) {
 		)
 			throw new CommandError(
 				"PLUGIN_INSTALL_FAILED",
-				"Bun 安装插件失败，请检查包名、registry 权限和网络后重试。",
+				t("plugins.install.bunFailedInstallPluginPleaseCheck"),
 				1,
 			);
 		const packageName = await installedPackageName(stage);
 		if (!packageName)
 			throw new CommandError(
 				"PLUGIN_INSTALL_FAILED",
-				"未找到已安装包，请检查 package.json。",
+				t("plugins.install.noInstalledPackageFoundPleaseCheck"),
 				1,
 			);
 		const installedManifest = await readPackagedPluginManifest(
@@ -101,12 +102,18 @@ export async function installPlugin(source: string) {
 		if (!installedManifest)
 			throw new CommandError(
 				"INVALID_PLUGIN_MANIFEST",
-				`插件包 ${packageName} 需要包含有效的 ${pluginManifestFile}。`,
+				t("plugins.install.pluginPackageMustContainValid", {
+					packageName,
+					pluginManifestFile,
+				}),
 			);
 		if (installedManifest.apiVersion !== PLUGIN_API_VERSION)
 			throw new CommandError(
 				"PLUGIN_API_UNSUPPORTED",
-				`插件包 ${packageName} 需要声明 API 版本 ${PLUGIN_API_VERSION}。`,
+				t("plugins.install.pluginPackageRequiresApiVersion", {
+					packageName,
+					PLUGIN_API_VERSION,
+				}),
 			);
 		const { commands, ...identity } = installedManifest;
 		const receipt = await withPluginCatalogLock(async () => {

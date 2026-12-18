@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
 import type {
 	BrowserContext,
@@ -73,9 +74,9 @@ type RegisteredPage = {
 type CloseOptions = { reason?: string };
 type TabSelection = { tab?: string; snapshotId?: string };
 
-const tabGoneMessage = "找不到标签页，请用 tab list 查看。";
+const tabGoneMessage = () => t("browser.tabs.noTabsFoundPleaseUseTab");
 function tabGone(): CommandError {
-	return new CommandError("TAB_GONE", tabGoneMessage, 2);
+	return new CommandError("TAB_GONE", tabGoneMessage(), 2);
 }
 
 export class ManagedTabs {
@@ -132,7 +133,7 @@ export class ManagedTabs {
 		if (!tab)
 			throw new CommandError(
 				"TAB_NOT_FOUND",
-				`找不到名为 ${selector} 的标签页，请用 tab list 查看。`,
+				t("browser.tabs.tabNamedNotFoundPleaseUse", { selector }),
 				2,
 			);
 		return tab.identity.id;
@@ -143,7 +144,7 @@ export class ManagedTabs {
 		if (!tab)
 			return {
 				ok: false,
-				error: tabGoneMessage,
+				error: tabGoneMessage(),
 				code: "TAB_GONE",
 				exitCode: 2,
 			};
@@ -153,7 +154,7 @@ export class ManagedTabs {
 		)
 			return {
 				ok: false,
-				error: "标签页的快照已变化，请重新运行 snapshot。",
+				error: t("browser.tabs.tabSnapshotHasChangedPleaseRerun"),
 				code: "STALE_REF",
 				exitCode: 2,
 			};
@@ -230,7 +231,7 @@ export class ManagedTabs {
 		if (this.tabs.some((tab) => tab !== ownTab && tab.name === name))
 			throw new CommandError(
 				"TAB_NAME_TAKEN",
-				`标签页名称 ${name} 已被占用。`,
+				t("browser.tabs.tabNameAlreadyInUse", { name }),
 				2,
 			);
 	}
@@ -247,7 +248,7 @@ export class ManagedTabs {
 		return this.openTab(undefined, {
 			id: newTabId(),
 			name,
-			url: "about:blank",
+			url: /* i18n-technical: Machine-readable syntax or value */ "about:blank",
 		});
 	}
 
@@ -265,7 +266,8 @@ export class ManagedTabs {
 		saved: SavedTab,
 	): Promise<TabState> {
 		const { tab } = await this.openPage(page, saved);
-		if (tab?.identity.id !== saved.id) throw new Error("该页面已登记。");
+		if (tab?.identity.id !== saved.id)
+			throw new Error(t("browser.tabs.pageAlreadyRegistered"));
 		return tab;
 	}
 
@@ -304,7 +306,7 @@ export class ManagedTabs {
 		const existing = this.pages.get(page);
 		if (existing) return existing;
 		if (page.context() !== this.context)
-			throw new Error("无法登记其他浏览器 Context 的页面。");
+			throw new Error(t("browser.tabs.cannotRegisterPagesFromOtherBrowser"));
 		if (page.isClosed()) throw tabGone();
 		const dialogs = new PageDialogs(page);
 		const tab: TabState | undefined = saved && {
@@ -359,7 +361,7 @@ export class ManagedTabs {
 		if (!entry || entry.released) return;
 		return onInterrupt(async () => {
 			await this.closeDriver(entry, {
-				reason: "Command recovery deadline exceeded",
+				reason: t("browser.tabs.commandRecoveryDeadlineExceeded"),
 			});
 			await this.release(entry);
 		}, entry.tab?.identity.id);

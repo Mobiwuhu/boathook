@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import {
 	type CommandSuccess,
 	commandText,
@@ -52,17 +53,27 @@ export function completedAction(
 		return { ...jsonResponse(data), attachments };
 	}
 	let data = commandText(value);
-	if (actionId) data = `Action ${actionId} completed.\n${data}`;
+	if (actionId)
+		data = t("daemon.actionResult.actionCompleted", { actionId, data });
 	if (openedTabIds) {
-		const ids = openedTabIds.join(", ") || "not yet registered";
-		data += `\nFrom ${tabId}. Opened: ${ids}. Current: ${activeTabId ?? "none"}.`;
+		const ids =
+			openedTabIds.join(", ") || t("daemon.actionResult.unregistered");
+		data += t("daemon.actionResult.openedTabs", {
+			tabId,
+			ids,
+			activeTabId: activeTabId ?? t("daemon.actionResult.noActiveTab"),
+		});
 	}
 	const observation = details.observation;
 	if (observation) {
-		data += `\nAction completed on ${tabId}. Observation on ${observation.tabId}: ${observation.status}.`;
+		data += t("daemon.actionResult.actionCompletedObservation", {
+			tabId,
+			tabId2: observation.tabId,
+			status: observation.status,
+		});
 		if (observation.status === "completed")
 			data += `\n${JSON.stringify(observation)}`;
-		else data += " Run snapshot on that tab. Do not repeat the action.";
+		else data += t("daemon.actionResult.runSnapshotThatTabDoNot");
 	}
 	return { ok: true, data, attachments };
 }

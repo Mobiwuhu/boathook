@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import type { Annotation } from "../artifacts/annotation.ts";
 import {
@@ -180,7 +181,9 @@ async function describeNodes(
 						const image = element.querySelector("img");
 						const icon =
 							image?.getAttribute("alt") ??
-							element.querySelector("svg title")?.textContent;
+							element.querySelector(
+								/* i18n-technical: CSS selector */ "svg title",
+							)?.textContent;
 						const row = element
 							.closest("tr,[role=row]")
 							?.querySelector("th,td,[role=cell],[role=rowheader]")
@@ -269,7 +272,7 @@ function formatTree(
 					: [`${field}=${JSON.stringify(node[field])}`],
 			);
 			const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
-			const line = `${"  ".repeat(depth)}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}${suffix.length ? ` ${suffix.join(" ")}` : ""}${node.truncated ? " [more children]" : ""}\n`;
+			const line = `${"  ".repeat(depth)}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}${suffix.length ? ` ${suffix.join(" ")}` : ""}${node.truncated ? t("commands.snapshot.moreChildren") : ""}\n`;
 			if (truncated || text.length + line.length > MAX_OUTPUT_LENGTH) {
 				truncated = true;
 				if (ref) refs.delete(ref);
@@ -280,9 +283,7 @@ function formatTree(
 	walk(nodes, 0);
 	return (
 		text +
-		(truncated
-			? "[... more elements. Narrow with --selector, --depth, or -i, or use --json.]\n"
-			: "")
+		(truncated ? t("commands.snapshot.moreElementsNarrowSelectorDepthOr") : "")
 	).trimEnd();
 }
 
@@ -402,7 +403,7 @@ export async function handleSnapshot(
 					);
 				}
 				const blocked = prepared.blocked
-					? "[Blocked by modal. Background elements have no refs.]\n"
+					? t("commands.snapshot.blockedByModalBackgroundElementsHave")
 					: "";
 				const metadata = {
 					...snapshot,

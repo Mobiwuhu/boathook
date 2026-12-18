@@ -1,6 +1,7 @@
 import { mkdtemp, readlink, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import pkg from "../../package.json";
@@ -13,14 +14,24 @@ import {
 } from "./release.ts";
 
 export const upgradeOptions = z.strictObject({
-	check: z.boolean().optional().describe("只查看是否有新版"),
-	yes: z.boolean().optional().describe("确认关闭正在运行的会话后升级"),
+	check: z
+		.boolean()
+		.optional()
+		.describe(t("cli.upgrade.onlyCheckNewVersionAvailable")),
+	yes: z
+		.boolean()
+		.optional()
+		.describe(t("cli.upgrade.confirmClosingRunningSessionBeforeUpgrading")),
 	repo: z
 		.string()
 		.regex(githubRepository)
 		.optional()
-		.describe("GitHub 发布仓库，格式为 OWNER/REPO"),
-	archive: z.string().min(1).optional().describe("使用本地发行包"),
+		.describe(t("cli.upgrade.githubRepositoryReleaseInFormatOwner")),
+	archive: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(t("cli.upgrade.useLocalReleasePackage")),
 });
 
 type UpgradeResult = {
@@ -64,7 +75,7 @@ async function readManifest(directory: string) {
 	if (!manifest.success) {
 		throw new CommandError(
 			"RELEASE_INVALID",
-			"发行清单无效，请检查 boathook 发行包。",
+			t("cli.upgrade.invalidReleaseManifestPleaseCheckRelease"),
 		);
 	}
 	return manifest.data;
@@ -88,7 +99,7 @@ export async function githubRelease(
 		const status = response ? ` (HTTP ${response.status})` : "";
 		throw new CommandError(
 			"RELEASE_LOOKUP_FAILED",
-			`无法查询 ${repo} 的最新发行版${status}，请检查仓库和网络。`,
+			t("cli.upgrade.unableQueryLatestReleasePleaseCheck", { repo, status }),
 			1,
 		);
 	}
@@ -103,7 +114,7 @@ export async function githubRelease(
 	) {
 		throw new CommandError(
 			"RELEASE_INVALID",
-			"GitHub 发行标签必须使用 vMAJOR.MINOR.PATCH 格式。",
+			t("cli.upgrade.githubReleaseTagsMustUseVmajor"),
 		);
 	}
 	return {
@@ -122,7 +133,10 @@ export function remoteArchive(
 	if (!digest || !/^sha256:[a-f\d]{64}$/i.test(digest)) {
 		throw new CommandError(
 			"RELEASE_ASSET_MISSING",
-			`发行版 ${release.tag} 缺少 ${name} 或其 SHA-256 校验值。`,
+			t("cli.upgrade.releaseMissingOrItsShaChecksum", {
+				tag: release.tag,
+				name,
+			}),
 		);
 	}
 	return {
@@ -140,12 +154,12 @@ async function downloadArchive(
 			signal: AbortSignal.timeout(180_000),
 		});
 		if (!response.ok || !response.body)
-			throw new Error(`HTTP ${response.status}`);
+			throw new Error(t("cli.upgrade.http", { status: response.status }));
 		await Bun.write(path, response);
 	} catch {
 		throw new CommandError(
 			"RELEASE_DOWNLOAD_FAILED",
-			"下载发行包失败，请检查网络后重试。",
+			t("cli.upgrade.failedDownloadReleasePackagePleaseCheck"),
 			1,
 		);
 	}
@@ -154,7 +168,7 @@ async function downloadArchive(
 	if (hash.digest("hex") !== archive.checksum) {
 		throw new CommandError(
 			"RELEASE_CHECKSUM_MISMATCH",
-			"发行包的 SHA-256 校验失败，请重新下载。",
+			t("cli.upgrade.shaVerificationReleasePackageFailedPlease"),
 			1,
 		);
 	}
@@ -180,7 +194,7 @@ async function runReleaseStep(
 	if (status !== 0) {
 		throw new CommandError(
 			code,
-			errors.trim() || output.trim() || "发行包处理失败。",
+			errors.trim() || output.trim() || t("cli.upgrade.processingFailed"),
 			1,
 		);
 	}
@@ -195,12 +209,15 @@ export async function upgrade(
 	interactive = false,
 ): Promise<UpgradeResult> {
 	if (options.archive && options.repo) {
-		throw new CommandError("INVALID_OPTIONS", "请只选择 --archive 或 --repo。");
+		throw new CommandError(
+			"INVALID_OPTIONS",
+			t("cli.upgrade.pleaseSelectOnlyArchiveOrRepo"),
+		);
 	}
 	if (`${process.platform}-${process.arch}` !== releasePlatform) {
 		throw new CommandError(
 			"UPGRADE_UNSUPPORTED_PLATFORM",
-			"boathook 发行包目前适用于 Linux x86_64。",
+			t("cli.upgrade.releasePackageCurrentlySupportsLinuxX86"),
 		);
 	}
 	const install = await installedEntry();
@@ -214,7 +231,7 @@ export async function upgrade(
 		if (!repo || !githubRepository.test(repo)) {
 			throw new CommandError(
 				"RELEASE_REPOSITORY_REQUIRED",
-				"请用 --repo OWNER/REPO 指定 GitHub 发布仓库，或用 --archive 选择本地发行包。",
+				t("cli.upgrade.pleaseSpecifyGithubReleaseRepositoryUsing"),
 			);
 		}
 		release = await githubRelease(repo);
@@ -231,7 +248,7 @@ export async function upgrade(
 	if (!options.check && !install) {
 		throw new CommandError(
 			"UPGRADE_INSTALL_NOT_FOUND",
-			"请从已安装的 boathook 命令运行升级。自定义安装目录请设置 BOATHOOK_BIN_DIR。",
+			t("cli.upgrade.pleaseRunUpgradeFromInstalledCommand"),
 		);
 	}
 	const scratch = await mkdtemp(join(tmpdir(), "boathook-upgrade-"));
@@ -257,7 +274,7 @@ export async function upgrade(
 		if (release && release.version !== manifest.version) {
 			throw new CommandError(
 				"RELEASE_INVALID",
-				"发行清单的版本与 GitHub 标签不一致。",
+				t("cli.upgrade.versionInReleaseManifestDoesNot"),
 			);
 		}
 		const info = {

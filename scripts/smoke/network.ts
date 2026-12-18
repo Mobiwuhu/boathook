@@ -6,10 +6,14 @@ import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { withLanguage } from "@boathook/i18n";
+import { readToken } from "../../packages/core/src/ipc/auth.ts";
+import { sendPayload } from "../../packages/core/src/ipc/client.ts";
 import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { namedId } from "../../packages/core/src/session/paths.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const launcher =
@@ -44,9 +48,12 @@ function fixture(tls?: { cert: Bun.BunFile; key: Bun.BunFile }) {
 				return;
 			if (pathname.startsWith("/page/")) {
 				visits.set(pathname, received);
-				return new Response("<!doctype html><title>Network fixture</title>", {
-					headers: { "content-type": "text/html" },
-				});
+				return new Response(
+					"<!doctype html><title>Network fixture</title><button id=ok>OK</button>",
+					{
+						headers: { "content-type": "text/html" },
+					},
+				);
 			}
 			return Response.json(received, {
 				headers: { "access-control-allow-origin": "*" },
@@ -113,7 +120,7 @@ try {
 	await Bun.write(
 		peer,
 		`
-import { definePlugin } from ${JSON.stringify(Bun.resolveSync("@boathook/plugin-sdk", repo))};
+import { definePlugin, getLanguage } from ${JSON.stringify(Bun.resolveSync("@boathook/plugin-sdk", repo))};
 export default definePlugin({
   name: "network-peer", version: "1.0.0",
   create({ command }) {
@@ -129,7 +136,9 @@ export default definePlugin({
         ] },
         }]);
       },
-      commands: [command.session({
+      commands: [command.inspect({
+        name: "language", summary: "Read the request language", run: getLanguage,
+      }), command.session({
         name: "clear", summary: "Clear this plugin's rules",
         async run() {
           await rules.replace([]);
@@ -221,8 +230,119 @@ export default async ({ page, context, input }) => {
 
 	await start("plain");
 	assert.deepEqual(visits.get("/page/plain"), empty);
-	await start("qa", "--config-json", config);
+	const configPath = join(scratch, "network-session.json");
+	await Bun.write(configPath, config);
+	await start("qa", "--config", configPath);
 	assert.deepEqual(visits.get("/page/qa"), initial);
+	const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
+	const help = () => session("qa", "help", "plugin", "headers", "list");
+	const pluginLanguage = () =>
+		session("qa", "plugin", "network-peer", "language");
+	const missingOption = () =>
+		command(
+			"--json",
+			"--session",
+			"qa",
+			"plugin",
+			"headers",
+			"replace",
+			"--header",
+		);
+	const activePid = (await run("session", "status", "qa")).pid;
+	assert.equal(await pluginLanguage(), "en");
+	const englishHelp = (await help()).commands[0];
+	const englishError = await missingOption();
+	const validation = async () => {
+		const result = await command(
+			"--json",
+			"--session",
+			"qa",
+			"screenshot",
+			"take",
+			"--full",
+			"--selector",
+			"body",
+		);
+		assert.equal(result.code, 2);
+		return JSON.parse(result.stdout).error.message;
+	};
+	const hover = async () =>
+		(await command("--session", "qa", "hover", "#ok")).stdout.trim();
+	assert.equal(await hover(), "Hovered #ok");
+	assert.match(await validation(), /Choose --full or --selector/);
+	await Bun.write(localConfig, '{"language":"zh-CN"}');
+	assert.equal(await pluginLanguage(), "zh-CN");
+	assert.equal(await hover(), "已悬停在 #ok 上");
+	assert.match(await validation(), /请选择 --full 或 --selector/);
+	const chineseHelp = (await help()).commands[0];
+	const chineseError = await missingOption();
+	const inspected = await session("qa", "config", "inspect");
+	const startup = (await Bun.file(inspected.path).json()).config;
+	assert.equal(startup.revision, inspected.revision);
+	assert.deepEqual(startup.browser, { headed: false, args: [] });
+	assert.equal(startup.commands.timeout, "30s");
+	assert.equal(
+		startup.commands.timeout,
+		inspected.settings.commands.timeout.value,
+	);
+	assert.equal(startup.language, undefined);
+	assert.equal(startup.session.deleteIfIdleFor, undefined);
+	assert.deepEqual(inspected.settings.language, {
+		value: "zh-CN",
+		policy: "global",
+		scope: "global",
+		source: localConfig,
+		applies: "request",
+	});
+	assert.equal(inspected.settings.session.stopIfIdleFor.source, "default");
+	assert.equal(inspected.settings.browser.args.scope, "session");
+	assert.equal(inspected.settings.session.stopIfIdleFor.scope, "session");
+	assert.equal(inspected.settings.session.deleteIfIdleFor.value, null);
+	assert.equal(inspected.settings.session.deleteIfIdleFor.scope, "global");
+	const token = readToken(
+		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
+	);
+	assert(token);
+	const missingTab = (language: "en" | "zh-CN") =>
+		withLanguage(language, () =>
+			sendPayload(
+				inspected.socketPath,
+				{
+					command: "snapshot",
+					tab: "missing-tab",
+					token,
+				},
+				5_000,
+			),
+		);
+	const [enReply, zhReply] = await Promise.all([
+		missingTab("en"),
+		missingTab("zh-CN"),
+	]);
+	assert(!enReply.ok && !zhReply.ok);
+	assert.equal(enReply.code, "TAB_NOT_FOUND");
+	assert.equal(zhReply.code, enReply.code);
+	assert.match(enReply.error, /Tab/);
+	assert.match(zhReply.error, /\p{Script=Han}/u);
+	assert.equal(chineseHelp.name, englishHelp.name);
+	assert.match(englishHelp.description, /[A-Za-z]/);
+	assert.match(chineseHelp.description, /\p{Script=Han}/u);
+	assert.equal(chineseError.code, englishError.code);
+	assert.equal(
+		JSON.parse(chineseError.stdout).error.code,
+		JSON.parse(englishError.stdout).error.code,
+	);
+	assert.match(
+		JSON.parse(chineseError.stdout).error.message,
+		/\p{Script=Han}/u,
+	);
+	await rm(localConfig);
+	assert.equal(await pluginLanguage(), "en");
+	assert.equal((await run("session", "status", "qa")).pid, activePid);
+	assert.match(await validation(), /Choose --full or --selector/);
+	console.log(
+		"PASS: plugin SDK, running session and headers help switch language without changing the daemon, command paths or error codes",
+	);
 	const lastUsed = async () =>
 		(await run("session", "status", "qa")).lastUsedAt;
 	const priorUse = await lastUsed();
@@ -249,18 +369,14 @@ export default async ({ page, context, input }) => {
 	assert.ok((await lastUsed()) > priorUse);
 	const invalid = JSON.parse(config);
 	invalid.plugins[0].options.scope = { hostRegex: ["(?=localhost)"] };
-	const badConfig = JSON.stringify(invalid);
+	const badConfig = join(scratch, "invalid-session.json");
+	await Bun.write(badConfig, JSON.stringify(invalid));
 	const active = await run("session", "status", "qa");
 	for (const args of [
 		["config", "validate"],
 		["session", "restart", "qa"],
 	]) {
-		const rejected = await command(
-			"--json",
-			...args,
-			"--config-json",
-			badConfig,
-		);
+		const rejected = await command("--json", ...args, "--config", badConfig);
 		assert.notEqual(rejected.code, 0);
 		assert.equal(
 			JSON.parse(rejected.stdout).error.code,
@@ -320,7 +436,7 @@ export default async ({ page, context, input }) => {
 	await changed("scope", "remove", "--host", "127.0.0.1");
 	await verifyTraffic("qa", "127.0.0.1", [null, null, "peer"]);
 	await verifyTraffic("qa", "localhost", other);
-	await start("qb", "--config-json", config);
+	await start("qb", "--config", configPath);
 	assert.deepEqual(visits.get("/page/qb"), initial);
 	await session("qa", "plugin", "network-peer", "clear");
 	await verifyTraffic("qa", "localhost", ["alternate_fixture", null, null]);
@@ -335,6 +451,9 @@ export default async ({ page, context, input }) => {
 	);
 	const { path } = current;
 	const saved = await Bun.file(path).json();
+	assert.deepEqual(saved.config.defaulted, startup.defaulted);
+	assert.deepEqual(saved.config.browser, startup.browser);
+	assert.deepEqual(saved.config.commands, startup.commands);
 	assert.deepEqual(
 		current.plugin,
 		saved.config.plugins.find((spec) => spec.id === "headers"),
@@ -364,6 +483,68 @@ export default async ({ page, context, input }) => {
 		assert.equal(result.code, 0, JSON.stringify(diagnostics));
 	console.log(
 		"PASS: first navigation, HTTP/HTTPS/WS/WSS scope, header replacement, saved session options, atomic failure, shared plugin rules, and session reopen",
+	);
+
+	// Only the edited plugin stays local when the global list changes.
+	await Bun.write(localConfig, config);
+	await run("session", "restart", "plain");
+	await verifyTraffic("plain", "127.0.0.1", initial);
+	await session(
+		"plain",
+		"plugin",
+		"headers",
+		"replace",
+		"--header",
+		"x-qa-route=local",
+	);
+	await Bun.write(
+		localConfig,
+		JSON.stringify({ plugins: JSON.parse(config).plugins.slice(0, 1) }),
+	);
+	await run("session", "restart", "plain");
+	await verifyTraffic("plain", "127.0.0.1", ["local", null, null]);
+	const pinned = await session("plain", "config", "inspect");
+	assert.deepEqual(pinned.settings.plugins.overrides, ["headers"]);
+	const replace = join(scratch, "replace.json");
+	await Bun.write(replace, '{"session":{"stopIfIdleFor":"90s"},"plugins":[]}');
+	await run("session", "restart", "plain", "--config", replace);
+	await Bun.write(localConfig, config);
+	assert.equal((await run("session", "restart", "plain")).idleTimeout, 90);
+	await verifyTraffic("plain", "127.0.0.1", empty);
+	await Bun.write(replace, "{}");
+	const reset = await run("session", "restart", "plain", "--config", replace);
+	assert.equal(reset.idleTimeout, 0);
+	await verifyTraffic("plain", "127.0.0.1", initial);
+	const defaults = JSON.parse(config);
+	defaults.plugins[0].options.set = { "x-qa-route": "refreshed" };
+	defaults.session = { stopIfIdleFor: "10m" };
+	await Bun.write(localConfig, JSON.stringify(defaults));
+	const toggle = (operation: string) =>
+		session("plain", "plugin", operation, "network-peer");
+	assert.equal((await toggle("disable")).restarted, true);
+	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
+	await verifyTraffic("plain", "127.0.0.1", ["refreshed", null, null]);
+	const refreshed = await session("plain", "config", "inspect");
+	const persisted = (await Bun.file(refreshed.path).json()).config;
+	assert.equal(persisted.revision, refreshed.revision);
+	assert.equal(persisted.session.stopIfIdleFor, "10m");
+	assert.equal(
+		persisted.session.stopIfIdleFor,
+		refreshed.settings.session.stopIfIdleFor.value,
+	);
+	assert.deepEqual(refreshed.settings.plugins.overrides, ["network-peer"]);
+	await Bun.write(localConfig, config);
+	assert.equal((await toggle("disable")).restarted, false);
+	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
+	assert.equal((await toggle("enable")).restarted, true);
+	assert.equal((await run("session", "status", "plain")).idleTimeout, 0);
+	await verifyTraffic("plain", "127.0.0.1", initial);
+	console.log(
+		"PASS: plugin restarts refresh unpinned defaults while unchanged commands keep the live session",
+	);
+	await rm(localConfig);
+	console.log(
+		"PASS: global plugins follow by ID, edits pin one ID, [] blocks inheritance and {} restores it",
 	);
 
 	const { path: qbConfig, socketPath } = await session(

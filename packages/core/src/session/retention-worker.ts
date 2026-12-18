@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
-import { readLocalConfig } from "../config/session.ts";
+import { readIdleDeletionMs } from "../config/local.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { inspectProcess, signalProcess } from "../runtime/process-identity.ts";
@@ -87,7 +88,7 @@ async function ownsEntry(owner: ReturnType<typeof registry>) {
 // a pending idle exit even when the scan missed a just-created directory.
 export async function scheduleRemoval() {
 	try {
-		if (!(await readLocalConfig()).session?.deleteIfIdleFor) return;
+		if (!(await readIdleDeletionMs())) return;
 		const owner = registry();
 		await withPathLock(owner.lock, async () => {
 			if (!(await ownsEntry(owner))) return;
@@ -102,7 +103,10 @@ export async function scheduleRemoval() {
 			);
 		});
 	} catch (error) {
-		createLogger().warn("无法启动闲置会话清理。", { error: String(error) });
+		createLogger().warn(
+			t("session.retentionWorker.failedStartIdleSessionCleanup"),
+			{ error: String(error) },
+		);
 	}
 }
 
@@ -121,10 +125,7 @@ export async function activateRetention(
 			const previous = await owner.read();
 			const installed = await owner.installation();
 			const sessions = await listDirectories(join(stateRoot(), "sessions"));
-			const enabled = await readLocalConfig().then(
-				(config) => config.session?.deleteIfIdleFor,
-				() => !!previous,
-			);
+			const enabled = await readIdleDeletionMs().catch(() => !!previous);
 			try {
 				await writeRecord(owner.installed, { entry });
 				if (enabled && sessions.length) await launchWorker(owner, [binary]);
@@ -143,9 +144,12 @@ export async function activateRetention(
 					signalProcess(previous.pid, "SIGTERM");
 			} catch (error) {
 				// Activation is committed. A sleeping worker will see the revoked ID on wake.
-				createLogger().warn("旧清理进程将在下次检查时退出。", {
-					error: String(error),
-				});
+				createLogger().warn(
+					t("session.retentionWorker.oldCleanupProcessWillExitNext"),
+					{
+						error: String(error),
+					},
+				);
 			}
 		}),
 	);
@@ -186,9 +190,12 @@ export async function runRetentionWorker(
 			warned = false;
 		} catch (error) {
 			if (!warned)
-				createLogger().warn("暂停闲置会话清理，将在一分钟后重试。", {
-					error: String(error),
-				});
+				createLogger().warn(
+					t("session.retentionWorker.pauseIdleSessionCleanupWillRetry"),
+					{
+						error: String(error),
+					},
+				);
 			warned = true;
 			await pause(60_000);
 		}

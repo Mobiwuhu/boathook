@@ -1,5 +1,7 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
+import { commandTimeoutMs } from "../config/session.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
@@ -18,7 +20,7 @@ export async function readSessionProcess(paths: SessionPaths) {
 	)
 		throw new CommandError(
 			"SESSION_BUSY",
-			"无法确认会话的原 socket 已释放。请用启动该会话的 CLI 执行 session stop 后重试。",
+			t("session.request.couldNotConfirmSessionSOriginal"),
 			3,
 		);
 	return record;
@@ -35,7 +37,11 @@ export async function running(paths: SessionPaths) {
 	const token = readToken(paths.tokenPath);
 	if (!token) return null;
 	const busy = () =>
-		new CommandError("SESSION_BUSY", "暂时无法确认会话实例，请稍后重试。", 3);
+		new CommandError(
+			"SESSION_BUSY",
+			t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+			3,
+		);
 	const reply = await sendPayload(
 		paths.socketPath,
 		{ command: instanceCommand, token },
@@ -69,7 +75,7 @@ export async function requireSession(paths: SessionPaths, name: string) {
 	if (record?.name !== name) {
 		throw new CommandError(
 			"SESSION_NOT_FOUND",
-			`找不到会话 ${name}。请先使用 boathook session start ${name} 启动它。`,
+			t("session.notFound", { name }),
 		);
 	}
 	return record;
@@ -83,13 +89,16 @@ export async function sessionRequest(
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
-	const budget = resolveTimeout(payload.timeout, config.commands.timeout);
+	const budget = resolveTimeout(payload.timeout, commandTimeoutMs(config));
 	const waitMs = Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);
 		throw new CommandError(
 			"SESSION_STOPPED",
-			`会话 ${name} 已停止。请使用 boathook session start ${name} 重开。`,
+			t("session.request.sessionHasStoppedPleaseRestartIt", {
+				name,
+				name2: name,
+			}),
 		);
 	};
 	const token = readToken(paths.tokenPath);
@@ -110,13 +119,13 @@ export async function sessionRequest(
 		if (error instanceof Error && error.message === "DAEMON_TIMEOUT") {
 			throw new CommandError(
 				"COMMAND_OUTCOME_UNKNOWN",
-				"会话未在等待时间内返回结果。请先检查状态或页面再决定是否重试。",
+				t("session.request.sessionDidNotReturnResultBefore"),
 				3,
 			);
 		}
 		throw new CommandError(
 			"SESSION_DISCONNECTED",
-			`会话 ${name} 的连接已断开。请先查看 status。`,
+			t("session.request.connectionSessionHasBeenLostPlease", { name }),
 			1,
 		);
 	}

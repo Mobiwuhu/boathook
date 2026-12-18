@@ -1,6 +1,11 @@
-import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { type ConfigInput, resolveConfig } from "../config/session.ts";
+import { readLocalConfig } from "../config/local.ts";
+import {
+	type ConfigInput,
+	resolveConfig,
+	resolveLogin,
+} from "../config/session.ts";
 import { checkLogin, requireLogin } from "./login-check.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession } from "./request.ts";
@@ -33,16 +38,25 @@ export function loginToTemplate(
 		name,
 		async (dir, current) => {
 			const entry =
-				url ?? current?.draft?.url ?? config?.url ?? current?.saved?.url;
+				url ??
+				current?.draft?.url ??
+				config?.session?.startUrl ??
+				current?.saved?.url ??
+				(await readLocalConfig()).session?.startUrl;
 			if (!entry)
 				throw new CommandError(
 					"URL_REQUIRED",
-					`首次登录请通过 boathook template login ${name} --url URL 指定站点。`,
+					t("session.templateWorkflow.firstLoginPleaseSpecifySiteUsing", {
+						name,
+					}),
 				);
 			if (current?.draft && url && url !== current.draft.url)
 				throw new CommandError(
 					"LOGIN_IN_PROGRESS",
-					`已有登录草稿。请用 boathook template login ${name} 继续，再用 boathook --draft ${name} tab new URL 打开另一个站点。`,
+					t("session.templateWorkflow.loginDraftAlreadyExistsPleaseContinue", {
+						name,
+						name2: name,
+					}),
 				);
 			const draft =
 				current?.draft ??
@@ -79,7 +93,10 @@ export function loginToTemplate(
 export async function templateStatus(name: string) {
 	const current = await getTemplate(name);
 	if (!current)
-		throw new CommandError("TEMPLATE_NOT_FOUND", "找不到模板或登录草稿。");
+		throw new CommandError(
+			"TEMPLATE_NOT_FOUND",
+			t("session.templateWorkflow.noTemplateOrLoginDraftFound"),
+		);
 	if (!current.draft) return { ...current, draft: null };
 	const { loginSession } = current.draft;
 	const paths = sessionPaths(loginSession);
@@ -105,7 +122,10 @@ export async function saveTemplate(
 	{ from, fromSession, url, replace = false, config }: SaveOptions,
 ) {
 	if (from && fromSession)
-		throw new CommandError("INVALID_OPTIONS", "请只选择一个导入来源。");
+		throw new CommandError(
+			"INVALID_OPTIONS",
+			t("session.templateWorkflow.pleaseSelectOnlyOneImportSource"),
+		);
 	return editTemplate(name, async (dir, current) => {
 		const external = !!(from || fromSession);
 		const draft = current?.draft;
@@ -113,24 +133,27 @@ export async function saveTemplate(
 		if (external && current?.saved && !replace)
 			throw new CommandError(
 				"TEMPLATE_EXISTS",
-				"模板已存在。要覆盖此模板，请显式传入 --replace。",
+				t(
+					"session.templateWorkflow.templateAlreadyExistsOverwriteThisTemplate",
+				),
 			);
-		const check = config?.login && {
-			...config.login,
-			check: resolve(config.login.check),
-		};
+		const local = from || config ? await readLocalConfig() : {};
+		const check = resolveLogin(
+			config?.login ?? local.login,
+			config?.login ? process.cwd() : undefined,
+		);
 		if (from) {
-			const entry = url ?? config?.url;
+			const entry = url ?? config?.session?.startUrl ?? local.session?.startUrl;
 			return saveProfileTemplate(
 				dir,
 				name,
 				{ directory: from },
 				entry,
-				config && check
+				check
 					? (profile) =>
 							withProfileProbe(
 								profile,
-								() => resolveConfig(config),
+								() => resolveConfig(config ?? {}, process.cwd(), local),
 								entry ?? "about:blank",
 								(session) => requireLogin(session, check),
 							)
@@ -150,7 +173,10 @@ export async function saveTemplate(
 			let entry = url;
 			if (entry === undefined) {
 				if (draft) entry = current.saved ? current.saved.url : draft.url;
-				else entry = readActiveTabUrl(paths.statePath) ?? record.url;
+				else
+					entry =
+						readActiveTabUrl(paths.statePath) ??
+						record.config.session?.startUrl;
 			}
 			const probeUrl = entry ?? "about:blank";
 			return saveProfileTemplate(
@@ -179,7 +205,10 @@ export async function saveTemplate(
 				return {
 					...saved,
 					warnings: [
-						`模板已保存。临时会话 ${source} 尚未回收，请通过 boathook session status ${source} 查看。`,
+						t("session.templateWorkflow.templateSavedTemporarySessionHasNot", {
+							source,
+							source2: source,
+						}),
 					],
 				};
 			}

@@ -1,6 +1,7 @@
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
-import { readLocalConfig } from "../config/session.ts";
+import { readIdleDeletionMs } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
@@ -35,7 +36,7 @@ export async function removalCandidate(
 // A scan only nominates candidates. The supervisor checks the live policy
 // and the current profile again inside the same lock as manual removal.
 export async function sweepSessions(removeExpired: RemoveExpired) {
-	const deleteIfIdleFor = (await readLocalConfig()).session?.deleteIfIdleFor;
+	const deleteIfIdleFor = await readIdleDeletionMs();
 	if (!deleteIfIdleFor) return;
 	const logger = createLogger();
 	let removed = false;
@@ -61,7 +62,9 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 			}
 			if (await removeExpired(record.name)) {
 				removed = true;
-				logger.info("已删除过期会话", { session: record.name });
+				logger.info(t("session.retention.deletedExpiredSession"), {
+					session: record.name,
+				});
 			} else next = Math.min(next, Date.now() + minute);
 		} catch (error) {
 			if (
@@ -70,7 +73,9 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 			)
 				continue;
 			if (!isCommandError(error) || error.code !== "SESSION_BUSY")
-				logger.warn("无法核实会话，已跳过清理。", { error: String(error) });
+				logger.warn(t("session.retention.cannotVerifySessionSkippingCleanup"), {
+					error: String(error),
+				});
 			next = Math.min(next, Date.now() + minute);
 		}
 	}

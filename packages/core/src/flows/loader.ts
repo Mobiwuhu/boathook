@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { type FlowConfig, flowSchema } from "../config/schema.ts";
 import { stateRoot } from "../storage/paths.ts";
@@ -55,9 +56,15 @@ export function loadFlowFile(filePath: string): LoadedFlow {
 		raw = readFileSync(filePath, "utf-8");
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-			return { flow: null, error: `Flow file not found: ${name}` };
+			return {
+				flow: null,
+				error: t("flows.loader.flowFileNotFound", { name }),
+			};
 		}
-		return { flow: null, error: `Failed to read flow file: ${name}` };
+		return {
+			flow: null,
+			error: t("flows.loader.failedReadFlowFile", { name }),
+		};
 	}
 
 	return parseFlow(raw, name);
@@ -68,10 +75,11 @@ export function parseFlow(raw: string, name: string): LoadedFlow {
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
-		const detail = err instanceof SyntaxError ? err.message : "invalid JSON";
+		const detail =
+			err instanceof SyntaxError ? err.message : t("flows.loader.invalidJson");
 		return {
 			flow: null,
-			error: `Failed to parse flow file ${name}: ${detail}`,
+			error: t("flows.loader.failedParseFlowFile", { name, detail }),
 		};
 	}
 
@@ -80,7 +88,10 @@ export function parseFlow(raw: string, name: string): LoadedFlow {
 		? { flow: result.data, error: null }
 		: {
 				flow: null,
-				error: `Invalid flow file ${name}\n${z.prettifyError(result.error)}`,
+				error: t("flows.loader.invalidFlowFile", {
+					name,
+					prettifyError: z.prettifyError(result.error),
+				}),
 			};
 }
 
@@ -103,7 +114,9 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 		try {
 			files = readdirSync(dir.path).filter((f) => f.endsWith(".json"));
 		} catch {
-			errors.push(`Failed to read flows directory: ${dir.path}`);
+			errors.push(
+				t("flows.loader.failedReadFlowsDirectory", { path: dir.path }),
+			);
 			continue;
 		}
 
@@ -112,7 +125,7 @@ export function loadFlowsFromDirectories(dirs: FlowDirectory[]): {
 
 			if (!isValidFlowName(flowName)) {
 				errors.push(
-					`Skipping flow file ${file}: invalid flow name '${flowName}'.`,
+					t("flows.loader.skippingFlowFileInvalidFlowName", { file, flowName }),
 				);
 				continue;
 			}
@@ -168,8 +181,8 @@ export function loadNamedFlow(
 	return {
 		flow: null,
 		error:
-			"Unknown flow: '" +
+			t("flows.loader.unknownFlow") +
 			name +
-			"'. Run 'boathook flow list' to see available flows.",
+			t("flows.loader.runFlowListSeeAvailableFlows"),
 	};
 }

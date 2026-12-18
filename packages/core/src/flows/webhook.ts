@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { StepResult } from "./runner.ts";
 
 type WebhookPayload = {
@@ -39,7 +40,7 @@ export function formatFlowWebhookPayload(
 			.filter((r) => !r.passed)
 			.map((r) => ({
 				step: r.stepNum,
-				error: r.error ?? `Step ${r.stepNum} failed`,
+				error: r.error ?? t("flows.webhook.stepFailed", { stepNum: r.stepNum }),
 			})),
 		timestamp: new Date().toISOString(),
 	};

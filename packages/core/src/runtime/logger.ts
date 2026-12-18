@@ -43,22 +43,42 @@ export function createLogger() {
 				message,
 				...(context ?? {}),
 			};
-			process.stderr.write(`${JSON.stringify(payload)}\n`);
+			process.stderr.write(
+				/* i18n-technical: Emit the JSON log envelope */ `${JSON.stringify(payload)}\n`,
+			);
 			return;
 		}
 
 		const ctx = context ? ` ${JSON.stringify(context)}` : "";
-		process.stderr.write(`[${level.toUpperCase()}] ${message}${ctx}\n`);
+		process.stderr.write(
+			/* i18n-technical: Stable log line format */ `[${level.toUpperCase()}] ${message}${ctx}\n`,
+		);
 	}
 
 	return {
 		debug: (message: string, context?: LogContext) =>
-			log("debug", message, context),
+			log(
+				/* i18n-technical: Machine-readable syntax or value */ "debug",
+				message,
+				context,
+			),
 		info: (message: string, context?: LogContext) =>
-			log("info", message, context),
+			log(
+				/* i18n-technical: Machine-readable syntax or value */ "info",
+				message,
+				context,
+			),
 		warn: (message: string, context?: LogContext) =>
-			log("warn", message, context),
+			log(
+				/* i18n-technical: Machine-readable syntax or value */ "warn",
+				message,
+				context,
+			),
 		error: (message: string, context?: LogContext) =>
-			log("error", message, context),
+			log(
+				/* i18n-technical: Machine-readable syntax or value */ "error",
+				message,
+				context,
+			),
 	};
 }

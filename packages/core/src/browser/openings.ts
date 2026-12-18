@@ -27,7 +27,7 @@ export async function watchActivation(
 	await client.send("Page.addScriptToEvaluateOnNewDocument", {
 		worldName,
 		runImmediately: true,
-		source: `const activated = event => { if (event.isTrusted) ${name}(''); };
+		source: /* i18n-technical: Machine-readable syntax or value */ `const activated = event => { if (event.isTrusted) ${name}(''); };
 			addEventListener('click', activated, true);
 			addEventListener('auxclick', event => { if (event.button === 1) activated(event); }, true);`,
 	});

@@ -14,6 +14,7 @@
 	"exports": "./dist/index.js",
 	"files": [
 		"dist/index.js",
+		"dist/boathook.plugin.zh-CN.json",
 		"dist/licenses",
 		"boathook.plugin.json",
 		"README.zh-CN.md"
@@ -22,6 +23,7 @@
 		"build": "bun scripts/build.ts"
 	},
 	"devDependencies": {
+		"@boathook/i18n": "workspace:*",
 		"@boathook/plugin-sdk": "workspace:*",
 		"@eslint-community/regexpp": "catalog:",
 		"incur": "catalog:"

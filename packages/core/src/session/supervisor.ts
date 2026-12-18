@@ -2,16 +2,19 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { getLanguage, t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { readProfileLock } from "../browser/close.ts";
 import { copyProfile } from "../browser/profile.ts";
+import { readIdleDeletionMs, readLocalConfig } from "../config/local.ts";
 import {
-	type ConfigInput,
 	changePluginState,
 	configSummary,
-	readLocalConfig,
-	resolveConfig,
+	launchSettings,
+	resolveStartConfig,
 	type SessionConfig,
+	type StartOptions,
+	templateConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
@@ -36,7 +39,6 @@ import {
 	type PendingPluginReferences,
 	withPendingPluginReferences,
 } from "./plugin-references.ts";
-import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
 import {
 	clearAbandonedSocket,
 	stopIfStillIdle,
@@ -68,10 +70,6 @@ const browserStartTimeoutMs = 45_000;
 const startupCleanupTimeoutMs = 5_000;
 export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
-
-export type StartOptions = Partial<
-	Pick<SessionRecord, "url" | "headed" | "idleTimeout" | "template">
-> & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
 
 async function withSessionLock<T>(
 	paths: SessionPaths,
@@ -115,6 +113,7 @@ async function inspect(
 	const { config, ...session } = record;
 	return {
 		...session,
+		...launchSettings(config),
 		lastUsedAt: activity?.lastUsedAt ?? null,
 		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
@@ -198,7 +197,9 @@ async function launch(
 			],
 			{
 				detached: true,
-				stdin: new TextEncoder().encode(JSON.stringify({ id, record })),
+				stdin: new TextEncoder().encode(
+					JSON.stringify({ id, record, language: getLanguage() }),
+				),
 				stdout: log,
 				stderr: log,
 				env,
@@ -222,7 +223,10 @@ async function launch(
 		if (!result)
 			throw new CommandError(
 				"START_FAILED",
-				`会话 ${record.name} 启动失败。请查看 ${paths.logPath}。`,
+				t("session.supervisor.sessionStartupFailedPleaseCheck", {
+					name: record.name,
+					logPath: paths.logPath,
+				}),
 				1,
 			);
 		if (!result.ok)
@@ -266,7 +270,11 @@ async function restartSession(
 		if (stopped) {
 			previous = {
 				record: saved,
-				navigation: planNavigation(paths.statePath, saved.url, false),
+				navigation: planNavigation(
+					paths.statePath,
+					saved.config.session?.startUrl,
+					false,
+				),
 			};
 		}
 		if (refreshConfig) {
@@ -295,14 +303,17 @@ async function restartSession(
 			references,
 			() => navigation,
 		).then(
-			() => "已用原配置恢复会话。",
-			() => `恢复原会话失败。请查看 ${paths.logPath}。`,
+			() => t("session.supervisor.restoredSessionUsingOriginalConfiguration"),
+			() =>
+				t("session.supervisor.failedRestoreOriginalSessionPleaseCheck", {
+					logPath: paths.logPath,
+				}),
 		);
 		const failure = isCommandError(error) ? error : undefined;
 		const message = error instanceof Error ? error.message : String(error);
 		throw new CommandError(
 			failure?.code ?? "COMMAND_FAILED",
-			`${message} ${recoveryMessage}`,
+			/* i18n-technical: Machine-readable syntax or value */ `${message} ${recoveryMessage}`,
 			failure?.exitCode ?? 1,
 		);
 	}
@@ -322,7 +333,7 @@ export async function startSession(
 			startLockWaitMs,
 		);
 	} finally {
-		if (options.config || options.pluginIds?.length)
+		if (options.config || options.pluginIds?.length || local.plugins?.length)
 			await collectUnusedPluginPackages();
 	}
 
@@ -337,60 +348,30 @@ export async function startSession(
 		) {
 			throw new CommandError(
 				"TEMPLATE_MISMATCH",
-				"这个会话已有独立 profile。请用新会话名从其他模板派生。",
+				t("session.supervisor.thisSessionAlreadyHasSeparateProfile"),
 			);
 		}
-		const selectPlugins = async (config: SessionConfig) => {
-			if (!options.pluginIds?.length) return config;
-			return references.resolve(async () => {
-				let selected = config;
-				for (const id of options.pluginIds ?? []) {
+		const prepare = (saved?: SessionConfig) =>
+			references.resolve(async () => {
+				let selected = await resolveStartConfig(local, options, saved);
+				for (const id of options.pluginIds ?? [])
 					selected = await changePluginState(selected, id, true);
-				}
 				return selected;
-			}, config);
-		};
-		const input = options.config;
-		const config = await selectPlugins(
-			input
-				? await references.resolve(
-						() => resolveConfig(input, process.cwd(), local),
-						previous?.config,
-					)
-				: (previous?.config ??
-						(await resolveConfig({ plugins: [] }, process.cwd(), local))),
-		);
-		const explicit =
-			options.idleTimeout ??
-			(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
-		const defaultIdleTimeout = options.editingTemplate
-			? DEFAULT_SESSION_IDLE_SECONDS
-			: (local.session?.stopIfIdleFor ?? 0) / 1000;
+			}, saved);
+		const config = await prepare(previous?.config);
 		const record: SessionRecord = {
 			name,
-			url:
-				options.url ??
-				(previous && !options.config
-					? previous.url
-					: (config.url ?? previous?.url)),
-			headed: options.headed ?? previous?.headed ?? false,
-			idleTimeout: explicit ?? defaultIdleTimeout,
-			idleTimeoutExplicit: explicit === undefined ? undefined : true,
 			template: previous?.template,
 			templateVersion: previous?.templateVersion,
 			config,
 		};
 		if (!restart && previous && (await running(paths))) {
-			if (
-				record.url !== previous.url ||
-				record.headed !== previous.headed ||
-				record.idleTimeout !== previous.idleTimeout ||
-				record.idleTimeoutExplicit !== previous.idleTimeoutExplicit ||
-				record.config.revision !== previous.config.revision
-			) {
+			if (record.config.revision !== previous.config.revision) {
 				throw new CommandError(
 					"RESTART_REQUIRED",
-					`会话 ${name} 已在运行，请用 restart 修改启动设置。`,
+					t("session.supervisor.sessionAlreadyRunningPleaseUseRestart", {
+						name,
+					}),
 				);
 			}
 			return finishStart(
@@ -410,23 +391,30 @@ export async function startSession(
 			);
 			record.template = template.name;
 			record.templateVersion = template.version;
-			record.url ??= template.url;
+			if (!config.session?.startUrl && template.url)
+				record.config = templateConfig(config, template.url);
 			pendingTemplateDraft = template.pendingTemplateDraft;
 		}
+		const entry = record.config.session?.startUrl;
 		const useEntry =
 			options.url !== undefined ||
 			(previous !== null &&
 				options.config !== undefined &&
-				record.url !== previous.url);
-		const navigate = () =>
-			planNavigation(paths.statePath, record.url, useEntry);
+				entry !== undefined &&
+				entry !== previous.config.session?.startUrl);
+		const navigate = () => planNavigation(paths.statePath, entry, useEntry);
 		if (restart)
 			await restartSession(
 				paths,
 				record,
 				references,
 				navigate,
-				options.config === undefined ? selectPlugins : undefined,
+				options.config === undefined
+					? async (saved) =>
+							saved.revision === previous?.config.revision
+								? config
+								: prepare(saved)
+					: undefined,
 			);
 		else {
 			try {
@@ -457,9 +445,11 @@ export function setSessionPluginEnabled(
 		if (!active) await waitForBrowserShutdown(paths);
 		const previous = await requireSession(paths, name);
 		const update = (config: SessionConfig) =>
-			enabled
-				? references.resolve(() => changePluginState(config, id, true), config)
-				: changePluginState(config, id, false);
+			references.resolve(async () => {
+				const next = await changePluginState(config, id, enabled);
+				if (!active || next === config) return next;
+				return resolveStartConfig(await readLocalConfig(), {}, next);
+			}, config);
 		const config = await update(previous.config);
 		const changed = config !== previous.config;
 		if (changed) {
@@ -469,7 +459,12 @@ export function setSessionPluginEnabled(
 					paths,
 					record,
 					references,
-					() => planNavigation(paths.statePath, record.url, false),
+					() =>
+						planNavigation(
+							paths.statePath,
+							record.config.session?.startUrl,
+							false,
+						),
 					update,
 				);
 			} else {
@@ -523,11 +518,8 @@ export async function withProfileProbe<T>(
 		return await withSessionPluginReferences(paths, async (references) => {
 			const record: SessionRecord = {
 				name,
-				url,
-				headed: false,
-				idleTimeout: 0,
 				profileProbe: true,
-				config: await references.resolve(loadConfig),
+				config: templateConfig(await references.resolve(loadConfig), url, true),
 			};
 			try {
 				prepareSessionDirectories(paths);
@@ -553,7 +545,7 @@ async function requireStoppedSession(paths: SessionPaths, name: string) {
 	if (await profileInUse(paths)) {
 		throw new CommandError(
 			"SESSION_BUSY",
-			`会话 ${name} 正在运行或关闭，请先执行 stop。`,
+			t("session.supervisor.sessionRunningOrShuttingDownPlease", { name }),
 			3,
 		);
 	}
@@ -583,7 +575,7 @@ export async function renameSession(name: string, newName: string) {
 			await requireOrdinarySession(name);
 			const conflict = new CommandError(
 				"SESSION_EXISTS",
-				`会话名 ${newName} 已被占用，请使用其他名字。`,
+				t("session.supervisor.sessionNameAlreadyInUsePlease", { newName }),
 			);
 			if (paths.dir === target.dir || (await profileInUse(target)))
 				throw conflict;
@@ -625,7 +617,7 @@ async function expiredSession(paths: SessionPaths, name: string) {
 	const candidate = await removalCandidate(
 		paths,
 		record,
-		(await readLocalConfig()).session?.deleteIfIdleFor,
+		await readIdleDeletionMs(),
 	);
 	if (candidate?.due) return candidate;
 }
@@ -678,7 +670,7 @@ async function requireOrdinarySession(name: string) {
 	if (await isPendingLoginSession(name))
 		throw new CommandError(
 			"LOGIN_IN_PROGRESS",
-			"此会话有登录草稿，请先用 template save 保存或 template cancel 放弃。",
+			t("session.supervisor.thisSessionHasLoginDraftPlease"),
 		);
 }
 

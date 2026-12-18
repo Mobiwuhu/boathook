@@ -68,7 +68,11 @@ describe("config validation — property-based tests", () => {
 		fc.assert(
 			fc.property(
 				fc.record({
-					timeout: fc.integer({ min: 1, max: 60000 }),
+					commands: fc.record({
+						timeout: fc
+							.integer({ min: 1, max: 60000 })
+							.map((value) => `${value}ms`),
+					}),
 				}),
 				(config) => {
 					const result = configInputSchema.safeParse(config);

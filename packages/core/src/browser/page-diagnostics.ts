@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { t } from "@boathook/i18n";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import type { CDPSession, Page, Request, Response } from "playwright";
 import type { PageActivity } from "./activity.ts";
@@ -111,7 +112,7 @@ export class PageDiagnostics {
 			const networkError = request.failure()?.errorText;
 			const failure = failed
 				? (networkError?.match(/^net::ERR_[A-Z0-9_]+$/)?.[0] ??
-					"Request failed")
+					t("browser.pageDiagnostics.requestFailed"))
 				: undefined;
 			const record = this.find(request);
 			if (record)

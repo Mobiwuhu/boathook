@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 import { PageActivity } from "../browser/activity.ts";
@@ -90,7 +91,7 @@ function checkBudget({ executionDeadline, signal }: CommandExecution): void {
 	if (executionDeadline !== undefined && performance.now() >= executionDeadline)
 		throw new CommandError(
 			"COMMAND_NOT_STARTED",
-			"命令准备超时，操作尚未执行。",
+			t("daemon.commands.commandPreparationTimeoutOperationNotExecuted"),
 			3,
 		);
 }
@@ -127,7 +128,9 @@ async function withStepBudget(
 		return {
 			ok: false,
 			code: "COMMAND_OUTCOME_UNKNOWN",
-			error: `步骤执行超过 ${error.ms} 毫秒。请先检查会话状态再决定是否重试。`,
+			error: t("daemon.commands.stepExecutionTookMoreThanMilliseconds", {
+				ms: error.ms,
+			}),
 			exitCode: 3,
 		};
 	}
@@ -145,14 +148,10 @@ export function createSessionCommands(
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
 	const trace = createTraceRecorder({
-		retention:
-			config?.artifacts?.retention?.traces ??
-			config?.artifacts?.retention?.default,
+		retention: config?.artifacts?.retention?.traces,
 	});
 	const videos = createVideoState({
-		retention:
-			config?.artifacts?.retention?.videos ??
-			config?.artifacts?.retention?.default,
+		retention: config?.artifacts?.retention?.videos,
 	});
 	const browser = new BrowserOperations(context, {
 		usePage: (page): (() => void) | undefined => tabs.use(page),
@@ -163,7 +162,9 @@ export function createSessionCommands(
 	});
 	const environment = new BrowserEnvironment(deps.stealth);
 	const holds = new InputHolds((error) =>
-		logger.warn("Input hold cleanup failed", { error: String(error) }),
+		logger.warn(t("daemon.commands.inputHoldCleanupFailed"), {
+			error: String(error),
+		}),
 	);
 	const tabs = new ManagedTabs(context, {
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
@@ -193,7 +194,9 @@ export function createSessionCommands(
 		},
 		changed: onTabsChanged,
 		error: (error) =>
-			logger.warn("Managed tab operation failed", { error: String(error) }),
+			logger.warn(t("daemon.commands.managedTabOperationFailed"), {
+				error: String(error),
+			}),
 	});
 	const services = {
 		clipboard: {} as SessionInvocation["clipboard"],
@@ -280,12 +283,15 @@ export function createSessionCommands(
 				void holds.close(page);
 			if (recovery) {
 				if (!value.ok)
-					return { ...value, error: `${value.error}\n${recovery.message}` };
+					return {
+						...value,
+						error: /* i18n-technical: Machine-readable syntax or value */ `${value.error}\n${recovery.message}`,
+					};
 				return {
 					ok: false,
 					code: recovery.code,
 					error:
-						"Action completed. Do not repeat it. Held input is being released. " +
+						t("daemon.commands.actionCompletedDoNotRepeatIt") +
 						recovery.message,
 					report: completedAction(value, true, {
 						tabId: tab.identity.id,
@@ -531,7 +537,7 @@ export function createSessionCommands(
 						response: {
 							ok: false,
 							code: "STALE_DIALOG",
-							error: "Dialog is no longer pending on this tab.",
+							error: t("daemon.commands.dialogNoLongerPendingThisTab"),
 						},
 					};
 				// Only an explicit reply to this handed-off dialog can pass an input
@@ -543,7 +549,7 @@ export function createSessionCommands(
 				if (!delegated && !holds.owns(tabs.page(tab), pinned.inputHold))
 					throw new CommandError(
 						"INPUT_HELD",
-						"This tab has input held by another caller.",
+						t("daemon.commands.thisTabHasInputHeldBy"),
 						2,
 					);
 				const reply = () =>
@@ -578,7 +584,10 @@ export function createSessionCommands(
 		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
 		if (!plugin)
 			return {
-				response: { ok: false, error: `Unknown command: ${pinned.cmd}` },
+				response: {
+					ok: false,
+					error: t("daemon.commands.unknownCommand", { cmd: pinned.cmd }),
+				},
 			};
 		if (plugin.scope === "inspect")
 			return {
@@ -640,7 +649,7 @@ export function createSessionCommands(
 				if (request.inputHold)
 					throw new CommandError(
 						"INVALID_ARGUMENTS",
-						"An input hold ID can target only one tab.",
+						t("daemon.commands.anInputHoldIdCanTarget"),
 						2,
 					);
 				if (!prepared.allowHeldInput) holds.assertIdle();
@@ -659,7 +668,9 @@ export function createSessionCommands(
 		if (!manifest)
 			throw new CommandError(
 				"PLUGIN_NOT_ENABLED",
-				id ? `Plugin not enabled: ${id}` : "Expected a plugin ID.",
+				id
+					? t("daemon.commands.pluginNotEnabled", { id })
+					: t("daemon.commands.expectedPluginId"),
 				2,
 			);
 		return manifest;
@@ -690,7 +701,7 @@ export function createSessionCommands(
 		if (root !== "plugin" && (!command || command.entry === "standalone"))
 			throw new CommandError(
 				"INVALID_FLOW_COMMAND",
-				`Flow cannot invoke '${step.command}'.`,
+				t("daemon.commands.flowCannotInvoke", { command: step.command }),
 				2,
 			);
 		return decode({
@@ -768,7 +779,10 @@ export function createSessionCommands(
 				await isolated.restore();
 				checkBudget(execution);
 				const login = await isolated.login(environment, execution);
-				if (!login.ok) throw new Error(`Login failed: ${login.error}`);
+				if (!login.ok)
+					throw new Error(
+						t("daemon.commands.loginFailed", { error: login.error }),
+					);
 				// Join this role's steps before disposing its plugins and profile.
 				const work = childOperation(execution.signal, undefined, (signal) =>
 					run(

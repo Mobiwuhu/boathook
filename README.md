@@ -440,6 +440,10 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 
 `--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
 
+### Output language
+
+English is the default. Set top-level `"language": "zh-CN"` in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) for Simplified Chinese. Set `"language": "en"` to switch back. The setting controls boathook messages and help. Scripts can continue to use the same flags, JSON fields and error codes.
+
 ### Automatic stop and removal
 
 On first install, boathook stops Chrome after **one idle day** and permanently deletes the session after **seven idle days in total**. Both intervals start at `LAST USED`. If your last action finishes at 9 a.m. Monday, Chrome stops at 9 a.m. Tuesday. The session becomes eligible for deletion at 9 a.m. the following Monday. Stopping and checking status leave `LAST USED` unchanged. Starting the browser again resets it.
@@ -448,9 +452,10 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 
 ```jsonc
 {
+  "language": "en",
   "browser": {
     // Use [] to keep Chrome's local network access checks enabled.
-    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+    "args": ["--disable-features=LocalNetworkAccessChecks"]
   },
   "session": {
     // Both times count from last use. Comment out either rule to disable it.
@@ -464,8 +469,8 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 ```
 
 - **Each rule is optional.** Comment out `deleteIfIdleFor` to keep session data. Omit `stopIfIdleFor` to leave Chrome running until deletion. An empty or missing `session` section or a missing file disables both global rules.
-- Use a positive integer followed by `m`, `h` or `d`. The rules can expire in any order. For example, with `stopIfIdleFor` set to `7d` and `deleteIfIdleFor` to `1d`, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
-- Regular sessions read `stopIfIdleFor` at startup and restart. In-flight work finishes before an idle stop. A per-session setting such as `boathook session restart qa --idle-timeout 1800` takes precedence and persists in seconds across restarts. Only the global file can enable deletion. The `--config-json` option takes strict JSON.
+- Use a positive integer followed by `m`, `h` or `d`. The stop interval also accepts seconds, such as `"90s"`. The rules can expire in any order. With a `7d` stop interval and a `1d` deletion interval, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
+- Regular sessions read `session.stopIfIdleFor` at startup and restart. You can set it in the [session configuration](#session-configuration-and-plugins). In-flight work finishes before an idle stop. Only the global file can enable deletion.
 - Preview idle sessions with `boathook session list --idle 7d`. Deletion permanently removes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
 
 A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
@@ -513,7 +518,7 @@ boathook --session qa flow run check \
   --var url=https://docs.github.com
 ```
 
-Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts command arguments as a JSON array.
+Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSON array and `config` as a session JSON string.
 
 Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
@@ -586,26 +591,64 @@ boathook --session preview \
   plugin headers list
 ```
 
-Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+
+### Inheritance and replacement
+
+Set defaults for all sessions in `~/.boathook/config.json`. Two settings are global only. `language` takes effect on the next command and `session.deleteIfIdleFor` on the next cleanup pass. Sessions can override the other settings.
+
+```bash
+# Stop after 90 idle seconds and inherit all other settings
+printf '%s\n' '{"session":{"stopIfIdleFor":"90s"}}' | boathook session start qa --config -
+boathook session restart qa                     # Keep the 90-second interval
+printf '%s\n' '{}' | boathook session restart qa --config -  # Clear all overrides
+boathook --json --session qa config inspect
+```
+
+A session file uses the same nested keys as the global file. For example, save this as `qa.json` and run `boathook session start qa --config qa.json`.
+
+```json
+{
+  "browser": { "headed": false, "args": [] },
+  "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
+  "commands": { "timeout": "30s" },
+  "artifacts": { "retention": { "screenshots": "1d" } }
+}
+```
+
+- **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate --config qa.json` to check the same input first.
+- **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot.
+- **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
+
+Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
+
+Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login`, `environments` and `permissions` each replace a whole value.
+
+On successful startup, boathook saves the effective session settings in `session.json`, including built-in defaults and the resolved retention interval for each artifact type. The daemon, `session status` and `config inspect` use this same snapshot. A stopped session keeps its values until it reopens. Global-only settings stay in `config.json`.
+
+`config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options. The overview checks that session settings and the running plugin list share one revision. If they still differ after one reread, retry the command (`SESSION_BUSY`).
 
 ### Chrome launch arguments
 
-The `browser.chrome.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
-To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` for future sessions, or override it for one new session.
+The `browser.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
+To keep Chrome’s local network checks enabled, set `browser.args` to `[]` for future sessions, or override it for one new session.
 
 ```bash
-boathook session start plain --config-json \
-  '{"browser":{"chrome":{"args":[]}}}'
+cat > plain.json <<'JSON'
+{"browser":{"args":[]}}
+JSON
+boathook session start plain --config ./plain.json
 ```
 
 <details>
 <summary>Override flags or refresh a saved configuration</summary>
 
-A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config-json ...` with the full session JSON, including plugins, and omit `browser.chrome.args`.
+A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config path.json` with the full session JSON, including plugins, and omit `browser.args`.
 
 ```bash
-boathook config validate --config-json '{}'
-boathook session start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook config validate --config ./plain.json
+printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
+  boathook session start custom --config -
 ```
 
 Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Patchright in order. Chrome handles repeated switches, so `--disable-features` can override upstream defaults. Keep secrets out of flags. They appear in process arguments and session files. boathook manages the profile, debugging connection, instance identity, headless mode, user agent, and proxy.
@@ -648,15 +691,18 @@ bun run test:network
 
 The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 
-With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs. The `observe` scenario checks that a follow-up read uses an idle tab. The `unsafe-read` fault demonstrates the conflict when that check is removed.
+With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0), run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. The `parallel` scenario shows concurrent browser calls on two tabs. The `observe` scenario checks that a follow-up read uses an idle tab. The `unsafe-read` fault demonstrates the conflict when that check is removed.
 
 ```bash
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
+sh test/model/check.sh config
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
+
+`config` checks [concurrent reads](test/model/ConfigRead.tla) and [restart rules](test/model/ConfigRestart.tla). Four faulty variants must produce counterexamples for mixed revisions, stale inheritance, merged overrides and lost snapshots.
 
 The [bounded drain model](test/model/BoundedDrain.tla) allows a browser never to reply. The `drain` scenario checks that the closing tab stays reserved and submitted requests eventually settle or reach a fenced session. The `flow-close` trace shows a Flow closing only the page used by its step. `by-admission` incorrectly chooses the reservation as the target and violates `LiveUse`. Removing recovery in `unbounded` produces a counterexample. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
 

@@ -440,6 +440,10 @@ boathook --json session list --idle 7d
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
+### 输出语言
+
+boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）顶层的 `language` 设置为 `"zh-CN"`，即可使用简体中文帮助和提示。设置为 `"en"` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
+
 ### 自动停机和删除
 
 全新安装后，普通会话**闲置 1 天自动停机，累计闲置满 7 天后永久删除**。两项都从 `LAST USED` 起算。假设周一上午 9 点完成最后一次操作，周二上午 9 点关闭 Chrome，下周一上午 9 点达到删除条件。自动停机和查看状态都不会刷新时间。中途重新启动浏览器会重新计时。
@@ -448,9 +452,10 @@ boathook --json session list --idle 7d
 
 ```jsonc
 {
+  "language": "en",
   "browser": {
     // 改为 [] 可保留 Chrome 的本地网络访问检查。
-    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+    "args": ["--disable-features=LocalNetworkAccessChecks"]
   },
   "session": {
     // 两个时间都从最后一次使用起算。注释掉哪条，就关闭哪条。
@@ -464,8 +469,8 @@ boathook --json session list --idle 7d
 ```
 
 - **两条规则可单独使用。** 只想停机并保留资料，注释掉 `deleteIfIdleFor`。只想在删除时关闭 Chrome，省略 `stopIfIdleFor`。将 `session` 留空为 `{}`、移除整个 `session` 或缺少配置文件时，两项全局限制都关闭。
-- 期限填正整数加 `m`、`h` 或 `d`，先后顺序不限。例如 `stopIfIdleFor` 设为 `7d`、`deleteIfIdleFor` 设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
-- 普通会话在启动或重启时读取 `stopIfIdleFor`。正在执行的操作会等到收尾。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，该值随会话保存，优先于全局停机设置。只有全局文件能启用自动删除，`--config-json` 仍要求严格 JSON。
+- 期限填正整数加 `m`、`h` 或 `d`，停机还支持秒数，如 `"90s"`。期限先后不限。例如停机设为 `7d`、删除设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
+- 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局文件能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
 
 运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `stopped-usage.json`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
@@ -513,7 +518,7 @@ boathook --session qa flow run check \
   --var url=https://docs.github.com
 ```
 
-在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。仓库的 [GitHub Action](.github/actions/boathook/action.yml) 接受 JSON 数组形式的命令参数。
+在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。[GitHub Action](.github/actions/boathook/action.yml) 的 `args` 接收命令参数 JSON 数组，`config` 接收会话 JSON 字符串。
 
 用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
 
@@ -586,26 +591,64 @@ boathook --session preview \
   plugin headers list
 ```
 
-启动时用 `--plugin ID` 或 `--config-json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
+启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
+
+### 继承与替换
+
+`~/.boathook/config.json` 可以为所有会话设置默认值。`language` 和 `session.deleteIfIdleFor` 只在全局配置，分别在下一条命令和下一轮清理时生效。其余设置允许会话覆盖。
+
+```bash
+# 新会话闲置 90 秒后停机，其余设置继承全局
+printf '%s\n' '{"session":{"stopIfIdleFor":"90s"}}' | boathook session start qa --config -
+boathook session restart qa                     # 保留 90 秒
+printf '%s\n' '{}' | boathook session restart qa --config -  # 清除所有会话覆盖
+boathook --json --session qa config inspect
+```
+
+会话文件和全局文件使用相同的嵌套字段。可以将以下配置保存为 `qa.json`，执行 `boathook session start qa --config qa.json`。
+
+```json
+{
+  "browser": { "headed": false, "args": [] },
+  "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
+  "commands": { "timeout": "30s" },
+  "artifacts": { "retention": { "screenshots": "1d" } }
+}
+```
+
+- **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate --config qa.json` 检查同一份配置。
+- **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照。
+- **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
+
+全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令超时默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
+
+`artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
+
+启动成功后，boathook 把会话生效值写入 `session.json`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `config.json`。
+
+`config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 
 ### Chrome 启动参数
 
-[全局配置](#自动停机和删除)中的 `browser.chrome.args` 指定新会话的默认启动参数。
-要保留 Chrome 的本地网络访问检查，只需把 `browser.chrome.args` 设为 `[]`。也可以只为一个新会话取消默认参数。
+[全局配置](#自动停机和删除)中的 `browser.args` 指定新会话的默认启动参数。
+要保留 Chrome 的本地网络访问检查，只需把 `browser.args` 设为 `[]`。也可以只为一个新会话取消默认参数。
 
 ```bash
-boathook session start plain --config-json \
-  '{"browser":{"chrome":{"args":[]}}}'
+cat > plain.json <<'JSON'
+{"browser":{"args":[]}}
+JSON
+boathook session start plain --config ./plain.json
 ```
 
 <details>
 <summary>覆盖启动参数或刷新已保存的配置</summary>
 
-会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config-json ...`，提交包含插件在内的完整配置并省略 `browser.chrome.args`。
+会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config path.json`，提交包含插件在内的完整配置并省略 `browser.args`。
 
 ```bash
-boathook config validate --config-json '{}'
-boathook session start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook config validate --config ./plain.json
+printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
+  boathook session start custom --config -
 ```
 
 每项只填一个可信的 `--flag` 或 `--flag=value`。boathook 按顺序交给 Patchright，由 Chrome 处理重复开关。`--disable-features` 等开关可能覆盖上游默认值。参数会出现在进程和会话文件中，请勿传入凭据。用户资料、调试连接、实例标识、无头模式、用户代理和代理服务器由 boathook 管理。
@@ -648,15 +691,18 @@ bun run test:network
 
 最后两条命令会使用 Chrome、独立的用户资料和本地测试服务。网络测试还需要 OpenSSL。
 
-安装 Java 和 [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。`observe` 检查跨页观察只使用空闲标签页，`unsafe-read` 展示移除这一条件后的并发冲突。
+安装 Java 和 [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。`observe` 检查跨页观察只使用空闲标签页，`unsafe-read` 展示移除这一条件后的并发冲突。
 
 ```bash
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
+sh test/model/check.sh config
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
+
+`config` 检查[并发读取](test/model/ConfigRead.tla)与[重启规则](test/model/ConfigRestart.tla)。混用版本、遗漏继承、合并旧覆盖项和丢失快照这四种错误都必须触发对应的反例。
 
 [超时收尾模型](test/model/BoundedDrain.tla)允许浏览器一直不响应。`drain` 检查故障页关闭期间执行权仍受保护，已接收的请求最终结算或进入禁止准入的隔离状态。`flow-close` 展示 Flow 只关闭步骤实际使用的页面。`by-admission` 误用准入范围决定关闭目标，触发 `LiveUse` 反例。`unbounded` 去掉恢复步骤，TLC 应给出永远无法收尾的反例。模型将期限抽象成事件，实际时长由编译版测试验证。
 

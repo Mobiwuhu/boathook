@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { singleElement } from "./../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -30,7 +31,10 @@ export async function handleHtml(
 				!!inner,
 			);
 	if (html.length > MAX_HTML_LENGTH) {
-		html = `${html.slice(0, MAX_HTML_LENGTH)}\n[... truncated at ${MAX_HTML_LENGTH} chars]`;
+		html = t("commands.html.truncated", {
+			html: html.slice(0, MAX_HTML_LENGTH),
+			limit: MAX_HTML_LENGTH,
+		});
 	}
 	return inner && json ? jsonResponse({ html }) : { ok: true, data: html };
 }

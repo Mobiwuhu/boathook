@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { Frame, Page } from "playwright";
 import { withTimeout } from "../runtime/timeout.ts";
@@ -54,7 +55,7 @@ async function abortInput(page: Page, input: HeldInput) {
 function busy() {
 	return new CommandError(
 		"INPUT_HELD",
-		"Input is held on this tab by another caller. Use its input hold ID or wait for release.",
+		t("browser.inputHolds.inputHeldThisTabByAnother"),
 		2,
 	);
 }
@@ -62,7 +63,7 @@ function busy() {
 function noHold() {
 	return new CommandError(
 		"INPUT_HOLD_NOT_FOUND",
-		"No matching input hold on this tab. It may have expired or been released.",
+		t("browser.inputHolds.noMatchingInputHoldThisTab"),
 		2,
 	);
 }
@@ -77,7 +78,7 @@ export class InputHolds {
 		if (this.leases.size)
 			throw new CommandError(
 				"INPUT_HELD",
-				"Release the held input before running a session-wide command.",
+				t("browser.inputHolds.releaseHeldInputBeforeRunningSession"),
 				2,
 			);
 	}
@@ -94,7 +95,7 @@ export class InputHolds {
 		const conflict = () =>
 			new CommandError(
 				"INPUT_HOLD_CONFLICT",
-				"This action can release held input. Release it explicitly first.",
+				t("browser.inputHolds.thisActionCanReleaseHeldInput"),
 				2,
 			);
 		if (use === "unheld" || (typeof use === "object" && "modifiers" in use))
@@ -126,7 +127,7 @@ export class InputHolds {
 		if (active?.cleaning)
 			throw new CommandError(
 				"INPUT_CLEANUP_FAILED",
-				"The held input could not be released. Close this tab before sending more input.",
+				t("browser.inputHolds.heldInputCouldNotBeReleased"),
 			);
 		if (active && active.owner !== owner) throw busy();
 		if (!active && typeof owner === "string") throw noHold();
@@ -184,7 +185,7 @@ export class InputHolds {
 							throw new CommandError(
 								"INPUT_CLEANUP_FAILED",
 								String(error) +
-									"\nDrag cancellation failed. Reopen the tab. " +
+									t("browser.inputHolds.dragCancellationFailedReopenTab") +
 									String(cleanup),
 							);
 						}
@@ -203,19 +204,21 @@ export class InputHolds {
 			down: async (input: HeldInput, duration?: number) => {
 				signal.throwIfAborted();
 				if (!operation)
-					throw new Error("Input holds require admitted page work.");
+					throw new Error(
+						t("browser.inputHolds.inputHoldsRequireAdmittedPageWork"),
+					);
 				let lease = this.leases.get(raw);
 				if (lease && lease.owner !== operation.owner) throw busy();
 				if (lease && duration !== undefined)
 					throw new CommandError(
 						"INVALID_ARGUMENTS",
-						"Choose the hold duration on the first press.",
+						t("browser.inputHolds.chooseHoldDurationFirstPress"),
 						2,
 					);
 				if (lease?.inputs.some(({ kind }) => kind === input.kind))
 					throw new CommandError(
 						"INPUT_ALREADY_HELD",
-						"Release the existing key or button of this kind first.",
+						t("browser.inputHolds.releaseExistingKeyOrButtonThis"),
 						2,
 					);
 				if (!lease) {
@@ -228,7 +231,7 @@ export class InputHolds {
 								raw,
 								new CommandError(
 									"INPUT_HOLD_NAVIGATED",
-									"Input hold ended on navigation.",
+									t("browser.inputHolds.inputHoldEndedNavigation"),
 								),
 							);
 					};
@@ -240,7 +243,10 @@ export class InputHolds {
 							() =>
 								void this.revoke(
 									raw,
-									new CommandError("INPUT_HOLD_EXPIRED", "Input hold expired."),
+									new CommandError(
+										"INPUT_HOLD_EXPIRED",
+										t("browser.inputHolds.inputHoldExpired"),
+									),
 								),
 							timeout,
 						),
@@ -365,7 +371,10 @@ export class InputHolds {
 		// A page operation can itself be waiting for this close event.
 		void this.revoke(
 			page,
-			new CommandError("TAB_GONE", "The tab holding input closed."),
+			new CommandError(
+				"TAB_GONE",
+				t("browser.inputHolds.tabHoldingInputClosed"),
+			),
 		);
 	}
 

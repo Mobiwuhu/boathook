@@ -1,9 +1,12 @@
+import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import {
 	type ConfigInput,
 	configInspectionSchema,
 	configSummary,
 	inspectConfig,
+	inspectSettings,
 	resolveConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
@@ -27,7 +30,7 @@ export async function inspectSessionConfig(
 	timeout?: number,
 ) {
 	const paths = sessionPaths(name);
-	const { config } = await requireSession(paths, name);
+	let record = await requireSession(paths, name);
 	const active = await running(paths);
 	const runtime =
 		active &&
@@ -43,8 +46,17 @@ export async function inspectSessionConfig(
 		));
 	const inspection = runtime
 		? configInspectionSchema.parse(runtime.data)
-		: inspectConfig(config, id);
-	const proxy = config.proxy;
+		: inspectConfig(record.config, id);
+	if (!id && record.config.revision !== inspection.revision) {
+		record = await requireSession(paths, name);
+		if (record.config.revision !== inspection.revision)
+			throw new CommandError(
+				"SESSION_BUSY",
+				t("session.lock.anotherCommandUpdatingPleaseTryAgain"),
+				3,
+			);
+	}
+	const proxy = record.config.browser?.proxy;
 	const url = proxy && new URL(proxy.server);
 	return {
 		path: paths.sessionPath,
@@ -52,6 +64,7 @@ export async function inspectSessionConfig(
 		...(active && { socketPath: paths.socketPath }),
 		...inspection,
 		...(!id && {
+			settings: await inspectSettings(paths.sessionPath, record.config),
 			proxy: {
 				enabled: proxy?.enabled ?? false,
 				...(url && {

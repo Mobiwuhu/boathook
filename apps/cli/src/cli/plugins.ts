@@ -6,6 +6,7 @@ import {
 	sessionRequest,
 	setSessionPluginEnabled,
 } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { local } from "./local.ts";
@@ -17,7 +18,7 @@ export function createPluginProgram(json: boolean) {
 		return local(command, {
 			description,
 			session: "required",
-			usage: `boathook --session NAME ${command} ID`,
+			usage: t("cli.plugins.sessionNameId", { command }),
 			args: z.object({ id: z.string().min(1) }),
 			async run({ args }, { session }) {
 				const result = await setSessionPluginEnabled(
@@ -25,19 +26,21 @@ export function createPluginProgram(json: boolean) {
 					args.id,
 					action === "enable",
 				);
-				const status = result.enabled ? "已启用" : "已停用";
+				const status = result.enabled
+					? t("cli.plugins.enabled")
+					: t("cli.plugins.disabled");
 				writeResult(command, result, {
 					json,
 					session,
-					text: `${result.id}\t${status}${result.restarted ? "，已重开会话" : ""}`,
+					text: /* i18n-technical: Machine-readable syntax or value */ `${result.id}\t${status}${result.restarted ? t("cli.plugins.sessionReconnected") : ""}`,
 				});
 			},
 		});
 	}
 	return [
 		local("plugin install", {
-			description: "安装插件包",
-			usage: "boathook plugin install SOURCE",
+			description: t("cli.plugins.installPluginPackage"),
+			usage: t("cli.plugins.pluginInstallSource"),
 			args: z.object({ source: z.string().min(1) }),
 			async run({ args }) {
 				writeResult("plugin install", await installPlugin(args.source), {
@@ -46,10 +49,10 @@ export function createPluginProgram(json: boolean) {
 			},
 		}),
 		local("plugin list", {
-			description: "列出已安装或会话启用的插件",
+			description: t("cli.plugins.listInstalledOrSessionEnabledPlugins"),
 			session: "optional",
 			timeout: true,
-			usage: "boathook [--session NAME] plugin list",
+			usage: t("cli.plugins.sessionNamePluginList"),
 			async run(_, { session, timeout }) {
 				const plugins = session
 					? await sessionPluginManifests(session, timeout)
@@ -61,8 +64,11 @@ export function createPluginProgram(json: boolean) {
 				);
 			},
 		}),
-		toggle("enable", "为会话启用插件"),
-		toggle("disable", "停用会话插件并保留配置"),
+		toggle("enable", t("cli.plugins.enablePluginSession")),
+		toggle(
+			"disable",
+			t("cli.plugins.disableSessionPluginAndRetainConfiguration"),
+		),
 	];
 }
 
@@ -87,7 +93,7 @@ export async function runPluginCommand({
 	if (!id)
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
-			"Use boathook help plugin for usage.",
+			t("cli.plugins.useHelpPluginUsage"),
 			2,
 		);
 	const plugins = await sessionPluginManifests(session, timeout);
@@ -95,7 +101,7 @@ export async function runPluginCommand({
 	if (!plugin)
 		throw new CommandError(
 			"PLUGIN_NOT_ENABLED",
-			`会话 ${session} 未启用插件 ${id}。`,
+			t("cli.plugins.sessionNotEnabledPlugin", { session, id }),
 		);
 	const call = commandCall(["plugin", id, ...path], plugin);
 	const name = call.command;

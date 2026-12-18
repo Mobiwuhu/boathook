@@ -1,4 +1,5 @@
 import { appendFile } from "node:fs/promises";
+import { t } from "@boathook/i18n";
 import conventionalCommits from "conventional-changelog-conventionalcommits";
 import { CommitParser } from "conventional-commits-parser";
 import { releaseVersion } from "../apps/cli/src/cli/release.ts";
@@ -26,7 +27,12 @@ function isAncestor(commit: string, descendant: string): boolean {
 }
 
 function latestReleaseTag(): string | undefined {
-	return git("tag", "--list", "v[0-9]*", "--sort=-version:refname")
+	return git(
+		"tag",
+		"--list",
+		"v[0-9]*",
+		/* i18n-technical: Machine-readable syntax or value */ "--sort=-version:refname",
+	)
 		.split("\n")
 		.find((tag) => releaseVersion.test(tag.slice(1)));
 }
@@ -47,7 +53,9 @@ function automaticBump(
 				? git("rev-parse", `${tagged}^`)
 				: tagged;
 		if (!isAncestor(base, main)) {
-			throw new Error(`${tag} does not cover an ancestor of ${main}.`);
+			throw new Error(
+				t("release.planRelease.doesNotCoverAnAncestor", { tag, main }),
+			);
 		}
 		refs.push(`^${base}`);
 	}
@@ -70,9 +78,7 @@ if (
 	extra.length ||
 	!["auto", "initial", "patch", "minor", "major"].includes(requested)
 ) {
-	throw new Error(
-		"Usage: bun scripts/plan-release.ts [auto|initial|patch|minor|major] [REF] [MAIN_REF]",
-	);
+	throw new Error(t("release.planRelease.usageBunScriptsPlanReleaseTs"));
 }
 function resolveRef(ref: string): string {
 	return git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
@@ -85,10 +91,17 @@ const bump =
 		? automaticBump(source, resolveRef(mainRef), tag)
 		: undefined;
 const type = requested === "auto" ? bump?.type : requested;
-const base = tag ?? "the start of history";
-const decision = type ? `Release ${type}` : "Skip release";
+const base = tag ?? t("release.planRelease.startOfHistory");
+const decision = type
+	? `Release ${type}`
+	: t("release.planRelease.skipRelease");
 console.log(
-	`${decision} for ${source} since ${base}${bump ? ` (${bump.reason})` : ""}`,
+	t("release.planRelease.since", {
+		decision,
+		source,
+		base,
+		suffix: bump ? ` (${bump.reason})` : "",
+	}),
 );
 if (process.env.GITHUB_OUTPUT) {
 	await appendFile(

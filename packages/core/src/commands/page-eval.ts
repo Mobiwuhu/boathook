@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { pluginError } from "@boathook/plugin-sdk";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
@@ -12,8 +13,7 @@ export async function handlePageEval(
 	if (!expression) {
 		return {
 			ok: false,
-			error:
-				"Missing expression. Usage: boathook --session NAME page-eval <expression>",
+			error: t("commands.pageEval.missingExpressionUsageSessionNamePage"),
 		};
 	}
 

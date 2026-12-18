@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { indexCommands } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { artifactsCommands } from "./definitions/artifacts.ts";
@@ -83,8 +84,8 @@ function invalidSubcommand(
 			code: "INVALID_ARGUMENTS",
 			exitCode: 2,
 			error: action
-				? `Unknown ${name} subcommand: '${action}'. ${usage}`
-				: `Usage: ${usage}`,
+				? t("commands.catalog.unknownSubcommand", { name, action, usage })
+				: t("commands.catalog.usage", { usage }),
 		},
 	};
 }
@@ -141,7 +142,10 @@ function describe(name: string, command: CatalogEntry): CommandDescription {
 		actions: Object.fromEntries(
 			Object.entries(command.actions).map(([action, child]) => [
 				action,
-				describe(`${name} ${action}`, child),
+				describe(
+					/* i18n-technical: Machine-readable syntax or value */ `${name} ${action}`,
+					child,
+				),
 			]),
 		),
 	};

@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
+import { t } from "@boathook/i18n";
 import {
 	type CommandFailure,
 	parseRequest,
@@ -11,7 +12,7 @@ export function notStarted(): CommandFailure {
 	return {
 		ok: false,
 		code: "COMMAND_NOT_STARTED",
-		error: "等待命令开始超时，操作尚未执行。",
+		error: t("daemon.commandNotStarted"),
 		exitCode: 3,
 	};
 }
@@ -28,11 +29,13 @@ export function readSocketRequest(line: string, token: string | undefined) {
 				createHash("sha256").update(token).digest(),
 			))
 	)
-		throw new Error("Authentication failed: invalid or missing token.");
+		throw new Error(
+			t("daemon.server.authenticationFailedInvalidOrMissingToken"),
+		);
 	return request;
 }
 
-type Connection = {
+export type Connection = {
 	closed: AbortSignal;
 	isOpen: () => boolean;
 	send: (response: string) => Promise<void>;

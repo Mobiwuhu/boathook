@@ -8,9 +8,10 @@ import {
 	saveTemplate,
 	templateStatus,
 } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { configJsonOption, readConfigJson } from "./config.ts";
+import { configOption, readConfig } from "./config.ts";
 import { local } from "./local.ts";
 import { writeError, writeResult } from "./output.ts";
 
@@ -19,17 +20,27 @@ type TemplateEntry = Awaited<ReturnType<typeof listTemplates>>[number];
 function templateLine({ name, saved, draft }: TemplateEntry, state?: string) {
 	const fields = [
 		name,
-		saved ? `已保存 ${saved.version} (${saved.state})` : "尚无已保存版本",
+		saved
+			? t("cli.template.saved", { version: saved.version, state: saved.state })
+			: t("cli.template.noSavedVersionsAvailable"),
 	];
-	if (saved?.url) fields.push(`默认入口 ${saved.url}`);
+	if (saved?.url)
+		fields.push(t("cli.template.defaultEntry", { url: saved.url }));
 	if (draft) {
-		fields.push(state ? `待保存草稿 (${state})` : "待保存草稿", draft.resume);
+		fields.push(
+			state
+				? t("cli.template.draftSaving", { state })
+				: t("cli.template.draftSaving2"),
+			draft.resume,
+		);
 	}
 	return fields.join("\t");
 }
 
 export function createTemplateProgram(json: boolean) {
-	const nameArgs = z.object({ name: profileNameSchema.describe("模板名") });
+	const nameArgs = z.object({
+		name: profileNameSchema.describe(t("cli.template.templateName")),
+	});
 	async function perform<T>(
 		command: string,
 		action: () => Promise<T>,
@@ -44,11 +55,15 @@ export function createTemplateProgram(json: boolean) {
 	}
 	return [
 		local("template login", {
-			description: "打开模板的登录草稿，或继续上一次登录",
+			description: t("cli.template.openLoginDraftTemplateOrContinue"),
 			args: nameArgs,
 			options: z.object({
-				url: z.string().url().optional().describe("本次要登录的网址"),
-				configJson: configJsonOption.optional(),
+				url: z
+					.string()
+					.url()
+					.optional()
+					.describe(t("cli.template.urlLogInThisTime")),
+				config: configOption.optional(),
 			}),
 			run: ({ args, options }) =>
 				perform(
@@ -57,16 +72,21 @@ export function createTemplateProgram(json: boolean) {
 						loginToTemplate(
 							args.name,
 							options.url,
-							options.configJson === undefined
+							options.config === undefined
 								? undefined
-								: await readConfigJson(options.configJson),
+								: await readConfig(options.config),
 						),
 					({ name, state }) =>
-						`${name}\t${state}\n查看登录页  boathook --draft ${name} snapshot\n核对身份后保存  boathook template save ${name}`,
+						t("cli.template.viewLoginPageDraftSnapshotVerify", {
+							name,
+							state,
+							name2: name,
+							name3: name,
+						}),
 				),
 		}),
 		local("template status", {
-			description: "查看已保存版本和待保存的登录草稿",
+			description: t("cli.template.viewSavedVersionsAndPendingLogin"),
 			args: nameArgs,
 			run: ({ args }) =>
 				perform(
@@ -76,60 +96,72 @@ export function createTemplateProgram(json: boolean) {
 				),
 		}),
 		local("template save", {
-			description: "保存登录草稿，也可从指定会话或 Chrome profile 副本导入",
+			description: t("cli.template.saveLoginDraftOrImportFrom"),
 			args: nameArgs,
 			options: z.object({
-				fromSession: profileNameSchema.optional().describe("要保存的会话"),
+				fromSession: profileNameSchema
+					.optional()
+					.describe(t("cli.template.sessionBeSaved")),
 				from: z
 					.string()
 					.min(1)
 					.optional()
-					.describe("包含 Default/ 的 Chrome 用户数据目录副本"),
-				url: z.string().url().optional().describe("模板的默认打开页面"),
-				configJson: configJsonOption.optional(),
-				replace: z.boolean().optional().describe("从指定来源覆盖已有模板"),
+					.describe(t("cli.template.copyChromeUserDataDirectoryDefault")),
+				url: z
+					.string()
+					.url()
+					.optional()
+					.describe(t("cli.template.defaultOpeningPageTemplate")),
+				config: configOption.optional(),
+				replace: z
+					.boolean()
+					.optional()
+					.describe(
+						t("cli.template.overrideExistingTemplateFromSpecifiedSource"),
+					),
 			}),
 			run: ({ args, options }) =>
 				perform(
 					"save",
 					async () => {
-						const { configJson, ...source } = options;
+						const { config, ...source } = options;
 						return saveTemplate(args.name, {
 							...source,
 							config:
-								configJson === undefined
-									? undefined
-									: await readConfigJson(configJson),
+								config === undefined ? undefined : await readConfig(config),
 						});
 					},
 					(result) =>
 						[
-							`${result.name}\t已保存 ${result.version}`,
+							t("cli.template.saved2", {
+								name: result.name,
+								version: result.version,
+							}),
 							...("warnings" in result ? result.warnings : []),
 						].join("\n"),
 				),
 		}),
 		local("template list", {
-			description: "列出登录模板和草稿",
+			description: t("cli.template.listLoginTemplatesAndDrafts"),
 			run: () =>
 				perform(
 					"list",
 					listTemplates,
 					(entries) =>
 						entries.map((entry) => templateLine(entry)).join("\n") ||
-						"暂无登录模板或草稿。",
+						t("cli.template.noTemplates"),
 				),
 		}),
 		local("template rename", {
-			description: "重命名已保存的登录模板",
+			description: t("cli.template.renameAnExistingLoginTemplate"),
 			args: nameArgs.extend({
-				newName: profileNameSchema.describe("新模板名"),
+				newName: profileNameSchema.describe(t("cli.template.newTemplateName")),
 			}),
 			run: ({ args }) =>
 				perform("rename", () => renameTemplate(args.name, args.newName)),
 		}),
 		local("template remove", {
-			description: "删除指定登录模板",
+			description: t("cli.template.deleteSpecifiedLoginTemplate"),
 			args: nameArgs,
 			options: z.object({ yes: z.boolean().optional() }),
 			run: ({ args, options }) =>
@@ -137,14 +169,14 @@ export function createTemplateProgram(json: boolean) {
 					if (!options.yes)
 						throw new CommandError(
 							"CONFIRM_REQUIRED",
-							"请用 template remove NAME --yes 确认删除模板。",
+							t("cli.template.useTemplateRemoveNameYesConfirm"),
 						);
 					await removeTemplate(args.name);
 					return { name: args.name, removed: true };
 				}),
 		}),
 		local("template cancel", {
-			description: "放弃本次登录草稿",
+			description: t("cli.template.abandonCurrentLoginDraft"),
 			args: nameArgs,
 			run: ({ args }) =>
 				perform("cancel", () => cancelTemplateLogin(args.name)),
