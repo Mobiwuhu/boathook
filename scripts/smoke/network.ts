@@ -120,7 +120,7 @@ try {
 	await Bun.write(
 		peer,
 		`
-import { definePlugin } from ${JSON.stringify(Bun.resolveSync("@boathook/plugin-sdk", repo))};
+import { definePlugin, getLanguage } from ${JSON.stringify(Bun.resolveSync("@boathook/plugin-sdk", repo))};
 export default definePlugin({
   name: "network-peer", version: "1.0.0",
   create({ command }) {
@@ -136,7 +136,9 @@ export default definePlugin({
         ] },
         }]);
       },
-      commands: [command.session({
+      commands: [command.inspect({
+        name: "language", summary: "Read the request language", run: getLanguage,
+      }), command.session({
         name: "clear", summary: "Clear this plugin's rules",
         async run() {
           await rules.replace([]);
@@ -234,6 +236,8 @@ export default async ({ page, context, input }) => {
 	assert.deepEqual(visits.get("/page/qa"), initial);
 	const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
 	const help = () => session("qa", "help", "plugin", "headers", "list");
+	const pluginLanguage = () =>
+		session("qa", "plugin", "network-peer", "language");
 	const missingOption = () =>
 		command(
 			"--json",
@@ -245,6 +249,7 @@ export default async ({ page, context, input }) => {
 			"--header",
 		);
 	const activePid = (await run("session", "status", "qa")).pid;
+	assert.equal(await pluginLanguage(), "en");
 	const englishHelp = (await help()).commands[0];
 	const englishError = await missingOption();
 	const validation = async () => {
@@ -266,6 +271,7 @@ export default async ({ page, context, input }) => {
 	assert.equal(await hover(), "Hovered #ok");
 	assert.match(await validation(), /Choose --full or --selector/);
 	await Bun.write(localConfig, '{"language":"zh-CN"}');
+	assert.equal(await pluginLanguage(), "zh-CN");
 	assert.equal(await hover(), "已悬停在 #ok 上");
 	assert.match(await validation(), /请选择 --full 或 --selector/);
 	const chineseHelp = (await help()).commands[0];
@@ -330,11 +336,12 @@ export default async ({ page, context, input }) => {
 		JSON.parse(chineseError.stdout).error.message,
 		/\p{Script=Han}/u,
 	);
-	assert.equal((await run("session", "status", "qa")).pid, activePid);
 	await rm(localConfig);
+	assert.equal(await pluginLanguage(), "en");
+	assert.equal((await run("session", "status", "qa")).pid, activePid);
 	assert.match(await validation(), /Choose --full or --selector/);
 	console.log(
-		"PASS: running session and headers help switch language without changing command paths or error codes",
+		"PASS: plugin SDK, running session and headers help switch language without changing the daemon, command paths or error codes",
 	);
 	const lastUsed = async () =>
 		(await run("session", "status", "qa")).lastUsedAt;

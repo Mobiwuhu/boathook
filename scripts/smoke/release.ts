@@ -79,7 +79,8 @@ async function checkNpmPackages(
 		[
 			process.execPath,
 			"-e",
-			`import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+			`import { definePlugin, getLanguage, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+			if (getLanguage() !== "en") process.exit(1);
 			if (typeof definePlugin !== "function" || PLUGIN_API_VERSION !== ${PLUGIN_API_VERSION}) process.exit(1);`,
 		],
 		project,
