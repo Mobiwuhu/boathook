@@ -868,10 +868,7 @@ async function checkRetention() {
 		return JSON.parse(result.out).data;
 	};
 	try {
-		await writeFile(
-			policy,
-			JSON.stringify({ browser: { chrome: { args: [] } } }),
-		);
+		await writeFile(policy, JSON.stringify({ browser: { args: [] } }));
 		assert.equal((await runSession("start", "expired")).idleTimeout, 0);
 		assert.equal(existsSync(owner), false);
 		await writeFile(
@@ -1398,8 +1395,7 @@ async function checkChromeArgs() {
 	const name = "chrome-args";
 	sessions.add(name);
 	const local = join(state, "config.json");
-	const flags = (args: string[]) =>
-		JSON.stringify({ browser: { chrome: { args } } });
+	const flags = (args: string[]) => JSON.stringify({ browser: { args } });
 	const readArgs = () =>
 		run(
 			"--session",
@@ -1470,10 +1466,10 @@ async function checkCommandConfig(url: string): Promise<void> {
 		});`,
 	);
 	const settings = {
-		url,
-		browser: { chrome: { args: ["--blink-settings=defaultFontSize=23"] } },
+		session: { startUrl: url },
+		browser: { args: ["--blink-settings=defaultFontSize=23"] },
 		plugins: [{ id: "roles", entry: rolePlugin }],
-		timeout: 60_000,
+		commands: { timeout: "60s" },
 		permissions: {
 			check: {
 				page: url,
@@ -2613,7 +2609,7 @@ async function checkTabExecution() {
 			"--config",
 			await writeConfigFile(
 				JSON.stringify({
-					url: site.url.href,
+					session: { startUrl: site.url.href },
 					plugins: [{ id: pluginId, entry }],
 				}),
 			),
@@ -3212,7 +3208,9 @@ async function checkTemplate(url: string) {
 			new URL("/chosen", url).href,
 			"--config",
 			await writeConfigFile(
-				JSON.stringify({ url: new URL("/configured", url).href }),
+				JSON.stringify({
+					session: { startUrl: new URL("/configured", url).href },
+				}),
 			),
 		),
 	).data;
@@ -3500,7 +3498,7 @@ async function checkVerifiedTemplate(url: string) {
 	await writeFile(
 		local,
 		JSON.stringify({
-			url,
+			session: { startUrl: url },
 			login: {
 				check: relative(state, join(scratch, "login-check.ts")),
 				input: { expected: "yes" },
@@ -3770,7 +3768,7 @@ async function checkPlugin(url: string) {
 		});`,
 	);
 	const settings = {
-		url,
+		session: { startUrl: url },
 		plugins: [
 			{ id: "report", entry: "./report-plugin.ts" },
 			{
@@ -3973,7 +3971,10 @@ async function checkPlugin(url: string) {
 		await run("--json", ...scoped, "tab", "list"),
 	).data;
 	const nextUrl = new URL("/updated-entry", url).href;
-	const nextConfig = JSON.stringify({ ...settings, url: nextUrl });
+	const nextConfig = JSON.stringify({
+		...settings,
+		session: { startUrl: nextUrl },
+	});
 	const restarted = JSON.parse(
 		await run(
 			"--json",
@@ -4124,7 +4125,7 @@ async function checkRollback(url: string) {
 		});`,
 	);
 	const config = JSON.stringify({
-		url,
+		session: { startUrl: url },
 		plugins: [{ id: "rollback-fixture", entry, options: { value: "old" } }],
 	});
 	sessions.add(name);
@@ -4229,7 +4230,7 @@ async function checkRollback(url: string) {
 
 	const failureConfig = (value: string) =>
 		JSON.stringify({
-			url: new URL("/failed-replacement", url).href,
+			session: { startUrl: new URL("/failed-replacement", url).href },
 			plugins: [{ id: "rollback-fixture", entry, options: { value } }],
 		});
 	async function receipts(label: string) {

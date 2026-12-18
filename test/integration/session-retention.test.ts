@@ -52,16 +52,21 @@ afterEach(async () => {
 async function seed(
 	name: string,
 	age = week + 1000,
-	options: { idleTimeout?: number; profileProbe?: true } = {},
+	options: { unlimited?: boolean; profileProbe?: true } = {},
 ) {
 	const paths = sessionPaths(name);
 	prepareSessionDirectories(paths);
 	await writeRecord(paths.sessionPath, {
 		name,
-		headed: false,
-		config: await resolveConfig({ plugins: [] }),
-		idleTimeout: 600,
-		...options,
+		config: await resolveConfig(
+			{
+				plugins: [],
+				session: options.unlimited ? {} : { stopIfIdleFor: "10m" },
+			},
+			root,
+			{},
+		),
+		profileProbe: options.profileProbe,
 	});
 	await writeRecord(paths.usagePath, {
 		lastUsedAt: new Date(Date.now() - age).toISOString(),
@@ -117,9 +122,9 @@ test("replacing an expired profile starts a new idle interval, a failed replacem
 });
 
 test("a session without an idle timer follows the current global removal policy", async () => {
-	const ordinary = await seed("unlimited", week, { idleTimeout: 0 });
+	const ordinary = await seed("unlimited", week, { unlimited: true });
 	for (const settings of [
-		{ browser: { chrome: { args: [] } } },
+		{ browser: { args: [] } },
 		{ session: {} },
 		{ session: { stopIfIdleFor: "1d" } },
 	]) {
@@ -143,7 +148,7 @@ test("login drafts and profile probes alone do not keep a worker running", async
 	);
 	const login = await seed(draft.loginSession, 0);
 	const probe = await seed("probe", week, {
-		idleTimeout: 0,
+		unlimited: true,
 		profileProbe: true,
 	});
 	expect(await sweepSessions(removeExpiredSession)).toBeUndefined();

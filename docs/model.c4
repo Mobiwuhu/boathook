@@ -54,14 +54,15 @@ model {
 
     config = component 'Core 配置' {
       technology 'TypeScript · Bun · Zod'
-      summary '校验配置，计算会话启动值，说明来源和生效时机。'
+      summary '每个字段声明一种策略。global 仅全局，follow 重开跟随，snapshot 保留启动值。'
       description '
-        CLI 每次调用读取一次全局配置，清理进程在扫描和删除前复核自动删除期限。Core 从同一份字段定义校验全局配置和会话可覆盖子集。语言和自动删除只由全局设置。显式传入 --config 时，文件或标准输入替换全部会话覆盖并重新取全局默认。普通重开沿用浏览器、入口和命令快照，未覆盖的停机时间和插件跟随全局。插件按 ID 整项覆盖，空列表关闭全部继承。插件宿主在切换前校验候选配置。查询只展示指定字段和来源。
+        同一棵字段树生成全局和会话校验规则，决定启动值、重开行为与查询结果。语言按调用读取，删除期限在清理时复核。--config 替换全部会话覆盖，未写的独立设置取当前全局默认。普通重开保留显式值和快照，未覆盖的停机时间和插件跟随全局。各类产物的保留期限独立继承。代理和登录检查各自整项替换。插件按 ID 整项覆盖，空列表关闭全部继承。插件宿主在切换前校验候选配置。会话记录只存一份生效值及覆盖标记，查询隐藏敏感值。
       '
       metadata {
         sources [
           'packages/core/src/config/local.ts',
           'packages/core/src/config/fields.ts',
+          'packages/core/src/config/settings.ts',
           'packages/core/src/config/session.ts',
           'packages/core/src/session/queries.ts',
           'apps/cli/src/cli/config.ts'
@@ -387,7 +388,7 @@ model {
         保存本机启动参数、会话和 Chrome profile。
       '
       description '
-        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器在 config.json 中写入 language（en）、带注释的 browser.chrome.args、session.stopIfIdleFor（1 天）和 session.deleteIfIdleFor（7 天），保留已有配置。两条规则从最后使用时间独立计时，省略的规则不生效。普通会话启动和重启时取会话或全局的 session.stopIfIdleFor。会话保留插件覆盖来源，显式提交新配置时整份替换。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
+        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器在 config.json 中写入 language（en）、带注释的 browser.args、session.stopIfIdleFor（1 天）和 session.deleteIfIdleFor（7 天），保留已有配置。两条规则从最后使用时间独立计时，省略的规则不生效。会话快照按输入路径保存 browser.headed、session.startUrl、commands.timeout 等选项。会话保留插件覆盖来源，显式提交新配置时整份替换。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'

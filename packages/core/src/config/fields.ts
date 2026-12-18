@@ -1,12 +1,15 @@
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { pluginIdSchema } from "../plugins/manifest.ts";
-import { positiveDurationMs, stopDurationMs } from "../runtime/duration.ts";
-import { commandSettingsSchema } from "./schema.ts";
-
-export const languageConfig = z.object({
-	language: z.enum(["en", "zh-CN"]).optional(),
-});
+import {
+	durationMs,
+	milliseconds,
+	positiveDurationMs,
+	stopDuration,
+} from "../runtime/duration.ts";
+import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import { environmentSchema, permissionSchema } from "./schema.ts";
+import { follow, global, settingsSchema, snapshot } from "./settings.ts";
 
 const chromeArg = z
 	.string()
@@ -38,10 +41,6 @@ const proxySchema = z.strictObject({
 	password: z.string().optional(),
 });
 
-export const browserSchema = z.strictObject({
-	chrome: z.strictObject({ args: z.array(chromeArg) }).optional(),
-	proxy: proxySchema.optional(),
-});
 export const loginSchema = z.strictObject({
 	check: z.string().min(1),
 	input: z.json().optional(),
@@ -54,21 +53,63 @@ const plugins = z
 		(items) => new Set(items.map((item) => item.id)).size === items.length,
 		{ error: () => t("config.session.pluginIdsInConfigurationMustBe") },
 	);
-const sessionPolicy = z.strictObject({
-	stopIfIdleFor: stopDurationMs.optional(),
-});
-export const configInputSchema = z.strictObject({
-	...commandSettingsSchema.shape,
-	url: z.string().url().optional(),
-	headed: z.boolean().optional(),
-	browser: browserSchema.optional(),
-	login: loginSchema.optional(),
-	session: sessionPolicy.optional(),
-	plugins: plugins.optional(),
-});
-export const localConfigSchema = configInputSchema.extend({
-	...languageConfig.shape,
-	session: sessionPolicy
-		.extend({ deleteIfIdleFor: positiveDurationMs.optional() })
-		.optional(),
+
+const retention = snapshot(
+	z.string().refine((value) => durationMs.safeParse(value).success, {
+		error: () => t("config.schema.useDurationLikeDHOr"),
+	}),
+);
+const deletion = z
+	.string()
+	.refine((value) => positiveDurationMs.safeParse(value).success, {
+		error: () => t("runtime.duration.usePositiveDurationSuchAsM"),
+	});
+const commandTimeout = z.string().refine(
+	(value) => {
+		if (!/^\d+(ms|[smhd])$/.test(value)) return false;
+		const duration = milliseconds(value);
+		return duration > 0 && duration <= MAX_TIMEOUT_MS;
+	},
+	{ error: () => t("config.schema.commandTimeout") },
+);
+
+export const fields = {
+	language: global(z.enum(["en", "zh-CN"]), "request", "en"),
+	browser: {
+		headed: snapshot(z.boolean(), { fallback: false }),
+		args: snapshot(z.array(chromeArg), { fallback: [] }),
+		proxy: snapshot(proxySchema, { sensitive: true }),
+	},
+	session: {
+		startUrl: snapshot(z.string().url(), { sensitive: true }),
+		stopIfIdleFor: follow(stopDuration),
+		deleteIfIdleFor: global(deletion, "live"),
+	},
+	commands: {
+		timeout: snapshot(commandTimeout, {
+			fallback: `${DEFAULT_TIMEOUT_MS / 1000}s`,
+		}),
+	},
+	artifacts: {
+		retention: {
+			default: retention,
+			screenshots: retention,
+			traces: retention,
+			videos: retention,
+		},
+	},
+	environments: snapshot(z.record(z.string(), environmentSchema), {
+		sensitive: true,
+	}),
+	permissions: snapshot(z.record(z.string(), permissionSchema), {
+		sensitive: true,
+	}),
+	login: snapshot(loginSchema, { sensitive: true }),
+	plugins: follow(plugins, { sensitive: true }),
+};
+
+export const configInputSchema = settingsSchema(fields, "session");
+export const localConfigSchema = settingsSchema(fields, "global");
+export const languageConfig = z.object({
+	language: localConfigSchema.shape.language,
 });

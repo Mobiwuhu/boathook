@@ -455,7 +455,7 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
   "language": "en",
   "browser": {
     // 改为 [] 可保留 Chrome 的本地网络访问检查。
-    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+    "args": ["--disable-features=LocalNetworkAccessChecks"]
   },
   "session": {
     // 两个时间都从最后一次使用起算。注释掉哪条，就关闭哪条。
@@ -518,7 +518,7 @@ boathook --session qa flow run check \
   --var url=https://docs.github.com
 ```
 
-在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。仓库的 [GitHub Action](.github/actions/boathook/action.yml) 接受 JSON 数组形式的命令参数。
+在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。[GitHub Action](.github/actions/boathook/action.yml) 的 `args` 接收命令参数 JSON 数组，`config` 接收会话 JSON 字符串。
 
 用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
 
@@ -605,20 +605,35 @@ printf '%s\n' '{}' | boathook session restart qa --config -  # 清除所有会�
 boathook --json --session qa config inspect
 ```
 
+会话文件和全局文件使用相同的嵌套字段。可以将以下配置保存为 `qa.json`，执行 `boathook session start qa --config qa.json`。
+
+```json
+{
+  "browser": { "headed": false, "args": [] },
+  "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
+  "commands": { "timeout": "30s" },
+  "artifacts": { "retention": { "screenshots": "1d" } }
+}
+```
+
 - **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate --config qa.json` 检查同一份配置。
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照。
 - **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。覆盖 `headers` 时请写全主机范围。
 
-全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。`config inspect` 显示当前语言、删除策略、Chrome 参数和停机时间，并标明插件继承状态与已覆盖的 ID。
+全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令超时默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
+
+`artifacts.retention` 下的每一项独立继承。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
+
+`config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。
 
 ### Chrome 启动参数
 
-[全局配置](#自动停机和删除)中的 `browser.chrome.args` 指定新会话的默认启动参数。
-要保留 Chrome 的本地网络访问检查，只需把 `browser.chrome.args` 设为 `[]`。也可以只为一个新会话取消默认参数。
+[全局配置](#自动停机和删除)中的 `browser.args` 指定新会话的默认启动参数。
+要保留 Chrome 的本地网络访问检查，只需把 `browser.args` 设为 `[]`。也可以只为一个新会话取消默认参数。
 
 ```bash
 cat > plain.json <<'JSON'
-{"browser":{"chrome":{"args":[]}}}
+{"browser":{"args":[]}}
 JSON
 boathook session start plain --config ./plain.json
 ```
@@ -626,11 +641,11 @@ boathook session start plain --config ./plain.json
 <details>
 <summary>覆盖启动参数或刷新已保存的配置</summary>
 
-会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config path.json`，提交包含插件在内的完整配置并省略 `browser.chrome.args`。
+会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config path.json`，提交包含插件在内的完整配置并省略 `browser.args`。
 
 ```bash
 boathook config validate --config ./plain.json
-printf '%s\n' '{"browser":{"chrome":{"args":["--lang=en-US"]}}}' |
+printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
   boathook session start custom --config -
 ```
 

@@ -23,8 +23,6 @@ test("a lost daemon reply reports a disconnect without replaying the command", a
 		const config = await resolveConfig(parseConfigJson("{}"));
 		await writeRecord(paths.sessionPath, {
 			name: "qa",
-			headed: false,
-			idleTimeout: 0,
 			config,
 		});
 		await writeRecord(paths.processPath, {

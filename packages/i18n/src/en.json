@@ -805,6 +805,7 @@
 	"commands.wait.urlMatchRequiresUrl": "--url-match requires --url.",
 	"commands.wait.waitCancelled": "Wait cancelled.",
 	"commands.wait.waitedMs": "Waited {{ms}}ms",
+	"config.schema.commandTimeout": "Use a positive command timeout such as 250ms, 30s or 2m, up to 2147483647ms.",
 	"config.schema.useDurationLikeDHOr": "Use a duration like 7d, 24h, or 30m.",
 	"config.session.cannotFindPluginEntryPleaseCheck": "Cannot find plugin {{id}} entry {{entry}}. Please check file paths or project dependencies.",
 	"config.session.cannotFindPluginEntrySkippingPlease": "Cannot find plugin {{id}} entry {{entry}}. Skipping. Please check file paths or project dependencies.",

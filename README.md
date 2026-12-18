@@ -455,7 +455,7 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
   "language": "en",
   "browser": {
     // Use [] to keep Chrome's local network access checks enabled.
-    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+    "args": ["--disable-features=LocalNetworkAccessChecks"]
   },
   "session": {
     // Both times count from last use. Comment out either rule to disable it.
@@ -518,7 +518,7 @@ boathook --session qa flow run check \
   --var url=https://docs.github.com
 ```
 
-Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts command arguments as a JSON array.
+Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSON array and `config` as a session JSON string.
 
 Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
 
@@ -605,20 +605,35 @@ printf '%s\n' '{}' | boathook session restart qa --config -  # Clear all overrid
 boathook --json --session qa config inspect
 ```
 
+A session file uses the same nested keys as the global file. For example, save this as `qa.json` and run `boathook session start qa --config qa.json`.
+
+```json
+{
+  "browser": { "headed": false, "args": [] },
+  "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
+  "commands": { "timeout": "30s" },
+  "artifacts": { "retention": { "screenshots": "1d" } }
+}
+```
+
 - **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate --config qa.json` to check the same input first.
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. Include the full host scope when overriding `headers`.
 
-Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `config inspect` shows the current language, removal policy, Chrome arguments and stop interval, along with plugin inheritance and overridden IDs.
+Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
+
+Each key under `artifacts.retention` inherits independently. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login`, `environments` and `permissions` each replace a whole value.
+
+`config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options.
 
 ### Chrome launch arguments
 
-The `browser.chrome.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
-To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` for future sessions, or override it for one new session.
+The `browser.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
+To keep Chrome’s local network checks enabled, set `browser.args` to `[]` for future sessions, or override it for one new session.
 
 ```bash
 cat > plain.json <<'JSON'
-{"browser":{"chrome":{"args":[]}}}
+{"browser":{"args":[]}}
 JSON
 boathook session start plain --config ./plain.json
 ```
@@ -626,11 +641,11 @@ boathook session start plain --config ./plain.json
 <details>
 <summary>Override flags or refresh a saved configuration</summary>
 
-A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config path.json` with the full session JSON, including plugins, and omit `browser.chrome.args`.
+A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config path.json` with the full session JSON, including plugins, and omit `browser.args`.
 
 ```bash
 boathook config validate --config ./plain.json
-printf '%s\n' '{"browser":{"chrome":{"args":["--lang=en-US"]}}}' |
+printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
   boathook session start custom --config -
 ```
 

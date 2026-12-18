@@ -10,11 +10,11 @@ import { readIdleDeletionMs, readLocalConfig } from "../config/local.ts";
 import {
 	changePluginState,
 	configSummary,
-	reopenConfig,
-	resolveConfig,
-	resolveStartSettings,
+	launchSettings,
+	resolveStartConfig,
 	type SessionConfig,
 	type StartOptions,
+	templateConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
@@ -113,6 +113,7 @@ async function inspect(
 	const { config, ...session } = record;
 	return {
 		...session,
+		...launchSettings(config),
 		lastUsedAt: activity?.lastUsedAt ?? null,
 		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
@@ -269,7 +270,11 @@ async function restartSession(
 		if (stopped) {
 			previous = {
 				record: saved,
-				navigation: planNavigation(paths.statePath, saved.url, false),
+				navigation: planNavigation(
+					paths.statePath,
+					saved.config.session?.startUrl,
+					false,
+				),
 			};
 		}
 		if (refreshConfig) {
@@ -348,10 +353,7 @@ export async function startSession(
 		}
 		const prepare = (saved?: SessionConfig) =>
 			references.resolve(async () => {
-				let selected =
-					saved && options.config === undefined
-						? await reopenConfig(saved, local)
-						: await resolveConfig(options.config ?? {}, process.cwd(), local);
+				let selected = await resolveStartConfig(local, options, saved);
 				for (const id of options.pluginIds ?? [])
 					selected = await changePluginState(selected, id, true);
 				return selected;
@@ -359,18 +361,12 @@ export async function startSession(
 		const config = await prepare(previous?.config);
 		const record: SessionRecord = {
 			name,
-			...resolveStartSettings(local, options, previous),
 			template: previous?.template,
 			templateVersion: previous?.templateVersion,
 			config,
 		};
 		if (!restart && previous && (await running(paths))) {
-			if (
-				record.url !== previous.url ||
-				record.headed !== previous.headed ||
-				record.idleTimeout !== previous.idleTimeout ||
-				record.config.revision !== previous.config.revision
-			) {
+			if (record.config.revision !== previous.config.revision) {
 				throw new CommandError(
 					"RESTART_REQUIRED",
 					t("session.supervisor.sessionAlreadyRunningPleaseUseRestart", {
@@ -395,17 +391,18 @@ export async function startSession(
 			);
 			record.template = template.name;
 			record.templateVersion = template.version;
-			record.url ??= template.url;
+			if (!config.session?.startUrl && template.url)
+				record.config = templateConfig(config, template.url);
 			pendingTemplateDraft = template.pendingTemplateDraft;
 		}
+		const entry = record.config.session?.startUrl;
 		const useEntry =
 			options.url !== undefined ||
 			(previous !== null &&
 				options.config !== undefined &&
-				record.url !== undefined &&
-				record.url !== previous.url);
-		const navigate = () =>
-			planNavigation(paths.statePath, record.url, useEntry);
+				entry !== undefined &&
+				entry !== previous.config.session?.startUrl);
+		const navigate = () => planNavigation(paths.statePath, entry, useEntry);
 		if (restart)
 			await restartSession(
 				paths,
@@ -460,7 +457,12 @@ export function setSessionPluginEnabled(
 					paths,
 					record,
 					references,
-					() => planNavigation(paths.statePath, record.url, false),
+					() =>
+						planNavigation(
+							paths.statePath,
+							record.config.session?.startUrl,
+							false,
+						),
 					update,
 				);
 			} else {
@@ -514,11 +516,8 @@ export async function withProfileProbe<T>(
 		return await withSessionPluginReferences(paths, async (references) => {
 			const record: SessionRecord = {
 				name,
-				url,
-				headed: false,
-				idleTimeout: 0,
 				profileProbe: true,
-				config: await references.resolve(loadConfig),
+				config: templateConfig(await references.resolve(loadConfig), url, true),
 			};
 			try {
 				prepareSessionDirectories(paths);

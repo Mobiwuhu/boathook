@@ -8,23 +8,23 @@ export const durationMs = z
 	.regex(/^\d+[dhm]$/, {
 		error: () => t("runtime.duration.useDurationSuchAsMH"),
 	})
-	.transform((value) => ms(value as ms.StringValue))
+	.transform(milliseconds)
 	.pipe(z.number().int());
 
 export const positiveDurationMs = durationMs.refine((value) => value > 0, {
 	error: () => t("runtime.duration.usePositiveDurationSuchAsM"),
 });
 
-// Only session shutdown supports second-precision intervals.
-export const stopDurationMs = z
-	.string()
-	.regex(/^\d+[smhd]$/, {
-		error: () => t("runtime.duration.usePositiveStopDuration"),
-	})
-	.transform((value) => ms(value as ms.StringValue))
-	.pipe(
-		z
-			.number()
-			.int()
-			.positive({ error: () => t("runtime.duration.usePositiveStopDuration") }),
-	);
+// Keep the original unit in the saved settings and in config inspect.
+export function milliseconds(value: string) {
+	return ms(value as ms.StringValue);
+}
+
+export const stopDuration = z.string().refine(
+	(value) => {
+		if (!/^\d+[smhd]$/.test(value)) return false;
+		const duration = milliseconds(value);
+		return Number.isSafeInteger(duration) && duration > 0;
+	},
+	{ error: () => t("runtime.duration.usePositiveStopDuration") },
+);

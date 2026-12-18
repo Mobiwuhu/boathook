@@ -8,22 +8,21 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
+import { milliseconds } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
-import type { SessionRecord } from "../session/store.ts";
 import { stateRoot } from "../storage/paths.ts";
 import {
-	browserSchema,
 	configInputSchema,
-	loginSchema,
+	fields,
+	type loginSchema,
 	pluginSchema,
 } from "./fields.ts";
 import {
 	type LocalConfig,
-	readIdleDeletionMs,
 	readLocalConfig,
 	readLocalConfigSource,
 } from "./local.ts";
-import { commandSettingsSchema } from "./schema.ts";
+import { mapSettings, settingAt } from "./settings.ts";
 export { configInputSchema };
 export type LoginCheck = z.infer<typeof loginSchema>;
 
@@ -36,17 +35,10 @@ const savedPluginSchema = pluginFields.refine(
 	},
 );
 
-const commandFields = z.object(commandSettingsSchema.shape);
-const configSchema = z.strictObject({
+const configSchema = configInputSchema.extend({
 	projectDir: z.string(),
-	url: z.string().optional(),
-	...browserSchema.shape,
-	login: loginSchema.optional(),
-	commands: commandSettingsSchema,
-	// Only record ownership here. The values already live in the committed session snapshot.
 	overrides: z.strictObject({
-		chromeArgs: z.boolean(),
-		stopIfIdleFor: z.boolean(),
+		fields: z.array(z.string()),
 		plugins: z.union([z.literal("all"), z.array(pluginIdSchema)]),
 	}),
 	plugins: z.array(savedPluginSchema),
@@ -106,59 +98,113 @@ export function parseConfigJson(text: string): ConfigInput {
 }
 
 export function resolveLogin(
-	local: LocalConfig,
-	input?: ConfigInput,
-	projectDir = process.cwd(),
+	login: LoginCheck | undefined,
+	projectDir?: string,
 ) {
-	const login = input?.login ?? local.login;
 	if (!login) return;
-	return {
-		...login,
-		check: resolve(input?.login ? projectDir : stateRoot(), login.check),
-	};
+	return { ...login, check: resolve(projectDir ?? stateRoot(), login.check) };
 }
+
+export type StartOptions = {
+	url?: string;
+	headed?: boolean;
+	template?: string;
+	pluginIds?: string[];
+	config?: ConfigInput;
+	editingTemplate?: boolean;
+};
 
 export async function resolveConfig(
 	input: ConfigInput,
 	projectDir = process.cwd(),
 	local?: LocalConfig,
-): Promise<SessionConfig> {
-	const defaults = local ?? (await readLocalConfig());
-	const url = input.url ?? defaults.url;
-	const login = resolveLogin(defaults, input, projectDir);
-	const overrides: SessionConfig["overrides"] = {
-		chromeArgs: input.browser?.chrome !== undefined,
-		stopIfIdleFor: input.session?.stopIfIdleFor !== undefined,
-		plugins:
-			input.plugins?.length === 0
-				? "all"
-				: (input.plugins ?? []).map((p) => p.id),
-	};
-	return revisionConfig({
+) {
+	return resolveStartConfig(
+		local ?? (await readLocalConfig()),
+		{ config: input },
+		undefined,
 		projectDir,
-		...(url !== undefined && { url }),
-		...defaults.browser,
-		...input.browser,
-		...(login && { login }),
-		commands: commandFields.parse({ ...defaults, ...input }),
-		overrides,
-		plugins: await resolvePlugins(
-			defaults,
-			overrides.plugins,
-			input.plugins ?? [],
-			projectDir,
-		),
-	});
+	);
 }
 
-// Local entries are already resolved on a plain reopen. Keep the selected package and its options.
-export async function reopenConfig(config: SessionConfig, local: LocalConfig) {
-	const ids = config.overrides.plugins;
-	if (ids === "all" || (!local.plugins?.length && !config.plugins.length))
-		return config;
-	const plugins = await resolvePlugins(local, ids, config.plugins);
+export async function resolveStartConfig(
+	local: LocalConfig,
+	options: StartOptions,
+	previous?: SessionConfig,
+	projectDir = process.cwd(),
+): Promise<SessionConfig> {
+	const saved = options.config === undefined ? previous : undefined;
+	const input = { ...options.config };
+	if (options.url !== undefined)
+		input.session = { ...input.session, startUrl: options.url };
+	if (options.headed !== undefined)
+		input.browser = { ...input.browser, headed: options.headed };
+	if (options.editingTemplate)
+		local = { ...local, session: { ...local.session, stopIfIdleFor: "1d" } };
+
+	// A plain reopen keeps even an absent snapshot. Passing --config drops all prior choices.
+	const pinned = new Set(saved?.overrides.fields);
+	const settings = mapSettings(fields, (field, path) => {
+		if (field.policy === "global" || field === fields.plugins) return;
+		const value = settingAt(input, path);
+		if (value !== undefined) pinned.add(path);
+		if (saved && (field.policy === "snapshot" || pinned.has(path)))
+			return value ?? settingAt(saved, path);
+		return value ?? settingAt(local, path);
+	});
+	const ids =
+		saved?.overrides.plugins ??
+		(input.plugins?.length === 0
+			? "all"
+			: (input.plugins ?? []).map((plugin) => plugin.id));
+	const plugins = await resolvePlugins(
+		local,
+		ids,
+		saved?.plugins ?? input.plugins ?? [],
+		saved ? undefined : projectDir,
+	);
+	const config = configSchema.parse({
+		...settings,
+		projectDir: saved?.projectDir ?? projectDir,
+		overrides: { fields: [...pinned].sort(), plugins: ids },
+		plugins,
+	});
+	config.login = resolveLogin(
+		config.login,
+		pinned.has("login") ? config.projectDir : undefined,
+	);
+	return revisionConfig(config);
+}
+
+export function launchSettings(config: SessionConfig) {
+	const stop = config.session?.stopIfIdleFor;
+	return {
+		url: config.session?.startUrl,
+		headed: config.browser?.headed ?? false,
+		idleTimeout: stop ? milliseconds(stop) / 1000 : 0,
+	};
+}
+
+export function commandTimeoutMs(config: SessionConfig) {
+	const timeout = config.commands?.timeout;
+	return timeout ? milliseconds(timeout) : undefined;
+}
+
+export function templateConfig(
+	config: SessionConfig,
+	startUrl: string,
+	probe = false,
+) {
 	const { revision: _revision, ...saved } = config;
-	return revisionConfig({ ...saved, plugins });
+	return revisionConfig({
+		...saved,
+		session: {
+			...saved.session,
+			startUrl,
+			...(probe && { stopIfIdleFor: undefined }),
+		},
+		...(probe && { browser: { ...saved.browser, headed: false } }),
+	});
 }
 
 async function resolvePlugins(
@@ -330,40 +376,6 @@ export async function validateConfigPlugins(
 	);
 }
 
-export type StartOptions = Partial<
-	Pick<SessionRecord, "url" | "headed" | "template">
-> & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
-
-const templateIdleSeconds = 24 * 60 * 60;
-
-export function resolveStartSettings(
-	local: LocalConfig,
-	options: StartOptions,
-	previous: SessionRecord | null,
-) {
-	const saved = options.config === undefined ? previous : null;
-	const defaults = options.editingTemplate
-		? templateIdleSeconds
-		: (local.session?.stopIfIdleFor ?? 0) / 1000;
-	const timeout = options.config?.session?.stopIfIdleFor;
-	return {
-		url:
-			options.url ?? (saved ? saved.url : (options.config?.url ?? local.url)),
-		headed:
-			options.headed ??
-			saved?.headed ??
-			options.config?.headed ??
-			local.headed ??
-			false,
-		idleTimeout:
-			timeout !== undefined
-				? timeout / 1000
-				: saved?.config.overrides.stopIfIdleFor
-					? saved.idleTimeout
-					: defaults,
-	};
-}
-
 const configSummarySchema = z.object({
 	revision: sessionConfigSchema.shape.revision,
 	plugins: z.array(pluginFields.omit({ options: true })),
@@ -416,51 +428,45 @@ export function inspectConfig(
 
 export async function inspectSettings(
 	sessionPath: string,
-	{ config, idleTimeout }: SessionRecord,
+	config: SessionConfig,
 ) {
 	const source = await readLocalConfigSource();
-	const retention = await readIdleDeletionMs(source).then(
-		(duration) => ({ duration }),
-		(error: Error) => ({ duration: undefined, error: error.message }),
+	const local = await readLocalConfig(source).then(
+		(value) => ({ value, error: undefined }),
+		(error: Error) => ({
+			value: { language: source.language },
+			error: error.message,
+		}),
 	);
-	function startup<T>(value: T | undefined, fallback: T | null = null) {
+	return mapSettings(fields, (field, path) => {
+		const { policy, applies } = field;
+		if (field === fields.plugins)
+			return {
+				policy,
+				applies,
+				scope: "session",
+				inherit: config.overrides.plugins !== "all",
+				overrides: config.overrides.plugins,
+			};
+		const global = policy === "global";
+		const value = settingAt(global ? local.value : config, path);
+		const error =
+			global && local.error && value === undefined ? local.error : undefined;
 		return {
-			value: value ?? fallback,
-			scope: "session",
-			source: value === undefined ? "default" : sessionPath,
-			applies: "startup",
+			policy,
+			applies,
+			scope: global ? "global" : "session",
+			source:
+				value === undefined && !error
+					? "default"
+					: global
+						? source.path
+						: sessionPath,
+			...(!global && { overridden: config.overrides.fields.includes(path) }),
+			...(field.sensitive
+				? { configured: value !== undefined }
+				: { value: value ?? field.fallback ?? null }),
+			...(error && { error }),
 		};
-	}
-	return {
-		language: {
-			value: source.language ?? "en",
-			scope: "global",
-			source: source.language ? source.path : "default",
-			applies: "request",
-		},
-		chromeArgs: {
-			...startup(config.chrome?.args, []),
-			overridden: config.overrides.chromeArgs,
-			policy: "snapshot",
-		},
-		idleTimeoutSeconds: {
-			...startup(idleTimeout),
-			overridden: config.overrides.stopIfIdleFor,
-			policy: "restart",
-		},
-		plugins: {
-			scope: "session",
-			applies: "startup",
-			policy: "restart",
-			inherit: config.overrides.plugins !== "all",
-			overrides: config.overrides.plugins,
-		},
-		deleteIfIdleForMs: {
-			value: retention.duration ?? null,
-			scope: "global",
-			source: retention.duration ? source.path : "default",
-			applies: "live",
-			...("error" in retention && { error: retention.error }),
-		},
-	};
+	});
 }

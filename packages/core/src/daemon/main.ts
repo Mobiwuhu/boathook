@@ -6,7 +6,11 @@ import { z } from "incur";
 import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
-import { requireLoginCheckFile } from "../config/session.ts";
+import {
+	commandTimeoutMs,
+	launchSettings,
+	requireLoginCheckFile,
+} from "../config/session.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
@@ -108,11 +112,24 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	const paths = sessionPaths(record.name);
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
-	const { projectDir, commands, proxy, chrome } = record.config;
-	const config: CommandConfig = { ...commands, projectDir };
+	const {
+		projectDir,
+		environments,
+		permissions,
+		artifacts,
+		browser: options,
+	} = record.config;
+	const { headed, idleTimeout } = launchSettings(record.config);
+	const config: CommandConfig = {
+		environments,
+		permissions,
+		artifacts,
+		timeout: commandTimeoutMs(record.config),
+		projectDir,
+	};
 	const browserSettings = {
-		proxy: proxy?.enabled ? proxy : undefined,
-		args: chrome?.args,
+		proxy: options?.proxy?.enabled ? options.proxy : undefined,
+		args: options?.args,
 	};
 	const plugins = await (async () => {
 		await requireLoginCheckFile(record.config.login);
@@ -188,7 +205,7 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 		browser = await launchChrome({
 			instanceArgument: instanceArgument(paths.socketPath, id),
 			profilePath: paths.profilePath,
-			headless: !record.headed,
+			headless: !headed,
 			executablePath: chromeExecutable(),
 			extensionDirectory: join(paths.run, "network-extension"),
 			...browserSettings,
@@ -210,7 +227,7 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 				token: generateToken(paths.tokenPath),
 				browserSettings,
 			},
-			{ socket, instance, release, idleTimeoutMs: record.idleTimeout * 1000 },
+			{ socket, instance, release, idleTimeoutMs: idleTimeout * 1000 },
 			async (drained) => {
 				try {
 					if (!drained) await closeBrowser(false);

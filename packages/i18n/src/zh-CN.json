@@ -805,6 +805,7 @@
 	"commands.wait.urlMatchRequiresUrl": "--url-match 需要 --url。",
 	"commands.wait.waitCancelled": "等待已取消。",
 	"commands.wait.waitedMs": "已等待 {{ms}} 毫秒",
+	"config.schema.commandTimeout": "命令超时请使用正整数和单位，例如 250ms、30s 或 2m，最长为 2147483647ms。",
 	"config.schema.useDurationLikeDHOr": "使用持续时间，如 7d、24h 或 30m。",
 	"config.session.cannotFindPluginEntryPleaseCheck": "找不到插件 {{id}} 的入口 {{entry}}。请检查文件路径或项目依赖。",
 	"config.session.cannotFindPluginEntrySkippingPlease": "找不到插件 {{id}} 的入口 {{entry}}，已跳过。请检查文件路径或项目依赖。",

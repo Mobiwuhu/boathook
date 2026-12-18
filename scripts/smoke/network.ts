@@ -250,15 +250,16 @@ export default async ({ page, context, input }) => {
 	const inspected = await session("qa", "config", "inspect");
 	assert.deepEqual(inspected.settings.language, {
 		value: "zh-CN",
+		policy: "global",
 		scope: "global",
 		source: localConfig,
 		applies: "request",
 	});
-	assert.equal(inspected.settings.idleTimeoutSeconds.source, inspected.path);
-	assert.equal(inspected.settings.chromeArgs.scope, "session");
-	assert.equal(inspected.settings.idleTimeoutSeconds.scope, "session");
-	assert.equal(inspected.settings.deleteIfIdleForMs.value, null);
-	assert.equal(inspected.settings.deleteIfIdleForMs.scope, "global");
+	assert.equal(inspected.settings.session.stopIfIdleFor.source, "default");
+	assert.equal(inspected.settings.browser.args.scope, "session");
+	assert.equal(inspected.settings.session.stopIfIdleFor.scope, "session");
+	assert.equal(inspected.settings.session.deleteIfIdleFor.value, null);
+	assert.equal(inspected.settings.session.deleteIfIdleFor.scope, "global");
 	const token = readToken(
 		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
 	);

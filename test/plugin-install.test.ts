@@ -128,8 +128,6 @@ async function saveStoppedSession(name: string, config?: SessionConfig) {
 	prepareSessionDirectories(paths);
 	await writeRecord(paths.sessionPath, {
 		name,
-		headed: false,
-		idleTimeout: 0,
 		config: config ?? (await resolveConfig({ plugins: [] })),
 	});
 	return paths;

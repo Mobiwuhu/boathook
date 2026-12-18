@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
+import { commandTimeoutMs } from "../config/session.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
@@ -88,7 +89,7 @@ export async function sessionRequest(
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
-	const budget = resolveTimeout(payload.timeout, config.commands.timeout);
+	const budget = resolveTimeout(payload.timeout, commandTimeoutMs(config));
 	const waitMs = Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);

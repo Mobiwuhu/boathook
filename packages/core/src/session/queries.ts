@@ -45,7 +45,7 @@ export async function inspectSessionConfig(
 	const inspection = runtime
 		? configInspectionSchema.parse(runtime.data)
 		: inspectConfig(record.config, id);
-	const proxy = record.config.proxy;
+	const proxy = record.config.browser?.proxy;
 	const url = proxy && new URL(proxy.server);
 	return {
 		path: paths.sessionPath,
@@ -53,7 +53,7 @@ export async function inspectSessionConfig(
 		...(active && { socketPath: paths.socketPath }),
 		...inspection,
 		...(!id && {
-			settings: await inspectSettings(paths.sessionPath, record),
+			settings: await inspectSettings(paths.sessionPath, record.config),
 			proxy: {
 				enabled: proxy?.enabled ?? false,
 				...(url && {

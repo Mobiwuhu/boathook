@@ -1,8 +1,7 @@
-import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { callSchema } from "../ipc/protocol.ts";
-import { durationMs } from "../runtime/duration.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import type { configInputSchema } from "./fields.ts";
 
 export const TRUST_PROJECT_CONFIG_ENV = "BOATHOOK_TRUST_PROJECT_CONFIG";
 
@@ -11,7 +10,7 @@ const urlPattern = z.strictObject({ urlPattern: z.string() });
 const elementVisible = z.strictObject({ elementVisible: z.string() });
 const textVisible = z.strictObject({ textVisible: z.string() });
 
-const environmentSchema = z.strictObject({
+export const environmentSchema = z.strictObject({
 	loginUrl: z.string().url(),
 	userEnvVar: z.string().min(1),
 	passEnvVar: z.string().min(1),
@@ -41,29 +40,10 @@ const assertConditionSchema = z.union([
 ]);
 export type AssertCondition = z.infer<typeof assertConditionSchema>;
 
-const permissionSchema = z.strictObject({
+export const permissionSchema = z.strictObject({
 	page: z.string(),
 	granted: assertConditionSchema,
 	denied: assertConditionSchema,
-});
-
-const retentionDuration = z
-	.string()
-	.refine(
-		(value) => durationMs.safeParse(value).success,
-		t("config.schema.useDurationLikeDHOr"),
-	)
-	.optional();
-
-const artifactsSchema = z.strictObject({
-	retention: z
-		.strictObject({
-			default: retentionDuration,
-			screenshots: retentionDuration,
-			traces: retentionDuration,
-			videos: retentionDuration,
-		})
-		.optional(),
 });
 
 const flowConditionSchema = z.union([
@@ -124,14 +104,11 @@ export const flowSchema = z.strictObject({
 });
 export type FlowConfig = z.infer<typeof flowSchema>;
 
-export const commandSettingsSchema = z.strictObject({
-	environments: z.record(z.string(), environmentSchema).optional(),
-	permissions: z.record(z.string(), permissionSchema).optional(),
-	artifacts: artifactsSchema.optional(),
-	timeout: z.number().int().positive().max(MAX_TIMEOUT_MS).optional(),
-});
-
-export type CommandConfig = z.infer<typeof commandSettingsSchema> & {
+export type CommandConfig = Pick<
+	z.infer<typeof configInputSchema>,
+	"environments" | "permissions" | "artifacts"
+> & {
+	timeout?: number;
 	projectDir?: string;
 };
 

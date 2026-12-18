@@ -42,7 +42,7 @@ views {
 
   view configuration of boathook {
     title 'boathook · 配置读取、快照与生效范围'
-    description '全局配置接受全部字段。--config 替换会话覆盖，省略项从全局取值。普通重开保留快照和显式覆盖，其余插件及停机时间跟随全局。语言按命令生效，删除期限在清理时复核。'
+    description 'Core 按字段声明生成全局配置与会话子集。global 仅全局，follow 在重开时刷新未覆盖项，snapshot 保留上次启动值。--config 替换会话覆盖，逐项重新取默认值。'
     include
       boathook.cli,
       boathook.config,

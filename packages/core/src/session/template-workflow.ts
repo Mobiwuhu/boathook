@@ -40,9 +40,9 @@ export function loginToTemplate(
 			const entry =
 				url ??
 				current?.draft?.url ??
-				config?.url ??
+				config?.session?.startUrl ??
 				current?.saved?.url ??
-				(await readLocalConfig()).url;
+				(await readLocalConfig()).session?.startUrl;
 			if (!entry)
 				throw new CommandError(
 					"URL_REQUIRED",
@@ -138,9 +138,12 @@ export async function saveTemplate(
 				),
 			);
 		const local = from || config ? await readLocalConfig() : {};
-		const check = resolveLogin(local, config);
+		const check = resolveLogin(
+			config?.login ?? local.login,
+			config?.login ? process.cwd() : undefined,
+		);
 		if (from) {
-			const entry = url ?? config?.url ?? local.url;
+			const entry = url ?? config?.session?.startUrl ?? local.session?.startUrl;
 			return saveProfileTemplate(
 				dir,
 				name,
@@ -170,7 +173,10 @@ export async function saveTemplate(
 			let entry = url;
 			if (entry === undefined) {
 				if (draft) entry = current.saved ? current.saved.url : draft.url;
-				else entry = readActiveTabUrl(paths.statePath) ?? record.url;
+				else
+					entry =
+						readActiveTabUrl(paths.statePath) ??
+						record.config.session?.startUrl;
 			}
 			const probeUrl = entry ?? "about:blank";
 			return saveProfileTemplate(

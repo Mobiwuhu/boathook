@@ -9,17 +9,23 @@ import {
 } from "../packages/core/src/config/local.ts";
 import {
 	changePluginState,
+	commandTimeoutMs,
 	configInputSchema,
 	enabledPluginSpecs,
 	inspectConfig,
 	inspectSettings,
+	launchSettings,
 	overridePlugin,
 	parseConfigJson,
-	reopenConfig,
 	resolveConfig,
-	resolveStartSettings,
+	resolveStartConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
+
+const reopenConfig = (
+	config: Awaited<ReturnType<typeof resolveConfig>>,
+	local: Awaited<ReturnType<typeof readLocalConfig>>,
+) => resolveStartConfig(local, {}, config);
 
 const originalState = process.env.BOATHOOK_STATE_DIR;
 let root: string;
@@ -59,7 +65,7 @@ describe("session configuration", () => {
 		return { exit, out: JSON.parse(stdout) };
 	};
 	const validate = ["config", "validate", "--config"];
-	const config = '{"browser":{"chrome":{"args":[]}}}';
+	const config = '{"browser":{"args":[]}}';
 
 	test("reads session JSON from a file or stdin and rejects missing or malformed input", async () => {
 		await Bun.write(join(root, "session config.json"), config);
@@ -150,9 +156,9 @@ describe("session configuration", () => {
 		expect(await readLocalConfig()).toEqual({
 			language: "en",
 			browser: {
-				chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+				args: ["--disable-features=LocalNetworkAccessChecks"],
 			},
-			session: { stopIfIdleFor: 86_400_000, deleteIfIdleFor: 604_800_000 },
+			session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 		});
 		// Comment out just the delete rule, leaving a trailing comma.
 		const custom = installed.replace(
@@ -163,7 +169,7 @@ describe("session configuration", () => {
 		initialize();
 		expect(await Bun.file(config).text()).toBe(custom);
 		expect((await readLocalConfig()).session).toEqual({
-			stopIfIdleFor: 86_400_000,
+			stopIfIdleFor: "1d",
 		});
 		await rm(config);
 		await mkdir(join(root, "sessions"));
@@ -183,86 +189,216 @@ describe("session configuration", () => {
 		};
 		expect(await read({})).toEqual({});
 		expect(await read({ stopIfIdleFor: "8d" })).toEqual({
-			stopIfIdleFor: 691_200_000,
+			stopIfIdleFor: "8d",
 		});
 		expect(await read({ deleteIfIdleFor: "30m" })).toEqual({
-			deleteIfIdleFor: 1_800_000,
+			deleteIfIdleFor: "30m",
 		});
 		expect(await read(session)).toEqual({
-			stopIfIdleFor: 600_000,
-			deleteIfIdleFor: 1_209_600_000,
+			stopIfIdleFor: "10m",
+			deleteIfIdleFor: "14d",
 		});
 		expect(
 			await read({ stopIfIdleFor: "2h", deleteIfIdleFor: "120m" }),
 		).toEqual({
-			stopIfIdleFor: 7_200_000,
-			deleteIfIdleFor: 7_200_000,
+			stopIfIdleFor: "2h",
+			deleteIfIdleFor: "120m",
 		});
 		expect(await read({ stopIfIdleFor: "7d", deleteIfIdleFor: "1d" })).toEqual({
-			stopIfIdleFor: 604_800_000,
-			deleteIfIdleFor: 86_400_000,
+			stopIfIdleFor: "7d",
+			deleteIfIdleFor: "1d",
 		});
 	});
-	test("recomputes inherited idle time and keeps explicit launch choices", async () => {
-		const config = await resolveConfig({
-			plugins: [],
-			url: "https://saved.test/",
-		});
-		const local = { session: { stopIfIdleFor: 300_000 } };
-		const previous = {
-			name: "qa",
-			config,
-			...resolveStartSettings({}, { url: "https://cli.test/" }, null),
+	test("reopens snapshots and inherited settings, and replaces all overrides on explicit input", async () => {
+		const local = { session: { stopIfIdleFor: "5m" } };
+		const initial = await resolveStartConfig(
+			{},
+			{ url: "https://cli.test/", headed: false },
+		);
+		expect(launchSettings(initial).idleTimeout).toBe(0);
+		const changed = {
+			...local,
+			browser: { headed: true, args: ["--lang=fr"] },
 		};
-		expect(previous.idleTimeout).toBe(0);
-		expect(resolveStartSettings(local, {}, previous)).toMatchObject({
-			url: previous.url,
+		const reopened = await reopenConfig(initial, changed);
+		expect(launchSettings(reopened)).toEqual({
+			url: "https://cli.test/",
+			headed: false,
 			idleTimeout: 300,
 		});
+		expect(reopened.browser?.args).toBeUndefined();
 		const input = parseConfigJson(
-			'{"session":{"stopIfIdleFor":"90s"},"url":"https://new.test/","headed":true}',
+			'{"session":{"stopIfIdleFor":"90s","startUrl":"https://new.test/"},"browser":{"headed":true}}',
 		);
-		const explicit = resolveStartSettings(
-			{ session: { stopIfIdleFor: 90_000 } },
+		const explicit = await resolveStartConfig(
+			{ session: { stopIfIdleFor: "90s" } },
 			{ config: input },
-			previous,
+			initial,
 		);
-		expect(explicit).toEqual({ url: input.url, headed: true, idleTimeout: 90 });
-		const saved = {
-			name: "qa",
-			...explicit,
-			config: await resolveConfig(input),
-		};
-		expect(resolveStartSettings(local, {}, saved)).toEqual(explicit);
-		expect(resolveStartSettings(local, { config: {} }, saved)).toEqual({
+		expect(launchSettings(explicit)).toEqual({
+			url: "https://new.test/",
+			headed: true,
+			idleTimeout: 90,
+		});
+		expect(await reopenConfig(explicit, local)).toEqual(explicit);
+		const reset = await resolveStartConfig(local, { config: {} }, explicit);
+		expect(launchSettings(reset)).toEqual({
 			url: undefined,
 			headed: false,
 			idleTimeout: 300,
 		});
-		expect(resolveStartSettings({}, { config: {} }, saved).idleTimeout).toBe(0);
+		expect(launchSettings(await reopenConfig(reset, {})).idleTimeout).toBe(0);
 		expect(
-			resolveStartSettings(local, { editingTemplate: true }, null).idleTimeout,
-		).toBe(86_400);
+			launchSettings(await resolveStartConfig(local, { editingTemplate: true }))
+				.idleTimeout,
+		).toBe(86400);
 	});
 
-	test("inspection distinguishes omitted Chrome args from an explicit empty array", async () => {
+	test("inspects each declared path and distinguishes empty values, snapshots and live settings", async () => {
 		const path = join(root, "session.json");
-		const record = { name: "qa", headed: false, idleTimeout: 0 };
-		const config = await resolveConfig({ plugins: [] });
-		const defaults = await inspectSettings(path, { ...record, config });
-		expect(defaults.chromeArgs).toMatchObject({ value: [], source: "default" });
-		expect(defaults.idleTimeoutSeconds).toMatchObject({
-			value: 0,
-			source: path,
+		const defaults = await inspectSettings(path, await resolveConfig({}));
+		expect(defaults).toMatchObject({
+			browser: {
+				args: {
+					value: [],
+					source: "default",
+					policy: "snapshot",
+					overridden: false,
+				},
+				headed: { value: false },
+			},
+			session: {
+				stopIfIdleFor: { value: null, policy: "follow" },
+				deleteIfIdleFor: { policy: "global", applies: "live" },
+			},
+			commands: { timeout: { value: "30s" } },
 		});
-		const cleared = await inspectSettings(path, {
-			...record,
-			config: await resolveConfig({
-				plugins: [],
-				browser: { chrome: { args: [] } },
-			}),
+		const config = await resolveConfig({
+			browser: { args: [] },
+			login: { check: "./check", input: { key: "secret" } },
 		});
-		expect(cleared.chromeArgs).toMatchObject({ value: [], source: path });
+		const cleared = await inspectSettings(path, config);
+		expect(cleared).toMatchObject({
+			browser: { args: { value: [], source: path, overridden: true } },
+			login: { configured: true },
+		});
+		expect(JSON.stringify(cleared)).not.toContain("secret");
+	});
+
+	test("inherits independent retention values and keeps opaque objects intact", async () => {
+		const local = {
+			artifacts: {
+				retention: { default: "7d", screenshots: "3d", videos: "14d" },
+			},
+			browser: {
+				proxy: {
+					server: "http://first.test",
+					enabled: true,
+					username: "a",
+					password: "inherited-sensitive-test-value",
+				},
+			},
+			login: {
+				check: "./original.ts",
+				input: { key: "inherited-sensitive-test-value" },
+			},
+		};
+		const input = {
+			artifacts: { retention: { screenshots: "1d" } },
+			browser: { proxy: { server: "http://next.test", enabled: true } },
+			login: { check: "./new.ts" },
+		};
+		const config = await resolveConfig(input, root, local);
+		expect(config.artifacts?.retention).toEqual({
+			default: "7d",
+			screenshots: "1d",
+			videos: "14d",
+		});
+		expect(config.browser?.proxy).toEqual(input.browser.proxy);
+		expect(config.login).toEqual({ check: join(root, "new.ts") });
+		expect(JSON.stringify(config)).not.toContain(
+			"inherited-sensitive-test-value",
+		);
+		expect(await reopenConfig(config, {})).toEqual(config);
+		const inspected = await inspectSettings("session.json", config);
+		expect(inspected).toMatchObject({
+			artifacts: {
+				retention: {
+					screenshots: { overridden: true },
+					videos: { overridden: false, value: "14d" },
+				},
+			},
+		});
+	});
+
+	test("partial replacement drops old overrides before inheriting independent fields", async () => {
+		const before = await resolveConfig({
+			browser: { args: [] },
+			session: { stopIfIdleFor: "90s" },
+			plugins: [],
+		});
+		const global = {
+			browser: { args: ["--lang=fr"] },
+			session: { stopIfIdleFor: "10m" },
+			plugins: [{ id: "demo", enabled: false }],
+		};
+		const config = { session: { startUrl: "https://new.test/" } };
+		const replaced = await resolveStartConfig(global, { config }, before);
+		expect(replaced).toEqual(
+			await resolveConfig(config, process.cwd(), global),
+		);
+		expect(replaced.overrides).toEqual({
+			fields: ["session.startUrl"],
+			plugins: [],
+		});
+		expect(replaced).toMatchObject(global);
+	});
+
+	test("inspection follows the live global policy and retains valid language on errors", async () => {
+		const file = join(root, "config.json");
+		const config = await resolveConfig({});
+		await Bun.write(
+			file,
+			'{"language":"zh-CN","session":{"deleteIfIdleFor":"invalid"}}',
+		);
+		const invalid = await withLocalConfig(() =>
+			inspectSettings("session.json", config),
+		);
+		expect(invalid).toMatchObject({
+			language: { value: "zh-CN" },
+			session: {
+				deleteIfIdleFor: { error: expect.stringContaining("无法读取本机配置") },
+			},
+		});
+		await Bun.write(file, '{"session":{"deleteIfIdleFor":"7d"}}');
+		expect(await inspectSettings("session.json", config)).toMatchObject({
+			session: {
+				deleteIfIdleFor: {
+					value: "7d",
+					source: file,
+					policy: "global",
+					applies: "live",
+				},
+			},
+		});
+	});
+
+	test("parses command timeout units and uses command line start options last", async () => {
+		const config = parseConfigJson(
+			'{"commands":{"timeout":"250ms"},"session":{"startUrl":"https://input.test"},"browser":{"headed":true}}',
+		);
+		const result = await resolveStartConfig(
+			{},
+			{ config, headed: false, url: "https://cli.test" },
+		);
+		expect(launchSettings(result)).toMatchObject({
+			url: "https://cli.test",
+			headed: false,
+		});
+		expect(commandTimeoutMs(result)).toBe(250);
+		expect(
+			commandTimeoutMs(await resolveConfig({ commands: { timeout: "2m" } })),
+		).toBe(120_000);
 	});
 
 	test("rejects invalid durations and unknown idle settings", async () => {
@@ -290,22 +426,22 @@ describe("session configuration", () => {
 		const resolve = (browser: object = {}) =>
 			resolveConfig(parseConfigJson(JSON.stringify({ browser })), root);
 		const empty = await resolve();
-		expect(empty.chrome).toBeUndefined();
+		expect(empty.browser).toBeUndefined();
 		const args = ["--disable-features=First,Second", "--window-size=800,600"];
-		await Bun.write(local, JSON.stringify({ browser: { chrome: { args } } }));
+		await Bun.write(local, JSON.stringify({ browser: { args } }));
 		const inherited = await resolve({
 			proxy: { server: "http://127.0.0.1:8123" },
 		});
-		expect(inherited.chrome?.args).toEqual(args);
-		expect(inherited.proxy?.enabled).toBe(true);
+		expect(inherited.browser?.args).toEqual(args);
+		expect(inherited.browser?.proxy?.enabled).toBe(true);
 		const override = await resolve({
-			chrome: { args: ["--disable-features=Other"] },
+			args: ["--disable-features=Other"],
 		});
-		expect(override.chrome?.args).toEqual(["--disable-features=Other"]);
-		expect((await resolve({ chrome: { args: [] } })).chrome?.args).toEqual([]);
+		expect(override.browser?.args).toEqual(["--disable-features=Other"]);
+		expect((await resolve({ args: [] })).browser?.args).toEqual([]);
 		expect((await resolve()).revision).not.toBe(empty.revision);
 		expect((await resolve()).revision).not.toEqual(
-			(await resolve({ chrome: { args } })).revision,
+			(await resolve({ args })).revision,
 		);
 		expect(
 			sessionConfigSchema.parse(JSON.parse(JSON.stringify(inherited))),
@@ -320,7 +456,7 @@ describe("session configuration", () => {
 			"{",
 			'{"plugins":[{"id":"headers"},{"id":"headers"}]}',
 			'{"browser":{"proxy":{"server":"invalid"}}}',
-			'{"browser":{"chrome":{"args":["--user-data-dir=bad"]}}}',
+			'{"browser":{"args":["--user-data-dir=bad"]}}',
 		]) {
 			await Bun.write(join(root, "config.json"), raw);
 			await expect(resolveConfig({ plugins: [] }, root)).rejects.toMatchObject({
@@ -347,10 +483,8 @@ describe("session configuration", () => {
 			"--user-agent=bad",
 		]) {
 			expect(() =>
-				parseConfigJson(
-					JSON.stringify({ browser: { chrome: { args: [arg] } } }),
-				),
-			).toThrow("browser.chrome.args");
+				parseConfigJson(JSON.stringify({ browser: { args: [arg] } })),
+			).toThrow("browser.args");
 		}
 	});
 
@@ -397,7 +531,7 @@ describe("session configuration", () => {
 					videos: "30d",
 				},
 			},
-			timeout: 2500,
+			commands: { timeout: "2500ms" },
 		};
 		const config = await resolveConfig(
 			parseConfigJson(
@@ -415,9 +549,9 @@ describe("session configuration", () => {
 			sessionConfigSchema.parse(JSON.parse(JSON.stringify(config))),
 		).toMatchObject({
 			projectDir: root,
-			commands,
+			...commands,
 			login: { check: join(root, "verify.ts") },
-			proxy: { server: "http://127.0.0.1:9876", enabled: false },
+			browser: { proxy: { server: "http://127.0.0.1:9876", enabled: false } },
 		});
 	});
 
@@ -428,41 +562,43 @@ describe("session configuration", () => {
 			await Bun.write(join(dir, "plugin.ts"), "export default {};");
 		const defaults = {
 			language: "zh-CN",
-			url: "https://example.org/",
-			headed: true,
-			timeout: 2500,
+			commands: { timeout: "2500ms" },
 			browser: {
-				chrome: { args: ["--lang=en"] },
+				headed: true,
+				args: ["--lang=en"],
 				proxy: { server: "http://localhost:9000" },
 			},
 			login: { check: "./verify.ts" },
 			plugins: [{ id: "demo", entry: "./plugin.ts" }],
-			session: { stopIfIdleFor: "90s", deleteIfIdleFor: "1d" },
+			session: {
+				startUrl: "https://example.org/",
+				stopIfIdleFor: "90s",
+				deleteIfIdleFor: "1d",
+			},
 		};
 		await Bun.write(join(root, "config.json"), JSON.stringify(defaults));
 		const local = await readLocalConfig();
 		const initial = await resolveConfig({}, project, local);
-		expect(initial.commands).toEqual({ timeout: 2500 });
+		expect(initial.commands).toEqual({ timeout: "2500ms" });
 		expect(initial.login?.check).toBe(join(root, "verify.ts"));
 		expect(initial.plugins[0].entry).toBe(join(root, "plugin.ts"));
-		expect(resolveStartSettings(local, {}, null)).toEqual({
-			url: defaults.url,
+		expect(launchSettings(initial)).toEqual({
+			url: defaults.session.startUrl,
 			headed: true,
 			idleTimeout: 90,
 		});
 		const reopened = await reopenConfig(initial, {});
 		expect(reopened).toMatchObject({
-			chrome: initial.chrome,
-			proxy: initial.proxy,
+			browser: initial.browser,
 			login: initial.login,
 			commands: initial.commands,
-			url: initial.url,
+			session: { startUrl: defaults.session.startUrl },
 			plugins: [],
 		});
 		const replacement = await resolveConfig(
 			configInputSchema.parse({
-				browser: { chrome: { args: [] } },
-				timeout: 1000,
+				browser: { args: [] },
+				commands: { timeout: "1s" },
 				login: defaults.login,
 				plugins: defaults.plugins,
 			}),
@@ -470,9 +606,8 @@ describe("session configuration", () => {
 			local,
 		);
 		expect(replacement).toMatchObject({
-			chrome: { args: [] },
-			proxy: initial.proxy,
-			commands: { timeout: 1000 },
+			browser: { args: [], proxy: initial.browser?.proxy },
+			commands: { timeout: "1s" },
 			login: { check: join(project, "verify.ts") },
 			plugins: [{ entry: join(project, "plugin.ts") }],
 		});
@@ -594,6 +729,14 @@ describe("session configuration", () => {
 	});
 
 	test.each([
+		{ url: "https://example.com" },
+		{ headed: true },
+		{ timeout: 2500 },
+		{ browser: { chrome: { args: [] } } },
+		{ commands: { timeout: 2500 } },
+		{ commands: { timeout: "0s" } },
+		{ commands: { timeout: "2147483648ms" } },
+		{ commands: { timeout: "30" } },
 		{ language: "zh-CN" },
 		{ session: { deleteIfIdleFor: "1d" } },
 		{ session: { stopIfIdleFor: "0s" } },

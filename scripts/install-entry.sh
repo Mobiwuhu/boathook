@@ -32,7 +32,7 @@ initialize_local_config() (
   "language": "en",
   "browser": {
     // Use [] to keep Chrome's local network access checks enabled.
-    "chrome": { "args": ["--disable-features=LocalNetworkAccessChecks"] }
+    "args": ["--disable-features=LocalNetworkAccessChecks"]
   },
   "session": {
     // Both times count from last use. Comment out either rule to disable it.

@@ -54,8 +54,6 @@ async function listen(name: string, responsive = true, address?: string) {
 	await writeRecord(paths.sessionPath, {
 		name,
 		config,
-		headed: false,
-		idleTimeout: 0,
 	});
 	const instance = {
 		id: crypto.randomUUID(),
@@ -164,8 +162,6 @@ test("idle inventory uses the daemon snapshot while running and follows stopped 
 	await writeRecord(paths.sessionPath, {
 		name: "clock",
 		config: await resolveConfig(parseConfigJson("{}")),
-		headed: false,
-		idleTimeout: 60,
 	});
 	expect((await sessionStatus("clock")).lastUsedAt).toBeNull();
 	expect(await listSessions(false, 60000)).toEqual([]);

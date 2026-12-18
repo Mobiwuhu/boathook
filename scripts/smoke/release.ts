@@ -125,7 +125,7 @@ try {
 			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
 				language: "en",
 				browser: {
-					chrome: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+					args: ["--disable-features=LocalNetworkAccessChecks"],
 				},
 				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 			});
@@ -141,7 +141,7 @@ try {
 				async (file) => (await stat(join(installedRelease, file))).ino,
 			),
 		);
-		const custom = '{"browser":{"chrome":{"args":[]}}}';
+		const custom = '{"browser":{"args":[]}}';
 		await Bun.write(localConfig, custom);
 		const listPlugins = async () =>
 			JSON.parse(await run([binary, "--json", "plugin", "list"])).data;

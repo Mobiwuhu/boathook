@@ -21,7 +21,7 @@ export async function checkConditions({
 	});
 	const page = new URL("/fixture", site.url).href;
 	const config = {
-		url: page,
+		session: { startUrl: page },
 		permissions: {
 			edit: {
 				page,

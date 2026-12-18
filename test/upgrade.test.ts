@@ -133,8 +133,6 @@ esac
 				join(directory, "session.json"),
 				JSON.stringify({
 					name,
-					headed: false,
-					idleTimeout: 0,
 					config: await resolveConfig({ plugins: [...entries] }, scratch, {}),
 				}),
 			);

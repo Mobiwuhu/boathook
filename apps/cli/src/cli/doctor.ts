@@ -21,6 +21,7 @@ export async function doctor() {
 		process.env.BOATHOOK_STATE_DIR = state;
 		await startSession(name, {
 			config: { browser, plugins: [] },
+			headed: false,
 			url: /* i18n-technical: Machine-readable syntax or value */ "data:text/html,<title>boathook ready</title>",
 		});
 		started = true;
