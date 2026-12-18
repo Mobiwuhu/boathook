@@ -8,9 +8,14 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
-import { positiveDurationMs } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { localConfigPath } from "../storage/paths.ts";
+import {
+	browserDefaults,
+	chromeSchema,
+	type LocalConfig,
+	readLocalConfig,
+	readLocalConfigSource,
+} from "./local.ts";
 import { commandSettingsSchema } from "./schema.ts";
 
 const pluginSchema = z.strictObject({
@@ -31,56 +36,6 @@ export const loginSchema = z.strictObject({
 	input: z.json().optional(),
 });
 export type LoginCheck = z.infer<typeof loginSchema>;
-
-const chromeArg = z
-	.string()
-	.regex(/^--[a-zA-Z0-9][a-zA-Z0-9_-]*(?:=.*)?$/, {
-		error: () => t("config.session.useFlagOrFlagValueOnly"),
-	})
-	.refine((arg) => !arg.includes("\0"), {
-		error: () => t("config.session.launchArgumentsCannotContainNullCharacters"),
-	})
-	.refine(
-		(arg) =>
-			!/^--(?:user-data-dir|profile-directory|remote-debugging-[\w-]+|boathook-instance|headless|user-agent|proxy-server|proxy-bypass-list)(?:=|$)/i.test(
-				arg,
-			),
-		{ error: () => t("config.session.thisParameterManagedBy") },
-	);
-const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
-const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
-// Only the installer supplies defaults. Omitting a rule must disable it.
-const localSessionPolicy = z.strictObject({
-	stopIfIdleFor: positiveDurationMs.optional(),
-	deleteIfIdleFor: positiveDurationMs.optional(),
-});
-const localConfigSchema = z.strictObject({
-	language: z.enum(["en", "zh-CN"]).optional(),
-	browser: browserDefaults.optional(),
-	session: localSessionPolicy.optional(),
-});
-
-export async function readLocalConfig(): Promise<
-	z.infer<typeof localConfigSchema>
-> {
-	const path = localConfigPath();
-	try {
-		return localConfigSchema.parse(
-			Bun.JSONC.parse(await Bun.file(path).text()),
-		);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-		const detail =
-			error instanceof z.ZodError
-				? z.prettifyError(error)
-				: ((error as NodeJS.ErrnoException).code ??
-					t("config.session.invalidJsonOrJsonc"));
-		throw new CommandError(
-			"INVALID_CONFIG",
-			t("config.session.failedReadLocalConfiguration", { path, detail }),
-		);
-	}
-}
 
 export const configInputSchema = z.strictObject({
 	...commandSettingsSchema.shape,
@@ -175,11 +130,11 @@ export function parseConfigJson(text: string): ConfigInput {
 export async function resolveConfig(
 	input: ConfigInput,
 	projectDir = process.cwd(),
-	local?: z.infer<typeof localConfigSchema>,
+	local?: LocalConfig,
 ): Promise<SessionConfig> {
 	const { plugins: declared, url, browser, login, ...commands } = input;
-	const chrome =
-		browser?.chrome ?? (local ?? (await readLocalConfig())).browser?.chrome;
+	const defaults = local ?? (await readLocalConfig());
+	const chrome = browser?.chrome ?? defaults.browser?.chrome;
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
 	const installed = declared.some(({ enabled, entry }) => enabled && !entry)
@@ -317,6 +272,43 @@ export async function validateConfigPlugins(
 	);
 }
 
+export async function prepareStartupConfig(
+	input: ConfigInput,
+	local?: LocalConfig,
+): Promise<SessionConfig> {
+	const config = await resolveConfig(input, process.cwd(), local);
+	await validateConfigPlugins(config);
+	return config;
+}
+
+type SessionStartSettings = {
+	url?: string;
+	headed?: boolean;
+	idleTimeout?: number;
+	idleTimeoutExplicit?: true;
+};
+
+export function resolveStartSettings(
+	config: SessionConfig,
+	options: SessionStartSettings & { config?: ConfigInput },
+	previous: SessionStartSettings | null,
+	defaultIdleTimeout: number,
+) {
+	const explicit =
+		options.idleTimeout ??
+		(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
+	return {
+		url:
+			options.url ??
+			(previous && !options.config
+				? previous.url
+				: (config.url ?? previous?.url)),
+		headed: options.headed ?? previous?.headed ?? false,
+		idleTimeout: explicit ?? defaultIdleTimeout,
+		idleTimeoutExplicit: explicit === undefined ? undefined : (true as const),
+	};
+}
+
 const configSummarySchema = z.object({
 	revision: sessionConfigSchema.shape.revision,
 	plugins: z.array(pluginFields.omit({ options: true })),
@@ -365,4 +357,45 @@ export function inspectConfig(
 			t("config.session.thisSessionDoesNotHavePlugin", { id }),
 		);
 	return { revision: config.revision, plugin, ...state };
+}
+
+export async function inspectSettings(
+	sessionPath: string,
+	config: SessionConfig,
+	idleTimeout: number,
+	idleTimeoutExplicit?: true,
+) {
+	const source = await readLocalConfigSource();
+	const retention = await readLocalConfig(source).then(
+		(local) => ({ duration: local.session?.deleteIfIdleFor }),
+		(error: Error) => ({ duration: undefined, error: error.message }),
+	);
+	return {
+		language: {
+			value: source.language ?? "en",
+			scope: "global",
+			source: source.language ? source.path : "default",
+			applies: "request",
+		},
+		chromeArgs: {
+			value: config.chrome?.args ?? [],
+			scope: "session",
+			source: config.chrome ? sessionPath : "default",
+			applies: "startup",
+		},
+		idleTimeoutSeconds: {
+			value: idleTimeout,
+			scope: "session",
+			source: sessionPath,
+			...(idleTimeoutExplicit && { override: "--idle-timeout" }),
+			applies: "startup",
+		},
+		deleteIfIdleForMs: {
+			value: retention.duration ?? null,
+			scope: "global",
+			source: retention.duration ? source.path : "default",
+			applies: "live",
+			...("error" in retention && { error: retention.error }),
+		},
+	};
 }

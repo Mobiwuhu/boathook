@@ -11,7 +11,7 @@ import {
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { configJsonOption, readConfigJson } from "./config.ts";
+import { configOption, readConfig } from "./config.ts";
 import { local } from "./local.ts";
 import { writeError, writeResult } from "./output.ts";
 
@@ -63,7 +63,7 @@ export function createTemplateProgram(json: boolean) {
 					.url()
 					.optional()
 					.describe(t("cli.template.urlLogInThisTime")),
-				configJson: configJsonOption.optional(),
+				config: configOption.optional(),
 			}),
 			run: ({ args, options }) =>
 				perform(
@@ -72,9 +72,9 @@ export function createTemplateProgram(json: boolean) {
 						loginToTemplate(
 							args.name,
 							options.url,
-							options.configJson === undefined
+							options.config === undefined
 								? undefined
-								: await readConfigJson(options.configJson),
+								: await readConfig(options.config),
 						),
 					({ name, state }) =>
 						t("cli.template.viewLoginPageDraftSnapshotVerify", {
@@ -112,7 +112,7 @@ export function createTemplateProgram(json: boolean) {
 					.url()
 					.optional()
 					.describe(t("cli.template.defaultOpeningPageTemplate")),
-				configJson: configJsonOption.optional(),
+				config: configOption.optional(),
 				replace: z
 					.boolean()
 					.optional()
@@ -124,13 +124,11 @@ export function createTemplateProgram(json: boolean) {
 				perform(
 					"save",
 					async () => {
-						const { configJson, ...source } = options;
+						const { config, ...source } = options;
 						return saveTemplate(args.name, {
 							...source,
 							config:
-								configJson === undefined
-									? undefined
-									: await readConfigJson(configJson),
+								config === undefined ? undefined : await readConfig(config),
 						});
 					},
 					(result) =>

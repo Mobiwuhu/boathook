@@ -4,8 +4,8 @@ import {
 	configInspectionSchema,
 	configSummary,
 	inspectConfig,
-	resolveConfig,
-	validateConfigPlugins,
+	inspectSettings,
+	prepareStartupConfig,
 } from "../config/session.ts";
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
@@ -15,8 +15,7 @@ import { requireSession, running, sessionCommand } from "./request.ts";
 
 export async function validateStartupConfig(input: ConfigInput) {
 	return withPluginCatalogLock(async () => {
-		const config = await resolveConfig(input);
-		await validateConfigPlugins(config);
+		const config = await prepareStartupConfig(input);
 		return { valid: true, ...configSummary(config) };
 	});
 }
@@ -27,7 +26,10 @@ export async function inspectSessionConfig(
 	timeout?: number,
 ) {
 	const paths = sessionPaths(name);
-	const { config } = await requireSession(paths, name);
+	const { config, idleTimeout, idleTimeoutExplicit } = await requireSession(
+		paths,
+		name,
+	);
 	const active = await running(paths);
 	const runtime =
 		active &&
@@ -46,12 +48,21 @@ export async function inspectSessionConfig(
 		: inspectConfig(config, id);
 	const proxy = config.proxy;
 	const url = proxy && new URL(proxy.server);
+	const settings = id
+		? undefined
+		: await inspectSettings(
+				paths.sessionPath,
+				config,
+				idleTimeout,
+				idleTimeoutExplicit,
+			);
 	return {
 		path: paths.sessionPath,
 		state: active ? "running" : "stopped",
 		...(active && { socketPath: paths.socketPath }),
 		...inspection,
 		...(!id && {
+			settings,
 			proxy: {
 				enabled: proxy?.enabled ?? false,
 				...(url && {

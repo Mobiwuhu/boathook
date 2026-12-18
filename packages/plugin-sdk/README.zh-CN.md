@@ -46,8 +46,9 @@ export default definePlugin({
 确认 `boathook` 已在 PATH 中，然后在项目目录运行下面的命令。JSON 回执中的 `data.title` 是页面标题，`attachments` 包含截图。
 
 ```bash
-boathook session start page-info-demo --url https://example.com \
-  --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
+boathook session start page-info-demo --url https://example.com --config - <<'JSON'
+{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}
+JSON
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
 

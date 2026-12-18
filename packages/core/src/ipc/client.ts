@@ -1,5 +1,5 @@
 import { connect } from "node:net";
-import { t } from "@boathook/i18n";
+import { getLanguage, t } from "@boathook/i18n";
 import type { Response } from "./protocol.ts";
 
 export const probeTimeoutMs = 2_000;
@@ -32,6 +32,7 @@ export function sendPayload(
 	payload: Record<string, unknown>,
 	waitMs?: number,
 ): Promise<Response> {
+	const language = getLanguage();
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		const settle = (fn: () => void) => {
@@ -42,7 +43,7 @@ export function sendPayload(
 		};
 
 		const client = connect(socketPath, () => {
-			client.write(`${JSON.stringify(payload)}\n`);
+			client.write(`${JSON.stringify({ ...payload, language })}\n`);
 		});
 
 		client.setEncoding("utf8");

@@ -1,11 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { t, withLanguage } from "@boathook/i18n";
+import { t } from "@boathook/i18n";
+import { withLocalConfig } from "../packages/core/src/config/local.ts";
 import { activateRetention } from "../packages/core/src/session/retention-worker.ts";
 import { assertUpgradeCompatibility } from "../packages/core/src/session/upgrade-compatibility.ts";
-
-import { readLocalLanguage } from "../packages/core/src/storage/language.ts";
 
 type RunningSession = { name: string; state: "running"; pid: number };
 type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
@@ -220,7 +219,7 @@ async function activate() {
 	});
 }
 
-await withLanguage(await readLocalLanguage(), async () => {
+await withLocalConfig(async () => {
 	try {
 		if (mode === "--activate") await activate();
 		else {
@@ -231,4 +230,4 @@ await withLanguage(await readLocalLanguage(), async () => {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exitCode = 1;
 	}
-});
+}, true);

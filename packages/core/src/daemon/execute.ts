@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { t } from "@boathook/i18n";
+import { t, withLanguage } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserSettings } from "../browser/launch.ts";
@@ -16,6 +16,7 @@ import {
 	type ShutdownReceipt,
 	serialiseResponse,
 	shutdownCommand,
+	type WireRequest,
 } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import {
@@ -34,7 +35,12 @@ import type { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import { CommandScheduler } from "./scheduler.ts";
-import { notStarted, readSocketRequest, type SessionSocket } from "./server.ts";
+import {
+	type Connection,
+	notStarted,
+	readSocketRequest,
+	type SessionSocket,
+} from "./server.ts";
 import {
 	CommandSupervisor,
 	drainGraceMs,
@@ -414,6 +420,14 @@ export async function startServer(
 	lifecycle.socket.serve(async (line, connection) => {
 		try {
 			const wire = readSocketRequest(line, token);
+			await withLanguage(wire.language, () => runRequest(wire, connection));
+		} catch (error) {
+			await connection.send(serialiseResponse(pluginError(error)));
+		}
+	});
+
+	async function runRequest(wire: WireRequest, connection: Connection) {
+		try {
 			const queueDeadline =
 				wire.queueTimeout === undefined
 					? undefined
@@ -534,7 +548,7 @@ export async function startServer(
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));
 		}
-	});
+	}
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
 			idleExpired = true;

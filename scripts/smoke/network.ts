@@ -6,10 +6,14 @@ import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { withLanguage } from "@boathook/i18n";
+import { readToken } from "../../packages/core/src/ipc/auth.ts";
+import { sendPayload } from "../../packages/core/src/ipc/client.ts";
 import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { namedId } from "../../packages/core/src/session/paths.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const launcher =
@@ -221,7 +225,9 @@ export default async ({ page, context, input }) => {
 
 	await start("plain");
 	assert.deepEqual(visits.get("/page/plain"), empty);
-	await start("qa", "--config-json", config);
+	const configPath = join(scratch, "network-session.json");
+	await Bun.write(configPath, config);
+	await start("qa", "--config", configPath);
 	assert.deepEqual(visits.get("/page/qa"), initial);
 	const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
 	const help = () => session("qa", "help", "plugin", "headers", "list");
@@ -241,6 +247,43 @@ export default async ({ page, context, input }) => {
 	await Bun.write(localConfig, '{"language":"zh-CN"}');
 	const chineseHelp = (await help()).commands[0];
 	const chineseError = await missingOption();
+	const inspected = await session("qa", "config", "inspect");
+	assert.deepEqual(inspected.settings.language, {
+		value: "zh-CN",
+		scope: "global",
+		source: localConfig,
+		applies: "request",
+	});
+	assert.equal(inspected.settings.idleTimeoutSeconds.source, inspected.path);
+	assert.equal(inspected.settings.chromeArgs.scope, "session");
+	assert.equal(inspected.settings.idleTimeoutSeconds.scope, "session");
+	assert.equal(inspected.settings.deleteIfIdleForMs.value, null);
+	assert.equal(inspected.settings.deleteIfIdleForMs.scope, "global");
+	const token = readToken(
+		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
+	);
+	assert(token);
+	const missingTab = (language: "en" | "zh-CN") =>
+		withLanguage(language, () =>
+			sendPayload(
+				inspected.socketPath,
+				{
+					command: "snapshot",
+					tab: "missing-tab",
+					token,
+				},
+				5_000,
+			),
+		);
+	const [enReply, zhReply] = await Promise.all([
+		missingTab("en"),
+		missingTab("zh-CN"),
+	]);
+	assert(!enReply.ok && !zhReply.ok);
+	assert.equal(enReply.code, "TAB_NOT_FOUND");
+	assert.equal(zhReply.code, enReply.code);
+	assert.match(enReply.error, /Tab/);
+	assert.match(zhReply.error, /\p{Script=Han}/u);
 	assert.equal(chineseHelp.name, englishHelp.name);
 	assert.match(englishHelp.description, /[A-Za-z]/);
 	assert.match(chineseHelp.description, /\p{Script=Han}/u);
@@ -284,18 +327,14 @@ export default async ({ page, context, input }) => {
 	assert.ok((await lastUsed()) > priorUse);
 	const invalid = JSON.parse(config);
 	invalid.plugins[0].options.scope = { hostRegex: ["(?=localhost)"] };
-	const badConfig = JSON.stringify(invalid);
+	const badConfig = join(scratch, "invalid-session.json");
+	await Bun.write(badConfig, JSON.stringify(invalid));
 	const active = await run("session", "status", "qa");
 	for (const args of [
 		["config", "validate"],
 		["session", "restart", "qa"],
 	]) {
-		const rejected = await command(
-			"--json",
-			...args,
-			"--config-json",
-			badConfig,
-		);
+		const rejected = await command("--json", ...args, "--config", badConfig);
 		assert.notEqual(rejected.code, 0);
 		assert.equal(
 			JSON.parse(rejected.stdout).error.code,
@@ -355,7 +394,7 @@ export default async ({ page, context, input }) => {
 	await changed("scope", "remove", "--host", "127.0.0.1");
 	await verifyTraffic("qa", "127.0.0.1", [null, null, "peer"]);
 	await verifyTraffic("qa", "localhost", other);
-	await start("qb", "--config-json", config);
+	await start("qb", "--config", configPath);
 	assert.deepEqual(visits.get("/page/qb"), initial);
 	await session("qa", "plugin", "network-peer", "clear");
 	await verifyTraffic("qa", "localhost", ["alternate_fixture", null, null]);

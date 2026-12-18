@@ -2,16 +2,17 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { t } from "@boathook/i18n";
+import { getLanguage, t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { readProfileLock } from "../browser/close.ts";
 import { copyProfile } from "../browser/profile.ts";
+import { readLocalConfig } from "../config/local.ts";
 import {
 	type ConfigInput,
 	changePluginState,
 	configSummary,
-	readLocalConfig,
-	resolveConfig,
+	prepareStartupConfig,
+	resolveStartSettings,
 	type SessionConfig,
 	validateConfigPlugins,
 } from "../config/session.ts";
@@ -199,7 +200,9 @@ async function launch(
 			],
 			{
 				detached: true,
-				stdin: new TextEncoder().encode(JSON.stringify({ id, record })),
+				stdin: new TextEncoder().encode(
+					JSON.stringify({ id, record, language: getLanguage() }),
+				),
 				stdout: log,
 				stderr: log,
 				env,
@@ -361,28 +364,18 @@ export async function startSession(
 		const config = await selectPlugins(
 			input
 				? await references.resolve(
-						() => resolveConfig(input, process.cwd(), local),
+						() => prepareStartupConfig(input, local),
 						previous?.config,
 					)
 				: (previous?.config ??
-						(await resolveConfig({ plugins: [] }, process.cwd(), local))),
+						(await prepareStartupConfig({ plugins: [] }, local))),
 		);
-		const explicit =
-			options.idleTimeout ??
-			(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
 		const defaultIdleTimeout = options.editingTemplate
 			? DEFAULT_SESSION_IDLE_SECONDS
 			: (local.session?.stopIfIdleFor ?? 0) / 1000;
 		const record: SessionRecord = {
 			name,
-			url:
-				options.url ??
-				(previous && !options.config
-					? previous.url
-					: (config.url ?? previous?.url)),
-			headed: options.headed ?? previous?.headed ?? false,
-			idleTimeout: explicit ?? defaultIdleTimeout,
-			idleTimeoutExplicit: explicit === undefined ? undefined : true,
+			...resolveStartSettings(config, options, previous, defaultIdleTimeout),
 			template: previous?.template,
 			templateVersion: previous?.templateVersion,
 			config,

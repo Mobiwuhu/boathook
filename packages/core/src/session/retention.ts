@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
-import { readLocalConfig } from "../config/session.ts";
+import { readLocalConfig } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";

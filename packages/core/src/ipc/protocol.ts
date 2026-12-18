@@ -105,7 +105,7 @@ function queueTimeoutField(obj: Record<string, unknown>) {
 }
 
 export type WireRequest = Omit<Request, "cmd" | "args" | "fields"> &
-	z.infer<typeof callSchema>;
+	z.infer<typeof callSchema> & { language?: "en" | "zh-CN" };
 function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 	const call = callSchema.safeParse(obj);
 	if (
@@ -119,6 +119,9 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 	const common = parseCommonFields(obj);
 	return {
 		...call.data,
+		...((obj.language === "en" || obj.language === "zh-CN") && {
+			language: obj.language,
+		}),
 		...(obj.observe === true && { observe: true }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),

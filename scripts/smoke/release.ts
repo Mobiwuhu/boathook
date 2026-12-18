@@ -194,7 +194,8 @@ try {
 			await checkNpmPackages(resolve(npmDirectory), version);
 			selected.push({ id: "headers" });
 		}
-		const config = JSON.stringify({ plugins: selected });
+		const config = join(directory, "session-config.json");
+		await Bun.write(config, JSON.stringify({ plugins: selected }));
 		const started = JSON.parse(
 			await run([
 				binary,
@@ -202,7 +203,7 @@ try {
 				"session",
 				"start",
 				"qa",
-				"--config-json",
+				"--config",
 				config,
 			]),
 		);

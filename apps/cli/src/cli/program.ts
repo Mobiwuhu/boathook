@@ -15,11 +15,7 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { Completions, z } from "incur";
 import { ciOptions, initCI } from "./ci-init.ts";
-import {
-	configJsonOption,
-	createConfigProgram,
-	readConfigJson,
-} from "./config.ts";
+import { configOption, createConfigProgram, readConfig } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { local } from "./local.ts";
 import { completionShell } from "./options.ts";
@@ -35,7 +31,7 @@ async function launchOptions(options: {
 	headless?: boolean;
 	idleTimeout?: number;
 	template?: string;
-	configJson?: string;
+	config?: string;
 	plugin?: string[];
 }) {
 	if (options.headed && options.headless) {
@@ -51,9 +47,9 @@ async function launchOptions(options: {
 		template: options.template,
 		pluginIds: options.plugin,
 		config:
-			options.configJson === undefined
+			options.config === undefined
 				? undefined
-				: await readConfigJson(options.configJson),
+				: await readConfig(options.config),
 	};
 }
 
@@ -63,11 +59,7 @@ export function createProgram(json: boolean) {
 	});
 
 	const sessionOptions = z.object({
-		configJson: configJsonOption
-			.optional()
-			.describe(
-				t("cli.program.sessionConfigurationJsonRepresentsStandardInput"),
-			),
+		config: configOption.optional(),
 		plugin: z
 			.array(z.string().min(1))
 			.optional()

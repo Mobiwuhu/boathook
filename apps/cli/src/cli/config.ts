@@ -4,16 +4,27 @@ import {
 	validateStartupConfig,
 } from "@boathook/core";
 import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { local } from "./local.ts";
 import { writeError, writeResult } from "./output.ts";
 
-export const configJsonOption = z
+export const configOption = z
 	.string()
-	.describe(t("cli.config.sessionConfigurationJsonRepresentsStandardInput"));
+	.min(1)
+	.describe(t("cli.config.sessionConfigurationFileOrStdin"));
 
-export async function readConfigJson(value: string) {
-	const text = value === "-" ? await Bun.stdin.text() : value;
+export async function readConfig(source: string) {
+	let text: string;
+	try {
+		text =
+			source === "-" ? await Bun.stdin.text() : await Bun.file(source).text();
+	} catch {
+		throw new CommandError(
+			"INVALID_CONFIG",
+			t("cli.config.failedToReadSessionConfig", { source }),
+		);
+	}
 	return parseConfigJson(text);
 }
 
@@ -21,14 +32,12 @@ export function createConfigProgram(json: boolean) {
 	return [
 		local("config validate", {
 			description: t("cli.config.validatingStartJsonAndPluginOptions"),
-			options: z.object({ configJson: configJsonOption }),
+			options: z.object({ config: configOption }),
 			async run(c) {
 				try {
 					writeResult(
 						"config validate",
-						await validateStartupConfig(
-							await readConfigJson(c.options.configJson),
-						),
+						await validateStartupConfig(await readConfig(c.options.config)),
 						{ json },
 					);
 				} catch (error) {

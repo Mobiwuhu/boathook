@@ -65,5 +65,5 @@ The startup JSON selects the plugins for each session. The public hooks and invo
 
 - Declare plugins with `definePlugin`. Use API 6 and register `command.page`, `command.session` or configuration-only `command.inspect` in the factory. Keep live state and resource cleanup in the session instance.
 - `packages/core/src/plugins/host.ts` owns plugin lifecycle, command dispatch, and configuration commits. `packages/core/src/plugins/modules.ts` validates plugin exports and manifests.
-- **Session configuration:** Pass `--config-json JSON` when starting. Plugin configuration commands apply and save new options to the target session. Keep one authoritative configuration in the session record.
+- **Session configuration:** Pass `--config PATH` or `--config -` when starting. Plugin configuration commands apply and save new options to the target session. Keep one authoritative configuration in the session record.
 - **Plugin API and examples:** See `packages/plugin-sdk/` and `packages/headers/`.

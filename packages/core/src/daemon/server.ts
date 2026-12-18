@@ -1,13 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { t, withLanguage } from "@boathook/i18n";
+import { t } from "@boathook/i18n";
 import {
 	type CommandFailure,
 	parseRequest,
 	serialiseResponse,
 } from "../ipc/protocol.ts";
-import { readLocalLanguage } from "../storage/language.ts";
 
 export function notStarted(): CommandFailure {
 	return {
@@ -36,7 +35,7 @@ export function readSocketRequest(line: string, token: string | undefined) {
 	return request;
 }
 
-type Connection = {
+export type Connection = {
 	closed: AbortSignal;
 	isOpen: () => boolean;
 	send: (response: string) => Promise<void>;
@@ -98,9 +97,7 @@ export async function openSessionSocket(path: string) {
 	let receive: Receive = (_, connection) =>
 		connection.send(serialiseResponse(notStarted()));
 	const server = createServer((socket) =>
-		receiveLines(socket, async (line, connection) =>
-			withLanguage(await readLocalLanguage(), () => receive(line, connection)),
-		),
+		receiveLines(socket, (line, connection) => receive(line, connection)),
 	);
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);

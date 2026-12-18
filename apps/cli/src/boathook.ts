@@ -1,8 +1,12 @@
-import { readLocalLanguage } from "@boathook/core/language";
-import { getLanguage, withLanguage } from "@boathook/i18n";
+import { withLocalConfig } from "@boathook/core/config";
+import { getLanguage } from "@boathook/i18n";
 
 export async function run(argv: string[]): Promise<void> {
-	return withLanguage(await readLocalLanguage(), () => dispatch(argv));
+	if (argv[0] === "--boathook-daemon") return dispatch(argv);
+	return withLocalConfig(
+		() => dispatch(argv),
+		argv[0] === "--boathook-retention",
+	);
 }
 
 async function dispatch(argv: string[]): Promise<void> {

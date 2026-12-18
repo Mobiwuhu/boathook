@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getLanguage } from "@boathook/i18n";
+import {
+	readLocalConfig,
+	withLocalConfig,
+} from "../packages/core/src/config/local.ts";
 import {
 	changePluginState,
 	configInputSchema,
 	enabledPluginSpecs,
 	inspectConfig,
 	parseConfigJson,
-	readLocalConfig,
 	resolveConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
@@ -26,6 +30,76 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
+	test("shares configuration input and diagnostics between validation and startup", async () => {
+		const config = '{"browser":{"chrome":{"args":[]}}}';
+		await Bun.write(join(root, "session config.json"), config);
+		const cli = async (args: string[], stdin?: string) => {
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					join(import.meta.dir, "../apps/cli/src/boathook.ts"),
+					"--json",
+					...args,
+				],
+				{
+					cwd: root,
+					env: { ...process.env, BOATHOOK_STATE_DIR: root },
+					stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			const [exit, stdout, stderr] = await Promise.all([
+				child.exited,
+				child.stdout.text(),
+				child.stderr.text(),
+			]);
+			expect(stdout, stderr).not.toBe("");
+			return { exit, out: JSON.parse(stdout) };
+		};
+		const validate = ["config", "validate", "--config"];
+		const [file, stdin, missing, malformed] = await Promise.all([
+			cli([...validate, "./session config.json"]),
+			cli([...validate, "-"], config),
+			cli([...validate, "./missing.json"]),
+			cli([...validate, "-"], "{/*comment*/}"),
+		]);
+		expect(file.exit).toBe(0);
+		expect(stdin.exit).toBe(0);
+		expect(file.out.data).toEqual(stdin.out.data);
+		expect(missing.out.error.code).toBe("INVALID_CONFIG");
+		expect(malformed.out.error.code).toBe("INVALID_CONFIG");
+		await Bun.write(
+			join(root, "config.json"),
+			'{"language":"zh-CN","session":{"stopIfIdleFor":"invalid"}}',
+		);
+		const [rejected, start] = await Promise.all([
+			cli([...validate, "./session config.json"]),
+			cli(["session", "start", "invalid", "--config", "./session config.json"]),
+		]);
+		expect(rejected.exit).toBe(2);
+		expect(start.exit).toBe(2);
+		expect(rejected.out.error).toEqual(start.out.error);
+		expect(rejected.out.error).toMatchObject({
+			code: "INVALID_CONFIG",
+			message: expect.stringContaining("无法读取本机配置"),
+		});
+	});
+
+	test("an invocation keeps one configuration snapshot while the next sees edits", async () => {
+		const file = join(root, "config.json");
+		await Bun.write(file, '{"language":"en"}');
+		await withLocalConfig(async () => {
+			await Bun.write(file, '{"language":"zh-CN"}');
+			expect(getLanguage()).toBe("en");
+			expect(await readLocalConfig()).toEqual({ language: "en" });
+		});
+		await withLocalConfig(async () => {
+			expect(getLanguage()).toBe("zh-CN");
+			expect(await readLocalConfig()).toEqual({ language: "zh-CN" });
+		});
+	});
+
 	test("the standalone installer uses the global language from JSONC", async () => {
 		const unsupported = process.platform === "linux" && process.arch !== "x64";
 		const bootstrap = async () => {

@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { t } from "@boathook/i18n";
+import { t, withLanguage } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { closeProfileBrowser } from "../browser/close.ts";
@@ -31,6 +31,7 @@ import { openSessionSocket } from "./server.ts";
 
 const launchSchema = z.object({
 	id: z.uuid(),
+	language: z.enum(["en", "zh-CN"]),
 	record: sessionSchema,
 });
 
@@ -99,7 +100,11 @@ function createWatchdog(profile: string, marker: string) {
 }
 
 export async function runSessionDaemon(): Promise<void> {
-	const { id, record } = launchSchema.parse(JSON.parse(await Bun.stdin.text()));
+	const launch = launchSchema.parse(JSON.parse(await Bun.stdin.text()));
+	await withLanguage(launch.language, () => startDaemon(launch));
+}
+
+async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	const paths = sessionPaths(record.name);
 	prepareSessionDirectories(paths);
 	const logger = createLogger();

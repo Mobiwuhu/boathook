@@ -15,16 +15,17 @@ boathook plugin install @boathook/headers
 启动会话时启用插件。下面的示例从首次导航开始，为发往 `example.com` 的请求设置 `x-qa-mode: preview`。
 
 ```bash
-boathook session start headers-demo --url https://example.com \
-  --config-json '{
-    "plugins": [{
-      "id": "headers",
-      "options": {
-        "set": { "x-qa-mode": "preview" },
-        "scope": { "hosts": ["example.com"] }
-      }
-    }]
-  }'
+boathook session start headers-demo --url https://example.com --config - <<'JSON'
+{
+  "plugins": [{
+    "id": "headers",
+    "options": {
+      "set": { "x-qa-mode": "preview" },
+      "scope": { "hosts": ["example.com"] }
+    }
+  }]
+}
+JSON
 ```
 
 可以查看当前生效的请求头名称和作用域，也可以在会话运行时修改请求头的值。

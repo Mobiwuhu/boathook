@@ -40,6 +40,19 @@ views {
     autoLayout TopBottom 52 58
   }
 
+  view configuration of boathook {
+    title 'boathook · 配置读取、快照与生效范围'
+    description 'CLI 与清理进程各自调用 Core 配置模块。启动校验与实际启动共用配置准备流程。会话快照用于普通重开，自动删除读取当前全局期限，daemon 启动和请求执行沿用发起命令选定的语言。'
+    include
+      boathook.cli,
+      boathook.config,
+      boathook.storage,
+      boathook.retention,
+      boathook.daemon.socket,
+      boathook.daemon.plugins
+    autoLayout TopBottom 56 54
+  }
+
   view lifecycle of boathook.daemon {
     title 'boathook · 页面与插件生命周期'
     description '先准备 Context，再登记并准备 Page。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'

@@ -470,7 +470,7 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 
 - **Each rule is optional.** Comment out `deleteIfIdleFor` to keep session data. Omit `stopIfIdleFor` to leave Chrome running until deletion. An empty or missing `session` section or a missing file disables both global rules.
 - Use a positive integer followed by `m`, `h` or `d`. The rules can expire in any order. For example, with `stopIfIdleFor` set to `7d` and `deleteIfIdleFor` to `1d`, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
-- Regular sessions read `stopIfIdleFor` at startup and restart. In-flight work finishes before an idle stop. A per-session setting such as `boathook session restart qa --idle-timeout 1800` takes precedence and persists in seconds across restarts. Only the global file can enable deletion. The `--config-json` option takes strict JSON.
+- Regular sessions read `stopIfIdleFor` at startup and restart. In-flight work finishes before an idle stop. A per-session setting such as `boathook session restart qa --idle-timeout 1800` takes precedence and persists in seconds across restarts. Only the global file can enable deletion. Pass a strict JSON file to `--config`, or pass `-` to read it from standard input.
 - Preview idle sessions with `boathook session list --idle 7d`. Deletion permanently removes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
 
 A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
@@ -591,7 +591,9 @@ boathook --session preview \
   plugin headers list
 ```
 
-Select plugins with `--plugin ID` or `--config-json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+
+Use `--config PATH` to read a session JSON file or `--config -` to read JSON from stdin. Relative paths for plugin entries and scripts are resolved from the directory where you run boathook. Use `boathook --json --session NAME config inspect` to see the current language, saved Chrome arguments and idle-stop timeout, and live removal policy with each setting’s scope, source, and when it takes effect.
 
 ### Chrome launch arguments
 
@@ -599,18 +601,21 @@ The `browser.chrome.args` field in the [global configuration](#automatic-stop-an
 To keep Chrome’s local network checks enabled, set `browser.chrome.args` to `[]` for future sessions, or override it for one new session.
 
 ```bash
-boathook session start plain --config-json \
-  '{"browser":{"chrome":{"args":[]}}}'
+cat > plain.json <<'JSON'
+{"browser":{"chrome":{"args":[]}}}
+JSON
+boathook session start plain --config ./plain.json
 ```
 
 <details>
 <summary>Override flags or refresh a saved configuration</summary>
 
-A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config-json ...` with the full session JSON, including plugins, and omit `browser.chrome.args`.
+A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config path.json` with the full session JSON, including plugins, and omit `browser.chrome.args`.
 
 ```bash
-boathook config validate --config-json '{}'
-boathook session start custom --config-json '{"browser":{"chrome":{"args":["--lang=en-US"]}}}'
+boathook config validate --config ./plain.json
+printf '%s\n' '{"browser":{"chrome":{"args":["--lang=en-US"]}}}' |
+  boathook session start custom --config -
 ```
 
 Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Patchright in order. Chrome handles repeated switches, so `--disable-features` can override upstream defaults. Keep secrets out of flags. They appear in process arguments and session files. boathook manages the profile, debugging connection, instance identity, headless mode, user agent, and proxy.

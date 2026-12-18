@@ -5,7 +5,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./daemon": "./src/daemon/index.ts",
-		"./language": "./src/storage/language.ts"
+		"./config": "./src/config/local.ts"
 	},
 	"dependencies": {
 		"@boathook/i18n": "workspace:*",

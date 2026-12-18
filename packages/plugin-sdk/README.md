@@ -46,8 +46,9 @@ export default definePlugin({
 With the boathook CLI on your PATH, run these commands from the project directory. The JSON receipt contains the page title in `data.title` and the screenshot in `attachments`.
 
 ```bash
-boathook session start page-info-demo --url https://example.com \
-  --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
+boathook session start page-info-demo --url https://example.com --config - <<'JSON'
+{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}
+JSON
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
 
