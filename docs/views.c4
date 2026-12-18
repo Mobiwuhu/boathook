@@ -42,7 +42,7 @@ views {
 
   view configuration of boathook {
     title 'boathook · 配置读取、快照与生效范围'
-    description 'CLI 与清理进程各自调用 Core 配置模块。启动校验与实际启动共用配置准备流程。会话快照用于普通重开，自动删除读取当前全局期限，daemon 启动和请求执行沿用发起命令选定的语言。'
+    description 'Core 配置模块计算默认值和会话覆盖。普通重开沿用浏览器快照，未显式指定的停机时间随启动更新。语言按命令生效，删除期限在清理时复核。'
     include
       boathook.cli,
       boathook.config,

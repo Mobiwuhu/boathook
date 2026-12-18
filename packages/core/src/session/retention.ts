@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
-import { readLocalConfig } from "../config/local.ts";
+import { readIdleDeletionMs } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
@@ -36,7 +36,7 @@ export async function removalCandidate(
 // A scan only nominates candidates. The supervisor checks the live policy
 // and the current profile again inside the same lock as manual removal.
 export async function sweepSessions(removeExpired: RemoveExpired) {
-	const deleteIfIdleFor = (await readLocalConfig()).session?.deleteIfIdleFor;
+	const deleteIfIdleFor = await readIdleDeletionMs();
 	if (!deleteIfIdleFor) return;
 	const logger = createLogger();
 	let removed = false;

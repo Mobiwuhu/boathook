@@ -28,10 +28,7 @@ export async function inspectSessionConfig(
 	timeout?: number,
 ) {
 	const paths = sessionPaths(name);
-	const { config, idleTimeout, idleTimeoutExplicit } = await requireSession(
-		paths,
-		name,
-	);
+	const record = await requireSession(paths, name);
 	const active = await running(paths);
 	const runtime =
 		active &&
@@ -47,24 +44,16 @@ export async function inspectSessionConfig(
 		));
 	const inspection = runtime
 		? configInspectionSchema.parse(runtime.data)
-		: inspectConfig(config, id);
-	const proxy = config.proxy;
+		: inspectConfig(record.config, id);
+	const proxy = record.config.proxy;
 	const url = proxy && new URL(proxy.server);
-	const settings = id
-		? undefined
-		: await inspectSettings(
-				paths.sessionPath,
-				config,
-				idleTimeout,
-				idleTimeoutExplicit,
-			);
 	return {
 		path: paths.sessionPath,
 		state: active ? "running" : "stopped",
 		...(active && { socketPath: paths.socketPath }),
 		...inspection,
 		...(!id && {
-			settings,
+			settings: await inspectSettings(paths.sessionPath, record),
 			proxy: {
 				enabled: proxy?.enabled ?? false,
 				...(url && {

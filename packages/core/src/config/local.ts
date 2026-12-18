@@ -5,7 +5,9 @@ import { z } from "incur";
 import { positiveDurationMs } from "../runtime/duration.ts";
 import { localConfigPath } from "../storage/paths.ts";
 
-const languageSchema = z.enum(["en", "zh-CN"]);
+const languageConfig = z.object({
+	language: z.enum(["en", "zh-CN"]).optional(),
+});
 
 const chromeArg = z
 	.string()
@@ -22,9 +24,8 @@ const chromeArg = z
 			),
 		{ error: () => t("config.session.thisParameterManagedBy") },
 	);
-export const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
 export const browserDefaults = z.strictObject({
-	chrome: chromeSchema.optional(),
+	chrome: z.strictObject({ args: z.array(chromeArg) }).optional(),
 });
 // Only the installer supplies defaults. Omitting a rule must disable it.
 const localSessionPolicy = z.strictObject({
@@ -32,7 +33,7 @@ const localSessionPolicy = z.strictObject({
 	deleteIfIdleFor: positiveDurationMs.optional(),
 });
 const localConfigSchema = z.strictObject({
-	language: languageSchema.optional(),
+	...languageConfig.shape,
 	browser: browserDefaults.optional(),
 	session: localSessionPolicy.optional(),
 });
@@ -54,12 +55,9 @@ export async function readLocalConfigSource(): Promise<LocalConfigSource> {
 	if (current?.path === path) return current;
 	try {
 		const raw: unknown = Bun.JSONC.parse(await Bun.file(path).text());
-		const language = languageSchema.safeParse(
-			raw && typeof raw === "object" && "language" in raw
-				? raw.language
-				: undefined,
-		);
-		return { path, raw, language: language.data };
+		// Diagnostics can use a valid language even if another setting is invalid.
+		const language = languageConfig.safeParse(raw).data?.language;
+		return { path, raw, language };
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT")
 			return { path, raw: {} };
@@ -87,4 +85,8 @@ export async function readLocalConfig(
 		"INVALID_CONFIG",
 		t("config.session.failedReadLocalConfiguration", { path, detail }),
 	);
+}
+
+export async function readIdleDeletionMs(source?: LocalConfigSource) {
+	return (await readLocalConfig(source)).session?.deleteIfIdleFor;
 }

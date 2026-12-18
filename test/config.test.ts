@@ -12,8 +12,10 @@ import {
 	configInputSchema,
 	enabledPluginSpecs,
 	inspectConfig,
+	inspectSettings,
 	parseConfigJson,
 	resolveConfig,
+	resolveStartSettings,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
 
@@ -194,6 +196,59 @@ describe("session configuration", () => {
 			deleteIfIdleFor: 86_400_000,
 		});
 	});
+	test("recomputes inherited idle time and keeps explicit launch choices", async () => {
+		const config = await resolveConfig({
+			plugins: [],
+			url: "https://saved.test/",
+		});
+		const local = { session: { stopIfIdleFor: 300_000 } };
+		const previous = {
+			name: "qa",
+			config,
+			...resolveStartSettings({}, { url: "https://cli.test/" }, null),
+		};
+		expect(previous.idleTimeout).toBe(0);
+		expect(resolveStartSettings(local, {}, previous)).toMatchObject({
+			url: previous.url,
+			idleTimeout: 300,
+		});
+		const input = { plugins: [], url: "https://new.test/" };
+		const explicit = resolveStartSettings(
+			local,
+			{ config: input, idleTimeout: 90 },
+			previous,
+		);
+		expect(explicit.url).toBe(input.url);
+		const saved = { ...previous, ...explicit };
+		expect(resolveStartSettings(local, {}, saved).idleTimeout).toBe(90);
+		expect(
+			resolveStartSettings(local, { idleTimeout: 45 }, saved).idleTimeout,
+		).toBe(45);
+		expect(
+			resolveStartSettings(local, { editingTemplate: true }, null).idleTimeout,
+		).toBe(86_400);
+	});
+
+	test("inspection distinguishes omitted Chrome args from an explicit empty array", async () => {
+		const path = join(root, "session.json");
+		const record = { name: "qa", headed: false, idleTimeout: 0 };
+		const config = await resolveConfig({ plugins: [] });
+		const defaults = await inspectSettings(path, { ...record, config });
+		expect(defaults.chromeArgs).toMatchObject({ value: [], source: "default" });
+		expect(defaults.idleTimeoutSeconds).toMatchObject({
+			value: 0,
+			source: path,
+		});
+		const cleared = await inspectSettings(path, {
+			...record,
+			config: await resolveConfig({
+				plugins: [],
+				browser: { chrome: { args: [] } },
+			}),
+		});
+		expect(cleared.chromeArgs).toMatchObject({ value: [], source: path });
+	});
+
 	test("rejects invalid durations and unknown idle settings", async () => {
 		for (const value of [
 			{ stopIfIdleFor: "0m" },
@@ -248,6 +303,7 @@ describe("session configuration", () => {
 		for (const raw of [
 			"{",
 			'{"plugins":[]}',
+			'{"browser":{"proxy":{"server":"http://localhost:9876"}}}',
 			'{"browser":{"chrome":{"args":["--user-data-dir=bad"]}}}',
 		]) {
 			await Bun.write(join(root, "config.json"), raw);

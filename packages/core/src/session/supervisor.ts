@@ -6,14 +6,14 @@ import { getLanguage, t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { readProfileLock } from "../browser/close.ts";
 import { copyProfile } from "../browser/profile.ts";
-import { readLocalConfig } from "../config/local.ts";
+import { readIdleDeletionMs, readLocalConfig } from "../config/local.ts";
 import {
-	type ConfigInput,
 	changePluginState,
 	configSummary,
 	resolveConfig,
 	resolveStartSettings,
 	type SessionConfig,
+	type StartOptions,
 	validateConfigPlugins,
 } from "../config/session.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
@@ -38,7 +38,6 @@ import {
 	type PendingPluginReferences,
 	withPendingPluginReferences,
 } from "./plugin-references.ts";
-import { DEFAULT_SESSION_IDLE_SECONDS } from "./process.ts";
 import {
 	clearAbandonedSocket,
 	stopIfStillIdle,
@@ -70,10 +69,6 @@ const browserStartTimeoutMs = 45_000;
 const startupCleanupTimeoutMs = 5_000;
 export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
-
-export type StartOptions = Partial<
-	Pick<SessionRecord, "url" | "headed" | "idleTimeout" | "template">
-> & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
 
 async function withSessionLock<T>(
 	paths: SessionPaths,
@@ -370,12 +365,9 @@ export async function startSession(
 				: (previous?.config ??
 						(await resolveConfig({ plugins: [] }, process.cwd(), local))),
 		);
-		const defaultIdleTimeout = options.editingTemplate
-			? DEFAULT_SESSION_IDLE_SECONDS
-			: (local.session?.stopIfIdleFor ?? 0) / 1000;
 		const record: SessionRecord = {
 			name,
-			...resolveStartSettings(config, options, previous, defaultIdleTimeout),
+			...resolveStartSettings(local, options, previous),
 			template: previous?.template,
 			templateVersion: previous?.templateVersion,
 			config,
@@ -627,7 +619,7 @@ async function expiredSession(paths: SessionPaths, name: string) {
 	const candidate = await removalCandidate(
 		paths,
 		record,
-		(await readLocalConfig()).session?.deleteIfIdleFor,
+		await readIdleDeletionMs(),
 	);
 	if (candidate?.due) return candidate;
 }

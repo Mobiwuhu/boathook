@@ -9,10 +9,11 @@ import {
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
 import { createLogger } from "../runtime/logger.ts";
+import type { SessionRecord } from "../session/store.ts";
 import {
 	browserDefaults,
-	chromeSchema,
 	type LocalConfig,
+	readIdleDeletionMs,
 	readLocalConfig,
 	readLocalConfigSource,
 } from "./local.ts";
@@ -31,6 +32,7 @@ const proxySchema = z.strictObject({
 	username: z.string().optional(),
 	password: z.string().optional(),
 });
+const browserSchema = browserDefaults.extend({ proxy: proxySchema.optional() });
 export const loginSchema = z.strictObject({
 	check: z.string().min(1),
 	input: z.json().optional(),
@@ -40,7 +42,7 @@ export type LoginCheck = z.infer<typeof loginSchema>;
 export const configInputSchema = z.strictObject({
 	...commandSettingsSchema.shape,
 	url: z.string().url().optional(),
-	browser: browserDefaults.extend({ proxy: proxySchema.optional() }).optional(),
+	browser: browserSchema.optional(),
 	login: loginSchema.optional(),
 	plugins: z.array(pluginSchema).default([]),
 });
@@ -57,8 +59,7 @@ const savedPluginSchema = pluginFields.refine(
 const configSchema = z.strictObject({
 	projectDir: z.string(),
 	url: z.string().optional(),
-	proxy: proxySchema.optional(),
-	chrome: chromeSchema.optional(),
+	...browserSchema.shape,
 	login: loginSchema.optional(),
 	commands: commandSettingsSchema,
 	plugins: z.array(savedPluginSchema),
@@ -134,7 +135,6 @@ export async function resolveConfig(
 ): Promise<SessionConfig> {
 	const { plugins: declared, url, browser, login, ...commands } = input;
 	const defaults = local ?? (await readLocalConfig());
-	const chrome = browser?.chrome ?? defaults.browser?.chrome;
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
 	const installed = declared.some(({ enabled, entry }) => enabled && !entry)
@@ -165,8 +165,8 @@ export async function resolveConfig(
 	return revisionConfig({
 		projectDir,
 		...(url !== undefined && { url }),
-		...(browser?.proxy && { proxy: browser.proxy }),
-		...(chrome && { chrome }),
+		...defaults.browser,
+		...browser,
 		...(login && {
 			login: { ...login, check: resolve(projectDir, login.check) },
 		}),
@@ -272,28 +272,25 @@ export async function validateConfigPlugins(
 	);
 }
 
-type SessionStartSettings = {
-	url?: string;
-	headed?: boolean;
-	idleTimeout?: number;
-	idleTimeoutExplicit?: true;
-};
+export type StartOptions = Partial<
+	Pick<SessionRecord, "url" | "headed" | "idleTimeout" | "template">
+> & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
+
+const templateIdleSeconds = 24 * 60 * 60;
 
 export function resolveStartSettings(
-	config: SessionConfig,
-	options: SessionStartSettings & { config?: ConfigInput },
-	previous: SessionStartSettings | null,
-	defaultIdleTimeout: number,
+	local: LocalConfig,
+	options: StartOptions,
+	previous: SessionRecord | null,
 ) {
+	const defaultIdleTimeout = options.editingTemplate
+		? templateIdleSeconds
+		: (local.session?.stopIfIdleFor ?? 0) / 1000;
 	const explicit =
 		options.idleTimeout ??
 		(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
 	return {
-		url:
-			options.url ??
-			(previous && !options.config
-				? previous.url
-				: (config.url ?? previous?.url)),
+		url: options.url ?? options.config?.url ?? previous?.url,
 		headed: options.headed ?? previous?.headed ?? false,
 		idleTimeout: explicit ?? defaultIdleTimeout,
 		idleTimeoutExplicit: explicit === undefined ? undefined : (true as const),
@@ -352,15 +349,21 @@ export function inspectConfig(
 
 export async function inspectSettings(
 	sessionPath: string,
-	config: SessionConfig,
-	idleTimeout: number,
-	idleTimeoutExplicit?: true,
+	{ config, idleTimeout, idleTimeoutExplicit }: SessionRecord,
 ) {
 	const source = await readLocalConfigSource();
-	const retention = await readLocalConfig(source).then(
-		(local) => ({ duration: local.session?.deleteIfIdleFor }),
+	const retention = await readIdleDeletionMs(source).then(
+		(duration) => ({ duration }),
 		(error: Error) => ({ duration: undefined, error: error.message }),
 	);
+	function startup<T>(value: T | undefined, fallback: T | null = null) {
+		return {
+			value: value ?? fallback,
+			scope: "session",
+			source: value === undefined ? "default" : sessionPath,
+			applies: "startup",
+		};
+	}
 	return {
 		language: {
 			value: source.language ?? "en",
@@ -368,18 +371,10 @@ export async function inspectSettings(
 			source: source.language ? source.path : "default",
 			applies: "request",
 		},
-		chromeArgs: {
-			value: config.chrome?.args ?? [],
-			scope: "session",
-			source: config.chrome ? sessionPath : "default",
-			applies: "startup",
-		},
+		chromeArgs: startup(config.chrome?.args, []),
 		idleTimeoutSeconds: {
-			value: idleTimeout,
-			scope: "session",
-			source: sessionPath,
+			...startup(idleTimeout),
 			...(idleTimeoutExplicit && { override: "--idle-timeout" }),
-			applies: "startup",
 		},
 		deleteIfIdleForMs: {
 			value: retention.duration ?? null,

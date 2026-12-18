@@ -4,7 +4,7 @@ import { realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
-import { readLocalConfig } from "../config/local.ts";
+import { readIdleDeletionMs } from "../config/local.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { inspectProcess, signalProcess } from "../runtime/process-identity.ts";
@@ -88,7 +88,7 @@ async function ownsEntry(owner: ReturnType<typeof registry>) {
 // a pending idle exit even when the scan missed a just-created directory.
 export async function scheduleRemoval() {
 	try {
-		if (!(await readLocalConfig()).session?.deleteIfIdleFor) return;
+		if (!(await readIdleDeletionMs())) return;
 		const owner = registry();
 		await withPathLock(owner.lock, async () => {
 			if (!(await ownsEntry(owner))) return;
@@ -125,10 +125,7 @@ export async function activateRetention(
 			const previous = await owner.read();
 			const installed = await owner.installation();
 			const sessions = await listDirectories(join(stateRoot(), "sessions"));
-			const enabled = await readLocalConfig().then(
-				(config) => config.session?.deleteIfIdleFor,
-				() => !!previous,
-			);
+			const enabled = await readIdleDeletionMs().catch(() => !!previous);
 			try {
 				await writeRecord(owner.installed, { entry });
 				if (enabled && sessions.length) await launchWorker(owner, [binary]);
