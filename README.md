@@ -624,6 +624,8 @@ Relative plugin entries and login scripts resolve from the global file's directo
 
 Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login`, `environments` and `permissions` each replace a whole value.
 
+On successful startup, boathook saves the effective session settings in `session.json`, including built-in defaults and the resolved retention interval for each artifact type. The daemon, `session status` and `config inspect` use this same snapshot. A stopped session keeps its values until it reopens. Global-only settings stay in `config.json`.
+
 `config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options. The overview checks that session settings and the running plugin list share one revision. If they still differ after one reread, retry the command (`SESSION_BUSY`).
 
 ### Chrome launch arguments

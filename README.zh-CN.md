@@ -624,6 +624,8 @@ boathook --json --session qa config inspect
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
 
+启动成功后，boathook 把会话生效值写入 `session.json`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `config.json`。
+
 `config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 
 ### Chrome 启动参数

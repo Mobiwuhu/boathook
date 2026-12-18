@@ -271,6 +271,16 @@ export default async ({ page, context, input }) => {
 	const chineseHelp = (await help()).commands[0];
 	const chineseError = await missingOption();
 	const inspected = await session("qa", "config", "inspect");
+	const startup = (await Bun.file(inspected.path).json()).config;
+	assert.equal(startup.revision, inspected.revision);
+	assert.deepEqual(startup.browser, { headed: false, args: [] });
+	assert.equal(startup.commands.timeout, "30s");
+	assert.equal(
+		startup.commands.timeout,
+		inspected.settings.commands.timeout.value,
+	);
+	assert.equal(startup.language, undefined);
+	assert.equal(startup.session.deleteIfIdleFor, undefined);
 	assert.deepEqual(inspected.settings.language, {
 		value: "zh-CN",
 		policy: "global",
@@ -434,6 +444,9 @@ export default async ({ page, context, input }) => {
 	);
 	const { path } = current;
 	const saved = await Bun.file(path).json();
+	assert.deepEqual(saved.config.defaulted, startup.defaulted);
+	assert.deepEqual(saved.config.browser, startup.browser);
+	assert.deepEqual(saved.config.commands, startup.commands);
 	assert.deepEqual(
 		current.plugin,
 		saved.config.plugins.find((spec) => spec.id === "headers"),
@@ -504,10 +517,15 @@ export default async ({ page, context, input }) => {
 	assert.equal((await toggle("disable")).restarted, true);
 	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
 	await verifyTraffic("plain", "127.0.0.1", ["refreshed", null, null]);
-	assert.deepEqual(
-		(await session("plain", "config", "inspect")).settings.plugins.overrides,
-		["network-peer"],
+	const refreshed = await session("plain", "config", "inspect");
+	const persisted = (await Bun.file(refreshed.path).json()).config;
+	assert.equal(persisted.revision, refreshed.revision);
+	assert.equal(persisted.session.stopIfIdleFor, "10m");
+	assert.equal(
+		persisted.session.stopIfIdleFor,
+		refreshed.settings.session.stopIfIdleFor.value,
 	);
+	assert.deepEqual(refreshed.settings.plugins.overrides, ["network-peer"]);
 	await Bun.write(localConfig, config);
 	assert.equal((await toggle("disable")).restarted, false);
 	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);

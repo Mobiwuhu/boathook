@@ -18,6 +18,7 @@ import {
 	pluginSchema,
 } from "./fields.ts";
 import {
+	globalSettings,
 	type LocalConfig,
 	readLocalConfig,
 	readLocalConfigSource,
@@ -37,6 +38,7 @@ const savedPluginSchema = pluginFields.refine(
 
 const configSchema = configInputSchema.extend({
 	projectDir: z.string(),
+	defaulted: z.array(z.string()),
 	overrides: z.strictObject({
 		fields: z.array(z.string()),
 		plugins: z.union([z.literal("all"), z.array(pluginIdSchema)]),
@@ -142,16 +144,33 @@ export async function resolveStartConfig(
 	if (options.editingTemplate)
 		local = { ...local, session: { ...local.session, stopIfIdleFor: "1d" } };
 
-	// A plain reopen keeps even an absent snapshot. Passing --config drops all prior choices.
+	// Persist each effective value once. Its origin cannot be inferred from equality.
 	const pinned = new Set(saved?.overrides.fields);
-	const settings = mapSettings(fields, (field, path) => {
+	const defaulted: string[] = [];
+	const settings: ConfigInput = mapSettings(fields, (field, path) => {
 		if (field.policy === "global" || field === fields.plugins) return;
 		const value = settingAt(input, path);
-		if (value !== undefined) pinned.add(path);
-		if (saved && (field.policy === "snapshot" || pinned.has(path)))
-			return value ?? settingAt(saved, path);
-		return value ?? settingAt(local, path);
+		if (value !== undefined) {
+			pinned.add(path);
+			return value;
+		}
+		if (saved && (field.policy === "snapshot" || pinned.has(path))) {
+			if (saved.defaulted.includes(path)) defaulted.push(path);
+			return settingAt(saved, path);
+		}
+		const inherited = settingAt(local, path);
+		if (inherited !== undefined) return inherited;
+		if (field.fallback !== undefined) defaulted.push(path);
+		return field.fallback;
 	});
+	const retention = settings.artifacts?.retention;
+	if (retention?.default) {
+		for (const key of ["screenshots", "traces", "videos"] as const) {
+			if (retention[key] !== undefined) continue;
+			retention[key] = retention.default;
+			defaulted.push(`artifacts.retention.${key}`);
+		}
+	}
 	const ids =
 		saved?.overrides.plugins ??
 		(input.plugins?.length === 0
@@ -166,6 +185,7 @@ export async function resolveStartConfig(
 	const config = configSchema.parse({
 		...settings,
 		projectDir: saved?.projectDir ?? projectDir,
+		defaulted: defaulted.sort(),
 		overrides: { fields: [...pinned].sort(), plugins: ids },
 		plugins,
 	});
@@ -176,32 +196,17 @@ export async function resolveStartConfig(
 	return revisionConfig(config);
 }
 
-// Keep the stored snapshot sparse so an omitted field stays distinguishable from an explicit default.
-export function effectiveSettings(config: SessionConfig): ConfigInput {
-	const values: ConfigInput = mapSettings(fields, (field, path) => {
-		if (field.policy !== "global")
-			return settingAt(config, path) ?? field.fallback;
-	});
-	const retention = values.artifacts?.retention;
-	if (retention?.default) {
-		retention.screenshots ??= retention.default;
-		retention.traces ??= retention.default;
-		retention.videos ??= retention.default;
-	}
-	return values;
-}
-
-export function launchSettings(config: ConfigInput) {
+export function launchSettings(config: SessionConfig) {
 	const stop = config.session?.stopIfIdleFor;
 	return {
 		url: config.session?.startUrl,
-		headed: config.browser?.headed ?? fields.browser.headed.fallback,
+		headed: config.browser?.headed,
 		idleTimeout: stop ? milliseconds(stop) / 1000 : 0,
 	};
 }
 
-export function commandTimeoutMs(config: ConfigInput) {
-	const timeout = config.commands?.timeout ?? fields.commands.timeout.fallback;
+export function commandTimeoutMs(config: SessionConfig) {
+	const timeout = config.commands?.timeout;
 	return timeout ? milliseconds(timeout) : undefined;
 }
 
@@ -445,7 +450,6 @@ export async function inspectSettings(
 	sessionPath: string,
 	config: SessionConfig,
 ) {
-	const effective = effectiveSettings(config);
 	const source = await readLocalConfigSource();
 	const local = await readLocalConfig(source).then(
 		(value) => ({ value, error: undefined }),
@@ -454,6 +458,7 @@ export async function inspectSettings(
 			error: error.message,
 		}),
 	);
+	const globals = globalSettings(local.value);
 	return mapSettings(fields, (field, path) => {
 		const { policy, applies } = field;
 		if (field === fields.plugins)
@@ -465,19 +470,20 @@ export async function inspectSettings(
 				overrides: config.overrides.plugins,
 			};
 		const global = policy === "global";
-		const raw = settingAt(global ? local.value : config, path);
-		const value = global ? (raw ?? field.fallback) : settingAt(effective, path);
-		const error =
-			global && local.error && raw === undefined ? local.error : undefined;
+		const value = settingAt(global ? globals : config, path);
+		const defaulted = global
+			? settingAt(local.value, path) === undefined
+			: value === undefined || config.defaulted.includes(path);
+		const error = global && local.error && defaulted ? local.error : undefined;
 		const pathSource = global ? source.path : sessionPath;
 		return {
 			policy,
 			applies,
 			scope: global ? "global" : "session",
-			source: raw === undefined && !error ? "default" : pathSource,
+			source: defaulted && !error ? "default" : pathSource,
 			...(!global && { overridden: config.overrides.fields.includes(path) }),
 			...(field.sensitive
-				? { configured: raw !== undefined }
+				? { configured: !defaulted }
 				: { value: value ?? null }),
 			...(error && { error }),
 		};

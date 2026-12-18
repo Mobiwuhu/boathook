@@ -4,7 +4,8 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { milliseconds } from "../runtime/duration.ts";
 import { localConfigPath } from "../storage/paths.ts";
-import { languageConfig, localConfigSchema } from "./fields.ts";
+import { fields, languageConfig, localConfigSchema } from "./fields.ts";
+import { mapSettings, settingAt } from "./settings.ts";
 
 export type LocalConfig = z.infer<typeof localConfigSchema>;
 
@@ -16,6 +17,14 @@ type LocalConfigSource = {
 };
 
 const invocationConfig = new AsyncLocalStorage<LocalConfigSource>();
+
+// These settings remain live and never enter a session record.
+export function globalSettings(input: LocalConfig): LocalConfig {
+	return mapSettings(fields, (field, path) => {
+		if (field.policy === "global")
+			return settingAt(input, path) ?? field.fallback;
+	});
+}
 
 export async function readLocalConfigSource(): Promise<LocalConfigSource> {
 	const path = localConfigPath();
@@ -35,7 +44,7 @@ export async function readLocalConfigSource(): Promise<LocalConfigSource> {
 
 export async function withLocalConfig<T>(run: () => T, live = false) {
 	const source = await readLocalConfigSource();
-	const invoke = () => withLanguage(source.language, run);
+	const invoke = () => withLanguage(globalSettings(source).language, run);
 	return live ? invoke() : invocationConfig.run(source, invoke);
 }
 
@@ -56,6 +65,7 @@ export async function readLocalConfig(
 }
 
 export async function readIdleDeletionMs(source?: LocalConfigSource) {
-	const value = (await readLocalConfig(source)).session?.deleteIfIdleFor;
+	const value = globalSettings(await readLocalConfig(source)).session
+		?.deleteIfIdleFor;
 	return value ? milliseconds(value) : undefined;
 }
