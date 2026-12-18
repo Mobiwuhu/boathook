@@ -469,8 +469,8 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 ```
 
 - **Each rule is optional.** Comment out `deleteIfIdleFor` to keep session data. Omit `stopIfIdleFor` to leave Chrome running until deletion. An empty or missing `session` section or a missing file disables both global rules.
-- Use a positive integer followed by `m`, `h` or `d`. The rules can expire in any order. For example, with `stopIfIdleFor` set to `7d` and `deleteIfIdleFor` to `1d`, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
-- Regular sessions read `stopIfIdleFor` at startup and restart. In-flight work finishes before an idle stop. A per-session setting such as `boathook session restart qa --idle-timeout 1800` takes precedence and persists in seconds across restarts. Only the global file can enable deletion. Pass a strict JSON file to `--config`, or pass `-` to read it from standard input.
+- Use a positive integer followed by `m`, `h` or `d`. The stop interval also accepts seconds, such as `"90s"`. The rules can expire in any order. With a `7d` stop interval and a `1d` deletion interval, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
+- Regular sessions read `session.stopIfIdleFor` at startup and restart. You can set it in the [session configuration](#session-configuration-and-plugins). In-flight work finishes before an idle stop. Only the global file can enable deletion.
 - Preview idle sessions with `boathook session list --idle 7d`. Deletion permanently removes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
 
 A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
@@ -593,7 +593,23 @@ boathook --session preview \
 
 Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
 
-Use `--config PATH` to read a session JSON file or `--config -` to read JSON from stdin. Relative paths for plugin entries and scripts are resolved from the directory where you run boathook. Use `boathook --json --session NAME config inspect` to see the current language, saved Chrome arguments and idle-stop timeout, and live removal policy with each setting’s scope, source, and when it takes effect.
+### Inheritance and replacement
+
+Set defaults for all sessions in `~/.boathook/config.json`. Two settings are global only. `language` takes effect on the next command and `session.deleteIfIdleFor` on the next cleanup pass. Sessions can override the other settings.
+
+```bash
+# Stop after 90 idle seconds and inherit all other settings
+printf '%s\n' '{"session":{"stopIfIdleFor":"90s"}}' | boathook session start qa --config -
+boathook session restart qa                     # Keep the 90-second interval
+printf '%s\n' '{}' | boathook session restart qa --config -  # Clear all overrides
+boathook --json --session qa config inspect
+```
+
+- **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate --config qa.json` to check the same input first.
+- **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot.
+- **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. Include the full host scope when overriding `headers`.
+
+Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `config inspect` shows the current language, removal policy, Chrome arguments and stop interval, along with plugin inheritance and overridden IDs.
 
 ### Chrome launch arguments
 

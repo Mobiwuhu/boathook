@@ -19,7 +19,7 @@ import {
 	utimes,
 	writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type CommandAttachment,
@@ -279,7 +279,7 @@ async function checkOfflineQueries(): Promise<void> {
 			assert.ok(help.includes(format), format);
 		}
 	}
-	assert.match(
+	assert.doesNotMatch(
 		await run("session", "restart", "qa", "--help"),
 		/--idle-timeout/,
 	);
@@ -301,7 +301,7 @@ async function checkOfflineQueries(): Promise<void> {
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
 		);
-		assert.match(
+		assert.doesNotMatch(
 			await complete(shell, "session", "restart", "qa", "--idle"),
 			/--idle-timeout/,
 		);
@@ -771,7 +771,16 @@ async function checkSessions(url: string) {
 
 async function checkIdleShutdown(url: string) {
 	const restarted = JSON.parse(
-		await run("--json", "session", "restart", "qa", "--idle-timeout", "2"),
+		await run(
+			"--json",
+			"session",
+			"restart",
+			"qa",
+			"--config",
+			await writeConfigFile(
+				JSON.stringify({ session: { stopIfIdleFor: "2s" } }),
+			),
+		),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
 	// The idle clock starts at daemon readiness. Inspecting the configuration
@@ -826,8 +835,8 @@ async function checkIdleShutdown(url: string) {
 		"session",
 		"start",
 		"qa",
-		"--idle-timeout",
-		String(defaultIdleSeconds),
+		"--config",
+		await writeConfigFile(JSON.stringify({ session: { stopIfIdleFor: "1d" } })),
 	);
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 }
@@ -917,8 +926,16 @@ async function checkRetention() {
 			defaultIdleSeconds,
 		);
 		assert.equal(
-			(await runSession("restart", "active", "--idle-timeout", "120"))
-				.idleTimeout,
+			(
+				await runSession(
+					"restart",
+					"active",
+					"--config",
+					await writeConfigFile(
+						JSON.stringify({ session: { stopIfIdleFor: "2m" } }),
+					),
+				)
+			).idleTimeout,
 			120,
 		);
 		assert.equal((await runSession("start", "active")).idleTimeout, 120);
@@ -953,7 +970,17 @@ async function checkColdStart(url: string) {
 	const name = "cold-start";
 	sessions.add(name);
 	const scoped = ["--session", name];
-	await run("session", "start", name, "--url", url, "--idle-timeout", "123");
+	await run(
+		"session",
+		"start",
+		name,
+		"--url",
+		url,
+		"--config",
+		await writeConfigFile(
+			JSON.stringify({ session: { stopIfIdleFor: "123s" } }),
+		),
+	);
 	const runtime = runtimeFiles(name);
 	const previous = await Bun.file(runtime.process).json();
 	const token = await Bun.file(runtime.token).text();
@@ -3457,18 +3484,21 @@ async function checkVerifiedTemplate(url: string) {
 			state: await page.evaluate(() => localStorage.clicked) === input.expected && (!input.entry || page.url() === input.entry) ? "ready" : "needs_user_auth"
 		});`,
 	);
-	const task = JSON.parse(
-		await run(
-			"--json",
-			"template",
-			"login",
-			"verified",
-			"--config",
-			await writeConfigFile(loginConfig()),
-			"--url",
+	const local = join(state, "config.json");
+	await writeFile(
+		local,
+		JSON.stringify({
 			url,
-		),
+			login: {
+				check: relative(state, join(scratch, "login-check.ts")),
+				input: { expected: "yes" },
+			},
+		}),
+	);
+	const task = JSON.parse(
+		await run("--json", "template", "login", "verified"),
 	).data;
+	await rm(local);
 	sessions.add(task.loginSession);
 	assert.equal(task.state, "needs_user_auth");
 	const save = ["--json", "template", "save", "verified"];

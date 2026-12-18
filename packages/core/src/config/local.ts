@@ -2,41 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { t, withLanguage } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { positiveDurationMs } from "../runtime/duration.ts";
 import { localConfigPath } from "../storage/paths.ts";
-
-const languageConfig = z.object({
-	language: z.enum(["en", "zh-CN"]).optional(),
-});
-
-const chromeArg = z
-	.string()
-	.regex(/^--[a-zA-Z0-9][a-zA-Z0-9_-]*(?:=.*)?$/, {
-		error: () => t("config.session.useFlagOrFlagValueOnly"),
-	})
-	.refine((arg) => !arg.includes("\0"), {
-		error: () => t("config.session.launchArgumentsCannotContainNullCharacters"),
-	})
-	.refine(
-		(arg) =>
-			!/^--(?:user-data-dir|profile-directory|remote-debugging-[\w-]+|boathook-instance|headless|user-agent|proxy-server|proxy-bypass-list)(?:=|$)/i.test(
-				arg,
-			),
-		{ error: () => t("config.session.thisParameterManagedBy") },
-	);
-export const browserDefaults = z.strictObject({
-	chrome: z.strictObject({ args: z.array(chromeArg) }).optional(),
-});
-// Only the installer supplies defaults. Omitting a rule must disable it.
-const localSessionPolicy = z.strictObject({
-	stopIfIdleFor: positiveDurationMs.optional(),
-	deleteIfIdleFor: positiveDurationMs.optional(),
-});
-const localConfigSchema = z.strictObject({
-	...languageConfig.shape,
-	browser: browserDefaults.optional(),
-	session: localSessionPolicy.optional(),
-});
+import { languageConfig, localConfigSchema } from "./fields.ts";
 
 export type LocalConfig = z.infer<typeof localConfigSchema>;
 

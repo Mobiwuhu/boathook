@@ -10,42 +10,22 @@ import {
 } from "../plugins/modules.ts";
 import { createLogger } from "../runtime/logger.ts";
 import type { SessionRecord } from "../session/store.ts";
+import { stateRoot } from "../storage/paths.ts";
 import {
-	browserDefaults,
+	browserSchema,
+	configInputSchema,
+	loginSchema,
+	pluginSchema,
+} from "./fields.ts";
+import {
 	type LocalConfig,
 	readIdleDeletionMs,
 	readLocalConfig,
 	readLocalConfigSource,
 } from "./local.ts";
 import { commandSettingsSchema } from "./schema.ts";
-
-const pluginSchema = z.strictObject({
-	id: pluginIdSchema,
-	entry: z.string().min(1).optional(),
-	enabled: z.boolean().default(true),
-	options: z.json().optional(),
-});
-const proxySchema = z.strictObject({
-	server: z.string().url(),
-	enabled: z.boolean().default(true),
-	bypass: z.string().optional(),
-	username: z.string().optional(),
-	password: z.string().optional(),
-});
-const browserSchema = browserDefaults.extend({ proxy: proxySchema.optional() });
-export const loginSchema = z.strictObject({
-	check: z.string().min(1),
-	input: z.json().optional(),
-});
+export { configInputSchema };
 export type LoginCheck = z.infer<typeof loginSchema>;
-
-export const configInputSchema = z.strictObject({
-	...commandSettingsSchema.shape,
-	url: z.string().url().optional(),
-	browser: browserSchema.optional(),
-	login: loginSchema.optional(),
-	plugins: z.array(pluginSchema).default([]),
-});
 
 const pluginFields = pluginSchema.extend({ source: z.string().optional() });
 const savedPluginSchema = pluginFields.refine(
@@ -56,12 +36,19 @@ const savedPluginSchema = pluginFields.refine(
 	},
 );
 
+const commandFields = z.object(commandSettingsSchema.shape);
 const configSchema = z.strictObject({
 	projectDir: z.string(),
 	url: z.string().optional(),
 	...browserSchema.shape,
 	login: loginSchema.optional(),
 	commands: commandSettingsSchema,
+	// Only record ownership here. The values already live in the committed session snapshot.
+	overrides: z.strictObject({
+		chromeArgs: z.boolean(),
+		stopIfIdleFor: z.boolean(),
+		plugins: z.union([z.literal("all"), z.array(pluginIdSchema)]),
+	}),
 	plugins: z.array(savedPluginSchema),
 });
 export const sessionConfigSchema = configSchema.extend({
@@ -78,9 +65,7 @@ export function enabledPluginSpecs(config: SessionConfig) {
 	);
 }
 
-export function revisionConfig(
-	value: z.infer<typeof configSchema>,
-): SessionConfig {
+function revisionConfig(value: z.infer<typeof configSchema>): SessionConfig {
 	return {
 		...value,
 		revision: new Bun.CryptoHasher("sha256")
@@ -117,15 +102,20 @@ export function parseConfigJson(text: string): ConfigInput {
 				prettifyError: z.prettifyError(result.error),
 			}),
 		);
-	if (
-		new Set(result.data.plugins.map(({ id }) => id)).size !==
-		result.data.plugins.length
-	)
-		throw new CommandError(
-			"INVALID_CONFIG",
-			t("config.session.pluginIdsInConfigurationMustBe"),
-		);
 	return result.data;
+}
+
+export function resolveLogin(
+	local: LocalConfig,
+	input?: ConfigInput,
+	projectDir = process.cwd(),
+) {
+	const login = input?.login ?? local.login;
+	if (!login) return;
+	return {
+		...login,
+		check: resolve(input?.login ? projectDir : stateRoot(), login.check),
+	};
 }
 
 export async function resolveConfig(
@@ -133,22 +123,79 @@ export async function resolveConfig(
 	projectDir = process.cwd(),
 	local?: LocalConfig,
 ): Promise<SessionConfig> {
-	const { plugins: declared, url, browser, login, ...commands } = input;
 	const defaults = local ?? (await readLocalConfig());
+	const url = input.url ?? defaults.url;
+	const login = resolveLogin(defaults, input, projectDir);
+	const overrides: SessionConfig["overrides"] = {
+		chromeArgs: input.browser?.chrome !== undefined,
+		stopIfIdleFor: input.session?.stopIfIdleFor !== undefined,
+		plugins:
+			input.plugins?.length === 0
+				? "all"
+				: (input.plugins ?? []).map((p) => p.id),
+	};
+	return revisionConfig({
+		projectDir,
+		...(url !== undefined && { url }),
+		...defaults.browser,
+		...input.browser,
+		...(login && { login }),
+		commands: commandFields.parse({ ...defaults, ...input }),
+		overrides,
+		plugins: await resolvePlugins(
+			defaults,
+			overrides.plugins,
+			input.plugins ?? [],
+			projectDir,
+		),
+	});
+}
+
+// Local entries are already resolved on a plain reopen. Keep the selected package and its options.
+export async function reopenConfig(config: SessionConfig, local: LocalConfig) {
+	const ids = config.overrides.plugins;
+	if (ids === "all" || (!local.plugins?.length && !config.plugins.length))
+		return config;
+	const plugins = await resolvePlugins(local, ids, config.plugins);
+	const { revision: _revision, ...saved } = config;
+	return revisionConfig({ ...saved, plugins });
+}
+
+async function resolvePlugins(
+	local: LocalConfig,
+	ids: SessionConfig["overrides"]["plugins"],
+	selected: PluginSpec[],
+	projectDir?: string,
+) {
+	if (ids === "all") return selected;
+	const global = new Map(local.plugins?.map((p) => [p.id, p]));
+	const session = new Map(selected.map((p) => [p.id, p]));
+	const pinned = new Set(ids);
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
-	const installed = declared.some(({ enabled, entry }) => enabled && !entry)
-		? await installedPlugins()
-		: undefined;
-	for (const spec of declared) {
-		if (!spec.enabled) {
+	let installed: ReadonlyMap<string, InstalledPlugin> | undefined;
+	for (const id of new Set([...global.keys(), ...pinned])) {
+		// Even a skipped session plugin must mask a global plugin with the same ID.
+		const spec = pinned.has(id) ? session.get(id) : global.get(id);
+		if (!spec) continue;
+		const directory = pinned.has(id) ? projectDir : stateRoot();
+		if (!directory || !spec.enabled) {
+			// A disabled relative entry can be enabled later, after this ID has been pinned.
+			if (directory && spec.entry?.startsWith(".")) {
+				plugins.push({
+					...spec,
+					source: spec.entry,
+					entry: resolve(directory, spec.entry),
+				});
+				continue;
+			}
 			plugins.push(spec);
 			continue;
 		}
-		const resolved = await resolvePluginSpec(spec, projectDir, installed);
-		if (resolved) {
-			plugins.push(resolved);
-		} else {
+		if (!spec.entry) installed ??= await installedPlugins();
+		const resolved = await resolvePluginSpec(spec, directory, installed);
+		if (resolved) plugins.push(resolved);
+		else {
 			logger.warn(
 				spec.entry
 					? t("config.session.cannotFindPluginEntrySkippingPlease", {
@@ -162,17 +209,7 @@ export async function resolveConfig(
 		}
 	}
 	assertUniqueEntries(plugins);
-	return revisionConfig({
-		projectDir,
-		...(url !== undefined && { url }),
-		...defaults.browser,
-		...browser,
-		...(login && {
-			login: { ...login, check: resolve(projectDir, login.check) },
-		}),
-		commands,
-		plugins,
-	});
+	return plugins;
 }
 
 async function resolvePluginSpec(
@@ -225,12 +262,15 @@ export async function changePluginState(
 			"PLUGIN_NOT_ENABLED",
 			t("config.session.thisSessionDoesNotHavePlugin", { id }),
 		);
-	if (current?.enabled === enabled) return config;
+	const ids = config.overrides.plugins;
+	const pinned = ids === "all" || ids.includes(id);
+	if (current?.enabled === enabled)
+		return pinned ? config : overridePlugin(config, current);
 	const candidate = { ...current, id, enabled };
 	const updated = enabled
 		? await resolvePluginSpec(
 				candidate,
-				config.projectDir,
+				pinned ? config.projectDir : stateRoot(),
 				candidate.entry ? undefined : await installedPlugins(),
 			)
 		: candidate;
@@ -244,12 +284,30 @@ export async function changePluginState(
 					})
 				: t("config.session.cannotFindPluginPackagePleaseInstall", { id }),
 		);
-	const plugins = current
-		? config.plugins.map((spec) => (spec.id === id ? updated : spec))
-		: [...config.plugins, updated];
-	assertUniqueEntries(plugins);
-	const { revision: _revision, ...previous } = config;
-	return revisionConfig({ ...previous, plugins });
+	return overridePlugin(config, updated);
+}
+
+// Persist the fact that a user selected this ID, even if its value happens to match the global one.
+export function overridePlugin(
+	config: SessionConfig,
+	updated: PluginSpec,
+): SessionConfig {
+	const { revision: _revision, overrides, ...saved } = config;
+	const plugins = new Map(config.plugins.map((spec) => [spec.id, spec]));
+	plugins.set(updated.id, updated);
+	const next = [...plugins.values()];
+	assertUniqueEntries(next);
+	return revisionConfig({
+		...saved,
+		plugins: next,
+		overrides: {
+			...overrides,
+			plugins:
+				overrides.plugins === "all"
+					? "all"
+					: [...new Set([...overrides.plugins, updated.id])],
+		},
+	});
 }
 
 export async function requireLoginCheckFile(login?: LoginCheck): Promise<void> {
@@ -273,7 +331,7 @@ export async function validateConfigPlugins(
 }
 
 export type StartOptions = Partial<
-	Pick<SessionRecord, "url" | "headed" | "idleTimeout" | "template">
+	Pick<SessionRecord, "url" | "headed" | "template">
 > & { pluginIds?: string[]; config?: ConfigInput; editingTemplate?: boolean };
 
 const templateIdleSeconds = 24 * 60 * 60;
@@ -283,17 +341,26 @@ export function resolveStartSettings(
 	options: StartOptions,
 	previous: SessionRecord | null,
 ) {
-	const defaultIdleTimeout = options.editingTemplate
+	const saved = options.config === undefined ? previous : null;
+	const defaults = options.editingTemplate
 		? templateIdleSeconds
 		: (local.session?.stopIfIdleFor ?? 0) / 1000;
-	const explicit =
-		options.idleTimeout ??
-		(previous?.idleTimeoutExplicit ? previous.idleTimeout : undefined);
+	const timeout = options.config?.session?.stopIfIdleFor;
 	return {
-		url: options.url ?? options.config?.url ?? previous?.url,
-		headed: options.headed ?? previous?.headed ?? false,
-		idleTimeout: explicit ?? defaultIdleTimeout,
-		idleTimeoutExplicit: explicit === undefined ? undefined : (true as const),
+		url:
+			options.url ?? (saved ? saved.url : (options.config?.url ?? local.url)),
+		headed:
+			options.headed ??
+			saved?.headed ??
+			options.config?.headed ??
+			local.headed ??
+			false,
+		idleTimeout:
+			timeout !== undefined
+				? timeout / 1000
+				: saved?.config.overrides.stopIfIdleFor
+					? saved.idleTimeout
+					: defaults,
 	};
 }
 
@@ -349,7 +416,7 @@ export function inspectConfig(
 
 export async function inspectSettings(
 	sessionPath: string,
-	{ config, idleTimeout, idleTimeoutExplicit }: SessionRecord,
+	{ config, idleTimeout }: SessionRecord,
 ) {
 	const source = await readLocalConfigSource();
 	const retention = await readIdleDeletionMs(source).then(
@@ -371,10 +438,22 @@ export async function inspectSettings(
 			source: source.language ? source.path : "default",
 			applies: "request",
 		},
-		chromeArgs: startup(config.chrome?.args, []),
+		chromeArgs: {
+			...startup(config.chrome?.args, []),
+			overridden: config.overrides.chromeArgs,
+			policy: "snapshot",
+		},
 		idleTimeoutSeconds: {
 			...startup(idleTimeout),
-			...(idleTimeoutExplicit && { override: "--idle-timeout" }),
+			overridden: config.overrides.stopIfIdleFor,
+			policy: "restart",
+		},
+		plugins: {
+			scope: "session",
+			applies: "startup",
+			policy: "restart",
+			inherit: config.overrides.plugins !== "all",
+			overrides: config.overrides.plugins,
 		},
 		deleteIfIdleForMs: {
 			value: retention.duration ?? null,

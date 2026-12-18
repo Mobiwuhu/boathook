@@ -440,6 +440,41 @@ export default async ({ page, context, input }) => {
 		"PASS: first navigation, HTTP/HTTPS/WS/WSS scope, header replacement, saved session options, atomic failure, shared plugin rules, and session reopen",
 	);
 
+	// Only the edited plugin stays local when the global list changes.
+	await Bun.write(localConfig, config);
+	await run("session", "restart", "plain");
+	await verifyTraffic("plain", "127.0.0.1", initial);
+	await session(
+		"plain",
+		"plugin",
+		"headers",
+		"replace",
+		"--header",
+		"x-qa-route=local",
+	);
+	await Bun.write(
+		localConfig,
+		JSON.stringify({ plugins: JSON.parse(config).plugins.slice(0, 1) }),
+	);
+	await run("session", "restart", "plain");
+	await verifyTraffic("plain", "127.0.0.1", ["local", null, null]);
+	const pinned = await session("plain", "config", "inspect");
+	assert.deepEqual(pinned.settings.plugins.overrides, ["headers"]);
+	const replace = join(scratch, "replace.json");
+	await Bun.write(replace, '{"session":{"stopIfIdleFor":"90s"},"plugins":[]}');
+	await run("session", "restart", "plain", "--config", replace);
+	await Bun.write(localConfig, config);
+	assert.equal((await run("session", "restart", "plain")).idleTimeout, 90);
+	await verifyTraffic("plain", "127.0.0.1", empty);
+	await Bun.write(replace, "{}");
+	const reset = await run("session", "restart", "plain", "--config", replace);
+	assert.equal(reset.idleTimeout, 0);
+	await verifyTraffic("plain", "127.0.0.1", initial);
+	await rm(localConfig);
+	console.log(
+		"PASS: global plugins follow by ID, edits pin one ID, [] blocks inheritance and {} restores it",
+	);
+
 	const { path: qbConfig, socketPath } = await session(
 		"qb",
 		"config",

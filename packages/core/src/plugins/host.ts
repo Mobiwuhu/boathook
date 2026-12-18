@@ -18,7 +18,7 @@ import type { BrowserOperations } from "../browser/operations.ts";
 import {
 	enabledPluginSpecs,
 	inspectConfig,
-	revisionConfig,
+	overridePlugin,
 	type SessionConfig,
 } from "../config/session.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
@@ -347,7 +347,12 @@ export async function createSessionPlugins(
 		requireHealthyConfiguration();
 		assertCanCommit(execution);
 		const spec = applied.plugins.find(({ id }) => id === plugin.name);
-		const result = edit(structuredClone(spec?.options));
+		if (!spec)
+			throw new CommandError(
+				"PLUGIN_NOT_ENABLED",
+				t("config.session.thisSessionDoesNotHavePlugin", { id: plugin.name }),
+			);
+		const result = edit(structuredClone(spec.options));
 		const candidate = savedOptions.safeParse(result.options);
 		if (!candidate.success)
 			throw new CommandError(
@@ -358,13 +363,7 @@ export async function createSessionPlugins(
 			);
 		const response = pluginResponse(result.data);
 		const nextOptions = validateRuntimeOptions(plugin, candidate.data);
-		const { revision: _revision, ...config } = applied;
-		const next = revisionConfig({
-			...config,
-			plugins: config.plugins.map((spec) =>
-				spec.id === plugin.name ? { ...spec, options: candidate.data } : spec,
-			),
-		});
+		const next = overridePlugin(applied, { ...spec, options: candidate.data });
 		const gate = Promise.withResolvers<void>();
 		updating = gate.promise;
 		const rollback = new AsyncDisposableStack();

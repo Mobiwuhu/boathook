@@ -29,7 +29,6 @@ async function launchOptions(options: {
 	url?: string;
 	headed?: boolean;
 	headless?: boolean;
-	idleTimeout?: number;
 	template?: string;
 	config?: string;
 	plugin?: string[];
@@ -43,7 +42,6 @@ async function launchOptions(options: {
 	return {
 		url: options.url,
 		headed: options.headless ? false : options.headed,
-		idleTimeout: options.idleTimeout,
 		template: options.template,
 		pluginIds: options.plugin,
 		config:
@@ -69,13 +67,6 @@ export function createProgram(json: boolean) {
 			.boolean()
 			.optional()
 			.describe(t("cli.program.useHeadlessChrome")),
-		idleTimeout: z
-			.number()
-			.int()
-			.min(1)
-			.max(2_147_483)
-			.optional()
-			.describe(t("cli.program.setAndSaveIdleTimeoutIn")),
 	});
 	const listOptions = z.object({
 		running: z

@@ -1,7 +1,11 @@
-import { resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { type ConfigInput, resolveConfig } from "../config/session.ts";
+import { readLocalConfig } from "../config/local.ts";
+import {
+	type ConfigInput,
+	resolveConfig,
+	resolveLogin,
+} from "../config/session.ts";
 import { checkLogin, requireLogin } from "./login-check.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession } from "./request.ts";
@@ -34,7 +38,11 @@ export function loginToTemplate(
 		name,
 		async (dir, current) => {
 			const entry =
-				url ?? current?.draft?.url ?? config?.url ?? current?.saved?.url;
+				url ??
+				current?.draft?.url ??
+				config?.url ??
+				current?.saved?.url ??
+				(await readLocalConfig()).url;
 			if (!entry)
 				throw new CommandError(
 					"URL_REQUIRED",
@@ -129,22 +137,20 @@ export async function saveTemplate(
 					"session.templateWorkflow.templateAlreadyExistsOverwriteThisTemplate",
 				),
 			);
-		const check = config?.login && {
-			...config.login,
-			check: resolve(config.login.check),
-		};
+		const local = from || config ? await readLocalConfig() : {};
+		const check = resolveLogin(local, config);
 		if (from) {
-			const entry = url ?? config?.url;
+			const entry = url ?? config?.url ?? local.url;
 			return saveProfileTemplate(
 				dir,
 				name,
 				{ directory: from },
 				entry,
-				config && check
+				check
 					? (profile) =>
 							withProfileProbe(
 								profile,
-								() => resolveConfig(config),
+								() => resolveConfig(config ?? {}, process.cwd(), local),
 								entry ?? "about:blank",
 								(session) => requireLogin(session, check),
 							)

@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubRelease, remoteArchive } from "../apps/cli/src/cli/upgrade.ts";
+import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { namedId } from "../packages/core/src/session/paths.ts";
 
 function prepareUpgrade(previous: string, scratch: string) {
@@ -134,12 +135,7 @@ esac
 					name,
 					headed: false,
 					idleTimeout: 0,
-					config: {
-						projectDir: scratch,
-						commands: {},
-						revision: "saved",
-						plugins: entries,
-					},
+					config: await resolveConfig({ plugins: [...entries] }, scratch, {}),
 				}),
 			);
 		}
@@ -158,6 +154,17 @@ esac
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
 		expect((await readdir(tabs)).sort()).toEqual(["session.json", "tabs.json"]);
+
+		const path = join(tabs, "session.json");
+		const incompatible = await Bun.file(path).json();
+		delete incompatible.config.overrides;
+		await Bun.write(path, JSON.stringify(incompatible));
+		const refused = prepareUpgrade(previous, scratch);
+		expect(refused.exitCode).toBe(1);
+		expect(refused.stderr.toString()).toContain(
+			"cannot be read by target version",
+		);
+		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

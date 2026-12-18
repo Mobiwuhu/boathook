@@ -469,8 +469,8 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 ```
 
 - **两条规则可单独使用。** 只想停机并保留资料，注释掉 `deleteIfIdleFor`。只想在删除时关闭 Chrome，省略 `stopIfIdleFor`。将 `session` 留空为 `{}`、移除整个 `session` 或缺少配置文件时，两项全局限制都关闭。
-- 期限填正整数加 `m`、`h` 或 `d`，先后顺序不限。例如 `stopIfIdleFor` 设为 `7d`、`deleteIfIdleFor` 设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
-- 普通会话在启动或重启时读取 `stopIfIdleFor`。正在执行的操作会等到收尾。用 `boathook session restart qa --idle-timeout 1800` 为单个会话指定秒数，该值随会话保存，优先于全局停机设置。只有全局文件能启用自动删除。`--config` 读取严格 JSON，传 `-` 时从标准输入读取。
+- 期限填正整数加 `m`、`h` 或 `d`，停机还支持秒数，如 `"90s"`。期限先后不限。例如停机设为 `7d`、删除设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
+- 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局文件能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
 
 运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `stopped-usage.json`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
@@ -593,7 +593,23 @@ boathook --session preview \
 
 启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
 
-用 `--config PATH` 读取会话 JSON 文件，或用 `--config -` 从标准输入读取 JSON。配置里的插件入口和脚本相对路径从执行 boathook 的目录解析。用 `boathook --json --session NAME config inspect` 查询当前语言、已保存的 Chrome 参数与闲置停机时间，以及实时清理策略。回执包含配置的作用域、来源和生效时机。
+### 继承与替换
+
+`~/.boathook/config.json` 可以为所有会话设置默认值。`language` 和 `session.deleteIfIdleFor` 只在全局配置，分别在下一条命令和下一轮清理时生效。其余设置允许会话覆盖。
+
+```bash
+# 新会话闲置 90 秒后停机，其余设置继承全局
+printf '%s\n' '{"session":{"stopIfIdleFor":"90s"}}' | boathook session start qa --config -
+boathook session restart qa                     # 保留 90 秒
+printf '%s\n' '{}' | boathook session restart qa --config -  # 清除所有会话覆盖
+boathook --json --session qa config inspect
+```
+
+- **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate --config qa.json` 检查同一份配置。
+- **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照。
+- **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。覆盖 `headers` 时请写全主机范围。
+
+全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。`config inspect` 显示当前语言、删除策略、Chrome 参数和停机时间，并标明插件继承状态与已覆盖的 ID。
 
 ### Chrome 启动参数
 

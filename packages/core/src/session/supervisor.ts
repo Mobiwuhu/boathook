@@ -10,6 +10,7 @@ import { readIdleDeletionMs, readLocalConfig } from "../config/local.ts";
 import {
 	changePluginState,
 	configSummary,
+	reopenConfig,
 	resolveConfig,
 	resolveStartSettings,
 	type SessionConfig,
@@ -327,7 +328,7 @@ export async function startSession(
 			startLockWaitMs,
 		);
 	} finally {
-		if (options.config || options.pluginIds?.length)
+		if (options.config || options.pluginIds?.length || local.plugins?.length)
 			await collectUnusedPluginPackages();
 	}
 
@@ -345,26 +346,17 @@ export async function startSession(
 				t("session.supervisor.thisSessionAlreadyHasSeparateProfile"),
 			);
 		}
-		const selectPlugins = async (config: SessionConfig) => {
-			if (!options.pluginIds?.length) return config;
-			return references.resolve(async () => {
-				let selected = config;
-				for (const id of options.pluginIds ?? []) {
+		const prepare = (saved?: SessionConfig) =>
+			references.resolve(async () => {
+				let selected =
+					saved && options.config === undefined
+						? await reopenConfig(saved, local)
+						: await resolveConfig(options.config ?? {}, process.cwd(), local);
+				for (const id of options.pluginIds ?? [])
 					selected = await changePluginState(selected, id, true);
-				}
 				return selected;
-			}, config);
-		};
-		const input = options.config;
-		const config = await selectPlugins(
-			input
-				? await references.resolve(
-						() => resolveConfig(input, process.cwd(), local),
-						previous?.config,
-					)
-				: (previous?.config ??
-						(await resolveConfig({ plugins: [] }, process.cwd(), local))),
-		);
+			}, saved);
+		const config = await prepare(previous?.config);
 		const record: SessionRecord = {
 			name,
 			...resolveStartSettings(local, options, previous),
@@ -377,7 +369,6 @@ export async function startSession(
 				record.url !== previous.url ||
 				record.headed !== previous.headed ||
 				record.idleTimeout !== previous.idleTimeout ||
-				record.idleTimeoutExplicit !== previous.idleTimeoutExplicit ||
 				record.config.revision !== previous.config.revision
 			) {
 				throw new CommandError(
@@ -411,6 +402,7 @@ export async function startSession(
 			options.url !== undefined ||
 			(previous !== null &&
 				options.config !== undefined &&
+				record.url !== undefined &&
 				record.url !== previous.url);
 		const navigate = () =>
 			planNavigation(paths.statePath, record.url, useEntry);
@@ -420,7 +412,12 @@ export async function startSession(
 				record,
 				references,
 				navigate,
-				options.config === undefined ? selectPlugins : undefined,
+				options.config === undefined
+					? async (saved) =>
+							saved.revision === previous?.config.revision
+								? config
+								: prepare(saved)
+					: undefined,
 			);
 		else {
 			try {

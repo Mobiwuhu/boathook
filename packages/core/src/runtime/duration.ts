@@ -14,3 +14,17 @@ export const durationMs = z
 export const positiveDurationMs = durationMs.refine((value) => value > 0, {
 	error: () => t("runtime.duration.usePositiveDurationSuchAsM"),
 });
+
+// Only session shutdown supports second-precision intervals.
+export const stopDurationMs = z
+	.string()
+	.regex(/^\d+[smhd]$/, {
+		error: () => t("runtime.duration.usePositiveStopDuration"),
+	})
+	.transform((value) => ms(value as ms.StringValue))
+	.pipe(
+		z
+			.number()
+			.int()
+			.positive({ error: () => t("runtime.duration.usePositiveStopDuration") }),
+	);

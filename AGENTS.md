@@ -61,9 +61,9 @@ boathook is a CLI for browser automation in named, persistent sessions. Use `boa
 
 ### Plugins
 
-The startup JSON selects the plugins for each session. The public hooks and invocation types live in `packages/plugin-sdk/src/plugin/types.ts`.
+The global and session configurations select plugins by ID. The public hooks and invocation types live in `packages/plugin-sdk/src/plugin/types.ts`.
 
 - Declare plugins with `definePlugin`. Use API 6 and register `command.page`, `command.session` or configuration-only `command.inspect` in the factory. Keep live state and resource cleanup in the session instance.
 - `packages/core/src/plugins/host.ts` owns plugin lifecycle, command dispatch, and configuration commits. `packages/core/src/plugins/modules.ts` validates plugin exports and manifests.
-- **Session configuration:** Pass `--config PATH` or `--config -` when starting. Plugin configuration commands apply and save new options to the target session. Keep one authoritative configuration in the session record.
+- **Session configuration:** Define fields once in `packages/core/src/config/fields.ts`. The global schema extends the session schema. `--config PATH` and `--config -` replace all session overrides. A plain reopen keeps explicit overrides and startup snapshots, refreshing inherited plugins and `session.stopIfIdleFor`. Persist only the affected plugin ID on a plugin change. Keep one authoritative configuration in the session record.
 - **Plugin API and examples:** See `packages/plugin-sdk/` and `packages/headers/`.
