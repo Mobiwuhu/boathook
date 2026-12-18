@@ -1,4 +1,5 @@
 {
+	"action.invalidArgs": "args 必须是非空的 JSON 字符串数组。",
 	"artifacts.store.noDirectoryFound": "未找到 {{plural}} 目录。",
 	"artifacts.store.wouldDelete": "将删除 {{length}} {{singular}}{{suffix}} ({{value}})。",
 	"artifacts.visualDiff.baselineNotFound": "未找到基线：{{baselinePath}}",

@@ -46,13 +46,4 @@ runs:
         }
         trap cleanup EXIT
         printf '%s\n' "$BOATHOOK_QA_CONFIG" | "$BOATHOOK_QA_BINARY" session start qa --config -
-        bun -e '
-          const args = JSON.parse(process.env.BOATHOOK_QA_ARGS);
-          if (!Array.isArray(args) || !args.length || args.some(arg => typeof arg !== "string")) {
-            throw new Error("The args input must be a non-empty JSON array of strings.");
-          }
-          const result = Bun.spawnSync([process.env.BOATHOOK_QA_BINARY, "--session", "qa", ...args], {
-            stdin: "inherit", stdout: "inherit", stderr: "inherit",
-          });
-          process.exit(result.exitCode ?? 1);
-        '
+        bun "$GITHUB_ACTION_PATH/../../../scripts/github-action.ts" "$BOATHOOK_QA_BINARY"

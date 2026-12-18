@@ -1,4 +1,5 @@
 {
+	"action.invalidArgs": "The args input must be a non-empty JSON array of strings.",
 	"artifacts.store.noDirectoryFound": "No {{plural}} directory found.",
 	"artifacts.store.wouldDelete": "Would delete {{length}} {{singular}}{{suffix}} ({{value}}).",
 	"artifacts.visualDiff.baselineNotFound": "Baseline not found: {{baselinePath}}",
