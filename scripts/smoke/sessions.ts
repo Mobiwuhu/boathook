@@ -279,10 +279,22 @@ async function checkOfflineQueries(): Promise<void> {
 			assert.ok(help.includes(format), format);
 		}
 	}
-	assert.doesNotMatch(
-		await run("session", "restart", "qa", "--help"),
-		/--idle-timeout/,
-	);
+	for (const action of ["start", "restart"]) {
+		assert.doesNotMatch(
+			await run("session", action, "qa", "--help"),
+			/--idle-timeout/,
+		);
+		const removed = await command([
+			"--json",
+			"session",
+			action,
+			"qa",
+			"--idle-timeout",
+			"90",
+		]);
+		assert.equal(removed.code, 2, removed.out);
+		assert.equal(JSON.parse(removed.out).error.code, "INVALID_ARGUMENTS");
+	}
 	assert.match(await run("help", "run"), /--input-json/);
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);

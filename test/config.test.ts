@@ -34,34 +34,35 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
-	test("shares configuration input and diagnostics between validation and startup", async () => {
-		const config = '{"browser":{"chrome":{"args":[]}}}';
+	const cli = async (args: string[], stdin?: string) => {
+		const child = Bun.spawn(
+			[
+				process.execPath,
+				join(import.meta.dir, "../apps/cli/src/boathook.ts"),
+				"--json",
+				...args,
+			],
+			{
+				cwd: root,
+				env: { ...process.env, BOATHOOK_STATE_DIR: root },
+				stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [exit, stdout, stderr] = await Promise.all([
+			child.exited,
+			child.stdout.text(),
+			child.stderr.text(),
+		]);
+		expect(stdout, stderr).not.toBe("");
+		return { exit, out: JSON.parse(stdout) };
+	};
+	const validate = ["config", "validate", "--config"];
+	const config = '{"browser":{"chrome":{"args":[]}}}';
+
+	test("reads session JSON from a file or stdin and rejects missing or malformed input", async () => {
 		await Bun.write(join(root, "session config.json"), config);
-		const cli = async (args: string[], stdin?: string) => {
-			const child = Bun.spawn(
-				[
-					process.execPath,
-					join(import.meta.dir, "../apps/cli/src/boathook.ts"),
-					"--json",
-					...args,
-				],
-				{
-					cwd: root,
-					env: { ...process.env, BOATHOOK_STATE_DIR: root },
-					stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
-			const [exit, stdout, stderr] = await Promise.all([
-				child.exited,
-				child.stdout.text(),
-				child.stderr.text(),
-			]);
-			expect(stdout, stderr).not.toBe("");
-			return { exit, out: JSON.parse(stdout) };
-		};
-		const validate = ["config", "validate", "--config"];
 		const [file, stdin, missing, malformed] = await Promise.all([
 			cli([...validate, "./session config.json"]),
 			cli([...validate, "-"], config),
@@ -73,17 +74,10 @@ describe("session configuration", () => {
 		expect(file.out.data).toEqual(stdin.out.data);
 		expect(missing.out.error.code).toBe("INVALID_CONFIG");
 		expect(malformed.out.error.code).toBe("INVALID_CONFIG");
-		for (const command of ["start", "restart"]) {
-			const removed = await cli([
-				"session",
-				command,
-				"qa",
-				"--idle-timeout",
-				"90",
-			]);
-			expect(removed.exit).toBe(2);
-			expect(removed.out.error.code).toBe("INVALID_ARGUMENTS");
-		}
+	});
+
+	test("shares invalid global configuration diagnostics between validation and startup", async () => {
+		await Bun.write(join(root, "session config.json"), config);
 		await Bun.write(
 			join(root, "config.json"),
 			'{"language":"zh-CN","session":{"stopIfIdleFor":"invalid"}}',
