@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { FlowConfig } from "../config/schema.ts";
 
 type FlowTemplateDefinition = {
@@ -7,31 +8,34 @@ type FlowTemplateDefinition = {
 
 const FLOW_TEMPLATES: Record<string, FlowTemplateDefinition> = {
 	smoke: {
-		summary: "Open a URL and verify expected text",
+		summary: t("flows.templates.openUrlAndVerifyExpectedText"),
 		flow: {
-			description: "Smoke-test a page load and verify expected text",
+			description: t("flows.templates.smokeTestPageLoadAndVerify"),
 			variables: ["url", "expected_text"],
 			steps: [
 				{ command: "goto", input: { url: "{{url}}" } },
 				{
 					command: "assert text-contains",
-					input: { text: "{{expected_text}}" },
+					input: {
+						text: /* i18n-technical: Machine-readable syntax or value */ "{{expected_text}}",
+					},
 				},
 				{ command: "screenshot take" },
 			],
 		},
 	},
 	"login-smoke": {
-		summary: "Test sign-in in a fresh session without a template",
+		summary: t("flows.templates.testSignInInFreshSession"),
 		flow: {
-			description:
-				"Use a new session without a template to check sign-in from a clean profile",
+			description: t("flows.templates.useNewSessionWithoutTemplateCheck"),
 			variables: ["environment", "expected_text"],
 			steps: [
 				{ command: "login", input: { env: "{{environment}}" } },
 				{
 					command: "assert text-contains",
-					input: { text: "{{expected_text}}" },
+					input: {
+						text: /* i18n-technical: Machine-readable syntax or value */ "{{expected_text}}",
+					},
 				},
 				{ command: "screenshot take" },
 			],

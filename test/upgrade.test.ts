@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubRelease, remoteArchive } from "../apps/cli/src/cli/upgrade.ts";
+import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { namedId } from "../packages/core/src/session/paths.ts";
 
 function prepareUpgrade(previous: string, scratch: string) {
@@ -90,7 +91,7 @@ esac
 		await chmod(previous, 0o700);
 		const receipt = prepareUpgrade(previous, scratch);
 		expect(receipt.exitCode).toBe(1);
-		expect(receipt.stderr.toString()).toContain("qa-next 已重开");
+		expect(receipt.stderr.toString()).toContain("Session qa-next has reopened");
 		expect((await Bun.file(join(scratch, "stopped")).text()).trim()).toBe(
 			"qa-first",
 		);
@@ -132,14 +133,7 @@ esac
 				join(directory, "session.json"),
 				JSON.stringify({
 					name,
-					headed: false,
-					idleTimeout: 0,
-					config: {
-						projectDir: scratch,
-						commands: {},
-						revision: "saved",
-						plugins: entries,
-					},
+					config: await resolveConfig({ plugins: [...entries] }, scratch, {}),
 				}),
 			);
 		}
@@ -153,11 +147,22 @@ esac
 		const receipt = prepareUpgrade(previous, scratch);
 		const error = receipt.stderr.toString();
 		expect(receipt.exitCode).toBe(1);
-		expect(error).toMatch(/qa-tabs.*标签页.*1.*2/);
+		expect(error).toMatch(/qa-tabs.*tab checkpoint.*1.*2/i);
 		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
 		expect((await readdir(tabs)).sort()).toEqual(["session.json", "tabs.json"]);
+
+		const path = join(tabs, "session.json");
+		const incompatible = await Bun.file(path).json();
+		delete incompatible.config.overrides;
+		await Bun.write(path, JSON.stringify(incompatible));
+		const refused = prepareUpgrade(previous, scratch);
+		expect(refused.exitCode).toBe(1);
+		expect(refused.stderr.toString()).toContain(
+			"cannot be read by target version",
+		);
+		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}
@@ -182,7 +187,7 @@ esac
 		await chmod(previous, 0o700);
 		const receipt = prepareUpgrade(previous, scratch);
 		expect(receipt.exitCode).toBe(1);
-		expect(receipt.stderr.toString()).toContain("保留了上次保存的标签页");
+		expect(receipt.stderr.toString()).toContain("retained the last saved tabs");
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

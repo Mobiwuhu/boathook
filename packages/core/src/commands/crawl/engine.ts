@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 
 /**
@@ -263,7 +264,7 @@ async function extractData(page: Page, extractType: string): Promise<unknown> {
 					const rows: string[][] = [];
 
 					const ths = table.querySelectorAll(
-						"thead th, thead td, tr:first-child th",
+						/* i18n-technical: CSS selector */ "thead th, thead td, tr:first-child th",
 					);
 					for (const th of ths) {
 						headers.push(
@@ -275,7 +276,9 @@ async function extractData(page: Page, extractType: string): Promise<unknown> {
 
 					const hasTbody = table.querySelector("tbody");
 					const allRows = hasTbody
-						? table.querySelectorAll("tbody tr")
+						? table.querySelectorAll(
+								/* i18n-technical: CSS selector */ "tbody tr",
+							)
 						: table.querySelectorAll("tr");
 					let bodyRows = Array.from(allRows).filter(
 						(tr) => !tr.closest("thead"),
@@ -414,7 +417,13 @@ export class CrawlEngine {
 					timeout: this.options.timeout,
 				});
 				if (!response?.ok())
-					throw Error(`HTTP ${response?.status() ?? "no response"}`);
+					throw Error(
+						t("commands.engine.http", {
+							status:
+								response?.status() ??
+								/* i18n-technical: Machine-readable crawl status */ "no response",
+						}),
+					);
 			} catch (err) {
 				// Log warning, continue crawling
 				results.push({
@@ -422,7 +431,9 @@ export class CrawlEngine {
 					depth: entry.depth,
 					timestamp: new Date().toISOString(),
 					data: {
-						error: `Failed to load: ${err instanceof Error ? err.message : String(err)}`,
+						error: t("commands.engine.failedLoad", {
+							suffix: err instanceof Error ? err.message : String(err),
+						}),
 					},
 				});
 				pagesVisited++;
@@ -485,7 +496,7 @@ export class CrawlEngine {
 				url: entry.url,
 				depth: entry.depth,
 				timestamp: new Date().toISOString(),
-				data: "(dry-run: extraction skipped)",
+				data: t("commands.engine.dryRunExtractionSkipped"),
 			});
 			pagesVisited++;
 
@@ -497,7 +508,13 @@ export class CrawlEngine {
 						timeout: this.options.timeout,
 					});
 					if (!response?.ok())
-						throw Error(`HTTP ${response?.status() ?? "no response"}`);
+						throw Error(
+							t("commands.engine.http", {
+								status:
+									response?.status() ??
+									/* i18n-technical: Machine-readable crawl status */ "no response",
+							}),
+						);
 					const links = await discoverLinks(
 						page,
 						this.options.sameOrigin,

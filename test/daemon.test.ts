@@ -744,7 +744,7 @@ describe("daemon server", () => {
 			if (scenario === "write")
 				expect(response).toMatchObject({
 					code: "STOP_FAILED",
-					error: expect.stringContaining("会话已停止"),
+					error: expect.stringContaining("The session stopped"),
 				});
 		}
 		await waitUntilCalled(exit);

@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { t } from "@boathook/i18n";
 
 type Bundle = {
 	cwd: string;
@@ -67,7 +68,12 @@ export async function writeBundleLicenses(
 		if (entries.has(id)) continue;
 		const source = mplSources.get(id);
 		if (!pkg.license || (pkg.license.includes("MPL-2.0") && !source)) {
-			throw new Error(`请核对 ${id} 的发行许可和对应源码。`);
+			throw new Error(
+				t(
+					"release.releaseLicenses.pleaseVerifyReleaseLicenseAndCorresponding",
+					{ id },
+				),
+			);
 		}
 		const names = (await readdir(packageDir))
 			.filter((name) => licenseName.test(name) || noticeName.test(name))
@@ -91,7 +97,7 @@ export async function writeBundleLicenses(
 				});
 			}
 		} else if (!names.some((name) => licenseName.test(name))) {
-			throw new Error(`找不到 ${id} 的许可证文件。`);
+			throw new Error(t("release.releaseLicenses.licenseFileNotFound", { id }));
 		}
 
 		const folder = join("dependencies", id.replace("/", "+"));
@@ -103,13 +109,16 @@ export async function writeBundleLicenses(
 			files.push(destination);
 			links.push(`[${name}](${destination})`);
 		}
-		if (source) links.push(`[Corresponding source](${source})`);
+		if (source)
+			links.push(t("release.releaseLicenses.correspondingSource", { source }));
 		entries.set(id, `- \`${id}\` (${pkg.license}). ${links.join(" · ")}`);
 	}
 
 	await Bun.write(
 		join(directory, "THIRD-PARTY.md"),
-		`# Third-party notices\n\n${[...entries.values()].sort().join("\n")}\n`,
+		t("release.releaseLicenses.thirdPartyNotices", {
+			sort: [...entries.values()].sort().join("\n"),
+		}),
 	);
 	return files.sort();
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { t } from "@boathook/i18n";
 import type { PendingDialog } from "../browser/dialogs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { completedAction } from "./action-result.ts";
@@ -24,7 +25,15 @@ function receipt(update: Update, json: boolean): Response {
 				})
 			: {
 					ok: true,
-					data: `Waiting for ${type} dialog: "${message}" (action ${actionId}).\nUse --tab ${tabId} dialog accept --dialog-id ${dialogId} or --tab ${tabId} dialog dismiss --dialog-id ${dialogId}.`,
+					data: t("daemon.dialogReplies.waitingDialogActionUseTabDialog", {
+						type,
+						message,
+						actionId,
+						tabId,
+						dialogId,
+						tabId2: tabId,
+						dialogId2: dialogId,
+					}),
 				};
 	}
 	const { result } = update;
@@ -71,8 +80,7 @@ export class DialogReplies {
 			? {
 					ok: false,
 					code: "COMMAND_OUTCOME_UNKNOWN",
-					error:
-						"The page closed while waiting for dialog input. Check the result before retrying.",
+					error: t("daemon.dialogReplies.pageClosedWhileWaitingDialogInput"),
 					exitCode: 3,
 				}
 			: original;
@@ -118,13 +126,17 @@ export class DialogReplies {
 			return {
 				ok: false,
 				code: "ACTION_NOT_FOUND",
-				error: "Dialog action not found or expired.",
+				error: t("daemon.dialogReplies.dialogActionNotFoundOrExpired"),
 			};
 		return json
 			? jsonResponse(value)
 			: {
 					ok: true,
-					data: `Action ${actionId} on ${value.tabId}: ${value.status}.`,
+					data: t("daemon.dialogReplies.action", {
+						actionId,
+						tabId: value.tabId,
+						status: value.status,
+					}),
 				};
 	}
 }

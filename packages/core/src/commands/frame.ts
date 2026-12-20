@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Frame, Page } from "playwright";
 import { clearRefs } from "../browser/refs.ts";
 import { documentRoot, type TabState } from "../browser/tabs.ts";
@@ -20,7 +21,7 @@ export function listFrames(page: Page, tab: TabState, json = false): Response {
 			`  ${index}.${main ? " [main]" : ""}${selected ? " [selected]" : ""} ${name || "(unnamed)"} (${url})`,
 	);
 	if (!frames.some((frame) => frame.selected))
-		lines.unshift("Selected frame was detached. Use frame main to reset.");
+		lines.unshift(t("commands.frame.selectedFrameWasDetachedUseFrame"));
 	return { ok: true, data: lines.join("\n") };
 }
 
@@ -29,9 +30,7 @@ export function prepareFrameTarget(target?: string, selector?: string) {
 		return { target };
 	if (selector !== undefined && target === undefined && selector.trim())
 		return { selector };
-	throw new Error(
-		"Specify exactly one frame index, name, URL substring or --selector CSS.",
-	);
+	throw new Error(t("commands.frame.specifyExactlyOneFrameIndexName"));
 }
 
 async function resolveFrame(
@@ -43,11 +42,11 @@ async function resolveFrame(
 		const element = await documentRoot(page, tab)
 			.locator(selection.selector)
 			.elementHandle({ timeout: 5000 });
-		if (!element) throw new Error("Frame element was not found.");
+		if (!element) throw new Error(t("commands.frame.frameElementWasNotFound"));
 		try {
 			const frame = await element.contentFrame();
 			if (!frame)
-				throw new Error("Selector must identify an iframe or frame element.");
+				throw new Error(t("commands.frame.selectorMustIdentifyAnIframeOr"));
 			return frame;
 		} finally {
 			await element.dispose();
@@ -63,13 +62,11 @@ async function resolveFrame(
 			: frames.filter((f) => f.url().includes(target));
 	if (matches.length > 1)
 		throw new Error(
-			`Ambiguous frame: ${target}. Use frame list and choose an index.`,
+			t("commands.frame.ambiguousFrameUseFrameListAnd", { target }),
 		);
 	const frame = matches[0];
 	if (!frame)
-		throw new Error(
-			`Frame not found: ${target}. Use frame list to see available frames.`,
-		);
+		throw new Error(t("commands.frame.frameNotFoundUseFrameList", { target }));
 	return frame;
 }
 
@@ -83,9 +80,7 @@ export async function selectFrame(
 		const frame = selection ? await resolveFrame(page, tab, selection) : main;
 		const index = page.frames().indexOf(frame);
 		if (index < 0 || frame.isDetached())
-			throw new Error(
-				"Frame detached during selection. Use frame list to retry.",
-			);
+			throw new Error(t("commands.frame.frameDetachedDuringSelectionUseFrame"));
 		if ((tab.selectedFrame ?? main) !== frame) {
 			tab.selectedFrame = frame === main ? undefined : frame;
 			clearRefs(tab.identity.refs);
@@ -94,8 +89,12 @@ export async function selectFrame(
 			ok: true,
 			data:
 				frame === main
-					? `Switched to main frame: ${frame.url()}`
-					: `Switched to frame ${index}: ${frame.name() || "(unnamed)"} (${frame.url()})`,
+					? t("commands.frame.switchedMainFrame", { url: frame.url() })
+					: t("commands.frame.switchedFrame", {
+							index,
+							name: frame.name() || "(unnamed)",
+							url: frame.url(),
+						}),
 		};
 	} catch (error) {
 		return {

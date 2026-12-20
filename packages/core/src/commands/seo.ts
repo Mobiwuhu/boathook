@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -25,7 +26,11 @@ export function parseSeoChecks(raw?: string): Set<string> | undefined {
 			const key = value.trim().toLowerCase();
 			const category = key.slice(0, 1).toUpperCase() + key.slice(1);
 			if (!allowed.has(category))
-				throw new Error(`Unknown SEO category: ${JSON.stringify(value)}.`);
+				throw new Error(
+					t("commands.seo.unknownSeoCategory", {
+						value: JSON.stringify(value),
+					}),
+				);
 			return category;
 		}),
 	);
@@ -146,9 +151,12 @@ export async function handleSeo(
 					external++;
 				}
 				if (
-					["click here", "read more", "learn more", "here"].includes(
-						text.toLowerCase(),
-					)
+					[
+						/* i18n-technical: Machine-readable syntax or value */ "click here",
+						/* i18n-technical: Machine-readable syntax or value */ "read more",
+						/* i18n-technical: Machine-readable syntax or value */ "learn more",
+						"here",
+					].includes(text.toLowerCase())
 				) {
 					genericTexts.push(text);
 				}
@@ -184,28 +192,28 @@ export async function handleSeo(
 		// Title
 		if (!data.title) {
 			checks.push({
-				category: "Meta",
-				name: "Title",
+				category: t("commands.seo.label.meta"),
+				name: t("commands.seo.label.title"),
 				status: "fail",
-				recommendation: "Add a <title> tag",
+				recommendation: t("commands.seo.addTitleTag"),
 			});
 		} else {
 			const len = data.titleLength as number;
 			if (len < 30 || len > 70) {
 				checks.push({
-					category: "Meta",
-					name: "Title",
+					category: t("commands.seo.label.meta"),
+					name: t("commands.seo.label.title"),
 					status: "warn",
 					value: `"${(data.title as string).slice(0, 60)}${len > 60 ? "..." : ""}" (${len} chars)`,
 					recommendation:
 						len < 30
-							? "Title is short — aim for 50-60 characters"
-							: "Title is long — keep under 60-70 characters",
+							? t("commands.seo.titleShortAimCharacters")
+							: t("commands.seo.titleLongKeepUnderCharacters"),
 				});
 			} else {
 				checks.push({
-					category: "Meta",
-					name: "Title",
+					category: t("commands.seo.label.meta"),
+					name: t("commands.seo.label.title"),
 					status: "pass",
 					value: `"${data.title as string}" (${len} chars)`,
 				});
@@ -215,28 +223,28 @@ export async function handleSeo(
 		// Description
 		if (!data.description) {
 			checks.push({
-				category: "Meta",
-				name: "Description",
+				category: t("commands.seo.label.meta"),
+				name: t("commands.seo.label.description"),
 				status: "fail",
-				recommendation: 'Add <meta name="description" content="...">',
+				recommendation: t("commands.seo.addMetaNameDescriptionContent"),
 			});
 		} else {
 			const len = data.descriptionLength as number;
 			if (len < 120 || len > 170) {
 				checks.push({
-					category: "Meta",
-					name: "Description",
+					category: t("commands.seo.label.meta"),
+					name: t("commands.seo.label.description"),
 					status: "warn",
 					value: `${len} chars`,
 					recommendation:
 						len < 120
-							? "Description is short — aim for 150-160 characters"
-							: "Description is long — keep under 160-170 characters",
+							? t("commands.seo.descriptionShortAimCharacters")
+							: t("commands.seo.descriptionLongKeepUnderCharacters"),
 				});
 			} else {
 				checks.push({
-					category: "Meta",
-					name: "Description",
+					category: t("commands.seo.label.meta"),
+					name: t("commands.seo.label.description"),
 					status: "pass",
 					value: `${len} chars`,
 				});
@@ -246,15 +254,15 @@ export async function handleSeo(
 		// Canonical
 		if (!data.canonical) {
 			checks.push({
-				category: "Meta",
-				name: "Canonical URL",
+				category: t("commands.seo.label.meta"),
+				name: t("commands.seo.canonicalUrl"),
 				status: "warn",
-				recommendation: 'Add <link rel="canonical" href="...">',
+				recommendation: t("commands.seo.addLinkRelCanonicalHref"),
 			});
 		} else {
 			checks.push({
-				category: "Meta",
-				name: "Canonical URL",
+				category: t("commands.seo.label.meta"),
+				name: t("commands.seo.canonicalUrl"),
 				status: "pass",
 				value: data.canonical as string,
 			});
@@ -263,16 +271,15 @@ export async function handleSeo(
 		// Viewport
 		if (!data.viewport) {
 			checks.push({
-				category: "Meta",
-				name: "Viewport",
+				category: t("commands.seo.label.meta"),
+				name: t("commands.seo.label.viewport"),
 				status: "fail",
-				recommendation:
-					'Add <meta name="viewport" content="width=device-width, initial-scale=1">',
+				recommendation: t("commands.seo.addMetaNameViewportContentWidth"),
 			});
 		} else {
 			checks.push({
-				category: "Meta",
-				name: "Viewport",
+				category: t("commands.seo.label.meta"),
+				name: t("commands.seo.label.viewport"),
 				status: "pass",
 				value: data.viewport as string,
 			});
@@ -281,15 +288,15 @@ export async function handleSeo(
 		// Language
 		if (!data.lang) {
 			checks.push({
-				category: "Technical",
-				name: "Language",
+				category: t("commands.seo.label.technical"),
+				name: t("commands.seo.label.language"),
 				status: "warn",
-				recommendation: 'Add lang attribute: <html lang="en">',
+				recommendation: t("commands.seo.addLangAttributeHtmlLangEn"),
 			});
 		} else {
 			checks.push({
-				category: "Technical",
-				name: "Language",
+				category: t("commands.seo.label.technical"),
+				name: t("commands.seo.label.language"),
 				status: "pass",
 				value: data.lang as string,
 			});
@@ -297,12 +304,12 @@ export async function handleSeo(
 
 		// HTTPS
 		checks.push({
-			category: "Technical",
-			name: "HTTPS",
+			category: t("commands.seo.label.technical"),
+			name: t("commands.seo.label.hTTPS"),
 			status: data.isHttps ? "pass" : "warn",
 			recommendation: data.isHttps
 				? undefined
-				: "Serve over HTTPS for security and SEO",
+				: t("commands.seo.serveOverHttpsSecurityAndSeo"),
 		});
 
 		// Headings
@@ -311,23 +318,23 @@ export async function handleSeo(
 		const [firstH1] = h1s;
 		if (!firstH1) {
 			checks.push({
-				category: "Headings",
-				name: "H1",
+				category: t("commands.seo.label.headings"),
+				name: t("commands.seo.label.h"),
 				status: "fail",
-				recommendation: "Add exactly one <h1> element",
+				recommendation: t("commands.seo.addExactlyOneH1Element"),
 			});
 		} else if (h1s.length > 1) {
 			checks.push({
-				category: "Headings",
-				name: "H1",
+				category: t("commands.seo.label.headings"),
+				name: t("commands.seo.label.h"),
 				status: "warn",
-				value: `${h1s.length} H1 tags found`,
-				recommendation: "Use only one <h1> per page",
+				value: t("commands.seo.h1TagsFound", { length: h1s.length }),
+				recommendation: t("commands.seo.useOnlyOneH1PerPage"),
 			});
 		} else {
 			checks.push({
-				category: "Headings",
-				name: "H1",
+				category: t("commands.seo.label.headings"),
+				name: t("commands.seo.label.h"),
 				status: "pass",
 				value: `"${firstH1.text}"`,
 			});
@@ -343,12 +350,12 @@ export async function handleSeo(
 			}
 		}
 		checks.push({
-			category: "Headings",
-			name: "Hierarchy",
+			category: t("commands.seo.label.headings"),
+			name: t("commands.seo.label.hierarchy"),
 			status: hasSkip ? "warn" : "pass",
 			value: `${headings.length} headings`,
 			recommendation: hasSkip
-				? "Heading levels skip (e.g., H1 → H3). Use sequential levels."
+				? t("commands.seo.headingLevelsSkipEGH1")
 				: undefined,
 		});
 
@@ -362,28 +369,35 @@ export async function handleSeo(
 		if (imgs.total > 0) {
 			if (imgs.missingAlt > 0) {
 				checks.push({
-					category: "Images",
-					name: "Alt text",
+					category: t("commands.seo.label.images"),
+					name: t("commands.seo.altText"),
 					status: "fail",
-					value: `${imgs.missingAlt}/${imgs.total} missing alt`,
-					recommendation: `Add alt text to ${imgs.missingAlt} images`,
+					value: t("commands.seo.missingAlt", {
+						missingAlt: imgs.missingAlt,
+						total: imgs.total,
+					}),
+					recommendation: t("commands.seo.addAltTextImages", {
+						missingAlt: imgs.missingAlt,
+					}),
 				});
 			} else {
 				checks.push({
-					category: "Images",
-					name: "Alt text",
+					category: t("commands.seo.label.images"),
+					name: t("commands.seo.altText"),
 					status: "pass",
-					value: `${imgs.total} images, all have alt`,
+					value: t("commands.seo.imagesAllHaveAlt", { total: imgs.total }),
 				});
 			}
 
 			if (imgs.missingDimensions > 0) {
 				checks.push({
-					category: "Images",
-					name: "Dimensions",
+					category: t("commands.seo.label.images"),
+					name: t("commands.seo.label.dimensions"),
 					status: "warn",
-					value: `${imgs.missingDimensions} missing width/height`,
-					recommendation: "Add width and height attributes to prevent CLS",
+					value: t("commands.seo.missingWidthHeight", {
+						missingDimensions: imgs.missingDimensions,
+					}),
+					recommendation: t("commands.seo.addWidthAndHeightAttributesPrevent"),
 				});
 			}
 		}
@@ -395,19 +409,20 @@ export async function handleSeo(
 			genericTexts: string[];
 		};
 		checks.push({
-			category: "Links",
-			name: "Internal links",
+			category: t("commands.seo.label.links"),
+			name: t("commands.seo.internalLinks"),
 			status: "pass",
 			value: `${links.internal} internal, ${links.external} external`,
 		});
 		if (links.genericTexts.length > 0) {
 			checks.push({
-				category: "Links",
-				name: "Link text quality",
+				category: t("commands.seo.label.links"),
+				name: t("commands.seo.linkTextQuality"),
 				status: "warn",
-				value: `${links.genericTexts.length} generic links`,
-				recommendation:
-					'Avoid generic link text like "click here" or "read more"',
+				value: t("commands.seo.genericLinks", {
+					length: links.genericTexts.length,
+				}),
+				recommendation: t("commands.seo.avoidGenericLinkTextLikeClick"),
 			});
 		}
 
@@ -415,17 +430,17 @@ export async function handleSeo(
 		const structured = data.structuredData as unknown[];
 		if (structured.length > 0) {
 			checks.push({
-				category: "Structured Data",
-				name: "JSON-LD",
+				category: t("commands.seo.structuredData"),
+				name: t("commands.seo.label.jSONLD"),
 				status: "pass",
 				value: `${structured.length} schema(s) found`,
 			});
 		} else {
 			checks.push({
-				category: "Structured Data",
-				name: "JSON-LD",
+				category: t("commands.seo.structuredData"),
+				name: t("commands.seo.label.jSONLD"),
 				status: "warn",
-				recommendation: "Add structured data (JSON-LD) for rich search results",
+				recommendation: t("commands.seo.addStructuredDataJsonLdRich"),
 			});
 		}
 
@@ -434,26 +449,25 @@ export async function handleSeo(
 		const ogKeys = Object.keys(og);
 		if (ogKeys.length >= 4) {
 			checks.push({
-				category: "Social",
-				name: "Open Graph",
+				category: t("commands.seo.label.social"),
+				name: t("commands.seo.openGraph"),
 				status: "pass",
 				value: ogKeys.join(", "),
 			});
 		} else if (ogKeys.length > 0) {
 			checks.push({
-				category: "Social",
-				name: "Open Graph",
+				category: t("commands.seo.label.social"),
+				name: t("commands.seo.openGraph"),
 				status: "warn",
 				value: ogKeys.join(", "),
-				recommendation:
-					"Add og:title, og:description, og:image, og:url for complete social sharing",
+				recommendation: t("commands.seo.addOgTitleOgDescriptionOg"),
 			});
 		} else {
 			checks.push({
-				category: "Social",
-				name: "Open Graph",
+				category: t("commands.seo.label.social"),
+				name: t("commands.seo.openGraph"),
 				status: "warn",
-				recommendation: "Add Open Graph meta tags for social sharing",
+				recommendation: t("commands.seo.addOpenGraphMetaTagsSocial"),
 			});
 		}
 
@@ -484,13 +498,13 @@ export async function handleSeo(
 		return { ok: true, data: formatSeoReport(report) };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `SEO audit failed: ${message}` };
+		return { ok: false, error: t("commands.seo.seoAuditFailed", { message }) };
 	}
 }
 
 function formatSeoReport(report: SeoReport): string {
 	const lines: string[] = [];
-	lines.push(`SEO Audit: ${report.url}`);
+	lines.push(t("commands.seo.seoAudit", { url: report.url }));
 	lines.push("=".repeat(50));
 	lines.push("");
 
@@ -523,7 +537,9 @@ function formatSeoReport(report: SeoReport): string {
 
 	if (report.score !== undefined)
 		lines.push(
-			report.score === null ? "Score: N/A" : `Score: ${report.score}/100`,
+			report.score === null
+				? t("commands.seo.scoreUnavailable")
+				: t("commands.seo.score", { score: report.score }),
 		);
 	return lines.join("\n");
 }

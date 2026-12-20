@@ -18,7 +18,7 @@
 			},
 			"to": {
 				"path": "^packages/core/",
-				"pathNot": "^packages/core/src/(?:daemon/)?index[.]ts$"
+				"pathNot": "^packages/core/src/(?:(?:daemon/)?index|config/local)[.]ts$"
 			}
 		},
 		{
@@ -38,7 +38,7 @@
 				"path": "^(?:apps/|packages/(?:core|plugin-sdk)/)"
 			},
 			"to": {
-				"path": "^packages/(?!(?:core|plugin-sdk)/)"
+				"path": "^packages/(?!(?:core|plugin-sdk|i18n)/)"
 			}
 		},
 		{
@@ -90,7 +90,10 @@
 			"name": "operations-do-not-depend-on-resource-implementations",
 			"severity": "error",
 			"from": { "path": "^packages/core/src/runtime/operation[.]ts$" },
-			"to": { "path": "^packages/", "pathNot": "^packages/core/src/runtime/" }
+			"to": {
+				"path": "^packages/",
+				"pathNot": "^packages/(?:core/src/runtime|i18n)/"
+			}
 		},
 		{
 			"name": "browser-does-not-depend-on-command-orchestration",
@@ -109,7 +112,7 @@
 				"path": "^packages/core/src/commands/queries[.]ts$"
 			},
 			"to": {
-				"pathNot": "^packages/core/src/ipc/"
+				"pathNot": "^packages/(?:core/src/ipc|i18n)/"
 			}
 		},
 		{

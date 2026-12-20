@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { type Parser, z } from "incur";
 import type { BrowserContext, Page } from "playwright";
 import type { PageEnvironment } from "../../browser/environment.ts";
@@ -285,7 +286,9 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 	const flags = optionFlags(options, alias);
 	const validation = {
 		error: (issue: z.core.$ZodRawIssue) =>
-			issue.input === undefined ? "Missing required value" : undefined,
+			issue.input === undefined
+				? t("help.definition.missingRequiredValue")
+				: undefined,
 	};
 	return {
 		...metadata,
@@ -297,7 +300,9 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 			globals?: Pick<Request, "tab">,
 		) {
 			if (metadata.requiresTab && !globals?.tab)
-				return invalidArguments(`${name} requires --tab NAME or --tab ID.`);
+				return invalidArguments(
+					t("help.definition.requiresTabNameOrTabId", { name }),
+				);
 			try {
 				return bind({
 					args: args?.parse(fields.args, validation) ?? {},
@@ -316,7 +321,7 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 							? error.message
 							: String(error);
 				return invalidArguments(
-					`${message} Run 'boathook help ${name}' for usage.`,
+					t("help.definition.runHelpUsage", { message, name }),
 				);
 			}
 		},
@@ -442,7 +447,10 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 		},
 	);
 	const invocation = [
-		`${prefix} [--json] --session NAME${command.requiresTab ? " --tab TAB" : ""}`,
+		t("help.definition.jsonSessionName", {
+			prefix,
+			suffix: command.requiresTab ? t("help.definition.tabTab") : "",
+		}),
 		name,
 		...argumentsHelp,
 		...flagsHelp,

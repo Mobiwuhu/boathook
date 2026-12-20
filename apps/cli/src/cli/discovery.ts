@@ -1,9 +1,15 @@
+import { dirname, join } from "node:path";
 import {
 	commandDescriptions,
 	installedPlugins,
 	sessionPluginManifests,
 } from "@boathook/core";
+import { getLanguage, t } from "@boathook/i18n";
 import { indexCommands } from "@boathook/plugin-sdk";
+import {
+	type PluginManifest,
+	pluginManifestSchema,
+} from "@boathook/plugin-sdk/manifest";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 import { createProgram } from "./program.ts";
@@ -29,9 +35,36 @@ export type CommandDescription = {
 
 const helpCommand: CommandDescription = {
 	name: "help",
-	description: "查看命令用法",
-	usage: "boathook help [COMMAND]",
+	description: t("cli.discovery.viewCommandUsage"),
+	usage: t("cli.discovery.helpCommand"),
 };
+
+async function localizedCommands(plugin: PluginManifest & { entry: string }) {
+	const language = getLanguage();
+	if (language === "en") return plugin.commands;
+	const manifest = await Bun.file(
+		join(dirname(plugin.entry), `boathook.plugin.${language}.json`),
+	)
+		.json()
+		.then((value: unknown) => pluginManifestSchema.safeParse(value))
+		.catch(() => undefined);
+	if (
+		!manifest?.success ||
+		manifest.data.id !== plugin.id ||
+		manifest.data.version !== plugin.version ||
+		manifest.data.apiVersion !== plugin.apiVersion
+	)
+		return plugin.commands;
+	const translations = new Map(
+		manifest.data.commands.map((command) => [command.path.join(" "), command]),
+	);
+	return plugin.commands.map((command) => {
+		const translated = translations.get(command.path.join(" "));
+		if (!translated) return command;
+		const { summary, usage, args, flags } = translated;
+		return { ...command, summary, usage, args, flags };
+	});
+}
 
 export function flattenCommands(
 	commands: CommandDescription[],
@@ -75,17 +108,23 @@ export async function describeCommands({
 			})
 		: undefined;
 	const plugins = activePlugins ?? [...(await installedPlugins()).values()];
-	const pluginCommands = plugins.flatMap(
-		({ id, commands, version, apiVersion, optionsSchema }) =>
-			commands.map(({ path, summary, usage, args, flags, scope }) => ({
-				scope,
-				name: ["plugin", id, ...path].join(" "),
-				plugin: { id, version, apiVersion, optionsSchema },
-				description: summary,
-				usage,
-				schema: { args, options: flags },
-			})),
-	);
+	const pluginCommands = (
+		await Promise.all(
+			plugins.map(async (plugin) => {
+				const { id, version, apiVersion, optionsSchema } = plugin;
+				return (await localizedCommands(plugin)).map(
+					({ path, summary, usage, args, flags, scope }) => ({
+						scope,
+						name: ["plugin", id, ...path].join(" "),
+						plugin: { id, version, apiVersion, optionsSchema },
+						description: summary,
+						usage,
+						schema: { args, options: flags },
+					}),
+				);
+			}),
+		)
+	).flat();
 	indexCommands([
 		...product,
 		...flattenCommands(pages, true),
@@ -143,7 +182,7 @@ export function commandHelp(command: CommandDescription): string {
 		command.usage ??
 		[
 			"boathook",
-			...(command.scope === "session" ? ["--session NAME"] : []),
+			...(command.scope === "session" ? [t("cli.discovery.sessionName")] : []),
 			command.name,
 			...args.map((name) =>
 				command.schema?.args?.required?.includes(name)

@@ -8,12 +8,8 @@ import { profileNameSchema } from "./name.ts";
 
 export { readJson, writeRecord };
 
-export const sessionSchema = z.object({
+export const sessionSchema = z.strictObject({
 	name: profileNameSchema,
-	url: z.string().optional(),
-	headed: z.boolean(),
-	idleTimeout: z.number().int().nonnegative(),
-	idleTimeoutExplicit: z.literal(true).optional(),
 	profileProbe: z.literal(true).optional(),
 	template: profileNameSchema.optional(),
 	templateVersion: z.uuid().optional(),

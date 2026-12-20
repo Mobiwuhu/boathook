@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { CustomReporter } from "@boathook/plugin-sdk";
 
 export type ReporterFormat =
@@ -13,7 +14,7 @@ export class CustomReporterRegistry {
 
 	register(reporter: CustomReporter): void {
 		if (!reporter.name.trim()) {
-			throw new Error("Reporter name is required");
+			throw new Error(t("flows.customReporter.reporterNameRequired"));
 		}
 		this.#reporters.set(reporter.name, reporter);
 	}

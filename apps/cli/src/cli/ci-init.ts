@@ -1,44 +1,48 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 
 export const ciOptions = z.object({
-	force: z.boolean().optional().describe("Overwrite the generated CI file"),
+	force: z
+		.boolean()
+		.optional()
+		.describe(t("cli.ciInit.overwriteGeneratedCiFile")),
 });
 
 const qaSteps = [
-	"set -euo pipefail",
-	`: "\${BOATHOOK_RELEASE_URL:?Set BOATHOOK_RELEASE_URL to a boathook Linux release archive}"`,
-	'BOATHOOK_STATE_DIR="$(mktemp -d)"',
-	'export BOATHOOK_STATE_DIR BOATHOOK_BIN_DIR="$BOATHOOK_STATE_DIR/bin"',
+	/* i18n-technical: Generated workflow syntax */ "set -euo pipefail",
+	/* i18n-technical: Generated workflow syntax */ `: "\${BOATHOOK_RELEASE_URL:?Set BOATHOOK_RELEASE_URL to a boathook Linux release archive}"`,
+	/* i18n-technical: Generated workflow syntax */ 'BOATHOOK_STATE_DIR="$(mktemp -d)"',
+	/* i18n-technical: Generated workflow syntax */ 'export BOATHOOK_STATE_DIR BOATHOOK_BIN_DIR="$BOATHOOK_STATE_DIR/bin"',
 	"cleanup() {",
-	'  if [[ -x "$BOATHOOK_BIN_DIR/boathook" ]]; then "$BOATHOOK_BIN_DIR/boathook" session stop qa || true; fi',
-	'  rm -rf -- "$BOATHOOK_STATE_DIR"',
+	/* i18n-technical: Generated workflow syntax */ '  if [[ -x "$BOATHOOK_BIN_DIR/boathook" ]]; then "$BOATHOOK_BIN_DIR/boathook" session stop qa || true; fi',
+	/* i18n-technical: Generated workflow syntax */ '  rm -rf -- "$BOATHOOK_STATE_DIR"',
 	"}",
-	"trap cleanup EXIT",
-	'curl -fLsS "$BOATHOOK_RELEASE_URL" -o "$BOATHOOK_STATE_DIR/release.tar.gz"',
-	'tar -xzf "$BOATHOOK_STATE_DIR/release.tar.gz" -C "$BOATHOOK_STATE_DIR"',
+	/* i18n-technical: Generated workflow syntax */ "trap cleanup EXIT",
+	/* i18n-technical: Generated workflow syntax */ 'curl -fLsS "$BOATHOOK_RELEASE_URL" -o "$BOATHOOK_STATE_DIR/release.tar.gz"',
+	/* i18n-technical: Generated workflow syntax */ 'tar -xzf "$BOATHOOK_STATE_DIR/release.tar.gz" -C "$BOATHOOK_STATE_DIR"',
 	'bash "$BOATHOOK_STATE_DIR/boathook-linux-x64/install.sh"',
-	'export PATH="$BOATHOOK_BIN_DIR:$PATH"',
-	`boathook session start qa --url "\${BOATHOOK_QA_URL:-about:blank}"`,
-	"boathook --session qa snapshot -i",
+	/* i18n-technical: Generated workflow syntax */ 'export PATH="$BOATHOOK_BIN_DIR:$PATH"',
+	/* i18n-technical: Generated workflow syntax */ `boathook session start qa --url "\${BOATHOOK_QA_URL:-about:blank}"`,
+	/* i18n-technical: Generated workflow syntax */ "boathook --session qa snapshot -i",
 ];
 
 const workflowPath = ".github/workflows/boathook-qa.yml";
 const workflow = [
-	"name: boathook QA",
+	/* i18n-technical: Generated workflow syntax */ "name: boathook QA",
 	"on: [push, pull_request]",
 	"jobs:",
 	"  qa:",
-	"    runs-on: ubuntu-latest",
+	/* i18n-technical: Generated workflow syntax */ "    runs-on: ubuntu-latest",
 	"    env:",
 	`      BOATHOOK_RELEASE_URL: \${{ vars.BOATHOOK_RELEASE_URL }}`,
 	`      BOATHOOK_QA_URL: \${{ vars.BOATHOOK_QA_URL }}`,
 	"    steps:",
-	"      - uses: actions/checkout@v4",
-	"      - name: Run browser QA",
-	"        shell: bash",
+	/* i18n-technical: Generated workflow syntax */ "      - uses: actions/checkout@v4",
+	/* i18n-technical: Generated workflow syntax */ "      - name: Run browser QA",
+	/* i18n-technical: Generated workflow syntax */ "        shell: bash",
 	"        run: |",
 	...qaSteps.map((step) => `          ${step}`),
 	"",
@@ -58,12 +62,12 @@ export async function initCI(
 		if (error instanceof Error && "code" in error && error.code === "EEXIST")
 			throw new CommandError(
 				"CI_FILE_EXISTS",
-				`${workflowPath} 已存在。如需覆盖，请使用 --force。`,
+				t("cli.ciInit.alreadyExistsUseForceOverride", { workflowPath }),
 			);
 		throw error;
 	}
 	return {
 		path: output,
-		text: `已生成 ${workflowPath}。请在 GitHub Actions 中设置 BOATHOOK_RELEASE_URL，可用 BOATHOOK_QA_URL 指定检查页面。`,
+		text: t("cli.ciInit.generatedPleaseSetReleaseUrlIn", { workflowPath }),
 	};
 }

@@ -13,11 +13,15 @@
 		"./manifest": "./src/manifest.ts",
 		"./utilities": "./src/utilities/index.ts"
 	},
+	"imports": {
+		"#i18n": "@boathook/i18n"
+	},
 	"files": [
 		"src",
 		"README.zh-CN.md"
 	],
 	"dependencies": {
+		"@boathook/i18n": "workspace:*",
 		"chrome-types": "catalog:",
 		"incur": "catalog:",
 		"patchright-core": "catalog:"

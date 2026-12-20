@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { t } from "@boathook/i18n";
 import type { JSHandle, Page } from "playwright";
 import { getFullAXTreeViaCDP } from "../../browser/cdp-accessibility.ts";
 import { refLocator, resolveRef } from "../../browser/refs.ts";
@@ -54,7 +55,7 @@ export async function auditTree(page: Page, json: boolean): Promise<Response> {
 	try {
 		const children = await getFullAXTreeViaCDP(page);
 		if (children.length === 0)
-			return { ok: true, data: "Empty accessibility tree" };
+			return { ok: true, data: t("commands.handler.emptyAccessibilityTree") };
 		const snapshot: A11yNode = { role: "WebArea", children };
 		if (json) return jsonResponse(snapshot, 2);
 		return { ok: true, data: formatA11yTree(snapshot, 0) };
@@ -62,7 +63,7 @@ export async function auditTree(page: Page, json: boolean): Promise<Response> {
 		const message = err instanceof Error ? err.message : String(err);
 		return {
 			ok: false,
-			error: `Failed to export accessibility tree: ${message}`,
+			error: t("commands.handler.failedExportAccessibilityTree", { message }),
 		};
 	}
 }
@@ -94,38 +95,42 @@ export async function handleA11y(
 			const locator = refLocator(page, resolved);
 
 			// Generate a unique CSS selector for the element
-			const cssSelector = await locator.evaluate((el: Element) => {
-				if (window !== window.top || el.getRootNode() !== document)
-					throw new Error("An axe region must belong to the top document.");
-				if (el === document.documentElement) return "html";
-				const parts: string[] = [];
-				let current: Element | null = el;
-				while (current && current !== document.documentElement) {
-					let selector = current.tagName.toLowerCase();
-					if (
-						current.id &&
-						current.getRootNode() === document &&
-						document.querySelectorAll(`#${CSS.escape(current.id)}`).length === 1
-					) {
-						selector = `#${CSS.escape(current.id)}`;
-						parts.unshift(selector);
-						break;
-					}
-					const parent: Element | null = current.parentElement;
-					if (parent) {
-						const siblings = Array.from(parent.children).filter(
-							(c) => c.tagName === current?.tagName,
-						);
-						if (siblings.length > 1) {
-							const idx = siblings.indexOf(current) + 1;
-							selector += `:nth-of-type(${idx})`;
+			const cssSelector = await locator.evaluate(
+				(el: Element, topDocumentRequired) => {
+					if (window !== window.top || el.getRootNode() !== document)
+						throw new Error(topDocumentRequired);
+					if (el === document.documentElement) return "html";
+					const parts: string[] = [];
+					let current: Element | null = el;
+					while (current && current !== document.documentElement) {
+						let selector = current.tagName.toLowerCase();
+						if (
+							current.id &&
+							current.getRootNode() === document &&
+							document.querySelectorAll(`#${CSS.escape(current.id)}`).length ===
+								1
+						) {
+							selector = `#${CSS.escape(current.id)}`;
+							parts.unshift(selector);
+							break;
 						}
+						const parent: Element | null = current.parentElement;
+						if (parent) {
+							const siblings = Array.from(parent.children).filter(
+								(c) => c.tagName === current?.tagName,
+							);
+							if (siblings.length > 1) {
+								const idx = siblings.indexOf(current) + 1;
+								selector += `:nth-of-type(${idx})`;
+							}
+						}
+						parts.unshift(selector);
+						current = parent;
 					}
-					parts.unshift(selector);
-					current = parent;
-				}
-				return parts.join(" > ");
-			});
+					return parts.join(" > ");
+				},
+				t("commands.a11y.topDocumentRequired"),
+			);
 
 			includeSelector = cssSelector;
 		} catch (err) {
@@ -141,14 +146,12 @@ export async function handleA11y(
 		if (!axeFactory) {
 			for (const frame of page.frames()) {
 				savedAxe.push(
-					await frame.evaluateHandle(() => {
+					await frame.evaluateHandle((axeGlobalUnavailable) => {
 						const previous = Object.getOwnPropertyDescriptor(window, "axe");
 						if (!Reflect.deleteProperty(window, "axe"))
-							throw new Error(
-								"Unable to reserve the page's axe global for this audit.",
-							);
+							throw new Error(axeGlobalUnavailable);
 						return previous;
-					}),
+					}, t("commands.a11y.axeGlobalUnavailable")),
 				);
 			}
 		}
@@ -190,7 +193,10 @@ export async function handleA11y(
 		}
 
 		if (violations.length === 0) {
-			return { ok: true, data: "No accessibility violations found." };
+			return {
+				ok: true,
+				data: t("commands.handler.noAccessibilityViolationsFound"),
+			};
 		}
 
 		return { ok: true, data: formatViolations(violations) };
@@ -259,7 +265,9 @@ function formatViolations(violations: AxeViolation[]): string {
 				lines.push(`    ${node.target.join(", ")}: ${node.html}`);
 			}
 			if (nodeCount > maxNodes) {
-				lines.push(`    ... and ${nodeCount - maxNodes} more`);
+				lines.push(
+					t("commands.handler.andMore", { nodeCount: nodeCount - maxNodes }),
+				);
 			}
 			lines.push(`    ${v.helpUrl}`);
 		}
@@ -376,9 +384,15 @@ export async function auditTabOrder(
 			});
 		}
 
-		const lines = [`Keyboard Tab Order (${focusedElements.length} elements):`];
+		const lines = [
+			t("commands.handler.keyboardTabOrderElements", {
+				length: focusedElements.length,
+			}),
+		];
 		for (const el of focusedElements) {
-			const vis = el.visible ? "visible focus" : "NO visible focus indicator";
+			const vis = el.visible
+				? t("commands.handler.visibleFocus")
+				: t("commands.handler.noVisibleFocusIndicator");
 			lines.push(`  ${el.index}. [${el.role}] "${el.name}" — ${vis}`);
 		}
 
@@ -387,21 +401,24 @@ export async function auditTabOrder(
 
 		lines.push("");
 		if (noVis > 0) {
-			lines.push(`[WARN] ${noVis} element(s) have no visible focus indicator`);
+			lines.push(t("commands.handler.warnElementSHaveNoVisible", { noVis }));
 		}
 		if (unreachable > 0) {
 			lines.push(
-				`[WARN] ${unreachable} focusable element(s) not reached by Tab`,
+				t("commands.handler.warnFocusableElementSNotReached", { unreachable }),
 			);
 		}
 		if (noVis === 0 && unreachable === 0) {
-			lines.push("[PASS] All elements reachable with visible focus");
+			lines.push(t("commands.handler.passAllElementsReachableVisibleFocus"));
 		}
 
 		return { ok: true, data: lines.join("\n") };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Tab order audit failed: ${message}` };
+		return {
+			ok: false,
+			error: t("commands.handler.tabOrderAuditFailed", { message }),
+		};
 	} finally {
 		try {
 			await original.evaluate(({ active, x, y }) => {
@@ -449,7 +466,11 @@ export async function auditHeadings(
 		const prev = headings[index - 1];
 		if (prev && heading.level > prev.level + 1) {
 			issues.push(
-				`Heading skip: H${prev.level} -> H${heading.level} at "${heading.text.slice(0, 30)}"`,
+				t("commands.handler.headingSkipHHAt", {
+					level: prev.level,
+					level2: heading.level,
+					text: heading.text.slice(0, 30),
+				}),
 			);
 		}
 	}
@@ -458,7 +479,7 @@ export async function auditHeadings(
 		return jsonResponse({ headings, issues });
 	}
 
-	const lines = ["Heading Hierarchy:"];
+	const lines = [t("commands.handler.headingHierarchy")];
 	for (const h of headings) {
 		const indent = "  ".repeat(h.level);
 		lines.push(`${indent}H${h.level}: ${h.text}`);
@@ -469,7 +490,7 @@ export async function auditHeadings(
 			lines.push(`[WARN] ${issue}`);
 		}
 	} else {
-		lines.push("[PASS] Heading hierarchy is correct");
+		lines.push(t("commands.handler.passHeadingHierarchyCorrect"));
 	}
 
 	return { ok: true, data: lines.join("\n") };

@@ -260,7 +260,7 @@ describe("integration: timeout", () => {
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
-				expect(response.error).toContain("80 毫秒");
+				expect(response.error).toContain("80 ms");
 			}
 		} finally {
 			navigation.resolve();
@@ -285,7 +285,7 @@ describe("integration: timeout", () => {
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
-				expect(response.error).toContain("150 毫秒");
+				expect(response.error).toContain("150 ms");
 			}
 		} finally {
 			navigation.resolve();

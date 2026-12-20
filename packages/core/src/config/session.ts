@@ -1,4 +1,5 @@
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
@@ -7,102 +8,41 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
-import { positiveDurationMs } from "../runtime/duration.ts";
+import { milliseconds } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
-import { commandSettingsSchema } from "./schema.ts";
-
-const pluginSchema = z.strictObject({
-	id: pluginIdSchema,
-	entry: z.string().min(1).optional(),
-	enabled: z.boolean().default(true),
-	options: z.json().optional(),
-});
-const proxySchema = z.strictObject({
-	server: z.string().url(),
-	enabled: z.boolean().default(true),
-	bypass: z.string().optional(),
-	username: z.string().optional(),
-	password: z.string().optional(),
-});
-export const loginSchema = z.strictObject({
-	check: z.string().min(1),
-	input: z.json().optional(),
-});
+import {
+	configInputSchema,
+	fields,
+	type loginSchema,
+	pluginSchema,
+} from "./fields.ts";
+import {
+	globalSettings,
+	type LocalConfig,
+	readLocalConfig,
+	readLocalConfigSource,
+} from "./local.ts";
+import { mapSettings, settingAt } from "./settings.ts";
+export { configInputSchema };
 export type LoginCheck = z.infer<typeof loginSchema>;
-
-const chromeArg = z
-	.string()
-	.regex(
-		/^--[a-zA-Z0-9][a-zA-Z0-9_-]*(?:=.*)?$/,
-		"请用 --flag 或 --flag=value，每项只传一个参数。",
-	)
-	.refine((arg) => !arg.includes("\0"), "启动参数不能包含空字符。")
-	.refine(
-		(arg) =>
-			!/^--(?:user-data-dir|profile-directory|remote-debugging-[\w-]+|boathook-instance|headless|user-agent|proxy-server|proxy-bypass-list)(?:=|$)/i.test(
-				arg,
-			),
-		"此参数由 boathook 管理。",
-	);
-const chromeSchema = z.strictObject({ args: z.array(chromeArg) });
-const browserDefaults = z.strictObject({ chrome: chromeSchema.optional() });
-// Only the installer supplies defaults. Omitting a rule must disable it.
-const localSessionPolicy = z.strictObject({
-	stopIfIdleFor: positiveDurationMs.optional(),
-	deleteIfIdleFor: positiveDurationMs.optional(),
-});
-const localConfigSchema = z.strictObject({
-	browser: browserDefaults.optional(),
-	session: localSessionPolicy.optional(),
-});
-
-export async function readLocalConfig(): Promise<
-	z.infer<typeof localConfigSchema>
-> {
-	const path = join(stateRoot(), "config.json");
-	try {
-		return localConfigSchema.parse(
-			Bun.JSONC.parse(await Bun.file(path).text()),
-		);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-		const detail =
-			error instanceof z.ZodError
-				? z.prettifyError(error)
-				: ((error as NodeJS.ErrnoException).code ??
-					"请输入有效的 JSON 或带注释的 JSONC。");
-		throw new CommandError(
-			"INVALID_CONFIG",
-			`无法读取本机配置 ${path}。\n${detail}`,
-		);
-	}
-}
-
-export const configInputSchema = z.strictObject({
-	...commandSettingsSchema.shape,
-	url: z.string().url().optional(),
-	browser: browserDefaults.extend({ proxy: proxySchema.optional() }).optional(),
-	login: loginSchema.optional(),
-	plugins: z.array(pluginSchema).default([]),
-});
 
 const pluginFields = pluginSchema.extend({ source: z.string().optional() });
 const savedPluginSchema = pluginFields.refine(
 	({ enabled, entry }) => !enabled || entry !== undefined,
 	{
 		path: ["entry"],
-		message: "已启用的插件需要入口文件。",
+		error: () => t("config.session.enabledPluginsRequireEntryFiles"),
 	},
 );
 
-const configSchema = z.strictObject({
+const configSchema = configInputSchema.extend({
 	projectDir: z.string(),
-	url: z.string().optional(),
-	proxy: proxySchema.optional(),
-	chrome: chromeSchema.optional(),
-	login: loginSchema.optional(),
-	commands: commandSettingsSchema,
+	defaulted: z.array(z.string()),
+	overrides: z.strictObject({
+		fields: z.array(z.string()),
+		plugins: z.union([z.literal("all"), z.array(pluginIdSchema)]),
+	}),
 	plugins: z.array(savedPluginSchema),
 });
 export const sessionConfigSchema = configSchema.extend({
@@ -119,9 +59,7 @@ export function enabledPluginSpecs(config: SessionConfig) {
 	);
 }
 
-export function revisionConfig(
-	value: z.infer<typeof configSchema>,
-): SessionConfig {
+function revisionConfig(value: z.infer<typeof configSchema>): SessionConfig {
 	return {
 		...value,
 		revision: new Bun.CryptoHasher("sha256")
@@ -145,63 +83,199 @@ export function parseConfigJson(text: string): ConfigInput {
 	try {
 		parsed = JSON.parse(text);
 	} catch {
-		throw new CommandError("INVALID_CONFIG", "请输入有效的配置 JSON。");
+		throw new CommandError(
+			"INVALID_CONFIG",
+			t("config.session.pleaseProvideValidConfigurationJson"),
+		);
 	}
 	const result = configInputSchema.safeParse(parsed);
 	if (!result.success)
 		throw new CommandError(
 			"INVALID_CONFIG",
-			`配置字段无效。\n${z.prettifyError(result.error)}`,
+			t("config.session.invalidConfigurationField", {
+				prettifyError: z.prettifyError(result.error),
+			}),
 		);
-	if (
-		new Set(result.data.plugins.map(({ id }) => id)).size !==
-		result.data.plugins.length
-	)
-		throw new CommandError("INVALID_CONFIG", "配置中的插件 ID 必须唯一。");
 	return result.data;
 }
+
+export function resolveLogin(
+	login: LoginCheck | undefined,
+	projectDir?: string,
+) {
+	if (!login) return;
+	return { ...login, check: resolve(projectDir ?? stateRoot(), login.check) };
+}
+
+export type StartOptions = {
+	url?: string;
+	headed?: boolean;
+	template?: string;
+	pluginIds?: string[];
+	config?: ConfigInput;
+	editingTemplate?: boolean;
+};
 
 export async function resolveConfig(
 	input: ConfigInput,
 	projectDir = process.cwd(),
-	local?: z.infer<typeof localConfigSchema>,
+	local?: LocalConfig,
+) {
+	return resolveStartConfig(
+		local ?? (await readLocalConfig()),
+		{ config: input },
+		undefined,
+		projectDir,
+	);
+}
+
+export async function resolveStartConfig(
+	local: LocalConfig,
+	options: StartOptions,
+	previous?: SessionConfig,
+	projectDir = process.cwd(),
 ): Promise<SessionConfig> {
-	const { plugins: declared, url, browser, login, ...commands } = input;
-	const chrome =
-		browser?.chrome ?? (local ?? (await readLocalConfig())).browser?.chrome;
+	const saved = options.config === undefined ? previous : undefined;
+	const input = { ...options.config };
+	if (options.url !== undefined)
+		input.session = { ...input.session, startUrl: options.url };
+	if (options.headed !== undefined)
+		input.browser = { ...input.browser, headed: options.headed };
+	if (options.editingTemplate)
+		local = { ...local, session: { ...local.session, stopIfIdleFor: "1d" } };
+
+	// Persist each effective value once. Its origin cannot be inferred from equality.
+	const pinned = new Set(saved?.overrides.fields);
+	const defaulted: string[] = [];
+	const settings: ConfigInput = mapSettings(fields, (field, path) => {
+		if (field.policy === "global" || field === fields.plugins) return;
+		const value = settingAt(input, path);
+		if (value !== undefined) {
+			pinned.add(path);
+			return value;
+		}
+		if (saved && (field.policy === "snapshot" || pinned.has(path))) {
+			if (saved.defaulted.includes(path)) defaulted.push(path);
+			return settingAt(saved, path);
+		}
+		const inherited = settingAt(local, path);
+		if (inherited !== undefined) return inherited;
+		if (field.fallback !== undefined) defaulted.push(path);
+		return field.fallback;
+	});
+	const retention = settings.artifacts?.retention;
+	if (retention?.default) {
+		for (const key of ["screenshots", "traces", "videos"] as const) {
+			if (retention[key] !== undefined) continue;
+			retention[key] = retention.default;
+			defaulted.push(`artifacts.retention.${key}`);
+		}
+	}
+	const ids =
+		saved?.overrides.plugins ??
+		(input.plugins?.length === 0
+			? "all"
+			: (input.plugins ?? []).map((plugin) => plugin.id));
+	const plugins = await resolvePlugins(
+		local,
+		ids,
+		saved?.plugins ?? input.plugins ?? [],
+		saved ? undefined : projectDir,
+	);
+	const config = configSchema.parse({
+		...settings,
+		projectDir: saved?.projectDir ?? projectDir,
+		defaulted: defaulted.sort(),
+		overrides: { fields: [...pinned].sort(), plugins: ids },
+		plugins,
+	});
+	config.login = resolveLogin(
+		config.login,
+		pinned.has("login") ? config.projectDir : undefined,
+	);
+	return revisionConfig(config);
+}
+
+export function launchSettings(config: SessionConfig) {
+	const stop = config.session?.stopIfIdleFor;
+	return {
+		url: config.session?.startUrl,
+		headed: config.browser?.headed,
+		idleTimeout: stop ? milliseconds(stop) / 1000 : 0,
+	};
+}
+
+export function commandTimeoutMs(config: SessionConfig) {
+	const timeout = config.commands?.timeout;
+	return timeout ? milliseconds(timeout) : undefined;
+}
+
+export function templateConfig(
+	config: SessionConfig,
+	startUrl: string,
+	probe = false,
+) {
+	const { revision: _revision, ...saved } = config;
+	return revisionConfig({
+		...saved,
+		session: {
+			...saved.session,
+			startUrl,
+			...(probe && { stopIfIdleFor: undefined }),
+		},
+		...(probe && { browser: { ...saved.browser, headed: false } }),
+	});
+}
+
+async function resolvePlugins(
+	local: LocalConfig,
+	ids: SessionConfig["overrides"]["plugins"],
+	selected: PluginSpec[],
+	projectDir?: string,
+) {
+	if (ids === "all") return selected;
+	const global = new Map(local.plugins?.map((p) => [p.id, p]));
+	const session = new Map(selected.map((p) => [p.id, p]));
+	const pinned = new Set(ids);
 	const logger = createLogger();
 	const plugins: PluginSpec[] = [];
-	const installed = declared.some(({ enabled, entry }) => enabled && !entry)
-		? await installedPlugins()
-		: undefined;
-	for (const spec of declared) {
-		if (!spec.enabled) {
+	let installed: ReadonlyMap<string, InstalledPlugin> | undefined;
+	for (const id of new Set([...global.keys(), ...pinned])) {
+		// Even a skipped session plugin must mask a global plugin with the same ID.
+		const spec = pinned.has(id) ? session.get(id) : global.get(id);
+		if (!spec) continue;
+		const directory = pinned.has(id) ? projectDir : stateRoot();
+		if (!directory || !spec.enabled) {
+			// A disabled relative entry can be enabled later, after this ID has been pinned.
+			if (directory && spec.entry?.startsWith(".")) {
+				plugins.push({
+					...spec,
+					source: spec.entry,
+					entry: resolve(directory, spec.entry),
+				});
+				continue;
+			}
 			plugins.push(spec);
 			continue;
 		}
-		const resolved = await resolvePluginSpec(spec, projectDir, installed);
-		if (resolved) {
-			plugins.push(resolved);
-		} else {
+		if (!spec.entry) installed ??= await installedPlugins();
+		const resolved = await resolvePluginSpec(spec, directory, installed);
+		if (resolved) plugins.push(resolved);
+		else {
 			logger.warn(
 				spec.entry
-					? `找不到插件 ${spec.id} 的入口 ${spec.entry}，已跳过。请检查文件路径或项目依赖。`
-					: `找不到插件 ${spec.id} 的安装包，已跳过。请用 boathook plugin install <包名> 安装后重新提交配置。`,
+					? t("config.session.cannotFindPluginEntrySkippingPlease", {
+							id: spec.id,
+							entry: spec.entry,
+						})
+					: t("config.session.cannotFindPluginPackageSkippingPlease", {
+							id: spec.id,
+						}),
 			);
 		}
 	}
 	assertUniqueEntries(plugins);
-	return revisionConfig({
-		projectDir,
-		...(url !== undefined && { url }),
-		...(browser?.proxy && { proxy: browser.proxy }),
-		...(chrome && { chrome }),
-		...(login && {
-			login: { ...login, check: resolve(projectDir, login.check) },
-		}),
-		commands,
-		plugins,
-	});
+	return plugins;
 }
 
 async function resolvePluginSpec(
@@ -231,7 +305,10 @@ function assertUniqueEntries(plugins: PluginSpec[]): void {
 		enabled && entry ? [entry] : [],
 	);
 	if (new Set(entries).size !== entries.length)
-		throw new CommandError("INVALID_CONFIG", "同一个插件入口只能声明一次。");
+		throw new CommandError(
+			"INVALID_CONFIG",
+			t("config.session.pluginEntryCanOnlyBeDeclared"),
+		);
 }
 
 export async function changePluginState(
@@ -240,16 +317,26 @@ export async function changePluginState(
 	enabled: boolean,
 ): Promise<SessionConfig> {
 	if (!pluginIdSchema.safeParse(id).success)
-		throw new CommandError("INVALID_PLUGIN_ID", `无效的插件 ID ${id}。`, 2);
+		throw new CommandError(
+			"INVALID_PLUGIN_ID",
+			t("config.session.invalidPluginId", { id }),
+			2,
+		);
 	const current = config.plugins.find((spec) => spec.id === id);
 	if (!enabled && !current)
-		throw new CommandError("PLUGIN_NOT_ENABLED", `此会话未启用插件 ${id}。`);
-	if (current?.enabled === enabled) return config;
+		throw new CommandError(
+			"PLUGIN_NOT_ENABLED",
+			t("config.session.thisSessionDoesNotHavePlugin", { id }),
+		);
+	const ids = config.overrides.plugins;
+	const pinned = ids === "all" || ids.includes(id);
+	if (current?.enabled === enabled)
+		return pinned ? config : overridePlugin(config, current);
 	const candidate = { ...current, id, enabled };
 	const updated = enabled
 		? await resolvePluginSpec(
 				candidate,
-				config.projectDir,
+				pinned ? config.projectDir : stateRoot(),
 				candidate.entry ? undefined : await installedPlugins(),
 			)
 		: candidate;
@@ -257,22 +344,43 @@ export async function changePluginState(
 		throw new CommandError(
 			candidate.entry ? "PLUGIN_ENTRY_NOT_FOUND" : "PLUGIN_NOT_INSTALLED",
 			candidate.entry
-				? `找不到插件 ${id} 的入口 ${candidate.entry}。请检查文件路径或项目依赖。`
-				: `找不到插件 ${id} 的安装包。请先使用 boathook plugin install <包名> 安装。`,
+				? t("config.session.cannotFindPluginEntryPleaseCheck", {
+						id,
+						entry: candidate.entry,
+					})
+				: t("config.session.cannotFindPluginPackagePleaseInstall", { id }),
 		);
-	const plugins = current
-		? config.plugins.map((spec) => (spec.id === id ? updated : spec))
-		: [...config.plugins, updated];
-	assertUniqueEntries(plugins);
-	const { revision: _revision, ...previous } = config;
-	return revisionConfig({ ...previous, plugins });
+	return overridePlugin(config, updated);
+}
+
+// Persist the fact that a user selected this ID, even if its value happens to match the global one.
+export function overridePlugin(
+	config: SessionConfig,
+	updated: PluginSpec,
+): SessionConfig {
+	const { revision: _revision, overrides, ...saved } = config;
+	const plugins = new Map(config.plugins.map((spec) => [spec.id, spec]));
+	plugins.set(updated.id, updated);
+	const next = [...plugins.values()];
+	assertUniqueEntries(next);
+	return revisionConfig({
+		...saved,
+		plugins: next,
+		overrides: {
+			...overrides,
+			plugins:
+				overrides.plugins === "all"
+					? "all"
+					: [...new Set([...overrides.plugins, updated.id])],
+		},
+	});
 }
 
 export async function requireLoginCheckFile(login?: LoginCheck): Promise<void> {
 	if (login && !(await Bun.file(login.check).exists()))
 		throw new CommandError(
 			"LOGIN_CHECK_NOT_FOUND",
-			"找不到 login.check 脚本，请检查路径。",
+			t("config.session.missingLoginCheckScriptPleaseCheck"),
 		);
 }
 
@@ -331,6 +439,53 @@ export function inspectConfig(
 	if (!id) return { ...configSummary(config), ...state };
 	const plugin = config.plugins.find((spec) => spec.id === id);
 	if (!plugin)
-		throw new CommandError("PLUGIN_NOT_ENABLED", `此会话未启用插件 ${id}。`);
+		throw new CommandError(
+			"PLUGIN_NOT_ENABLED",
+			t("config.session.thisSessionDoesNotHavePlugin", { id }),
+		);
 	return { revision: config.revision, plugin, ...state };
+}
+
+export async function inspectSettings(
+	sessionPath: string,
+	config: SessionConfig,
+) {
+	const source = await readLocalConfigSource();
+	const local = await readLocalConfig(source).then(
+		(value) => ({ value, error: undefined }),
+		(error: Error) => ({
+			value: { language: source.language },
+			error: error.message,
+		}),
+	);
+	const globals = globalSettings(local.value);
+	return mapSettings(fields, (field, path) => {
+		const { policy, applies } = field;
+		if (field === fields.plugins)
+			return {
+				policy,
+				applies,
+				scope: "session",
+				inherit: config.overrides.plugins !== "all",
+				overrides: config.overrides.plugins,
+			};
+		const global = policy === "global";
+		const value = settingAt(global ? globals : config, path);
+		const defaulted = global
+			? settingAt(local.value, path) === undefined
+			: value === undefined || config.defaulted.includes(path);
+		const error = global && local.error && defaulted ? local.error : undefined;
+		const pathSource = global ? source.path : sessionPath;
+		return {
+			policy,
+			applies,
+			scope: global ? "global" : "session",
+			source: defaulted && !error ? "default" : pathSource,
+			...(!global && { overridden: config.overrides.fields.includes(path) }),
+			...(field.sensitive
+				? { configured: !defaulted }
+				: { value: value ?? null }),
+			...(error && { error }),
+		};
+	});
 }

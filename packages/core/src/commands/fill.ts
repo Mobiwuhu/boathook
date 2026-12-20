@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
@@ -8,7 +9,7 @@ export async function handleFill(
 ): Promise<Response> {
 	// Pin the field through the readback. A re-render may replace the selector.
 	const field = await locator.elementHandle({ timeout: 10000 });
-	if (!field) return { ok: false, error: "Field not found." };
+	if (!field) return { ok: false, error: t("commands.fill.fieldNotFound") };
 	try {
 		try {
 			await field.fill(value, { timeout: 10000 });
@@ -16,8 +17,7 @@ export async function handleFill(
 			// Driver errors include the entire fill argument, even for passwords.
 			return {
 				ok: false,
-				error:
-					"Fill failed. Check that the field is visible, enabled and editable.",
+				error: t("commands.fill.fillFailedCheckThatFieldVisible"),
 			};
 		}
 		const result = await field
@@ -54,8 +54,12 @@ export async function handleFill(
 		return {
 			ok: true,
 			data: warning
-				? `Filled (${warning}, requested ${value.length}, actual ${lengths.actualLength ?? "unknown"})`
-				: "Filled",
+				? t("commands.fill.warning", {
+						warning,
+						requested: value.length,
+						actual: lengths.actualLength ?? t("commands.fill.unknownLength"),
+					})
+				: t("commands.fill.filled"),
 		};
 	} finally {
 		await field.dispose().catch(() => {});

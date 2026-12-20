@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -27,7 +28,8 @@ export function parseBreakpoints(raw?: string): Breakpoint[] {
 	return raw.split(",").map((part) => {
 		const { width, height } = resolveViewport({ size: part.trim() });
 		const name = `${width}x${height}`;
-		if (seen.has(name)) throw new Error(`Duplicate breakpoint: ${name}.`);
+		if (seen.has(name))
+			throw new Error(t("commands.responsive.duplicateBreakpoint", { name }));
 		seen.add(name);
 		return { name, width, height };
 	});
@@ -38,7 +40,11 @@ export function formatResponsiveResults(
 ): string {
 	const lines: string[] = [];
 
-	lines.push(`Responsive Screenshots: ${results.length} breakpoints captured`);
+	lines.push(
+		t("commands.responsive.responsiveScreenshotsBreakpointsCaptured", {
+			length: results.length,
+		}),
+	);
 	lines.push("");
 
 	const maxName = Math.max(...results.map((r) => r.name.length), 0);
@@ -103,7 +109,9 @@ export async function handleResponsive(
 		const message = err instanceof Error ? err.message : String(err);
 		return {
 			ok: false,
-			error: `Responsive screenshot capture failed: ${message}`,
+			error: t("commands.responsive.responsiveScreenshotCaptureFailed", {
+				message,
+			}),
 		};
 	}
 }

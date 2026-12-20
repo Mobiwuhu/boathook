@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	indexCommands,
@@ -55,7 +56,7 @@ function flagsOf({ schema }: Contract) {
 			(typeof type?.inputName === "string" ? type.inputName : undefined) ??
 			key.replace(/^-+/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 		if (Object.hasOwn(schema.args?.properties ?? {}, name))
-			throw new Error(`Argument and option conflict: ${name}`);
+			throw new Error(t("commands.call.argumentAndOptionConflict", { name }));
 		return {
 			flag,
 			name,
@@ -78,7 +79,9 @@ export function commandCall(
 	if (!hit) {
 		const group = commandDescriptions.find((c) => c.name === words[0]);
 		return invalid(
-			group ? `Usage: ${group.usage}` : `Unknown command: ${words.join(" ")}`,
+			group
+				? t("commands.call.groupUsage", { usage: group.usage })
+				: t("commands.call.unknownCommand", { words: words.join(" ") }),
 		);
 	}
 	return readOperands(hit.command, hit.argv, !!plugin);
@@ -102,7 +105,7 @@ export function readOperands(
 		const word = argv[i] as string;
 		if (word === "--") {
 			if (!plugin && command.syntax !== "delimited")
-				return invalid("Unexpected -- separator.");
+				return invalid(t("commands.call.unexpectedSeparator"));
 			if (trailing) input[trailing[0]] = argv.slice(i + 1);
 			else args.push(...argv.slice(i + 1));
 			break;
@@ -129,9 +132,9 @@ export function readOperands(
 		}
 		const { name, type } = spec;
 		if (Object.hasOwn(input, name) && type !== "array")
-			return invalid(`Repeated option: ${key}`);
+			return invalid(t("commands.call.repeatedOption", { key }));
 		if (type === "boolean") {
-			if (eq >= 0) return invalid(`Unexpected value for ${key}`);
+			if (eq >= 0) return invalid(t("commands.call.unexpectedValue", { key }));
 			input[name] = true;
 			continue;
 		}
@@ -146,7 +149,7 @@ export function readOperands(
 		}
 		const value = eq >= 0 ? word.slice(eq + 1) : argv[++i];
 		if (value === undefined || (eq < 0 && value.startsWith("--")))
-			return invalid(`Missing value for ${key}`);
+			return invalid(t("commands.call.missingValue", { key }));
 		if (type === "array") {
 			input[name] ??= [];
 			const values = input[name];
@@ -164,9 +167,9 @@ export function readOperands(
 	}
 	if (args.length)
 		return invalid(
-			"Unexpected positional arguments. Run boathook help " +
+			t("commands.call.unexpectedPositionalArgumentsRunHelp") +
 				command.name +
-				" for usage.",
+				t("commands.call.usage"),
 		);
 	return { command: command.name, input };
 }
@@ -195,7 +198,7 @@ export function bindFields(
 		const raw = input[name];
 		if (field?.type === "boolean") {
 			if (typeof raw !== "boolean")
-				return invalid(`Expected a boolean for ${name}`);
+				return invalid(t("commands.call.expectedBoolean", { name }));
 			return raw;
 		}
 		if (
@@ -203,11 +206,11 @@ export function bindFields(
 			typeof raw === "boolean" ||
 			(Array.isArray(raw) && field?.type !== "array")
 		)
-			return invalid(`Invalid value for ${name}`);
+			return invalid(t("commands.call.invalidValue", { name }));
 		const normalize = (item: string | number) => {
 			if (field?.type === "number" || field?.type === "integer") {
 				if (!String(item).trim())
-					return invalid(`Expected a number for ${name}`);
+					return invalid(t("commands.call.expectedNumber", { name }));
 				return Number(item);
 			}
 			const token = String(item);
@@ -237,17 +240,21 @@ export function bindFields(
 			missing = true;
 			continue;
 		}
-		if (missing) return invalid(`Missing preceding argument for ${key}`);
+		if (missing)
+			return invalid(t("commands.call.missingPrecedingArgument", { key }));
 		if (
 			contract.syntax !== "delimited" &&
 			[input[key]].flat().some((item) => String(item).startsWith("--"))
 		)
-			return invalid(`Invalid argument: ${key}`);
+			return invalid(t("commands.call.invalidArgument", { key }));
 		args[key] = value(key, field);
 	}
 	if (remaining.size)
 		return invalid(
-			`Unknown input for ${contract.name}: ${[...remaining].join(", ")}`,
+			t("commands.call.unknownInput", {
+				name: contract.name,
+				value: [...remaining].join(", "),
+			}),
 		);
 	return { args, options };
 }
@@ -264,7 +271,7 @@ export function commandOperands(
 		if (failure) return invalid(failure.error);
 		throw new CommandError(
 			"COMMAND_NOT_FOUND",
-			`Unknown command: ${command}`,
+			t("commands.call.unknownCommand2", { command }),
 			2,
 		);
 	}

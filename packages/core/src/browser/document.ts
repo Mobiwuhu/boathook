@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { JSHandle } from "playwright";
 import type { DocumentRoot } from "./tabs.ts";
@@ -16,7 +17,7 @@ export function requireLiveDocument(root: DocumentRoot): void {
 	if ("isDetached" in root && root.isDetached())
 		throw new CommandError(
 			"FRAME_DETACHED",
-			"Selected frame is detached. Use frame main or frame switch to select a live frame.",
+			t("browser.document.selectedFrameDetachedUseFrameMain"),
 			2,
 		);
 }

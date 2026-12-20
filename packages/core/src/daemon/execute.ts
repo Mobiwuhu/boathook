@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { t, withLanguage } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserSettings } from "../browser/launch.ts";
@@ -14,6 +16,7 @@ import {
 	type ShutdownReceipt,
 	serialiseResponse,
 	shutdownCommand,
+	type WireRequest,
 } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import {
@@ -32,7 +35,12 @@ import type { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import { CommandScheduler } from "./scheduler.ts";
-import { notStarted, readSocketRequest, type SessionSocket } from "./server.ts";
+import {
+	type Connection,
+	notStarted,
+	readSocketRequest,
+	type SessionSocket,
+} from "./server.ts";
 import {
 	CommandSupervisor,
 	drainGraceMs,
@@ -127,7 +135,7 @@ export async function startServer(
 		},
 		fail(error) {
 			if (!canAcceptCommands()) return;
-			logger.error("命令无法安全收尾，正在关闭会话并保留上次检查点。", {
+			logger.error(t("daemon.execute.commandCannotBeSafelyTerminatedSession"), {
 				error: error instanceof Error ? error.message : undefined,
 			});
 			void shutdown({ saveTabs: false, exitCode: 1 });
@@ -168,7 +176,7 @@ export async function startServer(
 			writeRecord(statePath, snapshot),
 		);
 		persistInFlight = writing.catch((error: unknown) => {
-			logger.warn("Failed to persist session state", {
+			logger.warn(t("daemon.execute.failedPersistSessionState"), {
 				error: error instanceof Error ? error.message : String(error),
 			});
 		});
@@ -188,13 +196,13 @@ export async function startServer(
 		if (!Number.isFinite(maxRssMb) || maxRssMb <= 0) return;
 		const currentRssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
 		if (currentRssMb < maxRssMb) return;
-		logger.warn("Memory pressure detected, applying mitigation", {
+		logger.warn(t("daemon.execute.memoryPressureDetectedApplyingMitigation"), {
 			currentRssMb,
 			limitRssMb: maxRssMb,
 		});
 		commands.clearMemory(allowRefClear);
 		if (!allowRefClear) {
-			logger.debug("Skipping ref clear during active command processing", {
+			logger.debug(t("daemon.execute.skippingRefClearDuringActiveCommand"), {
 				busy: scheduler.busy,
 			});
 		}
@@ -214,7 +222,10 @@ export async function startServer(
 		const drained =
 			!waitForActive || (await scheduler.waitForActiveRequests(stopDrainMs));
 		if (!drained)
-			logger.warn("会话关停等待当前命令超时。", { timeoutMs: stopDrainMs });
+			logger.warn(
+				t("daemon.execute.sessionShutdownWaitingCurrentCommandTimeout"),
+				{ timeoutMs: stopDrainMs },
+			);
 		return drained;
 	}
 
@@ -235,7 +246,7 @@ export async function startServer(
 			} catch {
 				failure = new CommandError(
 					"STOP_FAILED",
-					"保存标签页失败。请检查会话目录和 daemon.log 后重试。",
+					t("daemon.execute.failedSaveTabLabelPleaseCheck"),
 				);
 				if (canRetry) return { error: failure, retry: true };
 			}
@@ -253,22 +264,32 @@ export async function startServer(
 				try {
 					await options?.usage?.save();
 				} catch (error) {
-					logger.error("无法保存会话最后使用时间。", { error: String(error) });
+					logger.error(t("daemon.execute.failedSaveSessionSLastUsage"), {
+						error: String(error),
+					});
 					failure = new CommandError(
 						"STOP_FAILED",
-						"会话已停止，最后使用时间保存失败。会话资料将保留，请检查会话目录和 daemon.log。",
+						t("daemon.execute.sessionStoppedAndLastUsageTime"),
 					);
 				}
 			}
 		} catch (error) {
-			logger.error("会话关闭失败。", { error: String(error) });
+			logger.error(t("daemon.execute.sessionCloseFailed"), {
+				error: String(error),
+			});
 			const issues = disposalIssues(error);
 			return {
 				error: new CommandError(
 					"STOP_FAILED",
 					issues.length
-						? `插件清理失败（${issues.map(({ plugin, scope, tab }) => [plugin, scope, tab].filter(Boolean).join("/")).join("、")}）。请查看 daemon.log。`
-						: "会话清理失败。请查看 daemon.log。",
+						? t("daemon.execute.pluginCleanupFailedPleaseCheckDaemon", {
+								issues: issues
+									.map(({ plugin, scope, tab }) =>
+										[plugin, scope, tab].filter(Boolean).join("/"),
+									)
+									.join("、"),
+							})
+						: t("daemon.execute.sessionCleanupFailedPleaseCheckDaemon"),
 				),
 				exitCode: 1,
 				report: issues.length ? { checkpoint, issues } : undefined,
@@ -276,7 +297,12 @@ export async function startServer(
 		}
 		if (failure || exitCode !== 0) {
 			return {
-				error: failure ?? new CommandError("STOP_FAILED", "会话关闭失败。"),
+				error:
+					failure ??
+					new CommandError(
+						"STOP_FAILED",
+						t("daemon.execute.sessionCloseFailed"),
+					),
 				exitCode: exitCode || 1,
 			};
 		}
@@ -345,7 +371,7 @@ export async function startServer(
 			const startedAt = Date.now();
 			const startCpu = process.cpuUsage();
 			const requestLabel = request.cmd;
-			logger.debug("Command received", {
+			logger.debug(t("daemon.execute.commandReceived"), {
 				traceId,
 				cmd: requestLabel,
 			});
@@ -355,7 +381,7 @@ export async function startServer(
 				if (durationMs >= slowCommandMs) {
 					const cpuDelta = process.cpuUsage(startCpu);
 					const mem = process.memoryUsage();
-					logger.warn("Slow command profiled", {
+					logger.warn(t("daemon.execute.slowCommandProfiled"), {
 						traceId,
 						cmd: requestLabel,
 						durationMs,
@@ -365,7 +391,7 @@ export async function startServer(
 						heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
 					});
 				}
-				logger.info("Command response", {
+				logger.info(t("daemon.execute.commandResponse"), {
 					traceId,
 					cmd: requestLabel,
 					ok: response.ok,
@@ -394,6 +420,14 @@ export async function startServer(
 	lifecycle.socket.serve(async (line, connection) => {
 		try {
 			const wire = readSocketRequest(line, token);
+			await withLanguage(wire.language, () => runRequest(wire, connection));
+		} catch (error) {
+			await connection.send(serialiseResponse(pluginError(error)));
+		}
+	});
+
+	async function runRequest(wire: WireRequest, connection: Connection) {
+		try {
 			const queueDeadline =
 				wire.queueTimeout === undefined
 					? undefined
@@ -401,7 +435,7 @@ export async function startServer(
 			if (wire.session !== undefined)
 				throw new CommandError(
 					"INVALID_SESSION_TARGET",
-					"请在 CLI 中用 --session NAME 选择受管会话。",
+					t("daemon.execute.pleaseUseSessionNameInCli"),
 				);
 			// Instance identity stays available until the socket releases the profile.
 			if (wire.command === instanceCommand) {
@@ -469,10 +503,12 @@ export async function startServer(
 			const work =
 				"select" in plan
 					? {
-							select: plan.select,
-							bind: (tabId: string) => serve(plan.bind(tabId)),
+							select: AsyncLocalStorage.bind(plan.select),
+							bind: AsyncLocalStorage.bind((tabId: string) =>
+								AsyncLocalStorage.bind(serve(plan.bind(tabId))),
+							),
 						}
-					: { run: serve(plan.run) };
+					: { run: AsyncLocalStorage.bind(serve(plan.run)) };
 			const handoff = plan.handoff;
 			const delegated = handoff && new AbortController();
 			const closed = delegated
@@ -512,7 +548,7 @@ export async function startServer(
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));
 		}
-	});
+	}
 	if (canAcceptCommands())
 		idleTimer = createIdleTimer(lifecycle.idleTimeoutMs, () => {
 			idleExpired = true;

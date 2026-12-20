@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { devices } from "playwright";
 import type { Display } from "../browser/display.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -35,20 +36,28 @@ export function describeDevice(name: string, json = false): Response {
 	if (!device)
 		return {
 			ok: false,
-			error: `Device "${name}" not found. Run boathook devices list.`,
+			error: t("commands.devices.deviceNotFoundRunDevicesList", { name }),
 		};
 	if (json) return jsonResponse(device);
 	return {
 		ok: true,
 		data: [
-			`Device: ${device.name}`,
-			`Viewport: ${device.width}x${device.height}`,
-			`Screen: ${device.screen.width}x${device.screen.height}`,
-			`Scale: ${device.dpr}x`,
-			`Mobile: ${device.mobile}`,
-			`Touch points: ${device.touchPoints}`,
-			`User Agent: ${device.userAgent}`,
-			`Usage: boathook --session NAME viewport set --device "${device.name}"`,
+			t("commands.devices.device", { name: device.name }),
+			t("commands.devices.viewport", {
+				width: device.width,
+				height: device.height,
+			}),
+			t("commands.devices.screen", {
+				width: device.screen.width,
+				height: device.screen.height,
+			}),
+			t("commands.devices.scale", { dpr: device.dpr }),
+			t("commands.devices.mobile", { mobile: device.mobile }),
+			t("commands.devices.touchPoints", { touchPoints: device.touchPoints }),
+			t("commands.devices.userAgent", { userAgent: device.userAgent }),
+			t("commands.devices.usageSessionNameViewportSetDevice", {
+				name: device.name,
+			}),
 		].join("\n"),
 	};
 }
@@ -61,7 +70,7 @@ export function listDevices(name: string, json = false): Response {
 	return {
 		ok: true,
 		data: [
-			`Available devices (${matches.length}):`,
+			t("commands.devices.availableDevices", { length: matches.length }),
 			...matches.map(
 				(d) =>
 					`  ${d.name.padEnd(32)} ${d.width}x${d.height} @${d.dpr}x${d.mobile ? " (mobile)" : ""}`,

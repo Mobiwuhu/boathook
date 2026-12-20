@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Response } from "../ipc/protocol.ts";
 import { Operation, type Recovery, type Work } from "../runtime/operation.ts";
 import { CommandTimeout } from "../runtime/timeout.ts";
@@ -66,7 +67,8 @@ export class CommandSupervisor {
 		const done = Promise.withResolvers<void>();
 		let available = true;
 		const execute: ExecuteCommand = async (name, run, timeout) => {
-			if (!available) throw new Error("Reservation already used");
+			if (!available)
+				throw new Error(t("daemon.supervisor.reservationAlreadyUsed"));
 			available = false;
 			const scope = new Operation(
 				this.policy && {
@@ -99,7 +101,9 @@ export class CommandSupervisor {
 				return {
 					ok: false,
 					code: "COMMAND_OUTCOME_UNKNOWN",
-					error: `命令已开始，等待结果超过 ${error.ms} 毫秒。请先检查会话状态再决定是否重试。`,
+					error: t("daemon.supervisor.commandStartedButResultTimeoutExceeded", {
+						ms: error.ms,
+					}),
 					exitCode: 3,
 				};
 			}

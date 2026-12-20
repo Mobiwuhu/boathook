@@ -1,4 +1,5 @@
 import { requireTemplateLoginSession } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	isCommandError,
@@ -57,7 +58,7 @@ export function local<
 			)
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					`Unsupported browser options for ${name}.`,
+					t("cli.local.unsupportedBrowserOptions", { name }),
 					2,
 				);
 			let input: Parser.parse.ReturnType<A, O>;
@@ -84,7 +85,7 @@ export function local<
 			if (timeout !== undefined && !session)
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					"A timeout requires a session.",
+					t("cli.local.timeoutRequiresSession"),
 					2,
 				);
 			return spec.run(input, { session, timeout });

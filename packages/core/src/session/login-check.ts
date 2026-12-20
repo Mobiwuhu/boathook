@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { LoginCheck } from "../config/session.ts";
@@ -26,14 +27,14 @@ export async function checkLogin(session: string, check: LoginCheck) {
 	if (!response.ok || !("data" in response))
 		throw new CommandError(
 			"LOGIN_CHECK_FAILED",
-			"登录检查脚本执行失败，请检查 login.check。",
+			t("session.loginCheck.loginCheckScriptExecutionFailedPlease"),
 			1,
 		);
 	const parsed = checkResult.safeParse(response.data);
 	if (!parsed.success)
 		throw new CommandError(
 			"LOGIN_CHECK_FAILED",
-			"login.check 应返回带有效 state 的对象。",
+			t("session.loginCheck.loginCheckShouldReturnAnObject"),
 			1,
 		);
 	return parsed.data.state;
@@ -47,7 +48,10 @@ export async function requireLogin(
 	if (state !== "ready")
 		throw new CommandError(
 			"NEEDS_LOGIN",
-			`会话 ${session} 的登录检查为 ${state}，请完成站点登录后重试。`,
+			t("session.loginCheck.sessionLoginCheckReturnedPleaseRetry", {
+				session,
+				state,
+			}),
 			4,
 		);
 }

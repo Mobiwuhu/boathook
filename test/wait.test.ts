@@ -198,7 +198,10 @@ describe("wait", () => {
 		).toMatchObject({ ok: true });
 		expect(evaluate).toHaveBeenLastCalledWith(
 			expect.any(Function),
-			"window.ready === true",
+			{
+				source: "window.ready === true",
+				synchronousExpressionRequired: expect.any(String),
+			},
 			{ timeout: expect.any(Number) },
 			false,
 		);

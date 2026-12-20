@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import {
 	a11yStandards,
@@ -46,14 +47,8 @@ function accessibilityView(description: string, read: typeof auditTree) {
 export const diagnosticsCommands = {
 	console: parsedPageCommand({
 		behavior: readPage,
-		description:
-			"Read console messages or uncaught JavaScript exceptions on this tab",
-		usage: `boathook [--json] --session NAME console [--level <level> | --exceptions] [--clear]
-
-Flags:
-  --level <level>  Filter console messages by log, info, warning, error or debug
-  --exceptions     Read uncaught exceptions separately from console messages
-  --clear          Read and clear the selected history (without --level)`,
+		description: t("help.diagnostics.readConsoleMessagesOrUncaughtJavascript"),
+		usage: t("help.diagnostics.jsonSessionNameConsoleLevelLevel"),
 		options: z.object({
 			level: z.enum(["log", "info", "warning", "error", "debug"]).optional(),
 			exceptions: z.boolean().default(false),
@@ -61,9 +56,9 @@ Flags:
 		}),
 		plan: ({ options }) => {
 			if (options.level && options.exceptions)
-				throw new Error("Choose --level or --exceptions.");
+				throw new Error(t("help.diagnostics.chooseLevelOrExceptions"));
 			if (options.level && options.clear)
-				throw new Error("Choose --level or --clear.");
+				throw new Error(t("help.diagnostics.chooseLevelOrClear"));
 			return { inspection: !options.clear };
 		},
 		run: ({ request, activeTabState, input: { options } }) =>
@@ -81,15 +76,16 @@ Flags:
 	}),
 	network: commandGroup(
 		{
-			description: "Inspect requests recorded for the selected tab",
-			usage: "boathook --session NAME network <requests|request>",
+			description: t("help.diagnostics.inspectRequestsRecordedSelectedTab"),
+			usage: t("help.diagnostics.sessionNameNetworkRequestsRequest"),
 		},
 		{
 			requests: parsedPageCommand({
 				behavior: readPage,
-				description: "List recorded requests with optional combined filters",
-				usage:
-					"boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
+				description: t(
+					"help.diagnostics.listRecordedRequestsOptionalCombinedFilters",
+				),
+				usage: t("help.diagnostics.sessionNameNetworkRequestsFilterUrl"),
 				options: z.object({
 					filter: z.string().optional(),
 					type: z.string().optional(),
@@ -108,9 +104,10 @@ Flags:
 			}),
 			request: parsedPageCommand({
 				behavior: readPage,
-				description: "Show redacted request and response metadata by ID",
-				usage:
-					"boathook --session NAME network request <id> [--content <none|text|all>]",
+				description: t(
+					"help.diagnostics.showRedactedRequestAndResponseMetadata",
+				),
+				usage: t("help.diagnostics.sessionNameNetworkRequestIdContent"),
 				args: z.object({ id: z.string().min(1) }),
 				options: z.object({
 					content: z.enum(["none", "text", "all"]).default("none"),
@@ -127,18 +124,16 @@ Flags:
 	),
 	a11y: commandGroup(
 		{
-			description: "Inspect page accessibility",
-			usage:
-				"boathook --session NAME a11y <audit|coverage|tree|tab-order|headings>",
+			description: t("help.diagnostics.inspectPageAccessibility"),
+			usage: t("help.diagnostics.sessionNameA11YAuditCoverage"),
 		},
 		{
 			audit: parsedContextCommand({
-				description:
-					"Run axe-core on the page or a CSS region or snapshot reference",
+				description: t("help.diagnostics.runAxeCorePageOrCss"),
 				details:
-					"Use a selector or @ref in the top document. --standard accepts " +
+					t("help.diagnostics.useSelectorOrRefInTop") +
 					a11yStandards.join(", ") +
-					".",
+					/* i18n-technical: Machine-readable syntax or value */ ".",
 				args: z.object({ selector: z.string().trim().min(1).optional() }),
 				options: z.object({
 					standard: z.enum(a11yStandards).optional(),
@@ -153,27 +148,26 @@ Flags:
 					),
 			}),
 			coverage: accessibilityView(
-				"Measure accessibility coverage",
+				t("help.diagnostics.measureAccessibilityCoverage"),
 				auditCoverage,
 			),
-			tree: accessibilityView("Read the accessibility tree", auditTree),
+			tree: accessibilityView(
+				t("help.diagnostics.readAccessibilityTree"),
+				auditTree,
+			),
 			"tab-order": accessibilityView(
-				"Check keyboard traversal and restore focus",
+				t("help.diagnostics.checkKeyboardTraversalAndRestoreFocus"),
 				auditTabOrder,
 			),
 			headings: accessibilityView(
-				"Check the page heading hierarchy",
+				t("help.diagnostics.checkPageHeadingHierarchy"),
 				auditHeadings,
 			),
 		},
 	),
 	benchmark: parsedContextCommand({
-		description: "Measure command latency",
-		usage: `boathook [--json] --session NAME benchmark [--iterations N]
-
-Flags:
-  --iterations N   Number of iterations (default: 10)
-  --json (global)  Emit structured benchmark output for automation`,
+		description: t("help.diagnostics.measureCommandLatency"),
+		usage: t("help.diagnostics.jsonSessionNameBenchmarkIterationsN"),
 		options: benchmarkOptions,
 
 		timeoutExempt: true,
@@ -192,22 +186,8 @@ Flags:
 	}),
 	perf: parsedPageCommand({
 		behavior: readPage,
-		description: "Measure page performance (Core Web Vitals)",
-		usage: `boathook [--json] --session NAME perf [--budget <spec>]
-
-Collects Core Web Vitals and performance timing metrics for the current page.
-
-Metrics: TTFB, FCP, LCP, CLS, DOM Content Loaded, Page Load, resource count, transfer size.
-
-Flags:
-  --budget <spec>   Performance budget check. Comma-separated metric=threshold pairs.
-                    Metrics: ttfb, fcp, lcp (ms), cls (score), dcl, load (ms).
-  --json (global)  Output as JSON
-
-Examples:
-  boathook --session NAME perf
-  boathook --session NAME perf --budget lcp=2500,cls=0.1,fcp=1800
-  boathook --json --session NAME perf`,
+		description: t("help.diagnostics.measurePagePerformanceCoreWebVitals"),
+		usage: t("help.diagnostics.jsonSessionNamePerfBudgetSpec"),
 		options: z.object({ budget: z.string().optional() }),
 		plan: ({ options }) => {
 			const budget = parseBudget(options.budget);
@@ -219,36 +199,26 @@ Examples:
 	}),
 	responsive: parsedContextCommand({
 		keepsSnapshot: true,
-		description: "Capture screenshots across viewport breakpoints",
-		usage: `boathook [--json] --session NAME responsive [--breakpoints <spec>] [--url <url>] [--out <dir>]
-
-Captures full-page screenshots at multiple viewport sizes for responsive testing.
-
-Default breakpoints: mobile (375x667), tablet (768x1024), desktop (1440x900), wide (1920x1080).
-
-Flags:
-  --breakpoints <spec>   Custom breakpoints as comma-separated WxH (e.g. 320x568,768x1024,1920x1080)
-  --url <url>            URL to test (defaults to current URL, loaded on a temporary page)
-  --out <dir>            Output directory (default: the session artifacts/responsive directory)
-  --json (global)  Output as JSON
-
-Examples:
-  boathook --session NAME responsive
-  boathook --session NAME responsive --breakpoints 320x568,768x1024,1920x1080
-  boathook --session NAME responsive --url https://example.com --out ./screenshots`,
+		description: t(
+			"help.diagnostics.captureScreenshotsAcrossViewportBreakpoints",
+		),
+		usage: t("help.diagnostics.jsonSessionNameResponsiveBreakpointsSpec"),
 		options: z.object({
 			breakpoints: z.string().optional(),
 			url: z
 				.string()
-				.refine((value) => {
-					const url = URL.parse(value);
-					return (
-						!!url &&
-						["http:", "https:", "about:", "data:", "file:"].includes(
-							url.protocol,
-						)
-					);
-				}, "Expected an absolute page URL.")
+				.refine(
+					(value) => {
+						const url = URL.parse(value);
+						return (
+							!!url &&
+							["http:", "https:", "about:", "data:", "file:"].includes(
+								url.protocol,
+							)
+						);
+					},
+					{ error: () => t("help.diagnostics.expectedAnAbsolutePageUrl") },
+				)
 				.optional(),
 			out: callerPath().optional(),
 		}),
@@ -271,31 +241,23 @@ Examples:
 		},
 	}),
 	seo: parsedContextCommand({
-		description: "Run SEO audit on the current page",
-		usage: `boathook [--json] --session NAME seo [url] [--check <categories>] [--score]
-
-Audits: meta tags, headings, images, links, structured data, Open Graph.
-
-Flags:
-  --check <list>   Audit specific categories (meta,headings,images,links)
-  --score          Include a numeric score
-  --json (global)  Output as JSON
-
-Examples:
-  boathook --session NAME seo
-  boathook --json --session NAME seo https://example.com`,
+		description: t("help.diagnostics.runSeoAuditCurrentPage"),
+		usage: t("help.diagnostics.jsonSessionNameSeoUrlCheck"),
 		args: z.object({
 			url: z
 				.string()
-				.refine((value) => {
-					const url = URL.parse(value);
-					return (
-						!!url &&
-						/^https?:\/\//i.test(value) &&
-						!url.username &&
-						!url.password
-					);
-				}, "Provide an absolute HTTP(S) URL.")
+				.refine(
+					(value) => {
+						const url = URL.parse(value);
+						return (
+							!!url &&
+							/^https?:\/\//i.test(value) &&
+							!url.username &&
+							!url.password
+						);
+					},
+					{ error: () => t("help.diagnostics.provideAnAbsoluteHttpSUrl") },
+				)
 				.optional(),
 		}),
 		options: z.object({
@@ -329,21 +291,11 @@ Examples:
 	}),
 	subscribe: parsedPageCommand({
 		behavior: readPage,
-		description: "Collect browser events until the page goes quiet",
-		usage: `boathook --session NAME [--timeout <ms>] subscribe [--events <types>] [--level <level>] [--status <code>] [--idle-timeout <s>]
-
-Returns captured events as NDJSON when capture ends. Capture runs until the
-tab closes, the quiet interval elapses, or a limit is reached. The capture
-limit is the command timeout or ${SUBSCRIBE_MAX_CAPTURE_SECONDS} seconds, whichever comes first.
-
-Event types: navigation, console, network, dialog, download, error
-
-Flags:
-  --events <types>       Comma-separated event types (default: navigation,console,network)
-  --level <level>        Filter console events by level
-  --status <code>        Filter network response status
-  --idle-timeout <s>     Stop after N quiet seconds (default: ${SUBSCRIBE_DEFAULT_IDLE_SECONDS})
-  --timeout <ms>        Command deadline. Put this option before subscribe.`,
+		description: t("help.diagnostics.collectBrowserEventsUntilPageGoes"),
+		usage: t("help.diagnostics.sessionNameTimeoutMsSubscribeEvents", {
+			SUBSCRIBE_MAX_CAPTURE_SECONDS,
+			SUBSCRIBE_DEFAULT_IDLE_SECONDS,
+		}),
 		options: z.object({
 			events: z.string().optional(),
 			level: z.string().optional(),
@@ -364,24 +316,8 @@ Flags:
 	}),
 	"api-assert": parsedPageCommand({
 		behavior: readPage,
-		description: "Assert on API request/response from the browser",
-		usage: `boathook [--json] --session NAME api-assert <url-pattern> [--status <code>] [--timing "<Nms"] [--schema <path>]
-
-Waits for a matching network request and validates assertions.
-
-Flags:
-  --status <code>            Expected HTTP status code
-  --method <method>          Match HTTP method
-  --schema <path>            JSON Schema file (type, required, properties, items, enum, pattern)
-  --timing "<Nms"            Max response time
-  --body-contains <string>   Response must contain string
-  --max-size <size>          Max response size (e.g., 500kb)
-  --header <name: value>     Expected response header (repeatable, * tests presence)
-  --timeout <ms>             Global command deadline
-
-Examples:
-  boathook --session NAME api-assert /api/users --status 200 --timing "<500ms"
-  boathook --session NAME api-assert /api/submit --method POST --status 201`,
+		description: t("help.diagnostics.assertApiRequestResponseFromBrowser"),
+		usage: t("help.diagnostics.jsonSessionNameApiAssertUrl"),
 		args: z.object({ pattern: z.string().min(1) }),
 		options: apiAssertOptions,
 		plan: ({ args, options }) => {

@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { t } from "@boathook/i18n";
 import { type BrowserContextOptions, chromium } from "playwright";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
@@ -72,9 +73,12 @@ export async function launchChrome(options: BrowserOptions) {
 			context,
 			extensionDirectory,
 		).catch((error: unknown) => {
-			createLogger().warn("Chrome 网络扩展暂不可用，请检查 Chrome 版本。", {
-				error: error instanceof Error ? error.message : String(error),
-			});
+			createLogger().warn(
+				t("browser.launch.chromeNetworkExtensionCurrentlyUnavailablePlease"),
+				{
+					error: error instanceof Error ? error.message : String(error),
+				},
+			);
 			return undefined;
 		});
 		return {
@@ -85,9 +89,12 @@ export async function launchChrome(options: BrowserOptions) {
 		};
 	} catch (error) {
 		await closeProfileBrowser(context, profile).catch((error: unknown) => {
-			createLogger().warn("Failed to close Chrome after launch failure", {
-				error: String(error),
-			});
+			createLogger().warn(
+				t("browser.launch.failedCloseChromeAfterLaunchFailure"),
+				{
+					error: String(error),
+				},
+			);
 		});
 		throw error;
 	}

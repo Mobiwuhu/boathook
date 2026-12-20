@@ -10,6 +10,7 @@
 		"playwright-core": "catalog:"
 	},
 	"dependencies": {
+		"@boathook/i18n": "workspace:*",
 		"@boathook/core": "workspace:*",
 		"@boathook/plugin-sdk": "workspace:*",
 		"incur": "catalog:"

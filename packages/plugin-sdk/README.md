@@ -15,8 +15,10 @@ bun add @boathook/plugin-sdk incur
 Save this plugin as `page-info.ts` in your project. The `capture` command saves a screenshot and returns the active tab's title.
 
 ```ts
-import { callerPath, definePlugin, pluginResponse } from "@boathook/plugin-sdk";
+import { callerPath, definePlugin, getLanguage, pluginResponse } from "@boathook/plugin-sdk";
 import { z } from "incur";
+
+const screenshotLabel = { en: "Page screenshot", "zh-CN": "页面截图" };
 
 export default definePlugin({
   name: "page-info",
@@ -33,7 +35,7 @@ export default definePlugin({
             const { path, fullPage } = input;
             await page.screenshot({ path, fullPage });
             return pluginResponse({ title: await page.title() }, [
-              { name: "Page screenshot", path, contentType: "image/png" },
+              { name: screenshotLabel[getLanguage()], path, contentType: "image/png" },
             ]);
           },
         }),
@@ -46,8 +48,9 @@ export default definePlugin({
 With the boathook CLI on your PATH, run these commands from the project directory. The JSON receipt contains the page title in `data.title` and the screenshot in `attachments`.
 
 ```bash
-boathook session start page-info-demo --url https://example.com \
-  --config-json '{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}'
+boathook session start page-info-demo --url https://example.com --config - <<'JSON'
+{"plugins":[{"id":"page-info","entry":"./page-info.ts"}]}
+JSON
 boathook --json --session page-info-demo plugin page-info capture ./page-info.png --full-page
 ```
 
@@ -60,6 +63,12 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `command.session({ name, summary, args, flags, run })` gives `run` a `{ config, input, execution }` object. It runs exclusively in the session and works with any number of tabs. `config.current` is the committed configuration with schema defaults. Return `config.change(saved => ({ options, data }))` to submit new options and success data.
 - `input` combines the parsed fields from `args` and `flags`. Give each field a unique name. `callerPath()` resolves a file path relative to the invoking CLI. Use `z.array(callerPath())` for lists.
 - `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure. Flow reporters can read attachments from each step result.
+
+## Plugin language
+
+Call `getLanguage()` inside `run` or a validation callback to select a message from your plugin’s catalog. It returns `en` (the default) or `zh-CN`. Changes to the global `language` setting take effect on the next command. Avoid caching the language in `create()`, which runs once per instance. Keep command names, error codes and JSON keys stable.
+
+For Chinese command help, ship `boathook.plugin.zh-CN.json` beside the plugin entry file. Match the plugin ID, version, API version and command paths in the English manifest. Commands without a translation keep their English help.
 
 ## Lifecycle
 

@@ -1,4 +1,5 @@
 import { lstat, rm } from "node:fs/promises";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import {
 	profileBrowserProcess,
@@ -30,7 +31,7 @@ const terminationMs = 2_000;
 function shutdownBusy() {
 	return new CommandError(
 		"SESSION_BUSY",
-		"无法确认会话和浏览器已退出。请稍后执行 stop 重试。",
+		t("session.recovery.couldNotConfirmSessionAndBrowser"),
 		3,
 	);
 }
@@ -137,7 +138,14 @@ export class SessionStopError extends CommandError {
 		message: string,
 		readonly data: ShutdownFailure & { state: "stopped" },
 	) {
-		super("STOP_FAILED", `会话已停止（${data.checkpoint}）。${message}`, 1);
+		super(
+			"STOP_FAILED",
+			t("session.recovery.sessionStopped", {
+				checkpoint: data.checkpoint,
+				message,
+			}),
+			1,
+		);
 	}
 }
 

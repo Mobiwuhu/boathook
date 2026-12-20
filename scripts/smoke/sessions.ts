@@ -19,7 +19,7 @@ import {
 	utimes,
 	writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type CommandAttachment,
@@ -76,6 +76,13 @@ const renamedTemplate = "renamed-template".padEnd(64, "t");
 const scratch = await mkdtemp(
 	join(process.env.BOATHOOK_SMOKE_TMP ?? "/tmp", "bc-"),
 );
+
+async function writeConfigFile(json: string): Promise<string> {
+	const path = join(scratch, `config-${crypto.randomUUID()}.json`);
+	await Bun.write(path, json);
+	return path;
+}
+
 const sessions = new Set(["qa", "qb"]);
 const state = join(
 	scratch,
@@ -272,10 +279,22 @@ async function checkOfflineQueries(): Promise<void> {
 			assert.ok(help.includes(format), format);
 		}
 	}
-	assert.match(
-		await run("session", "restart", "qa", "--help"),
-		/--idle-timeout/,
-	);
+	for (const action of ["start", "restart"]) {
+		assert.doesNotMatch(
+			await run("session", action, "qa", "--help"),
+			/--idle-timeout/,
+		);
+		const removed = await command([
+			"--json",
+			"session",
+			action,
+			"qa",
+			"--idle-timeout",
+			"90",
+		]);
+		assert.equal(removed.code, 2, removed.out);
+		assert.equal(JSON.parse(removed.out).error.code, "INVALID_ARGUMENTS");
+	}
 	assert.match(await run("help", "run"), /--input-json/);
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);
@@ -294,7 +313,7 @@ async function checkOfflineQueries(): Promise<void> {
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
 		);
-		assert.match(
+		assert.doesNotMatch(
 			await complete(shell, "session", "restart", "qa", "--idle"),
 			/--idle-timeout/,
 		);
@@ -764,7 +783,16 @@ async function checkSessions(url: string) {
 
 async function checkIdleShutdown(url: string) {
 	const restarted = JSON.parse(
-		await run("--json", "session", "restart", "qa", "--idle-timeout", "2"),
+		await run(
+			"--json",
+			"session",
+			"restart",
+			"qa",
+			"--config",
+			await writeConfigFile(
+				JSON.stringify({ session: { stopIfIdleFor: "2s" } }),
+			),
+		),
 	).data;
 	assert.equal(restarted.idleTimeout, 2);
 	// The idle clock starts at daemon readiness. Inspecting the configuration
@@ -819,8 +847,8 @@ async function checkIdleShutdown(url: string) {
 		"session",
 		"start",
 		"qa",
-		"--idle-timeout",
-		String(defaultIdleSeconds),
+		"--config",
+		await writeConfigFile(JSON.stringify({ session: { stopIfIdleFor: "1d" } })),
 	);
 	assert.equal(await run("--session", "qa", "title"), "Smoke restored");
 }
@@ -840,10 +868,7 @@ async function checkRetention() {
 		return JSON.parse(result.out).data;
 	};
 	try {
-		await writeFile(
-			policy,
-			JSON.stringify({ browser: { chrome: { args: [] } } }),
-		);
+		await writeFile(policy, JSON.stringify({ browser: { args: [] } }));
 		assert.equal((await runSession("start", "expired")).idleTimeout, 0);
 		assert.equal(existsSync(owner), false);
 		await writeFile(
@@ -883,8 +908,8 @@ async function checkRetention() {
 			"needs-login",
 			"--template",
 			"seed",
-			"--config-json",
-			JSON.stringify({ login: { check } }),
+			"--config",
+			await writeConfigFile(JSON.stringify({ login: { check } })),
 		);
 		assert.equal(JSON.parse(denied.out).error.code, "NEEDS_LOGIN");
 		const pending = await runSession("status", "needs-login");
@@ -910,8 +935,16 @@ async function checkRetention() {
 			defaultIdleSeconds,
 		);
 		assert.equal(
-			(await runSession("restart", "active", "--idle-timeout", "120"))
-				.idleTimeout,
+			(
+				await runSession(
+					"restart",
+					"active",
+					"--config",
+					await writeConfigFile(
+						JSON.stringify({ session: { stopIfIdleFor: "2m" } }),
+					),
+				)
+			).idleTimeout,
 			120,
 		);
 		assert.equal((await runSession("start", "active")).idleTimeout, 120);
@@ -946,7 +979,17 @@ async function checkColdStart(url: string) {
 	const name = "cold-start";
 	sessions.add(name);
 	const scoped = ["--session", name];
-	await run("session", "start", name, "--url", url, "--idle-timeout", "123");
+	await run(
+		"session",
+		"start",
+		name,
+		"--url",
+		url,
+		"--config",
+		await writeConfigFile(
+			JSON.stringify({ session: { stopIfIdleFor: "123s" } }),
+		),
+	);
 	const runtime = runtimeFiles(name);
 	const previous = await Bun.file(runtime.process).json();
 	const token = await Bun.file(runtime.token).text();
@@ -1352,8 +1395,7 @@ async function checkChromeArgs() {
 	const name = "chrome-args";
 	sessions.add(name);
 	const local = join(state, "config.json");
-	const flags = (args: string[]) =>
-		JSON.stringify({ browser: { chrome: { args } } });
+	const flags = (args: string[]) => JSON.stringify({ browser: { args } });
 	const readArgs = () =>
 		run(
 			"--session",
@@ -1369,14 +1411,20 @@ async function checkChromeArgs() {
 			name,
 			"--url",
 			"chrome://version",
-			"--config-json",
-			"{}",
+			"--config",
+			await writeConfigFile("{}"),
 		);
 		assert.match(await readArgs(), /--boathook-test-local/);
 		await writeFile(local, flags(["--boathook-test-changed"]));
 		await run("session", "restart", name);
 		assert.match(await readArgs(), /--boathook-test-local/);
-		await run("session", "restart", name, "--config-json", flags([]));
+		await run(
+			"session",
+			"restart",
+			name,
+			"--config",
+			await writeConfigFile(flags([])),
+		);
 		assert.doesNotMatch(await readArgs(), /--boathook-test-/);
 		await run("session", "stop", name);
 	} finally {
@@ -1418,10 +1466,10 @@ async function checkCommandConfig(url: string): Promise<void> {
 		});`,
 	);
 	const settings = {
-		url,
-		browser: { chrome: { args: ["--blink-settings=defaultFontSize=23"] } },
+		session: { startUrl: url },
+		browser: { args: ["--blink-settings=defaultFontSize=23"] },
 		plugins: [{ id: "roles", entry: rolePlugin }],
-		timeout: 60_000,
+		commands: { timeout: "60s" },
 		permissions: {
 			check: {
 				page: url,
@@ -1460,14 +1508,14 @@ async function checkCommandConfig(url: string): Promise<void> {
 			"--json",
 			"config",
 			"validate",
-			"--config-json",
-			JSON.stringify(settings),
+			"--config",
+			await writeConfigFile(JSON.stringify(settings)),
 		),
 	).data;
 	assert.equal(validated.valid, true);
 	sessions.add(name);
 	const started = await command(
-		["session", "start", name, "--config-json", "-"],
+		["session", "start", name, "--config", "-"],
 		JSON.stringify(settings),
 		dir,
 	);
@@ -1479,7 +1527,13 @@ async function checkCommandConfig(url: string): Promise<void> {
 		),
 	};
 	const unchanged = await command(
-		["session", "start", name, "--config-json", JSON.stringify(equivalent)],
+		[
+			"session",
+			"start",
+			name,
+			"--config",
+			await writeConfigFile(JSON.stringify(equivalent)),
+		],
 		undefined,
 		dir,
 	);
@@ -1559,14 +1613,21 @@ async function checkCommandConfig(url: string): Promise<void> {
 		permissions: { updated: settings.permissions.check },
 	});
 	const rejected = await command(
-		["--json", "session", "start", name, "--config-json", next],
+		[
+			"--json",
+			"session",
+			"start",
+			name,
+			"--config",
+			await writeConfigFile(next),
+		],
 		undefined,
 		dir,
 	);
 	assert.equal(JSON.parse(rejected.out).error.code, "RESTART_REQUIRED");
 	await verifyPermission("check");
 	const restarted = await command(
-		["session", "restart", name, "--config-json", next],
+		["session", "restart", name, "--config", await writeConfigFile(next)],
 		undefined,
 		dir,
 	);
@@ -2545,11 +2606,13 @@ async function checkTabExecution() {
 			"session",
 			"start",
 			name,
-			"--config-json",
-			JSON.stringify({
-				url: site.url.href,
-				plugins: [{ id: pluginId, entry }],
-			}),
+			"--config",
+			await writeConfigFile(
+				JSON.stringify({
+					session: { startUrl: site.url.href },
+					plugins: [{ id: pluginId, entry }],
+				}),
+			),
 		);
 		await run(...scope, "tab", "rename", "codem");
 		await run(...scope, "tab", "new", site.url.href, "--name", "wbs");
@@ -3117,8 +3180,8 @@ async function checkTemplate(url: string) {
 		"derived",
 		"--template",
 		"saved",
-		"--config-json",
-		'{"login":{"check":"./missing-check.ts"}}',
+		"--config",
+		await writeConfigFile('{"login":{"check":"./missing-check.ts"}}'),
 	]);
 	assert.equal(JSON.parse(failed.out).error.code, "LOGIN_CHECK_NOT_FOUND");
 	const failedStatus = await command([
@@ -3143,8 +3206,12 @@ async function checkTemplate(url: string) {
 			"saved",
 			"--url",
 			new URL("/chosen", url).href,
-			"--config-json",
-			JSON.stringify({ url: new URL("/configured", url).href }),
+			"--config",
+			await writeConfigFile(
+				JSON.stringify({
+					session: { startUrl: new URL("/configured", url).href },
+				}),
+			),
 		),
 	).data;
 	assert.equal(derived.templateVersion, saved.version);
@@ -3242,8 +3309,8 @@ async function checkMultiSiteDraft(url: string) {
 	const rejected = await command([
 		"--json",
 		...save,
-		"--config-json",
-		loginConfig("unseen"),
+		"--config",
+		await writeConfigFile(loginConfig("unseen")),
 	]);
 	assert.equal(JSON.parse(rejected.out).error.code, "NEEDS_LOGIN");
 	const afterRejection = await data(...status);
@@ -3412,8 +3479,8 @@ async function checkVerifiedTemplate(url: string) {
 		"template",
 		"login",
 		"verified",
-		"--config-json",
-		loginConfig(),
+		"--config",
+		await writeConfigFile(loginConfig()),
 		"--url",
 		url,
 	]);
@@ -3427,18 +3494,21 @@ async function checkVerifiedTemplate(url: string) {
 			state: await page.evaluate(() => localStorage.clicked) === input.expected && (!input.entry || page.url() === input.entry) ? "ready" : "needs_user_auth"
 		});`,
 	);
+	const local = join(state, "config.json");
+	await writeFile(
+		local,
+		JSON.stringify({
+			session: { startUrl: url },
+			login: {
+				check: relative(state, join(scratch, "login-check.ts")),
+				input: { expected: "yes" },
+			},
+		}),
+	);
 	const task = JSON.parse(
-		await run(
-			"--json",
-			"template",
-			"login",
-			"verified",
-			"--config-json",
-			loginConfig(),
-			"--url",
-			url,
-		),
+		await run("--json", "template", "login", "verified"),
 	).data;
+	await rm(local);
 	sessions.add(task.loginSession);
 	assert.equal(task.state, "needs_user_auth");
 	const save = ["--json", "template", "save", "verified"];
@@ -3459,7 +3529,13 @@ async function checkVerifiedTemplate(url: string) {
 		login: { check: "./login-check.ts", input: { expected: "yes", entry } },
 	});
 	const verified = JSON.parse(
-		await run(...save, "--url", entry, "--config-json", config),
+		await run(
+			...save,
+			"--url",
+			entry,
+			"--config",
+			await writeConfigFile(config),
+		),
 	).data;
 	assert.equal(verified.state, "ready");
 	assert.equal(verified.url, entry);
@@ -3470,8 +3546,8 @@ async function checkVerifiedTemplate(url: string) {
 		"verified-derived",
 		"--template",
 		"verified",
-		"--config-json",
-		loginConfig(),
+		"--config",
+		await writeConfigFile(loginConfig()),
 	);
 	assert.equal(
 		await run("--session", "verified-derived", "title"),
@@ -3533,7 +3609,12 @@ async function checkImportedTemplate(url: string) {
 	}
 	const withUrl = [...save, "--url", url];
 	const { data: imported } = JSON.parse(
-		await run("--json", ...withUrl, "--config-json", loginConfig()),
+		await run(
+			"--json",
+			...withUrl,
+			"--config",
+			await writeConfigFile(loginConfig()),
+		),
 	);
 	assert.equal(imported.state, "ready");
 	assert.equal(imported.url, url);
@@ -3576,8 +3657,8 @@ async function checkImportedTemplate(url: string) {
 		"--json",
 		...withUrl,
 		"--replace",
-		"--config-json",
-		loginConfig("missing"),
+		"--config",
+		await writeConfigFile(loginConfig("missing")),
 	]);
 	assert.equal(JSON.parse(rejected.out).error.code, "NEEDS_LOGIN");
 	const { data: current } = JSON.parse(
@@ -3687,7 +3768,7 @@ async function checkPlugin(url: string) {
 		});`,
 	);
 	const settings = {
-		url,
+		session: { startUrl: url },
 		plugins: [
 			{ id: "report", entry: "./report-plugin.ts" },
 			{
@@ -3699,10 +3780,22 @@ async function checkPlugin(url: string) {
 	};
 	const config = JSON.stringify(settings);
 	sessions.add("with-plugin");
-	await run("session", "start", "with-plugin", "--config-json", config);
+	await run(
+		"session",
+		"start",
+		"with-plugin",
+		"--config",
+		await writeConfigFile(config),
+	);
 	const bootImports = await readFile(imports, "utf8");
 	assert.equal(bootImports.trim().split("\n").length, 1);
-	await run("session", "start", "with-plugin", "--config-json", config);
+	await run(
+		"session",
+		"start",
+		"with-plugin",
+		"--config",
+		await writeConfigFile(config),
+	);
 	assert.equal(await readFile(imports, "utf8"), bootImports);
 	const invalid = JSON.stringify({
 		plugins: [
@@ -3721,8 +3814,8 @@ async function checkPlugin(url: string) {
 		"session",
 		"restart",
 		"with-plugin",
-		"--config-json",
-		invalid,
+		"--config",
+		await writeConfigFile(invalid),
 	]);
 	assert.notEqual(rejected.code, 0);
 	assert.equal(JSON.parse(rejected.out).error.code, "INVALID_PLUGIN_OPTIONS");
@@ -3843,7 +3936,13 @@ async function checkPlugin(url: string) {
 	);
 
 	sessions.add("with-plugin-peer");
-	await run("session", "start", "with-plugin-peer", "--config-json", config);
+	await run(
+		"session",
+		"start",
+		"with-plugin-peer",
+		"--config",
+		await writeConfigFile(config),
+	);
 	assert.deepEqual(await fixtureCommand("with-plugin-peer", "state"), observed);
 	assert.equal(await fixtureCommand("with-plugin-peer", "visits"), 0);
 	await run("--session", "with-plugin-peer", "tab", "new", url);
@@ -3872,15 +3971,18 @@ async function checkPlugin(url: string) {
 		await run("--json", ...scoped, "tab", "list"),
 	).data;
 	const nextUrl = new URL("/updated-entry", url).href;
-	const nextConfig = JSON.stringify({ ...settings, url: nextUrl });
+	const nextConfig = JSON.stringify({
+		...settings,
+		session: { startUrl: nextUrl },
+	});
 	const restarted = JSON.parse(
 		await run(
 			"--json",
 			"session",
 			"restart",
 			"with-plugin",
-			"--config-json",
-			nextConfig,
+			"--config",
+			await writeConfigFile(nextConfig),
 		),
 	).data;
 	assert.equal(restarted.activeUrl, nextUrl);
@@ -3928,8 +4030,8 @@ async function checkDisposalFailures(url: string) {
 		name,
 		"--url",
 		url,
-		"--config-json",
-		JSON.stringify({ plugins }),
+		"--config",
+		await writeConfigFile(JSON.stringify({ plugins })),
 	);
 	const stopped = await command(["--json", "session", "stop", name]);
 	assert.equal(stopped.code, 1, stopped.out);
@@ -4023,11 +4125,17 @@ async function checkRollback(url: string) {
 		});`,
 	);
 	const config = JSON.stringify({
-		url,
+		session: { startUrl: url },
 		plugins: [{ id: "rollback-fixture", entry, options: { value: "old" } }],
 	});
 	sessions.add(name);
-	await run("session", "start", name, "--config-json", config);
+	await run(
+		"session",
+		"start",
+		name,
+		"--config",
+		await writeConfigFile(config),
+	);
 	const scoped = ["--session", name];
 	const plugin = [...scoped, "plugin", "rollback-fixture"];
 	const inspect = async () =>
@@ -4104,10 +4212,12 @@ async function checkRollback(url: string) {
 		"session",
 		"restart",
 		name,
-		"--config-json",
-		JSON.stringify({
-			plugins: [{ id: "rollback-fixture", entry: wrongEntry }],
-		}),
+		"--config",
+		await writeConfigFile(
+			JSON.stringify({
+				plugins: [{ id: "rollback-fixture", entry: wrongEntry }],
+			}),
+		),
 	]);
 	assert.equal(JSON.parse(preflight.out).error.code, "PLUGIN_API_UNSUPPORTED");
 	assert.equal(await readFile(runtime.process, "utf8"), savedProcess);
@@ -4120,7 +4230,7 @@ async function checkRollback(url: string) {
 
 	const failureConfig = (value: string) =>
 		JSON.stringify({
-			url: new URL("/failed-replacement", url).href,
+			session: { startUrl: new URL("/failed-replacement", url).href },
 			plugins: [{ id: "rollback-fixture", entry, options: { value } }],
 		});
 	async function receipts(label: string) {
@@ -4150,14 +4260,17 @@ async function checkRollback(url: string) {
 			"session",
 			"restart",
 			name,
-			"--config-json",
-			failureConfig(phase),
+			"--config",
+			await writeConfigFile(failureConfig(phase)),
 		]);
 		assert.equal(badRestart.code, 1, badRestart.out);
 		const { error } = JSON.parse(badRestart.out);
 		assert.equal(error.code, "PLUGIN_PREPARE_FAILED");
 		assert.match(error.message, new RegExp(stage));
-		assert.match(error.message, /已用原配置恢复会话/);
+		assert.match(
+			error.message,
+			/Restored session using original configuration/,
+		);
 		assert.deepEqual(await receipts(phase), [
 			{ value: phase, connected: true },
 		]);
@@ -4207,7 +4320,7 @@ async function checkRollback(url: string) {
 		assert(Number.isInteger(active.activeCommand.elapsedMs));
 		assert.match(
 			await run("session", "status", name),
-			/正在执行 run，已运行 [0-9]+ 毫秒/,
+			/Executing run has been running for [0-9]+ milliseconds/,
 		);
 		process.kill(running.pid, "SIGTERM");
 		await Bun.sleep(100);
@@ -4240,8 +4353,8 @@ async function checkRollback(url: string) {
 		"session",
 		"start",
 		name,
-		"--config-json",
-		failureConfig("fail-context"),
+		"--config",
+		await writeConfigFile(failureConfig("fail-context")),
 	]);
 	assert.equal(JSON.parse(failedStart.out).error.code, "PLUGIN_PREPARE_FAILED");
 	await assertRuntimeRemoved(name, socketPath);
@@ -4481,7 +4594,7 @@ async function checkInstalledPlugin(url: string) {
 			name,
 			"--url",
 			url,
-			"--config-json",
+			"--config",
 			"-",
 			"--plugin",
 			installed.id,
@@ -4516,9 +4629,9 @@ async function checkInstalledPlugin(url: string) {
 			enabled: true,
 		},
 	]);
-	assert.match(started.err, /\[WARN\].*uninstalled-fixture.*已跳过/);
-	assert.match(started.err, /\[WARN\].*missing-path.*已跳过/);
-	assert.match(started.err, /\[WARN\].*stale-fixture.*已跳过/);
+	assert.match(started.err, /\[WARN\].*uninstalled-fixture.*Skipping/);
+	assert.match(started.err, /\[WARN\].*missing-path.*Skipping/);
+	assert.match(started.err, /\[WARN\].*stale-fixture.*Skipping/);
 	assert(!started.err.includes(disabled));
 	const scoped = ["--session", name];
 	assert.match(
@@ -4667,7 +4780,13 @@ async function checkInstalledPlugin(url: string) {
 	console.log(
 		"PASS: configured plugin keeps evidence on failure in CLI JSON, Flow JSON and JUnit",
 	);
-	await run("session", "restart", name, "--config-json", "{}");
+	await run(
+		"session",
+		"restart",
+		name,
+		"--config",
+		await writeConfigFile("{}"),
+	);
 	assert.deepEqual(await listedIds(), []);
 	await rename(installed.entry, `${installed.entry}.moved`);
 	assert.deepEqual(

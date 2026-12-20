@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -74,23 +75,33 @@ export async function handleStorage(
 			case "origin-mismatch":
 				return {
 					ok: false,
-					error: "--origin must match the selected tab's top-level origin.",
+					error: t("commands.storage.originMustMatchSelectedTabS"),
 				};
 			case "set":
 				return json
 					? jsonResponse({ origin: result.origin, type, key: result.key })
 					: {
 							ok: true,
-							data: `Set ${JSON.stringify(result.key)} in ${area} for ${result.origin}.`,
+							data: t("commands.storage.setIn", {
+								key: JSON.stringify(result.key),
+								area,
+								origin: result.origin,
+							}),
 						};
 			case "clear": {
 				const { origin, key, count, dryRun } = result;
-				const selection = key === undefined ? "all keys" : JSON.stringify(key);
+				const selection =
+					key === undefined
+						? t("commands.storage.allKeys")
+						: JSON.stringify(key);
+				const details = { count, area, selection, origin };
 				return json
 					? jsonResponse({ origin, type, key, count, dryRun })
 					: {
 							ok: true,
-							data: `${dryRun ? "Would clear" : "Cleared"} ${count} ${area} entries (${selection}) for ${origin}.`,
+							data: dryRun
+								? t("commands.storage.wouldClear", details)
+								: t("commands.storage.cleared", details),
 						};
 			}
 			case "value":
@@ -100,7 +111,7 @@ export async function handleStorage(
 							ok: true,
 							data:
 								result.value === null
-									? "Key not found."
+									? t("commands.storage.keyNotFound")
 									: JSON.stringify(result.value),
 						};
 			case "entries":
@@ -115,13 +126,16 @@ export async function handleStorage(
 											? `${JSON.stringify(entry.key)} = ${JSON.stringify(entry.value)}`
 											: JSON.stringify(entry.key),
 									)
-									.join("\n") || `No ${area} entries.`,
+									.join("\n") || t("commands.storage.noEntries", { area }),
 						};
 		}
 	} catch {
 		return {
 			ok: false,
-			error: `Unable to ${operation.action} ${area} in the selected tab.`,
+			error: t("commands.storage.unableInSelectedTab", {
+				action: operation.action,
+				area,
+			}),
 		};
 	}
 }

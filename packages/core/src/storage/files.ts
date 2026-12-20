@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
+import { t } from "@boathook/i18n";
 import type { z } from "incur";
 import writeFileAtomic from "write-file-atomic";
 
@@ -25,11 +26,11 @@ export function ensurePrivateDirectory(dir: string): string {
 	if (existsSync(dir)) {
 		const lst = lstatSync(dir);
 		if (lst.isSymbolicLink() || !lst.isDirectory()) {
-			throw new Error(`Unsafe boathook directory: ${dir}`);
+			throw new Error(t("storage.files.unsafeDirectory", { dir }));
 		}
 		const st = statSync(dir);
 		if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
-			throw new Error(`boathook directory is not owned by this user: ${dir}`);
+			throw new Error(t("storage.files.directoryNotOwnedByThisUser", { dir }));
 		}
 	} else {
 		mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -21,7 +21,7 @@ export async function checkConditions({
 	});
 	const page = new URL("/fixture", site.url).href;
 	const config = {
-		url: page,
+		session: { startUrl: page },
 		permissions: {
 			edit: {
 				page,
@@ -35,13 +35,9 @@ export async function checkConditions({
 		JSON.parse(await run(...scope, ...args)).data;
 	try {
 		sessions.add(name);
-		await run(
-			"session",
-			"start",
-			name,
-			"--config-json",
-			JSON.stringify(config),
-		);
+		const configPath = join(scratch, "conditions.json");
+		await Bun.write(configPath, JSON.stringify(config));
+		await run("session", "start", name, "--config", configPath);
 		const conditions: [string, string[], Record<string, string>][] = [
 			["visible", ["#email"], { selector: "#email" }],
 			["not-visible", ["#missing"], { selector: "#missing" }],

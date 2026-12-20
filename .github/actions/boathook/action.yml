@@ -4,9 +4,9 @@ inputs:
   args:
     description: Command and arguments as a JSON array of strings
     default: '["snapshot", "-i"]'
-  config-json:
+  config:
     description: JSON settings for the browser session
-    default: ''
+    default: '{}'
 runs:
   using: composite
   steps:
@@ -35,7 +35,7 @@ runs:
       shell: bash
       env:
         BOATHOOK_QA_ARGS: ${{ inputs.args }}
-        BOATHOOK_QA_CONFIG_JSON: ${{ inputs.config-json }}
+        BOATHOOK_QA_CONFIG: ${{ inputs.config }}
         BOATHOOK_QA_BINARY: ${{ github.action_path }}/../../../dist/boathook
       run: |
         export BOATHOOK_STATE_DIR=$(mktemp -d)
@@ -45,16 +45,5 @@ runs:
           fi
         }
         trap cleanup EXIT
-        config=()
-        if [[ -n "$BOATHOOK_QA_CONFIG_JSON" ]]; then config=(--config-json "$BOATHOOK_QA_CONFIG_JSON"); fi
-        "$BOATHOOK_QA_BINARY" session start qa "${config[@]}"
-        bun -e '
-          const args = JSON.parse(process.env.BOATHOOK_QA_ARGS);
-          if (!Array.isArray(args) || !args.length || args.some(arg => typeof arg !== "string")) {
-            throw new Error("The args input must be a non-empty JSON array of strings.");
-          }
-          const result = Bun.spawnSync([process.env.BOATHOOK_QA_BINARY, "--session", "qa", ...args], {
-            stdin: "inherit", stdout: "inherit", stderr: "inherit",
-          });
-          process.exit(result.exitCode ?? 1);
-        '
+        printf '%s\n' "$BOATHOOK_QA_CONFIG" | "$BOATHOOK_QA_BINARY" session start qa --config -
+        bun "$GITHUB_ACTION_PATH/../../../scripts/github-action.ts" "$BOATHOOK_QA_BINARY"

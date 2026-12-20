@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { withLanguage } from "@boathook/i18n";
 import {
 	describePlugin,
 	pluginManifestFile,
@@ -23,5 +24,9 @@ const { default: plugin } = await import(
 );
 await Bun.write(
 	pluginManifestFile,
-	JSON.stringify(describePlugin(plugin), null, 2),
+	withLanguage("en", () => JSON.stringify(describePlugin(plugin), null, 2)),
+);
+await Bun.write(
+	"dist/boathook.plugin.zh-CN.json",
+	withLanguage("zh-CN", () => JSON.stringify(describePlugin(plugin), null, 2)),
 );

@@ -1,7 +1,10 @@
+import { t } from "@boathook/i18n";
 /**
  * Format an error message for unknown flags.
  */
 export function unknownFlagsError(command: string, flags: string[]): string {
-	const plural = flags.length > 1 ? "flags" : "flag";
-	return `Unknown ${plural} for '${command}': ${flags.join(", ")}. Run 'boathook help ${command}' for usage.`;
+	const values = { command, flags: flags.join(", ") };
+	return flags.length > 1
+		? t("commands.flags.unknownFlags", values)
+		: t("commands.flags.unknownFlag", values);
 }

@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 /**
  * Ref registry — assignment, storage, resolution, and staleness tracking.
  *
@@ -95,8 +96,7 @@ export function createRefState(): RefState {
 }
 
 const defaultRefs = createRefState();
-const staleRefsMessage =
-	"Refs are stale after navigation or a failed snapshot. Run 'boathook --session NAME snapshot' to refresh.";
+const staleRefsMessage = () => t("browser.refs.refsAreStaleAfterNavigationOr");
 const scopedRefs = new AsyncLocalStorage<{
 	state: RefState;
 	signal?: AbortSignal;
@@ -358,7 +358,9 @@ export async function captureSnapshot<T>(
 	let replacing = false;
 	try {
 		if (state.navigation !== revision)
-			throw new Error("Document changed during snapshot. Run snapshot again.");
+			throw new Error(
+				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
+			);
 		// A plain object avoids Chrome adopting Document handles into a new realm.
 		const rootDocument = await root.evaluateHandle(() => ({ doc: document }));
 		documents.push(rootDocument);
@@ -385,9 +387,7 @@ export async function captureSnapshot<T>(
 				.locator(`aria-ref=${driverRef}`)
 				.elementHandle({ timeout: Math.min(1500, options.timeout) });
 			if (!element)
-				throw new Error(
-					"Child frame changed during snapshot. Run snapshot again.",
-				);
+				throw new Error(t("browser.refs.childFrameChangedDuringSnapshotRun"));
 			try {
 				documents.push(
 					await element.evaluateHandle((el) => ({ doc: el.ownerDocument })),
@@ -398,9 +398,13 @@ export async function captureSnapshot<T>(
 		}
 		const title = await root.title();
 		if (options.publish === false && !(await sameDocument(rootDocument)))
-			throw new Error("Document changed during snapshot. Run snapshot again.");
+			throw new Error(
+				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
+			);
 		if (state.navigation !== revision)
-			throw new Error("Document changed during snapshot. Run snapshot again.");
+			throw new Error(
+				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
+			);
 		scopedRefs.getStore()?.signal?.throwIfAborted();
 		// The signature covers this view, without holding a copy of its contents.
 		const signature = Bun.hash.wyhash(
@@ -420,7 +424,9 @@ export async function captureSnapshot<T>(
 			const live = await Promise.all(documents.map(sameDocument));
 			scopedRefs.getStore()?.signal?.throwIfAborted();
 			if (state.navigation !== revision || !live.every(Boolean))
-				throw new Error("Document changed during screenshot annotation.");
+				throw new Error(
+					t("browser.refs.documentChangedDuringScreenshotAnnotation"),
+				);
 		};
 		const value = await render(
 			title,
@@ -436,7 +442,9 @@ export async function captureSnapshot<T>(
 			verify,
 		);
 		if (state.navigation !== revision)
-			throw new Error("Document changed during snapshot. Run snapshot again.");
+			throw new Error(
+				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
+			);
 		scopedRefs.getStore()?.signal?.throwIfAborted();
 		if (replacing) {
 			publishRefs(refs, documents, options.snapshotId);
@@ -459,13 +467,13 @@ export async function captureSnapshot<T>(
 export function resolveRef(ref: string): RefEntry | { error: string } {
 	const state = refState();
 	if (state.stale) {
-		return { error: staleRefsMessage };
+		return { error: staleRefsMessage() };
 	}
 
 	const entry = state.entries.get(ref);
 	if (!entry) {
 		return {
-			error: `Unknown ref: ${ref}. Run 'boathook --session NAME snapshot' to see available refs.`,
+			error: t("browser.refs.unknownRefRunSessionNameSnapshot", { ref }),
 		};
 	}
 
@@ -525,14 +533,14 @@ export function requireAttachedRef(count: number): void {
 	if (count === 0)
 		throw new CommandError(
 			"STALE_REF",
-			"The original node is gone (detached or replaced). Run snapshot again.",
+			t("browser.refs.originalNodeGoneDetachedOrReplaced"),
 			2,
 		);
 }
 
 export async function requireCurrentRefs(): Promise<void> {
 	if (!(await verifyDocuments(refState())))
-		throw new CommandError("STALE_REF", staleRefsMessage, 2);
+		throw new CommandError("STALE_REF", staleRefsMessage(), 2);
 }
 
 export function clearRefs(state = refState()): void {
@@ -570,12 +578,12 @@ export async function singleElement(
 		if (!count)
 			throw new CommandError(
 				"ELEMENT_NOT_FOUND",
-				`No element matches the selector: ${selector}`,
+				t("browser.refs.noElementMatchesSelector", { selector }),
 				2,
 			);
 		throw new CommandError(
 			"AMBIGUOUS_TARGET",
-			`Matched ${count} elements. Use a unique selector or snapshot ref.`,
+			t("browser.refs.matchedElementsUseUniqueSelectorOr", { count }),
 			2,
 		);
 	}

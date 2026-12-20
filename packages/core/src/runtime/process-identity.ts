@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import { t } from "@boathook/i18n";
 
 export function instanceArgument(socket: string, id: string): string {
 	const identity = createHash("sha256").update(socket).update("\0").update(id);
@@ -40,11 +41,17 @@ export function inspectProcess(pid: number) {
 	const row = ps.stdout.toString().trim();
 	if (!row && ps.exitCode === 1) return undefined;
 	const fields = row.match(/^(\d+)\s+(\d+)\s+(\S+)(?:\s+(.+))?$/);
-	if (!ps.success || !fields) throw new Error("无法读取进程标识。请稍后重试。");
+	if (!ps.success || !fields)
+		throw new Error(
+			t("runtime.processIdentity.failedReadProcessIdentifierPleaseTry"),
+		);
 	const [, uid, group, state, command] = fields;
 	if (Number(uid) !== process.getuid?.() || state?.startsWith("Z"))
 		return undefined;
-	if (!command) throw new Error("无法读取进程参数。请稍后重试。");
+	if (!command)
+		throw new Error(
+			t("runtime.processIdentity.failedReadProcessArgumentsPleaseTry"),
+		);
 	return {
 		group: Number(group),
 		hasArgument: (arg: string) => `${command} `.includes(` ${arg} `),

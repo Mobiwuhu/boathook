@@ -1,4 +1,5 @@
 import { validateHeaderName, validateHeaderValue } from "node:http";
+import { t } from "@boathook/i18n";
 import {
 	type BrowserContext,
 	type CDPSession,
@@ -52,7 +53,10 @@ function hostname(input: string): string {
 		if (url.username || url.password || !url.hostname) throw new Error();
 		return url.hostname.toLowerCase().replace(/\.$/, "");
 	} catch {
-		throw new CommandError("INVALID_HOST", "请提供有效的目标域名。");
+		throw new CommandError(
+			"INVALID_HOST",
+			t("headers.pleaseProvideValidTargetDomain"),
+		);
 	}
 }
 
@@ -67,7 +71,10 @@ function normalizeOptions(options: {
 			validateHeaderValue(name, value);
 			headers.set(name, value);
 		} catch {
-			throw new CommandError("INVALID_HEADER", "请检查请求头名称和值的格式。");
+			throw new CommandError(
+				"INVALID_HEADER",
+				t("headers.pleaseCheckFormatRequestHeaderName"),
+			);
 		}
 	}
 	const { scope } = options;
@@ -75,7 +82,7 @@ function normalizeOptions(options: {
 	if (!scope.hosts.length && !scope.hostRegex.length) {
 		throw new CommandError(
 			"EMPTY_HEADER_SCOPE",
-			"请保留一个过滤条件，或执行 scope all 恢复全局。",
+			t("headers.pleaseRetainAtLeastOneFilter"),
 		);
 	}
 	for (const pattern of scope.hostRegex) {
@@ -84,7 +91,7 @@ function normalizeOptions(options: {
 		} catch {
 			throw new CommandError(
 				"INVALID_HOST_REGEX",
-				`无法编译域名正则 ${pattern}，请修正后重试。`,
+				t("headers.cannotCompileDomainRegexPleaseCorrect", { pattern }),
 			);
 		}
 	}
@@ -122,7 +129,7 @@ async function apply(
 	} else if (rules.length) {
 		throw new CommandError(
 			"NETWORK_RULES_UNAVAILABLE",
-			"当前会话无法修改 HTTP 和 WebSocket 请求头。请使用随发行包提供的 Chrome。",
+			t("headers.currentSessionCannotModifyHttpAnd"),
 		);
 	}
 	return { options, version, matches };
@@ -251,14 +258,13 @@ function parseHeaderPairs(headers: string[]): Record<string, string> {
 			if (separator <= 0)
 				throw new CommandError(
 					"INVALID_HEADER",
-					"请按 --header NAME=VALUE 提供请求头。",
+					t("headers.provideRequestHeadersUsingHeaderName"),
 				);
 			return [pair.slice(0, separator), pair.slice(separator + 1)];
 		}),
 	);
 }
 
-const headerName = z.string().describe("请求头名称");
 const scopeFlags = z.object({
 	host: z.array(z.string()).optional(),
 	regex: z.array(z.string()).optional(),
@@ -269,6 +275,7 @@ export default definePlugin({
 	version,
 	optionsSchema,
 	create({ command }) {
+		const headerName = z.string().describe(t("headers.requestHeaderName"));
 		let context: BrowserContext;
 		let networkRules: NetworkRules | undefined;
 		let live: HeaderVersion;
@@ -299,7 +306,7 @@ export default definePlugin({
 			return command.session({
 				name,
 				summary,
-				usage: `boathook --session NAME plugin headers ${usage}`,
+				usage: t("headers.sessionNamePluginHeaders", { usage }),
 				...input,
 				run({ config, input }) {
 					const next = optionsSchema.parse(change(config.current, input));
@@ -311,8 +318,8 @@ export default definePlugin({
 		const read = (name: "list" | "scope list") =>
 			command.inspect({
 				name,
-				summary: "查看请求头名称、作用域及生效版本",
-				usage: `boathook --session NAME plugin headers ${name}`,
+				summary: t("headers.viewRequestHeaderNameScopeAnd"),
+				usage: t("headers.sessionNamePluginHeaders2", { name }),
 				run({ config }) {
 					return {
 						...describe(config.current, live.version),
@@ -327,8 +334,8 @@ export default definePlugin({
 		const scopeCommands = ["add", "remove"].map((action) =>
 			mutate(
 				`scope ${action}`,
-				"修改请求目标域名条件",
-				`scope ${action} [--host HOST] [--regex PATTERN]`,
+				t("headers.modifyRequestTargetDomainCondition"),
+				t("headers.scopeHostHostRegexPattern", { action }),
 				{ flags: scopeFlags },
 				(options, { host, regex }) => {
 					const hosts = (host ?? []).map(hostname);
@@ -336,7 +343,7 @@ export default definePlugin({
 					if (!hosts.length && !hostRegex.length)
 						throw new CommandError(
 							"INVALID_ARGUMENTS",
-							"请提供 --host HOST 或 --regex PATTERN。",
+							t("headers.pleaseProvideHostHostOrRegex"),
 						);
 					if (action === "remove" && options.scope === "all") return options;
 					const before =
@@ -402,11 +409,13 @@ export default definePlugin({
 			},
 			commands: [
 				read("list"),
-				read("scope list"),
+				read(
+					/* i18n-technical: Machine-readable syntax or value */ "scope list",
+				),
 				mutate(
 					"replace",
-					"替换整组请求头",
-					"replace --header NAME=VALUE [--header NAME=VALUE ...]",
+					t("headers.replaceEntireRequestHeaders"),
+					t("headers.replaceHeaderNameValueHeaderName"),
 					{ flags: z.object({ header: z.array(z.string()).min(1) }) },
 					(options, { header }) => ({
 						...options,
@@ -415,8 +424,8 @@ export default definePlugin({
 				),
 				mutate(
 					"set",
-					"设置请求头覆盖值",
-					"set NAME VALUE",
+					t("headers.setRequestHeaderOverrideValue"),
+					t("headers.setNameValue"),
 					{ args: z.object({ name: headerName, value: z.string() }) },
 					(options, { name, value }) => ({
 						...options,
@@ -425,8 +434,8 @@ export default definePlugin({
 				),
 				mutate(
 					"remove",
-					"移除请求头覆盖值",
-					"remove NAME",
+					t("headers.removeRequestHeaderOverrideValue"),
+					t("headers.removeName"),
 					{ args: z.object({ name: headerName }) },
 					(options, { name }) => ({
 						...options,
@@ -438,15 +447,20 @@ export default definePlugin({
 					}),
 				),
 				...scopeCommands,
-				mutate("scope all", "恢复全局作用域", "scope all", {}, (options) => ({
-					...options,
-					scope: "all",
-				})),
+				mutate(
+					/* i18n-technical: Machine-readable syntax or value */ "scope all",
+					t("headers.restoreGlobalScope"),
+					t("headers.scopeAll"),
+					{},
+					(options) => ({
+						...options,
+						scope: "all",
+					}),
+				),
 				command.session({
 					name: "verify",
-					summary: "检查当前版本的实际浏览器请求",
-					usage:
-						"boathook --session NAME plugin headers verify [--transport http|ws] [--host HOST]",
+					summary: t("headers.inspectActualBrowserRequestsInCurrent"),
+					usage: t("headers.sessionNamePluginHeadersVerifyTransport"),
 					flags: z.object({
 						transport: z.enum(["http", "ws"]).optional(),
 						host: z.string().optional(),
@@ -470,14 +484,14 @@ export default definePlugin({
 						) {
 							throw new CommandError(
 								"INSUFFICIENT_EVIDENCE",
-								"请在当前页触发所需 HTTP 请求或新建 WebSocket 后重试。",
+								t("headers.triggerDesiredHttpRequestOrCreate"),
 								4,
 							);
 						}
 						if (observed.some(({ matched }) => !matched))
 							throw new CommandError(
 								"HEADER_MISMATCH",
-								"观察到请求头与当前规则不一致，请重试并核对目标域。",
+								t("headers.observedInconsistencyBetweenRequestHeadersAnd"),
 								4,
 							);
 						return { version, observed };

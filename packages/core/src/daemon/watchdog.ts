@@ -1,4 +1,5 @@
 import { writeSync } from "node:fs";
+import { t } from "@boathook/i18n";
 import {
 	profileBrowserProcess,
 	terminateOwnedChrome,
@@ -28,7 +29,7 @@ self.onmessage = async ({
 		try {
 			writeSync(
 				2,
-				"[ERROR] Command recovery deadline exceeded. Retaining the last checkpoint.\n",
+				t("daemon.watchdog.errorCommandRecoveryDeadlineExceededRetaining"),
 			);
 			terminateOwnedChrome(chrome, marker);
 		} finally {

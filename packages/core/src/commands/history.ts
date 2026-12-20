@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 
@@ -20,8 +21,8 @@ export async function navigateHistory(
 					ok: false,
 					error:
 						direction === "back"
-							? "No previous page in history"
-							: "No next page in history",
+							? t("commands.history.noPreviousPageInHistory")
+							: t("commands.history.noNextPageInHistory"),
 				};
 		} finally {
 			await client.detach();

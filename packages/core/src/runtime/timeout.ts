@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
@@ -12,7 +13,7 @@ export function browserTimeout(deadline?: number) {
 
 export class CommandTimeout extends Error {
 	constructor(readonly ms: number) {
-		super(`Command timed out after ${ms}ms`);
+		super(t("runtime.timeout.commandTimedOutAfterMs", { ms }));
 	}
 }
 

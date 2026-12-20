@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	pluginError,
@@ -13,7 +14,7 @@ const EVAL_SOURCE_LIMIT = 128 * 1024;
 export const evalStdin: ReadCliInput = async (input, stdin) => {
 	if (input.stdin !== true) return;
 	if (input.expression !== undefined)
-		throw invalidSource("Choose an expression or --stdin.");
+		throw invalidSource(t("commands.eval.chooseAnExpressionOrStdin"));
 	const decoder = new TextDecoder("utf-8", { fatal: true });
 	const source: string[] = [];
 	let total = 0;
@@ -23,7 +24,7 @@ export const evalStdin: ReadCliInput = async (input, stdin) => {
 			if (total > EVAL_SOURCE_LIMIT)
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					"The eval source exceeds 128 KiB.",
+					t("commands.eval.evalSourceExceedsKib"),
 					2,
 				);
 			source.push(decoder.decode(chunk, { stream: true }));
@@ -33,7 +34,7 @@ export const evalStdin: ReadCliInput = async (input, stdin) => {
 		if (error instanceof CommandError) throw error;
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
-			"Could not read a UTF-8 eval expression from standard input.",
+			t("commands.eval.couldNotReadUtfEvalExpression"),
 			2,
 		);
 	}
@@ -43,16 +44,12 @@ export const evalStdin: ReadCliInput = async (input, stdin) => {
 
 export function evalArguments(args: string[], stdin: boolean) {
 	if (stdin)
-		throw invalidSource(
-			"--stdin is only available in the CLI. Supply an expression in Flow or socket calls.",
-		);
+		throw invalidSource(t("commands.eval.stdinOnlyAvailableInCliSupply"));
 	const source = args.join(" ");
 	if (!source.trim())
-		throw invalidSource(
-			"Missing expression. Run 'boathook help eval' for usage.",
-		);
+		throw invalidSource(t("commands.eval.missingExpressionRunHelpEvalUsage"));
 	if (Buffer.byteLength(source) > EVAL_SOURCE_LIMIT)
-		throw invalidSource("The eval source exceeds 128 KiB.");
+		throw invalidSource(t("commands.eval.evalSourceExceedsKib"));
 	return [source];
 }
 
@@ -79,8 +76,7 @@ export async function handleEval(
 	if (!expression.trim()) {
 		return {
 			ok: false,
-			error:
-				"Missing expression. Usage: boathook --session NAME eval <expression>",
+			error: t("commands.eval.missingExpressionUsageSessionNameEval"),
 		};
 	}
 

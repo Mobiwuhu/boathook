@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withLanguage } from "@boathook/i18n";
 import {
 	cleanArtifactFiles,
 	SCREENSHOT_ARTIFACT_KIND,
@@ -59,6 +60,9 @@ describe("screenshots clean --dry-run", () => {
 		if (res.ok) {
 			expect(res.data).toContain("Would delete 2 screenshot");
 		}
+		expect(withLanguage("zh-CN", () => clean({ dryRun: true }))).toMatchObject({
+			data: expect.stringContaining("将删除 2 个截图"),
+		});
 		// Files must still exist
 		expect(existsSync(join(directory, "a.png"))).toBe(true);
 		expect(existsSync(join(directory, "b.png"))).toBe(true);

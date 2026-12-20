@@ -31,6 +31,7 @@ bunx opensrc <owner>/<repo>      # GitHub repo (e.g., bunx opensrc vercel/ai)
 - **Bun-first:** Use the Bun version in `.bun-version` for the CLI, daemon, project-owned scripts, dependency installation, tests, lint and release builds. Use `bun install --frozen-lockfile` for dependencies, `bun test` for tests and `bun x --bun` for package binaries. The `--bun` flag also runs tools whose executable uses a Node shebang. Product development and installation must work without a separate Node.js or npm installation.
 - **Workspace dependencies:** Declare direct dependencies in the consuming package. Store third-party versions in the root `workspaces.catalog` and use `catalog:` in package manifests. Use `workspace:*` for local packages. Maintain a single root `bun.lock`.
 - Prefer Bun APIs when they simplify the implementation. Bun-compatible `node:*` standard library imports are fine for portability, file locking, atomic filesystem operations and existing integrations. Commands configured by users for their own projects may use their project's runtime.
+- **User-facing text:** Use message keys from the private `@boathook/i18n` workspace package for errors, help, prompts and reports. Add English and Simplified Chinese for every key. Resolve shared schema errors at validation time with `{ error: () => t(...) }`. Comments can use Chinese. Keep command names, protocol values and page content independent of language. Run `bun run lint:i18n`. After editing installer messages, run `bun run lint:i18n --write-shell`.
 - **Lint and format:** Run `bun run check:fix` before committing to auto-fix lint and formatting issues.
 - **Git hooks:** Run `bun run hooks:install` to install the repository hooks when Git uses its default hooks directory. With a managed `core.hooksPath`, run the repository's Lefthook checks explicitly.
 - **Tests:** `bun test`
@@ -60,9 +61,9 @@ boathook is a CLI for browser automation in named, persistent sessions. Use `boa
 
 ### Plugins
 
-The startup JSON selects the plugins for each session. The public hooks and invocation types live in `packages/plugin-sdk/src/plugin/types.ts`.
+The global and session configurations select plugins by ID. The public hooks and invocation types live in `packages/plugin-sdk/src/plugin/types.ts`.
 
 - Declare plugins with `definePlugin`. Use API 6 and register `command.page`, `command.session` or configuration-only `command.inspect` in the factory. Keep live state and resource cleanup in the session instance.
 - `packages/core/src/plugins/host.ts` owns plugin lifecycle, command dispatch, and configuration commits. `packages/core/src/plugins/modules.ts` validates plugin exports and manifests.
-- **Session configuration:** Pass `--config-json JSON` when starting. Plugin configuration commands apply and save new options to the target session. Keep one authoritative configuration in the session record.
+- **Session configuration:** Declare each setting once in `packages/core/src/config/fields.ts` using `global`, `follow` or `snapshot`. The tree drives both input schemas, selection, persistence and inspection. Group independently inherited settings together. Wrap an object as one field when it must be replaced as a unit. Mark sensitive values so inspection omits them. `--config PATH` and `--config -` replace all session overrides. A plain reopen keeps explicit overrides and startup snapshots, refreshing inherited plugins and `session.stopIfIdleFor`. Persist only the affected plugin ID on a plugin change. Resolve session defaults before computing the revision and persist the resulting values once in `session.json`. Runtime, status and inspection read those values directly. Keep global-only settings live. When changing inheritance or inspection, run `sh test/model/check.sh config` and the compiled network tests.
 - **Plugin API and examples:** See `packages/plugin-sdk/` and `packages/headers/`.

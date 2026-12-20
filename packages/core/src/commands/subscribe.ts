@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { ConsoleBuffer } from "../browser/cdp-console.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -37,7 +38,10 @@ export async function handleSubscribe(
 				ok: false,
 				code: "INVALID_ARGUMENTS",
 				exitCode: 2,
-				error: `Unknown event type: "${ev}". Valid types: ${[...validEvents].join(", ")}`,
+				error: t("commands.subscribe.unknownEventTypeValidTypes", {
+					ev,
+					value: [...validEvents].join(", "),
+				}),
 			};
 		}
 	}
@@ -54,8 +58,7 @@ export async function handleSubscribe(
 			ok: false,
 			code: "INVALID_ARGUMENTS",
 			exitCode: 2,
-			error:
-				"The remaining command timeout is too short for --idle-timeout. Increase --timeout or shorten --idle-timeout.",
+			error: t("commands.subscribe.remainingCommandTimeoutTooShortIdle"),
 		};
 	}
 

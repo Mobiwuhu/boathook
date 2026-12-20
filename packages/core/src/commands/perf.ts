@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -27,7 +28,9 @@ export function parseBudget(raw?: string): BudgetRule[] {
 		const [metric, value] = part.split("=").map((field) => field.trim());
 		if (!metric || !budgetMetrics.has(metric) || seen.has(metric))
 			throw new Error(
-				`Unknown or repeated budget metric in ${JSON.stringify(part)}.`,
+				t("commands.perf.unknownOrRepeatedBudgetMetricIn", {
+					part: JSON.stringify(part),
+				}),
 			);
 		if (
 			!value ||
@@ -36,7 +39,7 @@ export function parseBudget(raw?: string): BudgetRule[] {
 			!Number.isFinite(Number(value))
 		)
 			throw new Error(
-				`Expected a non-negative budget threshold for ${metric}.`,
+				t("commands.perf.expectedNonNegativeBudgetThreshold", { metric }),
 			);
 		seen.add(metric);
 		return { metric, threshold: Number(value) };
@@ -49,7 +52,7 @@ export function formatPerfResults(
 ): string {
 	const lines: string[] = [];
 
-	lines.push("Performance Metrics:");
+	lines.push(t("commands.perf.performanceMetrics"));
 	lines.push("");
 	lines.push(
 		`  TTFB              ${formatMs(metrics.ttfb)}${budgetIndicator("ttfb", metrics.ttfb, budget)}`,
@@ -64,27 +67,44 @@ export function formatPerfResults(
 		`  CLS               ${metrics.cls < 0 ? "N/A" : metrics.cls.toFixed(3)}${budgetIndicator("cls", metrics.cls, budget)}`,
 	);
 	lines.push(
-		`  DOM Content Loaded ${formatMs(metrics.domContentLoaded)}${budgetIndicator("dcl", metrics.domContentLoaded, budget)}`,
+		t("commands.perf.domContentLoaded", {
+			value: formatMs(metrics.domContentLoaded),
+			value2: budgetIndicator("dcl", metrics.domContentLoaded, budget),
+		}),
 	);
 	lines.push(
-		`  Page Load         ${formatMs(metrics.load)}${budgetIndicator("load", metrics.load, budget)}`,
+		t("commands.perf.pageLoad", {
+			value: formatMs(metrics.load),
+			value2: budgetIndicator("load", metrics.load, budget),
+		}),
 	);
 	lines.push("");
 	lines.push(`  Resources         ${metrics.resourceCount}`);
-	lines.push(`  Transfer Size     ${formatBytes(metrics.transferSize)}`);
+	lines.push(
+		t("commands.perf.transferSize", {
+			value: formatBytes(metrics.transferSize),
+		}),
+	);
 
 	if (budget.length > 0) {
 		const failures = checkBudget(metrics, budget);
 		lines.push("");
 		if (failures.length === 0) {
-			lines.push("Budget: all metrics within thresholds.");
+			lines.push(t("commands.perf.budgetAllMetricsWithinThresholds"));
 		} else {
 			lines.push(
-				`Budget: ${failures.length} violation${failures.length === 1 ? "" : "s"}`,
+				t("commands.perf.budgetViolation", {
+					length: failures.length,
+					suffix: failures.length === 1 ? "" : "s",
+				}),
 			);
 			for (const f of failures) {
 				lines.push(
-					`  FAIL ${f.metric}: ${f.actual} (threshold: ${f.threshold})`,
+					t("commands.perf.budgetFailed", {
+						metric: f.metric,
+						actual: f.actual,
+						threshold: f.threshold,
+					}),
 				);
 			}
 		}
@@ -270,12 +290,17 @@ export async function handlePerf(
 			? {
 					ok: false,
 					code: "PERF_BUDGET_FAILED",
-					error: `Performance budget failed for: ${failures.map(({ metric }) => metric).join(", ")}.`,
+					error: t("commands.perf.performanceBudgetFailed", {
+						failures: failures.map(({ metric }) => metric).join(", "),
+					}),
 					report,
 				}
 			: report;
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `Performance measurement failed: ${message}` };
+		return {
+			ok: false,
+			error: t("commands.perf.performanceMeasurementFailed", { message }),
+		};
 	}
 }

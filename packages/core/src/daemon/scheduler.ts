@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Work } from "../runtime/operation.ts";
 import { CommandTimeout, withTimeout } from "../runtime/timeout.ts";
 
@@ -17,6 +18,7 @@ export type Scheduled<Run> =
 
 type PendingRequest<Run> = {
 	work: Scheduled<Run>;
+	scope: ReturnType<typeof AsyncLocalStorage.snapshot>;
 	result: PromiseWithResolvers<boolean>;
 	deadline?: number;
 	timer?: ReturnType<typeof setTimeout>;
@@ -68,6 +70,7 @@ export class CommandScheduler<Run> {
 		if (closed?.aborted) return Promise.resolve(false);
 		const request: PendingRequest<Run> = {
 			work,
+			scope: AsyncLocalStorage.snapshot(),
 			result: Promise.withResolvers<boolean>(),
 		};
 		const remove = () => {
@@ -116,9 +119,9 @@ export class CommandScheduler<Run> {
 				break;
 			}
 			try {
-				const tab = work.select();
+				const tab = request.scope(work.select);
 				if (!this.active.has(tab) && !this.borrowed.has(tab))
-					this.start(request, work.bind(tab), tab);
+					this.start(request, request.scope(work.bind, tab), tab);
 			} catch (error) {
 				this.dequeue(request);
 				request.result.reject(error);
@@ -133,7 +136,9 @@ export class CommandScheduler<Run> {
 			tryBorrow: (id, start) => this.tryBorrow(resources, id, start),
 		};
 		// Publish the reservation before invoking any user code, even on reentry.
-		const work = Promise.resolve().then(() => this.startWork(run, resources));
+		const work = Promise.resolve().then(() =>
+			request.scope(this.startWork, run, resources),
+		);
 		const settled = work
 			.then(
 				(task) => task.settled,

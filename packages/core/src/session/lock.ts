@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { check, lock } from "proper-lockfile";
 
@@ -25,7 +26,7 @@ export async function withPathLock<T>(
 		if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
 			throw new CommandError(
 				"SESSION_BUSY",
-				"另一条命令正在更新，请稍后重试。",
+				t("session.lock.anotherCommandUpdatingPleaseTryAgain"),
 				3,
 			);
 		}

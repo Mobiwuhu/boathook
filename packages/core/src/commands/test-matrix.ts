@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { CommandConfig } from "../config/schema.ts";
 import type { CustomReporterRegistry } from "../flows/custom-reporter.ts";
@@ -23,25 +24,30 @@ export const testMatrixOptions = z
 			.string()
 			.transform((input) => input.split(",").map((role) => role.trim()))
 			.pipe(
-				z
-					.array(z.string().min(1))
-					.min(2, "At least 2 roles are required for matrix testing."),
+				z.array(z.string().min(1)).min(2, {
+					error: () => t("commands.testMatrix.atLeastRolesAreRequiredMatrix"),
+				}),
 			)
-			.refine(
-				(roles) => new Set(roles).size === roles.length,
-				"Roles must be unique.",
-			),
+			.refine((roles) => new Set(roles).size === roles.length, {
+				error: () => t("commands.testMatrix.rolesMustBeUnique"),
+			}),
 		flow: z.string().trim().min(1),
 		var: z.array(flowVariableAssignment).optional(),
 		env: z.string().trim().min(1).optional(),
 		reporter: z.string().trim().min(1).optional(),
 		junitProperty: z
-			.array(z.string().regex(/^[^=]+=/, "Expected key=value."))
+			.array(
+				z.string().regex(/^[^=]+=/, {
+					error: () => t("commands.testMatrix.expectedKeyValue"),
+				}),
+			)
 			.optional(),
 	})
 	.refine(
 		({ junitProperty, reporter }) => !junitProperty || reporter === "junit",
-		"--junit-property requires --reporter junit.",
+		{
+			error: () => t("commands.testMatrix.junitPropertyRequiresReporterJunit"),
+		},
 	);
 
 type TestMatrixOptions = {
@@ -77,8 +83,7 @@ export async function handleTestMatrix(
 	if (!config) {
 		return {
 			ok: false,
-			error:
-				"No session configuration loaded. Start the session with environment definitions.",
+			error: t("commands.testMatrix.noSessionConfigurationLoadedStartSession"),
 		};
 	}
 
@@ -90,9 +95,9 @@ export async function handleTestMatrix(
 			code: "INVALID_ARGUMENTS",
 			exitCode: 2,
 			error:
-				"Invalid reporter '" +
+				t("commands.testMatrix.invalidReporter") +
 				reporter +
-				"'. Valid reporters: " +
+				t("commands.testMatrix.validReporters") +
 				getFlowReporterNames(customReporters),
 		};
 	}
@@ -107,7 +112,9 @@ export async function handleTestMatrix(
 	if (missing.length)
 		return {
 			ok: false,
-			error: `Missing flow variables: ${missing.join(", ")}`,
+			error: t("commands.testMatrix.missingFlowVariables", {
+				missing: missing.join(", "),
+			}),
 		};
 
 	// Validate that each role has an environment config
@@ -120,13 +127,20 @@ export async function handleTestMatrix(
 			const available = Object.keys(environments).join(", ");
 			return {
 				ok: false,
-				error: `No environment config for role '${role}' (tried '${prefixed}' and '${role}'). Available environments: ${available}.`,
+				error: t("commands.testMatrix.noEnvironmentConfigRoleTriedAnd", {
+					role,
+					prefixed,
+					role2: role,
+					available,
+				}),
 			};
 		}
 		if (roleEnvironments.some((entry) => entry.envKey === envKey))
 			return {
 				ok: false,
-				error: `Multiple roles resolve to the same environment: ${envKey}.`,
+				error: t("commands.testMatrix.multipleRolesResolveSameEnvironment", {
+					envKey,
+				}),
 			};
 		roleEnvironments.push({ role, envKey });
 	}
@@ -146,7 +160,7 @@ export async function handleTestMatrix(
 					results,
 					...(!completed &&
 						!results.some(({ passed }) => !passed) && {
-							error: "Flow stopped before completion.",
+							error: t("commands.testMatrix.flowStoppedBeforeCompletion"),
 						}),
 				};
 			} catch (err) {
@@ -171,7 +185,7 @@ export async function handleTestMatrix(
 			if (rr.error) {
 				allResults.push({
 					stepNum: 1,
-					description: `[${rr.role}] Setup`,
+					description: t("commands.testMatrix.setup", { role: rr.role }),
 					passed: false,
 					error: rr.error,
 				});
@@ -180,7 +194,7 @@ export async function handleTestMatrix(
 			for (const r of rr.results) {
 				allResults.push({
 					...r,
-					description: `[${rr.role}] ${r.description}`,
+					description: /* i18n-technical: Machine-readable syntax or value */ `[${rr.role}] ${r.description}`,
 				});
 			}
 		}
@@ -200,7 +214,11 @@ export async function handleTestMatrix(
 	// Format comparison report
 	const lines: string[] = [];
 	lines.push(
-		`Test Matrix: ${flowName} × ${roles.length} roles (${Math.round(durationMs / 1000)}s)`,
+		t("commands.testMatrix.testMatrixRolesS", {
+			flowName,
+			length: roles.length,
+			round: Math.round(durationMs / 1000),
+		}),
 	);
 	lines.push("");
 
@@ -218,7 +236,14 @@ export async function handleTestMatrix(
 		const status = passed === total ? "✓" : "✗";
 		if (passed !== total) allPassed = false;
 
-		lines.push(`  ${status} ${rr.role}: ${passed}/${total} steps passed`);
+		lines.push(
+			t("commands.testMatrix.stepsPassed", {
+				status,
+				role: rr.role,
+				passed,
+				total,
+			}),
+		);
 		for (const r of rr.results) {
 			if (!r.passed) {
 				lines.push(`      ✗ Step ${r.stepNum}: ${r.description} — ${r.error}`);
@@ -276,11 +301,11 @@ export async function handleTestMatrix(
 	}
 
 	if (roleResults.some(({ error }) => error))
-		lines.push("  Setup failures prevented comparing every role.");
-	else if (!hasDiffs)
 		lines.push(
-			"  All roles ran the same steps with matching pass/fail outcomes.",
+			t("commands.testMatrix.setupFailuresPreventedComparingEveryRole"),
 		);
+	else if (!hasDiffs)
+		lines.push(t("commands.testMatrix.allRolesRanSameStepsMatching"));
 
 	if (allPassed) {
 		return { ok: true, data: lines.join("\n") };

@@ -8,6 +8,7 @@ COPY apps/cli/package.json ./apps/cli/package.json
 COPY packages/core/package.json ./packages/core/package.json
 COPY packages/plugin-sdk/package.json ./packages/plugin-sdk/package.json
 COPY packages/headers/package.json ./packages/headers/package.json
+COPY packages/i18n/package.json ./packages/i18n/package.json
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
 
 FROM deps AS build

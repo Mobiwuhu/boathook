@@ -5,6 +5,7 @@ export type {
 	Request as BrowserRequest,
 	Route,
 } from "patchright-core";
+export { getLanguage } from "#i18n";
 export {
 	type CommandFactory,
 	type CommandInput,

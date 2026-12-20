@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
@@ -18,20 +19,17 @@ export function parseFormData(text: string): Field[] {
 	try {
 		data = JSON.parse(text);
 	} catch {
-		throw new Error(
-			'Invalid JSON for --data. Expected an object such as {"field":"value"}.',
-		);
+		throw new Error(t("commands.form.invalidJsonDataExpectedAnObject"));
 	}
 	if (typeof data !== "object" || data === null || Array.isArray(data))
-		throw new Error(
-			"Invalid --data: must be a JSON object mapping field names to values.",
-		);
+		throw new Error(t("commands.form.invalidDataMustBeJsonObject"));
 	const names = new Set<string>();
 	return Object.entries(data).map(([key, value]) => {
 		const name = key.trim().replace(/:+$/, "").trim();
 		if (!name || (typeof value !== "string" && typeof value !== "boolean"))
-			throw new Error(`${key}: expected a field name and a string or boolean`);
-		if (names.has(name)) throw new Error(`${key}: duplicate form field name`);
+			throw new Error(t("commands.form.expectedFieldNameAndStringOr", { key }));
+		if (names.has(name))
+			throw new Error(t("commands.form.duplicateFormFieldName", { key }));
 		names.add(name);
 		return { key, name, value };
 	});
@@ -54,7 +52,8 @@ async function prepareField(
 		typeof value === "boolean" ? ["check"] : ["fill", "select"],
 		name,
 	);
-	if (!(await locator.count())) throw new Error("no matching form field found");
+	if (!(await locator.count()))
+		throw new Error(t("commands.form.noMatchingFormFieldFound"));
 	const timeout = browserTimeout(deadline);
 	// The strict reads validate the targets before the batch starts writing.
 	if (typeof value === "boolean") {
@@ -88,13 +87,19 @@ function report(filled: string[], errors: string[]): Response {
 	const lines: string[] = [];
 	if (filled.length > 0) {
 		lines.push(
-			`Filled ${filled.length} field${filled.length === 1 ? "" : "s"}:`,
+			t("commands.form.filledField", {
+				length: filled.length,
+				suffix: filled.length === 1 ? "" : "s",
+			}),
 			...filled,
 		);
 	}
 	if (errors.length > 0) {
 		lines.push(
-			`Failed ${errors.length} field${errors.length === 1 ? "" : "s"}:`,
+			t("commands.form.failedField", {
+				length: errors.length,
+				suffix: errors.length === 1 ? "" : "s",
+			}),
 			...errors,
 		);
 		return { ok: false, error: lines.join("\n") };

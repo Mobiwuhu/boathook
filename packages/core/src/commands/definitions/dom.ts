@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { singleElement } from "../../browser/refs.ts";
 import {
@@ -30,16 +31,13 @@ function read(description: string, key: ElementProperty) {
 export const domCommands = {
 	get: commandGroup(
 		{
-			description: "Read a single element in the selected document",
-			usage: `boathook --session NAME get <value|box|styles> <selector|@ref>
-
-Use text, html and attr for content, element-count for counts, and extract select for collections.`,
+			description: t("help.dom.readSingleElementInSelectedDocument"),
+			usage: t("help.dom.sessionNameGetValueBoxStyles"),
 		},
 		{
 			value: parsedPageCommand({
 				behavior: readPage,
-				description:
-					"Read the live control value. Sensitive fields are redacted.",
+				description: t("help.dom.readLiveControlValueSensitiveFields"),
 				args: selector,
 				run: async ({ target, request, input }) =>
 					readField(
@@ -49,16 +47,14 @@ Use text, html and attr for content, element-count for counts, and extract selec
 			}),
 			box: parsedPageCommand({
 				behavior: readPage,
-				description:
-					"Read the element rectangle in main viewport CSS pixels, its frame and DPR",
+				description: t("help.dom.readElementRectangleInMainViewport"),
 				args: selector,
 				run: async ({ page, target, input }) =>
 					readBox(page, await singleElement(target(), input.args.selector)),
 			}),
 			styles: parsedPageCommand({
 				behavior: readPage,
-				description:
-					"Read computed CSS properties, including a custom property such as --accent",
+				description: t("help.dom.readComputedCssPropertiesIncludingCustom"),
 				syntax: "delimited",
 				args: selector.extend({
 					property: z.string().trim().min(1).optional().meta({ literal: true }),
@@ -73,15 +69,13 @@ Use text, html and attr for content, element-count for counts, and extract selec
 	),
 	is: commandGroup(
 		{
-			description:
-				"Query a single element's state without asserting or changing it",
-			usage:
-				"boathook --session NAME is <visible|enabled|checked> <selector|@ref>",
+			description: t("help.dom.querySingleElementSStateWithout"),
+			usage: t("help.dom.sessionNameVisibleEnabledCheckedSelector"),
 		},
 		{
-			visible: read("Check whether the element is visible", "visible"),
-			enabled: read("Check whether the element is enabled", "enabled"),
-			checked: read("Check a checkbox or radio button", "checked"),
+			visible: read(t("help.dom.checkWhetherElementVisible"), "visible"),
+			enabled: read(t("help.dom.checkWhetherElementEnabled"), "enabled"),
+			checked: read(t("help.dom.checkCheckboxOrRadioButton"), "checked"),
 		},
 	),
 };

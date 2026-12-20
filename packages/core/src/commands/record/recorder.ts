@@ -255,7 +255,7 @@ export function recorderBindingName(nonce: string) {
 export function getInjectedScript(nonce = ""): string {
 	const encodedNonce = JSON.stringify(nonce);
 	const binding = JSON.stringify(recorderBindingName(nonce));
-	return `
+	return /* i18n-technical: Machine-readable syntax or value */ `
 (function() {
 	window.__boathookStopRecorder?.();
 	const controller = new AbortController();

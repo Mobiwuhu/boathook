@@ -1,3 +1,4 @@
+import { t, withLanguage } from "@boathook/i18n";
 import {
 	type BoathookPlugin,
 	CommandError,
@@ -26,7 +27,7 @@ export async function importProductPlugin(entry: string, id?: string) {
 	const mod = await import(entry).catch(() => {
 		throw new CommandError(
 			"PLUGIN_IMPORT_FAILED",
-			`无法加载插件入口 ${entry}，请检查文件和包依赖。`,
+			t("plugins.modules.failedLoadPluginEntryPointPlease", { entry }),
 		);
 	});
 	const value: unknown = mod.default ?? mod;
@@ -40,14 +41,21 @@ export async function importProductPlugin(entry: string, id?: string) {
 	)
 		throw new CommandError(
 			"INVALID_PLUGIN",
-			`插件 ${id ?? entry} 的名称或版本无效。`,
+			t("plugins.modules.invalidPluginNameOrVersion", { id: id ?? entry }),
 		);
 	if (value.apiVersion !== PLUGIN_API_VERSION)
 		throw new CommandError(
 			"PLUGIN_API_UNSUPPORTED",
 			typeof value.apiVersion === "number"
-				? `插件 ${value.name} 使用 API ${value.apiVersion}，目标版本需要 API ${PLUGIN_API_VERSION}。`
-				: `插件 ${value.name} 的 API 版本无效，目标版本需要 API ${PLUGIN_API_VERSION}。`,
+				? t("plugins.modules.pluginUsesApiButTargetVersion", {
+						name: value.name,
+						apiVersion: value.apiVersion,
+						PLUGIN_API_VERSION,
+					})
+				: t("plugins.modules.invalidApiVersionPluginTargetVersion", {
+						name: value.name,
+						PLUGIN_API_VERSION,
+					}),
 		);
 	if (
 		typeof value.create !== "function" ||
@@ -57,7 +65,9 @@ export async function importProductPlugin(entry: string, id?: string) {
 	)
 		throw new CommandError(
 			"INVALID_PLUGIN",
-			`插件 ${value.name} 需要同步 create 工厂与有效的 optionsSchema。`,
+			t("plugins.modules.pluginRequiresSynchronousCreateFactoryAnd", {
+				name: value.name,
+			}),
 		);
 	return value as BoathookPlugin;
 }
@@ -67,22 +77,26 @@ function validateInstance(
 	id: string,
 ): asserts value is PluginInstance {
 	function invalid(detail: string): never {
-		throw new CommandError("INVALID_PLUGIN", `插件 ${id} ${detail}。`);
+		throw new CommandError(
+			"INVALID_PLUGIN",
+			t("plugins.modules.plugin", { id, detail }),
+		);
 	}
 
 	if (!object(value) || typeof value.then === "function")
-		invalid("的 create 必须同步返回插件实例");
+		invalid(t("plugins.modules.createFunctionMustReturnPluginInstance"));
 	for (const hook of [
 		"prepareContext",
 		"preparePage",
 		"applyOptions",
 	] as const) {
 		if (value[hook] !== undefined && typeof value[hook] !== "function")
-			invalid(`的 ${hook} 必须为函数`);
+			invalid(t("plugins.modules.mustBeFunction", { hook }));
 	}
 
 	if (value.commands !== undefined) {
-		if (!Array.isArray(value.commands)) invalid("的 commands 必须为数组");
+		if (!Array.isArray(value.commands))
+			invalid(t("plugins.modules.commandsMustBeAnArray"));
 		const names = new Set<string>();
 		for (const command of value.commands as unknown[]) {
 			if (
@@ -94,9 +108,7 @@ function validateInstance(
 					command.scope !== "session" &&
 					command.scope !== "inspect")
 			)
-				invalid(
-					"包含无效命令，请使用 command.page、command.session 或 command.inspect 声明",
-				);
+				invalid(t("plugins.modules.containsInvalidCommandsUseCommandPage"));
 			const words = commandWords({ name: command.name });
 			const key = words.join(":");
 			if (
@@ -104,13 +116,18 @@ function validateInstance(
 				words.some((word) => !pluginIdentifier.test(word)) ||
 				names.has(key)
 			)
-				invalid(`的命令 ${command.name} 无效或重复`);
+				invalid(
+					t("plugins.modules.invalidOrDuplicateCommand", {
+						name: command.name,
+					}),
+				);
 			names.add(key);
 		}
 	}
 
 	if (value.reporters !== undefined) {
-		if (!Array.isArray(value.reporters)) invalid("的 reporters 必须为数组");
+		if (!Array.isArray(value.reporters))
+			invalid(t("plugins.modules.reportersMustBeAnArray"));
 		for (const reporter of value.reporters as unknown[]) {
 			if (
 				!object(reporter) ||
@@ -118,7 +135,7 @@ function validateInstance(
 				!reporter.name ||
 				typeof reporter.render !== "function"
 			)
-				invalid("包含无效的报告器");
+				invalid(t("plugins.modules.containsInvalidReporters"));
 		}
 	}
 }
@@ -128,14 +145,18 @@ export async function loadProductPlugin(entry: string, id?: string) {
 	let instance: PluginInstance;
 	let manifest: ReturnType<typeof describePlugin>;
 	try {
-		instance = plugin.create();
+		// Package manifests describe a stable command contract.
+		instance = withLanguage("en", () => plugin.create());
 		validateInstance(instance, plugin.name);
-		manifest = describePlugin(plugin, instance);
+		manifest = withLanguage("en", () => describePlugin(plugin, instance));
 	} catch (error) {
 		if (isCommandError(error)) throw error;
 		throw new CommandError(
 			"INVALID_PLUGIN",
-			`插件 ${plugin.name} 创建实例失败。${error instanceof Error ? error.message : String(error)}`,
+			t("plugins.modules.failedCreatePluginInstance", {
+				name: plugin.name,
+				suffix: error instanceof Error ? error.message : String(error),
+			}),
 		);
 	}
 	const directory = await installedPackageDirectory(entry);
@@ -164,6 +185,9 @@ export function validateRuntimeOptions(
 	);
 	throw new CommandError(
 		"INVALID_PLUGIN_OPTIONS",
-		`请检查插件 ${plugin.name} 的 options。${[...new Set(issues)].join("\n")}`,
+		t("plugins.modules.pleaseCheckOptionsPlugin", {
+			name: plugin.name,
+			value: [...new Set(issues)].join("\n"),
+		}),
 	);
 }

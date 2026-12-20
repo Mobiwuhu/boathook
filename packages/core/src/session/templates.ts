@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { copyLoginProfile, copyProfile } from "../browser/profile.ts";
@@ -72,7 +73,7 @@ async function readTemplate(dir: string) {
 			? {
 					loginSession: draft.loginSession,
 					url: draft.url,
-					resume: `boathook template login ${name}`,
+					resume: t("session.templates.templateLogin", { name }),
 				}
 			: null,
 	};
@@ -125,11 +126,14 @@ export function deriveTemplate(name: string, profilePath: string) {
 			if (current?.draft)
 				throw new CommandError(
 					"TEMPLATE_NOT_SAVED",
-					`模板 ${name} 只有登录草稿。请先完成登录，然后执行 boathook template save ${name}。`,
+					t("session.templates.templateHasOnlyLoginDraftPlease", {
+						name,
+						name2: name,
+					}),
 				);
 			throw new CommandError(
 				"TEMPLATE_NOT_FOUND",
-				"找不到模板，请先保存登录模板。",
+				t("session.templates.templateNotFoundPleaseSaveAnd"),
 			);
 		}
 		await copyProfile(
@@ -178,7 +182,7 @@ export async function isPendingLoginSession(name: string) {
 export function loginNotFound(name: string) {
 	return new CommandError(
 		"LOGIN_NOT_FOUND",
-		`模板 ${name} 没有登录草稿。请先执行 boathook template login ${name}。`,
+		t("session.templates.templateHasNoLoginDraftPlease", { name, name2: name }),
 	);
 }
 
@@ -191,7 +195,7 @@ export async function requireTemplateLoginSession(name: string) {
 async function removeSupersededVersions(versions: string, current: Template) {
 	const logger = createLogger();
 	function warn(error: unknown) {
-		logger.warn("模板已保存，旧版本尚未全部清理。下次保存会重试。", {
+		logger.warn(t("session.templates.templateSavedOldVersionsHaveNot"), {
 			template: current.name,
 			error: String(error),
 		});
@@ -248,7 +252,11 @@ export async function saveProfileTemplate(
 export function draftInProgress(name: string) {
 	return new CommandError(
 		"LOGIN_IN_PROGRESS",
-		`模板 ${name} 有登录草稿。请先执行 boathook template save ${name} 或 boathook template cancel ${name}。`,
+		t("session.templates.templateHasLoginDraftPleaseRun", {
+			name,
+			name2: name,
+			name3: name,
+		}),
 	);
 }
 
@@ -258,7 +266,7 @@ export function removeTemplate(name: string) {
 		if (!current?.saved)
 			throw new CommandError(
 				"TEMPLATE_NOT_FOUND",
-				"找不到要删除的模板，请先查看 template list。",
+				t("session.templates.templateDeleteNotFoundPleaseCheck"),
 			);
 		await withPathLock(lockPath(dir, "profiles"), () =>
 			rm(dir, { recursive: true }),
@@ -281,13 +289,13 @@ export function renameTemplate(
 			if (!current?.saved || current.name !== name)
 				throw new CommandError(
 					"TEMPLATE_NOT_FOUND",
-					"找不到要改名的模板，请先查看 template list。",
+					t("session.templates.templateRenameNotFoundPleaseCheck"),
 				);
 			if (name === newName) return current.saved;
 			ensurePrivateDirectory(dir);
 			const conflict = new CommandError(
 				"TEMPLATE_EXISTS",
-				`模板名 ${newName} 已被占用，请使用其他名字。`,
+				t("session.templates.templateNameAlreadyInUsePlease", { newName }),
 			);
 			if (dir === target) throw conflict;
 			const next = { ...current.saved, name: newName };

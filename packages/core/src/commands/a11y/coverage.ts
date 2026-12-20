@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 
 export type CoverageResult = {
@@ -84,7 +85,7 @@ export async function computeA11yCoverage(page: Page): Promise<CoverageResult> {
 
 		// Form inputs
 		const inputs = document.querySelectorAll(
-			"input:not([type='hidden']):not([type='submit']):not([type='button']), select, textarea",
+			/* i18n-technical: CSS selector */ "input:not([type='hidden']):not([type='submit']):not([type='button']), select, textarea",
 		);
 		result.formInputs.total = inputs.length;
 		for (const input of inputs) {
@@ -132,7 +133,7 @@ export async function computeA11yCoverage(page: Page): Promise<CoverageResult> {
 
 export function formatCoverageReport(result: CoverageResult): string {
 	const lines: string[] = [];
-	lines.push("Accessibility Coverage Report");
+	lines.push(t("commands.coverage.accessibilityCoverageReport"));
 	lines.push("=".repeat(40));
 	lines.push("");
 
@@ -143,13 +144,22 @@ export function formatCoverageReport(result: CoverageResult): string {
 					(result.interactive.withNames / result.interactive.total) * 100,
 				)
 			: 100;
-	lines.push("Interactive Elements");
+	lines.push(t("commands.coverage.interactiveElements"));
 	lines.push(
-		`  ${result.interactive.withNames}/${result.interactive.total} (${pctInteractive}%) have accessible names`,
+		t("commands.coverage.haveAccessibleNames", {
+			withNames: result.interactive.withNames,
+			total: result.interactive.total,
+			pctInteractive,
+		}),
 	);
 	if (result.interactive.missing.length > 0) {
 		for (const m of result.interactive.missing) {
-			lines.push(`  [FAIL] ${m.role} at ${m.selector} — no accessible name`);
+			lines.push(
+				t("commands.coverage.failAtNoAccessibleName", {
+					role: m.role,
+					selector: m.selector,
+				}),
+			);
 		}
 	}
 	lines.push("");
@@ -161,11 +171,15 @@ export function formatCoverageReport(result: CoverageResult): string {
 			: 100;
 	lines.push("Images");
 	lines.push(
-		`  ${result.images.withAlt}/${result.images.total} (${pctImages}%) have alt text`,
+		t("commands.coverage.haveAltText", {
+			withAlt: result.images.withAlt,
+			total: result.images.total,
+			pctImages,
+		}),
 	);
 	if (result.images.missingAlt.length > 0) {
 		for (const src of result.images.missingAlt) {
-			lines.push(`  [FAIL] Missing alt: ${src}`);
+			lines.push(t("commands.coverage.failMissingAlt", { src }));
 		}
 	}
 	lines.push("");
@@ -177,9 +191,13 @@ export function formatCoverageReport(result: CoverageResult): string {
 					(result.formInputs.withLabels / result.formInputs.total) * 100,
 				)
 			: 100;
-	lines.push("Form Inputs");
+	lines.push(t("commands.coverage.formInputs"));
 	lines.push(
-		`  ${result.formInputs.withLabels}/${result.formInputs.total} (${pctForms}%) have labels`,
+		t("commands.coverage.haveLabels", {
+			withLabels: result.formInputs.withLabels,
+			total: result.formInputs.total,
+			pctForms,
+		}),
 	);
 	lines.push("");
 
@@ -191,6 +209,6 @@ export function formatCoverageReport(result: CoverageResult): string {
 	lines.push(`  ${result.landmarks.footer ? "[PASS]" : "[WARN]"} <footer>`);
 	lines.push("");
 
-	lines.push(`Coverage score: ${result.score}%`);
+	lines.push(t("commands.coverage.coverageScore", { score: result.score }));
 	return lines.join("\n");
 }

@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { t } from "@boathook/i18n";
 import type { Frame, Page } from "playwright";
 import { flowSchema } from "../../config/schema.ts";
 import type { Response } from "../../ipc/protocol.ts";
@@ -23,7 +24,7 @@ export function createRecordHandler(recorder = createRecorder()) {
 		if (recorder.isRecording()) {
 			return {
 				ok: false,
-				error: "Recording already in progress. Use 'record stop' first.",
+				error: t("commands.handler.recordingAlreadyInProgressUseRecord"),
 			};
 		}
 
@@ -79,13 +80,16 @@ export function createRecordHandler(recorder = createRecorder()) {
 
 		return {
 			ok: true,
-			data: `Recording started. Output: ${output}, Flow name: "${name}"`,
+			data: t("commands.handler.recordingStartedOutputFlowName", {
+				output,
+				name,
+			}),
 		};
 	}
 
 	async function recordStop(): Promise<Response> {
 		if (!recorder.isRecording()) {
-			return { ok: false, error: "No recording in progress." };
+			return { ok: false, error: t("commands.handler.noRecordingInProgress") };
 		}
 
 		const { config, outputPath } = recorder.stopSession();
@@ -95,13 +99,18 @@ export function createRecordHandler(recorder = createRecorder()) {
 		const resolvedPath = resolve(outputPath);
 		try {
 			if (!config.steps.length)
-				return { ok: false, error: "No replayable steps were recorded." };
+				return {
+					ok: false,
+					error: t("commands.handler.noReplayableStepsWereRecorded"),
+				};
 			const validated = flowSchema.parse(config);
 			writeFileSync(resolvedPath, JSON.stringify(validated, null, 2), "utf-8");
 		} catch (err) {
 			return {
 				ok: false,
-				error: `Failed to write recording: ${err instanceof Error ? err.message : String(err)}`,
+				error: t("commands.handler.failedWriteRecording", {
+					suffix: err instanceof Error ? err.message : String(err),
+				}),
 			};
 		} finally {
 			await cleanup?.();
@@ -109,35 +118,40 @@ export function createRecordHandler(recorder = createRecorder()) {
 
 		return {
 			ok: true,
-			data: `Recording stopped. ${config.steps.length} step(s) saved to ${resolvedPath}`,
+			data: t("commands.handler.recordingStoppedStepSSaved", {
+				length: config.steps.length,
+				resolvedPath,
+			}),
 		};
 	}
 
 	async function recordPause(): Promise<Response> {
 		if (!recorder.isRecording()) {
-			return { ok: false, error: "No recording in progress." };
+			return { ok: false, error: t("commands.handler.noRecordingInProgress") };
 		}
 		if (recorder.isPaused()) {
-			return { ok: false, error: "Recording is already paused." };
+			return { ok: false, error: t("commands.handler.recordingAlreadyPaused") };
 		}
 
 		recorder.pauseSession();
 		return {
 			ok: true,
-			data: `Recording paused. ${recorder.getStepCount()} step(s) captured so far.`,
+			data: t("commands.handler.recordingPausedStepSCapturedSo", {
+				getStepCount: recorder.getStepCount(),
+			}),
 		};
 	}
 
 	async function recordResume(): Promise<Response> {
 		if (!recorder.isRecording()) {
-			return { ok: false, error: "No recording in progress." };
+			return { ok: false, error: t("commands.handler.noRecordingInProgress") };
 		}
 		if (!recorder.isPaused()) {
-			return { ok: false, error: "Recording is not paused." };
+			return { ok: false, error: t("commands.handler.recordingNotPaused") };
 		}
 
 		recorder.resumeSession();
-		return { ok: true, data: "Recording resumed." };
+		return { ok: true, data: t("commands.handler.recordingResumed") };
 	}
 
 	return {

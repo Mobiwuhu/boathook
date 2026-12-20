@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { t } from "@boathook/i18n";
 import { measure } from "../browser/display.ts";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -25,7 +26,7 @@ async function touchPoint(ctx: PageInvocation, selector?: string) {
 	const node = await locator.elementHandle({
 		timeout: browserTimeout(ctx.executionDeadline),
 	});
-	if (!node) throw new Error("The touch target disappeared.");
+	if (!node) throw new Error(t("commands.gesture.touchTargetDisappeared"));
 	try {
 		// Use the same live node for hit testing and the viewport-relative box.
 		// An explicit position also rejects a center point covered by another node.
@@ -42,7 +43,7 @@ async function touchPoint(ctx: PageInvocation, selector?: string) {
 			timeout: browserTimeout(ctx.executionDeadline),
 		});
 		const box = await node.boundingBox();
-		if (!box) throw new Error("The touch target has no visible box.");
+		if (!box) throw new Error(t("commands.gesture.touchTargetHasNoVisibleBox"));
 		return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 	} finally {
 		await node.dispose().catch(() => {});
@@ -77,5 +78,12 @@ export async function handleTouch(
 	}
 	return ctx.request.json
 		? jsonResponse({ ...action, start, end })
-		: { ok: true, data: `Touch ${action.kind} at (${start.x}, ${start.y})` };
+		: {
+				ok: true,
+				data: t("commands.gesture.touchAt", {
+					kind: action.kind,
+					x: start.x,
+					y: start.y,
+				}),
+			};
 }

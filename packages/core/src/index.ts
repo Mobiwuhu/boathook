@@ -5,10 +5,10 @@ export {
 } from "./commands/catalog.ts";
 export { describeDevice, listDevices } from "./commands/devices.ts";
 export { scriptArguments, scriptOptions } from "./commands/run.ts";
+export { readLocalConfig } from "./config/local.ts";
 export {
 	type ConfigInput,
 	parseConfigJson,
-	readLocalConfig,
 } from "./config/session.ts";
 export { FLOW_REPORTER_HELP } from "./flows/reporters.ts";
 export { inputHoldId } from "./ipc/protocol.ts";

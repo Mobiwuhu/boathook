@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { t } from "@boathook/i18n";
 import { callerPath, isCommandError } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
@@ -18,11 +19,13 @@ const POLL_MS = 100;
 const textValue = z.string().min(1).optional();
 export const waitArguments = z.object({ target: textValue });
 export const waitOptions = downloadOptions.extend({
-	download: callerPath().optional().meta({
-		implicitValue: "",
-		callerPath: true,
-		description: "Claim a download in this tab, optionally saving to a path",
-	}),
+	download: callerPath()
+		.optional()
+		.meta({
+			implicitValue: "",
+			callerPath: true,
+			description: t("commands.wait.claimDownloadInThisTabOptionally"),
+		}),
 	state: z.enum(["visible", "hidden", "attached", "detached"]).optional(),
 	text: textValue,
 	url: textValue,
@@ -60,23 +63,26 @@ export function parseWaitCondition(
 			.length !== 1
 	)
 		return {
-			error:
-				"Provide exactly one selector, duration, --text, --url, --load, or --fn.",
+			error: t("commands.wait.provideExactlyOneSelectorDurationText"),
 		};
 	const numeric = operand !== undefined && /^[+-]?\d+(?:\.\d+)?$/.test(operand);
 	if (state && (operand === undefined || numeric))
-		return { error: "--state requires a selector or element reference." };
+		return {
+			error: t("commands.wait.stateRequiresSelectorOrElementReference"),
+		};
 	if (urlMatch && url === undefined)
-		return { error: "--url-match requires --url." };
+		return { error: t("commands.wait.urlMatchRequiresUrl") };
 	if (operand !== undefined && !operand.trim())
-		return { error: "Provide a non-empty selector or duration." };
+		return { error: t("commands.wait.provideNonEmptySelectorOrDuration") };
 	if (fn !== undefined && !fn.trim())
-		return { error: "Provide a non-empty JavaScript expression." };
+		return { error: t("commands.wait.provideNonEmptyJavascriptExpression") };
 	if (numeric) {
 		const duration = Number(operand);
 		if (!/^[0-9]+$/.test(operand) || duration > MAX_TIMEOUT_MS)
 			return {
-				error: `Duration must be a whole number from 0 to ${MAX_TIMEOUT_MS} milliseconds.`,
+				error: t("commands.wait.durationMustBeWholeNumberFrom", {
+					MAX_TIMEOUT_MS,
+				}),
 			};
 		return { duration };
 	}
@@ -114,7 +120,7 @@ export async function handleWait(
 		ok: false,
 		code: "WAIT_TIMEOUT",
 		exitCode: 3,
-		error: `Timed out waiting for ${condition}`,
+		error: t("commands.wait.timedOutWaiting", { condition }),
 	});
 	// Leave time for the daemon to report a condition timeout before the enclosing
 	// execution deadline. Short browser waits let cancellation stop polling.
@@ -147,17 +153,23 @@ export async function handleWait(
 			const ms = condition.duration;
 			if (ms >= budgetMs) {
 				await sleep(Math.max(1, Math.floor(remaining)), undefined, { signal });
-				return timedOut(`a ${ms}ms delay`);
+				return timedOut(t("commands.wait.msDelay", { ms }));
 			}
 			await sleep(ms, undefined, { signal });
-			return success(`Waited ${ms}ms`, { waited: "timeout", ms });
+			return success(t("commands.wait.waitedMs", { ms }), {
+				waited: "timeout",
+				ms,
+			});
 		}
 		if (operand !== undefined) {
 			const selector = operand;
 			const expected = state ?? "visible";
 			const isRef = selector.startsWith("@");
 			let checkRef = isRef;
-			const description = `element "${selector}" to become ${expected}`;
+			const description = t("commands.wait.elementBecome", {
+				selector,
+				expected,
+			});
 			return await poll(description, async (timeout) => {
 				const root = target();
 				if (isRef) await requireCurrentRefs();
@@ -177,49 +189,66 @@ export async function handleWait(
 				});
 				requireLiveDocument(root);
 				if (isRef) await requireCurrentRefs();
-				return success(`Element "${selector}" is ${expected}`, {
-					waited: "selector",
-					selector,
-					state: expected,
-				});
+				return success(
+					t("commands.wait.elementReachedState", { selector, expected }),
+					{
+						waited: "selector",
+						selector,
+						state: expected,
+					},
+				);
 			});
 		}
 		if (load) {
-			return await poll(`load state ${load}`, async (timeout) => {
-				await target().waitForLoadState(load, { timeout });
-				return success(`Reached load state ${load}`, { state: load });
-			});
+			return await poll(
+				t("commands.wait.loadState", { load }),
+				async (timeout) => {
+					await target().waitForLoadState(load, { timeout });
+					return success(t("commands.wait.reachedLoadState", { load }), {
+						state: load,
+					});
+				},
+			);
 		}
 		if (url !== undefined) {
 			const pattern = url;
 			const match = urlMatch ?? (pattern.includes("*") ? "glob" : "substring");
 			const { regex } = condition;
-			return await poll(`URL to match "${pattern}" (${match})`, async () => {
-				const actual = target().url();
-				const matched = regex
-					? regex.test(actual)
-					: match === "glob"
-						? matchesGlob(actual, pattern)
-						: actual.includes(pattern);
-				if (matched) return success(actual, { url: actual });
-			});
+			return await poll(
+				t("commands.wait.urlMatch", { pattern, match }),
+				async () => {
+					const actual = target().url();
+					const matched = regex
+						? regex.test(actual)
+						: match === "glob"
+							? matchesGlob(actual, pattern)
+							: actual.includes(pattern);
+					if (matched) return success(actual, { url: actual });
+				},
+			);
 		}
 		if (text !== undefined) {
-			return await poll(`page text to contain "${text}"`, async (timeout) => {
-				const body = await target().innerText("body", { timeout });
-				if (body.includes(text))
-					return success(`Page contains "${text}"`, { waited: "text", text });
-			});
+			return await poll(
+				t("commands.wait.pageTextContain", { text }),
+				async (timeout) => {
+					const body = await target().innerText("body", { timeout });
+					if (body.includes(text))
+						return success(t("commands.wait.pageContains", { text }), {
+							waited: "text",
+							text,
+						});
+				},
+			);
 		}
 		return await poll(
-			"JavaScript expression to become truthy",
+			t("commands.wait.javascriptExpressionBecomeTruthy"),
 			async (timeout) => {
 				// Anchor evaluation to the selected document even while a subframe's
 				// initial main-world context is being reported by Chrome.
 				const result = await target()
 					.locator(":root")
 					.evaluate(
-						(root, source) => {
+						(root, { source, synchronousExpressionRequired }) => {
 							const view = root.ownerDocument.defaultView as
 								| (Window & typeof globalThis)
 								| null;
@@ -233,8 +262,7 @@ export async function handleWait(
 									// Consume rejection without awaiting a potentially pending condition.
 									void Promise.resolve(value).catch(() => {});
 									return {
-										error:
-											"--fn requires a synchronous expression. Check a page value that records async completion.",
+										error: synchronousExpressionRequired,
 									};
 								}
 								return !!value;
@@ -242,7 +270,12 @@ export async function handleWait(
 								return { error: String(error) };
 							}
 						},
-						fn,
+						{
+							source: fn,
+							synchronousExpressionRequired: t(
+								"commands.wait.synchronousExpressionRequired",
+							),
+						},
 						{ timeout },
 						false,
 					);
@@ -253,7 +286,9 @@ export async function handleWait(
 						error: result.error,
 					};
 				if (result)
-					return success("JavaScript expression is truthy", { result: true });
+					return success(t("commands.wait.javascriptExpressionTruthy"), {
+						result: true,
+					});
 			},
 		);
 	} catch (error) {
@@ -266,7 +301,7 @@ export async function handleWait(
 			ok: false,
 			code: "WAIT_CANCELLED",
 			exitCode: 3,
-			error: "Wait cancelled.",
+			error: t("commands.wait.waitCancelled"),
 		};
 	}
 }

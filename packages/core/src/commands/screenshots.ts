@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { t } from "@boathook/i18n";
 import {
 	artifactDirectory,
 	formatArtifactBytes,
@@ -13,14 +14,17 @@ export function listScreenshots(
 	dir = artifactDirectory("screenshots"),
 ): Response {
 	if (!json && !existsSync(dir)) {
-		return { ok: true, data: "No screenshots directory found." };
+		return {
+			ok: true,
+			data: t("commands.screenshots.noScreenshotsDirectoryFound"),
+		};
 	}
 
 	const entries = listArtifactFiles(dir, SCREENSHOT_ARTIFACT_KIND);
 	if (json) return jsonResponse(entries);
 
 	if (entries.length === 0) {
-		return { ok: true, data: "No screenshots found." };
+		return { ok: true, data: t("commands.screenshots.noScreenshotsFound") };
 	}
 
 	const lines = entries.map((entry) => {
@@ -36,7 +40,10 @@ export function countScreenshots(
 	dir = artifactDirectory("screenshots"),
 ): Response {
 	if (!json && !existsSync(dir)) {
-		return { ok: true, data: "No screenshots directory found." };
+		return {
+			ok: true,
+			data: t("commands.screenshots.noScreenshotsDirectoryFound"),
+		};
 	}
 
 	const files = listArtifactFiles(dir, SCREENSHOT_ARTIFACT_KIND);
@@ -46,6 +53,10 @@ export function countScreenshots(
 
 	return {
 		ok: true,
-		data: `${count} screenshot${count === 1 ? "" : "s"}, ${formatArtifactBytes(sizeBytes)} total`,
+		data: t("commands.screenshots.total", {
+			count,
+			kind: SCREENSHOT_ARTIFACT_KIND.label(count),
+			size: formatArtifactBytes(sizeBytes),
+		}),
 	};
 }

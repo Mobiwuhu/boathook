@@ -3,10 +3,11 @@
 	"type": "module",
 	"private": true,
 	"scripts": {
-		"check": "bun x --bun biome check . && bun run check:deps && bun run check:sdk && bun run check:product",
+		"check": "bun x --bun biome check . && bun run lint:i18n && bun run check:deps && bun run check:sdk && bun run check:product",
 		"check:fix": "bun x --bun biome check --fix .",
 		"format": "bun x --bun biome format --fix .",
-		"lint": "bun x --bun biome lint .",
+		"lint": "bun x --bun biome lint . && bun run lint:i18n",
+		"lint:i18n": "bun scripts/check-i18n.ts",
 		"build": "bun run --cwd apps/cli build",
 		"build:docker": "docker build --build-arg BUN_VERSION=$(cat .bun-version) -t boathook .",
 		"release": "bun scripts/build-release.ts",
@@ -27,6 +28,7 @@
 		"check:product": "bun x --bun tsc --project tsconfig.product.json"
 	},
 	"devDependencies": {
+		"@boathook/i18n": "workspace:*",
 		"@biomejs/biome": "catalog:",
 		"@boathook/core": "workspace:*",
 		"@boathook/plugin-sdk": "workspace:*",
@@ -67,6 +69,7 @@
 			"playwright": "npm:patchright@1.59.4",
 			"playwright-core": "npm:patchright-core@1.59.4",
 			"proper-lockfile": "4.1.2",
+			"typesafe-i18n": "5.27.1",
 			"typescript": "^5",
 			"write-file-atomic": "6.0.0"
 		}

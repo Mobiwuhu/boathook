@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { jsonResponse, type Response } from "../ipc/result.ts";
@@ -10,7 +11,9 @@ type ReplyOptions = Budget & { json?: boolean };
 function remaining({ deadline, signal }: Budget, pause = 0) {
 	signal?.throwIfAborted();
 	if (deadline !== undefined && deadline - performance.now() <= pause)
-		throw new Error("Insufficient keyboard command time remaining.");
+		throw new Error(
+			t("commands.keyboard.insufficientKeyboardCommandTimeRemaining"),
+		);
 	return browserTimeout(deadline);
 }
 
@@ -53,13 +56,15 @@ export async function handleFocus(
 		return {
 			ok: false,
 			code: "not_focusable",
-			error: "The target did not receive keyboard focus.",
+			error: t("commands.keyboard.targetDidNotReceiveKeyboardFocus"),
 		};
 	return options.json
 		? jsonResponse({ focused: target, element: result })
 		: {
 				ok: true,
-				data: result.id ? `Focused #${result.id}` : `Focused <${result.tag}>`,
+				data: t("commands.keyboard.focused", {
+					target: result.id ? `#${result.id}` : `<${result.tag}>`,
+				}),
 			};
 }
 
@@ -79,7 +84,7 @@ async function typeKeys(
 		if (field && !(await field.evaluate(isFocused)))
 			throw new CommandError(
 				"focus_changed",
-				"Typing stopped because the target lost keyboard focus.",
+				t("commands.keyboard.typingStoppedBecauseTargetLostKeyboard"),
 			);
 		remaining(budget);
 		if (character === "\n" || character === "\r")
@@ -100,7 +105,13 @@ export async function handleKeyboard(
 	else if (text.length) await page.keyboard.insertText(text);
 	return options.json
 		? jsonResponse({ requestedLength: text.length })
-		: { ok: true, data: method === "type" ? "Typed" : "Inserted text" };
+		: {
+				ok: true,
+				data:
+					method === "type"
+						? t("commands.keyboard.typed")
+						: t("commands.keyboard.insertedText"),
+			};
 }
 
 export async function handleType(
@@ -112,7 +123,8 @@ export async function handleType(
 	const { clear, delay } = options;
 	remaining(options, Math.max(0, Array.from(text).length - 1) * delay);
 	const original = await locator.elementHandle({ timeout: remaining(options) });
-	if (!original) return { ok: false, error: "Text control not found." };
+	if (!original)
+		return { ok: false, error: t("commands.keyboard.textControlNotFound") };
 	let field: ElementHandle<Node> | undefined;
 	try {
 		field = await original.evaluateHandle((node): Element => {
@@ -147,20 +159,23 @@ export async function handleType(
 			};
 		});
 		if (!info)
-			throw new CommandError("not_editable", "The target cannot receive text.");
+			throw new CommandError(
+				"not_editable",
+				t("commands.keyboard.targetCannotReceiveText"),
+			);
 		if (await field.isDisabled())
-			throw new CommandError("disabled", "The target is disabled.");
+			throw new CommandError("disabled", t("commands.keyboard.targetDisabled"));
 		if (clear && info.readOnly)
 			throw new CommandError(
 				"read_only",
-				"The target is read-only and cannot be cleared.",
+				t("commands.keyboard.targetReadOnlyAndCannotBe"),
 			);
 		remaining(options, Math.max(0, Array.from(text).length - 1) * delay);
 		await field.focus();
 		if (!(await field.evaluate(isFocused)))
 			throw new CommandError(
 				"not_focusable",
-				"The text control did not receive keyboard focus.",
+				t("commands.keyboard.textControlDidNotReceiveKeyboard"),
 			);
 		if (clear) {
 			try {
@@ -168,7 +183,7 @@ export async function handleType(
 			} catch {
 				throw new CommandError(
 					"not_editable",
-					"The text control could not be cleared.",
+					t("commands.keyboard.textControlCouldNotBeCleared"),
 				);
 			}
 		} else if (text.length && info.length) {
@@ -215,7 +230,12 @@ export async function handleType(
 		};
 		return options.json
 			? jsonResponse(result)
-			: { ok: true, data: warning ? `Typed (${warning})` : "Typed" };
+			: {
+					ok: true,
+					data: warning
+						? t("commands.keyboard.typedWarning", { warning })
+						: t("commands.keyboard.typed"),
+				};
 	} finally {
 		await Promise.all([
 			original.dispose().catch(() => {}),
@@ -230,12 +250,16 @@ export async function handleCheck(
 	options: ReplyOptions,
 ): Promise<Response> {
 	const field = await locator.elementHandle({ timeout: remaining(options) });
-	if (!field) return { ok: false, error: "Control not found." };
+	if (!field)
+		return { ok: false, error: t("commands.keyboard.controlNotFound") };
 	try {
 		const changed = (await field.isChecked()) !== checked;
 		if (changed) {
 			if (await field.isDisabled())
-				throw new CommandError("disabled", "The target is disabled.");
+				throw new CommandError(
+					"disabled",
+					t("commands.keyboard.targetDisabled"),
+				);
 			await field.setChecked(checked, { timeout: remaining(options) });
 		}
 		return options.json
@@ -244,11 +268,11 @@ export async function handleCheck(
 					ok: true,
 					data: checked
 						? changed
-							? "Checked"
-							: "Already checked"
+							? t("commands.keyboard.checked")
+							: t("commands.keyboard.alreadyChecked")
 						: changed
-							? "Unchecked"
-							: "Already unchecked",
+							? t("commands.keyboard.unchecked")
+							: t("commands.keyboard.alreadyUnchecked"),
 				};
 	} finally {
 		await field.dispose().catch(() => {});

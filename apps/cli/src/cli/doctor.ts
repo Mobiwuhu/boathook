@@ -8,6 +8,7 @@ import {
 	startSession,
 	stopSession,
 } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 
 export async function doctor() {
@@ -20,7 +21,8 @@ export async function doctor() {
 		process.env.BOATHOOK_STATE_DIR = state;
 		await startSession(name, {
 			config: { browser, plugins: [] },
-			url: "data:text/html,<title>boathook ready</title>",
+			headed: false,
+			url: /* i18n-technical: Machine-readable syntax or value */ "data:text/html,<title>boathook ready</title>",
 		});
 		started = true;
 		const response = await sessionRequest(name, { command: "title" });
@@ -31,7 +33,7 @@ export async function doctor() {
 		) {
 			throw new CommandError(
 				"DOCTOR_FAILED",
-				"Chrome 已启动，但页面检查失败，请检查浏览器依赖。",
+				t("cli.doctor.chromeStartedButPageCheckFailed"),
 				1,
 			);
 		}

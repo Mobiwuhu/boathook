@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { t } from "@boathook/i18n";
 import { releaseVersion } from "../apps/cli/src/cli/release.ts";
 import {
 	checkNpmArchive,
@@ -14,7 +15,7 @@ export async function publishReleasePackages(
 	{ registry = publicRegistry, checkOnly = false } = {},
 ): Promise<void> {
 	if (!releaseVersion.test(version))
-		throw new Error("Invalid release version.");
+		throw new Error(t("release.publishReleasePackages.invalidReleaseVersion"));
 
 	const packages = await Promise.all(
 		npmPackages.map(async (id) => {
@@ -31,12 +32,19 @@ export async function publishReleasePackages(
 			if (response.status === 404) return { file, name, published: false };
 			if (!response.ok)
 				throw new Error(
-					`Cannot check ${name}@${version} on npm (HTTP ${response.status}).`,
+					t("release.publishReleasePackages.cannotCheckNpmHttp", {
+						name,
+						version,
+						status: response.status,
+					}),
 				);
 			const pkg = await response.json();
 			if (pkg.dist?.integrity !== integrity)
 				throw new Error(
-					`${name}@${version} already has a different tarball on npm.`,
+					t("release.publishReleasePackages.alreadyHasDifferentTarballNpm", {
+						name,
+						version,
+					}),
 				);
 			return { file, name, published: true };
 		}),
@@ -46,7 +54,10 @@ export async function publishReleasePackages(
 	for (const { file, name, published } of packages) {
 		if (published) {
 			console.log(
-				`${name}@${version} is already published with the verified tarball.`,
+				t("release.publishReleasePackages.alreadyPublishedVerifiedTarball", {
+					name,
+					version,
+				}),
 			);
 			continue;
 		}
@@ -65,7 +76,10 @@ export async function publishReleasePackages(
 		);
 		if ((await child.exited) !== 0)
 			throw new Error(
-				`Publishing ${name}@${version} failed. Re-run the publish job.`,
+				t("release.publishReleasePackages.publishingFailedReRunPublishJob", {
+					name,
+					version,
+				}),
 			);
 	}
 }
@@ -79,7 +93,7 @@ if (import.meta.main) {
 		extra.length
 	)
 		throw new Error(
-			"Usage: bun scripts/publish-release-packages.ts DIRECTORY VERSION [--check]",
+			t("release.publishReleasePackages.usageBunScriptsPublishReleasePackages"),
 		);
 	await publishReleasePackages(directory, version, {
 		checkOnly: option === "--check",

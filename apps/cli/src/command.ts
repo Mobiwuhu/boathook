@@ -4,6 +4,7 @@ import {
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
+import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	indexCommands,
@@ -56,16 +57,21 @@ export async function run(argv: string[]): Promise<void> {
 			);
 			const { name, matches } = helpFor(commands, cmd, args);
 			if (!matches.length)
-				throw new CommandError("COMMAND_NOT_FOUND", `找不到命令 ${name}。`);
+				throw new CommandError(
+					"COMMAND_NOT_FOUND",
+					t("cli.command.commandNotFound", { name }),
+				);
 			const text =
 				name || cmd === "--llms-full"
 					? matches.map(commandHelp).join("\n\n")
 					: [
-							"boathook [global options] <command>",
-							`Global options before the command: ${globalFlags.join(" ")}`,
-							"Use --session NAME for a session or --draft NAME for a template login draft.",
-							"Use --tab NAME or --tab ID to select a tab for this command.",
-							"Use --observe before a page action to include a snapshot, requests and page errors.",
+							t("cli.command.globalOptionsCommand"),
+							t("cli.command.globalOptionsBeforeCommand", {
+								globalFlags: globalFlags.join(" "),
+							}),
+							t("cli.command.useSessionNameSessionOrDraft"),
+							t("cli.command.useTabNameOrTabId"),
+							t("cli.command.useObserveBeforePageActionInclude"),
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(
@@ -84,7 +90,7 @@ export async function run(argv: string[]): Promise<void> {
 				if (separator !== -1)
 					throw new CommandError(
 						"INVALID_ARGUMENTS",
-						"Unexpected -- separator.",
+						t("cli.command.unexpectedSeparator"),
 						2,
 					);
 				await match.command.execute(match.argv, parsed);
@@ -94,19 +100,21 @@ export async function run(argv: string[]): Promise<void> {
 			if (Array.from(local.keys()).some((path) => path.startsWith(`${group} `)))
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					`Missing subcommand. Run 'boathook help ${group}' for usage.`,
+					t("cli.command.missingSubcommandRunHelpUsage", { group }),
 					2,
 				);
 			if (cmd !== "plugin")
 				throw new CommandError(
 					"COMMAND_NOT_FOUND",
-					`Unknown command: ${[cmd, args[0]].filter(Boolean).join(" ")}`,
+					t("cli.command.unknownCommand", {
+						value: [cmd, args[0]].filter(Boolean).join(" "),
+					}),
 					2,
 				);
 			if (inputHold || observe)
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					"Input holds and observations require a built-in page command.",
+					t("cli.command.inputHoldsAndObservationsRequireBuilt"),
 					2,
 				);
 		}

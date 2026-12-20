@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession } from "playwright";
 
@@ -49,7 +50,10 @@ export async function touchContact(
 		} catch (cleanup) {
 			throw new CommandError(
 				"INPUT_CLEANUP_FAILED",
-				`${String(error)}\nTouch cancellation failed. Reopen the tab. Cause: ${String(cleanup)}`,
+				t("browser.touch.touchCancellationFailedReopenTabCause", {
+					value: String(error),
+					value2: String(cleanup),
+				}),
 			);
 		}
 		throw error;

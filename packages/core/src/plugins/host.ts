@@ -1,3 +1,4 @@
+import { t } from "@boathook/i18n";
 import {
 	type BoathookPlugin,
 	CommandError,
@@ -17,7 +18,7 @@ import type { BrowserOperations } from "../browser/operations.ts";
 import {
 	enabledPluginSpecs,
 	inspectConfig,
-	revisionConfig,
+	overridePlugin,
 	type SessionConfig,
 } from "../config/session.ts";
 import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
@@ -66,7 +67,9 @@ export class PluginDisposalError extends Error {
 		readonly tab: string | undefined,
 		cause: unknown,
 	) {
-		super(`插件 ${plugin} 的资源释放失败。`, { cause });
+		super(t("plugins.host.failedReleaseResourcesPlugin", { plugin }), {
+			cause,
+		});
 	}
 }
 
@@ -92,7 +95,7 @@ function assertCanCommit(execution: PluginExecution): void {
 	if (execution.remainingMs() === 0)
 		throw new CommandError(
 			"COMMAND_NOT_STARTED",
-			"插件配置更新超时，未提交。",
+			t("plugins.host.pluginConfigurationUpdateTimeoutNotSubmitted"),
 			3,
 		);
 }
@@ -105,7 +108,13 @@ async function runPluginCommand(
 		return await run();
 	} catch (error) {
 		if (isCommandError(error)) return pluginError(error);
-		return { ok: false, error: `插件 ${id} 执行失败。${errorMessage(error)}` };
+		return {
+			ok: false,
+			error: t("plugins.host.pluginExecutionFailed", {
+				id,
+				value: errorMessage(error),
+			}),
+		};
 	}
 }
 
@@ -179,12 +188,13 @@ export async function createSessionPlugins(
 	const customReporters = new CustomReporterRegistry();
 
 	function browser(): BrowserOperations {
-		if (!operations) throw new Error("Plugin browser context is not prepared.");
+		if (!operations)
+			throw new Error(t("plugins.host.pluginBrowserContextNotPrepared"));
 		return operations;
 	}
 	function browserContext(): BrowserContext {
 		if (!preparedContext)
-			throw new Error("Plugin browser context is not prepared.");
+			throw new Error(t("plugins.host.pluginBrowserContextNotPrepared"));
 		return preparedContext;
 	}
 
@@ -192,7 +202,9 @@ export async function createSessionPlugins(
 		if (rollbackFailed)
 			throw new CommandError(
 				"RESTART_REQUIRED",
-				`插件 ${rollbackFailed} 的配置恢复未完成，请重启会话。`,
+				t("plugins.host.pluginConfigurationRecoveryNotCompletedPlease", {
+					rollbackFailed,
+				}),
 			);
 	}
 
@@ -222,7 +234,7 @@ export async function createSessionPlugins(
 				try {
 					await dispose();
 				} catch (error) {
-					logger.warn("插件资源释放失败。", {
+					logger.warn(t("plugins.host.pluginResourceReleaseFailed"), {
 						plugin,
 						stage: "dispose",
 						tab,
@@ -249,14 +261,19 @@ export async function createSessionPlugins(
 		try {
 			await run();
 		} catch (error) {
-			const target = tab ? `（标签页 ${tab}）` : "";
+			const target = tab ? t("plugins.host.tab", { tab }) : "";
 			throw new CommandError(
 				isCommandError(error) ? error.code : "PLUGIN_PREPARE_FAILED",
-				`插件 ${plugin} 的 ${stage}${target} 失败。${errorMessage(error)}`,
+				t("plugins.host.pluginSFailed", {
+					plugin,
+					stage,
+					target,
+					value: errorMessage(error),
+				}),
 				isCommandError(error) ? error.exitCode : 1,
 			);
 		} finally {
-			logger.debug("插件准备阶段结束。", {
+			logger.debug(t("plugins.host.pluginPreparationPhaseEnded"), {
 				plugin,
 				stage,
 				tab,
@@ -270,7 +287,10 @@ export async function createSessionPlugins(
 		if (registered) return registered.ready;
 		function assertOpen(): void {
 			if (closing || rawPage.isClosed())
-				throw new CommandError("TAB_GONE", "标签页已关闭，请重新选择。");
+				throw new CommandError(
+					"TAB_GONE",
+					t("plugins.host.tabClosedPleaseSelectAgain"),
+				);
 		}
 		assertOpen();
 		const resources = new AsyncDisposableStack();
@@ -327,22 +347,23 @@ export async function createSessionPlugins(
 		requireHealthyConfiguration();
 		assertCanCommit(execution);
 		const spec = applied.plugins.find(({ id }) => id === plugin.name);
-		const result = edit(structuredClone(spec?.options));
+		if (!spec)
+			throw new CommandError(
+				"PLUGIN_NOT_ENABLED",
+				t("config.session.thisSessionDoesNotHavePlugin", { id: plugin.name }),
+			);
+		const result = edit(structuredClone(spec.options));
 		const candidate = savedOptions.safeParse(result.options);
 		if (!candidate.success)
 			throw new CommandError(
 				"INVALID_PLUGIN_OPTIONS",
-				`插件 ${plugin.name} 需要返回可保存为 JSON 的配置。`,
+				t("plugins.host.pluginNeedsReturnConfigurationSaveableAs", {
+					name: plugin.name,
+				}),
 			);
 		const response = pluginResponse(result.data);
 		const nextOptions = validateRuntimeOptions(plugin, candidate.data);
-		const { revision: _revision, ...config } = applied;
-		const next = revisionConfig({
-			...config,
-			plugins: config.plugins.map((spec) =>
-				spec.id === plugin.name ? { ...spec, options: candidate.data } : spec,
-			),
-		});
+		const next = overridePlugin(applied, { ...spec, options: candidate.data });
 		const gate = Promise.withResolvers<void>();
 		updating = gate.promise;
 		const rollback = new AsyncDisposableStack();
@@ -369,13 +390,15 @@ export async function createSessionPlugins(
 				);
 			} catch (rollbackError) {
 				rollbackFailed = plugin.name;
-				logger.error("插件配置回滚失败。", {
+				logger.error(t("plugins.host.pluginConfigurationRollbackFailed"), {
 					plugin: plugin.name,
 					error: errorMessage(rollbackError),
 				});
 				throw new CommandError(
 					"CONFIG_ROLLBACK_FAILED",
-					`插件 ${plugin.name} 的配置恢复未完成，请重启会话。`,
+					t("plugins.host.pluginConfigurationRecoveryNotCompletedPlease2", {
+						name: plugin.name,
+					}),
 					1,
 				);
 			}
@@ -456,7 +479,10 @@ export async function createSessionPlugins(
 			spec.id,
 		);
 		if (plugins.has(spec.id))
-			throw new CommandError("INVALID_PLUGIN", `插件 ${spec.id} 重复。`);
+			throw new CommandError(
+				"INVALID_PLUGIN",
+				t("plugins.host.pluginDuplicate", { id: spec.id }),
+			);
 		const loaded = {
 			plugin,
 			instance,
@@ -470,7 +496,10 @@ export async function createSessionPlugins(
 			if (isFlowReporter(reporter.name) || customReporters.has(reporter.name))
 				throw new CommandError(
 					"INVALID_PLUGIN",
-					`插件 ${spec.id} 的报告器 ${reporter.name} 已被使用。`,
+					t("plugins.host.pluginSReporterAlreadyInUse", {
+						id: spec.id,
+						name: reporter.name,
+					}),
 				);
 			customReporters.register(reporter);
 		}
