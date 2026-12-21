@@ -28,6 +28,7 @@ import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import {
 	occupiesSessionSlot,
+	readStartingInstance,
 	type TrackSessionLaunch,
 	withSessionSlot,
 } from "./admission.ts";
@@ -50,15 +51,15 @@ import {
 	stopRunning,
 	waitForBrowserShutdown,
 } from "./recovery.ts";
-import {
-	profileInUse,
-	requireSession,
-	running,
-	sessionActivity,
-} from "./request.ts";
+import { requireSession, running, sessionActivity } from "./request.ts";
 import { removalCandidate, sweepSessions } from "./retention.ts";
 import { runRetentionWorker, scheduleRemoval } from "./retention-worker.ts";
-import type { StartupResult } from "./startup.ts";
+import {
+	browserStartTimeoutMs,
+	daemonPrepareTimeoutMs,
+	type StartupResult,
+	startupCleanupTimeoutMs,
+} from "./startup.ts";
 import {
 	listSessionRecords,
 	readSession,
@@ -70,9 +71,6 @@ import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
 import { isIdle, saveLastUsed } from "./usage.ts";
 
-const daemonPrepareTimeoutMs = 30_000;
-const browserStartTimeoutMs = 45_000;
-const startupCleanupTimeoutMs = 5_000;
 export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
 
@@ -397,12 +395,14 @@ export async function startSession(
 			await withSessionSlot(paths, restart, startInstance);
 		} catch (error) {
 			if (
-				cleanupNewProfile &&
 				!(await readSession(paths.sessionPath)) &&
 				!(await occupiesSessionSlot(paths).catch(() => true))
 			) {
-				await rm(paths.profilePath, { recursive: true, force: true });
-				await rm(paths.statePath, { force: true });
+				if (cleanupNewProfile) {
+					await rm(paths.profilePath, { recursive: true, force: true });
+					await rm(paths.statePath, { force: true });
+				}
+				await rm(paths.run, { recursive: true, force: true });
 			}
 			throw error;
 		}
@@ -507,10 +507,16 @@ export function setSessionPluginEnabled(
 }
 
 export async function stopSession(name: string) {
-	return withStoppedSession(name, async (paths, record, receipt) => ({
-		...(await inspect(paths, record)),
-		...receipt,
-	}));
+	const paths = sessionPaths(name);
+	return withSessionLock(paths, async () => {
+		if (!(await readStartingInstance(paths))) await requireSession(paths, name);
+		const receipt = await stopRunning(paths);
+		const record = await readSession(paths.sessionPath);
+		const status = record
+			? await inspect(paths, record)
+			: { name, state: "stopped" as const, lastUsedAt: null };
+		return { ...status, ...receipt };
+	});
 }
 
 export async function withStoppedSession<T>(
@@ -537,7 +543,6 @@ export async function withProfileProbe<T>(
 ): Promise<T> {
 	const name = `verify-${crypto.randomUUID()}`;
 	const paths = sessionPaths(name);
-	let stopped = false;
 	try {
 		return await withSessionPluginReferences(paths, async (references) => {
 			const record: SessionRecord = {
@@ -557,20 +562,19 @@ export async function withProfileProbe<T>(
 			} finally {
 				await stopRunning(paths);
 				if (!(await occupiesSessionSlot(paths).catch(() => true))) {
+					await rm(paths.run, { recursive: true, force: true });
 					await rm(paths.dir, { recursive: true, force: true });
-					stopped = true;
 				}
 			}
 		});
 	} finally {
-		if (stopped) await rm(paths.run, { recursive: true, force: true });
 		await collectUnusedPluginPackages();
 	}
 }
 
 async function requireStoppedSession(paths: SessionPaths, name: string) {
 	const record = await requireSession(paths, name);
-	if (await profileInUse(paths)) {
+	if (await occupiesSessionSlot(paths)) {
 		throw new CommandError(
 			"SESSION_BUSY",
 			t("session.supervisor.sessionRunningOrShuttingDownPlease", { name }),
@@ -605,7 +609,7 @@ export async function renameSession(name: string, newName: string) {
 				"SESSION_EXISTS",
 				t("session.supervisor.sessionNameAlreadyInUsePlease", { newName }),
 			);
-			if (paths.dir === target.dir || (await profileInUse(target)))
+			if (paths.dir === target.dir || (await occupiesSessionSlot(target)))
 				throw conflict;
 			const next = { ...record, name: newName };
 			await withPluginCatalogLock(() =>
@@ -626,10 +630,7 @@ export async function renameSession(name: string, newName: string) {
 
 async function removeStoppedSession(paths: SessionPaths, name: string) {
 	await requireOrdinarySession(name);
-	await rm(join(paths.run, "network-extension"), {
-		recursive: true,
-		force: true,
-	});
+	await rm(paths.run, { recursive: true, force: true });
 	await rm(paths.dir, { recursive: true });
 }
 
@@ -668,7 +669,7 @@ export function removeExpiredSession(name: string) {
 				existsSync(paths.processPath) ||
 				existsSync(paths.tokenPath) ||
 				(await readProfileLock(paths.profilePath)) !== undefined ||
-				(await profileInUse(paths))
+				(await occupiesSessionSlot(paths))
 			)
 				return false;
 			const stopped = await expiredSession(paths, name);
@@ -689,6 +690,7 @@ export async function discardLoginSession(name: string) {
 	const paths = sessionPaths(name);
 	await withSessionLock(paths, async () => {
 		await stopRunning(paths);
+		await rm(paths.run, { recursive: true, force: true });
 		await rm(paths.dir, { recursive: true, force: true });
 	});
 	await collectUnusedPluginPackages();

@@ -5,6 +5,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { readSessionInstanceLimit } from "../config/local.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
 import { isPathLocked, withPathLock } from "./lock.ts";
 import { type SessionPaths, sessionPathsById } from "./paths.ts";
 import { isProcessAlive, isSessionDaemonProcess } from "./process.ts";
@@ -27,6 +28,14 @@ export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
 function startupPath(paths: SessionPaths) {
 	return join(paths.run, "starting.json");
+}
+
+export async function readStartingInstance(paths: SessionPaths) {
+	return (await readJson(startupPath(paths), startupSchema))?.instance;
+}
+
+export function clearStartingInstance(paths: SessionPaths) {
+	return rm(startupPath(paths), { force: true });
 }
 
 function liveLaunch(instance: ProcessRecord | undefined) {
@@ -94,7 +103,7 @@ export async function withSessionSlot<T>(
 	await withPathLock(
 		join(dirname(paths.run), "session-admission.lock"),
 		async () => {
-			const previous = (await readJson(pending, startupSchema))?.instance;
+			const previous = await readStartingInstance(paths);
 			if (
 				previous &&
 				liveLaunch(previous) &&
@@ -107,6 +116,7 @@ export async function withSessionSlot<T>(
 				!(replacing && (await profileInUse(paths)))
 			)
 				await checkCapacity(paths, limit);
+			ensurePrivateDirectory(paths.run);
 			await writeRecord(pending, { ownerPid });
 		},
 	);
@@ -118,14 +128,13 @@ export async function withSessionSlot<T>(
 			instance = launch;
 		});
 	} finally {
-		// A startup that outlives its CLI owns the slot until its process exits
-		// or takes ownership of the socket and profile.
+		// Keep the marker for stop if an unpublished daemon or Chrome survived.
 		if (
 			instance &&
-			liveLaunch(instance) &&
-			(await readProcess(paths.processPath))?.id !== instance.id
+			(await readProcess(paths.processPath))?.id !== instance.id &&
+			(liveLaunch(instance) || (await profileInUse(paths).catch(() => true)))
 		)
 			await writeRecord(pending, { instance });
-		else await rm(pending, { force: true });
+		else await clearStartingInstance(paths);
 	}
 }

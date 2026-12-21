@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs";
-import { t } from "@boathook/i18n";
+import { t, withLanguage } from "@boathook/i18n";
 import {
 	profileBrowserProcess,
 	terminateOwnedChrome,
@@ -10,9 +10,14 @@ import {
 self.onmessage = async ({
 	data,
 }: {
-	data: { clock: BigInt64Array; profile: string; marker: string };
+	data: {
+		clock: BigInt64Array;
+		profile: string;
+		marker: string;
+		language: string;
+	};
 }) => {
-	const { clock, profile, marker } = data;
+	const { clock, profile, marker, language } = data;
 	while (true) {
 		const deadline = Atomics.load(clock, 0);
 		const left =
@@ -29,7 +34,9 @@ self.onmessage = async ({
 		try {
 			writeSync(
 				2,
-				t("daemon.watchdog.errorCommandRecoveryDeadlineExceededRetaining"),
+				withLanguage(language, () =>
+					t("daemon.watchdog.sessionDeadlineExceededRetainingCheckpoint"),
+				),
 			);
 			terminateOwnedChrome(chrome, marker);
 		} finally {

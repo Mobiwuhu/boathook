@@ -1070,6 +1070,123 @@ async function checkInstanceLimits() {
 	}
 }
 
+async function checkAbandonedStarts() {
+	const root = await mkdtemp(join(scratch, "abandoned-start-"));
+	const entered = join(root, "entered");
+	const release = join(root, "release");
+	const plugin = join(root, "block-start.ts");
+	await Bun.write(join(root, "config.json"), '{"session":{"maxInstances":1}}');
+	await Bun.write(
+		plugin,
+		`
+		import { definePlugin } from ${sdkImport};
+		export default definePlugin({ name: "block-start", version: "0.1.0", create: () => ({
+			async prepareContext() {
+				await Bun.write(${JSON.stringify(entered)}, "entered");
+				while (!(await Bun.file(${JSON.stringify(release)}).exists())) await Bun.sleep(100);
+			},
+		}) });`,
+	);
+	const config = await writeConfigFile(
+		JSON.stringify({ plugins: [{ id: "block-start", entry: plugin }] }),
+	);
+	const isolated = { ...env, BOATHOOK_STATE_DIR: root };
+	const invoke = (...args: string[]) =>
+		command(["--json", "session", ...args], undefined, scratch, isolated);
+	const runDirectory = (name: string) => join(root, "run", storageId(name));
+
+	async function abandon(name: string) {
+		await rm(entered, { force: true });
+		const launcher = Bun.spawn(
+			[binary, "session", "start", name, "--config", config],
+			{
+				cwd: scratch,
+				env: isolated,
+				stdout: "ignore",
+				stderr: "inherit",
+			},
+		);
+		try {
+			const readyBy = performance.now() + 15_000;
+			while (!existsSync(entered)) {
+				assert(
+					launcher.exitCode === null && performance.now() < readyBy,
+					"startup hook was not reached",
+				);
+				await Bun.sleep(25);
+			}
+			const { instance } = await Bun.file(
+				join(runDirectory(name), "starting.json"),
+			).json();
+			assert(
+				!existsSync(join(root, "sessions", storageId(name), "session.json")),
+			);
+			const full = await invoke("start", "spare");
+			assert.equal(JSON.parse(full.out).error.code, "SESSION_LIMIT_REACHED");
+			return instance;
+		} finally {
+			if (launcher.exitCode === null) launcher.kill("SIGKILL");
+			await launcher.exited;
+		}
+	}
+
+	try {
+		const first = await abandon("disconnected");
+		const releasedBy = performance.now() + 12_000;
+		while (true) {
+			const spare = await invoke("start", "spare");
+			if (spare.code === 0) break;
+			assert.equal(JSON.parse(spare.out).error.code, "SESSION_LIMIT_REACHED");
+			assert(
+				performance.now() < releasedBy,
+				"abandoned startup still occupies the slot",
+			);
+			await Bun.sleep(100);
+		}
+		assert(
+			!inspectProcess(first.pid)?.hasArgument(
+				instanceArgument(first.socketPath, first.id),
+			),
+		);
+		const stoppedSpare = await invoke("stop", "spare");
+		assert.equal(stoppedSpare.code, 0, stoppedSpare.out);
+
+		const second = await abandon("cancelled");
+		await Bun.write(
+			join(runDirectory("cancelled"), "process.json"),
+			JSON.stringify({
+				...second,
+				id: crypto.randomUUID(),
+				pid: process.pid,
+			}),
+		);
+		const stopped = await invoke("stop", "cancelled");
+		assert.equal(stopped.code, 0, stopped.out);
+		assert.equal(JSON.parse(stopped.out).data.state, "stopped");
+		assert(
+			!inspectProcess(second.pid)?.hasArgument(
+				instanceArgument(second.socketPath, second.id),
+			),
+		);
+		assert(!existsSync(join(runDirectory("cancelled"), "starting.json")));
+		const removed = await invoke("remove", "spare", "--yes");
+		assert.equal(removed.code, 0, removed.out);
+		assert(!existsSync(runDirectory("spare")));
+		assert(
+			(
+				await lstat(join(root, "run", "session-locks", storageId("spare")))
+			).isFile(),
+		);
+		console.log(
+			"PASS: abandoned startups release their slot and can be stopped by their recorded owner",
+		);
+	} finally {
+		await Bun.write(release, "release");
+		for (const name of ["disconnected", "cancelled", "spare"])
+			await invoke("stop", name);
+	}
+}
+
 async function checkColdStart(url: string) {
 	const name = "cold-start";
 	sessions.add(name);
@@ -1127,8 +1244,6 @@ async function checkColdStart(url: string) {
 			await run("--json", "session", "status", name),
 		).data;
 		assert.equal(status.state, "stopped");
-		// A host can also lose the CLI while it holds the short-lived start lock.
-		await mkdir(join(dirname(runtime.process), "lock"));
 		const [one, two] = await Promise.all([
 			run("--json", "session", "start", name),
 			run("--json", "session", "start", name),
@@ -4978,6 +5093,7 @@ async function checkCanvasFlow(
 
 try {
 	await checkOfflineQueries();
+	await checkAbandonedStarts();
 	const flows = join(state, "flows");
 	await mkdir(flows, { recursive: true });
 	await writeFile(

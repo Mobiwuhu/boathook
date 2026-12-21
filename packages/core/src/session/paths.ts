@@ -30,7 +30,7 @@ export function sessionRuntimePaths(run: string) {
 		run,
 		socketPath,
 		tokenPath: join(run, "daemon.token"),
-		lockPath: join(run, "lock"),
+		lockPath: join(dirname(run), "session-locks", basename(run)),
 		processPath: join(run, "process.json"),
 	};
 }
@@ -69,7 +69,7 @@ export function prepareSessionLock(paths: SessionPaths): string {
 		paths.root,
 		dirname(paths.dir),
 		dirname(paths.run),
-		paths.run,
+		dirname(paths.lockPath),
 	]) {
 		ensurePrivateDirectory(directory);
 	}
@@ -79,6 +79,7 @@ export function prepareSessionLock(paths: SessionPaths): string {
 export function prepareSessionDirectories(paths: SessionPaths): void {
 	prepareSessionLock(paths);
 	for (const directory of [
+		paths.run,
 		paths.dir,
 		dirname(paths.socketPath),
 		paths.artifactsPath,
