@@ -19,14 +19,6 @@ function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 
 function mockPage() {
 	return {
-		keyboard: {
-			press: mock((_key: string) => Promise.resolve()),
-			up: mock((_key: string) => Promise.resolve()),
-		},
-		url: mock(() => "https://example.com"),
-		waitForURL: mock(async () => {
-			throw new Error("timeout");
-		}),
 		locator: mock((_role: string, _opts?: Record<string, unknown>) => ({
 			count: async () => 1,
 			nth: mock((_n: number) => ({
@@ -252,68 +244,68 @@ describe("dropdown option identity", () => {
 });
 
 describe("handlePress", () => {
-	test("presses a single key and returns confirmation", async () => {
-		const page = mockPage();
+	function mockKeyboard() {
+		return {
+			press: mock((_key: string) => Promise.resolve()),
+			up: mock((_key: string) => Promise.resolve()),
+		};
+	}
 
-		const result = await handlePress(page, ["Tab"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Pressed");
-			expect(result.data).toContain("Tab");
-		}
-		expect(page.keyboard.press).toHaveBeenCalledTimes(1);
-		expect(page.keyboard.press).toHaveBeenCalledWith("Tab");
+	test.each(["Tab", "Enter"])("returns after dispatching %s", async (key) => {
+		const keyboard = mockKeyboard();
+		expect(await handlePress(keyboard, [key])).toEqual({
+			ok: true,
+			data: `Pressed ${key}`,
+		});
+		expect(keyboard.press.mock.calls).toEqual([[key]]);
 	});
 
 	test("presses multiple sequential keys", async () => {
-		const page = mockPage();
+		const keyboard = mockKeyboard();
 
-		const result = await handlePress(page, ["Tab", "Tab", "Tab"]);
+		const result = await handlePress(keyboard, ["Tab", "ArrowDown", "Enter"]);
 
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Tab, Tab, Tab");
-		}
-		expect(page.keyboard.press).toHaveBeenCalledTimes(3);
+		expect(result).toEqual({ ok: true, data: "Pressed Tab, ArrowDown, Enter" });
+		expect(keyboard.press.mock.calls).toEqual([
+			["Tab"],
+			["ArrowDown"],
+			["Enter"],
+		]);
 	});
 
 	test("presses a key combination", async () => {
-		const page = mockPage();
+		const keyboard = mockKeyboard();
 
-		const result = await handlePress(page, ["Shift+Tab"]);
+		const result = await handlePress(keyboard, ["Shift+Tab"]);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("Shift+Tab");
 		}
-		expect(page.keyboard.press).toHaveBeenCalledWith("Shift+Tab");
-		expect(page.keyboard.up).not.toHaveBeenCalled();
+		expect(keyboard.press).toHaveBeenCalledWith("Shift+Tab");
+		expect(keyboard.up).not.toHaveBeenCalled();
 	});
 
 	test("releases only the keys dispatched before an unknown chord key", async () => {
-		const page = mockPage();
-		(page.keyboard.press as ReturnType<typeof mock>).mockRejectedValueOnce(
+		const keyboard = mockKeyboard();
+		keyboard.press.mockRejectedValueOnce(
 			new Error('keyboard.press: Unknown key: "Unknown"'),
 		);
 
 		expect(
-			await handlePress(page, ["Control+Shift+Unknown+Alt", "Tab"]),
+			await handlePress(keyboard, ["Control+Shift+Unknown+Alt", "Tab"]),
 		).toEqual({
 			ok: false,
 			error: 'keyboard.press: Unknown key: "Unknown"',
 		});
-		expect(page.keyboard.press).toHaveBeenCalledTimes(1);
-		expect((page.keyboard.up as ReturnType<typeof mock>).mock.calls).toEqual([
-			["Shift"],
-			["Control"],
-		]);
+		expect(keyboard.press).toHaveBeenCalledTimes(1);
+		expect(keyboard.up.mock.calls).toEqual([["Shift"], ["Control"]]);
 	});
 
 	test("returns error when no key is provided", async () => {
-		const page = mockPage();
+		const keyboard = mockKeyboard();
 
-		const result = await handlePress(page, []);
+		const result = await handlePress(keyboard, []);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
@@ -322,49 +314,16 @@ describe("handlePress", () => {
 	});
 
 	test("propagates Playwright errors", async () => {
-		const page = mockPage();
-		(page.keyboard.press as ReturnType<typeof mock>).mockImplementation(() => {
+		const keyboard = mockKeyboard();
+		keyboard.press.mockImplementation(() => {
 			throw new Error("keyboard.press: Unknown key: FooBar");
 		});
 
-		const result = await handlePress(page, ["FooBar"]);
+		const result = await handlePress(keyboard, ["FooBar"]);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.error).toContain("Unknown key");
-		}
-	});
-
-	test("detects navigation after key press and includes warning", async () => {
-		let currentUrl = "https://example.com/form";
-		const page = {
-			...mockPage(),
-			url: mock(() => currentUrl),
-			waitForURL: mock(async () => {
-				// Simulate navigation completing during waitForURL
-				currentUrl = "https://example.com/submitted";
-			}),
-		} as never;
-
-		const result = await handlePress(page, ["Enter"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("Pressed Enter");
-			expect(result.data).toContain("Navigated to:");
-			expect(result.data).toContain("https://example.com/submitted");
-		}
-	});
-
-	test("does not report navigation when URL is unchanged", async () => {
-		const page = mockPage();
-
-		const result = await handlePress(page, ["Tab"]);
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toBe("Pressed Tab");
-			expect(result.data).not.toContain("Navigated");
 		}
 	});
 });

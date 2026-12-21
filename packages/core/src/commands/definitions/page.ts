@@ -220,7 +220,7 @@ export const pageCommands = {
 				effect: "change",
 				inputUse: { releasedModifiers: releasedModifiers(keys) },
 			},
-			run: ({ page }) => handlePress(page, keys),
+			run: ({ page }) => handlePress(page.keyboard, keys),
 		}),
 	}),
 	viewport: commandGroup(

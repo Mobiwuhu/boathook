@@ -3,6 +3,8 @@ import type { Page } from "playwright";
 import { inputModifier } from "../browser/input-holds.ts";
 import type { Response } from "../ipc/protocol.ts";
 
+type PressKeyboard = Pick<Page["keyboard"], "press" | "up">;
+
 function chordKeys(chord: string): string[] {
 	const keys: string[] = [];
 	// Playwright treats + as a literal key when it starts a token (Shift++).
@@ -30,7 +32,7 @@ export function releasedModifiers(
 	return modifiers;
 }
 
-async function pressKey(keyboard: Page["keyboard"], chord: string) {
+async function pressKey(keyboard: PressKeyboard, chord: string) {
 	try {
 		await keyboard.press(chord);
 	} catch (error) {
@@ -61,7 +63,7 @@ async function pressKey(keyboard: Page["keyboard"], chord: string) {
 }
 
 export async function handlePress(
-	page: Page,
+	keyboard: PressKeyboard,
 	keys: readonly string[],
 ): Promise<Response> {
 	if (keys.length === 0) {
@@ -72,27 +74,11 @@ export async function handlePress(
 	}
 
 	try {
-		const urlBefore = page.url();
-
 		for (const key of keys) {
-			await pressKey(page.keyboard, key);
+			await pressKey(keyboard, key);
 		}
 
-		const label = keys.length === 1 ? keys[0] : keys.join(", ");
-		let result = `Pressed ${label}`;
-
-		// Detect if the key press triggered navigation (e.g. Enter on a form).
-		// waitForURL is set up after the action but checks the current URL first,
-		// catching both completed and in-progress navigations.
-		const didNavigate = await page
-			.waitForURL((url) => url.href !== urlBefore, { timeout: 1_000 })
-			.then(() => true)
-			.catch(() => false);
-
-		if (didNavigate) {
-			result += t("commands.press.navigated", { url: page.url() });
-		}
-
+		const result = `Pressed ${keys.join(", ")}`;
 		return { ok: true, data: result };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);

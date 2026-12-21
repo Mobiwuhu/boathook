@@ -87,6 +87,7 @@ export async function checkKeyboard({
 			"[...document.querySelectorAll('#options [aria-selected=true]')].map(e=>e.dataset.value)",
 		);
 	const checked = () => evaluate("document.getElementById('agree').checked");
+	const formResponse = Promise.withResolvers<void>();
 	const getRef = async (accessibleName: string) => {
 		const node = snapshotRefs((await data("snapshot")).nodes).find(
 			(node) => node.name === accessibleName,
@@ -97,14 +98,22 @@ export async function checkKeyboard({
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: (request) =>
-			new Response(
-				markup +
-					(new URL(request.url).pathname === "/child"
-						? ""
-						: '<iframe id="child" src="/child" title="Child"></iframe>'),
-				{ headers: { "Content-Type": "text/html;charset=utf-8" } },
-			),
+		async fetch(request) {
+			const path = new URL(request.url).pathname;
+			let body = markup;
+			if (path === "/form") {
+				body =
+					'<form method="post" action="/submitted"><input id="entry"></form>';
+			} else if (path === "/submitted") {
+				await formResponse.promise;
+				body = '<p id="submitted">Submitted</p>';
+			} else if (path !== "/child") {
+				body += '<iframe id="child" src="/child" title="Child"></iframe>';
+			}
+			return new Response(body, {
+				headers: { "Content-Type": "text/html;charset=utf-8" },
+			});
+		},
 	});
 	try {
 		await run("session", "start", name, "--url", server.url.href);
@@ -364,6 +373,7 @@ export async function checkKeyboard({
 					},
 					{ command: "keyboard type", input: { text: "Y" } },
 					{ command: "keyboard inserttext", input: { text: "文" } },
+					{ command: "press", input: { keys: ["z"] } },
 					{ command: "check", input: { selector: "#agree" } },
 					{ command: "uncheck", input: { selector: "#agree" } },
 					{
@@ -374,7 +384,7 @@ export async function checkKeyboard({
 			}),
 		);
 		await cli("flow", "run", file);
-		assert.equal(await value("name"), "typeY文");
+		assert.equal(await value("name"), "typeY文z");
 		assert.equal(await checked(), false);
 		assert.deepEqual(await native(), ["a", "b"]);
 		await cli("tab", "rename", "target");
@@ -383,9 +393,13 @@ export async function checkKeyboard({
 		const background = (...args: string[]) => cli("--tab", "target", ...args);
 		await background("frame", "switch", "--selector", "#child");
 		await background("type", "#name", "--clear", "background-child");
-		assert.equal(await background("get", "value", "#name"), "background-child");
+		await background("press", "z");
+		assert.equal(
+			await background("get", "value", "#name"),
+			"background-childz",
+		);
 		await background("frame", "main");
-		assert.equal(await background("get", "value", "#name"), "typeY文");
+		assert.equal(await background("get", "value", "#name"), "typeY文z");
 		assert.equal(await value("name"), "old");
 		assert.equal(
 			await background("eval", "document.visibilityState"),
@@ -395,7 +409,21 @@ export async function checkKeyboard({
 		console.log(
 			"PASS: keyboard focus, flags, event order and timing, Unicode insertion, idempotent checks, atomic option preflight, selected frame and Flow",
 		);
+
+		await cli("goto", new URL("/form", server.url).href);
+		await cli("focus", "#entry");
+		assert.equal(
+			await cli("--timeout", "2500", "press", "Enter"),
+			"Pressed Enter",
+		);
+		formResponse.resolve();
+		await cli("wait", "--url", "/submitted");
+		await cli("wait", "#submitted");
+		console.log(
+			"PASS: press returns before the native form response and explicit wait observes navigation",
+		);
 	} finally {
+		formResponse.resolve();
 		server.stop(true);
 	}
 }

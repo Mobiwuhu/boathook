@@ -188,7 +188,18 @@ export class BrowserEnvironment {
 						t("browser.environment.useTabSwitchResumeThisTab"),
 						2,
 					);
-				const temporaryFocus = target.keepMode === "throttled";
+				// Restoring focus emulation can stall behind a navigation. A page
+				// already receiving native input needs no emulation to begin with.
+				const temporaryFocus =
+					target.keepMode === "throttled" &&
+					(
+						await connected(target).send("Runtime.evaluate", {
+							expression:
+								'document.visibilityState === "visible" && document.hasFocus()',
+							returnByValue: true,
+						})
+					).result?.value !== true;
+				signal?.throwIfAborted();
 				const focus = (enabled: boolean) =>
 					connected(target).send("Emulation.setFocusEmulationEnabled", {
 						enabled,

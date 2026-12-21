@@ -82,7 +82,7 @@ boathook --session qa title
 
 ### 控制后台标签页
 
-默认由 Chrome 调度后台页。内置输入操作执行期间，boathook 临时为目标页模拟焦点，让页面可以处理键盘事件和动画帧。即使操作失败也会恢复原生调度。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
+默认由 Chrome 调度后台页。在隐藏或失焦的标签页执行内置输入时，boathook 临时模拟焦点，让页面可以处理键盘事件和动画帧。即使操作失败也会恢复原生调度。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
 
 后台页需要持续执行定时器和动画帧时，使用 `tab keep live`。页面脚本会看到模拟的焦点和可见状态，持续工作会增加 CPU 开销，Chrome 前台仍停留在原来的标签页。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，已设为 `live` 的页面会保留该策略。关页或重启会话后，后台策略失效。
 
@@ -261,6 +261,8 @@ DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后�
 `title` 和 `url` 读取顶层页面。`wait`、`assert` 和 Flow 的条件使用选中文档的网址和正文。正文包含判断区分大小写，健康检查中的同类断言也遵循此规则。
 
 ### 等待页面条件
+
+`press` 在按键发送完成后返回。需要确认页面变化时，用 `wait` 等待预期的 URL、元素或文字。
 
 每次选择一种等待方式。选择器状态可用 visible、hidden、attached 或 detached，默认为 visible。元素不存在时，hidden 和 detached 均满足。文本按区分大小写的可见正文子串匹配。URL 默认按字面子串匹配，含星号时按整条 URL 的 glob 匹配，星号可跨任意字符。用 `--url-match substring` 匹配字面星号，用 `--url-match regex` 匹配 JavaScript 正则源。加载状态等待针对选中文档的当前状态。`--fn` 在选中文档的主世界求值同步表达式。对于会进入网络空闲的页面，可用 `networkidle`。在 `wait` 前设置全局 `--timeout` 可调整执行预算。
 
