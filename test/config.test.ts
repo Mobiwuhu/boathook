@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
+import { z } from "incur";
 import {
 	fields,
 	localConfigSchema,
@@ -27,6 +28,10 @@ import {
 	resolveStartConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
+import {
+	resolveSettings,
+	snapshot,
+} from "../packages/core/src/config/settings.ts";
 import { jsonResponse } from "../packages/core/src/ipc/result.ts";
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
@@ -263,6 +268,37 @@ describe("session configuration", () => {
 			launchSettings(await resolveStartConfig(local, { editingTemplate: true }))
 				.idleTimeout,
 		).toBe(86400);
+	});
+
+	test("resolves new snapshot fields once, including fields that resolve to no value", () => {
+		const group = {
+			browser: {
+				proxy: fields.browser.proxy,
+				timezone: snapshot(z.string(), { fallback: "UTC" }),
+				locale: snapshot(z.string()),
+			},
+		};
+		const old = { defaulted: [], overrides: { fields: [] } };
+		const proxy = { server: "http://127.0.0.1:8080", enabled: false };
+		const first = resolveSettings(
+			group,
+			{ browser: { timezone: "Asia/Shanghai", proxy } },
+			{},
+			old,
+		);
+		expect(first.values).toEqual({ browser: { timezone: "Asia/Shanghai" } });
+		expect(first.defaulted.has("browser.locale")).toBe(true);
+		expect(resolveSettings(group, {}, {}, old).values).toEqual({
+			browser: { timezone: "UTC" },
+		});
+		const saved = {
+			...first.values,
+			defaulted: [...first.defaulted],
+			overrides: { fields: [...first.pinned] },
+		};
+		const local = { browser: { timezone: "UTC", locale: "en-US", proxy } };
+		expect(resolveSettings(group, local, {}, saved)).toEqual(first);
+		expect(resolveSettings(group, local, {}).values).toEqual(local);
 	});
 
 	test("quantity limits have global-only defaults and an explicit unlimited value", async () => {

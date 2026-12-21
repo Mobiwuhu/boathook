@@ -1479,7 +1479,7 @@
 	"sdk.safePattern.regexPatternExceedsMaximumLengthCharacters": "Regex pattern exceeds maximum length of {{MAX_PATTERN_LENGTH}} characters.",
 	"session.lock.anotherCommandUpdatingPleaseTryAgain": "Another command is updating. Please try again later.",
 	"session.lock.couldNotAcquireFileLock": "Could not acquire the file lock (system error {{errno}}).",
-	"session.limits.instancesReached": "The limit of {{limit}} session instances has been reached. Stop an instance or raise session.maxInstances.",
+	"session.limits.instancesReached": "The limit of {{limit}} session instances has been reached. Run boathook session list to see current sessions. Stop an instance or raise session.maxInstances.",
 	"session.limits.templatesReached": "The limit of {{limit}} saved templates has been reached. Remove a template or raise templates.maxCount.",
 	"session.loginCheck.loginCheckScriptExecutionFailedPlease": "Login check script execution failed. Please check login.check.",
 	"session.loginCheck.loginCheckShouldReturnAnObject": "login.check should return an object with a valid state.",

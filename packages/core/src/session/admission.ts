@@ -6,7 +6,9 @@ import { z } from "incur";
 import { readSessionInstanceLimit } from "../config/local.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { isPathLocked, withPathLock } from "./lock.ts";
+import { profileNameSchema } from "./name.ts";
 import { type SessionPaths, sessionPathsById } from "./paths.ts";
 import { isProcessAlive, isSessionDaemonProcess } from "./process.ts";
 import { profileInUse } from "./request.ts";
@@ -20,18 +22,24 @@ import {
 } from "./store.ts";
 
 const startupSchema = z.object({
+	name: profileNameSchema,
 	ownerPid: z.int().positive().optional(),
 	instance: processSchema.optional(),
 });
 
+type StartupReservation = z.infer<typeof startupSchema>;
 export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
 function startupPath(paths: SessionPaths) {
 	return join(paths.run, "starting.json");
 }
 
+function readStartup(paths: SessionPaths) {
+	return readJson(startupPath(paths), startupSchema);
+}
+
 export async function readStartingInstance(paths: SessionPaths) {
-	return (await readJson(startupPath(paths), startupSchema))?.instance;
+	return (await readStartup(paths))?.instance;
 }
 
 export function clearStartingInstance(paths: SessionPaths) {
@@ -48,8 +56,10 @@ function liveLaunch(instance: ProcessRecord | undefined) {
 	);
 }
 
-export async function occupiesSessionSlot(paths: SessionPaths) {
-	const startup = await readJson(startupPath(paths), startupSchema);
+async function hasInstanceOwner(
+	paths: SessionPaths,
+	startup: StartupReservation | null,
+) {
 	const owner = startup?.ownerPid;
 	if (owner && isProcessAlive(owner) && (await isPathLocked(paths.lockPath)))
 		return true;
@@ -57,11 +67,34 @@ export async function occupiesSessionSlot(paths: SessionPaths) {
 	return profileInUse(paths);
 }
 
-async function checkCapacity(paths: SessionPaths, limit: number) {
-	const ids = (await listDirectories(dirname(paths.run)))
-		.filter((directory) => directory !== paths.run)
+export async function occupiesSessionSlot(paths: SessionPaths) {
+	return hasInstanceOwner(paths, await readStartup(paths));
+}
+
+export async function readStartingSession(paths: SessionPaths) {
+	const startup = await readStartup(paths);
+	if (!startup) return null;
+	const occupied = await hasInstanceOwner(paths, startup).catch(() => true);
+	return occupied ? startup : null;
+}
+
+async function sessionRunIds() {
+	return (await listDirectories(join(stateRoot(), "run")))
 		.map((directory) => basename(directory))
 		.filter((id) => /^[a-f0-9]{20}$/.test(id));
+}
+
+export async function listStartingSessions() {
+	const ids = await sessionRunIds();
+	const startups = await Promise.all(
+		ids.map((id) => readStartingSession(sessionPathsById(id))),
+	);
+	return startups.filter((startup) => startup !== null);
+}
+
+async function checkCapacity(paths: SessionPaths, limit: number) {
+	const ownId = basename(paths.run);
+	const ids = (await sessionRunIds()).filter((id) => id !== ownId);
 	const batchSize = 16;
 	let occupied = 0;
 	for (let i = 0; i < ids.length; i += batchSize) {
@@ -95,6 +128,7 @@ function startupBusy() {
 // admission across names, then Chrome may start in parallel in each session.
 export async function withSessionSlot<T>(
 	paths: SessionPaths,
+	name: string,
 	replacing: boolean,
 	run: (trackLaunch: TrackSessionLaunch) => Promise<T>,
 ): Promise<T> {
@@ -117,14 +151,14 @@ export async function withSessionSlot<T>(
 			)
 				await checkCapacity(paths, limit);
 			ensurePrivateDirectory(paths.run);
-			await writeRecord(pending, { ownerPid });
+			await writeRecord(pending, { name, ownerPid });
 		},
 	);
 	let instance: ProcessRecord | undefined;
 	try {
 		return await run(async (launch) => {
 			if (liveLaunch(instance)) throw startupBusy();
-			await writeRecord(pending, { ownerPid, instance: launch });
+			await writeRecord(pending, { name, ownerPid, instance: launch });
 			instance = launch;
 		});
 	} finally {
@@ -134,7 +168,7 @@ export async function withSessionSlot<T>(
 			(await readProcess(paths.processPath))?.id !== instance.id &&
 			(liveLaunch(instance) || (await profileInUse(paths).catch(() => true)))
 		)
-			await writeRecord(pending, { instance });
+			await writeRecord(pending, { name, instance });
 		else await clearStartingInstance(paths);
 	}
 }

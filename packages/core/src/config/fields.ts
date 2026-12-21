@@ -59,6 +59,7 @@ const retention = snapshot(
 	z.string().refine((value) => durationMs.safeParse(value).success, {
 		error: () => t("config.schema.useDurationLikeDHOr"),
 	}),
+	{ preserveMissing: true },
 );
 const deletion = z
 	.string()
@@ -84,10 +85,13 @@ export const fields = {
 	browser: {
 		headed: snapshot(z.boolean(), { fallback: false }),
 		args: snapshot(z.array(chromeArg), { fallback: [] }),
-		proxy: snapshot(proxySchema, { sensitive: true }),
+		proxy: snapshot(proxySchema, { sensitive: true, preserveMissing: true }),
 	},
 	session: {
-		startUrl: snapshot(z.string().url(), { sensitive: true }),
+		startUrl: snapshot(z.string().url(), {
+			sensitive: true,
+			preserveMissing: true,
+		}),
 		maxInstances: global(countLimit, "live", 20),
 		stopIfIdleFor: follow(stopDuration),
 		deleteIfIdleFor: global(deletion, "live"),
@@ -110,11 +114,13 @@ export const fields = {
 	},
 	environments: snapshot(z.record(z.string(), environmentSchema), {
 		sensitive: true,
+		preserveMissing: true,
 	}),
 	permissions: snapshot(z.record(z.string(), permissionSchema), {
 		sensitive: true,
+		preserveMissing: true,
 	}),
-	login: snapshot(loginSchema, { sensitive: true }),
+	login: snapshot(loginSchema, { sensitive: true, preserveMissing: true }),
 	plugins: follow(plugins, { sensitive: true }),
 };
 

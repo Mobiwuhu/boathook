@@ -455,7 +455,7 @@ Set limits in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). 
 }
 ```
 
-- `session.maxInstances` counts starting, running, and stopping session instances, including temporary sessions for template logins and login checks. A stopped session frees its slot and keeps its data. Restarting a live session reuses its slot.
+- `session.maxInstances` counts starting, running, and stopping session instances, including temporary sessions for template logins and login checks. `session list` and `session status NAME` show a reserved session as `starting` until it is ready. A stopped session frees its slot and keeps its data. Restarting a live session reuses its slot.
 - `templates.maxCount` counts saved template names. Updating or renaming a saved template keeps the same count. A draft can be resumed when there is room to save it.
 - Each field accepts a positive integer or `"unlimited"`. Omit the field to use its built-in default. Changes apply on the next start or template save. Lowering a limit keeps existing instances and templates.
 
@@ -632,7 +632,7 @@ A session file uses the same nested keys as the global file. For example, save t
 ```
 
 - **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate --config qa.json` to check the same input first.
-- **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot.
+- **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot, including unset values. On the first reopen after a snapshot field is introduced, it takes the current global value or its built-in default and saves the result for subsequent starts.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
 Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.

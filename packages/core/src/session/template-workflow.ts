@@ -102,11 +102,14 @@ export async function templateStatus(name: string) {
 	const { loginSession } = current.draft;
 	const paths = sessionPaths(loginSession);
 	const record = await readSession(paths.sessionPath);
-	let state = record ? (await sessionStatus(loginSession)).state : "starting";
-	if (state === "running")
-		state = record?.config.login
-			? await checkLogin(loginSession, record.config.login)
-			: "in_progress";
+	let state = "starting";
+	if (record) {
+		state = (await sessionStatus(loginSession)).state;
+		if (state === "running")
+			state = record.config.login
+				? await checkLogin(loginSession, record.config.login)
+				: "in_progress";
+	}
 	return { ...current, draft: { ...current.draft, state } };
 }
 

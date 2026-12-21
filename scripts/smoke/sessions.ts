@@ -1026,8 +1026,32 @@ async function checkInstanceLimits() {
 		);
 		await withTimeout(() => entered.promise, 15_000);
 		assertLimited(await invoke("start", "slot-c"));
+		const starting = names.slice(0, 2).map((name) => ({
+			name,
+			state: "starting",
+			lastUsedAt: null,
+		}));
+		assert.deepEqual(assertAccepted(await invoke("list")), starting);
+		assert.deepEqual(
+			assertAccepted(await invoke("status", "slot-a")),
+			starting[0],
+		);
+		assert.deepEqual(assertAccepted(await invoke("list", "--running")), []);
+		assert.deepEqual(assertAccepted(await invoke("list", "--idle", "1m")), []);
 		release.resolve();
 		for (const result of await Promise.all(launches)) assertAccepted(result);
+		assert.deepEqual(
+			assertAccepted(await invoke("list")).map(
+				({ name, state }: { name: string; state: string }) => [name, state],
+			),
+			[
+				["slot-a", "running"],
+				["slot-b", "running"],
+			],
+		);
+		console.log(
+			"PASS: reservations appear as starting until the session is published",
+		);
 
 		await setLimit(1);
 		assert.equal(

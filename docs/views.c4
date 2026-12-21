@@ -1,7 +1,7 @@
 views {
   view processes of boathook {
     title 'boathook · 进程与持久化'
-    description 'CLI 发出请求。每个 Session 由 daemon 管理自己的 Chrome 和 profile。清理进程按删除期限请求闲置实例释放浏览器。'
+    description 'CLI 先为启动中的会话预留名额，列表和状态查询读取同一份预留。每个 Session 由 daemon 管理自己的 Chrome 和 profile。清理进程按删除期限请求闲置实例释放浏览器。'
     include boathook.cli, boathook.daemon, boathook.retention, boathook.storage, chrome
     include boathook.cli -> boathook.daemon with { title '发送命令、监督启停' }
     include boathook.daemon -> chrome with { title '驱动浏览器' technology 'Patchright · CDP' }
@@ -42,15 +42,15 @@ views {
 
   view configuration of boathook {
     title 'boathook · 配置读取、快照与生效范围'
-    description '全局配置保存在 config.json。Core 在启动前计算会话生效值，成功后写入 session.json，供执行、状态和查询共用。重开刷新未覆盖的 follow 项，保留 snapshot。--config 替换全部会话覆盖。会话准入和模板保存各自读取全局上限。'
+    description '全局配置保存在 config.json。Core 在启动前计算会话生效值，成功后写入 session.json，供执行、状态和查询共用。重开刷新未覆盖的 follow 项，保留已解析的 snapshot，首次遇到的新快照字段取当前全局值或内置默认值。--config 替换全部会话覆盖。会话准入和模板保存各自读取全局上限，列表和状态查询共享现有启动预留。'
     include
       boathook.cli,
       boathook.config,
       boathook.storage,
-      boathook.retention,
-      boathook.daemon.lifecycle,
-      boathook.daemon.socket,
-      boathook.daemon.plugins
+      boathook.daemon.lifecycle
+    include boathook.cli -> boathook.daemon.lifecycle with { title '传入生效配置并启动会话' }
+    include boathook.daemon.lifecycle -> boathook.storage with { title '启动成功后写入 session.json' }
+    include boathook.cli -> boathook.storage with { title '读取生效快照与启动预留' }
     autoLayout TopBottom 56 54
   }
 

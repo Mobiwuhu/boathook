@@ -27,8 +27,10 @@ import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import {
+	listStartingSessions,
 	occupiesSessionSlot,
 	readStartingInstance,
+	readStartingSession,
 	type TrackSessionLaunch,
 	withSessionSlot,
 } from "./admission.ts";
@@ -105,22 +107,30 @@ function withSessionPluginReferences<T>(
 async function inspect(
 	paths: SessionPaths,
 	record: SessionRecord,
-	{ allowUnknown = false, includeActiveCommand = false } = {},
+	{ allowUnknown = false, includeActiveCommand = false, starting = false } = {},
 ) {
 	const activity = await sessionActivity(paths).catch((error: unknown) => {
-		if (allowUnknown && isCommandError(error) && error.code === "SESSION_BUSY")
+		if (
+			(allowUnknown || starting) &&
+			isCommandError(error) &&
+			error.code === "SESSION_BUSY"
+		)
 			return undefined;
 		throw error;
 	});
 	const active = activity?.instance;
+	let state: "running" | "starting" | "stopped" | "unknown" = "stopped";
+	if (active) state = "running";
+	else if (starting) state = "starting";
+	else if (!activity) state = "unknown";
 	const { config, ...session } = record;
 	return {
 		...session,
 		...launchSettings(config),
-		lastUsedAt: activity?.lastUsedAt ?? null,
+		lastUsedAt: state === "starting" ? null : (activity?.lastUsedAt ?? null),
 		activeUrl: readActiveTabUrl(paths.statePath),
 		config: { path: paths.sessionPath, ...configSummary(config) },
-		state: active === undefined ? "unknown" : active ? "running" : "stopped",
+		state,
 		pid: active?.pid,
 		...(active?.restartRequired && { restartRequired: true }),
 		...(includeActiveCommand &&
@@ -142,22 +152,32 @@ async function finishStart(
 	return inspect(paths, record);
 }
 
+function startingStatus(name: string) {
+	return { name, state: "starting", lastUsedAt: null } as const;
+}
+
 export async function listSessions(onlyRunning: boolean, idleMs?: number) {
 	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
+	// Read reservations first. A published session may lose its reservation during this query.
+	const startups = onlyRunning ? [] : await listStartingSessions();
+	const starting = new Set(startups.map((startup) => startup.name));
 	const records = await listSessionRecords();
 	const sessions = await Promise.all(
 		records.map((record) =>
 			inspect(sessionPaths(record.name), record, {
 				allowUnknown: true,
 				includeActiveCommand: cutoff !== undefined,
+				starting: starting.delete(record.name),
 			}),
 		),
 	);
-	return sessions.filter(
-		(s) =>
-			(!onlyRunning || s.state === "running") &&
-			(cutoff === undefined || isIdle(s, cutoff)),
-	);
+	return [...sessions, ...Array.from(starting, startingStatus)]
+		.filter(
+			(s) =>
+				(!onlyRunning || s.state === "running") &&
+				(cutoff === undefined || isIdle(s, cutoff)),
+		)
+		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function sessionStatus(
@@ -165,6 +185,12 @@ export async function sessionStatus(
 	{ includeActiveCommand = true } = {},
 ) {
 	const paths = sessionPaths(name);
+	const starting = (await readStartingSession(paths))?.name === name;
+	if (starting) {
+		const record = await readSession(paths.sessionPath);
+		if (record?.name !== name) return startingStatus(name);
+		return inspect(paths, record, { includeActiveCommand, starting });
+	}
 	return inspect(paths, await requireSession(paths, name), {
 		includeActiveCommand,
 	});
@@ -392,7 +418,7 @@ export async function startSession(
 		let pendingTemplateDraft: string | undefined;
 		let cleanupNewProfile = false;
 		try {
-			await withSessionSlot(paths, restart, startInstance);
+			await withSessionSlot(paths, name, restart, startInstance);
 		} catch (error) {
 			if (
 				!(await readSession(paths.sessionPath)) &&
@@ -476,7 +502,7 @@ export function setSessionPluginEnabled(
 		if (changed) {
 			const record = { ...previous, config };
 			if (active) {
-				await withSessionSlot(paths, true, (trackLaunch) =>
+				await withSessionSlot(paths, name, true, (trackLaunch) =>
 					restartSession(
 						paths,
 						record,
@@ -551,7 +577,7 @@ export async function withProfileProbe<T>(
 				config: templateConfig(await references.resolve(loadConfig), url, true),
 			};
 			try {
-				await withSessionSlot(paths, false, async (trackLaunch) => {
+				await withSessionSlot(paths, name, false, async (trackLaunch) => {
 					prepareSessionDirectories(paths);
 					await copyProfile(profile, paths.profilePath);
 					await launch(paths, record, references, trackLaunch, () =>
