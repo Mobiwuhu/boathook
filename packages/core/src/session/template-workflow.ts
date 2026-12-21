@@ -20,6 +20,7 @@ import {
 } from "./supervisor.ts";
 import { readActiveTabUrl } from "./tab-state.ts";
 import {
+	assertTemplateCapacity,
 	clearLoginDraft,
 	draftInProgress,
 	editTemplate,
@@ -101,11 +102,14 @@ export async function templateStatus(name: string) {
 	const { loginSession } = current.draft;
 	const paths = sessionPaths(loginSession);
 	const record = await readSession(paths.sessionPath);
-	let state = record ? (await sessionStatus(loginSession)).state : "starting";
-	if (state === "running")
-		state = record?.config.login
-			? await checkLogin(loginSession, record.config.login)
-			: "in_progress";
+	let state = "starting";
+	if (record) {
+		state = (await sessionStatus(loginSession)).state;
+		if (state === "running")
+			state = record.config.login
+				? await checkLogin(loginSession, record.config.login)
+				: "in_progress";
+	}
 	return { ...current, draft: { ...current.draft, state } };
 }
 
@@ -143,6 +147,7 @@ export async function saveTemplate(
 			config?.login ? process.cwd() : undefined,
 		);
 		if (from) {
+			await assertTemplateCapacity(dir);
 			const entry = url ?? config?.session?.startUrl ?? local.session?.startUrl;
 			return saveProfileTemplate(
 				dir,
@@ -166,6 +171,7 @@ export async function saveTemplate(
 			sessionPaths(source),
 			source,
 		);
+		await assertTemplateCapacity(dir);
 		const verify = check ?? sessionConfig.login;
 		if (!draft && verify && (await sessionStatus(source)).state === "running")
 			await requireLogin(source, verify);

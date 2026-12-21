@@ -9,6 +9,8 @@ import {
 	editTemplate,
 	getTemplate,
 	listTemplates,
+	removeTemplate,
+	renameTemplate,
 	saveProfileTemplate,
 	writeLoginDraft,
 } from "../../packages/core/src/session/templates.ts";
@@ -79,4 +81,52 @@ test("preserves the previous saved template and draft if the new snapshot fails 
 	const profile = join(directory, "session");
 	expect((await deriveTemplate(name, profile)).version).toBe(saved.version);
 	expect(await Bun.file(join(profile, "fixture.txt")).text()).toBe("signed in");
+});
+
+test("serializes concurrent template publications and preserves the rejected draft", async () => {
+	const config = join(directory, "state", "config.json");
+	await Bun.write(config, '{"template":{"maxSavedCount":1}}');
+	const other = "second";
+	const ready = Promise.withResolvers<void>();
+	let prepared = 0;
+	const draftFor = (template: string) =>
+		editTemplate(template, (dir) =>
+			writeLoginDraft(dir, template, undefined, "about:blank"),
+		);
+	const drafts = await Promise.all([draftFor(name), draftFor(other)]);
+	const publish = (template: string, verify?: () => Promise<void>) =>
+		editTemplate(template, (dir) =>
+			saveProfileTemplate(dir, template, source, "about:blank", verify),
+		);
+	const results = await Promise.allSettled(
+		drafts.map(({ name }) =>
+			publish(name, async () => {
+				if (++prepared === drafts.length) ready.resolve();
+				await ready.promise;
+			}),
+		),
+	);
+	const saved = results.find((result) => result.status === "fulfilled");
+	expect(saved).toBeDefined();
+	const rejected = results.findIndex((result) => result.status === "rejected");
+	expect(results[rejected]).toMatchObject({
+		reason: { code: "TEMPLATE_LIMIT_REACHED" },
+	});
+	if (!saved || rejected < 0)
+		throw new Error("Expected exactly one publication");
+	const draft = drafts[rejected];
+	const winner = saved.value.name;
+	expect(await getTemplate(draft.name)).toMatchObject({
+		draft: { loginSession: draft.loginSession },
+		saved: null,
+	});
+	expect((await publish(winner)).version).not.toBe(saved.value.version);
+	expect((await renameTemplate(winner, "renamed")).name).toBe("renamed");
+	await removeTemplate("renamed");
+	await publish(draft.name);
+	await Bun.write(config, '{"template":{"maxSavedCount":"unlimited"}}');
+	await publish(winner);
+	expect((await listTemplates()).map(({ name }) => name)).toEqual(
+		[name, other].sort(),
+	);
 });

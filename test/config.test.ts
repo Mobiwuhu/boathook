@@ -3,8 +3,14 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
-import { fields } from "../packages/core/src/config/fields.ts";
+import { z } from "incur";
 import {
+	fields,
+	localConfigSchema,
+} from "../packages/core/src/config/fields.ts";
+import {
+	readConcurrentSessionLimit,
+	readIdleDeletionMs,
 	readLocalConfig,
 	withLocalConfig,
 } from "../packages/core/src/config/local.ts";
@@ -22,6 +28,10 @@ import {
 	resolveStartConfig,
 	sessionConfigSchema,
 } from "../packages/core/src/config/session.ts";
+import {
+	resolveSettings,
+	snapshot,
+} from "../packages/core/src/config/settings.ts";
 import { jsonResponse } from "../packages/core/src/ipc/result.ts";
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
@@ -258,6 +268,109 @@ describe("session configuration", () => {
 			launchSettings(await resolveStartConfig(local, { editingTemplate: true }))
 				.idleTimeout,
 		).toBe(86400);
+	});
+
+	test("resolves new snapshot fields once, including fields that resolve to no value", () => {
+		const group = {
+			browser: {
+				proxy: fields.browser.proxy,
+				timezone: snapshot(z.string(), { fallback: "UTC" }),
+				locale: snapshot(z.string()),
+			},
+		};
+		const old = { defaulted: [], overrides: { fields: [] } };
+		const proxy = { server: "http://127.0.0.1:8080", enabled: false };
+		const first = resolveSettings(
+			group,
+			{ browser: { timezone: "Asia/Shanghai", proxy } },
+			{},
+			old,
+		);
+		expect(first.values).toEqual({ browser: { timezone: "Asia/Shanghai" } });
+		expect(first.defaulted.has("browser.locale")).toBe(true);
+		expect(resolveSettings(group, {}, {}, old).values).toEqual({
+			browser: { timezone: "UTC" },
+		});
+		const saved = {
+			...first.values,
+			defaulted: [...first.defaulted],
+			overrides: { fields: [...first.pinned] },
+		};
+		const local = { browser: { timezone: "UTC", locale: "en-US", proxy } };
+		expect(resolveSettings(group, local, {}, saved)).toEqual(first);
+		expect(resolveSettings(group, local, {}).values).toEqual(local);
+	});
+
+	test("quantity limits have global-only defaults and an explicit unlimited value", async () => {
+		const config = await resolveConfig({});
+		const inspect = () =>
+			inspectSettings(sessionPaths("qa").sessionPath, config);
+		expect(await readConcurrentSessionLimit()).toBe(20);
+		expect(await inspect()).toMatchObject({
+			session: {
+				maxConcurrentInstances: {
+					scope: "global",
+					source: "default",
+					value: 20,
+				},
+			},
+			template: {
+				maxSavedCount: {
+					scope: "global",
+					source: "default",
+					value: "unlimited",
+				},
+			},
+		});
+		for (const value of [0, -1, 1.5, null, "20"]) {
+			expect(
+				localConfigSchema.safeParse({
+					session: { maxConcurrentInstances: value },
+				}).success,
+			).toBe(false);
+			expect(
+				localConfigSchema.safeParse({ template: { maxSavedCount: value } })
+					.success,
+			).toBe(false);
+		}
+		expect(
+			configInputSchema.safeParse({ session: { maxConcurrentInstances: 5 } })
+				.success,
+		).toBe(false);
+		expect(
+			configInputSchema.safeParse({ template: { maxSavedCount: 5 } }).success,
+		).toBe(false);
+		expect(configInputSchema.safeParse({ template: {} }).success).toBe(false);
+		const source = join(root, "config.json");
+		await Bun.write(
+			source,
+			JSON.stringify({
+				session: { maxConcurrentInstances: "unlimited" },
+				template: { maxSavedCount: 4 },
+			}),
+		);
+		expect(await readConcurrentSessionLimit()).toBe("unlimited");
+		expect(await inspect()).toMatchObject({
+			session: { maxConcurrentInstances: { source, value: "unlimited" } },
+			template: { maxSavedCount: { source, value: 4 } },
+		});
+	});
+
+	test("unlimited idle deletion and pinned idle stop disable their timers", async () => {
+		const localPath = join(root, "config.json");
+		await Bun.write(
+			localPath,
+			'{"session":{"deleteIfIdleFor":"7d","stopIfIdleFor":"10m"}}',
+		);
+		expect(await readIdleDeletionMs()).toBe(7 * 24 * 60 * 60 * 1000);
+		const config = await resolveConfig({
+			session: { stopIfIdleFor: "unlimited" },
+		});
+		const reopened = await reopenConfig(config, await readLocalConfig());
+		expect(reopened.session?.stopIfIdleFor).toBe("unlimited");
+		expect(launchSettings(reopened).idleTimeout).toBe(0);
+		await Bun.write(localPath, '{"session":{"deleteIfIdleFor":"unlimited"}}');
+		expect(await readIdleDeletionMs()).toBeUndefined();
 	});
 
 	test("inspects each declared path and distinguishes empty values, snapshots and live settings", async () => {

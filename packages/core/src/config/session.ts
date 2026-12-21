@@ -8,7 +8,7 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
-import { milliseconds } from "../runtime/duration.ts";
+import { idleDurationMs, milliseconds } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
 import {
@@ -23,10 +23,11 @@ import {
 	readLocalConfig,
 	readLocalConfigSource,
 } from "./local.ts";
-import { mapSettings, settingAt } from "./settings.ts";
+import { mapSettings, resolveSettings, settingAt } from "./settings.ts";
 export { configInputSchema };
 export type LoginCheck = z.infer<typeof loginSchema>;
 
+const { plugins: _plugins, ...settingsFields } = fields;
 const pluginFields = pluginSchema.extend({ source: z.string().optional() });
 const savedPluginSchema = pluginFields.refine(
 	({ enabled, entry }) => !enabled || entry !== undefined,
@@ -144,31 +145,19 @@ export async function resolveStartConfig(
 	if (options.editingTemplate)
 		local = { ...local, session: { ...local.session, stopIfIdleFor: "1d" } };
 
-	// Persist each effective value once. Its origin cannot be inferred from equality.
-	const pinned = new Set(saved?.overrides.fields);
-	const defaulted: string[] = [];
-	const settings: ConfigInput = mapSettings(fields, (field, path) => {
-		if (field.policy === "global" || field === fields.plugins) return;
-		const value = settingAt(input, path);
-		if (value !== undefined) {
-			pinned.add(path);
-			return value;
-		}
-		if (saved && (field.policy === "snapshot" || pinned.has(path))) {
-			if (saved.defaulted.includes(path)) defaulted.push(path);
-			return settingAt(saved, path);
-		}
-		const inherited = settingAt(local, path);
-		if (inherited !== undefined) return inherited;
-		if (field.fallback !== undefined) defaulted.push(path);
-		return field.fallback;
-	});
+	const { values, pinned, defaulted } = resolveSettings(
+		settingsFields,
+		local,
+		input,
+		saved,
+	);
+	const settings: ConfigInput = values;
 	const retention = settings.artifacts?.retention;
 	if (retention?.default) {
 		for (const key of ["screenshots", "traces", "videos"] as const) {
 			if (retention[key] !== undefined) continue;
 			retention[key] = retention.default;
-			defaulted.push(`artifacts.retention.${key}`);
+			defaulted.add(`artifacts.retention.${key}`);
 		}
 	}
 	const ids =
@@ -185,7 +174,7 @@ export async function resolveStartConfig(
 	const config = configSchema.parse({
 		...settings,
 		projectDir: saved?.projectDir ?? projectDir,
-		defaulted: defaulted.sort(),
+		defaulted: [...defaulted].sort(),
 		overrides: { fields: [...pinned].sort(), plugins: ids },
 		plugins,
 	});
@@ -197,11 +186,10 @@ export async function resolveStartConfig(
 }
 
 export function launchSettings(config: SessionConfig) {
-	const stop = config.session?.stopIfIdleFor;
 	return {
 		url: config.session?.startUrl,
 		headed: config.browser?.headed,
-		idleTimeout: stop ? milliseconds(stop) / 1000 : 0,
+		idleTimeout: (idleDurationMs(config.session?.stopIfIdleFor) ?? 0) / 1000,
 	};
 }
 

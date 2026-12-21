@@ -6,6 +6,7 @@ import {
 	milliseconds,
 	positiveDurationMs,
 	stopDuration,
+	unlimited,
 } from "../runtime/duration.ts";
 import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { environmentSchema, permissionSchema } from "./schema.ts";
@@ -58,12 +59,18 @@ const retention = snapshot(
 	z.string().refine((value) => durationMs.safeParse(value).success, {
 		error: () => t("config.schema.useDurationLikeDHOr"),
 	}),
+	{ preserveMissing: true },
 );
 const deletion = z
 	.string()
-	.refine((value) => positiveDurationMs.safeParse(value).success, {
-		error: () => t("runtime.duration.usePositiveDurationSuchAsM"),
-	});
+	.refine(
+		(value) =>
+			value === unlimited || positiveDurationMs.safeParse(value).success,
+		{ error: () => t("config.schema.idleDeletion") },
+	);
+const countLimit = z.union([z.int().positive(), z.literal(unlimited)], {
+	error: () => t("config.schema.countLimit"),
+});
 const commandTimeout = z.string().refine(
 	(value) => {
 		if (!/^\d+(ms|[smhd])$/.test(value)) return false;
@@ -78,12 +85,19 @@ export const fields = {
 	browser: {
 		headed: snapshot(z.boolean(), { fallback: false }),
 		args: snapshot(z.array(chromeArg), { fallback: [] }),
-		proxy: snapshot(proxySchema, { sensitive: true }),
+		proxy: snapshot(proxySchema, { sensitive: true, preserveMissing: true }),
 	},
 	session: {
-		startUrl: snapshot(z.string().url(), { sensitive: true }),
+		startUrl: snapshot(z.string().url(), {
+			sensitive: true,
+			preserveMissing: true,
+		}),
+		maxConcurrentInstances: global(countLimit, "live", 20),
 		stopIfIdleFor: follow(stopDuration),
 		deleteIfIdleFor: global(deletion, "live"),
+	},
+	template: {
+		maxSavedCount: global(countLimit, "live", unlimited),
 	},
 	commands: {
 		timeout: snapshot(commandTimeout, {
@@ -100,11 +114,13 @@ export const fields = {
 	},
 	environments: snapshot(z.record(z.string(), environmentSchema), {
 		sensitive: true,
+		preserveMissing: true,
 	}),
 	permissions: snapshot(z.record(z.string(), permissionSchema), {
 		sensitive: true,
+		preserveMissing: true,
 	}),
-	login: snapshot(loginSchema, { sensitive: true }),
+	login: snapshot(loginSchema, { sensitive: true, preserveMissing: true }),
 	plugins: follow(plugins, { sensitive: true }),
 };
 

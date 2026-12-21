@@ -1,6 +1,14 @@
+import { inspectProcess } from "../runtime/process-identity.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 
 export const stopDrainMs = 5_000;
+
+export function isSessionDaemonProcess(pid: number, marker: string) {
+	const identity = inspectProcess(pid);
+	return (
+		identity?.hasArgument("--boathook-daemon") && identity.hasArgument(marker)
+	);
+}
 
 export function isProcessAlive(pid: number): boolean {
 	try {
