@@ -22,7 +22,7 @@
     },
     "apps/cli": {
       "name": "@boathook/cli",
-      "version": "0.1.2",
+      "version": "9.1.2",
       "dependencies": {
         "@boathook/core": "workspace:*",
         "@boathook/i18n": "workspace:*",
@@ -54,7 +54,7 @@
     },
     "packages/headers": {
       "name": "@boathook/headers",
-      "version": "0.1.2",
+      "version": "9.1.2",
       "devDependencies": {
         "@boathook/i18n": "workspace:*",
         "@boathook/plugin-sdk": "workspace:*",
@@ -71,7 +71,7 @@
     },
     "packages/plugin-sdk": {
       "name": "@boathook/plugin-sdk",
-      "version": "0.1.2",
+      "version": "9.1.2",
       "dependencies": {
         "@boathook/i18n": "workspace:*",
         "chrome-types": "catalog:",
