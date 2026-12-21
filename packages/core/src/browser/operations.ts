@@ -184,6 +184,7 @@ type BrowserExecution = {
 	operation: BrowserOperation;
 	observationOnly?: boolean;
 	persistentPage?: Page;
+	pageDispatch?: { page: Page; notify: () => void };
 };
 
 export class BrowserOperations {
@@ -287,6 +288,14 @@ export class BrowserOperations {
 		return this.views.wrap(resource, resource) as T;
 	}
 
+	withPageDispatch<T>(page: Page, notify: () => void, run: () => T): T {
+		const execution = this.authorize(page);
+		return this.current.run(
+			{ ...execution, pageDispatch: { page, notify } },
+			run,
+		);
+	}
+
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
 		const execution = this.authorize(page, "on");
 		return execution.operation.track(() =>
@@ -352,12 +361,12 @@ export class BrowserOperations {
 		return this.pageFor(value) ?? fallback;
 	}
 
-	private authorize(resource: Resource, method: string): BrowserExecution {
+	private authorize(resource: Resource, method?: string): BrowserExecution {
 		const execution = this.current.getStore();
 		if (
 			!execution ||
 			!(execution.observationOnly
-				? observationMethods.has(method)
+				? method !== undefined && observationMethods.has(method)
 				: execution.operation.accepting)
 		)
 			throw new CommandError(
@@ -377,7 +386,10 @@ export class BrowserOperations {
 				"BROWSER_OPERATION_SCOPE",
 				t("browser.operations.browserOperationDoesNotOwnThis"),
 			);
-		if (!execution.observationOnly && !cleanupMethods.has(method))
+		if (
+			!execution.observationOnly &&
+			(method === undefined || !cleanupMethods.has(method))
+		)
 			operation.signal?.throwIfAborted();
 		return execution;
 	}
@@ -446,7 +458,16 @@ export class BrowserOperations {
 			const input = this.views.arguments(args, (argument) =>
 				this.authorize(argument, name),
 			);
+			const usesPage =
+				resource !== this.context && !operation.lifecycle && asynchronous;
+			const { pageDispatch } = execution;
 			const dispatch = () => {
+				if (
+					usesPage &&
+					!execution.observationOnly &&
+					pageDispatch?.page === resource
+				)
+					pageDispatch.notify();
 				const result = this.invoke(execution, method, resource, input);
 				if (!isPromise(result)) return this.views.wrap(result, resource);
 				return Promise.resolve(result).then(async (value) => {
@@ -457,8 +478,7 @@ export class BrowserOperations {
 					return this.views.wrap(value, resource);
 				});
 			};
-			if (resource === this.context || operation.lifecycle || !asynchronous)
-				return operation.track(dispatch);
+			if (!usesPage) return operation.track(dispatch);
 			const page = resource as Page;
 			// Cleanup may run with a modal open. It must not claim the modal or
 			// wait for itself, but its outstanding driver call still has an owner.
