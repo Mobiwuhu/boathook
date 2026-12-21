@@ -8,15 +8,23 @@ async function setup(keyboard?: Partial<Page["keyboard"]>) {
 	const calls: Array<[string, unknown]> = [];
 	const page = { isClosed: () => false, keyboard } as Page;
 	const rejected: string[] = [];
+	let focused = false;
 	const cdp = {
 		once() {},
-		async send(method: string, args: unknown) {
+		async send(method: string, args?: { expression?: string }) {
 			calls.push([method, args]);
 			if (method === rejected[0]) {
 				rejected.shift();
 				throw new Error(`CDP failure: ${method}`);
 			}
-			return { result: { value: "hidden" } };
+			return {
+				result: {
+					value:
+						args?.expression === "document.visibilityState"
+							? "hidden"
+							: focused,
+				},
+			};
 		},
 	} as unknown as CDPSession;
 	const environment = new BrowserEnvironment();
@@ -25,6 +33,9 @@ async function setup(keyboard?: Partial<Page["keyboard"]>) {
 		calls,
 		page,
 		controls: environment.forPage(page),
+		setFocused: (value: boolean) => {
+			focused = value;
+		},
 		failNext: (method: string) => {
 			rejected.push(method);
 		},
@@ -89,6 +100,15 @@ test("a partial freeze restores the previous focus emulation", async () => {
 	]);
 });
 
+test("a focused foreground page can receive input without focus emulation", async () => {
+	const { calls, controls, setFocused } = await setup();
+	setFocused(true);
+	await expect(controls.withInputFocus(() => "sent")).resolves.toEqual({
+		value: "sent",
+	});
+	expect(calls.map(([method]) => method)).toEqual(["Runtime.evaluate"]);
+});
+
 test("temporary focus follows the input lifetime on success, failure and restoration failure", async () => {
 	const { calls, controls, failNext } = await setup();
 	await expect(
@@ -96,7 +116,7 @@ test("temporary focus follows the input lifetime on success, failure and restora
 			throw new Error("input failed");
 		}),
 	).rejects.toThrow("input failed");
-	expect(calls.splice(0)).toEqual([
+	expect(calls.splice(0).slice(1)).toEqual([
 		["Emulation.setFocusEmulationEnabled", { enabled: true }],
 		["Emulation.setFocusEmulationEnabled", { enabled: false }],
 	]);

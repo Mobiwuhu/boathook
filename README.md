@@ -82,7 +82,7 @@ Tabs share sign-in state and plugins. Commands on different tabs can run in para
 
 ### Control background tabs
 
-By default Chrome schedules background tabs. During a built-in input action boathook temporarily emulates focus on its target so Chrome can process keyboard events and animation frames. It restores native scheduling even if the action fails. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
+By default Chrome schedules background tabs. For a built-in input action on a hidden or unfocused tab, boathook temporarily emulates focus so Chrome can process keyboard events and animation frames. It restores native scheduling even if the action fails. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
 
 Use `tab keep live` when a background tab needs its timers and animation frames to keep running. It emulates focus and visibility for page scripts, uses additional CPU, and leaves the Chrome foreground tab selected. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. `tab switch` restores native scheduling for frozen tabs and preserves an explicit `live` policy. The background policy expires when the tab closes or the session restarts.
 
@@ -261,6 +261,8 @@ DOM actions, element waits and flow conditions use the selected document. If the
 `title` and `url` read the top-level page. Conditions in `wait`, `assert` and Flow use the selected document’s URL and text. Body text comparisons are case-sensitive, including in health checks.
 
 ### Wait for a page condition
+
+`press` returns after sending the keys. Use `wait` to check for the expected URL, element or text after the action.
 
 Choose one wait mode. A selector accepts visible, hidden, attached or detached, and defaults to visible. An absent element satisfies hidden and detached. Text checks a case-sensitive substring of visible body text. URL checks a literal substring unless it contains an asterisk, which matches any characters in a whole-URL glob. Set `--url-match substring` to search for a literal asterisk or `--url-match regex` to use JavaScript regex source. Load waits observe the selected document’s current state. `--fn` evaluates a synchronous expression in the selected document’s main world. Use `networkidle` on pages that become quiet. Set global `--timeout` before `wait` to change its execution budget.
 
