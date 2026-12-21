@@ -2872,6 +2872,7 @@ async function checkTabExecution() {
 			({ name }: { name: string }) => name === "Finish",
 		);
 		assert(finish?.ref);
+		await run(...right, ...plugin, "remember");
 		await run(
 			...right,
 			"--timeout",
@@ -2885,6 +2886,26 @@ async function checkTabExecution() {
 			JSON.parse(await run(...right, "--timeout", "2500", ...plugin, "title")),
 			"Clicked",
 		);
+		const refreshed = JSON.parse(
+			await run("--json", ...right, "snapshot", "-i"),
+		).data;
+		const refreshedFinish = snapshotRefs(refreshed.nodes).find(
+			({ name }) => name === "Finish",
+		);
+		assert(refreshedFinish?.ref);
+		const pageCall = hold(right, "Clicked");
+		await pageCall.started;
+		pageCall.release();
+		assert.equal((await pageCall.result).code, 0);
+		const stale = await command([
+			"--json",
+			...right,
+			"--snapshot-id",
+			refreshed.snapshotId,
+			"click",
+			refreshedFinish.ref,
+		]);
+		assert.equal(JSON.parse(stale.out).error.code, "STALE_REF");
 		const queued = await command([
 			"--json",
 			...scope,

@@ -604,20 +604,19 @@ export function createSessionCommands(
 					);
 				},
 			};
-		return onTab(
-			pinned,
-			(tab) => (execution) =>
-				browser.run(tabs.page(tab), execution.signal, (signal) =>
-					usePage(tab, pinned, { ...execution, signal }, false, () =>
-						plugin.run({
-							request: pinned,
-							...execution,
-							signal,
-							page: tabs.page(tab),
-						}),
+		return onTab(pinned, (tab) => (execution) => {
+			const page = tabs.page(tab);
+			return browser.run(page, execution.signal, (signal) =>
+				usePage(tab, pinned, { ...execution, signal }, true, () =>
+					browser.withPageDispatch(
+						() => {
+							tab.identity.refs.snapshotId = undefined;
+						},
+						() => plugin.run({ request: pinned, ...execution, signal, page }),
 					),
 				),
-		);
+			);
+		});
 	}
 
 	function plan(request: Request, nested = false): CommandPlan {
