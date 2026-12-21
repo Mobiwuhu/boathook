@@ -6,6 +6,7 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { copyLoginProfile, copyProfile } from "../browser/profile.ts";
+import { globalSettings, readLocalConfig } from "../config/local.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
@@ -53,6 +54,28 @@ function lockPath(dir: string, kind: "edit" | "profiles") {
 
 function readCurrent(dir: string) {
 	return readJson(join(dir, "current.json"), currentSchema);
+}
+
+function withTemplateCatalogLock<T>(run: () => Promise<T>) {
+	// A rename must not move a saved pointer while publication counts it.
+	return withPathLock(
+		join(stateRoot(), "run", "templates", "catalog.lock"),
+		run,
+	);
+}
+
+export async function assertTemplateCapacity(dir: string) {
+	if ((await readCurrent(dir))?.version) return;
+	const { template } = globalSettings(await readLocalConfig());
+	const limit = template?.maxSavedCount;
+	if (typeof limit !== "number") return;
+	const directories = await listDirectories(join(stateRoot(), "templates"));
+	const entries = await Promise.all(directories.map(readCurrent));
+	if (entries.filter((entry) => entry?.version).length >= limit)
+		throw new CommandError(
+			"TEMPLATE_LIMIT_REACHED",
+			t("session.limits.templatesReached", { limit }),
+		);
 }
 
 async function readTemplate(dir: string) {
@@ -237,10 +260,13 @@ export async function saveProfileTemplate(
 		else await copyLoginProfile(source.directory, snapshot);
 		await verify?.(snapshot);
 		await writeRecord(join(directory, "template.json"), record);
-		await withPathLock(lockPath(dir, "profiles"), async () => {
-			await writeRecord(join(dir, "current.json"), { version });
-			published = true;
-		});
+		await withPathLock(lockPath(dir, "profiles"), () =>
+			withTemplateCatalogLock(async () => {
+				await assertTemplateCapacity(dir);
+				await writeRecord(join(dir, "current.json"), { version });
+				published = true;
+			}),
+		);
 	} catch (error) {
 		if (!published) await rm(directory, { recursive: true, force: true });
 		throw error;
@@ -303,12 +329,14 @@ export function renameTemplate(
 				lockPath(dir, "profiles"),
 				lockPath(target, "profiles"),
 				() =>
-					renameRecordDirectory(
-						dir,
-						target,
-						join(target, "versions", next.version, "template.json"),
-						next,
-						conflict,
+					withTemplateCatalogLock(() =>
+						renameRecordDirectory(
+							dir,
+							target,
+							join(target, "versions", next.version, "template.json"),
+							next,
+							conflict,
+						),
 					),
 			);
 			return next;

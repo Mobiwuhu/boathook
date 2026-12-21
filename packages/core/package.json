@@ -16,13 +16,11 @@
 		"npm-package-arg": "catalog:",
 		"playwright": "catalog:",
 		"playwright-core": "catalog:",
-		"proper-lockfile": "catalog:",
 		"write-file-atomic": "catalog:"
 	},
 	"devDependencies": {
 		"@types/ms": "catalog:",
 		"@types/npm-package-arg": "catalog:",
-		"@types/proper-lockfile": "catalog:",
 		"@types/write-file-atomic": "catalog:"
 	}
 }

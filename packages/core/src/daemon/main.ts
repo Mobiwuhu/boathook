@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { t, withLanguage } from "@boathook/i18n";
+import { getLanguage, t, withLanguage } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import { closeProfileBrowser } from "../browser/close.ts";
@@ -25,7 +25,12 @@ import {
 	navigationSchema,
 } from "../session/navigation.ts";
 import { prepareSessionDirectories, sessionPaths } from "../session/paths.ts";
-import type { StartupResult } from "../session/startup.ts";
+import {
+	browserStartTimeoutMs,
+	daemonPrepareTimeoutMs,
+	type StartupResult,
+	startupCleanupTimeoutMs,
+} from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { sessionStatus } from "../session/supervisor.ts";
 import { createUsageClock } from "../session/usage.ts";
@@ -57,20 +62,24 @@ function signalStartupFailure(error: unknown, code: string): void {
 	process.disconnect?.();
 }
 
-function awaitNavigation(): Promise<NavigationPlan> {
-	return new Promise((resolve, reject) => {
-		const disconnected = () =>
-			reject(new Error(t("daemon.main.sessionStartupWasCancelled")));
-		process.once("disconnect", disconnected);
-		process.once("message", (message) => {
-			process.off("disconnect", disconnected);
-			const result = navigationSchema.safeParse(message);
-			if (result.success) resolve(result.data);
-			else
-				reject(new Error(t("daemon.main.invalidSessionNavigationParameters")));
-		});
+async function awaitNavigation(signal: AbortSignal): Promise<NavigationPlan> {
+	signal.throwIfAborted();
+	const { promise, resolve, reject } = Promise.withResolvers<NavigationPlan>();
+	const cancel = () => reject(signal.reason);
+	function receive(message: unknown) {
+		const result = navigationSchema.safeParse(message);
+		if (result.success) resolve(result.data);
+		else reject(new Error(t("daemon.main.invalidSessionNavigationParameters")));
+	}
+	try {
+		signal.addEventListener("abort", cancel, { once: true });
+		process.once("message", receive);
 		signalStartup({ ok: true, phase: "prepared" });
-	});
+		return await promise;
+	} finally {
+		signal.removeEventListener("abort", cancel);
+		process.off("message", receive);
+	}
 }
 
 // One small worker per daemon, no extra command processes. All active
@@ -83,7 +92,7 @@ function createWatchdog(profile: string, marker: string) {
 			: new URL("./watchdog.ts", import.meta.url),
 		{ smol: true, ref: false },
 	);
-	worker.postMessage({ clock, profile, marker });
+	worker.postMessage({ clock, profile, marker, language: getLanguage() });
 	return (deadline: number | undefined) => {
 		const value =
 			deadline === undefined
@@ -132,49 +141,43 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 		proxy: options?.proxy?.enabled ? options.proxy : undefined,
 		args: options?.args,
 	};
-	const plugins = await (async () => {
-		await requireLoginCheckFile(settings.login);
-		return createSessionPlugins(settings, (config) =>
-			writeRecord(paths.sessionPath, { ...record, config }),
-		);
-	})().catch((error: unknown) => {
-		signalStartupFailure(error, "INVALID_PLUGIN");
-		throw error;
-	});
-	const navigation = await awaitNavigation();
-	const socket = await openSessionSocket(paths.socketPath);
 	const instance = { id, pid: process.pid, socketPath: paths.socketPath };
+	const marker = instanceArgument(paths.socketPath, id);
+	const watchDeadline = createWatchdog(paths.profilePath, marker);
 
 	const startup = new AbortController();
 	let daemon: Awaited<ReturnType<typeof startServer>> | undefined;
 	let pendingShutdown: { saveTabs: boolean; exitCode: number } | undefined;
+	function cancelStartup(reason: string) {
+		if (startup.signal.aborted) return;
+		startup.abort(new Error(reason));
+		watchDeadline(performance.now() + startupCleanupTimeoutMs);
+	}
 	function terminate(saveTabs: boolean, exitCode: number, reason: string) {
 		if (daemon) {
 			void daemon.shutdown({ saveTabs, exitCode });
 		} else {
 			pendingShutdown ??= { saveTabs, exitCode };
-			startup.abort(new Error(reason));
+			cancelStartup(reason);
 		}
 	}
 	const onSignal = () =>
 		terminate(true, 0, t("daemon.main.sessionStartupWasCancelled"));
+	const onLauncherExit = () =>
+		cancelStartup(t("daemon.main.sessionStartupWasCancelled"));
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 	for (const signal of signals) process.on(signal, onSignal);
+	process.once("disconnect", onLauncherExit);
 
 	// Keep the instance published until the browser and its usage checkpoint
 	// have settled. A new daemon can take over as soon as the socket closes.
 	const owner = new AsyncDisposableStack();
 	owner.defer(() => {
 		for (const signal of signals) process.off(signal, onSignal);
+		process.off("disconnect", onLauncherExit);
 	});
-	owner.defer(socket.close);
-	owner.defer(() => cleanupToken(paths.tokenPath));
 	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
 	let browserClosed = false;
-	owner.defer(async () => {
-		// Recovery needs the instance marker while the profile's Chrome may still exist.
-		if (!browser || browserClosed) await rm(paths.processPath, { force: true });
-	});
 	function onDisconnect() {
 		logger.error(t("daemon.main.chromeDisconnectedClosingSession"));
 		terminate(
@@ -195,16 +198,45 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 				t("daemon.main.chromeUnexpectedlyDisconnectedDuringSessionShutdown"),
 			);
 	}
-	const resources = owner.use(new AsyncDisposableStack());
+	const resources = new AsyncDisposableStack();
 	resources.defer(closeBrowser);
-	const release = () => owner.disposeAsync();
-
-	try {
+	async function release() {
+		try {
+			await resources.disposeAsync();
+		} finally {
+			await owner.disposeAsync();
+		}
+	}
+	function watchStartup(budget: number) {
 		startup.signal.throwIfAborted();
+		watchDeadline(performance.now() + budget + startupCleanupTimeoutMs);
+	}
+
+	let failureCode = "INVALID_PLUGIN";
+	try {
+		if (!process.connected) onLauncherExit();
+		watchStartup(daemonPrepareTimeoutMs);
+		await requireLoginCheckFile(settings.login);
+		const plugins = await createSessionPlugins(settings, (config) =>
+			writeRecord(paths.sessionPath, { ...record, config }),
+		);
 		resources.defer(plugins.cleanup);
+		failureCode = "START_FAILED";
+		watchStartup(browserStartTimeoutMs);
+		const navigation = await awaitNavigation(startup.signal);
+		watchStartup(browserStartTimeoutMs);
+		const socket = await openSessionSocket(paths.socketPath);
+		owner.defer(socket.close);
+		owner.defer(() => cleanupToken(paths.tokenPath));
+		owner.defer(async () => {
+			// Recovery needs the instance marker while the profile's Chrome may still exist.
+			if (!browser || browserClosed)
+				await rm(paths.processPath, { force: true });
+		});
+		startup.signal.throwIfAborted();
 		const usage = await createUsageClock(paths.usagePath);
 		browser = await launchChrome({
-			instanceArgument: instanceArgument(paths.socketPath, id),
+			instanceArgument: marker,
 			profilePath: paths.profilePath,
 			headless: !headed,
 			executablePath: chromeExecutable(),
@@ -238,17 +270,18 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 			},
 			{
 				startupSignal: startup.signal,
-				watchDeadline: createWatchdog(
-					paths.profilePath,
-					instanceArgument(paths.socketPath, id),
-				),
+				watchDeadline,
 				onExit: (exitCode) => process.exit(exitCode),
 				usage,
 				async publish() {
+					// Once publishing begins the daemon owns the outcome.
+					process.off("disconnect", onLauncherExit);
 					await writeRecord(paths.sessionPath, record);
 					startup.signal.throwIfAborted();
 					usage.touch();
 					await writeRecord(paths.processPath, instance);
+					startup.signal.throwIfAborted();
+					watchDeadline(undefined);
 				},
 				statePath: paths.statePath,
 				navigation,
@@ -261,12 +294,15 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 			},
 		);
 	} catch (error) {
+		if (!startup.signal.aborted)
+			watchDeadline(performance.now() + startupCleanupTimeoutMs);
 		await release().catch((cleanupError: unknown) =>
 			logger.error(t("daemon.main.sessionStartupRollbackFailed"), {
 				error: String(cleanupError),
 			}),
 		);
-		signalStartupFailure(error, "START_FAILED");
+		watchDeadline(undefined);
+		signalStartupFailure(error, failureCode);
 		throw error;
 	}
 	if (pendingShutdown) await daemon.shutdown(pendingShutdown);

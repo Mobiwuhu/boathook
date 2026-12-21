@@ -20,8 +20,9 @@ import {
 	instanceArgument,
 	signalProcess,
 } from "../runtime/process-identity.ts";
+import { clearStartingInstance, readStartingInstance } from "./admission.ts";
 import type { SessionPaths } from "./paths.ts";
-import { stopDrainMs } from "./process.ts";
+import { isSessionDaemonProcess, stopDrainMs } from "./process.ts";
 import { profileInUse, readSessionProcess } from "./request.ts";
 
 const cleanupGraceMs = 5_000;
@@ -47,19 +48,17 @@ export async function clearAbandonedSocket(path: string): Promise<void> {
 }
 
 async function sessionOwners(paths: SessionPaths) {
-	const instance = await readSessionProcess(paths);
+	const published = await readSessionProcess(paths);
+	const starting = await readStartingInstance(paths);
+	// A launch is recorded after the predecessor has released the profile.
+	const instance = starting ?? published;
 	const marker =
 		instance?.socketPath === paths.socketPath
 			? instanceArgument(paths.socketPath, instance.id)
 			: undefined;
 	const browser = await profileBrowserProcess(paths.profilePath);
 	function daemon() {
-		if (!instance || !marker) return undefined;
-		const identity = inspectProcess(instance.pid);
-		if (
-			identity?.hasArgument("--boathook-daemon") &&
-			identity.hasArgument(marker)
-		)
+		if (instance && marker && isSessionDaemonProcess(instance.pid, marker))
 			return instance.pid;
 	}
 	function chrome() {
@@ -72,6 +71,8 @@ async function sessionOwners(paths: SessionPaths) {
 			};
 	}
 	return {
+		starting: starting !== undefined,
+		unpublished: starting !== undefined && starting.id !== published?.id,
 		daemon,
 		chrome,
 		terminateChrome: () => terminateOwnedChrome(browser, marker),
@@ -176,7 +177,7 @@ export async function stopRunning(
 ): Promise<ShutdownReceipt | undefined> {
 	const owners = await sessionOwners(paths);
 	const hadOwner = Boolean(owners.daemon() || owners.chrome());
-	const token = readToken(paths.tokenPath);
+	const token = owners.unpublished ? undefined : readToken(paths.tokenPath);
 	const response = token
 		? await sendPayload(
 				paths.socketPath,
@@ -208,6 +209,7 @@ export async function stopRunning(
 	await clearAbandonedSocket(paths.socketPath);
 	await rm(paths.processPath, { force: true });
 	await rm(paths.tokenPath, { force: true });
+	if (owners.starting) await clearStartingInstance(paths);
 	if (failure)
 		throw new SessionStopError(failure.message, {
 			...failure.data,
