@@ -8,7 +8,7 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
-import { milliseconds } from "../runtime/duration.ts";
+import { idleDurationMs, milliseconds } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
 import {
@@ -197,11 +197,10 @@ export async function resolveStartConfig(
 }
 
 export function launchSettings(config: SessionConfig) {
-	const stop = config.session?.stopIfIdleFor;
 	return {
 		url: config.session?.startUrl,
 		headed: config.browser?.headed,
-		idleTimeout: stop ? milliseconds(stop) / 1000 : 0,
+		idleTimeout: (idleDurationMs(config.session?.stopIfIdleFor) ?? 0) / 1000,
 	};
 }
 

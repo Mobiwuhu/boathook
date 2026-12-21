@@ -20,6 +20,7 @@ import {
 } from "./supervisor.ts";
 import { readActiveTabUrl } from "./tab-state.ts";
 import {
+	assertTemplateCapacity,
 	clearLoginDraft,
 	draftInProgress,
 	editTemplate,
@@ -143,6 +144,7 @@ export async function saveTemplate(
 			config?.login ? process.cwd() : undefined,
 		);
 		if (from) {
+			await assertTemplateCapacity(dir);
 			const entry = url ?? config?.session?.startUrl ?? local.session?.startUrl;
 			return saveProfileTemplate(
 				dir,
@@ -166,6 +168,7 @@ export async function saveTemplate(
 			sessionPaths(source),
 			source,
 		);
+		await assertTemplateCapacity(dir);
 		const verify = check ?? sessionConfig.login;
 		if (!draft && verify && (await sessionStatus(source)).state === "running")
 			await requireLogin(source, verify);

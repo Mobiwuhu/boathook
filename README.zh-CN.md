@@ -444,6 +444,21 @@ boathook --json session list --idle 7d
 
 boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）顶层的 `language` 设置为 `"zh-CN"`，即可使用简体中文帮助和提示。设置为 `"en"` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
 
+### 会话实例和模板上限
+
+在 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）中设置上限。每个状态目录单独计数。以下是内置默认值。
+
+```json
+{
+  "session": { "maxInstances": 20 },
+  "templates": { "maxCount": "unlimited" }
+}
+```
+
+- `session.maxInstances` 统计启动中、运行中和关停中的会话实例，也包含模板登录和登录校验的临时会话。会话停机后释放名额并保留资料。重启运行中的会话会沿用原名额。
+- `templates.maxCount` 按已保存的模板名称计数。更新或改名沿用原名额。达到上限后可以保留草稿，等有名额再保存。
+- 两项均接受正整数或 `"unlimited"`，省略时使用内置默认值。修改在下一次启动或保存模板时生效。调低上限会保留已有实例和模板。
+
 ### 自动停机和删除
 
 全新安装后，普通会话**闲置 1 天自动停机，累计闲置满 7 天后永久删除**。两项都从 `LAST USED` 起算。假设周一上午 9 点完成最后一次操作，周二上午 9 点关闭 Chrome，下周一上午 9 点达到删除条件。自动停机和查看状态都不会刷新时间。中途重新启动浏览器会重新计时。
@@ -468,7 +483,7 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 }
 ```
 
-- **两条规则可单独使用。** 只想停机并保留资料，注释掉 `deleteIfIdleFor`。只想在删除时关闭 Chrome，省略 `stopIfIdleFor`。将 `session` 留空为 `{}`、移除整个 `session` 或缺少配置文件时，两项全局限制都关闭。
+- 任一规则可设为 `"unlimited"` 显式关闭。在全局文件中省略该规则也会关闭它。会话可设 `"unlimited"` 覆盖继承的停机期限。
 - 期限填正整数加 `m`、`h` 或 `d`，停机还支持秒数，如 `"90s"`。期限先后不限。例如停机设为 `7d`、删除设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
 - 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局文件能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
@@ -595,7 +610,7 @@ boathook --session preview \
 
 ### 继承与替换
 
-`~/.boathook/config.json` 可以为所有会话设置默认值。`language` 和 `session.deleteIfIdleFor` 只在全局配置，分别在下一条命令和下一轮清理时生效。其余设置允许会话覆盖。
+`~/.boathook/config.json` 可以为所有会话设置默认值。`language`、`session.maxInstances`、`session.deleteIfIdleFor` 和 `templates.maxCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
 
 ```bash
 # 新会话闲置 90 秒后停机，其余设置继承全局

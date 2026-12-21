@@ -26,6 +26,11 @@ import {
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
+import {
+	occupiesSessionSlot,
+	type TrackSessionLaunch,
+	withSessionSlot,
+} from "./admission.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
 import { requireLogin } from "./login-check.ts";
 import { type NavigationPlan, planNavigation } from "./navigation.ts";
@@ -171,6 +176,7 @@ async function launch(
 	paths: SessionPaths,
 	record: SessionRecord,
 	references: PendingPluginReferences,
+	trackLaunch: TrackSessionLaunch,
 	navigation: () => NavigationPlan | Promise<NavigationPlan>,
 ): Promise<void> {
 	const id = randomUUID();
@@ -237,6 +243,8 @@ async function launch(
 		await waitFor(prepared.promise, daemonPrepareTimeoutMs);
 		const plan = await navigation();
 		await clearAbandonedSocket(paths.socketPath);
+		// Record the child before it can take ownership of the profile.
+		await trackLaunch({ id, pid: child.pid, socketPath: paths.socketPath });
 		child.send(plan);
 		await waitFor(ready.promise, browserStartTimeoutMs);
 		child.disconnect();
@@ -255,6 +263,7 @@ async function restartSession(
 	paths: SessionPaths,
 	record: SessionRecord,
 	references: PendingPluginReferences,
+	trackLaunch: TrackSessionLaunch,
 	navigate: () => NavigationPlan,
 	refreshConfig?: (saved: SessionConfig) => Promise<SessionConfig>,
 ): Promise<void> {
@@ -288,10 +297,10 @@ async function restartSession(
 	}
 
 	try {
-		await launch(paths, record, references, stopAndPlan).catch(
+		await launch(paths, record, references, trackLaunch, stopAndPlan).catch(
 			(error: unknown) => {
 				if (error !== retry) throw error;
-				return launch(paths, record, references, navigate);
+				return launch(paths, record, references, trackLaunch, navigate);
 			},
 		);
 	} catch (error) {
@@ -301,6 +310,7 @@ async function restartSession(
 			paths,
 			saved,
 			references,
+			trackLaunch,
 			() => navigation,
 		).then(
 			() => t("session.supervisor.restoredSessionUsingOriginalConfiguration"),
@@ -381,56 +391,67 @@ export async function startSession(
 			);
 		}
 		if (!restart) await waitForBrowserShutdown(paths);
-		prepareSessionDirectories(paths);
-		const newProfile = !previous && !existsSync(paths.profilePath);
 		let pendingTemplateDraft: string | undefined;
-		if (!previous && options.template) {
-			const template = await deriveTemplate(
-				options.template,
-				paths.profilePath,
-			);
-			record.template = template.name;
-			record.templateVersion = template.version;
-			if (!config.session?.startUrl && template.url)
-				record.config = templateConfig(config, template.url);
-			pendingTemplateDraft = template.pendingTemplateDraft;
-		}
-		const entry = record.config.session?.startUrl;
-		const useEntry =
-			options.url !== undefined ||
-			(previous !== null &&
-				options.config !== undefined &&
-				entry !== undefined &&
-				entry !== previous.config.session?.startUrl);
-		const navigate = () => planNavigation(paths.statePath, entry, useEntry);
-		if (restart)
-			await restartSession(
-				paths,
-				record,
-				references,
-				navigate,
-				options.config === undefined
-					? async (saved) =>
-							saved.revision === previous?.config.revision
-								? config
-								: prepare(saved)
-					: undefined,
-			);
-		else {
-			try {
-				await launch(paths, record, references, navigate);
-			} catch (error) {
-				if (newProfile && !(await readSession(paths.sessionPath))) {
-					await rm(paths.profilePath, { recursive: true, force: true });
-					await rm(paths.statePath, { force: true });
-				}
-				throw error;
+		let cleanupNewProfile = false;
+		try {
+			await withSessionSlot(paths, restart, startInstance);
+		} catch (error) {
+			if (
+				cleanupNewProfile &&
+				!(await readSession(paths.sessionPath)) &&
+				!(await occupiesSessionSlot(paths).catch(() => true))
+			) {
+				await rm(paths.profilePath, { recursive: true, force: true });
+				await rm(paths.statePath, { force: true });
 			}
+			throw error;
 		}
 		return {
 			...(await finishStart(paths, record, options.editingTemplate)),
 			pendingTemplateDraft,
 		};
+
+		async function startInstance(trackLaunch: TrackSessionLaunch) {
+			prepareSessionDirectories(paths);
+			const newProfile = !previous && !existsSync(paths.profilePath);
+			if (!previous && options.template) {
+				const template = await deriveTemplate(
+					options.template,
+					paths.profilePath,
+				);
+				record.template = template.name;
+				record.templateVersion = template.version;
+				if (!config.session?.startUrl && template.url)
+					record.config = templateConfig(config, template.url);
+				pendingTemplateDraft = template.pendingTemplateDraft;
+			}
+			const entry = record.config.session?.startUrl;
+			const useEntry =
+				options.url !== undefined ||
+				(previous !== null &&
+					options.config !== undefined &&
+					entry !== undefined &&
+					entry !== previous.config.session?.startUrl);
+			const navigate = () => planNavigation(paths.statePath, entry, useEntry);
+			if (restart) {
+				await restartSession(
+					paths,
+					record,
+					references,
+					trackLaunch,
+					navigate,
+					options.config === undefined
+						? async (saved) =>
+								saved.revision === previous?.config.revision
+									? config
+									: prepare(saved)
+						: undefined,
+				);
+				return;
+			}
+			cleanupNewProfile = newProfile;
+			await launch(paths, record, references, trackLaunch, navigate);
+		}
 	}
 }
 
@@ -455,17 +476,20 @@ export function setSessionPluginEnabled(
 		if (changed) {
 			const record = { ...previous, config };
 			if (active) {
-				await restartSession(
-					paths,
-					record,
-					references,
-					() =>
-						planNavigation(
-							paths.statePath,
-							record.config.session?.startUrl,
-							false,
-						),
-					update,
+				await withSessionSlot(paths, true, (trackLaunch) =>
+					restartSession(
+						paths,
+						record,
+						references,
+						trackLaunch,
+						() =>
+							planNavigation(
+								paths.statePath,
+								record.config.session?.startUrl,
+								false,
+							),
+						update,
+					),
 				);
 			} else {
 				if (enabled) await validateConfigPlugins(config);
@@ -522,16 +546,20 @@ export async function withProfileProbe<T>(
 				config: templateConfig(await references.resolve(loadConfig), url, true),
 			};
 			try {
-				prepareSessionDirectories(paths);
-				await copyProfile(profile, paths.profilePath);
-				await launch(paths, record, references, () =>
-					planNavigation(paths.statePath, url, true),
-				);
+				await withSessionSlot(paths, false, async (trackLaunch) => {
+					prepareSessionDirectories(paths);
+					await copyProfile(profile, paths.profilePath);
+					await launch(paths, record, references, trackLaunch, () =>
+						planNavigation(paths.statePath, url, true),
+					);
+				});
 				return await probe(record.name);
 			} finally {
 				await stopRunning(paths);
-				stopped = true;
-				await rm(paths.dir, { recursive: true, force: true });
+				if (!(await occupiesSessionSlot(paths).catch(() => true))) {
+					await rm(paths.dir, { recursive: true, force: true });
+					stopped = true;
+				}
 			}
 		});
 	} finally {

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { t, withLanguage } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { milliseconds } from "../runtime/duration.ts";
+import { idleDurationMs, unlimited } from "../runtime/duration.ts";
 import { localConfigPath } from "../storage/paths.ts";
 import { fields, languageConfig, localConfigSchema } from "./fields.ts";
 import { mapSettings, settingAt } from "./settings.ts";
@@ -65,7 +65,11 @@ export async function readLocalConfig(
 }
 
 export async function readIdleDeletionMs(source?: LocalConfigSource) {
-	const value = globalSettings(await readLocalConfig(source)).session
-		?.deleteIfIdleFor;
-	return value ? milliseconds(value) : undefined;
+	const settings = globalSettings(await readLocalConfig(source));
+	return idleDurationMs(settings.session?.deleteIfIdleFor);
+}
+
+export async function readSessionInstanceLimit() {
+	const settings = globalSettings(await readLocalConfig());
+	return settings.session?.maxInstances ?? unlimited;
 }

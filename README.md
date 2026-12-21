@@ -444,6 +444,21 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 
 English is the default. Set top-level `"language": "zh-CN"` in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) for Simplified Chinese. Set `"language": "en"` to switch back. The setting controls boathook messages and help. Scripts can continue to use the same flags, JSON fields and error codes.
 
+### Session and template limits
+
+Set limits in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). Each state directory has its own limits. The following example shows the built-in defaults.
+
+```json
+{
+  "session": { "maxInstances": 20 },
+  "templates": { "maxCount": "unlimited" }
+}
+```
+
+- `session.maxInstances` counts starting, running, and stopping session instances, including temporary sessions for template logins and login checks. A stopped session frees its slot and keeps its data. Restarting a live session reuses its slot.
+- `templates.maxCount` counts saved template names. Updating or renaming a saved template keeps the same count. A draft can be resumed when there is room to save it.
+- Each field accepts a positive integer or `"unlimited"`. Omit the field to use its built-in default. Changes apply on the next start or template save. Lowering a limit keeps existing instances and templates.
+
 ### Automatic stop and removal
 
 On first install, boathook stops Chrome after **one idle day** and permanently deletes the session after **seven idle days in total**. Both intervals start at `LAST USED`. If your last action finishes at 9 a.m. Monday, Chrome stops at 9 a.m. Tuesday. The session becomes eligible for deletion at 9 a.m. the following Monday. Stopping and checking status leave `LAST USED` unchanged. Starting the browser again resets it.
@@ -468,7 +483,7 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 }
 ```
 
-- **Each rule is optional.** Comment out `deleteIfIdleFor` to keep session data. Omit `stopIfIdleFor` to leave Chrome running until deletion. An empty or missing `session` section or a missing file disables both global rules.
+- Set either rule to `"unlimited"` to disable it explicitly. Omitting either rule from the global file also disables that rule. A session can override an inherited stop interval with `"unlimited"`.
 - Use a positive integer followed by `m`, `h` or `d`. The stop interval also accepts seconds, such as `"90s"`. The rules can expire in any order. With a `7d` stop interval and a `1d` deletion interval, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
 - Regular sessions read `session.stopIfIdleFor` at startup and restart. You can set it in the [session configuration](#session-configuration-and-plugins). In-flight work finishes before an idle stop. Only the global file can enable deletion.
 - Preview idle sessions with `boathook session list --idle 7d`. Deletion permanently removes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
@@ -595,7 +610,7 @@ Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID
 
 ### Inheritance and replacement
 
-Set defaults for all sessions in `~/.boathook/config.json`. Two settings are global only. `language` takes effect on the next command and `session.deleteIfIdleFor` on the next cleanup pass. Sessions can override the other settings.
+Set defaults for all sessions in `~/.boathook/config.json`. `language`, `session.maxInstances`, `session.deleteIfIdleFor`, and `templates.maxCount` are global only. Language takes effect on the next command, deletion on the next cleanup pass, and limits on the next start or template save. Sessions can override the other settings.
 
 ```bash
 # Stop after 90 idle seconds and inherit all other settings

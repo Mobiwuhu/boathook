@@ -3,9 +3,14 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
-import { fields } from "../packages/core/src/config/fields.ts";
 import {
+	fields,
+	localConfigSchema,
+} from "../packages/core/src/config/fields.ts";
+import {
+	readIdleDeletionMs,
 	readLocalConfig,
+	readSessionInstanceLimit,
 	withLocalConfig,
 } from "../packages/core/src/config/local.ts";
 import {
@@ -258,6 +263,64 @@ describe("session configuration", () => {
 			launchSettings(await resolveStartConfig(local, { editingTemplate: true }))
 				.idleTimeout,
 		).toBe(86400);
+	});
+
+	test("quantity limits have global-only defaults and an explicit unlimited value", async () => {
+		const config = await resolveConfig({});
+		const inspect = () =>
+			inspectSettings(sessionPaths("qa").sessionPath, config);
+		expect(await readSessionInstanceLimit()).toBe(20);
+		expect(await inspect()).toMatchObject({
+			session: {
+				maxInstances: { scope: "global", source: "default", value: 20 },
+			},
+			templates: {
+				maxCount: { scope: "global", source: "default", value: "unlimited" },
+			},
+		});
+		for (const value of [0, -1, 1.5, null, "20"]) {
+			expect(
+				localConfigSchema.safeParse({ session: { maxInstances: value } })
+					.success,
+			).toBe(false);
+			expect(
+				localConfigSchema.safeParse({ templates: { maxCount: value } }).success,
+			).toBe(false);
+		}
+		expect(
+			configInputSchema.safeParse({ session: { maxInstances: 5 } }).success,
+		).toBe(false);
+		expect(
+			configInputSchema.safeParse({ templates: { maxCount: 5 } }).success,
+		).toBe(false);
+		expect(configInputSchema.safeParse({ templates: {} }).success).toBe(false);
+		const source = join(root, "config.json");
+		await Bun.write(
+			source,
+			'{"session":{"maxInstances":"unlimited"},"templates":{"maxCount":4}}',
+		);
+		expect(await readSessionInstanceLimit()).toBe("unlimited");
+		expect(await inspect()).toMatchObject({
+			session: { maxInstances: { source, value: "unlimited" } },
+			templates: { maxCount: { source, value: 4 } },
+		});
+	});
+
+	test("unlimited idle deletion and pinned idle stop disable their timers", async () => {
+		const localPath = join(root, "config.json");
+		await Bun.write(
+			localPath,
+			'{"session":{"deleteIfIdleFor":"7d","stopIfIdleFor":"10m"}}',
+		);
+		expect(await readIdleDeletionMs()).toBe(7 * 24 * 60 * 60 * 1000);
+		const config = await resolveConfig({
+			session: { stopIfIdleFor: "unlimited" },
+		});
+		const reopened = await reopenConfig(config, await readLocalConfig());
+		expect(reopened.session?.stopIfIdleFor).toBe("unlimited");
+		expect(launchSettings(reopened).idleTimeout).toBe(0);
+		await Bun.write(localPath, '{"session":{"deleteIfIdleFor":"unlimited"}}');
+		expect(await readIdleDeletionMs()).toBeUndefined();
 	});
 
 	test("inspects each declared path and distinguishes empty values, snapshots and live settings", async () => {

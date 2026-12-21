@@ -36,7 +36,10 @@ export function sessionRuntimePaths(run: string) {
 }
 
 export function sessionPaths(name: string) {
-	const id = namedId(name);
+	return sessionPathsById(namedId(name));
+}
+
+export function sessionPathsById(id: string) {
 	const root = stateRoot();
 	const dir = join(root, "sessions", id);
 	return {

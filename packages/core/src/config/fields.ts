@@ -6,6 +6,7 @@ import {
 	milliseconds,
 	positiveDurationMs,
 	stopDuration,
+	unlimited,
 } from "../runtime/duration.ts";
 import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import { environmentSchema, permissionSchema } from "./schema.ts";
@@ -61,9 +62,14 @@ const retention = snapshot(
 );
 const deletion = z
 	.string()
-	.refine((value) => positiveDurationMs.safeParse(value).success, {
-		error: () => t("runtime.duration.usePositiveDurationSuchAsM"),
-	});
+	.refine(
+		(value) =>
+			value === unlimited || positiveDurationMs.safeParse(value).success,
+		{ error: () => t("config.schema.idleDeletion") },
+	);
+const countLimit = z.union([z.int().positive(), z.literal(unlimited)], {
+	error: () => t("config.schema.countLimit"),
+});
 const commandTimeout = z.string().refine(
 	(value) => {
 		if (!/^\d+(ms|[smhd])$/.test(value)) return false;
@@ -82,8 +88,12 @@ export const fields = {
 	},
 	session: {
 		startUrl: snapshot(z.string().url(), { sensitive: true }),
+		maxInstances: global(countLimit, "live", 20),
 		stopIfIdleFor: follow(stopDuration),
 		deleteIfIdleFor: global(deletion, "live"),
+	},
+	templates: {
+		maxCount: global(countLimit, "live", unlimited),
 	},
 	commands: {
 		timeout: snapshot(commandTimeout, {

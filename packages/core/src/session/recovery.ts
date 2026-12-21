@@ -21,7 +21,7 @@ import {
 	signalProcess,
 } from "../runtime/process-identity.ts";
 import type { SessionPaths } from "./paths.ts";
-import { stopDrainMs } from "./process.ts";
+import { isSessionDaemonProcess, stopDrainMs } from "./process.ts";
 import { profileInUse, readSessionProcess } from "./request.ts";
 
 const cleanupGraceMs = 5_000;
@@ -54,12 +54,7 @@ async function sessionOwners(paths: SessionPaths) {
 			: undefined;
 	const browser = await profileBrowserProcess(paths.profilePath);
 	function daemon() {
-		if (!instance || !marker) return undefined;
-		const identity = inspectProcess(instance.pid);
-		if (
-			identity?.hasArgument("--boathook-daemon") &&
-			identity.hasArgument(marker)
-		)
+		if (instance && marker && isSessionDaemonProcess(instance.pid, marker))
 			return instance.pid;
 	}
 	function chrome() {

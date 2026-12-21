@@ -42,7 +42,11 @@ type Shape<G extends Group, S extends Scope> = {
 		? S extends "session"
 			? never
 			: K
-		: K]: z.ZodOptional<
+		: G[K] extends Group
+			? keyof Shape<G[K], S> extends never
+				? never
+				: K
+			: K]: z.ZodOptional<
 		G[K] extends Field
 			? G[K]["schema"]
 			: G[K] extends Group
@@ -65,7 +69,9 @@ function settingsShape<G extends Group, S extends Scope>(
 			if (scope === "global" || node.policy !== "global")
 				shape[name] = node.schema.optional();
 		} else {
-			shape[name] = z.strictObject(settingsShape(node, scope)).optional();
+			const child = settingsShape(node, scope);
+			if (Object.keys(child).length)
+				shape[name] = z.strictObject(child).optional();
 		}
 	}
 	return shape as Shape<G, S>;

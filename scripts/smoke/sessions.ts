@@ -38,6 +38,7 @@ import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
+import { withTimeout } from "../../packages/core/src/runtime/timeout.ts";
 import { checkClipboard } from "./clipboard.ts";
 import { checkConditions } from "./conditions.ts";
 import { checkDialogs } from "./dialogs.ts";
@@ -972,6 +973,100 @@ async function checkRetention() {
 			.catch(() => undefined);
 		if (worker && inspectProcess(worker.pid)?.hasArgument(worker.id))
 			process.kill(worker.pid, "SIGTERM");
+	}
+}
+
+async function checkInstanceLimits() {
+	const root = await mkdtemp(join(scratch, "instance-limits-"));
+	const configPath = join(root, "config.json");
+	const isolated = { BOATHOOK_STATE_DIR: root };
+	const invoke = (...args: string[]) =>
+		command(["--json", "session", ...args], undefined, scratch, isolated);
+	const setLimit = (maxInstances: number | "unlimited") =>
+		Bun.write(configPath, JSON.stringify({ session: { maxInstances } }));
+	const names = ["slot-a", "slot-b", "slot-c"];
+	function assertAccepted(result: Awaited<ReturnType<typeof command>>) {
+		assert.equal(result.code, 0, result.out || result.err);
+		return JSON.parse(result.out).data;
+	}
+	function assertLimited(result: Awaited<ReturnType<typeof command>>) {
+		assert.equal(result.code, 3, result.out || result.err);
+		assert.equal(JSON.parse(result.out).error.code, "SESSION_LIMIT_REACHED");
+	}
+
+	// Block both daemons in plugin preparation before either owns a browser.
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let requests = 0;
+	const gate = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch() {
+			if (++requests === 2) entered.resolve();
+			await release.promise;
+			return new Response("ok");
+		},
+	});
+	const launches: ReturnType<typeof invoke>[] = [];
+	try {
+		const plugin = join(root, "prepare.ts");
+		await Bun.write(
+			plugin,
+			`import { definePlugin } from ${sdkImport};
+			await (await fetch(${JSON.stringify(gate.url.href)})).text();
+			export default definePlugin({ name: "slot", version: "0.1.0", create: () => ({}) });`,
+		);
+		const input = await writeConfigFile(
+			JSON.stringify({ plugins: [{ id: "slot", entry: plugin }] }),
+		);
+		await setLimit(2);
+		launches.push(
+			invoke("start", "slot-a", "--config", input),
+			invoke("start", "slot-b", "--config", input),
+		);
+		await withTimeout(() => entered.promise, 15_000);
+		assertLimited(await invoke("start", "slot-c"));
+		release.resolve();
+		for (const result of await Promise.all(launches)) assertAccepted(result);
+
+		await setLimit(1);
+		assert.equal(
+			assertAccepted(await invoke("start", "slot-a")).state,
+			"running",
+		);
+		assert.equal(
+			assertAccepted(await invoke("restart", "slot-b")).state,
+			"running",
+		);
+		assertAccepted(await invoke("stop", "slot-a"));
+		assertLimited(await invoke("restart", "slot-a"));
+		assertAccepted(await invoke("stop", "slot-b"));
+
+		const failed = await command(
+			["--json", "session", "start", "slot-c"],
+			undefined,
+			scratch,
+			{ ...isolated, BOATHOOK_CHROME_EXECUTABLE: join(root, "missing-chrome") },
+		);
+		assert.equal(JSON.parse(failed.out).error.code, "START_FAILED");
+		const [first, second] = await Promise.all([
+			invoke("start", "slot-a"),
+			invoke("start", "slot-c"),
+		]);
+		assertAccepted(first.code === 0 ? first : second);
+		assertLimited(first.code === 0 ? second : first);
+
+		await setLimit("unlimited");
+		assertAccepted(await invoke("start", "slot-b"));
+		assert.equal(assertAccepted(await invoke("list", "--running")).length, 2);
+		console.log(
+			"PASS: starts reserve slots across processes, live restarts retain slots, and failed and stopped instances release them",
+		);
+	} finally {
+		release.resolve();
+		await Promise.allSettled(launches);
+		for (const name of names) await invoke("stop", name);
+		gate.stop(true);
 	}
 }
 
@@ -4900,6 +4995,7 @@ try {
 	await checkSessions(fixture.url.href);
 	await checkIdleShutdown(fixture.url.href);
 	await checkRetention();
+	await checkInstanceLimits();
 	await checkColdStart(fixture.url.href);
 	await checkDispatch();
 	await checkPaths();
