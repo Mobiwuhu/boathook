@@ -184,7 +184,7 @@ type BrowserExecution = {
 	operation: BrowserOperation;
 	observationOnly?: boolean;
 	persistentPage?: Page;
-	pageDispatch?: { page: Page; notify: () => void };
+	beforePageDispatch?: () => void;
 };
 
 export class BrowserOperations {
@@ -288,12 +288,9 @@ export class BrowserOperations {
 		return this.views.wrap(resource, resource) as T;
 	}
 
-	withPageDispatch<T>(page: Page, notify: () => void, run: () => T): T {
-		const execution = this.authorize(page);
-		return this.current.run(
-			{ ...execution, pageDispatch: { page, notify } },
-			run,
-		);
+	withPageDispatch<T>(beforePageDispatch: () => void, run: () => T): T {
+		const execution = this.authorize();
+		return this.current.run({ ...execution, beforePageDispatch }, run);
 	}
 
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
@@ -361,7 +358,7 @@ export class BrowserOperations {
 		return this.pageFor(value) ?? fallback;
 	}
 
-	private authorize(resource: Resource, method?: string): BrowserExecution {
+	private authorize(target?: Resource, method?: string): BrowserExecution {
 		const execution = this.current.getStore();
 		if (
 			!execution ||
@@ -374,6 +371,7 @@ export class BrowserOperations {
 				t("browser.operations.browserOperationHasEnded"),
 			);
 		const { operation } = execution;
+		const resource = target ?? operation.resource;
 		if (
 			(operation.resource !== this.context &&
 				operation.resource !== resource) ||
@@ -460,14 +458,13 @@ export class BrowserOperations {
 			);
 			const usesPage =
 				resource !== this.context && !operation.lifecycle && asynchronous;
-			const { pageDispatch } = execution;
 			const dispatch = () => {
 				if (
 					usesPage &&
 					!execution.observationOnly &&
-					pageDispatch?.page === resource
+					operation.resource === resource
 				)
-					pageDispatch.notify();
+					execution.beforePageDispatch?.();
 				const result = this.invoke(execution, method, resource, input);
 				if (!isPromise(result)) return this.views.wrap(result, resource);
 				return Promise.resolve(result).then(async (value) => {

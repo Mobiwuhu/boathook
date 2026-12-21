@@ -609,7 +609,6 @@ export function createSessionCommands(
 			return browser.run(page, execution.signal, (signal) =>
 				usePage(tab, pinned, { ...execution, signal }, true, () =>
 					browser.withPageDispatch(
-						page,
 						() => {
 							tab.identity.refs.snapshotId = undefined;
 						},
