@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { BrowserContext } from "playwright";
@@ -12,7 +13,11 @@ import {
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { bunCliEnv } from "../runtime/executables.ts";
+import { compiledExecutable } from "../runtime/executables.ts";
+import { installPackage } from "../runtime/package-manager.ts";
+import { withPathLock } from "../session/lock.ts";
+import { ensurePrivateDirectory, writeRecord } from "../storage/files.ts";
+import { stateRoot } from "../storage/paths.ts";
 
 const tracesDirectory = artifactDirectory("traces");
 type Tracing = BrowserContext["tracing"];
@@ -165,29 +170,72 @@ export function listTraces(
 	};
 }
 
-export type SpawnFn = (
-	cmd: string,
-	args: string[],
-) => { pid: number | undefined };
-function defaultSpawn(
-	cmd: string,
-	args: string[],
-): { pid: number | undefined } {
-	const proc = Bun.spawn([cmd, ...args], {
-		env: bunCliEnv(),
-		stdio: ["ignore", "ignore", "ignore"],
+const viewerVersion = "1.58.2";
+
+async function traceViewerEntry() {
+	const cwd = process.cwd();
+	if (existsSync(join(cwd, "node_modules", ".bin", "playwright"))) {
+		const manifest = Bun.resolveSync("playwright/package.json", cwd);
+		return join(dirname(manifest), "cli.js");
+	}
+	const cache = ensurePrivateDirectory(
+		join(stateRoot(), "cache", "trace-viewer"),
+	);
+	const directory = join(cache, viewerVersion);
+	const entry = join(directory, "node_modules", "playwright", "cli.js");
+	await withPathLock(join(cache, "install.lock"), async () => {
+		if (existsSync(entry)) return;
+		const stage = await mkdtemp(join(cache, ".stage-"));
+		try {
+			await writeRecord(join(stage, "package.json"), { private: true });
+			const installed = await installPackage(
+				stage,
+				`playwright@${viewerVersion}`,
+			)
+				.then((dependencies) => dependencies.get("playwright"))
+				.catch(() => null);
+			if (
+				installed?.version !== viewerVersion ||
+				!existsSync(join(stage, "node_modules", "playwright", "cli.js"))
+			)
+				throw new Error(t("commands.trace.viewerInstallFailed"));
+			await rm(directory, { recursive: true, force: true });
+			await rename(stage, directory);
+		} finally {
+			await rm(stage, { recursive: true, force: true });
+		}
 	});
+	return entry;
+}
+
+type ViewerProcess = { pid: number | undefined };
+type SpawnFn = (args: string[]) => ViewerProcess | Promise<ViewerProcess>;
+
+async function spawnViewer(args: string[]): Promise<ViewerProcess> {
+	const entry = await traceViewerEntry();
+	const proc = Bun.spawn(
+		[
+			process.execPath,
+			...(compiledExecutable ? [] : [Bun.main]),
+			"--boathook-trace-viewer",
+			entry,
+			...args,
+		],
+		{
+			stdio: ["ignore", "ignore", "ignore"],
+		},
+	);
 	proc.unref();
 	return { pid: proc.pid };
 }
 
-export function viewTrace(
+export async function viewTrace(
 	{ path, latest, port }: { path?: string; latest?: boolean; port?: string },
 	{
-		spawn = defaultSpawn,
+		spawn = spawnViewer,
 		tracesDir = tracesDirectory,
 	}: { spawn?: SpawnFn; tracesDir?: string } = {},
-): Response {
+): Promise<Response> {
 	const selected = latest
 		? listArtifactFiles(tracesDir, TRACE_ARTIFACT_KIND)[0]?.path
 		: path;
@@ -204,14 +252,11 @@ export function viewTrace(
 			ok: false,
 			error: t("commands.trace.traceFileNotFound", { tracePath }),
 		};
-	const localBin = join(process.cwd(), "node_modules", ".bin", "playwright");
-	const args = existsSync(localBin)
-		? [localBin, "show-trace"]
-		: ["x", "--bun", "playwright@1.58.2", "show-trace"];
+	const args: string[] = [];
 	if (port) args.push("--port", port);
 	args.push(tracePath);
 	try {
-		const { pid } = spawn(process.execPath, args);
+		const { pid } = await spawn(args);
 		const parts = [
 			t("commands.trace.traceViewerOpened", { value: basename(tracePath) }),
 		];

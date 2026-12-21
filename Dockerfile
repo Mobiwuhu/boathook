@@ -15,6 +15,7 @@ FROM deps AS build
 WORKDIR /app
 COPY apps ./apps
 COPY packages ./packages
+COPY tsconfig.json tsconfig.product.json ./
 RUN bun run build
 
 FROM oven/bun:${BUN_VERSION}-debian AS runtime

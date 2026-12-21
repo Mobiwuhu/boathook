@@ -20,7 +20,6 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	type CommandAttachment,
 	PLUGIN_API_VERSION,
@@ -58,6 +57,7 @@ import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPinAndDialogs } from "./pin.ts";
+import { buildFixtureSdk } from "./plugin-sdk.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
@@ -67,16 +67,14 @@ import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
 
 const repo = resolve(import.meta.dir, "../..");
-const sdkImport = JSON.stringify(
-	fileURLToPath(import.meta.resolve("@boathook/plugin-sdk")),
-);
-const incurImport = JSON.stringify(Bun.resolveSync("incur", repo));
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
 const renamedTemplate = "renamed-template".padEnd(64, "t");
 const scratch = await mkdtemp(
 	join(process.env.BOATHOOK_SMOKE_TMP ?? "/tmp", "bc-"),
 );
+const fixtureSdk = join(scratch, "fixture-sdk.mjs");
+const sdkImport = JSON.stringify(fixtureSdk);
 
 async function writeConfigFile(json: string): Promise<string> {
 	const path = join(scratch, `config-${crypto.randomUUID()}.json`);
@@ -2785,8 +2783,7 @@ async function checkTabExecution() {
 		const entry = join(scratch, "tab-fixture.ts");
 		await writeFile(
 			entry,
-			`import { definePlugin } from ${sdkImport};
-			import { z } from ${incurImport};
+			`import { definePlugin, z } from ${sdkImport};
 			export default definePlugin({
 				name: ${JSON.stringify(pluginId)}, version: "0.1.0",
 				optionsSchema: z.object({ label: z.string().default("tab fixture") }),
@@ -3943,8 +3940,7 @@ async function checkPlugin(url: string) {
 	await writeFile(
 		join(scratch, "fixture-plugin.ts"),
 		`import { appendFileSync } from "node:fs";
-		import { definePlugin } from ${sdkImport};
-		import { z } from ${incurImport};
+		import { definePlugin, z } from ${sdkImport};
 		appendFileSync(${JSON.stringify(imports)}, String(process.pid) + ${JSON.stringify("\n")});
 		export default definePlugin({
 			name: "fixture", version: "0.1.0",
@@ -4000,8 +3996,7 @@ async function checkPlugin(url: string) {
 	);
 	await writeFile(
 		join(scratch, "report-plugin.ts"),
-		`import { callerPath, definePlugin } from ${sdkImport};
-		import { z } from ${incurImport};
+		`import { callerPath, definePlugin, z } from ${sdkImport};
 		const reportFile = callerPath().meta({ id: "ReportFile" });
 		export default definePlugin({
 			name: "report", version: "0.1.0",
@@ -4329,8 +4324,7 @@ async function checkRollback(url: string) {
 		entry,
 		String.raw`
 		import { appendFile } from "node:fs/promises";
-		import { definePlugin } from ${sdkImport};
-		import { z } from ${incurImport};
+		import { definePlugin, z } from ${sdkImport};
 		export default definePlugin({
 			name: "rollback-fixture", version: "0.1.0",
 			optionsSchema: z.object({ value: z.string() }),
@@ -4706,6 +4700,90 @@ async function checkRollback(url: string) {
 	);
 }
 
+async function checkScopedRegistryPlugin() {
+	const directory = join(scratch, "registry-project");
+	const id = "registry-fixture";
+	const name = `@boathook-smoke/${id}`;
+	const version = "1.0.0";
+	const metadata = {
+		name,
+		version,
+		type: "module",
+		exports: "./index.js",
+		scripts: { preinstall: "exit 1", postinstall: "exit 1" },
+	};
+	const archive = await new Bun.Archive(
+		{
+			"package/package.json": JSON.stringify(metadata),
+			"package/index.js": "export default {};",
+			[`package/${pluginManifestFile}`]: JSON.stringify({
+				id,
+				version,
+				apiVersion: PLUGIN_API_VERSION,
+				commands: [],
+			}),
+		},
+		{ compress: "gzip" },
+	).bytes();
+	const metadataPath = `/npm/${name}`;
+	const archivePath = `${metadataPath}/-/${id}-${version}.tgz`;
+	const token = crypto.randomUUID();
+	const requests = new Set<string>();
+	const registry = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request, server) {
+			if (request.headers.get("authorization") !== `Bearer ${token}`)
+				return new Response(null, { status: 401 });
+			const path = decodeURIComponent(new URL(request.url).pathname);
+			requests.add(path);
+			if (path === archivePath) return new Response(archive);
+			if (path !== metadataPath) return new Response(null, { status: 404 });
+			return Response.json({
+				name,
+				"dist-tags": { latest: version },
+				versions: {
+					[version]: {
+						...metadata,
+						dist: { tarball: new URL(archivePath, server.url).href },
+					},
+				},
+			});
+		},
+	});
+	try {
+		await mkdir(directory);
+		await Bun.write(join(directory, "package.json"), '{"private":true}');
+		await Bun.write(
+			join(directory, ".npmrc"),
+			`@boathook-smoke:registry=${registry.url}npm/\n//${registry.url.host}/npm/:_authToken=${token}\n`,
+		);
+		const result = await command(
+			["--json", "plugin", "install", name],
+			undefined,
+			directory,
+			{
+				PATH: "/usr/bin:/bin",
+				BUN_CONFIG_REGISTRY: "",
+				npm_config_userconfig: join(directory, "user.npmrc"),
+				npm_config_globalconfig: join(directory, "global.npmrc"),
+				npm_config_registry: "http://127.0.0.1:1/",
+				npm_config_fetch_retries: "0",
+			},
+		);
+		assert.equal(result.code, 0, result.out + result.err);
+		const installed = JSON.parse(result.out).data;
+		assert.equal(installed.id, id);
+		assert.equal(installed.version, version);
+		assert.deepEqual(requests, new Set([metadataPath, archivePath]));
+		console.log(
+			"PASS: A scoped npm registry authenticates metadata and archive requests and skips lifecycle scripts",
+		);
+	} finally {
+		registry.stop(true);
+	}
+}
+
 async function checkInstalledPlugin(url: string) {
 	for (const source of ["demo@bad^range", "demo@npm:other@1.0.0"]) {
 		const invalid = await command(["--json", "plugin", "install", source]);
@@ -4714,18 +4792,7 @@ async function checkInstalledPlugin(url: string) {
 	const importTrace = join(scratch, "installed-plugin-imports.txt");
 	const directory = join(scratch, "fixture-package");
 	await mkdir(directory);
-	const sdkEntry = join(scratch, "installed-sdk.ts");
-	await writeFile(
-		sdkEntry,
-		`export * from ${sdkImport}; export { z } from ${incurImport};`,
-	);
-	const sdkBuild = await Bun.build({
-		entrypoints: [sdkEntry],
-		outdir: directory,
-		naming: "sdk.js",
-		target: "bun",
-	});
-	assert(sdkBuild.success, sdkBuild.logs.join("\n"));
+	await cp(fixtureSdk, join(directory, "sdk.js"));
 	const evidence = {
 		name: "Canvas evidence",
 		path: join(scratch, "failed-plugin.png"),
@@ -5144,6 +5211,7 @@ async function checkCanvasFlow(
 
 try {
 	await checkOfflineQueries();
+	await buildFixtureSdk(fixtureSdk, repo);
 	await checkAbandonedStarts();
 	const flows = join(state, "flows");
 	await mkdir(flows, { recursive: true });
@@ -5180,6 +5248,7 @@ try {
 	await checkPlugin(fixture.url.href);
 	await checkDisposalFailures(fixture.url.href);
 	await checkRollback(fixture.url.href);
+	await checkScopedRegistryPlugin();
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
 	await checkTargets({ run, command, sessions, scratch });

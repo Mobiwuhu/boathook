@@ -168,40 +168,38 @@ describe("saved traces", () => {
 		expect(existsSync(newPath)).toBe(true);
 	});
 
-	test("requires a trace path or a saved trace", () => {
+	test("requires a trace path or a saved trace", async () => {
 		const tracesDir = fixtureDirectory();
-		expect(viewTrace({})).toMatchObject({
+		expect(await viewTrace({})).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("Provide a trace file path"),
 		});
-		expect(viewTrace({ path: join(tracesDir, "missing.zip") })).toMatchObject({
+		expect(
+			await viewTrace({ path: join(tracesDir, "missing.zip") }),
+		).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("Trace file not found"),
 		});
-		expect(viewTrace({ latest: true }, { tracesDir })).toMatchObject({
+		expect(await viewTrace({ latest: true }, { tracesDir })).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("No trace files found"),
 		});
 	});
 
-	test("opens a saved trace in the viewer with the requested port", () => {
+	test("opens a saved trace in the viewer with the requested port", async () => {
 		const tracesDir = fixtureDirectory();
 		const path = join(tracesDir, "recorded.zip");
 		writeFileSync(path, "trace");
-		const spawn = mock((_cmd: string, _args: string[]) => ({ pid: 12345 }));
+		const spawn = mock((_args: string[]) => ({ pid: 12345 }));
 		expect(
-			viewTrace({ latest: true, port: "9300" }, { tracesDir, spawn }),
+			await viewTrace({ latest: true, port: "9300" }, { tracesDir, spawn }),
 		).toMatchObject({
 			ok: true,
 			data: expect.stringContaining("(PID: 12345)"),
 		});
-		expect(spawn.mock.calls[0]?.[1].slice(-3)).toEqual([
-			"--port",
-			"9300",
-			path,
-		]);
+		expect(spawn.mock.calls[0]?.[0]).toEqual(["--port", "9300", path]);
 		expect(
-			viewTrace(
+			await viewTrace(
 				{ path },
 				{
 					spawn: () => {

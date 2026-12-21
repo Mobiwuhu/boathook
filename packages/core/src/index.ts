@@ -35,6 +35,7 @@ export {
 } from "./session/queries.ts";
 export { SessionStopError } from "./session/recovery.ts";
 export { sessionCommand, sessionRequest } from "./session/request.ts";
+export { activateRetention } from "./session/retention-worker.ts";
 export {
 	listSessions,
 	removeSession,
@@ -57,5 +58,6 @@ export {
 	renameTemplate,
 	requireTemplateLoginSession,
 } from "./session/templates.ts";
+export { assertUpgradeCompatibility } from "./session/upgrade-compatibility.ts";
 export { ensurePrivateDirectory } from "./storage/files.ts";
 export { stateRoot } from "./storage/paths.ts";

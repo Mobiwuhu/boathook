@@ -14,6 +14,7 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { namedId } from "../../packages/core/src/session/paths.ts";
+import { buildFixtureSdk } from "./plugin-sdk.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const launcher =
@@ -117,10 +118,12 @@ try {
 	assert.equal(generated.exitCode, 0, generated.stderr.toString());
 	secure = fixture({ cert: Bun.file(cert), key: Bun.file(key) });
 	const ports = { http: plain.port, https: secure.port };
+	const sdk = join(scratch, "fixture-sdk.mjs");
+	await buildFixtureSdk(sdk, repo);
 	await Bun.write(
 		peer,
 		`
-import { definePlugin, getLanguage } from ${JSON.stringify(Bun.resolveSync("@boathook/plugin-sdk", repo))};
+import { definePlugin, getLanguage } from ${JSON.stringify(sdk)};
 export default definePlugin({
   name: "network-peer", version: "1.0.0",
   create({ command }) {

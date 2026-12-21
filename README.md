@@ -12,7 +12,7 @@
 
 ## Quick start
 
-Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The CLI includes Bun.
+Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The executable bundles the Bun runtime and a package manager for plugins.
 
 ```bash
 bash -o pipefail -c '
@@ -597,7 +597,7 @@ For agents, `boathook --json --llms-full` lists available commands. Put global f
 
 Plugins are optional. Use [headers](packages/headers/README.md) to set a request header for one session. Without a host filter it applies to all hosts in that session.
 
-`plugin list` shows installed packages. Select a session to list its enabled plugins. `plugin install` runs locally. Enabling or disabling a plugin requires a session. `--observe` and `--input-hold` apply only to supported built-in page actions.
+`plugin list` shows installed packages. Select a session to list its enabled plugins. `plugin install` accepts a package name, a local directory or a `.tgz` archive. Registry installs use npm settings from `.npmrc`, including scoped registries and authentication. Lifecycle scripts are disabled. Enabling or disabling a plugin requires a session. `--observe` and `--input-hold` apply only to supported built-in page actions.
 
 ```bash
 boathook plugin install @boathook/headers
@@ -689,7 +689,7 @@ The installer checks compatibility before asking to stop running sessions. It sw
 
 ## Development
 
-Use the Bun version in [`.bun-version`](.bun-version). For a source install, run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` first to use an existing Chrome installation.
+Use the Bun version in [`.bun-version`](.bun-version). The build uses Bun's experimental native AOT compiler and allows loading scripts and plugins from disk. For a source install, run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` first to use an existing Chrome installation.
 
 <details>
 <summary>Build, test, and check the session model</summary>

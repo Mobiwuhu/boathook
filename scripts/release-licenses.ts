@@ -31,6 +31,13 @@ const patchrightPackages = new Set([
 	"patchright@v1.59.4",
 	"patchright-core@v1.59.4",
 ]);
+const supplementalLicenses = new Map([
+	["@npmcli/agent@5.0.2", "npmcli-agent-5.0.2.txt"],
+	["@sigstore/verify@4.1.5", "sigstore-verify-4.1.5.txt"],
+	["proxy-agent-negotiate@1.1.0", "proxy-agent-negotiate-1.1.0.txt"],
+	["spdx-exceptions@2.5.0", "spdx-exceptions-2.5.0.txt"],
+	["spdx-license-ids@3.0.24", "spdx-license-ids-3.0.24.txt"],
+]);
 const licenseName = /^(?:licen[cs]e|copying)(?:[.-]|$)/i;
 const noticeName = /^(?:notice|third[-_ ]?party[-_ ]?notices?)(?:[.-]|$)/i;
 
@@ -82,7 +89,13 @@ export async function writeBundleLicenses(
 			name,
 			path: join(packageDir, name),
 		}));
-		if (id === "imurmurhash@0.1.4") {
+		const supplemental = supplementalLicenses.get(id);
+		if (supplemental) {
+			documents.push({
+				name: "LICENSE.txt",
+				path: join(import.meta.dir, "license-files", supplemental),
+			});
+		} else if (id === "imurmurhash@0.1.4") {
 			// This release includes its MIT notice in the README.
 			documents.push({
 				name: "README.md",

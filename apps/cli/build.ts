@@ -14,9 +14,14 @@ const result = await Bun.build({
 	entrypoints: ["standalone.ts", "../../packages/core/src/daemon/watchdog.ts"],
 	target: "bun",
 	format: "esm",
-	bytecode: true,
+	tsconfig: "../../tsconfig.product.json",
 	external: ["electron", "chromium-bidi"],
-	compile: { outfile: "../../dist/boathook", autoloadPackageJson: true },
+	compile: {
+		outfile: "../../dist/boathook",
+		aot: true,
+		aotAllowCodeFromDisk: true,
+		autoloadPackageJson: true,
+	},
 	naming: { entry: "[name].[ext]", asset: "driver/[name].[ext]" },
 	metafile: !!metafile,
 	plugins: [

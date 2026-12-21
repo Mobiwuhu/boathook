@@ -1,15 +1,19 @@
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { rename } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import {
+	activateRetention,
+	assertUpgradeCompatibility,
+	installedPlugins,
+	installPlugin,
+} from "@boathook/core";
+import { withLocalConfig } from "@boathook/core/config";
 import { t } from "@boathook/i18n";
-import { withLocalConfig } from "../packages/core/src/config/local.ts";
-import { activateRetention } from "../packages/core/src/session/retention-worker.ts";
-import { assertUpgradeCompatibility } from "../packages/core/src/session/upgrade-compatibility.ts";
 
 type RunningSession = { name: string; state: "running"; pid: number };
 type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
 
-const [entry, mode] = process.argv.slice(2);
 const env: NodeJS.ProcessEnv = { ...process.env, BOATHOOK_SESSION: "" };
 delete env.BUN_BE_BUN;
 
@@ -28,7 +32,10 @@ function isSession(value: unknown): value is Session {
 	);
 }
 
-async function previousCommand(...args: string[]): Promise<unknown> {
+async function previousCommand(
+	entry: string,
+	...args: string[]
+): Promise<unknown> {
 	if (!entry)
 		throw new Error(
 			t("release.installUpgrade.couldNotFindPreviousCommandEntry"),
@@ -64,8 +71,8 @@ async function previousCommand(...args: string[]): Promise<unknown> {
 	return result.data;
 }
 
-async function runningSessions(): Promise<RunningSession[]> {
-	const sessions = await previousCommand("session", "list");
+async function runningSessions(entry: string): Promise<RunningSession[]> {
+	const sessions = await previousCommand(entry, "session", "list");
 	if (!Array.isArray(sessions) || !sessions.every(isSession))
 		throw new Error(
 			t("release.installUpgrade.oldReturnedAnInvalidSessionList"),
@@ -100,8 +107,8 @@ async function confirm(names: string): Promise<boolean> {
 
 // The installed executable owns its daemons. Resolve its management paths
 // from its own catalog before stopping the first approved process.
-async function shutdownCommands() {
-	const catalog = (await previousCommand("--llms-full")) as {
+async function shutdownCommands(entry: string) {
+	const catalog = (await previousCommand(entry, "--llms-full")) as {
 		commands?: { name: string }[];
 	};
 	function resolve(action: string) {
@@ -117,8 +124,8 @@ async function shutdownCommands() {
 	return { status: resolve("status"), stop: resolve("stop") };
 }
 
-async function stopForUpgrade() {
-	const running = await runningSessions();
+async function stopForUpgrade(entry: string, mode: string) {
+	const running = await runningSessions(entry);
 	if (!running.length) return;
 	const names = running.map(({ name }) => name).join("、");
 	if (mode === "--check-stopped")
@@ -139,16 +146,16 @@ async function stopForUpgrade() {
 	}
 
 	const approved = new Map(running.map(({ name, pid }) => [name, pid]));
-	const current = await runningSessions();
+	const current = await runningSessions(entry);
 	if (current.some(({ name, pid }) => approved.get(name) !== pid))
 		throw new Error(
 			t("release.installUpgrade.runningSessionsHaveChangedPleaseRerun"),
 		);
-	const commands = await shutdownCommands();
+	const commands = await shutdownCommands(entry);
 	const stopped: string[] = [];
 	for (const { name, pid } of current) {
 		try {
-			const session = await previousCommand(...commands.status, name);
+			const session = await previousCommand(entry, ...commands.status, name);
 			if (
 				!isSession(session) ||
 				session.name !== name ||
@@ -165,7 +172,7 @@ async function stopForUpgrade() {
 							name,
 						}),
 					);
-				receipt = await previousCommand(...commands.stop, name);
+				receipt = await previousCommand(entry, ...commands.stop, name);
 			}
 			stopped.push(name);
 			if (
@@ -196,15 +203,14 @@ async function stopForUpgrade() {
 	}
 }
 
-async function activate() {
-	const [target, source] = process.argv.slice(4);
+async function activate(entry: string, target: string, source?: string) {
 	if (!entry || !target)
 		throw new Error(t("release.installUpgrade.missingEntrySwitch"));
 	await activateRetention(entry, source ?? target, async () => {
 		const link = Bun.spawn(
 			[
 				"bash",
-				join(import.meta.dir, "install-entry.sh"),
+				join(process.cwd(), "scripts", "install-entry.sh"),
 				target,
 				...(source ? [source] : []),
 			],
@@ -219,15 +225,83 @@ async function activate() {
 	});
 }
 
-await withLocalConfig(async () => {
+type PackageManifest = {
+	version: string;
+	platform: string;
+	bun: string;
+	chrome: { version: string; url: string; sha256: string; directory: string };
+	ffmpeg: {
+		url: string;
+		sha256: string;
+		directory: string;
+		executable: string;
+	};
+	plugins: { id: string; version: string; file: string }[];
+};
+
+function packageManifest(): Promise<PackageManifest> {
+	return Bun.file("manifest.json").json();
+}
+
+async function printManifest(noPlugins: string) {
+	const { version, platform, bun, chrome, ffmpeg, plugins } =
+		await packageManifest();
+	console.log(
+		[
+			version,
+			platform,
+			chrome.version,
+			chrome.url,
+			chrome.sha256,
+			chrome.directory,
+			bun,
+			plugins.map(({ id }) => id).join(", ") || noPlugins,
+			ffmpeg.url,
+			ffmpeg.sha256,
+			ffmpeg.directory,
+			ffmpeg.executable,
+		].join("\n"),
+	);
+}
+
+async function installBundledPlugins() {
+	const { plugins } = await packageManifest();
+	if (!plugins.length) return;
+	const installed = await installedPlugins();
+	for (const { id, version, file } of plugins) {
+		if (!/^plugins\/[a-zA-Z0-9_.%+-]+\.tgz$/.test(file))
+			throw new Error(t("installer.invalidPluginFile"));
+		if (installed.get(id)?.version === version) continue;
+		await installPlugin(resolve(file));
+	}
+}
+
+export async function runReleaseInstaller([
+	operation,
+	first = "",
+	second = "",
+	source,
+]: string[]) {
 	try {
-		if (mode === "--activate") await activate();
-		else {
-			await assertUpgradeCompatibility();
-			if (mode !== "--inspect") await stopForUpgrade();
-		}
+		if (operation === "manifest") return await printManifest(first);
+		if (operation === "rename") return await rename(first, second);
+		await withLocalConfig(async () => {
+			switch (operation) {
+				case "activate":
+					return activate(first, second, source);
+				case "plugins":
+					return installBundledPlugins();
+				case "inspect":
+					return assertUpgradeCompatibility();
+				case "stop":
+					await assertUpgradeCompatibility();
+					return stopForUpgrade(first, second);
+				default:
+					throw new Error(t("installer.usage"));
+			}
+		}, true);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exitCode = 1;
 	}
-}, true);
+}

@@ -12,7 +12,7 @@
 
 ## 快速上手
 
-在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg，CLI 已内置 Bun。
+在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg。可执行文件内置 Bun 运行时和插件包管理器。
 
 ```bash
 bash -o pipefail -c '
@@ -597,7 +597,7 @@ Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等�
 
 插件按需安装。例如，[headers](packages/headers/README.zh-CN.md) 可以给单个会话设置请求头。省略域名过滤条件时，规则对该会话访问的所有主机生效。
 
-`plugin list` 列出本机已安装的插件，选择会话后列出该会话启用的插件。`plugin install` 在本机执行。启用和停用插件需要选择会话。`--observe` 和 `--input-hold` 仅用于支持它们的内置页面动作。
+`plugin list` 列出本机已安装的插件，选择会话后列出该会话启用的插件。`plugin install` 接受包名、本地目录或 `.tgz` 归档。从 registry 安装时读取 `.npmrc` 中的 npm 设置，包括 scope 对应的 registry 和身份验证配置。安装过程禁用生命周期脚本。启用和停用插件需要选择会话。`--observe` 和 `--input-hold` 仅用于支持它们的内置页面动作。
 
 ```bash
 boathook plugin install @boathook/headers
@@ -689,7 +689,7 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 
 ## 参与开发
 
-使用 [`.bun-version`](.bun-version) 指定的 Bun 版本。从源码安装时运行 `bash setup.sh`。若要复用已安装的 Chrome，先设置 `BOATHOOK_CHROME_EXECUTABLE`。
+使用 [`.bun-version`](.bun-version) 指定的 Bun 版本。构建使用 Bun 实验性的原生 AOT 编译器，支持从磁盘加载脚本和插件。从源码安装时运行 `bash setup.sh`。若要复用已安装的 Chrome，先设置 `BOATHOOK_CHROME_EXECUTABLE`。
 
 <details>
 <summary>编译、测试与会话模型检查</summary>

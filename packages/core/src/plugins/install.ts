@@ -3,7 +3,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import parsePackageArg from "npm-package-arg";
-import { bunCliEnv } from "../runtime/executables.ts";
+import {
+	installPackage,
+	packLocalPackage,
+} from "../runtime/package-manager.ts";
 import { ensurePrivateDirectory, writeRecord } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import {
@@ -24,16 +27,6 @@ function isRegistryPackage(source: string): boolean {
 	} catch {
 		return false;
 	}
-}
-
-function runBun(args: string[], cwd: string): Promise<number> {
-	return Bun.spawn([process.execPath, ...args], {
-		cwd,
-		env: bunCliEnv(),
-		stdin: "ignore",
-		stdout: "ignore",
-		stderr: "ignore",
-	}).exited;
 }
 
 export async function installPlugin(source: string) {
@@ -64,32 +57,27 @@ export async function installPlugin(source: string) {
 		await writeRecord(manifest, { private: true });
 		let input = source;
 		if (packDirectory) {
-			const filename = "plugin.tgz";
-			const packed = await runBun(
-				["pm", "pack", "--ignore-scripts", "--filename", join(stage, filename)],
-				source,
-			);
-			if (packed !== 0)
+			input = join(stage, "plugin.tgz");
+			try {
+				await packLocalPackage(source, input);
+			} catch {
 				throw new CommandError(
 					"PLUGIN_PACK_FAILED",
-					t("plugins.install.bunFailedBundleLocalPluginPlease"),
+					t("plugins.install.packFailed"),
 					1,
 				);
-			input = `./${filename}`;
+			}
 		}
-		if (
-			(await runBun(
-				["add", "--ignore-scripts", "--exact", "--save-text-lockfile", input],
-				stage,
-			)) !== 0
-		)
+		const dependencies = await installPackage(stage, input).catch(() => {
 			throw new CommandError(
 				"PLUGIN_INSTALL_FAILED",
-				t("plugins.install.bunFailedInstallPluginPleaseCheck"),
+				t("plugins.install.installFailed"),
 				1,
 			);
+		});
 		const packageName = await installedPackageName(stage);
-		if (!packageName)
+		const installed = packageName && dependencies.get(packageName);
+		if (!packageName || !installed || (!local && !installed.resolved))
 			throw new CommandError(
 				"PLUGIN_INSTALL_FAILED",
 				t("plugins.install.noInstalledPackageFoundPleaseCheck"),
@@ -115,6 +103,18 @@ export async function installPlugin(source: string) {
 					PLUGIN_API_VERSION,
 				}),
 			);
+		// Persist the existing slot receipt so older installs can still be replaced
+		// or collected. The catalog uses only the top-level resolution.
+		await writeRecord(join(stage, "bun.lock"), {
+			packages: {
+				[packageName]: [
+					`${packageName}@${installed.version}`,
+					installed.resolved ?? "",
+					{},
+					installed.integrity,
+				],
+			},
+		});
 		const { commands, ...identity } = installedManifest;
 		const receipt = await withPluginCatalogLock(async () => {
 			const directory = await mkdtemp(join(packages, "pkg-"));
