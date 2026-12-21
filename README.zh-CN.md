@@ -450,13 +450,13 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 
 ```json
 {
-  "session": { "maxInstances": 20 },
-  "templates": { "maxCount": "unlimited" }
+  "session": { "maxConcurrentInstances": 20 },
+  "template": { "maxSavedCount": "unlimited" }
 }
 ```
 
-- `session.maxInstances` 统计启动中、运行中和关停中的会话实例，也包含模板登录和登录校验的临时会话。`session list` 和 `session status NAME` 会将已占用名额、尚未就绪的会话显示为 `starting`。会话停机后释放名额并保留资料。重启运行中的会话会沿用原名额。
-- `templates.maxCount` 按已保存的模板名称计数。更新或改名沿用原名额。达到上限后可以保留草稿，等有名额再保存。
+- `session.maxConcurrentInstances` 统计启动中、运行中和关停中的会话实例，也包含模板登录和登录校验的临时会话。`session list` 和 `session status NAME` 会将已占用名额、尚未就绪的会话显示为 `starting`。会话停机后释放名额并保留资料。重启运行中的会话会沿用原名额。
+- `template.maxSavedCount` 按已保存的模板名称计数。更新或改名沿用原名额。达到上限后可以保留草稿，等有名额再保存。
 - 两项均接受正整数或 `"unlimited"`，省略时使用内置默认值。修改在下一次启动或保存模板时生效。调低上限会保留已有实例和模板。
 
 ### 自动停机和删除
@@ -610,7 +610,7 @@ boathook --session preview \
 
 ### 继承与替换
 
-`~/.boathook/config.json` 可以为所有会话设置默认值。`language`、`session.maxInstances`、`session.deleteIfIdleFor` 和 `templates.maxCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
+`~/.boathook/config.json` 可以为所有会话设置默认值。`language`、`session.maxConcurrentInstances`、`session.deleteIfIdleFor` 和 `template.maxSavedCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
 
 ```bash
 # 新会话闲置 90 秒后停机，其余设置继承全局

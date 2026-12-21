@@ -66,8 +66,8 @@ function withTemplateCatalogLock<T>(run: () => Promise<T>) {
 
 export async function assertTemplateCapacity(dir: string) {
 	if ((await readCurrent(dir))?.version) return;
-	const { templates } = globalSettings(await readLocalConfig());
-	const limit = templates?.maxCount;
+	const { template } = globalSettings(await readLocalConfig());
+	const limit = template?.maxSavedCount;
 	if (typeof limit !== "number") return;
 	const directories = await listDirectories(join(stateRoot(), "templates"));
 	const entries = await Promise.all(directories.map(readCurrent));

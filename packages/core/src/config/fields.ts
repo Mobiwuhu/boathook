@@ -92,12 +92,12 @@ export const fields = {
 			sensitive: true,
 			preserveMissing: true,
 		}),
-		maxInstances: global(countLimit, "live", 20),
+		maxConcurrentInstances: global(countLimit, "live", 20),
 		stopIfIdleFor: follow(stopDuration),
 		deleteIfIdleFor: global(deletion, "live"),
 	},
-	templates: {
-		maxCount: global(countLimit, "live", unlimited),
+	template: {
+		maxSavedCount: global(countLimit, "live", unlimited),
 	},
 	commands: {
 		timeout: snapshot(commandTimeout, {

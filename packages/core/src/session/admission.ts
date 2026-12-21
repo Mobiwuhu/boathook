@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
-import { readSessionInstanceLimit } from "../config/local.ts";
+import { readConcurrentSessionLimit } from "../config/local.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
@@ -144,7 +144,7 @@ export async function withSessionSlot<T>(
 				(await readProcess(paths.processPath))?.id !== previous.id
 			)
 				throw startupBusy();
-			const limit = await readSessionInstanceLimit();
+			const limit = await readConcurrentSessionLimit();
 			if (
 				typeof limit === "number" &&
 				!(replacing && (await profileInUse(paths)))

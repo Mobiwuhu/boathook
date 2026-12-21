@@ -450,13 +450,13 @@ Set limits in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). 
 
 ```json
 {
-  "session": { "maxInstances": 20 },
-  "templates": { "maxCount": "unlimited" }
+  "session": { "maxConcurrentInstances": 20 },
+  "template": { "maxSavedCount": "unlimited" }
 }
 ```
 
-- `session.maxInstances` counts starting, running, and stopping session instances, including temporary sessions for template logins and login checks. `session list` and `session status NAME` show a reserved session as `starting` until it is ready. A stopped session frees its slot and keeps its data. Restarting a live session reuses its slot.
-- `templates.maxCount` counts saved template names. Updating or renaming a saved template keeps the same count. A draft can be resumed when there is room to save it.
+- `session.maxConcurrentInstances` counts starting, running, and stopping session instances, including temporary sessions for template logins and login checks. `session list` and `session status NAME` show a reserved session as `starting` until it is ready. A stopped session frees its slot and keeps its data. Restarting a live session reuses its slot.
+- `template.maxSavedCount` counts saved template names. Updating or renaming a saved template keeps the same count. A draft can be resumed when there is room to save it.
 - Each field accepts a positive integer or `"unlimited"`. Omit the field to use its built-in default. Changes apply on the next start or template save. Lowering a limit keeps existing instances and templates.
 
 ### Automatic stop and removal
@@ -610,7 +610,7 @@ Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID
 
 ### Inheritance and replacement
 
-Set defaults for all sessions in `~/.boathook/config.json`. `language`, `session.maxInstances`, `session.deleteIfIdleFor`, and `templates.maxCount` are global only. Language takes effect on the next command, deletion on the next cleanup pass, and limits on the next start or template save. Sessions can override the other settings.
+Set defaults for all sessions in `~/.boathook/config.json`. `language`, `session.maxConcurrentInstances`, `session.deleteIfIdleFor`, and `template.maxSavedCount` are global only. Language takes effect on the next command, deletion on the next cleanup pass, and limits on the next start or template save. Sessions can override the other settings.
 
 ```bash
 # Stop after 90 idle seconds and inherit all other settings

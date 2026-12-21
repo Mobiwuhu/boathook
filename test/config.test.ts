@@ -9,9 +9,9 @@ import {
 	localConfigSchema,
 } from "../packages/core/src/config/fields.ts";
 import {
+	readConcurrentSessionLimit,
 	readIdleDeletionMs,
 	readLocalConfig,
-	readSessionInstanceLimit,
 	withLocalConfig,
 } from "../packages/core/src/config/local.ts";
 import {
@@ -305,40 +305,54 @@ describe("session configuration", () => {
 		const config = await resolveConfig({});
 		const inspect = () =>
 			inspectSettings(sessionPaths("qa").sessionPath, config);
-		expect(await readSessionInstanceLimit()).toBe(20);
+		expect(await readConcurrentSessionLimit()).toBe(20);
 		expect(await inspect()).toMatchObject({
 			session: {
-				maxInstances: { scope: "global", source: "default", value: 20 },
+				maxConcurrentInstances: {
+					scope: "global",
+					source: "default",
+					value: 20,
+				},
 			},
-			templates: {
-				maxCount: { scope: "global", source: "default", value: "unlimited" },
+			template: {
+				maxSavedCount: {
+					scope: "global",
+					source: "default",
+					value: "unlimited",
+				},
 			},
 		});
 		for (const value of [0, -1, 1.5, null, "20"]) {
 			expect(
-				localConfigSchema.safeParse({ session: { maxInstances: value } })
-					.success,
+				localConfigSchema.safeParse({
+					session: { maxConcurrentInstances: value },
+				}).success,
 			).toBe(false);
 			expect(
-				localConfigSchema.safeParse({ templates: { maxCount: value } }).success,
+				localConfigSchema.safeParse({ template: { maxSavedCount: value } })
+					.success,
 			).toBe(false);
 		}
 		expect(
-			configInputSchema.safeParse({ session: { maxInstances: 5 } }).success,
+			configInputSchema.safeParse({ session: { maxConcurrentInstances: 5 } })
+				.success,
 		).toBe(false);
 		expect(
-			configInputSchema.safeParse({ templates: { maxCount: 5 } }).success,
+			configInputSchema.safeParse({ template: { maxSavedCount: 5 } }).success,
 		).toBe(false);
-		expect(configInputSchema.safeParse({ templates: {} }).success).toBe(false);
+		expect(configInputSchema.safeParse({ template: {} }).success).toBe(false);
 		const source = join(root, "config.json");
 		await Bun.write(
 			source,
-			'{"session":{"maxInstances":"unlimited"},"templates":{"maxCount":4}}',
+			JSON.stringify({
+				session: { maxConcurrentInstances: "unlimited" },
+				template: { maxSavedCount: 4 },
+			}),
 		);
-		expect(await readSessionInstanceLimit()).toBe("unlimited");
+		expect(await readConcurrentSessionLimit()).toBe("unlimited");
 		expect(await inspect()).toMatchObject({
-			session: { maxInstances: { source, value: "unlimited" } },
-			templates: { maxCount: { source, value: 4 } },
+			session: { maxConcurrentInstances: { source, value: "unlimited" } },
+			template: { maxSavedCount: { source, value: 4 } },
 		});
 	});
 

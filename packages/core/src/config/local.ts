@@ -69,7 +69,7 @@ export async function readIdleDeletionMs(source?: LocalConfigSource) {
 	return idleDurationMs(settings.session?.deleteIfIdleFor);
 }
 
-export async function readSessionInstanceLimit() {
+export async function readConcurrentSessionLimit() {
 	const settings = globalSettings(await readLocalConfig());
-	return settings.session?.maxInstances ?? unlimited;
+	return settings.session?.maxConcurrentInstances ?? unlimited;
 }

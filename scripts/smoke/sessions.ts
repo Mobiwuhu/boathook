@@ -982,8 +982,11 @@ async function checkInstanceLimits() {
 	const isolated = { BOATHOOK_STATE_DIR: root };
 	const invoke = (...args: string[]) =>
 		command(["--json", "session", ...args], undefined, scratch, isolated);
-	const setLimit = (maxInstances: number | "unlimited") =>
-		Bun.write(configPath, JSON.stringify({ session: { maxInstances } }));
+	const setLimit = (maxConcurrentInstances: number | "unlimited") =>
+		Bun.write(
+			configPath,
+			JSON.stringify({ session: { maxConcurrentInstances } }),
+		);
 	const names = ["slot-a", "slot-b", "slot-c"];
 	function assertAccepted(result: Awaited<ReturnType<typeof command>>) {
 		assert.equal(result.code, 0, result.out || result.err);
@@ -1099,7 +1102,10 @@ async function checkAbandonedStarts() {
 	const entered = join(root, "entered");
 	const release = join(root, "release");
 	const plugin = join(root, "block-start.ts");
-	await Bun.write(join(root, "config.json"), '{"session":{"maxInstances":1}}');
+	await Bun.write(
+		join(root, "config.json"),
+		'{"session":{"maxConcurrentInstances":1}}',
+	);
 	await Bun.write(
 		plugin,
 		`

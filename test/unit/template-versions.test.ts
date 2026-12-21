@@ -85,7 +85,7 @@ test("preserves the previous saved template and draft if the new snapshot fails 
 
 test("serializes concurrent template publications and preserves the rejected draft", async () => {
 	const config = join(directory, "state", "config.json");
-	await Bun.write(config, '{"templates":{"maxCount":1}}');
+	await Bun.write(config, '{"template":{"maxSavedCount":1}}');
 	const other = "second";
 	const ready = Promise.withResolvers<void>();
 	let prepared = 0;
@@ -124,7 +124,7 @@ test("serializes concurrent template publications and preserves the rejected dra
 	expect((await renameTemplate(winner, "renamed")).name).toBe("renamed");
 	await removeTemplate("renamed");
 	await publish(draft.name);
-	await Bun.write(config, '{"templates":{"maxCount":"unlimited"}}');
+	await Bun.write(config, '{"template":{"maxSavedCount":"unlimited"}}');
 	await publish(winner);
 	expect((await listTemplates()).map(({ name }) => name)).toEqual(
 		[name, other].sort(),
