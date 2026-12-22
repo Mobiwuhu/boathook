@@ -902,6 +902,7 @@
 	"daemon.main.chromeUnexpectedlyDisconnectedDuringSessionShutdown": "Chrome unexpectedly disconnected during session shutdown.",
 	"daemon.main.invalidSessionNavigationParameters": "Invalid session navigation parameters.",
 	"daemon.main.missingSessionStartupChannel": "Missing session startup channel.",
+	"daemon.main.sessionStartupPhase": "Session startup phase",
 	"daemon.main.sessionStartupRollbackFailed": "Session startup rollback failed.",
 	"daemon.main.sessionStartupWasCancelled": "Session startup was cancelled.",
 	"daemon.server.authenticationFailedInvalidOrMissingToken": "Authentication failed: invalid or missing token.",

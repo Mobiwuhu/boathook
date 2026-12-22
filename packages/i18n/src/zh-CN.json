@@ -902,6 +902,7 @@
 	"daemon.main.chromeUnexpectedlyDisconnectedDuringSessionShutdown": "Chrome 在会话关停时意外断开。",
 	"daemon.main.invalidSessionNavigationParameters": "会话导航参数无效。",
 	"daemon.main.missingSessionStartupChannel": "缺少会话启动通道。",
+	"daemon.main.sessionStartupPhase": "会话启动阶段",
 	"daemon.main.sessionStartupRollbackFailed": "会话启动回滚失败。",
 	"daemon.main.sessionStartupWasCancelled": "会话启动已取消。",
 	"daemon.server.authenticationFailedInvalidOrMissingToken": "身份验证失败：令牌无效或缺失。",

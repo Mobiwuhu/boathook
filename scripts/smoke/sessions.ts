@@ -91,7 +91,8 @@ const state = join(
 const env = {
 	...process.env,
 	BOATHOOK_STATE_DIR: state,
-	BOATHOOK_LOG_LEVEL: "info",
+	BOATHOOK_LOG_LEVEL: process.env.BOATHOOK_LOG_LEVEL ?? "debug",
+	DEBUG: process.env.DEBUG ?? "pw:api,pw:browser",
 	BOATHOOK_LOG_FORMAT: "text",
 	BOATHOOK_CHROME_EXECUTABLE:
 		process.env.BOATHOOK_SMOKE_CHROME ?? process.env.BOATHOOK_CHROME_EXECUTABLE,
@@ -5468,7 +5469,7 @@ try {
 			join(state, "sessions", dir, "daemon.log"),
 			"utf8",
 		).catch(() => "");
-		if (log) console.error(log.slice(-2500));
+		if (log) console.error(`${dir}/daemon.log`, log.slice(-5000));
 	}
 	throw error;
 } finally {
