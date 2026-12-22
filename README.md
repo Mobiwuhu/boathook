@@ -221,6 +221,21 @@ boathook --json --session qa diff screenshot --baseline baseline.png --threshold
 
 Use a `.png`, `.jpg` or `.jpeg` extension to select the file encoding. `diff screenshot --threshold` sets per-channel color tolerance (default 0.1). The receipt includes the changed-pixel percentage and any dimension mismatch. Capture a matching viewport or element for the baseline.
 
+### Record and replay a trace
+
+Start recording before navigation so the trace includes the page's stylesheets and images. Select an action in the viewer to inspect the DOM, screenshots and network requests around it.
+
+```bash
+boathook --session qa trace start --screenshots --snapshots
+boathook --session qa goto https://example.com
+boathook --session qa trace stop --out trace.zip
+boathook --session qa trace view trace.zip
+```
+
+The executable includes the Trace Viewer. Playback works offline and uses the same driver version as recording. Omit `--out` to save in the session's trace directory, then use `trace view --latest`.
+
+On a desktop, closing the viewer window stops the default viewer. With `--port 9300` or on a headless machine, open the printed loopback URL and stop the server with `kill PID` using the reported PID. The server exposes only viewer assets and the selected recording. Traces can contain private page and network data.
+
 ### Read elements
 
 Use one CSS match or a current snapshot reference in the selected frame. If a selector matches multiple elements, narrow it down or use `element-count` and `extract select` to inspect the collection. Both commands search open shadow roots.

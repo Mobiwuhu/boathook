@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 
 // Bun otherwise resolves require.resolve(package.json) to the build machine's
@@ -18,6 +18,7 @@ const result = await Bun.build({
 	external: ["electron", "chromium-bidi"],
 	compile: {
 		outfile: "../../dist/boathook",
+		assets: [resolve(dirname(manifest), "lib/vite/traceViewer")],
 		aot: true,
 		aotAllowCodeFromDisk: true,
 		autoloadPackageJson: true,

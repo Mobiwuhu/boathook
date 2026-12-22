@@ -1,3 +1,4 @@
+export { runTraceViewer } from "./artifacts/trace-viewer.ts";
 export { cliCommandCall, commandCall } from "./commands/call.ts";
 export {
 	BUILTIN_COMMANDS,

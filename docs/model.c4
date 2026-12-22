@@ -305,7 +305,7 @@ model {
           管理取证文件路径和保留期限。
         '
         description '
-          为取证命令分配唯一的默认产物路径并应用保留策略。原子替换截图和差异文件，复用像素比较并生成变化图。截图列表、计数与清理共用截图文件类型。操作完成后，回执返回写入的文件，调用方也可以指定输出路径。
+          为取证命令分配唯一的默认产物路径并应用保留策略。原子替换截图和差异文件，复用像素比较并生成变化图。截图列表、计数与清理共用截图文件类型。操作完成后，回执返回写入的文件，调用方也可以指定输出路径。trace view 启动同一可执行文件的独立子进程，在回环地址提供随驱动打包的 Trace Viewer 静态资源和选定的录制文件，服务就绪后返回访问地址与进程号。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/artifacts/store.ts 'Artifact paths and retention'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/trace.ts 'Trace artifact client'
@@ -314,7 +314,7 @@ model {
           sources [
             'packages/core/src/artifacts/store.ts', 'packages/core/src/artifacts/visual-diff.ts',
             'packages/core/src/artifacts/annotation.ts', 'packages/core/src/commands/trace.ts',
-            'packages/core/src/commands/video.ts'
+            'packages/core/src/commands/video.ts', 'packages/core/src/artifacts/trace-viewer.ts'
           ]
         }
       }

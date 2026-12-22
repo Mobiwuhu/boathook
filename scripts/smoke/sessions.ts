@@ -1562,6 +1562,7 @@ async function checkPaths() {
 		},
 	]);
 	assert((await lstat(join(caller, "trace.zip"))).size > 0);
+	await checkTraceViewer(join(caller, "trace.zip"));
 	const ci = await command(["--json", "ci", "init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
 	assert.equal(
@@ -1572,6 +1573,45 @@ async function checkPaths() {
 		!(await Bun.file(
 			join(scratch, ".github/workflows/boathook-qa.yml"),
 		).exists()),
+	);
+}
+
+async function checkTraceViewer(path: string) {
+	const args = ["--session", "qa", "trace", "view", path, "--port"];
+	const output = await run(...args, "0");
+	const pid = Number(output.match(/PID: (\d+)/)?.[1]);
+	assert(pid > 0, output);
+	try {
+		const url = new URL(output.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0] ?? "");
+		const page = await fetch(url);
+		const html = await page.text();
+		assert.match(html, /Playwright Trace Viewer/);
+		const script = html.match(/<script[^>]* src="([^"]+)"/)?.[1];
+		assert(script);
+		for (const file of [script, "sw.bundle.js", "snapshot.html"]) {
+			const asset = await fetch(new URL(file, page.url));
+			assert.equal(asset.status, 200, file);
+			assert((await asset.arrayBuffer()).byteLength > 0);
+		}
+		const recording = new URL(page.url).searchParams.get("trace");
+		assert(recording);
+		const zip = await fetch(new URL(recording, page.url));
+		assert.deepEqual(
+			Buffer.from(await zip.arrayBuffer()),
+			await readFile(path),
+		);
+		const other = encodeURIComponent(join(dirname(path), "relative.png"));
+		assert.equal(
+			(await fetch(new URL(`file?path=${other}`, page.url))).status,
+			404,
+		);
+		const occupied = await command([...args, url.port]);
+		assert.notEqual(occupied.code, 0, occupied.out);
+	} finally {
+		process.kill(pid, "SIGTERM");
+	}
+	console.log(
+		"PASS: embedded trace viewer serves its assets and only the selected recording",
 	);
 }
 

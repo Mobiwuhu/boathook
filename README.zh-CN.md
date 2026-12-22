@@ -221,6 +221,21 @@ boathook --json --session qa diff screenshot --baseline baseline.png --threshold
 
 用 `.png`、`.jpg` 或 `.jpeg` 后缀指定截图编码。`diff screenshot --threshold` 设置单个颜色通道的容差，默认 0.1。回执返回变化像素百分比和尺寸差异。制作基准图时请使用相同的视口或元素范围。
 
+### 录制和回放操作
+
+在打开页面前开始录制，让样式表和图片随页面一起保存。在回放界面选中一次操作，就能查看当时的 DOM、截图和网络请求。
+
+```bash
+boathook --session qa trace start --screenshots --snapshots
+boathook --session qa goto https://example.com
+boathook --session qa trace stop --out trace.zip
+boathook --session qa trace view trace.zip
+```
+
+可执行文件内置了与录制驱动同版本的 Trace Viewer，离线也能回放。省略 `--out` 时，录制文件保存在当前会话的追踪目录中，使用 `trace view --latest` 打开最新一份。
+
+桌面环境下默认打开独立窗口，关窗即停止服务。指定 `--port 9300` 或在无图形界面的机器上运行时，访问命令返回的回环地址，用返回的进程号执行 `kill PID` 停止服务。服务仅提供查看器资源和选中的录制文件。录制内容可能包含私密的页面和网络数据。
+
 ### 读取元素
 
 在选中的帧中，使用唯一匹配的 CSS 选择器或当前快照引用。匹配多个元素时请缩小范围，或使用 `element-count` 计数、`extract select` 批量提取。两条命令均可搜索开放的 Shadow DOM。

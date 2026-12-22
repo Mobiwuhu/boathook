@@ -1,4 +1,3 @@
-import { pathToFileURL } from "node:url";
 import { withLocalConfig } from "@boathook/core/config";
 import { getLanguage } from "@boathook/i18n";
 
@@ -8,11 +7,8 @@ export async function run(argv: string[]): Promise<void> {
 		return runReleaseInstaller(argv.slice(1));
 	}
 	if (argv[0] === "--boathook-trace-viewer" && argv[1]) {
-		const entry = argv[1];
-		const args = argv.slice(2);
-		process.argv = [process.execPath, entry, "show-trace", ...args];
-		await import(pathToFileURL(entry).href);
-		return;
+		const { runTraceViewer } = await import("@boathook/core");
+		return runTraceViewer(argv[1], argv[2]);
 	}
 	if (argv[0] === "--boathook-daemon") return dispatch(argv);
 	return withLocalConfig(
