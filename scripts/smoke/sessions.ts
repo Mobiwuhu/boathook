@@ -1921,32 +1921,62 @@ async function checkEventCapture() {
 	const name = "event-capture";
 	const scoped = ["--session", name];
 	sessions.add(name);
-	await run("session", "start", name, "--url", "about:blank");
+	await run(
+		"session",
+		"start",
+		name,
+		"--url",
+		new URL("/event-capture", fixture.url).href,
+	);
+	const requested = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	drainResponse = async () => {
+		requested.resolve();
+		await release.promise;
+		return new Response(null, { status: 204 });
+	};
 	try {
 		await run(
 			...scoped,
 			"page-eval",
-			'page.evaluate(() => { setInterval(() => console.info("subscribe smoke"), 50); })',
+			`page.evaluate(() => {
+				void fetch("/drain", { cache: "no-store" }).then(() => console.info("subscribe smoke"));
+			})`,
 		);
-		const lines = (
-			await run(
-				...scoped,
-				"--timeout",
-				"900",
-				"subscribe",
-				"--events",
-				"console",
-				"--idle-timeout",
-				"0.2",
-			)
-		).split("\n");
+		await withTimeout(() => requested.promise, 5_000);
+		const subscription = command([
+			...scoped,
+			"--timeout",
+			"8000",
+			"subscribe",
+			"--events",
+			"console",
+			"--idle-timeout",
+			"3",
+		]);
+		// Release the browser's log after the daemon has started the subscription.
+		const admissionDeadline = performance.now() + 5_000;
+		while (
+			JSON.parse(await run("--json", "session", "status", name)).data
+				.activeCommand?.command !== "subscribe"
+		) {
+			assert(performance.now() < admissionDeadline, "subscribe did not start");
+			await Bun.sleep(25);
+		}
+		release.resolve();
+		const { code, out, err } = await subscription;
+		assert.equal(code, 0, out + err);
+		assert.notEqual(out, "", "subscribe returned no console events");
 		assert.ok(
-			lines.some((line) => {
+			out.split("\n").some((line) => {
 				const { event, data } = JSON.parse(line);
 				return event === "console" && data.text === "subscribe smoke";
 			}),
+			out,
 		);
 	} finally {
+		release.resolve();
+		drainResponse = undefined;
 		await run("session", "stop", name);
 	}
 	console.log(
