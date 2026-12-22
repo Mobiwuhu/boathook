@@ -3790,6 +3790,7 @@ async function checkRenames(url: string, oldVersion: string) {
 		),
 		/boathook_import=fixture/,
 	);
+	await run("session", "stop", "renamed-template-derived");
 	console.log(
 		"PASS: renamed sessions restore profiles and tabs, and renamed templates retain the latest version",
 	);
@@ -3886,6 +3887,7 @@ async function checkVerifiedTemplate(url: string) {
 		await run("--session", "verified-derived", "title"),
 		"Smoke restored",
 	);
+	await run("session", "stop", "verified-derived");
 }
 
 async function checkImportedTemplate(url: string) {
@@ -4282,6 +4284,7 @@ async function checkPlugin(url: string) {
 		disposed: 1,
 	});
 	assert.equal(await fixtureCommand("with-plugin", "visits"), 1);
+	await run("session", "stop", "with-plugin-peer");
 	const enabled = JSON.parse(
 		await run("--json", ...scoped, "plugin", "list"),
 	).data;
@@ -4327,6 +4330,7 @@ async function checkPlugin(url: string) {
 		tabs.map(({ tabId }: { tabId: string }) => tabId),
 		oldTabs.map(({ tabId }: { tabId: string }) => tabId),
 	);
+	await run("session", "stop", "with-plugin");
 	console.log(
 		"PASS: plugin preparation binds stable pages, releases closed tabs, and isolates session instances",
 	);
@@ -4765,6 +4769,7 @@ async function checkRollback(url: string) {
 	assert.equal((await inspect()).restartRequired, false);
 	assert.equal(await value(), "changed-without-page");
 	assert.equal(await run(...scoped, "title"), "Smoke ready");
+	await run("session", "stop", name);
 	console.log(
 		"PASS: failed rollback fences browser commands and Flow steps until restart",
 	);
@@ -5375,6 +5380,7 @@ try {
 	await checkTemplate(fixture.url.href);
 	await checkVerifiedTemplate(fixture.url.href);
 	await checkImportedTemplate(fixture.url.href);
+	await run("session", "stop", "qa");
 	await checkMultiSiteDraft(fixture.url.href);
 	await checkPlugin(fixture.url.href);
 	await checkDisposalFailures(fixture.url.href);
@@ -5382,6 +5388,7 @@ try {
 	await checkScopedRegistryPlugin();
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await run("session", "stop", "qb");
 	await checkTargets({ run, command, sessions, scratch });
 	await checkOpenings({ run, command, sessions, scratch });
 	await checkDialogs({ run, command, sessions, scratch });
