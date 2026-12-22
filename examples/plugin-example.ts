@@ -1,10 +1,7 @@
 import { t } from "@boathook/i18n";
 import { CommandError, definePlugin } from "@boathook/plugin-sdk";
 
-// From the repository root:
-// printf '%s\n' '{"plugins":[{"id":"timing","entry":"./examples/plugin-example.ts"}]}' |
-//   boathook session start qa --url https://example.com --config -
-// boathook --json --session qa plugin timing timing
+// Build and run this example using the timing example section of README.md.
 export default definePlugin({
 	name: "timing",
 	version: "1.0.0",

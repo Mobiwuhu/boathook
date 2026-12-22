@@ -632,7 +632,23 @@ For private packages, map the scope to your registry in `~/.npmrc` or the projec
 
 With `NPM_TOKEN` set, run `boathook plugin install @acme/my-plugin@latest` to install or update the plugin. Other scopes keep their own registry settings.
 
-Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Run the timing example](#run-the-timing-example)
+
+### Run the timing example
+
+With the checkout's dependencies installed and Chrome available, run these commands from the repository root. The second build bundles the [example](examples/plugin-example.ts) and its SDK dependencies into a standalone JavaScript entry for the compiled CLI.
+
+```bash
+bun run build
+bun build examples/plugin-example.ts --target=bun --outfile=dist/timing-plugin.mjs
+
+printf '%s\n' '{"plugins":[{"id":"timing","entry":"./dist/timing-plugin.mjs"}]}' |
+  ./dist/boathook session start timing-demo --url https://example.com/ --config -
+./dist/boathook --json --session timing-demo plugin timing timing
+./dist/boathook session stop timing-demo
+```
+
+The command returns the page URL, navigation timings in milliseconds, and transfer size in bytes.
 
 ### Inheritance and replacement
 

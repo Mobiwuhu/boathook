@@ -4006,6 +4006,43 @@ async function checkImportedTemplate(url: string) {
 	);
 }
 
+async function checkTimingExample(url: string) {
+	const bundle = await Bun.build({
+		entrypoints: [join(repo, "examples/plugin-example.ts")],
+		target: "bun",
+		outdir: scratch,
+		naming: "timing-plugin.mjs",
+	});
+	assert(bundle.success, bundle.logs.join("\n"));
+
+	const session = "timing-demo";
+	sessions.add(session);
+	const started = await command(
+		["--json", "session", "start", session, "--url", url, "--config", "-"],
+		JSON.stringify({
+			plugins: [{ id: "timing", entry: "./timing-plugin.mjs" }],
+		}),
+	);
+	assert.equal(started.code, 0, JSON.stringify(started));
+	const { data } = JSON.parse(
+		await run("--json", "--session", session, "plugin", "timing", "timing"),
+	);
+	assert.equal(data.url, url);
+	for (const field of [
+		"ttfb",
+		"domContentLoaded",
+		"load",
+		"domInteractive",
+		"transferSize",
+	]) {
+		assert(Number.isFinite(data[field]), field);
+	}
+	await run("session", "stop", session);
+	console.log(
+		"PASS: the bundled timing example reports page navigation metrics",
+	);
+}
+
 async function checkPlugin(url: string) {
 	const cleanupReceipt = join(scratch, "fixture-cleanup.txt");
 	const imports = join(scratch, "fixture-imports.txt");
@@ -5389,6 +5426,7 @@ try {
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
 	await run("session", "stop", "qb");
+	await checkTimingExample(fixture.url.href);
 	await checkTargets({ run, command, sessions, scratch });
 	await checkOpenings({ run, command, sessions, scratch });
 	await checkDialogs({ run, command, sessions, scratch });

@@ -632,7 +632,23 @@ boathook --session preview \
 
 设置好 `NPM_TOKEN` 后，执行 `boathook plugin install @acme/my-plugin@latest` 即可安装或更新插件。其他 scope 继续使用各自配置的源。
 
-启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
+启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [运行页面计时示例](#运行页面计时示例)
+
+### 运行页面计时示例
+
+安装仓库依赖并准备好 Chrome 后，在仓库根目录执行以下命令。第二条命令将[示例源码](examples/plugin-example.ts)和依赖的 SDK 打成一个独立的 JavaScript 文件，供编译后的 CLI 加载。
+
+```bash
+bun run build
+bun build examples/plugin-example.ts --target=bun --outfile=dist/timing-plugin.mjs
+
+printf '%s\n' '{"plugins":[{"id":"timing","entry":"./dist/timing-plugin.mjs"}]}' |
+  ./dist/boathook session start timing-demo --url https://example.com/ --config -
+./dist/boathook --json --session timing-demo plugin timing timing
+./dist/boathook session stop timing-demo
+```
+
+命令返回当前页面地址、以毫秒计的导航耗时，以及以字节计的传输大小。
 
 ### 继承与替换
 
