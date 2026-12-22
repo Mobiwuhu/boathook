@@ -205,6 +205,16 @@ async function run(...args: string[]): Promise<string> {
 	return result.out;
 }
 
+async function reportSessionLogs(root: string) {
+	const sessionsDirectory = join(root, "sessions");
+	const directories = await readdir(sessionsDirectory).catch(() => []);
+	for (const directory of directories) {
+		const path = join(sessionsDirectory, directory, "daemon.log");
+		const log = await readFile(path, "utf8").catch(() => "");
+		if (log) console.error(relative(scratch, path), log.slice(-5000));
+	}
+}
+
 async function complete(shell: string, ...words: string[]) {
 	const result = await command(
 		["--", "boathook", ...words],
@@ -1088,6 +1098,9 @@ async function checkInstanceLimits() {
 		console.log(
 			"PASS: starts reserve slots across processes, live restarts retain slots, and failed and stopped instances release them",
 		);
+	} catch (error) {
+		await reportSessionLogs(root);
+		throw error;
 	} finally {
 		release.resolve();
 		await Promise.allSettled(launches);
@@ -5387,6 +5400,8 @@ try {
 	await checkOfflineQueries();
 	await buildFixtureSdk(fixtureSdk, repo);
 	await checkAbandonedStarts();
+	// Exercise simultaneous browser startups before opening qa and qb.
+	await checkInstanceLimits();
 	const flows = join(state, "flows");
 	await mkdir(flows, { recursive: true });
 	await writeFile(
@@ -5404,7 +5419,6 @@ try {
 	await checkSessions(fixture.url.href);
 	await checkIdleShutdown(fixture.url.href);
 	await checkRetention();
-	await checkInstanceLimits();
 	await checkColdStart(fixture.url.href);
 	await checkDispatch();
 	await checkPaths();
@@ -5463,14 +5477,7 @@ try {
 		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
 	);
 } catch (error) {
-	const dirs = await readdir(join(state, "sessions")).catch(() => []);
-	for (const dir of dirs) {
-		const log = await readFile(
-			join(state, "sessions", dir, "daemon.log"),
-			"utf8",
-		).catch(() => "");
-		if (log) console.error(`${dir}/daemon.log`, log.slice(-5000));
-	}
+	await reportSessionLogs(state);
 	throw error;
 } finally {
 	// The suite tracks dozens of sessions, including ones already removed.
