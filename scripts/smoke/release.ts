@@ -230,11 +230,31 @@ try {
 				await run([...scope, "video", "start", "--size", "640x480"]),
 				/--size does not apply/,
 			);
-			const html = "<title>Release smoke</title><h1>Recording Chrome</h1>";
+			const html = `
+				<title>Release smoke</title><h1>Recording Chrome</h1>
+				<main id="swatch" style="width:320px;height:180px"></main>
+				<script>
+					const swatch = document.querySelector("#swatch");
+					let frames = 0;
+					function paint() {
+						frames += 1;
+						swatch.style.backgroundColor = frames % 2 ? "red" : "blue";
+						document.body.dataset.frames = String(frames);
+						requestAnimationFrame(paint);
+					}
+					requestAnimationFrame(paint);
+				</script>`;
 			await run([
 				...scope,
 				"goto",
 				`data:text/html,${encodeURIComponent(html)}`,
+			]);
+			// DOMContentLoaded can precede delivery of the first screencast frame.
+			await run([
+				...scope,
+				"wait",
+				"--fn",
+				"Number(document.body.dataset.frames) >= 12",
 			]);
 			assert.match(
 				await run([...scope, "video", "stop", "--out", video]),
