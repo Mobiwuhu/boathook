@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 
 // Bun otherwise resolves require.resolve(package.json) to the build machine's
@@ -14,9 +14,15 @@ const result = await Bun.build({
 	entrypoints: ["standalone.ts", "../../packages/core/src/daemon/watchdog.ts"],
 	target: "bun",
 	format: "esm",
-	bytecode: true,
+	tsconfig: "../../tsconfig.product.json",
 	external: ["electron", "chromium-bidi"],
-	compile: { outfile: "../../dist/boathook", autoloadPackageJson: true },
+	compile: {
+		outfile: "../../dist/boathook",
+		assets: [resolve(dirname(manifest), "lib/vite/traceViewer")],
+		aot: true,
+		aotAllowCodeFromDisk: true,
+		autoloadPackageJson: true,
+	},
 	naming: { entry: "[name].[ext]", asset: "driver/[name].[ext]" },
 	metafile: !!metafile,
 	plugins: [

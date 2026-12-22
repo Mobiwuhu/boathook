@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { BrowserContext } from "playwright";
 import {
@@ -12,7 +12,8 @@ import {
 } from "../artifacts/store.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { bunCliEnv } from "../runtime/executables.ts";
+import { compiledExecutable } from "../runtime/executables.ts";
+import { DEFAULT_TIMEOUT_MS, withTimeout } from "../runtime/timeout.ts";
 
 const tracesDirectory = artifactDirectory("traces");
 type Tracing = BrowserContext["tracing"];
@@ -165,29 +166,45 @@ export function listTraces(
 	};
 }
 
-export type SpawnFn = (
-	cmd: string,
-	args: string[],
-) => { pid: number | undefined };
-function defaultSpawn(
-	cmd: string,
-	args: string[],
-): { pid: number | undefined } {
-	const proc = Bun.spawn([cmd, ...args], {
-		env: bunCliEnv(),
-		stdio: ["ignore", "ignore", "ignore"],
-	});
-	proc.unref();
-	return { pid: proc.pid };
+async function spawnViewer(trace: string, port?: string) {
+	const ready = Promise.withResolvers<string>();
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			...(compiledExecutable ? [] : [Bun.main]),
+			"--boathook-trace-viewer",
+			trace,
+			...(port === undefined ? [] : [port]),
+		],
+		{
+			stdio: ["ignore", "ignore", "ignore"],
+			ipc(message: { url: string } | { error: string }) {
+				if ("url" in message) ready.resolve(message.url);
+				else ready.reject(new Error(message.error));
+			},
+			onExit() {
+				ready.reject(new Error(t("commands.trace.viewerStartupFailed")));
+			},
+		},
+	);
+	try {
+		const url = await withTimeout(() => ready.promise, DEFAULT_TIMEOUT_MS);
+		child.disconnect();
+		child.unref();
+		return { pid: child.pid, url };
+	} catch (error) {
+		child.kill();
+		throw error;
+	}
 }
 
-export function viewTrace(
+export async function viewTrace(
 	{ path, latest, port }: { path?: string; latest?: boolean; port?: string },
 	{
-		spawn = defaultSpawn,
+		spawn = spawnViewer,
 		tracesDir = tracesDirectory,
-	}: { spawn?: SpawnFn; tracesDir?: string } = {},
-): Response {
+	}: { spawn?: typeof spawnViewer; tracesDir?: string } = {},
+): Promise<Response> {
 	const selected = latest
 		? listArtifactFiles(tracesDir, TRACE_ARTIFACT_KIND)[0]?.path
 		: path;
@@ -199,24 +216,20 @@ export function viewTrace(
 				: t("commands.trace.provideTraceFilePathOrUse"),
 		};
 	const tracePath = resolve(selected);
-	if (!existsSync(tracePath))
+	if (!statSync(tracePath, { throwIfNoEntry: false })?.isFile())
 		return {
 			ok: false,
 			error: t("commands.trace.traceFileNotFound", { tracePath }),
 		};
-	const localBin = join(process.cwd(), "node_modules", ".bin", "playwright");
-	const args = existsSync(localBin)
-		? [localBin, "show-trace"]
-		: ["x", "--bun", "playwright@1.58.2", "show-trace"];
-	if (port) args.push("--port", port);
-	args.push(tracePath);
+	if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
+		return { ok: false, error: t("commands.trace.invalidPort") };
 	try {
-		const { pid } = spawn(process.execPath, args);
+		const { pid, url } = await spawn(tracePath, port);
 		const parts = [
 			t("commands.trace.traceViewerOpened", { value: basename(tracePath) }),
+			url,
+			t("commands.trace.pid", { pid }),
 		];
-		if (port) parts.push(t("commands.trace.servingPort", { port }));
-		if (pid) parts.push(t("commands.trace.pid", { pid }));
 		return { ok: true, data: parts.join("\n") };
 	} catch (error) {
 		return {

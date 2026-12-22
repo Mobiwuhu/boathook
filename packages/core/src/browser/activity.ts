@@ -3,6 +3,7 @@ import type { Request } from "playwright";
 import type { PageDiagnostics } from "./page-diagnostics.ts";
 
 const limit = 20;
+const quietMs = 75;
 function describe(request: Request) {
 	const url = URL.parse(request.url());
 	return {
@@ -13,7 +14,7 @@ function describe(request: Request) {
 
 export class PageActivity {
 	private requests = 0;
-	private lastChange = 0;
+	private quietUntil = 0;
 	private readonly pending = new Set<Request>();
 	private readonly failed: (ReturnType<typeof describe> & {
 		status?: number;
@@ -39,11 +40,11 @@ export class PageActivity {
 	start(request: Request) {
 		this.requests++;
 		this.pending.add(request);
-		this.lastChange = performance.now();
 	}
 	finish(request: Request, failed = false) {
 		if (failed) this.failure(request);
-		if (this.pending.delete(request)) this.lastChange = performance.now();
+		if (this.pending.delete(request))
+			this.quietUntil = performance.now() + quietMs;
 	}
 	failure(request: Request, status?: number) {
 		if (this.pending.has(request) && this.failed.length < limit)
@@ -56,24 +57,23 @@ export class PageActivity {
 	async settle(signal: AbortSignal) {
 		const start = performance.now();
 		const deadline = start + 1500;
-		// A short quiet interval catches chained fetches without waiting for
-		// unrelated long-lived connections forever. A quiet action needs no delay.
-		while (
-			this.requests &&
-			(this.pending.size || performance.now() - this.lastChange < 75)
-		) {
-			const left = deadline - performance.now();
-			if (left <= 0) break;
-			await delay(Math.min(25, left), undefined, { signal });
+		// The action can resolve before the browser delivers its first request.
+		this.quietUntil ||= start + quietMs;
+		while (true) {
+			const now = performance.now();
+			const wait = Math.min(
+				deadline - now,
+				this.pending.size ? 25 : this.quietUntil - now,
+			);
+			if (wait <= 0) break;
+			await delay(wait, undefined, { signal });
 		}
 		return Math.round(performance.now() - start);
 	}
 	summary(waitedMs: number) {
 		return {
 			requests: this.requests,
-			settled:
-				!this.pending.size &&
-				(!this.requests || performance.now() - this.lastChange >= 75),
+			settled: !this.pending.size && performance.now() >= this.quietUntil,
 			waitedMs,
 			failed: this.failed,
 			pending: Array.from(this.pending).slice(0, limit).map(describe),

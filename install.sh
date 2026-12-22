@@ -78,8 +78,6 @@ SHA-256 %s' ;;
     en:newSessionNetworkChecks) printf '%s' 'New sessions disable Chrome local network access checks by default.' ;;
     en:noPlugins) printf '%s' 'none' ;;
     en:pluginIds) printf '%s' 'Plugins available by ID: %s' ;;
-    en:pluginInstallFailed) printf '%s' 'Plugin installation failed. Check the release archive and run the installer again.' ;;
-    en:pluginListFailed) printf '%s' 'Could not read the installed plugin list.' ;;
     en:readManifest) printf '%s' 'Could not read the release manifest. Check the platform and architecture.' ;;
     en:releaseChecksumDownload) printf '%s' 'Could not download the latest release checksum. Check your connection and try again.' ;;
     en:releaseChecksumFormat) printf '%s' 'The latest release checksum file has an invalid format.' ;;
@@ -127,8 +125,6 @@ SHA-256 %s' ;;
     zh-CN:newSessionNetworkChecks) printf '%s' '新会话默认关闭 Chrome 本地网络访问检查。' ;;
     zh-CN:noPlugins) printf '%s' '无' ;;
     zh-CN:pluginIds) printf '%s' '可按 ID 启用的插件 %s' ;;
-    zh-CN:pluginInstallFailed) printf '%s' '插件安装失败，请检查发行包后重新执行安装脚本。' ;;
-    zh-CN:pluginListFailed) printf '%s' '无法读取已安装的插件清单。' ;;
     zh-CN:readManifest) printf '%s' '无法读取发行清单，请检查平台和架构。' ;;
     zh-CN:releaseChecksumDownload) printf '%s' '无法下载最新发行版的校验文件，请检查网络后重试。' ;;
     zh-CN:releaseChecksumFormat) printf '%s' '最新发行版的校验文件格式无效。' ;;
@@ -224,7 +220,7 @@ case "${1-}" in
 esac
 cd -- "$package_dir"
 [[ -f manifest.json && -x bin/boathook ]] || installer_fail extractArchive
-run_bun() { BUN_BE_BUN=1 ./bin/boathook "$@"; }
+run_installer() { env -u BUN_BE_BUN ./bin/boathook --boathook-install "$@"; }
 verify_release_runtime() {
   [[ -x "$1/chrome/chrome" ]] || installer_fail chromeExecutable "$1/chrome/chrome"
   [[ -x "$1/browsers/$ffmpeg_dir/$ffmpeg_exe" ]] || installer_fail ffmpegExecutable "$1/browsers/$ffmpeg_dir/$ffmpeg_exe"
@@ -238,21 +234,7 @@ done
 "${checksum_command[@]}" --check --quiet checksums.txt || installer_fail releaseVerification
 "${checksum_command[@]}" --check --quiet core-checksums.txt || installer_fail coreVerification
 
-manifest_text=$(run_bun -e '
-  const m = await Bun.file("manifest.json").json();
-  console.log(m.version);
-  console.log(m.platform);
-  console.log(m.chrome.version);
-  console.log(m.chrome.url);
-  console.log(m.chrome.sha256);
-  console.log(m.chrome.directory);
-  console.log(m.bun);
-  console.log(m.plugins.map(({ id }) => id).join(", ") || process.argv[1]);
-  console.log(m.ffmpeg.url);
-  console.log(m.ffmpeg.sha256);
-  console.log(m.ffmpeg.directory);
-  console.log(m.ffmpeg.executable);
-' "$(installer_text noPlugins)") || installer_fail readManifest
+manifest_text=$(run_installer manifest "$(installer_text noPlugins)") || installer_fail readManifest
 manifest=()
 while IFS= read -r line; do manifest+=("$line"); done <<< "$manifest_text"
 [[ ${#manifest[@]} -eq 12 && ${manifest[0]} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
@@ -274,7 +256,7 @@ installer_print chromeRelease "${manifest[2]}" "${manifest[3]}" "${manifest[4]}"
 installer_print ffmpegRelease "${ffmpeg_dir#ffmpeg-}" "${manifest[8]}" "${manifest[9]}"
 installer_print pluginIds "${manifest[7]}"
 if [[ ${1-} == --dry-run ]]; then
-  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "" --inspect
+  BOATHOOK_STATE_DIR="$store" run_installer inspect
   exit 0
 fi
 
@@ -320,7 +302,7 @@ MAC_CHROME_LAUNCHER
   fi
   cp -R -- bin licenses scripts install.sh core-checksums.txt manifest.json "$stage/"
   verify_release_runtime "$stage"
-  run_bun -e 'import { renameSync } from "node:fs"; renameSync(process.argv[1], process.argv[2]);' "$stage" "$release"
+  run_installer rename "$stage" "$release"
   trap - EXIT
 fi
 previous=""
@@ -333,35 +315,15 @@ if [[ -L $entry ]]; then
       previous="$release/bin/boathook"
       upgrade_mode=--check-stopped
     fi
-    BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" "$upgrade_mode"
+    BOATHOOK_STATE_DIR="$store" run_installer stop "$previous" "$upgrade_mode"
   fi
 fi
 if [[ -z $previous ]]; then
-  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "" --inspect
+  BOATHOOK_STATE_DIR="$store" run_installer inspect
 fi
-BOATHOOK_STATE_DIR="$store" run_bun -e '
-  const { plugins } = await Bun.file("manifest.json").json();
-  const env = { ...process.env, BOATHOOK_SESSION: "" };
-  delete env.BUN_BE_BUN;
-  const binary = process.argv[1];
-  for (const { id, version, file } of plugins) {
-    if (!/^plugins\/[a-zA-Z0-9_.%+-]+\.tgz$/.test(file)) {
-      throw new Error(process.argv[2]);
-    }
-    const existing = Bun.spawnSync([binary, "--json", "plugin", "list"], { env });
-    if (existing.exitCode !== 0) throw new Error(process.argv[3]);
-    if (JSON.parse(existing.stdout.toString()).data.some(
-      (plugin) => plugin.id === id && plugin.version === version
-    )) continue;
-    const child = Bun.spawn([binary, "plugin", "install", process.cwd() + "/" + file], {
-      env, stdout: "inherit", stderr: "inherit",
-    });
-    if (await child.exited !== 0) throw new Error(process.argv[4]);
-  }
-' "$release/bin/boathook" \
-  "$(installer_text invalidPluginFile)" "$(installer_text pluginListFailed)" "$(installer_text pluginInstallFailed)"
+BOATHOOK_STATE_DIR="$store" run_installer plugins
 if [[ -n $previous ]]; then
-  BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$previous" --check-stopped
+  BOATHOOK_STATE_DIR="$store" run_installer stop "$previous" --check-stopped
 fi
-BOATHOOK_STATE_DIR="$store" run_bun scripts/install-upgrade.js "$entry" --activate "$release/bin/boathook"
+BOATHOOK_STATE_DIR="$store" run_installer activate "$entry" "$release/bin/boathook"
 installer_print complete "$entry"

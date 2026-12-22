@@ -10,7 +10,9 @@ function prepareUpgrade(previous: string, scratch: string) {
 	return Bun.spawnSync(
 		[
 			process.execPath,
-			join(import.meta.dir, "../scripts/install-upgrade.ts"),
+			join(import.meta.dir, "../apps/cli/src/boathook.ts"),
+			"--boathook-install",
+			"stop",
 			previous,
 			"--yes",
 		],

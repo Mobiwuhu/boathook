@@ -207,24 +207,25 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 			await owner.disposeAsync();
 		}
 	}
-	function watchStartup(budget: number) {
+	function watchStartup(budget: number, phase: string) {
 		startup.signal.throwIfAborted();
+		logger.debug(t("daemon.main.sessionStartupPhase"), { phase });
 		watchDeadline(performance.now() + budget + startupCleanupTimeoutMs);
 	}
 
 	let failureCode = "INVALID_PLUGIN";
 	try {
 		if (!process.connected) onLauncherExit();
-		watchStartup(daemonPrepareTimeoutMs);
+		watchStartup(daemonPrepareTimeoutMs, "prepare-plugins");
 		await requireLoginCheckFile(settings.login);
 		const plugins = await createSessionPlugins(settings, (config) =>
 			writeRecord(paths.sessionPath, { ...record, config }),
 		);
 		resources.defer(plugins.cleanup);
 		failureCode = "START_FAILED";
-		watchStartup(browserStartTimeoutMs);
+		watchStartup(browserStartTimeoutMs, "wait-for-navigation");
 		const navigation = await awaitNavigation(startup.signal);
-		watchStartup(browserStartTimeoutMs);
+		watchStartup(browserStartTimeoutMs, "open-session-socket");
 		const socket = await openSessionSocket(paths.socketPath);
 		owner.defer(socket.close);
 		owner.defer(() => cleanupToken(paths.tokenPath));
@@ -235,6 +236,9 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 		});
 		startup.signal.throwIfAborted();
 		const usage = await createUsageClock(paths.usagePath);
+		logger.debug(t("daemon.main.sessionStartupPhase"), {
+			phase: "launch-chrome",
+		});
 		browser = await launchChrome({
 			instanceArgument: marker,
 			profilePath: paths.profilePath,
@@ -250,6 +254,9 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 			if (!connection.isConnected()) onDisconnect();
 		}
 		startup.signal.throwIfAborted();
+		logger.debug(t("daemon.main.sessionStartupPhase"), {
+			phase: "restore-tabs",
+		});
 		daemon = await startServer(
 			{
 				sessionName: record.name,
@@ -274,6 +281,9 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 				onExit: (exitCode) => process.exit(exitCode),
 				usage,
 				async publish() {
+					logger.debug(t("daemon.main.sessionStartupPhase"), {
+						phase: "publish-session",
+					});
 					// Once publishing begins the daemon owns the outcome.
 					process.off("disconnect", onLauncherExit);
 					await writeRecord(paths.sessionPath, record);

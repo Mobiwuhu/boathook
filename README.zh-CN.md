@@ -12,7 +12,7 @@
 
 ## 快速上手
 
-在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg，CLI 已内置 Bun。
+在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg。CLI 内置插件包管理器。
 
 ```bash
 bash -o pipefail -c '
@@ -220,6 +220,21 @@ boathook --json --session qa diff screenshot --baseline baseline.png --threshold
 ```
 
 用 `.png`、`.jpg` 或 `.jpeg` 后缀指定截图编码。`diff screenshot --threshold` 设置单个颜色通道的容差，默认 0.1。回执返回变化像素百分比和尺寸差异。制作基准图时请使用相同的视口或元素范围。
+
+### 录制和回放操作
+
+在打开页面前开始录制，让样式表和图片随页面一起保存。在回放界面选中一次操作，就能查看当时的 DOM、截图和网络请求。
+
+```bash
+boathook --session qa trace start --screenshots --snapshots
+boathook --session qa goto https://example.com
+boathook --session qa trace stop --out trace.zip
+boathook --session qa trace view trace.zip
+```
+
+可执行文件内置了与录制驱动同版本的 Trace Viewer，离线也能回放。省略 `--out` 时，录制文件保存在当前会话的追踪目录中，使用 `trace view --latest` 打开最新一份。
+
+桌面环境下默认打开独立窗口，关窗即停止服务。指定 `--port 9300` 或在无图形界面的机器上运行时，访问命令返回的回环地址，用返回的进程号执行 `kill PID` 停止服务。服务仅提供查看器资源和选中的录制文件。录制内容可能包含私密的页面和网络数据。
 
 ### 读取元素
 
@@ -597,7 +612,7 @@ Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等�
 
 插件按需安装。例如，[headers](packages/headers/README.zh-CN.md) 可以给单个会话设置请求头。省略域名过滤条件时，规则对该会话访问的所有主机生效。
 
-`plugin list` 列出本机已安装的插件，选择会话后列出该会话启用的插件。`plugin install` 在本机执行。启用和停用插件需要选择会话。`--observe` 和 `--input-hold` 仅用于支持它们的内置页面动作。
+`plugin list` 列出本机已安装的插件，选择会话后列出该会话启用的插件。`plugin install` 接受包名、本地目录或 `.tgz` 归档。从 registry 安装时读取 `.npmrc` 中的 npm 设置，包括 scope 对应的 registry 和身份验证配置。安装过程禁用生命周期脚本。启用和停用插件需要选择会话。`--observe` 和 `--input-hold` 仅用于支持它们的内置页面动作。
 
 ```bash
 boathook plugin install @boathook/headers
@@ -608,7 +623,32 @@ boathook --session preview \
   plugin headers list
 ```
 
-启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
+安装私有插件时，在 `~/.npmrc` 或项目的 `.npmrc` 中为对应的 scope 指定私有源。Token 从环境变量读取，授权范围限定到该源的主机和路径。
+
+```ini
+@acme:registry=https://registry.example.com/npm/
+//registry.example.com/npm/:_authToken=${NPM_TOKEN}
+```
+
+设置好 `NPM_TOKEN` 后，执行 `boathook plugin install @acme/my-plugin@latest` 即可安装或更新插件。其他 scope 继续使用各自配置的源。
+
+启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [运行页面计时示例](#运行页面计时示例)
+
+### 运行页面计时示例
+
+安装仓库依赖并准备好 Chrome 后，在仓库根目录执行以下命令。第二条命令将[示例源码](examples/plugin-example.ts)和依赖的 SDK 打成一个独立的 JavaScript 文件，供编译后的 CLI 加载。
+
+```bash
+bun run build
+bun build examples/plugin-example.ts --target=bun --outfile=dist/timing-plugin.mjs
+
+printf '%s\n' '{"plugins":[{"id":"timing","entry":"./dist/timing-plugin.mjs"}]}' |
+  ./dist/boathook session start timing-demo --url https://example.com/ --config -
+./dist/boathook --json --session timing-demo plugin timing timing
+./dist/boathook session stop timing-demo
+```
+
+命令返回当前页面地址、以毫秒计的导航耗时，以及以字节计的传输大小。
 
 ### 继承与替换
 
@@ -689,7 +729,7 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 
 ## 参与开发
 
-使用 [`.bun-version`](.bun-version) 指定的 Bun 版本。从源码安装时运行 `bash setup.sh`。若要复用已安装的 Chrome，先设置 `BOATHOOK_CHROME_EXECUTABLE`。
+使用 [`.bun-version`](.bun-version) 指定的 Bun 版本。构建使用 Bun 实验性的原生 AOT 编译器，支持从磁盘加载脚本和插件。从源码安装时运行 `bash setup.sh`。若要复用已安装的 Chrome，先设置 `BOATHOOK_CHROME_EXECUTABLE`。
 
 <details>
 <summary>编译、测试与会话模型检查</summary>

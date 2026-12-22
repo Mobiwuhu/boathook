@@ -25,5 +25,5 @@ if [[ $(uname -s) == Darwin ]]; then codesign -s - -f dist/boathook; fi
 
 source_release="$store/releases/source/bin/boathook"
 mkdir -p -- "$(dirname -- "$source_release")"
-BOATHOOK_STATE_DIR="$store" bun scripts/install-upgrade.ts "$entry" --activate "$source_release" "$repo/dist/boathook"
+BOATHOOK_STATE_DIR="$store" env -u BUN_BE_BUN ./dist/boathook --boathook-install activate "$entry" "$source_release" "$repo/dist/boathook"
 installer_print complete "$entry"

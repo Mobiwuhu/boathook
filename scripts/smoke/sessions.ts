@@ -20,7 +20,6 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	type CommandAttachment,
 	PLUGIN_API_VERSION,
@@ -58,6 +57,7 @@ import { checkNetworkCommands } from "./network-commands.ts";
 import { checkObservations } from "./observations.ts";
 import { checkOpenings } from "./openings.ts";
 import { checkPinAndDialogs } from "./pin.ts";
+import { buildFixtureSdk } from "./plugin-sdk.ts";
 import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
@@ -67,16 +67,14 @@ import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
 
 const repo = resolve(import.meta.dir, "../..");
-const sdkImport = JSON.stringify(
-	fileURLToPath(import.meta.resolve("@boathook/plugin-sdk")),
-);
-const incurImport = JSON.stringify(Bun.resolveSync("incur", repo));
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
 const renamedTemplate = "renamed-template".padEnd(64, "t");
 const scratch = await mkdtemp(
 	join(process.env.BOATHOOK_SMOKE_TMP ?? "/tmp", "bc-"),
 );
+const fixtureSdk = join(scratch, "fixture-sdk.mjs");
+const sdkImport = JSON.stringify(fixtureSdk);
 
 async function writeConfigFile(json: string): Promise<string> {
 	const path = join(scratch, `config-${crypto.randomUUID()}.json`);
@@ -93,7 +91,8 @@ const state = join(
 const env = {
 	...process.env,
 	BOATHOOK_STATE_DIR: state,
-	BOATHOOK_LOG_LEVEL: "info",
+	BOATHOOK_LOG_LEVEL: process.env.BOATHOOK_LOG_LEVEL ?? "debug",
+	DEBUG: process.env.DEBUG ?? "pw:api,pw:browser",
 	BOATHOOK_LOG_FORMAT: "text",
 	BOATHOOK_CHROME_EXECUTABLE:
 		process.env.BOATHOOK_SMOKE_CHROME ?? process.env.BOATHOOK_CHROME_EXECUTABLE,
@@ -1564,6 +1563,7 @@ async function checkPaths() {
 		},
 	]);
 	assert((await lstat(join(caller, "trace.zip"))).size > 0);
+	await checkTraceViewer(join(caller, "trace.zip"));
 	const ci = await command(["--json", "ci", "init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
 	assert.equal(
@@ -1574,6 +1574,45 @@ async function checkPaths() {
 		!(await Bun.file(
 			join(scratch, ".github/workflows/boathook-qa.yml"),
 		).exists()),
+	);
+}
+
+async function checkTraceViewer(path: string) {
+	const args = ["--session", "qa", "trace", "view", path, "--port"];
+	const output = await run(...args, "0");
+	const pid = Number(output.match(/PID: (\d+)/)?.[1]);
+	assert(pid > 0, output);
+	try {
+		const url = new URL(output.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0] ?? "");
+		const page = await fetch(url);
+		const html = await page.text();
+		assert.match(html, /Playwright Trace Viewer/);
+		const script = html.match(/<script[^>]* src="([^"]+)"/)?.[1];
+		assert(script);
+		for (const file of [script, "sw.bundle.js", "snapshot.html"]) {
+			const asset = await fetch(new URL(file, page.url));
+			assert.equal(asset.status, 200, file);
+			assert((await asset.arrayBuffer()).byteLength > 0);
+		}
+		const recording = new URL(page.url).searchParams.get("trace");
+		assert(recording);
+		const zip = await fetch(new URL(recording, page.url));
+		assert.deepEqual(
+			Buffer.from(await zip.arrayBuffer()),
+			await readFile(path),
+		);
+		const other = encodeURIComponent(join(dirname(path), "relative.png"));
+		assert.equal(
+			(await fetch(new URL(`file?path=${other}`, page.url))).status,
+			404,
+		);
+		const occupied = await command([...args, url.port]);
+		assert.notEqual(occupied.code, 0, occupied.out);
+	} finally {
+		process.kill(pid, "SIGTERM");
+	}
+	console.log(
+		"PASS: embedded trace viewer serves its assets and only the selected recording",
 	);
 }
 
@@ -1923,32 +1962,62 @@ async function checkEventCapture() {
 	const name = "event-capture";
 	const scoped = ["--session", name];
 	sessions.add(name);
-	await run("session", "start", name, "--url", "about:blank");
+	await run(
+		"session",
+		"start",
+		name,
+		"--url",
+		new URL("/event-capture", fixture.url).href,
+	);
+	const requested = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	drainResponse = async () => {
+		requested.resolve();
+		await release.promise;
+		return new Response(null, { status: 204 });
+	};
 	try {
 		await run(
 			...scoped,
 			"page-eval",
-			'page.evaluate(() => { setInterval(() => console.info("subscribe smoke"), 50); })',
+			`page.evaluate(() => {
+				void fetch("/drain", { cache: "no-store" }).then(() => console.info("subscribe smoke"));
+			})`,
 		);
-		const lines = (
-			await run(
-				...scoped,
-				"--timeout",
-				"900",
-				"subscribe",
-				"--events",
-				"console",
-				"--idle-timeout",
-				"0.2",
-			)
-		).split("\n");
+		await withTimeout(() => requested.promise, 5_000);
+		const subscription = command([
+			...scoped,
+			"--timeout",
+			"8000",
+			"subscribe",
+			"--events",
+			"console",
+			"--idle-timeout",
+			"3",
+		]);
+		// Release the browser's log after the daemon has started the subscription.
+		const admissionDeadline = performance.now() + 5_000;
+		while (
+			JSON.parse(await run("--json", "session", "status", name)).data
+				.activeCommand?.command !== "subscribe"
+		) {
+			assert(performance.now() < admissionDeadline, "subscribe did not start");
+			await Bun.sleep(25);
+		}
+		release.resolve();
+		const { code, out, err } = await subscription;
+		assert.equal(code, 0, out + err);
+		assert.notEqual(out, "", "subscribe returned no console events");
 		assert.ok(
-			lines.some((line) => {
+			out.split("\n").some((line) => {
 				const { event, data } = JSON.parse(line);
 				return event === "console" && data.text === "subscribe smoke";
 			}),
+			out,
 		);
 	} finally {
+		release.resolve();
+		drainResponse = undefined;
 		await run("session", "stop", name);
 	}
 	console.log(
@@ -2785,8 +2854,7 @@ async function checkTabExecution() {
 		const entry = join(scratch, "tab-fixture.ts");
 		await writeFile(
 			entry,
-			`import { definePlugin } from ${sdkImport};
-			import { z } from ${incurImport};
+			`import { definePlugin, z } from ${sdkImport};
 			export default definePlugin({
 				name: ${JSON.stringify(pluginId)}, version: "0.1.0",
 				optionsSchema: z.object({ label: z.string().default("tab fixture") }),
@@ -3723,6 +3791,7 @@ async function checkRenames(url: string, oldVersion: string) {
 		),
 		/boathook_import=fixture/,
 	);
+	await run("session", "stop", "renamed-template-derived");
 	console.log(
 		"PASS: renamed sessions restore profiles and tabs, and renamed templates retain the latest version",
 	);
@@ -3819,6 +3888,7 @@ async function checkVerifiedTemplate(url: string) {
 		await run("--session", "verified-derived", "title"),
 		"Smoke restored",
 	);
+	await run("session", "stop", "verified-derived");
 }
 
 async function checkImportedTemplate(url: string) {
@@ -3937,14 +4007,50 @@ async function checkImportedTemplate(url: string) {
 	);
 }
 
+async function checkTimingExample(url: string) {
+	const bundle = await Bun.build({
+		entrypoints: [join(repo, "examples/plugin-example.ts")],
+		target: "bun",
+		outdir: scratch,
+		naming: "timing-plugin.mjs",
+	});
+	assert(bundle.success, bundle.logs.join("\n"));
+
+	const session = "timing-demo";
+	sessions.add(session);
+	const started = await command(
+		["--json", "session", "start", session, "--url", url, "--config", "-"],
+		JSON.stringify({
+			plugins: [{ id: "timing", entry: "./timing-plugin.mjs" }],
+		}),
+	);
+	assert.equal(started.code, 0, JSON.stringify(started));
+	const { data } = JSON.parse(
+		await run("--json", "--session", session, "plugin", "timing", "timing"),
+	);
+	assert.equal(data.url, url);
+	for (const field of [
+		"ttfb",
+		"domContentLoaded",
+		"load",
+		"domInteractive",
+		"transferSize",
+	]) {
+		assert(Number.isFinite(data[field]), field);
+	}
+	await run("session", "stop", session);
+	console.log(
+		"PASS: the bundled timing example reports page navigation metrics",
+	);
+}
+
 async function checkPlugin(url: string) {
 	const cleanupReceipt = join(scratch, "fixture-cleanup.txt");
 	const imports = join(scratch, "fixture-imports.txt");
 	await writeFile(
 		join(scratch, "fixture-plugin.ts"),
 		`import { appendFileSync } from "node:fs";
-		import { definePlugin } from ${sdkImport};
-		import { z } from ${incurImport};
+		import { definePlugin, z } from ${sdkImport};
 		appendFileSync(${JSON.stringify(imports)}, String(process.pid) + ${JSON.stringify("\n")});
 		export default definePlugin({
 			name: "fixture", version: "0.1.0",
@@ -4000,8 +4106,7 @@ async function checkPlugin(url: string) {
 	);
 	await writeFile(
 		join(scratch, "report-plugin.ts"),
-		`import { callerPath, definePlugin } from ${sdkImport};
-		import { z } from ${incurImport};
+		`import { callerPath, definePlugin, z } from ${sdkImport};
 		const reportFile = callerPath().meta({ id: "ReportFile" });
 		export default definePlugin({
 			name: "report", version: "0.1.0",
@@ -4217,6 +4322,7 @@ async function checkPlugin(url: string) {
 		disposed: 1,
 	});
 	assert.equal(await fixtureCommand("with-plugin", "visits"), 1);
+	await run("session", "stop", "with-plugin-peer");
 	const enabled = JSON.parse(
 		await run("--json", ...scoped, "plugin", "list"),
 	).data;
@@ -4262,6 +4368,7 @@ async function checkPlugin(url: string) {
 		tabs.map(({ tabId }: { tabId: string }) => tabId),
 		oldTabs.map(({ tabId }: { tabId: string }) => tabId),
 	);
+	await run("session", "stop", "with-plugin");
 	console.log(
 		"PASS: plugin preparation binds stable pages, releases closed tabs, and isolates session instances",
 	);
@@ -4329,8 +4436,7 @@ async function checkRollback(url: string) {
 		entry,
 		String.raw`
 		import { appendFile } from "node:fs/promises";
-		import { definePlugin } from ${sdkImport};
-		import { z } from ${incurImport};
+		import { definePlugin, z } from ${sdkImport};
 		export default definePlugin({
 			name: "rollback-fixture", version: "0.1.0",
 			optionsSchema: z.object({ value: z.string() }),
@@ -4701,9 +4807,155 @@ async function checkRollback(url: string) {
 	assert.equal((await inspect()).restartRequired, false);
 	assert.equal(await value(), "changed-without-page");
 	assert.equal(await run(...scoped, "title"), "Smoke ready");
+	await run("session", "stop", name);
 	console.log(
 		"PASS: failed rollback fences browser commands and Flow steps until restart",
 	);
+}
+
+async function checkScopedRegistryPlugin() {
+	const directory = join(scratch, "registry-project");
+	const id = "registry-fixture";
+	const name = `@boathook-smoke/${id}`;
+	const version = "1.0.0";
+	const metadata = {
+		name,
+		version,
+		type: "module",
+		exports: "./index.js",
+		scripts: { preinstall: "exit 1", postinstall: "exit 1" },
+	};
+	const archive = await new Bun.Archive(
+		{
+			"package/package.json": JSON.stringify(metadata),
+			"package/index.js": "export default {};",
+			[`package/${pluginManifestFile}`]: JSON.stringify({
+				id,
+				version,
+				apiVersion: PLUGIN_API_VERSION,
+				commands: [],
+			}),
+		},
+		{ compress: "gzip" },
+	).bytes();
+	const metadataPath = `/npm/${name}`;
+	const archivePath = `${metadataPath}/-/${id}-${version}.tgz`;
+	const token = crypto.randomUUID();
+	const requests = new Set<string>();
+	let alternateDownloads = 0;
+	let external = false;
+	const mirror = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			if (
+				request.headers.has("authorization") ||
+				decodeURIComponent(new URL(request.url).pathname) !== archivePath
+			)
+				return new Response(null, { status: 403 });
+			alternateDownloads++;
+			return new Response(archive);
+		},
+	});
+	const registry = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request, server) {
+			if (request.headers.get("authorization") !== `Bearer ${token}`)
+				return new Response(null, { status: 401 });
+			const path = decodeURIComponent(new URL(request.url).pathname);
+			requests.add(path);
+			if (path === archivePath) return new Response(archive);
+			if (path !== metadataPath) return new Response(null, { status: 404 });
+			return Response.json({
+				name,
+				"dist-tags": { latest: version },
+				versions: {
+					[version]: {
+						...metadata,
+						dist: {
+							tarball: new URL(archivePath, external ? mirror.url : server.url)
+								.href,
+						},
+					},
+				},
+			});
+		},
+	});
+	try {
+		await mkdir(directory);
+		await Bun.write(join(directory, "package.json"), '{"private":true}');
+		const url = new URL("npm/", registry.url).href;
+		const project = join(directory, ".npmrc");
+		const user = join(directory, "user.npmrc");
+		const install = async (options = {}) => {
+			requests.clear();
+			const result = await command(
+				["--json", "plugin", "install", name],
+				undefined,
+				directory,
+				{
+					PATH: "/usr/bin:/bin",
+					HOME: directory,
+					XDG_CONFIG_HOME: directory,
+					BUN_CONFIG_REGISTRY: "",
+					BUN_CONFIG_TOKEN: "",
+					npm_config_userconfig: user,
+					npm_config_globalconfig: join(directory, "global.npmrc"),
+					npm_config_registry: "http://127.0.0.1:1/",
+					npm_config_fetch_retries: "0",
+					...options,
+				},
+			);
+			assert(!result.out.includes(token) && !result.err.includes(token));
+			assert.equal(result.code, 0, result.out + result.err);
+			const installed = JSON.parse(result.out).data;
+			assert.equal(installed.id, id);
+			assert.equal(installed.version, version);
+			assert.deepEqual(
+				requests,
+				new Set(external ? [metadataPath] : [metadataPath, archivePath]),
+			);
+		};
+		const scope = `@boathook-smoke:registry=${url}\n//${registry.url.host}/npm/:_authToken=\${NPM_TOKEN}\n`;
+		await Bun.write(project, scope);
+		await install({ NPM_TOKEN: token });
+		// A repository's scope must not redirect an explicitly targeted reinstall.
+		await Bun.write(
+			project,
+			"@boathook-smoke:registry=http://127.0.0.1:1/\npackage-lock-only=true\n",
+		);
+		const explicit = {
+			BUN_CONFIG_REGISTRY: url.slice(0, -1),
+			BUN_CONFIG_TOKEN: token,
+		};
+		await install(explicit);
+		await Bun.write(user, scope);
+		await install({ BUN_CONFIG_REGISTRY: mirror.url.href, NPM_TOKEN: token });
+		await Bun.write(user, "");
+		await Bun.write(project, "");
+		const config = join(directory, ".bunfig.toml");
+		await Bun.write(
+			config,
+			`[install.scopes]\n"@boathook-smoke" = {url = "${url}", token = "$SMOKE_TOKEN"}\n`,
+		);
+		await install({ SMOKE_TOKEN: token });
+		await Bun.write(config, "");
+		external = true;
+		await install({
+			...explicit,
+			// npm requires an explicit opt-in for a separate archive host.
+			npm_config_allow_remote: "root",
+			BOATHOOK_STATE_DIR: join(directory, "mirror-test"),
+		});
+		assert(alternateDownloads > 0);
+		console.log(
+			"PASS: Private plugin installs and updates authenticate registry requests, isolate mirror downloads and skip lifecycle scripts",
+		);
+	} finally {
+		registry.stop(true);
+		mirror.stop(true);
+	}
 }
 
 async function checkInstalledPlugin(url: string) {
@@ -4714,18 +4966,7 @@ async function checkInstalledPlugin(url: string) {
 	const importTrace = join(scratch, "installed-plugin-imports.txt");
 	const directory = join(scratch, "fixture-package");
 	await mkdir(directory);
-	const sdkEntry = join(scratch, "installed-sdk.ts");
-	await writeFile(
-		sdkEntry,
-		`export * from ${sdkImport}; export { z } from ${incurImport};`,
-	);
-	const sdkBuild = await Bun.build({
-		entrypoints: [sdkEntry],
-		outdir: directory,
-		naming: "sdk.js",
-		target: "bun",
-	});
-	assert(sdkBuild.success, sdkBuild.logs.join("\n"));
+	await cp(fixtureSdk, join(directory, "sdk.js"));
 	const evidence = {
 		name: "Canvas evidence",
 		path: join(scratch, "failed-plugin.png"),
@@ -5144,6 +5385,7 @@ async function checkCanvasFlow(
 
 try {
 	await checkOfflineQueries();
+	await buildFixtureSdk(fixtureSdk, repo);
 	await checkAbandonedStarts();
 	const flows = join(state, "flows");
 	await mkdir(flows, { recursive: true });
@@ -5176,12 +5418,16 @@ try {
 	await checkTemplate(fixture.url.href);
 	await checkVerifiedTemplate(fixture.url.href);
 	await checkImportedTemplate(fixture.url.href);
+	await run("session", "stop", "qa");
 	await checkMultiSiteDraft(fixture.url.href);
 	await checkPlugin(fixture.url.href);
 	await checkDisposalFailures(fixture.url.href);
 	await checkRollback(fixture.url.href);
+	await checkScopedRegistryPlugin();
 	await checkInstalledPlugin(fixture.url.href);
 	await checkTabs();
+	await run("session", "stop", "qb");
+	await checkTimingExample(fixture.url.href);
 	await checkTargets({ run, command, sessions, scratch });
 	await checkOpenings({ run, command, sessions, scratch });
 	await checkDialogs({ run, command, sessions, scratch });
@@ -5223,7 +5469,7 @@ try {
 			join(state, "sessions", dir, "daemon.log"),
 			"utf8",
 		).catch(() => "");
-		if (log) console.error(log.slice(-2500));
+		if (log) console.error(`${dir}/daemon.log`, log.slice(-5000));
 	}
 	throw error;
 } finally {

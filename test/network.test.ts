@@ -43,6 +43,30 @@ function fixture() {
 }
 
 describe("network request history", () => {
+	test("observation waits for a first request delivered after the action resolves", async () => {
+		const { page, diagnostics, send } = fixture();
+		const activity = new PageActivity(diagnostics);
+		const observation = activity
+			.settle(new AbortController().signal)
+			.then((waited) => activity.summary(waited));
+		const request = send();
+		await Promise.resolve();
+		page.emit("requestfinished", request);
+		expect(await observation).toMatchObject({
+			requests: 1,
+			settled: true,
+			pending: [],
+		});
+	});
+
+	test("the initial quiet interval respects the observation deadline", async () => {
+		const activity = new PageActivity(fixture().diagnostics);
+		const controller = new AbortController();
+		const observation = activity.settle(controller.signal);
+		controller.abort();
+		await expect(observation).rejects.toMatchObject({ name: "AbortError" });
+	});
+
 	test("clearing history keeps observations live and closing a popup releases only its listeners", () => {
 		const opener = fixture();
 		const popup = fixture();

@@ -2,6 +2,14 @@ import { withLocalConfig } from "@boathook/core/config";
 import { getLanguage } from "@boathook/i18n";
 
 export async function run(argv: string[]): Promise<void> {
+	if (argv[0] === "--boathook-install") {
+		const { runReleaseInstaller } = await import("./cli/install-release.ts");
+		return runReleaseInstaller(argv.slice(1));
+	}
+	if (argv[0] === "--boathook-trace-viewer" && argv[1]) {
+		const { runTraceViewer } = await import("@boathook/core");
+		return runTraceViewer(argv[1], argv[2]);
+	}
 	if (argv[0] === "--boathook-daemon") return dispatch(argv);
 	return withLocalConfig(
 		() => dispatch(argv),

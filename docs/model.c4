@@ -6,7 +6,7 @@ model {
       在命名会话中自动化操作浏览器。
     '
     description '
-      同一个 boathook 可执行文件运行 CLI、会话 daemon 和按需启动的清理进程。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
+      Bun AOT 生成一个 boathook 可执行文件，运行 CLI、发行安装器、会话 daemon 和按需启动的清理进程。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
     '
     link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry point'
     metadata {
@@ -34,7 +34,9 @@ model {
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/lock.ts 'Process-owned file locks'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/request.ts 'Session client'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/install.ts 'Plugin installation'
+      link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/runtime/package-manager.ts 'Embedded npm package management'
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/upgrade.ts 'CLI upgrade'
+      link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/install-release.ts 'Release installer entry point'
       metadata {
         sources [
           'apps/cli/src/boathook.ts', 'apps/cli/src/command.ts', 'apps/cli/src/cli/output.ts',
@@ -50,8 +52,8 @@ model {
           'packages/core/src/session/template-workflow.ts',
           'packages/core/src/session/templates.ts',
           'packages/core/src/session/request.ts',
-          'packages/core/src/plugins/install.ts',
-          'apps/cli/src/cli/upgrade.ts'
+          'packages/core/src/plugins/install.ts', 'packages/core/src/runtime/package-manager.ts',
+          'apps/cli/src/cli/upgrade.ts', 'apps/cli/src/cli/install-release.ts'
         ]
       }
     }
@@ -303,7 +305,7 @@ model {
           管理取证文件路径和保留期限。
         '
         description '
-          为取证命令分配唯一的默认产物路径并应用保留策略。原子替换截图和差异文件，复用像素比较并生成变化图。截图列表、计数与清理共用截图文件类型。操作完成后，回执返回写入的文件，调用方也可以指定输出路径。
+          为取证命令分配唯一的默认产物路径并应用保留策略。原子替换截图和差异文件，复用像素比较并生成变化图。截图列表、计数与清理共用截图文件类型。操作完成后，回执返回写入的文件，调用方也可以指定输出路径。trace view 启动同一可执行文件的独立子进程，在回环地址提供随驱动打包的 Trace Viewer 静态资源和选定的录制文件，服务就绪后返回访问地址与进程号。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/artifacts/store.ts 'Artifact paths and retention'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/trace.ts 'Trace artifact client'
@@ -312,7 +314,7 @@ model {
           sources [
             'packages/core/src/artifacts/store.ts', 'packages/core/src/artifacts/visual-diff.ts',
             'packages/core/src/artifacts/annotation.ts', 'packages/core/src/commands/trace.ts',
-            'packages/core/src/commands/video.ts'
+            'packages/core/src/commands/video.ts', 'packages/core/src/artifacts/trace-viewer.ts'
           ]
         }
       }

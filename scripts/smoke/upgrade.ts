@@ -111,7 +111,7 @@ try {
 
 	await run(["bash", join(before, "install.sh")]);
 	const config = join(state, "config.json");
-	const custom = '{"browser":{"args":[]}}';
+	const custom = '{"language":"zh-CN","browser":{"args":[]}}';
 	await Bun.write(config, custom);
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));

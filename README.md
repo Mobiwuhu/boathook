@@ -12,7 +12,7 @@
 
 ## Quick start
 
-Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The CLI includes Bun.
+Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The CLI includes a package manager for plugins.
 
 ```bash
 bash -o pipefail -c '
@@ -220,6 +220,21 @@ boathook --json --session qa diff screenshot --baseline baseline.png --threshold
 ```
 
 Use a `.png`, `.jpg` or `.jpeg` extension to select the file encoding. `diff screenshot --threshold` sets per-channel color tolerance (default 0.1). The receipt includes the changed-pixel percentage and any dimension mismatch. Capture a matching viewport or element for the baseline.
+
+### Record and replay a trace
+
+Start recording before navigation so the trace includes the page's stylesheets and images. Select an action in the viewer to inspect the DOM, screenshots and network requests around it.
+
+```bash
+boathook --session qa trace start --screenshots --snapshots
+boathook --session qa goto https://example.com
+boathook --session qa trace stop --out trace.zip
+boathook --session qa trace view trace.zip
+```
+
+The executable includes the Trace Viewer. Playback works offline and uses the same driver version as recording. Omit `--out` to save in the session's trace directory, then use `trace view --latest`.
+
+On a desktop, closing the viewer window stops the default viewer. With `--port 9300` or on a headless machine, open the printed loopback URL and stop the server with `kill PID` using the reported PID. The server exposes only viewer assets and the selected recording. Traces can contain private page and network data.
 
 ### Read elements
 
@@ -597,7 +612,7 @@ For agents, `boathook --json --llms-full` lists available commands. Put global f
 
 Plugins are optional. Use [headers](packages/headers/README.md) to set a request header for one session. Without a host filter it applies to all hosts in that session.
 
-`plugin list` shows installed packages. Select a session to list its enabled plugins. `plugin install` runs locally. Enabling or disabling a plugin requires a session. `--observe` and `--input-hold` apply only to supported built-in page actions.
+`plugin list` shows installed packages. Select a session to list its enabled plugins. `plugin install` accepts a package name, a local directory or a `.tgz` archive. Registry installs use npm settings from `.npmrc`, including scoped registries and authentication. Lifecycle scripts are disabled. Enabling or disabling a plugin requires a session. `--observe` and `--input-hold` apply only to supported built-in page actions.
 
 ```bash
 boathook plugin install @boathook/headers
@@ -608,7 +623,32 @@ boathook --session preview \
   plugin headers list
 ```
 
-Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
+For private packages, map the scope to your registry in `~/.npmrc` or the project's `.npmrc`. Keep the token in an environment variable and scope it to the registry host and path.
+
+```ini
+@acme:registry=https://registry.example.com/npm/
+//registry.example.com/npm/:_authToken=${NPM_TOKEN}
+```
+
+With `NPM_TOKEN` set, run `boathook plugin install @acme/my-plugin@latest` to install or update the plugin. Other scopes keep their own registry settings.
+
+Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Run the timing example](#run-the-timing-example)
+
+### Run the timing example
+
+With the checkout's dependencies installed and Chrome available, run these commands from the repository root. The second build bundles the [example](examples/plugin-example.ts) and its SDK dependencies into a standalone JavaScript entry for the compiled CLI.
+
+```bash
+bun run build
+bun build examples/plugin-example.ts --target=bun --outfile=dist/timing-plugin.mjs
+
+printf '%s\n' '{"plugins":[{"id":"timing","entry":"./dist/timing-plugin.mjs"}]}' |
+  ./dist/boathook session start timing-demo --url https://example.com/ --config -
+./dist/boathook --json --session timing-demo plugin timing timing
+./dist/boathook session stop timing-demo
+```
+
+The command returns the page URL, navigation timings in milliseconds, and transfer size in bytes.
 
 ### Inheritance and replacement
 
@@ -689,7 +729,7 @@ The installer checks compatibility before asking to stop running sessions. It sw
 
 ## Development
 
-Use the Bun version in [`.bun-version`](.bun-version). For a source install, run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` first to use an existing Chrome installation.
+Use the Bun version in [`.bun-version`](.bun-version). The build uses Bun's experimental native AOT compiler and allows loading scripts and plugins from disk. For a source install, run `bash setup.sh`. Set `BOATHOOK_CHROME_EXECUTABLE` first to use an existing Chrome installation.
 
 <details>
 <summary>Build, test, and check the session model</summary>
