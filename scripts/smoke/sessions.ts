@@ -4759,6 +4759,21 @@ async function checkScopedRegistryPlugin() {
 	const archivePath = `${metadataPath}/-/${id}-${version}.tgz`;
 	const token = crypto.randomUUID();
 	const requests = new Set<string>();
+	let alternateDownloads = 0;
+	let external = false;
+	const mirror = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			if (
+				request.headers.has("authorization") ||
+				decodeURIComponent(new URL(request.url).pathname) !== archivePath
+			)
+				return new Response(null, { status: 403 });
+			alternateDownloads++;
+			return new Response(archive);
+		},
+	});
 	const registry = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -4775,7 +4790,10 @@ async function checkScopedRegistryPlugin() {
 				versions: {
 					[version]: {
 						...metadata,
-						dist: { tarball: new URL(archivePath, server.url).href },
+						dist: {
+							tarball: new URL(archivePath, external ? mirror.url : server.url)
+								.href,
+						},
 					},
 				},
 			});
@@ -4784,33 +4802,76 @@ async function checkScopedRegistryPlugin() {
 	try {
 		await mkdir(directory);
 		await Bun.write(join(directory, "package.json"), '{"private":true}');
+		const url = new URL("npm/", registry.url).href;
+		const project = join(directory, ".npmrc");
+		const user = join(directory, "user.npmrc");
+		const install = async (options = {}) => {
+			requests.clear();
+			const result = await command(
+				["--json", "plugin", "install", name],
+				undefined,
+				directory,
+				{
+					PATH: "/usr/bin:/bin",
+					HOME: directory,
+					XDG_CONFIG_HOME: directory,
+					BUN_CONFIG_REGISTRY: "",
+					BUN_CONFIG_TOKEN: "",
+					npm_config_userconfig: user,
+					npm_config_globalconfig: join(directory, "global.npmrc"),
+					npm_config_registry: "http://127.0.0.1:1/",
+					npm_config_fetch_retries: "0",
+					...options,
+				},
+			);
+			assert(!result.out.includes(token) && !result.err.includes(token));
+			assert.equal(result.code, 0, result.out + result.err);
+			const installed = JSON.parse(result.out).data;
+			assert.equal(installed.id, id);
+			assert.equal(installed.version, version);
+			assert.deepEqual(
+				requests,
+				new Set(external ? [metadataPath] : [metadataPath, archivePath]),
+			);
+		};
+		const scope = `@boathook-smoke:registry=${url}\n//${registry.url.host}/npm/:_authToken=\${NPM_TOKEN}\n`;
+		await Bun.write(project, scope);
+		await install({ NPM_TOKEN: token });
+		// A repository's scope must not redirect an explicitly targeted reinstall.
 		await Bun.write(
-			join(directory, ".npmrc"),
-			`@boathook-smoke:registry=${registry.url}npm/\n//${registry.url.host}/npm/:_authToken=${token}\n`,
+			project,
+			"@boathook-smoke:registry=http://127.0.0.1:1/\npackage-lock-only=true\n",
 		);
-		const result = await command(
-			["--json", "plugin", "install", name],
-			undefined,
-			directory,
-			{
-				PATH: "/usr/bin:/bin",
-				BUN_CONFIG_REGISTRY: "",
-				npm_config_userconfig: join(directory, "user.npmrc"),
-				npm_config_globalconfig: join(directory, "global.npmrc"),
-				npm_config_registry: "http://127.0.0.1:1/",
-				npm_config_fetch_retries: "0",
-			},
+		const explicit = {
+			BUN_CONFIG_REGISTRY: url.slice(0, -1),
+			BUN_CONFIG_TOKEN: token,
+		};
+		await install(explicit);
+		await Bun.write(user, scope);
+		await install({ BUN_CONFIG_REGISTRY: mirror.url.href, NPM_TOKEN: token });
+		await Bun.write(user, "");
+		await Bun.write(project, "");
+		const config = join(directory, ".bunfig.toml");
+		await Bun.write(
+			config,
+			`[install.scopes]\n"@boathook-smoke" = {url = "${url}", token = "$SMOKE_TOKEN"}\n`,
 		);
-		assert.equal(result.code, 0, result.out + result.err);
-		const installed = JSON.parse(result.out).data;
-		assert.equal(installed.id, id);
-		assert.equal(installed.version, version);
-		assert.deepEqual(requests, new Set([metadataPath, archivePath]));
+		await install({ SMOKE_TOKEN: token });
+		await Bun.write(config, "");
+		external = true;
+		await install({
+			...explicit,
+			// npm requires an explicit opt-in for a separate archive host.
+			npm_config_allow_remote: "root",
+			BOATHOOK_STATE_DIR: join(directory, "mirror-test"),
+		});
+		assert(alternateDownloads > 0);
 		console.log(
-			"PASS: A scoped npm registry authenticates metadata and archive requests and skips lifecycle scripts",
+			"PASS: Private plugin installs and updates authenticate registry requests, isolate mirror downloads and skip lifecycle scripts",
 		);
 	} finally {
 		registry.stop(true);
+		mirror.stop(true);
 	}
 }
 

@@ -12,7 +12,7 @@
 
 ## 快速上手
 
-在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg。可执行文件内置 Bun 运行时和插件包管理器。
+在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg。CLI 内置插件包管理器。
 
 ```bash
 bash -o pipefail -c '
@@ -607,6 +607,15 @@ boathook --session preview \
 boathook --session preview \
   plugin headers list
 ```
+
+安装私有插件时，在 `~/.npmrc` 或项目的 `.npmrc` 中为对应的 scope 指定私有源。Token 从环境变量读取，授权范围限定到该源的主机和路径。
+
+```ini
+@acme:registry=https://registry.example.com/npm/
+//registry.example.com/npm/:_authToken=${NPM_TOKEN}
+```
+
+设置好 `NPM_TOKEN` 后，执行 `boathook plugin install @acme/my-plugin@latest` 即可安装或更新插件。其他 scope 继续使用各自配置的源。
 
 启动时用 `--plugin ID` 或 `--config path.json` 选择插件。运行中用 `--session NAME` 配合 `plugin enable ID` 或 `plugin disable ID` 启停插件。插件配置变更会保存到会话。[插件 SDK](packages/plugin-sdk/README.zh-CN.md) · [插件示例](examples/plugin-example.ts)
 

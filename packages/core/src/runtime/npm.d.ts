@@ -21,6 +21,17 @@ declare module "@npmcli/config" {
 	export default class Config {
 		constructor(options: Record<string, unknown>);
 		load(): Promise<void>;
+		get(key: string, where: string): string | undefined;
+		set(key: string, value: string, where: string): void;
+		delete(key: string, where: string): void;
+		setCredentialsByURI(
+			uri: string,
+			credentials: {
+				token?: string;
+				username?: string;
+				password?: string;
+			},
+		): void;
 		get flat(): Record<string, unknown>;
 	}
 }

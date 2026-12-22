@@ -12,7 +12,7 @@
 
 ## Quick start
 
-Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The executable bundles the Bun runtime and a package manager for plugins.
+Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The CLI includes a package manager for plugins.
 
 ```bash
 bash -o pipefail -c '
@@ -607,6 +607,15 @@ boathook --session preview \
 boathook --session preview \
   plugin headers list
 ```
+
+For private packages, map the scope to your registry in `~/.npmrc` or the project's `.npmrc`. Keep the token in an environment variable and scope it to the registry host and path.
+
+```ini
+@acme:registry=https://registry.example.com/npm/
+//registry.example.com/npm/:_authToken=${NPM_TOKEN}
+```
+
+With `NPM_TOKEN` set, run `boathook plugin install @acme/my-plugin@latest` to install or update the plugin. Other scopes keep their own registry settings.
 
 Select plugins with `--plugin ID` or `--config path.json`. Use `plugin enable ID` or `plugin disable ID` with `--session NAME` to change a running session. Plugin configuration changes persist. [Plugin SDK](packages/plugin-sdk/README.md) · [Example plugin](examples/plugin-example.ts)
 
