@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import { t } from "@boathook/i18n";
 import type { JSHandle, Page } from "playwright";
 import { getFullAXTreeViaCDP } from "../../browser/cdp-accessibility.ts";
@@ -157,7 +156,7 @@ export async function handleA11y(
 		}
 		const builder = axeFactory
 			? axeFactory({ page })
-			: new AxeBuilder({ page });
+			: new (await import("@axe-core/playwright")).default({ page });
 
 		if (standard) {
 			builder.withTags([standard]);
