@@ -75,7 +75,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 	try {
 		await run("session", "start", name, "--url", fixture.url.href);
 		await cli(
-			"page-eval",
+			"run-code",
 			"page.frameLocator('iframe').frameLocator('iframe').getByRole('button').waitFor({ state: 'attached' })",
 		);
 		const initial = await read();

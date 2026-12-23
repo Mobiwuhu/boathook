@@ -166,7 +166,7 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 			await fail("--input-hold", key, "config", "inspect"),
 			"INVALID_ARGUMENTS",
 		);
-		assert.equal(await fail("page-eval", "1"), "INPUT_HELD");
+		assert.equal(await fail("run-code", "1"), "INPUT_HELD");
 		await page("other", "press", "a");
 		assert.equal(last(await events("other"), "keydown", "a")?.shift, false);
 		await carried(first, key, "press", "a");

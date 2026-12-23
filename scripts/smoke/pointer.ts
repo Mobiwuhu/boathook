@@ -522,7 +522,7 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 				await cli(
 					"--tab",
 					source,
-					"page-eval",
+					"run-code",
 					"await page.locator('#child').boundingBox()",
 				),
 			);

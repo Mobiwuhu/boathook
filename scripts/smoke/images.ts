@@ -128,7 +128,7 @@ export async function checkImages({
 		await cli("click", entry.ref);
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				"page.frameLocator('#child').locator('body').getAttribute('data-clicked')",
 			),
 			"1",

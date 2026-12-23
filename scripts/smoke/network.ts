@@ -219,7 +219,8 @@ export default async ({ page, context, input }) => {
 	) {
 		const data = await session(
 			name,
-			"run",
+			"run-code",
+			"--filename",
 			probe,
 			"--input-json",
 			JSON.stringify({ ports, host, path: "/headers/localhost" }),

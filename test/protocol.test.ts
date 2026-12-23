@@ -45,7 +45,7 @@ describe("parseRequest", () => {
 			'{"command":"title","observe":"yes"}',
 			'{"cmd":"title","args":[]}',
 			'{"command":"goto","input":[42]}',
-			'{"command":"run","input":{"args":[42]}}',
+			'{"command":"run-code","input":{"args":[42]}}',
 		])
 			expect(() => parseRequest(raw)).toThrow();
 	});

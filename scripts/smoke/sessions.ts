@@ -298,7 +298,9 @@ async function checkOfflineQueries(): Promise<void> {
 		assert.equal(removed.code, 2, removed.out);
 		assert.equal(JSON.parse(removed.out).error.code, "INVALID_ARGUMENTS");
 	}
-	assert.match(await run("help", "run"), /--input-json/);
+	const scriptHelp = await run("help", "run-code");
+	assert.match(scriptHelp, /--input-json/);
+	assert.match(scriptHelp, /--filename/);
 	const networkParts = [
 		"request-headers",
 		"response-headers",
@@ -358,7 +360,8 @@ async function checkOfflineQueries(): Promise<void> {
 			/--threshold/,
 		);
 		assert.match(await complete(shell, "diff", "url", "--"), /--threshold/);
-		assert.match(await complete(shell, "run", "--input-"), /--input-json/);
+		assert.match(await complete(shell, "run-code", "--file"), /--filename/);
+		assert.match(await complete(shell, "run-code", "--input-"), /--input-json/);
 		assert.match(
 			await complete(shell, "frame", "switch", "--sel"),
 			/--selector/,
@@ -399,15 +402,15 @@ async function checkOfflineQueries(): Promise<void> {
 		["--selector"],
 	);
 	const scripts = discovered.commands.filter(
-		({ name }: { name: string }) => name === "run",
+		({ name }: { name: string }) => name === "run-code",
 	);
 	assert.equal(scripts.length, 1);
 	assert.deepEqual(Object.keys(scripts[0].schema.args.properties), [
-		"file",
+		"code",
 		"args",
 	]);
 	assert.equal(scripts[0].schema.args.properties.args.afterSeparator, true);
-	assert.deepEqual(scripts[0].flags, ["--input-json", "--input"]);
+	assert.deepEqual(scripts[0].flags, ["--filename", "--input-json", "--input"]);
 	const snapshot = discovered.commands.find(
 		({ name }: { name: string }) => name === "snapshot",
 	);
@@ -420,7 +423,7 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.equal(snapshot.schema.options.properties["-f"], undefined);
 	for (const flag of ["--full", "--delta"])
 		assert.equal(snapshot.schema.options.properties[flag], undefined);
-	for (const name of ["flow", "record", "test-matrix"])
+	for (const name of ["flow", "record", "test-matrix", "run", "page-eval"])
 		assert(
 			!discovered.commands.some(
 				(c: { name: string }) =>
@@ -732,7 +735,9 @@ async function checkSessions(url: string) {
 	const titleScript = join(scratch, "title.ts");
 	await writeFile(titleScript, "export default ({ page }) => page.title();");
 	assert.equal(
-		JSON.parse(await run("--json", ...target, "run", titleScript)).data,
+		JSON.parse(
+			await run("--json", ...target, "run-code", "--filename", titleScript),
+		).data,
 		"42",
 	);
 	assert.equal(
@@ -741,7 +746,13 @@ async function checkSessions(url: string) {
 	);
 	const invalidScript = join(scratch, "invalid-result.ts");
 	await writeFile(invalidScript, "export default () => 42n;");
-	const invalid = await command(["--json", ...target, "run", invalidScript]);
+	const invalid = await command([
+		"--json",
+		...target,
+		"run-code",
+		"--filename",
+		invalidScript,
+	]);
 	assert.equal(JSON.parse(invalid.out).error.code, "INVALID_COMMAND_RESULT");
 	console.log(
 		"PASS: text and script values keep their types and invalid results are rejected",
@@ -773,8 +784,8 @@ async function checkIdleShutdown(url: string) {
 		socketPath,
 		{
 			token,
-			command: "page-eval",
-			input: { expression: ["await Bun.sleep(2200); return page.title();"] },
+			command: "run-code",
+			input: { code: "await Bun.sleep(2200); return page.title();" },
 		},
 		10_000,
 	);
@@ -1266,7 +1277,9 @@ async function checkColdStart(url: string) {
 			'export default ({ page }) => page.evaluate(() => localStorage.getItem("cold-start"));',
 		);
 		assert.equal(
-			JSON.parse(await run("--json", ...scoped, "run", script)).data,
+			JSON.parse(
+				await run("--json", ...scoped, "run-code", "--filename", script),
+			).data,
 			"kept",
 		);
 		await run("session", "stop", name);
@@ -1295,7 +1308,7 @@ async function checkDispatch() {
 		...scoped,
 		"--timeout",
 		"20000",
-		"page-eval",
+		"run-code",
 		gate,
 	]);
 	try {
@@ -1328,7 +1341,7 @@ async function checkDispatch() {
 		...scoped,
 		"--timeout",
 		"500",
-		"page-eval",
+		"run-code",
 		code,
 	]);
 	await writeFile(late, "done");
@@ -1488,7 +1501,7 @@ async function checkChromeArgs() {
 		run(
 			"--session",
 			name,
-			"page-eval",
+			"run-code",
 			'page.locator("#command_line").innerText()',
 		);
 	await writeFile(local, flags(["--boathook-test-local"]));
@@ -1576,7 +1589,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const scoped = ["--session", name];
 	const longCommand = await run(
 		...scoped,
-		"page-eval",
+		"run-code",
 		'await Bun.sleep(36000); return "long command completed";',
 	);
 	assert.equal(longCommand, "long command completed");
@@ -1677,7 +1690,7 @@ async function checkEventCapture() {
 	try {
 		await run(
 			...scoped,
-			"page-eval",
+			"run-code",
 			`page.evaluate(() => {
 				void fetch("/drain", { cache: "no-store" }).then(() => console.info("subscribe smoke"));
 			})`,
@@ -1723,7 +1736,7 @@ async function checkEventCapture() {
 	);
 }
 
-async function checkRun() {
+async function checkRunCode() {
 	const dir = join(scratch, "project scripts");
 	const pkg = join(dir, "node_modules", "smoke-helper");
 	await mkdir(pkg, { recursive: true });
@@ -1744,12 +1757,35 @@ async function checkRun() {
 	const script = join(dir, "script.ts");
 	await writeFile(script, source);
 	const input = { filter: [true, null, "筛选"] };
+	const inline = JSON.parse(
+		await run(
+			"--json",
+			"--session",
+			"qa",
+			"run-code",
+			"async page => ({ title: await page.title(), same: page.context() === context, input, args, aborted: signal.aborted })",
+			"--input-json",
+			JSON.stringify(input),
+			"--",
+			"--json",
+			"two words",
+		),
+	);
+	assert.equal(inline.command, "run-code");
+	assert.deepEqual(inline.data, {
+		title: "Smoke restored",
+		same: true,
+		input,
+		args: ["--json", "two words"],
+		aborted: false,
+	});
 	const result = await command(
 		[
 			"--json",
 			"--session",
 			"qa",
-			"run",
+			"run-code",
+			"--filename",
 			script,
 			"--input",
 			"-",
@@ -1776,7 +1812,8 @@ async function checkRun() {
 			"--json",
 			"--session",
 			"qa",
-			"run",
+			"run-code",
+			"--filename",
 			script,
 			"--input-json",
 			"null",
@@ -1793,7 +1830,7 @@ async function checkRun() {
 		const args = [basename(script), ...inputArgs, "--", "--json", "two words"];
 		const stdin = inputArgs[1] === "-" ? JSON.stringify(input) : undefined;
 		const direct = await command(
-			["--json", "--session", "qa", "run", ...args],
+			["--json", "--session", "qa", "run-code", "--filename", ...args],
 			stdin,
 			dir,
 		);
@@ -1803,15 +1840,42 @@ async function checkRun() {
 	}
 	for (const args of [
 		[script, "--unknown"],
+		[script, "page.title()"],
+		[script, "--filename", script],
 		[script, "--input-json"],
 		[script, "--input-json", "not json"],
 		[script, "--input", "-", "--input-json", "null"],
 	]) {
-		const direct = await command(["--json", "--session", "qa", "run", ...args]);
+		const direct = await command([
+			"--json",
+			"--session",
+			"qa",
+			"run-code",
+			"--filename",
+			...args,
+		]);
 		assert.equal(direct.code, 2, direct.out);
 		assert.equal(JSON.parse(direct.out).ok, false);
 	}
-	console.log("PASS: script input validation and trailing arguments");
+	for (const args of [
+		[],
+		["  "],
+		["--filename"],
+		["page.title()", "extra"],
+		["page.title()", "--filename", script],
+	]) {
+		const failure = await command([
+			"--json",
+			"--session",
+			"qa",
+			"run-code",
+			...args,
+		]);
+		assert.equal(failure.code, 2, failure.out);
+	}
+	console.log(
+		"PASS: run-code sources, script input validation and trailing arguments",
+	);
 }
 
 async function checkCancellation() {
@@ -1829,7 +1893,14 @@ async function checkCancellation() {
  await page.evaluate(()=>document.title="late");
  }`,
 	);
-	const result = await command([...scoped, "--timeout", "800", "run", script]);
+	const result = await command([
+		...scoped,
+		"--timeout",
+		"800",
+		"run-code",
+		"--filename",
+		script,
+	]);
 	assert.equal(result.code, 3, result.out);
 	assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
 	assert(existsSync(entered));
@@ -1843,7 +1914,7 @@ async function checkCancellation() {
 	await Bun.sleep(1600);
 	assert(!existsSync(late), "user code continued after timeout");
 	console.log(
-		"PASS: run timeout terminates the script and releases the original tab",
+		"PASS: run-code timeout terminates the script and releases the original tab",
 	);
 }
 
@@ -1917,7 +1988,8 @@ async function checkForcedStop(url: string) {
 		...scope,
 		"--timeout",
 		"20000",
-		"run",
+		"run-code",
+		"--filename",
 		script,
 	]);
 	const startupDeadline = performance.now() + 8_000;
@@ -2043,7 +2115,7 @@ async function checkTabs() {
 	console.log("PASS: tab switch and close use the explicitly selected tab");
 	await run(
 		...one,
-		"page-eval",
+		"run-code",
 		`const popup = page.waitForEvent("popup");
 		await page.getByRole("button", { name: "Open popup" }).click();
 		await (await popup).waitForLoadState("domcontentloaded"); return true;`,
@@ -2061,7 +2133,7 @@ async function checkTabs() {
 		await page.goto("data:text/html,<title>Script tab</title>");
 	};`,
 	);
-	await run(...session, "run", script);
+	await run(...session, "run-code", "--filename", script);
 	await run(...session, "benchmark", "--iterations", "1");
 	const stillManaged = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
@@ -2087,7 +2159,7 @@ async function checkTabs() {
 	await run("session", "start", "qb");
 	const popupTarget = [...session, "--tab", popup.tabId];
 	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
-	await run(...popupTarget, "page-eval", "page.close()");
+	await run(...popupTarget, "run-code", "page.close()");
 	const remaining = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
 	).data;
@@ -2152,15 +2224,15 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	await assertAvailable();
 	await timeout("--tab", "stuck", "eval", "new Promise(()=>{})");
 	await assertAvailable();
-	await timeout("page-eval", "await new Promise(()=>{})");
+	await timeout("run-code", "await new Promise(()=>{})");
 	await assertAvailable();
 	await timeout(
-		"page-eval",
+		"run-code",
 		"const end = performance.now()+25000;while(performance.now()<end){}",
 	);
 	await assertAvailable();
 	await timeout(
-		"page-eval",
+		"run-code",
 		'page.on("console", msg => msg.type()); await page.locator("#never").click({timeout:10000})',
 	);
 	await run(
@@ -2179,7 +2251,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		"healthy",
 		"--timeout",
 		"2500",
-		"page-eval",
+		"run-code",
 	];
 	assert.equal(
 		await run(
@@ -2207,7 +2279,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	await timeout(
 		"--tab",
 		"healthy",
-		"page-eval",
+		"run-code",
 		`
 		await page.route("**/held", async () => {
 			await page.evaluate(() => window.intercepted = true);
@@ -2263,8 +2335,8 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	const invalid = join(scratch, "invalid.ts");
 	await Bun.write(invalid, "export default () => 42n;");
 	for (const args of [
-		["run", invalid],
-		["page-eval", "({ count: 42n })"],
+		["run-code", "--filename", invalid],
+		["run-code", "({ count: 42n })"],
 	]) {
 		const value = await command(["--json", ...scope, ...args]);
 		assert.equal(JSON.parse(value.out).error.code, "INVALID_COMMAND_RESULT");
@@ -2279,7 +2351,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			"20000",
 			"--tab",
 			"stuck",
-			"page-eval",
+			"run-code",
 			`await Bun.write(${JSON.stringify(marker)},"started");await new Promise(()=>{})`,
 		],
 		{ env, stdout: "ignore", stderr: "ignore" },
@@ -2306,7 +2378,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			...stuck,
 			"--timeout",
 			"20000",
-			"page-eval",
+			"run-code",
 			`await page.bringToFront();
 		await page.evaluate(() => { window.original = true; alert("Disconnected") });
 		await page.evaluate(() => { window.resumed = true });`,
@@ -2330,7 +2402,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	for (const args of [
 		["eval", "window.blocked = true"],
 		["snapshot"],
-		["page-eval", "await page.title()"],
+		["run-code", "await page.title()"],
 	]) {
 		const result = await command([
 			"--json",
@@ -2363,7 +2435,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	await timeout(
 		"--tab",
 		"stuck",
-		"page-eval",
+		"run-code",
 		'await page.evaluate(() => confirm("Timed out"))',
 	);
 	assert.equal((await statusDialog()).message, "Timed out");
@@ -2910,7 +2982,14 @@ async function checkTabExecution() {
 		};`,
 		);
 		await run(...right, "dialog", "auto-off");
-		const crossTab = command([...left, "--timeout", "8000", "run", script]);
+		const crossTab = command([
+			...left,
+			"--timeout",
+			"8000",
+			"run-code",
+			"--filename",
+			script,
+		]);
 		requests.push(crossTab);
 		const crossDeadline = performance.now() + 5000;
 		while (
@@ -3020,7 +3099,7 @@ async function checkTabExecution() {
 			["codem", "wbs"],
 		);
 		assert.equal(
-			await run(...scope, "page-eval", "page.context().pages().length"),
+			await run(...scope, "run-code", "page.context().pages().length"),
 			"2",
 		);
 		assert.equal(nextRequested, false);
@@ -4348,7 +4427,13 @@ async function checkRollback(url: string) {
 			return { body, aborted: signal.aborted };
 		}`,
 	);
-	const inFlight = command(["--json", ...scoped, "run", drainScript]);
+	const inFlight = command([
+		"--json",
+		...scoped,
+		"run-code",
+		"--filename",
+		drainScript,
+	]);
 	const admissionTimeout = setTimeout(
 		() => admitted.reject(new Error("Drain script did not start")),
 		10_000,
@@ -4362,11 +4447,11 @@ async function checkRollback(url: string) {
 			await run("--json", "session", "status", name),
 		).data;
 		assert.equal(active.pid, running.pid);
-		assert.equal(active.activeCommand.command, "run");
+		assert.equal(active.activeCommand.command, "run-code");
 		assert(Number.isInteger(active.activeCommand.elapsedMs));
 		assert.match(
 			await run("session", "status", name),
-			/Executing run has been running for [0-9]+ milliseconds/,
+			/Executing run-code has been running for [0-9]+ milliseconds/,
 		);
 		process.kill(running.pid, "SIGTERM");
 		await Bun.sleep(100);
@@ -4415,7 +4500,7 @@ async function checkRollback(url: string) {
 	);
 	await run(
 		...scoped,
-		"page-eval",
+		"run-code",
 		"await Promise.all(page.context().pages().map(tab => tab.close())); return true;",
 	);
 	const missingTab = await command(["--json", ...scoped, "title"]);
@@ -4994,7 +5079,7 @@ try {
 	await checkChromeArgs();
 	await checkCommandConfig(fixture.url.href);
 	await checkEventCapture();
-	await checkRun();
+	await checkRunCode();
 	await checkCancellation();
 	await checkForcedStop(fixture.url.href);
 	await checkTemplate(fixture.url.href);

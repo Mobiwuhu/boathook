@@ -368,7 +368,7 @@ export async function checkKeyboard({ run, command, sessions }: Harness) {
 		assert.deepEqual(await native(), ["a", "b"]);
 		await cli("tab", "rename", "target");
 		await cli("tab", "new", server.url.href, "--name", "front");
-		await cli("page-eval", "page.bringToFront().then(() => true)");
+		await cli("run-code", "page.bringToFront().then(() => true)");
 		const background = (...args: string[]) => cli("--tab", "target", ...args);
 		await background("tab", "keep", "throttled");
 		await background("frame", "switch", "--selector", "#child");

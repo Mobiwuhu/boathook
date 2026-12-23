@@ -206,6 +206,7 @@ try {
 	await run([binary, "session", "start", "qa-busy", "--url", page.url.href]);
 	started.add("qa-busy");
 	const occupied = join(scratch, "occupied");
+	// This command runs on the installed v9.3.0 base, before the upgrade.
 	const busy = run(
 		[
 			binary,
@@ -257,6 +258,16 @@ try {
 	assert.equal((await status("qa-busy")).state, "stopped");
 	await run([binary, "session", "start", "qa"]);
 	assert.deepEqual(await tabs("qa"), savedTabs);
+	assert.equal(
+		await run([
+			binary,
+			"--session",
+			"qa",
+			"run-code",
+			"async page => page.title()",
+		]),
+		"Upgrade smoke",
+	);
 	assert.equal(
 		await run([
 			binary,

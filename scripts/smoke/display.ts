@@ -185,7 +185,7 @@ export async function checkDisplay({
 			script,
 			"export default async ({page})=>page.setViewportSize({width:800,height:600})",
 		);
-		await onD("run", script);
+		await onD("run-code", "--filename", script);
 		const changed = await report("D");
 		assert.equal(changed.actual.width, 800);
 		assert.equal(changed.applied.width, 640);

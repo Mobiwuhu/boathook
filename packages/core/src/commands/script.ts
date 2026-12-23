@@ -9,12 +9,9 @@ import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ClientDisconnected, SessionStop } from "../runtime/timeout.ts";
 
-export type Script =
-	| { expression: string[] }
-	| ({ args: { file: string; args?: string[] } } & (
-			| { input: unknown }
-			| { inputFile: string }
-	  ));
+export type Script = ({ code: string } | { filename: string }) & {
+	args: string[];
+} & ({ input: unknown } | { inputFile: string });
 export type ToScript =
 	| { message: unknown }
 	| { abort: true }

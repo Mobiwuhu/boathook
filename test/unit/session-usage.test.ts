@@ -99,7 +99,7 @@ test("the inclusive cutoff excludes active, uncertain, unknown and newer session
 	expect(isIdle(session, cutoff)).toBe(true);
 	expect(isIdle({ ...session, state: "stopped" }, cutoff)).toBe(true);
 	expect(
-		isIdle({ ...session, activeCommand: { command: "run" } }, cutoff),
+		isIdle({ ...session, activeCommand: { command: "run-code" } }, cutoff),
 	).toBe(false);
 	expect(isIdle({ ...session, state: "unknown" }, cutoff)).toBe(false);
 	expect(isIdle({ ...session, lastUsedAt: null }, cutoff)).toBe(false);

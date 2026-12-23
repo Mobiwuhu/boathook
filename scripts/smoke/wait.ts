@@ -105,7 +105,7 @@ export async function checkWait({ run, command, sessions }: Harness) {
 		for (const state of ["load", "networkidle"])
 			assert.deepEqual(await data("wait", "--load", state), { state });
 		await cli(
-			"page-eval",
+			"run-code",
 			"page.frame({name:'child'}).evaluate(() => window.appReady = true, undefined, false)",
 		);
 		await cli(

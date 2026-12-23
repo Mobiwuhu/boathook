@@ -68,10 +68,7 @@ export async function checkEnvironment({
 				await cli("eval", "innerWidth+'x'+innerHeight"),
 				"1920x1080",
 			);
-			assert.equal(
-				await cli("page-eval", "page.context().pages().length"),
-				"1",
-			);
+			assert.equal(await cli("run-code", "page.context().pages().length"), "1");
 			assert.equal((await data("tab", "list")).length, 1);
 		};
 		await cli("vrt", "init");

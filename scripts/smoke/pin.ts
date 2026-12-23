@@ -75,7 +75,7 @@ export async function checkPinAndDialogs({
 		const chromeActive = async () =>
 			JSON.parse(
 				await cli(
-					"page-eval",
+					"run-code",
 					"await page.context().serviceWorkers().find(worker => worker.url().startsWith('chrome-extension://')).evaluate(async () => JSON.stringify((await chrome.tabs.query({ active: true })).map(({ id, index }) => ({ id, index }))))",
 				),
 			);
@@ -119,7 +119,7 @@ export async function checkPinAndDialogs({
 			original,
 		);
 		assert.deepEqual(await chromeActive(), foregroundA);
-		await cli(...scoped(other, "page-eval", "await page.bringToFront()"));
+		await cli(...scoped(other, "run-code", "await page.bringToFront()"));
 		assert.deepEqual(await chromeActive(), foregroundB);
 		assert.equal(await cli("title"), "original");
 		await cli("--tab", "docs", "tab", "switch");

@@ -82,7 +82,7 @@ Tabs share sign-in state and plugins. Commands on different tabs can run in para
 
 ### Control background tabs
 
-By default each tab emulates focus and visibility, including for scripts using `run`, without changing the selected Chrome tab. This can increase CPU use and change how sites respond to visibility and focus. Use `tab keep throttled` to opt a tab into Chrome's native background scheduling. In that mode built-in input actions temporarily emulate focus, but scripts using `run` are subject to native throttling. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
+By default each tab emulates focus and visibility, including for scripts using `run-code`, without changing the selected Chrome tab. This can increase CPU use and change how sites respond to visibility and focus. Use `tab keep throttled` to opt a tab into Chrome's native background scheduling. In that mode built-in input actions temporarily emulate focus, but scripts using `run-code` are subject to native throttling. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
 
 Use `tab keep live` to restore the default focus emulation. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. `tab switch` restores native scheduling for frozen tabs and preserves a `live` policy. The background policy expires when the tab closes or the session restarts; newly created tabs start in `live` mode.
 
@@ -98,9 +98,11 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 ### Recover after a timeout
 
+The timeout applies separately to queueing and execution. For example, a command with `--timeout 30000` can still run for 30 seconds after waiting 20 seconds in the queue.
+
 Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically.
 
-On timeout or unexpected CLI disconnect, boathook terminates the worker for `run` or `page-eval`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
+On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
 Held input and in-progress configuration changes keep their reservation through cleanup or rollback. Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop cannot process a command timeout within 10 seconds of its deadline, the watchdog can terminate the session. This grace period leaves the command timeout and the 5-second wait for active commands during explicit shutdown unchanged. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
 
@@ -282,7 +284,7 @@ boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
 
-DOM actions and element waits use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run`, `page-eval` and plugins use the whole tab.
+DOM actions and element waits use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run-code` and plugins use the whole tab.
 
 `title` and `url` read the top-level page. Conditions in `wait` and `assert` use the selected document’s URL and text. Body text comparisons are case-sensitive, including in health checks.
 
@@ -437,7 +439,7 @@ boathook --session qa tab list
 - Native dialogs default to manual reply. Use `boathook --session qa --tab "$TAB_ID" dialog auto-accept`, `dialog auto-dismiss` or `dialog auto-off` to change how that tab handles future dialogs. Alerts resume with either automatic answer. Accepting gives confirms `true`, submits a prompt’s default value and allows navigation past beforeunload. Dismissing gives confirms `false`, returns `null` from prompts and cancels beforeunload navigation. The policy belongs to the live tab and resets when the tab is rebuilt. Use `dialog status` to check it.
 - A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
 - The reply contains the next dialog or the original result. Check `dialog status --action-id "$ACTION_ID"` during the wait and for 60 seconds after completion. Only the terminal status is retained. If the built-in action times out, boathook dismisses its pending dialog. Check the page before retrying an action with an unknown outcome.
-- A dialog left open by `run` or `page-eval` stays on its tab when the worker exits, including on timeout or disconnect. A new page action encountering it returns `DIALOG_OPEN` with the tab and dialog IDs. Inspect it with `boathook --session qa --tab "$TAB_ID" dialog status`, then accept or dismiss it on that tab. Answering can resume code already running in the document. The terminated worker stays stopped.
+- A dialog left open by `run-code` stays on its tab when the worker exits, including on timeout or disconnect. A new page action encountering it returns `DIALOG_OPEN` with the tab and dialog IDs. Inspect it with `boathook --session qa --tab "$TAB_ID" dialog status`, then accept or dismiss it on that tab. Answering can resume code already running in the document. The terminated worker stays stopped.
 
 </details>
 
@@ -550,7 +552,7 @@ boathook --session qa goto https://docs.github.com && \
   boathook --session qa screenshot take
 ```
 
-Each command has its own queue entry and timeout. Other clients can issue commands between calls. Use `run` for multiple browser actions in one invocation. Let the calling script or CI coordinate sessions, handle exit codes and collect `--json` replies.
+Each command has its own queue entry and timeout. Other clients can issue commands between calls. Use `run-code` for multiple browser actions in one invocation. Let the calling script or CI coordinate sessions, handle exit codes and collect `--json` replies.
 
 The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSON array and `config` as a session JSON string.
 
@@ -581,9 +583,17 @@ Add `--system --origin https://example.com` to use the Chrome system clipboard f
 
 Upload accepts a selector or a current snapshot ref. The file input must support multiple files when you pass more than one. Relative paths resolve from the directory where you invoke the CLI. Files are passed in the supplied order.
 
-### Run TypeScript on the current page
+### Run Playwright code on the selected tab
 
-For custom checks, save this as `links.ts`. The script uses the live Playwright page in `qa`.
+Use `eval` to read the selected document, including an iframe. `run-code` uses the Playwright Page for the entire tab. Pass one quoted JavaScript expression, a block of statements with an explicit return, or a function that receives the page.
+
+```bash
+boathook --session qa eval 'document.title'
+boathook --session qa run-code 'async page => await page.title()'
+boathook --session qa run-code 'await page.title()'
+```
+
+For a JS or TS project module, use `--filename` and a default export. Save this example as `links.ts`.
 
 ```ts
 export default async function ({ page }) {
@@ -593,14 +603,14 @@ export default async function ({ page }) {
 
 ```bash
 boathook --json --session qa \
-  run ./links.ts
+  run-code --filename ./links.ts
 boathook --json --session qa \
   screenshot take --out page.png
 ```
 
-Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass JSON with `--input-json JSON`, `--input FILE` or `--input -` for stdin. Words after `--` reach `args` unchanged. Forward `signal` to cancellable operations for graceful session shutdown.
+Modules can import project dependencies. Their exported function receives `{ page, context, input, args, signal }`. Inline code has the same five variables in scope. Choose either inline code or `--filename`. File paths resolve from the caller’s working directory. Pass JSON with `--input-json JSON`, `--input FILE` or `--input -` for stdin. Words after `--` reach `args` unchanged. Forward `signal` to cancellable operations for graceful session shutdown.
 
-Each `run` or `page-eval` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
+Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
 
 For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
 

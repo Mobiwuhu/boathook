@@ -82,7 +82,7 @@ boathook --session qa title
 
 ### 控制后台标签页
 
-默认每个标签页都模拟焦点和可见状态，`run` 脚本同样生效，Chrome 当前前台标签不会因此切换。这可能增加 CPU 开销，也可能改变网站对焦点和可见性的处理。使用 `tab keep throttled` 可让该标签恢复 Chrome 原生后台调度；此模式下内置输入会临时模拟焦点，`run` 中的操作则受原生调度影响。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
+默认每个标签页都模拟焦点和可见状态，`run-code` 脚本同样生效，Chrome 当前前台标签不会因此切换。这可能增加 CPU 开销，也可能改变网站对焦点和可见性的处理。使用 `tab keep throttled` 可让该标签恢复 Chrome 原生后台调度；此模式下内置输入会临时模拟焦点，`run-code` 中的操作则受原生调度影响。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
 
 使用 `tab keep live` 可恢复默认的焦点模拟。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，`live` 页面会保留该策略。关页或重启会话后，后台策略失效；新建标签页默认使用 `live`。
 
@@ -98,9 +98,11 @@ boathook --session qa --tab home tab keep throttled
 
 ### 超时后如何恢复
 
+排队和执行分别计时。例如，设置 `--timeout 30000` 后，命令排队 20 秒才开始执行，仍有 30 秒的执行时间。
+
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。
 
-命令超时或 CLI 意外断开时，boathook 会终止 `run` 或 `page-eval` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
+命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
 按压操作和已经开始提交的配置变更仍需完成清理或回滚才会释放执行权。插件运行在守护进程内，取消后仍可能继续自己的异步工作。如果守护进程的事件循环在命令到期 10 秒后仍无法处理超时，看门狗可以终止该会话。命令本身的超时时间不变，主动停机仍最多等待在途命令收尾 5 秒。CLI 可能收到 `SESSION_DISCONNECTED`。用 `boathook session start qa` 重新打开最近保存的标签页，未保存的页面内容可能丢失。
 
@@ -282,7 +284,7 @@ boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
 
-DOM 操作和元素等待使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run`、`page-eval` 和插件仍使用整个标签页。
+DOM 操作和元素等待使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run-code` 和插件仍使用整个标签页。
 
 `title` 和 `url` 读取顶层页面。`wait` 和 `assert` 的条件使用选中文档的网址和正文。正文包含判断区分大小写，健康检查中的同类断言也遵循此规则。
 
@@ -437,7 +439,7 @@ boathook --session qa tab list
 - 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
 - 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
 - 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。内置页面动作超时时，boathook 会拒绝该动作正在等待的弹窗。结果未知时请先检查页面，避免重复提交。
-- `run` 或 `page-eval` 的 Worker 退出时，未处理的弹窗保留在原标签页，超时或断连也一样。新的页面操作遇到已有弹窗会返回 `DIALOG_OPEN`，并提示标签页和弹窗 ID。先用 `boathook --session qa --tab "$TAB_ID" dialog status` 查看内容，再在该页接受或拒绝。答复后，网页里已经执行到一半的代码可能继续运行，已终止的 Worker 不会恢复。
+- `run-code` 的 Worker 退出时，未处理的弹窗保留在原标签页，超时或断连也一样。新的页面操作遇到已有弹窗会返回 `DIALOG_OPEN`，并提示标签页和弹窗 ID。先用 `boathook --session qa --tab "$TAB_ID" dialog status` 查看内容，再在该页接受或拒绝。答复后，网页里已经执行到一半的代码可能继续运行，已终止的 Worker 不会恢复。
 
 </details>
 
@@ -550,7 +552,7 @@ boathook --session qa goto https://docs.github.com && \
   boathook --session qa screenshot take
 ```
 
-每条命令独立排队和计时，其他客户端的命令可以穿插执行。需要在一次调用中完成多步操作时，使用 `run`。由调用脚本或 CI 编排多个会话、处理退出码和汇总 `--json` 回执。
+每条命令独立排队和计时，其他客户端的命令可以穿插执行。需要在一次调用中完成多步操作时，使用 `run-code`。由调用脚本或 CI 编排多个会话、处理退出码和汇总 `--json` 回执。
 
 [GitHub Action](.github/actions/boathook/action.yml) 的 `args` 接收命令参数 JSON 数组，`config` 接收会话 JSON 字符串。
 
@@ -581,9 +583,17 @@ boathook --session qa --tab checkout upload '#files' first.txt 'second document.
 
 上传接受选择器或当前快照引用。传入多个文件时，目标输入框需支持多选。相对路径按命令调用目录解析，文件按给定顺序传入。
 
-### 在当前页运行 TypeScript
+### 在选定标签页运行 Playwright 代码
 
-需要自定义检查时，把下面的代码保存为 `links.ts`。脚本通过 Playwright 直接统计 `qa` 当前页上的链接数量。
+用 `eval` 读取当前文档，包括选中的 iframe。`run-code` 使用整个标签页的 Playwright Page。内联 JavaScript 可传一段用引号包住的表达式、显式返回结果的多条语句，或一个接收 page 的函数。
+
+```bash
+boathook --session qa eval 'document.title'
+boathook --session qa run-code 'async page => await page.title()'
+boathook --session qa run-code 'await page.title()'
+```
+
+用 `--filename` 指定默认导出函数的 JS 或 TS 项目模块。将下面的代码保存为 `links.ts`。
 
 ```ts
 export default async function ({ page }) {
@@ -593,14 +603,14 @@ export default async function ({ page }) {
 
 ```bash
 boathook --json --session qa \
-  run ./links.ts
+  run-code --filename ./links.ts
 boathook --json --session qa \
   screenshot take --out page.png
 ```
 
-脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。把 `signal` 交给支持取消的操作，便于显式停止会话时协作收尾。
+项目模块可以导入依赖，默认导出的函数接收 `{ page, context, input, args, signal }`。内联代码也可直接使用这五个变量。内联代码与 `--filename` 二选一。相对路径按调用目录解析。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。把 `signal` 交给支持取消的操作，便于显式停止会话时协作收尾。
 
-每次执行 `run` 或 `page-eval` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
+每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
 
 Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
 

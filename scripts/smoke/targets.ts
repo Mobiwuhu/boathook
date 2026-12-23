@@ -81,7 +81,7 @@ export async function checkTargets({
 		// Starting a tab only guarantees the parent has navigated. Require the actual
 		// cross-origin subtree before querying the set of loaded frames.
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached',timeout:10000})`,
 		);
 		assert.equal(
@@ -106,30 +106,30 @@ export async function checkTargets({
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#child').locator('[data-clicked]').count()`,
 			),
 			"1",
 		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').locator('.act').evaluate(button=>button.removeAttribute('data-clicked'))`,
 		);
 
 		// Loading a new document in the existing iframe must also invalidate
 		// references captured from a whole-tab snapshot, even at the same URL.
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frame({ name: 'child' }).goto(${JSON.stringify(childURL)}).then(()=>true)`,
 		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached'})`,
 		);
 		assert.match(await fail("click", buttons[1].ref), /stale/i);
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#child').locator('[data-clicked]').count()`,
 			),
 			"0",
@@ -155,9 +155,12 @@ export async function checkTargets({
 		await cli("frame", "switch", "--selector", "#child");
 		assert.equal(await cli("eval", "document.title"), "Child");
 		assert.equal(await cli("eval", "location.href"), childURL);
-		assert.equal(await cli("page-eval", "page.title()"), "Parent");
+		assert.equal(
+			await cli("run-code", "async page => await page.title()"),
+			"Parent",
+		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.evaluate(()=>document.querySelector('#before').remove())`,
 		);
 		const selected = (await data("frame", "list")).filter(
@@ -226,17 +229,17 @@ export async function checkTargets({
 		await cli("frame", "switch", "--selector", "#child");
 		await cli("assert", "visible", "#only-child");
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.evaluate(()=>{const frame=document.querySelector('#child');frame.replaceWith(frame.cloneNode(true))})`,
 		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').locator('.act').waitFor({state:'attached'})`,
 		);
 		assert.match(await fail("click", ".act"), /detached/i);
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#child').locator('[data-clicked]').count()`,
 			),
 			"0",
@@ -556,7 +559,7 @@ export async function checkPluginFrames(
 			);
 			await run(
 				...tab,
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#embedded').locator('input').waitFor({state:'attached'})`,
 			);
 			await run(...tab, "frame", "switch", "--selector", "#embedded");
@@ -579,7 +582,7 @@ export async function checkPluginFrames(
 	assert.equal(await run(...right, "eval", "document.title"), "done1");
 	await run(
 		...right,
-		"page-eval",
+		"run-code",
 		`page.locator('#embedded').evaluate(el=>el.remove())`,
 	);
 	assert.equal(JSON.parse(await run(...right, ...plugin, "probe")), "1");

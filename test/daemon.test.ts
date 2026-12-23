@@ -1517,7 +1517,7 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles page-eval command with missing expression", async () => {
+	test("rejects run-code without inline code or a file", async () => {
 		const config = testPaths();
 		const page = mockPage();
 		const { shutdown } = await startServer(
@@ -1527,10 +1527,10 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "page-eval");
+			const response = await sendCommand(config.socketPath, "run-code");
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
-				expect(response.error).toContain("Missing expression");
+				expect(response.error).toContain("--filename");
 			}
 		} finally {
 			await shutdown();

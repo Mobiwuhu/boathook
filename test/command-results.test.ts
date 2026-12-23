@@ -2,8 +2,7 @@ import { expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import { handlePageEval } from "../packages/core/src/commands/page-eval.ts";
-import { handleRun } from "../packages/core/src/commands/run.ts";
+import { handleRunCode } from "../packages/core/src/commands/run-code.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import {
 	createSessionPlugins,
@@ -43,17 +42,27 @@ async function withSession(
 	}
 }
 
-test("both script entry points reject non-JSON results before crossing the channel", async () => {
+test("both run-code sources reject non-JSON results before crossing the channel", async () => {
 	const dir = socketTestDirectory();
 	const file = join(dir, "invalid.ts");
 	try {
 		await Bun.write(file, "export default () => 42n;");
 		const expected = { ok: false, code: "INVALID_COMMAND_RESULT" };
+		const page = { context: () => ({}) } as Page;
+		const signal = new AbortController().signal;
 		expect(
-			await handleRun({} as Page, {} as BrowserContext, { file }, null),
+			await handleRunCode(
+				page,
+				{ filename: file, args: [], input: null },
+				signal,
+			),
 		).toMatchObject(expected);
 		expect(
-			await handlePageEval({} as Page, ["({ count: 42n })"]),
+			await handleRunCode(
+				page,
+				{ code: "({ count: 42n })", args: [], input: null },
+				signal,
+			),
 		).toMatchObject(expected);
 	} finally {
 		await rm(dir, { recursive: true, force: true });

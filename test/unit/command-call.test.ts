@@ -106,9 +106,9 @@ test("terminal spelling and named input agree without smuggling options into pos
 			{ name: "Email", value: "--example" },
 		],
 		[
-			["run", "demo.ts", "--", "--json", "two words"],
-			"run",
-			{ file: "demo.ts", args: ["--json", "two words"] },
+			["run-code", "--filename=demo.ts", "--", "--json", "two words"],
+			"run-code",
+			{ filename: "demo.ts", args: ["--json", "two words"] },
 		],
 	] as [string[], string, Record<string, string | boolean | string[]>][]) {
 		expect(commandCall(words)).toEqual({ command, input });
@@ -344,17 +344,27 @@ test("the command tree owns caller paths and effective leaf timeouts", () => {
 	expect(selectBuiltinCommand("video", ["status"])?.timeoutExempt).not.toBe(
 		true,
 	);
-	expect(() => commandCall(["run", "script.ts", "extra"])).toThrow();
+	expect(() =>
+		commandCall(["run-code", "--filename", "script.ts", "extra"]),
+	).toThrow();
 	expect(
 		commandOperands(
-			commandCall(["run", "script.ts", "--", "--input", "relative", "--"]),
+			commandCall([
+				"run-code",
+				"--filename",
+				"script.ts",
+				"--",
+				"--input",
+				"relative",
+				"--",
+			]),
 		),
 	).toEqual({
-		cmd: "run",
+		cmd: "run-code",
 		args: [],
 		fields: {
-			args: { file: "script.ts", args: ["--input", "relative", "--"] },
-			options: {},
+			args: { args: ["--input", "relative", "--"] },
+			options: { filename: "script.ts" },
 		},
 	});
 });
@@ -420,9 +430,48 @@ test("named options preserve data through the CLI, IPC and schema validation", (
 	).toEqual({ interactive: false });
 });
 
-test("retired workflow commands are unavailable to CLI and IPC", () => {
-	for (const command of ["flow run", "record start", "test-matrix", "status"]) {
+test("retired commands are unavailable to CLI and IPC", () => {
+	for (const command of [
+		"run",
+		"page-eval",
+		"flow run",
+		"record start",
+		"test-matrix",
+		"status",
+	]) {
 		expect(() => commandCall(command.split(" "))).toThrow();
 		expect(() => commandOperands({ command })).toThrow();
 	}
+});
+
+test("run-code keeps inline source literal and resolves only the module path", () => {
+	const parse = (...args: string[]) =>
+		commandOperands(commandCall(["run-code", ...args]), undefined, "/project");
+	expect(
+		parse(
+			"async page => page.title()",
+			"--input-json",
+			"null",
+			"--",
+			"--filename",
+			"value",
+		).fields,
+	).toEqual({
+		args: { code: "async page => page.title()", args: ["--filename", "value"] },
+		options: { inputJson: "null" },
+	});
+	expect(parse("--filename=check.ts").fields.options).toEqual({
+		filename: "/project/check.ts",
+	});
+	expect(() => parse("--filename", "a.ts", "--filename", "b.ts")).toThrow();
+	expect(() =>
+		commandOperands({
+			command: "run-code",
+			input: { code: "x", filename: "a.ts" },
+		}),
+	).toThrow();
+	expect(() =>
+		commandOperands({ command: "run-code", input: { file: "a.ts" } }),
+	).toThrow();
+	expect(parse("run").fields.args).toEqual({ code: "run" });
 });
