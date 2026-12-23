@@ -4,6 +4,7 @@ import type { BrowserContext, Page, Response } from "playwright";
 import { PageDialogs } from "../../packages/core/src/browser/dialogs.ts";
 import { InputHolds } from "../../packages/core/src/browser/input-holds.ts";
 import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
+import { SessionStop } from "../../packages/core/src/runtime/timeout.ts";
 
 function browserPage(
 	context: BrowserContext,
@@ -503,4 +504,205 @@ test("a detached Playwright wait can inspect its response while the operation dr
 	await entered.promise;
 	respond.resolve();
 	await Promise.all([running, waited]);
+});
+
+test("cancellation releases a pending listener and revokes its next action", async () => {
+	const context = {} as BrowserContext;
+	const title = mock(() => "available");
+	const { page, events } = browserPage(context, {
+		async title() {
+			return title();
+		},
+	});
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const resume = Promise.withResolvers<void>();
+	const attempted = Promise.withResolvers<unknown>();
+	const stop = new AbortController();
+	const running = operations.run(page, stop.signal, () => {
+		view.on("console", async () => {
+			await resume.promise;
+			attempted.resolve(view.title().catch((error) => error));
+		});
+		events.emit("console");
+	});
+	stop.abort(new Error("expired"));
+	try {
+		await running;
+		expect(await operations.run(page, undefined, () => view.title())).toBe(
+			"available",
+		);
+		expect(events.listenerCount("console")).toBe(0);
+	} finally {
+		resume.resolve();
+	}
+	expect(await attempted.promise).toMatchObject({
+		code: "BROWSER_OPERATION_ENDED",
+	});
+	expect(title).toHaveBeenCalledTimes(1);
+});
+
+test("an expired listener cannot return a late rejection to the Playwright emitter", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const resume = Promise.withResolvers<void>();
+	const stop = new AbortController();
+	let emitted: Promise<unknown> | undefined;
+	const running = operations.run(page, stop.signal, () => {
+		view.on("console", async () => {
+			await resume.promise;
+			throw new Error("late listener failure");
+		});
+		// Patchright rethrows rejections returned by its event listeners.
+		emitted = Promise.resolve(events.listeners("console")[0]()).catch(
+			(error) => error,
+		);
+	});
+	stop.abort();
+	resume.resolve();
+	await running;
+	expect(await emitted).toBeUndefined();
+});
+
+test("a listener failure reaches the active command without throwing into the emitter", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	let dispatched = false;
+	const running = operations.run(page, undefined, () => {
+		view.on("console", () => {
+			throw new Error("listener failure");
+		});
+		events.emit("console");
+		dispatched = true;
+	});
+	await expect(running).rejects.toThrow("listener failure");
+	expect(dispatched).toBe(true);
+});
+
+test("a cancelled predicate releases its tab without changing what the driver awaits", async () => {
+	const context = {} as BrowserContext;
+	const entered = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<boolean>();
+	const observed = Promise.withResolvers<boolean>();
+	const { page } = browserPage(context, {
+		waitForResponse: (async (
+			predicate: (response: Response) => Promise<boolean>,
+		) => {
+			const response = {} as Response;
+			observed.resolve(predicate(response));
+			return response;
+		}) as Page["waitForResponse"],
+	});
+	const operations = new BrowserOperations(context);
+	const stop = new AbortController();
+	const running = operations
+		.run(page, stop.signal, () =>
+			operations.expose(page).waitForResponse(() => {
+				entered.resolve();
+				return reply.promise;
+			}),
+		)
+		.catch(() => {});
+	await entered.promise;
+	stop.abort();
+	try {
+		await running;
+		await operations.run(page, undefined, () => {});
+	} finally {
+		reply.resolve(true);
+	}
+	expect(await observed.promise).toBe(true);
+});
+
+test("explicit session stop still drains started listeners", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const resume = Promise.withResolvers<void>();
+	const stop = new AbortController();
+	const running = operations.run(page, stop.signal, () => {
+		operations.expose(page).on("console", () => resume.promise);
+		events.emit("console");
+	});
+	stop.abort(new SessionStop());
+	try {
+		await Bun.sleep(0);
+		await expect(operations.run(page, undefined, () => {})).rejects.toThrow(
+			"Overlapping browser operations",
+		);
+	} finally {
+		resume.resolve();
+		await running;
+	}
+});
+
+test.each([
+	"wait",
+	"ignoreErrors",
+] as const)("explicit listener removal owns pending errors with behavior %s", async (behavior) => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const finished = Promise.withResolvers<void>();
+	await operations.run(page, undefined, async () => {
+		view.on("console", () => finished.promise);
+		events.emit("console");
+		const cleared = view.removeAllListeners("console", { behavior });
+		finished.reject(new Error("listener failed"));
+		if (behavior === "wait")
+			await expect(cleared).rejects.toThrow("listener failed");
+		else await cleared;
+	});
+});
+
+test("command listeners expire without removing page lifetime subscriptions", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const permanent = mock(() => {});
+	const scoped = mock(() => {});
+	await operations.run(page, undefined, async () => {
+		await operations.withPageLifetime(page, () =>
+			view.on("console", permanent),
+		);
+		view.on("console", scoped);
+	});
+	expect(events.listenerCount("console")).toBe(1);
+	events.emit("console");
+	expect(permanent).toHaveBeenCalledTimes(1);
+	expect(scoped).not.toHaveBeenCalled();
+});
+
+test("late listener failure cannot affect a new registration of the same callback", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const stop = new AbortController();
+	const first = Promise.withResolvers<void>();
+	const listener = mock(() => {}).mockImplementationOnce(() => first.promise);
+	const running = operations.run(page, stop.signal, () => {
+		view.on("console", listener);
+		events.emit("console");
+	});
+	stop.abort();
+	try {
+		await running;
+		await operations.run(page, undefined, async () => {
+			view.on("console", listener);
+			first.reject(new Error("expired callback"));
+			await Bun.sleep(0);
+			expect(events.listenerCount("console")).toBe(1);
+			events.emit("console");
+		});
+	} finally {
+		first.resolve();
+	}
+	expect(listener).toHaveBeenCalledTimes(2);
 });

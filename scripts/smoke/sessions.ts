@@ -2579,7 +2579,12 @@ async function checkTabExecution() {
 						command.page({
 							name: "outside", summary: "Wait outside the driver and attempt a late write",
 							args: z.object({ url: z.string() }),
-							async run({ page, input }) {
+							async run({ page, input, execution }) {
+								execution.signal.onabort = async () => { throw new Error("async abort callback"); };
+								execution.signal.addEventListener("abort", (event) => {
+									event.stopImmediatePropagation();
+									throw new Error("sync abort callback");
+								});
 								await fetch(input.url);
 								try { await page.evaluate(() => document.title = "leaked"); }
 								finally { await fetch(input.url, { method: "POST" }); }
