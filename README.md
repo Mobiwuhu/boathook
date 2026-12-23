@@ -82,9 +82,11 @@ Tabs share sign-in state and plugins. Commands on different tabs can run in para
 
 ### Control background tabs
 
-By default Chrome schedules background tabs. For a built-in input action on a hidden or unfocused tab, boathook temporarily emulates focus so Chrome can process keyboard events and animation frames. It restores native scheduling even if the action fails. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
+By default each tab emulates focus and visibility, including for scripts using `run`, without changing the selected Chrome tab. This can increase CPU use and change how sites respond to visibility and focus. Use `tab keep throttled` to opt a tab into Chrome's native background scheduling. In that mode built-in input actions temporarily emulate focus, but scripts using `run` are subject to native throttling. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
 
-Use `tab keep live` when a background tab needs its timers and animation frames to keep running. It emulates focus and visibility for page scripts, uses additional CPU, and leaves the Chrome foreground tab selected. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. `tab switch` restores native scheduling for frozen tabs and preserves an explicit `live` policy. The background policy expires when the tab closes or the session restarts.
+Use `tab keep live` to restore the default focus emulation. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. `tab switch` restores native scheduling for frozen tabs and preserves a `live` policy. The background policy expires when the tab closes or the session restarts; newly created tabs start in `live` mode.
+
+boathook enables focus emulation when it registers a page. `tab new` waits for registration before navigation. A popup opened by a website can run its first scripts before registration, so its initial focus and visibility reads are not guaranteed to be emulated.
 
 ```bash
 boathook --session qa --tab home tab keep live

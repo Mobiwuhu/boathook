@@ -391,6 +391,7 @@ export async function checkKeyboard({
 		await cli("tab", "new", server.url.href, "--name", "front");
 		await cli("page-eval", "page.bringToFront().then(() => true)");
 		const background = (...args: string[]) => cli("--tab", "target", ...args);
+		await background("tab", "keep", "throttled");
 		await background("frame", "switch", "--selector", "#child");
 		await background("type", "#name", "--clear", "background-child");
 		await background("press", "z");

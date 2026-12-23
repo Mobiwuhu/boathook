@@ -87,12 +87,16 @@ export class BrowserEnvironment {
 			display: this.initial,
 			disconnected: false,
 			networkUnknown: false,
-			keepMode: "throttled",
+			keepMode: "live",
 		};
 		client.once("close", () => {
 			target.disconnected = true;
 		});
 		await this.serialize(async () => {
+			// Use the same CDP session for the default and later tab keep changes.
+			await client.send("Emulation.setFocusEmulationEnabled", {
+				enabled: true,
+			});
 			if (this.opts) await prepareDisplay(client);
 			if (managed) target.display = this.defaults;
 			if (this.opts || target.display !== this.initial)
