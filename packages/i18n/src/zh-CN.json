@@ -30,6 +30,7 @@
 	"browser.capture.screenshotTargetDisappeared": "截图目标已消失。",
 	"browser.capture.screenshotTargetHasNoVisibleBox": "截图目标没有可见的边界框。",
 	"browser.capture.selectedElementHasNoVisibleArea": "所选元素没有可见区域。",
+	"browser.dialogs.blocked": "此标签页有未处理的 {{type}} 弹窗。请先运行 {{target}}dialog accept --dialog-id {{id}} 或 {{target}}dialog dismiss --dialog-id {{id}}。",
 	"browser.document.selectedFrameDetachedUseFrameMain": "所选帧已断开。请使用主帧或帧切换来选择一个活动帧。",
 	"browser.downloads.downloadPageClosed": "下载页面已关闭。",
 	"browser.environment.chromeDetachedPageConnectionReopenTab": "Chrome断开了页面连接。请重新打开标签页才能使用模拟功能。",

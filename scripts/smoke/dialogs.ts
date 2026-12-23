@@ -68,7 +68,7 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		assert.equal(await cli("title"), "Ready");
 		assert.equal(
 			(await error(...side, "--timeout", "300", "title")).code,
-			"COMMAND_NOT_STARTED",
+			"DIALOG_OPEN",
 		);
 		assert.equal(
 			(await error("dialog", "dismiss", "--dialog-id", first.dialogId)).code,

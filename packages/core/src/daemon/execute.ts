@@ -527,42 +527,14 @@ export async function startServer(
 							),
 						}
 					: { run: AsyncLocalStorage.bind(serve(plan.run)) };
-			const handoff = plan.handoff;
-			const delegated = handoff && new AbortController();
-			const closed = delegated
-				? AbortSignal.any([connection.closed, delegated.signal])
-				: connection.closed;
-			let answering: Promise<void> | undefined;
-			function onOwnership() {
-				if (
-					!handoff ||
-					!canAcceptCommands() ||
-					closed.aborted ||
-					(queueDeadline !== undefined && performance.now() >= queueDeadline)
-				)
-					return;
-				// Transfer this exact reply to the operation that now owns its wait.
-				answering = handoff
-					.reply()
-					.catch(pluginError)
-					.then((response) => connection.send(serialiseResponse(response)));
-				delegated?.abort();
-			}
-			handoff?.ownership.addEventListener("abort", onOwnership, { once: true });
-			try {
-				const started = await scheduler.enqueue(
-					work,
-					queueDeadline === undefined
-						? undefined
-						: Math.max(0, queueDeadline - performance.now()),
-					closed,
-				);
-				if (answering) await answering;
-				else if (!started)
-					await connection.send(serialiseResponse(notStarted()));
-			} finally {
-				handoff?.ownership.removeEventListener("abort", onOwnership);
-			}
+			const started = await scheduler.enqueue(
+				work,
+				queueDeadline === undefined
+					? undefined
+					: Math.max(0, queueDeadline - performance.now()),
+				connection.closed,
+			);
+			if (!started) await connection.send(serialiseResponse(notStarted()));
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));
 		}

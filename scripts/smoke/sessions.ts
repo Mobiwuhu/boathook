@@ -1405,14 +1405,19 @@ async function checkDispatch() {
 
 	const release = join(scratch, "complete-operation");
 	const started = join(scratch, "started-operation");
-	const code = `await Bun.write(${JSON.stringify(started)}, "started");
+	// Hold the first step until the other CLI has actually exercised the queue.
+	// Its process startup must not consume the next step's timeout budget.
+	const gate = `await Bun.write(${JSON.stringify(started)}, "started");
 		while (!(await Bun.file(${JSON.stringify(release)}).exists())) await Bun.sleep(20);
-		await page.evaluate(() => { document.body.dataset.late = "completed"; }); return true;`;
+		return true;`;
+	const late = join(scratch, "allow-late-action");
+	const code = `while (!(await Bun.file(${JSON.stringify(late)}).exists())) await Bun.sleep(20);
+		await page.evaluate(() => { document.body.dataset.late = "completed"; });`;
 	await Bun.write(
 		flowPath,
 		JSON.stringify({
 			steps: [
-				{ command: "title" },
+				{ command: "page-eval", input: { expression: gate }, timeout: 20000 },
 				{ command: "page-eval", input: { expression: code }, timeout: 250 },
 				{
 					command: "eval",
@@ -1430,19 +1435,15 @@ async function checkDispatch() {
 		"--continue-on-error",
 	]);
 	try {
-		// Starting the compiled CLI and reaching the step can take longer than
-		// the step itself. Detect premature exits and wait for a complete marker.
 		const deadline = performance.now() + 20_000;
 		while (
 			!existsSync(started) ||
 			(await Bun.file(started).text()) !== "started"
 		) {
-			assert(performance.now() < deadline, "Flow did not start its timed step");
+			assert(performance.now() < deadline, "Flow did not reach the gate");
 			const exit = await Promise.race([running, Bun.sleep(50)]);
 			if (exit)
-				assert.fail(
-					`Flow exited before its timed step: ${exit.out} ${exit.err}`,
-				);
+				assert.fail(`Flow exited before the gate: ${exit.out} ${exit.err}`);
 		}
 		const queued = await command([
 			"--json",
@@ -1454,11 +1455,11 @@ async function checkDispatch() {
 		]);
 		assert.equal(queued.code, 3, queued.out);
 		assert.equal(JSON.parse(queued.out).error.code, "COMMAND_NOT_STARTED");
-		await Bun.sleep(250);
 	} finally {
 		await writeFile(release, "done");
 	}
 	const timeout = await running;
+	await writeFile(late, "done");
 	assert.equal(timeout.code, 3, timeout.out);
 	const receipt = JSON.parse(timeout.out);
 	assert.equal(receipt.ok, false);
@@ -2700,14 +2701,35 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		[true, "INVALID_COMMAND_RESULT", "INVALID_COMMAND_RESULT", true],
 	);
 	const marker = join(scratch, "disconnect-worker");
+	await Bun.write(
+		file,
+		JSON.stringify({
+			steps: [
+				{
+					command: "page-eval",
+					tab: "stuck",
+					input: {
+						expression: `await Bun.write(${JSON.stringify(marker)},'started'); await new Promise(()=>{})`,
+					},
+				},
+				{
+					command: "eval",
+					tab: "healthy",
+					input: { expression: 'document.title = "ran after disconnect"' },
+				},
+			],
+		}),
+	);
 	const client = Bun.spawn(
 		[
 			binary,
 			...scope,
 			"--timeout",
 			"20000",
-			"page-eval",
-			`await Bun.write(${JSON.stringify(marker)},'started'); await new Promise(()=>{})`,
+			"flow",
+			"run",
+			file,
+			"--continue-on-error",
 		],
 		{ env, stdout: "ignore", stderr: "ignore" },
 	);
@@ -2722,9 +2744,83 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await client.exited;
 	}
 	await assertAvailable();
+	// Kill only the client after Chrome has opened the dialog. The worker
+	// must never issue its second evaluate, even when the user answers later.
+	const stuck = [...scope, "--tab", "stuck"];
+	const statusDialog = async () =>
+		JSON.parse(await run("--json", ...stuck, "dialog", "status")).data;
+	const modalClient = Bun.spawn(
+		[
+			binary,
+			...stuck,
+			"--timeout",
+			"20000",
+			"page-eval",
+			`await page.bringToFront();
+		await page.evaluate(() => { window.original = true; alert("Disconnected") });
+		await page.evaluate(() => { window.resumed = true });`,
+		],
+		{ env, stdout: "ignore", stderr: "ignore" },
+	);
+	let dialogId: string;
+	try {
+		const end = performance.now() + 5000;
+		let pending = await statusDialog();
+		while (!pending.waitingForDialog) {
+			assert(performance.now() < end, "script did not open the dialog");
+			pending = await statusDialog();
+		}
+		assert.equal(pending.message, "Disconnected");
+		dialogId = pending.dialogId;
+	} finally {
+		modalClient.kill("SIGKILL");
+		await modalClient.exited;
+	}
+	for (const args of [
+		["eval", "window.blocked = true"],
+		["snapshot"],
+		["page-eval", "await page.title()"],
+	]) {
+		const result = await command([
+			"--json",
+			...stuck,
+			"--timeout",
+			"650",
+			...args,
+		]);
+		const failure = JSON.parse(result.out).error;
+		assert.equal(failure?.code, "DIALOG_OPEN", result.out);
+		assert.match(failure.message, /dialog accept.*dialog dismiss/);
+		assert(failure.message.includes(dialogId));
+		assert(failure.message.includes(original[1]));
+	}
+	assert.equal((await statusDialog()).dialogId, dialogId);
+	assert.equal(await run(...scope, "--tab", "healthy", "title"), "Smoke ready");
+	await run(...stuck, "dialog", "dismiss", "--dialog-id", dialogId);
+	await assertAvailable();
+	assert.deepEqual(
+		JSON.parse(
+			await run(
+				"--json",
+				...stuck,
+				"eval",
+				"[window.original, !!window.resumed, !!window.blocked]",
+			),
+		).data,
+		[true, false, false],
+	);
+	await timeout(
+		"--tab",
+		"stuck",
+		"page-eval",
+		'await page.evaluate(() => confirm("Timed out"))',
+	);
+	assert.equal((await statusDialog()).message, "Timed out");
+	await run(...stuck, "dialog", "accept");
+	await assertAvailable();
 	await run("session", "stop", name);
 	console.log(
-		"PASS: script timeout, Flow timeout, sync loop, late console and client disconnect preserve the session and both tabs",
+		"PASS: script timeout and disconnect preserve pending dialogs, the session and both tabs",
 	);
 }
 
@@ -2844,21 +2940,15 @@ async function checkPageResources(url: string) {
 				);
 				await Bun.sleep(25);
 			}
-			const recordingCommand = command(["--json", ...args]);
-			const recordingDeadline = performance.now() + 5_000;
-			while (
-				JSON.parse(await run("--json", "session", "status", name)).data
-					.activeCommand?.command !== "record"
-			) {
-				assert(
-					performance.now() < recordingDeadline,
-					"recording did not reach the dialog",
-				);
-				await Bun.sleep(25);
-			}
+			const blocked = await command(["--json", ...args]);
+			assert.equal(
+				JSON.parse(blocked.out).error?.code,
+				"DIALOG_OPEN",
+				blocked.out,
+			);
+			assert(!existsSync(recording));
 			await run(...first, "--timeout", "2000", "dialog", "dismiss");
-			const result = await recordingCommand;
-			assert.equal(result.code, 0, JSON.stringify(result));
+			await run(...args);
 		} finally {
 			openDialog.resolve();
 			drainResponse = undefined;
@@ -2891,7 +2981,7 @@ async function checkPageResources(url: string) {
 	assert.equal(await run(...first, "url"), pageUrl);
 	await run("session", "stop", name);
 	console.log(
-		"PASS: recording setup and cleanup own their page dialogs and interception stays on its page",
+		"PASS: recording start and stop respect the recording tab's dialog and can be retried",
 	);
 }
 
@@ -3387,41 +3477,20 @@ async function checkTabExecution() {
 		);
 		await run(...left, "--timeout", "2000", "flow", "run", titleFlow);
 		assert.match(await run(...right, "dialog", "status"), /Idle WBS dialog/);
-		const waitingFlow = command([
+		const blockedFlow = await command([
 			"--json",
 			...right,
 			"--timeout",
-			"8000",
+			"2000",
 			"flow",
 			"run",
 			titleFlow,
 		]);
-		requests.push(waitingFlow);
-		const flowDeadline = performance.now() + 3_000;
-		while (
-			JSON.parse(await run("--json", "session", "status", name)).data
-				.activeCommand?.command !== "flow"
-		) {
-			assert(
-				performance.now() < flowDeadline,
-				"Flow did not enter the session queue",
-			);
-			await Bun.sleep(25);
-		}
-		const held = await command([
-			"--json",
-			...left,
-			"--timeout",
-			"500",
-			"title",
-		]);
-		assert.equal(JSON.parse(held.out).error.code, "COMMAND_NOT_STARTED");
-		assert.equal(
-			await run(...scope, "trace", "status"),
-			"No trace recording active.",
-		);
+		assert.notEqual(blockedFlow.code, 0, blockedFlow.out);
+		assert.match(blockedFlow.out, /DIALOG_OPEN|dialog accept/, blockedFlow.out);
+		assert.equal(await run(...left, "title"), "Timed-out dialog dismissed");
 		await run(...right, "dialog", "dismiss");
-		assert.equal((await waitingFlow).code, 0);
+		await run(...right, "flow", "run", titleFlow);
 		console.log(
 			"PASS: trace status and unrelated Flow steps leave idle dialogs with their page",
 		);

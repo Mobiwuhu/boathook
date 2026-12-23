@@ -30,6 +30,7 @@
 	"browser.capture.screenshotTargetDisappeared": "Screenshot target disappeared.",
 	"browser.capture.screenshotTargetHasNoVisibleBox": "Screenshot target has no visible box.",
 	"browser.capture.selectedElementHasNoVisibleArea": "The selected element has no visible area.",
+	"browser.dialogs.blocked": "An open {{type}} dialog blocks this tab. Use {{target}}dialog accept --dialog-id {{id}} or {{target}}dialog dismiss --dialog-id {{id}} first.",
 	"browser.document.selectedFrameDetachedUseFrameMain": "Selected frame is detached. Use frame main or frame switch to select a live frame.",
 	"browser.downloads.downloadPageClosed": "The download page closed.",
 	"browser.environment.chromeDetachedPageConnectionReopenTab": "Chrome detached the page connection. Reopen the tab before using emulation.",

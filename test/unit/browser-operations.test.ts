@@ -231,7 +231,7 @@ test("a Context owns a newly enrolled Page's dialog until the answer settles", a
 	try {
 		await opened.promise;
 		const pending = tab.dialogs.pending;
-		expect(pending?.owned).toBe(true);
+		expect(pending?.waiting).toBe(true);
 		const reply = pending?.answer({ action: "accept", text: "accepted" });
 		expect(pending?.answer({ action: "dismiss" })).toBeUndefined();
 		await answer.promise;
@@ -249,10 +249,8 @@ test("a Context owns a newly enrolled Page's dialog until the answer settles", a
 test.each([
 	"page",
 	"context",
-])("%s work claims an idle dialog and waits before dispatch", async (resource) => {
+])("%s work refuses a pre-existing dialog without dispatching or dismissing it", async (resource) => {
 	const context = {} as BrowserContext;
-	const answered = Promise.withResolvers<void>();
-	const settle = Promise.withResolvers<void>();
 	const evaluate = mock(() => {});
 	const tab = browserPage(context, {
 		async evaluate<Result>() {
@@ -260,38 +258,30 @@ test.each([
 			return 83 as Result;
 		},
 	});
-	const operations = new BrowserOperations(context);
+	const usePage = mock(() => () => {});
+	const operations = new BrowserOperations(context, { usePage });
 	operations.attach(tab.page, tab.dialogs);
 	const exposed = operations.expose(tab.page);
+	const dismiss = mock(async () => {});
 	tab.events.emit("dialog", {
 		type: () => "confirm",
 		message: () => "Opened before admission",
-		async accept() {
-			answered.resolve();
-			await settle.promise;
-		},
+		dismiss,
 	});
 	const pending = tab.dialogs.pending;
 	if (!pending) throw new Error("The idle dialog was not observed");
-	expect(pending.owned).toBe(false);
-	const running = operations.run(
-		resource === "page" ? tab.page : context,
-		undefined,
-		() => exposed.evaluate(() => 83),
-	);
-	try {
-		expect(pending.ownership.aborted).toBe(true);
-		expect(pending.owned).toBe(true);
-		const answer = pending.answer({ action: "accept" });
-		await answered.promise;
-		expect(evaluate).not.toHaveBeenCalled();
-		settle.resolve();
-		await answer;
-		expect(await running).toBe(83);
-	} finally {
-		settle.resolve();
-		await running;
-	}
+	const run = () =>
+		operations.run(resource === "page" ? tab.page : context, undefined, () =>
+			exposed.evaluate(() => 83),
+		);
+	await expect(run()).rejects.toMatchObject({ code: "DIALOG_OPEN" });
+	expect(usePage).not.toHaveBeenCalled();
+	expect(tab.dialogs.pending).toBe(pending);
+	expect(evaluate).not.toHaveBeenCalled();
+	expect(dismiss).not.toHaveBeenCalled();
+	await pending.answer({ action: "dismiss" });
+	expect(dismiss).toHaveBeenCalledTimes(1);
+	expect(await run()).toBe(83);
 });
 
 test("cancellation blocks new browser actions, dismisses owned dialogs and waits for cleanup", async () => {

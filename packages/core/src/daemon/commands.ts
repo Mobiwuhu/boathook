@@ -56,9 +56,7 @@ type CommandExecution = Budget & {
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
 	| (Scheduled<RunCommand> &
-			Pick<ExecutionPlan, "inspection" | "allowHeldInput"> & {
-				handoff?: { ownership: AbortSignal; reply: () => Promise<Response> };
-			})
+			Pick<ExecutionPlan, "inspection" | "allowHeldInput">)
 	| { response: Response | Promise<Response> };
 
 async function attachPageDiagnostics(
@@ -224,7 +222,11 @@ export function createSessionCommands(
 		bind: (tab: TabState) => RunCommand,
 	): Scheduled<RunCommand> {
 		return {
-			select: () => resolveTab({ tab: request.tab }).identity.id,
+			select: () => {
+				const tab = resolveTab({ tab: request.tab });
+				tab.dialogs.assertUnblocked();
+				return tab.identity.id;
+			},
 			bind: (id) => bind(resolveTab({ tab: id })),
 		};
 	}
@@ -355,6 +357,8 @@ export function createSessionCommands(
 		const page = tabs.page(tab);
 		await tabs.ready(page);
 		checkBudget(execution);
+		// Session commands (including scripts) can enter here without onTab.
+		tab.dialogs.assertUnblocked();
 		await verifyDocuments(tab.identity.refs);
 		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
@@ -568,20 +572,11 @@ export function createSessionCommands(
 						t("daemon.commands.thisTabHasInputHeldBy"),
 						2,
 					);
-				const reply = () =>
-					replies.answer(pending, !!pinned.json, () =>
-						answerDialog(pending, dialog),
-					);
-				if (!pending || pending.owned) return { response: reply() };
+				// Reply to this exact dialog. It may outlive the command that opened it.
 				return {
-					...onTab(
-						{ ...pinned, tab: tab.identity.id },
-						() => async (execution) => {
-							checkBudget(execution);
-							return reply();
-						},
+					response: replies.answer(pending, !!pinned.json, () =>
+						answerDialog(pending, dialog),
 					),
-					handoff: { ownership: pending.ownership, reply },
 				};
 			}
 			const bind =
@@ -734,7 +729,11 @@ export function createSessionCommands(
 		execution: CommandExecution,
 	): FlowRuntime {
 		return {
-			signal: execution.signal,
+			// A disconnected caller cannot start another step, even with
+			// --continue-on-error. A deliberate dialog handoff stays connected.
+			signal: execution.disconnected
+				? AbortSignal.any([execution.signal, execution.disconnected])
+				: execution.signal,
 			readCondition: async (condition) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);

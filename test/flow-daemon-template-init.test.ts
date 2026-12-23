@@ -287,7 +287,7 @@ function pageEvents(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-test("an answer resumes only its waiting Page and the Flow owns reply cleanup", async () => {
+test("a tab can answer its idle dialog without releasing another tab's Flow", async () => {
 	const paths = testPaths();
 	const flow = join(paths.dir, "prompt.json");
 	await Bun.write(
@@ -354,10 +354,15 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 				queueTimeout: 40,
 			}),
 		).toMatchObject({
-			ok: false,
-			code: "COMMAND_NOT_STARTED",
+			ok: true,
+			data: 'Dialog accepted: "Idle prompt"',
 		});
-		expect(rightAnswer).not.toHaveBeenCalled();
+		expect(rightAnswer).toHaveBeenCalledTimes(1);
+		expect(
+			await send({ cmd: "dialog", args: ["status"], tab: "left" }),
+		).toMatchObject({
+			data: 'Pending prompt dialog: "Flow prompt"',
+		});
 		const reply = send({
 			cmd: "dialog",
 			args: ["accept", "answer"],
@@ -384,7 +389,7 @@ test("an answer resumes only its waiting Page and the Flow owns reply cleanup", 
 		});
 		expect(
 			await send({ cmd: "dialog", args: ["accept"], tab: "right" }),
-		).toMatchObject({ ok: true });
+		).toMatchObject({ ok: false, error: "No pending dialog." });
 		expect(rightAnswer).toHaveBeenCalledTimes(1);
 	} finally {
 		written.resolve(undefined);

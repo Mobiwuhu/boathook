@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { Frame, Page } from "playwright";
+import type { PageDialogs } from "../../browser/dialogs.ts";
 import { flowSchema } from "../../config/schema.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import {
@@ -14,12 +15,13 @@ import {
 type Observe = <T>(run: () => T) => Promise<Awaited<T>>;
 
 export function createRecordHandler(recorder = createRecorder()) {
-	let detach: (() => Promise<void>) | undefined;
+	let active: { dialogs: PageDialogs; detach: () => Promise<void> } | undefined;
 
 	async function recordStart(
 		page: Page,
 		{ out: output, name }: { out: string; name: string },
 		observe: Observe,
+		dialogs: PageDialogs,
 	): Promise<Response> {
 		if (recorder.isRecording()) {
 			return {
@@ -69,10 +71,13 @@ export function createRecordHandler(recorder = createRecorder()) {
 				await page.evaluate(script, undefined, false);
 				return install.move();
 			});
-			detach = () =>
-				observe(async () => {
-					if (!page.isClosed()) await observers.disposeAsync();
-				});
+			active = {
+				dialogs,
+				detach: () =>
+					observe(async () => {
+						if (!page.isClosed()) await observers.disposeAsync();
+					}),
+			};
 		} catch (error) {
 			recorder.stopSession();
 			throw error;
@@ -92,9 +97,12 @@ export function createRecordHandler(recorder = createRecorder()) {
 			return { ok: false, error: t("commands.handler.noRecordingInProgress") };
 		}
 
+		// Stop can be requested from another tab. Check the recording page
+		// before consuming the steps or touching the output file.
+		active?.dialogs.assertUnblocked();
 		const { config, outputPath } = recorder.stopSession();
-		const cleanup = detach;
-		detach = undefined;
+		const cleanup = active?.detach;
+		active = undefined;
 
 		const resolvedPath = resolve(outputPath);
 		try {

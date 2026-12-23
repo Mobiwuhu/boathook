@@ -78,7 +78,6 @@ Eligible(r) ==
     /\ \A q \in Queued \ s.overdue:
            Earlier(q, r) => ~Conflicts(Target(q), Target(r))
     /\ \A q \in Active: ~Occupied(q, Target(r))
-    /\ \A p \in Pages: Covers(Target(r), p) => ~HasWait(p, "idleAnswering")
 
 Submit(r, selector) ==
     /\ Phase(r) = "new"
@@ -164,8 +163,9 @@ Authorized(caller, owner, number, p) ==
 BeginPageUse(caller, owner, number, p, slot) ==
     /\ Authorized(caller, owner, number, p)
     /\ Call(owner, slot).page = None
-    /\ s' = [s EXCEPT !.request[owner].work.calls[slot] = [page |-> p, phase |-> "preparing"],
-                     !.wait[p] = [d \in DialogNumbers |-> Claim(s.wait[p][d], owner, number)]]
+    \* A pre-existing dialog rejects this call without acquiring the page.
+    /\ s' = [s EXCEPT !.request[owner].work.calls[slot] =
+             [page |-> p, phase |-> IF HasWait(p, "waiting") THEN "done" ELSE "preparing"]]
 
 Dispatch(r, slot) ==
     /\ Phase(r) = "running"
@@ -244,16 +244,10 @@ DialogOpened(p) ==
                          !.wait[p][number] = [phase |-> "waiting", owner |-> owner, work |-> work]]
 Reply(p, number) ==
     /\ s.wait[p][number].phase = "waiting"
-    /\ LET owner == s.wait[p][number].owner IN
-       IF owner # None
-       THEN s' = [s EXCEPT !.wait[p][number].phase = "answering"]
-       ELSE /\ s.shutdown = "open"
-            /\ ~HasWait(p, "idleAnswering")
-            /\ \A r \in Active: ~Covers(Held(r), p)
-            /\ \A r \in Queued \ s.overdue: ~Covers(Target(r), p)
-            /\ s' = [s EXCEPT !.wait[p][number].phase = "idleAnswering"]
+    /\ s.shutdown = "open" \/ s.wait[p][number].owner # None
+    /\ s' = [s EXCEPT !.wait[p][number].phase = "answering"]
 DialogSettled(p, number) ==
-    /\ s.wait[p][number].phase \in {"answering", "idleAnswering"}
+    /\ s.wait[p][number].phase = "answering"
     /\ s' = [s EXCEPT !.wait[p][number] = EmptyWait]
 
 DismissOnTimeout(p, number) ==
@@ -337,7 +331,7 @@ TypeOK ==
            /\ \A slot \in Slots: (Call(r, slot).page = None) <=> (Call(r, slot).phase = None)
     /\ s.seen \in [Pages -> 0..2]
     /\ \A p \in Pages, number \in DialogNumbers:
-           s.wait[p][number].phase \in {None, "waiting", "answering", "idleAnswering"}
+           s.wait[p][number].phase \in {None, "waiting", "answering"}
 Exclusive == \A r, q \in Active: r # q => ~Occupied(r, Held(q))
 QueueDeadline == \A r \in Active: r \notin s.overdue
 QueueBarrier == \A r \in Active, q \in Queued \ s.overdue: Earlier(q, r) => Target(q) # Context
@@ -360,7 +354,7 @@ WaitCoverage == \A p \in Pages, number \in DialogNumbers:
            /\ HasWork(wait.owner)
            /\ Work(wait.owner).number = wait.work
            /\ UsesPage(wait.owner, p)
-    /\ wait.phase = "idleAnswering" => \A r \in Active: ~Covers(Held(r), p)
+    /\ wait.phase = "waiting" /\ wait.owner = None => WorkingOn(p) = {}
 NoUnownedDispatch == ~s.unauthorized
 NoOrphanedCall == s.detached = None \/ (s.detached \in Active /\ HasWork(s.detached))
 HasDispatchedCall(r) == \E slot \in Slots: Call(r, slot).phase = "dispatched"

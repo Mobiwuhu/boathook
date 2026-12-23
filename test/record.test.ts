@@ -45,6 +45,7 @@ function handleRecord(page: Page, args: string[]) {
 				withPage: (run: any) =>
 					run({
 						page,
+						activeTabState: { dialogs: { assertUnblocked: () => {} } },
 						withPageLifetime: async (observe: () => unknown) => observe(),
 					}),
 			} as never)

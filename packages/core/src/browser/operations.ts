@@ -39,16 +39,12 @@ class BrowserOperation {
 		});
 	}
 
-	ownDialog(pending: PendingDialog): void {
+	dialogOpened(pending: PendingDialog): void {
 		this.dialogs.add(pending);
 		const settled = () => this.dialogs.delete(pending);
 		void pending.settled.then(settled, settled);
 		if (this.cancelled) pending.answer({ action: "dismiss" });
-		// Give synchronous auto-answers priority over an interactive handoff.
-		else if (this.notice)
-			queueMicrotask(() => {
-				if (pending.waiting) this.notice?.(pending);
-			});
+		else if (pending.waiting) this.notice?.(pending);
 	}
 
 	cancel = (): void => {
@@ -79,9 +75,9 @@ class PageUse {
 		);
 	}
 
-	ownDialog(dialog: PendingDialog): void {
+	dialogOpened(dialog: PendingDialog): void {
 		this.track(() => dialog.settled);
-		this.operation.ownDialog(dialog);
+		this.operation.dialogOpened(dialog);
 	}
 }
 
@@ -145,6 +141,7 @@ const cleanupMethods = new Set([
 ]);
 const modalSafeMethods = new Set([
 	...cleanupMethods,
+	"bringToFront",
 	"close",
 	"url",
 	"type",
@@ -196,7 +193,6 @@ export class BrowserOperations {
 	private readonly dialogs = new Map<Page, PageDialogs>();
 	private readonly adopted = new WeakMap<Page, Promise<void>>();
 	private scratch?: Page;
-	private scriptOwner?: BrowserOperation;
 	private readonly views = new PlaywrightViews(
 		(value, fallback) => this.resourceFor(value, fallback),
 		(method, resource, args) => this.call(method, resource, args),
@@ -209,10 +205,10 @@ export class BrowserOperations {
 
 	attach(page: Page, dialogs: PageDialogs): void {
 		this.dialogs.set(page, dialogs);
-		dialogs.attach(() => this.pageUses.get(page) ?? this.scriptOwner);
+		// A script channel can disappear independently of its page. Only an
+		// in-flight managed page call needs to follow a new dialog to settlement.
+		dialogs.onOpen = (dialog) => this.pageUses.get(page)?.dialogOpened(dialog);
 		page.once("close", () => this.dialogs.delete(page));
-		const owner = this.pageUses.get(page) ?? this.scriptOwner;
-		if (owner) dialogs.pending?.claim(owner);
 	}
 
 	async run<T>(
@@ -292,8 +288,8 @@ export class BrowserOperations {
 	}
 
 	scriptChannel(page: Page, send: (message: unknown) => void) {
-		const { operation } = this.authorize(this.context);
-		const channel = openScriptChannel(page, send, {
+		this.authorize(this.context);
+		return openScriptChannel(page, send, {
 			newPage: async () => {
 				const target = await this.context.newPage();
 				await this.ready(target);
@@ -311,14 +307,6 @@ export class BrowserOperations {
 						);
 			},
 		});
-		this.scriptOwner = operation;
-		return {
-			...channel,
-			dispose: () => {
-				this.scriptOwner = undefined;
-				channel.dispose();
-			},
-		};
 	}
 
 	withPageDispatch<T>(beforePageDispatch: () => void, run: () => T): T {
@@ -458,11 +446,7 @@ export class BrowserOperations {
 			});
 			this.pageUses.set(page, use);
 		}
-		const owned = use;
-		return owned.track(() => {
-			this.dialogs.get(page)?.pending?.claim(owned);
-			return invoke();
-		});
+		return use.track(invoke);
 	}
 
 	private call(
@@ -517,17 +501,15 @@ export class BrowserOperations {
 			};
 			if (!usesPage) return operation.track(dispatch);
 			const page = resource as Page;
-			// Cleanup may run with a modal open. It must not claim the modal or
-			// wait for itself, but its outstanding driver call still has an owner.
+			// Cleanup and replies must remain usable while a dialog is open.
 			if (modalSafeMethods.has(name)) {
 				const retire = this.pages.usePage?.(page);
 				return operation.track(() => onSettlement(dispatch, () => retire?.()));
 			}
+			this.dialogs.get(page)?.assertUnblocked();
 			return this.usePage(page, operation, async () => {
 				await this.ready(page);
-				const dialogs = this.dialogs.get(page);
-				for (let wait = dialogs?.blocking; wait; wait = dialogs?.blocking)
-					await wait;
+				this.dialogs.get(page)?.assertUnblocked();
 				operation.signal?.throwIfAborted();
 				// A page expression can await a promise forever. Release this specific
 				// page use on cancellation without waiting for a renderer reply.

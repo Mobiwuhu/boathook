@@ -304,7 +304,7 @@ export const artifactsCommands = {
 					name: z.string().trim().min(1).optional(),
 				}),
 				run: ({ record, request, withPage, input }) =>
-					withPage(({ page, withPageLifetime }) =>
+					withPage(({ page, withPageLifetime, activeTabState }) =>
 						record.start(
 							page,
 							{
@@ -315,6 +315,7 @@ export const artifactsCommands = {
 								name: input.options.name ?? "recorded-flow",
 							},
 							withPageLifetime,
+							activeTabState.dialogs,
 						),
 					),
 			}),

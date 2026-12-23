@@ -308,7 +308,7 @@ export class ManagedTabs {
 		if (page.context() !== this.context)
 			throw new Error(t("browser.tabs.cannotRegisterPagesFromOtherBrowser"));
 		if (page.isClosed()) throw tabGone();
-		const dialogs = new PageDialogs(page);
+		const dialogs = new PageDialogs(page, saved?.id);
 		const tab: TabState | undefined = saved && {
 			downloads: new PageDownloads(page),
 			dialogs,

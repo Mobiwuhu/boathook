@@ -240,9 +240,9 @@ model {
 
       page-input = component '原生对话框应答' {
         technology 'Patchright Dialog'
-        summary '将应答交给持有浏览器等待的页面操作。'
+        summary 'Tab 保留原生弹窗，按弹窗 ID 接收一次应答。'
         description '
-          页面将原生弹窗登记为一次性等待。正在使用该 Page 的操作持有等待。每个 Tab 的自动接受、自动拒绝或手动策略处理该 Tab 后续出现的原生弹窗，默认手动。自动、手动和取消清理共用一次性应答。手动应答命中对应的 Page 和一次性弹窗标识。答复后可取得下一次等待或原动作结果。取消时处理剩余弹窗，等待不能让后续操作提前取得执行权。
+          每个 Tab 持有弹窗和自动应答策略，默认手动。新页面操作遇到未答复的弹窗立即提示先处理。应答校验目标、弹窗标识和输入权限后直接交给该页。内置动作只跟踪执行期间新出现的弹窗，交接后可取得下一次等待或原动作结果。脚本退出保留未答复的弹窗，后续命令可在原页处理。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/dialogs.ts 'Pending browser input and disposal'
         metadata {
@@ -557,7 +557,7 @@ model {
     style { line solid }
   }
 
-  boathook.daemon.operations -> boathook.daemon.page-input '跟踪实际使用的 Page 和等待' {
+  boathook.daemon.operations -> boathook.daemon.page-input '检查弹窗并跟踪动作中新出现的弹窗' {
     style { line solid }
   }
 

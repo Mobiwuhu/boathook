@@ -436,7 +436,8 @@ boathook --session qa tab list
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
 - 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
 - 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页，Flow 继续独占会话。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
-- 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。超时会关闭待处理的弹窗并等待清理。结果未知时请先检查页面，避免重复提交。
+- 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。内置页面动作超时时，boathook 会拒绝该动作正在等待的弹窗。结果未知时请先检查页面，避免重复提交。
+- `run` 或 `page-eval` 的 Worker 退出时，未处理的弹窗保留在原标签页，超时或断连也一样。新的页面操作遇到已有弹窗会返回 `DIALOG_OPEN`，并提示标签页和弹窗 ID。先用 `boathook --session qa --tab "$TAB_ID" dialog status` 查看内容，再在该页接受或拒绝。答复后，网页里已经执行到一半的代码可能继续运行，已终止的 Worker 不会恢复。CLI 意外断开后，即使指定了 `--continue-on-error`，Flow 也不会启动后续步骤。
 
 </details>
 

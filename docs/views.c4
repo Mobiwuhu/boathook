@@ -12,7 +12,7 @@ views {
   view index of boathook.daemon {
     title 'boathook · 选页、准入与执行'
     description '
-      状态查询直接读取已发布状态。调度器控制准入，资源持有者中断未决调用，生命周期处理无法局部恢复的故障。同页操作顺序执行，异页可并行。选帧只影响所属 Tab 的 DOM 操作，调度仍以 Tab 为单位。Flow 持有会话执行权，浏览器执行层按实际 Page 交付等待和应答。跨命令按压绑定该 Page 与其持有者，并在截止时回收。
+      状态查询直接读取已发布状态。调度器控制准入，资源持有者中断未决调用，生命周期处理无法局部恢复的故障。同页操作顺序执行，异页可并行。选帧只影响所属 Tab 的 DOM 操作，调度仍以 Tab 为单位。Flow 持有会话执行权。Tab 保留未答复的弹窗，答复直达原页。跨命令按压绑定该 Page 与其持有者，并在截止时回收。
     '
 
     include
@@ -31,8 +31,7 @@ views {
 
     exclude boathook.daemon.lifecycle -> boathook.daemon.execution,
       boathook.daemon.lifecycle -> boathook.daemon.socket,
-      boathook.daemon.tabs -> boathook.daemon.page-input,
-      boathook.daemon.execution -> boathook.daemon.page-input
+      boathook.daemon.tabs -> boathook.daemon.page-input
 
     style boathook.daemon {
       border dashed
