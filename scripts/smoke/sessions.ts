@@ -4663,6 +4663,15 @@ async function checkRollback(url: string) {
 		const { error } = JSON.parse(badRestart.out);
 		assert.equal(error.code, "PLUGIN_PREPARE_FAILED");
 		assert.match(error.message, new RegExp(stage));
+		if (
+			!error.message.includes("Restored session using original configuration")
+		) {
+			const logPath = join(state, "sessions", storageId(name), "daemon.log");
+			console.error(
+				"Session recovery log:",
+				await readFile(logPath, "utf8").catch((error) => String(error)),
+			);
+		}
 		assert.match(
 			error.message,
 			/Restored session using original configuration/,
