@@ -45,6 +45,7 @@ import {
 	inputAction,
 	parsedContextCommand,
 	parsedPageCommand,
+	readDocument,
 	readPage,
 } from "./definition.ts";
 import { domCommands } from "./dom.ts";
@@ -112,7 +113,7 @@ export const pageCommands = {
 		},
 	}),
 	snapshot: parsedPageCommand({
-		behavior: readPage,
+		behavior: readDocument,
 		description: t("help.page.showSelectedDocumentSAccessibilityTree"),
 		usage: t("help.page.jsonSessionNameSnapshotInteractiveSelector"),
 		options: snapshotViewOptions,
@@ -264,7 +265,7 @@ export const pageCommands = {
 		},
 	),
 	eval: parsedPageCommand({
-		behavior: { effect: "invalidate", documentExpression: true },
+		behavior: { effect: "invalidate", documentOnly: true },
 		description: t("help.page.runJavascriptInSelectedDocument"),
 		usage: t("help.page.sessionNameEvalExpressionSessionName"),
 		args: z.object({
@@ -349,7 +350,7 @@ export const pageCommands = {
 			return {
 				behavior: {
 					effect: "invalidate",
-					documentExpression: options.fn !== undefined,
+					documentOnly: options.fn !== undefined,
 				},
 				run: ({ target, request, config, executionDeadline, signal }) =>
 					handleWait(
@@ -367,7 +368,7 @@ export const pageCommands = {
 		},
 	}),
 	url: parsedPageCommand({
-		behavior: readPage,
+		behavior: readDocument,
 		description: t("help.page.printTopLevelTabUrlIndependent"),
 		run: ({ page }) => handleUrl(page),
 	}),
@@ -391,7 +392,7 @@ export const pageCommands = {
 		run: ({ page, input }) => handleReload(page, input.options.hard),
 	}),
 	attr: parsedPageCommand({
-		behavior: readPage,
+		behavior: readDocument,
 		description: t("help.page.readOneAttributeOrListAll"),
 		usage: t("help.page.sessionNameAttrSelectorRefAttribute"),
 		args: z.object({
@@ -419,7 +420,7 @@ export const pageCommands = {
 			handleUpload(target(), input.args, executionDeadline),
 	}),
 	html: parsedPageCommand({
-		behavior: readPage,
+		behavior: readDocument,
 		description: t("help.page.readDocumentOrElementHtml"),
 		usage: t("help.page.sessionNameHtmlSelectorRefInner"),
 		args: z.object({ target: z.string().trim().min(1).optional() }),
@@ -432,12 +433,12 @@ export const pageCommands = {
 			}),
 	}),
 	title: parsedPageCommand({
-		behavior: readPage,
+		behavior: readDocument,
 		description: t("help.page.getTopLevelTabTitleIndependent"),
 		run: ({ page }) => handleTitle(page),
 	}),
 	"element-count": parsedPageCommand({
-		behavior: readPage,
+		behavior: readDocument,
 		description: t("help.page.countElementsMatchingSelector"),
 		usage: t("help.page.sessionNameElementCountSelectorRef"),
 		args: z.object({
@@ -457,7 +458,7 @@ export const pageCommands = {
 		},
 		{
 			table: parsedPageCommand({
-				behavior: readPage,
+				behavior: readDocument,
 				description: t("help.page.extractOneHtmlTableAsStructured"),
 				args: z.object({ selector: z.string().trim().min(1) }),
 				options: z.object({ csv: z.boolean().optional() }),
@@ -469,7 +470,7 @@ export const pageCommands = {
 					}),
 			}),
 			links: parsedPageCommand({
-				behavior: readPage,
+				behavior: readDocument,
 				description: t("help.page.extractLinkTextAndAddressesOptionally"),
 				options: z.object({ filter: z.string().min(1).optional() }),
 				plan: ({ options }) => {
@@ -481,12 +482,12 @@ export const pageCommands = {
 				},
 			}),
 			meta: parsedPageCommand({
-				behavior: readPage,
+				behavior: readDocument,
 				description: t("help.page.extractMetadataFromDocument"),
 				run: ({ target, request }) => extractMeta(target(), request.json),
 			}),
 			select: parsedPageCommand({
-				behavior: readPage,
+				behavior: readDocument,
 				description: t("help.page.extractMatchingElementsTextOrAn"),
 				args: z.object({ selector: z.string().trim().min(1) }),
 				options: z.object({

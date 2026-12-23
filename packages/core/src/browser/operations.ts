@@ -180,7 +180,7 @@ type PageLifecycle = {
 
 type BrowserExecution = {
 	operation: BrowserOperation;
-	documentExpression?: boolean;
+	documentOnly?: boolean;
 	observationOnly?: boolean;
 	persistentPage?: Page;
 	beforePageDispatch?: () => void;
@@ -314,11 +314,8 @@ export class BrowserOperations {
 		return this.current.run({ ...execution, beforePageDispatch }, run);
 	}
 
-	withDocumentExpression<T>(run: () => T): T {
-		return this.current.run(
-			{ ...this.authorize(), documentExpression: true },
-			run,
-		);
+	withDocumentCalls<T>(run: () => T): T {
+		return this.current.run({ ...this.authorize(), documentOnly: true }, run);
 	}
 
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
@@ -493,6 +490,16 @@ export class BrowserOperations {
 				if (!isPromise(result)) return this.views.wrap(result, resource);
 				return Promise.resolve(result).then(async (value) => {
 					if (!operation.lifecycle && value && typeof value === "object") {
+						// A cancelled snapshot has no caller left to dispose a late handle.
+						if (
+							execution.documentOnly &&
+							operation.signal?.aborted &&
+							"dispose" in value &&
+							typeof value.dispose === "function"
+						) {
+							await value.dispose();
+							return;
+						}
 						const page = this.pageFor(value);
 						if (page === value) await this.ready(page);
 					}
@@ -511,13 +518,9 @@ export class BrowserOperations {
 				await this.ready(page);
 				this.dialogs.get(page)?.assertUnblocked();
 				operation.signal?.throwIfAborted();
-				// A page expression can await a promise forever. Release this specific
-				// page use on cancellation without waiting for a renderer reply.
-				if (
-					execution.documentExpression &&
-					name === "evaluate" &&
-					operation.signal
-				) {
+				// A busy renderer can stall even title() or a snapshot. A cancelled
+				// document call only gives up its own wait, never the page.
+				if (execution.documentOnly && operation.signal) {
 					const signal = operation.signal;
 					const stopped = Promise.withResolvers<never>();
 					const cancel = () => stopped.reject(signal.reason);

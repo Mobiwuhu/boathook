@@ -98,7 +98,7 @@ boathook --session qa --tab home tab keep throttled
 
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。正常执行时为 `running`，超时取消后为 `draining`，开始隔离时为 `recovering`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。主线程卡死、来不及发送回执时，也可能收到 `SESSION_DISCONNECTED`。两种情况下操作都可能已生效，boathook 不会自动重放。重试前先核对结果。
 
-`run` 和 `page-eval` 超时或 CLI 意外断开时，boathook 会终止本次脚本的 Worker，保留标签页并让后续命令继续。`eval` 和 `wait --fn` 超时或断开时，boathook 停止等待网页求值。已进入 Chrome 的代码和已发出的请求仍可能在下一条命令开始后生效。网页内部的同步死循环仍可能让页面失去响应。
+`run` 和 `page-eval` 超时或 CLI 意外断开时，boathook 会终止本次脚本的 Worker，保留标签页并让后续命令继续。`title`、`snapshot` 等文档读取命令以及 `eval`、`wait --fn` 超时或断开时，boathook 停止等待 Chrome 返回结果，保留标签页。已进入 Chrome 的代码和已发出的请求仍可能在下一条命令开始后生效。网页内部的同步死循环仍可能让页面失去响应。
 
 其他浏览器操作取消后最多留 3 秒收尾。仍有浏览器调用挂起时，boathook 尝试关闭该调用实际使用的页面。Flow 步骤也遵循这条规则。Flow 仍会独占会话直到步骤和清理结束。客户端读取回执慢不会占用执行权。共享操作无法收尾，或开始关页后再等 3 秒仍不能确认释放时，会话停止接收命令并退出。主线程卡死时，独立线程在最终期限终止本实例。未保存的页面内容可能丢失。用 `boathook session start qa` 从最近保存的标签记录重新启动。异常退出不会写入授权闲置删除的停机记录。
 
@@ -616,7 +616,7 @@ boathook --json --session qa \
 
 脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。Flow 可直接填写 `input.file` 和 `input.args`。把 `signal` 交给支持取消的操作，便于显式停止会话时协作收尾。
 
-每次执行 `run` 或 `page-eval` 都会新建一个 Bun Worker，Flow 中的脚本步骤也一样。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。正在等待脚本路由处理器应答的 HTTP 请求可能继续发往服务器。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
+每次执行 `run` 或 `page-eval` 都会新建一个 Bun Worker，Flow 中的脚本步骤也一样。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
 
 Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
 

@@ -121,6 +121,7 @@ const signInHtml = `<!doctype html>
 	<button style="display:block;margin-top:150px">Sign in</button>
 </form>`;
 let delayFirstNavigation = true;
+let heldWrites = 0;
 let drainResponse: (() => Promise<Response>) | undefined;
 const fixture = Bun.serve({
 	hostname: "127.0.0.1",
@@ -128,6 +129,7 @@ const fixture = Bun.serve({
 	idleTimeout: 30,
 	async fetch(request) {
 		const { pathname } = new URL(request.url);
+		if (pathname === "/held" && request.method === "POST") heldWrites++;
 		if (pathname === "/drain" && drainResponse) return drainResponse();
 		if (pathname === "/" && delayFirstNavigation) {
 			delayFirstNavigation = false;
@@ -2656,7 +2658,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			await page.evaluate(() => window.intercepted = true);
 			await new Promise(()=>{});
 		});
-		await page.evaluate(()=>{window.held=fetch("/held").then(r=>r.status)});
+		await page.evaluate(()=>{window.held=fetch("/held",{method:"POST"}).then(r=>r.status,()=>"aborted")});
 		await new Promise(()=>{});
 	`,
 	);
@@ -2665,10 +2667,40 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			await run(
 				"--json",
 				...scripted,
-				'await page.evaluate(async()=>[window.intercepted,await window.held,(await fetch("/held")).status])',
+				'await page.evaluate(async()=>[window.intercepted,await window.held,(await fetch("/held",{method:"POST"})).status])',
 			),
 		).data,
-		[true, 200, 200],
+		[true, "aborted", 200],
+	);
+	assert.equal(heldWrites, 1, "only the new request should reach the server");
+	await assertAvailable();
+	// Hold the renderer without a busy loop. Each read must start and time out
+	// independently while Chrome is still waiting for the same response.
+	const entered = Promise.withResolvers<void>();
+	const unblock = Promise.withResolvers<void>();
+	drainResponse = async () => {
+		entered.resolve();
+		await unblock.promise;
+		return new Response("resumed");
+	};
+	const healthy = ["--tab", "healthy"];
+	try {
+		await timeout(
+			...healthy,
+			"eval",
+			'(()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/drain",false);xhr.send();window.afterRead=xhr.responseText})()',
+		);
+		await withTimeout(() => entered.promise, 5_000);
+		await timeout(...healthy, "title");
+		await timeout(...healthy, "snapshot");
+		assert.equal(await run(...scope, "--tab", "stuck", "title"), "");
+	} finally {
+		unblock.resolve();
+		drainResponse = undefined;
+	}
+	assert.equal(
+		await run(...scope, ...healthy, "eval", "window.afterRead"),
+		"resumed",
 	);
 	await assertAvailable();
 	const invalid = join(scratch, "invalid.ts");

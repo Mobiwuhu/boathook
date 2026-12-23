@@ -217,7 +217,7 @@ model {
       scripts = component '脚本执行器' {
         technology 'Bun Worker · Patchright protocol'
         summary '每次 run 或 page-eval 独享一个 Worker，复用当前会话的浏览器。'
-        description '守护进程按 Page 身份连接原页面。Worker 执行用户模块、内联代码与事件回调。通道关闭后不再派发脚本消息，迟到结果只属于原通道。已经提交的网页代码和外部请求仍可能生效。eval 和 wait --fn 仍在选定文档内求值。'
+        description '守护进程按 Page 身份连接原页面。Worker 执行用户模块、内联代码与事件回调。通道关闭后不再派发脚本消息，迟到结果只属于原通道。已交给脚本且未答复的 HTTP 路由随通道中止。已经提交的网页代码和外部请求仍可能生效。eval 和 wait --fn 仍在选定文档内求值。'
         metadata {
           sources ['packages/core/src/commands/script.ts', 'packages/core/src/commands/script-worker.ts', 'packages/core/src/browser/script-channel.ts']
         }
@@ -227,7 +227,7 @@ model {
         technology 'TypeScript · Patchright'
         summary '派发实际的浏览器调用，记录对应 Page 的等待。'
         description '
-          实际使用 Page 时为当前操作登记实例的中断回调，最后一次调用结算即撤销。具名 Tab 和临时诊断页通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。脚本通道以本次调用为限，页面表达式取消时结束宿主侧等待。其他命令返回后追踪已派发的调用、Page 等待和清理到结算。跨命令按压按实际 Page 和持有者校验。CLI 通过持有标识续用，Flow 按单次执行隔离。命令声明会改变的输入，浏览器执行层校验冲突。显式抬起允许完成拖放。超时与取消先阻止后续派发，等待在途输入结算，取消原生拖放后释放键鼠。动作结果与焦点恢复错误独立报告，未交付的按压由执行层收回。关页、导航和停机会触发回收。
+          实际使用 Page 时为当前操作登记实例的中断回调，最后一次调用结算即撤销。具名 Tab 和临时诊断页通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。脚本通道以本次调用为限，读取文档或求值的命令取消时结束宿主侧等待，保留页面。其他命令返回后追踪已派发的调用、Page 等待和清理到结算。跨命令按压按实际 Page 和持有者校验。CLI 通过持有标识续用，Flow 按单次执行隔离。命令声明会改变的输入，浏览器执行层校验冲突。显式抬起允许完成拖放。超时与取消先阻止后续派发，等待在途输入结算，取消原生拖放后释放键鼠。动作结果与焦点恢复错误独立报告，未交付的按压由执行层收回。关页、导航和停机会触发回收。
         '
         metadata {
           sources [

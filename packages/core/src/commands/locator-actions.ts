@@ -6,7 +6,11 @@ import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
 import { handleClick } from "./click.ts";
-import type { PageBehavior, PageInvocation } from "./definitions/definition.ts";
+import {
+	type PageBehavior,
+	type PageInvocation,
+	readDocument,
+} from "./definitions/definition.ts";
 import { readProperty } from "./dom-read.ts";
 import { handleFill } from "./fill.ts";
 import { handleHover } from "./hover.ts";
@@ -163,7 +167,7 @@ export const elementActions = {
 		) => handleHover(locator, target, deadline, duration, signal),
 	},
 	text: {
-		behavior: { effect: "read" } satisfies PageBehavior,
+		behavior: readDocument,
 		run: ({ locator, json, deadline }: ElementInvocation) =>
 			readProperty(locator, "text", json, deadline),
 	},

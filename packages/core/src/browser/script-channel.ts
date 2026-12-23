@@ -13,7 +13,7 @@ export type WireMessage = {
 type Dispatcher = {
 	_type: string;
 	_handled?: boolean;
-	continue(params: { isFallback: boolean }): Promise<void>;
+	abort(params: { errorCode: string }): Promise<void>;
 };
 type ServerConnection = {
 	onmessage: (message: unknown) => void;
@@ -92,10 +92,10 @@ export function openScriptChannel(
 		if (!open) return;
 		open = false;
 		connection.onmessage = () => {};
-		// A request already handed to a route callback has no client left to answer it.
+		// Disposing a handler must never authorize a request it has not released.
 		for (const dispatcher of connection._dispatcherByGuid.values()) {
 			if (dispatcher._type === "Route" && !dispatcher._handled)
-				void dispatcher.continue({ isFallback: true }).catch(() => {});
+				void dispatcher.abort({ errorCode: "aborted" }).catch(() => {});
 		}
 		root._dispose();
 	}

@@ -7,7 +7,7 @@ import {
 	parseAssignments,
 } from "../../flows/variables.ts";
 import { handleAssert } from "../assert.ts";
-import { commandGroup, parsedPageCommand, readPage } from "./definition.ts";
+import { commandGroup, parsedPageCommand, readDocument } from "./definition.ts";
 
 function condition<A extends z.ZodObject>(
 	description: string,
@@ -17,7 +17,7 @@ function condition<A extends z.ZodObject>(
 	) => AssertCondition,
 ) {
 	return parsedPageCommand<A>({
-		behavior: readPage,
+		behavior: readDocument,
 		description,
 		args,
 		syntax: "delimited",

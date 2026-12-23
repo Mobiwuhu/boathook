@@ -100,7 +100,7 @@ test("a late document result cannot release the next command on the same tab", a
 	const stop = new AbortController();
 	const evaluate = () => exposed.evaluate(() => undefined);
 	const first = operations.run(page, stop.signal, () =>
-		operations.withDocumentExpression(evaluate),
+		operations.withDocumentCalls(evaluate),
 	);
 	await started[0].promise;
 	stop.abort(new Error("expired"));
@@ -118,6 +118,36 @@ test("a late document result cannot release the next command on the same tab", a
 		await second;
 	}
 	expect(release).toHaveBeenCalledTimes(2);
+});
+
+test("a late snapshot handle is released after its reader has left", async () => {
+	const context = {} as BrowserContext;
+	const { page, dialogs } = browserPage(context);
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const dispose = mock(async () => {});
+	Object.assign(page, {
+		async evaluateHandle() {
+			started.resolve();
+			await reply.promise;
+			return { dispose };
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(page, dialogs);
+	const stop = new AbortController();
+	const read = operations.run(page, stop.signal, () =>
+		operations.withDocumentCalls(() =>
+			operations.expose(page).evaluateHandle(() => document),
+		),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	await expect(read).rejects.toThrow("expired");
+	await operations.run(page, undefined, () => {});
+	reply.resolve();
+	await Bun.sleep(0);
+	expect(dispose).toHaveBeenCalledTimes(1);
 });
 
 test("missing driver internals fail the script without retaining the session", async () => {

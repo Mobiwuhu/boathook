@@ -240,8 +240,8 @@ export function createSessionCommands(
 	): Promise<Response> {
 		const page = tabs.page(tab);
 		holds.assertCompatible(page, definition.inputUse);
-		const expression =
-			definition.effect === "invalidate" && definition.documentExpression;
+		const documentOnly =
+			"documentOnly" in definition && definition.documentOnly;
 		const activity =
 			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
@@ -251,7 +251,7 @@ export function createSessionCommands(
 			const invoke = () =>
 				browser.run(
 					page,
-					expression && execution.disconnected
+					documentOnly && execution.disconnected
 						? AbortSignal.any([execution.signal, execution.disconnected])
 						: execution.signal,
 					(signal) =>
@@ -261,8 +261,8 @@ export function createSessionCommands(
 							{ ...execution, signal },
 							definition.effect === "read",
 							async (invocation) => {
-								if (expression)
-									return browser.withDocumentExpression(() => run(invocation));
+								if (documentOnly)
+									return browser.withDocumentCalls(() => run(invocation));
 								const use = definition.inputUse;
 								if (!use) return run(invocation);
 								const result = await invocation.environment.withInputFocus(
@@ -359,7 +359,7 @@ export function createSessionCommands(
 		checkBudget(execution);
 		// Session commands (including scripts) can enter here without onTab.
 		tab.dialogs.assertUnblocked();
-		await verifyDocuments(tab.identity.refs);
+		await browser.withDocumentCalls(() => verifyDocuments(tab.identity.refs));
 		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
 		const exposed = browser.expose(page);
