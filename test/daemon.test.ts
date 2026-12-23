@@ -456,6 +456,33 @@ describe("daemon server", () => {
 		}
 	});
 
+	test("the command watchdog allows ten seconds past the execution deadline and disarms on completion", async () => {
+		const config = testPaths();
+		const watchDeadline = mock((_deadline: number | undefined) => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+			{ watchDeadline },
+		);
+		try {
+			const timeout = 1_200;
+			const start = performance.now();
+			const reply = await sendRawRequest(config.socketPath, {
+				cmd: "title",
+				timeout,
+			});
+			const end = performance.now();
+			expect(reply).toEqual({ ok: true, data: "Mock Title" });
+			const deadline = watchDeadline.mock.calls[0]?.[0];
+			expect(deadline).toBeGreaterThanOrEqual(start + timeout + 10_000);
+			expect(deadline).toBeLessThanOrEqual(end + timeout + 10_000);
+			expect(watchDeadline.mock.calls.at(-1)?.[0]).toBeUndefined();
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test("handles goto command", async () => {
 		const config = testPaths();
 		const page = mockPage();

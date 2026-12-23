@@ -102,7 +102,7 @@ Check `activeCommand.phase` with `boathook --json session status qa`. The comman
 
 On timeout or unexpected CLI disconnect, boathook terminates the worker for `run` or `page-eval`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
-Held input and in-progress configuration changes keep their reservation through cleanup or rollback. Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop stalls past the watchdog deadline, the watchdog can still terminate the instance. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
+Held input and in-progress configuration changes keep their reservation through cleanup or rollback. Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop cannot process a command timeout within 10 seconds of its deadline, the watchdog can terminate the session. This grace period leaves the command timeout and the 5-second wait for active commands during explicit shutdown unchanged. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
 
 ### Test the network and layout
 

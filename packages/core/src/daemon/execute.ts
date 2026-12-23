@@ -43,6 +43,8 @@ import {
 } from "./server.ts";
 import { CommandSupervisor, type ExecuteCommand } from "./supervisor.ts";
 
+const commandWatchdogGraceMs = 10_000;
+
 export type ServerDeps = {
 	sessionName: string;
 	page: Page;
@@ -120,7 +122,7 @@ export async function startServer(
 		// Only the independent watchdog can detect a starved event loop.
 		if (canAcceptCommands())
 			options?.watchDeadline?.(
-				deadline === undefined ? undefined : deadline + stopDrainMs,
+				deadline === undefined ? undefined : deadline + commandWatchdogGraceMs,
 			);
 	});
 	const scheduler = new CommandScheduler(supervisor.start, () => {
