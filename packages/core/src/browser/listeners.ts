@@ -1,10 +1,16 @@
+import { t } from "@boathook/i18n";
+import { createLogger } from "../runtime/logger.ts";
+
 type Listener = (...args: unknown[]) => unknown;
+
+type ListenerOwner = { listenerFailed(error: unknown): void };
 
 type Subscription = {
 	listener: Listener;
 	wrapped: Listener;
 	pending: Set<Promise<unknown>>;
-	lifecycle: boolean;
+	owner?: ListenerOwner;
+	handled?: boolean;
 };
 
 export class BrowserListeners {
@@ -17,22 +23,39 @@ export class BrowserListeners {
 		{
 			once,
 			prepend,
-			lifecycle,
-		}: { once: boolean; prepend: boolean; lifecycle: boolean },
+			owner,
+		}: { once: boolean; prepend: boolean; owner?: ListenerOwner },
 	): Listener {
 		const pending = new Set<Promise<unknown>>();
+		const onError = (error: unknown) => {
+			if (entry.handled) return;
+			if (owner) owner.listenerFailed(error);
+			else
+				createLogger().warn(t("daemon.commands.managedTabOperationFailed"), {
+					error: error instanceof Error ? error.message : typeof error,
+				});
+		};
 		const wrapped = (...args: unknown[]) => {
 			if (once) this.remove(event, (entry) => entry.wrapped === wrapped);
-			const result = callback(...args);
-			if (result instanceof Promise) {
+			// Playwright rethrows listener rejections. Retain promises for explicit
+			// removal with behavior "wait" without passing them to its emitter.
+			try {
+				const result = callback(...args);
+				if (!(result instanceof Promise)) return;
 				pending.add(result);
-				const settle = () => pending.delete(result);
-				void result.then(settle, settle);
+				void result.then(
+					() => pending.delete(result),
+					(error) => {
+						pending.delete(result);
+						onError(error);
+					},
+				);
+			} catch (error) {
+				onError(error);
 			}
-			return result;
 		};
 		const subscriptions = this.events.get(event) ?? [];
-		const entry = { listener, wrapped, pending, lifecycle };
+		const entry: Subscription = { listener, wrapped, pending, owner };
 		if (prepend) subscriptions.unshift(entry);
 		else subscriptions.push(entry);
 		this.events.set(event, subscriptions);
@@ -42,11 +65,11 @@ export class BrowserListeners {
 	off(
 		event: unknown,
 		listener: Listener,
-		lifecycle: boolean,
+		owner?: ListenerOwner,
 	): Listener | undefined {
 		return this.remove(
 			event,
-			(entry) => entry.listener === listener && (lifecycle || !entry.lifecycle),
+			(entry) => entry.listener === listener && entry.owner === owner,
 		)?.wrapped;
 	}
 
@@ -67,26 +90,28 @@ export class BrowserListeners {
 		target: object,
 		event: unknown,
 		options: unknown,
-		lifecycle: boolean,
+		owner?: ListenerOwner,
 	): unknown {
 		const off = Reflect.get(target, "off");
+		const behavior = (options as { behavior?: string } | undefined)?.behavior;
 		const pending: Promise<unknown>[] = [];
 		for (const [name, subscriptions] of this.events) {
 			if (event !== undefined && name !== event) continue;
 			const kept: Subscription[] = [];
 			for (const entry of subscriptions) {
-				if (entry.lifecycle && !lifecycle) {
+				if (entry.owner !== owner) {
 					kept.push(entry);
 					continue;
 				}
 				const { wrapped, pending: calls } = entry;
 				Reflect.apply(off, target, [name, wrapped]);
-				pending.push(...calls);
+				if (behavior === "wait" || behavior === "ignoreErrors")
+					entry.handled = true;
+				if (behavior === "wait") pending.push(...calls);
 			}
 			if (kept.length) this.events.set(name, kept);
 			else this.events.delete(name);
 		}
-		const behavior = (options as { behavior?: string } | undefined)?.behavior;
 		if (behavior === "wait") return Promise.all(pending).then(() => {});
 		if (options) return Promise.resolve();
 		return target;

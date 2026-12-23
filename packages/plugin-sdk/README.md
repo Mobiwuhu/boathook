@@ -64,6 +64,8 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `input` combines the parsed fields from `args` and `flags`. Give each field a unique name. `callerPath()` resolves a file path relative to the invoking CLI. Use `z.array(callerPath())` for lists.
 - `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure.
 
+The host gives each command a native `AbortSignal`. It catches throws and rejected promises from listeners registered directly on `execution.signal`. Plugins share the daemon process. Handle errors in timers, detached tasks and listeners on signals you create yourself. A synchronous loop in a plugin can block the daemon.
+
 ## Plugin language
 
 Call `getLanguage()` inside `run` or a validation callback to select a message from your plugin’s catalog. It returns `en` (the default) or `zh-CN`. Changes to the global `language` setting take effect on the next command. Avoid caching the language in `create()`, which runs once per instance. Keep command names, error codes and JSON keys stable.

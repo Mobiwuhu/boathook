@@ -27,9 +27,9 @@ import { createLogger } from "../runtime/logger.ts";
 import { waitForResult } from "../runtime/timeout.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import { loadProductPlugin, validateRuntimeOptions } from "./modules.ts";
+import { pluginSignal } from "./signal.ts";
 
 const savedOptions = z.json().optional();
-const neverAborted = new AbortController().signal;
 
 type PluginInvocation = {
 	request: Request;
@@ -76,12 +76,16 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function commandExecution({
-	executionDeadline,
-	signal,
-}: PluginInvocation): PluginExecution {
+function commandExecution(
+	id: string,
+	{ executionDeadline, signal }: PluginInvocation,
+): PluginExecution {
 	return Object.freeze({
-		signal: signal ?? neverAborted,
+		signal: pluginSignal(signal, () =>
+			createLogger().warn(t("plugins.host.cancellationListenerFailed"), {
+				plugin: id,
+			}),
+		),
 		remainingMs: () =>
 			executionDeadline === undefined
 				? undefined
@@ -106,11 +110,11 @@ async function runPluginCommand(
 	commit?: (result: unknown, execution: PluginExecution) => Promise<Response>,
 ): Promise<Response> {
 	try {
-		const execution = commandExecution(invocation);
-		execution.signal.throwIfAborted();
+		invocation.signal?.throwIfAborted();
+		const execution = commandExecution(id, invocation);
 		// Only abandon plugin code. Once the host begins a configuration
 		// transaction, it must finish committing or rolling back before reuse.
-		const result = await waitForResult(execution.signal, run(execution));
+		const result = await waitForResult(invocation.signal, run(execution));
 		return commit ? await commit(result, execution) : pluginResponse(result);
 	} catch (error) {
 		if (isCommandError(error)) return pluginError(error);

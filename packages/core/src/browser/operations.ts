@@ -10,6 +10,7 @@ import type {
 } from "playwright";
 import { waitForResult } from "../runtime/timeout.ts";
 import type { PageDialogs, PendingDialog } from "./dialogs.ts";
+import type { BrowserListeners } from "./listeners.ts";
 import {
 	type BrowserMethod,
 	type Callback,
@@ -20,6 +21,8 @@ import { openScriptChannel } from "./script-channel.ts";
 
 class BrowserOperation {
 	accepting = true;
+	readonly listeners = new Map<BrowserListeners, object>();
+	listenerFailure?: { error: unknown };
 	private readonly pending = new Set<Promise<void>>();
 	private readonly dialogs = new Set<PendingDialog>();
 	private cancelled = false;
@@ -40,6 +43,19 @@ class BrowserOperation {
 		});
 	}
 
+	listenerFailed(error: unknown): void {
+		if (!this.signal?.aborted) this.listenerFailure ??= { error };
+	}
+
+	callback(invoke: () => unknown, listener = false): unknown {
+		const result = invoke();
+		if (!isPromise(result)) return result;
+		// Only the command's wait expires. Playwright owns the actual result of
+		// a predicate or route handler and must not receive our cancellation.
+		const wait = this.track(() => waitForResult(this.signal, result));
+		return listener ? wait : result;
+	}
+
 	dialogOpened(pending: PendingDialog): void {
 		this.dialogs.add(pending);
 		const settled = () => this.dialogs.delete(pending);
@@ -54,6 +70,9 @@ class BrowserOperation {
 	};
 
 	async drain(): Promise<void> {
+		for (const [listeners, target] of this.listeners)
+			listeners.clear(target, undefined, undefined, this);
+		this.listeners.clear();
 		while (this.pending.size) await Promise.all(this.pending);
 	}
 }
@@ -267,10 +286,11 @@ export class BrowserOperations {
 		invoke: () => T,
 	): Promise<Awaited<T>> {
 		const { signal, cancel } = operation;
+		let output: Awaited<T>;
 		signal?.addEventListener("abort", cancel, { once: true });
 		try {
 			const result = this.current.run({ operation }, invoke);
-			return isPromise(result)
+			output = isPromise(result)
 				? ((await result) as Awaited<T>)
 				: (result as Awaited<T>);
 		} catch (error) {
@@ -281,6 +301,8 @@ export class BrowserOperations {
 			await operation.drain();
 			signal?.removeEventListener("abort", cancel);
 		}
+		if (operation.listenerFailure) throw operation.listenerFailure.error;
+		return output;
 	}
 
 	expose<T extends Resource>(resource: T): T {
@@ -547,9 +569,18 @@ export class BrowserOperations {
 				t("browser.operations.onlyBrowserCanEmitItsEvents"),
 			);
 		if (name === "removeAllListeners")
-			return listeners.clear(target, args[0], args[1], persistent);
+			return listeners.clear(
+				target,
+				args[0],
+				args[1],
+				persistent ? undefined : operation,
+			);
 		if (name === "off" || name === "removeListener") {
-			const wrapped = listeners.off(args[0], args[1] as Callback, persistent);
+			const wrapped = listeners.off(
+				args[0],
+				args[1] as Callback,
+				persistent ? undefined : operation,
+			);
 			return wrapped
 				? Reflect.apply(invoke, target, [args[0], wrapped])
 				: target;
@@ -626,12 +657,15 @@ export class BrowserOperations {
 						execution.observationOnly ||
 						!operation.accepting ||
 						operation.signal?.aborted;
-					return operation.track(() =>
+					return operation.callback(() =>
 						this.current.run({ ...execution, observationOnly }, call),
 					);
 				}
 				if (operation.accepting && !operation.signal?.aborted)
-					return operation.track(() => this.current.run(execution, call));
+					return operation.callback(
+						() => this.current.run(execution, call),
+						role === "listener",
+					);
 				if (persistent) {
 					const page =
 						resource !== this.context
@@ -655,10 +689,11 @@ export class BrowserOperations {
 				const once = method === "once" || method === "prependOnceListener";
 				const prepend =
 					method === "prependListener" || method === "prependOnceListener";
+				if (!persistent) operation.listeners.set(listeners, target);
 				args[1] = listeners.add(args[0], callback, bind(callback, "listener"), {
 					once,
 					prepend,
-					lifecycle: persistent,
+					owner: persistent ? undefined : operation,
 				});
 			} else if (handlerMethods.has(method)) {
 				const wrapped = bind(callback, "handler");

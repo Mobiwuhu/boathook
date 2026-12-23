@@ -64,6 +64,8 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `input` 由解析后的 `args` 与 `flags` 合并而成，字段名必须唯一。文件参数用 `callerPath()` 按调用 CLI 时的目录解析相对路径。文件列表用 `z.array(callerPath())`。
 - 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。
 
+每次命令调用都会获得独立的原生 `AbortSignal`。宿主会捕获直接注册在 `execution.signal` 上的监听器抛出的异常和返回的 Promise 拒绝。插件和守护进程共用进程。插件应自行处理定时器、独立异步任务和自建信号监听器中的异常。插件里的同步死循环可能阻塞守护进程。
+
 ## 插件文案
 
 在命令的 `run` 或校验回调内调用 `getLanguage()`，用返回的 `en`（默认）或 `zh-CN` 查询插件自带的词库。修改全局 `language` 后，下一条命令就能使用新语言。每个实例只执行一次 `create()`，请勿在其中缓存语言。命令名、错误码和 JSON 字段名保持不变。

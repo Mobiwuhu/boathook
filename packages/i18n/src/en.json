@@ -1253,6 +1253,7 @@
 	"plugins.host.pluginExecutionFailed": "Plugin {{id}} execution failed.{{value}}",
 	"plugins.host.pluginNeedsReturnConfigurationSaveableAs": "Plugin {{name}} needs to return a configuration saveable as JSON.",
 	"plugins.host.pluginPreparationPhaseEnded": "Plugin preparation phase ended.",
+	"plugins.host.cancellationListenerFailed": "Plugin cancellation listener failed.",
 	"plugins.host.pluginResourceReleaseFailed": "Plugin resource release failed.",
 	"plugins.host.pluginSFailed": "Plugin {{plugin}}'s {{stage}}{{target}} failed.{{value}}",
 	"plugins.host.tab": "（Tab {{tab}}）",

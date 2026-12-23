@@ -88,6 +88,7 @@ export async function runScript(
 		recordPhase("started");
 		worker.postMessage(remote, [remote]);
 		channel = open((message) => send({ message }));
+		signal.throwIfAborted();
 		signal.addEventListener("abort", abort, { once: true });
 		send({ script, guid: channel.guid, language: getLanguage() });
 		return await promise;

@@ -1253,6 +1253,7 @@
 	"plugins.host.pluginExecutionFailed": "插件 {{id}} 执行失败。{{value}}",
 	"plugins.host.pluginNeedsReturnConfigurationSaveableAs": "插件 {{name}} 需要返回可保存为 JSON 的配置。",
 	"plugins.host.pluginPreparationPhaseEnded": "插件准备阶段结束。",
+	"plugins.host.cancellationListenerFailed": "插件的取消回调执行失败。",
 	"plugins.host.pluginResourceReleaseFailed": "插件资源释放失败。",
 	"plugins.host.pluginSFailed": "插件 {{plugin}} 的 {{stage}}{{target}} 失败。{{value}}",
 	"plugins.host.tab": "（标签页 {{tab}}）",
