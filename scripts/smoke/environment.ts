@@ -158,9 +158,10 @@ export async function checkEnvironment({
 			await failure("tab", "new", url("/offline-navigation"), "--name", "C"),
 			/ERR_INTERNET_DISCONNECTED/,
 		);
-		// Chrome may reload its own network error document as soon as it
-		// comes back online. Leave it while still offline, and count it apart
-		// from application fetches so neither can mask the other.
+		// The network failure can precede Chrome committing its error document.
+		// Wait for the commit so it cannot interrupt the navigation away from it.
+		await cli("--tab", "C", "wait", "--url", "chrome-error://*");
+		// Leave the error page offline so Chrome cannot retry it on reconnect.
 		await cli("--tab", "C", "goto", "about:blank");
 		assert.equal(received.get("/offline-navigation") ?? 0, 0);
 		assert.equal(received.get("/during") ?? 0, 0);
