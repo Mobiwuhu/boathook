@@ -1528,13 +1528,6 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const settings = {
 		session: { startUrl: url },
 		commands: { timeout: "60s" },
-		permissions: {
-			check: {
-				page: url,
-				granted: { visible: "#run-check" },
-				denied: { textContains: "Denied" },
-			},
-		},
 		artifacts: { retention: { screenshots: "1d" } },
 		environments: {
 			admin: {
@@ -1588,17 +1581,14 @@ async function checkCommandConfig(url: string): Promise<void> {
 	);
 	assert.equal(longCommand, "long command completed");
 	console.log("PASS: session timeout applies to the CLI and daemon");
-	const verifyPermission = async (permission: string) => {
-		const result = await run(
-			...scoped,
-			"assert",
-			"permission",
-			permission,
-			"granted",
-		);
-		assert(result.includes(`PASS: permission "${permission}" granted`), result);
+	const verifyTimeout = async (expected: string) => {
+		const { settings } = JSON.parse(
+			await run("--json", ...scoped, "config", "inspect"),
+		).data;
+		assert.equal(settings.commands.timeout.value, expected);
 	};
-	await verifyPermission("check");
+	await verifyTimeout("60s");
+	await run(...scoped, "assert", "visible", "#run-check");
 	const untrusted = await command([
 		"--json",
 		...scoped,
@@ -1624,7 +1614,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 
 	const next = JSON.stringify({
 		...settings,
-		permissions: { updated: settings.permissions.check },
+		commands: { timeout: "45s" },
 	});
 	const rejected = await command(
 		[
@@ -1639,14 +1629,14 @@ async function checkCommandConfig(url: string): Promise<void> {
 		dir,
 	);
 	assert.equal(JSON.parse(rejected.out).error.code, "RESTART_REQUIRED");
-	await verifyPermission("check");
+	await verifyTimeout("60s");
 	const restarted = await command(
 		["session", "restart", name, "--config", await writeConfigFile(next)],
 		undefined,
 		dir,
 	);
 	assert.equal(restarted.code, 0, restarted.out + restarted.err);
-	await verifyPermission("updated");
+	await verifyTimeout("45s");
 	await run("session", "stop", name);
 	env.BOATHOOK_TRUST_PROJECT_CONFIG = "1";
 	try {
@@ -1654,7 +1644,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	} finally {
 		env.BOATHOOK_TRUST_PROJECT_CONFIG = "0";
 	}
-	await verifyPermission("updated");
+	await verifyTimeout("45s");
 	assert.match(
 		await run(...scoped, "login", "--env", "admin"),
 		/Logged in to admin/,

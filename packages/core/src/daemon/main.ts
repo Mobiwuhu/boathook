@@ -120,17 +120,10 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
 	const { config: settings } = record;
-	const {
-		environments,
-		permissions,
-		artifacts,
-		browser: options,
-		projectDir,
-	} = settings;
+	const { environments, artifacts, browser: options, projectDir } = settings;
 	const { headed, idleTimeout } = launchSettings(settings);
 	const config: CommandConfig = {
 		environments,
-		permissions,
 		artifacts,
 		timeout: commandTimeoutMs(settings),
 		projectDir,

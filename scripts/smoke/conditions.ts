@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
-export async function checkConditions({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkConditions({ run, command, sessions }: Harness) {
 	const name = "conditions";
 	const site = Bun.serve({
 		hostname: "127.0.0.1",
@@ -20,24 +14,12 @@ export async function checkConditions({
 		},
 	});
 	const page = new URL("/fixture", site.url).href;
-	const config = {
-		session: { startUrl: page },
-		permissions: {
-			edit: {
-				page,
-				granted: { visible: "#email" },
-				denied: { notVisible: "#email" },
-			},
-		},
-	};
 	const scope = ["--json", "--session", name];
 	const data = async (...args: string[]) =>
 		JSON.parse(await run(...scope, ...args)).data;
 	try {
 		sessions.add(name);
-		const configPath = join(scratch, "conditions.json");
-		await Bun.write(configPath, JSON.stringify(config));
-		await run("session", "start", name, "--config", configPath);
+		await run("session", "start", name, "--url", page);
 		for (const values of [
 			["visible", "#email"],
 			["not-visible", "#missing"],
@@ -47,7 +29,6 @@ export async function checkConditions({
 			["url-pattern", "fixture$"],
 			["element-text", "h1", "Welcome"],
 			["element-count", "button", "1"],
-			["permission", "edit", "granted"],
 		])
 			assert.match(JSON.stringify(await data("assert", ...values)), /PASS/);
 		await data("focus", "#email");
@@ -73,7 +54,7 @@ export async function checkConditions({
 		])
 			assert.equal((await command([...scope, ...args])).code, 2);
 		console.log(
-			"PASS: nine assertion conditions and five accessibility views use named CLI inputs and restore focus",
+			"PASS: eight assertion conditions and five accessibility views use named CLI inputs and restore focus",
 		);
 	} finally {
 		site.stop(true);

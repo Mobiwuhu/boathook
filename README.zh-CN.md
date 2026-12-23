@@ -673,7 +673,7 @@ boathook --json --session qa config inspect
 
 全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令超时默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
-`artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
+`artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 
 启动成功后，boathook 把会话生效值写入 `session.json`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `config.json`。
 

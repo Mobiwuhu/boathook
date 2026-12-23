@@ -18,34 +18,9 @@ export const environmentSchema = z.strictObject({
 });
 export type EnvironmentConfig = z.infer<typeof environmentSchema>;
 
-const assertConditionSchema = z.union([
-	z.strictObject({ visible: z.string() }),
-	z.strictObject({ notVisible: z.string() }),
-	z.strictObject({ textContains: z.string() }),
-	z.strictObject({ textNotContains: z.string() }),
-	urlContains,
-	urlPattern,
-	z.strictObject({
-		elementText: z.strictObject({ selector: z.string(), contains: z.string() }),
-	}),
-	z.strictObject({
-		elementCount: z.strictObject({
-			selector: z.string(),
-			count: z.number().int().nonnegative(),
-		}),
-	}),
-]);
-export type AssertCondition = z.infer<typeof assertConditionSchema>;
-
-export const permissionSchema = z.strictObject({
-	page: z.string(),
-	granted: assertConditionSchema,
-	denied: assertConditionSchema,
-});
-
 export type CommandConfig = Pick<
 	z.infer<typeof configInputSchema>,
-	"environments" | "permissions" | "artifacts"
+	"environments" | "artifacts"
 > & {
 	timeout?: number;
 	projectDir?: string;

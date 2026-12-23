@@ -8,21 +8,23 @@ import {
 	validateMatches,
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { AssertCondition, CommandConfig } from "../config/schema.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 
-export type AssertResult = {
+type AssertResult = {
 	passed: boolean;
 	reason: string;
 };
 
-export type ParsedAssert =
-	| { condition: AssertCondition }
-	| {
-			permission: { name: string; direction: "granted" | "denied" };
-			vars: Record<string, string>;
-	  };
+export type AssertCondition =
+	| { visible: string }
+	| { notVisible: string }
+	| { textContains: string }
+	| { textNotContains: string }
+	| { urlContains: string }
+	| { urlPattern: string }
+	| { elementText: { selector: string; contains: string } }
+	| { elementCount: { selector: string; count: number } };
 
 async function elementVisible(page: DocumentRoot, selector: string) {
 	const locator = targetLocator(page, selector);
@@ -161,93 +163,10 @@ function formatConditionLabel(condition: AssertCondition): string {
 }
 
 export async function handleAssert(
-	config: CommandConfig | null,
 	page: DocumentRoot,
-	parsed: ParsedAssert,
+	condition: AssertCondition,
 	deadline?: number,
 ): Promise<Response> {
-	// Permission assertion
-	if ("permission" in parsed) {
-		if (!config?.permissions) {
-			return {
-				ok: false,
-				error: t("commands.assert.noPermissionsDefinedInSessionConfiguration"),
-			};
-		}
-
-		const permConfig = Object.hasOwn(config.permissions, parsed.permission.name)
-			? config.permissions[parsed.permission.name]
-			: undefined;
-		if (!permConfig) {
-			const keys = Object.keys(config.permissions);
-			const available = keys.length > 0 ? keys.join(", ") : "(none)";
-			return {
-				ok: false,
-				error: t("commands.assert.unknownPermissionAvailable", {
-					name: parsed.permission.name,
-					available,
-				}),
-			};
-		}
-
-		const pageUrl = permConfig.page.replace(
-			/\{\{\s*(\w+)\s*\}\}/g,
-			(_, key: string) => {
-				if (!Object.hasOwn(parsed.vars, key))
-					throw new Error(
-						t("commands.assert.missingPermissionVariable", { key }),
-					);
-				return parsed.vars[key] ?? "";
-			},
-		);
-
-		try {
-			await page.goto(pageUrl, {
-				waitUntil: "domcontentloaded",
-				timeout: browserTimeout(deadline),
-			});
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return {
-				ok: false,
-				error: t("commands.assert.failedNavigate", { pageUrl, message }),
-			};
-		}
-
-		const condition =
-			parsed.permission.direction === "granted"
-				? permConfig.granted
-				: permConfig.denied;
-
-		const result = await evaluateAssertCondition(page, condition, deadline);
-		const condLabel = formatConditionLabel(condition);
-
-		if (result.passed) {
-			return {
-				ok: true,
-				data: t("commands.assert.passPermissionNavigatedAssertionPassed", {
-					name: parsed.permission.name,
-					direction: parsed.permission.direction,
-					pageUrl,
-					condLabel,
-				}),
-			};
-		}
-
-		return {
-			ok: false,
-			error: t("commands.assert.failPermissionNavigatedAssertion", {
-				name: parsed.permission.name,
-				direction: parsed.permission.direction,
-				pageUrl,
-				condLabel,
-				reason: result.reason,
-			}),
-		};
-	}
-
-	// General assertion
-	const condition = parsed.condition;
 	const label = formatConditionLabel(condition);
 	const result = await evaluateAssertCondition(page, condition, deadline);
 

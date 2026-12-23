@@ -151,6 +151,7 @@ test("one public path per operation in both the CLI and IPC", () => {
 		expect(() => commandOperands({ command: name })).toThrow();
 	}
 	for (const command of [
+		"assert permission",
 		"replay list",
 		"replay create",
 		"i18n locales",

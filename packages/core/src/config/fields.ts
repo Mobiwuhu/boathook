@@ -9,7 +9,7 @@ import {
 	unlimited,
 } from "../runtime/duration.ts";
 import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
-import { environmentSchema, permissionSchema } from "./schema.ts";
+import { environmentSchema } from "./schema.ts";
 import { follow, global, settingsSchema, snapshot } from "./settings.ts";
 
 const chromeArg = z
@@ -113,10 +113,6 @@ export const fields = {
 		},
 	},
 	environments: snapshot(z.record(z.string(), environmentSchema), {
-		sensitive: true,
-		preserveMissing: true,
-	}),
-	permissions: snapshot(z.record(z.string(), permissionSchema), {
 		sensitive: true,
 		preserveMissing: true,
 	}),
