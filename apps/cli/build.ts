@@ -11,7 +11,11 @@ const metafile = process.argv
 	.find((arg) => arg.startsWith("--metafile="))
 	?.slice(11);
 const result = await Bun.build({
-	entrypoints: ["standalone.ts", "../../packages/core/src/daemon/watchdog.ts"],
+	entrypoints: [
+		"standalone.ts",
+		"../../packages/core/src/daemon/watchdog.ts",
+		"../../packages/core/src/commands/network-filter-worker.ts",
+	],
 	target: "bun",
 	format: "esm",
 	tsconfig: "../../tsconfig.product.json",

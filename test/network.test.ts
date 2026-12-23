@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { CDPSession, Page, Request } from "playwright";
+import type { CDPSession, Page, Request, Response } from "playwright";
 import { PageActivity } from "../packages/core/src/browser/activity.ts";
 import { PageDiagnostics } from "../packages/core/src/browser/page-diagnostics.ts";
+import { readResponseBytes } from "../packages/core/src/browser/response-content.ts";
 import {
 	listNetwork,
 	networkDetail,
+	networkPart,
 	prepareRequestFilters,
 } from "../packages/core/src/commands/network.ts";
 
@@ -21,10 +23,11 @@ function fixture() {
 	const send = (overrides: Partial<Request> = {}, status?: number) => {
 		const request = {
 			url: () =>
-				"http://user:password@fixture.test/api?token=test-secret#fragment",
+				"http://user:password@fixture.test/api?token=test-url-secret#fragment",
 			method: () => "GET",
 			resourceType: () => "fetch",
 			headers: () => ({ authorization: "test-secret" }),
+			postData: () => null,
 			failure: () => null,
 			...overrides,
 		};
@@ -33,7 +36,7 @@ function fixture() {
 			page.emit("response", {
 				request: () => request,
 				status: () => status,
-				headers: () => ({ "set-cookie": "test-secret" }),
+				headers: () => ({ "x-tt-logid": "test-logid" }),
 			});
 			page.emit("requestfinished", request);
 		}
@@ -92,14 +95,29 @@ describe("network request history", () => {
 		expect(opener.diagnostics.list()).toHaveLength(1);
 	});
 
-	test("combines status, URL, method and resource type without draining or exposing secrets", async () => {
+	test("filters history without draining it and preserves recorded header values", async () => {
 		const { diagnostics, send } = fixture();
-		send({}, 404);
+		const requestHeaders = Array.from({ length: 65 }, (_, index) => ({
+			name: `x-test-${index}`,
+			value: `value-${index}`,
+		}));
+		requestHeaders.push({ name: "x-context", value: "x".repeat(300) });
+		send(
+			{
+				headers: () =>
+					Object.fromEntries(
+						requestHeaders.map(({ name, value }) => [name, value]),
+					),
+				postData: () => "fixture request",
+			},
+			404,
+		);
 		send({ method: () => "POST" }, 404);
 		send({ resourceType: () => "image" }, 404);
+		send({ url: () => "http://fixture.test/assets" }, 404);
 		send({}, 200);
 		const filters = {
-			filter: "/api",
+			filter: "/ap[i](?:\\?|$)",
 			method: "get",
 			type: "xhr,fetch",
 			status: "4xx",
@@ -108,7 +126,7 @@ describe("network request history", () => {
 		const expected = diagnostics.list()[0];
 		for (const status of ["4xx", "404", "400-499"]) {
 			expect(
-				listNetwork(
+				await listNetwork(
 					diagnostics,
 					prepareRequestFilters({ ...filters, status }),
 					true,
@@ -124,15 +142,48 @@ describe("network request history", () => {
 		expect(() =>
 			prepareRequestFilters({ ...filters, method: "GET POST" }),
 		).toThrow("HTTP method");
+		expect(() => prepareRequestFilters({ ...filters, filter: "[" })).toThrow(
+			"valid URL regular expression",
+		);
 		expect(() => prepareRequestFilters({ ...filters, clear: true })).toThrow(
 			"without filters",
 		);
 		expect(expected?.url).toBe("http://fixture.test/api?token=%5Bredacted%5D");
 		const detail = await networkDetail(diagnostics, expected?.id ?? "");
-		expect(JSON.stringify(detail)).not.toContain("test-secret");
+		expect(JSON.stringify(detail)).not.toContain("test-url-secret");
 		expect(detail).toMatchObject({
 			ok: true,
-			data: { state: "complete", status: 404 },
+			data: {
+				state: "complete",
+				status: 404,
+				requestHeaders,
+				responseHeaders: [{ name: "x-tt-logid", value: "test-logid" }],
+			},
+		});
+		expect(JSON.stringify(detail)).not.toContain("fixture request");
+		expect(
+			await networkPart(diagnostics, expected?.id ?? "", "request-body", {
+				json: true,
+			}),
+		).toMatchObject({ ok: true, data: "fixture request" });
+	});
+
+	test("cancels URL filtering and can match the same history afterward", async () => {
+		const { diagnostics, send } = fixture();
+		send();
+		send({ url: () => "http://fixture.test/projects" });
+		send({ url: () => "http://fixture.test/assets" });
+		const filters = prepareRequestFilters({
+			filter: "/(api|projects)(?:\\?|$)",
+			clear: false,
+		});
+		const controller = new AbortController();
+		const listing = listNetwork(diagnostics, filters, true, controller.signal);
+		controller.abort();
+		await expect(listing).rejects.toMatchObject({ name: "AbortError" });
+		expect(await listNetwork(diagnostics, filters, true)).toMatchObject({
+			ok: true,
+			data: diagnostics.list().slice(0, 2),
 		});
 	});
 
@@ -159,9 +210,27 @@ describe("network request history", () => {
 			ok: false,
 			code: "REQUEST_NOT_FOUND",
 		});
+		expect(
+			await networkPart(diagnostics, id, "response-headers", { json: true }),
+		).toMatchObject({ ok: false, code: "REQUEST_EVICTED" });
+		expect(
+			await networkPart(diagnostics, `${id}9999`, "request-body", {
+				json: true,
+			}),
+		).toMatchObject({ ok: false, code: "REQUEST_NOT_FOUND" });
+		const uploadedBody = "x".repeat(70 * 1024);
+		send({ postData: () => uploadedBody }, 200);
+		const upload = diagnostics.list().at(-1)?.id ?? "";
+		expect(
+			await networkPart(diagnostics, upload, "request-body", { json: true }),
+		).toMatchObject({ ok: true, data: uploadedBody });
 		const last = diagnostics.list().at(-1)?.id ?? "";
 		expect(
-			listNetwork(diagnostics, prepareRequestFilters({ clear: true }), true),
+			await listNetwork(
+				diagnostics,
+				prepareRequestFilters({ clear: true }),
+				true,
+			),
 		).toMatchObject({
 			ok: true,
 			data: [],
@@ -172,5 +241,15 @@ describe("network request history", () => {
 		});
 		diagnostics.close();
 		expect(page.listenerCount("request")).toBe(0);
+	});
+
+	test("cancels a response read while the browser is still waiting for the body", async () => {
+		const controller = new AbortController();
+		const pending = Promise.withResolvers<Buffer>();
+		const response = { body: () => pending.promise } as unknown as Response;
+		const read = readResponseBytes(response, controller.signal);
+		controller.abort();
+		await expect(read).rejects.toMatchObject({ name: "AbortError" });
+		pending.resolve(Buffer.from("late body"));
 	});
 });

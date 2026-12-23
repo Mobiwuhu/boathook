@@ -12,11 +12,6 @@ import {
 
 const HISTORY_LIMIT = 500;
 const MAX_URL = 2048;
-const SAFE_HEADERS = new Set([
-	"content-length",
-	"content-encoding",
-	"content-type",
-]);
 export type NetworkRequest = {
 	id: string;
 	url: string;
@@ -32,6 +27,11 @@ export type RequestDetail = NetworkRequest & {
 	responseHeaders: Header[];
 	durationMs?: number;
 };
+type RecordedRequest = {
+	detail: RequestDetail;
+	request: Request;
+	response?: Response;
+};
 
 function visibleUrl(value: string) {
 	const url = URL.parse(value);
@@ -46,22 +46,14 @@ function visibleUrl(value: string) {
 	return url.href.slice(0, MAX_URL);
 }
 
-function visibleHeaders(headers: Record<string, string>): Header[] {
-	return Object.entries(headers)
-		.slice(0, 64)
-		.map(([name, value]) => ({
-			name: name.slice(0, 128),
-			value: SAFE_HEADERS.has(name.toLowerCase())
-				? value.slice(0, 256)
-				: "[redacted]",
-		}));
+function headerEntries(headers: Record<string, string>): Header[] {
+	return Object.entries(headers).map(([name, value]) => ({ name, value }));
 }
 
 export class PageDiagnostics {
 	private readonly prefix = randomUUID();
 	private sequence = 0;
-	private readonly records = new Map<string, RequestDetail>();
-	private readonly bodies = new Map<string, Response>();
+	private readonly records = new Map<string, RecordedRequest>();
 	private readonly ids = new WeakMap<Request, string>();
 	private readonly errors = new RingBuffer<{
 		message: string;
@@ -75,24 +67,21 @@ export class PageDiagnostics {
 		const onRequest = (request: Request) => {
 			this.activity?.start(request);
 			const id = `${this.prefix}-${++this.sequence}`;
-			const record: RequestDetail = {
+			const detail: RequestDetail = {
 				id,
 				url: visibleUrl(request.url()),
 				method: request.method(),
 				resourceType: request.resourceType(),
 				timestamp: Date.now(),
 				state: "pending",
-				requestHeaders: visibleHeaders(request.headers()),
+				requestHeaders: headerEntries(request.headers()),
 				responseHeaders: [],
 			};
 			this.ids.set(request, id);
-			this.records.set(id, record);
+			this.records.set(id, { detail, request });
 			if (this.records.size > HISTORY_LIMIT) {
 				const first = this.records.keys().next();
-				if (!first.done) {
-					this.records.delete(first.value);
-					this.bodies.delete(first.value);
-				}
+				if (!first.done) this.records.delete(first.value);
 			}
 		};
 		const onResponse = (response: Response) => {
@@ -100,11 +89,10 @@ export class PageDiagnostics {
 			const status = response.status();
 			if (status >= 400) this.activity?.failure(request, status);
 			const record = this.find(request);
-			const headers = visibleHeaders(response.headers());
 			if (record) {
-				Object.assign(record, { status, responseHeaders: headers });
-				if (responseContent(headers, "all"))
-					this.bodies.set(record.id, response);
+				const headers = headerEntries(response.headers());
+				Object.assign(record.detail, { status, responseHeaders: headers });
+				record.response = response;
 			}
 		};
 		const finish = (request: Request, failed: boolean) => {
@@ -116,10 +104,10 @@ export class PageDiagnostics {
 				: undefined;
 			const record = this.find(request);
 			if (record)
-				Object.assign(record, {
+				Object.assign(record.detail, {
 					state: failed ? "failed" : "complete",
 					failure,
-					durationMs: Date.now() - record.timestamp,
+					durationMs: Date.now() - record.detail.timestamp,
 				});
 		};
 		const onFinished = (request: Request) => finish(request, false);
@@ -161,14 +149,16 @@ export class PageDiagnostics {
 		return Array.from(
 			this.records.values(),
 			({
-				id,
-				method,
-				url,
-				resourceType,
-				timestamp,
-				state,
-				status,
-				failure,
+				detail: {
+					id,
+					method,
+					url,
+					resourceType,
+					timestamp,
+					state,
+					status,
+					failure,
+				},
 			}) => ({
 				id,
 				method,
@@ -183,13 +173,21 @@ export class PageDiagnostics {
 	}
 
 	detail(id: string) {
-		return this.records.get(id);
+		return this.records.get(id)?.detail;
+	}
+
+	readRequestBody(id: string) {
+		return this.records.get(id)?.request.postData() ?? undefined;
+	}
+
+	response(id: string) {
+		return this.records.get(id)?.response;
 	}
 
 	async readBody(entry: RequestDetail, mode: ContentMode) {
 		if (entry.state !== "complete") return;
 		const content = responseContent(entry.responseHeaders, mode);
-		const response = this.bodies.get(entry.id);
+		const response = this.response(entry.id);
 		if (response && content) return readResponseBody(response, content);
 	}
 
@@ -205,7 +203,6 @@ export class PageDiagnostics {
 
 	clearRequests() {
 		this.records.clear();
-		this.bodies.clear();
 	}
 
 	clear() {
