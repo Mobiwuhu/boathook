@@ -15,6 +15,7 @@ import {
 	PlaywrightViews,
 	type BrowserResource as Resource,
 } from "./playwright-views.ts";
+import { openScriptChannel } from "./script-channel.ts";
 
 class BrowserOperation {
 	accepting = true;
@@ -182,6 +183,7 @@ type PageLifecycle = {
 
 type BrowserExecution = {
 	operation: BrowserOperation;
+	documentExpression?: boolean;
 	observationOnly?: boolean;
 	persistentPage?: Page;
 	beforePageDispatch?: () => void;
@@ -194,6 +196,7 @@ export class BrowserOperations {
 	private readonly dialogs = new Map<Page, PageDialogs>();
 	private readonly adopted = new WeakMap<Page, Promise<void>>();
 	private scratch?: Page;
+	private scriptOwner?: BrowserOperation;
 	private readonly views = new PlaywrightViews(
 		(value, fallback) => this.resourceFor(value, fallback),
 		(method, resource, args) => this.call(method, resource, args),
@@ -206,9 +209,9 @@ export class BrowserOperations {
 
 	attach(page: Page, dialogs: PageDialogs): void {
 		this.dialogs.set(page, dialogs);
-		dialogs.attach(() => this.pageUses.get(page));
+		dialogs.attach(() => this.pageUses.get(page) ?? this.scriptOwner);
 		page.once("close", () => this.dialogs.delete(page));
-		const owner = this.pageUses.get(page);
+		const owner = this.pageUses.get(page) ?? this.scriptOwner;
 		if (owner) dialogs.pending?.claim(owner);
 	}
 
@@ -288,9 +291,46 @@ export class BrowserOperations {
 		return this.views.wrap(resource, resource) as T;
 	}
 
+	scriptChannel(page: Page, send: (message: unknown) => void) {
+		const { operation } = this.authorize(this.context);
+		const channel = openScriptChannel(page, send, {
+			newPage: async () => {
+				const target = await this.context.newPage();
+				await this.ready(target);
+				return target;
+			},
+			close: (target) => this.pages.closePage?.(target) ?? target.close(),
+			answer: async (dialog, accept, text) => {
+				const owner = dialog.page();
+				if (owner)
+					await this.dialogs
+						.get(owner)
+						?.capture(dialog)
+						.answer(
+							accept ? { action: "accept", text } : { action: "dismiss" },
+						);
+			},
+		});
+		this.scriptOwner = operation;
+		return {
+			...channel,
+			dispose: () => {
+				this.scriptOwner = undefined;
+				channel.dispose();
+			},
+		};
+	}
+
 	withPageDispatch<T>(beforePageDispatch: () => void, run: () => T): T {
 		const execution = this.authorize();
 		return this.current.run({ ...execution, beforePageDispatch }, run);
+	}
+
+	withDocumentExpression<T>(run: () => T): T {
+		return this.current.run(
+			{ ...this.authorize(), documentExpression: true },
+			run,
+		);
 	}
 
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
@@ -489,6 +529,23 @@ export class BrowserOperations {
 				for (let wait = dialogs?.blocking; wait; wait = dialogs?.blocking)
 					await wait;
 				operation.signal?.throwIfAborted();
+				// A page expression can await a promise forever. Release this specific
+				// page use on cancellation without waiting for a renderer reply.
+				if (
+					execution.documentExpression &&
+					name === "evaluate" &&
+					operation.signal
+				) {
+					const signal = operation.signal;
+					const stopped = Promise.withResolvers<never>();
+					const cancel = () => stopped.reject(signal.reason);
+					signal.addEventListener("abort", cancel, { once: true });
+					try {
+						return await Promise.race([dispatch(), stopped.promise]);
+					} finally {
+						signal.removeEventListener("abort", cancel);
+					}
+				}
 				return dispatch();
 			});
 		} catch (error) {

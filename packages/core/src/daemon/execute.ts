@@ -487,18 +487,36 @@ export async function startServer(
 			}
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
-				await commands.replies.serve(
-					!!request.json,
-					(response) => connection.send(serialiseResponse(response)),
-					async (noticeDialog) =>
-						canAcceptCommands()
-							? handleConnection(
-									request,
-									(execution) => run({ ...execution, noticeDialog }),
-									execute,
-								)
-							: notStarted(),
-				);
+				const client = new AbortController();
+				const disconnected = () => client.abort();
+				connection.closed.addEventListener("abort", disconnected, {
+					once: true,
+				});
+				try {
+					await commands.replies.serve(
+						!!request.json,
+						(response) => {
+							// A dialog handoff intentionally ends the initial CLI call.
+							connection.closed.removeEventListener("abort", disconnected);
+							return connection.send(serialiseResponse(response));
+						},
+						async (noticeDialog) =>
+							canAcceptCommands()
+								? handleConnection(
+										request,
+										(execution) =>
+											run({
+												...execution,
+												noticeDialog,
+												disconnected: client.signal,
+											}),
+										execute,
+									)
+								: notStarted(),
+					);
+				} finally {
+					connection.closed.removeEventListener("abort", disconnected);
+				}
 			};
 			const work =
 				"select" in plan

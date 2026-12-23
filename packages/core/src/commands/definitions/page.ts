@@ -17,11 +17,9 @@ import { handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
-import { handlePageEval } from "../page-eval.ts";
 import { handlePress, releasedModifiers } from "../press.ts";
 import { handleReload } from "../reload.ts";
 import {
-	handleRun,
 	scriptArguments,
 	scriptInput,
 	scriptOptions,
@@ -145,13 +143,9 @@ export const pageCommands = {
 		plan: ({ args, options }) => {
 			const read = scriptInput(options);
 			return {
-				run: async ({ request, config, withPage, sessionContext, signal }) => {
-					const data = await read(
-						request.cwd ?? config?.projectDir ?? process.cwd(),
-					);
-					return withPage(({ page }) =>
-						handleRun(page, sessionContext, args, data, signal),
-					);
+				run: ({ request, config, withPage }) => {
+					const data = read(request.cwd ?? config?.projectDir ?? process.cwd());
+					return withPage(({ script }) => script({ args, ...data }));
 				},
 			};
 		},
@@ -270,7 +264,7 @@ export const pageCommands = {
 		},
 	),
 	eval: parsedPageCommand({
-		behavior: { effect: "invalidate" },
+		behavior: { effect: "invalidate", documentExpression: true },
 		description: t("help.page.runJavascriptInSelectedDocument"),
 		usage: t("help.page.sessionNameEvalExpressionSessionName"),
 		args: z.object({
@@ -304,7 +298,7 @@ export const pageCommands = {
 		}),
 		syntax: "delimited",
 		run: ({ withPage, input }) =>
-			withPage(({ page }) => handlePageEval(page, input.args.expression)),
+			withPage(({ script }) => script({ expression: input.args.expression })),
 	}),
 	download: parsedPageCommand({
 		behavior: { effect: "activate", inputUse: "pointer" },
@@ -353,6 +347,10 @@ export const pageCommands = {
 			const condition = parseWaitCondition(args.target, options);
 			if ("error" in condition) throw new Error(condition.error);
 			return {
+				behavior: {
+					effect: "invalidate",
+					documentExpression: options.fn !== undefined,
+				},
 				run: ({ target, request, config, executionDeadline, signal }) =>
 					handleWait(
 						target,

@@ -23,6 +23,7 @@ import { observable } from "../commands/definitions/definition.ts";
 import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { handleLogin } from "../commands/login.ts";
 import { createRecordHandler } from "../commands/record/handler.ts";
+import { runScript } from "../commands/script.ts";
 import { listTabs } from "../commands/tab.ts";
 import { createTraceRecorder } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
@@ -48,6 +49,7 @@ import type { Scheduled } from "./scheduler.ts";
 import type { CommandExecution as Budget } from "./supervisor.ts";
 
 type CommandExecution = Budget & {
+	disconnected?: AbortSignal;
 	inputOwner?: InputOwner;
 	noticeDialog?: DialogNotice;
 };
@@ -236,6 +238,8 @@ export function createSessionCommands(
 	): Promise<Response> {
 		const page = tabs.page(tab);
 		holds.assertCompatible(page, definition.inputUse);
+		const expression =
+			definition.effect === "invalidate" && definition.documentExpression;
 		const activity =
 			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
@@ -245,7 +249,9 @@ export function createSessionCommands(
 			const invoke = () =>
 				browser.run(
 					page,
-					execution.signal,
+					expression && execution.disconnected
+						? AbortSignal.any([execution.signal, execution.disconnected])
+						: execution.signal,
 					(signal) =>
 						usePage(
 							tab,
@@ -253,6 +259,8 @@ export function createSessionCommands(
 							{ ...execution, signal },
 							definition.effect === "read",
 							async (invocation) => {
+								if (expression)
+									return browser.withDocumentExpression(() => run(invocation));
 								const use = definition.inputUse;
 								if (!use) return run(invocation);
 								const result = await invocation.environment.withInputFocus(
@@ -357,6 +365,14 @@ export function createSessionCommands(
 				() =>
 					run({
 						page: exposed,
+						script: (script) =>
+							runScript(
+								script,
+								(send) => browser.scriptChannel(page, send),
+								execution.signal,
+								tab.identity.id,
+								execution.disconnected,
+							),
 						clipboard: services.clipboard,
 						activeTabState: tab,
 						inputHolds: holds.forPage(

@@ -19,6 +19,7 @@ views {
       boathook.daemon.socket,
       boathook.daemon.execution,
       boathook.daemon.builtins,
+      boathook.daemon.scripts,
       boathook.daemon.observations,
       boathook.daemon.scheduler,
       boathook.daemon.lifecycle,

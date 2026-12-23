@@ -22,6 +22,7 @@ import type { SessionClipboard } from "../clipboard.ts";
 import type { DialogInput } from "../dialog.ts";
 import type { PublishedState } from "../queries.ts";
 import type { createRecordHandler } from "../record/handler.ts";
+import type { Script } from "../script.ts";
 import type { TabRegistry } from "../tab.ts";
 import type { createTraceRecorder } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
@@ -55,6 +56,7 @@ export type PageInvocation = Pick<
 	clipboard: SessionClipboard;
 	page: Page;
 	activeTabState: TabState;
+	script: (script: Script) => Promise<Response>;
 	inputHolds: PageInputHolds;
 	environment: PageEnvironment;
 	target: () => DocumentRoot;
@@ -115,7 +117,7 @@ export type PageBehavior =
 	| { effect: "read"; inputUse?: never }
 	| { effect: "activate"; inputUse: "pointer" | ModifiedPointer }
 	| { effect: "change"; inputUse?: InputUse }
-	| { effect: "invalidate"; inputUse?: "unheld" };
+	| { effect: "invalidate"; inputUse?: "unheld"; documentExpression?: boolean };
 
 export const readPage = { effect: "read" } as const;
 export const changePage = { effect: "change" } as const;

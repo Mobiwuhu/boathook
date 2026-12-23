@@ -1,4 +1,3 @@
-import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import {
@@ -47,10 +46,10 @@ export function scriptInput({
 	if (input !== undefined && inputJson !== undefined)
 		throw new Error(t("commands.run.chooseInputOrInputJson"));
 	if (input !== undefined)
-		return async (cwd: string) => Bun.file(resolve(cwd, input)).json();
+		return (cwd: string) => ({ inputFile: resolve(cwd, input) });
 	const data: unknown =
 		inputJson === undefined ? undefined : JSON.parse(inputJson);
-	return () => data;
+	return () => ({ input: data });
 }
 
 export type ScriptContext = {
@@ -71,10 +70,9 @@ export async function handleRun(
 	try {
 		if (!path)
 			return { ok: false, error: t("commands.run.pleaseSpecifyTsOrJsFile") };
-		const info = await stat(path);
 		signal?.throwIfAborted();
-		// Bun preserves the version suffix in filesystem module specifiers.
-		const script = await import(`${path}?boathook=${info.mtimeMs}`);
+		// Each invocation has a fresh module cache in its own Worker.
+		const script = await import(path);
 		if (typeof script.default !== "function") {
 			return {
 				ok: false,

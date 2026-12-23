@@ -2232,23 +2232,33 @@ async function checkRun() {
 async function checkCancellation() {
 	const scoped = ["--json", "--session", "qa"];
 	const script = join(scratch, "cancel.ts");
-	const receipt = join(scratch, "cancel-receipt");
-	await writeFile(
+	const entered = join(scratch, "entered-worker");
+	const late = join(scratch, "late-worker");
+	await Bun.write(
 		script,
-		`export default ({ signal }) => new Promise(resolve => {
-			signal.addEventListener("abort", async () => {
-				await Bun.write(${JSON.stringify(receipt)}, "cancelled");
-				resolve();
-			}, { once: true });
-		});`,
+		`export default async ({page})=>{
+ await Bun.write(${JSON.stringify(entered)},"entered");
+ page.on("console",msg=>msg.type());
+ await Bun.sleep(1500);
+ await Bun.write(${JSON.stringify(late)},"late");
+ await page.evaluate(()=>document.title="late");
+ }`,
 	);
-	const result = await command([...scoped, "--timeout", "5000", "run", script]);
+	const result = await command([...scoped, "--timeout", "800", "run", script]);
 	assert.equal(result.code, 3, result.out);
 	assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
-	await run(...scoped, "--timeout", "5000", "title");
-	assert.equal(await readFile(receipt, "utf8"), "cancelled");
+	assert(existsSync(entered));
+	await run(
+		...scoped,
+		"--timeout",
+		"1200",
+		"eval",
+		'console.log("after timeout")',
+	);
+	await Bun.sleep(1600);
+	assert(!existsSync(late), "user code continued after timeout");
 	console.log(
-		"PASS: run receives cancellation and completes before the next command",
+		"PASS: run timeout terminates the script and releases the original tab",
 	);
 }
 
@@ -2525,8 +2535,23 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	await run("session", "start", name, "--url", fixtureUrl);
 	await run(...scope, "tab", "rename", "healthy");
 	await run(...scope, "tab", "new", "about:blank", "--name", "stuck");
-	const [, stuck] = await tabs();
-	// Recovery must not wait for the held key to be released by this very command.
+	const original = (await tabs()).map(({ tabId }: { tabId: string }) => tabId);
+	const pid = (await status()).pid;
+	const assertAvailable = async () => {
+		assert.equal(
+			await run(...scope, "--tab", "stuck", "--timeout", "1500", "title"),
+			"",
+		);
+		assert.equal(
+			await run(...scope, "--tab", "healthy", "--timeout", "1500", "title"),
+			"Smoke ready",
+		);
+		assert.deepEqual(
+			(await tabs()).map(({ tabId }: { tabId: string }) => tabId),
+			original,
+		);
+		assert.equal((await status()).pid, pid);
+	};
 	const hold = JSON.parse(
 		await run("--json", ...scope, "--tab", "stuck", "keydown", "Shift"),
 	).data.inputHold;
@@ -2536,101 +2561,170 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		"--input-hold",
 		hold,
 		"eval",
-		"new Promise(() => {})",
+		"new Promise(()=>{})",
 	);
-	const active = (await status()).activeCommand;
-	assert.equal(active?.phase, "draining");
-	assert.equal(active.tabId, stuck.tabId);
-	assert.equal((await tabs()).length, 2);
-	const title = () =>
-		run(...scope, "--tab", "healthy", "--timeout", "1500", "title");
-	assert.equal(await title(), "Smoke ready");
-	const deadline = performance.now() + 10_000;
-	while ((await status()).activeCommand) {
-		assert(performance.now() < deadline, "page recovery did not finish");
-		await Bun.sleep(100);
-	}
-	const remaining = await tabs();
-	assert.equal(remaining.length, 1);
-	assert.equal(remaining[0].name, "healthy");
-	assert.equal(await title(), "Smoke ready");
-
-	// Flow reserves the session, but the stalled driver belongs to the step's page.
+	await assertAvailable();
 	const file = join(scratch, "stalled-step.json");
-	await run(...scope, "tab", "new", "about:blank", "--name", "step");
-	const [peer, step] = await tabs();
+	for (const [commandName, expression] of [
+		["eval", "new Promise(()=>{})"],
+		["page-eval", "await new Promise(()=>{})"],
+	]) {
+		await Bun.write(
+			file,
+			JSON.stringify({
+				steps: [
+					{
+						command: commandName,
+						tab: "stuck",
+						input: { expression },
+						timeout: 500,
+					},
+				],
+			}),
+		);
+		const reply = await command([
+			"--json",
+			...scope,
+			"--timeout",
+			"25000",
+			"flow",
+			"run",
+			file,
+		]);
+		assert.equal(JSON.parse(reply.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+		await assertAvailable();
+	}
+	await timeout("page-eval", "await new Promise(()=>{})");
+	await assertAvailable();
+	await timeout(
+		"page-eval",
+		"const end = performance.now()+25000;while(performance.now()<end){}",
+	);
+	await assertAvailable();
+	await timeout(
+		"page-eval",
+		'page.on("console", msg => msg.type()); await page.locator("#never").click({timeout:10000})',
+	);
+	await run(
+		...scope,
+		"--tab",
+		"stuck",
+		"--timeout",
+		"1500",
+		"eval",
+		'console.log("late")',
+	);
+	await assertAvailable();
+	const scripted = [
+		...scope,
+		"--tab",
+		"healthy",
+		"--timeout",
+		"2500",
+		"page-eval",
+	];
+	assert.equal(
+		await run(
+			...scripted,
+			`self.postMessage(null);
+		const tab = await page.context().newPage();
+		await tab.setContent("<title>temporary</title>");
+		const title = await tab.title();
+		await tab.close();
+		try { await page.locator("#missing").click({timeout:100}) }
+		catch(e) {return title + ":" + e.name}`,
+		),
+		"temporary:TimeoutError",
+	);
+	await assertAvailable();
+	const thrown = await command([
+		"--json",
+		...scripted,
+		`page.once("request", () => {throw Error("fixture listener failed")});
+		await page.evaluate(() => fetch("/event")); await new Promise(()=>{})`,
+	]);
+	assert.equal(JSON.parse(thrown.out).error.code, "COMMAND_FAILED", thrown.out);
+	assert.match(thrown.out, /fixture listener failed/);
+	await assertAvailable();
+	await timeout(
+		"--tab",
+		"healthy",
+		"page-eval",
+		`
+		await page.route("**/held", async () => {
+			await page.evaluate(() => window.intercepted = true);
+			await new Promise(()=>{});
+		});
+		await page.evaluate(()=>{window.held=fetch("/held").then(r=>r.status)});
+		await new Promise(()=>{});
+	`,
+	);
+	assert.deepEqual(
+		JSON.parse(
+			await run(
+				"--json",
+				...scripted,
+				'await page.evaluate(async()=>[window.intercepted,await window.held,(await fetch("/held")).status])',
+			),
+		).data,
+		[true, 200, 200],
+	);
+	await assertAvailable();
+	const invalid = join(scratch, "invalid.ts");
+	await Bun.write(invalid, "export default () => 42n;");
 	await Bun.write(
 		file,
 		JSON.stringify({
 			steps: [
-				{
-					command: "eval",
-					tab: "step",
-					input: { expression: "new Promise(() => {})" },
-					timeout: 500,
-				},
+				{ command: "title" },
+				{ command: "run", input: { file: invalid } },
+				{ command: "page-eval", input: { expression: "({ count: 42n })" } },
+				{ command: "title" },
 			],
 		}),
 	);
-	const reply = await command([
+	const invalidFlow = await command([
 		"--json",
 		...scope,
-		"--timeout",
-		"25000",
 		"flow",
 		"run",
 		file,
+		"--continue-on-error",
 	]);
-	assert.equal(JSON.parse(reply.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
-	const current = await status();
-	assert.equal(current.activeCommand.tabId, step.tabId);
-	const until = performance.now() + 10000;
-	while ((await status()).activeCommand) {
-		assert(performance.now() < until, "Flow did not release its reservation");
-		await Bun.sleep(100);
-	}
-	assert.equal((await status()).pid, current.pid);
+	const steps = JSON.parse(invalidFlow.out).data.steps;
 	assert.deepEqual(
-		(await tabs()).map((tab: { tabId: string }) => tab.tabId),
-		[peer.tabId],
+		steps.map(
+			({ response }: { response: { code?: string; ok: boolean } }) =>
+				response.code ?? response.ok,
+		),
+		[true, "INVALID_COMMAND_RESULT", "INVALID_COMMAND_RESULT", true],
 	);
-	assert.equal(await title(), "Smoke ready");
-	console.log(
-		"PASS: direct and Flow timeouts retire only the page with an outstanding call",
+	const marker = join(scratch, "disconnect-worker");
+	const client = Bun.spawn(
+		[
+			binary,
+			...scope,
+			"--timeout",
+			"20000",
+			"page-eval",
+			`await Bun.write(${JSON.stringify(marker)},'started'); await new Promise(()=>{})`,
+		],
+		{ env, stdout: "ignore", stderr: "ignore" },
 	);
-
-	await timeout("page-eval", "await new Promise(() => {})");
-	const stopBy = performance.now() + 15_000;
-	while ((await status()).state !== "stopped") {
-		assert(
-			performance.now() < stopBy,
-			"exclusive command stranded the session",
-		);
-		await Bun.sleep(150);
+	try {
+		const end = performance.now() + 5000;
+		while (!existsSync(marker)) {
+			assert(performance.now() < end, "client did not enter worker");
+			await Bun.sleep(20);
+		}
+	} finally {
+		client.kill("SIGKILL");
+		await client.exited;
 	}
-	assert(
-		!existsSync(join(state, "sessions", storageId(name), "stopped-usage.json")),
-	);
-	await run("session", "start", name);
-	assert.equal(await title(), "Smoke ready");
-	// Block the JS thread beyond the watchdog deadline. The finite loop also
-	// lets the test harness clean up if the worker ever fails to start.
-	const instance = await Bun.file(runtimeFiles(name).process).json();
-	const marker = instanceArgument(instance.socketPath, instance.id);
-	await timeout(
-		"page-eval",
-		"const end = performance.now() + 25000; while (performance.now() < end) {}",
-	);
-	const killBy = performance.now() + 15_000;
-	while (inspectProcess(instance.pid)?.hasArgument(marker)) {
-		assert(performance.now() < killBy, "blocked daemon outlived the watchdog");
-		await Bun.sleep(200);
-	}
-	await run("session", "start", name);
-	assert.equal(await title(), "Smoke ready");
+	await assertAvailable();
 	await run("session", "stop", name);
 	console.log(
-		"PASS: bounded page recovery, live inventory and exclusive shutdown without a deletion record",
+		"PASS: script timeout, Flow timeout, sync loop, late console and client disconnect preserve the session and both tabs",
 	);
 }
 

@@ -74,6 +74,66 @@ test("a released browser view cannot dispatch and an outstanding call keeps its 
 	expect(evaluate).toHaveBeenCalledTimes(1);
 });
 
+test("a late document result cannot release the next command on the same tab", async () => {
+	const context = {} as BrowserContext;
+	const started = [
+		Promise.withResolvers<void>(),
+		Promise.withResolvers<void>(),
+	];
+	const replies = [
+		Promise.withResolvers<void>(),
+		Promise.withResolvers<void>(),
+	];
+	let index = 0;
+	const { page, dialogs } = browserPage(context, {
+		async evaluate<Result>() {
+			const call = index++;
+			started[call].resolve();
+			await replies[call].promise;
+			return undefined as Result;
+		},
+	});
+	const release = mock(() => {});
+	const operations = new BrowserOperations(context, { usePage: () => release });
+	operations.attach(page, dialogs);
+	const exposed = operations.expose(page);
+	const stop = new AbortController();
+	const evaluate = () => exposed.evaluate(() => undefined);
+	const first = operations.run(page, stop.signal, () =>
+		operations.withDocumentExpression(evaluate),
+	);
+	await started[0].promise;
+	stop.abort(new Error("expired"));
+	await expect(first).rejects.toThrow("expired");
+	expect(release).toHaveBeenCalledTimes(1);
+	const second = operations.run(page, undefined, evaluate);
+	await started[1].promise;
+	try {
+		replies[0].resolve();
+		await Bun.sleep(0);
+		expect(release).toHaveBeenCalledTimes(1);
+		await expect(operations.run(page, undefined, () => {})).rejects.toThrow();
+	} finally {
+		replies[1].resolve();
+		await second;
+	}
+	expect(release).toHaveBeenCalledTimes(2);
+});
+
+test("missing driver internals fail the script without retaining the session", async () => {
+	const context = {} as BrowserContext;
+	const { page } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	await expect(
+		operations.run(context, undefined, () =>
+			operations.scriptChannel(page, () => {}),
+		),
+	).rejects.toThrow(/in-process connection/);
+	await expect(
+		operations.run(page, undefined, () => "available"),
+	).resolves.toBe("available");
+});
+
 test("the clock exposed by a Page can only be used by Context work", async () => {
 	const pause = mock(() => {});
 	class Clock {
