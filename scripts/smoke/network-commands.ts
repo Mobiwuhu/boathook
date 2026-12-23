@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
@@ -228,7 +229,7 @@ export async function checkNetworkCommands({
 			await cli("network", "response-body", missing.id),
 			"fixture body",
 		);
-		const bodyPath = join(scratch, "saved-body.txt");
+		const bodyPath = join(await realpath(scratch), "saved-body.txt");
 		assert.deepEqual(
 			await data(
 				"network",
