@@ -46,6 +46,8 @@ export async function checkPointer({
 		JSON.parse(await cli("eval", expression));
 	const takeEvents =
 		'(() => { const data = document.documentElement.dataset; const events = JSON.parse(data.pointerEvents); data.pointerEvents = "[]"; return events; })()';
+	const wheelReceived =
+		"JSON.parse(document.documentElement.dataset.pointerEvents).some(event => event.type === 'wheel')";
 	const events = () => read<Event[]>(takeEvents);
 	const tabs = (): Promise<Tab[]> => data("tab", "list");
 	const fixture = Bun.file(
@@ -456,6 +458,7 @@ export async function checkPointer({
 				deltaX,
 				deltaY,
 			});
+			await cli("--timeout", "5000", "wait", "--fn", wheelReceived);
 			const wheel = (await events()).find((event) => event.type === "wheel");
 			assert.ok(wheel);
 			assert.deepEqual(
@@ -535,6 +538,15 @@ export async function checkPointer({
 				String(childRect.y + 70),
 			);
 			await cli("--tab", source, "mouse", "wheel", String(dy), "3");
+			await cli(
+				"--tab",
+				source,
+				"--timeout",
+				"5000",
+				"wait",
+				"--fn",
+				wheelReceived,
+			);
 			const childEvents: Event[] = JSON.parse(
 				await cli("--tab", source, "eval", takeEvents),
 			);
