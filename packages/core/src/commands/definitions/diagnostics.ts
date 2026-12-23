@@ -107,7 +107,10 @@ export const diagnosticsCommands = {
 				),
 				usage: t("help.diagnostics.sessionNameNetworkRequestsFilterUrl"),
 				options: z.object({
-					filter: z.string().optional(),
+					filter: z
+						.string()
+						.describe(t("help.diagnostics.networkUrlRegularExpression"))
+						.optional(),
 					type: z.string().optional(),
 					method: z.string().optional(),
 					status: z.string().optional(),
@@ -117,8 +120,13 @@ export const diagnosticsCommands = {
 					const filters = prepareRequestFilters(options);
 					return {
 						inspection: !filters.clear,
-						run: ({ activeTabState, request }) =>
-							listNetwork(activeTabState.diagnostics, filters, request.json),
+						run: ({ activeTabState, request, signal }) =>
+							listNetwork(
+								activeTabState.diagnostics,
+								filters,
+								request.json,
+								signal,
+							),
 					};
 				},
 			}),

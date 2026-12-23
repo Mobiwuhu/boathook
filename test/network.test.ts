@@ -114,9 +114,10 @@ describe("network request history", () => {
 		);
 		send({ method: () => "POST" }, 404);
 		send({ resourceType: () => "image" }, 404);
+		send({ url: () => "http://fixture.test/assets" }, 404);
 		send({}, 200);
 		const filters = {
-			filter: "/api",
+			filter: "/ap[i](?:\\?|$)",
 			method: "get",
 			type: "xhr,fetch",
 			status: "4xx",
@@ -125,7 +126,7 @@ describe("network request history", () => {
 		const expected = diagnostics.list()[0];
 		for (const status of ["4xx", "404", "400-499"]) {
 			expect(
-				listNetwork(
+				await listNetwork(
 					diagnostics,
 					prepareRequestFilters({ ...filters, status }),
 					true,
@@ -141,6 +142,9 @@ describe("network request history", () => {
 		expect(() =>
 			prepareRequestFilters({ ...filters, method: "GET POST" }),
 		).toThrow("HTTP method");
+		expect(() => prepareRequestFilters({ ...filters, filter: "[" })).toThrow(
+			"valid URL regular expression",
+		);
 		expect(() => prepareRequestFilters({ ...filters, clear: true })).toThrow(
 			"without filters",
 		);
@@ -162,6 +166,25 @@ describe("network request history", () => {
 				json: true,
 			}),
 		).toMatchObject({ ok: true, data: "fixture request" });
+	});
+
+	test("cancels URL filtering and can match the same history afterward", async () => {
+		const { diagnostics, send } = fixture();
+		send();
+		send({ url: () => "http://fixture.test/projects" });
+		send({ url: () => "http://fixture.test/assets" });
+		const filters = prepareRequestFilters({
+			filter: "/(api|projects)(?:\\?|$)",
+			clear: false,
+		});
+		const controller = new AbortController();
+		const listing = listNetwork(diagnostics, filters, true, controller.signal);
+		controller.abort();
+		await expect(listing).rejects.toMatchObject({ name: "AbortError" });
+		expect(await listNetwork(diagnostics, filters, true)).toMatchObject({
+			ok: true,
+			data: diagnostics.list().slice(0, 2),
+		});
 	});
 
 	test("tracks completion and distinguishes evicted or cleared IDs from missing IDs", async () => {
@@ -203,7 +226,11 @@ describe("network request history", () => {
 		).toMatchObject({ ok: true, data: uploadedBody });
 		const last = diagnostics.list().at(-1)?.id ?? "";
 		expect(
-			listNetwork(diagnostics, prepareRequestFilters({ clear: true }), true),
+			await listNetwork(
+				diagnostics,
+				prepareRequestFilters({ clear: true }),
+				true,
+			),
 		).toMatchObject({
 			ok: true,
 			data: [],

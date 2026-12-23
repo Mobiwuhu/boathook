@@ -110,19 +110,25 @@ export async function checkNetworkCommands({
 		});
 	const site = startFixture();
 	const other = startFixture();
+	const fixtureFilters = {
+		filter: "/miss(?:ing|ed)(?:\\?|$)",
+		type: "fetch,xhr",
+		method: "post",
+		status: "400-499",
+	};
 	const fixtureRequests = async (...args: string[]) =>
 		data(
 			...args,
 			"network",
 			"requests",
 			"--filter",
-			"/missing",
+			fixtureFilters.filter,
 			"--type",
-			"fetch,xhr",
+			fixtureFilters.type,
 			"--method",
-			"post",
+			fixtureFilters.method,
 			"--status",
-			"400-499",
+			fixtureFilters.status,
 		);
 	const until = async <T>(
 		probe: () => Promise<T>,
@@ -175,6 +181,10 @@ export async function checkNetworkCommands({
 		const [missing] = await fixtureRequests();
 		assert.equal(missing.status, 404);
 		assert.equal((await fixtureRequests())[0].id, missing.id);
+		assert.match(
+			await fail("network", "requests", "--filter", "["),
+			/valid URL regular expression/,
+		);
 		const detail = await data("network", "request", missing.id);
 		assert.equal(detail.state, "complete");
 		assert.doesNotMatch(
@@ -234,17 +244,20 @@ export async function checkNetworkCommands({
 		await Bun.write(
 			partsFlow,
 			JSON.stringify({
-				steps: parts.map(([part]) => ({
-					command: `network ${part}`,
-					input: { id: missing.id },
-				})),
+				steps: [
+					{ command: "network requests", input: fixtureFilters },
+					...parts.map(([part]) => ({
+						command: `network ${part}`,
+						input: { id: missing.id },
+					})),
+				],
 			}),
 		);
 		assert.deepEqual(
 			(await data("flow", "run", partsFlow)).steps.map(
 				(step: { response: { data: unknown } }) => step.response.data,
 			),
-			parts.map(([, expected]) => expected),
+			[[missing], ...parts.map(([, expected]) => expected)],
 		);
 		assert.deepEqual(
 			(await data("network", "request", missing.id, "--content", "text"))

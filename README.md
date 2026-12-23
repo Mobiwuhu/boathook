@@ -152,14 +152,14 @@ JS
 
 ### Inspect requests and page errors
 
-`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. Filters combine, and the status filter accepts an exact code, class or range. Use the returned ID with `network request` to inspect details, including the header names and values provided by the browser. URL query values are redacted. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history.
+`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. `--filter` matches a regular expression against the displayed URL, with query values redacted. Combine it with the resource type, HTTP method, or status filters. Status can be an exact code, class or range. Escape regex metacharacters to match them literally, as in `--filter 'api\.example\.com'`. Use the returned ID with `network request` to inspect details, including the header names and values provided by the browser. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history.
 
 Use `network request-headers`, `network response-headers`, `network request-body` or `network response-body` with the same ID to read one part. The body commands read what Chrome can supply. Text goes to stdout, and binary response bodies are saved as files. Add `--filename` to save a part to a caller-selected file. With `--json`, a saved file returns its path and an unavailable body returns `null`. An open event stream must finish before its response body can be read.
 
 `console --level error` filters console messages. `console --exceptions` shows uncaught JavaScript exceptions in this tab. Both can be read repeatedly. `console --clear` returns and clears the message history. `console --exceptions --clear` does the same for exceptions. Each history is independent of `--observe`.
 
 ```bash
-boathook --json --session qa network requests --filter /api --type xhr,fetch --method GET --status 4xx
+boathook --json --session qa network requests --filter '/api/(users|projects)' --type xhr,fetch --method GET --status 4xx
 boathook --session qa network request REQUEST_ID
 boathook --session qa network request-headers REQUEST_ID
 boathook --session qa network response-headers REQUEST_ID
