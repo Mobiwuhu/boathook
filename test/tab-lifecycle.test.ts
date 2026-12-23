@@ -29,6 +29,9 @@ async function setup(keyboard?: Partial<Page["keyboard"]>) {
 	} as unknown as CDPSession;
 	const environment = new BrowserEnvironment();
 	await environment.attach(page, cdp);
+	expect(calls.splice(0)).toEqual([
+		["Emulation.setFocusEmulationEnabled", { enabled: true }],
+	]);
 	return {
 		calls,
 		page,
@@ -41,6 +44,14 @@ async function setup(keyboard?: Partial<Page["keyboard"]>) {
 		},
 	};
 }
+
+test("default live mode does not toggle focus for input", async () => {
+	const { calls, controls } = await setup();
+	await expect(controls.withInputFocus(() => "sent")).resolves.toEqual({
+		value: "sent",
+	});
+	expect(calls).toEqual([]);
+});
 
 test("tab policy suspends tasks and restores native scheduling in order", async () => {
 	const { calls, controls } = await setup();
@@ -102,6 +113,8 @@ test("a partial freeze restores the previous focus emulation", async () => {
 
 test("a focused foreground page can receive input without focus emulation", async () => {
 	const { calls, controls, setFocused } = await setup();
+	await controls.setKeep("throttled");
+	calls.length = 0;
 	setFocused(true);
 	await expect(controls.withInputFocus(() => "sent")).resolves.toEqual({
 		value: "sent",
@@ -111,6 +124,8 @@ test("a focused foreground page can receive input without focus emulation", asyn
 
 test("temporary focus follows the input lifetime on success, failure and restoration failure", async () => {
 	const { calls, controls, failNext } = await setup();
+	await controls.setKeep("throttled");
+	calls.length = 0;
 	await expect(
 		controls.withInputFocus(() => {
 			throw new Error("input failed");
@@ -156,6 +171,8 @@ test("all temporary modifiers and focus recover in reverse order even when a rel
 			if (key === "Shift") throw Error("key release");
 		},
 	});
+	await controls.setKeep("throttled");
+	calls.length = 0;
 	const result = await controls.withInputFocus(() => {
 		failNext("Emulation.setFocusEmulationEnabled");
 		return "clicked";

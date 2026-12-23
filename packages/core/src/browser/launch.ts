@@ -36,7 +36,7 @@ export async function launchChrome(options: BrowserOptions) {
 	const profile = await realpath(ensurePrivateDirectory(profilePath));
 	await stageNetworkExtension(extensionDirectory);
 	const stealth = await buildStealthUA(executablePath ?? "chrome");
-	// Patchright accepts focusControl through its protocol to leave focus under Chrome control.
+	// Own focus emulation in our page CDP session so tab keep can change it.
 	const patchrightOptions = { focusControl: true };
 	const context = await chromium.launchPersistentContext(profile, {
 		...patchrightOptions,
@@ -56,7 +56,7 @@ export async function launchChrome(options: BrowserOptions) {
 			...(instanceArgument ? [instanceArgument] : []),
 		],
 		ignoreDefaultArgs: [
-			// Let Chrome schedule background tabs unless a tab explicitly requests focus emulation.
+			// Preserve native throttling when a tab explicitly disables focus emulation.
 			"--disable-background-timer-throttling",
 			"--enable-automation",
 			"--disable-extensions",

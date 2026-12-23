@@ -82,9 +82,11 @@ boathook --session qa title
 
 ### 控制后台标签页
 
-默认由 Chrome 调度后台页。在隐藏或失焦的标签页执行内置输入时，boathook 临时模拟焦点，让页面可以处理键盘事件和动画帧。即使操作失败也会恢复原生调度。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
+默认每个标签页都模拟焦点和可见状态，`run` 脚本同样生效，Chrome 当前前台标签不会因此切换。这可能增加 CPU 开销，也可能改变网站对焦点和可见性的处理。使用 `tab keep throttled` 可让该标签恢复 Chrome 原生后台调度；此模式下内置输入会临时模拟焦点，`run` 中的操作则受原生调度影响。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
 
-后台页需要持续执行定时器和动画帧时，使用 `tab keep live`。页面脚本会看到模拟的焦点和可见状态，持续工作会增加 CPU 开销，Chrome 前台仍停留在原来的标签页。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，已设为 `live` 的页面会保留该策略。关页或重启会话后，后台策略失效。
+使用 `tab keep live` 可恢复默认的焦点模拟。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，`live` 页面会保留该策略。关页或重启会话后，后台策略失效；新建标签页默认使用 `live`。
+
+boathook 在登记页面时启用焦点模拟。`tab new` 在导航前等待登记完成；网站自行打开的弹窗可能在登记前运行首段脚本，因此首次读取的焦点和可见状态不保证已经模拟。
 
 ```bash
 boathook --session qa --tab home tab keep live

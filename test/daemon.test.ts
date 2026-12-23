@@ -1377,6 +1377,7 @@ describe("daemon server", () => {
 		const { shutdown } = await startServer(deps, config, async () => {});
 
 		try {
+			send.mockClear();
 			const response = await sendCommand(config.socketPath, "goto", [
 				"https://example.com",
 				"--viewport",
