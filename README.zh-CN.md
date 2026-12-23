@@ -152,7 +152,7 @@ JS
 
 ### 查看请求和页面异常
 
-`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。
+`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情，包括浏览器提供的请求头和响应头的原值。URL 查询参数值会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。
 
 `console --level error` 筛选控制台错误日志，`console --exceptions` 查看当前标签页未捕获的 JavaScript 异常。两者都可重复读取。`console --clear` 返回并清空普通日志，`console --exceptions --clear` 返回并清空异常。两份历史与 `--observe` 相互独立。
 

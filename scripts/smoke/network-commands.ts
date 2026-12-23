@@ -45,7 +45,8 @@ export async function checkNetworkCommands({
 						status: 404,
 						headers: {
 							"content-type": "text/plain",
-							"set-cookie": "session=secret-response",
+							"x-tt-logid": "fixture-logid",
+							"x-meego-source": "fixture-source",
 						},
 					});
 				if (pathname === "/big")
@@ -72,7 +73,7 @@ export async function checkNetworkCommands({
 						"<script>" +
 						'const put = (text) => document.querySelector("#result").textContent = text;' +
 						"const get = (path) => fetch(path).then(response => response.text());" +
-						'const fetchMissing = () => fetch("/missing?token=secret-url#private", {method:"POST",headers:{Authorization:"Bearer secret-auth"},body:"secret-request"}).then(r=>r.text());' +
+						'const fetchMissing = () => fetch("/missing?token=secret-url#private", {method:"POST",headers:{"X-Test-Context":"fixture-context"},body:"secret-request"}).then(r=>r.text());' +
 						'const firePayloads = () => Promise.all([fetchMissing(),get("/binary"),get("/big")]).then(()=>put("payloads finished"));' +
 						'const shared = () => { const image = new Image(); image.src = "/shared"; document.body.append(image); get("/shared").then(put,()=>put("aborted")); };' +
 						'const cross = (path="cors") => get(' +
@@ -152,7 +153,19 @@ export async function checkNetworkCommands({
 		assert.equal((await fixtureRequests())[0].id, missing.id);
 		const detail = await data("network", "request", missing.id);
 		assert.equal(detail.state, "complete");
-		assert.doesNotMatch(JSON.stringify(detail), /secret-|private/);
+		assert.doesNotMatch(
+			JSON.stringify(detail),
+			/secret-url|secret-request|private/,
+		);
+		const headerValues = (headers: { name: string; value: string }[]) =>
+			Object.fromEntries(headers.map(({ name, value }) => [name, value]));
+		assert.equal(
+			headerValues(detail.requestHeaders)["x-test-context"],
+			"fixture-context",
+		);
+		const responseHeaders = headerValues(detail.responseHeaders);
+		assert.equal(responseHeaders["x-tt-logid"], "fixture-logid");
+		assert.equal(responseHeaders["x-meego-source"], "fixture-source");
 		assert.equal(detail.responseBody, undefined);
 		assert.deepEqual(
 			(await data("network", "request", missing.id, "--content", "text"))
@@ -202,7 +215,7 @@ export async function checkNetworkCommands({
 			/REQUEST_NOT_FOUND|Unknown request/,
 		);
 		console.log(
-			"PASS: filtered non-consuming history, stable redacted detail, pending and evicted IDs, and independent page errors",
+			"PASS: filtered non-consuming history, original header values, pending and evicted IDs, and independent page errors",
 		);
 
 		await cli(

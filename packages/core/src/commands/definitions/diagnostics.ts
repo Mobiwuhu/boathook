@@ -104,9 +104,7 @@ export const diagnosticsCommands = {
 			}),
 			request: parsedPageCommand({
 				behavior: readPage,
-				description: t(
-					"help.diagnostics.showRedactedRequestAndResponseMetadata",
-				),
+				description: t("help.diagnostics.showRequestAndResponseDetailsById"),
 				usage: t("help.diagnostics.sessionNameNetworkRequestIdContent"),
 				args: z.object({ id: z.string().min(1) }),
 				options: z.object({

@@ -21,7 +21,7 @@ function fixture() {
 	const send = (overrides: Partial<Request> = {}, status?: number) => {
 		const request = {
 			url: () =>
-				"http://user:password@fixture.test/api?token=test-secret#fragment",
+				"http://user:password@fixture.test/api?token=test-url-secret#fragment",
 			method: () => "GET",
 			resourceType: () => "fetch",
 			headers: () => ({ authorization: "test-secret" }),
@@ -33,7 +33,7 @@ function fixture() {
 			page.emit("response", {
 				request: () => request,
 				status: () => status,
-				headers: () => ({ "set-cookie": "test-secret" }),
+				headers: () => ({ "x-tt-logid": "test-logid" }),
 			});
 			page.emit("requestfinished", request);
 		}
@@ -92,9 +92,22 @@ describe("network request history", () => {
 		expect(opener.diagnostics.list()).toHaveLength(1);
 	});
 
-	test("combines status, URL, method and resource type without draining or exposing secrets", async () => {
+	test("filters history without draining it and preserves recorded header values", async () => {
 		const { diagnostics, send } = fixture();
-		send({}, 404);
+		const requestHeaders = Array.from({ length: 65 }, (_, index) => ({
+			name: `x-test-${index}`,
+			value: `value-${index}`,
+		}));
+		requestHeaders.push({ name: "x-context", value: "x".repeat(300) });
+		send(
+			{
+				headers: () =>
+					Object.fromEntries(
+						requestHeaders.map(({ name, value }) => [name, value]),
+					),
+			},
+			404,
+		);
 		send({ method: () => "POST" }, 404);
 		send({ resourceType: () => "image" }, 404);
 		send({}, 200);
@@ -129,10 +142,15 @@ describe("network request history", () => {
 		);
 		expect(expected?.url).toBe("http://fixture.test/api?token=%5Bredacted%5D");
 		const detail = await networkDetail(diagnostics, expected?.id ?? "");
-		expect(JSON.stringify(detail)).not.toContain("test-secret");
+		expect(JSON.stringify(detail)).not.toContain("test-url-secret");
 		expect(detail).toMatchObject({
 			ok: true,
-			data: { state: "complete", status: 404 },
+			data: {
+				state: "complete",
+				status: 404,
+				requestHeaders,
+				responseHeaders: [{ name: "x-tt-logid", value: "test-logid" }],
+			},
 		});
 	});
 

@@ -1078,7 +1078,7 @@
 	"help.diagnostics.sessionNameNetworkRequestsFilterUrl": "boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
 	"help.diagnostics.sessionNameNetworkRequestsRequest": "boathook --session NAME network <requests|request>",
 	"help.diagnostics.sessionNameTimeoutMsSubscribeEvents": "boathook --session NAME [--timeout <ms>] subscribe [--events <types>] [--level <level>] [--status <code>] [--idle-timeout <s>]\n\n当捕获结束时，以NDJSON格式返回捕获的事件。捕获将持续运行，直到标签页关闭、静默间隔结束或达到限制。捕获限制是命令超时或{{SUBSCRIBE_MAX_CAPTURE_SECONDS}}秒，以先发生者为准。\n\n事件类型：navigation, console, network, dialog, download, error\n\n参数：\n  --events <types>       逗号分隔的事件类型（默认：navigation,console,network）\n  --level <level>        根据级别过滤控制台事件\n  --status <code>        根据网络响应状态码进行过滤\n  --idle-timeout <s>     静默N秒后停止（默认：{{SUBSCRIBE_DEFAULT_IDLE_SECONDS}}）\n  --timeout <ms>        命令截止时间。该选项必须在subscribe之前指定。",
-	"help.diagnostics.showRedactedRequestAndResponseMetadata": "按 ID 显示已屏蔽的请求和响应元数据",
+	"help.diagnostics.showRequestAndResponseDetailsById": "按 ID 显示请求和响应详情，包含头字段",
 	"help.diagnostics.useSelectorOrRefInTop": "使用顶层文档中的选择器或 @ref。--standard 支持 ",
 	"help.dom.checkCheckboxOrRadioButton": "检查单选按钮或复选按钮",
 	"help.dom.checkWhetherElementEnabled": "检查元素是否启用",

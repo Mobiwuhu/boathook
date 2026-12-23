@@ -1078,7 +1078,7 @@
 	"help.diagnostics.sessionNameNetworkRequestsFilterUrl": "boathook --session NAME network requests [--filter <url>] [--type <types>] [--method <method>] [--status <code|2xx|400-499>] [--clear]",
 	"help.diagnostics.sessionNameNetworkRequestsRequest": "boathook --session NAME network <requests|request>",
 	"help.diagnostics.sessionNameTimeoutMsSubscribeEvents": "boathook --session NAME [--timeout <ms>] subscribe [--events <types>] [--level <level>] [--status <code>] [--idle-timeout <s>]\n\nReturns captured events as NDJSON when capture ends. Capture runs until the\ntab closes, the quiet interval elapses, or a limit is reached. The capture\nlimit is the command timeout or {{SUBSCRIBE_MAX_CAPTURE_SECONDS}} seconds, whichever comes first.\n\nEvent types: navigation, console, network, dialog, download, error\n\nFlags:\n  --events <types>       Comma-separated event types (default: navigation,console,network)\n  --level <level>        Filter console events by level\n  --status <code>        Filter network response status\n  --idle-timeout <s>     Stop after N quiet seconds (default: {{SUBSCRIBE_DEFAULT_IDLE_SECONDS}})\n  --timeout <ms>        Command deadline. Put this option before subscribe.",
-	"help.diagnostics.showRedactedRequestAndResponseMetadata": "Show redacted request and response metadata by ID",
+	"help.diagnostics.showRequestAndResponseDetailsById": "Show request and response details, including headers, by ID",
 	"help.diagnostics.useSelectorOrRefInTop": "Use a selector or @ref in the top document. --standard accepts ",
 	"help.dom.checkCheckboxOrRadioButton": "Check a checkbox or radio button",
 	"help.dom.checkWhetherElementEnabled": "Check whether the element is enabled",

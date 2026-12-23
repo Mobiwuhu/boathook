@@ -12,11 +12,6 @@ import {
 
 const HISTORY_LIMIT = 500;
 const MAX_URL = 2048;
-const SAFE_HEADERS = new Set([
-	"content-length",
-	"content-encoding",
-	"content-type",
-]);
 export type NetworkRequest = {
 	id: string;
 	url: string;
@@ -46,15 +41,8 @@ function visibleUrl(value: string) {
 	return url.href.slice(0, MAX_URL);
 }
 
-function visibleHeaders(headers: Record<string, string>): Header[] {
-	return Object.entries(headers)
-		.slice(0, 64)
-		.map(([name, value]) => ({
-			name: name.slice(0, 128),
-			value: SAFE_HEADERS.has(name.toLowerCase())
-				? value.slice(0, 256)
-				: "[redacted]",
-		}));
+function headerEntries(headers: Record<string, string>): Header[] {
+	return Object.entries(headers).map(([name, value]) => ({ name, value }));
 }
 
 export class PageDiagnostics {
@@ -82,7 +70,7 @@ export class PageDiagnostics {
 				resourceType: request.resourceType(),
 				timestamp: Date.now(),
 				state: "pending",
-				requestHeaders: visibleHeaders(request.headers()),
+				requestHeaders: headerEntries(request.headers()),
 				responseHeaders: [],
 			};
 			this.ids.set(request, id);
@@ -100,7 +88,7 @@ export class PageDiagnostics {
 			const status = response.status();
 			if (status >= 400) this.activity?.failure(request, status);
 			const record = this.find(request);
-			const headers = visibleHeaders(response.headers());
+			const headers = headerEntries(response.headers());
 			if (record) {
 				Object.assign(record, { status, responseHeaders: headers });
 				if (responseContent(headers, "all"))
