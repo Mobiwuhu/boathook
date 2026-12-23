@@ -339,28 +339,33 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 					event.buttons === 0,
 			),
 		);
-		assert.ok(
-			await fail(
-				"--timeout",
-				"500",
-				"gesture",
-				"drag",
-				"#drag",
-				"--to",
-				"#missing-drop",
-			),
+		// The deadline includes source actionability. Allow slow runners to press
+		// the mouse before the permanently hidden drop target forces a timeout.
+		const dragError = await fail(
+			"--timeout",
+			"5000",
+			"gesture",
+			"drag",
+			"#drag",
+			"--to",
+			"#missing-drop",
 		);
-		const interruptedDrag = await events();
-		assert.ok(
-			interruptedDrag.some(
-				(event) => event.type === "pointerdown" && event.id === "drag",
-			),
+		const interruptedDrag = (await events()).filter(
+			(e) => e.type === "pointerdown" || e.type === "pointerup",
 		);
-		assert.ok(
-			interruptedDrag.some(
-				(event) => event.type === "pointerup" && event.buttons === 0,
-			),
+		assert.match(
+			JSON.stringify(dragError),
+			/COMMAND_OUTCOME_UNKNOWN|timeout|timed out/i,
 		);
+		assert.deepEqual(
+			interruptedDrag.map((e) => [e.type, e.buttons, e.trusted]),
+			[
+				["pointerdown", 1, true],
+				["pointerup", 0, true],
+			],
+			JSON.stringify({ dragError, interruptedDrag }),
+		);
+		assert.equal(interruptedDrag[0]?.id, "drag");
 		await cli("mouse", "move", "220", "260");
 		assert.ok(
 			(await events()).some(
