@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { CDPSession, Page, Request } from "playwright";
+import type { CDPSession, Page, Request, Response } from "playwright";
 import { PageActivity } from "../packages/core/src/browser/activity.ts";
 import { PageDiagnostics } from "../packages/core/src/browser/page-diagnostics.ts";
+import { readResponseBytes } from "../packages/core/src/browser/response-content.ts";
 import {
 	listNetwork,
 	networkDetail,
@@ -26,7 +27,7 @@ function fixture() {
 			method: () => "GET",
 			resourceType: () => "fetch",
 			headers: () => ({ authorization: "test-secret" }),
-			postDataBuffer: () => null,
+			postData: () => null,
 			failure: () => null,
 			...overrides,
 		};
@@ -107,7 +108,7 @@ describe("network request history", () => {
 					Object.fromEntries(
 						requestHeaders.map(({ name, value }) => [name, value]),
 					),
-				postDataBuffer: () => Buffer.from("fixture request"),
+				postData: () => "fixture request",
 			},
 			404,
 		);
@@ -157,7 +158,9 @@ describe("network request history", () => {
 		});
 		expect(JSON.stringify(detail)).not.toContain("fixture request");
 		expect(
-			await networkPart(diagnostics, expected?.id ?? "", "request-body", true),
+			await networkPart(diagnostics, expected?.id ?? "", "request-body", {
+				json: true,
+			}),
 		).toMatchObject({ ok: true, data: "fixture request" });
 	});
 
@@ -185,16 +188,19 @@ describe("network request history", () => {
 			code: "REQUEST_NOT_FOUND",
 		});
 		expect(
-			await networkPart(diagnostics, id, "response-headers", true),
+			await networkPart(diagnostics, id, "response-headers", { json: true }),
 		).toMatchObject({ ok: false, code: "REQUEST_EVICTED" });
 		expect(
-			await networkPart(diagnostics, `${id}9999`, "request-body", true),
+			await networkPart(diagnostics, `${id}9999`, "request-body", {
+				json: true,
+			}),
 		).toMatchObject({ ok: false, code: "REQUEST_NOT_FOUND" });
-		send({ postDataBuffer: () => Buffer.alloc(64 * 1024 + 1) }, 200);
+		const uploadedBody = "x".repeat(70 * 1024);
+		send({ postData: () => uploadedBody }, 200);
 		const upload = diagnostics.list().at(-1)?.id ?? "";
 		expect(
-			await networkPart(diagnostics, upload, "request-body", true),
-		).toMatchObject({ ok: true, data: null });
+			await networkPart(diagnostics, upload, "request-body", { json: true }),
+		).toMatchObject({ ok: true, data: uploadedBody });
 		const last = diagnostics.list().at(-1)?.id ?? "";
 		expect(
 			listNetwork(diagnostics, prepareRequestFilters({ clear: true }), true),
@@ -208,5 +214,15 @@ describe("network request history", () => {
 		});
 		diagnostics.close();
 		expect(page.listenerCount("request")).toBe(0);
+	});
+
+	test("cancels a response read while the browser is still waiting for the body", async () => {
+		const controller = new AbortController();
+		const pending = Promise.withResolvers<Buffer>();
+		const response = { body: () => pending.promise } as unknown as Response;
+		const read = readResponseBytes(response, controller.signal);
+		controller.abort();
+		await expect(read).rejects.toMatchObject({ name: "AbortError" });
+		pending.resolve(Buffer.from("late body"));
 	});
 });

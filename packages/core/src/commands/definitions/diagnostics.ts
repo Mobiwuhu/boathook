@@ -53,14 +53,14 @@ function networkPartCommand(part: NetworkPart, description: string) {
 		description,
 		usage: t("help.diagnostics.sessionNameNetworkPartId", { part }),
 		args: z.object({ id: z.string().min(1) }),
+		options: z.object({ filename: callerPath().min(1).optional() }),
 		plan: () => ({ inspection: true }),
-		run: ({ activeTabState, input, request }) =>
-			networkPart(
-				activeTabState.diagnostics,
-				input.args.id,
-				part,
-				request.json,
-			),
+		run: ({ activeTabState, input, request, signal }) =>
+			networkPart(activeTabState.diagnostics, input.args.id, part, {
+				json: request.json,
+				filename: input.options.filename,
+				signal,
+			}),
 	});
 }
 

@@ -318,6 +318,7 @@ async function checkOfflineQueries(): Promise<void> {
 		const help = JSON.parse(await run("--json", "help", "network", part)).data;
 		assert.ok(help.commands[0].usage.includes(`network ${part} <id>`));
 		assert.deepEqual(help.commands[0].schema.args.required, ["id"]);
+		assert.ok(help.commands[0].flags.includes("--filename"));
 	}
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);

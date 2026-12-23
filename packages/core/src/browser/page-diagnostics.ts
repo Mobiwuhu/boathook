@@ -6,7 +6,6 @@ import type { PageActivity } from "./activity.ts";
 import {
 	type ContentMode,
 	type Header,
-	MAX_BODY,
 	readResponseBody,
 	responseContent,
 } from "./response-content.ts";
@@ -30,7 +29,7 @@ export type RequestDetail = NetworkRequest & {
 };
 type RecordedRequest = {
 	detail: RequestDetail;
-	requestBody?: Buffer;
+	request: Request;
 	response?: Response;
 };
 
@@ -78,12 +77,8 @@ export class PageDiagnostics {
 				requestHeaders: headerEntries(request.headers()),
 				responseHeaders: [],
 			};
-			const body = request.postDataBuffer();
 			this.ids.set(request, id);
-			this.records.set(id, {
-				detail,
-				requestBody: body && body.length <= MAX_BODY ? body : undefined,
-			});
+			this.records.set(id, { detail, request });
 			if (this.records.size > HISTORY_LIMIT) {
 				const first = this.records.keys().next();
 				if (!first.done) this.records.delete(first.value);
@@ -97,7 +92,7 @@ export class PageDiagnostics {
 			if (record) {
 				const headers = headerEntries(response.headers());
 				Object.assign(record.detail, { status, responseHeaders: headers });
-				if (responseContent(headers, "all")) record.response = response;
+				record.response = response;
 			}
 		};
 		const finish = (request: Request, failed: boolean) => {
@@ -182,13 +177,17 @@ export class PageDiagnostics {
 	}
 
 	readRequestBody(id: string) {
-		return this.records.get(id)?.requestBody?.toString("utf8");
+		return this.records.get(id)?.request.postData() ?? undefined;
+	}
+
+	response(id: string) {
+		return this.records.get(id)?.response;
 	}
 
 	async readBody(entry: RequestDetail, mode: ContentMode) {
 		if (entry.state !== "complete") return;
 		const content = responseContent(entry.responseHeaders, mode);
-		const response = this.records.get(entry.id)?.response;
+		const response = this.response(entry.id);
 		if (response && content) return readResponseBody(response, content);
 	}
 

@@ -20,6 +20,9 @@ export async function checkNetworkCommands({
 		return result.out + result.err;
 	};
 	const finishers = new Set<() => void>();
+	const largeBody = "x".repeat(70 * 1024);
+	const compressedBody = JSON.stringify({ data: largeBody });
+	const eventBody = "data: fixture event\n\n";
 	let networkHits = 0;
 	let sharedHits = 0;
 	const target = Bun.serve({
@@ -50,13 +53,34 @@ export async function checkNetworkCommands({
 						},
 					});
 				if (pathname === "/big")
-					return new Response("x".repeat(70 * 1024), {
+					return new Response(largeBody, {
 						headers: { "content-type": "text/plain" },
+					});
+				if (pathname === "/compressed")
+					return new Response(Bun.gzipSync(compressedBody), {
+						headers: {
+							"content-type": "application/json",
+							"content-encoding": "gzip",
+						},
 					});
 				if (pathname === "/binary")
 					return new Response(new Uint8Array([255, 0, 1]), {
 						headers: { "content-type": "application/octet-stream" },
 					});
+				if (pathname === "/upload") {
+					await request.arrayBuffer();
+					return new Response(null, { status: 204 });
+				}
+				if (pathname === "/events")
+					return new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.enqueue(new TextEncoder().encode(eventBody));
+								finishers.add(() => controller.close());
+							},
+						}),
+						{ headers: { "content-type": "text/event-stream; charset=utf-8" } },
+					);
 				if (pathname === "/shared") {
 					sharedHits++;
 					return new Response("server-shared");
@@ -74,7 +98,7 @@ export async function checkNetworkCommands({
 						'const put = (text) => document.querySelector("#result").textContent = text;' +
 						"const get = (path) => fetch(path).then(response => response.text());" +
 						'const fetchMissing = () => fetch("/missing?token=secret-url#private", {method:"POST",headers:{"X-Test-Context":"fixture-context"},body:"secret-request"}).then(r=>r.text());' +
-						'const firePayloads = () => Promise.all([fetchMissing(),get("/binary"),get("/big")]).then(()=>put("payloads finished"));' +
+						'const firePayloads = () => Promise.all([fetchMissing(),get("/binary"),get("/big"),get("/compressed")]).then(()=>put("payloads finished"));' +
 						'const shared = () => { const image = new Image(); image.src = "/shared"; document.body.append(image); get("/shared").then(put,()=>put("aborted")); };' +
 						'const cross = (path="cors") => get(' +
 						JSON.stringify(target.url.href) +
@@ -171,7 +195,7 @@ export async function checkNetworkCommands({
 			["request-headers", detail.requestHeaders],
 			["response-headers", detail.responseHeaders],
 			["request-body", "secret-request"],
-			["response-body", { text: "fixture body" }],
+			["response-body", "fixture body"],
 		] as const;
 		for (const [part, expected] of parts) {
 			assert.deepEqual(await data("network", part, missing.id), expected);
@@ -194,6 +218,18 @@ export async function checkNetworkCommands({
 			await cli("network", "response-body", missing.id),
 			"fixture body",
 		);
+		const bodyPath = join(scratch, "saved-body.txt");
+		assert.deepEqual(
+			await data(
+				"network",
+				"response-body",
+				missing.id,
+				"--filename",
+				"saved-body.txt",
+			),
+			{ path: bodyPath },
+		);
+		assert.equal(await Bun.file(bodyPath).text(), "fixture body");
 		const partsFlow = join(scratch, "network-parts.json");
 		await Bun.write(
 			partsFlow,
@@ -219,6 +255,12 @@ export async function checkNetworkCommands({
 		await waitForText("payloads finished");
 		const [binary] = await data("network", "requests", "--filter", "/binary");
 		const [big] = await data("network", "requests", "--filter", "/big");
+		const [compressed] = await data(
+			"network",
+			"requests",
+			"--filter",
+			"/compressed",
+		);
 		assert.equal(
 			(await data("network", "request", binary.id, "--content", "text"))
 				.responseBody,
@@ -229,17 +271,47 @@ export async function checkNetworkCommands({
 				.responseBody,
 			{ text: "/wAB", encoding: "base64" },
 		);
-		assert.deepEqual(await data("network", "response-body", binary.id), {
-			text: "/wAB",
-			encoding: "base64",
-		});
-		assert.equal(await data("network", "response-body", big.id), null);
+		const savedBinary = await data("network", "response-body", binary.id);
+		assert.match(savedBinary.path, /\.bin$/);
+		assert.deepEqual(
+			new Uint8Array(await Bun.file(savedBinary.path).arrayBuffer()),
+			new Uint8Array([255, 0, 1]),
+		);
+		assert.equal(await data("network", "response-body", big.id), largeBody);
+		assert.equal(
+			await data("network", "response-body", compressed.id),
+			compressedBody,
+		);
 		assert.equal(await data("network", "request-body", big.id), null);
 		assert.equal(
 			(await data("network", "request", big.id, "--content", "all"))
 				.responseBody,
 			null,
 		);
+		await cli(
+			"eval",
+			`(async () => { await fetch("/upload", { method: "POST", body: "x".repeat(${largeBody.length}) }); return true; })()`,
+		);
+		const [upload] = await data("network", "requests", "--filter", "/upload");
+		assert.equal(await data("network", "request-body", upload.id), largeBody);
+		assert.equal(await data("network", "response-body", upload.id), null);
+
+		await cli("eval", 'void fetch("/events"); true');
+		const eventRequest = () =>
+			data("network", "requests", "--filter", "/events");
+		const [stream] = await until(
+			eventRequest,
+			(rows) => rows[0]?.status === 200,
+		);
+		assert.match(
+			await fail("network", "response-body", stream.id),
+			/RESPONSE_STREAM_OPEN/,
+		);
+		for (const finish of finishers) finish();
+		finishers.clear();
+		await until(eventRequest, (rows) => rows[0]?.state === "complete");
+		assert.equal(await data("network", "response-body", stream.id), eventBody);
+
 		await cli("click", "#pending");
 		const listPending = async () =>
 			(await data("network", "requests", "--filter", "/delay"))[0];
@@ -270,7 +342,7 @@ export async function checkNetworkCommands({
 			/REQUEST_NOT_FOUND|Unknown request/,
 		);
 		console.log(
-			"PASS: network detail and four part commands, original header values, Flow inputs, pending and evicted IDs",
+			"PASS: network parts return original headers, large and compressed text, binary files, and handle open streams",
 		);
 
 		await cli(

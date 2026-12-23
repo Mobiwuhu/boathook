@@ -1,9 +1,19 @@
 import { t } from "@boathook/i18n";
+import {
+	artifactDirectory,
+	defaultArtifactPath,
+	writeArtifact,
+} from "../artifacts/store.ts";
 import type {
 	NetworkRequest,
 	PageDiagnostics,
 } from "../browser/page-diagnostics.ts";
-import type { ContentMode } from "../browser/response-content.ts";
+import {
+	type ContentMode,
+	isTextualResponse,
+	readResponseBytes,
+	responseMimeType,
+} from "../browser/response-content.ts";
 import type { Response } from "../ipc/result.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -144,11 +154,43 @@ export type NetworkPart =
 	| "request-body"
 	| "response-body";
 
+type PartOptions = {
+	json?: boolean;
+	filename?: string;
+	signal?: AbortSignal;
+};
+
+async function partResult(
+	value: string | Buffer | undefined,
+	{ json, filename, signal }: PartOptions,
+	extension = "bin",
+): Promise<Response> {
+	if (value === undefined) {
+		return json ? jsonResponse(null) : { ok: true, data: "" };
+	}
+	if (typeof value === "string" && !filename) {
+		return json ? jsonResponse(value) : { ok: true, data: value };
+	}
+	const path =
+		filename ??
+		defaultArtifactPath(artifactDirectory("exports"), "response", extension);
+	const bytes = typeof value === "string" ? Buffer.from(value, "utf8") : value;
+	await writeArtifact(path, bytes, signal);
+	return json ? jsonResponse({ path }) : { ok: true, data: path };
+}
+
+function responseExtension(mime: string): string {
+	const subtype = mime.split("/")[1]?.split("+").at(-1);
+	if (subtype === "jpeg") return "jpg";
+	if (subtype === "octet-stream") return "bin";
+	return subtype?.replace(/[^a-z0-9]/g, "").slice(0, 32) || "bin";
+}
+
 export async function networkPart(
 	diagnostics: PageDiagnostics,
 	id: string,
 	part: NetworkPart,
-	json?: boolean,
+	options: PartOptions,
 ): Promise<Response> {
 	const entry = diagnostics.detail(id);
 	if (!entry) return unavailableRequest(diagnostics, id);
@@ -159,21 +201,37 @@ export async function networkPart(
 				part === "request-headers"
 					? entry.requestHeaders
 					: entry.responseHeaders;
-			if (json) return jsonResponse(headers);
+			if (options.json && !options.filename) return jsonResponse(headers);
 			const data = headers
 				.map(({ name, value }) => `${name}: ${value}`)
 				.join("\n");
-			return { ok: true, data };
+			return partResult(data, options);
 		}
-		case "request-body": {
-			const text = diagnostics.readRequestBody(id);
-			return json ? jsonResponse(text) : { ok: true, data: text ?? "" };
-		}
+		case "request-body":
+			return partResult(diagnostics.readRequestBody(id), options);
 		case "response-body": {
-			const body = await diagnostics.readBody(entry, "all");
-			return json || body?.encoding
-				? jsonResponse(body)
-				: { ok: true, data: body?.text ?? "" };
+			const response = diagnostics.response(id);
+			const status = entry.status ?? 0;
+			if (!response || status < 200 || status === 204 || status === 304) {
+				return partResult(undefined, options);
+			}
+			const mime = responseMimeType(entry.responseHeaders);
+			if (mime === "text/event-stream" && entry.state === "pending") {
+				return {
+					ok: false,
+					code: "RESPONSE_STREAM_OPEN",
+					error: t("commands.network.responseStreamOpen"),
+				};
+			}
+			const body = await readResponseBytes(response, options.signal);
+			if (body && isTextualResponse(mime)) {
+				return partResult(body.toString("utf8"), options);
+			}
+			return partResult(
+				body?.length ? body : undefined,
+				options,
+				responseExtension(mime),
+			);
 		}
 	}
 }
