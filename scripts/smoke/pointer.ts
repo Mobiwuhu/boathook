@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef, snapshotRefs } from "./targets.ts";
 
 type Event = {
 	pointer?: string;
@@ -153,6 +153,7 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 		await cli("gesture", "long-press", "#button", "--duration", "100");
 		const held = await touches();
 		assert.equal(held.length, 2);
+		assert.ok(held[0] && held[1]);
 		assert.ok(held[1].time - held[0].time >= 90);
 		await cli(
 			"gesture",
@@ -182,17 +183,15 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 		console.log(
 			"PASS 064/089: measured hover, desktop and mobile trusted touch, covered target, double tap, long press, swipe and malformed inputs",
 		);
-		const source = (await tabs())[0].tabId;
-		const dragNodes = snapshotRefs((await data("snapshot", "-i")).nodes);
-		const ref = (name: string) =>
-			dragNodes.find((node: { name: string }) => node.name === name)?.ref;
-		assert.ok(ref("Source") && ref("Target"));
+		const source = (await tabs())[0]?.tabId;
+		assert.ok(source);
+		const dragNodes = (await data("snapshot", "-i")).nodes;
 		await cli(
 			"gesture",
 			"drag",
-			ref("Source"),
+			requiredRef(dragNodes, "Source"),
 			"--to",
-			ref("Target"),
+			requiredRef(dragNodes, "Target"),
 			"--steps",
 			"5",
 		);
@@ -217,9 +216,7 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 			"PASS: drag uses both original references and long-press timeout dispatches touchcancel before the next input",
 		);
 		const snapshot = await data("snapshot", "-i");
-		const button = snapshotRefs(snapshot.nodes).find(
-			(node: { name: string }) => node.name === "Action button",
-		).ref;
+		const button = requiredRef(snapshot.nodes, "Action button");
 		await cli("dblclick", button);
 		const doubleEvents = await events();
 		assert.equal(
@@ -316,9 +313,10 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 		assert.equal(path.length, 8);
 		assert.equal(path.at(-1)?.id, "button");
 		assert.ok(
-			path.every(
-				(event, i) => event.trusted && (!i || event.x < path[i - 1].x),
-			),
+			path.every((event, i) => {
+				const previous = path[i - 1];
+				return event.trusted && (i === 0 || (previous && event.x < previous.x));
+			}),
 		);
 		await cli("gesture", "drag", "#drag", "--to", "#drop", "--steps", "8");
 		const drag = await events();

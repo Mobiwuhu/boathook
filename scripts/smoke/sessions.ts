@@ -2011,6 +2011,7 @@ async function checkTabs() {
 		({ name }: { name: string }) => name === "Other",
 	);
 	assert.equal(duplicates.length, 2);
+	assert.ok(duplicates[1]);
 	await run(...two, "click", duplicates[1].ref);
 	assert.equal(
 		await run(...two, "eval", "document.activeElement.id"),
@@ -2398,6 +2399,7 @@ async function checkNamedTabs(fixtureUrl: string) {
 	await run(...scope, "tab", "rename", "account");
 	await run(...scope, "tab", "new", accountUrl, "--name", "codem");
 	const [account, codem] = await listTabs();
+	assert.ok(account && codem);
 	assert.equal(await run(...scope, "--tab", "codem", "title"), "Signed in");
 	await run(...scope, "--tab", "account", "tab", "switch");
 	const duplicate = await command([
@@ -3072,18 +3074,25 @@ async function checkTabExecution() {
 		);
 		// Probe the same daemon directly. Booting two extra CLI processes can
 		// outlast the bounded drain period on slow runners.
-		const [probe, status] = await Promise.all(
-			["trace status", instanceCommand].map((command) =>
-				sendPayload(
-					instance.socketPath,
-					{ command, token: auth },
-					probeTimeoutMs,
-				),
-			),
-		);
+		const query = (command: string) =>
+			sendPayload(
+				instance.socketPath,
+				{ command, token: auth },
+				probeTimeoutMs,
+			);
+		const [probe, status] = await Promise.all([
+			query("trace status"),
+			query(instanceCommand),
+		]);
 		assert.equal(probe.ok, false);
 		assert.equal(probe.code, "COMMAND_NOT_STARTED");
 		assert.ok(status.ok && "data" in status);
+		assert.ok(
+			status.data &&
+				typeof status.data === "object" &&
+				"id" in status.data &&
+				"pid" in status.data,
+		);
 		assert.equal(status.data.id, instance.id);
 		assert.equal(status.data.pid, instance.pid);
 		leftOnStop.release();
@@ -3129,6 +3138,7 @@ async function checkTabRestoreAfterOutage() {
 		await run("session", "start", name, "--url", original);
 		await run(...scope, "tab", "new", replaced);
 		const [first, second] = await tabs();
+		assert.ok(first && second);
 		assert.equal(first.url, original);
 		assert.equal(second.url, replaced);
 		await run("session", "stop", name);
@@ -3144,6 +3154,7 @@ async function checkTabRestoreAfterOutage() {
 		try {
 			await run("session", "start", name);
 			const [restored, blank] = await tabs();
+			assert.ok(restored && blank);
 			assert.equal(restored.tabId, first.tabId);
 			assert.equal(restored.url, original);
 			assert.equal(blank.tabId, second.tabId);

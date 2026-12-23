@@ -66,7 +66,7 @@ export async function checkClipboard({
 			);
 		},
 	});
-	const files = [join(scratch, "a.txt"), join(scratch, "b space.txt")];
+	const files = [join(scratch, "a.txt"), join(scratch, "b space.txt")] as const;
 	const directory = join(scratch, "file-directory");
 	try {
 		await mkdir(directory);

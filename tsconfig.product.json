@@ -7,6 +7,8 @@
 		"apps/cli/src",
 		"apps/cli/build.ts",
 		"apps/cli/standalone.ts",
-		"packages/core/src"
+		"packages/core/src",
+		"scripts/smoke/sessions.ts",
+		"scripts/smoke/network.ts"
 	]
 }

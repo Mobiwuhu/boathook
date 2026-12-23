@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef, snapshotRefs } from "./targets.ts";
 
 const locators = ["role", "text", "label", "testid", "nth"];
 
@@ -145,9 +145,7 @@ export async function checkFind({ run, command, sessions }: Harness) {
 		await find("text", "Child only", "click", "--exact");
 		assert.equal(await hit(), "child-only");
 		const childSnapshot = await data("snapshot");
-		const childRef = snapshotRefs(childSnapshot.nodes).find(
-			(node: { name: string }) => node.name === "Child only",
-		).ref;
+		const childRef = requiredRef(childSnapshot.nodes, "Child only");
 		assert.equal(await find("nth", "0", childRef, "text"), "Child only");
 		assert.match(await failFind("testid", "two", "text"), /Timeout/);
 		await cli("frame", "main");

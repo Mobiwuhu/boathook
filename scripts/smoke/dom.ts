@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef, snapshotRefs } from "./targets.ts";
 
 export async function checkDom({ run, command, sessions }: Harness) {
 	const name = "dom-read";
@@ -227,9 +227,7 @@ export async function checkDom({ run, command, sessions }: Harness) {
 		await cli("frame", "main");
 		await cli("frame", "switch", "--selector", "#frame");
 		const snapshot = await data("snapshot", "-i");
-		const ref = snapshotRefs(snapshot.nodes).find(
-			(n: { name: string }) => n.name === "Field",
-		).ref;
+		const ref = requiredRef(snapshot.nodes, "Field");
 		assert.equal(await cli("get", "value", ref), "child");
 		assert.equal(await cli("attr", ref, "value"), "child");
 		assert.match(await cli("attr", ref), /aria-label=Field/);

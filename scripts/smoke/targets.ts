@@ -28,6 +28,12 @@ export function snapshotRefs(
 	]);
 }
 
+export function requiredRef(nodes: SnapshotNode[], name: string): string {
+	const target = snapshotRefs(nodes).find((node) => node.name === name);
+	assert.ok(target, `Missing snapshot ref for ${name}`);
+	return target.ref;
+}
+
 function serve(html: string, child: string) {
 	return Bun.serve({
 		hostname: "127.0.0.1",
@@ -95,6 +101,7 @@ export async function checkTargets({
 			(node: { name: string }) => node.name === "Save",
 		);
 		assert.equal(buttons.length, 2);
+		assert.ok(buttons[1]);
 		await cli("click", buttons[1].ref);
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");
 		assert.equal(
@@ -179,9 +186,7 @@ export async function checkTargets({
 			"eval",
 			"document.querySelector('.act').style.cssText='position:absolute;left:10px;top:50px;width:103px;height:35px'",
 		);
-		const childRef = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Save",
-		).ref;
+		const childRef = requiredRef((await data("snapshot")).nodes, "Save");
 		assert.equal(await cli("text", childRef), "Save");
 		assert.match(await cli("html", childRef), /^<button /);
 		assert.equal(await cli("html", childRef, "--inner"), "Save");
@@ -384,9 +389,7 @@ export async function checkTargets({
 		await setBody(
 			`<input id="short" maxlength="3" value="old" aria-label="Code"><input id="note" value="seed" aria-label="Note"><input id="rewrite" oninput="this.value='x'"><button id="bad">Wrong</button>`,
 		);
-		const field = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Code",
-		).ref;
+		const field = requiredRef((await data("snapshot")).nodes, "Code");
 		for (const args of [
 			[field],
 			["--name", "Code"],
@@ -432,9 +435,7 @@ export async function checkTargets({
    <button id="combo" role="combobox" aria-expanded="false" aria-controls="choices" onclick="this.setAttribute('aria-expanded','true');document.getElementById('choices').hidden=false">Choose</button>
    <div role="listbox" id="choices" hidden><div id="cx" role="option" data-value="x" aria-label="Choice">Hold</div><div role="option" id="cy" data-value="y">Choice</div><div role="option" aria-disabled="true" id="cz" data-value="z">Disabled</div></div>
    <div role="listbox"><div id="unrelated" role="option" data-value="y">Choice</div></div>`);
-		const selectRef = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Country",
-		).ref;
+		const selectRef = requiredRef((await data("snapshot")).nodes, "Country");
 		for (const args of [
 			[selectRef],
 			["#native", "--by", "label"],
@@ -520,8 +521,9 @@ export async function checkTargets({
 			`<table aria-label="Report" id="ta"><tr><td>A</td></tr></table><table aria-label="Report" id="tb"><tr><td>B</td></tr></table>`,
 		);
 		const table = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { role: string }) => node.role === "table",
-		).ref;
+			(node) => node.role === "table",
+		)?.ref;
+		assert.ok(table);
 		assert.ok(table);
 		await cli("eval", `document.body.prepend(document.getElementById('tb'))`);
 		assert.deepEqual(await data("extract", "table", table), [{ col1: "A" }]);

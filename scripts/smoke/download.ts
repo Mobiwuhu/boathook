@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef } from "./targets.ts";
 
 export async function checkDownload({
 	run,
@@ -136,9 +136,7 @@ export async function checkDownload({
 			"alpha.txt",
 		);
 		await cli("frame", "switch", "--selector", "#frame");
-		const ref = snapshotRefs((await data("snapshot", "-i")).nodes).find(
-			(n: { name: string }) => n.name === "Alpha",
-		).ref;
+		const ref = requiredRef((await data("snapshot", "-i")).nodes, "Alpha");
 		assert.equal(
 			(await data("download", ref, "frame.txt")).filename,
 			"alpha.txt",

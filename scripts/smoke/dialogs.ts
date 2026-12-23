@@ -149,7 +149,7 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		for (const [mode, title] of [
 			["auto-accept", "yes"],
 			["auto-dismiss", "no"],
-		]) {
+		] as const) {
 			await cli("dialog", mode);
 			assert.equal(await cli("click", "#auto"), "Clicked #auto");
 			assert.equal(await cli("title"), title);

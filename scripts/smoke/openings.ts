@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef } from "./targets.ts";
 
 type Entry = {
 	tabId: string;
@@ -39,7 +39,8 @@ export async function checkOpenings({ run, command, sessions }: Harness) {
 	const list = async (): Promise<Entry[]> => data("tab", "list");
 	try {
 		await run("session", "start", name, "--url", serve.url.href);
-		const source = (await list())[0].tabId;
+		const source = (await list())[0]?.tabId;
+		assert.ok(source);
 		assert.equal(
 			await cli("eval", "document.body.dataset.binding"),
 			"undefined",
@@ -64,9 +65,7 @@ export async function checkOpenings({ run, command, sessions }: Harness) {
 			assert.ok(popup);
 			await cli("--tab", popup.tabId, "tab", "close");
 		}
-		const original = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "One",
-		).ref;
+		const original = requiredRef((await data("snapshot")).nodes, "One");
 		const receipt = await data("click", "a");
 		assert.equal(receipt.action.tabId, source);
 		assert.equal(receipt.action.status, "completed");
