@@ -750,12 +750,19 @@ bun run test:network
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
 sh test/model/check.sh config
+sh test/model/check.sh invocation
+sh test/model/check.sh late-effect
+sh test/model/check.sh other-tab
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
 `config` 检查[并发读取](test/model/ConfigRead.tla)与[重启规则](test/model/ConfigRestart.tla)。混用版本、遗漏继承、合并旧覆盖项和丢失快照这四种错误都必须触发对应的反例。
+
+[命令交接模型](test/model/Invocation.tla)跟踪前后两条命令在同一标签页上的执行权，检查启动中取消、脚本消息排队、回调迟到、插件取消通知和弹窗归属。模型只要求宿主继续处理本地工作，允许浏览器和回调永远不返回。运行 `late-effect` 可看到下一条命令开始后，旧操作才在页面生效。旧命令不能再派发动作，也不能释放新命令的执行权。
+
+[按压模型](test/model/InputHolds.tla)在驱动无法确认清理成功时阻止复用该页。`reuse-fenced` 检查错误放行，`other-tab` 展示另一页仍能工作。Linux CI 运行全套模型并核对预期反例。检查结论限于各模型定义的场景和假设。
 
 [超时收尾模型](test/model/BoundedDrain.tla)允许普通浏览器或插件调用一直不返回。`drain` 检查命令能否停止本地等待、释放执行权并保留标签页和会话。`tab-close` 和 `session-close` 分别模拟自动关页和停会话，两者都会违反 `PreserveBrowser`。`unbounded` 模拟无限等待，违反 `Resolved`。模型将期限抽象成事件，实际时长由编译版测试验证。
 

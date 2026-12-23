@@ -13,7 +13,9 @@ Tab(p) == state.tab[p]
 
 Admit(p,c) ==
     /\ ~state.stopping /\ Tab(p).open /\ Tab(p).work = None
-    /\ Tab(p).phase = "free" \/ (Tab(p).phase = "held" /\ (Tab(p).owner = c \/ Fault))
+    /\ \/ Tab(p).phase = "free"
+       \/ Tab(p).phase = "held" /\ (Tab(p).owner = c \/ Fault = "unowned")
+       \/ Tab(p).phase = "fenced" /\ Fault = "reuse" /\ Tab(p).owner = c
     /\ state' = [state EXCEPT !.tab[p].work = c,
         !.unauthorized = @ \/ (Tab(p).owner # None /\ Tab(p).owner # c)]
 
@@ -40,6 +42,11 @@ Reclaim(p) ==
     /\ state' = [state EXCEPT !.tab[p].owner = None,
         !.tab[p].phase = "free", !.tab[p].pressed = FALSE]
 
+\* The host cannot verify release after a failed or timed-out cleanup.
+FailedCleanup(p) ==
+    /\ Tab(p).phase = "retiring" /\ Tab(p).work = None
+    /\ state' = [state EXCEPT !.tab[p].phase = "fenced"]
+
 Close(p) ==
     /\ Tab(p).open
     /\ state' = [state EXCEPT !.tab[p] = [Empty EXCEPT !.open = FALSE]]
@@ -52,7 +59,7 @@ Stop ==
                                    ELSE Tab(p)]]
 
 Next == Stop \/ \E p \in Tabs:
-    Finish(p) \/ Revoke(p) \/ Reclaim(p) \/ Close(p)
+    Finish(p) \/ Revoke(p) \/ Reclaim(p) \/ FailedCleanup(p) \/ Close(p)
     \/ \E c \in Callers: Admit(p,c) \/ Press(p,c) \/ Release(p,c)
 
 Spec == Init /\ [][Next]_state /\ \A p \in Tabs: WF_state(Finish(p)) /\ WF_state(Reclaim(p))
@@ -60,5 +67,7 @@ Spec == Init /\ [][Next]_state /\ \A p \in Tabs: WF_state(Finish(p)) /\ WF_state
 NoUnownedInput == ~state.unauthorized
 NoDirtyTab == \A p \in Tabs: Tab(p).pressed => Tab(p).owner # None /\ Tab(p).open
 ExpiredCannotAdmit == \A p \in Tabs: Tab(p).phase = "retiring" /\ Tab(p).work # None => Tab(p).owner = Tab(p).work
-StopsClean == state.stopping ~> \A p \in Tabs: ~Tab(p).pressed
+FencedCannotAdmit == \A p \in Tabs: Tab(p).phase = "fenced" => Tab(p).work = None
+NoIndependentTab == ~(Tab("A").phase = "fenced" /\ Tab("B").work # None)
+StopsSettled == state.stopping ~> \A p \in Tabs: ~Tab(p).pressed \/ Tab(p).phase = "fenced"
 ==================================================================================

@@ -750,12 +750,19 @@ With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0), run
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
 sh test/model/check.sh config
+sh test/model/check.sh invocation
+sh test/model/check.sh late-effect
+sh test/model/check.sh other-tab
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
 ```
 
 `config` checks [concurrent reads](test/model/ConfigRead.tla) and [restart rules](test/model/ConfigRestart.tla). Four faulty variants must produce counterexamples for mixed revisions, stale inheritance, merged overrides and lost snapshots.
+
+The [invocation model](test/model/Invocation.tla) follows one command and the next owner of the same tab. It checks cancellation during startup, queued script messages, delayed callbacks, plugin notifications and dialog ownership. Only the host must keep making progress. A browser reply or callback may never arrive. Run `late-effect` to see an earlier browser action take effect after the next command starts. The old command cannot send another action or release the new owner's reservation.
+
+The [input hold model](test/model/InputHolds.tla) keeps a tab blocked if the driver cannot confirm cleanup. `reuse-fenced` catches an attempt to reuse it. `other-tab` shows that another tab can still run. CI runs the full suite on Linux, including the expected counterexamples. These checks cover the bounded scenarios and assumptions in each model.
 
 The [bounded drain model](test/model/BoundedDrain.tla) lets an ordinary browser or plugin call go unanswered. In `drain` the command must give up its local wait and release its reservation while keeping the tabs and session open. The `tab-close` and `session-close` counterexamples violate `PreserveBrowser`. The `unbounded` counterexample waits indefinitely and violates `Resolved`. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
 

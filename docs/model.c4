@@ -322,7 +322,7 @@ model {
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/plugin-sdk/src/plugin/types.ts 'Public plugin contract'
         metadata {
           sources [
-            'packages/core/src/plugins/host.ts',
+            'packages/core/src/plugins/host.ts', 'packages/core/src/plugins/signal.ts',
             'packages/core/src/plugins/modules.ts',
             'packages/core/src/plugins/manifest.ts',
             'packages/plugin-sdk/src/index.ts',

@@ -7,16 +7,14 @@ EXTENDS SessionControl
 \* and explicit shutdown have their own models.
 Abandon(r) ==
     /\ Phase(r) = "draining" /\ HasWork(r)
-    /\ (~Work(r).returned \/ ~Work(r).cleaned \/ ~NoLiveCalls(r))
     /\ Fault # "unbounded"
-    /\ s' = [s EXCEPT !.request[r].work.returned = TRUE,
-                      !.request[r].work.cleaned = TRUE,
-                      !.request[r].work.calls = [i \in Slots |->
-                          IF Call(r,i).phase \in UsesInFlight
-                          THEN [Call(r,i) EXCEPT !.phase = "done"] ELSE Call(r,i)]]
+    /\ \/ Return(r, Work(r).number)
+       \/ \E i \in Slots: CallSettled(r, Work(r).number, i)
+       \/ /\ Work(r).returned /\ NoLiveCalls(r)
+          /\ CleanupSettled(r, Work(r).number)
 
 Local ==
-    \/ \E r \in Requests: Expire(r) \/ Admit(r) \/ ExecutionTimeout(r) \/ Start(r) \/ Release(r) \/ Abandon(r)
+    \/ \E r \in Requests: Expire(r) \/ Admit(r) \/ CancelExecution(r) \/ Start(r) \/ Release(r) \/ Abandon(r)
     \/ \E r \in Requests: \E k \in 1..MaxSteps(r): RetireWork(r,k)
     \/ \E r \in Requests, i \in Slots: FinishPageUse(r,i)
 

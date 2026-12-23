@@ -226,7 +226,9 @@ Release(r) ==
     /\ \/ Phase(r) = "draining" \/ Work(r).number = MaxSteps(r)
        \/ Observes(r) /\ Work(r).number = 1 /\ (\E q \in Active: Occupied(q, "B"))
     /\ s' = [s EXCEPT !.request[r].phase = "done", !.request[r].held = None]
-ExecutionTimeout(r) ==
+\* Both the execution deadline and an unexpected client disconnect revoke
+\* dispatch. A dialog handoff is an intentional reply, not a disconnect.
+CancelExecution(r) ==
     /\ Phase(r) = "running"
     /\ s' = [s EXCEPT !.request[r].phase = "draining"]
 
@@ -250,7 +252,9 @@ DialogSettled(p, number) ==
     /\ s.wait[p][number].phase = "answering"
     /\ s' = [s EXCEPT !.wait[p][number] = EmptyWait]
 
-DismissOnTimeout(p, number) ==
+\* Only managed PageUse calls own these waits. A script dialog stays with
+\* its page across invocation disposal (Invocation.KeepDialog).
+DismissOnCancel(p, number) ==
     /\ s.wait[p][number].owner \in Active
     /\ Phase(s.wait[p][number].owner) = "draining"
     /\ Reply(p, number)
@@ -287,13 +291,13 @@ ContextClosed ==
                           ELSE s.request[r]]]
 
 Service ==
-    \/ \E r \in Requests: Expire(r) \/ Admit(r) \/ Release(r) \/ ExecutionTimeout(r)
+    \/ \E r \in Requests: Expire(r) \/ Admit(r) \/ Release(r) \/ CancelExecution(r)
     \/ \E r \in Requests: \E k \in 1..MaxSteps(r):
           Return(r, k) \/ CleanupSettled(r, k) \/ RetireWork(r, k)
           \/ (\E slot \in Slots: CallSettled(r, k, slot))
     \/ \E r \in Requests, slot \in Slots: FinishPageUse(r, slot)
     \/ \E r \in Requests: Start(r)
-    \/ \E p \in Pages, k \in DialogNumbers: DismissOnTimeout(p, k) \/ DialogSettled(p, k)
+    \/ \E p \in Pages, k \in DialogNumbers: DismissOnCancel(p, k) \/ DialogSettled(p, k)
     \/ ContextClosed
 Idle == Active = {} /\ Queued = {} /\ UNCHANGED s
 Next ==

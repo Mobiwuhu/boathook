@@ -103,6 +103,11 @@ test("failed cleanup fences the input without closing the tab", async () => {
 		"could not be released",
 	);
 	expect(work).not.toHaveBeenCalled();
+	const other = fixture().page;
+	await expect(
+		holds.run(other, undefined, signal(), async () => "ready"),
+	).resolves.toBe("ready");
+	expect(() => holds.assertIdle()).toThrow();
 	holds.closed(page);
 	holds.assertIdle();
 });
