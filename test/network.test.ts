@@ -6,6 +6,7 @@ import { PageDiagnostics } from "../packages/core/src/browser/page-diagnostics.t
 import {
 	listNetwork,
 	networkDetail,
+	networkPart,
 	prepareRequestFilters,
 } from "../packages/core/src/commands/network.ts";
 
@@ -25,6 +26,7 @@ function fixture() {
 			method: () => "GET",
 			resourceType: () => "fetch",
 			headers: () => ({ authorization: "test-secret" }),
+			postDataBuffer: () => null,
 			failure: () => null,
 			...overrides,
 		};
@@ -105,6 +107,7 @@ describe("network request history", () => {
 					Object.fromEntries(
 						requestHeaders.map(({ name, value }) => [name, value]),
 					),
+				postDataBuffer: () => Buffer.from("fixture request"),
 			},
 			404,
 		);
@@ -152,6 +155,10 @@ describe("network request history", () => {
 				responseHeaders: [{ name: "x-tt-logid", value: "test-logid" }],
 			},
 		});
+		expect(JSON.stringify(detail)).not.toContain("fixture request");
+		expect(
+			await networkPart(diagnostics, expected?.id ?? "", "request-body", true),
+		).toMatchObject({ ok: true, data: "fixture request" });
 	});
 
 	test("tracks completion and distinguishes evicted or cleared IDs from missing IDs", async () => {
@@ -177,6 +184,17 @@ describe("network request history", () => {
 			ok: false,
 			code: "REQUEST_NOT_FOUND",
 		});
+		expect(
+			await networkPart(diagnostics, id, "response-headers", true),
+		).toMatchObject({ ok: false, code: "REQUEST_EVICTED" });
+		expect(
+			await networkPart(diagnostics, `${id}9999`, "request-body", true),
+		).toMatchObject({ ok: false, code: "REQUEST_NOT_FOUND" });
+		send({ postDataBuffer: () => Buffer.alloc(64 * 1024 + 1) }, 200);
+		const upload = diagnostics.list().at(-1)?.id ?? "";
+		expect(
+			await networkPart(diagnostics, upload, "request-body", true),
+		).toMatchObject({ ok: true, data: null });
 		const last = diagnostics.list().at(-1)?.id ?? "";
 		expect(
 			listNetwork(diagnostics, prepareRequestFilters({ clear: true }), true),

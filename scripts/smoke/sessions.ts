@@ -306,6 +306,19 @@ async function checkOfflineQueries(): Promise<void> {
 		assert.equal(JSON.parse(removed.out).error.code, "INVALID_ARGUMENTS");
 	}
 	assert.match(await run("help", "run"), /--input-json/);
+	const networkParts = [
+		"request-headers",
+		"response-headers",
+		"request-body",
+		"response-body",
+	];
+	const networkHelp = await run("help", "network");
+	for (const part of networkParts) {
+		assert.ok(networkHelp.includes(part), part);
+		const help = JSON.parse(await run("--json", "help", "network", part)).data;
+		assert.ok(help.commands[0].usage.includes(`network ${part} <id>`));
+		assert.deepEqual(help.commands[0].schema.args.required, ["id"]);
+	}
 	for (const shell of ["bash", "zsh", "fish"]) {
 		assert.match(await run("completions", shell), /boathook/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
@@ -319,6 +332,8 @@ async function checkOfflineQueries(): Promise<void> {
 		const consoleFlags = await complete(shell, "console", "--");
 		for (const flag of ["--level", "--exceptions", "--clear"])
 			assert.ok(consoleFlags.includes(flag));
+		const networkActions = await complete(shell, "network", "");
+		for (const part of networkParts) assert.ok(networkActions.includes(part));
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,

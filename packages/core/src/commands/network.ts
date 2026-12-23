@@ -132,11 +132,56 @@ export async function networkDetail(
 	mode: ContentMode = "none",
 ): Promise<Response> {
 	const entry = diagnostics.detail(id);
-	if (entry) {
-		if (mode === "none") return jsonResponse(entry, 2);
-		const body = await diagnostics.readBody(entry, mode);
-		return jsonResponse({ ...entry, responseBody: body ?? null }, 2);
+	if (!entry) return unavailableRequest(diagnostics, id);
+	if (mode === "none") return jsonResponse(entry, 2);
+	const body = await diagnostics.readBody(entry, mode);
+	return jsonResponse({ ...entry, responseBody: body ?? null }, 2);
+}
+
+export type NetworkPart =
+	| "request-headers"
+	| "response-headers"
+	| "request-body"
+	| "response-body";
+
+export async function networkPart(
+	diagnostics: PageDiagnostics,
+	id: string,
+	part: NetworkPart,
+	json?: boolean,
+): Promise<Response> {
+	const entry = diagnostics.detail(id);
+	if (!entry) return unavailableRequest(diagnostics, id);
+	switch (part) {
+		case "request-headers":
+		case "response-headers": {
+			const headers =
+				part === "request-headers"
+					? entry.requestHeaders
+					: entry.responseHeaders;
+			if (json) return jsonResponse(headers);
+			const data = headers
+				.map(({ name, value }) => `${name}: ${value}`)
+				.join("\n");
+			return { ok: true, data };
+		}
+		case "request-body": {
+			const text = diagnostics.readRequestBody(id);
+			return json ? jsonResponse(text) : { ok: true, data: text ?? "" };
+		}
+		case "response-body": {
+			const body = await diagnostics.readBody(entry, "all");
+			return json || body?.encoding
+				? jsonResponse(body)
+				: { ok: true, data: body?.text ?? "" };
+		}
 	}
+}
+
+function unavailableRequest(
+	diagnostics: PageDiagnostics,
+	id: string,
+): Response {
 	const expired = diagnostics.wasRecorded(id);
 	return {
 		ok: false,

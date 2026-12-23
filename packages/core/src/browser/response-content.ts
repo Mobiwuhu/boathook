@@ -3,7 +3,7 @@ import type { Response } from "playwright";
 export type Header = { name: string; value: string };
 export type ContentMode = "none" | "text" | "all";
 export type CapturedBody = { text: string; encoding?: "base64" };
-const MAX_BODY = 64 * 1024;
+export const MAX_BODY = 64 * 1024;
 
 function findHeader(headers: Header[], name: string) {
 	return headers.find((header) => header.name === name)?.value;

@@ -167,6 +167,49 @@ export async function checkNetworkCommands({
 		assert.equal(responseHeaders["x-tt-logid"], "fixture-logid");
 		assert.equal(responseHeaders["x-meego-source"], "fixture-source");
 		assert.equal(detail.responseBody, undefined);
+		const parts = [
+			["request-headers", detail.requestHeaders],
+			["response-headers", detail.responseHeaders],
+			["request-body", "secret-request"],
+			["response-body", { text: "fixture body" }],
+		] as const;
+		for (const [part, expected] of parts) {
+			assert.deepEqual(await data("network", part, missing.id), expected);
+			await fail("network", part);
+			await fail("network", part, missing.id, "extra");
+		}
+		assert.match(
+			await cli("network", "request-headers", missing.id),
+			/^x-test-context: fixture-context$/m,
+		);
+		assert.match(
+			await cli("network", "response-headers", missing.id),
+			/^x-tt-logid: fixture-logid$/m,
+		);
+		assert.equal(
+			await cli("network", "request-body", missing.id),
+			"secret-request",
+		);
+		assert.equal(
+			await cli("network", "response-body", missing.id),
+			"fixture body",
+		);
+		const partsFlow = join(scratch, "network-parts.json");
+		await Bun.write(
+			partsFlow,
+			JSON.stringify({
+				steps: parts.map(([part]) => ({
+					command: `network ${part}`,
+					input: { id: missing.id },
+				})),
+			}),
+		);
+		assert.deepEqual(
+			(await data("flow", "run", partsFlow)).steps.map(
+				(step: { response: { data: unknown } }) => step.response.data,
+			),
+			parts.map(([, expected]) => expected),
+		);
 		assert.deepEqual(
 			(await data("network", "request", missing.id, "--content", "text"))
 				.responseBody,
@@ -186,6 +229,12 @@ export async function checkNetworkCommands({
 				.responseBody,
 			{ text: "/wAB", encoding: "base64" },
 		);
+		assert.deepEqual(await data("network", "response-body", binary.id), {
+			text: "/wAB",
+			encoding: "base64",
+		});
+		assert.equal(await data("network", "response-body", big.id), null);
+		assert.equal(await data("network", "request-body", big.id), null);
 		assert.equal(
 			(await data("network", "request", big.id, "--content", "all"))
 				.responseBody,
@@ -202,6 +251,8 @@ export async function checkNetworkCommands({
 			(await data("network", "request", pending.id)).state,
 			"pending",
 		);
+		assert.deepEqual(await data("network", "response-headers", pending.id), []);
+		assert.equal(await data("network", "response-body", pending.id), null);
 		for (const finish of finishers) finish();
 		finishers.clear();
 		await until(listPending, (request) => request?.state === "complete");
@@ -211,11 +262,15 @@ export async function checkNetworkCommands({
 			/REQUEST_EVICTED|no longer retained/,
 		);
 		assert.match(
+			await fail("network", "request-body", missing.id),
+			/REQUEST_EVICTED|no longer retained/,
+		);
+		assert.match(
 			await fail("network", "request", "unknown-id"),
 			/REQUEST_NOT_FOUND|Unknown request/,
 		);
 		console.log(
-			"PASS: filtered non-consuming history, original header values, pending and evicted IDs, and independent page errors",
+			"PASS: network detail and four part commands, original header values, Flow inputs, pending and evicted IDs",
 		);
 
 		await cli(
