@@ -17,7 +17,9 @@ import { benchmarkOptions, handleBenchmark } from "../benchmark.ts";
 import { handleConsole, listExceptions } from "../console.ts";
 import {
 	listNetwork,
+	type NetworkPart,
 	networkDetail,
+	networkPart,
 	prepareRequestFilters,
 } from "../network.ts";
 import { handlePerf, parseBudget } from "../perf.ts";
@@ -44,6 +46,24 @@ function accessibilityView(description: string, read: typeof auditTree) {
 			withPage(({ page }) => read(page, !!request.json)),
 	});
 }
+
+function networkPartCommand(part: NetworkPart, description: string) {
+	return parsedPageCommand({
+		behavior: readPage,
+		description,
+		usage: t("help.diagnostics.sessionNameNetworkPartId", { part }),
+		args: z.object({ id: z.string().min(1) }),
+		options: z.object({ filename: callerPath().min(1).optional() }),
+		plan: () => ({ inspection: true }),
+		run: ({ activeTabState, input, request, signal }) =>
+			networkPart(activeTabState.diagnostics, input.args.id, part, {
+				json: request.json,
+				filename: input.options.filename,
+				signal,
+			}),
+	});
+}
+
 export const diagnosticsCommands = {
 	console: parsedPageCommand({
 		behavior: readPage,
@@ -77,7 +97,7 @@ export const diagnosticsCommands = {
 	network: commandGroup(
 		{
 			description: t("help.diagnostics.inspectRequestsRecordedSelectedTab"),
-			usage: t("help.diagnostics.sessionNameNetworkRequestsRequest"),
+			usage: t("help.diagnostics.sessionNameNetworkCommand"),
 		},
 		{
 			requests: parsedPageCommand({
@@ -87,7 +107,10 @@ export const diagnosticsCommands = {
 				),
 				usage: t("help.diagnostics.sessionNameNetworkRequestsFilterUrl"),
 				options: z.object({
-					filter: z.string().optional(),
+					filter: z
+						.string()
+						.describe(t("help.diagnostics.networkUrlRegularExpression"))
+						.optional(),
 					type: z.string().optional(),
 					method: z.string().optional(),
 					status: z.string().optional(),
@@ -97,16 +120,19 @@ export const diagnosticsCommands = {
 					const filters = prepareRequestFilters(options);
 					return {
 						inspection: !filters.clear,
-						run: ({ activeTabState, request }) =>
-							listNetwork(activeTabState.diagnostics, filters, request.json),
+						run: ({ activeTabState, request, signal }) =>
+							listNetwork(
+								activeTabState.diagnostics,
+								filters,
+								request.json,
+								signal,
+							),
 					};
 				},
 			}),
 			request: parsedPageCommand({
 				behavior: readPage,
-				description: t(
-					"help.diagnostics.showRedactedRequestAndResponseMetadata",
-				),
+				description: t("help.diagnostics.showRequestAndResponseDetailsById"),
 				usage: t("help.diagnostics.sessionNameNetworkRequestIdContent"),
 				args: z.object({ id: z.string().min(1) }),
 				options: z.object({
@@ -120,6 +146,22 @@ export const diagnosticsCommands = {
 						input.options.content,
 					),
 			}),
+			"request-headers": networkPartCommand(
+				"request-headers",
+				t("help.diagnostics.showRequestHeadersById"),
+			),
+			"response-headers": networkPartCommand(
+				"response-headers",
+				t("help.diagnostics.showResponseHeadersById"),
+			),
+			"request-body": networkPartCommand(
+				"request-body",
+				t("help.diagnostics.showRequestBodyById"),
+			),
+			"response-body": networkPartCommand(
+				"response-body",
+				t("help.diagnostics.showResponseBodyById"),
+			),
 		},
 	),
 	a11y: commandGroup(

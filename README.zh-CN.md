@@ -152,13 +152,20 @@ JS
 
 ### 查看请求和页面异常
 
-`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。各过滤条件可组合，状态支持单个状态码、区间或类别。用列表返回的 ID 执行 `network request` 查看详情。查询参数值和敏感请求头会被隐藏。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。
+`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。`--filter` 按正则匹配列表里展示的 URL，查询参数值会被隐藏。它可与资源类型、HTTP 方法和状态过滤组合，状态支持单个状态码、区间或类别。按字面匹配正则特殊字符时需要转义，例如 `--filter 'api\.example\.com'`。用列表返回的 ID 执行 `network request` 查看详情，包括浏览器提供的请求头和响应头的原值。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。
+
+通过同一个 ID 可以单独读取一项，命令分别是 `network request-headers`、`network response-headers`、`network request-body` 和 `network response-body`。独立正文命令读取 Chrome 能返回的内容，文本直接输出，二进制响应保存为文件。用 `--filename` 指定保存路径。使用 `--json` 时，保存成功返回路径，正文不可读取时返回 `null`。事件流关闭后才能读取它的响应正文。
 
 `console --level error` 筛选控制台错误日志，`console --exceptions` 查看当前标签页未捕获的 JavaScript 异常。两者都可重复读取。`console --clear` 返回并清空普通日志，`console --exceptions --clear` 返回并清空异常。两份历史与 `--observe` 相互独立。
 
 ```bash
-boathook --json --session qa network requests --filter /api --type xhr,fetch --method GET --status 4xx
+boathook --json --session qa network requests --filter '/api/(users|projects)' --type xhr,fetch --method GET --status 4xx
 boathook --session qa network request REQUEST_ID
+boathook --session qa network request-headers REQUEST_ID
+boathook --session qa network response-headers REQUEST_ID
+boathook --session qa network request-body REQUEST_ID
+boathook --session qa network response-body REQUEST_ID
+boathook --session qa network response-body REQUEST_ID --filename response.bin
 boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
 boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
 boathook --session qa console --level error
