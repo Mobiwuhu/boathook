@@ -6,7 +6,7 @@ import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
 import { documentFixture } from "./support/refs.ts";
 
 // Exercise the actual planner and browser fences. Only the driver is simulated.
-async function fixture() {
+async function fixture(throttled = false) {
 	const touch = mock(() => {});
 	const events: string[] = [];
 	const driver = { restore: false, input: false, read: async () => {} };
@@ -68,6 +68,9 @@ async function fixture() {
 		const invoke = "select" in plan ? plan.bind(plan.select()) : plan.run;
 		return invoke({ signal: new AbortController().signal });
 	}
+	if (throttled)
+		await run({ command: "tab keep", input: { mode: "throttled" } });
+	events.length = 0;
 	return { run, driver, commands, events, touch };
 }
 
@@ -100,7 +103,7 @@ test.each([
 	["driver exception", true],
 	["completed action", false],
 ] as const)("recovery preserves %s and drains the undeliverable hold", async (_name, fails) => {
-	const { run, driver, events, commands } = await fixture();
+	const { run, driver, events, commands } = await fixture(true);
 	try {
 		driver.restore = true;
 		driver.input = fails;
@@ -125,7 +128,7 @@ test.each([
 });
 
 test("a returned failure and failed focus restoration both reach the caller", async () => {
-	const { run, driver, events, commands } = await fixture();
+	const { run, driver, events, commands } = await fixture(true);
 	try {
 		driver.restore = true;
 		const response = await run({
@@ -144,7 +147,7 @@ test("a returned failure and failed focus restoration both reach the caller", as
 });
 
 test("a returned input failure retires an existing hold before the next command", async () => {
-	const { run, commands, events } = await fixture();
+	const { run, commands, events } = await fixture(true);
 	try {
 		const press = await run({ command: "keydown", input: { key: "Shift" } });
 		if (!press.ok) throw Error(press.error);

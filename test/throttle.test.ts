@@ -14,6 +14,7 @@ async function attach(
 	const page = { isClosed: () => false } as Page;
 	const client = Object.assign(new EventEmitter(), {
 		async send(method: string, params: unknown) {
+			if (method === "Emulation.setFocusEmulationEnabled") return;
 			expect(method).toBe("Network.emulateNetworkConditions");
 			writes.push(params);
 			await send();

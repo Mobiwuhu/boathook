@@ -17,6 +17,7 @@ async function setup(session = new BrowserEnvironment(), managed = true) {
 	const fixture = displayFixture();
 	const { page, client } = fixture;
 	await session.attach(page, client, managed);
+	fixture.send.mockClear();
 	const environment = session.forPage(page);
 	async function run(argv: string[], json = false) {
 		const action = prepareCli(

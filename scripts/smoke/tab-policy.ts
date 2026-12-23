@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
 export async function checkTabPolicy(
-	{ run, command, sessions }: Harness,
+	{ run, command, sessions, scratch }: Harness,
 	headed = false,
 ) {
 	const name = headed ? "tab-policy-headed" : "tab-policy-headless";
@@ -34,7 +35,7 @@ export async function checkTabPolicy(
 						title +
 						'</title><main id="content" data-frames="0" data-ticks="0">' +
 						title +
-						'</main><input id="field" aria-label="Field"><input type="checkbox" aria-label="Enable"><script>',
+						'</main><input id="field" aria-label="Field"><input type="checkbox" aria-label="Enable"><div id="scroll" style="width:300px;height:200px;overflow:auto"><div style="height:2000px"></div></div><script>',
 					'const out=document.querySelector("main"); let ticks=0, frames=0, work=0;',
 					"function frame(){out.dataset.frames=String(++frames); requestAnimationFrame(frame)} requestAnimationFrame(frame);",
 					'document.addEventListener("freeze",()=>out.dataset.frozen="yes");',
@@ -75,7 +76,26 @@ export async function checkTabPolicy(
 		await Bun.sleep(350);
 		const before = await metrics("background");
 		assert.equal(await focus("front"), "true");
-		if (headed) assert.equal(before.focus, false, JSON.stringify(before));
+		assert.equal(before.focus, true, JSON.stringify(before));
+		assert.equal(before.visibility, "visible", JSON.stringify(before));
+		const script = join(scratch, `${name}-wheel.ts`);
+		await Bun.write(
+			script,
+			`export default async ({ page }) => { await page.mouse.move(100, 100); await page.mouse.wheel(0, 300); await page.waitForTimeout(300); };`,
+		);
+		await cli("--tab", "background", "run", script);
+		assert(
+			Number(
+				await cli(
+					"--tab",
+					"background",
+					"eval",
+					"document.querySelector('#scroll').scrollTop",
+				),
+			) > 0,
+		);
+		assert.equal(await cli("title"), "front");
+		await keep("background", "throttled");
 		console.log(JSON.stringify({ headed, before }));
 
 		await fail(/TAB_KEEP_VISIBLE/, "--tab", "front", "tab", "keep", "frozen");
@@ -169,7 +189,7 @@ export async function checkTabPolicy(
 		await cli("--tab", "background", "tab", "switch");
 		assert.equal(await cli("title"), "background");
 		assert.equal(await focus("background"), "true");
-		assert.equal((await metrics("front")).visibility, "hidden");
+		assert.equal((await metrics("front")).visibility, "visible");
 		await cli("fill", "#field", "awake");
 		assert.equal(await cli("get", "value", "#field"), "awake");
 		await cli("--tab", "front", "tab", "switch");
