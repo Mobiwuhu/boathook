@@ -36,21 +36,18 @@ CHECK_DEADLOCK FALSE'
       run_model
       return
       ;;
-    drain|unbounded|by-admission|session-close)
+    drain|unbounded|tab-close|session-close)
       model=BoundedDrain
-      spec=Guarded
-      if [ "$name" = unbounded ]; then spec=NoRecovery; violation=Resolved; fi
-      extra=''
-      if [ "$name" = by-admission ]; then fault=byAdmission; violation=LiveUse; fi
-      if [ "$name" = session-close ]; then extra='INVARIANT NoSessionClose'; violation=NoSessionClose; fi
+      if [ "$name" = unbounded ]; then fault=unbounded; violation=Resolved; fi
+      if [ "$name" = tab-close ]; then fault=closeTab; violation=PreserveBrowser; fi
+      if [ "$name" = session-close ]; then fault=closeSession; violation=PreserveBrowser; fi
       config="$work_dir/$name.cfg"
       cat > "$config" <<EOF
 CONSTANTS Scenario = "wait" Fault = "$fault"
 CHECK_DEADLOCK FALSE
-SPECIFICATION $spec
-INVARIANTS TypeOK Exclusive QueueBarrier WorkCoverage FencedShutdown KeepClaim KeepFence
-PROPERTIES LiveUse SafeRelease SafeRetirement Resolved
-$extra
+SPECIFICATION Guarded
+INVARIANTS PreserveBrowser TypeOK Exclusive QueueBarrier WorkCoverage FencedShutdown
+PROPERTIES SafeRelease SafeRetirement Resolved
 EOF
       run_model
       return
@@ -189,7 +186,7 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
-  for scenario_name in drain unbounded by-admission session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
   for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap returned unsafe-resume; do

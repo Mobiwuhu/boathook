@@ -23,6 +23,7 @@ import {
 	type SessionPluginHost,
 } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { ClientDisconnected } from "../runtime/timeout.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	createIdleTimer,
@@ -40,11 +41,7 @@ import {
 	readSocketRequest,
 	type SessionSocket,
 } from "./server.ts";
-import {
-	CommandSupervisor,
-	drainGraceMs,
-	type ExecuteCommand,
-} from "./supervisor.ts";
+import { CommandSupervisor, type ExecuteCommand } from "./supervisor.ts";
 
 export type ServerDeps = {
 	sessionName: string;
@@ -119,23 +116,12 @@ export async function startServer(
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
-	const supervisor = new CommandSupervisor({
-		graceMs: drainGraceMs,
-		watch: (deadline) => {
-			if (canAcceptCommands())
-				options?.watchDeadline?.(
-					deadline === undefined
-						? undefined
-						: deadline + 2 * drainGraceMs + stopDrainMs,
-				);
-		},
-		fail(error) {
-			if (!canAcceptCommands()) return;
-			logger.error(t("daemon.execute.commandCannotBeSafelyTerminatedSession"), {
-				error: error instanceof Error ? error.message : undefined,
-			});
-			void shutdown({ saveTabs: false, exitCode: 1 });
-		},
+	const supervisor = new CommandSupervisor((deadline) => {
+		// Only the independent watchdog can detect a starved event loop.
+		if (canAcceptCommands())
+			options?.watchDeadline?.(
+				deadline === undefined ? undefined : deadline + stopDrainMs,
+			);
 	});
 	const scheduler = new CommandScheduler(supervisor.start, () => {
 		if (canAcceptCommands()) {
@@ -484,7 +470,7 @@ export async function startServer(
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
 				const client = new AbortController();
-				const disconnected = () => client.abort();
+				const disconnected = () => client.abort(new ClientDisconnected());
 				connection.closed.addEventListener("abort", disconnected, {
 					once: true,
 				});
@@ -504,7 +490,10 @@ export async function startServer(
 											run({
 												...execution,
 												noticeDialog,
-												disconnected: client.signal,
+												signal: AbortSignal.any([
+													execution.signal,
+													client.signal,
+												]),
 											}),
 										execute,
 									)

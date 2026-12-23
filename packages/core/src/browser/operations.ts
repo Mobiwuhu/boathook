@@ -8,6 +8,7 @@ import type {
 	Route,
 	WebSocketRoute,
 } from "playwright";
+import { waitForResult } from "../runtime/timeout.ts";
 import type { PageDialogs, PendingDialog } from "./dialogs.ts";
 import {
 	type BrowserMethod,
@@ -172,7 +173,6 @@ const observationMethods = new Set([
 ]);
 
 type PageLifecycle = {
-	usePage?: (page: Page) => (() => void) | undefined;
 	adoptPage?: (page: Page) => void | Promise<void>;
 	newScratchPage?: () => Promise<Page>;
 	closePage?: (page: Page, options?: { reason?: string }) => Promise<void>;
@@ -180,8 +180,8 @@ type PageLifecycle = {
 
 type BrowserExecution = {
 	operation: BrowserOperation;
-	documentOnly?: boolean;
 	observationOnly?: boolean;
+	orderedInput?: boolean;
 	persistentPage?: Page;
 	beforePageDispatch?: () => void;
 };
@@ -309,13 +309,16 @@ export class BrowserOperations {
 		});
 	}
 
+	// A physical input owner must release its key or button after the driver
+	// finishes. Ordinary input, including wheel and press, has no such owner.
+	withOrderedInput<T>(run: () => T): T {
+		const execution = this.authorize();
+		return this.current.run({ ...execution, orderedInput: true }, run);
+	}
+
 	withPageDispatch<T>(beforePageDispatch: () => void, run: () => T): T {
 		const execution = this.authorize();
 		return this.current.run({ ...execution, beforePageDispatch }, run);
-	}
-
-	withDocumentCalls<T>(run: () => T): T {
-		return this.current.run({ ...this.authorize(), documentOnly: true }, run);
 	}
 
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
@@ -436,11 +439,7 @@ export class BrowserOperations {
 		if (use && use.operation !== operation)
 			throw new Error(t("browser.operations.overlappingWorkSameBrowserPage"));
 		if (!use) {
-			const release = this.pages.usePage?.(page);
-			use = new PageUse(operation, () => {
-				release?.();
-				this.pageUses.delete(page);
-			});
+			use = new PageUse(operation, () => this.pageUses.delete(page));
 			this.pageUses.set(page, use);
 		}
 		return use.track(invoke);
@@ -488,11 +487,10 @@ export class BrowserOperations {
 					execution.beforePageDispatch?.();
 				const result = this.invoke(execution, method, resource, input);
 				if (!isPromise(result)) return this.views.wrap(result, resource);
-				return Promise.resolve(result).then(async (value) => {
+				const reply = Promise.resolve(result).then(async (value) => {
 					if (!operation.lifecycle && value && typeof value === "object") {
 						// A cancelled snapshot has no caller left to dispose a late handle.
 						if (
-							execution.documentOnly &&
 							operation.signal?.aborted &&
 							"dispose" in value &&
 							typeof value.dispose === "function"
@@ -505,32 +503,19 @@ export class BrowserOperations {
 					}
 					return this.views.wrap(value, resource);
 				});
+				if (execution.orderedInput || cleanupMethods.has(name)) return reply;
+				return waitForResult(operation.signal, reply);
 			};
 			if (!usesPage) return operation.track(dispatch);
 			const page = resource as Page;
 			// Cleanup and replies must remain usable while a dialog is open.
-			if (modalSafeMethods.has(name)) {
-				const retire = this.pages.usePage?.(page);
-				return operation.track(() => onSettlement(dispatch, () => retire?.()));
-			}
+			if (modalSafeMethods.has(name)) return operation.track(dispatch);
 			this.dialogs.get(page)?.assertUnblocked();
 			return this.usePage(page, operation, async () => {
-				await this.ready(page);
+				const ready = this.ready(page);
+				if (ready) await waitForResult(operation.signal, ready);
 				this.dialogs.get(page)?.assertUnblocked();
 				operation.signal?.throwIfAborted();
-				// A busy renderer can stall even title() or a snapshot. A cancelled
-				// document call only gives up its own wait, never the page.
-				if (execution.documentOnly && operation.signal) {
-					const signal = operation.signal;
-					const stopped = Promise.withResolvers<never>();
-					const cancel = () => stopped.reject(signal.reason);
-					signal.addEventListener("abort", cancel, { once: true });
-					try {
-						return await Promise.race([dispatch(), stopped.promise]);
-					} finally {
-						signal.removeEventListener("abort", cancel);
-					}
-				}
 				return dispatch();
 			});
 		} catch (error) {
@@ -645,7 +630,7 @@ export class BrowserOperations {
 						this.current.run({ ...execution, observationOnly }, call),
 					);
 				}
-				if (operation.accepting)
+				if (operation.accepting && !operation.signal?.aborted)
 					return operation.track(() => this.current.run(execution, call));
 				if (persistent) {
 					const page =

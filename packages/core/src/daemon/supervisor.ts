@@ -1,10 +1,9 @@
 import { t } from "@boathook/i18n";
 import type { Response } from "../ipc/protocol.ts";
-import { Operation, type Recovery, type Work } from "../runtime/operation.ts";
-import { CommandTimeout } from "../runtime/timeout.ts";
+import { Operation, type Work } from "../runtime/operation.ts";
+import { CommandTimeout, SessionStop } from "../runtime/timeout.ts";
 import type { Reservation } from "./scheduler.ts";
 
-export const drainGraceMs = 3000;
 export type CommandExecution = {
 	signal: AbortSignal;
 	executionDeadline?: number;
@@ -21,41 +20,39 @@ type Invocation = {
 	tab?: string;
 	scope: Operation;
 };
-type Policy = Omit<Recovery, "changed"> & {
-	watch?: (deadline: number | undefined) => void;
-};
-
 export class CommandSupervisor {
 	private readonly running = new Set<Invocation>();
-	constructor(private readonly policy?: Policy) {}
+	constructor(
+		private readonly watch?: (deadline: number | undefined) => void,
+	) {}
 
 	get activeCommand() {
 		let current: Invocation | undefined;
 		for (const invocation of this.running) {
-			const { phase } = invocation.scope.status;
+			const phase = invocation.scope.status;
 			if (!current || phase !== "running") current = invocation;
-			if (phase === "recovering") break;
+			if (phase === "draining") break;
 		}
 		if (!current) return undefined;
-		const { phase, label } = current.scope.status;
+		const phase = current.scope.status;
 		return {
 			command: current.name,
 			phase,
-			tabId: label ?? current.tab,
+			tabId: current.tab,
 			elapsedMs: Math.floor(performance.now() - current.startedAt),
 		};
 	}
 
 	cancelAll() {
-		for (const { scope } of this.running) scope.cancel();
+		for (const { scope } of this.running) scope.cancel(new SessionStop());
 	}
 
 	private publishDeadline() {
-		if (!this.policy?.watch) return;
+		if (!this.watch) return;
 		let earliest = Infinity;
 		for (const { scope } of this.running)
 			earliest = Math.min(earliest, scope.earliest);
-		this.policy.watch(earliest === Infinity ? undefined : earliest);
+		this.watch(earliest === Infinity ? undefined : earliest);
 	}
 
 	// An early reply may outlive or precede settlement. The queue joins only
@@ -70,12 +67,7 @@ export class CommandSupervisor {
 			if (!available)
 				throw new Error(t("daemon.supervisor.reservationAlreadyUsed"));
 			available = false;
-			const scope = new Operation(
-				this.policy && {
-					...this.policy,
-					changed: () => this.publishDeadline(),
-				},
-			);
+			const scope = new Operation(() => this.publishDeadline());
 			const invocation = {
 				name,
 				startedAt: performance.now(),

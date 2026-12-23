@@ -98,11 +98,11 @@ boathook --session qa --tab home tab keep throttled
 
 ### 超时后如何恢复
 
-用 `boathook --json session status qa` 查看 `activeCommand.phase`。正常执行时为 `running`，超时取消后为 `draining`，开始隔离时为 `recovering`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。主线程卡死、来不及发送回执时，也可能收到 `SESSION_DISCONNECTED`。两种情况下操作都可能已生效，boathook 不会自动重放。重试前先核对结果。
+用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。
 
-`run` 和 `page-eval` 超时或 CLI 意外断开时，boathook 会终止本次脚本的 Worker，保留标签页并让后续命令继续。`title`、`snapshot` 等文档读取命令以及 `eval`、`wait --fn` 超时或断开时，boathook 停止等待 Chrome 返回结果，保留标签页。已进入 Chrome 的代码和已发出的请求仍可能在下一条命令开始后生效。网页内部的同步死循环仍可能让页面失去响应。
+命令超时或 CLI 意外断开时，boathook 会终止 `run` 或 `page-eval` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
-其他浏览器操作取消后最多留 3 秒收尾。仍有浏览器调用挂起时，boathook 尝试关闭该调用实际使用的页面。客户端读取回执慢不会占用执行权。共享操作无法收尾，或开始关页后再等 3 秒仍不能确认释放时，会话停止接收命令并退出。主线程卡死时，独立线程在最终期限终止本实例。未保存的页面内容可能丢失。用 `boathook session start qa` 从最近保存的标签记录重新启动。异常退出不会写入授权闲置删除的停机记录。
+按压操作和已经开始提交的配置变更仍需完成清理或回滚才会释放执行权。插件运行在守护进程内，取消后仍可能继续自己的异步工作。如果守护进程的事件循环卡死，超过看门狗期限后实例仍可能被终止，CLI 可能收到 `SESSION_DISCONNECTED`。用 `boathook session start qa` 重新打开最近保存的标签页，未保存的页面内容可能丢失。
 
 ### 验证网络与布局
 
@@ -135,7 +135,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 把 `ID` 换成按下回执中的 `data.inputHold`，用同一标签页的名称或回执中的 `tabId` 选页。一次持有可包含一个键盘键和一个鼠标键，补按另一类时复用原 ID 与截止时间。错误或重复释放会返回错误，且不会发送输入。其他调用者仍可操作其他标签页。可能间接松开按键的操作要求先显式释放。
 
-按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，等已派发的驱动调用结束再松开。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。Chrome 无法清理按压时，boathook 会尝试关掉该页。
+按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，等已派发的驱动调用结束再松开。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。如果按键或鼠标按压无法释放，boathook 会保留该页并阻止复用这次按压。请用 `tab close` 关闭受影响的标签页后再继续。
 
 ### 导航、读正文和执行表达式
 
@@ -757,7 +757,7 @@ sh test/model/check.sh drop
 
 `config` 检查[并发读取](test/model/ConfigRead.tla)与[重启规则](test/model/ConfigRestart.tla)。混用版本、遗漏继承、合并旧覆盖项和丢失快照这四种错误都必须触发对应的反例。
 
-[超时收尾模型](test/model/BoundedDrain.tla)允许浏览器一直不响应。`drain` 检查故障页关闭期间执行权仍受保护，已接收的请求最终结算或进入禁止准入的隔离状态。`session-close` 展示独占会话的命令只关闭挂起的调用所使用的页面。`by-admission` 误用准入范围决定关闭目标，触发 `LiveUse` 反例。`unbounded` 去掉恢复步骤，TLC 应给出永远无法收尾的反例。模型将期限抽象成事件，实际时长由编译版测试验证。
+[超时收尾模型](test/model/BoundedDrain.tla)允许普通浏览器或插件调用一直不返回。`drain` 检查命令能否停止本地等待、释放执行权并保留标签页和会话。`tab-close` 和 `session-close` 分别模拟自动关页和停会话，两者都会违反 `PreserveBrowser`。`unbounded` 模拟无限等待，违反 `Resolved`。模型将期限抽象成事件，实际时长由编译版测试验证。
 
 用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
 

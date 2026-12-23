@@ -7,7 +7,7 @@ import type {
 import type { Response } from "../ipc/result.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { CommandTimeout } from "../runtime/timeout.ts";
+import { ClientDisconnected, SessionStop } from "../runtime/timeout.ts";
 
 export type Script =
 	| { expression: string[] }
@@ -30,10 +30,8 @@ export async function runScript(
 	) => ReturnType<typeof openScriptChannel>,
 	signal: AbortSignal,
 	tabId: string,
-	disconnected?: AbortSignal,
 ): Promise<Response> {
 	signal.throwIfAborted();
-	disconnected?.throwIfAborted();
 	const worker = new Worker(
 		compiledExecutable
 			? "/$bunfs/root/script-worker.js"
@@ -57,11 +55,10 @@ export async function runScript(
 		});
 	worker.addEventListener("close", () => recordPhase("exited"), { once: true });
 	let channel: ReturnType<typeof openScriptChannel> | undefined;
-	const stop = () => reject(disconnected?.reason ?? signal.reason);
 	const abort = () => {
 		// An explicit session stop has a separate, bounded graceful drain.
-		if (signal.reason instanceof CommandTimeout) stop();
-		else send({ abort: true });
+		if (signal.reason instanceof SessionStop) send({ abort: true });
+		else reject(signal.reason);
 	};
 	const fail = () => reject(new Error(t("commands.run.workerExited")));
 	try {
@@ -80,8 +77,7 @@ export async function runScript(
 		port.onmessage = ({ data }: MessageEvent<FromScript>) => {
 			if (
 				!channel ||
-				(signal.aborted && signal.reason instanceof CommandTimeout) ||
-				disconnected?.aborted
+				(signal.aborted && !(signal.reason instanceof SessionStop))
 			)
 				return;
 			if ("result" in data) resolve(data.result);
@@ -93,7 +89,6 @@ export async function runScript(
 		worker.postMessage(remote, [remote]);
 		channel = open((message) => send({ message }));
 		signal.addEventListener("abort", abort, { once: true });
-		disconnected?.addEventListener("abort", stop, { once: true });
 		send({ script, guid: channel.guid, language: getLanguage() });
 		return await promise;
 	} catch (error) {
@@ -102,11 +97,10 @@ export async function runScript(
 		worker.removeEventListener("close", fail);
 		port.onmessageerror = null;
 		signal.removeEventListener("abort", abort);
-		disconnected?.removeEventListener("abort", stop);
 		port.onmessage = null;
 		port.close();
 		recordPhase(
-			disconnected?.aborted
+			signal.reason instanceof ClientDisconnected
 				? "disconnected"
 				: signal.aborted
 					? "cancelled"

@@ -9,7 +9,7 @@ import { handleClick } from "./click.ts";
 import {
 	type PageBehavior,
 	type PageInvocation,
-	readDocument,
+	readPage,
 } from "./definitions/definition.ts";
 import { readProperty } from "./dom-read.ts";
 import { handleFill } from "./fill.ts";
@@ -167,7 +167,7 @@ export const elementActions = {
 		) => handleHover(locator, target, deadline, duration, signal),
 	},
 	text: {
-		behavior: readDocument,
+		behavior: readPage,
 		run: ({ locator, json, deadline }: ElementInvocation) =>
 			readProperty(locator, "text", json, deadline),
 	},

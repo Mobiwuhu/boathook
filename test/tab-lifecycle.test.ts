@@ -201,7 +201,10 @@ test.each([
 			throw Error("escape failed");
 		},
 	});
-	const holds = new InputHolds(() => {});
+	const holds = new InputHolds(
+		() => {},
+		(run) => run(),
+	);
 	const signal = new AbortController().signal;
 	const run = (act: () => Promise<unknown>) =>
 		holds.run(page, undefined, signal, () => controls.withInputFocus(act));

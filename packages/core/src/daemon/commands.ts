@@ -32,7 +32,7 @@ import {
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { resolveTimeout } from "../runtime/timeout.ts";
+import { resolveTimeout, waitForResult } from "../runtime/timeout.ts";
 import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
@@ -41,7 +41,6 @@ import type { Scheduled } from "./scheduler.ts";
 import type { CommandExecution as Budget } from "./supervisor.ts";
 
 type CommandExecution = Budget & {
-	disconnected?: AbortSignal;
 	noticeDialog?: DialogNotice;
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
@@ -105,17 +104,18 @@ export function createSessionCommands(
 		retention: config?.artifacts?.retention?.videos,
 	});
 	const browser = new BrowserOperations(context, {
-		usePage: (page): (() => void) | undefined => tabs.use(page),
 		adoptPage: (page): Promise<void> => tabs.adopt(page),
 		newScratchPage: (): Promise<Page> => tabs.newScratchPage(),
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
 	});
 	const environment = new BrowserEnvironment(deps.stealth);
-	const holds = new InputHolds((error) =>
-		logger.warn(t("daemon.commands.inputHoldCleanupFailed"), {
-			error: String(error),
-		}),
+	const holds = new InputHolds(
+		(error) =>
+			logger.warn(t("daemon.commands.inputHoldCleanupFailed"), {
+				error: String(error),
+			}),
+		(run) => browser.withOrderedInput(run),
 	);
 	const tabs = new ManagedTabs(context, {
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
@@ -189,8 +189,6 @@ export function createSessionCommands(
 	): Promise<Response> {
 		const page = tabs.page(tab);
 		holds.assertCompatible(page, definition.inputUse);
-		const documentOnly =
-			"documentOnly" in definition && definition.documentOnly;
 		const activity =
 			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
@@ -200,9 +198,7 @@ export function createSessionCommands(
 			const invoke = () =>
 				browser.run(
 					page,
-					documentOnly && execution.disconnected
-						? AbortSignal.any([execution.signal, execution.disconnected])
-						: execution.signal,
+					execution.signal,
 					(signal) =>
 						usePage(
 							tab,
@@ -210,15 +206,16 @@ export function createSessionCommands(
 							{ ...execution, signal },
 							definition.effect === "read",
 							async (invocation) => {
-								if (documentOnly)
-									return browser.withDocumentCalls(() => run(invocation));
 								const use = definition.inputUse;
 								if (!use) return run(invocation);
-								const result = await invocation.environment.withInputFocus(
-									() => run(invocation),
+								const modifiers =
 									typeof use === "object" && "modifiers" in use
 										? use.modifiers
-										: undefined,
+										: undefined;
+								const act = () => run(invocation);
+								const result = await invocation.environment.withInputFocus(
+									modifiers?.length ? () => browser.withOrderedInput(act) : act,
+									modifiers,
 								);
 								recovery = result.recovery;
 								return result.value;
@@ -300,11 +297,11 @@ export function createSessionCommands(
 	): Promise<T> {
 		checkBudget(execution);
 		const page = tabs.page(tab);
-		await tabs.ready(page);
+		await waitForResult(execution.signal, tabs.ready(page));
 		checkBudget(execution);
 		// Session commands (including scripts) can enter here without onTab.
 		tab.dialogs.assertUnblocked();
-		await browser.withDocumentCalls(() => verifyDocuments(tab.identity.refs));
+		await verifyDocuments(tab.identity.refs);
 		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
 		const exposed = browser.expose(page);
@@ -320,7 +317,6 @@ export function createSessionCommands(
 								(send) => browser.scriptChannel(page, send),
 								execution.signal,
 								tab.identity.id,
-								execution.disconnected,
 							),
 						clipboard: services.clipboard,
 						activeTabState: tab,
@@ -376,7 +372,7 @@ export function createSessionCommands(
 						tabPage: (tab) => browser.expose(tabs.page(tab)),
 						resumeTab: async (tab) => {
 							const page = tabs.page(tab);
-							await tabs.ready(page);
+							await waitForResult(signal, tabs.ready(page));
 							signal.throwIfAborted();
 							await environment.forPage(page, signal).resumeForForeground();
 						},

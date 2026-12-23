@@ -155,7 +155,7 @@ describe("integration: timeout", () => {
 		probe.prepare = (tab: { url(): string }) =>
 			tab.url().endsWith("/preparing") ? ready.promise : Promise.resolve();
 		const settings = await resolveConfig(
-			{ plugins: [{ id: "probe", entry }] },
+			{ plugins: [{ id: "probe", entry, enabled: true }] },
 			config.dir,
 		);
 		const plugins = await createSessionPlugins(settings, async () => {});
@@ -186,6 +186,14 @@ describe("integration: timeout", () => {
 				ok: false,
 				code: "COMMAND_OUTCOME_UNKNOWN",
 			});
+			// The tab owns preparation. A timed-out waiter must release its
+			// reservation without cancelling initialization for the next user.
+			const instance = await sendSocketRequest<Response>(config.socketPath, {
+				cmd: instanceCommand,
+				args: [],
+			});
+			expect(instance.ok).toBe(true);
+			expect(instance).not.toHaveProperty("data.activeCommand");
 			ready.resolve();
 			expect(
 				await sendSocketRequest(config.socketPath, {
@@ -203,7 +211,7 @@ describe("integration: timeout", () => {
 		}
 	});
 
-	test("command that exceeds timeout returns timeout error", async () => {
+	test("navigation timeout releases the tab while Chrome still owes the reply", async () => {
 		const config = testPaths();
 		const navigation = Promise.withResolvers<void>();
 		const page = mockPage({ goto: mock(() => navigation.promise) });
@@ -224,16 +232,16 @@ describe("integration: timeout", () => {
 			if (!response.ok) {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
 			}
+			// A second command must finish before the navigation reply arrives.
+			expect(
+				await sendCommand(config.socketPath, "title", [], 500),
+			).toMatchObject({ ok: true, data: "Mock Title" });
 			const instance = await sendSocketRequest<Response>(config.socketPath, {
 				cmd: instanceCommand,
 				args: [],
 			});
-			expect(instance).toMatchObject({
-				ok: true,
-				data: {
-					activeCommand: { command: "goto", elapsedMs: expect.any(Number) },
-				},
-			});
+			expect(instance.ok).toBe(true);
+			expect(instance).not.toHaveProperty("data.activeCommand");
 		} finally {
 			navigation.resolve();
 			await shutdown();

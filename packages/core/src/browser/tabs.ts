@@ -7,7 +7,6 @@ import type {
 	Page,
 	Route,
 } from "playwright";
-import { onInterrupt } from "../runtime/operation.ts";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
@@ -68,7 +67,6 @@ type RegisteredPage = {
 	readonly tab?: TabState;
 	readonly ready: Promise<void>;
 	closing?: Promise<void>;
-	physicalClose?: Promise<void>;
 	released?: Promise<void>;
 };
 type CloseOptions = { reason?: string };
@@ -164,11 +162,7 @@ export class ManagedTabs {
 	private isOpen(page: Page): boolean {
 		const entry = this.pages.get(page);
 		return Boolean(
-			entry &&
-				!entry.closing &&
-				!entry.physicalClose &&
-				!entry.released &&
-				!page.isClosed(),
+			entry && !entry.closing && !entry.released && !page.isClosed(),
 		);
 	}
 
@@ -354,31 +348,6 @@ export class ManagedTabs {
 		if (!existing) await this.prepare(entry);
 	}
 
-	// Admission deliberately hides closing pages. Recovery stays bound to the
-	// original entry and can bypass a beforeClose hook waiting on this very use.
-	use(page: Page) {
-		const entry = this.pages.get(page);
-		if (!entry || entry.released) return;
-		return onInterrupt(async () => {
-			await this.closeDriver(entry, {
-				reason: t("browser.tabs.commandRecoveryDeadlineExceeded"),
-			});
-			await this.release(entry);
-		}, entry.tab?.identity.id);
-	}
-
-	private closeDriver(entry: RegisteredPage, options?: CloseOptions) {
-		entry.physicalClose ??= Promise.resolve()
-			.then(async () => {
-				if (!entry.page.isClosed()) await entry.page.close(options);
-			})
-			.catch((error: unknown) => {
-				entry.physicalClose = undefined;
-				throw error;
-			});
-		return entry.physicalClose;
-	}
-
 	close(tab: TabState): Promise<void> {
 		return this.closePage(this.page(tab));
 	}
@@ -402,16 +371,11 @@ export class ManagedTabs {
 		entry.closing ??= Promise.resolve()
 			.then(async () => {
 				const { page } = entry;
-				const retire = this.use(page);
 				try {
 					await entry.ready.catch(() => {});
 					if (!page.isClosed()) await this.events.beforeClose?.(page);
 				} finally {
-					try {
-						await this.closeDriver(entry, options);
-					} finally {
-						retire?.();
-					}
+					if (!page.isClosed()) await page.close(options);
 					await this.release(entry);
 				}
 			})

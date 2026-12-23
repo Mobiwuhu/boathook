@@ -60,7 +60,7 @@ Recover == /\ s.phase = "restore"
                                 \/ (s.outcome = "rejected" /\ Fault = "lost"))
                                THEN "retiring" ELSE @,
                      !.phase = "release"]
-\* If physical cleanup and tab close both fail, the page stays fenced.
+\* A failed physical cleanup leaves the page fenced for input.
 Reclaim == /\ s.lease = "retiring" /\ (~s.busy \/ Fault = "early")
            /\ \E released \in BOOLEAN:
                  s' = [s EXCEPT !.dropped = @ \/ (s.drag /\ Fault = "drop"),

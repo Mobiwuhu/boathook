@@ -8,13 +8,13 @@ import {
 	readProperty,
 	readStyles,
 } from "../dom-read.ts";
-import { commandGroup, parsedPageCommand, readDocument } from "./definition.ts";
+import { commandGroup, parsedPageCommand, readPage } from "./definition.ts";
 
 const selector = z.object({ selector: z.string().trim().min(1) });
 
 function read(description: string, key: ElementProperty) {
 	return parsedPageCommand({
-		behavior: readDocument,
+		behavior: readPage,
 		description,
 		args: selector,
 		async run({ target, request, input, executionDeadline }) {
@@ -36,7 +36,7 @@ export const domCommands = {
 		},
 		{
 			value: parsedPageCommand({
-				behavior: readDocument,
+				behavior: readPage,
 				description: t("help.dom.readLiveControlValueSensitiveFields"),
 				args: selector,
 				run: async ({ target, request, input }) =>
@@ -46,14 +46,14 @@ export const domCommands = {
 					),
 			}),
 			box: parsedPageCommand({
-				behavior: readDocument,
+				behavior: readPage,
 				description: t("help.dom.readElementRectangleInMainViewport"),
 				args: selector,
 				run: async ({ page, target, input }) =>
 					readBox(page, await singleElement(target(), input.args.selector)),
 			}),
 			styles: parsedPageCommand({
-				behavior: readDocument,
+				behavior: readPage,
 				description: t("help.dom.readComputedCssPropertiesIncludingCustom"),
 				syntax: "delimited",
 				args: selector.extend({

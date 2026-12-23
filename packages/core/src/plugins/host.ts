@@ -24,6 +24,7 @@ import {
 import type { Request } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { waitForResult } from "../runtime/timeout.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import { loadProductPlugin, validateRuntimeOptions } from "./modules.ts";
 
@@ -100,10 +101,17 @@ function assertCanCommit(execution: PluginExecution): void {
 
 async function runPluginCommand(
 	id: string,
-	run: () => Promise<Response>,
+	invocation: PluginInvocation,
+	run: (execution: PluginExecution) => unknown,
+	commit?: (result: unknown, execution: PluginExecution) => Promise<Response>,
 ): Promise<Response> {
 	try {
-		return await run();
+		const execution = commandExecution(invocation);
+		execution.signal.throwIfAborted();
+		// Only abandon plugin code. Once the host begins a configuration
+		// transaction, it must finish committing or rolling back before reuse.
+		const result = await waitForResult(execution.signal, run(execution));
+		return commit ? await commit(result, execution) : pluginResponse(result);
 	} catch (error) {
 		if (isCommandError(error)) return pluginError(error);
 		return {
@@ -415,13 +423,8 @@ export async function createSessionPlugins(
 				return {
 					scope: "page",
 					run: (invocation) =>
-						runPluginCommand(plugin.name, async () =>
-							pluginResponse(
-								await run({
-									page: pageFacade(invocation.page),
-									execution: commandExecution(invocation),
-								}),
-							),
+						runPluginCommand(plugin.name, invocation, (execution) =>
+							run({ page: pageFacade(invocation.page), execution }),
 						),
 				};
 			}
@@ -430,42 +433,45 @@ export async function createSessionPlugins(
 				return {
 					scope: "inspect",
 					run: (invocation) =>
-						runPluginCommand(plugin.name, async () =>
-							pluginResponse(
-								await run({
-									execution: commandExecution(invocation),
-									config: Object.freeze({
-										current: structuredClone(loaded.options),
-									}),
+						runPluginCommand(plugin.name, invocation, (execution) =>
+							run({
+								execution,
+								config: Object.freeze({
+									current: structuredClone(loaded.options),
 								}),
-							),
+							}),
 						),
 				};
 			}
 			const run = command.prepare(argv);
 			return {
 				scope: "session",
-				run: (invocation) =>
-					runPluginCommand(plugin.name, async () => {
-						const edits = new Map<symbol, ConfigEdit>();
-						const execution = commandExecution(invocation);
-						const result = await run({
-							execution,
-							config: Object.freeze<PluginConfig>({
-								current: structuredClone(loaded.options),
-								change(edit) {
-									const change = Symbol();
-									edits.set(change, edit);
-									return change;
-								},
+				run: (invocation) => {
+					const edits = new Map<symbol, ConfigEdit>();
+					return runPluginCommand(
+						plugin.name,
+						invocation,
+						(execution) =>
+							run({
+								execution,
+								config: Object.freeze<PluginConfig>({
+									current: structuredClone(loaded.options),
+									change(edit) {
+										const change = Symbol();
+										edits.set(change, edit);
+										return change;
+									},
+								}),
 							}),
-						});
-						const edit =
-							typeof result === "symbol" ? edits.get(result) : undefined;
-						return edit
-							? saveOptions(loaded, edit, execution)
-							: pluginResponse(result);
-					}),
+						async (result, execution) => {
+							const edit =
+								typeof result === "symbol" ? edits.get(result) : undefined;
+							return edit
+								? saveOptions(loaded, edit, execution)
+								: pluginResponse(result);
+						},
+					);
+				},
 			};
 		});
 	}

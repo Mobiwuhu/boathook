@@ -2247,6 +2247,8 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await withTimeout(() => entered.promise, 5_000);
 		await timeout(...healthy, "title");
 		await timeout(...healthy, "snapshot");
+		await timeout(...healthy, "storage", "local", "get", "missing");
+		await timeout(...healthy, "wait", "#run-check");
 		assert.equal(await run(...scope, "--tab", "stuck", "title"), "");
 	} finally {
 		unblock.resolve();
@@ -2573,6 +2575,15 @@ async function checkTabExecution() {
 					let savedPage;
 					return { commands: [
 						command.page({
+							name: "outside", summary: "Wait outside the driver and attempt a late write",
+							args: z.object({ url: z.string() }),
+							async run({ page, input }) {
+								await fetch(input.url);
+								try { await page.evaluate(() => document.title = "leaked"); }
+								finally { await fetch(input.url, { method: "POST" }); }
+							},
+						}),
+						command.page({
 							name: "hold", summary: "Wait inside the selected tab",
 							args: z.object({ url: z.string(), title: z.string() }),
 							flags: z.object({ guarded: z.boolean().default(false) }),
@@ -2715,27 +2726,39 @@ async function checkTabExecution() {
 		await cleanup.started;
 		const timeout = await cleanup.result;
 		assert.equal(JSON.parse(timeout.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
-		const stillQueued = await command([
-			"--json",
-			...left,
-			"--timeout",
-			"400",
-			"title",
-		]);
-		assert.equal(JSON.parse(stillQueued.out).error.code, "COMMAND_NOT_STARTED");
-		const close = await command([
-			"--json",
-			...scope,
-			"--timeout",
-			"400",
-			"--tab",
-			"wbs",
-			"tab",
-			"close",
-		]);
-		assert.equal(JSON.parse(close.out).error.code, "COMMAND_NOT_STARTED");
+		// The old driver call is still waiting for its HTTP reply. The plugin
+		// has already lost dispatch authority, so both tabs can be used.
+		assert.equal(
+			await run(...left, "--timeout", "1500", "title"),
+			"first finished",
+		);
+		assert.equal(await run(...right, "title"), "Clicked");
 		cleanup.release();
 		assert.equal(await run(...scope, "title"), "first finished");
+
+		const outside = gatedCommand("/outside", [
+			...left,
+			"--timeout",
+			"1200",
+			...plugin,
+			"outside",
+			new URL("/outside", site.url).href,
+		]);
+		await outside.started;
+		assert.equal(
+			JSON.parse((await outside.result).out).error.code,
+			"COMMAND_OUTCOME_UNKNOWN",
+		);
+		try {
+			assert.equal(
+				await run(...left, "--timeout", "1500", "title"),
+				"first finished",
+			);
+		} finally {
+			outside.release();
+		}
+		await withTimeout(() => outside.cancelled, 5000);
+		assert.equal(await run(...left, "title"), "first finished");
 
 		const guarded = hold(left, "Ran after deadline", "2500", true);
 		await guarded.started;
@@ -3076,7 +3099,7 @@ async function checkTabExecution() {
 		site.stop(true);
 	}
 	console.log(
-		"PASS: page commands overlap across tabs, session commands wait, deadlines retain the lane, and tabs own dialogs and intercepts",
+		"PASS: page commands overlap across tabs, session commands wait, deadlines release ordinary waits, and tabs own dialogs and intercepts",
 	);
 }
 

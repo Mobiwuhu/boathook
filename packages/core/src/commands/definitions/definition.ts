@@ -101,15 +101,12 @@ type CommandMetadata = {
 // One page action selects one complete policy. A reader cannot request input
 // focus, and following a popup always requires pointer admission.
 export type PageBehavior =
-	| { effect: "read"; inputUse?: never; documentOnly?: boolean }
+	| { effect: "read"; inputUse?: never }
 	| { effect: "activate"; inputUse: "pointer" | ModifiedPointer }
 	| { effect: "change"; inputUse?: InputUse }
-	| { effect: "invalidate"; inputUse?: "unheld"; documentOnly?: boolean };
+	| { effect: "invalidate"; inputUse?: "unheld" };
 
 export const readPage = { effect: "read" } as const;
-// Document calls can abandon a late renderer reply. Other readers may own
-// browser settings, output files or other resources that still need cleanup.
-export const readDocument = { ...readPage, documentOnly: true } as const;
 export const changePage = { effect: "change" } as const;
 export const inputAction = (inputUse: InputUse): PageBehavior => ({
 	effect: "change",

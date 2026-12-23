@@ -2,7 +2,7 @@ import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { type Parser, z } from "incur";
 import { type AssertCondition, handleAssert } from "../assert.ts";
-import { commandGroup, parsedPageCommand, readDocument } from "./definition.ts";
+import { commandGroup, parsedPageCommand, readPage } from "./definition.ts";
 
 function condition<A extends z.ZodObject>(
 	description: string,
@@ -12,7 +12,7 @@ function condition<A extends z.ZodObject>(
 	) => AssertCondition,
 ) {
 	return parsedPageCommand<A>({
-		behavior: readDocument,
+		behavior: readPage,
 		description,
 		args,
 		syntax: "delimited",

@@ -2,9 +2,16 @@ import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { BrowserContext, Page, Response } from "playwright";
 import { PageDialogs } from "../../packages/core/src/browser/dialogs.ts";
+import { InputHolds } from "../../packages/core/src/browser/input-holds.ts";
 import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
 
-function browserPage(context: BrowserContext, methods: Partial<Page> = {}) {
+function browserPage(
+	context: BrowserContext,
+	methods: Partial<Omit<Page, "keyboard" | "mouse">> & {
+		keyboard?: Partial<Page["keyboard"]>;
+		mouse?: Partial<Page["mouse"]>;
+	} = {},
+) {
 	const events = new EventEmitter();
 	const page = Object.assign(events, {
 		context: () => context,
@@ -74,6 +81,84 @@ test("a released browser view cannot dispatch and an outstanding call keeps its 
 	expect(evaluate).toHaveBeenCalledTimes(1);
 });
 
+test("a stalled wheel releases the tab before its late driver failure", async () => {
+	const context = {} as BrowserContext;
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	class Mouse {
+		async wheel() {
+			started.resolve();
+			await reply.promise;
+		}
+	}
+	const { page } = browserPage(context, {
+		mouse: new Mouse(),
+		async title() {
+			return "same page";
+		},
+	});
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const stop = new AbortController();
+	const wheel = operations.run(page, stop.signal, () =>
+		view.mouse.wheel(0, 300),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	try {
+		await expect(wheel).rejects.toThrow("expired");
+		expect(await operations.run(page, undefined, () => view.title())).toBe(
+			"same page",
+		);
+	} finally {
+		reply.reject(new Error("late wheel failure"));
+	}
+});
+
+test("an expired physical press settles before its owner sends the matching release", async () => {
+	const context = {} as BrowserContext;
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const sequence: string[] = [];
+	class Keyboard {
+		async down() {
+			started.resolve();
+			await reply.promise;
+			sequence.push("down");
+		}
+		async up() {
+			sequence.push("up");
+		}
+	}
+	const { page } = browserPage(context, {
+		keyboard: new Keyboard(),
+	});
+	const operations = new BrowserOperations(context);
+	const holds = new InputHolds(
+		() => {},
+		(run) => operations.withOrderedInput(run),
+	);
+	const stop = new AbortController();
+	const pressing = holds.run(page, undefined, stop.signal, (signal) =>
+		operations.run(page, signal, (current) =>
+			holds
+				.forPage(page, operations.expose(page), "a", current)
+				.down({ kind: "keyboard", value: "Shift" }),
+		),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	const failed = expect(pressing).rejects.toThrow("expired");
+	try {
+		await Bun.sleep(0);
+		expect(sequence).toEqual([]);
+	} finally {
+		reply.resolve();
+		await failed;
+	}
+	expect(sequence).toEqual(["down", "up"]);
+});
+
 test("a late document result cannot release the next command on the same tab", async () => {
 	const context = {} as BrowserContext;
 	const started = [
@@ -93,31 +178,28 @@ test("a late document result cannot release the next command on the same tab", a
 			return undefined as Result;
 		},
 	});
-	const release = mock(() => {});
-	const operations = new BrowserOperations(context, { usePage: () => release });
+	const operations = new BrowserOperations(context);
 	operations.attach(page, dialogs);
 	const exposed = operations.expose(page);
 	const stop = new AbortController();
 	const evaluate = () => exposed.evaluate(() => undefined);
-	const first = operations.run(page, stop.signal, () =>
-		operations.withDocumentCalls(evaluate),
-	);
+	const first = operations.run(page, stop.signal, evaluate);
 	await started[0].promise;
 	stop.abort(new Error("expired"));
 	await expect(first).rejects.toThrow("expired");
-	expect(release).toHaveBeenCalledTimes(1);
 	const second = operations.run(page, undefined, evaluate);
 	await started[1].promise;
 	try {
 		replies[0].resolve();
 		await Bun.sleep(0);
-		expect(release).toHaveBeenCalledTimes(1);
 		await expect(operations.run(page, undefined, () => {})).rejects.toThrow();
 	} finally {
 		replies[1].resolve();
 		await second;
 	}
-	expect(release).toHaveBeenCalledTimes(2);
+	await expect(
+		operations.run(page, undefined, () => "available"),
+	).resolves.toBe("available");
 });
 
 test("a late snapshot handle is released after its reader has left", async () => {
@@ -137,9 +219,7 @@ test("a late snapshot handle is released after its reader has left", async () =>
 	operations.attach(page, dialogs);
 	const stop = new AbortController();
 	const read = operations.run(page, stop.signal, () =>
-		operations.withDocumentCalls(() =>
-			operations.expose(page).evaluateHandle(() => document),
-		),
+		operations.expose(page).evaluateHandle(() => document),
 	);
 	await started.promise;
 	stop.abort(new Error("expired"));
@@ -288,8 +368,7 @@ test.each([
 			return 83 as Result;
 		},
 	});
-	const usePage = mock(() => () => {});
-	const operations = new BrowserOperations(context, { usePage });
+	const operations = new BrowserOperations(context);
 	operations.attach(tab.page, tab.dialogs);
 	const exposed = operations.expose(tab.page);
 	const dismiss = mock(async () => {});
@@ -305,7 +384,6 @@ test.each([
 			exposed.evaluate(() => 83),
 		);
 	await expect(run()).rejects.toMatchObject({ code: "DIALOG_OPEN" });
-	expect(usePage).not.toHaveBeenCalled();
 	expect(tab.dialogs.pending).toBe(pending);
 	expect(evaluate).not.toHaveBeenCalled();
 	expect(dismiss).not.toHaveBeenCalled();
@@ -340,7 +418,9 @@ test("cancellation blocks new browser actions, dismisses owned dialogs and waits
 	let returned = false;
 	const running = operations
 		.run(tab.page, controller.signal, async () => {
-			await page.evaluate(() => undefined);
+			await expect(page.evaluate(() => undefined)).rejects.toMatchObject({
+				name: "AbortError",
+			});
 			await expect(page.evaluate(() => undefined)).rejects.toMatchObject({
 				name: "AbortError",
 			});
