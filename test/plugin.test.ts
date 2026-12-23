@@ -419,35 +419,6 @@ test("rejects repeated commands after normalizing their path", async () => {
 	});
 });
 
-test("registers custom reporters and rejects duplicate or reserved names", async () => {
-	const plugin = fixture(`create() { return { reporters: [
-		{ name: "teamcity", render: ({ flowName }) => ".tc " + flowName },
-	] }; }`);
-	const config = await resolveConfig({ plugins: [plugin] }, root);
-	const host = await createSessionPlugins(config, async () => {});
-	expect(
-		host.customReporters
-			.get("teamcity")
-			?.render({ flowName: "example", results: [], durationMs: 0 }),
-	).toBe(".tc example");
-	for (const name of ["teamcity", "json"]) {
-		const entry = join(root, `reporter-${name}.ts`);
-		writeFileSync(
-			entry,
-			`export default { name: "another", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
-			create() { return { reporters: [{ name: ${JSON.stringify(name)}, render: () => "" }] }; }
-		};`,
-		);
-		const invalid = await resolveConfig(
-			{ plugins: [plugin, { id: "another", entry }] },
-			root,
-		);
-		await expect(
-			createSessionPlugins(invalid, async () => {}),
-		).rejects.toMatchObject({ code: "INVALID_PLUGIN" });
-	}
-});
-
 test("inspection prepares once and exposes only an isolated configuration snapshot", async () => {
 	const plugin = fixture(
 		'optionsSchema:z.object({nested:z.object({count:z.number()})}),create({command}){let parsed=0;return {commands:[command.inspect({name:"read",summary:"read",args:z.object({label:z.string().transform(v=>{parsed++;return v})}),run({config,input,page}){const count=config.current.nested.count++;return {count,parsed,label:input.label,change:"change" in config,page:!!page}}})]}}',

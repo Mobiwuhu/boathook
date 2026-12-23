@@ -119,12 +119,21 @@ export function writeJsonArtifact(
 	return outPath;
 }
 
-export function createFlowFile(
-	outDir: string,
-	filename: string,
-	steps: unknown,
-): string {
-	return writeJsonArtifact(outDir, filename, { steps });
+export async function measureCommands(
+	run: BenchmarkSession["run"],
+	commands: string[][],
+) {
+	const start = performance.now();
+	const samples = [];
+	for (const args of commands) {
+		const result = await run(["--json", ...args]);
+		assertSuccess(result, args[0] ?? "command");
+		samples.push({ args, durationMs: result.durationMs });
+	}
+	return {
+		durationMs: Math.round(performance.now() - start),
+		commands: samples,
+	};
 }
 
 export function assertSuccess(run: CommandRun, label: string): void {

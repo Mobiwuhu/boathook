@@ -141,10 +141,12 @@ test("press declares the modifiers it would release from its validated keys", as
 
 test("unrecoverable temporary input releases an earlier hold owned by the same caller", async () => {
 	const { holds, page, up } = fixture();
-	const owner = Symbol();
 	try {
-		await holds.run(page, owner, signal(), (current) =>
-			holds.forPage(page, page, "tab", current).down(key),
+		const { inputHold: owner } = await holds.run(
+			page,
+			undefined,
+			signal(),
+			(current) => holds.forPage(page, page, "tab", current).down(key),
 		);
 		await expect(
 			holds.run(page, owner, signal(), async () => {

@@ -21,8 +21,6 @@ import {
 	overridePlugin,
 	type SessionConfig,
 } from "../config/session.ts";
-import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
-import { isFlowReporter } from "../flows/reporters.ts";
 import type { Request } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
@@ -185,7 +183,6 @@ export async function createSessionPlugins(
 	const pageWork = new Set<Promise<void>>();
 	const contextResources = new AsyncDisposableStack();
 	const info: SessionPluginManifest[] = [];
-	const customReporters = new CustomReporterRegistry();
 
 	function browser(): BrowserOperations {
 		if (!operations)
@@ -492,21 +489,9 @@ export async function createSessionPlugins(
 		info.push({ ...manifest, entry: spec.entry, source: spec.source });
 		for (const command of instance.commands ?? [])
 			registerCommand(loaded, command);
-		for (const reporter of instance.reporters ?? []) {
-			if (isFlowReporter(reporter.name) || customReporters.has(reporter.name))
-				throw new CommandError(
-					"INVALID_PLUGIN",
-					t("plugins.host.pluginSReporterAlreadyInUse", {
-						id: spec.id,
-						name: reporter.name,
-					}),
-				);
-			customReporters.register(reporter);
-		}
 	}
 	return {
 		prepare: (name: string, argv: string[]) => commands.get(name)?.(argv),
-		configuration: () => structuredClone(applied),
 		inspectConfiguration(id?: string): Response {
 			try {
 				return jsonResponse(inspectConfig(applied, id, rollbackFailed));
@@ -520,7 +505,6 @@ export async function createSessionPlugins(
 		requireHealthyConfiguration,
 		manifests: Object.freeze(info),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
-		customReporters,
 		async prepareContext(
 			context: BrowserContext,
 			url: string | undefined,

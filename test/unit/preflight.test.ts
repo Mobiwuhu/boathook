@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import { selectBuiltinCommand } from "../../packages/core/src/commands/catalog.ts";
-import type { FlowCommand } from "../../packages/core/src/config/schema.ts";
 import { prepareCli } from "../support/commands.ts";
 
 function prepare(cmd: string, args: string[]) {
@@ -102,7 +101,7 @@ test.each(
 });
 
 test("prepares valid named targets and filters and rejects conflicts", () => {
-	const cases: FlowCommand[] = [
+	const cases: Parameters<typeof commandOperands>[0][] = [
 		{ command: "frame switch", input: { selector: "#frame" } },
 		{ command: "frame switch", input: { target: "0" } },
 		{

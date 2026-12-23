@@ -9,8 +9,6 @@ import type {
 } from "../../browser/input-holds.ts";
 import type { DocumentRoot, TabState } from "../../browser/tabs.ts";
 import type { CommandConfig } from "../../config/schema.ts";
-import type { CustomReporterRegistry } from "../../flows/custom-reporter.ts";
-import type { FlowRuntime } from "../../flows/runner.ts";
 import type {
 	CommandFailure,
 	CommandFields,
@@ -21,7 +19,6 @@ import type { Response } from "../../ipc/result.ts";
 import type { SessionClipboard } from "../clipboard.ts";
 import type { DialogInput } from "../dialog.ts";
 import type { PublishedState } from "../queries.ts";
-import type { createRecordHandler } from "../record/handler.ts";
 import type { Script } from "../script.ts";
 import type { TabRegistry } from "../tab.ts";
 import type { createTraceRecorder } from "../trace.ts";
@@ -30,10 +27,8 @@ import type { createVideoState } from "../video.ts";
 type SessionCommandServices = {
 	clipboard: SessionClipboard;
 	config: CommandConfig | null;
-	customReporters?: CustomReporterRegistry;
 	videoState: ReturnType<typeof createVideoState>;
 	trace: ReturnType<typeof createTraceRecorder>;
-	record: ReturnType<typeof createRecordHandler>;
 };
 export type SessionInvocation = SessionCommandServices & {
 	request: Request;
@@ -42,11 +37,6 @@ export type SessionInvocation = SessionCommandServices & {
 	withPage: UsePage;
 	withContext: <T>(
 		run: (context: BrowserInvocation) => T | Promise<T>,
-	) => Promise<T>;
-	flowRuntime: FlowRuntime;
-	runRole: <T>(
-		environment: string,
-		run: (runtime: FlowRuntime) => Promise<T>,
 	) => Promise<T>;
 };
 export type PageInvocation = Pick<
@@ -81,7 +71,6 @@ type SessionServices = Omit<SessionInvocation, "withContext">;
 export type ContextInvocation = SessionServices & BrowserInvocation;
 type Inventory = {
 	request: Readonly<Request>;
-	config: CommandConfig | null;
 	videoState: Pick<
 		SessionCommandServices["videoState"],
 		"status" | "directory"
@@ -94,8 +83,6 @@ export type ReadCliInput = (
 	stdin: Bun.BunFile,
 ) => Promise<void>;
 type CommandMetadata = {
-	// Unmarked commands can be called both directly and from a flow.
-	entry?: "standalone" | "step";
 	syntax?: OperandSyntax;
 	readCliInput?: ReadCliInput;
 	requiresTab?: boolean;
@@ -178,7 +165,7 @@ export type BuiltinCommand =
 
 type GroupMetadata = Pick<
 	CommandMetadata,
-	"description" | "usage" | "timeoutExempt" | "entry"
+	"description" | "usage" | "timeoutExempt"
 >;
 export type CommandGroup = GroupMetadata &
 	ReturnType<typeof groupSchema> & {
@@ -221,7 +208,6 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	CommandMetadata,
 	| "description"
 	| "usage"
-	| "entry"
 	| "details"
 	| "timeoutExempt"
 	| "keepsSnapshot"

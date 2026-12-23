@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
 export async function checkTabPolicy(
-	{ run, command, sessions, scratch }: Harness,
+	{ run, command, sessions }: Harness,
 	headed = false,
 ) {
 	const name = headed ? "tab-policy-headed" : "tab-policy-headless";
@@ -183,17 +182,8 @@ export async function checkTabPolicy(
 			"PASS: background form kept selection and foreground, switching resumed native scheduling",
 			{ headed, afterSwitch },
 		);
-		const flow = join(scratch, `${name}.json`);
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "tab keep", input: { mode: "live" } },
-					{ command: "tab keep", input: { mode: "throttled" } },
-				],
-			}),
-		);
-		await cli("--tab", "background", "flow", "run", flow);
+		await cli("--tab", "background", "tab", "keep", "live");
+		await cli("--tab", "background", "tab", "keep", "throttled");
 		assert.equal(await cli("title"), "front");
 		assert.equal((await metrics("background")).visibility, "hidden");
 		console.log(

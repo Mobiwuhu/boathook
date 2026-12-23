@@ -2,8 +2,6 @@ import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { BrowserContext, Page } from "playwright";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
-import { CommandScheduler } from "../packages/core/src/daemon/scheduler.ts";
-import { CommandSupervisor } from "../packages/core/src/daemon/supervisor.ts";
 import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
 import { documentFixture } from "./support/refs.ts";
 
@@ -122,59 +120,6 @@ test.each([
 			run({ command: "keydown", input: { key: "Alt" } }),
 		).rejects.toMatchObject({ code: "TAB_NOT_ACTIVE" });
 	} finally {
-		await commands.close();
-	}
-});
-
-test("a Flow preserves a completed action and drains its timed-out driver read before the next step", async () => {
-	const { driver, events, commands } = await fixture();
-	const started = Promise.withResolvers<void>();
-	const finish = Promise.withResolvers<void>();
-	driver.read = () => {
-		started.resolve();
-		return finish.promise;
-	};
-	const scheduler = new CommandScheduler(
-		new CommandSupervisor().start,
-		() => {},
-	);
-	const work = scheduler.enqueue({
-		run: async (execute) => {
-			await execute("flow run", async (execution) => {
-				const runtime = commands.flowRuntime(
-					{ cmd: "flow", args: ["run"], json: true },
-					{ ...execution, inputOwner: Symbol() },
-				);
-				const result = await runtime.execute({
-					command: "keydown",
-					input: { key: "Shift" },
-					timeout: 250,
-					observe: true,
-				});
-				expect(result).toMatchObject({
-					ok: true,
-					data: {
-						action: { status: "completed" },
-						observation: { status: "timeout" },
-					},
-				});
-				await runtime.execute({ command: "title" });
-				return { ok: true, data: "done" };
-			});
-		},
-	});
-	try {
-		await Promise.race([started.promise, work]);
-		await Bun.sleep(320);
-		expect(events).toContain("read");
-		expect(events).not.toContain("title");
-		finish.resolve();
-		await work;
-		expect(events.indexOf("settled")).toBeGreaterThan(-1);
-		expect(events.indexOf("title")).toBeGreaterThan(events.indexOf("settled"));
-	} finally {
-		finish.resolve();
-		await work.catch(() => {});
 		await commands.close();
 	}
 });

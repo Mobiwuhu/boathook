@@ -152,26 +152,11 @@ export async function checkDownload({
 			(await data("download", "#redirect", "redirect.txt")).filename,
 			"beta.txt",
 		);
-		const flow = join(scratch, "download.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "click", input: { selector: "#b" } },
-					{
-						command: "wait",
-						input: { download: "flow-b.txt", expectMinSize: 4 },
-					},
-					{
-						command: "download",
-						input: { selector: "#a", path: "flow-a.txt" },
-					},
-				],
-			}),
-		);
-		assert.equal((await data("flow", "run", flow)).summary.passed, 3);
-		assert.equal(await Bun.file(join(scratch, "flow-b.txt")).text(), "beta");
-		assert.equal(await Bun.file(join(scratch, "flow-a.txt")).text(), "alpha");
+		await cli("click", "#b");
+		await cli("wait", "--download", "second-b.txt", "--expect-min-size", "4");
+		await cli("download", "#a", "second-a.txt");
+		assert.equal(await Bun.file(join(scratch, "second-b.txt")).text(), "beta");
+		assert.equal(await Bun.file(join(scratch, "second-a.txt")).text(), "alpha");
 		await cli("tab", "rename", "first");
 		await cli("tab", "new", site.url.href, "--name", "second");
 		await Promise.all([
@@ -185,7 +170,7 @@ export async function checkDownload({
 		assert.equal(await Bun.file(a.path).text(), "beta");
 		assert.equal(await Bun.file(b.path).text(), "alpha");
 		console.log(
-			"PASS: downloads respect child frame refs, redirects, script triggers, Flow paths and concurrent tab isolation",
+			"PASS: downloads respect child frame refs, redirects, script triggers, file paths and concurrent tab isolation",
 		);
 	} finally {
 		site.stop(true);

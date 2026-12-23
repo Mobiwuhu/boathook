@@ -2,7 +2,6 @@ import { describe, expect, mock, test } from "bun:test";
 import { clearRefs } from "../packages/core/src/browser/refs.ts";
 import {
 	evaluateAssertCondition,
-	evaluateFlowCondition,
 	type handleAssert,
 } from "../packages/core/src/commands/assert.ts";
 import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
@@ -264,7 +263,7 @@ describe("evaluateAssertCondition", () => {
 		expect(result.reason).toBe("Unknown assert condition.");
 	});
 
-	test("assertions preserve locator errors and negative Flow conditions propagate them", async () => {
+	test("assertions preserve locator errors", async () => {
 		const failedSelector = async () => {
 			throw new Error("strict mode violation: locator resolved to 2 elements");
 		};
@@ -286,9 +285,6 @@ describe("evaluateAssertCondition", () => {
 				passed: false,
 				reason: "strict mode violation: locator resolved to 2 elements",
 			});
-		await expect(
-			evaluateFlowCondition(page, { elementNotVisible: ".ambiguous" }),
-		).rejects.toThrow("strict mode violation");
 	});
 
 	test("missing CSS matches a negative condition, but a gone ref does not", async () => {
@@ -297,11 +293,8 @@ describe("evaluateAssertCondition", () => {
 			assignRefs([{ role: "button", name: "Removed" }], "default");
 			const page = createMockPage({ elementCounts: { "aria-ref=e1": 0 } });
 			expect(
-				await evaluateFlowCondition(page, { elementNotVisible: "#missing" }),
-			).toBe(true);
-			await expect(
-				evaluateFlowCondition(page, { elementNotVisible: "@e1" }),
-			).rejects.toThrow("The original node is gone");
+				await evaluateAssertCondition(page, { notVisible: "#missing" }),
+			).toMatchObject({ passed: true });
 			expect(
 				await evaluateAssertCondition(page, { notVisible: "@e1" }),
 			).toMatchObject({
@@ -315,9 +308,6 @@ describe("evaluateAssertCondition", () => {
 
 	test("detached selected frame does not satisfy negative conditions", async () => {
 		const frame = { ...createMockPage({}), isDetached: () => true };
-		await expect(
-			evaluateFlowCondition(frame, { elementNotVisible: "#node" }),
-		).rejects.toMatchObject({ code: "FRAME_DETACHED" });
 		expect(
 			await evaluateAssertCondition(frame, { notVisible: "#node" }),
 		).toMatchObject({
@@ -329,7 +319,7 @@ describe("evaluateAssertCondition", () => {
 
 // --- handleAssert tests ---
 
-const PERM_CONFIG: CommandConfig = {
+const PERM_CONFIG = {
 	environments: {
 		staging: {
 			loginUrl: "https://example.com/login",
@@ -345,7 +335,7 @@ const PERM_CONFIG: CommandConfig = {
 			denied: { textContains: "Access Denied" },
 		},
 	},
-};
+} satisfies CommandConfig;
 
 function prepare(...args: string[]) {
 	const match = selectBuiltinCommand("assert", args);
@@ -507,6 +497,35 @@ describe("handleAssert", () => {
 		}
 	});
 
+	test("permission variables preserve equals signs and reject inherited keys", async () => {
+		const page = createMockPage({
+			visibleSelectors: new Set([".admin-panel"]),
+		});
+		page.goto = mock(async () => null);
+		const check = ["permission", "Create User", "granted"];
+		const config = {
+			permissions: {
+				"Create User": {
+					...PERM_CONFIG.permissions["Create User"],
+					page: "{{base_url}}/admin?role={{ value }}",
+				},
+			},
+		};
+		await runAssert(config, page, check, [
+			"base_url=https://example.com",
+			"value=a=b",
+		]);
+		expect(page.goto).toHaveBeenCalledWith(
+			"https://example.com/admin?role=a=b",
+			expect.anything(),
+		);
+		config.permissions["Create User"].page =
+			"https://example.com/{{constructor}}";
+		await expect(runAssert(config, page, check)).rejects.toThrow(
+			"Missing permission variable 'constructor'.",
+		);
+		expect(page.goto).toHaveBeenCalledTimes(1);
+	});
 	test("permission denied assertion fails when condition not met", async () => {
 		// "denied" condition is textContains "Access Denied", but the page body has no such text
 		const page = createMockPage({ bodyText: "Welcome to Admin" });

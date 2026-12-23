@@ -4,14 +4,13 @@ import type { CDPSession, Page } from "playwright";
 import { PageActivity } from "../browser/activity.ts";
 import { attachCDPConsoleCapture } from "../browser/cdp-console.ts";
 import { BrowserEnvironment } from "../browser/environment.ts";
-import { InputHolds, type InputOwner } from "../browser/input-holds.ts";
+import { InputHolds } from "../browser/input-holds.ts";
 import { watchActivation } from "../browser/openings.ts";
 import { BrowserOperations } from "../browser/operations.ts";
 import { verifyDocuments, withRefState } from "../browser/refs.ts";
 import { documentRoot, ManagedTabs, type TabState } from "../browser/tabs.ts";
-import { evaluateFlowCondition } from "../commands/assert.ts";
 import { commandOperands } from "../commands/call.ts";
-import { builtinCommand, selectBuiltinCommand } from "../commands/catalog.ts";
+import { selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
 	ExecutionPlan,
 	PageBehavior,
@@ -21,14 +20,10 @@ import type {
 } from "../commands/definitions/definition.ts";
 import { observable } from "../commands/definitions/definition.ts";
 import { answerDialog, dialogStatus } from "../commands/dialog.ts";
-import { handleLogin } from "../commands/login.ts";
-import { createRecordHandler } from "../commands/record/handler.ts";
 import { runScript } from "../commands/script.ts";
 import { listTabs } from "../commands/tab.ts";
 import { createTraceRecorder } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
-import type { FlowCommand } from "../config/schema.ts";
-import type { FlowRuntime } from "../flows/runner.ts";
 import {
 	pluginInfoCommand,
 	type Request,
@@ -36,21 +31,17 @@ import {
 	type WireRequest,
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { createSessionPlugins } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { childOperation } from "../runtime/operation.ts";
-import { CommandTimeout, resolveTimeout } from "../runtime/timeout.ts";
+import { resolveTimeout } from "../runtime/timeout.ts";
 import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 import { observe } from "./observe.ts";
-import { withRoleBrowser } from "./roles.ts";
 import type { Scheduled } from "./scheduler.ts";
 import type { CommandExecution as Budget } from "./supervisor.ts";
 
 type CommandExecution = Budget & {
 	disconnected?: AbortSignal;
-	inputOwner?: InputOwner;
 	noticeDialog?: DialogNotice;
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
@@ -96,46 +87,6 @@ function checkBudget({ executionDeadline, signal }: CommandExecution): void {
 		);
 }
 
-async function withStepBudget(
-	execution: CommandExecution,
-	timeout: number | undefined,
-	run: RunCommand,
-): Promise<Response> {
-	checkBudget(execution);
-	const budget =
-		timeout &&
-		(execution.executionDeadline ?? Infinity) - performance.now() > timeout
-			? timeout
-			: undefined;
-	const work = childOperation(execution.signal, budget, (signal, deadline) =>
-		run({
-			...execution,
-			signal,
-			executionDeadline: deadline ?? execution.executionDeadline,
-		}),
-	);
-	try {
-		const response = await work.result;
-		// Sibling roles have independent children. Only join this step's observations.
-		await work.settled;
-		return response;
-	} catch (error) {
-		if (!(error instanceof CommandTimeout)) {
-			await work.settled;
-			throw error;
-		}
-
-		return {
-			ok: false,
-			code: "COMMAND_OUTCOME_UNKNOWN",
-			error: t("daemon.commands.stepExecutionTookMoreThanMilliseconds", {
-				ms: error.ms,
-			}),
-			exitCode: 3,
-		};
-	}
-}
-
 export function createSessionCommands(
 	deps: ServerDeps,
 	options:
@@ -143,7 +94,7 @@ export function createSessionCommands(
 		| undefined,
 	onTabsChanged: () => void,
 ) {
-	const { context, config, browserSettings = {} } = deps;
+	const { context, config } = deps;
 	const replies = new DialogReplies();
 	const { plugins, navigation, networkRules } = options ?? {};
 	const logger = createLogger();
@@ -201,10 +152,8 @@ export function createSessionCommands(
 	const services = {
 		clipboard: {} as SessionInvocation["clipboard"],
 		config,
-		customReporters: plugins?.customReporters,
 		videoState: videos,
 		trace,
-		record: createRecordHandler(),
 	};
 
 	function resolveTab(selector: Pick<Request, "tab" | "snapshotId">): TabState {
@@ -316,11 +265,7 @@ export function createSessionCommands(
 				activity &&
 				(await observe(
 					target,
-					target === tab ||
-						holds.owns(
-							tabs.page(target),
-							execution.inputOwner ?? request.inputHold,
-						)
+					target === tab || holds.owns(tabs.page(target), request.inputHold)
 						? activity.forPage(target.diagnostics)
 						: undefined,
 					execution,
@@ -450,9 +395,6 @@ export function createSessionCommands(
 					}),
 				);
 			},
-			flowRuntime: flowRuntime(request, execution),
-			runRole: (environment, run) =>
-				runRole(request, execution, environment, run),
 		};
 	}
 
@@ -463,7 +405,6 @@ export function createSessionCommands(
 			run: async () =>
 				read({
 					request,
-					config,
 					videoState: {
 						directory: videos.directory,
 						status: () => videos.status(),
@@ -491,7 +432,6 @@ export function createSessionCommands(
 			return {
 				response: prepared.ok
 					? prepared.run({
-							readStatus: options?.readStatus,
 							listTabs: () => listTabs(tabs, !!request.json),
 							traceStartedAt: trace.startedAt,
 						})
@@ -510,23 +450,10 @@ export function createSessionCommands(
 			return {
 				inspection: prepared.inspection,
 				allowHeldInput: prepared.allowHeldInput,
-				async run(execution) {
-					checkBudget(execution);
-					// Any session command can run page steps through its FlowRuntime.
-					// Keep their input private to this invocation.
-					const inputOwner = Symbol("Session command input");
-					try {
-						return await prepared.run(
-							sessionInvocation(
-								pinned,
-								{ ...execution, inputOwner },
-								!!definition.keepsSnapshot,
-							),
-						);
-					} finally {
-						await holds.release(inputOwner);
-					}
-				},
+				run: async (execution) =>
+					prepared.run(
+						sessionInvocation(pinned, execution, !!definition.keepsSnapshot),
+					),
 			};
 		}
 		if (definition) {
@@ -630,7 +557,7 @@ export function createSessionCommands(
 		});
 	}
 
-	function plan(request: Request, nested = false): CommandPlan {
+	function plan(request: Request): CommandPlan {
 		const prepared = prepare(request);
 		if ("response" in prepared) return prepared;
 		const admit =
@@ -639,7 +566,7 @@ export function createSessionCommands(
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
 				const scoped = async (current: CommandExecution) => {
-					if (nested || prepared.inspection) return run(current);
+					if (prepared.inspection) return run(current);
 					options?.markUsed?.();
 					try {
 						return await run(current);
@@ -651,7 +578,7 @@ export function createSessionCommands(
 					const page = tabs.page(resolveTab({ tab: tabId }));
 					return holds.run(
 						page,
-						execution.inputOwner ?? request.inputHold,
+						request.inputHold,
 						execution.signal,
 						(signal) => scoped({ ...execution, signal }),
 					);
@@ -702,130 +629,14 @@ export function createSessionCommands(
 		const cwd = target.cwd ?? config?.projectDir ?? process.cwd();
 		return { ...target, ...commandOperands({ command, input }, manifest, cwd) };
 	}
-	async function prepareStep(
-		step: FlowCommand,
-		outer: Request,
-	): Promise<Request> {
-		const [root] = step.command.split(" ");
-		const command = root && builtinCommand(root);
-		if (root !== "plugin" && (!command || command.entry === "standalone"))
-			throw new CommandError(
-				"INVALID_FLOW_COMMAND",
-				t("daemon.commands.flowCannotInvoke", { command: step.command }),
-				2,
-			);
-		return decode({
-			...step,
-			cwd: outer.cwd,
-			tab: step.tab ?? outer.tab,
-			snapshotId: step.snapshotId ?? outer.snapshotId,
-			json: step.json ?? outer.json,
-			observe: step.observe ?? outer.observe,
-		});
-	}
-
-	function flowRuntime(
-		outer: Request,
-		execution: CommandExecution,
-	): FlowRuntime {
-		return {
-			// A disconnected caller cannot start another step, even with
-			// --continue-on-error. A deliberate dialog handoff stays connected.
-			signal: execution.disconnected
-				? AbortSignal.any([execution.signal, execution.disconnected])
-				: execution.signal,
-			readCondition: async (condition) => {
-				plugins?.requireHealthyConfiguration();
-				checkBudget(execution);
-				const tab = resolveTab(outer);
-				const page = tabs.page(tab);
-				return holds.run(
-					page,
-					execution.inputOwner,
-					execution.signal,
-					(allowed) =>
-						browser.run(page, allowed, (signal) =>
-							usePage(
-								tab,
-								outer,
-								{ ...execution, signal },
-								true,
-								({ target, executionDeadline }) =>
-									evaluateFlowCondition(target(), condition, executionDeadline),
-							),
-						),
-				);
-			},
-			execute: (step) =>
-				withStepBudget(execution, step.timeout, async (budget) => {
-					const request = await prepareStep(step, outer);
-					checkBudget(budget);
-					const planned = plan(request, true);
-					if ("response" in planned) return planned.response;
-					const run =
-						"select" in planned ? planned.bind(planned.select()) : planned.run;
-					return run(budget);
-				}),
-		};
-	}
-
-	async function runRole<T>(
-		request: Request,
-		execution: CommandExecution,
-		environment: string,
-		run: (runtime: FlowRuntime) => Promise<T>,
-	): Promise<T> {
-		checkBudget(execution);
-		return withRoleBrowser(browserSettings, execution.signal, async (role) => {
-			const rolePlugins =
-				plugins &&
-				(await createSessionPlugins(plugins.configuration(), async () => {}));
-			const isolated = createSessionCommands(
-				{ ...deps, ...role },
-				{
-					plugins: rolePlugins,
-					networkRules: role.networkRules,
-					pluginUrl: config?.environments?.[environment]?.loginUrl,
-				},
-				() => {},
-			);
-			try {
-				await isolated.restore();
-				checkBudget(execution);
-				const login = await isolated.login(environment, execution);
-				if (!login.ok)
-					throw new Error(
-						t("daemon.commands.loginFailed", { error: login.error }),
-					);
-				// Join this role's steps before disposing its plugins and profile.
-				const work = childOperation(execution.signal, undefined, (signal) =>
-					run(
-						isolated.flowRuntime(
-							{ ...request, tab: undefined, snapshotId: undefined },
-							{ ...execution, signal, inputOwner: Symbol("Role input hold") },
-						),
-					),
-				);
-				return await work.result.finally(() => work.settled);
-			} finally {
-				try {
-					await isolated.close();
-				} finally {
-					await rolePlugins?.cleanup();
-				}
-			}
-		});
-	}
-
 	return {
 		replies,
 		plan,
 		decode,
-		flowRuntime,
 		async restore() {
 			await plugins?.prepareContext(
 				context,
-				options?.pluginUrl ?? navigation?.pluginUrl,
+				navigation?.pluginUrl,
 				networkRules,
 				browser,
 			);
@@ -835,17 +646,6 @@ export function createSessionCommands(
 			tabs.stopRegistration();
 			await holds.release();
 			return browser.lifecycle(context, () => videos.finish());
-		},
-		login(name: string, execution: CommandExecution) {
-			return browser.run(context, execution.signal, (signal) => {
-				const page = browser.expose(deps.page);
-				return handleLogin(
-					config,
-					page,
-					name,
-					environment.forPage(deps.page, signal, page).saveImage,
-				);
-			});
 		},
 		snapshot: () => tabs.snapshot(),
 		clearMemory: (allowRefClear: boolean) =>

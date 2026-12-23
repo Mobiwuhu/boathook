@@ -81,7 +81,7 @@ export function hasNestedUnboundedQuantifier(pattern: string): boolean {
  * Compile a user-supplied regex string safely.
  *
  * Validates the pattern is well-formed, within length limits, and free of
- * nested unbounded quantifiers to mitigate ReDoS from untrusted flow/config
+ * nested unbounded quantifiers to mitigate ReDoS from untrusted command/config
  * input. The nested-quantifier check is a heuristic and does not block every
  * pathological pattern.
  *

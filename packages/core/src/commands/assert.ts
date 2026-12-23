@@ -8,12 +8,7 @@ import {
 	validateMatches,
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type {
-	AssertCondition,
-	CommandConfig,
-	FlowCondition,
-} from "../config/schema.ts";
-import { interpolateVars } from "../flows/variables.ts";
+import type { AssertCondition, CommandConfig } from "../config/schema.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 
@@ -49,24 +44,6 @@ async function bodyContains(
 	});
 	requireLiveDocument(page);
 	return body.includes(text);
-}
-
-export async function evaluateFlowCondition(
-	page: DocumentRoot,
-	condition: FlowCondition,
-	deadline?: number,
-): Promise<boolean> {
-	if ("urlContains" in condition)
-		return page.url().includes(condition.urlContains);
-	if ("urlPattern" in condition)
-		return compileSafePattern(condition.urlPattern).test(page.url());
-	if ("textVisible" in condition)
-		return bodyContains(page, condition.textVisible, deadline);
-	if ("elementVisible" in condition)
-		return elementVisible(page, condition.elementVisible);
-	if ("elementNotVisible" in condition)
-		return !(await elementVisible(page, condition.elementNotVisible));
-	return false;
 }
 
 export async function evaluateAssertCondition(
@@ -213,9 +190,16 @@ export async function handleAssert(
 			};
 		}
 
-		const pageUrl = interpolateVars(permConfig.page, parsed.vars, (key) => {
-			throw new Error(t("commands.assert.missingPermissionVariable", { key }));
-		});
+		const pageUrl = permConfig.page.replace(
+			/\{\{\s*(\w+)\s*\}\}/g,
+			(_, key: string) => {
+				if (!Object.hasOwn(parsed.vars, key))
+					throw new Error(
+						t("commands.assert.missingPermissionVariable", { key }),
+					);
+				return parsed.vars[key] ?? "";
+			},
+		);
 
 		try {
 			await page.goto(pageUrl, {

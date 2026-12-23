@@ -11,12 +11,9 @@ test("translation preserves literal braces and parameter whitespace", () => {
 	);
 	expect(
 		withLanguage("zh-CN", () =>
-			t("help.workflows.sessionNameFlowRunNameFile", {
-				example: "{{key}}",
-				FLOW_REPORTER_HELP: "text",
-			}),
+			t("help.workflows.sessionNameFormDataFieldValue"),
 		),
-	).toContain('使用 {"command":"plugin ID COMMAND"}');
+	).toContain('{"field":"value",...}');
 });
 
 test("i18n lint rejects literal replies and eager schema translations", async () => {

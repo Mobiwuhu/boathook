@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 type Event = {
@@ -26,12 +25,7 @@ type Tab = {
 	url: string;
 };
 
-export async function checkPointer({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkPointer({ run, command, sessions }: Harness) {
 	const name = "pointer";
 	const scope = ["--session", name];
 	const cli = (...args: string[]) => run(...scope, ...args);
@@ -551,65 +545,52 @@ export async function checkPointer({
 		);
 
 		await cli("--tab", source, "frame", "main");
-		const flow = join(scratch, "pointer.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "mouse move",
-						input: { x: 180, y: 250, steps: 4 },
-					},
-					{ command: "mouse wheel", input: { dy: 20, dx: -1 } },
-					{
-						command: "gesture drag",
-						input: { source: "#drag", to: "#drop", steps: 5 },
-					},
-					{ command: "hover", input: { target: "#button", duration: 10 } },
-					{ command: "gesture tap", input: { target: "#button" } },
-					{
-						command: "dblclick",
-						input: { selector: "#button", modifiers: "shift" },
-					},
-					{
-						command: "click",
-						input: { selector: "#button", steps: 4 },
-					},
-				],
-			}),
+		const sourcePage = (...args: string[]) =>
+			cli("--timeout", "60000", "--tab", source, ...args);
+		await sourcePage("mouse", "move", "180", "250", "--steps", "4");
+		await sourcePage("mouse", "wheel", "20", "-1");
+		await sourcePage(
+			"gesture",
+			"drag",
+			"#drag",
+			"--to",
+			"#drop",
+			"--steps",
+			"5",
 		);
-		// Chromium can pace hidden tabs at one frame per second. All seven
-		// actions share this budget, including the individual drag steps.
-		await cli("--timeout", "60000", "--tab", source, "flow", "run", flow);
+		await sourcePage("hover", "#button", "--duration", "10");
+		await sourcePage("gesture", "tap", "#button");
+		await sourcePage("dblclick", "#button", "--modifiers", "shift");
+		await sourcePage("click", "#button", "--steps", "4");
 		assert.equal(await cli("title"), "Pointer destination");
-		const flowEvents: Event[] = JSON.parse(
+		const inputEvents: Event[] = JSON.parse(
 			await cli("--tab", source, "eval", takeEvents),
 		);
 		assert.ok(
-			flowEvents.some((e) => e.type === "pointerup" && e.id === "drop"),
+			inputEvents.some((e) => e.type === "pointerup" && e.id === "drop"),
 		);
 		assert.ok(
-			flowEvents.some((e) => e.type === "touchstart" && e.id === "button"),
+			inputEvents.some((e) => e.type === "touchstart" && e.id === "button"),
 		);
 		assert.ok(
-			flowEvents.some(
+			inputEvents.some(
 				(event: Event) =>
 					event.type === "wheel" && event.dy === 20 && event.dx === -1,
 			),
 		);
-		const double = flowEvents.findIndex(
+		const double = inputEvents.findIndex(
 			(e) => e.type === "dblclick" && e.shift && e.trusted,
 		);
 		assert.ok(double >= 0);
 		assert.deepEqual(
-			flowEvents
+			inputEvents
 				.slice(double + 1)
 				.filter((e) => e.type === "click")
 				.map((e) => [e.id, e.shift, e.trusted]),
 			[["button", false, true]],
 		);
 		console.log(
-			"PASS: command help, JSON discovery, invalid inputs, and matching Flow actions",
+			"PASS: command help, JSON discovery, invalid inputs, and targeted actions",
 		);
 	} finally {
 		server.stop(true);

@@ -1,24 +1,9 @@
 import { t } from "@boathook/i18n";
 import { z } from "incur";
-import { FLOW_REPORTER_HELP } from "../../flows/reporters.ts";
-import { flowVariableAssignment } from "../../flows/variables.ts";
 import { handleAssertAi, modelOptions, resolveModel } from "../assert-ai.ts";
 import { crawlArgs, crawlOptions, handleCrawl } from "../crawl/handler.ts";
 import { handleDiffUrl } from "../diff.ts";
-import {
-	flowArguments,
-	flowOptions,
-	handleFlow,
-	initFlowFromTemplate,
-	listFlows,
-} from "../flow.ts";
-import {
-	type FlowShareAction,
-	handleFlowShare,
-	planFlowShare,
-} from "../flow-share.ts";
 import { handleForm, parseFormData } from "../form.ts";
-import { handleTestMatrix, testMatrixOptions } from "../test-matrix.ts";
 import {
 	vrtBaseline,
 	vrtCheck,
@@ -30,7 +15,6 @@ import {
 import { colorThreshold, screenshotDiffCommand } from "./artifacts.ts";
 import { assertCommands } from "./assert.ts";
 import {
-	callerPath,
 	commandGroup,
 	inputAction,
 	inspectCommand,
@@ -45,26 +29,6 @@ import {
 	snapshotViewOptions,
 } from "./snapshot-options.ts";
 
-function shareFlow(action: FlowShareAction) {
-	return parsedSessionCommand({
-		description: {
-			export: t("help.workflows.copyFlowCurrentDirectory"),
-			import: t("help.workflows.installFlowFileGlobally"),
-			publish: t("help.workflows.installProjectFlowGlobally"),
-			install: t("help.workflows.installFlowFromGithub"),
-		}[action],
-		args: z.object({
-			target: action === "import" ? callerPath() : z.string().min(1),
-		}),
-		plan: ({ args }) => {
-			const source = planFlowShare(action, args.target);
-			return {
-				run: ({ request, config, signal }) =>
-					handleFlowShare(source, config?.projectDir, request.cwd, signal),
-			};
-		},
-	});
-}
 const promptWords = z
 	.array(z.string())
 	.min(1)
@@ -73,52 +37,6 @@ const promptWords = z
 	});
 
 export const workflowsCommands = {
-	flow: commandGroup(
-		{
-			entry: "standalone",
-			description: t("help.workflows.runListOrScaffoldReusableCommand"),
-			usage: t("help.workflows.sessionNameFlowRunNameFile", {
-				FLOW_REPORTER_HELP,
-				example: "{{key}}",
-			}),
-		},
-		{
-			list: inspectCommand({
-				description: t("help.workflows.listNamedFlows"),
-				options: z.object({ shared: z.boolean().optional() }),
-				run: ({ input, config, request }) =>
-					listFlows(config?.projectDir, request.json, input.options.shared),
-			}),
-			init: parsedSessionCommand({
-				description: t("help.workflows.scaffoldReusableFlow"),
-				args: z.object({ template: z.string(), name: z.string().optional() }),
-				options: z.object({ force: z.boolean().optional() }),
-				run: ({ input, config }) =>
-					initFlowFromTemplate(
-						input.args.template,
-						input.args.name,
-						input.options.force,
-						config?.projectDir,
-					),
-			}),
-			export: shareFlow("export"),
-			import: shareFlow("import"),
-			publish: shareFlow("publish"),
-			install: shareFlow("install"),
-			run: parsedSessionCommand({
-				description: t("help.workflows.runNamedFlowOrJsonFile"),
-				args: flowArguments,
-				options: flowOptions,
-				run: ({ request, config, customReporters, input, flowRuntime }) =>
-					handleFlow(input.args, input.options, flowRuntime, {
-						projectDir: config?.projectDir,
-						cwd: request.cwd,
-						json: request.json,
-						reporters: customReporters,
-					}),
-			}),
-		},
-	),
 	assert: assertCommands,
 	form: parsedPageCommand({
 		behavior: inputAction("unheld"),
@@ -131,22 +49,6 @@ export const workflowsCommands = {
 			const fields = parseFormData(options.data);
 			return { run: (context) => handleForm(context, fields) };
 		},
-	}),
-	"test-matrix": parsedSessionCommand({
-		entry: "standalone",
-		description: t("help.workflows.runSameFlowAcrossMultipleRoles"),
-		usage: t("help.workflows.sessionNameTestMatrixRolesRole1", {
-			FLOW_REPORTER_HELP,
-		}),
-		options: testMatrixOptions,
-
-		timeoutExempt: true,
-		run: ({ request, config, customReporters, runRole, input }) =>
-			handleTestMatrix(config, input.options, {
-				customReporters,
-				cwd: request.cwd,
-				runRole,
-			}),
 	}),
 	"assert-ai": parsedPageCommand({
 		behavior: readPage,
@@ -187,8 +89,6 @@ export const workflowsCommands = {
 					screenshot: z.boolean().optional(),
 					full: z.boolean().optional(),
 					threshold: colorThreshold,
-					flow: z.string().trim().min(1).optional(),
-					var: z.array(flowVariableAssignment).optional(),
 					waitUntil: z
 						.enum(["load", "domcontentloaded", "networkidle"])
 						.optional(),
@@ -203,14 +103,11 @@ export const workflowsCommands = {
 						throw new Error(
 							t("help.workflows.fullAndThresholdRequireScreenshot"),
 						);
-					if (options.var?.length && !options.flow)
-						throw new Error(t("help.workflows.varRequiresFlow"));
 					return {};
 				},
 				run: ({
 					withScratchPage,
 					request,
-					config,
 					executionDeadline,
 					signal,
 					input: { args, options },
@@ -223,11 +120,8 @@ export const workflowsCommands = {
 							{
 								...options,
 								...snapshotViewInput(options),
-								vars: options.var,
 							},
 							{
-								config,
-								cwd: request.cwd,
 								json: request.json,
 								deadline: executionDeadline,
 								signal,

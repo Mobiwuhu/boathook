@@ -1,7 +1,7 @@
 import {
 	assertSuccess,
-	createFlowFile,
 	fixtureUrl,
+	measureCommands,
 	resolveOutputDir,
 	withBenchmarkSession,
 	writeJsonArtifact,
@@ -16,12 +16,6 @@ const outDir = resolveOutputDir("regression");
 const registerUrl = fixtureUrl("register.html");
 const welcomeUrl = fixtureUrl("welcome.html");
 const testPageUrl = fixtureUrl("test-page.html");
-
-const flowFile = createFlowFile(outDir, "warm-flow.json", [
-	{ command: "goto", input: { url: registerUrl } },
-	{ command: "snapshot" },
-	{ command: "text" },
-]);
 
 await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	const benchmarkRun = await run([
@@ -47,8 +41,11 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	const snapshotCached = await run(["--json", "snapshot"]);
 	assertSuccess(snapshotCached, "cached snapshot");
 
-	const flowRun = await run(["--json", "flow", "run", flowFile]);
-	assertSuccess(flowRun, "flow warm path");
+	const inspection = await measureCommands(run, [
+		["goto", registerUrl],
+		["snapshot"],
+		["text"],
+	]);
 
 	const report = {
 		timestamp: new Date().toISOString(),
@@ -59,7 +56,7 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 			first: snapshotFirst.durationMs,
 			cached: snapshotCached.durationMs,
 		},
-		flowMs: flowRun.durationMs,
+		inspection,
 		benchmark,
 	};
 

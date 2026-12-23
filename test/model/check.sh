@@ -36,13 +36,13 @@ CHECK_DEADLOCK FALSE'
       run_model
       return
       ;;
-    drain|unbounded|by-admission|flow-close)
+    drain|unbounded|by-admission|session-close)
       model=BoundedDrain
       spec=Guarded
       if [ "$name" = unbounded ]; then spec=NoRecovery; violation=Resolved; fi
       extra=''
       if [ "$name" = by-admission ]; then fault=byAdmission; violation=LiveUse; fi
-      if [ "$name" = flow-close ]; then extra='INVARIANT NoFlowClose'; violation=NoFlowClose; fi
+      if [ "$name" = session-close ]; then extra='INVARIANT NoSessionClose'; violation=NoSessionClose; fi
       config="$work_dir/$name.cfg"
       cat > "$config" <<EOF
 CONSTANTS Scenario = "wait" Fault = "$fault"
@@ -65,9 +65,9 @@ EOF
       scenario=queue
       violation=NoParallelCalls
       ;;
-    flow-dialog)
+    session-dialog)
       scenario=wait
-      violation=NoFlowReplyOnB
+      violation=NoSessionReplyOnB
       ;;
     eager-context)
       scenario=wait
@@ -189,7 +189,7 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
-  for scenario_name in drain unbounded by-admission flow-close queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in drain unbounded by-admission session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
   for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap returned unsafe-resume; do

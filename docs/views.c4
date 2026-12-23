@@ -12,7 +12,7 @@ views {
   view index of boathook.daemon {
     title 'boathook · 选页、准入与执行'
     description '
-      状态查询直接读取已发布状态。调度器控制准入，资源持有者中断未决调用，生命周期处理无法局部恢复的故障。同页操作顺序执行，异页可并行。选帧只影响所属 Tab 的 DOM 操作，调度仍以 Tab 为单位。Flow 持有会话执行权。Tab 保留未答复的弹窗，答复直达原页。跨命令按压绑定该 Page 与其持有者，并在截止时回收。
+      状态查询直接读取已发布状态。调度器控制准入，资源持有者中断未决调用，生命周期处理无法局部恢复的故障。同页操作顺序执行，异页可并行。选帧只影响所属 Tab 的 DOM 操作，调度仍以 Tab 为单位。脚本持有会话执行权。Tab 保留未答复的弹窗，答复直达原页。跨命令按压绑定该 Page 与其持有者，并在截止时回收。
     '
 
     include
@@ -26,8 +26,7 @@ views {
       boathook.daemon.tabs,
       boathook.daemon.operations,
       boathook.daemon.page-input,
-      boathook.daemon.artifacts,
-      boathook.daemon.flows
+      boathook.daemon.artifacts
 
     exclude boathook.daemon.lifecycle -> boathook.daemon.execution,
       boathook.daemon.lifecycle -> boathook.daemon.socket,
@@ -74,14 +73,6 @@ views {
     description 'Cookie 修改独占会话并定位到精确主机和路径。网页存储在绑定页的顶层文档核对来源。'
     include boathook.daemon.scheduler, boathook.daemon.execution,
       boathook.daemon.builtins, boathook.daemon.operations, chrome
-    autoLayout TopBottom 44 44
-  }
-
-  view roles of boathook.daemon {
-    title 'boathook · 角色矩阵的隔离边界'
-    description '矩阵持有主会话执行权。每个角色在独立 Chrome profile 内复用命令运行时和插件准备流程。'
-    include boathook.daemon.execution, boathook.daemon.roles, boathook.daemon.browser, chrome
-    exclude boathook.daemon.execution -> chrome
     autoLayout TopBottom 44 44
   }
 }

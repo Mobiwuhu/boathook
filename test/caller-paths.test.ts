@@ -151,12 +151,6 @@ test("plugin path metadata follows the action even with flags before it", () => 
 test("only path-valued operands use the caller directory", () => {
 	const fields = (...argv: string[]) =>
 		commandOperands(commandCall(argv), undefined, "/caller").fields;
-	expect(Object.values(fields("flow", "import", "team/flow").args)).toEqual([
-		"/caller/team/flow",
-	]);
-	expect(Object.values(fields("flow", "install", "team/flow").args)).toEqual([
-		"team/flow",
-	]);
 	expect(fields("trace", "view", "--port", "3000", "test.zip")).toEqual({
 		args: { target: "/caller/test.zip" },
 		options: { port: "3000" },

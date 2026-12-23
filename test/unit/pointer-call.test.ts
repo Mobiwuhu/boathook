@@ -11,7 +11,7 @@ import {
 	wheelArgs,
 } from "../../packages/core/src/commands/pointer.ts";
 
-test("pointer CLI and Flow preserve signed and fractional arguments", () => {
+test("pointer CLI and IPC preserve signed and fractional arguments", () => {
 	const move = commandCall(["mouse", "move", "-10.25", "0", "--steps", "8"]);
 	expect(move).toEqual({
 		command: "mouse move",

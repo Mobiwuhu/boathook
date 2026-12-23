@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
 export const fixture =
@@ -15,7 +14,7 @@ type InputEvent = {
 	y?: number;
 };
 
-export async function checkHolds({ run, command, sessions, scratch }: Harness) {
+export async function checkHolds({ run, command, sessions }: Harness) {
 	const navigate = Promise.withResolvers<void>();
 	const resumeMove = Promise.withResolvers<void>();
 	let moving = false;
@@ -167,7 +166,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			await fail("--input-hold", key, "config", "inspect"),
 			"INVALID_ARGUMENTS",
 		);
-		assert.equal(await fail("flow", "run", "another-flow"), "INPUT_HELD");
+		assert.equal(await fail("page-eval", "1"), "INPUT_HELD");
 		await page("other", "press", "a");
 		assert.equal(last(await events("other"), "keydown", "a")?.shift, false);
 		await carried(first, key, "press", "a");
@@ -362,19 +361,16 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			"PASS: explicit cancel, abandoned receipt expiry and command-timeout cleanup",
 		);
 
-		const flow = join(scratch, "input-hold-flow.json");
 		for (const reply of ["accept", "dismiss"]) {
-			await Bun.write(
-				flow,
-				JSON.stringify({
-					steps: [
-						{ tab: first, command: "keydown", input: { key: "Shift" } },
-						{ tab: first, command: "click", input: { selector: "#ask" } },
-						{ tab: first, command: "keyup", input: { key: "Shift" } },
-					],
-				}),
+			const held = await begin(first, "keydown", "Shift");
+			const notice = await data(
+				"--tab",
+				first,
+				"--input-hold",
+				held,
+				"click",
+				"#ask",
 			);
-			const notice = await data("flow", "run", flow);
 			assert.ok(notice.waitingForDialog && notice.dialogId && notice.actionId);
 			assert.equal(await fail("--tab", first, "dialog", reply), "INPUT_HELD");
 			for (const [tab, id] of [
@@ -395,6 +391,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			);
 			assert.equal(result.action.status, "completed");
 			assert.equal(result.action.id, notice.actionId);
+			await carried(first, held, "keyup", "Shift");
 			assert.equal(
 				await page(
 					first,
@@ -417,63 +414,7 @@ export async function checkHolds({ run, command, sessions, scratch }: Harness) {
 			);
 		}
 		console.log(
-			"PASS: a Flow's held Shift permits only the exact pending dialog reply, then resumes and releases Shift",
-		);
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ tab: first, command: "keydown", input: { key: "Shift" } },
-					{ tab: first, command: "mouse down", input: { button: "left" } },
-					{ tab: first, command: "mouse move", input: { x: "200", y: "240" } },
-					{ tab: first, command: "mouse up", input: { button: "left" } },
-				],
-			}),
-		);
-		await cli("flow", "run", flow);
-		assert.equal(last(await events(first), "mousemove")?.buttons, 1);
-		assert.equal(last(await events(first), "mouseup")?.buttons, 0);
-		assert.equal(last(await events(first), "keyup", "Shift")?.shift, false);
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ tab: first, command: "keydown", input: { key: "Alt" } },
-					{ tab: first, command: "keyup", input: { key: "Shift" } },
-				],
-			}),
-		);
-		assert.equal(await fail("flow", "run", flow), "FLOW_FAILED");
-		assert.ok(last(await events(first), "keyup", "Alt"));
-		console.log(
-			"PASS: Flow owns its hold without a CLI token and releases unfinished input at success and failure",
-		);
-
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "keydown", input: { key: "Shift" } },
-					{ command: "press", input: { keys: ["b"] } },
-					{ command: "keyup", input: { key: "Shift" } },
-					{ command: "mouse down", input: { button: "left" } },
-				],
-			}),
-		);
-		const report = await data("--tab", first, "flow", "run", flow);
-		assert.equal(report.steps[0].response.data.inputHold, undefined);
-		const after = await events(first);
-		assert.equal(
-			after.findLast(
-				(event) => event.type === "keydown" && event.key?.toLowerCase() === "b",
-			)?.shift,
-			true,
-		);
-		assert.equal(after.at(-1)?.type, "mouseup");
-		await page(first, "press", "c");
-		assert.equal(last(await events(first), "keydown", "c")?.shift, false);
-		console.log(
-			"PASS: Flow shares input across steps without leaking a hold to a later caller",
+			"PASS: a held Shift permits only the exact pending dialog reply, then releases Shift",
 		);
 
 		const nav = await begin(first, "keydown", "Alt");

@@ -202,24 +202,23 @@ export async function checkEnvironment({
 			["throttle", "--download", "5", "--download", "6"],
 		])
 			await failure(...args);
-		const flow = join(scratch, "network.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "offline on" },
-					{
-						command: "throttle",
-						input: { download: "200", upload: "50", latency: "800" },
-					},
-					{ command: "offline off" },
-					{ command: "throttle", input: { preset: "status" } },
-				],
-			}),
+		await cli("offline", "on");
+		assert.equal(
+			(
+				await data(
+					"throttle",
+					"--download",
+					"200",
+					"--upload",
+					"50",
+					"--latency",
+					"800",
+				)
+			).offline,
+			true,
 		);
-		const { steps } = await data("flow", "run", flow);
-		assert.equal(steps[1].response.data.offline, true);
-		assert.deepEqual(steps[3].response.data, {
+		await cli("offline", "off");
+		assert.deepEqual(await data("throttle", "status"), {
 			offline: false,
 			throttle: { download: 204800, upload: 51200, latency: 800 },
 		});

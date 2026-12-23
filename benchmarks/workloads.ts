@@ -1,8 +1,7 @@
 import { join } from "node:path";
 import {
-	assertSuccess,
-	createFlowFile,
 	fixtureUrl,
+	measureCommands,
 	resolveOutputDir,
 	withBenchmarkSession,
 	writeJsonArtifact,
@@ -15,73 +14,47 @@ const traceDir = join(outDir, "traces");
 const workloads = [
 	{
 		name: "warm-inspection",
-		steps: [
-			{ command: "goto", input: { url: fixtureUrl("welcome.html") } },
-			{ command: "snapshot" },
-			{ command: "text" },
-			{
-				command: "screenshot take",
-				input: { out: join(screenshotDir, "warm-inspection.png") },
-			},
+		commands: [
+			["goto", fixtureUrl("welcome.html")],
+			["snapshot"],
+			["text"],
+			[
+				"screenshot",
+				"take",
+				"--out",
+				join(screenshotDir, "warm-inspection.png"),
+			],
 		],
 	},
 	{
 		name: "artifact-capture",
-		steps: [
-			{ command: "goto", input: { url: fixtureUrl("register.html") } },
-			{ command: "trace start", input: { snapshots: true, screenshots: true } },
-			{ command: "snapshot", json: true },
-			{
-				command: "screenshot take",
-				input: { out: join(screenshotDir, "artifact-capture.png") },
-			},
-			{
-				command: "trace stop",
-				input: { out: join(traceDir, "artifact-capture.zip") },
-			},
+		commands: [
+			["goto", fixtureUrl("register.html")],
+			["trace", "start", "--snapshots", "--screenshots"],
+			["snapshot"],
+			[
+				"screenshot",
+				"take",
+				"--out",
+				join(screenshotDir, "artifact-capture.png"),
+			],
+			["trace", "stop", "--out", join(traceDir, "artifact-capture.zip")],
 		],
 	},
 	{
 		name: "error-review",
-		steps: [
-			{
-				command: "goto",
-				input: { url: fixtureUrl("settings-with-error.html") },
-			},
-			{ command: "text" },
-			{ command: "snapshot" },
-			{
-				command: "screenshot take",
-				input: { out: join(screenshotDir, "error-review.png") },
-			},
+		commands: [
+			["goto", fixtureUrl("settings-with-error.html")],
+			["text"],
+			["snapshot"],
+			["screenshot", "take", "--out", join(screenshotDir, "error-review.png")],
 		],
 	},
 ];
-
-const results: Array<{
-	name: string;
-	durationMs: number;
-	exitCode: number;
-	stderr: string;
-}> = [];
-
 await withBenchmarkSession(fixtureUrl("welcome.html"), async ({ run }) => {
-	for (const workload of workloads) {
-		const flowFile = createFlowFile(
-			outDir,
-			`${workload.name}.json`,
-			workload.steps,
-		);
-		const result = await run(["--json", "flow", "run", flowFile]);
-		assertSuccess(result, workload.name);
-		results.push({
-			name: workload.name,
-			durationMs: result.durationMs,
-			exitCode: result.exitCode,
-			stderr: result.stderr,
-		});
-	}
-
+	const results = [];
+	for (const { name, commands } of workloads)
+		results.push({ name, ...(await measureCommands(run, commands)) });
 	const report = {
 		timestamp: new Date().toISOString(),
 		workloads: results,

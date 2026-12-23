@@ -292,36 +292,34 @@ export async function checkImages({
 				"INVALID_ARGUMENTS",
 				args.join(" "),
 			);
-		const flow = path("image-flow.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "screenshot take",
-						input: {
-							out: path("flow.png"),
-							annotate: true,
-							selector: "#primary",
-						},
-					},
-					{
-						command: "diff screenshot",
-						input: {
-							baseline: path("diff-base.png"),
-							output: path("flow-diff.png"),
-							selector: "#diff-region",
-							threshold: 0.01,
-						},
-					},
-				],
-			}),
+		await cli(
+			"screenshot",
+			"take",
+			"--out",
+			path("annotated-target.png"),
+			"--annotate",
+			"--selector",
+			"#primary",
 		);
-		await cli("flow", "run", flow);
-		assert.deepEqual(pixel(await png("flow.png"), 0, 0), [13, 105, 224]);
-		assert.equal(await Bun.file(path("flow-diff.png")).exists(), true);
+		await cli(
+			"diff",
+			"screenshot",
+			"--baseline",
+			path("diff-base.png"),
+			"--output",
+			path("region-diff.png"),
+			"--selector",
+			"#diff-region",
+			"--threshold",
+			"0.01",
+		);
+		assert.deepEqual(
+			pixel(await png("annotated-target.png"), 0, 0),
+			[13, 105, 224],
+		);
+		assert.equal(await Bun.file(path("region-diff.png")).exists(), true);
 		console.log(
-			"PASS: JSON discovery and help, invalid arguments, and screenshot and comparison Flow actions",
+			"PASS: JSON discovery and help, invalid arguments, and screenshot and comparison actions",
 		);
 	} finally {
 		server.stop(true);

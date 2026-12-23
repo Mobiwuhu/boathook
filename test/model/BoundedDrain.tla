@@ -9,7 +9,7 @@ vars == <<s,mode,owner,target>>
 control == <<mode,owner,target>>
 Initial == Init /\ mode = "normal" /\ owner = None /\ target = None
 Draining(r) == Phase(r) = "draining" /\ HasWork(r)
-\* Authority is acquired from a live use, including one inside a Flow.
+\* Authority is acquired from a live use, including one under session-wide admission.
 CanInterrupt(r,p) == Draining(r) /\ UsesPage(r,p) /\ p \in s.open
 
 Local ==
@@ -23,7 +23,7 @@ Local ==
 \* These outcomes are optional. Neither JS nor Chrome owes us a response.
 External ==
     /\ s.shutdown = "open"
-    /\ \/ Submit("left", "A") \/ Submit("flow",Context)
+    /\ \/ Submit("left", "A") \/ Submit("session",Context)
        \/ \E r \in Requests: QueueClock(r) \/ Dispatch(r,1)
        \/ \E r \in Requests: \E k \in 1..MaxSteps(r):
               \/ Return(r,k) \/ CleanupSettled(r,k) \/ CallSettled(r,k,1)
@@ -65,7 +65,7 @@ KeepClaim == mode \in {"closingPage","awaitCleanup"} => owner \in Active /\ Held
 \* Validate the interrupt at claim time. A call may settle before close returns.
 LiveUse == [][mode # "closingPage" /\ mode' = "closingPage" =>
                 target' \in Pages /\ CanInterrupt(owner',target')]_vars
-NoFlowClose == ~(mode = "closingPage" /\ owner = "flow" /\ target = "B")
+NoSessionClose == ~(mode = "closingPage" /\ owner = "session" /\ target = "B")
 KeepFence == mode = "needsRecovery" => s.shutdown = "closing" /\ Active # {} /\ Queued = {}
 
 \* Suppress the bounded escalation to demonstrate the missing-response case.

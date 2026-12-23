@@ -124,20 +124,6 @@ function validateInstance(
 			names.add(key);
 		}
 	}
-
-	if (value.reporters !== undefined) {
-		if (!Array.isArray(value.reporters))
-			invalid(t("plugins.modules.reportersMustBeAnArray"));
-		for (const reporter of value.reporters as unknown[]) {
-			if (
-				!object(reporter) ||
-				typeof reporter.name !== "string" ||
-				!reporter.name ||
-				typeof reporter.render !== "function"
-			)
-				invalid(t("plugins.modules.containsInvalidReporters"));
-		}
-	}
 }
 
 export async function loadProductPlugin(entry: string, id?: string) {

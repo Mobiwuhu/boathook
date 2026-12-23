@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 const markup = `<!doctype html>
@@ -43,12 +42,7 @@ type RecordedEvent = [
 	time: number,
 ];
 
-export async function checkKeyboard({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkKeyboard({ run, command, sessions }: Harness) {
 	const name = "keyboard";
 	sessions.add(name);
 	const scope = ["--session", name];
@@ -361,29 +355,14 @@ export async function checkKeyboard({
 		assert.equal(await value("name"), "--clearxa");
 		assert.equal(await checked(), false);
 
-		const file = join(scratch, "keyboard-flow.json");
-		await Bun.write(
-			file,
-			JSON.stringify({
-				steps: [
-					{ command: "focus", input: { selector: "#name" } },
-					{
-						command: "type",
-						input: { selector: "#name", text: "type", clear: true, delay: 0 },
-					},
-					{ command: "keyboard type", input: { text: "Y" } },
-					{ command: "keyboard inserttext", input: { text: "文" } },
-					{ command: "press", input: { keys: ["z"] } },
-					{ command: "check", input: { selector: "#agree" } },
-					{ command: "uncheck", input: { selector: "#agree" } },
-					{
-						command: "select",
-						input: { selector: "#many", option: ["a", "b"], by: "value" },
-					},
-				],
-			}),
-		);
-		await cli("flow", "run", file);
+		await cli("focus", "#name");
+		await cli("type", "#name", "type", "--clear", "--delay", "0");
+		await cli("keyboard", "type", "Y");
+		await cli("keyboard", "inserttext", "文");
+		await cli("press", "z");
+		await cli("check", "#agree");
+		await cli("uncheck", "#agree");
+		await cli("select", "#many", "a", "b", "--by", "value");
 		assert.equal(await value("name"), "typeY文z");
 		assert.equal(await checked(), false);
 		assert.deepEqual(await native(), ["a", "b"]);
@@ -407,7 +386,7 @@ export async function checkKeyboard({
 		);
 		assert.equal(await cli("eval", "document.hasFocus()"), "true");
 		console.log(
-			"PASS: keyboard focus, flags, event order and timing, Unicode insertion, idempotent checks, atomic option preflight, selected frame and Flow",
+			"PASS: keyboard focus, flags, event order and timing, Unicode insertion, idempotent checks, atomic option preflight, selected frame",
 		);
 
 		await cli("goto", new URL("/form", server.url).href);

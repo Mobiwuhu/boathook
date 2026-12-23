@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 type Entry = {
@@ -9,12 +8,7 @@ type Entry = {
 	url: string;
 };
 
-export async function checkOpenings({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkOpenings({ run, command, sessions }: Harness) {
 	const serve = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -142,20 +136,11 @@ export async function checkOpenings({
 		assert.equal(await cli("url"), new URL("/from-frame", serve.url).href);
 		await cli("--tab", source, "tab", "switch");
 		await cli("frame", "main");
-		const file = join(scratch, "openings.json");
-		await Bun.write(
-			file,
-			JSON.stringify({
-				steps: [
-					{ command: "click", input: { selector: "a" } },
-					{ command: "wait", input: { target: "p" } },
-				],
-			}),
-		);
-		await cli("flow", "run", file);
+		await cli("click", "a");
+		await cli("wait", "p");
 		assert.equal(await cli("title"), "Destination");
 		console.log(
-			"PASS: clicks and flows follow one prepared popup, exclude pinned, background, ambiguous and late opens, and reject foreign refs",
+			"PASS: clicks follow one prepared popup, exclude pinned, background, ambiguous and late opens, and reject foreign refs",
 		);
 	} finally {
 		serve.stop(true);

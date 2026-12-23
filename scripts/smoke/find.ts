@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 const locators = ["role", "text", "label", "testid", "nth"];
 
-export async function checkFind({ run, command, sessions, scratch }: Harness) {
+export async function checkFind({ run, command, sessions }: Harness) {
 	const name = "find";
 	const scope = ["--session", name];
 	const cli = (...args: string[]) =>
@@ -81,28 +80,10 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 		started = true;
 		await find("role", "button", "--name=--help", "--exact");
 		assert.equal(await hit(), "flag-literal");
-		const literal = join(scratch, "literal-option.json");
-		await Bun.write(
-			literal,
-			JSON.stringify({
-				steps: [
-					{
-						command: "find role",
-						input: {
-							role: "button",
-							action: "text",
-							name: "--help",
-							exact: true,
-						},
-					},
-				],
-			}),
+		assert.deepEqual(
+			await data("find", "role", "button", "text", "--name=--help", "--exact"),
+			{ text: "--help" },
 		);
-		assert.equal(
-			(await data("flow", "run", literal)).steps[0].response.data.text,
-			"--help",
-		);
-		console.log("PASS: CLI and Flow preserve a literal --help accessible name");
 		await evaluate("document.body.dataset.hit='none'");
 		for (const args of [
 			["role", "button", "--exact"],
@@ -282,45 +263,19 @@ export async function checkFind({ run, command, sessions, scratch }: Harness) {
 			"PASS 043: find nth uses zero-based and negative positions after reordering, validates CSS and preserves reference identity",
 		);
 
-		const flow = join(scratch, "find.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "find label",
-						input: {
-							label: "User Email",
-							action: "fill",
-							value: "flow",
-							exact: true,
-						},
-					},
-					{
-						command: "find nth",
-						input: { index: 1, selector: ".repeated", action: "hover" },
-					},
-					{
-						command: "find role",
-						input: {
-							role: "button",
-							name: "Save",
-							action: "text",
-							exact: true,
-						},
-					},
-				],
-			}),
-		);
-		const report = await data("flow", "run", flow);
-		assert.equal(await value("email"), "flow");
+		await find("label", "User Email", "fill", "updated", "--exact");
+		await find("nth", "1", ".repeated", "hover");
+		assert.equal(await value("email"), "updated");
 		assert.equal(
 			await evaluate("document.body.dataset.hover"),
 			"repeated-first",
 		);
-		assert.deepEqual(report.steps[2].response.data, { text: "Other caption" });
+		assert.deepEqual(
+			await data("find", "role", "button", "text", "--name", "Save", "--exact"),
+			{ text: "Other caption" },
+		);
 		console.log(
-			"PASS: find help and JSON discovery, malformed inputs and equivalent Flow steps",
+			"PASS: find help and JSON discovery, malformed inputs and repeated reads",
 		);
 	} finally {
 		server.stop(true);

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "incur";
-import { flowSchema } from "../packages/core/src/config/schema.ts";
 import { configInputSchema } from "../packages/core/src/config/session.ts";
 
 const MINIMAL_ENVS = {
@@ -13,44 +12,6 @@ const MINIMAL_ENVS = {
 		},
 	},
 };
-
-describe("Flow file schema", () => {
-	test("accepts command, arguments and per-step targeting", () => {
-		expect(
-			flowSchema.safeParse({
-				variables: ["name"],
-				steps: [
-					{
-						command: "plugin fixture check",
-						input: { name: "{{name}}" },
-						tab: "t-fixture",
-						snapshotId: "s-fixture",
-						timeout: 50,
-						json: false,
-					},
-				],
-			}).success,
-		).toBe(true);
-	});
-
-	test.each([
-		{ steps: [] },
-		{ steps: [{ goto: "https://example.test" }] },
-		{ steps: [{ cmd: "click", args: [1] }] },
-		{ steps: [{ command: "title", session: "other" }] },
-		{ steps: [{ command: "url", timeout: 0 }] },
-	])("rejects invalid flow input %j", (flow) => {
-		expect(flowSchema.safeParse(flow).success).toBe(false);
-	});
-
-	test("session config has no flow definitions", () => {
-		expect(
-			configInputSchema.safeParse({
-				flows: { check: { steps: [{ command: "title" }] } },
-			}).success,
-		).toBe(false);
-	});
-});
 
 describe("Project config — permissions", () => {
 	test("accepts config with permissions", () => {

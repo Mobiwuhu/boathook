@@ -15,7 +15,7 @@ type Details = {
 	activeTabId?: string;
 };
 
-// Only enrich a receipt we created. An eval or Flow can legitimately return
+// Only enrich a receipt we created. An eval or script can legitimately return
 // arbitrary JSON with fields named "action" or "result".
 class CompletedAction {
 	readonly action: { id?: string; tabId: string; status: "completed" };

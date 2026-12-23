@@ -96,31 +96,9 @@ export async function checkObservations({
 			/Action completed.*timeout.*Do not repeat/,
 		);
 		assert.equal(await cli("title"), "Observe!!!");
-		const flow = join(scratch, "observe.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "click",
-						input: { selector: "#slow" },
-						timeout: 1100,
-						observe: true,
-					},
-					{ command: "title" },
-					{
-						command: "fill",
-						input: { selector: "#field", value: "test" },
-						observe: false,
-					},
-				],
-			}),
-		);
-		const { steps } = await data("--observe", "flow", "run", flow);
-		assert.equal(steps[0].response.data.action.status, "completed");
-		assert.equal(steps[0].response.data.observation.status, "timeout");
-		assert.equal(steps[1].response.data, "Observe!!!!");
-		assert.equal(steps[2].response.data.observation, undefined);
+		const uploadFile = join(scratch, "observe.json");
+		await Bun.write(uploadFile, "{}");
+		assert.equal((await data("fill", "#field", "test")).observation, undefined);
 		await cli("frame", "switch", "--selector", "iframe");
 		const child = await observed("click", "button");
 		const done = snapshotRefs(child.snapshot.nodes).find(
@@ -131,7 +109,7 @@ export async function checkObservations({
 		await cli("--snapshot-id", child.snapshot.snapshotId, "click", done.ref);
 		await cli("frame", "main");
 		console.log(
-			"PASS: observation isolates requests, errors and frame refs, with independent CLI, JSON and Flow timeouts and no action replay",
+			"PASS: observation isolates requests, errors and frame refs, with independent CLI, JSON timeouts and no action replay",
 		);
 		const form = await observed(
 			"form",
@@ -160,7 +138,7 @@ export async function checkObservations({
 			(node) => node.name === "Upload",
 		);
 		assert(upload?.ref, JSON.stringify(found.snapshot));
-		await observed("upload", upload.ref, flow);
+		await observed("upload", upload.ref, uploadFile);
 		assert.equal(
 			await cli(
 				"eval",

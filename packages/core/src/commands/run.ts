@@ -41,8 +41,7 @@ export function scriptInput({
 	input,
 	inputJson,
 }: z.infer<typeof scriptOptions>) {
-	if (input === "-")
-		throw new Error(t("commands.run.flowStepsRequireFilePathOr"));
+	if (input === "-") throw new Error(t("commands.run.stdinRequiresCli"));
 	if (input !== undefined && inputJson !== undefined)
 		throw new Error(t("commands.run.chooseInputOrInputJson"));
 	if (input !== undefined)

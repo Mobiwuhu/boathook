@@ -100,7 +100,6 @@ test("terminal spelling and named input agree without smuggling options into pos
 			"wait",
 			{ url: "**/dashboard", urlMatch: "glob" },
 		],
-		[["flow", "run", "list"], "flow run", { target: "list" }],
 		[
 			["fill", "--name", "Email", "--", "--example"],
 			"fill",
@@ -129,7 +128,7 @@ test("terminal spelling and named input agree without smuggling options into pos
 	expect(() => commandCall(["tab", "missing"])).toThrow();
 });
 
-test("one public path per operation in both the CLI and Flow", () => {
+test("one public path per operation in both the CLI and IPC", () => {
 	for (const [name, ...args] of [
 		["tap", "@e1"],
 		["errors", "--clear"],
@@ -209,7 +208,7 @@ test("action operands keep option order separate from literal values and refs", 
 		input: { role: "button", action: "click", name: "click", exact: true },
 	});
 });
-test("actions take one positional target or a name, with the same operands in Flow", () => {
+test("actions take one positional target or a name, with the same operands over IPC", () => {
 	for (const command of [
 		"click",
 		"dblclick",
@@ -239,7 +238,7 @@ test("actions take one positional target or a name, with the same operands in Fl
 });
 
 test("only a literal CSS property accepts a flag-like argument without a separator", () => {
-	const flow = {
+	const expected = {
 		command: "get styles",
 		input: { selector: "main", property: "--accent" },
 	};
@@ -251,8 +250,8 @@ test("only a literal CSS property accepts a flag-like argument without a separat
 			...separator,
 			"--accent",
 		]);
-		expect(call).toEqual(flow);
-		expect(commandOperands(call).fields.args).toEqual(flow.input);
+		expect(call).toEqual(expected);
+		expect(commandOperands(call).fields.args).toEqual(expected.input);
 	}
 	expect(() => commandCall(["get", "styles", "--accent"])).toThrow();
 	expect(() => commandCall(["get", "value", "main", "--accent"])).toThrow();
@@ -338,17 +337,7 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		expect(() => commandCall(argv)).toThrow();
 });
 
-test("the command tree owns Flow entry points, caller paths, and effective leaf timeouts", () => {
-	expect(selectBuiltinCommand("status", [])?.definition?.entry).toBe("step");
-	expect(() => commandCall(["status"])).toThrow();
-	expect(commandOperands({ command: "status" })).toEqual({
-		cmd: "status",
-		args: [],
-		fields: { args: {}, options: {} },
-	});
-	expect(() =>
-		commandOperands({ command: "status", input: { unexpected: true } }),
-	).toThrow();
+test("the command tree owns caller paths and effective leaf timeouts", () => {
 	expect(selectBuiltinCommand("video", ["start"])?.timeoutExempt).toBe(true);
 	expect(selectBuiltinCommand("trace", ["stop"])?.timeoutExempt).toBe(true);
 	expect(selectBuiltinCommand("video", ["status"])?.timeoutExempt).not.toBe(
@@ -406,17 +395,17 @@ test("a local leaf owns its session and timeout requirements regardless of its p
 			});
 });
 
-test("named options preserve data through the CLI, Flow and schema validation", () => {
+test("named options preserve data through the CLI, IPC and schema validation", () => {
 	for (const name of ["Save", "--help", "--", "--name=TEXT", "a=b", ""]) {
 		const call = commandCall(["find", "role", "button", `--name=${name}`]);
-		const flow = { command: "find role", input: { role: "button", name } };
-		expect(call).toEqual(flow);
+		const expected = { command: "find role", input: { role: "button", name } };
+		expect(call).toEqual(expected);
 		expect(commandOperands(call).fields).toEqual({
 			args: { role: "button" },
 			options: { name },
 		});
-		if (name) prepareAction(flow);
-		else expect(() => prepareAction(flow)).toThrow(/name:/);
+		if (name) prepareAction(expected);
+		else expect(() => prepareAction(expected)).toThrow(/name:/);
 	}
 	expect(() =>
 		commandCall(["find", "role", "button", "--name=a", "--name=--help"]),
@@ -428,4 +417,11 @@ test("named options preserve data through the CLI, Flow and schema validation", 
 		commandOperands({ command: "snapshot", input: { interactive: false } })
 			.fields.options,
 	).toEqual({ interactive: false });
+});
+
+test("retired workflow commands are unavailable to CLI and IPC", () => {
+	for (const command of ["flow run", "record start", "test-matrix", "status"]) {
+		expect(() => commandCall(command.split(" "))).toThrow();
+		expect(() => commandOperands({ command })).toThrow();
+	}
 });

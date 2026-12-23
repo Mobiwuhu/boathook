@@ -91,42 +91,6 @@ afterEach(() => {
 	rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
-describe("status command", () => {
-	test("returns the session state provided by the supervisor", async () => {
-		const config = testPaths();
-		const status = {
-			name: "qa",
-			state: "running",
-			pid: 123,
-			activeUrl: "https://example.com",
-		};
-		const readStatus = mock(async () => ({
-			ok: true as const,
-			data: JSON.stringify(status),
-		}));
-		const { shutdown } = await startServer(
-			mockDeps(mockPage()),
-			config,
-			async () => {},
-			{ readStatus },
-		);
-		try {
-			const response = await sendCommand(config.socketPath, "status");
-			expect(response).toEqual({ ok: true, data: JSON.stringify(status) });
-			expect(
-				await sendCommand(config.socketPath, "status", ["--metrics"]),
-			).toMatchObject({
-				ok: false,
-				code: "INVALID_ARGUMENTS",
-				exitCode: 2,
-			});
-			expect(readStatus).toHaveBeenCalledTimes(1);
-		} finally {
-			await shutdown();
-		}
-	});
-});
-
 describe("dialog command", () => {
 	test("status returns no pending dialog", async () => {
 		const config = testPaths();

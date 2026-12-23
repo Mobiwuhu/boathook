@@ -5,7 +5,7 @@ import { withTimeout } from "../runtime/timeout.ts";
 
 export const MAX_INPUT_HOLD_MS = 30_000;
 export const DEFAULT_INPUT_HOLD_MS = 10_000;
-export type InputOwner = string | symbol;
+
 export type ModifiedPointer = { modifiers: readonly string[] };
 export type InputUse =
 	| ModifiedPointer
@@ -19,7 +19,7 @@ export type HeldInput =
 	| { kind: "mouse"; value: "left" | "middle" | "right"; moved?: boolean };
 
 type Lease = {
-	owner: InputOwner;
+	owner: string;
 	inputs: HeldInput[];
 	expiresAt: number;
 	timer: ReturnType<typeof setTimeout>;
@@ -27,7 +27,7 @@ type Lease = {
 	cleaning?: Promise<void>;
 };
 type Work = {
-	owner?: InputOwner;
+	owner?: string;
 	cancellation: AbortController;
 	settled: PromiseWithResolvers<void>;
 };
@@ -83,7 +83,7 @@ export class InputHolds {
 			);
 	}
 
-	owns(page: Page, owner: InputOwner | undefined) {
+	owns(page: Page, owner: string | undefined) {
 		const lease = this.leases.get(page);
 		return !lease || (lease.owner === owner && !lease.cleaning);
 	}
@@ -116,7 +116,7 @@ export class InputHolds {
 
 	async run<T>(
 		raw: Page,
-		owner: InputOwner | undefined,
+		owner: string | undefined,
 		signal: AbortSignal,
 		run: (signal: AbortSignal) => Promise<T>,
 	): Promise<T> {
@@ -130,7 +130,7 @@ export class InputHolds {
 				t("browser.inputHolds.heldInputCouldNotBeReleased"),
 			);
 		if (active && active.owner !== owner) throw busy();
-		if (!active && typeof owner === "string") throw noHold();
+		if (!active && owner !== undefined) throw noHold();
 		signal.throwIfAborted();
 		const operation = {
 			owner,
@@ -278,7 +278,7 @@ export class InputHolds {
 					tabId,
 					pressed: input.value,
 					expiresAt: lease.expiresAt,
-					inputHold: typeof lease.owner === "string" ? lease.owner : undefined,
+					inputHold: lease.owner,
 				};
 			},
 			up: async (input: HeldInput) => {
@@ -378,12 +378,8 @@ export class InputHolds {
 		);
 	}
 
-	async release(owner?: InputOwner) {
-		await Promise.all(
-			[...this.leases]
-				.filter(([, lease]) => owner === undefined || lease.owner === owner)
-				.map(([page]) => this.revoke(page)),
-		);
+	async release() {
+		await Promise.all([...this.leases.keys()].map((page) => this.revoke(page)));
 	}
 }
 

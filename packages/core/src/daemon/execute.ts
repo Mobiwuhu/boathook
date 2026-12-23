@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { t, withLanguage } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
-import type { BrowserSettings } from "../browser/launch.ts";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
@@ -53,7 +52,6 @@ export type ServerDeps = {
 	context: BrowserContext;
 	config: CommandConfig | null;
 	token?: string;
-	browserSettings?: BrowserSettings;
 	stealth?: StealthOpts;
 };
 
@@ -70,10 +68,8 @@ export type ServerOptions = {
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
-	pluginUrl?: string;
 	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
 	plugins?: SessionPluginHost;
-	readStatus?: () => Promise<Response>;
 };
 
 function disposalIssues(error: unknown): ShutdownFailure["issues"] {

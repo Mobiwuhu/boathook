@@ -38,32 +38,19 @@ export async function checkConditions({
 		const configPath = join(scratch, "conditions.json");
 		await Bun.write(configPath, JSON.stringify(config));
 		await run("session", "start", name, "--config", configPath);
-		const conditions: [string, string[], Record<string, string>][] = [
-			["visible", ["#email"], { selector: "#email" }],
-			["not-visible", ["#missing"], { selector: "#missing" }],
-			["text-contains", ["Welcome"], { text: "Welcome" }],
-			["text-not-contains", ["Goodbye"], { text: "Goodbye" }],
-			["url-contains", ["/fixture"], { substring: "/fixture" }],
-			["url-pattern", ["fixture$"], { pattern: "fixture$" }],
-			["element-text", ["h1", "Welcome"], { selector: "h1", text: "Welcome" }],
-			["element-count", ["button", "1"], { selector: "button", count: "1" }],
-			[
-				"permission",
-				["edit", "granted"],
-				{ name: "edit", direction: "granted" },
-			],
-		];
-		const steps = conditions.map(([kind, , input]) => ({
-			command: `assert ${kind}`,
-			input,
-		}));
-		for (const [kind, values] of conditions)
-			assert.match(
-				JSON.stringify(await data("assert", kind, ...values)),
-				/PASS/,
-			);
+		for (const values of [
+			["visible", "#email"],
+			["not-visible", "#missing"],
+			["text-contains", "Welcome"],
+			["text-not-contains", "Goodbye"],
+			["url-contains", "/fixture"],
+			["url-pattern", "fixture$"],
+			["element-text", "h1", "Welcome"],
+			["element-count", "button", "1"],
+			["permission", "edit", "granted"],
+		])
+			assert.match(JSON.stringify(await data("assert", ...values)), /PASS/);
 		await data("focus", "#email");
-		const views = ["audit", "coverage", "headings", "tree", "tab-order"];
 		assert.equal((await data("a11y", "headings")).headings[0].text, "Welcome");
 		assert.equal((await data("a11y", "coverage")).interactive.total, 2);
 		assert.equal((await data("a11y", "tree")).role, "WebArea");
@@ -78,19 +65,6 @@ export async function checkConditions({
 					.violations,
 			),
 		);
-		const flow = join(scratch, "conditions.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					...steps,
-					...views.map((kind) => ({ command: `a11y ${kind}` })),
-				],
-			}),
-		);
-		const result = await data("flow", "run", flow);
-		assert.equal(result.steps.length, steps.length + views.length);
-		assert(result.steps.every((step: { passed: boolean }) => step.passed));
 		for (const args of [
 			["a11y"],
 			["a11y", "@e1"],
@@ -99,7 +73,7 @@ export async function checkConditions({
 		])
 			assert.equal((await command([...scope, ...args])).code, 2);
 		console.log(
-			"PASS: nine assertion conditions and five accessibility views use named CLI and Flow inputs and restore focus",
+			"PASS: nine assertion conditions and five accessibility views use named CLI inputs and restore focus",
 		);
 	} finally {
 		site.stop(true);

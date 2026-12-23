@@ -56,11 +56,6 @@ export async function checkTargets({
 		assert.notEqual(result.code, 0, JSON.stringify({ args, ...result }));
 		return result.out + result.err;
 	};
-	const flow = async (steps: unknown[]) => {
-		const file = join(scratch, "targets.json");
-		await Bun.write(file, JSON.stringify({ steps }));
-		return file;
-	};
 	const button = `<button class="act" onclick="this.dataset.clicked='yes'">Save</button>`;
 	// A sandbox without allow-same-origin creates an opaque origin even on
 	// loopback. This keeps the cross-origin DOM boundary without relying on
@@ -222,43 +217,9 @@ export async function checkTargets({
 		assert.equal(await cli("eval", "document.title"), "Parent");
 		assert.equal(await cli("--tab", first, "eval", "document.title"), "Child");
 		await cli("--tab", first, "tab", "switch");
-		const file = await flow([
-			{ command: "frame main" },
-			{ command: "frame switch", input: { selector: "#child" } },
-			{
-				if: {
-					condition: { elementVisible: "#only-child" },
-					// biome-ignore lint/suspicious/noThenProperty: Flow branch.
-					then: [
-						{
-							command: "eval",
-							input: { expression: "document.body.dataset.flow='yes'" },
-						},
-					],
-				},
-			},
-		]);
-		await cli("flow", "run", file);
-		assert.equal(await cli("eval", "document.body.dataset.flow"), "yes");
-		await fail(
-			"flow",
-			"run",
-			await flow([
-				{
-					if: {
-						condition: { elementNotVisible: "[" },
-						// biome-ignore lint/suspicious/noThenProperty: Flow branch.
-						then: [
-							{
-								command: "eval",
-								input: { expression: "document.body.dataset.flow='unsafe'" },
-							},
-						],
-					},
-				},
-			]),
-		);
-		assert.equal(await cli("eval", "document.body.dataset.flow"), "yes");
+		await cli("frame", "main");
+		await cli("frame", "switch", "--selector", "#child");
+		await cli("assert", "visible", "#only-child");
 		await cli(
 			"page-eval",
 			`page.evaluate(()=>{const frame=document.querySelector('#child');frame.replaceWith(frame.cloneNode(true))})`,
@@ -288,7 +249,7 @@ export async function checkTargets({
 		assert.equal(await cli("eval", "document.title"), "Parent");
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");
 		console.log(
-			"PASS: frame scope across origins, nested selectors, tabs, DOM reads and actions, Flow and detachment",
+			"PASS: frame scope across origins, nested selectors, tabs, DOM reads and actions and detachment",
 		);
 		await cli(
 			"eval",
@@ -525,28 +486,16 @@ export async function checkTargets({
 			"PASS: ambiguous native and custom options, explicit value/label, disabled and unrelated options, multi-select preflight",
 		);
 		await setBody(
-			`<input id="flow" aria-label="Field" value="old"><button id="draft">Save draft</button><button id="save">Save</button><select id="s"><option>other</option><option>select</option></select>`,
+			`<input id="field" aria-label="Field" value="old"><button id="draft">Save draft</button><button id="save">Save</button><select id="s"><option>other</option><option>select</option></select>`,
 		);
-		await cli(
-			"flow",
-			"run",
-			await flow([
-				{ command: "fill", input: { selector: "#flow", value: "" } },
-				{
-					command: "select",
-					input: { selector: "#s", by: "value", option: "select" },
-				},
-				{
-					command: "find role",
-					input: { role: "button", action: "click", name: "Save", exact: true },
-				},
-			]),
-		);
-		assert.equal(await value("flow"), "");
+		await cli("fill", "#field", "");
+		await cli("select", "#s", "select", "--by", "value");
+		await cli("find", "role", "button", "click", "--name", "Save", "--exact");
+		assert.equal(await value("field"), "");
 		assert.equal(await value("s"), "select");
 		assert.equal(await hit(), "save");
 		console.log(
-			"PASS: named Flow inputs use the same target, fill, select and find role semantics",
+			"PASS: CLI inputs use the same target, fill, select and find role semantics",
 		);
 		await setBody(
 			`<input id="mail" aria-label="Email" maxlength="3"><select id="menu" aria-label="Channel"><option>other</option><option>web</option></select><input type="checkbox" aria-label="Test">`,

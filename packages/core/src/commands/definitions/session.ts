@@ -35,7 +35,6 @@ import {
 	dialogControl,
 	parsedContextCommand,
 	parsedPageCommand,
-	parsedQueryCommand,
 	readPage,
 } from "./definition.ts";
 
@@ -427,16 +426,4 @@ export const sessionCommands = {
 		},
 		{ on: offlineMode(true), off: offlineMode(false) },
 	),
-	status: parsedQueryCommand({
-		entry: "step",
-		description: t("help.session.inspectRunningSession"),
-		usage: t("help.session.sessionStatusName"),
-		run: async ({ readStatus }) =>
-			readStatus
-				? readStatus()
-				: {
-						ok: false as const,
-						error: t("help.session.sessionStatusUnavailable"),
-					},
-	}),
 };

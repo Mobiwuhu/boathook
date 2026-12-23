@@ -19,14 +19,6 @@ const DEFAULT_SUBMIT_BUTTONS = [
 	/* i18n-technical: Machine-readable syntax or value */ "Log in",
 ];
 
-export function configuredLoginError(): string | undefined {
-	if (!trustsConfiguredLogin()) {
-		return t("commands.login.loginCredentialsFromThisConfigAre", {
-			TRUST_PROJECT_CONFIG_ENV,
-		});
-	}
-}
-
 export async function handleLogin(
 	config: CommandConfig | null,
 	page: Page,
@@ -54,8 +46,14 @@ export async function handleLogin(
 		};
 	}
 
-	const error = configuredLoginError();
-	if (error) return { ok: false, error };
+	if (!trustsConfiguredLogin()) {
+		return {
+			ok: false,
+			error: t("commands.login.loginCredentialsFromThisConfigAre", {
+				TRUST_PROJECT_CONFIG_ENV,
+			}),
+		};
+	}
 
 	// Read credentials from environment variables
 	const username = process.env[envConfig.userEnvVar];

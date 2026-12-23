@@ -36,24 +36,6 @@ export type NetworkRules = {
 	replace(rules: readonly NetworkRule[]): Promise<void>;
 };
 
-export type StepResult = CommandAttachments & {
-	stepNum: number;
-	description: string;
-	passed: boolean;
-	error?: string;
-};
-
-export type ReporterRenderContext = {
-	flowName: string;
-	results: StepResult[];
-	durationMs: number;
-};
-
-export type CustomReporter = {
-	name: string;
-	render: (ctx: ReporterRenderContext) => string;
-};
-
 export type PluginElement = Pick<ElementHandle, "boundingBox" | "dispose">;
 export type PluginHandle = {
 	asElement(): PluginElement | null;
@@ -144,7 +126,6 @@ type RegisterCleanup = (cleanup: () => void | Promise<void>) => void;
 
 export type PluginInstance<Options = unknown, Stored = unknown> = {
 	commands?: readonly PluginCommand<Options, Stored>[];
-	reporters?: readonly CustomReporter[];
 	/** Install context-wide behavior before the host navigates any page. */
 	prepareContext?(context: {
 		context: BrowserContext;

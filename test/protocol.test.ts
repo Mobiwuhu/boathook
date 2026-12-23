@@ -22,7 +22,6 @@ describe("parseRequest", () => {
 		["tab switch", {}],
 		["plugin example collect", { count: 2 }],
 		["status", {}],
-		["flow run", { target: "./check.json" }],
 	] as const) {
 		test(`parses ${command} with a named input`, () => {
 			const call = {

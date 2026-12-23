@@ -10,15 +10,15 @@ Pages == IF Scenario = "names" THEN {"A", "C"} ELSE {"A", "B"}
 InitialPages == IF Scenario = "names" THEN {"A"} ELSE Pages
 TabNames == {"codem", "wbs", "chat"}
 Requests == CASE Scenario = "observe" -> {"left", "right"}
-              [] Scenario \in {"wait", "effects"} -> {"flow", "left"}
-              [] OTHER -> {"flow", "left", "right"}
+              [] Scenario \in {"wait", "effects"} -> {"session", "left"}
+              [] OTHER -> {"session", "left", "right"}
 Slots == IF Scenario = "effects" THEN 1..2 ELSE {1}
 DialogNumbers == 1..2
 UsesInFlight == {"preparing", "dispatched", "settling"}
 Terminals == {"done", "notStarted", "pageGone", "nameNotFound"}
 Phases == {"new", "queued", "running", "draining"} \union Terminals
 Observes(r) == Scenario = "observe" /\ r = "left"
-MaxSteps(r) == IF r = "flow" \/ Observes(r) THEN 2 ELSE 1
+MaxSteps(r) == IF Observes(r) THEN 2 ELSE 1
 Covers(held, used) == held = Context \/ held = used
 Conflicts(a, b) == Covers(a, b) \/ Covers(b, a)
 
@@ -58,7 +58,7 @@ Resolve(selector) ==
     THEN IF Named(selector) = {} THEN None ELSE CHOOSE p \in Named(selector): TRUE
     ELSE selector
 Selectors(r) ==
-    CASE r = "flow" -> {Context}
+    CASE r = "session" -> {Context}
       [] Scenario = "names" -> IF r = "left" THEN {"codem"} ELSE {"codem", "chat"}
       [] r = "left" -> IF Scenario = "queue" THEN {Selected, "codem"} ELSE {Selected}
       [] OTHER -> {"A", "wbs"}
@@ -100,25 +100,25 @@ Admit(r) ==
        IF target \in s.open \union {Context}
        THEN s' = [s EXCEPT !.request[r].phase = "running", !.request[r].held = target]
        ELSE s' = [s EXCEPT !.request[r].phase = "pageGone"]
-BetweenSteps(r) ==
+SessionReady(r) ==
     /\ Phase(r) = "running"
     /\ Held(r) = Context
     /\ ~HasWork(r)
 Select(r, p) ==
-    /\ BetweenSteps(r)
+    /\ SessionReady(r)
     /\ p \in s.open
     /\ s.selected # p
     /\ s' = [s EXCEPT !.selected = p]
 Rename(r) ==
     /\ Scenario = "names"
-    /\ BetweenSteps(r)
+    /\ SessionReady(r)
     /\ "A" \in s.open
     /\ s.names["A"] = "codem"
     /\ Named("chat") = {}
     /\ s' = [s EXCEPT !.names["A"] = "chat"]
 Open(r) ==
     /\ Scenario = "names"
-    /\ BetweenSteps(r)
+    /\ SessionReady(r)
     /\ "C" \notin s.created
     /\ Named("codem") = {} \/ Fault = "duplicateName"
     /\ s' = [s EXCEPT !.created = @ \union {"C"}, !.open = @ \union {"C"},
@@ -359,11 +359,11 @@ NoUnownedDispatch == ~s.unauthorized
 NoOrphanedCall == s.detached = None \/ (s.detached \in Active /\ HasWork(s.detached))
 HasDispatchedCall(r) == \E slot \in Slots: Call(r, slot).phase = "dispatched"
 NoParallelCalls == \A r, q \in Active: r # q => ~(HasDispatchedCall(r) /\ HasDispatchedCall(q))
-NoFlowReplyOnB ==
-    ~( /\ Held("flow") = Context
+NoSessionReplyOnB ==
+    ~( /\ Held("session") = Context
        /\ "left" \in Queued /\ Target("left") = "A"
-       /\ \E slot \in Slots: Call("flow", slot) = [page |-> "B", phase |-> "preparing"]
-       /\ \E d \in DialogNumbers: s.wait["B"][d].phase = "answering" /\ s.wait["B"][d].owner = "flow")
+       /\ \E slot \in Slots: Call("session", slot) = [page |-> "B", phase |-> "preparing"]
+       /\ \E d \in DialogNumbers: s.wait["B"][d].phase = "answering" /\ s.wait["B"][d].owner = "session")
 FencedShutdown ==
     /\ s.shutdown # "open" => Queued = {} /\ \A r \in Active: Phase(r) = "draining"
     /\ s.shutdown = "closed" => Active = {} /\ s.open = {}
