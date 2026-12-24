@@ -10,10 +10,12 @@ async function withNearest(
 	locator: Locator,
 	near: string,
 	deadline: number | undefined,
+	signal: AbortSignal | undefined,
 	perform: (element: ElementHandle) => Promise<Response>,
 ) {
 	const anchor = page.getByText(near);
 	const box = await anchor.boundingBox({
+		signal,
 		timeout: Math.min(5000, browserTimeout(deadline)),
 	});
 	if (!box) throw new Error(t("commands.click.nearAnchorMustBeVisible"));
@@ -48,7 +50,7 @@ async function withNearest(
 
 type ActivationOptions = {
 	near?: string;
-
+	signal?: AbortSignal;
 	deadline?: number;
 	input?: ClickInput;
 	double?: boolean;
@@ -58,11 +60,11 @@ export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near, deadline, input, double }: ActivationOptions = {},
+	{ near, deadline, signal, input, double }: ActivationOptions = {},
 ): Promise<Response> {
 	const activate = async (element: Locator | ElementHandle) => {
 		const timeout = browserTimeout(deadline);
-		const driverOptions = { timeout, ...clickInput(input ?? {}) };
+		const driverOptions = { timeout, signal, ...clickInput(input ?? {}) };
 		if (double) await element.dblclick(driverOptions);
 		else await element.click(driverOptions);
 		return {
@@ -74,5 +76,5 @@ export async function handleClick(
 	};
 	return near === undefined
 		? activate(locator)
-		: withNearest(page, locator, near, deadline, activate);
+		: withNearest(page, locator, near, deadline, signal, activate);
 }

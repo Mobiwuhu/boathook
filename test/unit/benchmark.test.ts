@@ -91,7 +91,9 @@ describe("handleBenchmark", () => {
 			locator: mock(() => ({
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
-				ariaSnapshot: mock(() => Promise.resolve('- button "Test"')),
+				ariaSnapshotJSON: mock(() =>
+					Promise.resolve([{ role: "button", name: "Test" }]),
+				),
 			})),
 			close: mock(() => Promise.resolve()),
 		};
@@ -174,7 +176,9 @@ describe("handleBenchmark", () => {
 			locator: mock(() => ({
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
-				ariaSnapshot: mock(() => Promise.resolve('- button "Test"')),
+				ariaSnapshotJSON: mock(() =>
+					Promise.resolve([{ role: "button", name: "Test" }]),
+				),
 			})),
 			close: mock(() => Promise.resolve()),
 		};

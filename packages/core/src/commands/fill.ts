@@ -6,13 +6,14 @@ export async function handleFill(
 	locator: Locator,
 	value: string,
 	json = false,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	// Pin the field through the readback. A re-render may replace the selector.
-	const field = await locator.elementHandle({ timeout: 10000 });
+	const field = await locator.elementHandle({ timeout: 10000, signal });
 	if (!field) return { ok: false, error: t("commands.fill.fieldNotFound") };
 	try {
 		try {
-			await field.fill(value, { timeout: 10000 });
+			await field.fill(value, { timeout: 10000, signal });
 		} catch {
 			// Driver errors include the entire fill argument, even for passwords.
 			return {

@@ -56,6 +56,7 @@ export async function handleScreenshot(
 			verify?: () => Promise<void>,
 		) {
 			const receipt = await capture({
+				deadline: options.deadline,
 				path,
 				viewport: !input.full,
 				locator,

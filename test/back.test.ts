@@ -40,10 +40,23 @@ describe("handleBack", () => {
 	test("navigates back and returns page title", async () => {
 		// currentIndex=1, 2 entries => back history exists
 		const page = mockPage({}, 1, 2);
-		const result = await navigateHistory(page as never, "back");
+		const signal = new AbortController().signal;
+		const result = await navigateHistory(
+			page as never,
+			"back",
+			performance.now() + 5000,
+			signal,
+		);
+		expect(page._cdpClient.send).toHaveBeenCalledWith(
+			"Page.getNavigationHistory",
+			undefined,
+			{ signal, timeout: expect.any(Number) },
+		);
 		expect(result).toEqual({ ok: true, data: "Previous Page" });
 		expect(page.goBack).toHaveBeenCalledWith({
 			waitUntil: "commit",
+			signal,
+			timeout: expect.any(Number),
 		});
 	});
 

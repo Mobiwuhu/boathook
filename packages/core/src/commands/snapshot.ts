@@ -5,6 +5,7 @@ import {
 	type AccessibilityNode,
 	captureSnapshot,
 	isInteractive,
+	isValueRole,
 	type RefEntry,
 	shouldIncludeNode,
 } from "../browser/refs.ts";
@@ -32,13 +33,7 @@ const EXPANDABLE = new Set([
 	"menuitem",
 	"treeitem",
 ]);
-const VALUES = new Set([
-	"textbox",
-	"searchbox",
-	"spinbutton",
-	"combobox",
-	"slider",
-]);
+const DESCRIBE_BATCH = 12;
 const COMPACT_ROLES = new Set([
 	"generic",
 	"group",
@@ -129,99 +124,113 @@ async function describeNodes(
 	for (const node of nodes)
 		if (isInteractive(node.role))
 			counts.set(key(node), (counts.get(key(node)) ?? 0) + 1);
-	const jobs = nodes.flatMap((node) => {
-		const attrs = node.attrs ?? {};
-		if (CHECKABLE.has(node.role))
-			node.checked =
-				attrs.checked === "mixed" ? "mixed" : attrs.checked === "true";
-		if (SELECTABLE.has(node.role)) node.selected = attrs.selected === "true";
-		if (attrs.disabled !== undefined) node.disabled = attrs.disabled === "true";
-		if (attrs.expanded !== undefined) node.expanded = attrs.expanded === "true";
-
-		const ref = attrs.ref;
-		if (!ref || !/^(?:f\d+)?e\d+$/.test(ref)) return [];
+	let jobs = nodes.flatMap((node) => {
+		if (CHECKABLE.has(node.role)) node.checked ??= false;
+		if (SELECTABLE.has(node.role)) node.selected ??= false;
+		const ref = node.driverRef;
+		if (!ref) return [];
 		const hint =
 			isInteractive(node.role) &&
 			(!node.name || (counts.get(key(node)) ?? 0) > 1);
 		const expanded = EXPANDABLE.has(node.role) && node.expanded === undefined;
 		const url = !!urls && node.role === "link";
-		const value = values && VALUES.has(node.role);
+		const value = values && isValueRole(node.role);
 		return hint || expanded || url || value
 			? [{ node, ref, hint, expanded, url, value }]
 			: [];
 	});
 
+	// JSON omits expanded=false. One shadow-piercing selector lets pages
+	// without disclosure controls skip a driver round trip per button/link.
+	// Only do the extra query if it saves at least one full batch. A child
+	// frame has its own DOM and still needs its original refs.
+	const expansionOnly = (job: (typeof jobs)[number]) =>
+		job.ref.startsWith("e") &&
+		job.expanded &&
+		!job.hint &&
+		!job.url &&
+		!job.value;
+	if (
+		jobs.length > DESCRIBE_BATCH &&
+		jobs.filter(expansionOnly).length > DESCRIBE_BATCH &&
+		(await page.locator("[aria-expanded], details > summary").count()) === 0
+	) {
+		jobs = jobs.filter((job) => !expansionOnly(job));
+	}
+
 	// The driver selectors address original nodes, including ones in nested
 	// frames. Bound concurrency so repeated table controls cannot flood Chrome.
-	for (let start = 0; start < jobs.length; start += 12) {
+	for (let start = 0; start < jobs.length; start += DESCRIBE_BATCH) {
 		signal?.throwIfAborted();
 		await Promise.all(
-			jobs.slice(start, start + 12).map(async ({ node, ref, ...fields }) => {
-				const locator = page.locator(`aria-ref=${ref}`);
-				if (fields.value) {
-					const [item] = await readFields(locator, {
-						kind: "preview",
-						limit: 300,
-					});
-					if (item?.value != null) node.value = item.value;
-				}
-				if (!fields.hint && !fields.expanded && !fields.url) return;
-				const data = await locator.evaluateAll(([element], fields) => {
-					if (!element) return;
-					const data: {
-						hint?: string;
-						expanded?: boolean;
-						url?: string;
-					} = {};
-					if (fields.hint) {
-						const attr = (names: string[]) =>
-							names
-								.map((name) => element.getAttribute(name)?.trim())
-								.find(Boolean);
-						const image = element.querySelector("img");
-						const icon =
-							image?.getAttribute("alt") ??
-							element.querySelector(
-								/* i18n-technical: CSS selector */ "svg title",
-							)?.textContent;
-						const row = element
-							.closest("tr,[role=row]")
-							?.querySelector("th,td,[role=cell],[role=rowheader]")
-							?.textContent?.trim();
-						const hint = [
-							attr(["data-testid", "data-test", "data-qa", "name", "id"]),
-							icon,
-							row,
-						]
-							.map((part) => part?.trim().replace(/\s+/g, " ").slice(0, 100))
-							.filter(Boolean);
-						if (hint.length) data.hint = [...new Set(hint)].join(" · ");
+			jobs
+				.slice(start, start + DESCRIBE_BATCH)
+				.map(async ({ node, ref, ...fields }) => {
+					const locator = page.locator(`aria-ref=${ref}`);
+					if (fields.value) {
+						const [item] = await readFields(locator, {
+							kind: "preview",
+							limit: 300,
+						});
+						if (item?.value != null) node.value = item.value;
 					}
-					if (fields.expanded) {
-						const expanded = element.getAttribute("aria-expanded");
-						if (expanded === "true" || expanded === "false")
-							data.expanded = expanded === "true";
-						else if (
-							element.tagName === "SUMMARY" &&
-							element.parentElement?.tagName === "DETAILS"
-						)
-							data.expanded = element.parentElement.hasAttribute("open");
-					}
-					if (fields.url && element.hasAttribute("href")) {
-						const href = URL.parse(
-							element.getAttribute("href") ?? "",
-							element.baseURI,
-						);
-						if (
-							href &&
-							(href.protocol === "https:" || href.protocol === "http:")
-						)
-							data.url = href.origin + href.pathname;
-					}
-					return data;
-				}, fields);
-				Object.assign(node, data);
-			}),
+					if (!fields.hint && !fields.expanded && !fields.url) return;
+					const data = await locator.evaluateAll(([element], fields) => {
+						if (!element) return;
+						const data: {
+							hint?: string;
+							expanded?: boolean;
+							url?: string;
+						} = {};
+						if (fields.hint) {
+							const attr = (names: string[]) =>
+								names
+									.map((name) => element.getAttribute(name)?.trim())
+									.find(Boolean);
+							const image = element.querySelector("img");
+							const icon =
+								image?.getAttribute("alt") ??
+								element.querySelector(
+									/* i18n-technical: CSS selector */ "svg title",
+								)?.textContent;
+							const row = element
+								.closest("tr,[role=row]")
+								?.querySelector("th,td,[role=cell],[role=rowheader]")
+								?.textContent?.trim();
+							const hint = [
+								attr(["data-testid", "data-test", "data-qa", "name", "id"]),
+								icon,
+								row,
+							]
+								.map((part) => part?.trim().replace(/\s+/g, " ").slice(0, 100))
+								.filter(Boolean);
+							if (hint.length) data.hint = [...new Set(hint)].join(" · ");
+						}
+						if (fields.expanded) {
+							const expanded = element.getAttribute("aria-expanded");
+							if (expanded === "true" || expanded === "false")
+								data.expanded = expanded === "true";
+							else if (
+								element.tagName === "SUMMARY" &&
+								element.parentElement?.tagName === "DETAILS"
+							)
+								data.expanded = element.parentElement.hasAttribute("open");
+						}
+						if (fields.url && element.hasAttribute("href")) {
+							const href = URL.parse(
+								element.getAttribute("href") ?? "",
+								element.baseURI,
+							);
+							if (
+								href &&
+								(href.protocol === "https:" || href.protocol === "http:")
+							)
+								data.url = href.origin + href.pathname;
+						}
+						return data;
+					}, fields);
+					Object.assign(node, data);
+				}),
 		);
 	}
 }
@@ -301,6 +310,7 @@ async function prepareView(
 	page: DocumentRoot,
 	view: SnapshotView,
 	options: SnapshotOptions,
+	boxes?: Map<string, Annotation["box"]>,
 ) {
 	const scope = await snapshotScope(
 		page,
@@ -309,6 +319,8 @@ async function prepareView(
 	);
 	return {
 		source: scope.source,
+		boxes,
+		signal: options.signal,
 		timeout: browserTimeout(options.deadline),
 		scope: {
 			...view,
@@ -317,14 +329,12 @@ async function prepareView(
 			blocked: scope.blocked,
 		},
 		blocked: scope.blocked,
-		project: async (raw: AccessibilityNode[]) => {
-			const nodes = project(raw, view);
-			await describeNodes(page, flatten(nodes), {
-				...options,
-				urls: view.urls,
-			});
-			return nodes;
-		},
+		project: (raw: AccessibilityNode[]) => project(raw, view),
+		// Annotations only show role, name and ref. Never fetch hints or field values here.
+		describe: boxes
+			? undefined
+			: (nodes: AccessibilityNode[]) =>
+					describeNodes(page, flatten(nodes), { ...options, urls: view.urls }),
 	};
 }
 
@@ -349,7 +359,8 @@ type AnnotationRenderer = (
 async function annotationsFor(
 	page: DocumentRoot,
 	refs: Map<string, RefEntry>,
-	timeout: () => number,
+	boxes: Map<string, Annotation["box"]>,
+	{ deadline, signal }: SnapshotOptions,
 ): Promise<Annotation[]> {
 	const annotations: Annotation[] = [];
 	const entries = [...refs.values()];
@@ -358,9 +369,11 @@ async function annotationsFor(
 			entries
 				.slice(start, start + 32)
 				.map(async ({ ref, driverRef, role, name }) => {
-					const box = await page
-						.locator(`aria-ref=${driverRef}`)
-						.boundingBox({ timeout: timeout() });
+					const box =
+						boxes.get(driverRef) ??
+						(await page
+							.locator(`aria-ref=${driverRef}`)
+							.boundingBox({ timeout: browserTimeout(deadline), signal }));
 					return box && { ref, role, name, box, number: Number(ref.slice(2)) };
 				}),
 		);
@@ -377,7 +390,8 @@ export async function handleSnapshot(
 	try {
 		const expectedNavigation = options.identity?.refs.navigation;
 		const view = snapshotView(options);
-		const prepared = await prepareView(page, view, options);
+		const boxes = annotate ? new Map<string, Annotation["box"]>() : undefined;
+		const prepared = await prepareView(page, view, options, boxes);
 		const snapshot = options.identity && {
 			tabId: options.identity.id,
 			snapshotId: `s-${crypto.randomUUID()}`,
@@ -393,11 +407,9 @@ export async function handleSnapshot(
 				version,
 				verify,
 			): Promise<CommandSuccess> => {
-				if (annotate && snapshot) {
+				if (annotate && snapshot && boxes) {
 					return await annotate(
-						await annotationsFor(page, refs, () =>
-							browserTimeout(options.deadline),
-						),
+						await annotationsFor(page, refs, boxes, options),
 						{ snapshotId: snapshot.snapshotId, revision: version.revision },
 						verify,
 					);

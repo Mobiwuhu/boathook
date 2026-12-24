@@ -325,12 +325,32 @@ describe("buildTree", () => {
 for (const payload of [{ nodes: [] }, { unexpected: "shape" }]) {
 	test(`CDP diagnostics detach the session after reading ${Object.keys(payload)[0]}`, async () => {
 		const detach = mock(async () => {});
+		const signal = new AbortController().signal;
+		const send = mock(
+			async (
+				_method: string,
+				_params: unknown,
+				_options: { timeout: number },
+			) => payload,
+		);
 		const page = {
 			context: () => ({
-				newCDPSession: async () => ({ send: async () => payload, detach }),
+				newCDPSession: async () => ({ send, detach }),
 			}),
 		};
-		expect(await getFullAXTreeViaCDP(page as never)).toEqual([]);
+		expect(
+			await getFullAXTreeViaCDP(
+				page as never,
+				performance.now() + 2000,
+				signal,
+			),
+		).toEqual([]);
+		expect(send).toHaveBeenCalledWith(
+			"Accessibility.getFullAXTree",
+			undefined,
+			{ signal, timeout: expect.any(Number) },
+		);
+		expect(send.mock.calls[0]?.[2].timeout).toBeLessThanOrEqual(1800);
 		expect(detach).toHaveBeenCalledTimes(1);
 	});
 }

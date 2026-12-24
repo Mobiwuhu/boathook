@@ -2,6 +2,7 @@
 // Interactive snapshots use the driver's original-node references instead.
 
 import type { Page } from "playwright";
+import { browserTimeout } from "../runtime/timeout.ts";
 import type { AccessibilityNode } from "./refs.ts";
 
 /** Shape of a single node returned by Accessibility.getFullAXTree. */
@@ -130,10 +131,15 @@ function convertNode(
  */
 export async function getFullAXTreeViaCDP(
 	page: Page,
+	deadline?: number,
+	signal?: AbortSignal,
 ): Promise<AccessibilityNode[]> {
 	const client = await page.context().newCDPSession(page);
 	try {
-		const result = await client.send("Accessibility.getFullAXTree");
+		const result = await client.send("Accessibility.getFullAXTree", undefined, {
+			timeout: browserTimeout(deadline),
+			signal,
+		});
 		const nodes = (result as Record<string, unknown>)?.nodes;
 		if (!Array.isArray(nodes)) {
 			return [];

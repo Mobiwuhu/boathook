@@ -460,7 +460,7 @@ describe("tab command", () => {
 				mockPage({
 					evaluateHandle: async () => documentFixture(),
 					locator: () => ({
-						ariaSnapshot: async () => '- button "Fixture"',
+						ariaSnapshotJSON: async () => [{ role: "button", name: "Fixture" }],
 						evaluateAll: async () => -1,
 					}),
 				});

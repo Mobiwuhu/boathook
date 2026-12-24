@@ -1,16 +1,21 @@
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { Response } from "../ipc/protocol.ts";
+import { browserTimeout } from "../runtime/timeout.ts";
 
 export async function navigateHistory(
 	page: Page,
 	direction: "back" | "forward",
+	deadline?: number,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	try {
 		const client = await page.context().newCDPSession(page);
 		try {
 			const { currentIndex, entries } = await client.send(
 				"Page.getNavigationHistory",
+				undefined,
+				{ timeout: browserTimeout(deadline), signal },
 			);
 			if (
 				direction === "back"
@@ -29,8 +34,13 @@ export async function navigateHistory(
 		}
 		// Same-document navigation can commit without a new DOMContentLoaded.
 		// Await the driver operation before checking the document's ready state.
-		if (direction === "back") await page.goBack({ waitUntil: "commit" });
-		else await page.goForward({ waitUntil: "commit" });
+		const options = {
+			waitUntil: "commit" as const,
+			timeout: browserTimeout(deadline),
+			signal,
+		};
+		if (direction === "back") await page.goBack(options);
+		else await page.goForward(options);
 		await page.evaluate(() => {
 			if (document.readyState === "loading")
 				return new Promise<void>((resolve) =>

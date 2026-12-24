@@ -7,7 +7,7 @@ type SnapshotTree = {
 };
 
 export function snapshotFields(node: AccessibilityNode) {
-	const { attrs: _attrs, children: _children, ...fields } = node;
+	const { driverRef: _driverRef, children: _children, ...fields } = node;
 	return fields;
 }
 

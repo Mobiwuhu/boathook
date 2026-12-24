@@ -4,7 +4,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { type Annotation, annotateImage } from "../artifacts/annotation.ts";
 import { writeArtifact } from "../artifacts/store.ts";
-import { driverCall } from "../runtime/timeout.ts";
+import { browserTimeout, driverCall } from "../runtime/timeout.ts";
 import {
 	type Measurement,
 	measure,
@@ -19,6 +19,7 @@ type ImageFormat = "png" | "jpeg";
 type CaptureScope = { viewport: boolean; locator?: Locator };
 export type CaptureOptions = CaptureScope & {
 	path: string;
+	deadline?: number;
 	annotations?: Annotation[];
 	verify?: () => Promise<void>;
 };
@@ -91,6 +92,7 @@ export class PageImages {
 		before: Measurement,
 		{ kind, css }: Capture,
 		signal?: AbortSignal,
+		deadline?: number,
 	) {
 		signal?.throwIfAborted();
 		await this.display.syncForCapture(before, signal);
@@ -98,11 +100,19 @@ export class PageImages {
 		const clipped = kind !== "viewport";
 		try {
 			const { data } = await driverCall(signal, () =>
-				this.display.client.send("Page.captureScreenshot", {
-					format,
-					captureBeyondViewport: clipped,
-					clip: clipped ? { ...css, scale: 1 } : undefined,
-				}),
+				this.display.client.send(
+					"Page.captureScreenshot",
+					{
+						format,
+						captureBeyondViewport: clipped,
+						clip: clipped ? { ...css, scale: 1 } : undefined,
+					},
+					{
+						signal,
+						timeout:
+							deadline === undefined ? undefined : browserTimeout(deadline),
+					},
+				),
 			);
 			return Buffer.from(data, "base64");
 		} finally {
@@ -177,6 +187,7 @@ export class PageImages {
 				before,
 				geometry,
 				signal,
+				options.deadline,
 			);
 			const { width, height } = await new Image(bytes).metadata();
 			const pixels = { width, height };

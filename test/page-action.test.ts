@@ -24,11 +24,11 @@ async function fixture(throttled = false) {
 		async evaluateAll() {
 			return -1;
 		}
-		async ariaSnapshot() {
+		async ariaSnapshotJSON() {
 			events.push("read");
 			await driver.read();
 			events.push("settled");
-			return '- button "Save" [ref=e1]';
+			return [{ role: "button", name: "Save", ref: "e1" }];
 		}
 	}
 	const cdp = Object.assign(new EventEmitter(), {

@@ -104,7 +104,7 @@ boathook --session qa --tab home tab keep throttled
 
 未显式指定 `--timeout` 时，守护进程给 `benchmark`、`trace` 和 `video start/stop/clean` 的执行时限与 CLI 等待回执的时限相同，均为配置的命令超时时间乘二再加一秒，默认 61 秒。CLI 从排队前开始计时。显式指定 `--timeout` 时，守护进程按指定值限制执行时间。
 
-用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。
+用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。执行 `click` 或 `dblclick` 时，如果 CLI 断开，驱动会取消对元素可操作状态的等待。已经发给 Chrome 的输入仍可能生效。
 
 命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
@@ -238,7 +238,7 @@ boathook --session qa viewport set 640 480 2
 
 单独录像时，`video start --size 640x480` 指定输出尺寸。先启动 `trace start --screenshots` 时，录像沿用现有画面流，启动时提示尺寸限制，`video stop` 报告 WebM 的实际尺寸。
 
-用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。截图范围与标注坐标使用 CSS 像素，图片像素尺寸随设备像素比变化。
+用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。主页面的标注使用快照中取整到 CSS 像素的矩形。帧内元素由驱动返回相对主页面的矩形。图片像素尺寸随设备像素比变化。
 
 ```bash
 boathook --json --session qa screenshot take --annotate --out controls.png

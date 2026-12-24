@@ -384,12 +384,14 @@ describe("daemon server", () => {
 
 	test("refreshes the snapshot for the active tab", async () => {
 		const config = testPaths();
-		const ariaSnapshot = mock(() => Promise.resolve('- button "Save"'));
+		const ariaSnapshotJSON = mock(() =>
+			Promise.resolve([{ role: "button", name: "Save" }]),
+		);
 		const page = mockPage({
 			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
 				evaluateAll: async () => -1,
-				ariaSnapshot,
+				ariaSnapshotJSON,
 			})),
 		});
 		const { shutdown } = await startServer(
@@ -406,12 +408,12 @@ describe("daemon server", () => {
 			await sendCommand(config.socketPath, "text");
 			const third = await sendCommand(config.socketPath, "snapshot");
 			expect(third.ok).toBe(true);
-			expect(ariaSnapshot).toHaveBeenCalledTimes(3);
+			expect(ariaSnapshotJSON).toHaveBeenCalledTimes(3);
 
 			await sendCommand(config.socketPath, "goto", ["https://example.com"]);
 			const afterGoto = await sendCommand(config.socketPath, "snapshot");
 			expect(afterGoto.ok).toBe(true);
-			expect(ariaSnapshot).toHaveBeenCalledTimes(4);
+			expect(ariaSnapshotJSON).toHaveBeenCalledTimes(4);
 		} finally {
 			await shutdown();
 		}
@@ -424,7 +426,9 @@ describe("daemon server", () => {
 			locator: mock(() => ({
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
-				ariaSnapshot: mock(() => Promise.resolve('- button "Bench"')),
+				ariaSnapshotJSON: mock(() =>
+					Promise.resolve([{ role: "button", name: "Bench" }]),
+				),
 			})),
 			evaluate: mock(() => Promise.resolve(600)),
 			close: mock(() => Promise.resolve()),

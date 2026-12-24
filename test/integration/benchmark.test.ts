@@ -34,7 +34,9 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		locator: mock(() => ({
 			click: mock(() => Promise.resolve()),
 			fill: mock(() => Promise.resolve()),
-			ariaSnapshot: mock(() => Promise.resolve('- button "Test"')),
+			ariaSnapshotJSON: mock(() =>
+				Promise.resolve([{ role: "button", name: "Test" }]),
+			),
 		})),
 		evaluate: mock(() => Promise.resolve(500)),
 		close: mock(() => Promise.resolve()),

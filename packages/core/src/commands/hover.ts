@@ -12,7 +12,7 @@ export async function handleHover(
 	signal?: AbortSignal,
 ): Promise<Response> {
 	signal?.throwIfAborted();
-	await locator.hover({ timeout: browserTimeout(deadline) });
+	await locator.hover({ signal, timeout: browserTimeout(deadline) });
 	if (duration) await sleep(duration, undefined, { signal });
 	return {
 		ok: true,

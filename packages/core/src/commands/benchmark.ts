@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import { indexRefs, parseAriaSnapshot } from "../browser/refs.ts";
+import { fromAriaSnapshot, indexRefs } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -115,8 +115,10 @@ export async function handleBenchmark(
 
 		// snapshot
 		const snapshotDurations = await measureOp(async () => {
-			const snapshot = await page.locator("body").ariaSnapshot({ mode: "ai" });
-			const tree = parseAriaSnapshot(snapshot);
+			const snapshot = await page
+				.locator("body")
+				.ariaSnapshotJSON({ mode: "ai" });
+			const tree = fromAriaSnapshot(snapshot);
 			indexRefs(tree, "default");
 		}, iterations);
 		results.push({

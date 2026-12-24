@@ -249,7 +249,10 @@ export async function handleCheck(
 	checked: boolean,
 	options: ReplyOptions,
 ): Promise<Response> {
-	const field = await locator.elementHandle({ timeout: remaining(options) });
+	const field = await locator.elementHandle({
+		signal: options.signal,
+		timeout: remaining(options),
+	});
 	if (!field)
 		return { ok: false, error: t("commands.keyboard.controlNotFound") };
 	try {
@@ -260,7 +263,10 @@ export async function handleCheck(
 					"disabled",
 					t("commands.keyboard.targetDisabled"),
 				);
-			await field.setChecked(checked, { timeout: remaining(options) });
+			await field.setChecked(checked, {
+				signal: options.signal,
+				timeout: remaining(options),
+			});
 		}
 		return options.json
 			? jsonResponse({ checked, changed })

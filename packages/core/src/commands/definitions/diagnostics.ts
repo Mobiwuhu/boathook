@@ -43,7 +43,8 @@ function accessibilityView(description: string, read: typeof auditTree) {
 	return parsedPageCommand({
 		description,
 		behavior: readPage,
-		run: ({ request, page }) => read(page, !!request.json),
+		run: ({ request, page, executionDeadline, signal }) =>
+			read(page, !!request.json, executionDeadline, signal),
 	});
 }
 

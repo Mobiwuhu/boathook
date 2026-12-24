@@ -5,7 +5,7 @@ import { decodePng } from "../../packages/core/src/artifacts/visual-diff.ts";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 const child =
-	'<!doctype html><body style="margin:0;background:#c3af96"><button id="child-button" onclick="document.body.dataset.clicked=1" style="position:absolute;left:21px;top:27px;width:89px;height:32px">Child control</button>';
+	'<!doctype html><body style="margin:0;background:#c3af96"><button id="child-button" onclick="document.body.dataset.clicked=1" style="position:absolute;left:21px;top:27px;width:89px;height:32px">Child control</button><iframe style="position:absolute;left:7px;top:65px;border:0;width:140px;height:40px" srcdoc="<button style=&quot;position:absolute;left:9px;top:6px;width:92px;height:27px&quot;>Nested</button>"></iframe>';
 const html =
 	'<!doctype html><title>Image fixture</title><style>body{margin:0;background:#345678;min-height:720px}button{position:absolute}#primary{left:24px;top:44px;width:120px;height:44px;background:#aabbcc}#diff-region{position:absolute;left:200px;top:110px;width:40px;height:20px}#small{position:absolute;left:10px;top:10px;width:10px;height:10px;background:#cc8844}#child{position:absolute;left:80px;top:280px;width:160px;height:115px;border:0}</style><button id="primary" onclick="document.body.dataset.clicked=1">Primary control</button><div id="diff-region"><div id="small"></div></div><iframe id="child" title="Cross-origin child" sandbox="allow-scripts" src="/child"></iframe>';
 
@@ -125,6 +125,11 @@ export async function checkImages({
 		const markY = (entry.box.y - annotated.css.y) * 2;
 		assert.deepEqual(pixel(marked, markX, markY), [13, 105, 224]);
 		assert.ok(annotated.snapshotId);
+		const nested = annotated.annotations.find(
+			(item: { name: string }) => item.name === "Nested",
+		);
+		assert.deepEqual(nested?.box, { x: 96, y: 351, width: 92, height: 27 });
+		assert.deepEqual(pixel(marked, 96 * 2, (351 - 210) * 2), [13, 105, 224]);
 		await cli("click", entry.ref);
 		assert.equal(
 			await cli(
@@ -194,6 +199,12 @@ export async function checkImages({
 			"--annotate",
 		);
 		assert.equal(jpeg.data.format, "jpeg");
+		assert.deepEqual(
+			jpeg.data.annotations.find(
+				(item: { name: string }) => item.name === "Primary control",
+			)?.box,
+			{ x: 24, y: 44, width: 120, height: 44 },
+		);
 		assert.equal(jpeg.attachments[0].contentType, "image/jpeg");
 		assert.deepEqual(
 			Array.from((await Bun.file(jpeg.data.path).bytes()).slice(0, 3)),

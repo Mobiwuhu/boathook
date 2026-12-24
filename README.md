@@ -104,7 +104,7 @@ The timeout applies separately to queueing and execution. For example, a command
 
 Without an explicit `--timeout`, the daemon gives `benchmark`, `trace` and `video start/stop/clean` an execution limit equal to the CLI response timeout (twice the configured command timeout plus one second, 61 seconds by default). The CLI starts its timer before queueing. Set `--timeout` explicitly to choose the execution limit.
 
-Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically.
+Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically. If the CLI disconnects during a `click` or `dblclick`, the driver cancels any remaining wait for the element to become actionable. Input already dispatched to Chrome may still take effect.
 
 On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
@@ -238,7 +238,7 @@ Use `boathook --session qa video start` to record the current CLI tab or `boatho
 
 Use `video start --size 640x480` for a standalone recording. If `trace start --screenshots` is already active, the recorder announces that it uses the shared frame size. `video stop` reports the dimensions stored in the WebM file.
 
-Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Capture and marker coordinates use CSS pixels, and the encoded image reflects the device pixel ratio.
+Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Main-page markers use the snapshot’s rounded CSS pixel bounds. For elements inside frames, boathook asks the driver for bounds relative to the main page. The encoded image reflects the device pixel ratio.
 
 ```bash
 boathook --json --session qa screenshot take --annotate --out controls.png

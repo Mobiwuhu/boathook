@@ -140,12 +140,13 @@ export const elementActions = {
 		behavior: clickBehavior(),
 		plan: clickBehavior,
 		run: (
-			{ page, locator, target, deadline }: ElementInvocation,
+			{ page, locator, target, deadline, signal }: ElementInvocation,
 			input: ClickInput & { near?: string } = {},
 			double = false,
 		) =>
 			handleClick(page, locator, target, {
 				near: input.near,
+				signal,
 				deadline,
 				input,
 				double,
@@ -156,8 +157,8 @@ export const elementActions = {
 		value: z
 			.string()
 			.describe(t("commands.locatorActions.anEmptyStringClearsField")),
-		run: ({ locator, json }: ElementInvocation, value: string) =>
-			handleFill(locator, value, json),
+		run: ({ locator, json, signal }: ElementInvocation, value: string) =>
+			handleFill(locator, value, json, signal),
 	},
 	check: setChecked(true),
 	uncheck: setChecked(false),

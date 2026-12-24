@@ -40,10 +40,23 @@ describe("handleForward", () => {
 	test("navigates forward and returns page title", async () => {
 		// currentIndex=0, 2 entries => forward history exists
 		const page = mockPage({}, 0, 2);
-		const result = await navigateHistory(page as never, "forward");
+		const signal = new AbortController().signal;
+		const result = await navigateHistory(
+			page as never,
+			"forward",
+			performance.now() + 5000,
+			signal,
+		);
+		expect(page._cdpClient.send).toHaveBeenCalledWith(
+			"Page.getNavigationHistory",
+			undefined,
+			{ signal, timeout: expect.any(Number) },
+		);
 		expect(result).toEqual({ ok: true, data: "Next Page" });
 		expect(page.goForward).toHaveBeenCalledWith({
 			waitUntil: "commit",
+			signal,
+			timeout: expect.any(Number),
 		});
 	});
 

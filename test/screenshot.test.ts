@@ -189,11 +189,15 @@ describe("screenshot command", () => {
 
 		expect(res.ok).toBe(true);
 		expect(page.methods.locator).toHaveBeenCalledWith(".app-header");
-		expect(page.send).toHaveBeenCalledWith("Page.captureScreenshot", {
-			format: "png",
-			clip: { ...page.element, scale: 1 },
-			captureBeyondViewport: true,
-		});
+		expect(page.send).toHaveBeenCalledWith(
+			"Page.captureScreenshot",
+			{
+				format: "png",
+				clip: { ...page.element, scale: 1 },
+				captureBeyondViewport: true,
+			},
+			expect.any(Object),
+		);
 	});
 
 	test("--selector with no matching element returns error", async () => {
@@ -242,6 +246,7 @@ describe("screenshot command", () => {
 				captureBeyondViewport: false,
 				clip: undefined,
 			}),
+			expect.any(Object),
 		);
 	});
 

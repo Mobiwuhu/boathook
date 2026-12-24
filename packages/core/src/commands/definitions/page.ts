@@ -355,12 +355,14 @@ export const pageCommands = {
 	back: parsedPageCommand({
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
-		run: ({ page }) => navigateHistory(page, "back"),
+		run: ({ page, executionDeadline, signal }) =>
+			navigateHistory(page, "back", executionDeadline, signal),
 	}),
 	forward: parsedPageCommand({
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
-		run: ({ page }) => navigateHistory(page, "forward"),
+		run: ({ page, executionDeadline, signal }) =>
+			navigateHistory(page, "forward", executionDeadline, signal),
 	}),
 	reload: parsedPageCommand({
 		behavior: changePage,

@@ -51,9 +51,14 @@ export async function auditCoverage(
 	return { ok: true, data: formatCoverageReport(result) };
 }
 
-export async function auditTree(page: Page, json: boolean): Promise<Response> {
+export async function auditTree(
+	page: Page,
+	json: boolean,
+	deadline?: number,
+	signal?: AbortSignal,
+): Promise<Response> {
 	try {
-		const children = await getFullAXTreeViaCDP(page);
+		const children = await getFullAXTreeViaCDP(page, deadline, signal);
 		if (children.length === 0)
 			return { ok: true, data: t("commands.handler.emptyAccessibilityTree") };
 		const snapshot: A11yNode = { role: "WebArea", children };

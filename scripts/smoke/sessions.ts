@@ -2230,6 +2230,52 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		);
 		assert.equal((await status()).pid, pid);
 	};
+	// Disconnect after the driver has begun waiting for actionability. Enabling
+	// the same button afterwards must never deliver a late click or double click.
+	const pendingTab = [...scope, "--tab", "stuck"];
+	await run(
+		...pendingTab,
+		"eval",
+		`document.body.innerHTML = '<button id="delayed" disabled>Wait</button>'; window.hits=0; document.querySelector("#delayed").onclick=()=>window.hits++; true`,
+	);
+	for (const action of ["click", "dblclick"]) {
+		await run(
+			...pendingTab,
+			"eval",
+			'document.querySelector("#delayed").disabled=true',
+		);
+		const waiting = Bun.spawn(
+			[binary, ...pendingTab, "--timeout", "10000", action, "#delayed"],
+			{ env, stdout: "ignore", stderr: "ignore" },
+		);
+		try {
+			const end = performance.now() + 5000;
+			for (;;) {
+				const active = (await status()).activeCommand;
+				if (active?.command === action && active.elapsedMs >= 120) break;
+				assert(performance.now() < end, `${action} did not start`);
+				await Bun.sleep(25);
+			}
+		} finally {
+			waiting.kill("SIGKILL");
+			await waiting.exited;
+		}
+		assert.equal(
+			await run(
+				...pendingTab,
+				"--timeout",
+				"2500",
+				"eval",
+				'document.querySelector("#delayed").disabled=false; new Promise(resolve => setTimeout(()=>resolve(window.hits), 750))',
+			),
+			"0",
+		);
+	}
+	await run(...pendingTab, "eval", "document.body.replaceChildren(); true");
+	await assertAvailable();
+	console.log(
+		"PASS: disconnected click and dblclick cannot activate a subsequently enabled button",
+	);
 	const hold = JSON.parse(
 		await run("--json", ...scope, "--tab", "stuck", "keydown", "Shift"),
 	).data.inputHold;
