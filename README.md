@@ -778,6 +778,8 @@ The [bounded drain model](test/model/BoundedDrain.tla) lets an ordinary browser 
 
 The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 
+The [viewport model](test/model/ViewportDrain.tla) checks whether another tab can start during a blocked display change and whether the original reservation is released without a renderer reply. Run `sh test/model/check.sh viewport-legacy` to reproduce the former stall. The `viewport-exclusive`, `viewport-write` and `viewport-rollback` cases isolate each fault. [The browser smoke test](scripts/smoke/sessions.ts) holds the renderer during a real viewport change.
+
 </details>
 
 ### Architecture

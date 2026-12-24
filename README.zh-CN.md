@@ -778,6 +778,8 @@ sh test/model/check.sh drop
 
 用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
 
+[视口模型](test/model/ViewportDrain.tla)检查视口设置受阻时其他标签页能否继续工作，以及渲染进程不回复时原命令能否释放执行权。运行 `sh test/model/check.sh viewport-legacy` 可查看旧策略的阻塞轨迹。`viewport-exclusive`、`viewport-write`、`viewport-rollback` 分别验证全局独占、写入失联和回滚失联的影响。[浏览器冒烟测试](scripts/smoke/sessions.ts)在渲染进程受阻时实际执行视口命令。
+
 </details>
 
 ### 架构

@@ -61,6 +61,26 @@ EOF
       run_model
       return
       ;;
+    viewport|viewport-legacy|viewport-exclusive|viewport-write|viewport-rollback)
+      model=ViewportDrain
+      independent=Independent
+      case "$name" in
+        viewport-legacy) fault=legacy; independent=''; violation=Recovers ;;
+        viewport-exclusive) fault=exclusive; violation=Independent ;;
+        viewport-write) fault=waitWrite; violation=Recovers ;;
+        viewport-rollback) fault=waitRollback; violation=Recovers ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANTS Scenario = "queue" Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION ViewportSpec
+INVARIANTS TypeOK Exclusive WorkCoverage $independent
+PROPERTIES SafeRelease SafeRetirement Recovers
+EOF
+      run_model
+      return
+      ;;
     drain|unbounded|tab-close|session-close)
       model=BoundedDrain
       if [ "$name" = unbounded ]; then fault=unbounded; violation=Resolved; fi
@@ -213,6 +233,9 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
+  for scenario_name in viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback; do
+    check "$scenario_name"
+  done
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
