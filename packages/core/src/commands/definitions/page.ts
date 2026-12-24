@@ -86,7 +86,6 @@ export const pageCommands = {
 					? resolveViewport({ size: viewport, device, preset })
 					: undefined;
 			return {
-				exclusive: !!display,
 				run: async ({ page, environment, request }) => {
 					if (display) await environment.setDisplay(display);
 					return handleGoto(page, args.url, display, request.json);
@@ -231,7 +230,6 @@ export const pageCommands = {
 						throw new Error(t("help.page.specifySizeDeviceOrPreset"));
 					const display = resolveViewport({ ...args, ...options });
 					return {
-						exclusive: true,
 						run: async ({ environment }) => {
 							await environment.setDisplay(display);
 							return {

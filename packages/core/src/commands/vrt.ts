@@ -6,13 +6,13 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Page } from "playwright";
+import { artifactFile } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -386,23 +386,22 @@ export function vrtList(json: boolean): Response {
 		};
 	}
 
-	const files = readdirSync(baselinesDir).filter((f) => f.endsWith(".png"));
+	const files = readdirSync(baselinesDir)
+		.filter((name) => name.endsWith(".png"))
+		.map((name) => artifactFile(baselinesDir, name))
+		.filter((file) => file !== undefined);
 
 	if (json)
-		return jsonResponse(
-			files.map((name) => ({ name, path: join(baselinesDir, name) })),
-		);
+		return jsonResponse(files.map(({ name, path }) => ({ name, path })));
 	if (files.length === 0) {
 		return { ok: true, data: t("commands.vrt.noBaselineScreenshotsFound") };
 	}
 
 	const lines: string[] = [`${files.length} baseline(s):`, ""];
 
-	for (const file of files) {
-		const filepath = join(baselinesDir, file);
-		const stats = statSync(filepath);
-		const sizeKb = (stats.size / 1024).toFixed(1);
-		lines.push(`  ${file}  (${sizeKb} KB)`);
+	for (const { name, sizeBytes } of files) {
+		const sizeKb = (sizeBytes / 1024).toFixed(1);
+		lines.push(`  ${name}  (${sizeKb} KB)`);
 	}
 
 	return { ok: true, data: lines.join("\n") };

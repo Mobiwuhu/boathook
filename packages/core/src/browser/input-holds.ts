@@ -1,7 +1,43 @@
 import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { Frame, Page } from "playwright";
-import { withTimeout } from "../runtime/timeout.ts";
+import { driverCall, rollbackSignal } from "../runtime/timeout.ts";
+
+const INPUT_DRAIN_MS = 1500;
+
+export class UnsettledInput extends CommandError {
+	constructor() {
+		super(
+			"INPUT_CLEANUP_FAILED",
+			t("browser.environment.reopenThisTabBeforeSendingInput"),
+		);
+	}
+}
+
+// Allow a physical input to finish before releasing it. If Chrome never
+// acknowledges the dispatch, fence the input instead of guessing its state.
+export async function waitForInput<T>(
+	signal: AbortSignal | undefined,
+	reply: Promise<T>,
+): Promise<T> {
+	if (!signal) return reply;
+	const expired = Promise.withResolvers<never>();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		timer = setTimeout(
+			() => expired.reject(new UnsettledInput()),
+			INPUT_DRAIN_MS,
+		);
+	};
+	if (signal.aborted) stop();
+	else signal.addEventListener("abort", stop, { once: true });
+	try {
+		return await Promise.race([reply, expired.promise]);
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", stop);
+	}
+}
 
 export const MAX_INPUT_HOLD_MS = 30_000;
 export const DEFAULT_INPUT_HOLD_MS = 10_000;
@@ -28,6 +64,7 @@ type Lease = {
 };
 type Work = {
 	owner?: string;
+	unsettled?: UnsettledInput;
 	cancellation: AbortController;
 	settled: PromiseWithResolvers<void>;
 };
@@ -46,10 +83,10 @@ function send(page: Page, input: HeldInput, phase: "down" | "up") {
 
 // Chromium's public Escape operation cancels an intercepted HTML drag.
 // Releasing first would deliver a drop. Never fall through to up if cancellation failed.
-async function abortInput(page: Page, input: HeldInput) {
+async function abortInput(page: Page, input: HeldInput, signal?: AbortSignal) {
 	if (input.kind === "mouse" && input.value === "left" && input.moved)
-		await page.keyboard.press("Escape");
-	await send(page, input, "up");
+		await driverCall(signal, () => page.keyboard.press("Escape"));
+	await driverCall(signal, () => send(page, input, "up"));
 }
 
 function busy() {
@@ -135,7 +172,7 @@ export class InputHolds {
 		if (active && active.owner !== owner) throw busy();
 		if (!active && owner !== undefined) throw noHold();
 		signal.throwIfAborted();
-		const operation = {
+		const operation: Work = {
 			owner,
 			cancellation: new AbortController(),
 			settled: Promise.withResolvers<void>(),
@@ -150,6 +187,7 @@ export class InputHolds {
 			operation.cancellation.signal.throwIfAborted();
 			return result;
 		} catch (error) {
+			if (error instanceof UnsettledInput) operation.unsettled = error;
 			// Decoded command errors such as a mismatched release leave the hold intact.
 			// A driver exception may follow a partial input or timeout.
 			if (
@@ -177,13 +215,18 @@ export class InputHolds {
 				try {
 					await this.ordered(perform);
 				} catch (error) {
+					if (error instanceof UnsettledInput) throw error;
 					if (!raw.isClosed()) {
 						try {
-							await abortInput(raw, {
-								kind: "mouse",
-								value: "left",
-								moved: true,
-							});
+							await abortInput(
+								raw,
+								{
+									kind: "mouse",
+									value: "left",
+									moved: true,
+								},
+								rollbackSignal(),
+							);
 						} catch (cleanup) {
 							throw new CommandError(
 								"INPUT_CLEANUP_FAILED",
@@ -294,7 +337,7 @@ export class InputHolds {
 				if (!lease || lease.owner !== operation?.owner || index < 0)
 					throw noHold();
 				try {
-					await send(page, input, "up");
+					await this.ordered(() => send(page, input, "up"));
 				} catch (error) {
 					void this.revoke(raw, error);
 					throw error;
@@ -339,11 +382,12 @@ export class InputHolds {
 			try {
 				// Finish any ordered hold or drag before sending its release.
 				if (operation) await operation.settled.promise;
-				if (!page.isClosed())
-					await withTimeout(async () => {
-						for (const input of [...lease.inputs].reverse())
-							await abortInput(page, input);
-					}, 1500);
+				if (operation?.unsettled) throw operation.unsettled;
+				if (!page.isClosed()) {
+					const cleanup = AbortSignal.timeout(INPUT_DRAIN_MS);
+					for (const input of [...lease.inputs].reverse())
+						await abortInput(page, input, cleanup);
+				}
 				recovered = true;
 			} catch (error) {
 				// Leave a failed lease fenced until its owner closes the tab.

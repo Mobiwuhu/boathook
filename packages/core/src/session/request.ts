@@ -6,7 +6,7 @@ import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
-import { MAX_TIMEOUT_MS, resolveTimeout } from "../runtime/timeout.ts";
+import { resolveTimeout, responseTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readProcess, readSession } from "./store.ts";
 import { readLastUsed } from "./usage.ts";
@@ -90,7 +90,7 @@ export async function sessionRequest(
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
 	const budget = resolveTimeout(payload.timeout, commandTimeoutMs(config));
-	const waitMs = Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
+	const waitMs = responseTimeout(budget);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);
 		throw new CommandError(

@@ -34,7 +34,7 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 	let definition = roots.get(name)?.definition;
 	if (!definition) return;
 	const prefix: string[] = [];
-	let timeoutExempt = definition.timeoutExempt;
+	let extendedTimeout = definition.extendedTimeout;
 	while ("actions" in definition) {
 		const action = args[prefix.length];
 		const leaf: CatalogEntry | undefined =
@@ -45,11 +45,11 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 			return invalidSubcommand([name, ...prefix].join(" "), definition, action);
 		prefix.push(action);
 		definition = leaf;
-		timeoutExempt = leaf.timeoutExempt ?? timeoutExempt;
+		extendedTimeout = leaf.extendedTimeout ?? extendedTimeout;
 	}
 	return {
 		definition,
-		timeoutExempt,
+		extendedTimeout,
 		args: args.slice(prefix.length),
 		prefix,
 		failure: undefined,

@@ -78,7 +78,9 @@ boathook --session qa --tab "$TAB_ID" snapshot
 boathook --session qa title
 ```
 
-同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页管理和共享配置变更会独占会话。
+同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页增删或切换、共享配置变更会独占会话。
+
+`a11y headings`、`a11y coverage`、`a11y tree` 和不带 URL 的 `seo` 只占用目标标签页。键盘焦点遍历和 `seo URL` 仍独占会话。`video status` 读取最近确认的录制状态。截图、跟踪、视频和 VRT 清单读取查询时可见的文件。这些状态和清单查询无需进入浏览器队列。
 
 ### 控制后台标签页
 
@@ -100,11 +102,19 @@ boathook --session qa --tab home tab keep throttled
 
 排队和执行分别计时。例如，设置 `--timeout 30000` 后，命令排队 20 秒才开始执行，仍有 30 秒的执行时间。
 
+未显式指定 `--timeout` 时，守护进程给 `benchmark`、`trace` 和 `video start/stop/clean` 的执行时限与 CLI 等待回执的时限相同，均为配置的命令超时时间乘二再加一秒，默认 61 秒。CLI 从排队前开始计时。显式指定 `--timeout` 时，守护进程按指定值限制执行时间。
+
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。
 
 命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
-按压操作和已经开始提交的配置变更仍需完成清理或回滚才会释放执行权。插件运行在守护进程内，取消后仍可能继续自己的异步工作。如果守护进程的事件循环在命令到期 10 秒后仍无法处理超时，看门狗可以终止该会话。命令本身的超时时间不变，主动停机仍最多等待在途命令收尾 5 秒。CLI 可能收到 `SESSION_DISCONNECTED`。用 `boathook session start qa` 重新打开最近保存的标签页，未保存的页面内容可能丢失。
+排队中的会话命令可能让所有标签页的后续命令等待。运行 `boathook --json session status qa`，在 `data.running` 中查找 `data.queued.barrier.waitingFor` 列出的标签页 ID，就能定位队列中第一条独占命令在等待哪些操作。`data.queued.count` 是当前排队的命令总数。
+
+取消后，boathook 停止等待下载回执、爬取间隔和事件订阅。每次浏览器操作的弹窗回复、驱动清理和临时页关闭共用一秒收尾时间。按压输入有单独的恢复规则。更新插件配置时，等待页面准备的阶段可以取消。一旦开始应用变更，会话会保留执行权直到提交或回滚结束。
+
+更新期间调用方超时或断连时，已排队和新到的浏览器命令都会返回 `CONFIG_UPDATE_PENDING`，且不会执行。`data.configurationUpdate` 会列出插件名、当前阶段（`apply` 应用、`persist` 保存或 `rollback` 回滚）、已用时间和 `stalled` 标记。确认提交或成功回滚后，可以重新发起命令。若更新始终没有返回或回滚失败，用 `boathook session restart qa` 重启会话。重启可能丢失未保存的页面内容。
+
+插件运行在守护进程内，取消后仍可能继续自己的异步工作。如果守护进程的事件循环在命令到期 10 秒后仍无法处理超时，看门狗可以终止该会话。命令本身的超时时间不变，主动停机仍最多等待在途命令收尾 5 秒。CLI 可能收到 `SESSION_DISCONNECTED`。用 `boathook session start qa` 重新打开最近保存的标签页，未保存的页面内容可能丢失。
 
 ### 验证网络与布局
 
@@ -137,7 +147,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 把 `ID` 换成按下回执中的 `data.inputHold`，用同一标签页的名称或回执中的 `tabId` 选页。一次持有可包含一个键盘键和一个鼠标键，补按另一类时复用原 ID 与截止时间。错误或重复释放会返回错误，且不会发送输入。其他调用者仍可操作其他标签页。可能间接松开按键的操作要求先显式释放。
 
-按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，等已派发的驱动调用结束再松开。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。如果按键或鼠标按压无法释放，boathook 会保留该页并阻止复用这次按压。请用 `tab close` 关闭受影响的标签页后再继续。
+按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，最多再等 1.5 秒确认在途的按压或移动。无法确认时保留输入限制，不盲目松开鼠标。其他标签页仍可执行页面命令。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。如果按键或鼠标按压无法释放，boathook 会保留该页并阻止复用这次按压。请用 `tab close` 关闭受影响的标签页后再继续。
 
 ### 导航、读正文和执行表达式
 
@@ -203,7 +213,7 @@ boathook --session qa --tab checkout storage session clear --origin http://127.0
 
 ### 设置视口或设备
 
-`viewport set` 同时更改当前标签页和后续新标签页的默认设置，其他已打开的标签页保持原样。`tab new` 在导航前应用默认设置。网页自行打开的弹窗可能先发出请求、运行脚本，随后才登记到会话。需要验证首屏行为时请用 `tab new`。重启会话会恢复启动时的默认设置。
+`viewport set` 同时更改当前标签页和后续新标签页的默认设置。该命令和带显示选项的 `goto` 只占用目标标签页，其他已打开的标签页可以继续执行命令。视口修改与新页初始化按顺序执行。变更失败或取消时保留原默认值，回滚最多等待 1 秒。已发送给 Chrome 的设置仍可能生效，重试前请用 `viewport get` 核对。`tab new` 在导航前应用默认设置。网页自行打开的弹窗可能先发出请求、运行脚本，随后才登记到会话。需要验证首屏行为时请用 `tab new`。重启会话会恢复启动时的默认设置。
 
 ```bash
 boathook devices search 'iPhone 14'
@@ -772,11 +782,17 @@ sh test/model/check.sh drop
 
 [命令交接模型](test/model/Invocation.tla)跟踪前后两条命令在同一标签页上的执行权，检查启动中取消、脚本消息排队、回调迟到、插件取消通知和弹窗归属。模型只要求宿主继续处理本地工作，允许浏览器和回调永远不返回。运行 `late-effect` 可看到下一条命令开始后，旧操作才在页面生效。旧命令不能再派发动作，也不能释放新命令的执行权。
 
-[按压模型](test/model/InputHolds.tla)在驱动无法确认清理成功时阻止复用该页。`reuse-fenced` 检查错误放行，`other-tab` 展示另一页仍能工作。Linux CI 运行全套模型并核对预期反例。检查结论限于各模型定义的场景和假设。
+`holds-stall` 和 `action-stall` 检查取消本地等待期限后，驱动一直不回应输入的情况。[按压模型](test/model/InputHolds.tla)在驱动无法确认清理成功时阻止复用该页。`reuse-fenced` 检查错误放行，`other-tab` 展示另一页仍能工作。Linux CI 运行全套模型并核对预期反例。检查结论限于各模型定义的场景和假设。
 
 [超时收尾模型](test/model/BoundedDrain.tla)允许普通浏览器或插件调用一直不返回。`drain` 检查命令能否停止本地等待、释放执行权并保留标签页和会话。`tab-close` 和 `session-close` 分别模拟自动关页和停会话，两者都会违反 `PreserveBrowser`。`unbounded` 模拟无限等待，违反 `Resolved`。模型将期限抽象成事件，实际时长由编译版测试验证。
 
+运行 `sh test/model/check.sh barrier`，在受阻页和另一页的读取之间插入一条会话命令。两页必须保持打开，另一页的读取必须真正开始。`barrier-call`、`barrier-cleanup` 和 `barrier-session` 分别去掉页面调用、清理和会话等待页面准备的本地时限，均应产生违反 `PeerRuns` 的反例。
+
+[插件配置事务模型](test/model/ConfigTransaction.tla)允许插件或存储一直不回执。运行 `sh test/model/check.sh transaction`，检查取消后等待方能否收到结果，以及浏览器命令能否只在配置已确认时开始执行。`transaction-queue`、`transaction-late` 和 `transaction-release` 分别模拟遗漏排队请求、遗漏新请求和过早放行。
+
 用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
+
+[视口模型](test/model/ViewportDrain.tla)检查视口设置受阻时其他标签页能否继续工作，以及渲染进程不回复时原命令能否释放执行权。运行 `sh test/model/check.sh viewport-legacy` 可查看旧策略的阻塞轨迹。`viewport-exclusive`、`viewport-write`、`viewport-rollback` 分别验证全局独占、写入失联和回滚失联的影响。[浏览器冒烟测试](scripts/smoke/sessions.ts)在渲染进程受阻时实际执行视口命令。
 
 </details>
 
@@ -792,6 +808,10 @@ bun x --bun likec4@1.61.1 start .
 ```
 
 ### 自动发版
+
+每个 PR 都跑四个平台的单元测试、模糊测试、会话和网络冒烟测试，以及 Linux 模型检查和两套基准测试。合入 `main` 后，[CI](.github/workflows/ci.yml) 分别判断能否复用四平台检查和基准测试。仅限同仓 PR，要求合入前 24 小时内发起的最新检查已通过，应执行的步骤完整，实际检出的文件树和父提交顺序与合入提交一致。证据不足、Squash 合并或改动 `.github/`、`.bun-version`、`bun.lock` 时重新检查。工作流摘要附有匹配的运行链接。
+
+每次发版都重新构建、安装并冒烟验证三个平台的正式包。发布后，独立的只读任务核对标签，下载公开归档、校验文件和两个 npm 包并验证摘要。若注册表同步延迟，可以单独重试核验任务。
 
 `main` 通过 CI 后，[发版流程](.github/workflows/release.yml)按上次发布以来的最高级别统一升级 CLI 和两个 npm 包。按 Conventional Commits 约定，`fix` 升 patch，`feat` 升 minor，`!` 或 `BREAKING CHANGE:` 尾注升 major，`0.x` 同样适用。仅有维护提交时跳过发布，标记了破坏性变更的除外。Squash 合并时保留类型和破坏性标记。
 

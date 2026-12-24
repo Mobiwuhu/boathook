@@ -6,7 +6,7 @@ import { keepModes } from "../browser/lifecycle.ts";
 import type { ManagedTabs, TabState } from "../browser/tabs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { DEFAULT_TIMEOUT_MS } from "../runtime/timeout.ts";
+import { DEFAULT_TIMEOUT_MS, driverCall } from "../runtime/timeout.ts";
 import { tabNameSchema } from "../session/name.ts";
 import {
 	commandGroup,
@@ -101,6 +101,7 @@ export const tabCommands = commandGroup(
 				const url = page.url();
 				signal?.throwIfAborted();
 				await page.bringToFront();
+				signal?.throwIfAborted();
 				const index = tabs.activate(selected) + 1;
 				const tabId = selected.identity.id;
 				if (request.json)
@@ -124,7 +125,8 @@ export const tabCommands = commandGroup(
 			run: async ({ tabs, tabPage: pageFor, request, signal }) => {
 				const selected = resolveTabTarget(tabs, request);
 				const index = tabs.indexOf(selected) + 1;
-				await tabs.close(selected);
+				// ManagedTabs keeps the closing page unavailable until teardown finishes.
+				await driverCall(signal, () => tabs.close(selected));
 				const activeTab = tabs.find();
 				const data = t("commands.tab.closedTab", { index });
 				if (!activeTab || signal?.aborted) return { ok: true, data };
@@ -198,7 +200,7 @@ async function handleNew(
 	signal?: AbortSignal,
 	deadline?: number,
 ): Promise<Response> {
-	const tab = await tabs.newTab(name);
+	const tab = await driverCall(signal, () => tabs.newTab(name, signal));
 	signal?.throwIfAborted();
 	const index = tabs.activate(tab) + 1;
 	const label = /* i18n-technical: Machine-readable syntax or value */ `${index} (${tab.name ?? tab.identity.id})`;

@@ -26,21 +26,23 @@ export class CommandSupervisor {
 		private readonly watch?: (deadline: number | undefined) => void,
 	) {}
 
+	get activity() {
+		const now = performance.now();
+		const running = Array.from(
+			this.running,
+			({ name, scope, tab, startedAt }) => ({
+				command: name,
+				phase: scope.status,
+				tabId: tab,
+				elapsedMs: Math.floor(now - startedAt),
+			}),
+		);
+		const activeCommand =
+			running.find((entry) => entry.phase === "draining") ?? running[0];
+		return { running, activeCommand };
+	}
 	get activeCommand() {
-		let current: Invocation | undefined;
-		for (const invocation of this.running) {
-			const phase = invocation.scope.status;
-			if (!current || phase !== "running") current = invocation;
-			if (phase === "draining") break;
-		}
-		if (!current) return undefined;
-		const phase = current.scope.status;
-		return {
-			command: current.name,
-			phase,
-			tabId: current.tab,
-			elapsedMs: Math.floor(performance.now() - current.startedAt),
-		};
+		return this.activity.activeCommand;
 	}
 
 	cancelAll() {

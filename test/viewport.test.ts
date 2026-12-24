@@ -38,16 +38,102 @@ async function setup(session = new BrowserEnvironment(), managed = true) {
 	return { ...fixture, environment, session, run };
 }
 
-test("viewport reads are scoped to the selected tab and writes are session exclusive", () => {
+test("viewport changes and navigation reserve only the selected tab", () => {
 	const { get, set } = pageCommands.viewport.actions;
 	const read = prepareCli(get, "viewport", []);
 	expect(read).toMatchObject({ ok: true, inspection: true });
 	expect(read.ok && read.exclusive).not.toBe(true);
-	expect(prepareCli(set, "viewport", ["320x568"])).toMatchObject({
-		ok: true,
-		exclusive: true,
-	});
+	for (const plan of [
+		prepareCli(set, "viewport", ["320x568"]),
+		prepareCli(pageCommands.goto, "goto", [
+			"https://example.org",
+			"--viewport",
+			"320x568",
+		]),
+	]) {
+		expect(plan.ok).toBe(true);
+		expect(plan.ok && plan.exclusive).not.toBe(true);
+	}
 });
+
+test.each([
+	0, 1, 2,
+])("a missing display reply at step %i cannot retain the queue or continue after recovery", async (step) => {
+	const { session, page, send, environment } = await setup();
+	const entered = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<Record<string, never>>();
+	for (let i = 0; i < step; i++) send.mockResolvedValueOnce({});
+	send.mockImplementationOnce(() => {
+		entered.resolve();
+		return reply.promise;
+	});
+	const controller = new AbortController();
+	const writing = session
+		.forPage(page, controller.signal)
+		.setDisplay(desktop({ width: 1920, height: 1200 }));
+	await entered.promise;
+	controller.abort(new Error("expired"));
+	await expect(writing).rejects.toThrow("expired");
+	await environment.setDisplay(desktop({ width: 1024, height: 768 }));
+	const count = send.mock.calls.length;
+	reply.resolve({});
+	await Bun.sleep(0);
+	expect(send).toHaveBeenCalledTimes(count);
+	expect((await setup(session)).actual.width).toBe(1024);
+}, 2500);
+
+test("a cancelled settings waiter neither dispatches later nor releases the current owner", async () => {
+	const first = await setup();
+	const second = await setup(first.session);
+	const entered = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<typeof first.actual>();
+	first.methods.evaluate.mockImplementationOnce(() => {
+		entered.resolve();
+		return reply.promise;
+	});
+	const writing = first.environment.setDisplay(
+		desktop({ width: 900, height: 600 }),
+	);
+	await entered.promise;
+	const controller = new AbortController();
+	const queued = first.session
+		.forPage(second.page, controller.signal)
+		.setDisplay(desktop());
+	controller.abort(new Error("expired"));
+	await expect(queued).rejects.toThrow("expired");
+	const next = second.environment.setDisplay(
+		desktop({ width: 800, height: 600 }),
+	);
+	await Bun.sleep(0);
+	expect(second.send).not.toHaveBeenCalled();
+	reply.resolve(first.actual);
+	await Promise.all([writing, next]);
+	expect(second.send).toHaveBeenCalledTimes(3);
+	expect((await setup(first.session)).actual.width).toBe(800);
+});
+
+test("an unresponsive rollback cannot block a second page or commit stale defaults", async () => {
+	const { session, page, methods } = await setup();
+	const other = await setup(session);
+	const controller = new AbortController();
+	const pending = Promise.withResolvers<typeof other.actual>();
+	methods.evaluate
+		.mockImplementationOnce(() => {
+			controller.abort(new Error("cancelled"));
+			return pending.promise;
+		})
+		.mockImplementationOnce(() => pending.promise);
+	const change = session
+		.forPage(page, controller.signal)
+		.setDisplay(desktop({ width: 1920, height: 1200 }));
+	await expect(change).rejects.toMatchObject({
+		code: "DISPLAY_ROLLBACK_FAILED",
+	});
+	expect((await other.environment.inspect()).defaults.width).toBe(1440);
+	await other.environment.setDisplay(desktop({ width: 800, height: 600 }));
+	pending.reject(new Error("late"));
+	expect((await setup(session)).actual.width).toBe(800);
+}, 3000);
 
 test("viewport shows actual geometry independently of the driver and new tabs", async () => {
 	const { run, methods, actual } = await setup();

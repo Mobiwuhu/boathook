@@ -38,6 +38,7 @@ type SavedVideo = {
 	sizeBytes: number;
 };
 type Recording = {
+	confirmed: boolean;
 	page: Page;
 	startedAt: number;
 	staging: string;
@@ -69,6 +70,7 @@ export function createVideoState({
 
 		const staging = join(directory, `.recording-${randomUUID()}`);
 		const current = {
+			confirmed: false,
 			page,
 			startedAt: Date.now(),
 			staging,
@@ -78,9 +80,12 @@ export function createVideoState({
 			}),
 		};
 		recording = current;
-		interrupted = false;
 		try {
 			await current.started;
+			if (recording === current) {
+				current.confirmed = true;
+				interrupted = false;
+			}
 		} catch (error) {
 			await release(current);
 			throw error;
@@ -150,7 +155,7 @@ export function createVideoState({
 		finish,
 		interrupt,
 		status() {
-			if (recording) {
+			if (recording?.confirmed) {
 				const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
 				return t("commands.video.videoRecordingInProgressSElapsed", {
 					elapsed,

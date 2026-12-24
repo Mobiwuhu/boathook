@@ -1,4 +1,5 @@
 import type { CDPSession } from "playwright";
+import { driverCall, rollbackSignal } from "../runtime/timeout.ts";
 import type { StealthOpts } from "./stealth.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
@@ -122,13 +123,17 @@ function desktopAgent(opts: StealthOpts) {
 	};
 }
 
-export async function prepareDisplay(client: CDPSession) {
-	await client.send("Emulation.setDefaultBackgroundColorOverride", {
-		color: { r: 255, g: 255, b: 255, a: 1 },
-	});
-	await client.send("Emulation.setEmulatedMedia", {
-		features: [{ name: "prefers-color-scheme", value: "dark" }],
-	});
+export async function prepareDisplay(client: CDPSession, signal: AbortSignal) {
+	await driverCall(signal, () =>
+		client.send("Emulation.setDefaultBackgroundColorOverride", {
+			color: { r: 255, g: 255, b: 255, a: 1 },
+		}),
+	);
+	await driverCall(signal, () =>
+		client.send("Emulation.setEmulatedMedia", {
+			features: [{ name: "prefers-color-scheme", value: "dark" }],
+		}),
+	);
 }
 
 type Metrics = Pick<Display, "width" | "height" | "screen" | "dpr" | "mobile">;
@@ -144,19 +149,21 @@ export class PageDisplay {
 	) {
 		this.metrics = initial;
 	}
-	private async write(metrics: Metrics) {
+	private async write(metrics: Metrics, signal?: AbortSignal) {
 		const { width, height, screen, dpr, mobile } = metrics;
-		await this.client.send("Emulation.setDeviceMetricsOverride", {
-			width,
-			height,
-			screenWidth: screen.width,
-			screenHeight: screen.height,
-			mobile,
-			deviceScaleFactor: dpr,
-		});
+		await driverCall(signal, () =>
+			this.client.send("Emulation.setDeviceMetricsOverride", {
+				width,
+				height,
+				screenWidth: screen.width,
+				screenHeight: screen.height,
+				mobile,
+				deviceScaleFactor: dpr,
+			}),
+		);
 		this.metrics = metrics;
 	}
-	async syncForCapture(actual: Measurement) {
+	async syncForCapture(actual: Measurement, signal?: AbortSignal) {
 		const { mobile } = this.metrics;
 		const { width, height } = layoutSize(actual, mobile);
 		const { screen, dpr } = actual;
@@ -167,21 +174,24 @@ export class PageDisplay {
 			screen.height !== this.metrics.screen.height ||
 			Math.abs(dpr - this.metrics.dpr) > 0.00001
 		)
-			await this.write({ width, height, screen, dpr, mobile });
+			await this.write({ width, height, screen, dpr, mobile }, signal);
 	}
 	// Clipping in Chromium 153 can leave a classic scrollbar hidden and turn
 	// touch emulation off. Reapplying identical metrics alone has no effect.
 	async restoreAfterClip(before: Measurement) {
 		const { visual, width, height, touchPoints } = before;
+		const cleanup = rollbackSignal();
 		if (
 			!this.metrics.mobile &&
 			visual.scale === 1 &&
 			(width > visual.width || height > visual.height)
 		) {
-			await this.client.send("Emulation.clearDeviceMetricsOverride");
-			await this.write(this.metrics);
+			await driverCall(cleanup, () =>
+				this.client.send("Emulation.clearDeviceMetricsOverride"),
+			);
+			await this.write(this.metrics, cleanup);
 		}
-		if (touchPoints) await this.touch(touchPoints);
+		if (touchPoints) await driverCall(cleanup, () => this.touch(touchPoints));
 	}
 	touch(touchPoints: number) {
 		return this.client.send("Emulation.setTouchEmulationEnabled", {
@@ -189,16 +199,18 @@ export class PageDisplay {
 			maxTouchPoints: touchPoints || undefined,
 		});
 	}
-	async apply(display: Display, opts?: StealthOpts) {
+	async apply(display: Display, opts?: StealthOpts, signal?: AbortSignal) {
 		const { client } = this;
 		const { touchPoints, userAgent } = display;
-		await this.write(display);
-		await this.touch(touchPoints);
-		await client.send(
-			"Emulation.setUserAgentOverride",
-			opts && userAgent === opts.userAgent
-				? desktopAgent(opts)
-				: { userAgent, platform: platform(userAgent) },
+		await this.write(display, signal);
+		await driverCall(signal, () => this.touch(touchPoints));
+		await driverCall(signal, () =>
+			client.send(
+				"Emulation.setUserAgentOverride",
+				opts && userAgent === opts.userAgent
+					? desktopAgent(opts)
+					: { userAgent, platform: platform(userAgent) },
+			),
 		);
 	}
 }

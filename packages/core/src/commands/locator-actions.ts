@@ -2,6 +2,7 @@ import { t } from "@boathook/i18n";
 import { pluginError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Locator, Page } from "playwright";
+import { UnsettledInput } from "../browser/input-holds.ts";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
@@ -113,6 +114,7 @@ export async function runElementAction(
 			json: !!context.request.json,
 		});
 	} catch (error) {
+		if (error instanceof UnsettledInput) throw error;
 		return pluginError(error);
 	}
 }

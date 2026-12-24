@@ -22,15 +22,35 @@ export const processSchema = z.object({
 	socketPath: z.string(),
 });
 
+const commandActivity = z.object({
+	command: z.string(),
+	phase: z.enum(["running", "draining"]),
+	tabId: z.string().optional(),
+	elapsedMs: z.number().int().nonnegative(),
+});
 export const instanceSchema = processSchema.extend({
 	lastUsedAt: z.iso.datetime({ precision: 3 }).nullable().optional(),
 	restartRequired: z.boolean().optional(),
-	activeCommand: z
+	activeCommand: commandActivity.optional(),
+	running: z.array(commandActivity).optional(),
+	queued: z
 		.object({
-			command: z.string(),
-			phase: z.enum(["running", "draining"]),
-			tabId: z.string().optional(),
+			count: z.number().int().nonnegative(),
+			barrier: z
+				.object({
+					command: z.string(),
+					elapsedMs: z.number().int().nonnegative(),
+					waitingFor: z.array(z.string()),
+				})
+				.optional(),
+		})
+		.optional(),
+	configurationUpdate: z
+		.object({
+			plugin: z.string(),
+			stage: z.enum(["apply", "persist", "rollback"]),
 			elapsedMs: z.number().int().nonnegative(),
+			stalled: z.boolean(),
 		})
 		.optional(),
 });

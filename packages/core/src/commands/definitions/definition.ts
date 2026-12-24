@@ -71,12 +71,9 @@ type SessionServices = Omit<SessionInvocation, "withContext">;
 export type ContextInvocation = SessionServices & BrowserInvocation;
 type Inventory = {
 	request: Readonly<Request>;
-	videoState: Pick<
-		SessionCommandServices["videoState"],
-		"status" | "directory"
-	>;
+	videoState: Pick<SessionCommandServices["videoState"], "directory">;
 };
-export type RunInventory = Run<Inventory>;
+
 export type OperandSyntax = "delimited";
 export type ReadCliInput = (
 	input: NonNullable<WireRequest["input"]>,
@@ -93,7 +90,7 @@ type CommandMetadata = {
 	args?: z.ZodObject;
 	options?: z.ZodObject;
 	subcommands?: readonly string[];
-	timeoutExempt?: boolean;
+	extendedTimeout?: boolean;
 	keepsSnapshot?: boolean;
 	behavior?: PageBehavior;
 };
@@ -138,8 +135,11 @@ export type PageCommand = Omit<Command<PageInvocation>, "prepare"> & {
 		| CommandFailure
 		| (Prepared<PageInvocation> & { ok: true; behavior: PageBehavior });
 };
-type SessionCommand = Command<SessionInvocation> & {
+type SessionCommand = Omit<Command<SessionInvocation>, "prepare"> & {
 	scope: "session";
+	prepare(
+		...args: Parameters<Command<SessionInvocation>["prepare"]>
+	): Prepared<SessionInvocation> | { ok: true; read: Run<PageInvocation> };
 };
 type InspectionCommand = Command<Inventory> & { scope: "inspect" };
 type QueryCommand = Command<PublishedState> & {
@@ -162,7 +162,7 @@ export type BuiltinCommand =
 
 type GroupMetadata = Pick<
 	CommandMetadata,
-	"description" | "usage" | "timeoutExempt"
+	"description" | "usage" | "extendedTimeout"
 >;
 export type CommandGroup = GroupMetadata &
 	ReturnType<typeof groupSchema> & {
@@ -206,7 +206,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "description"
 	| "usage"
 	| "details"
-	| "timeoutExempt"
+	| "extendedTimeout"
 	| "keepsSnapshot"
 	| "behavior"
 	| "subcommands"
@@ -404,6 +404,33 @@ export function parsedContextCommand<
 	};
 }
 
+// A URL requires a managed scratch page. A current-page report only owns its tab.
+export function pageReport<A extends Schema, O extends Schema>({
+	plan,
+	...metadata
+}: Omit<ParsedCommand<never, A, O>, "plan" | "run"> & {
+	plan(
+		input: Parser.parse.ReturnType<A, O>,
+	): { read: Run<PageInvocation> } | { scratch: Run<ContextInvocation> };
+}): SessionCommand {
+	return {
+		scope: "session",
+		...withParsedInput<A, O, ReturnType<SessionCommand["prepare"]>>(
+			metadata,
+			(input) => {
+				const report = plan(input);
+				if ("read" in report) return { ok: true, read: report.read };
+				return {
+					ok: true,
+					run: ({ withContext, ...session }) =>
+						withContext((context) =>
+							report.scratch({ ...session, ...context }),
+						),
+				};
+			},
+		),
+	};
+}
 export function inspectCommand<
 	Args extends Schema = undefined,
 	Options extends Schema = undefined,

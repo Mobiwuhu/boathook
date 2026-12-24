@@ -18,6 +18,8 @@ export type Scheduled<Run> =
 
 type PendingRequest<Run> = {
 	work: Scheduled<Run>;
+	command?: string;
+	enqueuedAt: number;
 	scope: ReturnType<typeof AsyncLocalStorage.snapshot>;
 	result: PromiseWithResolvers<boolean>;
 	deadline?: number;
@@ -40,6 +42,22 @@ export class CommandScheduler<Run> {
 		return this.active.size > 0;
 	}
 
+	get queued() {
+		const count = this.pending.size;
+		// Reading diagnostics must never resolve a selector or bind a page.
+		for (const request of this.pending) {
+			if (!("run" in request.work) || !request.command) continue;
+			return {
+				count,
+				barrier: {
+					command: request.command,
+					elapsedMs: Math.floor(performance.now() - request.enqueuedAt),
+					waitingFor: [...this.active.keys()].filter((id) => id !== undefined),
+				},
+			};
+		}
+		return { count };
+	}
 	cancelPending(): void {
 		for (const request of this.pending) {
 			this.dequeue(request);
@@ -66,10 +84,13 @@ export class CommandScheduler<Run> {
 		work: Scheduled<Run>,
 		timeout?: number,
 		closed?: AbortSignal,
+		command?: string,
 	): Promise<boolean> {
 		if (closed?.aborted) return Promise.resolve(false);
 		const request: PendingRequest<Run> = {
 			work,
+			command,
+			enqueuedAt: performance.now(),
 			scope: AsyncLocalStorage.snapshot(),
 			result: Promise.withResolvers<boolean>(),
 		};
@@ -79,7 +100,7 @@ export class CommandScheduler<Run> {
 			this.drainQueue();
 		};
 		if (timeout !== undefined) {
-			request.deadline = performance.now() + timeout;
+			request.deadline = request.enqueuedAt + timeout;
 			request.timer = setTimeout(remove, timeout);
 		}
 		if (closed) {

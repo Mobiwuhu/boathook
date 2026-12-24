@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 
@@ -115,6 +116,7 @@ export type CrawlResult = {
 };
 
 export type CrawlOptions = {
+	signal?: AbortSignal;
 	depth: number;
 	extract: string;
 	paginate?: string;
@@ -223,14 +225,15 @@ export class RateLimiter {
 	/**
 	 * Wait if needed to satisfy the rate limit.
 	 */
-	async wait(): Promise<void> {
+	async wait(signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		if (this.minIntervalMs <= 0) return;
 
 		const now = Date.now();
 		const elapsed = now - this.lastRequestTime;
 		if (elapsed < this.minIntervalMs) {
 			const sleepMs = this.minIntervalMs - elapsed;
-			await new Promise((resolve) => setTimeout(resolve, sleepMs));
+			await delay(sleepMs, undefined, { signal });
 		}
 		this.lastRequestTime = Date.now();
 	}
@@ -404,11 +407,12 @@ export class CrawlEngine {
 		let pagesVisited = 0;
 
 		while (frontier.hasNext() && pagesVisited < this.options.maxPages) {
+			this.options.signal?.throwIfAborted();
 			const entry = frontier.next();
 			if (!entry) break;
 
 			if (rateLimiter) {
-				await rateLimiter.wait();
+				await rateLimiter.wait(this.options.signal);
 			}
 
 			try {
@@ -489,6 +493,7 @@ export class CrawlEngine {
 		let pagesVisited = 0;
 
 		while (frontier.hasNext() && pagesVisited < this.options.maxPages) {
+			this.options.signal?.throwIfAborted();
 			const entry = frontier.next();
 			if (!entry) break;
 

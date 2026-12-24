@@ -139,6 +139,8 @@ const fixture = Bun.serve({
 			await Bun.sleep(17_000);
 		}
 		const headers = { "Content-Type": "text/html;charset=utf-8" };
+		if (pathname === "/slow-crawl")
+			return new Response('<a href="/next-page">Next</a>', { headers });
 		if (pathname === "/canvas")
 			return new Response(
 				`<title>Canvas fixture</title><canvas id="diagram" width="16" height="16"></canvas>
@@ -2237,6 +2239,24 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	await assertAvailable();
 	await timeout("--tab", "stuck", "eval", "new Promise(()=>{})");
 	await assertAvailable();
+	// A rate-limited crawl uses an exclusive scratch page. The original
+	// tabs must be available before the next ten-second interval elapses.
+	const report = join(scratch, "cancelled-crawl.json");
+	const limited = await command([
+		"--json",
+		...scope,
+		"--timeout",
+		"2500",
+		"crawl",
+		new URL("/slow-crawl", fixtureUrl).href,
+		"--rate-limit",
+		"0.1",
+		"--out",
+		report,
+	]);
+	assert.equal(JSON.parse(limited.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+	await assertAvailable();
+	assert(!existsSync(report));
 	await timeout("run-code", "await new Promise(()=>{})");
 	await assertAvailable();
 	await timeout(
@@ -2324,26 +2344,87 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		return new Response("resumed");
 	};
 	const healthy = ["--tab", "healthy"];
+	// Hold a real request open until the other tab has completed its reports.
+	// Queue expiry or the first page timing out cannot satisfy this check.
+	const waiting = command([
+		"--json",
+		...scope,
+		...healthy,
+		"--timeout",
+		"15000",
+		"eval",
+		'fetch("/drain").then(r=>r.text())',
+	]);
+	try {
+		await withTimeout(() => entered.promise, 5000);
+		const other = ["--json", ...scope, "--tab", "stuck", "--timeout", "5000"];
+		await Promise.all(
+			[
+				["a11y", "headings"],
+				["a11y", "tree"],
+				["a11y", "coverage"],
+				["seo", "--score"],
+				["video", "status"],
+				["screenshot", "list"],
+				["screenshot", "count"],
+				["trace", "list"],
+				["video", "list"],
+				["vrt", "list"],
+				["title"],
+			].map((args) => run(...other, ...args)),
+		);
+		const live = await status();
+		assert.equal(live.running.length, 1);
+		assert.equal(live.running[0].command, "eval");
+		assert.equal(live.queued.count, 0);
+		assert.equal(live.pid, pid);
+	} finally {
+		unblock.resolve();
+		drainResponse = undefined;
+	}
+	const completed = await waiting;
+	assert.equal(completed.code, 0, completed.out);
+	assert.equal(JSON.parse(completed.out).data.text, "resumed");
+	await run(...scope, ...healthy, "seo", fixtureUrl);
+	await assertAvailable();
+	const rendererEntered = Promise.withResolvers<void>();
+	const resumeRenderer = Promise.withResolvers<void>();
+	drainResponse = async () => {
+		rendererEntered.resolve();
+		await resumeRenderer.promise;
+		return new Response("resumed");
+	};
 	try {
 		await timeout(
 			...healthy,
 			"eval",
 			'(()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/drain",false);xhr.send();window.afterRead=xhr.responseText})()',
 		);
-		await withTimeout(() => entered.promise, 5_000);
+		await withTimeout(() => rendererEntered.promise, 5_000);
 		await timeout(...healthy, "title");
 		await timeout(...healthy, "snapshot");
 		await timeout(...healthy, "storage", "local", "get", "missing");
 		await timeout(...healthy, "wait", "#run-check");
+		// The renderer stays blocked through both the metrics write and rollback.
+		// Another tab must be able to read and commit a new default before release.
+		await timeout(...healthy, "viewport", "set", "1920x1200");
+		const other = [...scope, "--tab", "stuck", "--timeout", "3000"];
+		assert.equal(await run(...other, "title"), "");
+		await run(...other, "viewport", "set", "1024x768");
 		assert.equal(await run(...scope, "--tab", "stuck", "title"), "");
 	} finally {
-		unblock.resolve();
+		resumeRenderer.resolve();
 		drainResponse = undefined;
 	}
 	assert.equal(
 		await run(...scope, ...healthy, "eval", "window.afterRead"),
 		"resumed",
 	);
+	const display = JSON.parse(
+		await run("--json", ...scope, ...healthy, "viewport", "get"),
+	).data;
+	assert.equal(display.defaults.width, 1024);
+	assert.notEqual(display.applied.width, 1920);
 	await assertAvailable();
 	const invalid = join(scratch, "invalid.ts");
 	await Bun.write(invalid, "export default () => 42n;");

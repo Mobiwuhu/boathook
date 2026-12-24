@@ -230,7 +230,10 @@ test("a configuration commit already in progress retains its reservation through
 	await host.cleanup();
 });
 
-test("waits for previously started page preparation before applying options", async () => {
+test.each([
+	false,
+	true,
+])("configuration waits for page preparation until cancelled (%s)", async (cancel) => {
 	const plugin = fixture(
 		`optionsSchema: z.object({ value: z.string() }),
 		create({ command }) {
@@ -263,12 +266,20 @@ test("waits for previously started page preparation before applying options", as
 	await prepareHost(host);
 	const preparation = host.preparePage?.(testPage("active").rawPage);
 	await started.promise;
-	const update = invokeSession(host, "fixture:update");
+	const controller = new AbortController();
+	const update = invokeSession(host, "fixture:update", [], controller.signal);
 	await Bun.sleep(0);
 	expect(events).toEqual([]);
+	if (cancel) {
+		controller.abort();
+		expect(await update).toMatchObject({ ok: false });
+		expect(host.restartRequired).toBe(false);
+	}
 	proceed.resolve();
 	await preparation;
-	expect(await update).toMatchObject({ ok: true, data: "next" });
+	if (cancel) expect(events).toEqual(["initial"]);
+	const committed = cancel ? invokeSession(host, "fixture:update") : update;
+	expect(await committed).toMatchObject({ ok: true, data: "next" });
 	expect(events).toEqual(["initial", "apply", "persist"]);
 	await host.cleanup();
 });

@@ -16,6 +16,24 @@ check() {
   fault=none
   violation=''
   case "$name" in
+    transaction|transaction-queue|transaction-late|transaction-release)
+      model=ConfigTransaction
+      case "$name" in
+        transaction-queue) fault=queue; violation=Responds ;;
+        transaction-late) fault=late; violation=Responds ;;
+        transaction-release) fault=release; violation=Confirmed ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANT Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION Spec
+INVARIANT Confirmed
+PROPERTY Responds
+EOF
+      run_model
+      return
+      ;;
     config-read|config-split|config-restart|config-stale|config-merge|config-resample)
       model=ConfigRestart
       checks='INVARIANTS Explicit Snapshot Follow'
@@ -57,6 +75,44 @@ CHECK_DEADLOCK FALSE
 SPECIFICATION Spec
 INVARIANTS Contained CleanupFirst OwnsNext $witness
 PROPERTIES Isolated KeepDialog Progress
+EOF
+      run_model
+      return
+      ;;
+    viewport|viewport-legacy|viewport-exclusive|viewport-write|viewport-rollback)
+      model=ViewportDrain
+      independent=Independent
+      case "$name" in
+        viewport-legacy) fault=legacy; independent=''; violation=Recovers ;;
+        viewport-exclusive) fault=exclusive; violation=Independent ;;
+        viewport-write) fault=waitWrite; violation=Recovers ;;
+        viewport-rollback) fault=waitRollback; violation=Recovers ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANTS Scenario = "queue" Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION ViewportSpec
+INVARIANTS TypeOK Exclusive WorkCoverage $independent
+PROPERTIES SafeRelease SafeRetirement Recovers
+EOF
+      run_model
+      return
+      ;;
+    barrier|barrier-call|barrier-cleanup|barrier-session)
+      model=BoundedDrain
+      case "$name" in
+        barrier-call) fault=pageCall; violation=PeerRuns ;;
+        barrier-cleanup) fault=pageCleanup; violation=PeerRuns ;;
+        barrier-session) fault=sessionWait; violation=PeerRuns ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANTS Scenario = "queue" Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION BarrierSpec
+INVARIANTS TypeOK Exclusive QueueBarrier WorkCoverage PreserveBrowser
+PROPERTIES SafeRelease SafeRetirement PeerRuns
 EOF
       run_model
       return
@@ -165,14 +221,17 @@ check_action() {
   fault=none
   violation=''
   case "$name" in
-    holds|unsafe-holds|reuse-fenced|other-tab)
+    holds|unsafe-holds|reuse-fenced|other-tab|holds-stall)
       model=InputHolds
       witness=''
+      properties='RevokedSettles StopsSettled'
+      if [ "$name" = holds-stall ]; then fault=waitInput; violation=RevokedSettles; properties=$violation; fi
       if [ "$name" = other-tab ]; then violation=NoIndependentTab; witness=$violation; fi
       if [ "$name" = unsafe-holds ]; then fault=unowned; violation=NoUnownedInput; fi
       if [ "$name" = reuse-fenced ]; then fault=reuse; violation=FencedCannotAdmit; fi
       ;;
     action) ;;
+    action-stall) fault=waitInput; violation=Completes ;;
     late) fault=late; violation=NoInvalidEffects ;;
     owner) fault=owner; violation=CanResume ;;
     stale) fault=stale; violation=ReplyBound ;;
@@ -191,7 +250,7 @@ CONSTANT Fault = "$fault"
 CHECK_DEADLOCK FALSE
 SPECIFICATION Spec
 INVARIANTS NoUnownedInput NoDirtyTab ExpiredCannotAdmit FencedCannotAdmit $witness
-PROPERTY StopsSettled
+PROPERTIES $properties
 EOF
   else
     cat > "$config" <<EOF
@@ -213,15 +272,18 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
+  for scenario_name in transaction transaction-queue transaction-late transaction-release viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session; do
+    check "$scenario_name"
+  done
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
-  for scenario_name in holds unsafe-holds reuse-fenced other-tab action late owner stale early drop lost mask overlap returned unsafe-resume; do
+  for scenario_name in holds holds-stall unsafe-holds reuse-fenced other-tab action action-stall late owner stale early drop lost mask overlap returned unsafe-resume; do
     check_action "$scenario_name"
   done
 else
   case "$requested" in
-    holds|unsafe-holds|reuse-fenced|other-tab|action|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
+    holds|holds-stall|unsafe-holds|reuse-fenced|other-tab|action|action-stall|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
     *) check "$requested" ;;
   esac
 fi

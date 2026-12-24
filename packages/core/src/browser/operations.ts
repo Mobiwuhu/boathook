@@ -8,8 +8,13 @@ import type {
 	Route,
 	WebSocketRoute,
 } from "playwright";
-import { waitForResult } from "../runtime/timeout.ts";
+import {
+	ROLLBACK_TIMEOUT_MS,
+	SessionStop,
+	waitForResult,
+} from "../runtime/timeout.ts";
 import type { PageDialogs, PendingDialog } from "./dialogs.ts";
+import { waitForInput } from "./input-holds.ts";
 import type { BrowserListeners } from "./listeners.ts";
 import {
 	type BrowserMethod,
@@ -25,6 +30,8 @@ class BrowserOperation {
 	listenerFailure?: { error: unknown };
 	private readonly pending = new Set<Promise<void>>();
 	private readonly dialogs = new Set<PendingDialog>();
+	readonly cleanup = new AbortController();
+	private cleanupTimer?: ReturnType<typeof setTimeout>;
 	private cancelled = false;
 
 	constructor(
@@ -65,7 +72,15 @@ class BrowserOperation {
 	}
 
 	cancel = (): void => {
+		if (this.cancelled) return;
 		this.cancelled = true;
+		// One grace period for all outstanding cleanup, including calls
+		// dispatched before cancellation. Explicit stop has its own drain.
+		if (!(this.signal?.reason instanceof SessionStop))
+			this.cleanupTimer = setTimeout(
+				() => this.cleanup.abort(),
+				ROLLBACK_TIMEOUT_MS,
+			);
 		for (const dialog of this.dialogs) dialog.answer({ action: "dismiss" });
 	};
 
@@ -74,6 +89,7 @@ class BrowserOperation {
 			listeners.clear(target, undefined, undefined, this);
 		this.listeners.clear();
 		while (this.pending.size) await Promise.all(this.pending);
+		clearTimeout(this.cleanupTimer);
 	}
 }
 
@@ -96,7 +112,9 @@ class PageUse {
 	}
 
 	dialogOpened(dialog: PendingDialog): void {
-		this.track(() => dialog.settled);
+		this.track(() =>
+			waitForResult(this.operation.cleanup.signal, dialog.settled),
+		);
 		this.operation.dialogOpened(dialog);
 	}
 }
@@ -278,6 +296,13 @@ export class BrowserOperations {
 			affected === this.context
 				? this.current.getStore()?.operation
 				: this.pageUses.get(affected as Page);
+		if (owner instanceof PageUse) {
+			// The page owns the hook. Expiring the originating command's wait
+			// must not report a completed disposal to the page registry.
+			const result = run();
+			owner.track(() => waitForResult(owner.operation.cleanup.signal, result));
+			return result;
+		}
 		return owner ? owner.track(run) : run();
 	}
 
@@ -363,16 +388,28 @@ export class BrowserOperations {
 				t("browser.operations.scratchPagesRequireManagedBrowserPages"),
 			);
 		return operation.track(async () => {
-			const page =
-				reuse && this.scratch && !this.scratch.isClosed()
-					? this.scratch
-					: await newScratchPage();
-			if (reuse) this.scratch = page;
+			const { signal } = operation;
+			let page = reuse ? this.scratch : undefined;
+			if (!page || page.isClosed()) {
+				const opening = newScratchPage();
+				try {
+					page = await waitForResult(signal, opening);
+				} catch (error) {
+					// A late scratch page belongs only to this request.
+					if (signal?.aborted)
+						void opening.then((late) => closePage(late)).catch(() => {});
+					throw error;
+				}
+			}
 			try {
-				operation.signal?.throwIfAborted();
+				signal?.throwIfAborted();
 				return await run(this.expose(page));
 			} finally {
-				if (!reuse) await closePage(page);
+				if (reuse && !signal?.aborted) this.scratch = page;
+				else {
+					if (this.scratch === page) this.scratch = undefined;
+					await waitForResult(operation.cleanup.signal, closePage(page));
+				}
 			}
 		});
 	}
@@ -501,6 +538,8 @@ export class BrowserOperations {
 			const usesPage =
 				resource !== this.context && !operation.lifecycle && asynchronous;
 			const dispatch = () => {
+				if (asynchronous && cleanupMethods.has(name))
+					operation.cleanup.signal.throwIfAborted();
 				if (
 					usesPage &&
 					!execution.observationOnly &&
@@ -525,7 +564,10 @@ export class BrowserOperations {
 					}
 					return this.views.wrap(value, resource);
 				});
-				if (execution.orderedInput || cleanupMethods.has(name)) return reply;
+				if (execution.orderedInput)
+					return waitForInput(operation.signal, reply);
+				if (cleanupMethods.has(name))
+					return waitForResult(operation.cleanup.signal, reply);
 				return waitForResult(operation.signal, reply);
 			};
 			if (!usesPage) return operation.track(dispatch);

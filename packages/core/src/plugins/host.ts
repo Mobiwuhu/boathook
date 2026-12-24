@@ -35,6 +35,14 @@ type PluginInvocation = {
 	request: Request;
 	executionDeadline?: number;
 	signal?: AbortSignal;
+	onStalled?: () => void;
+};
+
+type ConfigurationUpdate = {
+	plugin: string;
+	stage: "apply" | "persist" | "rollback";
+	startedAt: number;
+	stalled: boolean;
 };
 type SessionPluginCommand =
 	| {
@@ -180,6 +188,7 @@ export async function createSessionPlugins(
 ) {
 	let applied = initialConfig;
 	let rollbackFailed: string | undefined;
+	let transaction: ConfigurationUpdate | undefined;
 	let updating: Promise<void> | undefined;
 	let closing = false;
 	let operations: BrowserOperations | undefined;
@@ -208,6 +217,15 @@ export async function createSessionPlugins(
 	}
 
 	function requireHealthyConfiguration(): void {
+		if (transaction?.stalled)
+			throw new CommandError(
+				"CONFIG_UPDATE_PENDING",
+				t("plugins.host.configurationPending", {
+					plugin: transaction.plugin,
+					stage: transaction.stage,
+				}),
+				3,
+			);
 		if (rollbackFailed)
 			throw new CommandError(
 				"RESTART_REQUIRED",
@@ -351,6 +369,7 @@ export async function createSessionPlugins(
 		loaded: LoadedPlugin,
 		edit: ConfigEdit,
 		execution: PluginExecution,
+		{ signal, onStalled }: PluginInvocation,
 	): Promise<Response> {
 		const { plugin, instance, options: previous } = loaded;
 		requireHealthyConfiguration();
@@ -376,9 +395,25 @@ export async function createSessionPlugins(
 		const gate = Promise.withResolvers<void>();
 		updating = gate.promise;
 		const rollback = new AsyncDisposableStack();
+		// A provider can still commit after its caller leaves. Keep ownership and
+		// reject other work until the actual write or rollback has settled.
+		const stalled = () => {
+			if (!transaction) return;
+			transaction.stalled = true;
+			onStalled?.();
+		};
 		try {
-			await Promise.allSettled(pageWork);
+			// Preparing pages own their ongoing work. No options have been
+			// applied yet, so a cancelled writer can release the gate immediately.
+			await waitForResult(signal, Promise.allSettled(pageWork));
 			assertCanCommit(execution);
+			transaction = {
+				plugin: plugin.name,
+				stage: "apply",
+				startedAt: performance.now(),
+				stalled: false,
+			};
+			signal?.addEventListener("abort", stalled, { once: true });
 			await browser().lifecycle(browserContext(), () =>
 				instance.applyOptions?.({
 					previous: structuredClone(previous),
@@ -388,11 +423,14 @@ export async function createSessionPlugins(
 				}),
 			);
 			assertCanCommit(execution);
+			transaction.stage = "persist";
 			await persistConfig(next);
 			applied = next;
 			loaded.options = nextOptions;
 			return response;
 		} catch (error) {
+			if (!transaction) throw error;
+			transaction.stage = "rollback";
 			try {
 				await browser().lifecycle(browserContext(), () =>
 					rollback.disposeAsync(),
@@ -413,6 +451,8 @@ export async function createSessionPlugins(
 			}
 			throw error;
 		} finally {
+			signal?.removeEventListener("abort", stalled);
+			transaction = undefined;
 			updating = undefined;
 			gate.resolve();
 		}
@@ -471,7 +511,7 @@ export async function createSessionPlugins(
 							const edit =
 								typeof result === "symbol" ? edits.get(result) : undefined;
 							return edit
-								? saveOptions(loaded, edit, execution)
+								? saveOptions(loaded, edit, execution, invocation)
 								: pluginResponse(result);
 						},
 					);
@@ -511,6 +551,11 @@ export async function createSessionPlugins(
 		},
 		get restartRequired() {
 			return rollbackFailed !== undefined;
+		},
+		get configurationUpdate() {
+			if (!transaction) return undefined;
+			const { startedAt, ...state } = transaction;
+			return { ...state, elapsedMs: Math.floor(performance.now() - startedAt) };
 		},
 		requireHealthyConfiguration,
 		manifests: Object.freeze(info),

@@ -2,10 +2,14 @@ import { copyFile, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
-import type { Download, Request } from "playwright";
+import type { Request } from "playwright";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout, resolveTimeout } from "../runtime/timeout.ts";
+import {
+	browserTimeout,
+	driverCall,
+	resolveTimeout,
+} from "../runtime/timeout.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
 
 const bytes = z
@@ -102,17 +106,19 @@ export async function handleDownload(
 			resolveTimeout(ctx.request.timeout, ctx.config?.timeout);
 	const timeout = AbortSignal.timeout(browserTimeout(deadline));
 	const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
-	let file: Download | undefined;
-	const cancel = () => {
-		void file?.cancel().catch(() => {});
-	};
+	let cancel: (() => void) | undefined;
 	try {
-		file = await claim(ctx, signal, selector);
-		signal.addEventListener("abort", cancel, { once: true });
-		signal.throwIfAborted();
-		const failure = await file.failure();
+		const file = await claim(ctx, signal, selector);
+		cancel = () => {
+			void file.cancel().catch(() => {});
+		};
+		if (signal.aborted) cancel();
+		else signal.addEventListener("abort", cancel, { once: true });
+		// The receipt is a raw Download. Cancelling a stalled transfer may
+		// itself go unanswered, so stop waiting for Chrome independently.
+		const failure = await driverCall(signal, () => file.failure());
 		if (failure) throw new Error(failure);
-		const source = await file.path();
+		const source = await driverCall(signal, () => file.path());
 		const { size } = await stat(source);
 		const filename = file.suggestedFilename();
 		const mimeType = Bun.file(filename).type.split(";")[0];
@@ -160,6 +166,6 @@ export async function handleDownload(
 			};
 		throw error;
 	} finally {
-		signal.removeEventListener("abort", cancel);
+		if (cancel) signal.removeEventListener("abort", cancel);
 	}
 }

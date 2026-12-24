@@ -42,12 +42,15 @@ jobs:
 
           run="$repo/actions/runs/$RUN_ID"
           jobs=$(gh api "$run/jobs?per_page=100")
-          jq -e '
+          jq -e --arg event "$EVENT" '
             .total_count == (.jobs | length) and
             any(.jobs[]; .conclusion == "cancelled") and
             all(.jobs[]; .run_attempt == 1 and
               (.conclusion == "success" or
-               (.conclusion == "cancelled" and .runner_id == 0 and (.steps | length) == 0)))
+               (.conclusion == "skipped" and
+                 (.name == "benchmark-fallback" or ($event == "pull_request" and .name == "source"))) or
+               (.conclusion == "cancelled" and (.runner_id // 0) == 0 and
+                (.runner_name // "") == "" and (.steps | length) == 0)))
           ' <<< "$jobs" > /dev/null || exit 0
           for id in $(jq -r '.jobs[] | select(.conclusion == "cancelled") | .id' <<< "$jobs"); do
             annotations=$(gh api "$repo/check-runs/$id/annotations")
