@@ -60,6 +60,7 @@ export async function handleAssertAi(
 	assertion: string,
 	{ model, resolvedProvider, baseUrl: resolvedBaseUrl, key }: ModelSettings,
 	saveImage: PageEnvironment["saveImage"],
+	signal?: AbortSignal,
 ): Promise<Response> {
 	const apiKey = process.env[key];
 	if (!apiKey)
@@ -139,6 +140,9 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 
 	try {
 		let result: AiAssertResult;
+		const deadline = AbortSignal.timeout(60_000);
+		const request = signal ? AbortSignal.any([signal, deadline]) : deadline;
+		request.throwIfAborted();
 
 		if (resolvedProvider === "anthropic") {
 			result = await callAnthropic(
@@ -147,6 +151,7 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 				systemPrompt,
 				userPrompt,
 				imageData,
+				request,
 			);
 		} else {
 			result = await callOpenAI(
@@ -155,6 +160,7 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 				systemPrompt,
 				userPrompt,
 				imageData,
+				request,
 				resolvedBaseUrl,
 			);
 		}
@@ -203,6 +209,7 @@ async function callAnthropic(
 	systemPrompt: string,
 	userPrompt: string,
 	imageBase64: string,
+	signal: AbortSignal,
 ): Promise<AiAssertResult> {
 	const response = await fetch("https://api.anthropic.com/v1/messages", {
 		method: "POST",
@@ -211,7 +218,7 @@ async function callAnthropic(
 			"x-api-key": apiKey,
 			"anthropic-version": "2023-06-01",
 		},
-		signal: AbortSignal.timeout(60_000),
+		signal,
 		body: JSON.stringify({
 			model,
 			max_tokens: 1024,
@@ -265,6 +272,7 @@ async function callOpenAI(
 	systemPrompt: string,
 	userPrompt: string,
 	imageBase64: string,
+	signal: AbortSignal,
 	baseUrl?: string,
 ): Promise<AiAssertResult> {
 	const apiBase = (baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");
@@ -274,7 +282,7 @@ async function callOpenAI(
 			"Content-Type": "application/json",
 			Authorization: `Bearer ${apiKey}`,
 		},
-		signal: AbortSignal.timeout(60_000),
+		signal,
 		body: JSON.stringify({
 			model,
 			max_tokens: 1024,

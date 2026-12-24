@@ -139,6 +139,8 @@ const fixture = Bun.serve({
 			await Bun.sleep(17_000);
 		}
 		const headers = { "Content-Type": "text/html;charset=utf-8" };
+		if (pathname === "/slow-crawl")
+			return new Response('<a href="/next-page">Next</a>', { headers });
 		if (pathname === "/canvas")
 			return new Response(
 				`<title>Canvas fixture</title><canvas id="diagram" width="16" height="16"></canvas>
@@ -2237,6 +2239,24 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	await assertAvailable();
 	await timeout("--tab", "stuck", "eval", "new Promise(()=>{})");
 	await assertAvailable();
+	// A rate-limited crawl uses an exclusive scratch page. The original
+	// tabs must be available before the next ten-second interval elapses.
+	const report = join(scratch, "cancelled-crawl.json");
+	const limited = await command([
+		"--json",
+		...scope,
+		"--timeout",
+		"2500",
+		"crawl",
+		new URL("/slow-crawl", fixtureUrl).href,
+		"--rate-limit",
+		"0.1",
+		"--out",
+		report,
+	]);
+	assert.equal(JSON.parse(limited.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+	await assertAvailable();
+	assert(!existsSync(report));
 	await timeout("run-code", "await new Promise(()=>{})");
 	await assertAvailable();
 	await timeout(

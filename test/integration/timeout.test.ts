@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { ConsoleBuffer } from "../../packages/core/src/browser/cdp-console.ts";
+import {
+	handleAssertAi,
+	resolveModel,
+} from "../../packages/core/src/commands/assert-ai.ts";
+import { handleSubscribe } from "../../packages/core/src/commands/subscribe.ts";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import type { ServerDeps } from "../../packages/core/src/daemon/execute.ts";
 import {
@@ -86,6 +92,233 @@ afterEach(() => {
 });
 
 describe("integration: timeout", () => {
+	test("disconnect removes subscriptions without waiting for idle", async () => {
+		const events = new EventEmitter();
+		const page = mockPage({
+			on: events.on.bind(events),
+			once: events.once.bind(events),
+			off: events.off.bind(events),
+		});
+		const controller = new AbortController();
+		const subscription = handleSubscribe(
+			page,
+			new ConsoleBuffer(10),
+			{ idleTimeout: 30 },
+			undefined,
+			controller.signal,
+		);
+		expect(events.listenerCount("response")).toBe(1);
+		controller.abort();
+		await expect(subscription).rejects.toBe(controller.signal.reason);
+		expect(events.eventNames()).toHaveLength(0);
+	});
+
+	test("cancellation interrupts a pending assertion request", async () => {
+		const entered = Promise.withResolvers<void>();
+		const response = Promise.withResolvers<globalThis.Response>();
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch() {
+				entered.resolve();
+				return response.promise;
+			},
+		});
+		const controller = new AbortController();
+		const key = `BOATHOOK_TEST_${crypto.randomUUID()}`;
+		process.env[key] = "test";
+		try {
+			const request = handleAssertAi(
+				mockPage(),
+				"ready",
+				{ ...resolveModel({ baseUrl: server.url.href }), key },
+				async () => Buffer.from("test"),
+				controller.signal,
+			);
+			await entered.promise;
+			controller.abort();
+			expect(await request).toMatchObject({ ok: false });
+		} finally {
+			delete process.env[key];
+			response.resolve(new globalThis.Response());
+			server.stop(true);
+		}
+	});
+
+	test.each([
+		"failure",
+		"path",
+	])("a lost download %s reply cannot block a queued session command and another tab", async (phase) => {
+		const config = testPaths();
+		const events = new EventEmitter();
+		const page = mockPage({
+			on: events.on.bind(events),
+			off: events.off.bind(events),
+		});
+		const peer = mockPage();
+		const context = mockContext({ pages: () => [page, peer] });
+		const started = Promise.withResolvers<void>();
+		const transfer = Promise.withResolvers<void>();
+		const source = join(config.dir, "source.txt");
+		const destination = join(config.dir, "saved.txt");
+		await Bun.write(source, "late");
+		await Bun.write(destination, "original");
+		const stall = () => {
+			started.resolve();
+			return transfer.promise;
+		};
+		const path = mock(async () => {
+			if (phase === "path") await stall();
+			return source;
+		});
+		const cancel = mock(() => transfer.promise);
+		const { shutdown } = await startServer(
+			mockDeps(page, { context }),
+			config,
+			async () => {},
+		);
+		try {
+			const list = await sendSocketRequest<Response>(config.socketPath, {
+				cmd: "tab",
+				args: ["list"],
+				json: true,
+			});
+			if (!list.ok) throw Error(list.error);
+			const [left, right] = list.data as Array<{ tabId: string }>;
+			events.emit("download", {
+				url: () => "https://example.com/file",
+				suggestedFilename: () => "source.txt",
+				async failure() {
+					if (phase === "failure") await stall();
+					return null;
+				},
+				cancel,
+				path,
+			});
+			const download = sendSocketRequest<Response>(config.socketPath, {
+				cmd: "wait",
+				args: ["--download", destination],
+				tab: left?.tabId,
+				timeout: 500,
+			});
+			await started.promise;
+			const rename = sendSocketRequest<Response>(config.socketPath, {
+				cmd: "tab",
+				args: ["rename", "other"],
+				tab: right?.tabId,
+				queueTimeout: 2000,
+			});
+			const read = sendSocketRequest<Response>(config.socketPath, {
+				cmd: "title",
+				tab: right?.tabId,
+				queueTimeout: 2000,
+			});
+			const results = await Promise.all([download, rename, read]);
+			expect(results.slice(1)).toMatchObject([
+				{ ok: true },
+				{ ok: true, data: "Mock Title" },
+			]);
+			expect(results[0]).toMatchObject({ code: "WAIT_TIMEOUT" });
+			expect(cancel).toHaveBeenCalledTimes(1);
+		} finally {
+			transfer.resolve();
+			await shutdown();
+		}
+		expect(path).toHaveBeenCalledTimes(phase === "path" ? 1 : 0);
+		expect(await Bun.file(destination).text()).toBe("original");
+	});
+	test.each([
+		"open",
+		"close",
+	])("a lost scratch page %s reply cannot hold the session", async (phase) => {
+		const config = testPaths();
+		const entered = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const navigate = mock(async () => undefined);
+		const stall = () => {
+			entered.resolve();
+			return reply.promise;
+		};
+		const close = mock(async () => {
+			if (phase === "close") await stall();
+			closed.resolve();
+		});
+		const context = mockContext({
+			async newPage() {
+				if (phase === "open") await stall();
+				return mockPage({ goto: navigate, close });
+			},
+		});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage(), { context }),
+			config,
+			async () => {},
+		);
+		try {
+			const command = sendCommand(
+				config.socketPath,
+				"crawl",
+				["https://example.com"],
+				150,
+			);
+			await entered.promise;
+			expect(await command).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+			expect(
+				await sendSocketRequest<Response>(config.socketPath, {
+					cmd: "title",
+					queueTimeout: 2200,
+				}),
+			).toMatchObject({ ok: true, data: "Mock Title" });
+		} finally {
+			reply.resolve();
+			await closed.promise;
+			await shutdown();
+		}
+		expect(close).toHaveBeenCalledTimes(1);
+		expect(navigate).toHaveBeenCalledTimes(phase === "open" ? 0 : 1);
+	});
+
+	test("a stalled CDP detach releases an exclusive reload without repeating it", async () => {
+		const config = testPaths();
+		const detach = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		const reload = mock(async () => {});
+		const page = mockPage({ reload });
+		const context = mockContext({
+			async newCDPSession() {
+				return Object.assign(new EventEmitter(), {
+					async send() {
+						return {};
+					},
+					async detach() {
+						entered.resolve();
+						await detach.promise;
+					},
+				});
+			},
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page, { context }),
+			config,
+			async () => {},
+		);
+		try {
+			const command = sendCommand(config.socketPath, "reload", ["--hard"], 150);
+			await entered.promise;
+			expect(await command).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+			expect(
+				await sendSocketRequest<Response>(config.socketPath, {
+					cmd: "title",
+					queueTimeout: 2200,
+				}),
+			).toMatchObject({ ok: true });
+		} finally {
+			detach.resolve();
+			await shutdown();
+		}
+		expect(reload).not.toHaveBeenCalled();
+	});
 	test("rejects a subscription that cannot fit the deadline without blocking the session", async () => {
 		const config = testPaths();
 		const { shutdown } = await startServer(

@@ -351,6 +351,7 @@ export async function createSessionPlugins(
 		loaded: LoadedPlugin,
 		edit: ConfigEdit,
 		execution: PluginExecution,
+		signal?: AbortSignal,
 	): Promise<Response> {
 		const { plugin, instance, options: previous } = loaded;
 		requireHealthyConfiguration();
@@ -377,7 +378,9 @@ export async function createSessionPlugins(
 		updating = gate.promise;
 		const rollback = new AsyncDisposableStack();
 		try {
-			await Promise.allSettled(pageWork);
+			// Preparing pages own their ongoing work. No options have been
+			// applied yet, so a cancelled writer can release the gate immediately.
+			await waitForResult(signal, Promise.allSettled(pageWork));
 			assertCanCommit(execution);
 			await browser().lifecycle(browserContext(), () =>
 				instance.applyOptions?.({
@@ -471,7 +474,7 @@ export async function createSessionPlugins(
 							const edit =
 								typeof result === "symbol" ? edits.get(result) : undefined;
 							return edit
-								? saveOptions(loaded, edit, execution)
+								? saveOptions(loaded, edit, execution, invocation.signal)
 								: pluginResponse(result);
 						},
 					);

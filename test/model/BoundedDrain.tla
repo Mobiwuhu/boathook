@@ -35,4 +35,30 @@ Escalate ==
 Guarded == Init /\ [][Local \/ External \/ Escalate]_s /\ WF_s(Local)
 PreserveBrowser == s.shutdown = "open" /\ s.open = InitialPages
 Resolved == \A r \in Requests: (r \in Queued \union Active) ~> Phase(r) \in Terminals
+
+\* A page stalls, an exclusive command queues, then a healthy page requests
+\* a read. Neither queue expiry nor a browser restart can satisfy this test.
+BarrierSetup ==
+    \/ Submit("left", "A") \/ Admit("left") \/ BeginWork("left", "A")
+    \/ BeginPageUse("left", "left", 1, "A", 1) \/ Dispatch("left", 1)
+    \/ HasDispatchedCall("left") /\ Submit("session", Context)
+    \/ Phase("session") = "queued" /\ Submit("right", "B")
+    \/ Phase("right") = "queued" /\ CancelExecution("left")
+    \/ Admit("session") \/ BeginWork("session", Context)
+    \/ HasWork("session") /\ CancelExecution("session")
+    \/ Admit("right")
+
+\* Local expiry can retire a page call, its separate cleanup, or a session
+\* wait before a configuration change has started. No remote reply is fair.
+BarrierLocal ==
+    \/ BarrierSetup
+    \/ \E r \in {"left", "session"}:
+        /\ Phase(r) = "draining"
+        /\ \/ Fault # "pageCall" /\ CallSettled(r, 1, 1)
+           \/ (r # "session" \/ Fault # "sessionWait") /\ Return(r, 1)
+           \/ (r # "left" \/ Fault # "pageCleanup") /\ CleanupSettled(r, 1)
+           \/ RetireWork(r, 1) \/ Release(r)
+BarrierReply == \E r \in {"left", "session"}: Phase(r) = "draining" /\ Abandon(r)
+BarrierSpec == Init /\ [][BarrierLocal \/ BarrierReply]_s /\ WF_s(BarrierLocal)
+PeerRuns == <> (Phase("right") = "running")
 ===========================================================================

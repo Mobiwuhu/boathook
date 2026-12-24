@@ -100,11 +100,15 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 The timeout applies separately to queueing and execution. For example, a command with `--timeout 30000` can still run for 30 seconds after waiting 20 seconds in the queue.
 
+Without an explicit `--timeout`, the daemon gives `benchmark`, `trace` and `video start/stop/clean` an execution limit equal to the CLI response timeout (twice the configured command timeout plus one second, 61 seconds by default). The CLI starts its timer before queueing. Set `--timeout` explicitly to choose the execution limit.
+
 Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically.
 
 On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
-Held input and in-progress configuration changes keep their reservation through cleanup or rollback. Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop cannot process a command timeout within 10 seconds of its deadline, the watchdog can terminate the session. This grace period leaves the command timeout and the 5-second wait for active commands during explicit shutdown unchanged. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
+A queued session command can delay later work on every tab. On cancellation, boathook stops waiting for downloads, crawl intervals and subscriptions. Dialog replies, driver cleanup and closing temporary pages share one second of cleanup time per browser operation. Held input has separate recovery rules. A plugin update can stop waiting for page preparation. Once the plugin starts applying changes, the session stays reserved until the update commits or rolls back.
+
+Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop cannot process a command timeout within 10 seconds of its deadline, the watchdog can terminate the session. This grace period leaves the command timeout and the 5-second wait for active commands during explicit shutdown unchanged. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
 
 ### Test the network and layout
 
@@ -775,6 +779,8 @@ The [invocation model](test/model/Invocation.tla) follows one command and the ne
 The `holds-stall` and `action-stall` checks reproduce a driver that never acknowledges an input when the local timeout is removed. The [input hold model](test/model/InputHolds.tla) keeps a tab blocked if the driver cannot confirm cleanup. `reuse-fenced` catches an attempt to reuse it. `other-tab` shows that another tab can still run. CI runs the full suite on Linux, including the expected counterexamples. These checks cover the bounded scenarios and assumptions in each model.
 
 The [bounded drain model](test/model/BoundedDrain.tla) lets an ordinary browser or plugin call go unanswered. In `drain` the command must give up its local wait and release its reservation while keeping the tabs and session open. The `tab-close` and `session-close` counterexamples violate `PreserveBrowser`. The `unbounded` counterexample waits indefinitely and violates `Resolved`. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
+
+Run `sh test/model/check.sh barrier` to put a session command between a stalled tab and a read on another tab. The read must start while both tabs stay open. Removing the local limit on the page call, its cleanup or the session's wait for page preparation produces a `PeerRuns` counterexample in `barrier-call`, `barrier-cleanup` or `barrier-session` respectively.
 
 The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 

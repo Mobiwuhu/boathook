@@ -232,6 +232,15 @@ describe("RateLimiter", () => {
 		expect(elapsed).toBeGreaterThanOrEqual(400);
 	});
 
+	test("cancellation ends an active rate limit delay", async () => {
+		const limiter = new RateLimiter(0.2);
+		const controller = new AbortController();
+		await limiter.wait(controller.signal);
+		const waiting = limiter.wait(controller.signal);
+		controller.abort();
+		await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+	}, 1500);
+
 	test("zero rate means no delay", async () => {
 		const limiter = new RateLimiter(0);
 		const start = Date.now();

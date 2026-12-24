@@ -93,7 +93,7 @@ type CommandMetadata = {
 	args?: z.ZodObject;
 	options?: z.ZodObject;
 	subcommands?: readonly string[];
-	timeoutExempt?: boolean;
+	extendedTimeout?: boolean;
 	keepsSnapshot?: boolean;
 	behavior?: PageBehavior;
 };
@@ -162,7 +162,7 @@ export type BuiltinCommand =
 
 type GroupMetadata = Pick<
 	CommandMetadata,
-	"description" | "usage" | "timeoutExempt"
+	"description" | "usage" | "extendedTimeout"
 >;
 export type CommandGroup = GroupMetadata &
 	ReturnType<typeof groupSchema> & {
@@ -206,7 +206,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "description"
 	| "usage"
 	| "details"
-	| "timeoutExempt"
+	| "extendedTimeout"
 	| "keepsSnapshot"
 	| "behavior"
 	| "subcommands"

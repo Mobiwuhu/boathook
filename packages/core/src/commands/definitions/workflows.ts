@@ -59,12 +59,13 @@ export const workflowsCommands = {
 		plan: ({ args, options }) => {
 			const model = resolveModel(options);
 			return {
-				run: ({ page, environment }) =>
+				run: ({ page, environment, signal }) =>
 					handleAssertAi(
 						page,
 						args.assertion.join(" "),
 						model,
 						environment.saveImage,
+						signal,
 					),
 			};
 		},
@@ -137,9 +138,9 @@ export const workflowsCommands = {
 		args: crawlArgs,
 		options: crawlOptions,
 		keepsSnapshot: true,
-		run: ({ withScratchPage, input, request }) =>
+		run: ({ withScratchPage, input, request, signal }) =>
 			withScratchPage((page) =>
-				handleCrawl(page, input.args.url, input.options, request.json),
+				handleCrawl(page, input.args.url, input.options, request.json, signal),
 			),
 	}),
 	vrt: commandGroup(

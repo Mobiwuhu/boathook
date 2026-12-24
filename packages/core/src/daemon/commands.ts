@@ -32,7 +32,11 @@ import {
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { resolveTimeout, waitForResult } from "../runtime/timeout.ts";
+import {
+	resolveTimeout,
+	responseTimeout,
+	waitForResult,
+} from "../runtime/timeout.ts";
 import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
@@ -648,13 +652,15 @@ export function createSessionCommands(
 			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
 		deadline(request: Request) {
 			const selected = selectBuiltinCommand(request.cmd, request.args);
+			const budget = resolveTimeout(request.timeout, config?.timeout);
+			// Even long-running commands must expire if the socket stays open.
 			if (
 				request.timeout === undefined &&
 				selected?.definition &&
-				selected.timeoutExempt
+				selected.extendedTimeout
 			)
-				return undefined;
-			return resolveTimeout(request.timeout, config?.timeout);
+				return responseTimeout(budget);
+			return budget;
 		},
 	};
 }

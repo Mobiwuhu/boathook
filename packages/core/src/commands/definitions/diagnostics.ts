@@ -212,7 +212,7 @@ export const diagnosticsCommands = {
 		usage: t("help.diagnostics.jsonSessionNameBenchmarkIterationsN"),
 		options: benchmarkOptions,
 
-		timeoutExempt: true,
+		extendedTimeout: true,
 		run: ({ request, sessionContext, input, withScratchPage }) =>
 			withScratchPage(
 				(scratchPage) =>
@@ -348,12 +348,13 @@ export const diagnosticsCommands = {
 				.max(SUBSCRIBE_MAX_CAPTURE_SECONDS)
 				.default(SUBSCRIBE_DEFAULT_IDLE_SECONDS),
 		}),
-		run: ({ page, activeTabState, input, executionDeadline }) =>
+		run: ({ page, activeTabState, input, executionDeadline, signal }) =>
 			handleSubscribe(
 				page,
 				activeTabState.consoleBuffer,
 				input.options,
 				executionDeadline,
+				signal,
 			),
 	}),
 	"api-assert": parsedPageCommand({

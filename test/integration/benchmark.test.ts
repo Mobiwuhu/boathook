@@ -220,7 +220,36 @@ describe("integration: benchmark", () => {
 		}
 	});
 
-	test("benchmark is not subject to timeout", async () => {
+	test("a stalled benchmark releases its reservation even if its client stays connected", async () => {
+		const config = testPaths();
+		const blocked = Promise.withResolvers<void>();
+		const { shutdown } = await startServer(
+			{
+				page: mockPage(),
+				context: mockContext({
+					newPage: async () => mockPage({ goto: () => blocked.promise }),
+				}),
+				config: { environments: {}, timeout: 50 },
+			},
+			config,
+			async () => {},
+		);
+		try {
+			const response = await sendCommand(config.socketPath, "benchmark", [
+				"--iterations",
+				"1",
+			]);
+			expect(response).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: true,
+			});
+		} finally {
+			blocked.resolve();
+			await shutdown();
+		}
+	});
+
+	test("benchmark can use more than the short configured command timeout", async () => {
 		const config = testPaths();
 		const page = mockPage();
 		// Set a very low config timeout — benchmark should not be affected

@@ -327,8 +327,14 @@ test("the clock exposed by a Page can only be used by Context work", async () =>
 	expect(pause).toHaveBeenCalledTimes(1);
 });
 
-test("browser-initiated page close joins the owning operation through disposal", async () => {
+test.each([
+	false,
+	true,
+])("browser-initiated page close owns disposal even if the command stops waiting (cancel=%s)", async (cancel) => {
 	const context = {} as BrowserContext;
+	const controller = new AbortController();
+	const disposed = mock(() => {});
+	let cleanup: Promise<void> | undefined;
 	const closed = Promise.withResolvers<void>();
 	const dispose = Promise.withResolvers<void>();
 	const tab = browserPage(context, {
@@ -341,10 +347,12 @@ test("browser-initiated page close joins the owning operation through disposal",
 	const operations = new BrowserOperations(context);
 	operations.attach(tab.page, tab.dialogs);
 	tab.events.once("close", () => {
-		void operations.lifecycle(tab.page, () => dispose.promise);
+		cleanup = operations
+			.lifecycle(tab.page, () => dispose.promise)
+			.then(disposed);
 	});
 	const page = operations.expose(tab.page);
-	const running = operations.run(tab.page, undefined, () =>
+	const running = operations.run(tab.page, controller.signal, () =>
 		page.evaluate(() => window.close()),
 	);
 	try {
@@ -353,10 +361,18 @@ test("browser-initiated page close joins the owning operation through disposal",
 		await expect(
 			operations.run(context, undefined, () => undefined),
 		).rejects.toThrow("Overlapping browser operations");
+		if (cancel) {
+			controller.abort();
+			await running;
+			await operations.run(context, undefined, () => undefined);
+			expect(disposed).not.toHaveBeenCalled();
+		}
 	} finally {
 		dispose.resolve();
+		await cleanup;
 		await running;
 	}
+	expect(disposed).toHaveBeenCalledTimes(1);
 	await operations.run(context, undefined, () => undefined);
 });
 
@@ -497,6 +513,47 @@ test("cancellation blocks new browser actions, dismisses owned dialogs and waits
 		await running;
 	}
 });
+
+test("an unanswered dismissal cannot hold the page or overwrite a later dialog", async () => {
+	const context = {} as BrowserContext;
+	const opened = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const dismiss = mock(() => reply.promise);
+	const tab = browserPage(context, {
+		async evaluate<Result>() {
+			tab.events.emit("dialog", {
+				type: () => "alert",
+				message: () => "old",
+				dismiss,
+			});
+			opened.resolve();
+			return (await reply.promise) as Result;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(tab.page, tab.dialogs);
+	const controller = new AbortController();
+	const running = operations.run(tab.page, controller.signal, () =>
+		operations.expose(tab.page).evaluate(() => 0),
+	);
+	await opened.promise;
+	controller.abort();
+	try {
+		await expect(running).rejects.toMatchObject({ name: "AbortError" });
+		await operations.run(context, undefined, () => undefined);
+		tab.events.emit("dialog", {
+			type: () => "alert",
+			message: () => "new",
+			dismiss: async () => {},
+		});
+	} finally {
+		reply.resolve();
+	}
+	await Bun.sleep(0);
+	expect(tab.dialogs.pending?.message).toBe("new");
+	expect(dismiss).toHaveBeenCalledTimes(1);
+	await tab.dialogs.pending?.answer({ action: "dismiss" });
+}, 2600);
 
 test("removing exposed Page listeners preserves runtime observations", async () => {
 	const context = {} as BrowserContext;

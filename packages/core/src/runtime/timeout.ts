@@ -1,6 +1,12 @@
 import { t } from "@boathook/i18n";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
+export const ROLLBACK_TIMEOUT_MS = 1000;
+
+// One queue budget, one execution budget and time to deliver the reply.
+export function responseTimeout(budget: number) {
+	return Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
+}
 
 // Leave time for a browser diagnostic before the outer command deadline.
 // A zero Playwright timeout disables its timer, so an expired call must fail.
@@ -75,7 +81,7 @@ export class SessionStop extends DOMException {
 // A rollback may start after cancellation. Share one deadline across all its
 // driver calls so multiple pages cannot multiply the time to release a slot.
 export function rollbackSignal() {
-	return AbortSignal.timeout(1000);
+	return AbortSignal.timeout(ROLLBACK_TIMEOUT_MS);
 }
 
 // Raw driver calls have no command scope. Check before dispatch and before

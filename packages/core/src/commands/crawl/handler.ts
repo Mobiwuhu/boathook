@@ -94,6 +94,7 @@ export async function handleCrawl(
 	url: string,
 	options: z.output<typeof crawlOptions>,
 	jsonOutput = false,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	const {
 		out: output,
@@ -107,6 +108,7 @@ export async function handleCrawl(
 	} = options;
 	const crawlOptions: CrawlOptions = {
 		...rest,
+		signal,
 		output,
 		depth,
 		extract,
@@ -120,6 +122,7 @@ export async function handleCrawl(
 
 	try {
 		const results = await engine.crawl(page, url);
+		signal?.throwIfAborted();
 
 		// Write to file if --out specified
 		if (output) {

@@ -81,6 +81,24 @@ EOF
       run_model
       return
       ;;
+    barrier|barrier-call|barrier-cleanup|barrier-session)
+      model=BoundedDrain
+      case "$name" in
+        barrier-call) fault=pageCall; violation=PeerRuns ;;
+        barrier-cleanup) fault=pageCleanup; violation=PeerRuns ;;
+        barrier-session) fault=sessionWait; violation=PeerRuns ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANTS Scenario = "queue" Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION BarrierSpec
+INVARIANTS TypeOK Exclusive QueueBarrier WorkCoverage PreserveBrowser
+PROPERTIES SafeRelease SafeRetirement PeerRuns
+EOF
+      run_model
+      return
+      ;;
     drain|unbounded|tab-close|session-close)
       model=BoundedDrain
       if [ "$name" = unbounded ]; then fault=unbounded; violation=Resolved; fi
@@ -236,7 +254,7 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
-  for scenario_name in viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback; do
+  for scenario_name in viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session; do
     check "$scenario_name"
   done
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do

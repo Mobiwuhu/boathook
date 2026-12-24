@@ -99,11 +99,11 @@ function cleanCommand(
 	kind: ArtifactKind,
 	directory: (context: Pick<SessionInvocation, "videoState">) => string = () =>
 		artifactDirectory(kind.directory),
-	timeoutExempt?: boolean,
+	extendedTimeout?: boolean,
 ) {
 	return parsedSessionCommand({
 		description: t("help.artifacts.deleteSaved", { plural: kind.label() }),
-		timeoutExempt,
+		extendedTimeout,
 		options: artifactCleanOptions,
 		run: (context) =>
 			cleanArtifactFiles({
@@ -201,7 +201,7 @@ export const artifactsCommands = {
 		{
 			description: t("help.artifacts.recordViewAndManagePlaywrightTraces"),
 			usage: t("help.artifacts.sessionNameTraceStartScreenshotsSnapshots"),
-			timeoutExempt: true,
+			extendedTimeout: true,
 		},
 		{
 			start: parsedContextCommand({
@@ -248,7 +248,7 @@ export const artifactsCommands = {
 		{
 			start: parsedSessionCommand({
 				description: t("help.artifacts.startRecordingSelectedTab"),
-				timeoutExempt: true,
+				extendedTimeout: true,
 				options: z.object({ size: z.string().optional() }),
 				plan: ({ options }) => {
 					const size =
@@ -267,7 +267,7 @@ export const artifactsCommands = {
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
-				timeoutExempt: true,
+				extendedTimeout: true,
 				options: z.object({ out: callerPath().min(1).optional() }),
 				run: ({ input, videoState }) =>
 					stopVideo(videoState, input.options.out),

@@ -339,9 +339,9 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 });
 
 test("the command tree owns caller paths and effective leaf timeouts", () => {
-	expect(selectBuiltinCommand("video", ["start"])?.timeoutExempt).toBe(true);
-	expect(selectBuiltinCommand("trace", ["stop"])?.timeoutExempt).toBe(true);
-	expect(selectBuiltinCommand("video", ["status"])?.timeoutExempt).not.toBe(
+	expect(selectBuiltinCommand("video", ["start"])?.extendedTimeout).toBe(true);
+	expect(selectBuiltinCommand("trace", ["stop"])?.extendedTimeout).toBe(true);
+	expect(selectBuiltinCommand("video", ["status"])?.extendedTimeout).not.toBe(
 		true,
 	);
 	expect(() =>

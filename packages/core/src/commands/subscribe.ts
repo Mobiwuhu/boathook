@@ -2,6 +2,7 @@ import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { ConsoleBuffer } from "../browser/cdp-console.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { waitForResult } from "../runtime/timeout.ts";
 
 export const SUBSCRIBE_DEFAULT_IDLE_SECONDS = 5;
 export const SUBSCRIBE_MAX_CAPTURE_SECONDS = 60;
@@ -16,6 +17,7 @@ export async function handleSubscribe(
 		idleTimeout: number;
 	},
 	executionDeadline?: number,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	const eventTypes = options.events?.split(",") ?? [
 		"navigation",
@@ -175,7 +177,7 @@ export async function handleSubscribe(
 
 	try {
 		page.once("close", endCapture);
-		await finished.promise;
+		await waitForResult(signal, finished.promise);
 	} finally {
 		clearTimeout(idleTimer);
 		clearTimeout(limitTimer);
