@@ -245,6 +245,28 @@ describe("screenshot command", () => {
 		);
 	});
 
+	test("a missing capture reply cannot hold display cleanup or save a late file", async () => {
+		const { actual, send, images, page } = mockPage();
+		actual.touchPoints = 5;
+		const path = join(TEST_DIR, "cancelled.png");
+		const controller = new AbortController();
+		const reply = Promise.withResolvers<{ data: string }>();
+		send.mockImplementationOnce(() => {
+			controller.abort(new Error("expired"));
+			return reply.promise;
+		});
+		await expect(
+			images.take(page, { path, viewport: false }, controller.signal),
+		).rejects.toThrow("expired");
+		expect(send).toHaveBeenLastCalledWith(
+			"Emulation.setTouchEmulationEnabled",
+			{ enabled: true, maxTouchPoints: 5 },
+		);
+		reply.reject(new Error("late"));
+		await Bun.sleep(0);
+		expect(existsSync(path)).toBe(false);
+	});
+
 	test("failed clipped captures restore touch and release the document", async () => {
 		const { actual, send, doc, capture } = mockPage();
 		actual.touchPoints = 5;

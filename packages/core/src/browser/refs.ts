@@ -9,6 +9,7 @@ import { t } from "@boathook/i18n";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { Locator } from "playwright";
+import { driverCall } from "../runtime/timeout.ts";
 import {
 	type DocumentHandle,
 	releaseDocuments,
@@ -117,11 +118,16 @@ export function withRefState<T>(
 
 // A navigation event includes history.pushState and fragment changes. Verify
 // actual document handles on the next admission, under the tab's execution lock.
-export async function verifyDocuments(state: RefState): Promise<boolean> {
+export async function verifyDocuments(
+	state: RefState,
+	signal = scopedRefs.getStore()?.signal,
+): Promise<boolean> {
 	const revision = state.navigation;
 	if (state.verified === revision || !state.documents.length)
 		return !state.stale;
-	const live = await Promise.all(state.documents.map(sameDocument));
+	const live = await driverCall(signal, () =>
+		Promise.all(state.documents.map(sameDocument)),
+	);
 	if (!live.every(Boolean) || revision !== state.navigation) {
 		clearRefs(state);
 		markStale(state);

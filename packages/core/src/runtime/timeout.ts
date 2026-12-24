@@ -72,6 +72,24 @@ export class SessionStop extends DOMException {
 	}
 }
 
+// A rollback may start after cancellation. Share one deadline across all its
+// driver calls so multiple pages cannot multiply the time to release a slot.
+export function rollbackSignal() {
+	return AbortSignal.timeout(1000);
+}
+
+// Raw driver calls have no command scope. Check before dispatch and before
+// committing a reply, including cancellation in the same turn as a success.
+export async function driverCall<T>(
+	signal: AbortSignal | undefined,
+	invoke: () => Promise<T>,
+): Promise<T> {
+	signal?.throwIfAborted();
+	const value = await waitForResult(signal, invoke());
+	signal?.throwIfAborted();
+	return value;
+}
+
 // Stop waiting without cancelling work already sent to the browser or plugin.
 // Keep a rejection handler on the original promise even if cancellation wins.
 export async function waitForResult<T>(

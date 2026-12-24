@@ -2335,6 +2335,12 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await timeout(...healthy, "snapshot");
 		await timeout(...healthy, "storage", "local", "get", "missing");
 		await timeout(...healthy, "wait", "#run-check");
+		// The renderer stays blocked through both the metrics write and rollback.
+		// Another tab must be able to read and commit a new default before release.
+		await timeout(...healthy, "viewport", "set", "1920x1200");
+		const other = [...scope, "--tab", "stuck", "--timeout", "3000"];
+		assert.equal(await run(...other, "title"), "");
+		await run(...other, "viewport", "set", "1024x768");
 		assert.equal(await run(...scope, "--tab", "stuck", "title"), "");
 	} finally {
 		unblock.resolve();
@@ -2344,6 +2350,11 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await run(...scope, ...healthy, "eval", "window.afterRead"),
 		"resumed",
 	);
+	const display = JSON.parse(
+		await run("--json", ...scope, ...healthy, "viewport", "get"),
+	).data;
+	assert.equal(display.defaults.width, 1024);
+	assert.notEqual(display.applied.width, 1920);
 	await assertAvailable();
 	const invalid = join(scratch, "invalid.ts");
 	await Bun.write(invalid, "export default () => 42n;");

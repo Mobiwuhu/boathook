@@ -2,7 +2,12 @@ import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 
-import { waitForResult } from "../runtime/timeout.ts";
+import {
+	DEFAULT_TIMEOUT_MS,
+	driverCall,
+	rollbackSignal,
+	waitForResult,
+} from "../runtime/timeout.ts";
 import { type CaptureOptions, PageImages } from "./capture.ts";
 import {
 	type Display,
@@ -48,19 +53,22 @@ async function network(
 	target: Attached,
 	offline: boolean,
 	limit: Throttle | undefined,
+	signal?: AbortSignal,
 ) {
-	await connected(target).send("Network.emulateNetworkConditions", {
-		offline,
-		downloadThroughput: limit?.download ?? -1,
-		uploadThroughput: limit?.upload ?? -1,
-		latency: limit?.latency ?? 0,
-	});
+	await driverCall(signal, () =>
+		connected(target).send("Network.emulateNetworkConditions", {
+			offline,
+			downloadThroughput: limit?.download ?? -1,
+			uploadThroughput: limit?.upload ?? -1,
+			latency: limit?.latency ?? 0,
+		}),
+	);
 	connected(target);
 	target.networkUnknown = false;
 }
 
 // A managed Page owns its CDP session. Commands only borrow the settings for
-// their admitted page. The session scheduler admits shared changes exclusively.
+// their admitted page. Serialize default changes here without reserving every tab.
 export class BrowserEnvironment {
 	private readonly pages = new Map<Page, Attached>();
 	private offline = false;
@@ -73,9 +81,15 @@ export class BrowserEnvironment {
 
 	// Browser-created popups can arrive even during an exclusive command. Order
 	// their initial settings with commits without waiting for navigation or hooks.
-	private serialize(run: () => Promise<void>) {
-		const result = this.pending.then(run);
-		this.pending = result.catch(() => {});
+	private serialize(run: () => Promise<void>, signal?: AbortSignal) {
+		const previous = this.pending;
+		const result = waitForResult(signal, previous).then(() => {
+			signal?.throwIfAborted();
+			return run();
+		});
+		// A cancelled waiter can leave immediately but cannot let a later writer
+		// overtake the current owner while it is still restoring its settings.
+		this.pending = Promise.allSettled([previous, result]).then(() => {});
 		return result;
 	}
 
@@ -94,15 +108,19 @@ export class BrowserEnvironment {
 			target.disconnected = true;
 		});
 		await this.serialize(async () => {
+			// Browser-created popups have no command deadline of their own.
+			const signal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
 			// Use the same CDP session for the default and later tab keep changes.
-			await client.send("Emulation.setFocusEmulationEnabled", {
-				enabled: true,
-			});
-			if (this.opts) await prepareDisplay(client);
+			await driverCall(signal, () =>
+				client.send("Emulation.setFocusEmulationEnabled", {
+					enabled: true,
+				}),
+			);
+			if (this.opts) await prepareDisplay(client, signal);
 			if (managed) target.display = this.defaults;
 			if (this.opts || target.display !== this.initial)
-				await controller.apply(target.display, this.opts);
-			if (this.offline) await network(target, true, undefined);
+				await controller.apply(target.display, this.opts, signal);
+			if (this.offline) await network(target, true, undefined, signal);
 			connected(target);
 			if (page.isClosed())
 				throw new Error(
@@ -130,19 +148,22 @@ export class BrowserEnvironment {
 				signal?.throwIfAborted();
 				connected(target);
 				touched.push(target);
-				await network(target, offline, limitFor(target));
+				await network(target, offline, limitFor(target), signal);
 			}
 			signal?.throwIfAborted();
 		} catch (error) {
 			let failures = 0;
-			for (const target of touched) {
-				try {
-					await network(target, this.offline, target.limit);
-				} catch {
-					target.networkUnknown = true;
-					failures++;
-				}
-			}
+			const cleanup = rollbackSignal();
+			await Promise.all(
+				touched.map(async (target) => {
+					try {
+						await network(target, this.offline, target.limit, cleanup);
+					} catch {
+						target.networkUnknown = true;
+						failures++;
+					}
+				}),
+			);
 			if (failures)
 				throw new CommandError(
 					"NETWORK_ROLLBACK_FAILED",
@@ -164,7 +185,7 @@ export class BrowserEnvironment {
 				signal,
 			);
 			this.offline = offline;
-		});
+		}, signal);
 	}
 
 	forPage(raw: Page, signal?: AbortSignal, page = raw) {
@@ -216,7 +237,7 @@ export class BrowserEnvironment {
 				// The public driver restores click modifiers on success only. Own both
 				// ends of each key pair through cancellation and driver settlement.
 				const perform = async () => {
-					if (temporaryFocus) await focus(true);
+					if (temporaryFocus) await driverCall(signal, () => focus(true));
 					for (const key of modifiers) {
 						signal?.throwIfAborted();
 						pressed.push(key);
@@ -255,7 +276,7 @@ export class BrowserEnvironment {
 				}
 				if (temporaryFocus && !raw.isClosed()) {
 					try {
-						await focus(false);
+						await driverCall(rollbackSignal(), () => focus(false));
 					} catch (error) {
 						if (!raw.isClosed()) {
 							target.keepMode = "unknown";
@@ -303,6 +324,7 @@ export class BrowserEnvironment {
 						await applyKeepMode(
 							connected(target),
 							previous === "unknown" ? "throttled" : previous,
+							rollbackSignal(),
 						);
 						target.keepMode = previous === "unknown" ? "throttled" : previous;
 					} catch (restore) {
@@ -334,7 +356,7 @@ export class BrowserEnvironment {
 			imagePoint: (id: string, point: { x: number; y: number }) =>
 				target.images.point(page, id, point),
 			inspect: async () => {
-				const actual = await measure(page);
+				const actual = await driverCall(signal, () => measure(page));
 				connected(target);
 				return {
 					defaults: this.defaults,
@@ -353,8 +375,11 @@ export class BrowserEnvironment {
 						userAgent: display.userAgent || this.initial.userAgent,
 					};
 					try {
-						await target.controller.apply(desired, this.opts);
-						const delta = differences(desired, await measure(page));
+						await target.controller.apply(desired, this.opts, signal);
+						const delta = differences(
+							desired,
+							await driverCall(signal, () => measure(page)),
+						);
 						if (delta.length)
 							throw new Error(
 								t("browser.environment.chromeDidNotApply", {
@@ -366,8 +391,12 @@ export class BrowserEnvironment {
 						target.display = this.defaults = desired;
 					} catch (error) {
 						try {
-							await target.controller.apply(target.display, this.opts);
-							const delta = differences(target.display, await measure(raw));
+							const cleanup = rollbackSignal();
+							await target.controller.apply(target.display, this.opts, cleanup);
+							const delta = differences(
+								target.display,
+								await driverCall(cleanup, () => measure(raw)),
+							);
 							if (delta.length) throw new Error(delta.join(", "));
 						} catch (restore) {
 							throw new CommandError(
@@ -380,7 +409,7 @@ export class BrowserEnvironment {
 						}
 						throw error;
 					}
-				}),
+				}, signal),
 			networkStatus: () => {
 				connected(target);
 				if (target.networkUnknown)

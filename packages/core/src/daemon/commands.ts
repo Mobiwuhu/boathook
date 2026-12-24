@@ -301,7 +301,7 @@ export function createSessionCommands(
 		checkBudget(execution);
 		// Session commands (including scripts) can enter here without onTab.
 		tab.dialogs.assertUnblocked();
-		await verifyDocuments(tab.identity.refs);
+		await verifyDocuments(tab.identity.refs, execution.signal);
 		checkBudget(execution);
 		resolveTab({ tab: tab.identity.id, snapshotId: request.snapshotId });
 		const exposed = browser.expose(page);

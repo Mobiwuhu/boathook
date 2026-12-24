@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import {
 	type AccessibilityNode,
 	clearRefs,
+	createRefState,
 	getRefs,
 	getRefsGeneration,
 	isStale,
@@ -9,8 +10,30 @@ import {
 	parseAriaSnapshot,
 	resolveLocator,
 	resolveRef,
+	verifyDocuments,
 } from "../packages/core/src/browser/refs.ts";
 import { assignRefs } from "./support/refs.ts";
+
+test("a cancelled document check cannot invalidate later refs", async () => {
+	const state = createRefState();
+	const late = Promise.withResolvers<boolean>();
+	state.documents = [
+		{
+			evaluate: () => late.promise,
+			dispose: async () => {},
+		} as (typeof state.documents)[number],
+	];
+	state.navigation++;
+	const controller = new AbortController();
+	const pending = verifyDocuments(state, controller.signal);
+	controller.abort(new Error("expired"));
+	await expect(pending).rejects.toThrow("expired");
+	state.snapshotId = "new";
+	late.resolve(false);
+	await Bun.sleep(0);
+	expect(state.snapshotId).toBe("new");
+	expect(state.stale).toBe(false);
+});
 
 function makeNode(
 	role: string,

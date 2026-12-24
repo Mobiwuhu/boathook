@@ -203,7 +203,7 @@ Both `storage local` and `storage session` support `get [KEY]`, `set KEY VALUE` 
 
 ### Set a viewport or device
 
-`viewport set` changes the selected tab and the default for future tabs. Other open tabs keep their settings. `tab new` applies the default before navigation. A popup opened by a page can make its first request and run scripts before registration. Use `tab new` when first-load behavior matters. Restarting the session restores the startup defaults.
+`viewport set` changes the selected tab and the default for future tabs. The command and the display options on `goto` reserve only the selected tab. Other tabs can keep working. Display changes are ordered with new tabs. A failed or cancelled change leaves the default unchanged. Rollback waits at most one second. Check `viewport get` before retrying because Chrome can still apply an earlier request. `tab new` applies the default before navigation. A popup opened by a page can make its first request and run scripts before registration. Use `tab new` when first-load behavior matters. Restarting the session restores the startup defaults.
 
 ```bash
 boathook devices search 'iPhone 14'

@@ -4,6 +4,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { type Annotation, annotateImage } from "../artifacts/annotation.ts";
 import { writeArtifact } from "../artifacts/store.ts";
+import { driverCall } from "../runtime/timeout.ts";
 import {
 	type Measurement,
 	measure,
@@ -92,17 +93,16 @@ export class PageImages {
 		signal?: AbortSignal,
 	) {
 		signal?.throwIfAborted();
-		await this.display.syncForCapture(before);
+		await this.display.syncForCapture(before, signal);
 		signal?.throwIfAborted();
 		const clipped = kind !== "viewport";
 		try {
-			const { data } = await this.display.client.send(
-				"Page.captureScreenshot",
-				{
+			const { data } = await driverCall(signal, () =>
+				this.display.client.send("Page.captureScreenshot", {
 					format,
 					captureBeyondViewport: clipped,
 					clip: clipped ? { ...css, scale: 1 } : undefined,
-				},
+				}),
 			);
 			return Buffer.from(data, "base64");
 		} finally {

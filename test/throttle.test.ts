@@ -145,6 +145,29 @@ test("a cancelled update rolls back and a popup waits for its final result", asy
 	expect(first.writes.at(-1)).toMatchObject({ offline: false });
 });
 
+test("a silent network target cannot retain the session or report a successful rollback", async () => {
+	const entered = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const first = await attach();
+	const second = await attach(first.session, () => {
+		entered.resolve();
+		return reply.promise;
+	});
+	const controller = new AbortController();
+	const update = first.session.setOffline(true, controller.signal);
+	await entered.promise;
+	controller.abort();
+	await expect(update).rejects.toMatchObject({
+		code: "NETWORK_ROLLBACK_FAILED",
+	});
+	expect(first.environment.networkStatus().offline).toBe(false);
+	expect(() => second.environment.networkStatus()).toThrow("Reapply");
+	expect((await attach(first.session)).writes).toHaveLength(0);
+	reply.resolve();
+	await Bun.sleep(0);
+	expect(() => second.environment.networkStatus()).toThrow("Reapply");
+}, 3000);
+
 test("unknown and disconnected connections cannot report cached success", async () => {
 	let fail = true;
 	const { run, session, page, client, writes } = await attach(
