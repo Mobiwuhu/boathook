@@ -1,7 +1,5 @@
-import {
-	bindFields,
-	readOperands,
-} from "../../packages/core/src/commands/call.ts";
+import { readOperands } from "../../apps/cli/src/cli/operands.ts";
+import { bindFields } from "../../packages/core/src/commands/call.ts";
 import { inputSchema } from "../../packages/core/src/commands/catalog.ts";
 import {
 	type BuiltinCommand,

@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { callerPath, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
 import { z } from "zod";
+import { commandCall, readOperands } from "../apps/cli/src/cli/operands.ts";
 import {
 	bindFields,
-	commandCall,
 	commandOperands,
-	readOperands,
 } from "../packages/core/src/commands/call.ts";
 import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
 import { prepareCli } from "./support/commands.ts";
@@ -133,7 +132,7 @@ test("plugin path metadata follows the action even with flags before it", () => 
 		const { input: fields } = readOperands(
 			contract,
 			argv.map((arg) => (arg === "import" ? action : arg)),
-			true,
+			"plugin",
 		);
 		expect(bindFields(contract, fields, "/caller")).toEqual({
 			args: {

@@ -1,5 +1,4 @@
 import {
-	commandCall,
 	installedPlugins,
 	installPlugin,
 	sessionPluginManifests,
@@ -10,6 +9,7 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
 import { local } from "./local.ts";
+import { commandCall } from "./operands.ts";
 import { writeCommandResponse, writeResult } from "./output.ts";
 
 export function createPluginProgram(json: boolean) {

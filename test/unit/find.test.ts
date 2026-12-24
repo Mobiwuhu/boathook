@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import {
-	commandCall,
-	commandOperands,
-} from "../../packages/core/src/commands/call.ts";
+import { commandCall } from "../../apps/cli/src/cli/operands.ts";
+import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import { pageCommands } from "../../packages/core/src/commands/definitions/page.ts";
 import { prepareCli } from "../support/commands.ts";
 

@@ -4,9 +4,9 @@ import {
 	CommandError,
 	isCommandError,
 	type ParsedInput,
-	parseCommandInput,
 } from "@boathook/plugin-sdk";
 import { z } from "zod";
+import { parseOperands } from "./operands.ts";
 import { selectSession } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 
@@ -42,12 +42,15 @@ export function local<
 ) {
 	const schema = (value?: z.ZodObject) =>
 		value && z.toJSONSchema(value, { io: "input", unrepresentable: "any" });
-	return {
+	const contract = {
 		name,
+		schema: { args: schema(spec.args), options: schema(spec.options) },
+	};
+	return {
+		...contract,
 		description: spec.description,
 		usage: spec.usage,
 		scope: spec.session === "required" ? ("session" as const) : undefined,
-		schema: { args: schema(spec.args), options: schema(spec.options) },
 		async execute(argv: string[], target: CommandTarget = {}) {
 			if (
 				target.tab ||
@@ -64,7 +67,11 @@ export function local<
 				);
 			let input: ParsedInput<A, O>;
 			try {
-				input = parseCommandInput<A, O>(argv, spec.args, spec.options);
+				const fields = parseOperands(contract, argv, "local");
+				input = {
+					args: spec.args?.parse(fields.args) ?? {},
+					options: spec.options?.parse(fields.options) ?? {},
+				} as ParsedInput<A, O>;
 			} catch (error) {
 				if (isCommandError(error)) throw error;
 				throw new CommandError(

@@ -21,7 +21,7 @@ function inputType(field: unknown): string | undefined {
 	return def.type;
 }
 
-// Local commands and API 6 plugins receive argv. Keep tokenization here so
+// API 6 plugins receive argv. Keep tokenization here so
 // plugin bundles need no CLI framework. Run each schema on the whole object once.
 export function parseCommandInput<A extends Schema, F extends Schema>(
 	argv: string[],

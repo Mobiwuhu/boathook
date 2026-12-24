@@ -6,10 +6,8 @@ import {
 } from "@boathook/plugin-sdk";
 import { z } from "zod";
 import { local } from "../../apps/cli/src/cli/local.ts";
-import {
-	commandCall,
-	commandOperands,
-} from "../../packages/core/src/commands/call.ts";
+import { commandCall } from "../../apps/cli/src/cli/operands.ts";
+import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import {
 	commandDescriptions,
 	commandLeaves,
@@ -40,7 +38,7 @@ test("new groups use complete paths and stop matching at a leaf", async () => {
 		);
 });
 
-test("local and plugin inputs collect repeated values before applying Zod once", () => {
+test("plugin SDK collects repeated values before applying Zod once", () => {
 	let calls = 0;
 	const args = z.object({ action: z.string(), rest: z.array(z.string()) });
 	const flags = z.object({
@@ -87,6 +85,40 @@ test("boolean flags distinguish a declared no prefix from negation and reject du
 	expect(() => read("--useColor", "--no-use-color")).toThrow("Repeated");
 	expect(() => read("--no-cache", "--noCache")).toThrow("Repeated");
 	expect(() => read("--use-color=maybe")).toThrow();
+});
+
+test("local Optique operands preserve aliases, negation and Zod transforms", async () => {
+	let calls = 0;
+	const action = local("sample local", {
+		description: "test",
+		args: z.object({ name: z.string() }),
+		options: z.object({
+			useColor: z.boolean().default(true),
+			itemName: z.array(z.string()).transform((items) => {
+				calls++;
+				return items.join(",");
+			}),
+		}),
+		run: (input) => input,
+	});
+	expect(
+		await action.execute([
+			"--itemName=--x",
+			"--no-use-color",
+			"demo",
+			"--item-name=two",
+		]),
+	).toEqual({
+		args: { name: "demo" },
+		options: { useColor: false, itemName: "--x,two" },
+	});
+	expect(calls).toBe(1);
+	await expect(
+		action.execute(["--use-color=false", "--useColor", "demo"]),
+	).rejects.toThrow(/Repeated/);
+	await expect(
+		action.execute(["--item-name", "--use-color", "demo"]),
+	).rejects.toThrow(/requires|missing/i);
 });
 
 test("every published browser path has a unique callable leaf", () => {
@@ -179,6 +211,9 @@ test("terminal spelling and named input agree without smuggling options into pos
 		commandCall(["tab", "new", "--name", "one", "--name", "two"]),
 	).toThrow();
 	expect(() => commandCall(["tab", "missing"])).toThrow();
+	expect(
+		commandCall(["wait", "--download", "--expect-max-size", "1024"]).input,
+	).toEqual({ download: "", expectMaxSize: "1024" });
 });
 
 test("one public path per operation in both the CLI and IPC", () => {

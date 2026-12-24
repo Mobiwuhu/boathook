@@ -4,11 +4,9 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { commandCall } from "../apps/cli/src/cli/operands.ts";
 import { PageDownloads } from "../packages/core/src/browser/downloads.ts";
-import {
-	commandCall,
-	commandOperands,
-} from "../packages/core/src/commands/call.ts";
+import { commandOperands } from "../packages/core/src/commands/call.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { handleDownload } from "../packages/core/src/commands/download.ts";
 

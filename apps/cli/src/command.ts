@@ -1,6 +1,6 @@
 import {
 	BUILTIN_COMMANDS,
-	cliCommandCall,
+	readBuiltinCliInput,
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
@@ -12,6 +12,7 @@ import {
 } from "@boathook/plugin-sdk";
 import { completeFromShell } from "./cli/completions.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
+import { commandCall } from "./cli/operands.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
@@ -138,7 +139,8 @@ export async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		const cwd = process.cwd();
-		const call = await cliCommandCall([cmd, ...operands], Bun.stdin);
+		const call = commandCall([cmd, ...operands]);
+		await readBuiltinCliInput(call, Bun.stdin);
 		const response = await sessionRequest(session, {
 			...call,
 			cwd,

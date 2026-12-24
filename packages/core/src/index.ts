@@ -1,10 +1,19 @@
 export { runTraceViewer } from "./artifacts/trace-viewer.ts";
-export { cliCommandCall, commandCall } from "./commands/call.ts";
+export {
+	type CommandContract,
+	type CommandInput,
+	flagsOf,
+	matchCommandContract,
+	readBuiltinCliInput,
+	suppliedByOption,
+} from "./commands/call.ts";
 export {
 	BUILTIN_COMMANDS,
 	commandDescriptions,
 } from "./commands/catalog.ts";
 export { describeDevice, listDevices } from "./commands/devices.ts";
+export { unknownFlagsError } from "./commands/flags.ts";
+export { schemaFields } from "./commands/prepare.ts";
 export { scriptArguments, scriptOptions } from "./commands/run-code.ts";
 export { readLocalConfig } from "./config/local.ts";
 export {
