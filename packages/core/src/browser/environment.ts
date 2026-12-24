@@ -17,6 +17,7 @@ import {
 	PageDisplay,
 	prepareDisplay,
 } from "./display.ts";
+import { UnsettledInput, waitForInput } from "./input-holds.ts";
 import { applyKeepMode, type KeepMode } from "./lifecycle.ts";
 import type { StealthOpts } from "./stealth.ts";
 import { type TouchContact, touchContact } from "./touch.ts";
@@ -241,7 +242,7 @@ export class BrowserEnvironment {
 					for (const key of modifiers) {
 						signal?.throwIfAborted();
 						pressed.push(key);
-						await raw.keyboard.down(key);
+						await waitForInput(signal, raw.keyboard.down(key));
 					}
 					signal?.throwIfAborted();
 					return run();
@@ -258,10 +259,15 @@ export class BrowserEnvironment {
 				)
 					target.inputUnknown = true;
 				const failures: string[] = [];
+				const cleanup = rollbackSignal();
 				for (const key of pressed.reverse()) {
-					if (raw.isClosed()) break;
+					if (
+						raw.isClosed() ||
+						("error" in result && result.error instanceof UnsettledInput)
+					)
+						break;
 					try {
-						await raw.keyboard.up(key);
+						await driverCall(cleanup, () => raw.keyboard.up(key));
 					} catch (error) {
 						if (!raw.isClosed()) {
 							target.inputUnknown = true;
@@ -276,7 +282,7 @@ export class BrowserEnvironment {
 				}
 				if (temporaryFocus && !raw.isClosed()) {
 					try {
-						await driverCall(rollbackSignal(), () => focus(false));
+						await driverCall(cleanup, () => focus(false));
 					} catch (error) {
 						if (!raw.isClosed()) {
 							target.keepMode = "unknown";
@@ -289,6 +295,9 @@ export class BrowserEnvironment {
 						}
 					}
 				}
+				// Preserve an unknown dispatch even if focus restoration also failed.
+				if ("error" in result && result.error instanceof UnsettledInput)
+					throw result.error;
 				if (!failures.length) {
 					if ("error" in result) throw result.error;
 					return result;

@@ -160,6 +160,64 @@ test("an expired physical press settles before its owner sends the matching rele
 	expect(sequence).toEqual(["down", "up"]);
 });
 
+test("a lost drag move releases the reservation without dropping or reusing the held button", async () => {
+	const context = {} as BrowserContext;
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const up = mock(async () => {});
+	class Mouse {
+		async down() {}
+		async move() {
+			started.resolve();
+			await reply.promise;
+		}
+		async up() {
+			await up();
+		}
+	}
+	const pressEscape = mock(async () => {});
+	const { page } = browserPage(context, {
+		mouse: new Mouse(),
+		keyboard: { press: pressEscape },
+	});
+	const operations = new BrowserOperations(context);
+	const holds = new InputHolds(
+		() => {},
+		(run) => operations.withOrderedInput(run),
+	);
+	const view = operations.expose(page);
+	const stop = new AbortController();
+	const work = holds.run(page, undefined, stop.signal, (signal) =>
+		operations.run(page, signal, async (current) => {
+			const input = holds.forPage(page, view, "a", current);
+			await input.down({ kind: "mouse", value: "left" });
+			await input.move(() => view.mouse.move(42, 30));
+		}),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	try {
+		await expect(work).rejects.toMatchObject({ code: "INPUT_CLEANUP_FAILED" });
+		await expect(
+			holds.run(page, undefined, new AbortController().signal, async () => 1),
+		).rejects.toMatchObject({ code: "INPUT_CLEANUP_FAILED" });
+		const peer = browserPage(context).page;
+		expect(
+			await holds.run(peer, undefined, new AbortController().signal, (signal) =>
+				operations.run(peer, signal, () => 42),
+			),
+		).toBe(42);
+		expect(() => holds.assertIdle()).toThrow();
+	} finally {
+		reply.resolve();
+		await Bun.sleep(0);
+		holds.closed(page);
+	}
+	holds.assertIdle();
+	expect(up).not.toHaveBeenCalled();
+	expect(pressEscape).not.toHaveBeenCalled();
+}, 3500);
+
 test("a late document result cannot release the next command on the same tab", async () => {
 	const context = {} as BrowserContext;
 	const started = [

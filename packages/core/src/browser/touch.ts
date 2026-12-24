@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { CDPSession } from "playwright";
+import { driverCall, rollbackSignal } from "../runtime/timeout.ts";
 
 type Point = { x: number; y: number };
 export type TouchContact = {
@@ -19,34 +20,42 @@ export async function touchContact(
 ) {
 	signal?.throwIfAborted();
 	try {
-		await client.send("Input.dispatchTouchEvent", {
-			type: "touchStart",
-			touchPoints: [start],
-		});
+		await driverCall(signal, () =>
+			client.send("Input.dispatchTouchEvent", {
+				type: "touchStart",
+				touchPoints: [start],
+			}),
+		);
 		if (move) {
 			for (let i = 1; i <= move.steps; i++) {
 				signal?.throwIfAborted();
 				const fraction = i / move.steps;
 				const x = start.x + (move.end.x - start.x) * fraction;
 				const y = start.y + (move.end.y - start.y) * fraction;
-				await client.send("Input.dispatchTouchEvent", {
-					type: "touchMove",
-					touchPoints: [{ x, y }],
-				});
+				await driverCall(signal, () =>
+					client.send("Input.dispatchTouchEvent", {
+						type: "touchMove",
+						touchPoints: [{ x, y }],
+					}),
+				);
 			}
 		}
 		if (hold) await sleep(hold, undefined, { signal });
 		signal?.throwIfAborted();
-		await client.send("Input.dispatchTouchEvent", {
-			type: "touchEnd",
-			touchPoints: [],
-		});
+		await driverCall(signal, () =>
+			client.send("Input.dispatchTouchEvent", {
+				type: "touchEnd",
+				touchPoints: [],
+			}),
+		);
 	} catch (error) {
 		try {
-			await client.send("Input.dispatchTouchEvent", {
-				type: "touchCancel",
-				touchPoints: [],
-			});
+			await driverCall(rollbackSignal(), () =>
+				client.send("Input.dispatchTouchEvent", {
+					type: "touchCancel",
+					touchPoints: [],
+				}),
+			);
 		} catch (cleanup) {
 			throw new CommandError(
 				"INPUT_CLEANUP_FAILED",

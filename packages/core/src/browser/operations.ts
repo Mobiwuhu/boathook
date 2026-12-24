@@ -10,6 +10,7 @@ import type {
 } from "playwright";
 import { waitForResult } from "../runtime/timeout.ts";
 import type { PageDialogs, PendingDialog } from "./dialogs.ts";
+import { waitForInput } from "./input-holds.ts";
 import type { BrowserListeners } from "./listeners.ts";
 import {
 	type BrowserMethod,
@@ -525,7 +526,9 @@ export class BrowserOperations {
 					}
 					return this.views.wrap(value, resource);
 				});
-				if (execution.orderedInput || cleanupMethods.has(name)) return reply;
+				if (execution.orderedInput)
+					return waitForInput(operation.signal, reply);
+				if (cleanupMethods.has(name)) return reply;
 				return waitForResult(operation.signal, reply);
 			};
 			if (!usesPage) return operation.track(dispatch);

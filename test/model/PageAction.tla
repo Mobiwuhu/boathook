@@ -79,10 +79,17 @@ Release == /\ s.phase = "settle" /\ (~s.reading \/ Fault = "overlap")
 Resume == /\ s.phase = "resume"
           /\ s' = [s EXCEPT !.phase = "done",
                   !.gate = IF @ = "resume" \/ Fault = "unsafeResume" THEN "open" ELSE @]
-Next == Prepare \/ Admit \/ RejectRelease \/ DispatchUp \/ Open
+\* A lost acknowledgement leaves the physical effect unknown. A local
+\* timeout can release the reservation only with further input fenced.
+ExpireDispatch == /\ s.phase = "draining" /\ Fault # "waitInput"
+                  /\ s' = [s EXCEPT !.phase = "resume", !.busy = FALSE,
+                    !.lease = IF @ = "retiring" THEN "fenced" ELSE @,
+                    !.outcome = "timeout", !.receipt = "timeout",
+                    !.gate = "reopen", !.recovery = "input", !.warning = TRUE]
+Local == Prepare \/ Admit \/ RejectRelease \/ DispatchUp \/ Open
         \/ (\E id \in {"A:1", "B:1", "A:0", "omitted"}: Answer(id))
-        \/ Abort \/ Finish \/ Recover \/ Reclaim \/ Proceed \/ Observe \/ Drain \/ Release \/ Resume
-Spec == Init /\ [][Next]_s /\ WF_s(Next)
+        \/ Abort \/ ExpireDispatch \/ Recover \/ Reclaim \/ Proceed \/ Observe \/ Drain \/ Release \/ Resume
+Spec == Init /\ [][Local \/ Finish]_s /\ WF_s(Local)
 NoInvalidEffects == s.touched => s.valid
 CanResume == s.pending # "none" => ENABLED Answer(s.pending)
 ReplyBound == s.reply \in {"none", "A:1"}

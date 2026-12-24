@@ -47,6 +47,14 @@ FailedCleanup(p) ==
     /\ Tab(p).phase = "retiring" /\ Tab(p).work = None
     /\ state' = [state EXCEPT !.tab[p].phase = "fenced"]
 
+\* The in-flight driver call may never finish. Expiring its local wait
+\* cannot send a matching up or establish that the button is released.
+ExpireDispatch(p) ==
+    /\ Fault # "waitInput" /\ Tab(p).phase = "retiring" /\ Tab(p).work # None
+    /\ state' = [state EXCEPT !.tab[p].phase = "fenced", !.tab[p].work = None]
+
+Settle(p) == Reclaim(p) \/ FailedCleanup(p) \/ ExpireDispatch(p)
+
 Close(p) ==
     /\ Tab(p).open
     /\ state' = [state EXCEPT !.tab[p] = [Empty EXCEPT !.open = FALSE]]
@@ -59,10 +67,10 @@ Stop ==
                                    ELSE Tab(p)]]
 
 Next == Stop \/ \E p \in Tabs:
-    Finish(p) \/ Revoke(p) \/ Reclaim(p) \/ FailedCleanup(p) \/ Close(p)
+    Finish(p) \/ Revoke(p) \/ Settle(p) \/ Close(p)
     \/ \E c \in Callers: Admit(p,c) \/ Press(p,c) \/ Release(p,c)
 
-Spec == Init /\ [][Next]_state /\ \A p \in Tabs: WF_state(Finish(p)) /\ WF_state(Reclaim(p))
+Spec == Init /\ [][Next]_state /\ \A p \in Tabs: WF_state(Settle(p))
 
 NoUnownedInput == ~state.unauthorized
 NoDirtyTab == \A p \in Tabs: Tab(p).pressed => Tab(p).owner # None /\ Tab(p).open
@@ -70,4 +78,5 @@ ExpiredCannotAdmit == \A p \in Tabs: Tab(p).phase = "retiring" /\ Tab(p).work # 
 FencedCannotAdmit == \A p \in Tabs: Tab(p).phase = "fenced" => Tab(p).work = None
 NoIndependentTab == ~(Tab("A").phase = "fenced" /\ Tab("B").work # None)
 StopsSettled == state.stopping ~> \A p \in Tabs: ~Tab(p).pressed \/ Tab(p).phase = "fenced"
+RevokedSettles == \A p \in Tabs: (Tab(p).phase = "retiring") ~> (Tab(p).phase # "retiring")
 ==================================================================================

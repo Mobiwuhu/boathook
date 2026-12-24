@@ -36,6 +36,8 @@ async function setup(keyboard?: Partial<Page["keyboard"]>) {
 		calls,
 		page,
 		controls: environment.forPage(page),
+		environment,
+		cdp,
 		setFocused: (value: boolean) => {
 			focused = value;
 		},
@@ -233,6 +235,52 @@ test.each([
 	const fresh = await setup();
 	await expect(fresh.controls.withInputFocus(() => true)).resolves.toEqual({
 		value: true,
+	});
+});
+
+test("a lost modifier press does not send a speculative release or admit further input", async () => {
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const calls: string[] = [];
+	const { environment, page, controls } = await setup({
+		down: async () => {
+			started.resolve();
+			await reply.promise;
+		},
+		up: async () => {
+			calls.push("up");
+		},
+	});
+	const stop = new AbortController();
+	const pending = environment
+		.forPage(page, stop.signal)
+		.withInputFocus(() => calls.push("click"), ["Shift"]);
+	await started.promise;
+	stop.abort();
+	await expect(pending).rejects.toMatchObject({ code: "INPUT_CLEANUP_FAILED" });
+	reply.resolve();
+	await expect(
+		controls.withInputFocus(() => calls.push("next")),
+	).rejects.toMatchObject({ code: "INPUT_CLEANUP_FAILED" });
+	expect(calls).toEqual([]);
+});
+
+test("lost touch and cancellation replies cannot keep the command draining", async () => {
+	const { environment, page, cdp, controls } = await setup();
+	const stop = new AbortController();
+	const events: string[] = [];
+	cdp.send = (async (_method: string, params: { type: string }) => {
+		events.push(params.type);
+		stop.abort();
+		await new Promise(() => {});
+	}) as CDPSession["send"];
+	const current = environment.forPage(page, stop.signal);
+	await expect(
+		current.withInputFocus(() => current.touch({ start: { x: 0, y: 0 } })),
+	).rejects.toMatchObject({ code: "INPUT_CLEANUP_FAILED" });
+	expect(events).toEqual(["touchStart", "touchCancel"]);
+	await expect(controls.withInputFocus(() => true)).rejects.toMatchObject({
+		code: "INPUT_CLEANUP_FAILED",
 	});
 });
 

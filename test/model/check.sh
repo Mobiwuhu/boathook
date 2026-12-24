@@ -185,14 +185,17 @@ check_action() {
   fault=none
   violation=''
   case "$name" in
-    holds|unsafe-holds|reuse-fenced|other-tab)
+    holds|unsafe-holds|reuse-fenced|other-tab|holds-stall)
       model=InputHolds
       witness=''
+      properties='RevokedSettles StopsSettled'
+      if [ "$name" = holds-stall ]; then fault=waitInput; violation=RevokedSettles; properties=$violation; fi
       if [ "$name" = other-tab ]; then violation=NoIndependentTab; witness=$violation; fi
       if [ "$name" = unsafe-holds ]; then fault=unowned; violation=NoUnownedInput; fi
       if [ "$name" = reuse-fenced ]; then fault=reuse; violation=FencedCannotAdmit; fi
       ;;
     action) ;;
+    action-stall) fault=waitInput; violation=Completes ;;
     late) fault=late; violation=NoInvalidEffects ;;
     owner) fault=owner; violation=CanResume ;;
     stale) fault=stale; violation=ReplyBound ;;
@@ -211,7 +214,7 @@ CONSTANT Fault = "$fault"
 CHECK_DEADLOCK FALSE
 SPECIFICATION Spec
 INVARIANTS NoUnownedInput NoDirtyTab ExpiredCannotAdmit FencedCannotAdmit $witness
-PROPERTY StopsSettled
+PROPERTIES $properties
 EOF
   else
     cat > "$config" <<EOF
@@ -239,12 +242,12 @@ if [ "$requested" = all ]; then
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
-  for scenario_name in holds unsafe-holds reuse-fenced other-tab action late owner stale early drop lost mask overlap returned unsafe-resume; do
+  for scenario_name in holds holds-stall unsafe-holds reuse-fenced other-tab action action-stall late owner stale early drop lost mask overlap returned unsafe-resume; do
     check_action "$scenario_name"
   done
 else
   case "$requested" in
-    holds|unsafe-holds|reuse-fenced|other-tab|action|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
+    holds|holds-stall|unsafe-holds|reuse-fenced|other-tab|action|action-stall|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
     *) check "$requested" ;;
   esac
 fi

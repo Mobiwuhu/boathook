@@ -237,13 +237,17 @@ export class ManagedTabs {
 		this.events.changed();
 	}
 
-	async newTab(name?: string): Promise<TabState> {
+	async newTab(name?: string, signal?: AbortSignal): Promise<TabState> {
 		if (name !== undefined) this.checkName(name);
-		return this.openTab(undefined, {
-			id: newTabId(),
-			name,
-			url: /* i18n-technical: Machine-readable syntax or value */ "about:blank",
-		});
+		return this.openTab(
+			undefined,
+			{
+				id: newTabId(),
+				name,
+				url: /* i18n-technical: Machine-readable syntax or value */ "about:blank",
+			},
+			signal,
+		);
 	}
 
 	async newScratchPage(): Promise<Page> {
@@ -258,8 +262,9 @@ export class ManagedTabs {
 	private async openTab(
 		page: Page | undefined,
 		saved: SavedTab,
+		signal?: AbortSignal,
 	): Promise<TabState> {
-		const { tab } = await this.openPage(page, saved);
+		const { tab } = await this.openPage(page, saved, signal);
 		if (tab?.identity.id !== saved.id)
 			throw new Error(t("browser.tabs.pageAlreadyRegistered"));
 		return tab;
@@ -268,10 +273,14 @@ export class ManagedTabs {
 	private async openPage(
 		page?: Page,
 		saved?: SavedTab,
+		signal?: AbortSignal,
 	): Promise<RegisteredPage> {
 		if (this.closing) throw tabGone();
 		page ??= await this.context.newPage();
-		if (this.closing) {
+		// Only dispose an unregistered page created by this cancelled request.
+		// Once registered, the tab owns its preparation and can be inspected.
+		if (this.closing || signal?.aborted) {
+			if (signal?.aborted && this.pages.has(page)) signal.throwIfAborted();
 			await page.close().catch(this.events.error);
 			throw tabGone();
 		}

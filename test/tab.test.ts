@@ -111,6 +111,54 @@ async function createTabs(
 }
 
 describe("tab command", () => {
+	test("a late newPage cannot reclaim a name or change the current tab after cancellation", async () => {
+		const { tabs, context } = await createTabs();
+		const late = mockPage({ context: () => context });
+		const reply = Promise.withResolvers<Page>();
+		const stop = new AbortController();
+		const original = context.newPage;
+		context.newPage = () => {
+			context.newPage = original;
+			return reply.promise;
+		};
+		const work = handleTab(tabs, ["new", "--name", "temp"], undefined, {
+			signal: stop.signal,
+		});
+		await Bun.sleep(0);
+		stop.abort(new Error("expired"));
+		try {
+			expect((await work).ok).toBe(false);
+			expect((await handleTab(tabs, ["new", "--name", "temp"])).ok).toBe(true);
+		} finally {
+			reply.resolve(late);
+			await Bun.sleep(0);
+		}
+		expect(late.close).toHaveBeenCalledTimes(1);
+		expect(tabs.list()).toHaveLength(2);
+		expect(tabs.find()?.name).toBe("temp");
+	}, 1500);
+
+	test("a stalled close remains bound to the old page while another tab can be selected", async () => {
+		const { tabs } = await createTabs(3);
+		const [first, second, third] = tabs.list();
+		if (!first || !second || !third) throw Error("missing tabs");
+		const close = Promise.withResolvers<void>();
+		tabs.page(first).close = () => close.promise;
+		const stop = new AbortController();
+		const work = handleTab(tabs, ["close"], undefined, { signal: stop.signal });
+		await Bun.sleep(0);
+		stop.abort(new Error("expired"));
+		try {
+			expect((await work).ok).toBe(false);
+			expect(tabs.find(first.identity.id)).toBeUndefined();
+			tabs.activate(third);
+		} finally {
+			close.resolve();
+			await Bun.sleep(0);
+		}
+		expect(tabs.find()).toBe(third);
+		expect(tabs.list()).toEqual([second, third]);
+	}, 1500);
 	for (const scenario of [
 		"unique",
 		"pinned",
