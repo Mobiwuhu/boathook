@@ -82,7 +82,7 @@ async function customList(
 			throw new Error(t("commands.select.expectedOneAssociatedOptionList"));
 		root = frame.locator(`[id=${JSON.stringify(controls)}]`);
 	} else if (
-		(await locator.getAttribute("role")) === "combobox" &&
+		(await locator.getAttribute("role", driverOptions())) === "combobox" &&
 		!(await locator.getByRole("option").count())
 	) {
 		throw new Error(t("commands.select.comboboxHasNoAssociatedOptionList"));

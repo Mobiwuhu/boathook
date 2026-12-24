@@ -5,9 +5,9 @@ import { callerPath } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import { errors, type Page } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 
 type ApiAssertResult = {
 	url: string;
@@ -163,7 +163,7 @@ export async function handleApiAssert(
 	page: Page,
 	urlPattern: string,
 	options: ReturnType<typeof prepareApiAssert>,
-	output?: { json?: boolean; deadline?: number },
+	json = false,
 ): Promise<Response> {
 	const {
 		status: expectedStatus,
@@ -175,20 +175,17 @@ export async function handleApiAssert(
 		maxSize,
 		header: expectedHeaders = [],
 	} = options;
-	const timeout = Math.min(10_000, browserTimeout(output?.deadline));
+	const wait = driverOptions(10_000);
 
 	try {
 		// Wait for a matching network response
-		const response = await page.waitForResponse(
-			(resp) => {
-				const url = resp.url();
-				const method = resp.request().method();
-				const urlMatch = url.includes(urlPattern);
-				const methodMatch = !expectedMethod || method === expectedMethod;
-				return urlMatch && methodMatch;
-			},
-			{ timeout },
-		);
+		const response = await page.waitForResponse((resp) => {
+			const url = resp.url();
+			const method = resp.request().method();
+			const urlMatch = url.includes(urlPattern);
+			const methodMatch = !expectedMethod || method === expectedMethod;
+			return urlMatch && methodMatch;
+		}, wait);
 
 		const { requestStart, responseStart } = response.request().timing();
 		const timing =
@@ -334,7 +331,7 @@ export async function handleApiAssert(
 
 		const passed = assertions.filter((a) => a.passed).length;
 		const allPassed = passed === assertions.length;
-		if (output?.json) {
+		if (json) {
 			return allPassed
 				? jsonResponse(result)
 				: { ok: false, error: JSON.stringify(result) };
@@ -366,7 +363,7 @@ export async function handleApiAssert(
 				ok: false,
 				error: t("commands.apiAssert.noMatchingRequestWithinMs", {
 					urlPattern,
-					timeout,
+					timeout: wait.timeout,
 				}),
 			};
 		}

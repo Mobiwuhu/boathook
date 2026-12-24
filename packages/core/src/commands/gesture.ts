@@ -28,9 +28,7 @@ async function touchPoint(ctx: PageInvocation, selector?: string) {
 	try {
 		// Use the same live node for hit testing and the viewport-relative box.
 		// An explicit position also rejects a center point covered by another node.
-		await node.scrollIntoViewIfNeeded({
-			...driverOptions(),
-		});
+		await node.scrollIntoViewIfNeeded(driverOptions());
 		const position = await node.evaluate((el) => ({
 			x: el.clientWidth / 2,
 			y: el.clientHeight / 2,

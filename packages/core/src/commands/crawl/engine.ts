@@ -557,18 +557,25 @@ export class CrawlEngine {
 				const element = page.locator(selector);
 				if (!(await element.count())) break;
 
-				const isDisabled = await element.evaluate((el) => {
-					const htmlEl = el as HTMLElement;
-					return (
-						htmlEl.hasAttribute("disabled") ||
-						htmlEl.getAttribute("aria-disabled") === "true" ||
-						htmlEl.classList.contains("disabled")
-					);
-				});
+				const isDisabled = await element.evaluate(
+					(el) => {
+						const htmlEl = el as HTMLElement;
+						return (
+							htmlEl.hasAttribute("disabled") ||
+							htmlEl.getAttribute("aria-disabled") === "true" ||
+							htmlEl.classList.contains("disabled")
+						);
+					},
+					undefined,
+					driverOptions(this.options.timeout),
+				);
 				if (isDisabled) break;
 
-				await element.click();
-				await page.waitForLoadState("networkidle");
+				await element.click(driverOptions(this.options.timeout));
+				await page.waitForLoadState(
+					"networkidle",
+					driverOptions(this.options.timeout),
+				);
 
 				const data = await extractData(page, this.options.extract);
 				pageNum++;

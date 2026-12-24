@@ -364,11 +364,8 @@ export const diagnosticsCommands = {
 		plan: ({ args, options }) => {
 			const prepared = prepareApiAssert(options);
 			return {
-				run: ({ page, request, executionDeadline }) =>
-					handleApiAssert(page, args.pattern, prepared, {
-						json: request.json,
-						deadline: executionDeadline,
-					}),
+				run: ({ page, request }) =>
+					handleApiAssert(page, args.pattern, prepared, !!request.json),
 			};
 		},
 	}),
