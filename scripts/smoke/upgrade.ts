@@ -206,7 +206,7 @@ try {
 	await run([binary, "session", "start", "qa-busy", "--url", page.url.href]);
 	started.add("qa-busy");
 	const occupied = join(scratch, "occupied");
-	// This command runs on the installed v9.3.0 base, before the upgrade.
+	// The installed base must support run-code before the upgrade starts.
 	const busy = run(
 		[
 			binary,
@@ -215,7 +215,7 @@ try {
 			"qa-busy",
 			"--timeout",
 			"60000",
-			"page-eval",
+			"run-code",
 			`await Bun.write(${JSON.stringify(occupied)}, "started"); await new Promise(() => {});`,
 		],
 		{ success: false },
