@@ -144,7 +144,10 @@ export async function handleWait(
 				if (!(error instanceof errors.TimeoutError)) throw error;
 				continue;
 			}
-			await sleep(timeout, undefined, { signal });
+			// A false probe can consume the remaining polling budget in Chrome.
+			const pause = Math.min(timeout, deadline - performance.now());
+			if (pause <= 0) return timedOut(condition);
+			await sleep(pause, undefined, { signal });
 		}
 	};
 
