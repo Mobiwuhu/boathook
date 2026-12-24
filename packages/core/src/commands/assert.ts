@@ -8,26 +8,23 @@ import {
 	validateMatches,
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type {
-	AssertCondition,
-	CommandConfig,
-	FlowCondition,
-} from "../config/schema.ts";
-import { interpolateVars } from "../flows/variables.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { browserTimeout } from "../runtime/timeout.ts";
 
-export type AssertResult = {
+type AssertResult = {
 	passed: boolean;
 	reason: string;
 };
 
-export type ParsedAssert =
-	| { condition: AssertCondition }
-	| {
-			permission: { name: string; direction: "granted" | "denied" };
-			vars: Record<string, string>;
-	  };
+export type AssertCondition =
+	| { visible: string }
+	| { notVisible: string }
+	| { textContains: string }
+	| { textNotContains: string }
+	| { urlContains: string }
+	| { urlPattern: string }
+	| { elementText: { selector: string; contains: string } }
+	| { elementCount: { selector: string; count: number } };
 
 async function elementVisible(page: DocumentRoot, selector: string) {
 	const locator = targetLocator(page, selector);
@@ -49,24 +46,6 @@ async function bodyContains(
 	});
 	requireLiveDocument(page);
 	return body.includes(text);
-}
-
-export async function evaluateFlowCondition(
-	page: DocumentRoot,
-	condition: FlowCondition,
-	deadline?: number,
-): Promise<boolean> {
-	if ("urlContains" in condition)
-		return page.url().includes(condition.urlContains);
-	if ("urlPattern" in condition)
-		return compileSafePattern(condition.urlPattern).test(page.url());
-	if ("textVisible" in condition)
-		return bodyContains(page, condition.textVisible, deadline);
-	if ("elementVisible" in condition)
-		return elementVisible(page, condition.elementVisible);
-	if ("elementNotVisible" in condition)
-		return !(await elementVisible(page, condition.elementNotVisible));
-	return false;
 }
 
 export async function evaluateAssertCondition(
@@ -184,86 +163,10 @@ function formatConditionLabel(condition: AssertCondition): string {
 }
 
 export async function handleAssert(
-	config: CommandConfig | null,
 	page: DocumentRoot,
-	parsed: ParsedAssert,
+	condition: AssertCondition,
 	deadline?: number,
 ): Promise<Response> {
-	// Permission assertion
-	if ("permission" in parsed) {
-		if (!config?.permissions) {
-			return {
-				ok: false,
-				error: t("commands.assert.noPermissionsDefinedInSessionConfiguration"),
-			};
-		}
-
-		const permConfig = Object.hasOwn(config.permissions, parsed.permission.name)
-			? config.permissions[parsed.permission.name]
-			: undefined;
-		if (!permConfig) {
-			const keys = Object.keys(config.permissions);
-			const available = keys.length > 0 ? keys.join(", ") : "(none)";
-			return {
-				ok: false,
-				error: t("commands.assert.unknownPermissionAvailable", {
-					name: parsed.permission.name,
-					available,
-				}),
-			};
-		}
-
-		const pageUrl = interpolateVars(permConfig.page, parsed.vars, (key) => {
-			throw new Error(t("commands.assert.missingPermissionVariable", { key }));
-		});
-
-		try {
-			await page.goto(pageUrl, {
-				waitUntil: "domcontentloaded",
-				timeout: browserTimeout(deadline),
-			});
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return {
-				ok: false,
-				error: t("commands.assert.failedNavigate", { pageUrl, message }),
-			};
-		}
-
-		const condition =
-			parsed.permission.direction === "granted"
-				? permConfig.granted
-				: permConfig.denied;
-
-		const result = await evaluateAssertCondition(page, condition, deadline);
-		const condLabel = formatConditionLabel(condition);
-
-		if (result.passed) {
-			return {
-				ok: true,
-				data: t("commands.assert.passPermissionNavigatedAssertionPassed", {
-					name: parsed.permission.name,
-					direction: parsed.permission.direction,
-					pageUrl,
-					condLabel,
-				}),
-			};
-		}
-
-		return {
-			ok: false,
-			error: t("commands.assert.failPermissionNavigatedAssertion", {
-				name: parsed.permission.name,
-				direction: parsed.permission.direction,
-				pageUrl,
-				condLabel,
-				reason: result.reason,
-			}),
-		};
-	}
-
-	// General assertion
-	const condition = parsed.condition;
 	const label = formatConditionLabel(condition);
 	const result = await evaluateAssertCondition(page, condition, deadline);
 

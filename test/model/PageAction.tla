@@ -1,8 +1,8 @@
 ------------------------------ MODULE PageAction ------------------------------
 EXTENDS TLC
 CONSTANT Fault
-\* One step inside an admitted tab. SessionControl covers other tabs/queues,
-\* InputHolds covers holder identity, navigation, shutdown and expiry across steps.
+\* One command inside an admitted tab. SessionControl covers other tabs/queues,
+\* InputHolds covers holder identity, navigation, shutdown and expiry across commands.
 \* A known rejection can preserve an earlier hold. A dispatched input failure, thrown or returned, cannot.
 \* Commit means up was sent deliberately. Delivery can precede the caller's timeout.
 VARIABLE s
@@ -16,23 +16,22 @@ Prepare == /\ s.phase = "prepare"
                  s' = [s EXCEPT !.valid = valid,
                     !.phase = IF valid \/ Fault = "late" THEN "run" ELSE "done"]
 Admit == /\ s.phase = "run"
-         /\ \E owner \in {"none", "flow", "cli"}, drag \in BOOLEAN:
+         /\ \E owner \in {"none", "cli"}, drag \in BOOLEAN:
              /\ drag => owner # "none"
              /\ s' = [s EXCEPT !.phase = "active", !.owner = owner,
                      !.lease = IF owner = "none" THEN "free" ELSE "held",
                      !.busy = TRUE, !.touched = TRUE, !.drag = drag]
 \* For example, keyup Alt while Shift is held. This path sends no input.
 RejectRelease == /\ s.phase = "run"
-                 /\ \E owner \in {"cli", "flow"}:
-                      s' = [s EXCEPT !.phase = "restore", !.owner = owner,
+                 /\ s' = [s EXCEPT !.phase = "restore", !.owner = "cli",
                            !.touched = TRUE, !.lease = "held", !.outcome = "rejected"]
 DispatchUp == /\ s.phase = "active" /\ s.drag /\ ~s.commit
               /\ s' = [s EXCEPT !.commit = TRUE]
 Open == /\ s.phase = "active" /\ s.reply = "none"
         /\ s' = [s EXCEPT !.pending = "A:1", !.phase = "waiting"]
-\* Replies from outside the flow receive no hold token. Match both tab and id.
+\* Replies to a pending dialog receive no hold token. Match both tab and id.
 Answer(id) == /\ s.phase = "waiting" /\ (id = s.pending \/ Fault = "stale")
-              /\ (s.owner # "flow" \/ Fault # "owner")
+              /\ (s.owner # "cli" \/ Fault # "owner")
               /\ s' = [s EXCEPT !.pending = "none", !.reply = id, !.phase = "active"]
 Abort == /\ s.phase \in {"active", "waiting"}
          /\ s' = [s EXCEPT !.phase = "draining", !.pending = "none",
@@ -61,7 +60,7 @@ Recover == /\ s.phase = "restore"
                                 \/ (s.outcome = "rejected" /\ Fault = "lost"))
                                THEN "retiring" ELSE @,
                      !.phase = "release"]
-\* If physical cleanup and tab close both fail, the page stays fenced.
+\* A failed physical cleanup leaves the page fenced for input.
 Reclaim == /\ s.lease = "retiring" /\ (~s.busy \/ Fault = "early")
            /\ \E released \in BOOLEAN:
                  s' = [s EXCEPT !.dropped = @ \/ (s.drag /\ Fault = "drop"),
@@ -74,7 +73,7 @@ Observe == /\ s.phase = "observe"
                  s' = [s EXCEPT !.reading = timeout, !.phase = "settle"]
 Drain == /\ s.phase = "settle" /\ s.reading
          /\ s' = [s EXCEPT !.reading = FALSE]
-NextStep == /\ s.phase = "settle" /\ (~s.reading \/ Fault = "overlap")
+Release == /\ s.phase = "settle" /\ (~s.reading \/ Fault = "overlap")
             /\ s' = [s EXCEPT !.phase = "resume"]
 \* Probe the same tab after a successful scheduling reset, without replacing its page.
 Resume == /\ s.phase = "resume"
@@ -82,7 +81,7 @@ Resume == /\ s.phase = "resume"
                   !.gate = IF @ = "resume" \/ Fault = "unsafeResume" THEN "open" ELSE @]
 Next == Prepare \/ Admit \/ RejectRelease \/ DispatchUp \/ Open
         \/ (\E id \in {"A:1", "B:1", "A:0", "omitted"}: Answer(id))
-        \/ Abort \/ Finish \/ Recover \/ Reclaim \/ Proceed \/ Observe \/ Drain \/ NextStep \/ Resume
+        \/ Abort \/ Finish \/ Recover \/ Reclaim \/ Proceed \/ Observe \/ Drain \/ Release \/ Resume
 Spec == Init /\ [][Next]_s /\ WF_s(Next)
 NoInvalidEffects == s.touched => s.valid
 CanResume == s.pending # "none" => ENABLED Answer(s.pending)

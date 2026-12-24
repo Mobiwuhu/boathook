@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef } from "./targets.ts";
 
 type Entry = {
 	tabId: string;
@@ -9,12 +8,7 @@ type Entry = {
 	url: string;
 };
 
-export async function checkOpenings({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkOpenings({ run, command, sessions }: Harness) {
 	const serve = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -45,7 +39,8 @@ export async function checkOpenings({
 	const list = async (): Promise<Entry[]> => data("tab", "list");
 	try {
 		await run("session", "start", name, "--url", serve.url.href);
-		const source = (await list())[0].tabId;
+		const source = (await list())[0]?.tabId;
+		assert.ok(source);
 		assert.equal(
 			await cli("eval", "document.body.dataset.binding"),
 			"undefined",
@@ -70,9 +65,7 @@ export async function checkOpenings({
 			assert.ok(popup);
 			await cli("--tab", popup.tabId, "tab", "close");
 		}
-		const original = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "One",
-		).ref;
+		const original = requiredRef((await data("snapshot")).nodes, "One");
 		const receipt = await data("click", "a");
 		assert.equal(receipt.action.tabId, source);
 		assert.equal(receipt.action.status, "completed");
@@ -142,20 +135,11 @@ export async function checkOpenings({
 		assert.equal(await cli("url"), new URL("/from-frame", serve.url).href);
 		await cli("--tab", source, "tab", "switch");
 		await cli("frame", "main");
-		const file = join(scratch, "openings.json");
-		await Bun.write(
-			file,
-			JSON.stringify({
-				steps: [
-					{ command: "click", input: { selector: "a" } },
-					{ command: "wait", input: { target: "p" } },
-				],
-			}),
-		);
-		await cli("flow", "run", file);
+		await cli("click", "a");
+		await cli("wait", "p");
 		assert.equal(await cli("title"), "Destination");
 		console.log(
-			"PASS: clicks and flows follow one prepared popup, exclude pinned, background, ambiguous and late opens, and reject foreign refs",
+			"PASS: clicks follow one prepared popup, exclude pinned, background, ambiguous and late opens, and reject foreign refs",
 		);
 	} finally {
 		serve.stop(true);

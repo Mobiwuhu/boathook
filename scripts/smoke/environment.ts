@@ -68,10 +68,7 @@ export async function checkEnvironment({
 				await cli("eval", "innerWidth+'x'+innerHeight"),
 				"1920x1080",
 			);
-			assert.equal(
-				await cli("page-eval", "page.context().pages().length"),
-				"1",
-			);
+			assert.equal(await cli("run-code", "page.context().pages().length"), "1");
 			assert.equal((await data("tab", "list")).length, 1);
 		};
 		await cli("vrt", "init");
@@ -158,9 +155,10 @@ export async function checkEnvironment({
 			await failure("tab", "new", url("/offline-navigation"), "--name", "C"),
 			/ERR_INTERNET_DISCONNECTED/,
 		);
-		// Chrome may reload its own network error document as soon as it
-		// comes back online. Leave it while still offline, and count it apart
-		// from application fetches so neither can mask the other.
+		// The network failure can precede Chrome committing its error document.
+		// Wait for the commit so it cannot interrupt the navigation away from it.
+		await cli("--tab", "C", "wait", "--url", "chrome-error://*");
+		// Leave the error page offline so Chrome cannot retry it on reconnect.
 		await cli("--tab", "C", "goto", "about:blank");
 		assert.equal(received.get("/offline-navigation") ?? 0, 0);
 		assert.equal(received.get("/during") ?? 0, 0);
@@ -202,24 +200,23 @@ export async function checkEnvironment({
 			["throttle", "--download", "5", "--download", "6"],
 		])
 			await failure(...args);
-		const flow = join(scratch, "network.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "offline on" },
-					{
-						command: "throttle",
-						input: { download: "200", upload: "50", latency: "800" },
-					},
-					{ command: "offline off" },
-					{ command: "throttle", input: { preset: "status" } },
-				],
-			}),
+		await cli("offline", "on");
+		assert.equal(
+			(
+				await data(
+					"throttle",
+					"--download",
+					"200",
+					"--upload",
+					"50",
+					"--latency",
+					"800",
+				)
+			).offline,
+			true,
 		);
-		const { steps } = await data("flow", "run", flow);
-		assert.equal(steps[1].response.data.offline, true);
-		assert.deepEqual(steps[3].response.data, {
+		await cli("offline", "off");
+		assert.deepEqual(await data("throttle", "status"), {
 			offline: false,
 			throttle: { download: 204800, upload: 51200, latency: 800 },
 		});

@@ -2,6 +2,7 @@ import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 
+import { waitForResult } from "../runtime/timeout.ts";
 import { type CaptureOptions, PageImages } from "./capture.ts";
 import {
 	type Display,
@@ -197,11 +198,14 @@ export class BrowserEnvironment {
 				const temporaryFocus =
 					target.keepMode === "throttled" &&
 					(
-						await connected(target).send("Runtime.evaluate", {
-							expression:
-								'document.visibilityState === "visible" && document.hasFocus()',
-							returnByValue: true,
-						})
+						await waitForResult(
+							signal,
+							connected(target).send("Runtime.evaluate", {
+								expression:
+									'document.visibilityState === "visible" && document.hasFocus()',
+								returnByValue: true,
+							}),
+						)
 					).result?.value !== true;
 				signal?.throwIfAborted();
 				const focus = (enabled: boolean) =>

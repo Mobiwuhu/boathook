@@ -5,7 +5,7 @@ import { withTimeout } from "../runtime/timeout.ts";
 
 export const MAX_INPUT_HOLD_MS = 30_000;
 export const DEFAULT_INPUT_HOLD_MS = 10_000;
-export type InputOwner = string | symbol;
+
 export type ModifiedPointer = { modifiers: readonly string[] };
 export type InputUse =
 	| ModifiedPointer
@@ -19,7 +19,7 @@ export type HeldInput =
 	| { kind: "mouse"; value: "left" | "middle" | "right"; moved?: boolean };
 
 type Lease = {
-	owner: InputOwner;
+	owner: string;
 	inputs: HeldInput[];
 	expiresAt: number;
 	timer: ReturnType<typeof setTimeout>;
@@ -27,7 +27,7 @@ type Lease = {
 	cleaning?: Promise<void>;
 };
 type Work = {
-	owner?: InputOwner;
+	owner?: string;
 	cancellation: AbortController;
 	settled: PromiseWithResolvers<void>;
 };
@@ -72,7 +72,10 @@ export class InputHolds {
 	private readonly leases = new Map<Page, Lease>();
 	private readonly work = new Map<Page, Work>();
 
-	constructor(private readonly onError: (error: unknown) => void) {}
+	constructor(
+		private readonly onError: (error: unknown) => void,
+		private readonly ordered: <T>(run: () => T) => T,
+	) {}
 
 	assertIdle() {
 		if (this.leases.size)
@@ -83,7 +86,7 @@ export class InputHolds {
 			);
 	}
 
-	owns(page: Page, owner: InputOwner | undefined) {
+	owns(page: Page, owner: string | undefined) {
 		const lease = this.leases.get(page);
 		return !lease || (lease.owner === owner && !lease.cleaning);
 	}
@@ -116,7 +119,7 @@ export class InputHolds {
 
 	async run<T>(
 		raw: Page,
-		owner: InputOwner | undefined,
+		owner: string | undefined,
 		signal: AbortSignal,
 		run: (signal: AbortSignal) => Promise<T>,
 	): Promise<T> {
@@ -130,7 +133,7 @@ export class InputHolds {
 				t("browser.inputHolds.heldInputCouldNotBeReleased"),
 			);
 		if (active && active.owner !== owner) throw busy();
-		if (!active && typeof owner === "string") throw noHold();
+		if (!active && owner !== undefined) throw noHold();
 		signal.throwIfAborted();
 		const operation = {
 			owner,
@@ -172,7 +175,7 @@ export class InputHolds {
 			// fences new actions on its exposed view.
 			drag: async (perform: () => Promise<void>) => {
 				try {
-					await perform();
+					await this.ordered(perform);
 				} catch (error) {
 					if (!raw.isClosed()) {
 						try {
@@ -198,8 +201,9 @@ export class InputHolds {
 				const mouse = this.leases
 					.get(raw)
 					?.inputs.find((input) => input.kind === "mouse");
-				if (mouse) mouse.moved = true;
-				return perform();
+				if (!mouse) return perform();
+				mouse.moved = true;
+				return this.ordered(perform);
 			},
 			down: async (input: HeldInput, duration?: number) => {
 				signal.throwIfAborted();
@@ -258,7 +262,7 @@ export class InputHolds {
 				// Record before dispatch in case the driver fails after applying the input.
 				lease.inputs.push(input);
 				try {
-					await send(page, input, "down");
+					await this.ordered(() => send(page, input, "down"));
 					signal.throwIfAborted();
 				} catch (error) {
 					if (
@@ -278,7 +282,7 @@ export class InputHolds {
 					tabId,
 					pressed: input.value,
 					expiresAt: lease.expiresAt,
-					inputHold: typeof lease.owner === "string" ? lease.owner : undefined,
+					inputHold: lease.owner,
 				};
 			},
 			up: async (input: HeldInput) => {
@@ -306,7 +310,7 @@ export class InputHolds {
 				const released = lease.inputs.map(({ value }) => value);
 				try {
 					for (const input of [...lease.inputs].reverse()) {
-						await abortInput(page, input);
+						await this.ordered(() => abortInput(page, input));
 						lease.inputs.pop();
 					}
 				} catch (error) {
@@ -333,8 +337,7 @@ export class InputHolds {
 		lease.cleaning = Promise.resolve().then(async () => {
 			let recovered = false;
 			try {
-				// Only time out physical recovery. A dispatched driver call still owns
-				// the page until it settles, even after a client timeout.
+				// Finish any ordered hold or drag before sending its release.
 				if (operation) await operation.settled.promise;
 				if (!page.isClosed())
 					await withTimeout(async () => {
@@ -343,13 +346,8 @@ export class InputHolds {
 					}, 1500);
 				recovered = true;
 			} catch (error) {
-				if (!page.isClosed()) {
-					this.onError(error);
-					await withTimeout(
-						() => page.close({ runBeforeUnload: false }),
-						1500,
-					).catch(this.onError);
-				}
+				// Leave a failed lease fenced until its owner closes the tab.
+				if (!page.isClosed()) this.onError(error);
 			} finally {
 				if (recovered || page.isClosed()) this.forget(page, lease);
 			}
@@ -378,12 +376,8 @@ export class InputHolds {
 		);
 	}
 
-	async release(owner?: InputOwner) {
-		await Promise.all(
-			[...this.leases]
-				.filter(([, lease]) => owner === undefined || lease.owner === owner)
-				.map(([page]) => this.revoke(page)),
-		);
+	async release() {
+		await Promise.all([...this.leases.keys()].map((page) => this.revoke(page)));
 	}
 }
 

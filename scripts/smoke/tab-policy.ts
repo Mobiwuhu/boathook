@@ -83,7 +83,7 @@ export async function checkTabPolicy(
 			script,
 			`export default async ({ page }) => { await page.mouse.move(100, 100); await page.mouse.wheel(0, 300); await page.waitForTimeout(300); };`,
 		);
-		await cli("--tab", "background", "run", script);
+		await cli("--tab", "background", "run-code", "--filename", script);
 		assert(
 			Number(
 				await cli(
@@ -202,17 +202,8 @@ export async function checkTabPolicy(
 			"PASS: background form kept selection and foreground, switching resumed native scheduling",
 			{ headed, afterSwitch },
 		);
-		const flow = join(scratch, `${name}.json`);
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "tab keep", input: { mode: "live" } },
-					{ command: "tab keep", input: { mode: "throttled" } },
-				],
-			}),
-		);
-		await cli("--tab", "background", "flow", "run", flow);
+		await cli("--tab", "background", "tab", "keep", "live");
+		await cli("--tab", "background", "tab", "keep", "throttled");
 		assert.equal(await cli("title"), "front");
 		assert.equal((await metrics("background")).visibility, "hidden");
 		console.log(

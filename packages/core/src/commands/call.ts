@@ -10,26 +10,21 @@ import type { PluginManifest } from "../plugins/manifest.ts";
 import {
 	commandDescriptions,
 	commandLeaves,
-	internalCommands,
 	selectBuiltinCommand,
 } from "./catalog.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
 import { unknownFlagsError } from "./flags.ts";
 import { type Schema, schemaFields } from "./prepare.ts";
 
-type FlowCommand = Pick<WireRequest, "command" | "input">;
+type CommandCall = Pick<WireRequest, "command" | "input">;
 
 type Contract = {
 	syntax?: OperandSyntax;
 	name: string;
 	schema: { args?: Schema; options?: Schema };
 };
-type Input = NonNullable<FlowCommand["input"]>;
+type Input = NonNullable<CommandCall["input"]>;
 const actions = indexCommands<Contract>(commandLeaves(commandDescriptions));
-const wireActions = indexCommands<Contract>([
-	...actions.values(),
-	...internalCommands,
-]);
 const invalid = (reason: string): never => {
 	throw new CommandError("INVALID_ARGUMENTS", reason, 2);
 };
@@ -74,7 +69,7 @@ for (const command of actions.values()) flagsOf(command);
 export function commandCall(
 	words: string[],
 	plugin?: PluginManifest,
-): FlowCommand {
+): CommandCall {
 	const hit = matchCommand(plugin ? pluginActions(plugin) : actions, words);
 	if (!hit) {
 		const group = commandDescriptions.find((c) => c.name === words[0]);
@@ -91,7 +86,7 @@ export function readOperands(
 	command: Contract,
 	argv: string[],
 	plugin = false,
-): FlowCommand {
+): CommandCall {
 	const input: Input = Object.create(null);
 	const flags = flagsOf(command);
 	const fields = schemaFields(command.schema.args);
@@ -173,7 +168,7 @@ export function readOperands(
 		);
 	return { command: command.name, input };
 }
-// Only the CLI can consume a terminal stream. Flow and IPC always carry data.
+// Only the CLI can consume a terminal stream. IPC always carries data.
 export async function cliCommandCall(words: string[], stdin: Bun.BunFile) {
 	const call = commandCall(words);
 	const [root, ...actions] = call.command.split(" ");
@@ -260,11 +255,11 @@ export function bindFields(
 }
 
 export function commandOperands(
-	{ command, input }: FlowCommand,
+	{ command, input }: CommandCall,
 	plugin?: PluginManifest,
 	cwd?: string,
 ) {
-	const contract = (plugin ? pluginActions(plugin) : wireActions).get(command);
+	const contract = (plugin ? pluginActions(plugin) : actions).get(command);
 	const [cmd, ...prefix] = command.split(" ");
 	if (!contract) {
 		const failure = cmd && selectBuiltinCommand(cmd, prefix)?.failure;

@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { t, withLanguage } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
-import type { BrowserSettings } from "../browser/launch.ts";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
 import type { CommandConfig } from "../config/schema.ts";
@@ -24,6 +23,7 @@ import {
 	type SessionPluginHost,
 } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { ClientDisconnected } from "../runtime/timeout.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	createIdleTimer,
@@ -41,11 +41,9 @@ import {
 	readSocketRequest,
 	type SessionSocket,
 } from "./server.ts";
-import {
-	CommandSupervisor,
-	drainGraceMs,
-	type ExecuteCommand,
-} from "./supervisor.ts";
+import { CommandSupervisor, type ExecuteCommand } from "./supervisor.ts";
+
+const commandWatchdogGraceMs = 10_000;
 
 export type ServerDeps = {
 	sessionName: string;
@@ -53,7 +51,6 @@ export type ServerDeps = {
 	context: BrowserContext;
 	config: CommandConfig | null;
 	token?: string;
-	browserSettings?: BrowserSettings;
 	stealth?: StealthOpts;
 };
 
@@ -70,10 +67,8 @@ export type ServerOptions = {
 	/** Enable persisted session-state restore/save for long-lived daemon runs. */
 	statePath?: string;
 	navigation?: NavigationPlan;
-	pluginUrl?: string;
 	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
 	plugins?: SessionPluginHost;
-	readStatus?: () => Promise<Response>;
 };
 
 function disposalIssues(error: unknown): ShutdownFailure["issues"] {
@@ -123,23 +118,12 @@ export async function startServer(
 	function canAcceptCommands(): boolean {
 		return acceptingCommands && !startupSignal?.aborted;
 	}
-	const supervisor = new CommandSupervisor({
-		graceMs: drainGraceMs,
-		watch: (deadline) => {
-			if (canAcceptCommands())
-				options?.watchDeadline?.(
-					deadline === undefined
-						? undefined
-						: deadline + 2 * drainGraceMs + stopDrainMs,
-				);
-		},
-		fail(error) {
-			if (!canAcceptCommands()) return;
-			logger.error(t("daemon.execute.commandCannotBeSafelyTerminatedSession"), {
-				error: error instanceof Error ? error.message : undefined,
-			});
-			void shutdown({ saveTabs: false, exitCode: 1 });
-		},
+	const supervisor = new CommandSupervisor((deadline) => {
+		// Only the independent watchdog can detect a starved event loop.
+		if (canAcceptCommands())
+			options?.watchDeadline?.(
+				deadline === undefined ? undefined : deadline + commandWatchdogGraceMs,
+			);
 	});
 	const scheduler = new CommandScheduler(supervisor.start, () => {
 		if (canAcceptCommands()) {
@@ -487,18 +471,39 @@ export async function startServer(
 			}
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
-				await commands.replies.serve(
-					!!request.json,
-					(response) => connection.send(serialiseResponse(response)),
-					async (noticeDialog) =>
-						canAcceptCommands()
-							? handleConnection(
-									request,
-									(execution) => run({ ...execution, noticeDialog }),
-									execute,
-								)
-							: notStarted(),
-				);
+				const client = new AbortController();
+				const disconnected = () => client.abort(new ClientDisconnected());
+				connection.closed.addEventListener("abort", disconnected, {
+					once: true,
+				});
+				try {
+					await commands.replies.serve(
+						!!request.json,
+						(response) => {
+							// A dialog handoff intentionally ends the initial CLI call.
+							connection.closed.removeEventListener("abort", disconnected);
+							return connection.send(serialiseResponse(response));
+						},
+						async (noticeDialog) =>
+							canAcceptCommands()
+								? handleConnection(
+										request,
+										(execution) =>
+											run({
+												...execution,
+												noticeDialog,
+												signal: AbortSignal.any([
+													execution.signal,
+													client.signal,
+												]),
+											}),
+										execute,
+									)
+								: notStarted(),
+					);
+				} finally {
+					connection.closed.removeEventListener("abort", disconnected);
+				}
 			};
 			const work =
 				"select" in plan
@@ -509,42 +514,14 @@ export async function startServer(
 							),
 						}
 					: { run: AsyncLocalStorage.bind(serve(plan.run)) };
-			const handoff = plan.handoff;
-			const delegated = handoff && new AbortController();
-			const closed = delegated
-				? AbortSignal.any([connection.closed, delegated.signal])
-				: connection.closed;
-			let answering: Promise<void> | undefined;
-			function onOwnership() {
-				if (
-					!handoff ||
-					!canAcceptCommands() ||
-					closed.aborted ||
-					(queueDeadline !== undefined && performance.now() >= queueDeadline)
-				)
-					return;
-				// Transfer this exact reply to the operation that now owns its wait.
-				answering = handoff
-					.reply()
-					.catch(pluginError)
-					.then((response) => connection.send(serialiseResponse(response)));
-				delegated?.abort();
-			}
-			handoff?.ownership.addEventListener("abort", onOwnership, { once: true });
-			try {
-				const started = await scheduler.enqueue(
-					work,
-					queueDeadline === undefined
-						? undefined
-						: Math.max(0, queueDeadline - performance.now()),
-					closed,
-				);
-				if (answering) await answering;
-				else if (!started)
-					await connection.send(serialiseResponse(notStarted()));
-			} finally {
-				handoff?.ownership.removeEventListener("abort", onOwnership);
-			}
+			const started = await scheduler.enqueue(
+				work,
+				queueDeadline === undefined
+					? undefined
+					: Math.max(0, queueDeadline - performance.now()),
+				connection.closed,
+			);
+			if (!started) await connection.send(serialiseResponse(notStarted()));
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));
 		}

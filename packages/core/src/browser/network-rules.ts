@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import type { NetworkRule, NetworkRules } from "@boathook/plugin-sdk";
@@ -28,18 +29,34 @@ export async function loadNetworkExtension(
 		throw new Error(
 			t("browser.networkRules.chromeDebuggingSessionUnavailable"),
 		);
+	const path = await realpath(directory);
 	const cdp = await browser.newBrowserCDPSession();
-	const previousWorkers = new Set(context.serviceWorkers());
+	let previousWorkers: Set<Worker> | undefined;
 	let id: string;
 	try {
-		({ id } = await cdp.send("Extensions.loadUnpacked", { path: directory }));
+		// Chrome can restore the unpacked extension as it opens a persistent profile.
+		// Loading it a second time replaces its worker during startup.
+		const { extensions } = await cdp.send("Extensions.getExtensions");
+		const restored = extensions.find(
+			(entry) =>
+				entry.enabled &&
+				entry.path === path &&
+				entry.name === manifest.name &&
+				entry.version === manifest.version,
+		);
+		if (restored) {
+			id = restored.id;
+		} else {
+			previousWorkers = new Set(context.serviceWorkers());
+			({ id } = await cdp.send("Extensions.loadUnpacked", { path }));
+		}
 	} finally {
 		await cdp.detach().catch(() => {});
 	}
 	const workerUrl = `chrome-extension://${id}/worker.js`;
 	// Reloading a persisted extension can return before its old worker detaches.
 	function isLoadedWorker(worker: Worker): boolean {
-		return worker.url() === workerUrl && !previousWorkers.has(worker);
+		return worker.url() === workerUrl && !previousWorkers?.has(worker);
 	}
 	const worker =
 		context.serviceWorkers().find(isLoadedWorker) ??

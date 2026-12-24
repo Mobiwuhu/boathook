@@ -219,7 +219,8 @@ export default async ({ page, context, input }) => {
 	) {
 		const data = await session(
 			name,
-			"run",
+			"run-code",
+			"--filename",
 			probe,
 			"--input-json",
 			JSON.stringify({ ports, host, path: "/headers/localhost" }),
@@ -459,7 +460,7 @@ export default async ({ page, context, input }) => {
 	assert.deepEqual(saved.config.commands, startup.commands);
 	assert.deepEqual(
 		current.plugin,
-		saved.config.plugins.find((spec) => spec.id === "headers"),
+		saved.config.plugins.find((spec: { id: string }) => spec.id === "headers"),
 	);
 	assert.deepEqual(current.plugin.options.set, {
 		"x-qa-route": "saved_fixture",

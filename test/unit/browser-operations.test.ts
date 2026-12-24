@@ -2,9 +2,17 @@ import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { BrowserContext, Page, Response } from "playwright";
 import { PageDialogs } from "../../packages/core/src/browser/dialogs.ts";
+import { InputHolds } from "../../packages/core/src/browser/input-holds.ts";
 import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
+import { SessionStop } from "../../packages/core/src/runtime/timeout.ts";
 
-function browserPage(context: BrowserContext, methods: Partial<Page> = {}) {
+function browserPage(
+	context: BrowserContext,
+	methods: Partial<Omit<Page, "keyboard" | "mouse">> & {
+		keyboard?: Partial<Page["keyboard"]>;
+		mouse?: Partial<Page["mouse"]>;
+	} = {},
+) {
 	const events = new EventEmitter();
 	const page = Object.assign(events, {
 		context: () => context,
@@ -72,6 +80,169 @@ test("a released browser view cannot dispatch and an outstanding call keeps its 
 		});
 	});
 	expect(evaluate).toHaveBeenCalledTimes(1);
+});
+
+test("a stalled wheel releases the tab before its late driver failure", async () => {
+	const context = {} as BrowserContext;
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	class Mouse {
+		async wheel() {
+			started.resolve();
+			await reply.promise;
+		}
+	}
+	const { page } = browserPage(context, {
+		mouse: new Mouse(),
+		async title() {
+			return "same page";
+		},
+	});
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const stop = new AbortController();
+	const wheel = operations.run(page, stop.signal, () =>
+		view.mouse.wheel(0, 300),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	try {
+		await expect(wheel).rejects.toThrow("expired");
+		expect(await operations.run(page, undefined, () => view.title())).toBe(
+			"same page",
+		);
+	} finally {
+		reply.reject(new Error("late wheel failure"));
+	}
+});
+
+test("an expired physical press settles before its owner sends the matching release", async () => {
+	const context = {} as BrowserContext;
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const sequence: string[] = [];
+	class Keyboard {
+		async down() {
+			started.resolve();
+			await reply.promise;
+			sequence.push("down");
+		}
+		async up() {
+			sequence.push("up");
+		}
+	}
+	const { page } = browserPage(context, {
+		keyboard: new Keyboard(),
+	});
+	const operations = new BrowserOperations(context);
+	const holds = new InputHolds(
+		() => {},
+		(run) => operations.withOrderedInput(run),
+	);
+	const stop = new AbortController();
+	const pressing = holds.run(page, undefined, stop.signal, (signal) =>
+		operations.run(page, signal, (current) =>
+			holds
+				.forPage(page, operations.expose(page), "a", current)
+				.down({ kind: "keyboard", value: "Shift" }),
+		),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	const failed = expect(pressing).rejects.toThrow("expired");
+	try {
+		await Bun.sleep(0);
+		expect(sequence).toEqual([]);
+	} finally {
+		reply.resolve();
+		await failed;
+	}
+	expect(sequence).toEqual(["down", "up"]);
+});
+
+test("a late document result cannot release the next command on the same tab", async () => {
+	const context = {} as BrowserContext;
+	const started = [
+		Promise.withResolvers<void>(),
+		Promise.withResolvers<void>(),
+	];
+	const replies = [
+		Promise.withResolvers<void>(),
+		Promise.withResolvers<void>(),
+	];
+	let index = 0;
+	const { page, dialogs } = browserPage(context, {
+		async evaluate<Result>() {
+			const call = index++;
+			started[call].resolve();
+			await replies[call].promise;
+			return undefined as Result;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(page, dialogs);
+	const exposed = operations.expose(page);
+	const stop = new AbortController();
+	const evaluate = () => exposed.evaluate(() => undefined);
+	const first = operations.run(page, stop.signal, evaluate);
+	await started[0].promise;
+	stop.abort(new Error("expired"));
+	await expect(first).rejects.toThrow("expired");
+	const second = operations.run(page, undefined, evaluate);
+	await started[1].promise;
+	try {
+		replies[0].resolve();
+		await Bun.sleep(0);
+		await expect(operations.run(page, undefined, () => {})).rejects.toThrow();
+	} finally {
+		replies[1].resolve();
+		await second;
+	}
+	await expect(
+		operations.run(page, undefined, () => "available"),
+	).resolves.toBe("available");
+});
+
+test("a late snapshot handle is released after its reader has left", async () => {
+	const context = {} as BrowserContext;
+	const { page, dialogs } = browserPage(context);
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	const dispose = mock(async () => {});
+	Object.assign(page, {
+		async evaluateHandle() {
+			started.resolve();
+			await reply.promise;
+			return { dispose };
+		},
+	});
+	const operations = new BrowserOperations(context);
+	operations.attach(page, dialogs);
+	const stop = new AbortController();
+	const read = operations.run(page, stop.signal, () =>
+		operations.expose(page).evaluateHandle(() => document),
+	);
+	await started.promise;
+	stop.abort(new Error("expired"));
+	await expect(read).rejects.toThrow("expired");
+	await operations.run(page, undefined, () => {});
+	reply.resolve();
+	await Bun.sleep(0);
+	expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+test("missing driver internals fail the script without retaining the session", async () => {
+	const context = {} as BrowserContext;
+	const { page } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	await expect(
+		operations.run(context, undefined, () =>
+			operations.scriptChannel(page, () => {}),
+		),
+	).rejects.toThrow(/in-process connection/);
+	await expect(
+		operations.run(page, undefined, () => "available"),
+	).resolves.toBe("available");
 });
 
 test("the clock exposed by a Page can only be used by Context work", async () => {
@@ -171,7 +342,7 @@ test("a Context owns a newly enrolled Page's dialog until the answer settles", a
 	try {
 		await opened.promise;
 		const pending = tab.dialogs.pending;
-		expect(pending?.owned).toBe(true);
+		expect(pending?.waiting).toBe(true);
 		const reply = pending?.answer({ action: "accept", text: "accepted" });
 		expect(pending?.answer({ action: "dismiss" })).toBeUndefined();
 		await answer.promise;
@@ -189,10 +360,8 @@ test("a Context owns a newly enrolled Page's dialog until the answer settles", a
 test.each([
 	"page",
 	"context",
-])("%s work claims an idle dialog and waits before dispatch", async (resource) => {
+])("%s work refuses a pre-existing dialog without dispatching or dismissing it", async (resource) => {
 	const context = {} as BrowserContext;
-	const answered = Promise.withResolvers<void>();
-	const settle = Promise.withResolvers<void>();
 	const evaluate = mock(() => {});
 	const tab = browserPage(context, {
 		async evaluate<Result>() {
@@ -203,35 +372,25 @@ test.each([
 	const operations = new BrowserOperations(context);
 	operations.attach(tab.page, tab.dialogs);
 	const exposed = operations.expose(tab.page);
+	const dismiss = mock(async () => {});
 	tab.events.emit("dialog", {
 		type: () => "confirm",
 		message: () => "Opened before admission",
-		async accept() {
-			answered.resolve();
-			await settle.promise;
-		},
+		dismiss,
 	});
 	const pending = tab.dialogs.pending;
 	if (!pending) throw new Error("The idle dialog was not observed");
-	expect(pending.owned).toBe(false);
-	const running = operations.run(
-		resource === "page" ? tab.page : context,
-		undefined,
-		() => exposed.evaluate(() => 83),
-	);
-	try {
-		expect(pending.ownership.aborted).toBe(true);
-		expect(pending.owned).toBe(true);
-		const answer = pending.answer({ action: "accept" });
-		await answered.promise;
-		expect(evaluate).not.toHaveBeenCalled();
-		settle.resolve();
-		await answer;
-		expect(await running).toBe(83);
-	} finally {
-		settle.resolve();
-		await running;
-	}
+	const run = () =>
+		operations.run(resource === "page" ? tab.page : context, undefined, () =>
+			exposed.evaluate(() => 83),
+		);
+	await expect(run()).rejects.toMatchObject({ code: "DIALOG_OPEN" });
+	expect(tab.dialogs.pending).toBe(pending);
+	expect(evaluate).not.toHaveBeenCalled();
+	expect(dismiss).not.toHaveBeenCalled();
+	await pending.answer({ action: "dismiss" });
+	expect(dismiss).toHaveBeenCalledTimes(1);
+	expect(await run()).toBe(83);
 });
 
 test("cancellation blocks new browser actions, dismisses owned dialogs and waits for cleanup", async () => {
@@ -260,7 +419,9 @@ test("cancellation blocks new browser actions, dismisses owned dialogs and waits
 	let returned = false;
 	const running = operations
 		.run(tab.page, controller.signal, async () => {
-			await page.evaluate(() => undefined);
+			await expect(page.evaluate(() => undefined)).rejects.toMatchObject({
+				name: "AbortError",
+			});
 			await expect(page.evaluate(() => undefined)).rejects.toMatchObject({
 				name: "AbortError",
 			});
@@ -343,4 +504,205 @@ test("a detached Playwright wait can inspect its response while the operation dr
 	await entered.promise;
 	respond.resolve();
 	await Promise.all([running, waited]);
+});
+
+test("cancellation releases a pending listener and revokes its next action", async () => {
+	const context = {} as BrowserContext;
+	const title = mock(() => "available");
+	const { page, events } = browserPage(context, {
+		async title() {
+			return title();
+		},
+	});
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const resume = Promise.withResolvers<void>();
+	const attempted = Promise.withResolvers<unknown>();
+	const stop = new AbortController();
+	const running = operations.run(page, stop.signal, () => {
+		view.on("console", async () => {
+			await resume.promise;
+			attempted.resolve(view.title().catch((error) => error));
+		});
+		events.emit("console");
+	});
+	stop.abort(new Error("expired"));
+	try {
+		await running;
+		expect(await operations.run(page, undefined, () => view.title())).toBe(
+			"available",
+		);
+		expect(events.listenerCount("console")).toBe(0);
+	} finally {
+		resume.resolve();
+	}
+	expect(await attempted.promise).toMatchObject({
+		code: "BROWSER_OPERATION_ENDED",
+	});
+	expect(title).toHaveBeenCalledTimes(1);
+});
+
+test("an expired listener cannot return a late rejection to the Playwright emitter", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const resume = Promise.withResolvers<void>();
+	const stop = new AbortController();
+	let emitted: Promise<unknown> | undefined;
+	const running = operations.run(page, stop.signal, () => {
+		view.on("console", async () => {
+			await resume.promise;
+			throw new Error("late listener failure");
+		});
+		// Patchright rethrows rejections returned by its event listeners.
+		emitted = Promise.resolve(events.listeners("console")[0]()).catch(
+			(error) => error,
+		);
+	});
+	stop.abort();
+	resume.resolve();
+	await running;
+	expect(await emitted).toBeUndefined();
+});
+
+test("a listener failure reaches the active command without throwing into the emitter", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	let dispatched = false;
+	const running = operations.run(page, undefined, () => {
+		view.on("console", () => {
+			throw new Error("listener failure");
+		});
+		events.emit("console");
+		dispatched = true;
+	});
+	await expect(running).rejects.toThrow("listener failure");
+	expect(dispatched).toBe(true);
+});
+
+test("a cancelled predicate releases its tab without changing what the driver awaits", async () => {
+	const context = {} as BrowserContext;
+	const entered = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<boolean>();
+	const observed = Promise.withResolvers<boolean>();
+	const { page } = browserPage(context, {
+		waitForResponse: (async (
+			predicate: (response: Response) => Promise<boolean>,
+		) => {
+			const response = {} as Response;
+			observed.resolve(predicate(response));
+			return response;
+		}) as Page["waitForResponse"],
+	});
+	const operations = new BrowserOperations(context);
+	const stop = new AbortController();
+	const running = operations
+		.run(page, stop.signal, () =>
+			operations.expose(page).waitForResponse(() => {
+				entered.resolve();
+				return reply.promise;
+			}),
+		)
+		.catch(() => {});
+	await entered.promise;
+	stop.abort();
+	try {
+		await running;
+		await operations.run(page, undefined, () => {});
+	} finally {
+		reply.resolve(true);
+	}
+	expect(await observed.promise).toBe(true);
+});
+
+test("explicit session stop still drains started listeners", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const resume = Promise.withResolvers<void>();
+	const stop = new AbortController();
+	const running = operations.run(page, stop.signal, () => {
+		operations.expose(page).on("console", () => resume.promise);
+		events.emit("console");
+	});
+	stop.abort(new SessionStop());
+	try {
+		await Bun.sleep(0);
+		await expect(operations.run(page, undefined, () => {})).rejects.toThrow(
+			"Overlapping browser operations",
+		);
+	} finally {
+		resume.resolve();
+		await running;
+	}
+});
+
+test.each([
+	"wait",
+	"ignoreErrors",
+] as const)("explicit listener removal owns pending errors with behavior %s", async (behavior) => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const finished = Promise.withResolvers<void>();
+	await operations.run(page, undefined, async () => {
+		view.on("console", () => finished.promise);
+		events.emit("console");
+		const cleared = view.removeAllListeners("console", { behavior });
+		finished.reject(new Error("listener failed"));
+		if (behavior === "wait")
+			await expect(cleared).rejects.toThrow("listener failed");
+		else await cleared;
+	});
+});
+
+test("command listeners expire without removing page lifetime subscriptions", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const permanent = mock(() => {});
+	const scoped = mock(() => {});
+	await operations.run(page, undefined, async () => {
+		await operations.withPageLifetime(page, () =>
+			view.on("console", permanent),
+		);
+		view.on("console", scoped);
+	});
+	expect(events.listenerCount("console")).toBe(1);
+	events.emit("console");
+	expect(permanent).toHaveBeenCalledTimes(1);
+	expect(scoped).not.toHaveBeenCalled();
+});
+
+test("late listener failure cannot affect a new registration of the same callback", async () => {
+	const context = {} as BrowserContext;
+	const { page, events } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const stop = new AbortController();
+	const first = Promise.withResolvers<void>();
+	const listener = mock(() => {}).mockImplementationOnce(() => first.promise);
+	const running = operations.run(page, stop.signal, () => {
+		view.on("console", listener);
+		events.emit("console");
+	});
+	stop.abort();
+	try {
+		await running;
+		await operations.run(page, undefined, async () => {
+			view.on("console", listener);
+			first.reject(new Error("expired callback"));
+			await Bun.sleep(0);
+			expect(events.listenerCount("console")).toBe(1);
+			events.emit("console");
+		});
+	} finally {
+		first.resolve();
+	}
+	expect(listener).toHaveBeenCalledTimes(2);
 });

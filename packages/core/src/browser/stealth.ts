@@ -420,9 +420,8 @@ export async function applyStealthScripts(
 		// detectable by CreepJS.
 
 		// 5. navigator.connection.downlinkMax — missing in headless
-		const nav = navigator as unknown as Record<string, unknown>;
-		if (typeof nav.connection !== "undefined" && nav.connection !== null) {
-			const conn = nav.connection as Record<string, unknown>;
+		const conn = "connection" in navigator ? navigator.connection : undefined;
+		if (typeof conn === "object" && conn !== null) {
 			if (!("downlinkMax" in conn) || conn.downlinkMax === undefined) {
 				const connProto = Object.getPrototypeOf(conn) as object;
 				Object.defineProperty(connProto, "downlinkMax", {

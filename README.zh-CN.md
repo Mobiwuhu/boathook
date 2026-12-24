@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[English](README.md) · [安装](#快速上手) · [标签页](#命名与选择标签页) · [Flow](#运行-flow) · [插件](#会话配置与插件)
+[English](README.md) · [安装](#快速上手) · [标签页](#命名与选择标签页) · [页面检查](#组合页面检查) · [插件](#会话配置与插件)
 
 </div>
 
@@ -49,7 +49,7 @@ boathook --session qa snapshot --selector a
 boathook --session qa diff url https://baseline.example.com/page https://current.example.com/page --screenshot
 ```
 
-`diff url` 在临时标签页比较文档结构，保留当前标签页和引用。加 `--screenshot` 可同时比较截图，加 `--full` 可截取整页。`--flow FLOW` 取 Flow 的 `goto` 路径，在两套部署上逐项比较。`--threshold` 指定单个颜色通道的容差，取值 0 到 1，默认 0.1。结构变化独立报告。
+`diff url` 在临时标签页比较文档结构，保留当前标签页和引用。加 `--screenshot` 可同时比较截图，加 `--full` 可截取整页。`--threshold` 指定单个颜色通道的容差，取值 0 到 1，默认 0.1。结构变化独立报告。
 
 ## 命名与选择标签页
 
@@ -78,11 +78,11 @@ boathook --session qa --tab "$TAB_ID" snapshot
 boathook --session qa title
 ```
 
-同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、Flow、标签页管理和共享配置变更会独占会话。
+同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页管理和共享配置变更会独占会话。
 
 ### 控制后台标签页
 
-默认每个标签页都模拟焦点和可见状态，`run` 脚本同样生效，Chrome 当前前台标签不会因此切换。这可能增加 CPU 开销，也可能改变网站对焦点和可见性的处理。使用 `tab keep throttled` 可让该标签恢复 Chrome 原生后台调度；此模式下内置输入会临时模拟焦点，`run` 中的操作则受原生调度影响。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
+默认每个标签页都模拟焦点和可见状态，`run-code` 脚本同样生效，Chrome 当前前台标签不会因此切换。这可能增加 CPU 开销，也可能改变网站对焦点和可见性的处理。使用 `tab keep throttled` 可让该标签恢复 Chrome 原生后台调度；此模式下内置输入会临时模拟焦点，`run-code` 中的操作则受原生调度影响。冻结页可用 `tab switch` 切到前台继续输入，也可用 `tab keep throttled` 在后台恢复。
 
 使用 `tab keep live` 可恢复默认的焦点模拟。用 `tab keep frozen` 暂停隐藏的标签页，用 `tab keep throttled` 恢复 Chrome 原生后台调度。`tab switch` 会让冻结页恢复原生调度，`live` 页面会保留该策略。关页或重启会话后，后台策略失效；新建标签页默认使用 `live`。
 
@@ -94,13 +94,17 @@ boathook --session qa --tab home tab keep frozen
 boathook --session qa --tab home tab keep throttled
 ```
 
-模拟焦点时，Chrome 仍可能降低后台页的渲染速度和指针事件频率。Flow 的所有步骤共用一个超时时间。后台连续执行多个手势时，可用 `boathook --session qa --tab home --timeout 60000 flow run gestures.json` 给整个流程留出 60 秒。
+模拟焦点时，Chrome 仍可能降低后台页的渲染速度和指针事件频率。
 
 ### 超时后如何恢复
 
-用 `boathook --json session status qa` 查看 `activeCommand.phase`。正常执行时为 `running`，超时取消后为 `draining`，开始隔离时为 `recovering`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。主线程卡死、来不及发送回执时，也可能收到 `SESSION_DISCONNECTED`。两种情况下操作都可能已生效，boathook 不会自动重放。重试前先核对结果。
+排队和执行分别计时。例如，设置 `--timeout 30000` 后，命令排队 20 秒才开始执行，仍有 30 秒的执行时间。
 
-取消后最多留 3 秒收尾。仍有浏览器调用挂起时，boathook 尝试关闭该调用实际使用的页面。Flow 步骤也遵循这条规则。Flow 仍会独占会话直到步骤和清理结束。客户端读取回执慢不会占用执行权。共享操作无法收尾，或开始关页后再等 3 秒仍不能确认释放时，会话停止接收命令并退出。主线程卡死时，独立线程在最终期限终止本实例。未保存的页面内容可能丢失。用 `boathook session start qa` 从最近保存的标签记录重新启动。异常退出不会写入授权闲置删除的停机记录。
+用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。
+
+命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
+
+按压操作和已经开始提交的配置变更仍需完成清理或回滚才会释放执行权。插件运行在守护进程内，取消后仍可能继续自己的异步工作。如果守护进程的事件循环在命令到期 10 秒后仍无法处理超时，看门狗可以终止该会话。命令本身的超时时间不变，主动停机仍最多等待在途命令收尾 5 秒。CLI 可能收到 `SESSION_DISCONNECTED`。用 `boathook session start qa` 重新打开最近保存的标签页，未保存的页面内容可能丢失。
 
 ### 验证网络与布局
 
@@ -133,7 +137,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 把 `ID` 换成按下回执中的 `data.inputHold`，用同一标签页的名称或回执中的 `tabId` 选页。一次持有可包含一个键盘键和一个鼠标键，补按另一类时复用原 ID 与截止时间。错误或重复释放会返回错误，且不会发送输入。其他调用者仍可操作其他标签页。可能间接松开按键的操作要求先显式释放。
 
-按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，等已派发的驱动调用结束再松开。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。Chrome 无法清理按压时，boathook 会尝试关掉该页。Flow 的步骤共用本次运行的按压，成功和失败都会释放剩余按键。
+按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，等已派发的驱动调用结束再松开。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。如果按键或鼠标按压无法释放，boathook 会保留该页并阻止复用这次按压。请用 `tab close` 关闭受影响的标签页后再继续。
 
 ### 导航、读正文和执行表达式
 
@@ -141,7 +145,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 `text` 读取所选文档的可见正文，最多 50,000 个 UTF-16 码元。传入选择器或快照引用可读取单个元素的文字。
 
-`eval` 接受 JavaScript 表达式，也可用 `--stdin` 读取多行 UTF-8 文本。源码上限为 128 KiB。Flow 使用 `input.expression`。
+`eval` 接受 JavaScript 表达式，也可用 `--stdin` 读取多行 UTF-8 文本。源码上限为 128 KiB。
 
 ```bash
 boathook --json --session qa goto https://example.com/guide
@@ -265,7 +269,7 @@ boathook --session qa is enabled '#submit'
 
 `get box` 返回相对主视口的 CSS 像素坐标，已计入子帧偏移，另附帧序号和设备像素比。`get styles` 省略属性名时返回全部计算样式。`is visible`、`is enabled` 和 `is checked` 返回布尔值。隐藏元素的可见性为 `false`，找不到元素则报错。
 
-自定义属性可以直接写成 `--accent`。Flow 中使用 `{"command":"get styles","input":{"selector":"main","property":"--accent"}}`。
+自定义属性可以直接写成 `--accent`。
 
 ### 在子帧内操作
 
@@ -280,9 +284,9 @@ boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
 
-DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run`、`page-eval` 和插件仍使用整个标签页。
+DOM 操作和元素等待使用选中的文档。帧被移除后，需要重新选帧或运行 `frame main` 回到主文档。切换后请重新获取快照。导航、整页截图、`run-code` 和插件仍使用整个标签页。
 
-`title` 和 `url` 读取顶层页面。`wait`、`assert` 和 Flow 的条件使用选中文档的网址和正文。正文包含判断区分大小写，健康检查中的同类断言也遵循此规则。
+`title` 和 `url` 读取顶层页面。`wait` 和 `assert` 的条件使用选中文档的网址和正文。正文包含判断区分大小写，健康检查中的同类断言也遵循此规则。
 
 ### 等待页面条件
 
@@ -290,7 +294,7 @@ DOM 操作、元素等待和 Flow 条件使用选中的文档。帧被移除后�
 
 每次选择一种等待方式。选择器状态可用 visible、hidden、attached 或 detached，默认为 visible。元素不存在时，hidden 和 detached 均满足。文本按区分大小写的可见正文子串匹配。URL 默认按字面子串匹配，含星号时按整条 URL 的 glob 匹配，星号可跨任意字符。用 `--url-match substring` 匹配字面星号，用 `--url-match regex` 匹配 JavaScript 正则源。加载状态等待针对选中文档的当前状态。`--fn` 在选中文档的主世界求值同步表达式。对于会进入网络空闲的页面，可用 `networkidle`。在 `wait` 前设置全局 `--timeout` 可调整执行预算。
 
-单元素操作、读取、等待、断言和 Flow 可见性条件遇到多个匹配项会报错。普通选择器匹配不到元素时，隐藏和移除条件可以成立。开始等待时已经失效的 `@ref` 会报错，请重新获取快照。可以等待仍在页面中的原节点消失。`assert element-count` 统计所有匹配项。
+单元素操作、读取、等待和断言遇到多个匹配项会报错。普通选择器匹配不到元素时，隐藏和移除条件可以成立。开始等待时已经失效的 `@ref` 会报错，请重新获取快照。可以等待仍在页面中的原节点消失。`assert element-count` 统计所有匹配项。
 
 ```bash
 boathook --session qa wait '#summary' --state attached
@@ -368,8 +372,6 @@ boathook --session qa select '#many' a b --by value
 
 `keyboard type` 向当前焦点逐字输入，Chrome 能通过按键输入的字符会产生键盘事件。`keyboard inserttext` 一次插入整段 Unicode 文本，且不产生键盘事件。两个命令都接受一个文本参数。`check` 和 `uncheck` 返回实际勾选状态 `checked` 和是否发生变化 `changed`。控件已处于目标状态时，重复执行不会触发点击。多选下拉框将每个值作为单独的参数传入。所有选项校验通过后才会修改选中值。
 
-Flow 步骤沿用相同入口，例如 `{"command":"type","input":{"selector":"#name","text":"abc","delay":30}}` 和 `{"command":"keyboard inserttext","input":{"text":"中文"}}`。
-
 ### 按页面语义定位元素
 
 `find` 使用当前选中的文档。默认动作是 `click`，也可指定 `fill VALUE`、`check`、`hover` 或 `text`。语义定位要求唯一命中。
@@ -401,7 +403,7 @@ boathook --session qa scrollintoview @e123
 
 相对滚动在选中帧内执行，距离以 CSS 像素计。省略距离时，`scroll up` 和 `scroll down` 移动一屏高度。直接执行 `scroll` 向下滚动 300 像素，横向滚动和指定容器时也默认移动 300 像素。`--selector` 接受 CSS 选择器或元素引用，只滚动命中的容器。JSON 返回带符号的实际位移 `x` 和 `y`、是否发生位移 `scrolled`，以及指定方向是否已到边界 `atBoundary`。到达边界后，重复滚动返回零位移。`top` 和 `bottom` 同时将水平位置归零。
 
-用 `scrollintoview` 将目标通过所在的滚动区域移入视口，支持 CSS 选择器及 `snapshot` 中的元素引用。下一条命令读取的位置已经更新。在 Flow 中可以使用 `{"command":"scroll","input":{"target":"right","distanceOrY":90,"selector":"#pane"}}` 和 `{"command":"scrollintoview","input":{"target":"#footer"}}`。
+用 `scrollintoview` 将目标通过所在的滚动区域移入视口，支持 CSS 选择器及 `snapshot` 中的元素引用。下一条命令读取的位置已经更新。
 
 ### 观察页面操作的结果
 
@@ -410,7 +412,7 @@ boathook --json --session qa --observe click '#save'
 boathook --session qa --tab "$TAB_ID" snapshot
 ```
 
-在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。Flow 默认继承这个选项，可在单个步骤中设置 `"observe": true` 或 `false`。
+在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。
 
 先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
 
@@ -435,8 +437,9 @@ boathook --session qa tab list
 - 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。用 `tab switch` 同时切换 Chrome 前台和 CLI 当前页。
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
 - 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
-- 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页，Flow 继续独占会话。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
-- 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。超时会关闭待处理的弹窗并等待清理。结果未知时请先检查页面，避免重复提交。
+- 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
+- 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。内置页面动作超时时，boathook 会拒绝该动作正在等待的弹窗。结果未知时请先检查页面，避免重复提交。
+- `run-code` 的 Worker 退出时，未处理的弹窗保留在原标签页，超时或断连也一样。新的页面操作遇到已有弹窗会返回 `DIALOG_OPEN`，并提示标签页和弹窗 ID。先用 `boathook --session qa --tab "$TAB_ID" dialog status` 查看内容，再在该页接受或拒绝。答复后，网页里已经执行到一半的代码可能继续运行，已终止的 Worker 不会恢复。
 
 </details>
 
@@ -458,7 +461,7 @@ boathook session status qa
 boathook --json session list --idle 7d
 ```
 
-`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。Flow 按最外层任务计时，直到实际收尾。
+`LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。
 
 查看 `viewport get`、`throttle status`、`frame list`、`intercept list`、`console`、`network requests` 和 `network request` 也不会续期。使用 `--clear` 清除记录会更新时间。
 
@@ -539,35 +542,19 @@ boathook session start regression --template work
 
 用 `boathook template login work` 继续未完成的草稿，也可以加 `--url` 补登其他站点后再保存。默认入口仍是首次指定的网址。用 `boathook template rename OLD NEW` 为已保存的模板改名。
 
-## 运行 Flow
+## 组合页面检查
 
-在启动 `qa` 的项目里，把以下步骤保存为 `flows/check.json`。这个流程会打开指定网址，检查一级标题是否可见，然后保存页面截图。
-
-```json
-{
-  "variables": ["url"],
-  "steps": [
-    { "command": "goto", "input": { "url": "{{url}}" } },
-    { "command": "assert visible", "input": { "selector": "h1" } },
-    { "command": "screenshot take" }
-  ]
-}
-```
+在已启动的 `qa` 会话中打开页面、检查标题并截图。用 `&&` 在任一命令失败时停止。
 
 ```bash
-boathook --session qa flow run check \
-  --var url=https://docs.github.com
+boathook --session qa goto https://docs.github.com && \
+  boathook --session qa assert visible h1 && \
+  boathook --session qa screenshot take
 ```
 
-在 CI 中加上 `--reporter junit > result.xml` 即可导出报告。步骤失败时仍会生成报告，并返回非零退出码。JUnit 在各步骤的 `<system-out>` 中记录附件路径。[GitHub Action](.github/actions/boathook/action.yml) 的 `args` 接收命令参数 JSON 数组，`config` 接收会话 JSON 字符串。
+每条命令独立排队和计时，其他客户端的命令可以穿插执行。需要在一次调用中完成多步操作时，使用 `run-code`。由调用脚本或 CI 编排多个会话、处理退出码和汇总 `--json` 回执。
 
-用 `flow run ./check.json` 直接运行文件，用 `flow init smoke` 创建示例，或用 `flow list` 查找流程。步骤选项和报告格式见 `boathook help flow`。
-
-用 `flow init login-smoke` 生成登录验收流程。需要从未登录状态开始时，用新名称创建不带模板的临时会话，传入所需的环境配置。流程保留已有浏览器数据。
-
-Flow 按顺序执行，默认在首个失败步骤停止。传入 `--continue-on-error` 可在普通失败后继续执行，退出码仍会反映失败。使用 `--json` 查看每一步的结果。
-
-步骤使用完整命令路径和具名字段。例如 `{"command":"assert visible","input":{"selector":"@e1"}}` 检查当前快照里的引用。`selector` 也接受 CSS。用 `boathook help assert` 和 `boathook help a11y` 查看可用的检查项。
+[GitHub Action](.github/actions/boathook/action.yml) 的 `args` 接收命令参数 JSON 数组，`config` 接收会话 JSON 字符串。
 
 `form --data` 在首次输入前定位并检查所有字段。如果页面在输入期间发生变化，命令可能中途失败，已写入的字段会保留。重试前请先核对页面。
 
@@ -594,11 +581,19 @@ boathook --session qa --tab checkout upload '#files' first.txt 'second document.
 
 加 `--system --origin https://example.com` 可通过 Chrome 访问指定来源的系统剪贴板。所选文档来源必须一致，Chrome 必须已经授予对应权限。访问失败会返回错误。
 
-上传接受选择器或当前快照引用。传入多个文件时，目标输入框需支持多选。CLI 和 Flow 步骤中的相对路径均按命令调用目录解析，文件按给定顺序传入。
+上传接受选择器或当前快照引用。传入多个文件时，目标输入框需支持多选。相对路径按命令调用目录解析，文件按给定顺序传入。
 
-### 在当前页运行 TypeScript
+### 在选定标签页运行 Playwright 代码
 
-需要自定义检查时，把下面的代码保存为 `links.ts`。脚本通过 Playwright 直接统计 `qa` 当前页上的链接数量。
+用 `eval` 读取当前文档，包括选中的 iframe。`run-code` 使用整个标签页的 Playwright Page。内联 JavaScript 可传一段用引号包住的表达式、显式返回结果的多条语句，或一个接收 page 的函数。
+
+```bash
+boathook --session qa eval 'document.title'
+boathook --session qa run-code 'async page => await page.title()'
+boathook --session qa run-code 'await page.title()'
+```
+
+用 `--filename` 指定默认导出函数的 JS 或 TS 项目模块。将下面的代码保存为 `links.ts`。
 
 ```ts
 export default async function ({ page }) {
@@ -608,14 +603,16 @@ export default async function ({ page }) {
 
 ```bash
 boathook --json --session qa \
-  run ./links.ts
+  run-code --filename ./links.ts
 boathook --json --session qa \
   screenshot take --out page.png
 ```
 
-脚本可以导入项目依赖，参数为 `{ page, context, input, args, signal }`。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。Flow 可直接填写 `input.file` 和 `input.args`。把 `signal` 交给支持取消的操作。
+项目模块可以导入依赖，默认导出的函数接收 `{ page, context, input, args, signal }`。内联代码也可直接使用这五个变量。内联代码与 `--filename` 二选一。相对路径按调用目录解析。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。把 `signal` 交给支持取消的操作，便于显式停止会话时协作收尾。
 
-Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。Flow 的 JSON 报告按步骤记录附件。
+每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
+
+Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
 
 ## 会话配置与插件
 
@@ -688,7 +685,7 @@ boathook --json --session qa config inspect
 
 全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令超时默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
-`artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login`、`environments` 和 `permissions` 各自整项替换。
+`artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 
 启动成功后，boathook 把会话生效值写入 `session.json`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `config.json`。
 
@@ -763,6 +760,9 @@ bun run test:network
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
 sh test/model/check.sh config
+sh test/model/check.sh invocation
+sh test/model/check.sh late-effect
+sh test/model/check.sh other-tab
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
@@ -770,7 +770,11 @@ sh test/model/check.sh drop
 
 `config` 检查[并发读取](test/model/ConfigRead.tla)与[重启规则](test/model/ConfigRestart.tla)。混用版本、遗漏继承、合并旧覆盖项和丢失快照这四种错误都必须触发对应的反例。
 
-[超时收尾模型](test/model/BoundedDrain.tla)允许浏览器一直不响应。`drain` 检查故障页关闭期间执行权仍受保护，已接收的请求最终结算或进入禁止准入的隔离状态。`flow-close` 展示 Flow 只关闭步骤实际使用的页面。`by-admission` 误用准入范围决定关闭目标，触发 `LiveUse` 反例。`unbounded` 去掉恢复步骤，TLC 应给出永远无法收尾的反例。模型将期限抽象成事件，实际时长由编译版测试验证。
+[命令交接模型](test/model/Invocation.tla)跟踪前后两条命令在同一标签页上的执行权，检查启动中取消、脚本消息排队、回调迟到、插件取消通知和弹窗归属。模型只要求宿主继续处理本地工作，允许浏览器和回调永远不返回。运行 `late-effect` 可看到下一条命令开始后，旧操作才在页面生效。旧命令不能再派发动作，也不能释放新命令的执行权。
+
+[按压模型](test/model/InputHolds.tla)在驱动无法确认清理成功时阻止复用该页。`reuse-fenced` 检查错误放行，`other-tab` 展示另一页仍能工作。Linux CI 运行全套模型并核对预期反例。检查结论限于各模型定义的场景和假设。
+
+[超时收尾模型](test/model/BoundedDrain.tla)允许普通浏览器或插件调用一直不返回。`drain` 检查命令能否停止本地等待、释放执行权并保留标签页和会话。`tab-close` 和 `session-close` 分别模拟自动关页和停会话，两者都会违反 `PreserveBrowser`。`unbounded` 模拟无限等待，违反 `Resolved`。模型将期限抽象成事件，实际时长由编译版测试验证。
 
 用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
 

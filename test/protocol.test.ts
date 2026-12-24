@@ -22,7 +22,6 @@ describe("parseRequest", () => {
 		["tab switch", {}],
 		["plugin example collect", { count: 2 }],
 		["status", {}],
-		["flow run", { target: "./check.json" }],
 	] as const) {
 		test(`parses ${command} with a named input`, () => {
 			const call = {
@@ -46,7 +45,7 @@ describe("parseRequest", () => {
 			'{"command":"title","observe":"yes"}',
 			'{"cmd":"title","args":[]}',
 			'{"command":"goto","input":[42]}',
-			'{"command":"run","input":{"args":[42]}}',
+			'{"command":"run-code","input":{"args":[42]}}',
 		])
 			expect(() => parseRequest(raw)).toThrow();
 	});

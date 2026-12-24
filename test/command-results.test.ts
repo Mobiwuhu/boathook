@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
+import { handleRunCode } from "../packages/core/src/commands/run-code.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import {
 	createSessionPlugins,
@@ -41,42 +42,31 @@ async function withSession(
 	}
 }
 
-test("a script with an invalid JSON result only fails its own flow step", async () => {
-	await withSession(async (socketPath, dir) => {
-		const file = join(dir, "invalid.ts");
-		await Bun.write(file, "export default () => 42n;\n");
-		const flow = join(dir, "check.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "title" },
-					{ command: "run", input: { file: file } },
-					{ command: "page-eval", input: { expression: "({ count: 42n })" } },
-					{ command: "title" },
-				],
-			}),
-		);
+test("both run-code sources reject non-JSON results before crossing the channel", async () => {
+	const dir = socketTestDirectory();
+	const file = join(dir, "invalid.ts");
+	try {
+		await Bun.write(file, "export default () => 42n;");
+		const expected = { ok: false, code: "INVALID_COMMAND_RESULT" };
+		const page = { context: () => ({}) } as Page;
+		const signal = new AbortController().signal;
 		expect(
-			await sendSocketRequest(socketPath, {
-				cmd: "flow",
-				args: ["run", flow, "--continue-on-error"],
-				json: true,
-			}),
-		).toMatchObject({
-			ok: false,
-			report: {
-				data: {
-					steps: [
-						{ response: { ok: true, data: "Fixture" } },
-						{ response: { ok: false, code: "INVALID_COMMAND_RESULT" } },
-						{ response: { ok: false, code: "INVALID_COMMAND_RESULT" } },
-						{ response: { ok: true, data: "Fixture" } },
-					],
-				},
-			},
-		});
-	});
+			await handleRunCode(
+				page,
+				{ filename: file, args: [], input: null },
+				signal,
+			),
+		).toMatchObject(expected);
+		expect(
+			await handleRunCode(
+				page,
+				{ code: "({ count: 42n })", args: [], input: null },
+				signal,
+			),
+		).toMatchObject(expected);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });
 
 test("plugin business data and attachments remain distinct in IPC receipts", async () => {

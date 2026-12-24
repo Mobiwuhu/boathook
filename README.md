@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[简体中文](README.zh-CN.md) · [Install](#quick-start) · [Tabs](#name-and-target-tabs) · [Flows](#run-a-flow) · [Plugins](#session-configuration-and-plugins)
+[简体中文](README.zh-CN.md) · [Install](#quick-start) · [Tabs](#name-and-target-tabs) · [Checks](#combine-page-checks) · [Plugins](#session-configuration-and-plugins)
 
 </div>
 
@@ -49,7 +49,7 @@ The default view shows the accessibility tree. Use `-i` or `--interactive` for c
 boathook --session qa diff url https://baseline.example.com/page https://current.example.com/page --screenshot
 ```
 
-`diff url` compares document structure in temporary tabs and leaves your active tab and its refs intact. Add `--screenshot` for a pixel comparison, `--full` for full-page screenshots, or `--flow FLOW` to compare the paths from a Flow’s `goto` steps on both deployments. `--threshold` sets per-channel color tolerance from 0 to 1 (default 0.1). Structural changes are reported separately.
+`diff url` compares document structure in temporary tabs and leaves your active tab and its refs intact. Add `--screenshot` for a pixel comparison or `--full` for full-page screenshots. `--threshold` sets per-channel color tolerance from 0 to 1 (default 0.1). Structural changes are reported separately.
 
 ## Name and target tabs
 
@@ -78,11 +78,11 @@ boathook --session qa --tab "$TAB_ID" snapshot
 boathook --session qa title
 ```
 
-Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, flows, tab management, and shared configuration changes take exclusive access to the session.
+Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, tab management, and shared configuration changes take exclusive access to the session.
 
 ### Control background tabs
 
-By default each tab emulates focus and visibility, including for scripts using `run`, without changing the selected Chrome tab. This can increase CPU use and change how sites respond to visibility and focus. Use `tab keep throttled` to opt a tab into Chrome's native background scheduling. In that mode built-in input actions temporarily emulate focus, but scripts using `run` are subject to native throttling. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
+By default each tab emulates focus and visibility, including for scripts using `run-code`, without changing the selected Chrome tab. This can increase CPU use and change how sites respond to visibility and focus. Use `tab keep throttled` to opt a tab into Chrome's native background scheduling. In that mode built-in input actions temporarily emulate focus, but scripts using `run-code` are subject to native throttling. Use `tab switch` to resume a frozen tab in front or `tab keep throttled` to resume it in the background.
 
 Use `tab keep live` to restore the default focus emulation. Use `tab keep frozen` to pause a hidden tab and `tab keep throttled` to resume it under Chrome's native background scheduling. `tab switch` restores native scheduling for frozen tabs and preserves a `live` policy. The background policy expires when the tab closes or the session restarts; newly created tabs start in `live` mode.
 
@@ -94,13 +94,17 @@ boathook --session qa --tab home tab keep frozen
 boathook --session qa --tab home tab keep throttled
 ```
 
-Chrome can still slow down background rendering and pointer input with focus emulation enabled. All steps in a Flow share one timeout. For a long sequence of background gestures, allow extra time with `boathook --session qa --tab home --timeout 60000 flow run gestures.json`.
+Chrome can still slow down background rendering and pointer input with focus emulation enabled.
 
 ### Recover after a timeout
 
-Check `activeCommand.phase` with `boathook --json session status qa`. The phases are `running`, `draining` during cancellation, and `recovering` during isolation. A request that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. If the main thread cannot send a receipt before termination, the client may see `SESSION_DISCONNECTED`. In either case the operation may have taken effect. Check the result before retrying. boathook never replays the command automatically.
+The timeout applies separately to queueing and execution. For example, a command with `--timeout 30000` can still run for 30 seconds after waiting 20 seconds in the queue.
 
-Cancellation allows up to three seconds for cleanup. If a browser call stalls, boathook tries to close the page used by that call, including inside a Flow. A Flow retains its session reservation until its steps and cleanup finish. A slow client reading the reply does not hold the reservation. If shared work stalls or cleanup remains unconfirmed three seconds after starting the close, the session stops accepting work and exits. An independent thread enforces a final deadline if the daemon's main thread stalls. Unsaved page state can be lost. Run `boathook session start qa` to reopen the latest saved tabs. An abnormal exit does not publish a stopped-session record for idle deletion.
+Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically.
+
+On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
+
+Held input and in-progress configuration changes keep their reservation through cleanup or rollback. Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop cannot process a command timeout within 10 seconds of its deadline, the watchdog can terminate the session. This grace period leaves the command timeout and the 5-second wait for active commands during explicit shutdown unchanged. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
 
 ### Test the network and layout
 
@@ -133,7 +137,7 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 Replace `ID` with `data.inputHold` from the preceding press receipt. Use the same tab by name or by the receipt’s `tabId`. A hold can contain one key and one mouse button. The second press uses the original ID and deadline. A mismatched or repeated release returns an error without dispatching input. Other callers can work on different tabs. Actions that could release held input as a side effect require releasing it first.
 
-A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop, timeouts and failed input actions also clean up holds. A mismatched release leaves the original hold intact. On expiry or timeout, boathook blocks new input and waits for the current driver call to settle before releasing the held input. Chrome can throttle each step on a background tab. Use fewer `--steps` for a held move when the path is unimportant. If Chrome cannot clear a stuck input, boathook attempts to close the tab. A Flow shares held input across steps and releases it when the run ends, including after a failure.
+A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop, timeouts and failed input actions also clean up holds. A mismatched release leaves the original hold intact. On expiry or timeout, boathook blocks new input and waits for the current driver call to settle before releasing the held input. Chrome can throttle each step on a background tab. Use fewer `--steps` for a held move when the path is unimportant. If a held key or button cannot be released, boathook keeps the tab open and blocks reuse of that hold. Close the affected tab with `tab close` before continuing.
 
 ### Navigate, read and evaluate a page
 
@@ -141,7 +145,7 @@ Use `session start NAME --url URL` to open the first page of a named session and
 
 `text` reads the selected document’s visible body text, up to 50,000 UTF-16 code units. Pass a selector or snapshot ref to read one element.
 
-`eval` accepts a JavaScript expression or up to 128 KiB of UTF-8 through `--stdin`. In Flow, use `input.expression`.
+`eval` accepts a JavaScript expression or up to 128 KiB of UTF-8 through `--stdin`.
 
 ```bash
 boathook --json --session qa goto https://example.com/guide
@@ -265,7 +269,7 @@ boathook --session qa is enabled '#submit'
 
 `get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error.
 
-Pass custom properties such as `--accent` directly. In a Flow use `{"command":"get styles","input":{"selector":"main","property":"--accent"}}`.
+Pass custom properties such as `--accent` directly.
 
 ### Work inside a frame
 
@@ -280,9 +284,9 @@ boathook --session qa wait '#submit'
 boathook --session qa frame main
 ```
 
-DOM actions, element waits and flow conditions use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run`, `page-eval` and plugins use the whole tab.
+DOM actions and element waits use the selected document. If the frame disappears, select another frame or run `frame main`. Take a new snapshot after switching. Navigation, full-page screenshots, `run-code` and plugins use the whole tab.
 
-`title` and `url` read the top-level page. Conditions in `wait`, `assert` and Flow use the selected document’s URL and text. Body text comparisons are case-sensitive, including in health checks.
+`title` and `url` read the top-level page. Conditions in `wait` and `assert` use the selected document’s URL and text. Body text comparisons are case-sensitive, including in health checks.
 
 ### Wait for a page condition
 
@@ -290,7 +294,7 @@ DOM actions, element waits and flow conditions use the selected document. If the
 
 Choose one wait mode. A selector accepts visible, hidden, attached or detached, and defaults to visible. An absent element satisfies hidden and detached. Text checks a case-sensitive substring of visible body text. URL checks a literal substring unless it contains an asterisk, which matches any characters in a whole-URL glob. Set `--url-match substring` to search for a literal asterisk or `--url-match regex` to use JavaScript regex source. Load waits observe the selected document’s current state. `--fn` evaluates a synchronous expression in the selected document’s main world. Use `networkidle` on pages that become quiet. Set global `--timeout` before `wait` to change its execution budget.
 
-Single-element actions, reads, waits, assertions and Flow visibility conditions reject multiple matches. A missing selector can satisfy a negative visibility or detachment check. A stale `@ref` fails the check. A wait can observe an attached node disappearing after the wait starts. Take a new snapshot to refresh it. `assert element-count` counts every match.
+Single-element actions, reads, waits and assertions reject multiple matches. A missing selector can satisfy a negative visibility or detachment check. A stale `@ref` fails the check. A wait can observe an attached node disappearing after the wait starts. Take a new snapshot to refresh it. `assert element-count` counts every match.
 
 ```bash
 boathook --session qa wait '#summary' --state attached
@@ -368,8 +372,6 @@ boathook --session qa select '#many' a b --by value
 
 `keyboard type` uses the current keyboard focus and generates key events for characters Chrome can type as keys. `keyboard inserttext` inserts a whole Unicode string in one operation, without key events. Both accept one text argument. `check` and `uncheck` return the resulting `checked` state and whether it `changed`. Repeating the same command on an already matching control sends no click. For a multi-select, pass each option as a separate argument. All requested values must resolve before any option changes.
 
-Flow steps use the same paths. For example, use `{"command":"type","input":{"selector":"#name","text":"abc","delay":30}}` and `{"command":"keyboard inserttext","input":{"text":"中文"}}`.
-
 ### Find elements by what the page exposes
 
 Use `find` in the selected document. The action defaults to `click`. Use `fill VALUE`, `check`, `hover`, or `text` to perform a different action. Semantic locators require one match.
@@ -401,7 +403,7 @@ boathook --session qa scrollintoview @e123
 
 Relative scrolling uses CSS pixels in the selected frame. `scroll up` and `scroll down` without a distance move one viewport height. Bare `scroll` scrolls down 300 pixels. Horizontal or container scrolling also defaults to 300 pixels. With `--selector`, only the matching container scrolls. The selector accepts CSS or an element reference. JSON returns signed displacements `x` and `y`, whether anything moved (`scrolled`), and whether the requested direction reached an edge (`atBoundary`). At the edge, repeating the same scroll gives zero displacement. `top` and `bottom` also reset horizontal position.
 
-Use `scrollintoview` with a CSS selector or a reference from `snapshot` to bring the element into view through its containing scroll areas. Both commands take effect before the next command reads the page. In a Flow, use `{"command":"scroll","input":{"target":"right","distanceOrY":90,"selector":"#pane"}}` and `{"command":"scrollintoview","input":{"target":"#footer"}}`.
+Use `scrollintoview` with a CSS selector or a reference from `snapshot` to bring the element into view through its containing scroll areas. Both commands take effect before the next command reads the page.
 
 ### Observe the result of a page action
 
@@ -410,7 +412,7 @@ boathook --json --session qa --observe click '#save'
 boathook --session qa --tab "$TAB_ID" snapshot
 ```
 
-Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output. A Flow inherits the flag. Set `"observe": true` or `false` on a step to override it.
+Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output.
 
 Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
 
@@ -435,8 +437,9 @@ boathook --session qa tab list
 - The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. Use `tab switch` to align the CLI selection with Chrome’s foreground tab.
 - `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
 - Native dialogs default to manual reply. Use `boathook --session qa --tab "$TAB_ID" dialog auto-accept`, `dialog auto-dismiss` or `dialog auto-off` to change how that tab handles future dialogs. Alerts resume with either automatic answer. Accepting gives confirms `true`, submits a prompt’s default value and allows navigation past beforeunload. Dismissing gives confirms `false`, returns `null` from prompts and cancels beforeunload navigation. The policy belongs to the live tab and resets when the tab is rebuilt. Use `dialog status` to check it.
-- A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. A Flow keeps the session until it finishes. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
-- The reply contains the next dialog or the original result. Check `dialog status --action-id "$ACTION_ID"` during the wait and for 60 seconds after completion. Only the terminal status is retained. An unknown outcome requires checking the page before retrying. On timeout, boathook dismisses pending dialog input and waits for cleanup.
+- A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
+- The reply contains the next dialog or the original result. Check `dialog status --action-id "$ACTION_ID"` during the wait and for 60 seconds after completion. Only the terminal status is retained. If the built-in action times out, boathook dismisses its pending dialog. Check the page before retrying an action with an unknown outcome.
+- A dialog left open by `run-code` stays on its tab when the worker exits, including on timeout or disconnect. A new page action encountering it returns `DIALOG_OPEN` with the tab and dialog IDs. Inspect it with `boathook --session qa --tab "$TAB_ID" dialog status`, then accept or dismiss it on that tab. Answering can resume code already running in the document. The terminated worker stays stopped.
 
 </details>
 
@@ -458,7 +461,7 @@ boathook session status qa
 boathook --json session list --idle 7d
 ```
 
-`LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. A flow counts once, including cleanup. Plugin inspections such as `plugin headers list` leave the timestamp intact.
+`LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. Plugin inspections such as `plugin headers list` leave the timestamp intact.
 
 Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests` and `network request` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
 
@@ -539,35 +542,19 @@ A new session copies the template once. Saving a new version leaves existing ses
 
 Use `boathook template login work` to resume a draft, or add `--url` to sign in to another site and save again. The first URL stays the default. Rename a saved template with `boathook template rename OLD NEW`.
 
-## Run a flow
+## Combine page checks
 
-Save these steps in `flows/check.json` in the project where you started `qa`. The flow opens a URL, checks for a visible heading, and captures the page.
-
-```json
-{
-  "variables": ["url"],
-  "steps": [
-    { "command": "goto", "input": { "url": "{{url}}" } },
-    { "command": "assert visible", "input": { "selector": "h1" } },
-    { "command": "screenshot take" }
-  ]
-}
-```
+Open a page in the running `qa` session, check its heading and take a screenshot. Use `&&` to stop on the first failed command.
 
 ```bash
-boathook --session qa flow run check \
-  --var url=https://docs.github.com
+boathook --session qa goto https://docs.github.com && \
+  boathook --session qa assert visible h1 && \
+  boathook --session qa screenshot take
 ```
 
-Add `--reporter junit > result.xml` for CI. Failed steps produce a report and a nonzero exit code. JUnit records attachment paths in each step’s `<system-out>`. The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSON array and `config` as a session JSON string.
+Each command has its own queue entry and timeout. Other clients can issue commands between calls. Use `run-code` for multiple browser actions in one invocation. Let the calling script or CI coordinate sessions, handle exit codes and collect `--json` replies.
 
-Use `flow run ./check.json` for an explicit path, `flow init smoke` to scaffold a flow, or `flow list` to find one. See `boathook help flow` for step options and reporters.
-
-Generate a sign-in check with `flow init login-smoke`. For a signed-out start, use a new session name without a template and supply the required environment settings. The flow leaves existing browser data in place.
-
-Flow steps run in order and stop at the first failure. Use `--continue-on-error` to run later steps after an ordinary failure. The exit code still reports failure. Use `--json` to inspect individual results.
-
-Use the full command path and named fields in a step. For example, `{"command":"assert visible","input":{"selector":"@e1"}}` checks a reference from the current snapshot. The same `selector` field also accepts CSS. Run `boathook help assert` and `boathook help a11y` to list the available checks.
+The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSON array and `config` as a session JSON string.
 
 `form --data` resolves and checks all fields before the first edit. If the page changes during input, the command can fail after earlier edits have taken effect. Check the page before retrying.
 
@@ -594,11 +581,19 @@ The clipboard defaults to memory in the named session. Tabs in that session shar
 
 Add `--system --origin https://example.com` to use the Chrome system clipboard for that origin. Access requires a matching selected document and the corresponding clipboard permission already granted by Chrome. Clipboard read or write failures return an error.
 
-Upload accepts a selector or a current snapshot ref. The file input must support multiple files when you pass more than one. Relative paths resolve from the directory where you invoke the CLI, including for Flow steps. Files are passed in the supplied order.
+Upload accepts a selector or a current snapshot ref. The file input must support multiple files when you pass more than one. Relative paths resolve from the directory where you invoke the CLI. Files are passed in the supplied order.
 
-### Run TypeScript on the current page
+### Run Playwright code on the selected tab
 
-For custom checks, save this as `links.ts`. The script uses the live Playwright page in `qa`.
+Use `eval` to read the selected document, including an iframe. `run-code` uses the Playwright Page for the entire tab. Pass one quoted JavaScript expression, a block of statements with an explicit return, or a function that receives the page.
+
+```bash
+boathook --session qa eval 'document.title'
+boathook --session qa run-code 'async page => await page.title()'
+boathook --session qa run-code 'await page.title()'
+```
+
+For a JS or TS project module, use `--filename` and a default export. Save this example as `links.ts`.
 
 ```ts
 export default async function ({ page }) {
@@ -608,14 +603,16 @@ export default async function ({ page }) {
 
 ```bash
 boathook --json --session qa \
-  run ./links.ts
+  run-code --filename ./links.ts
 boathook --json --session qa \
   screenshot take --out page.png
 ```
 
-Scripts can import project dependencies and receive `{ page, context, input, args, signal }`. Pass JSON with `--input-json JSON`, `--input FILE` or `--input -` for stdin. Words after `--` reach `args` unchanged. In a Flow, set `input.file` and `input.args` directly. Forward `signal` to cancellable operations.
+Modules can import project dependencies. Their exported function receives `{ page, context, input, args, signal }`. Inline code has the same five variables in scope. Choose either inline code or `--filename`. File paths resolve from the caller’s working directory. Pass JSON with `--input-json JSON`, `--input FILE` or `--input -` for stdin. Words after `--` reach `args` unchanged. Forward `signal` to cancellable operations for graceful session shutdown.
 
-For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created. Flow JSON groups them by step.
+Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
+
+For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
 
 ## Session configuration and plugins
 
@@ -688,7 +685,7 @@ A session file uses the same nested keys as the global file. For example, save t
 
 Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
 
-Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login`, `environments` and `permissions` each replace a whole value.
+Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login` and `environments` each replace a whole value.
 
 On successful startup, boathook saves the effective session settings in `session.json`, including built-in defaults and the resolved retention interval for each artifact type. The daemon, `session status` and `config inspect` use this same snapshot. A stopped session keeps its values until it reopens. Global-only settings stay in `config.json`.
 
@@ -763,6 +760,9 @@ With Java and [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0), run
 export BOATHOOK_TLC_JAR=/absolute/path/to/tla2tools.jar
 sh test/model/check.sh
 sh test/model/check.sh config
+sh test/model/check.sh invocation
+sh test/model/check.sh late-effect
+sh test/model/check.sh other-tab
 sh test/model/check.sh parallel
 sh test/model/check.sh action
 sh test/model/check.sh drop
@@ -770,7 +770,11 @@ sh test/model/check.sh drop
 
 `config` checks [concurrent reads](test/model/ConfigRead.tla) and [restart rules](test/model/ConfigRestart.tla). Four faulty variants must produce counterexamples for mixed revisions, stale inheritance, merged overrides and lost snapshots.
 
-The [bounded drain model](test/model/BoundedDrain.tla) allows a browser never to reply. The `drain` scenario checks that the closing tab stays reserved and submitted requests eventually settle or reach a fenced session. The `flow-close` trace shows a Flow closing only the page used by its step. `by-admission` incorrectly chooses the reservation as the target and violates `LiveUse`. Removing recovery in `unbounded` produces a counterexample. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
+The [invocation model](test/model/Invocation.tla) follows one command and the next owner of the same tab. It checks cancellation during startup, queued script messages, delayed callbacks, plugin notifications and dialog ownership. Only the host must keep making progress. A browser reply or callback may never arrive. Run `late-effect` to see an earlier browser action take effect after the next command starts. The old command cannot send another action or release the new owner's reservation.
+
+The [input hold model](test/model/InputHolds.tla) keeps a tab blocked if the driver cannot confirm cleanup. `reuse-fenced` catches an attempt to reuse it. `other-tab` shows that another tab can still run. CI runs the full suite on Linux, including the expected counterexamples. These checks cover the bounded scenarios and assumptions in each model.
+
+The [bounded drain model](test/model/BoundedDrain.tla) lets an ordinary browser or plugin call go unanswered. In `drain` the command must give up its local wait and release its reservation while keeping the tabs and session open. The `tab-close` and `session-close` counterexamples violate `PreserveBrowser`. The `unbounded` counterexample waits indefinitely and violates `Resolved`. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
 
 The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 

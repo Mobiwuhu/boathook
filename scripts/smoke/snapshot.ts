@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
 type Node = {
@@ -25,12 +24,7 @@ function byName(nodes: Node[], name: string) {
 	return found;
 }
 
-export async function checkSnapshot({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkSnapshot({ run, command, sessions }: Harness) {
 	const name = "snapshot-fixture";
 	sessions.add(name);
 	const fixture = Bun.serve({
@@ -81,7 +75,7 @@ export async function checkSnapshot({
 	try {
 		await run("session", "start", name, "--url", fixture.url.href);
 		await cli(
-			"page-eval",
+			"run-code",
 			"page.frameLocator('iframe').frameLocator('iframe').getByRole('button').waitFor({ state: 'attached' })",
 		);
 		const initial = await read();
@@ -235,25 +229,15 @@ export async function checkSnapshot({
 		);
 		byName((await read()).nodes, "Background action");
 
-		const flow = join(scratch, "snapshot.flow.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "snapshot",
-						input: {
-							selector: "#region",
-							depth: 1,
-							compact: true,
-							urls: true,
-							interactive: true,
-						},
-					},
-				],
-			}),
+		await read(
+			"--selector",
+			"#region",
+			"--depth",
+			"1",
+			"--compact",
+			"--urls",
+			"--interactive",
 		);
-		assert.equal((await json("flow", "run", flow)).summary.passed, 1);
 		for (const args of [
 			["--depth", "-1"],
 			["--depth", "1.5"],
@@ -281,7 +265,7 @@ export async function checkSnapshot({
 			"--urls",
 		]);
 		console.log(
-			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal and Flow",
+			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal",
 		);
 	} finally {
 		fixture.stop(true);

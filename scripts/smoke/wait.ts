@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
-export async function checkWait({ run, command, sessions, scratch }: Harness) {
+export async function checkWait({ run, command, sessions }: Harness) {
 	const name = "wait-fixture";
 	sessions.add(name);
 	const image = Promise.withResolvers<void>();
@@ -106,7 +105,7 @@ export async function checkWait({ run, command, sessions, scratch }: Harness) {
 		for (const state of ["load", "networkidle"])
 			assert.deepEqual(await data("wait", "--load", state), { state });
 		await cli(
-			"page-eval",
+			"run-code",
 			"page.frame({name:'child'}).evaluate(() => window.appReady = true, undefined, false)",
 		);
 		await cli(
@@ -114,26 +113,16 @@ export async function checkWait({ run, command, sessions, scratch }: Harness) {
 			"--fn",
 			"document.title === 'Child' && window.appReady === true",
 		);
-		const flow = join(scratch, "wait.flow.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "wait", input: { target: "#child", state: "attached" } },
-					{ command: "wait", input: { load: "load" } },
-					{ command: "wait", input: { text: "Child text" } },
-					{ command: "wait", input: { url: "/child$", urlMatch: "regex" } },
-					{
-						command: "wait",
-						input: {
-							fn: "document.title === 'Child' && window.appReady === true",
-						},
-					},
-					{ command: "wait", input: { target: "25" } },
-				],
-			}),
+		await cli("wait", "#child", "--state", "attached");
+		await cli("wait", "--load", "load");
+		await cli("wait", "--text", "Child text");
+		await cli("wait", "--url", "/child$", "--url-match", "regex");
+		await cli(
+			"wait",
+			"--fn",
+			`document.title === "Child" && window.appReady === true`,
 		);
-		assert.equal((await data("flow", "run", flow)).summary.passed, 6);
+		await cli("wait", "25");
 		await cli("frame", "main");
 		await cli(
 			"eval",
@@ -180,7 +169,7 @@ export async function checkWait({ run, command, sessions, scratch }: Harness) {
 		assert.deepEqual(Object.keys(item.schema.args.properties), ["target"]);
 		assert.equal(item.actions, undefined);
 		console.log(
-			"PASS: wait modes, scopes, deadlines, Flow, named inputs and discovery",
+			"PASS: wait modes, scopes, deadlines, CLI arguments and discovery",
 		);
 	} finally {
 		image.resolve();

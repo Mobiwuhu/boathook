@@ -62,7 +62,9 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `command.inspect({ name, summary, args, flags, run })` 只提供 `input`、`execution` 和 `config.current` 副本。检查按会话顺序执行，不能改配置或访问页面，也不会更新 `LAST USED`。
 - `command.session({ name, summary, args, flags, run })` 将 `{ config, input, execution }` 交给 `run`。命令在会话内独占执行，零页时也可用。`config.current` 提供含默认值的已提交配置。返回 `config.change(saved => ({ options, data }))` 可提交新的配置和成功回执。
 - `input` 由解析后的 `args` 与 `flags` 合并而成，字段名必须唯一。文件参数用 `callerPath()` 按调用 CLI 时的目录解析相对路径。文件列表用 `z.array(callerPath())`。
-- 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。Flow 报告器可以从步骤回执读取附件。
+- 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。
+
+每次命令调用都会获得独立的原生 `AbortSignal`。宿主会捕获直接注册在 `execution.signal` 上的监听器抛出的异常和返回的 Promise 拒绝。插件和守护进程共用进程。插件应自行处理定时器、独立异步任务和自建信号监听器中的异常。插件里的同步死循环可能阻塞守护进程。
 
 ## 插件文案
 

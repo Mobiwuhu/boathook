@@ -21,16 +21,15 @@ import {
 	overridePlugin,
 	type SessionConfig,
 } from "../config/session.ts";
-import { CustomReporterRegistry } from "../flows/custom-reporter.ts";
-import { isFlowReporter } from "../flows/reporters.ts";
 import type { Request } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
+import { waitForResult } from "../runtime/timeout.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import { loadProductPlugin, validateRuntimeOptions } from "./modules.ts";
+import { pluginSignal } from "./signal.ts";
 
 const savedOptions = z.json().optional();
-const neverAborted = new AbortController().signal;
 
 type PluginInvocation = {
 	request: Request;
@@ -77,12 +76,16 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function commandExecution({
-	executionDeadline,
-	signal,
-}: PluginInvocation): PluginExecution {
+function commandExecution(
+	id: string,
+	{ executionDeadline, signal }: PluginInvocation,
+): PluginExecution {
 	return Object.freeze({
-		signal: signal ?? neverAborted,
+		signal: pluginSignal(signal, () =>
+			createLogger().warn(t("plugins.host.cancellationListenerFailed"), {
+				plugin: id,
+			}),
+		),
 		remainingMs: () =>
 			executionDeadline === undefined
 				? undefined
@@ -102,10 +105,17 @@ function assertCanCommit(execution: PluginExecution): void {
 
 async function runPluginCommand(
 	id: string,
-	run: () => Promise<Response>,
+	invocation: PluginInvocation,
+	run: (execution: PluginExecution) => unknown,
+	commit?: (result: unknown, execution: PluginExecution) => Promise<Response>,
 ): Promise<Response> {
 	try {
-		return await run();
+		invocation.signal?.throwIfAborted();
+		const execution = commandExecution(id, invocation);
+		// Only abandon plugin code. Once the host begins a configuration
+		// transaction, it must finish committing or rolling back before reuse.
+		const result = await waitForResult(invocation.signal, run(execution));
+		return commit ? await commit(result, execution) : pluginResponse(result);
 	} catch (error) {
 		if (isCommandError(error)) return pluginError(error);
 		return {
@@ -185,7 +195,6 @@ export async function createSessionPlugins(
 	const pageWork = new Set<Promise<void>>();
 	const contextResources = new AsyncDisposableStack();
 	const info: SessionPluginManifest[] = [];
-	const customReporters = new CustomReporterRegistry();
 
 	function browser(): BrowserOperations {
 		if (!operations)
@@ -418,13 +427,8 @@ export async function createSessionPlugins(
 				return {
 					scope: "page",
 					run: (invocation) =>
-						runPluginCommand(plugin.name, async () =>
-							pluginResponse(
-								await run({
-									page: pageFacade(invocation.page),
-									execution: commandExecution(invocation),
-								}),
-							),
+						runPluginCommand(plugin.name, invocation, (execution) =>
+							run({ page: pageFacade(invocation.page), execution }),
 						),
 				};
 			}
@@ -433,42 +437,45 @@ export async function createSessionPlugins(
 				return {
 					scope: "inspect",
 					run: (invocation) =>
-						runPluginCommand(plugin.name, async () =>
-							pluginResponse(
-								await run({
-									execution: commandExecution(invocation),
-									config: Object.freeze({
-										current: structuredClone(loaded.options),
-									}),
+						runPluginCommand(plugin.name, invocation, (execution) =>
+							run({
+								execution,
+								config: Object.freeze({
+									current: structuredClone(loaded.options),
 								}),
-							),
+							}),
 						),
 				};
 			}
 			const run = command.prepare(argv);
 			return {
 				scope: "session",
-				run: (invocation) =>
-					runPluginCommand(plugin.name, async () => {
-						const edits = new Map<symbol, ConfigEdit>();
-						const execution = commandExecution(invocation);
-						const result = await run({
-							execution,
-							config: Object.freeze<PluginConfig>({
-								current: structuredClone(loaded.options),
-								change(edit) {
-									const change = Symbol();
-									edits.set(change, edit);
-									return change;
-								},
+				run: (invocation) => {
+					const edits = new Map<symbol, ConfigEdit>();
+					return runPluginCommand(
+						plugin.name,
+						invocation,
+						(execution) =>
+							run({
+								execution,
+								config: Object.freeze<PluginConfig>({
+									current: structuredClone(loaded.options),
+									change(edit) {
+										const change = Symbol();
+										edits.set(change, edit);
+										return change;
+									},
+								}),
 							}),
-						});
-						const edit =
-							typeof result === "symbol" ? edits.get(result) : undefined;
-						return edit
-							? saveOptions(loaded, edit, execution)
-							: pluginResponse(result);
-					}),
+						async (result, execution) => {
+							const edit =
+								typeof result === "symbol" ? edits.get(result) : undefined;
+							return edit
+								? saveOptions(loaded, edit, execution)
+								: pluginResponse(result);
+						},
+					);
+				},
 			};
 		});
 	}
@@ -492,21 +499,9 @@ export async function createSessionPlugins(
 		info.push({ ...manifest, entry: spec.entry, source: spec.source });
 		for (const command of instance.commands ?? [])
 			registerCommand(loaded, command);
-		for (const reporter of instance.reporters ?? []) {
-			if (isFlowReporter(reporter.name) || customReporters.has(reporter.name))
-				throw new CommandError(
-					"INVALID_PLUGIN",
-					t("plugins.host.pluginSReporterAlreadyInUse", {
-						id: spec.id,
-						name: reporter.name,
-					}),
-				);
-			customReporters.register(reporter);
-		}
 	}
 	return {
 		prepare: (name: string, argv: string[]) => commands.get(name)?.(argv),
-		configuration: () => structuredClone(applied),
 		inspectConfiguration(id?: string): Response {
 			try {
 				return jsonResponse(inspectConfig(applied, id, rollbackFailed));
@@ -520,7 +515,6 @@ export async function createSessionPlugins(
 		requireHealthyConfiguration,
 		manifests: Object.freeze(info),
 		manifest: (id: string) => info.find((entry) => entry.id === id),
-		customReporters,
 		async prepareContext(
 			context: BrowserContext,
 			url: string | undefined,

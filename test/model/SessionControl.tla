@@ -10,15 +10,15 @@ Pages == IF Scenario = "names" THEN {"A", "C"} ELSE {"A", "B"}
 InitialPages == IF Scenario = "names" THEN {"A"} ELSE Pages
 TabNames == {"codem", "wbs", "chat"}
 Requests == CASE Scenario = "observe" -> {"left", "right"}
-              [] Scenario \in {"wait", "effects"} -> {"flow", "left"}
-              [] OTHER -> {"flow", "left", "right"}
+              [] Scenario \in {"wait", "effects"} -> {"session", "left"}
+              [] OTHER -> {"session", "left", "right"}
 Slots == IF Scenario = "effects" THEN 1..2 ELSE {1}
 DialogNumbers == 1..2
 UsesInFlight == {"preparing", "dispatched", "settling"}
 Terminals == {"done", "notStarted", "pageGone", "nameNotFound"}
 Phases == {"new", "queued", "running", "draining"} \union Terminals
 Observes(r) == Scenario = "observe" /\ r = "left"
-MaxSteps(r) == IF r = "flow" \/ Observes(r) THEN 2 ELSE 1
+MaxSteps(r) == IF Observes(r) THEN 2 ELSE 1
 Covers(held, used) == held = Context \/ held = used
 Conflicts(a, b) == Covers(a, b) \/ Covers(b, a)
 
@@ -58,7 +58,7 @@ Resolve(selector) ==
     THEN IF Named(selector) = {} THEN None ELSE CHOOSE p \in Named(selector): TRUE
     ELSE selector
 Selectors(r) ==
-    CASE r = "flow" -> {Context}
+    CASE r = "session" -> {Context}
       [] Scenario = "names" -> IF r = "left" THEN {"codem"} ELSE {"codem", "chat"}
       [] r = "left" -> IF Scenario = "queue" THEN {Selected, "codem"} ELSE {Selected}
       [] OTHER -> {"A", "wbs"}
@@ -78,7 +78,6 @@ Eligible(r) ==
     /\ \A q \in Queued \ s.overdue:
            Earlier(q, r) => ~Conflicts(Target(q), Target(r))
     /\ \A q \in Active: ~Occupied(q, Target(r))
-    /\ \A p \in Pages: Covers(Target(r), p) => ~HasWait(p, "idleAnswering")
 
 Submit(r, selector) ==
     /\ Phase(r) = "new"
@@ -101,25 +100,25 @@ Admit(r) ==
        IF target \in s.open \union {Context}
        THEN s' = [s EXCEPT !.request[r].phase = "running", !.request[r].held = target]
        ELSE s' = [s EXCEPT !.request[r].phase = "pageGone"]
-BetweenSteps(r) ==
+SessionReady(r) ==
     /\ Phase(r) = "running"
     /\ Held(r) = Context
     /\ ~HasWork(r)
 Select(r, p) ==
-    /\ BetweenSteps(r)
+    /\ SessionReady(r)
     /\ p \in s.open
     /\ s.selected # p
     /\ s' = [s EXCEPT !.selected = p]
 Rename(r) ==
     /\ Scenario = "names"
-    /\ BetweenSteps(r)
+    /\ SessionReady(r)
     /\ "A" \in s.open
     /\ s.names["A"] = "codem"
     /\ Named("chat") = {}
     /\ s' = [s EXCEPT !.names["A"] = "chat"]
 Open(r) ==
     /\ Scenario = "names"
-    /\ BetweenSteps(r)
+    /\ SessionReady(r)
     /\ "C" \notin s.created
     /\ Named("codem") = {} \/ Fault = "duplicateName"
     /\ s' = [s EXCEPT !.created = @ \union {"C"}, !.open = @ \union {"C"},
@@ -164,8 +163,9 @@ Authorized(caller, owner, number, p) ==
 BeginPageUse(caller, owner, number, p, slot) ==
     /\ Authorized(caller, owner, number, p)
     /\ Call(owner, slot).page = None
-    /\ s' = [s EXCEPT !.request[owner].work.calls[slot] = [page |-> p, phase |-> "preparing"],
-                     !.wait[p] = [d \in DialogNumbers |-> Claim(s.wait[p][d], owner, number)]]
+    \* A pre-existing dialog rejects this call without acquiring the page.
+    /\ s' = [s EXCEPT !.request[owner].work.calls[slot] =
+             [page |-> p, phase |-> IF HasWait(p, "waiting") THEN "done" ELSE "preparing"]]
 
 Dispatch(r, slot) ==
     /\ Phase(r) = "running"
@@ -226,7 +226,9 @@ Release(r) ==
     /\ \/ Phase(r) = "draining" \/ Work(r).number = MaxSteps(r)
        \/ Observes(r) /\ Work(r).number = 1 /\ (\E q \in Active: Occupied(q, "B"))
     /\ s' = [s EXCEPT !.request[r].phase = "done", !.request[r].held = None]
-ExecutionTimeout(r) ==
+\* Both the execution deadline and an unexpected client disconnect revoke
+\* dispatch. A dialog handoff is an intentional reply, not a disconnect.
+CancelExecution(r) ==
     /\ Phase(r) = "running"
     /\ s' = [s EXCEPT !.request[r].phase = "draining"]
 
@@ -244,19 +246,15 @@ DialogOpened(p) ==
                          !.wait[p][number] = [phase |-> "waiting", owner |-> owner, work |-> work]]
 Reply(p, number) ==
     /\ s.wait[p][number].phase = "waiting"
-    /\ LET owner == s.wait[p][number].owner IN
-       IF owner # None
-       THEN s' = [s EXCEPT !.wait[p][number].phase = "answering"]
-       ELSE /\ s.shutdown = "open"
-            /\ ~HasWait(p, "idleAnswering")
-            /\ \A r \in Active: ~Covers(Held(r), p)
-            /\ \A r \in Queued \ s.overdue: ~Covers(Target(r), p)
-            /\ s' = [s EXCEPT !.wait[p][number].phase = "idleAnswering"]
+    /\ s.shutdown = "open" \/ s.wait[p][number].owner # None
+    /\ s' = [s EXCEPT !.wait[p][number].phase = "answering"]
 DialogSettled(p, number) ==
-    /\ s.wait[p][number].phase \in {"answering", "idleAnswering"}
+    /\ s.wait[p][number].phase = "answering"
     /\ s' = [s EXCEPT !.wait[p][number] = EmptyWait]
 
-DismissOnTimeout(p, number) ==
+\* Only managed PageUse calls own these waits. A script dialog stays with
+\* its page across invocation disposal (Invocation.KeepDialog).
+DismissOnCancel(p, number) ==
     /\ s.wait[p][number].owner \in Active
     /\ Phase(s.wait[p][number].owner) = "draining"
     /\ Reply(p, number)
@@ -293,13 +291,13 @@ ContextClosed ==
                           ELSE s.request[r]]]
 
 Service ==
-    \/ \E r \in Requests: Expire(r) \/ Admit(r) \/ Release(r) \/ ExecutionTimeout(r)
+    \/ \E r \in Requests: Expire(r) \/ Admit(r) \/ Release(r) \/ CancelExecution(r)
     \/ \E r \in Requests: \E k \in 1..MaxSteps(r):
           Return(r, k) \/ CleanupSettled(r, k) \/ RetireWork(r, k)
           \/ (\E slot \in Slots: CallSettled(r, k, slot))
     \/ \E r \in Requests, slot \in Slots: FinishPageUse(r, slot)
     \/ \E r \in Requests: Start(r)
-    \/ \E p \in Pages, k \in DialogNumbers: DismissOnTimeout(p, k) \/ DialogSettled(p, k)
+    \/ \E p \in Pages, k \in DialogNumbers: DismissOnCancel(p, k) \/ DialogSettled(p, k)
     \/ ContextClosed
 Idle == Active = {} /\ Queued = {} /\ UNCHANGED s
 Next ==
@@ -337,7 +335,7 @@ TypeOK ==
            /\ \A slot \in Slots: (Call(r, slot).page = None) <=> (Call(r, slot).phase = None)
     /\ s.seen \in [Pages -> 0..2]
     /\ \A p \in Pages, number \in DialogNumbers:
-           s.wait[p][number].phase \in {None, "waiting", "answering", "idleAnswering"}
+           s.wait[p][number].phase \in {None, "waiting", "answering"}
 Exclusive == \A r, q \in Active: r # q => ~Occupied(r, Held(q))
 QueueDeadline == \A r \in Active: r \notin s.overdue
 QueueBarrier == \A r \in Active, q \in Queued \ s.overdue: Earlier(q, r) => Target(q) # Context
@@ -360,16 +358,16 @@ WaitCoverage == \A p \in Pages, number \in DialogNumbers:
            /\ HasWork(wait.owner)
            /\ Work(wait.owner).number = wait.work
            /\ UsesPage(wait.owner, p)
-    /\ wait.phase = "idleAnswering" => \A r \in Active: ~Covers(Held(r), p)
+    /\ wait.phase = "waiting" /\ wait.owner = None => WorkingOn(p) = {}
 NoUnownedDispatch == ~s.unauthorized
 NoOrphanedCall == s.detached = None \/ (s.detached \in Active /\ HasWork(s.detached))
 HasDispatchedCall(r) == \E slot \in Slots: Call(r, slot).phase = "dispatched"
 NoParallelCalls == \A r, q \in Active: r # q => ~(HasDispatchedCall(r) /\ HasDispatchedCall(q))
-NoFlowReplyOnB ==
-    ~( /\ Held("flow") = Context
+NoSessionReplyOnB ==
+    ~( /\ Held("session") = Context
        /\ "left" \in Queued /\ Target("left") = "A"
-       /\ \E slot \in Slots: Call("flow", slot) = [page |-> "B", phase |-> "preparing"]
-       /\ \E d \in DialogNumbers: s.wait["B"][d].phase = "answering" /\ s.wait["B"][d].owner = "flow")
+       /\ \E slot \in Slots: Call("session", slot) = [page |-> "B", phase |-> "preparing"]
+       /\ \E d \in DialogNumbers: s.wait["B"][d].phase = "answering" /\ s.wait["B"][d].owner = "session")
 FencedShutdown ==
     /\ s.shutdown # "open" => Queued = {} /\ \A r \in Active: Phase(r) = "draining"
     /\ s.shutdown = "closed" => Active = {} /\ s.open = {}

@@ -75,7 +75,7 @@ export async function checkPinAndDialogs({
 		const chromeActive = async () =>
 			JSON.parse(
 				await cli(
-					"page-eval",
+					"run-code",
 					"await page.context().serviceWorkers().find(worker => worker.url().startsWith('chrome-extension://')).evaluate(async () => JSON.stringify((await chrome.tabs.query({ active: true })).map(({ id, index }) => ({ id, index }))))",
 				),
 			);
@@ -119,7 +119,7 @@ export async function checkPinAndDialogs({
 			original,
 		);
 		assert.deepEqual(await chromeActive(), foregroundA);
-		await cli(...scoped(other, "page-eval", "await page.bringToFront()"));
+		await cli(...scoped(other, "run-code", "await page.bringToFront()"));
 		assert.deepEqual(await chromeActive(), foregroundB);
 		assert.equal(await cli("title"), "original");
 		await cli("--tab", "docs", "tab", "switch");
@@ -149,28 +149,17 @@ export async function checkPinAndDialogs({
 			(await data(["--tab", "missing", "tab", "switch"], 2)).error.code,
 			"TAB_NOT_FOUND",
 		);
-		const flowPath = join(project, "switch.json");
-		await Bun.write(
-			flowPath,
-			JSON.stringify({
-				steps: [
-					{ command: "tab switch", tab: "other" },
-					{ command: "title", tab: replacement },
-					{ command: "title" },
-				],
-			}),
+		assert.equal(
+			(await detail(...scoped("other", "tab", "switch"))).activeTabId,
+			other,
 		);
-		const flow = await detail("flow", "run", flowPath);
-		assert.equal(flow.steps[0].response.data.activeTabId, other);
-		assert.equal(flow.steps[1].response.data, "replacement");
-		assert.equal(flow.steps[2].response.data, "other");
+		assert.equal(await cli(...scoped(replacement, "title")), "replacement");
+		assert.equal(await cli("title"), "other");
 		assert.equal((await chromeActive())[0].id, foregroundB[0].id);
-		await Bun.write(
-			flowPath,
-			JSON.stringify({ steps: [{ command: "title", tab: original }] }),
+		assert.equal(
+			(await data(scoped(original, "title"), 2)).error.code,
+			"TAB_GONE",
 		);
-		const failed = await data(["flow", "run", flowPath], 2);
-		assert.equal(failed.data.steps[0].response.code, "TAB_GONE");
 
 		assert.deepEqual(await detail(...scoped(other, "dialog", "status")), {
 			autoMode: "none",
@@ -268,26 +257,15 @@ export async function checkPinAndDialogs({
 			false,
 		);
 		assert.equal(await cli(...scoped(other, "title")), "false");
-		await Bun.write(
-			flowPath,
-			JSON.stringify({
-				steps: [
-					{ command: "dialog auto-accept", tab: replacement },
-					{
-						command: "click",
-						tab: replacement,
-						input: { selector: "#confirm" },
-					},
-					{ command: "title", tab: replacement },
-				],
-			}),
+		assert.deepEqual(
+			await detail(...scoped(replacement, "dialog", "auto-accept")),
+			{
+				tabId: replacement,
+				autoMode: "accept",
+			},
 		);
-		const automated = await detail("flow", "run", flowPath);
-		assert.deepEqual(automated.steps[0].response.data, {
-			tabId: replacement,
-			autoMode: "accept",
-		});
-		assert.equal(automated.steps[2].response.data, "true");
+		await cli(...scoped(replacement, "click", "#confirm"));
+		assert.equal(await cli(...scoped(replacement, "title")), "true");
 		await run(["session", "stop", name]);
 		await run(["session", "start", name]);
 		assert.equal(
@@ -349,7 +327,7 @@ export async function checkPinAndDialogs({
 			);
 		}
 		console.log(
-			"PASS: stable tab ID, temporary and persistent selection, four dialog types and policy, one reply, timeout, Flow, help, discovery and completion",
+			"PASS: stable tab ID, temporary and persistent selection, four dialog types and policy, one reply, timeout, help, discovery and completion",
 		);
 	} finally {
 		await invoke(["session", "stop", name]);

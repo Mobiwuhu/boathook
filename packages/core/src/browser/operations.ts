@@ -8,16 +8,21 @@ import type {
 	Route,
 	WebSocketRoute,
 } from "playwright";
+import { waitForResult } from "../runtime/timeout.ts";
 import type { PageDialogs, PendingDialog } from "./dialogs.ts";
+import type { BrowserListeners } from "./listeners.ts";
 import {
 	type BrowserMethod,
 	type Callback,
 	PlaywrightViews,
 	type BrowserResource as Resource,
 } from "./playwright-views.ts";
+import { openScriptChannel } from "./script-channel.ts";
 
 class BrowserOperation {
 	accepting = true;
+	readonly listeners = new Map<BrowserListeners, object>();
+	listenerFailure?: { error: unknown };
 	private readonly pending = new Set<Promise<void>>();
 	private readonly dialogs = new Set<PendingDialog>();
 	private cancelled = false;
@@ -38,16 +43,25 @@ class BrowserOperation {
 		});
 	}
 
-	ownDialog(pending: PendingDialog): void {
+	listenerFailed(error: unknown): void {
+		if (!this.signal?.aborted) this.listenerFailure ??= { error };
+	}
+
+	callback(invoke: () => unknown, listener = false): unknown {
+		const result = invoke();
+		if (!isPromise(result)) return result;
+		// Only the command's wait expires. Playwright owns the actual result of
+		// a predicate or route handler and must not receive our cancellation.
+		const wait = this.track(() => waitForResult(this.signal, result));
+		return listener ? wait : result;
+	}
+
+	dialogOpened(pending: PendingDialog): void {
 		this.dialogs.add(pending);
 		const settled = () => this.dialogs.delete(pending);
 		void pending.settled.then(settled, settled);
 		if (this.cancelled) pending.answer({ action: "dismiss" });
-		// Give synchronous auto-answers priority over an interactive handoff.
-		else if (this.notice)
-			queueMicrotask(() => {
-				if (pending.waiting) this.notice?.(pending);
-			});
+		else if (pending.waiting) this.notice?.(pending);
 	}
 
 	cancel = (): void => {
@@ -56,6 +70,9 @@ class BrowserOperation {
 	};
 
 	async drain(): Promise<void> {
+		for (const [listeners, target] of this.listeners)
+			listeners.clear(target, undefined, undefined, this);
+		this.listeners.clear();
 		while (this.pending.size) await Promise.all(this.pending);
 	}
 }
@@ -78,9 +95,9 @@ class PageUse {
 		);
 	}
 
-	ownDialog(dialog: PendingDialog): void {
+	dialogOpened(dialog: PendingDialog): void {
 		this.track(() => dialog.settled);
-		this.operation.ownDialog(dialog);
+		this.operation.dialogOpened(dialog);
 	}
 }
 
@@ -144,6 +161,7 @@ const cleanupMethods = new Set([
 ]);
 const modalSafeMethods = new Set([
 	...cleanupMethods,
+	"bringToFront",
 	"close",
 	"url",
 	"type",
@@ -174,7 +192,6 @@ const observationMethods = new Set([
 ]);
 
 type PageLifecycle = {
-	usePage?: (page: Page) => (() => void) | undefined;
 	adoptPage?: (page: Page) => void | Promise<void>;
 	newScratchPage?: () => Promise<Page>;
 	closePage?: (page: Page, options?: { reason?: string }) => Promise<void>;
@@ -183,6 +200,7 @@ type PageLifecycle = {
 type BrowserExecution = {
 	operation: BrowserOperation;
 	observationOnly?: boolean;
+	orderedInput?: boolean;
 	persistentPage?: Page;
 	beforePageDispatch?: () => void;
 };
@@ -206,10 +224,10 @@ export class BrowserOperations {
 
 	attach(page: Page, dialogs: PageDialogs): void {
 		this.dialogs.set(page, dialogs);
-		dialogs.attach(() => this.pageUses.get(page));
+		// A script channel can disappear independently of its page. Only an
+		// in-flight managed page call needs to follow a new dialog to settlement.
+		dialogs.onOpen = (dialog) => this.pageUses.get(page)?.dialogOpened(dialog);
 		page.once("close", () => this.dialogs.delete(page));
-		const owner = this.pageUses.get(page);
-		if (owner) dialogs.pending?.claim(owner);
 	}
 
 	async run<T>(
@@ -268,10 +286,11 @@ export class BrowserOperations {
 		invoke: () => T,
 	): Promise<Awaited<T>> {
 		const { signal, cancel } = operation;
+		let output: Awaited<T>;
 		signal?.addEventListener("abort", cancel, { once: true });
 		try {
 			const result = this.current.run({ operation }, invoke);
-			return isPromise(result)
+			output = isPromise(result)
 				? ((await result) as Awaited<T>)
 				: (result as Awaited<T>);
 		} catch (error) {
@@ -282,10 +301,41 @@ export class BrowserOperations {
 			await operation.drain();
 			signal?.removeEventListener("abort", cancel);
 		}
+		if (operation.listenerFailure) throw operation.listenerFailure.error;
+		return output;
 	}
 
 	expose<T extends Resource>(resource: T): T {
 		return this.views.wrap(resource, resource) as T;
+	}
+
+	scriptChannel(page: Page, send: (message: unknown) => void) {
+		this.authorize(this.context);
+		return openScriptChannel(page, send, {
+			newPage: async () => {
+				const target = await this.context.newPage();
+				await this.ready(target);
+				return target;
+			},
+			close: (target) => this.pages.closePage?.(target) ?? target.close(),
+			answer: async (dialog, accept, text) => {
+				const owner = dialog.page();
+				if (owner)
+					await this.dialogs
+						.get(owner)
+						?.capture(dialog)
+						.answer(
+							accept ? { action: "accept", text } : { action: "dismiss" },
+						);
+			},
+		});
+	}
+
+	// A physical input owner must release its key or button after the driver
+	// finishes. Ordinary input, including wheel and press, has no such owner.
+	withOrderedInput<T>(run: () => T): T {
+		const execution = this.authorize();
+		return this.current.run({ ...execution, orderedInput: true }, run);
 	}
 
 	withPageDispatch<T>(beforePageDispatch: () => void, run: () => T): T {
@@ -411,18 +461,10 @@ export class BrowserOperations {
 		if (use && use.operation !== operation)
 			throw new Error(t("browser.operations.overlappingWorkSameBrowserPage"));
 		if (!use) {
-			const release = this.pages.usePage?.(page);
-			use = new PageUse(operation, () => {
-				release?.();
-				this.pageUses.delete(page);
-			});
+			use = new PageUse(operation, () => this.pageUses.delete(page));
 			this.pageUses.set(page, use);
 		}
-		const owned = use;
-		return owned.track(() => {
-			this.dialogs.get(page)?.pending?.claim(owned);
-			return invoke();
-		});
+		return use.track(invoke);
 	}
 
 	private call(
@@ -467,27 +509,34 @@ export class BrowserOperations {
 					execution.beforePageDispatch?.();
 				const result = this.invoke(execution, method, resource, input);
 				if (!isPromise(result)) return this.views.wrap(result, resource);
-				return Promise.resolve(result).then(async (value) => {
+				const reply = Promise.resolve(result).then(async (value) => {
 					if (!operation.lifecycle && value && typeof value === "object") {
+						// A cancelled snapshot has no caller left to dispose a late handle.
+						if (
+							operation.signal?.aborted &&
+							"dispose" in value &&
+							typeof value.dispose === "function"
+						) {
+							await value.dispose();
+							return;
+						}
 						const page = this.pageFor(value);
 						if (page === value) await this.ready(page);
 					}
 					return this.views.wrap(value, resource);
 				});
+				if (execution.orderedInput || cleanupMethods.has(name)) return reply;
+				return waitForResult(operation.signal, reply);
 			};
 			if (!usesPage) return operation.track(dispatch);
 			const page = resource as Page;
-			// Cleanup may run with a modal open. It must not claim the modal or
-			// wait for itself, but its outstanding driver call still has an owner.
-			if (modalSafeMethods.has(name)) {
-				const retire = this.pages.usePage?.(page);
-				return operation.track(() => onSettlement(dispatch, () => retire?.()));
-			}
+			// Cleanup and replies must remain usable while a dialog is open.
+			if (modalSafeMethods.has(name)) return operation.track(dispatch);
+			this.dialogs.get(page)?.assertUnblocked();
 			return this.usePage(page, operation, async () => {
-				await this.ready(page);
-				const dialogs = this.dialogs.get(page);
-				for (let wait = dialogs?.blocking; wait; wait = dialogs?.blocking)
-					await wait;
+				const ready = this.ready(page);
+				if (ready) await waitForResult(operation.signal, ready);
+				this.dialogs.get(page)?.assertUnblocked();
 				operation.signal?.throwIfAborted();
 				return dispatch();
 			});
@@ -520,9 +569,18 @@ export class BrowserOperations {
 				t("browser.operations.onlyBrowserCanEmitItsEvents"),
 			);
 		if (name === "removeAllListeners")
-			return listeners.clear(target, args[0], args[1], persistent);
+			return listeners.clear(
+				target,
+				args[0],
+				args[1],
+				persistent ? undefined : operation,
+			);
 		if (name === "off" || name === "removeListener") {
-			const wrapped = listeners.off(args[0], args[1] as Callback, persistent);
+			const wrapped = listeners.off(
+				args[0],
+				args[1] as Callback,
+				persistent ? undefined : operation,
+			);
 			return wrapped
 				? Reflect.apply(invoke, target, [args[0], wrapped])
 				: target;
@@ -599,12 +657,15 @@ export class BrowserOperations {
 						execution.observationOnly ||
 						!operation.accepting ||
 						operation.signal?.aborted;
-					return operation.track(() =>
+					return operation.callback(() =>
 						this.current.run({ ...execution, observationOnly }, call),
 					);
 				}
-				if (operation.accepting)
-					return operation.track(() => this.current.run(execution, call));
+				if (operation.accepting && !operation.signal?.aborted)
+					return operation.callback(
+						() => this.current.run(execution, call),
+						role === "listener",
+					);
 				if (persistent) {
 					const page =
 						resource !== this.context
@@ -628,10 +689,11 @@ export class BrowserOperations {
 				const once = method === "once" || method === "prependOnceListener";
 				const prepend =
 					method === "prependListener" || method === "prependOnceListener";
+				if (!persistent) operation.listeners.set(listeners, target);
 				args[1] = listeners.add(args[0], callback, bind(callback, "listener"), {
 					once,
 					prepend,
-					lifecycle: persistent,
+					owner: persistent ? undefined : operation,
 				});
 			} else if (handlerMethods.has(method)) {
 				const wrapped = bind(callback, "handler");

@@ -109,11 +109,9 @@ export function createProgram(json: boolean) {
 			if (data.activeCommand) {
 				const { command, elapsedMs, phase } = data.activeCommand;
 				const label =
-					phase === "recovering"
-						? t("cli.program.restoring")
-						: phase === "draining"
-							? t("cli.program.cleaningUp")
-							: t("cli.program.executing");
+					phase === "draining"
+						? t("cli.program.cleaningUp")
+						: t("cli.program.executing");
 				text += t("cli.program.hasBeenRunningMilliseconds", {
 					label,
 					command,

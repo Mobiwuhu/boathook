@@ -25,7 +25,6 @@ export type {
 	CommandAttachment,
 	CommandFailure,
 	CommandSuccess,
-	CustomReporter,
 	InspectionContext,
 	JsonSuccess,
 	NetworkRule,
@@ -38,9 +37,7 @@ export type {
 	PluginHandle,
 	PluginInstance,
 	PluginPage,
-	ReporterRenderContext,
 	Response,
 	SessionCommandContext,
-	StepResult,
 } from "./plugin/types.ts";
 export { PLUGIN_API_VERSION } from "./plugin/types.ts";

@@ -11,12 +11,9 @@ import {
 } from "./network-rules.ts";
 import { applyStealthScripts, buildStealthUA, stealthArgs } from "./stealth.ts";
 
-export type BrowserSettings = {
+type BrowserOptions = {
 	proxy?: BrowserContextOptions["proxy"];
 	args?: string[];
-};
-
-type BrowserOptions = BrowserSettings & {
 	instanceArgument?: string;
 	profilePath: string;
 	executablePath?: string;

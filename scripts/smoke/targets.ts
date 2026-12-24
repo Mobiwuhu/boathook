@@ -28,6 +28,12 @@ export function snapshotRefs(
 	]);
 }
 
+export function requiredRef(nodes: SnapshotNode[], name: string): string {
+	const target = snapshotRefs(nodes).find((node) => node.name === name);
+	assert.ok(target, `Missing snapshot ref for ${name}`);
+	return target.ref;
+}
+
 function serve(html: string, child: string) {
 	return Bun.serve({
 		hostname: "127.0.0.1",
@@ -56,11 +62,6 @@ export async function checkTargets({
 		assert.notEqual(result.code, 0, JSON.stringify({ args, ...result }));
 		return result.out + result.err;
 	};
-	const flow = async (steps: unknown[]) => {
-		const file = join(scratch, "targets.json");
-		await Bun.write(file, JSON.stringify({ steps }));
-		return file;
-	};
 	const button = `<button class="act" onclick="this.dataset.clicked='yes'">Save</button>`;
 	// A sandbox without allow-same-origin creates an opaque origin even on
 	// loopback. This keeps the cross-origin DOM boundary without relying on
@@ -80,7 +81,7 @@ export async function checkTargets({
 		// Starting a tab only guarantees the parent has navigated. Require the actual
 		// cross-origin subtree before querying the set of loaded frames.
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached',timeout:10000})`,
 		);
 		assert.equal(
@@ -100,34 +101,35 @@ export async function checkTargets({
 			(node: { name: string }) => node.name === "Save",
 		);
 		assert.equal(buttons.length, 2);
+		assert.ok(buttons[1]);
 		await cli("click", buttons[1].ref);
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#child').locator('[data-clicked]').count()`,
 			),
 			"1",
 		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').locator('.act').evaluate(button=>button.removeAttribute('data-clicked'))`,
 		);
 
 		// Loading a new document in the existing iframe must also invalidate
 		// references captured from a whole-tab snapshot, even at the same URL.
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frame({ name: 'child' }).goto(${JSON.stringify(childURL)}).then(()=>true)`,
 		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached'})`,
 		);
 		assert.match(await fail("click", buttons[1].ref), /stale/i);
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#child').locator('[data-clicked]').count()`,
 			),
 			"0",
@@ -153,9 +155,12 @@ export async function checkTargets({
 		await cli("frame", "switch", "--selector", "#child");
 		assert.equal(await cli("eval", "document.title"), "Child");
 		assert.equal(await cli("eval", "location.href"), childURL);
-		assert.equal(await cli("page-eval", "page.title()"), "Parent");
+		assert.equal(
+			await cli("run-code", "async page => await page.title()"),
+			"Parent",
+		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.evaluate(()=>document.querySelector('#before').remove())`,
 		);
 		const selected = (await data("frame", "list")).filter(
@@ -184,9 +189,7 @@ export async function checkTargets({
 			"eval",
 			"document.querySelector('.act').style.cssText='position:absolute;left:10px;top:50px;width:103px;height:35px'",
 		);
-		const childRef = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Save",
-		).ref;
+		const childRef = requiredRef((await data("snapshot")).nodes, "Save");
 		assert.equal(await cli("text", childRef), "Save");
 		assert.match(await cli("html", childRef), /^<button /);
 		assert.equal(await cli("html", childRef, "--inner"), "Save");
@@ -222,55 +225,21 @@ export async function checkTargets({
 		assert.equal(await cli("eval", "document.title"), "Parent");
 		assert.equal(await cli("--tab", first, "eval", "document.title"), "Child");
 		await cli("--tab", first, "tab", "switch");
-		const file = await flow([
-			{ command: "frame main" },
-			{ command: "frame switch", input: { selector: "#child" } },
-			{
-				if: {
-					condition: { elementVisible: "#only-child" },
-					// biome-ignore lint/suspicious/noThenProperty: Flow branch.
-					then: [
-						{
-							command: "eval",
-							input: { expression: "document.body.dataset.flow='yes'" },
-						},
-					],
-				},
-			},
-		]);
-		await cli("flow", "run", file);
-		assert.equal(await cli("eval", "document.body.dataset.flow"), "yes");
-		await fail(
-			"flow",
-			"run",
-			await flow([
-				{
-					if: {
-						condition: { elementNotVisible: "[" },
-						// biome-ignore lint/suspicious/noThenProperty: Flow branch.
-						then: [
-							{
-								command: "eval",
-								input: { expression: "document.body.dataset.flow='unsafe'" },
-							},
-						],
-					},
-				},
-			]),
-		);
-		assert.equal(await cli("eval", "document.body.dataset.flow"), "yes");
+		await cli("frame", "main");
+		await cli("frame", "switch", "--selector", "#child");
+		await cli("assert", "visible", "#only-child");
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.evaluate(()=>{const frame=document.querySelector('#child');frame.replaceWith(frame.cloneNode(true))})`,
 		);
 		await cli(
-			"page-eval",
+			"run-code",
 			`page.frameLocator('#child').locator('.act').waitFor({state:'attached'})`,
 		);
 		assert.match(await fail("click", ".act"), /detached/i);
 		assert.equal(
 			await cli(
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#child').locator('[data-clicked]').count()`,
 			),
 			"0",
@@ -288,7 +257,7 @@ export async function checkTargets({
 		assert.equal(await cli("eval", "document.title"), "Parent");
 		assert.equal(await cli("element-count", "[data-clicked]"), "0");
 		console.log(
-			"PASS: frame scope across origins, nested selectors, tabs, DOM reads and actions, Flow and detachment",
+			"PASS: frame scope across origins, nested selectors, tabs, DOM reads and actions and detachment",
 		);
 		await cli(
 			"eval",
@@ -423,9 +392,7 @@ export async function checkTargets({
 		await setBody(
 			`<input id="short" maxlength="3" value="old" aria-label="Code"><input id="note" value="seed" aria-label="Note"><input id="rewrite" oninput="this.value='x'"><button id="bad">Wrong</button>`,
 		);
-		const field = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Code",
-		).ref;
+		const field = requiredRef((await data("snapshot")).nodes, "Code");
 		for (const args of [
 			[field],
 			["--name", "Code"],
@@ -471,9 +438,7 @@ export async function checkTargets({
    <button id="combo" role="combobox" aria-expanded="false" aria-controls="choices" onclick="this.setAttribute('aria-expanded','true');document.getElementById('choices').hidden=false">Choose</button>
    <div role="listbox" id="choices" hidden><div id="cx" role="option" data-value="x" aria-label="Choice">Hold</div><div role="option" id="cy" data-value="y">Choice</div><div role="option" aria-disabled="true" id="cz" data-value="z">Disabled</div></div>
    <div role="listbox"><div id="unrelated" role="option" data-value="y">Choice</div></div>`);
-		const selectRef = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { name: string }) => node.name === "Country",
-		).ref;
+		const selectRef = requiredRef((await data("snapshot")).nodes, "Country");
 		for (const args of [
 			[selectRef],
 			["#native", "--by", "label"],
@@ -525,28 +490,16 @@ export async function checkTargets({
 			"PASS: ambiguous native and custom options, explicit value/label, disabled and unrelated options, multi-select preflight",
 		);
 		await setBody(
-			`<input id="flow" aria-label="Field" value="old"><button id="draft">Save draft</button><button id="save">Save</button><select id="s"><option>other</option><option>select</option></select>`,
+			`<input id="field" aria-label="Field" value="old"><button id="draft">Save draft</button><button id="save">Save</button><select id="s"><option>other</option><option>select</option></select>`,
 		);
-		await cli(
-			"flow",
-			"run",
-			await flow([
-				{ command: "fill", input: { selector: "#flow", value: "" } },
-				{
-					command: "select",
-					input: { selector: "#s", by: "value", option: "select" },
-				},
-				{
-					command: "find role",
-					input: { role: "button", action: "click", name: "Save", exact: true },
-				},
-			]),
-		);
-		assert.equal(await value("flow"), "");
+		await cli("fill", "#field", "");
+		await cli("select", "#s", "select", "--by", "value");
+		await cli("find", "role", "button", "click", "--name", "Save", "--exact");
+		assert.equal(await value("field"), "");
 		assert.equal(await value("s"), "select");
 		assert.equal(await hit(), "save");
 		console.log(
-			"PASS: named Flow inputs use the same target, fill, select and find role semantics",
+			"PASS: CLI inputs use the same target, fill, select and find role semantics",
 		);
 		await setBody(
 			`<input id="mail" aria-label="Email" maxlength="3"><select id="menu" aria-label="Channel"><option>other</option><option>web</option></select><input type="checkbox" aria-label="Test">`,
@@ -571,8 +524,9 @@ export async function checkTargets({
 			`<table aria-label="Report" id="ta"><tr><td>A</td></tr></table><table aria-label="Report" id="tb"><tr><td>B</td></tr></table>`,
 		);
 		const table = snapshotRefs((await data("snapshot")).nodes).find(
-			(node: { role: string }) => node.role === "table",
-		).ref;
+			(node) => node.role === "table",
+		)?.ref;
+		assert.ok(table);
 		assert.ok(table);
 		await cli("eval", `document.body.prepend(document.getElementById('tb'))`);
 		assert.deepEqual(await data("extract", "table", table), [{ col1: "A" }]);
@@ -605,7 +559,7 @@ export async function checkPluginFrames(
 			);
 			await run(
 				...tab,
-				"page-eval",
+				"run-code",
 				`page.frameLocator('#embedded').locator('input').waitFor({state:'attached'})`,
 			);
 			await run(...tab, "frame", "switch", "--selector", "#embedded");
@@ -628,7 +582,7 @@ export async function checkPluginFrames(
 	assert.equal(await run(...right, "eval", "document.title"), "done1");
 	await run(
 		...right,
-		"page-eval",
+		"run-code",
 		`page.locator('#embedded').evaluate(el=>el.remove())`,
 	);
 	assert.equal(JSON.parse(await run(...right, ...plugin, "probe")), "1");

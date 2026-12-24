@@ -241,25 +241,6 @@ export async function checkNetworkCommands({
 			{ path: bodyPath },
 		);
 		assert.equal(await Bun.file(bodyPath).text(), "fixture body");
-		const partsFlow = join(scratch, "network-parts.json");
-		await Bun.write(
-			partsFlow,
-			JSON.stringify({
-				steps: [
-					{ command: "network requests", input: fixtureFilters },
-					...parts.map(([part]) => ({
-						command: `network ${part}`,
-						input: { id: missing.id },
-					})),
-				],
-			}),
-		);
-		assert.deepEqual(
-			(await data("flow", "run", partsFlow)).steps.map(
-				(step: { response: { data: unknown } }) => step.response.data,
-			),
-			[[missing], ...parts.map(([, expected]) => expected)],
-		);
 		assert.deepEqual(
 			(await data("network", "request", missing.id, "--content", "text"))
 				.responseBody,
@@ -369,17 +350,6 @@ export async function checkNetworkCommands({
 		);
 		assert.match(JSON.stringify(second), /second exception/);
 		await cli("console", "--clear");
-		const file = join(scratch, "exceptions.json");
-		await Bun.write(
-			file,
-			JSON.stringify({
-				steps: [
-					{ command: "console", input: { exceptions: true } },
-					{ command: "console", input: { exceptions: true, clear: true } },
-					{ command: "console", input: { exceptions: true } },
-				],
-			}),
-		);
 		await cli("tab", "new", other.url.href, "--name", "other");
 		assert.deepEqual(await data("console", "--exceptions"), []);
 		assert.match(
@@ -388,15 +358,11 @@ export async function checkNetworkCommands({
 		);
 
 		await cli("--tab", "main", "tab", "switch");
-		const flow = await data("flow", "run", file);
-		assert.deepEqual(
-			flow.steps.map(
-				(step: { response: { data: unknown } }) => step.response.data,
-			),
-			[second, second, []],
-		);
+		assert.deepEqual(await data("console", "--exceptions"), second);
+		assert.deepEqual(await data("console", "--exceptions", "--clear"), second);
+		assert.deepEqual(await data("console", "--exceptions"), []);
 		console.log(
-			"PASS 151: exceptions survive console clear and tab switches, repeated reads, Flow clear, and independent --observe",
+			"PASS 151: exceptions survive console clear and tab switches, repeated reads, exception clearing, and independent --observe",
 		);
 		const shared = "**/shared";
 		await fail("intercept", "add", shared, "--abort", "--body", "invalid");
@@ -435,7 +401,7 @@ export async function checkNetworkCommands({
 		// Grant only this fixture origin loopback access so Chromium reaches the
 		// unmocked server and CORS decides whether its response is readable.
 		await cli(
-			"page-eval",
+			"run-code",
 			'await page.context().grantPermissions(["local-network-access"], { origin: new URL(page.url()).origin })',
 		);
 		const pattern = `${target.url.href}cors`;

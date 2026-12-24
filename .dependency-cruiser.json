@@ -79,7 +79,9 @@
 		{
 			"name": "scheduler-only-runs-queue-timeouts",
 			"severity": "error",
-			"from": { "path": "^packages/core/src/daemon/scheduler[.]ts$" },
+			"from": {
+				"path": "^packages/core/src/daemon/scheduler[.]ts$"
+			},
 			"to": {
 				"path": "^packages/",
 				"pathNot": "^packages/core/src/runtime/timeout[.]ts$",
@@ -89,7 +91,9 @@
 		{
 			"name": "operations-do-not-depend-on-resource-implementations",
 			"severity": "error",
-			"from": { "path": "^packages/core/src/runtime/operation[.]ts$" },
+			"from": {
+				"path": "^packages/core/src/runtime/operation[.]ts$"
+			},
 			"to": {
 				"path": "^packages/",
 				"pathNot": "^packages/(?:core/src/runtime|i18n)/"
@@ -102,7 +106,7 @@
 				"path": "^packages/core/src/browser/"
 			},
 			"to": {
-				"path": "^packages/core/src/(?:commands|daemon|flows|plugins)/"
+				"path": "^packages/core/src/(?:commands|daemon|plugins)/"
 			}
 		},
 		{
@@ -113,16 +117,6 @@
 			},
 			"to": {
 				"pathNot": "^packages/(?:core/src/ipc|i18n)/"
-			}
-		},
-		{
-			"name": "flows-use-runtime-interface",
-			"severity": "error",
-			"from": {
-				"path": "^packages/core/src/flows/"
-			},
-			"to": {
-				"path": "^packages/core/src/(?:browser|commands|daemon|plugins)/"
 			}
 		}
 	],

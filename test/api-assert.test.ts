@@ -6,7 +6,6 @@ import type { Page } from "playwright";
 import { commandOperands } from "../packages/core/src/commands/call.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
-import { runFlow } from "../packages/core/src/flows/runner.ts";
 import type { CommandFields } from "../packages/core/src/ipc/protocol.ts";
 import { prepareCli } from "./support/commands.ts";
 
@@ -55,34 +54,6 @@ test("text and JSON preserve failed API assertions", async () => {
 		expect(JSON.parse(json.error).assertions).toEqual([
 			{ name: "Status", passed: false, detail: "200 (expected 404)" },
 		]);
-});
-
-test("a failed API assertion stops a JSON flow", async () => {
-	const response = await runFlow(
-		{
-			steps: [
-				{
-					command: "api-assert",
-					input: { pattern: "/api/example", status: "404" },
-				},
-				{
-					command: "api-assert",
-					input: { pattern: "/api/example", status: "200" },
-				},
-			],
-		},
-		{},
-		{
-			readCondition: async () => {
-				throw new Error("No condition needs a page.");
-			},
-			execute: async (step) => runApiAssert(commandOperands(step).fields, true),
-		},
-	);
-	expect(response).toMatchObject({
-		completed: false,
-		results: [{ description: "api-assert", passed: false }],
-	});
 });
 
 test("api-assert reads its schema from the caller directory", async () => {

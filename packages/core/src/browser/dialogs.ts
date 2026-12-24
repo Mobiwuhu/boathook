@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { Dialog, Page } from "playwright";
 
 export type DialogAnswer =
 	| { action: "accept"; text?: string }
 	| { action: "dismiss" };
-
-type DialogOwner = { ownDialog: (pending: PendingDialog) => void };
 
 export class PendingDialog {
 	readonly id = `d-${randomUUID()}`;
@@ -13,7 +13,6 @@ export class PendingDialog {
 	readonly message: string;
 	readonly settled: Promise<void>;
 	private readonly input = Promise.withResolvers<DialogAnswer | undefined>();
-	private readonly admission = new AbortController();
 	private disposition: "waiting" | "answered" | "closed" = "waiting";
 
 	constructor(dialog: Dialog) {
@@ -33,20 +32,6 @@ export class PendingDialog {
 		return this.disposition === "closed";
 	}
 
-	get owned(): boolean {
-		return this.admission.signal.aborted;
-	}
-
-	get ownership(): AbortSignal {
-		return this.admission.signal;
-	}
-
-	claim(owner: DialogOwner): void {
-		if (this.owned || !this.waiting) return;
-		owner.ownDialog(this);
-		this.admission.abort();
-	}
-
 	answer(answer?: DialogAnswer): Promise<void> | undefined {
 		if (!this.waiting) return;
 		this.disposition = answer ? "answered" : "closed";
@@ -59,9 +44,12 @@ export class PageDialogs {
 	autoMode: DialogAnswer["action"] | "none" = "none";
 	private readonly observed = new WeakMap<Dialog, PendingDialog>();
 	private current?: PendingDialog;
-	private owner?: () => DialogOwner | undefined;
+	onOpen?: (pending: PendingDialog) => void;
 
-	constructor(page: Page) {
+	constructor(
+		page: Page,
+		private readonly tabId?: string,
+	) {
 		page.on("dialog", (dialog) => this.capture(dialog));
 		page.once("close", () => this.current?.answer());
 	}
@@ -70,22 +58,25 @@ export class PageDialogs {
 		return this.current?.waiting ? this.current : undefined;
 	}
 
-	get blocking(): Promise<void> | undefined {
-		return this.current?.settled;
-	}
-
-	attach(owner: () => DialogOwner | undefined): void {
-		this.owner = owner;
+	assertUnblocked(): void {
+		const dialog = this.pending;
+		if (dialog)
+			throw new CommandError(
+				"DIALOG_OPEN",
+				t("browser.dialogs.blocked", {
+					type: dialog.type,
+					id: dialog.id,
+					target: this.tabId ? `--tab ${this.tabId} ` : "",
+				}),
+			);
 	}
 
 	capture(dialog: Dialog): PendingDialog {
 		const observed = this.observed.get(dialog);
 		if (observed) return observed;
-		const owner = this.owner?.();
 		const pending = new PendingDialog(dialog);
 		this.observed.set(dialog, pending);
 		this.current = pending;
-		if (owner) pending.claim(owner);
 		const settled = () => {
 			if (this.current === pending) this.current = undefined;
 		};
@@ -96,6 +87,7 @@ export class PageDialogs {
 			pending.answer({ action: "accept", text });
 		}
 		if (this.autoMode === "dismiss") pending.answer({ action: "dismiss" });
+		this.onOpen?.(pending);
 		return pending;
 	}
 }

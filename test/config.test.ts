@@ -746,6 +746,24 @@ describe("session configuration", () => {
 		expect(configInputSchema.parse({})).toEqual({});
 	});
 
+	test("rejects retired permissions in global and session settings", () => {
+		const input = {
+			permissions: {
+				edit: {
+					page: "https://example.test/edit",
+					granted: { visible: "#edit" },
+					denied: { notVisible: "#edit" },
+				},
+			},
+		};
+		for (const schema of [localConfigSchema, configInputSchema]) {
+			const result = schema.safeParse(input);
+			expect(result.success).toBe(false);
+			if (!result.success)
+				expect(z.prettifyError(result.error)).toContain("permissions");
+		}
+	});
+
 	test("preserves validated settings in the session snapshot", async () => {
 		const commands = {
 			environments: {
@@ -754,14 +772,6 @@ describe("session configuration", () => {
 					userEnvVar: "STAGING_USER",
 					passEnvVar: "STAGING_PASS",
 					successCondition: { urlPattern: "^https://example.test/dashboard$" },
-				},
-			},
-
-			permissions: {
-				reports: {
-					page: "https://example.test/reports",
-					granted: { visible: "main" },
-					denied: { textContains: "Denied" },
 				},
 			},
 			artifacts: {

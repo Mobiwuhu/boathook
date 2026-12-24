@@ -112,7 +112,7 @@ describe("command scheduler", () => {
 		const first = scheduler.enqueue(
 			onTab(lane, async (execute) => {
 				response = await execute(
-					"run",
+					"run-code",
 					({ signal }) => {
 						signal.addEventListener("abort", aborted, { once: true });
 						return operation.promise;
@@ -127,7 +127,7 @@ describe("command scheduler", () => {
 		const second = scheduler.enqueue(onTab(lane, next));
 		try {
 			expect(aborted).toHaveBeenCalledTimes(1);
-			expect(supervisor.activeCommand?.command).toBe("run");
+			expect(supervisor.activeCommand?.command).toBe("run-code");
 			expect(supervisor.activeCommand?.elapsedMs).toBeGreaterThanOrEqual(0);
 			expect(scheduler.busy).toBe(true);
 			expect(

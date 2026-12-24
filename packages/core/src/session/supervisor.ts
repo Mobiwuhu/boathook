@@ -180,19 +180,16 @@ export async function listSessions(onlyRunning: boolean, idleMs?: number) {
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function sessionStatus(
-	name: string,
-	{ includeActiveCommand = true } = {},
-) {
+export async function sessionStatus(name: string) {
 	const paths = sessionPaths(name);
 	const starting = (await readStartingSession(paths))?.name === name;
 	if (starting) {
 		const record = await readSession(paths.sessionPath);
 		if (record?.name !== name) return startingStatus(name);
-		return inspect(paths, record, { includeActiveCommand, starting });
+		return inspect(paths, record, { includeActiveCommand: true, starting });
 	}
 	return inspect(paths, await requireSession(paths, name), {
-		includeActiveCommand,
+		includeActiveCommand: true,
 	});
 }
 

@@ -17,16 +17,14 @@ import { handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
-import { handlePageEval } from "../page-eval.ts";
 import { handlePress, releasedModifiers } from "../press.ts";
 import { handleReload } from "../reload.ts";
 import {
-	handleRun,
+	prepareScript,
 	scriptArguments,
-	scriptInput,
 	scriptOptions,
 	scriptStdin,
-} from "../run.ts";
+} from "../run-code.ts";
 import { handleScroll, handleScrollIntoView, parseScroll } from "../scroll.ts";
 import { handleSnapshot } from "../snapshot.ts";
 import { handleText } from "../text.ts";
@@ -134,27 +132,6 @@ export const pageCommands = {
 				identity,
 				signal,
 			}),
-	}),
-	run: parsedContextCommand({
-		description: t("help.page.runProjectScriptActivePage"),
-		usage: t("help.page.sessionNameRunFileInputJson"),
-		args: scriptArguments,
-		options: scriptOptions,
-		syntax: "delimited",
-		readCliInput: scriptStdin,
-		plan: ({ args, options }) => {
-			const read = scriptInput(options);
-			return {
-				run: async ({ request, config, withPage, sessionContext, signal }) => {
-					const data = await read(
-						request.cwd ?? config?.projectDir ?? process.cwd(),
-					);
-					return withPage(({ page }) =>
-						handleRun(page, sessionContext, args, data, signal),
-					);
-				},
-			};
-		},
 	}),
 	...inputCommands,
 	find: findCommands,
@@ -290,21 +267,22 @@ export const pageCommands = {
 			return { run: ({ target }) => handleEval(target(), expression) };
 		},
 	}),
-	"page-eval": parsedContextCommand({
-		description: t("help.page.runPlaywrightPageLevelOperations"),
-		usage: t("help.page.sessionNamePageEvalExpressionEvaluates"),
-		args: z.object({
-			expression: z
-				.array(z.string(), { error: () => t("help.page.missingExpression") })
-				.min(1, { error: () => t("help.page.missingExpression") })
-				.refine((words) => !!words.join(" ").trim(), {
-					error: () => t("help.page.missingExpression"),
-				})
-				.meta({ literal: true }),
-		}),
+	"run-code": parsedContextCommand({
+		description: t("help.page.runCode"),
+		usage: t("help.page.runCodeUsage"),
+		args: scriptArguments,
+		options: scriptOptions,
 		syntax: "delimited",
-		run: ({ withPage, input }) =>
-			withPage(({ page }) => handlePageEval(page, input.args.expression)),
+		readCliInput: scriptStdin,
+		plan: ({ args, options }) => {
+			const prepare = prepareScript(args, options);
+			return {
+				run: ({ request, config, withPage }) =>
+					withPage(({ script }) =>
+						script(prepare(request.cwd ?? config?.projectDir ?? process.cwd())),
+					),
+			};
+		},
 	}),
 	download: parsedPageCommand({
 		behavior: { effect: "activate", inputUse: "pointer" },
@@ -353,6 +331,9 @@ export const pageCommands = {
 			const condition = parseWaitCondition(args.target, options);
 			if ("error" in condition) throw new Error(condition.error);
 			return {
+				behavior: {
+					effect: "invalidate",
+				},
 				run: ({ target, request, config, executionDeadline, signal }) =>
 					handleWait(
 						target,

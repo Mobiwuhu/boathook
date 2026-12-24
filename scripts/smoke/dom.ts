@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef, snapshotRefs } from "./targets.ts";
 
-export async function checkDom({ run, command, sessions, scratch }: Harness) {
+export async function checkDom({ run, command, sessions }: Harness) {
 	const name = "dom-read";
 	const scope = ["--session", name];
 	const cli = (...args: string[]) => run(...scope, ...args);
@@ -154,22 +153,6 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		])
 			assert.match(await fail(...args), /strict mode violation/);
 		assert.match(await fail("is", "visible", ".dup"), /AMBIGUOUS_TARGET/);
-		const branch = join(scratch, "ambiguous.json");
-		await Bun.write(
-			branch,
-			JSON.stringify({
-				steps: [
-					{
-						if: {
-							condition: { elementNotVisible: ".dup" },
-							// biome-ignore lint/suspicious/noThenProperty: Flow branch.
-							then: [{ command: "click", input: { selector: "#mark" } }],
-						},
-					},
-				],
-			}),
-		);
-		assert.match(await fail("flow", "run", branch), /strict mode violation/);
 		assert.equal(
 			await cli(
 				"eval",
@@ -226,66 +209,8 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 			["html", "#block", "--inner", "--inner"],
 		])
 			assert.match(await fail(...args), /INVALID_ARGUMENTS/);
-		const flow = join(scratch, "dom.json");
-		const reads = [
-			{ command: "text", input: { target: "#block" }, argv: ["#block"] },
-			{ command: "text", input: {}, argv: [] },
-			{ command: "html", input: {}, argv: [] },
-			{ command: "html", input: { target: "#block" }, argv: ["#block"] },
-			{
-				command: "html",
-				input: { target: "#block", inner: true },
-				argv: ["#block", "--inner"],
-			},
-			{ command: "attr", input: { target: "#block" }, argv: ["#block"] },
-			{
-				command: "attr",
-				input: { target: "#block", attribute: "missing" },
-				argv: ["#block", "missing"],
-			},
-			{
-				command: "get styles",
-				input: { selector: "#inherited", property: "color" },
-				argv: ["#inherited", "color"],
-			},
-			{
-				command: "get styles",
-				input: { selector: "#block", property: "--accent" },
-				argv: ["#block", "--accent"],
-			},
-			{ command: "get box", input: { selector: "#mark" }, argv: ["#mark"] },
-			{
-				command: "is enabled",
-				input: { selector: "#disabled" },
-				argv: ["#disabled"],
-			},
-			{ command: "is visible", input: { selector: "#mark" }, argv: ["#mark"] },
-			{
-				command: "is checked",
-				input: { selector: "#check" },
-				argv: ["#check"],
-			},
-		];
-		await cli(
-			"eval",
-			`document.body.insertAdjacentHTML('beforeend','<input type="checkbox" id="check" checked>')`,
-		);
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: reads.map(({ command, input }) => ({ command, input })),
-			}),
-		);
-		const steps = (await data("flow", "run", flow)).steps;
-		for (const [i, { command, argv }] of reads.entries()) {
-			const response = steps[i].response;
-			assert.deepEqual(
-				response.format === "json" ? response.data : { text: response.data },
-				await data(...command.split(" "), ...argv),
-			);
-		}
 		console.log(
-			"PASS: text, html, attr, get styles and box, shadow extraction and element state with equivalent Flow reads",
+			"PASS: text, html, attr, get styles and box, shadow extraction and element state",
 		);
 		await cli("frame", "switch", "--selector", "#frame");
 		await cli("frame", "switch", "--selector", "#nested");
@@ -302,20 +227,11 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		await cli("frame", "main");
 		await cli("frame", "switch", "--selector", "#frame");
 		const snapshot = await data("snapshot", "-i");
-		const ref = snapshotRefs(snapshot.nodes).find(
-			(n: { name: string }) => n.name === "Field",
-		).ref;
+		const ref = requiredRef(snapshot.nodes, "Field");
 		assert.equal(await cli("get", "value", ref), "child");
 		assert.equal(await cli("attr", ref, "value"), "child");
 		assert.match(await cli("attr", ref), /aria-label=Field/);
-		const path = join(scratch, "read.json");
-		await Bun.write(
-			path,
-			JSON.stringify({
-				steps: [{ command: "get value", input: { selector: ref } }],
-			}),
-		);
-		assert.deepEqual((await data("flow", "run", path)).steps[0].response.data, {
+		assert.deepEqual(await data("get", "value", ref), {
 			value: "child",
 		});
 		await cli(
@@ -327,7 +243,7 @@ export async function checkDom({ run, command, sessions, scratch }: Harness) {
 		await cli("frame", "main");
 		assert.equal(await cli("get", "value", "#live"), "new");
 		console.log(
-			"PASS: get value reads current controls, masks private fields and respects frame, original ref, Flow and validation",
+			"PASS: get value reads current controls, masks private fields and respects frame, original ref and validation",
 		);
 	} finally {
 		site.stop(true);

@@ -57,3 +57,37 @@ export function resolveTimeout(
 	if (configTimeout && configTimeout > 0) return configTimeout;
 	return DEFAULT_TIMEOUT_MS;
 }
+
+export class ClientDisconnected extends DOMException {
+	constructor() {
+		super("", "AbortError");
+	}
+}
+
+// Explicit shutdown owns a bounded drain of its own. Give in-flight work
+// that window to finish while rejecting any further browser calls.
+export class SessionStop extends DOMException {
+	constructor() {
+		super("", "AbortError");
+	}
+}
+
+// Stop waiting without cancelling work already sent to the browser or plugin.
+// Keep a rejection handler on the original promise even if cancellation wins.
+export async function waitForResult<T>(
+	signal: AbortSignal | undefined,
+	result: T | PromiseLike<T>,
+): Promise<T> {
+	if (!signal) return result;
+	const stopped = Promise.withResolvers<never>();
+	const cancel = () => {
+		if (!(signal.reason instanceof SessionStop)) stopped.reject(signal.reason);
+	};
+	if (signal.aborted) cancel();
+	else signal.addEventListener("abort", cancel, { once: true });
+	try {
+		return await Promise.race([stopped.promise, result]);
+	} finally {
+		signal.removeEventListener("abort", cancel);
+	}
+}

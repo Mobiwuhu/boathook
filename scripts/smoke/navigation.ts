@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
-export async function checkNavigation({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkNavigation({ run, command, sessions }: Harness) {
 	const name = "navigation";
 	sessions.add(name);
 	const scope = ["--session", name];
@@ -133,37 +127,10 @@ export async function checkNavigation({
 			(await fail("eval", "--stdin", "document.title")).code,
 			"INVALID_ARGUMENTS",
 		);
-		const file = join(scratch, "navigation.json");
-		await Bun.write(
-			file,
-			JSON.stringify({
-				steps: [
-					{ command: "goto", input: { url: url("/start") } },
-					{ command: "text" },
-					{ command: "eval", input: { expression: "document.title" } },
-				],
-			}),
-		);
-		const flow = await data("flow", "run", file);
-		assert.equal(flow.steps[0].response.data.status, 404);
-		assert.equal(flow.steps[1].response.data, "HTTP error document");
-		assert.equal(flow.steps[2].response.data, "Missing");
-		await Bun.write(
-			file,
-			JSON.stringify({ steps: [{ command: "eval", input: { stdin: true } }] }),
-		);
-		const flowFailure = await command([
-			"--json",
-			...scope,
-			"flow",
-			"run",
-			file,
-		]);
-		assert.notEqual(flowFailure.code, 0);
-		assert.match(flowFailure.out, /only available in the CLI/);
-		console.log(
-			"PASS: CLI and Flow navigation, text and eval, stdin conflicts and invalid Flow input",
-		);
+		assert.equal((await data("goto", url("/start"))).status, 404);
+		assert.equal((await data("text")).text, "HTTP error document");
+		assert.equal((await data("eval", "document.title")).text, "Missing");
+		console.log("PASS: CLI navigation, text, eval and stdin conflicts");
 	} finally {
 		await command(["session", "stop", name]);
 		server.stop(true);

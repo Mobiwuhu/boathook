@@ -28,7 +28,7 @@ export const instanceSchema = processSchema.extend({
 	activeCommand: z
 		.object({
 			command: z.string(),
-			phase: z.enum(["running", "draining", "recovering"]),
+			phase: z.enum(["running", "draining"]),
 			tabId: z.string().optional(),
 			elapsedMs: z.number().int().nonnegative(),
 		})

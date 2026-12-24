@@ -2,7 +2,6 @@ import { t } from "@boathook/i18n";
 import type { Response } from "../ipc/result.ts";
 
 export type PublishedState = {
-	readonly readStatus?: () => Promise<Response>;
 	readonly traceStartedAt?: number;
 	readonly listTabs: () => Response;
 };

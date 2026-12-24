@@ -2,10 +2,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import {
-	assertSuccess,
-	createFlowFile,
 	createTempDir,
 	fixtureUrl,
+	measureCommands,
 	removeDir,
 	resolveOutputDir,
 	runShell,
@@ -23,18 +22,15 @@ const scenarioUrl = fixtureUrl("register.html");
 
 async function runBoathookScenario(): Promise<number[]> {
 	const screenshotPath = join(outDir, "boathook-competitive.png");
-	const flowFile = createFlowFile(outDir, "competitive-boathook.json", [
-		{ command: "goto", input: { url: scenarioUrl } },
-		{ command: "text" },
-		{ command: "screenshot take", input: { out: screenshotPath } },
-	]);
-
 	return withBenchmarkSession(scenarioUrl, async ({ run }) => {
 		const durations: number[] = [];
 		for (let i = 0; i < iterations; i++) {
-			const result = await run(["--json", "flow", "run", flowFile]);
-			assertSuccess(result, `boathook scenario ${i + 1}`);
-			durations.push(result.durationMs);
+			const sample = await measureCommands(run, [
+				["goto", scenarioUrl],
+				["text"],
+				["screenshot", "take", "--out", screenshotPath],
+			]);
+			durations.push(sample.durationMs);
 		}
 		return durations;
 	});
@@ -190,7 +186,11 @@ const selenium = await runSeleniumScenario();
 const report = {
 	timestamp: new Date().toISOString(),
 	scenario: "goto + text + screenshot on a local register fixture",
-	boathook: summariseDurations(boathookDurations),
+	boathook: {
+		...summariseDurations(boathookDurations),
+		timing:
+			"Three sequential CLI invocations in a running session, including process startup for each command",
+	},
 	playwright: summariseDurations(playwrightDurations),
 	cypress,
 	selenium,

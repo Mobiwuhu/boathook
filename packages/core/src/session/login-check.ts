@@ -16,9 +16,9 @@ const checkResult = z.object({
 
 export async function checkLogin(session: string, check: LoginCheck) {
 	const response = await sessionRequest(session, {
-		command: "run",
+		command: "run-code",
 		input: {
-			file: check.check,
+			filename: check.check,
 			...(check.input === undefined
 				? {}
 				: { inputJson: JSON.stringify(check.input) }),

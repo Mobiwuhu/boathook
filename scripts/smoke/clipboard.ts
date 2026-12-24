@@ -66,8 +66,7 @@ export async function checkClipboard({
 			);
 		},
 	});
-	const files = [join(scratch, "a.txt"), join(scratch, "b space.txt")];
-	const path = join(scratch, "clipboard-flow.json");
+	const files = [join(scratch, "a.txt"), join(scratch, "b space.txt")] as const;
 	const directory = join(scratch, "file-directory");
 	try {
 		await mkdir(directory);
@@ -305,36 +304,15 @@ export async function checkClipboard({
 		);
 		assert.match(await fail(...main, "upload", "#files"), /file|usage/i);
 
-		await Bun.write(
-			path,
-			JSON.stringify({
-				steps: [
-					{ command: "clipboard write", input: { text: "--from-flow" } },
-					{ command: "clipboard read", input: { text: true } },
-					{
-						command: "eval",
-						input: {
-							expression:
-								"document.querySelector('#editor').focus(); document.querySelector('#editor').select()",
-						},
-					},
-					{ command: "clipboard paste" },
-					{
-						command: "eval",
-						input: { expression: "document.querySelector('#editor').select()" },
-					},
-					{ command: "clipboard copy" },
-					{
-						command: "upload",
-						input: { target: "#files", files: ["b space.txt", "a.txt"] },
-					},
-				],
-			}),
-		);
-		await cli(...main, "flow", "run", path);
+		await cli(...main, "clipboard", "write", "--", "--fixture");
+		await cli(...main, "eval", "document.querySelector('#editor').select()");
+		await cli(...main, "clipboard", "paste");
+		await cli(...main, "eval", "document.querySelector('#editor').select()");
+		await cli(...main, "clipboard", "copy");
+		await cli(...main, "upload", "#files", "b space.txt", "a.txt");
 		assert.equal(
 			(await data(...sibling, "clipboard", "read", "--text")).text,
-			"--from-flow",
+			"--fixture",
 		);
 		assert.equal(
 			await cli(

@@ -6,9 +6,14 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
@@ -33,13 +38,13 @@ jobs:
       - name: Run unit and fuzz tests
         run: bun test
 
-      - name: Check configuration models
+      - name: Check all TLA+ models and expected counterexamples
         if: matrix.os == 'ubuntu-24.04'
         run: |
           export BOATHOOK_TLC_JAR="$RUNNER_TEMP/tla2tools.jar"
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o "$BOATHOOK_TLC_JAR"
           echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  $BOATHOOK_TLC_JAR" | sha256sum --check
-          sh test/model/check.sh config
+          sh test/model/check.sh
 
       - name: Build boathook
         run: bun run build

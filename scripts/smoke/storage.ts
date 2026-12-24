@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import type { Harness } from "./targets.ts";
 
-export async function checkStorage({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkStorage({ run, command, sessions }: Harness) {
 	const name = "storage-parity";
 	sessions.add(name);
 	const scope = ["--session", name];
@@ -367,29 +361,21 @@ export async function checkStorage({
 		assert(hasWarning(await consoleFor(outside), "localhost"));
 		assert.equal(await echo(main, "/echo"), "fixture=root");
 
-		const path = join(scratch, "storage-parity.json");
-		await Bun.write(
-			path,
-			JSON.stringify({
-				steps: [
-					{
-						command: "storage local set",
-						input: { key: "--flow", value: "--fixture", origin },
-					},
-					{ command: "storage local get", input: { key: "--flow" } },
-					{
-						command: "cookies set",
-						input: { name: "flow", value: "synthetic", url: origin },
-					},
-					{ command: "cookies get", input: { domain: "127.0.0.1" } },
-					{ command: "cookies clear", input: { name: "flow", url: origin } },
-					{ command: "console", input: { clear: true } },
-				],
-			}),
+		await cli(
+			...main,
+			"storage",
+			"local",
+			"set",
+			...webScope,
+			"--",
+			"--key",
+			"--fixture",
 		);
-		await cli(...main, "flow", "run", path);
+		await cli(...main, "cookies", "set", "temp", "synthetic", ...cookieScope);
+		await cli(...main, "cookies", "clear", "--name", "temp", ...cookieScope);
+		await cli(...main, "console", "--clear");
 		assert.equal(
-			(await data(...main, "storage", "local", "get", "--", "--flow")).value,
+			(await data(...main, "storage", "local", "get", "--", "--key")).value,
 			"--fixture",
 		);
 		assert.equal(await echo(main, "/echo"), "fixture=root");

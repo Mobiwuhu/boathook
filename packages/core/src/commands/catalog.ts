@@ -28,25 +28,10 @@ const roots = indexCommands(
 		})),
 	),
 );
-const commands = Array.from(
-	roots.values(),
-	({ name, definition }) => [name, definition] as const,
-);
-// Flow steps can inspect their enclosing session. The CLI owns the named
-// session status command and also supports stopped sessions.
-const publishedCommands = commands.filter(
-	([, command]) => command.entry !== "step",
-);
-export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
-	publishedCommands.map(([name]) => name),
-);
-
-export function builtinCommand(name: string) {
-	return roots.get(name)?.definition;
-}
+export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(roots.keys());
 
 export function selectBuiltinCommand(name: string, args: string[]) {
-	let definition = builtinCommand(name);
+	let definition = roots.get(name)?.definition;
 	if (!definition) return;
 	const prefix: string[] = [];
 	let timeoutExempt = definition.timeoutExempt;
@@ -159,10 +144,7 @@ export function commandLeaves<T extends { actions?: Record<string, T> }>(
 	);
 }
 
-export const commandDescriptions = publishedCommands.map(([name, command]) =>
-	describe(name, command),
+export const commandDescriptions = Array.from(
+	roots.values(),
+	({ name, definition }) => describe(name, definition),
 );
-
-export const internalCommands = commands
-	.filter(([, command]) => command.entry === "step")
-	.map(([name, command]) => describe(name, command));

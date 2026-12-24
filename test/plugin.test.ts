@@ -41,7 +41,7 @@ function fixture(definition: string, setup = "") {
 		${setup}
 		export default definePlugin({ name: "fixture", version: "1.0.0", ${definition} });`,
 	);
-	return { id: "fixture", entry };
+	return { id: "fixture", enabled: true, entry };
 }
 
 function testPage(title: string) {
@@ -151,6 +151,83 @@ test.each([
 			options: { value: outcome === "saved" ? 705 : 7 },
 		},
 	});
+});
+
+test.each([
+	"inspect",
+	"session",
+] as const)("cancellation releases a pending %s plugin without applying late results", async (scope) => {
+	const plugin = fixture(
+		`optionsSchema: z.object({ value: z.string() }),
+        create({ command }) {
+            return { commands: [command.${scope}({ name: "delay", summary: "Wait for an external result",
+                async run({ config }) {
+                    started.resolve();
+                    await proceed.promise;
+                    if (!config.change) throw new Error("late inspection failure");
+                    return config.change(() => ({ options: { value: "late" }, data: "late" }));
+                }
+            })] };
+        }`,
+		`export const started = Promise.withResolvers();
+        export const proceed = Promise.withResolvers();`,
+	);
+	const config = await resolveConfig(
+		{ plugins: [{ ...plugin, options: { value: "initial" } }] },
+		root,
+	);
+	const { started, proceed } = await import(plugin.entry);
+	const persist = mock(async () => {});
+	const host = await createSessionPlugins(config, persist);
+	await prepareHost(host);
+	const controller = new AbortController();
+	const pending = invokeSession(host, "fixture:delay", [], controller.signal);
+	await started.promise;
+	controller.abort();
+	try {
+		expect(await pending).toMatchObject({ ok: false });
+	} finally {
+		proceed.resolve();
+		await Bun.sleep(0);
+		await host.cleanup();
+	}
+	expect(persist).not.toHaveBeenCalled();
+});
+
+test("a configuration commit already in progress retains its reservation through persistence", async () => {
+	const plugin = fixture(hostConfigPlugin, "const rollbackFails = false;");
+	const config = await resolveConfig(
+		{ plugins: [{ ...plugin, options: { value: "1" } }] },
+		root,
+	);
+	const started = Promise.withResolvers<void>();
+	const persisted = Promise.withResolvers<void>();
+	const host = await createSessionPlugins(config, async () => {
+		started.resolve();
+		await persisted.promise;
+	});
+	await prepareHost(host);
+	const controller = new AbortController();
+	const done = mock(() => {});
+	const update = invokeSession(
+		host,
+		"fixture:append",
+		["2"],
+		controller.signal,
+	).finally(done);
+	await started.promise;
+	controller.abort();
+	try {
+		await Bun.sleep(0);
+		expect(done).not.toHaveBeenCalled();
+	} finally {
+		persisted.resolve();
+	}
+	expect(await update).toMatchObject({ ok: true, data: "12" });
+	expect(await invokeSession(host, "fixture:read")).toMatchObject({
+		data: { value: 12, options: { value: 12 } },
+	});
+	await host.cleanup();
 });
 
 test("waits for previously started page preparation before applying options", async () => {
@@ -334,7 +411,7 @@ test.each([
 ])("reads and updates headers according to network rule availability (%s)", async (networkRules) => {
 	const entry = join(import.meta.dir, "../packages/headers/src/index.ts");
 	const config = await resolveConfig(
-		{ plugins: [{ id: "headers", entry }] },
+		{ plugins: [{ id: "headers", enabled: true, entry }] },
 		root,
 	);
 	const persist = mock(async () => {});
@@ -378,7 +455,12 @@ test("requires network rules to start with configured request headers", async ()
 	const config = await resolveConfig(
 		{
 			plugins: [
-				{ id: "headers", entry, options: { set: { "x-qa-route": "fixture" } } },
+				{
+					id: "headers",
+					enabled: true,
+					entry,
+					options: { set: { "x-qa-route": "fixture" } },
+				},
 			],
 		},
 		root,
@@ -417,35 +499,6 @@ test("rejects repeated commands after normalizing their path", async () => {
 	await expect(loadProductPlugin(plugin.entry)).rejects.toMatchObject({
 		code: "INVALID_PLUGIN",
 	});
-});
-
-test("registers custom reporters and rejects duplicate or reserved names", async () => {
-	const plugin = fixture(`create() { return { reporters: [
-		{ name: "teamcity", render: ({ flowName }) => ".tc " + flowName },
-	] }; }`);
-	const config = await resolveConfig({ plugins: [plugin] }, root);
-	const host = await createSessionPlugins(config, async () => {});
-	expect(
-		host.customReporters
-			.get("teamcity")
-			?.render({ flowName: "example", results: [], durationMs: 0 }),
-	).toBe(".tc example");
-	for (const name of ["teamcity", "json"]) {
-		const entry = join(root, `reporter-${name}.ts`);
-		writeFileSync(
-			entry,
-			`export default { name: "another", version: "1.0.0", apiVersion: ${PLUGIN_API_VERSION},
-			create() { return { reporters: [{ name: ${JSON.stringify(name)}, render: () => "" }] }; }
-		};`,
-		);
-		const invalid = await resolveConfig(
-			{ plugins: [plugin, { id: "another", entry }] },
-			root,
-		);
-		await expect(
-			createSessionPlugins(invalid, async () => {}),
-		).rejects.toMatchObject({ code: "INVALID_PLUGIN" });
-	}
 });
 
 test("inspection prepares once and exposes only an isolated configuration snapshot", async () => {

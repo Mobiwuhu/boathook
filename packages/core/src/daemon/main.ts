@@ -12,7 +12,6 @@ import {
 	requireLoginCheckFile,
 } from "../config/session.ts";
 import { cleanupToken, generateToken } from "../ipc/auth.ts";
-import { jsonResponse } from "../ipc/result.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import {
 	chromeExecutable,
@@ -32,7 +31,6 @@ import {
 	startupCleanupTimeoutMs,
 } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
-import { sessionStatus } from "../session/supervisor.ts";
 import { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { startServer } from "./execute.ts";
@@ -122,17 +120,10 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
 	const { config: settings } = record;
-	const {
-		environments,
-		permissions,
-		artifacts,
-		browser: options,
-		projectDir,
-	} = settings;
+	const { environments, artifacts, browser: options, projectDir } = settings;
 	const { headed, idleTimeout } = launchSettings(settings);
 	const config: CommandConfig = {
 		environments,
-		permissions,
 		artifacts,
 		timeout: commandTimeoutMs(settings),
 		projectDir,
@@ -265,7 +256,6 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 				context,
 				config,
 				token: generateToken(paths.tokenPath),
-				browserSettings,
 			},
 			{ socket, instance, release, idleTimeoutMs: idleTimeout * 1000 },
 			async (drained) => {
@@ -297,10 +287,6 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 				navigation,
 				networkRules,
 				plugins,
-				readStatus: async () =>
-					jsonResponse(
-						await sessionStatus(record.name, { includeActiveCommand: false }),
-					),
 			},
 		);
 	} catch (error) {

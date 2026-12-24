@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
-export async function checkDiffUrl({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkDiffUrl({ run, command, sessions }: Harness) {
 	const name = "url-diff-fixture";
 	sessions.add(name);
 	const fixture = Bun.serve({
@@ -123,47 +118,7 @@ export async function checkDiffUrl({
 			"1",
 		);
 
-		const paths = join(scratch, "deployment-pages.json");
-		await Bun.write(
-			paths,
-			JSON.stringify({
-				steps: [
-					{ command: "goto", input: { url: "/{{page}}" } },
-					{ command: "goto", input: { url: "/other" } },
-				],
-			}),
-		);
-		const deployment = await data(
-			"diff",
-			"url",
-			address("/left/"),
-			address("/right/"),
-			"--flow",
-			paths,
-			"--var",
-			"page=one",
-			"--screenshot",
-		);
-		assert.deepEqual(
-			deployment.pages.map((entry: { name: string }) => entry.name),
-			["/one", "/other"],
-		);
-		assert.ok(
-			deployment.pages.every((entry: { visual?: unknown }) => entry.visual),
-		);
-		const flow = join(scratch, "compare.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "diff url",
-						input: { baseline: before, current: after, selector: "main" },
-					},
-				],
-			}),
-		);
-		assert.equal((await data("flow", "run", flow)).summary.passed, 1);
+		await data("diff", "url", before, after, "--selector", "main");
 		for (const args of [
 			["diff"],
 			["diff", "snapshot"],
@@ -171,20 +126,11 @@ export async function checkDiffUrl({
 			["diff", "url", before, after, "--full"],
 			["diff", "url", before, after, "--var", "page=one"],
 			["diff", "url", before, after, "--screenshot", "--threshold", "1.1"],
-			[
-				"diff",
-				"url",
-				before,
-				after,
-				"--flow",
-				paths,
-				"--var",
-				"missing-equals",
-			],
+			["diff", "url", before, after, "--flow", "pages.json"],
 		])
 			await fail("INVALID_ARGUMENTS", ...args);
 		console.log(
-			"PASS: URL diff checks structure, pixels, tolerance, Flow, scratch artifacts and active tab refs",
+			"PASS: URL diff checks structure, pixels, tolerance, scratch artifacts and active tab refs",
 		);
 	} finally {
 		fixture.stop(true);

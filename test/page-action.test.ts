@@ -2,16 +2,35 @@ import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { BrowserContext, Page } from "playwright";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
-import { CommandScheduler } from "../packages/core/src/daemon/scheduler.ts";
-import { CommandSupervisor } from "../packages/core/src/daemon/supervisor.ts";
 import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
+import { Operation } from "../packages/core/src/runtime/operation.ts";
 import { documentFixture } from "./support/refs.ts";
 
 // Exercise the actual planner and browser fences. Only the driver is simulated.
 async function fixture(throttled = false) {
 	const touch = mock(() => {});
 	const events: string[] = [];
-	const driver = { restore: false, input: false, read: async () => {} };
+	const driver = {
+		clickFails: true,
+		restore: false,
+		input: false,
+		read: async () => {},
+	};
+	class Locator {
+		async click() {
+			events.push("click");
+			if (driver.clickFails) throw Error("click failed");
+		}
+		async evaluateAll() {
+			return -1;
+		}
+		async ariaSnapshot() {
+			events.push("read");
+			await driver.read();
+			events.push("settled");
+			return '- button "Save" [ref=e1]';
+		}
+	}
 	const cdp = Object.assign(new EventEmitter(), {
 		send: async (method: string, args?: { enabled: boolean }) => {
 			if (method === "Emulation.setFocusEmulationEnabled") {
@@ -39,19 +58,9 @@ async function fixture(throttled = false) {
 				events.push("up");
 			},
 		},
-		locator: () => ({
-			click: async () => {
-				events.push("click");
-				throw Error("click failed");
-			},
-			evaluateAll: async () => -1,
-			ariaSnapshot: async () => {
-				events.push("read");
-				await driver.read();
-				events.push("settled");
-				return '- button "Save" [ref=e1]';
-			},
-		}),
+		// Real Playwright locators are objects with methods on their prototype.
+		// Plain records are serialized data and bypass the browser call boundary.
+		locator: () => new Locator(),
 		evaluateHandle: async () => documentFixture(),
 		title: async () => {
 			events.push("title");
@@ -64,11 +73,20 @@ async function fixture(throttled = false) {
 		() => {},
 	);
 	await commands.restore();
-	async function run(call: WireRequest) {
+	async function run(call: WireRequest, timeout?: number) {
 		const plan = commands.plan(await commands.decode({ ...call, json: true }));
 		if ("response" in plan) return plan.response;
 		const invoke = "select" in plan ? plan.bind(plan.select()) : plan.run;
-		return invoke({ signal: new AbortController().signal });
+		const work = new Operation().start(
+			undefined,
+			timeout,
+			(signal, executionDeadline) => invoke({ signal, executionDeadline }),
+		);
+		try {
+			return await work.result;
+		} finally {
+			await work.settled;
+		}
 	}
 	if (throttled)
 		await run({ command: "tab keep", input: { mode: "throttled" } });
@@ -129,59 +147,6 @@ test.each([
 	}
 });
 
-test("a Flow preserves a completed action and drains its timed-out driver read before the next step", async () => {
-	const { driver, events, commands } = await fixture();
-	const started = Promise.withResolvers<void>();
-	const finish = Promise.withResolvers<void>();
-	driver.read = () => {
-		started.resolve();
-		return finish.promise;
-	};
-	const scheduler = new CommandScheduler(
-		new CommandSupervisor().start,
-		() => {},
-	);
-	const work = scheduler.enqueue({
-		run: async (execute) => {
-			await execute("flow run", async (execution) => {
-				const runtime = commands.flowRuntime(
-					{ cmd: "flow", args: ["run"], json: true },
-					{ ...execution, inputOwner: Symbol() },
-				);
-				const result = await runtime.execute({
-					command: "keydown",
-					input: { key: "Shift" },
-					timeout: 250,
-					observe: true,
-				});
-				expect(result).toMatchObject({
-					ok: true,
-					data: {
-						action: { status: "completed" },
-						observation: { status: "timeout" },
-					},
-				});
-				await runtime.execute({ command: "title" });
-				return { ok: true, data: "done" };
-			});
-		},
-	});
-	try {
-		await Promise.race([started.promise, work]);
-		await Bun.sleep(320);
-		expect(events).toContain("read");
-		expect(events).not.toContain("title");
-		finish.resolve();
-		await work;
-		expect(events.indexOf("settled")).toBeGreaterThan(-1);
-		expect(events.indexOf("title")).toBeGreaterThan(events.indexOf("settled"));
-	} finally {
-		finish.resolve();
-		await work.catch(() => {});
-		await commands.close();
-	}
-});
-
 test("a returned failure and failed focus restoration both reach the caller", async () => {
 	const { run, driver, events, commands } = await fixture(true);
 	try {
@@ -218,6 +183,33 @@ test("a returned input failure retires an existing hold before the next command"
 			code: "INPUT_HOLD_NOT_FOUND",
 		});
 	} finally {
+		await commands.close();
+	}
+});
+
+test("an expired observation keeps the completed action and releases its driver read", async () => {
+	const { driver, run, commands, events } = await fixture();
+	const pending = Promise.withResolvers<void>();
+	driver.clickFails = false;
+	driver.read = () => pending.promise;
+	try {
+		const result = await run(
+			{ command: "click", input: { selector: "button" }, observe: true },
+			700,
+		);
+		expect(result).toMatchObject({
+			ok: true,
+			data: {
+				action: { status: "completed" },
+				observation: { status: "timeout" },
+			},
+		});
+		expect(events.filter((event) => event === "click")).toHaveLength(1);
+		expect(events).toContain("read");
+		expect(await run({ command: "title" })).toMatchObject({ ok: true });
+		expect(events).not.toContain("settled");
+	} finally {
+		pending.resolve();
 		await commands.close();
 	}
 });

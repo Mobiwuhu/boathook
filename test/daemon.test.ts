@@ -382,58 +382,6 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("executes a flow in order and stops on the first error by default", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const flow = join(config.dir, "check.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "title" },
-					{ command: "goto" },
-					{ command: "title" },
-				],
-			}),
-		);
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-		try {
-			const response = await sendRawRequest(config.socketPath, {
-				cmd: "flow",
-				args: ["run", flow],
-				json: true,
-			});
-			expect(response).toMatchObject({
-				ok: false,
-				report: {
-					data: {
-						stoppedEarly: true,
-						steps: [
-							{
-								description: "title",
-								response: { ok: true, data: "Mock Title" },
-							},
-							{
-								description: "goto",
-								response: {
-									ok: false,
-									code: "INVALID_ARGUMENTS",
-									error: expect.stringContaining("boathook help goto"),
-								},
-							},
-						],
-					},
-				},
-			});
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("refreshes the snapshot for the active tab", async () => {
 		const config = testPaths();
 		const ariaSnapshot = mock(() => Promise.resolve('- button "Save"'));
@@ -503,6 +451,33 @@ describe("daemon server", () => {
 			expect(second.ok).toBe(true);
 			expect(openScratchPage).toHaveBeenCalledTimes(1);
 			expect(scratchPage.close).not.toHaveBeenCalled();
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("the command watchdog allows ten seconds past the execution deadline and disarms on completion", async () => {
+		const config = testPaths();
+		const watchDeadline = mock((_deadline: number | undefined) => {});
+		const { shutdown } = await startServer(
+			mockDeps(mockPage()),
+			config,
+			async () => {},
+			{ watchDeadline },
+		);
+		try {
+			const timeout = 1_200;
+			const start = performance.now();
+			const reply = await sendRawRequest(config.socketPath, {
+				cmd: "title",
+				timeout,
+			});
+			const end = performance.now();
+			expect(reply).toEqual({ ok: true, data: "Mock Title" });
+			const deadline = watchDeadline.mock.calls[0]?.[0];
+			expect(deadline).toBeGreaterThanOrEqual(start + timeout + 10_000);
+			expect(deadline).toBeLessThanOrEqual(end + timeout + 10_000);
+			expect(watchDeadline.mock.calls.at(-1)?.[0]).toBeUndefined();
 		} finally {
 			await shutdown();
 		}
@@ -595,63 +570,6 @@ describe("daemon server", () => {
 				({ shutdown }) => shutdown(),
 				() => {},
 			);
-		}
-	});
-
-	test("shutdown waits for the active flow step and stops later entries", async () => {
-		const config = testPaths();
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const title = mock(async () => {
-			entered.resolve();
-			await release.promise;
-			return "Mock Title";
-		});
-		const cleanup = mock(async () => {});
-		const { shutdown } = await startServer(
-			mockDeps(mockPage({ title })),
-			config,
-			cleanup,
-		);
-		const flow = join(config.dir, "check.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{ command: "title" },
-					{ command: "title" },
-					{ command: "title" },
-				],
-			}),
-		);
-		const response = sendRawRequest(config.socketPath, {
-			cmd: "flow",
-			args: ["run", flow, "--continue-on-error"],
-			json: true,
-		});
-		try {
-			await Promise.race([entered.promise, response]);
-			expect(title).toHaveBeenCalledTimes(1);
-			const stopping = shutdown();
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			expect(cleanup).not.toHaveBeenCalled();
-			release.resolve();
-			expect(await response).toMatchObject({
-				ok: false,
-				report: {
-					data: {
-						stoppedEarly: true,
-						steps: [{ response: { ok: true, data: "Mock Title" } }],
-					},
-				},
-			});
-			await stopping;
-			expect(title).toHaveBeenCalledTimes(1);
-			expect(cleanup).toHaveBeenCalledTimes(1);
-		} finally {
-			release.resolve();
-			await response.catch(() => {});
-			await shutdown();
 		}
 	});
 
@@ -1579,26 +1497,6 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles flow command without config", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "flow", ["list"]);
-			expect(response).toMatchObject({
-				ok: true,
-				data: expect.stringContaining("No flows found"),
-			});
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("handles assert command with missing args", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -1619,7 +1517,7 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("handles page-eval command with missing expression", async () => {
+	test("rejects run-code without inline code or a file", async () => {
 		const config = testPaths();
 		const page = mockPage();
 		const { shutdown } = await startServer(
@@ -1629,10 +1527,10 @@ describe("daemon server", () => {
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "page-eval");
+			const response = await sendCommand(config.socketPath, "run-code");
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
-				expect(response.error).toContain("Missing expression");
+				expect(response.error).toContain("--filename");
 			}
 		} finally {
 			await shutdown();

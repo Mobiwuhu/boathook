@@ -88,7 +88,7 @@ export class DialogReplies {
 		this.waiting.delete(actionId);
 		this.replies.delete(wait.dialog);
 		next.resolve({ actionId, tabId, result });
-		// Keep only terminal metadata. Never retain prompt text or Flow output.
+		// Keep only terminal metadata. Never retain prompt text or command output.
 		const code = result.ok ? undefined : result.code;
 		const status = result.ok
 			? "completed"

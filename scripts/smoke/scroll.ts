@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 const html = `<!doctype html>
@@ -20,12 +19,7 @@ iframe { position: absolute; left: 440px; top: 15px; width: 320px; height: 240px
 <div class="pane" id="other"><div style="width:850px;height:1250px"></div></div>
 <button id="focus" onclick="this.dataset.clicked='yes'">Focus</button>`;
 
-export async function checkScroll({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkScroll({ run, command, sessions }: Harness) {
 	const name = "scroll";
 	sessions.add(name);
 	const scope = ["--session", name];
@@ -225,26 +219,14 @@ export async function checkScroll({
 		await cli("frame", "main");
 		assert.deepEqual(await positions(), [0, 0, [0, 0], [0, 0], [0, 0]]);
 
-		const file = join(scratch, "scroll-flow.json");
-		await Bun.write(
-			file,
-			JSON.stringify({
-				steps: [
-					{ command: "scroll", input: { target: "down", distanceOrY: 120 } },
-					{ command: "scroll", input: { target: "up", distanceOrY: 120 } },
-					{
-						command: "scroll",
-						input: { target: "right", distanceOrY: 90, selector: "#other" },
-					},
-					{ command: "scrollintoview", input: { target: "#late" } },
-				],
-			}),
-		);
-		await cli("flow", "run", file);
+		await cli("scroll", "down", "120");
+		await cli("scroll", "up", "120");
+		await cli("scroll", "right", "90", "--selector", "#other");
+		await cli("scrollintoview", "#late");
 		assert.equal(await canSeeTarget(), true);
 		assert.deepEqual((await positions())[3], [90, 0]);
 		console.log(
-			"PASS: exact CSS-pixel scroll, measured boundaries, isolated containers, nested view, selected frame refs, errors and Flow",
+			"PASS: exact CSS-pixel scroll, measured boundaries, isolated containers, nested view, selected frame refs, errors",
 		);
 	} finally {
 		server.stop(true);

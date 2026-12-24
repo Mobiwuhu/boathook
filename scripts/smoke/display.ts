@@ -151,17 +151,8 @@ export async function checkDisplay({
 		assert.deepEqual(state.defaults, info);
 		assert.deepEqual(state.applied, info);
 		await captures("D", 390, 844, 3);
-		const captureFlow = join(scratch, "display.flow.json");
 		const file = join(scratch, "device.png");
-		await Bun.write(
-			captureFlow,
-			JSON.stringify({
-				steps: [
-					{ command: "screenshot take", input: { out: file, full: true } },
-				],
-			}),
-		);
-		await cli("--tab", "D", "flow", "run", captureFlow);
+		await cli("--tab", "D", "screenshot", "take", "--out", file, "--full");
 		const png = Buffer.from(await Bun.file(file).arrayBuffer());
 		assert.deepEqual(
 			[png.readUInt32BE(16), png.readUInt32BE(20)],
@@ -194,7 +185,7 @@ export async function checkDisplay({
 			script,
 			"export default async ({page})=>page.setViewportSize({width:800,height:600})",
 		);
-		await onD("run", script);
+		await onD("run-code", "--filename", script);
 		const changed = await report("D");
 		assert.equal(changed.actual.width, 800);
 		assert.equal(changed.applied.width, 640);
@@ -240,20 +231,7 @@ export async function checkDisplay({
 		);
 		assert.deepEqual(await current("parallel"), initial);
 		assert.deepEqual(await current("E"), phone);
-		const flow = join(scratch, "display-flow.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "viewport set",
-						input: { size: "560", height: "420", scale: "2" },
-					},
-					{ command: "viewport get" },
-				],
-			}),
-		);
-		await cli("flow", "run", flow);
+		await cli("viewport", "set", "560", "420", "2");
 		assert.equal((await data("viewport", "get")).actual.dpr, 2);
 		await run("session", "restart", name);
 		const reset = await report("D");
@@ -261,7 +239,7 @@ export async function checkDisplay({
 		assert.equal(reset.actual.dpr, 1);
 		assert.deepEqual(await current("D"), desktop);
 		console.log(
-			"PASS: desktop reset, independent DPR, script drift, invalid input, navigation failure, concurrent tab, Flow and restart",
+			"PASS: desktop reset, independent DPR, script drift, invalid input, navigation failure, concurrent tab and restart",
 		);
 	} finally {
 		server.stop(true);

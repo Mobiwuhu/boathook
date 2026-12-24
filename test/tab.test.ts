@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { ManagedTabs } from "../packages/core/src/browser/tabs.ts";
+import type { ContextInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { listTabs, tabCommands } from "../packages/core/src/commands/tab.ts";
 import { Operation } from "../packages/core/src/runtime/operation.ts";
 import { prepareCli } from "./support/commands.ts";
@@ -40,10 +41,11 @@ async function handleTab(
 	try {
 		const [action, ...argv] = args;
 		const command = tabCommands.actions[action];
-		if (!command) throw new Error(tabCommands.usage);
+		if (!command || !("prepare" in command)) throw new Error(tabCommands.usage);
 		const prepared = prepareCli(command, `tab ${action}`, argv, { tab });
 		if (!prepared.ok) return prepared;
-		const tabPage = (tab) => tabs.page(tab);
+		if (!("run" in prepared)) throw new Error(tabCommands.usage);
+		const tabPage = tabs.page.bind(tabs);
 		return await prepared.run({
 			request: {
 				cmd: "tab",
@@ -53,7 +55,11 @@ async function handleTab(
 			},
 			signal: options.signal,
 			listTabs: () => listTabs(tabs, !!options.json),
-			withContext: (run) => run({ tabs, tabPage, resumeTab: async () => {} }),
+			withContext: (
+				run: (
+					context: Pick<ContextInvocation, "tabs" | "tabPage" | "resumeTab">,
+				) => unknown,
+			) => run({ tabs, tabPage, resumeTab: async () => {} }),
 		} as never);
 	} catch (error) {
 		return pluginError(error);
@@ -250,6 +256,8 @@ describe("tab command", () => {
 			const res = await handleTab(tabs, ["list"]);
 			expect(res.ok).toBe(true);
 			if (res.ok) {
+				if (typeof res.data !== "string")
+					throw new Error("Expected tab list text");
 				const lines = res.data.split("\n");
 				expect(lines[0]).not.toContain("[active]");
 				expect(lines[1]).toContain("[active]");
@@ -555,6 +563,7 @@ describe("named tab registration", () => {
 			ok: true,
 		});
 		const original = tabs.find();
+		if (!original) throw new Error("No tab was created");
 		const pinned = tabs.pin("codem");
 		expect(await handleTab(tabs, ["rename", "chat"], "codem")).toMatchObject({
 			ok: true,
@@ -624,9 +633,9 @@ describe("named tab registration", () => {
 		expect(onPage).toHaveBeenCalledTimes(3);
 	});
 
-	test("recovery can interrupt a closing instance hidden from normal selection", async () => {
+	test("timeout does not bypass cleanup on an explicit close", async () => {
 		const events = new EventEmitter();
-		const driverClosed = Promise.withResolvers<void>();
+		const allowClose = Promise.withResolvers<void>();
 		const cleaning = Promise.withResolvers<void>();
 		const finish = Promise.withResolvers<void>();
 		const fail = mock(() => {});
@@ -634,7 +643,6 @@ describe("named tab registration", () => {
 		const close = mock(async () => {
 			closed = true;
 			events.emit("close");
-			driverClosed.resolve();
 		});
 		const page = mockPage({
 			once: events.once.bind(events),
@@ -653,12 +661,12 @@ describe("named tab registration", () => {
 		const tabs = new ManagedTabs(context, {
 			changed() {},
 			error: fail,
-			beforeClose: () => driverClosed.promise,
+			beforeClose: () => allowClose.promise,
 			afterClose,
 		});
 		await tabs.restore(page);
 		const tab = tabs.list()[0];
-		const op = new Operation({ graceMs: 100, fail, changed() {} });
+		const op = new Operation();
 		const work = op.start(undefined, 10, () => tabs.close(tab));
 		let released = false;
 		void work.settled.then(() => {
@@ -667,12 +675,14 @@ describe("named tab registration", () => {
 		try {
 			await expect(work.result).rejects.toThrow("timed out");
 			expect(tabs.find(tab.identity.id)).toBeUndefined();
+			expect(close).not.toHaveBeenCalled();
+			allowClose.resolve();
 			await cleaning.promise;
 			expect(released).toBe(false);
 			expect(close).toHaveBeenCalledTimes(1);
 			expect(afterClose).toHaveBeenCalledTimes(1);
 		} finally {
-			driverClosed.resolve();
+			allowClose.resolve();
 			finish.resolve();
 			await work.settled;
 		}

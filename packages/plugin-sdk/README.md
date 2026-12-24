@@ -62,7 +62,9 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `command.inspect({ name, summary, args, flags, run })` receives `input`, `execution` and an isolated `config.current` snapshot. It cannot change configuration or access a page. Inspections respect session ordering and leave `LAST USED` unchanged.
 - `command.session({ name, summary, args, flags, run })` gives `run` a `{ config, input, execution }` object. It runs exclusively in the session and works with any number of tabs. `config.current` is the committed configuration with schema defaults. Return `config.change(saved => ({ options, data }))` to submit new options and success data.
 - `input` combines the parsed fields from `args` and `flags`. Give each field a unique name. `callerPath()` resolves a file path relative to the invoking CLI. Use `z.array(callerPath())` for lists.
-- `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure. Flow reporters can read attachments from each step result.
+- `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure.
+
+The host gives each command a native `AbortSignal`. It catches throws and rejected promises from listeners registered directly on `execution.signal`. Plugins share the daemon process. Handle errors in timers, detached tasks and listeners on signals you create yourself. A synchronous loop in a plugin can block the daemon.
 
 ## Plugin language
 

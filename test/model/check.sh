@@ -36,21 +36,43 @@ CHECK_DEADLOCK FALSE'
       run_model
       return
       ;;
-    drain|unbounded|by-admission|flow-close)
+    invocation|miss-abort|shared-signal|late-dispatch|borrow|abort-throw|callback-throw|dismiss|skip-dispose|stale-release|wait-callback|wait-remote|late-effect)
+      model=Invocation
+      fault=$name
+      witness=''
+      case "$name" in
+        invocation) fault=none ;;
+        miss-abort|shared-signal|wait-callback|wait-remote) violation=Progress ;;
+        late-dispatch|borrow) violation=Isolated ;;
+        abort-throw|callback-throw) violation=Contained ;;
+        dismiss) violation=KeepDialog ;;
+        skip-dispose) violation=CleanupFirst ;;
+        stale-release) violation=OwnsNext ;;
+        late-effect) fault=none; violation=NoLateEffect; witness=$violation ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANT Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION Spec
+INVARIANTS Contained CleanupFirst OwnsNext $witness
+PROPERTIES Isolated KeepDialog Progress
+EOF
+      run_model
+      return
+      ;;
+    drain|unbounded|tab-close|session-close)
       model=BoundedDrain
-      spec=Guarded
-      if [ "$name" = unbounded ]; then spec=NoRecovery; violation=Resolved; fi
-      extra=''
-      if [ "$name" = by-admission ]; then fault=byAdmission; violation=LiveUse; fi
-      if [ "$name" = flow-close ]; then extra='INVARIANT NoFlowClose'; violation=NoFlowClose; fi
+      if [ "$name" = unbounded ]; then fault=unbounded; violation=Resolved; fi
+      if [ "$name" = tab-close ]; then fault=closeTab; violation=PreserveBrowser; fi
+      if [ "$name" = session-close ]; then fault=closeSession; violation=PreserveBrowser; fi
       config="$work_dir/$name.cfg"
       cat > "$config" <<EOF
 CONSTANTS Scenario = "wait" Fault = "$fault"
 CHECK_DEADLOCK FALSE
-SPECIFICATION $spec
-INVARIANTS TypeOK Exclusive QueueBarrier WorkCoverage FencedShutdown KeepClaim KeepFence
-PROPERTIES LiveUse SafeRelease SafeRetirement Resolved
-$extra
+SPECIFICATION Guarded
+INVARIANTS PreserveBrowser TypeOK Exclusive QueueBarrier WorkCoverage FencedShutdown
+PROPERTIES SafeRelease SafeRetirement Resolved
 EOF
       run_model
       return
@@ -65,9 +87,9 @@ EOF
       scenario=queue
       violation=NoParallelCalls
       ;;
-    flow-dialog)
+    session-dialog)
       scenario=wait
-      violation=NoFlowReplyOnB
+      violation=NoSessionReplyOnB
       ;;
     eager-context)
       scenario=wait
@@ -129,7 +151,7 @@ run_model() {
     fi
     return 0
   fi
-  if [ -z "$violation" ] && [ "$status" -eq 0 ]; then
+  if [ -z "$violation" ] && [ "$status" -eq 0 ] && grep -Fq 'Model checking completed. No error has been found.' "$log"; then
     grep -F -e 'Model checking completed.' -e 'states left on queue.' -e 'depth of the complete' "$log"
     return 0
   fi
@@ -143,10 +165,12 @@ check_action() {
   fault=none
   violation=''
   case "$name" in
-    holds|unsafe-holds)
+    holds|unsafe-holds|reuse-fenced|other-tab)
       model=InputHolds
-      fault=FALSE
-      if [ "$name" = unsafe-holds ]; then fault=TRUE; violation=NoUnownedInput; fi
+      witness=''
+      if [ "$name" = other-tab ]; then violation=NoIndependentTab; witness=$violation; fi
+      if [ "$name" = unsafe-holds ]; then fault=unowned; violation=NoUnownedInput; fi
+      if [ "$name" = reuse-fenced ]; then fault=reuse; violation=FencedCannotAdmit; fi
       ;;
     action) ;;
     late) fault=late; violation=NoInvalidEffects ;;
@@ -163,11 +187,11 @@ check_action() {
   config="$work_dir/$name.cfg"
   if [ "$model" = InputHolds ]; then
     cat > "$config" <<EOF
-CONSTANT Fault = $fault
+CONSTANT Fault = "$fault"
 CHECK_DEADLOCK FALSE
 SPECIFICATION Spec
-INVARIANTS NoUnownedInput NoDirtyTab ExpiredCannotAdmit
-PROPERTY StopsClean
+INVARIANTS NoUnownedInput NoDirtyTab ExpiredCannotAdmit FencedCannotAdmit $witness
+PROPERTY StopsSettled
 EOF
   else
     cat > "$config" <<EOF
@@ -189,15 +213,15 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
-  for scenario_name in drain unbounded by-admission flow-close queue names effects wait observe unsafe-read parallel flow-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
-  for scenario_name in holds unsafe-holds action late owner stale early drop lost mask overlap returned unsafe-resume; do
+  for scenario_name in holds unsafe-holds reuse-fenced other-tab action late owner stale early drop lost mask overlap returned unsafe-resume; do
     check_action "$scenario_name"
   done
 else
   case "$requested" in
-    holds|unsafe-holds|action|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
+    holds|unsafe-holds|reuse-fenced|other-tab|action|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;
     *) check "$requested" ;;
   esac
 fi

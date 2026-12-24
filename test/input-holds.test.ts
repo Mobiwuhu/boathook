@@ -11,7 +11,7 @@ const key = { kind: "keyboard", value: "Shift" } as const;
 
 function fixture() {
 	const errors = mock((_error: unknown) => {});
-	const holds = new InputHolds(errors);
+	const holds = new InputHolds(errors, (run) => run());
 	const down = mock(async (_key: string) => {});
 	const up = mock(async (_key: string) => {});
 	const close = mock(async () => {
@@ -84,7 +84,7 @@ test("failed dispatch tries to release input before admitting another caller", a
 	).resolves.toBe(1);
 });
 
-test("failed cleanup and failed tab close keep the tab unavailable to all callers", async () => {
+test("failed cleanup fences the input without closing the tab", async () => {
 	const { holds, page, up, close, errors } = fixture();
 	const { inputHold } = await holds.run(page, undefined, signal(), (current) =>
 		holds.forPage(page, page, "tab", current).down(key),
@@ -93,8 +93,8 @@ test("failed cleanup and failed tab close keep the tab unavailable to all caller
 		throw new Error("driver cannot release input");
 	});
 	await holds.close(page);
-	expect(close).toHaveBeenCalledTimes(1);
-	expect(errors).toHaveBeenCalledTimes(2);
+	expect(close).not.toHaveBeenCalled();
+	expect(errors).toHaveBeenCalledTimes(1);
 	const work = mock(async () => {});
 	await expect(holds.run(page, undefined, signal(), work)).rejects.toThrow(
 		"could not be released",
@@ -103,6 +103,11 @@ test("failed cleanup and failed tab close keep the tab unavailable to all caller
 		"could not be released",
 	);
 	expect(work).not.toHaveBeenCalled();
+	const other = fixture().page;
+	await expect(
+		holds.run(other, undefined, signal(), async () => "ready"),
+	).resolves.toBe("ready");
+	expect(() => holds.assertIdle()).toThrow();
 	holds.closed(page);
 	holds.assertIdle();
 });
@@ -141,10 +146,12 @@ test("press declares the modifiers it would release from its validated keys", as
 
 test("unrecoverable temporary input releases an earlier hold owned by the same caller", async () => {
 	const { holds, page, up } = fixture();
-	const owner = Symbol();
 	try {
-		await holds.run(page, owner, signal(), (current) =>
-			holds.forPage(page, page, "tab", current).down(key),
+		const { inputHold: owner } = await holds.run(
+			page,
+			undefined,
+			signal(),
+			(current) => holds.forPage(page, page, "tab", current).down(key),
 		);
 		await expect(
 			holds.run(page, owner, signal(), async () => {

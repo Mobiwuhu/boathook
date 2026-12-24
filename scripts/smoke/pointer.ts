@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
-import { type Harness, snapshotRefs } from "./targets.ts";
+import { type Harness, requiredRef, snapshotRefs } from "./targets.ts";
 
 type Event = {
 	pointer?: string;
@@ -26,12 +25,7 @@ type Tab = {
 	url: string;
 };
 
-export async function checkPointer({
-	run,
-	command,
-	sessions,
-	scratch,
-}: Harness) {
+export async function checkPointer({ run, command, sessions }: Harness) {
 	const name = "pointer";
 	const scope = ["--session", name];
 	const cli = (...args: string[]) => run(...scope, ...args);
@@ -159,6 +153,7 @@ export async function checkPointer({
 		await cli("gesture", "long-press", "#button", "--duration", "100");
 		const held = await touches();
 		assert.equal(held.length, 2);
+		assert.ok(held[0] && held[1]);
 		assert.ok(held[1].time - held[0].time >= 90);
 		await cli(
 			"gesture",
@@ -188,17 +183,15 @@ export async function checkPointer({
 		console.log(
 			"PASS 064/089: measured hover, desktop and mobile trusted touch, covered target, double tap, long press, swipe and malformed inputs",
 		);
-		const source = (await tabs())[0].tabId;
-		const dragNodes = snapshotRefs((await data("snapshot", "-i")).nodes);
-		const ref = (name: string) =>
-			dragNodes.find((node: { name: string }) => node.name === name)?.ref;
-		assert.ok(ref("Source") && ref("Target"));
+		const source = (await tabs())[0]?.tabId;
+		assert.ok(source);
+		const dragNodes = (await data("snapshot", "-i")).nodes;
 		await cli(
 			"gesture",
 			"drag",
-			ref("Source"),
+			requiredRef(dragNodes, "Source"),
 			"--to",
-			ref("Target"),
+			requiredRef(dragNodes, "Target"),
 			"--steps",
 			"5",
 		);
@@ -223,9 +216,7 @@ export async function checkPointer({
 			"PASS: drag uses both original references and long-press timeout dispatches touchcancel before the next input",
 		);
 		const snapshot = await data("snapshot", "-i");
-		const button = snapshotRefs(snapshot.nodes).find(
-			(node: { name: string }) => node.name === "Action button",
-		).ref;
+		const button = requiredRef(snapshot.nodes, "Action button");
 		await cli("dblclick", button);
 		const doubleEvents = await events();
 		assert.equal(
@@ -322,9 +313,10 @@ export async function checkPointer({
 		assert.equal(path.length, 8);
 		assert.equal(path.at(-1)?.id, "button");
 		assert.ok(
-			path.every(
-				(event, i) => event.trusted && (!i || event.x < path[i - 1].x),
-			),
+			path.every((event, i) => {
+				const previous = path[i - 1];
+				return event.trusted && (i === 0 || (previous && event.x < previous.x));
+			}),
 		);
 		await cli("gesture", "drag", "#drag", "--to", "#drop", "--steps", "8");
 		const drag = await events();
@@ -347,28 +339,33 @@ export async function checkPointer({
 					event.buttons === 0,
 			),
 		);
-		assert.ok(
-			await fail(
-				"--timeout",
-				"500",
-				"gesture",
-				"drag",
-				"#drag",
-				"--to",
-				"#missing-drop",
-			),
+		// The deadline includes source actionability. Allow slow runners to press
+		// the mouse before the permanently hidden drop target forces a timeout.
+		const dragError = await fail(
+			"--timeout",
+			"5000",
+			"gesture",
+			"drag",
+			"#drag",
+			"--to",
+			"#missing-drop",
 		);
-		const interruptedDrag = await events();
-		assert.ok(
-			interruptedDrag.some(
-				(event) => event.type === "pointerdown" && event.id === "drag",
-			),
+		const interruptedDrag = (await events()).filter(
+			(e) => e.type === "pointerdown" || e.type === "pointerup",
 		);
-		assert.ok(
-			interruptedDrag.some(
-				(event) => event.type === "pointerup" && event.buttons === 0,
-			),
+		assert.match(
+			JSON.stringify(dragError),
+			/COMMAND_OUTCOME_UNKNOWN|timeout|timed out/i,
 		);
+		assert.deepEqual(
+			interruptedDrag.map((e) => [e.type, e.buttons, e.trusted]),
+			[
+				["pointerdown", 1, true],
+				["pointerup", 0, true],
+			],
+			JSON.stringify({ dragError, interruptedDrag }),
+		);
+		assert.equal(interruptedDrag[0]?.id, "drag");
 		await cli("mouse", "move", "220", "260");
 		assert.ok(
 			(await events()).some(
@@ -525,7 +522,7 @@ export async function checkPointer({
 				await cli(
 					"--tab",
 					source,
-					"page-eval",
+					"run-code",
 					"await page.locator('#child').boundingBox()",
 				),
 			);
@@ -563,65 +560,52 @@ export async function checkPointer({
 		);
 
 		await cli("--tab", source, "frame", "main");
-		const flow = join(scratch, "pointer.json");
-		await Bun.write(
-			flow,
-			JSON.stringify({
-				steps: [
-					{
-						command: "mouse move",
-						input: { x: 180, y: 250, steps: 4 },
-					},
-					{ command: "mouse wheel", input: { dy: 20, dx: -1 } },
-					{
-						command: "gesture drag",
-						input: { source: "#drag", to: "#drop", steps: 5 },
-					},
-					{ command: "hover", input: { target: "#button", duration: 10 } },
-					{ command: "gesture tap", input: { target: "#button" } },
-					{
-						command: "dblclick",
-						input: { selector: "#button", modifiers: "shift" },
-					},
-					{
-						command: "click",
-						input: { selector: "#button", steps: 4 },
-					},
-				],
-			}),
+		const sourcePage = (...args: string[]) =>
+			cli("--timeout", "60000", "--tab", source, ...args);
+		await sourcePage("mouse", "move", "180", "250", "--steps", "4");
+		await sourcePage("mouse", "wheel", "20", "-1");
+		await sourcePage(
+			"gesture",
+			"drag",
+			"#drag",
+			"--to",
+			"#drop",
+			"--steps",
+			"5",
 		);
-		// Chromium can pace hidden tabs at one frame per second. All seven
-		// actions share this budget, including the individual drag steps.
-		await cli("--timeout", "60000", "--tab", source, "flow", "run", flow);
+		await sourcePage("hover", "#button", "--duration", "10");
+		await sourcePage("gesture", "tap", "#button");
+		await sourcePage("dblclick", "#button", "--modifiers", "shift");
+		await sourcePage("click", "#button", "--steps", "4");
 		assert.equal(await cli("title"), "Pointer destination");
-		const flowEvents: Event[] = JSON.parse(
+		const inputEvents: Event[] = JSON.parse(
 			await cli("--tab", source, "eval", takeEvents),
 		);
 		assert.ok(
-			flowEvents.some((e) => e.type === "pointerup" && e.id === "drop"),
+			inputEvents.some((e) => e.type === "pointerup" && e.id === "drop"),
 		);
 		assert.ok(
-			flowEvents.some((e) => e.type === "touchstart" && e.id === "button"),
+			inputEvents.some((e) => e.type === "touchstart" && e.id === "button"),
 		);
 		assert.ok(
-			flowEvents.some(
+			inputEvents.some(
 				(event: Event) =>
 					event.type === "wheel" && event.dy === 20 && event.dx === -1,
 			),
 		);
-		const double = flowEvents.findIndex(
+		const double = inputEvents.findIndex(
 			(e) => e.type === "dblclick" && e.shift && e.trusted,
 		);
 		assert.ok(double >= 0);
 		assert.deepEqual(
-			flowEvents
+			inputEvents
 				.slice(double + 1)
 				.filter((e) => e.type === "click")
 				.map((e) => [e.id, e.shift, e.trusted]),
 			[["button", false, true]],
 		);
 		console.log(
-			"PASS: command help, JSON discovery, invalid inputs, and matching Flow actions",
+			"PASS: command help, JSON discovery, invalid inputs, and targeted actions",
 		);
 	} finally {
 		server.stop(true);
