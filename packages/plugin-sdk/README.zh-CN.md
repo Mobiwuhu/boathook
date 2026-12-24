@@ -9,14 +9,14 @@
 在你的插件项目里安装 SDK。
 
 ```bash
-bun add @boathook/plugin-sdk incur
+bun add @boathook/plugin-sdk zod@4
 ```
 
 将下面的插件保存为项目中的 `page-info.ts`。`capture` 命令保存截图，并返回当前标签页的标题。
 
 ```ts
 import { callerPath, definePlugin, getLanguage, pluginResponse } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 
 const screenshotLabel = { en: "Page screenshot", "zh-CN": "页面截图" };
 

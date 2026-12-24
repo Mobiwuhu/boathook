@@ -1,15 +1,14 @@
 import { t } from "@boathook/i18n";
+import type { ParsedInput } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import { type Parser, z } from "incur";
+import { z } from "zod";
 import { type AssertCondition, handleAssert } from "../assert.ts";
 import { commandGroup, parsedPageCommand, readPage } from "./definition.ts";
 
 function condition<A extends z.ZodObject>(
 	description: string,
 	args: A,
-	build: (
-		args: Parser.parse.ReturnType<A, undefined>["args"],
-	) => AssertCondition,
+	build: (args: ParsedInput<A, undefined>["args"]) => AssertCondition,
 ) {
 	return parsedPageCommand<A>({
 		behavior: readPage,

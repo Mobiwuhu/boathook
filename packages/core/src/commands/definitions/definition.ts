@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
-import { type Parser, z } from "incur";
+import type { ParsedInput } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
+import { z } from "zod";
 import type { PageEnvironment } from "../../browser/environment.ts";
 import type {
 	InputUse,
@@ -219,8 +220,8 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
-	plan?: (input: Parser.parse.ReturnType<Args, Options>) => ExecutionPlan;
-	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
+	plan?: (input: ParsedInput<Args, Options>) => ExecutionPlan;
+	run: Run<Context & { input: ParsedInput<Args, Options> }>;
 };
 
 // A plan can close over validated inputs when execution needs a resolved value.
@@ -229,9 +230,7 @@ type PreparedDefinition<C, A extends Schema, O extends Schema> =
 	| ParsedCommand<C, A, O>
 	| (Omit<ParsedCommand<C, A, O>, "run" | "plan"> & {
 			run?: never;
-			plan(
-				input: Parser.parse.ReturnType<A, O>,
-			): ExecutionPlan & { run: Run<C> };
+			plan(input: ParsedInput<A, O>): ExecutionPlan & { run: Run<C> };
 	  });
 
 function flagName(key: string, alias?: string) {
@@ -271,7 +270,7 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 		alias,
 		...metadata
 	}: Omit<ParsedCommand<never, A, O>, "plan" | "run">,
-	bind: (input: Parser.parse.ReturnType<A, O>) => Result,
+	bind: (input: ParsedInput<A, O>) => Result,
 ) {
 	const flags = optionFlags(options, alias);
 	const validation = {
@@ -297,7 +296,7 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 				return bind({
 					args: args?.parse(fields.args, validation) ?? {},
 					options: options?.parse(fields.options, validation) ?? {},
-				} as Parser.parse.ReturnType<A, O>);
+				} as ParsedInput<A, O>);
 			} catch (error) {
 				const message =
 					error instanceof z.ZodError
@@ -339,7 +338,7 @@ export function dialogControl<
 	reply,
 	...metadata
 }: Omit<ParsedCommand<never, A, O>, "run" | "plan"> & {
-	reply: (input: Parser.parse.ReturnType<A, O>) => DialogInput;
+	reply: (input: ParsedInput<A, O>) => DialogInput;
 }): DialogControl {
 	return {
 		scope: "page",
@@ -412,7 +411,7 @@ export function pageReport<A extends Schema, O extends Schema>({
 	...metadata
 }: Omit<ParsedCommand<never, A, O>, "plan" | "run"> & {
 	plan(
-		input: Parser.parse.ReturnType<A, O>,
+		input: ParsedInput<A, O>,
 	): { read: Run<PageInvocation> } | { scratch: Run<ContextInvocation> };
 }): SessionCommand {
 	return {

@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import {
 	type ArtifactKind,
 	artifactCleanOptions,

@@ -1,8 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
+import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { readJson, writeRecord } from "../storage/files.ts";

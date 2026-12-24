@@ -5,7 +5,7 @@ import {
 	type PluginManifest,
 	pluginManifestSchema,
 } from "@boathook/plugin-sdk/manifest";
-import { z } from "incur";
+import { z } from "zod";
 
 export {
 	commandWords,

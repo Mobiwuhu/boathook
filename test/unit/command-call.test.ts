@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
-import { indexCommands, matchCommand } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import {
+	indexCommands,
+	matchCommand,
+	parseCommandInput,
+} from "@boathook/plugin-sdk";
+import { z } from "zod";
 import { local } from "../../apps/cli/src/cli/local.ts";
 import {
 	commandCall,
@@ -34,6 +38,55 @@ test("new groups use complete paths and stop matching at a leaf", async () => {
 		expect(() => indexCommands(names.map((name) => ({ name })))).toThrow(
 			"Conflicting commands",
 		);
+});
+
+test("local and plugin inputs collect repeated values before applying Zod once", () => {
+	let calls = 0;
+	const args = z.object({ action: z.string(), rest: z.array(z.string()) });
+	const flags = z.object({
+		itemName: z.array(z.string()).transform((values) => {
+			calls++;
+			return values.join(",");
+		}),
+		limit: z.number().int().default(2),
+	});
+	expect(
+		parseCommandInput(
+			[
+				"list",
+				"--item-name=--literal",
+				"--itemName",
+				"list",
+				"--",
+				"--json",
+				"two words",
+			],
+			args,
+			flags,
+		),
+	).toEqual({
+		args: { action: "list", rest: ["--json", "two words"] },
+		options: { itemName: "--literal,list", limit: 2 },
+	});
+	expect(calls).toBe(1);
+});
+
+test("boolean flags distinguish a declared no prefix from negation and reject duplicate aliases", () => {
+	const flags = z.object({
+		noCache: z.boolean().default(false),
+		useColor: z.boolean().default(true),
+	});
+	const read = (...argv: string[]) =>
+		parseCommandInput(argv, undefined, flags).options;
+	expect(read()).toEqual({ noCache: false, useColor: true });
+	expect(read("--no-cache", "--no-use-color")).toEqual({
+		noCache: true,
+		useColor: false,
+	});
+	expect(read("--use-color=false").useColor).toBe(false);
+	expect(() => read("--useColor", "--no-use-color")).toThrow("Repeated");
+	expect(() => read("--no-cache", "--noCache")).toThrow("Repeated");
+	expect(() => read("--use-color=maybe")).toThrow();
 });
 
 test("every published browser path has a unique callable leaf", () => {

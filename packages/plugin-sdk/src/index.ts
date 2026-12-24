@@ -18,6 +18,7 @@ export { CommandError, isCommandError } from "./plugin/errors.ts";
 export {
 	indexCommands,
 	matchCommand,
+	type ParsedInput,
 	parseCommandInput,
 } from "./plugin/input.ts";
 export type { PluginElement, PluginHandle, PluginPage } from "./plugin/page.ts";

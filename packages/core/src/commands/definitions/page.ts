@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { singleElement } from "../../browser/refs.ts";
 import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";

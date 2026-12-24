@@ -37,7 +37,7 @@ function fixture(definition: string, setup = "") {
 		entry,
 		`
 		import { definePlugin } from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
-		import { z } from ${JSON.stringify(import.meta.resolve("incur"))};
+		import { z } from ${JSON.stringify(import.meta.resolve("zod"))};
 		${setup}
 		export default definePlugin({ name: "fixture", version: "1.0.0", ${definition} });`,
 	);

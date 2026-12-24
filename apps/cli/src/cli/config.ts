@@ -5,7 +5,7 @@ import {
 } from "@boathook/core";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import { local } from "./local.ts";
 import { writeError, writeResult } from "./output.ts";
 

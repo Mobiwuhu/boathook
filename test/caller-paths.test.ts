@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { callerPath, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
-import { z } from "incur";
+import { z } from "zod";
 import {
 	bindFields,
 	commandCall,

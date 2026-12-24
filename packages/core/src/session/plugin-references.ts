@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { z } from "incur";
+import { z } from "zod";
 import type { SessionConfig } from "../config/session.ts";
 import { pluginDirectory, withPluginCatalogLock } from "../plugins/catalog.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";

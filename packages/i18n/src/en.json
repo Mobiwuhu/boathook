@@ -127,7 +127,7 @@
 	"cli.options.targetSessionName": "Target session name",
 	"cli.options.targetTabNameOrId": "Target tab name or ID",
 	"cli.options.templateLoginDraftOperate": "Template login draft to operate on",
-	"cli.parse.errorDetails": "{{message}}\n\nDetails: {{details}}",
+	"cli.parse.invalidGlobalValue": "Invalid value for {{flag}}. {{details}}",
 	"cli.parse.invalidOrRepeatedGlobalOption": "Invalid or repeated global option: {{flag}}",
 	"cli.parse.pleaseSelectEitherSessionNameOr": "Please select either --session NAME or --draft NAME.",
 	"cli.plugins.disableSessionPluginAndRetainConfiguration": "Disable session plugin and retain configuration",

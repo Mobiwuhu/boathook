@@ -2,8 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import { callerPath, isCommandError } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import { z } from "incur";
 import { errors } from "playwright";
+import { z } from "zod";
 import { requireLiveDocument } from "../browser/document.ts";
 import { driverOptions } from "../browser/driver.ts";
 import {

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t, withLanguage } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import { idleDurationMs, unlimited } from "../runtime/duration.ts";
 import { localConfigPath } from "../storage/paths.ts";
 import { fields, languageConfig, localConfigSchema } from "./fields.ts";

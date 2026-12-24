@@ -1,4 +1,4 @@
-import type { z } from "incur";
+import type { z } from "zod";
 export type Schema = z.core.JSONSchema.JSONSchema;
 type Field = Schema | boolean | undefined;
 

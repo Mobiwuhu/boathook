@@ -3,9 +3,10 @@ import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	isCommandError,
+	type ParsedInput,
 	parseCommandInput,
 } from "@boathook/plugin-sdk";
-import { Errors, type Parser, z } from "incur";
+import { z } from "zod";
 import { selectSession } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 
@@ -37,7 +38,7 @@ export function local<
 		options?: O;
 		usage?: string;
 		timeout?: true;
-	} & Runner<Parser.parse.ReturnType<A, O>>,
+	} & Runner<ParsedInput<A, O>>,
 ) {
 	const schema = (value?: z.ZodObject) =>
 		value && z.toJSONSchema(value, { io: "input", unrepresentable: "any" });
@@ -61,16 +62,14 @@ export function local<
 					t("cli.local.unsupportedBrowserOptions", { name }),
 					2,
 				);
-			let input: Parser.parse.ReturnType<A, O>;
+			let input: ParsedInput<A, O>;
 			try {
 				input = parseCommandInput<A, O>(argv, spec.args, spec.options);
 			} catch (error) {
 				if (isCommandError(error)) throw error;
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					error instanceof Errors.BaseError
-						? error.shortMessage
-						: String(error),
+					error instanceof z.ZodError ? z.prettifyError(error) : String(error),
 					2,
 				);
 			}

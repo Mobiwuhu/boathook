@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { t } from "@boathook/i18n";
 import { callerPath } from "@boathook/plugin-sdk";
-import { z } from "incur";
 import type { Page } from "playwright";
+import { z } from "zod";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
 import { CrawlEngine, type CrawlOptions, type CrawlResult } from "./engine.ts";

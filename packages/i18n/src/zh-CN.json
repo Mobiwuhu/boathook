@@ -127,7 +127,7 @@
 	"cli.options.targetSessionName": "目标会话名称",
 	"cli.options.targetTabNameOrId": "目标标签页名称或 ID",
 	"cli.options.templateLoginDraftOperate": "要操作的模板登录草稿",
-	"cli.parse.errorDetails": "{{message}}\n\n详情：{{details}}",
+	"cli.parse.invalidGlobalValue": "{{flag}} 的值无效。{{details}}",
 	"cli.parse.invalidOrRepeatedGlobalOption": "无效或重复的全局选项：{{flag}}",
 	"cli.parse.pleaseSelectEitherSessionNameOr": "请选择 --session NAME 或 --draft NAME 中的一个。",
 	"cli.plugins.disableSessionPluginAndRetainConfiguration": "停用会话插件并保留配置",

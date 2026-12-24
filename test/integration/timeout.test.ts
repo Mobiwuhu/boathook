@@ -199,7 +199,7 @@ describe("integration: timeout", () => {
 		await Bun.write(
 			entry,
 			`import {definePlugin} from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
-import {z} from ${JSON.stringify(import.meta.resolve("incur"))};
+import {z} from ${JSON.stringify(import.meta.resolve("zod"))};
 export const entered = Promise.withResolvers();
 export const release = Promise.withResolvers();
 export function pause() {

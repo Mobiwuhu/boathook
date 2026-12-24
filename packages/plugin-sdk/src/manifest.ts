@@ -1,4 +1,4 @@
-import { z } from "incur";
+import { z } from "zod";
 import { t } from "#i18n";
 import { indexCommands } from "./plugin/input.ts";
 import type {

@@ -1,8 +1,8 @@
 import { copyFile, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { Request } from "playwright";
+import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";

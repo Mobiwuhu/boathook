@@ -1,6 +1,6 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import ms from "ms";
+import { z } from "zod";
 
 export const unlimited = "unlimited";
 

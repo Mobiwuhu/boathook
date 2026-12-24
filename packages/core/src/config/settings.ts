@@ -1,4 +1,4 @@
-import { z } from "incur";
+import { z } from "zod";
 
 type Policy = "global" | "follow" | "snapshot";
 type Options<T = unknown> = { fallback?: T; sensitive?: boolean };

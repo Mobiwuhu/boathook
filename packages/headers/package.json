@@ -26,6 +26,6 @@
 		"@boathook/i18n": "workspace:*",
 		"@boathook/plugin-sdk": "workspace:*",
 		"@eslint-community/regexpp": "catalog:",
-		"incur": "catalog:"
+		"zod": "catalog:"
 	}
 }

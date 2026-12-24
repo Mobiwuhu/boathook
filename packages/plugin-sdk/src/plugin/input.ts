@@ -1,28 +1,41 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
-import { Parser, type z } from "incur";
+import type { z } from "zod";
 import { t } from "#i18n";
 import { CommandError } from "./errors.ts";
 
 type Schema = z.ZodObject | undefined;
-function base(field: unknown) {
-	let type = field as z.ZodType | undefined;
-	while (type && "innerType" in type.def)
-		type = type.def.innerType as z.ZodType;
-	return type;
+type Values<S extends Schema> = S extends z.ZodObject
+	? z.output<S>
+	: Record<never, never>;
+export type ParsedInput<A extends Schema, F extends Schema> = {
+	args: Values<A>;
+	options: Values<F>;
+};
+
+// A transform changes the output, but argv follows its input schema.
+function inputType(field: unknown): string | undefined {
+	const def = (field as z.ZodType | undefined)?.def;
+	if (!def) return;
+	if ("innerType" in def) return inputType(def.innerType);
+	if (def.type === "pipe" && "in" in def) return inputType(def.in);
+	return def.type;
 }
 
-// Incur drops surplus positionals and keeps the last scalar option. Check the
-// token boundaries before parsing so neither case can silently change a call.
+// Local commands and API 6 plugins receive argv. Keep tokenization here so
+// plugin bundles need no CLI framework. Run each schema on the whole object once.
 export function parseCommandInput<A extends Schema, F extends Schema>(
 	argv: string[],
 	args: A | undefined,
 	options: F | undefined,
 	alias?: Record<string, string>,
-): Parser.parse.ReturnType<A, F> {
-	const names = new Map<string, string>();
+): ParsedInput<A, F> {
+	const names = new Map<
+		string,
+		{ key: string; type: string | undefined; negative?: boolean }
+	>();
 	const specs: NonNullable<ParseArgsConfig["options"]> = {};
 	for (const [key, field] of Object.entries(options?.shape ?? {})) {
-		const type = base(field)?.type;
+		const type = inputType(field);
 		const spec = {
 			type: type === "boolean" ? ("boolean" as const) : ("string" as const),
 			multiple: type === "array",
@@ -30,11 +43,11 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 		};
 		const flag = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 		for (const name of new Set([key, flag])) {
-			names.set(name, key);
+			names.set(name, { key, type });
 			specs[name] = spec;
 		}
 		if (type === "boolean") {
-			names.set(`no-${flag}`, key);
+			names.set(`no-${flag}`, { key, type, negative: true });
 			specs[`no-${flag}`] = { type: "boolean" };
 		}
 	}
@@ -45,49 +58,73 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 		allowPositionals: true,
 		tokens: true,
 	});
-	const fields = Object.values(args?.shape ?? {});
+	const fields = Object.entries(args?.shape ?? {});
+	const positional: Record<string, unknown> = Object.create(null);
+	const flags: Record<string, unknown> = Object.create(null);
 	if (
 		positionals.length > fields.length &&
-		base(fields.at(-1))?.type !== "array"
+		inputType(fields.at(-1)?.[1]) !== "array"
 	)
 		throw new CommandError(
 			"INVALID_ARGUMENTS",
 			t("sdk.input.unexpectedPositionalArguments"),
 			2,
 		);
-	const seen = new Set<string>();
+	for (const [index, [name, field]] of fields.entries()) {
+		if (index >= positionals.length) break;
+		if (inputType(field) === "array") {
+			if (index !== fields.length - 1)
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					t("sdk.input.unexpectedPositionalArguments"),
+				);
+			positional[name] = positionals.slice(index);
+		} else positional[name] = positionals[index];
+	}
 	for (const token of tokens) {
 		if (token.kind !== "option") continue;
-		const key = names.get(token.name);
-		if (!key)
+		const option = names.get(token.name);
+		if (!option)
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
 				t("sdk.input.unexpectedOption", { rawName: token.rawName }),
 				2,
 			);
-		if (seen.has(key) && !specs[key]?.multiple)
+		const { key, type, negative } = option;
+		if (Object.hasOwn(flags, key) && type !== "array")
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
 				t("sdk.input.repeatedOption", { rawName: token.rawName }),
 				2,
 			);
-		if (
-			specs[key]?.type === "string" &&
-			(token.value === undefined ||
-				(!token.inlineValue && token.value.startsWith("--")))
-		)
+		if (type === "boolean") {
+			if (
+				token.value !== undefined &&
+				(negative || (token.value !== "true" && token.value !== "false"))
+			)
+				throw new CommandError(
+					"INVALID_ARGUMENTS",
+					t("sdk.input.unexpectedOption", { rawName: token.rawName }),
+				);
+			flags[key] = !negative && token.value !== "false";
+			continue;
+		}
+		const value = token.value;
+		if (value === undefined || (!token.inlineValue && value.startsWith("--")))
 			throw new CommandError(
 				"INVALID_ARGUMENTS",
 				t("sdk.input.missingValue", { rawName: token.rawName }),
-				2,
 			);
-		seen.add(key);
+		if (type === "array") {
+			flags[key] ??= [];
+			const values = flags[key];
+			if (Array.isArray(values)) values.push(value);
+		} else flags[key] = type === "number" ? Number(value) : value;
 	}
-	return Parser.parse(argv, {
-		args,
-		options,
-		alias,
-	}) as Parser.parse.ReturnType<A, F>;
+	return {
+		args: args?.parse(positional) ?? {},
+		options: options?.parse(flags) ?? {},
+	} as ParsedInput<A, F>;
 }
 
 // A path can be a group or an executable command, never both.

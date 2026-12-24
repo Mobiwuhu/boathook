@@ -1,6 +1,6 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import type { LoginCheck } from "../config/session.ts";
 import { sessionRequest } from "./request.ts";
 

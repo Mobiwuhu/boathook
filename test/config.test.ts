@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import {
 	fields,
 	localConfigSchema,

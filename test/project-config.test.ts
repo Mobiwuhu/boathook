@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { z } from "incur";
+import { z } from "zod";
 import { configInputSchema } from "../packages/core/src/config/session.ts";
 
 const MINIMAL_ENVS = {

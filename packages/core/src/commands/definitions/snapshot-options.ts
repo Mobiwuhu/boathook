@@ -1,4 +1,4 @@
-import { z } from "incur";
+import { z } from "zod";
 
 export const snapshotViewOptions = z.object({
 	interactive: z.boolean().optional(),

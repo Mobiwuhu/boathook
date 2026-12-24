@@ -1,5 +1,6 @@
 import { t } from "@boathook/i18n";
-import { type Parser, z } from "incur";
+import type { ParsedInput } from "@boathook/plugin-sdk";
+import { z } from "zod";
 import { MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
 import { singleElement } from "../../browser/refs.ts";
 import { jsonResponse, type Response } from "../../ipc/result.ts";
@@ -50,13 +51,11 @@ function locatorCommand<A extends z.ZodObject, O extends z.ZodObject>(
 		behavior: PageBehavior;
 		args: A;
 		options: O;
-		plan?: (
-			options: Parser.parse.ReturnType<undefined, O>["options"],
-		) => PageBehavior;
+		plan?: (options: ParsedInput<undefined, O>["options"]) => PageBehavior;
 		run: (
 			element: ElementInvocation,
-			values: Parser.parse.ReturnType<A, O>["args"],
-			options: Parser.parse.ReturnType<undefined, O>["options"],
+			values: ParsedInput<A, O>["args"],
+			options: ParsedInput<undefined, O>["options"],
 		) => Promise<Response>;
 	},
 ): PageCommand {

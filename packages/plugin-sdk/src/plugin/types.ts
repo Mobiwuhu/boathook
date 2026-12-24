@@ -1,7 +1,7 @@
 /// <reference types="chrome-types" />
 
-import type { z } from "incur";
 import type { BrowserContext, Page } from "patchright-core";
+import type { z } from "zod";
 import type { PluginPage } from "./page.ts";
 
 export type CommandAttachment = Readonly<{

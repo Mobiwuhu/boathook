@@ -11,8 +11,8 @@ import {
 	pluginError,
 	pluginResponse,
 } from "@boathook/plugin-sdk";
-import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
+import { z } from "zod";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { BrowserOperations } from "../browser/operations.ts";
 import {

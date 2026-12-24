@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import { pluginError } from "@boathook/plugin-sdk";
-import { z } from "incur";
 import type { Locator, Page } from "playwright";
+import { z } from "zod";
 import { UnsettledInput } from "../browser/input-holds.ts";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";

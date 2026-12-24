@@ -1,5 +1,5 @@
 import { copyFileSync } from "node:fs";
-import { z } from "incur";
+import { z } from "zod";
 import { newTabId } from "./name.ts";
 import { readTabSnapshot, tabSnapshotSchema } from "./tab-state.ts";
 

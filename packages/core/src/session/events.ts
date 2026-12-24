@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs";
-import { z } from "incur";
+import { z } from "zod";
 
 // The same schema constrains producers and strips all other fields on export.
 const version = z.string().regex(/^\d{1,4}(?:\.\d{1,6}){2,3}$/);

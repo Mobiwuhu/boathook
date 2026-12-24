@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { Page } from "playwright";
+import { z } from "zod";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import { driverOptions } from "../browser/driver.ts";
 import type { PageEnvironment } from "../browser/environment.ts";

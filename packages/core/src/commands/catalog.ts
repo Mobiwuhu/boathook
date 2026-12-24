@@ -1,6 +1,6 @@
 import { t } from "@boathook/i18n";
 import { indexCommands } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import { artifactsCommands } from "./definitions/artifacts.ts";
 import {
 	type BuiltinCommand,

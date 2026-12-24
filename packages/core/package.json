@@ -13,7 +13,6 @@
 		"@boathook/plugin-sdk": "workspace:*",
 		"@npmcli/arborist": "catalog:",
 		"@npmcli/config": "catalog:",
-		"incur": "catalog:",
 		"libnpmpack": "catalog:",
 		"mediabunny": "catalog:",
 		"ms": "catalog:",
@@ -21,7 +20,8 @@
 		"playwright": "catalog:",
 		"playwright-core": "catalog:",
 		"rotating-file-stream": "catalog:",
-		"write-file-atomic": "catalog:"
+		"write-file-atomic": "catalog:",
+		"zod": "catalog:"
 	},
 	"devDependencies": {
 		"@types/ms": "catalog:",

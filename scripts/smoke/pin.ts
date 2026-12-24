@@ -312,19 +312,11 @@ export async function checkPinAndDialogs({
 			assert.equal(dialogs.actions[action].scope, "page");
 		}
 		for (const shell of ["bash", "zsh", "fish"]) {
-			const options = { COMPLETE: shell };
-			assert.match(
-				(await invoke(["--", "boathook", "tab", ""], options)).out,
-				/switch/,
-			);
-			assert.match(
-				(await invoke(["--", "boathook", "dialog", ""], options)).out,
-				/auto-off/,
-			);
-			assert.match(
-				(await invoke(["--", "boathook", "--ta"], options)).out,
-				/--tab/,
-			);
+			const complete = (...words: string[]) =>
+				invoke(["--boathook-complete", shell, ...words]);
+			assert.match((await complete("tab", "")).out, /switch/);
+			assert.match((await complete("dialog", "")).out, /auto-off/);
+			assert.match((await complete("--ta")).out, /--tab/);
 		}
 		console.log(
 			"PASS: stable tab ID, temporary and persistent selection, four dialog types and policy, one reply, timeout, help, discovery and completion",
