@@ -242,25 +242,30 @@ export async function startServer(
 		try {
 			await using ownership = new AsyncDisposableStack();
 			ownership.defer(lifecycle.release);
+			let clean = false;
+			// Publish only after browser cleanup, while the socket still excludes
+			// the retention worker. A failed close starts a fresh idle interval.
+			ownership.defer(async () => {
+				try {
+					if (!clean) options?.usage?.touch();
+					await options?.usage?.save();
+				} catch (error) {
+					logger.error(t("daemon.execute.failedSaveSessionSLastUsage"), {
+						error: String(error),
+					});
+					failure ??= new CommandError(
+						"STOP_FAILED",
+						t("daemon.execute.sessionStoppedAndLastUsageTime"),
+					);
+				}
+			});
 			try {
 				await persistInFlight;
 				if (graceful) await commands.close();
 			} finally {
 				await onShutdown(graceful);
 			}
-			if (graceful && !failure && exitCode === 0) {
-				try {
-					await options?.usage?.save();
-				} catch (error) {
-					logger.error(t("daemon.execute.failedSaveSessionSLastUsage"), {
-						error: String(error),
-					});
-					failure = new CommandError(
-						"STOP_FAILED",
-						t("daemon.execute.sessionStoppedAndLastUsageTime"),
-					);
-				}
-			}
+			clean = graceful && !failure && exitCode === 0;
 		} catch (error) {
 			logger.error(t("daemon.execute.sessionCloseFailed"), {
 				error: String(error),

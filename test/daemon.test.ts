@@ -636,7 +636,8 @@ describe("daemon server", () => {
 	])("activity is committed after browser cleanup and before socket release: %s", async (scenario) => {
 		const config = testPaths();
 		const path = join(config.dir, "stopped-usage.json");
-		const clock = await createUsageClock(path);
+		let now = 1000;
+		const clock = await createUsageClock(path, () => now);
 		clock.touch();
 		let cleaned = false;
 		const save = mock(async () => {
@@ -650,8 +651,9 @@ describe("daemon server", () => {
 			mockDeps(mockPage()),
 			config,
 			async () => {
-				if (scenario === "cleanup") throw new Error("cleanup failed");
 				cleaned = true;
+				now = 2000;
+				if (scenario === "cleanup") throw new Error("cleanup failed");
 			},
 			{ usage: { ...clock, save }, onExit: exit },
 		);
@@ -667,10 +669,12 @@ describe("daemon server", () => {
 		}
 		await waitUntilCalled(exit);
 		expect(exit).toHaveBeenCalledWith(scenario === "normal" ? 0 : 1);
-		expect(save).toHaveBeenCalledTimes(
-			["normal", "write"].includes(scenario) ? 1 : 0,
-		);
-		expect(existsSync(path)).toBe(scenario === "normal");
+		expect(save).toHaveBeenCalledTimes(1);
+		if (scenario === "write") expect(existsSync(path)).toBe(false);
+		else
+			expect(await Bun.file(path).json()).toEqual({
+				lastUsedAt: new Date(scenario === "normal" ? 1000 : 2000).toISOString(),
+			});
 		expect(existsSync(config.socketPath)).toBe(false);
 	});
 

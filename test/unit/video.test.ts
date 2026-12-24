@@ -86,29 +86,30 @@ function createOldVideo() {
 }
 
 describe("WebM recording dimensions", () => {
-	// Unknown-size Segment, two-byte Tracks length, audio followed by video.
-	const prefix = "1853806701ffffffffffffff1654ae6b4013ae82e180ae8de08b";
+	// Minimal WebM header with an unknown-size Segment and a VP9 track.
+	const prefix =
+		"1a45dfa3874282847765626d1853806701ffffffffffffff1549a966872ad7b1830f42401654ae6b4020ae9ed7810173c581018381018685565f565039e08b";
 	const fields = "ba8201f454b080b0820320";
-	test("reads the video track in either field order without inspecting frame bytes", () => {
+	const file = (hex: string) => new Blob([Buffer.from(hex, "hex")]);
+	test("reads VP9 track dimensions in either field order without decoding frames", async () => {
 		for (const data of [fields, "b082032054b080ba8201f4"]) {
-			expect(webmDimensions(Buffer.from(prefix + data, "hex"))).toEqual({
+			expect(await webmDimensions(file(prefix + data))).toEqual({
 				width: 800,
 				height: 500,
 			});
 		}
 	});
-	test("ignores invalid sizes, truncated headers and lookalike payloads", () => {
-		const header = Buffer.from(prefix + fields, "hex");
-		for (let i = 0; i < header.length; i++)
-			expect(webmDimensions(header.subarray(0, i))).toBeUndefined();
+	test("ignores invalid sizes, truncated headers and lookalike payloads", async () => {
+		const header = file(prefix + fields);
+		for (let i = 0; i < header.size; i++)
+			expect(await webmDimensions(header.slice(0, i))).toBeUndefined();
 		for (const bytes of [
 			prefix + fields.replace("0320", "0000"),
-			`${prefix.replace("e08b", "ec8b")}${fields}`,
+			prefix.replace("e08b", "ec8b") + fields,
 			"1853806700",
 			`18538067ff1654ae6bff${fields}`,
-		]) {
-			expect(webmDimensions(Buffer.from(bytes, "hex"))).toBeUndefined();
-		}
+		])
+			expect(await webmDimensions(file(bytes))).toBeUndefined();
 	});
 });
 

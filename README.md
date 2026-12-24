@@ -533,11 +533,13 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 
 A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
 
-**Upgrades and interrupted sessions.** An older `usage.json` cannot confirm a clean shutdown. Sessions left over from an upgrade, a crash or a failed timestamp write can show unknown activity. Automatic deletion skips them. The next successful start and clean stop save a fresh record. Without trusted activity data, a profile may remain indefinitely.
+**Interrupted sessions.** If the daemon can finish cleanup after an error, it records the exit time. After a forced termination, power loss or failed write, activity can show as unknown. With automatic deletion enabled, the cleanup worker starts a full idle interval the first time it confirms that the daemon and Chrome have exited and no restart is in progress. It saves this time once in `stopped-usage.json`. The worker ignores log timestamps and older `usage.json` files. With a 7-day rule, the session is eligible for deletion seven days after that first confirmation.
 
 With automatic removal enabled, starting, restarting or reseeding a regular session starts one shared cleanup process per state directory. After a reboot, use `session start` or `session restart` to resume checks. An upgrade waits for the current scan to finish before handing cleanup to the new version. The worker sleeps for up to a minute between scans. At expiry, it requests a clean stop from an idle browser and rechecks the policy, saved activity time and profile ownership before deletion. Active operations, cleanup in progress and uncertain ownership prevent removal.
 
 If configuration parsing or reading fails, the worker pauses deletion and retries every minute. It resumes after the file is fixed, and exits when removal is disabled or there is no work left. See `run/retention.log` in the state directory.
+
+**Logs.** Each session's `daemon.log` and the shared `run/retention.log` rotate at 10 MiB and retain three previous files (`.1` to `.3`, newest first). A burst of writes can exceed the threshold between checks. Reopening a log counts existing bytes. Removing a session deletes its log history and leaves the shared cleanup log intact. Screenshot, trace and video retention settings are independent.
 
 ## Reuse a login
 

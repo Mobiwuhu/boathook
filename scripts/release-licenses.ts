@@ -19,6 +19,10 @@ type Metafile = {
 
 const mplSources = new Map([
 	[
+		"mediabunny@1.66.8",
+		"https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz",
+	],
+	[
 		"axe-core@4.11.1",
 		"https://github.com/dequelabs/axe-core/archive/fbd2f40d36ff954bbf670f5bb14ecaae455d228b.tar.gz",
 	],

@@ -89,9 +89,7 @@ export function createVideoState({
 			const staged = Bun.file(join(current.staging, "recording.webm"));
 			if (!(await staged.exists()) || staged.size === 0)
 				throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
-			const size = webmDimensions(
-				Buffer.from(await staged.slice(0, 65536).arrayBuffer()),
-			);
+			const size = await webmDimensions(staged);
 			const sizeBytes = await Bun.write(path, staged);
 			applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
 			return {

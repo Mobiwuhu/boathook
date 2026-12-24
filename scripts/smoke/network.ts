@@ -573,6 +573,7 @@ export default async ({ page, context, input }) => {
 			instanceArgument(socketPath, instance.id),
 		),
 	);
+	const disconnectedAt = Date.now();
 	process.kill(chromePid, "SIGTERM");
 	const deadline = performance.now() + 5_000;
 	while (existsSync(socketPath)) {
@@ -584,18 +585,22 @@ export default async ({ page, context, input }) => {
 	}
 	const disconnected = await run("session", "status", "qb");
 	assert.equal(disconnected.state, "stopped");
-	assert.equal(disconnected.lastUsedAt, null);
+	assert(Date.parse(disconnected.lastUsedAt) >= disconnectedAt);
+	assert(Date.parse(disconnected.lastUsedAt) <= Date.now());
+	assert.deepEqual(
+		await Bun.file(join(dirname(qbConfig), "stopped-usage.json")).json(),
+		{ lastUsedAt: disconnected.lastUsedAt },
+	);
 	for (const path of [
 		join(runtime, "process.json"),
 		join(runtime, "daemon.token"),
-		join(dirname(qbConfig), "stopped-usage.json"),
 		socketPath,
 	])
 		await assert.rejects(lstat(path), { code: "ENOENT" });
 	assert.equal(await Bun.file(cleanupMarker).text(), "/page/qb");
 	assert.equal(await Bun.file(tabsPath).text(), tabsBeforeDisconnect);
 	console.log(
-		"PASS: browser disconnect preserves tabs and runs plugin cleanup without authorizing removal",
+		"PASS: browser disconnect preserves tabs, cleans up plugins and records the exit time",
 	);
 } catch (error) {
 	const directory = join(scratch, "state/sessions");

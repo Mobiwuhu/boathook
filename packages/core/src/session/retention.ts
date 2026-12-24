@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
@@ -5,6 +6,7 @@ import { readIdleDeletionMs } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
+import { startupPath } from "./admission.ts";
 import { isPathLocked } from "./lock.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { sessionActivity } from "./request.ts";
@@ -12,7 +14,43 @@ import { listDirectories, readSession, type SessionRecord } from "./store.ts";
 import { isPendingLoginSession } from "./templates.ts";
 
 const minute = 60_000;
-type RemoveExpired = (name: string) => Promise<boolean>;
+export type Nomination = {
+	revision: string;
+	instanceId?: string;
+	lastUsedAt: string | null;
+};
+type RemoveExpired = (name: string, expected: Nomination) => Promise<boolean>;
+
+// The session name can be reused while a scan is in flight. Atomic record
+// replacement gives each new profile its own file identity.
+function sessionRevision(paths: SessionPaths) {
+	const file = lstatSync(paths.sessionPath, { bigint: true });
+	if (
+		!file.isFile() ||
+		file.nlink !== 1n ||
+		Number(file.uid) !== process.getuid?.()
+	)
+		return;
+	for (const path of [paths.run, paths.profilePath]) {
+		const entry = lstatSync(path, { throwIfNoEntry: false });
+		if (entry && (!entry.isDirectory() || entry.uid !== process.getuid?.()))
+			return;
+	}
+	for (const path of [
+		paths.usagePath,
+		paths.processPath,
+		paths.tokenPath,
+		startupPath(paths),
+	]) {
+		const entry = lstatSync(path, { throwIfNoEntry: false });
+		if (
+			entry &&
+			(!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.())
+		)
+			return;
+	}
+	return `${file.dev}:${file.ino}:${file.ctimeNs}`;
+}
 
 export async function removalCandidate(
 	paths: SessionPaths,
@@ -25,12 +63,22 @@ export async function removalCandidate(
 		(await isPendingLoginSession(record.name))
 	)
 		return;
+	const revision = sessionRevision(paths);
+	if (!revision) return { due: false as const, checkAt: Date.now() + minute };
 	const { instance, lastUsedAt } = await sessionActivity(paths);
-	if (!lastUsedAt) return;
 	const now = Date.now();
-	const deadline = Date.parse(lastUsedAt) + duration;
-	const checkAt = instance?.activeCommand ? now + minute : deadline;
-	return { instance, lastUsedAt, checkAt, due: checkAt <= now };
+	const deadline = lastUsedAt ? Date.parse(lastUsedAt) + duration : now;
+	const checkAt =
+		instance && (instance.activeCommand || !lastUsedAt)
+			? now + minute
+			: deadline;
+	return {
+		revision,
+		instanceId: instance?.id,
+		lastUsedAt,
+		checkAt,
+		due: checkAt <= now,
+	};
 }
 
 // A scan only nominates candidates. The supervisor checks the live policy
@@ -60,7 +108,7 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 				next = Math.min(next, candidate.checkAt);
 				continue;
 			}
-			if (await removeExpired(record.name)) {
+			if (await removeExpired(record.name, candidate)) {
 				removed = true;
 				logger.info(t("session.retention.deletedExpiredSession"), {
 					session: record.name,

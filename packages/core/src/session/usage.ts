@@ -17,8 +17,8 @@ export function saveLastUsed(path: string, lastUsedAt: string) {
 	return writeRecord(path, { lastUsedAt });
 }
 
-// Revoke the last checkpoint before opening Chrome. Only a clean shutdown
-// publishes another one. Until then the daemon is the sole activity source.
+// Revoke the last checkpoint before opening Chrome. The daemon owns the
+// clock until shutdown, or until the worker proves its owner has gone.
 export async function createUsageClock(
 	path: string,
 	now: () => number = Date.now,

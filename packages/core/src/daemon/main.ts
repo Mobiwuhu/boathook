@@ -19,6 +19,7 @@ import {
 } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
+import { rotateProcessLog, useProcessLogStreams } from "../session/log.ts";
 import {
 	type NavigationPlan,
 	navigationSchema,
@@ -111,6 +112,7 @@ function createWatchdog(profile: string, marker: string) {
 }
 
 export async function runSessionDaemon(): Promise<void> {
+	useProcessLogStreams([1, 2]);
 	const launch = launchSchema.parse(JSON.parse(await Bun.stdin.text()));
 	await withLanguage(launch.language, () => startDaemon(launch));
 }
@@ -219,6 +221,7 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 		watchStartup(browserStartTimeoutMs, "open-session-socket");
 		const socket = await openSessionSocket(paths.socketPath);
 		owner.defer(socket.close);
+		owner.defer(await rotateProcessLog(paths.logPath, [1, 2]));
 		owner.defer(() => cleanupToken(paths.tokenPath));
 		owner.defer(async () => {
 			// Recovery needs the instance marker while the profile's Chrome may still exist.

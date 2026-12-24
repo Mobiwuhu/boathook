@@ -30,11 +30,11 @@ const startupSchema = z.object({
 type StartupReservation = z.infer<typeof startupSchema>;
 export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
-function startupPath(paths: SessionPaths) {
+export function startupPath(paths: SessionPaths) {
 	return join(paths.run, "starting.json");
 }
 
-function readStartup(paths: SessionPaths) {
+export function readStartup(paths: SessionPaths) {
 	return readJson(startupPath(paths), startupSchema);
 }
 
