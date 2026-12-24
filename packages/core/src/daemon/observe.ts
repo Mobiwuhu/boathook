@@ -1,3 +1,4 @@
+import { errors } from "playwright";
 import type { PageActivity } from "../browser/activity.ts";
 import type { TabState } from "../browser/tabs.ts";
 import type { PageInvocation } from "../commands/definitions/definition.ts";
@@ -38,7 +39,7 @@ export async function observe(
 	activity: PageActivity | undefined,
 	execution: CommandExecution,
 	usePage: (
-		signal: AbortSignal,
+		execution: CommandExecution,
 		read: typeof snapshot,
 	) => ReturnType<typeof snapshot>,
 ): Promise<Observation> {
@@ -53,10 +54,10 @@ export async function observe(
 		childOperation(
 			execution.signal,
 			budget,
-			async (signal): Promise<Observation> => {
+			async (signal, executionDeadline): Promise<Observation> => {
 				const waited = await activity.settle(signal);
 				signal.throwIfAborted();
-				const result = await usePage(signal, snapshot);
+				const result = await usePage({ signal, executionDeadline }, snapshot);
 				return {
 					tabId,
 					status: "completed",
@@ -74,7 +75,9 @@ export async function observe(
 		return {
 			tabId,
 			status:
-				error instanceof CommandTimeout || execution.signal.aborted
+				error instanceof CommandTimeout ||
+				error instanceof errors.TimeoutError ||
+				execution.signal.aborted
 					? "timeout"
 					: "failed",
 		};

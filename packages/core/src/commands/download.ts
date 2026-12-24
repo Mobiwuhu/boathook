@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Request } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import {
@@ -61,6 +62,8 @@ async function claim(
 	// Link downloads can be disambiguated even when the page starts other files.
 	const href = await locator.evaluate(
 		(el) => el.closest<HTMLAnchorElement>("a[href]")?.href,
+		undefined,
+		driverOptions(),
 	);
 	const urls = new Set<string>();
 	if (href && !href.startsWith("javascript:"))
@@ -73,7 +76,7 @@ async function claim(
 	try {
 		signal.throwIfAborted();
 		const before = downloads.cursor;
-		await locator.click({ timeout: browserTimeout(ctx.executionDeadline) });
+		await locator.click(driverOptions());
 		return await downloads.take(
 			signal,
 			downloads.afterClick(before),

@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import {
 	type AccessibilityNode,
 	clearRefs,
@@ -39,7 +40,7 @@ describe("strict action targets", () => {
 	test.each([
 		500, 45000,
 	])("click, nearest and role actions borrow the remaining %i ms including dialog handoff", async (ms) => {
-		const signal = new AbortController().signal;
+		const browser = new BrowserOperations({} as never);
 		const click = mock(
 			async (_options: { timeout: number; signal: AbortSignal }) => {},
 		);
@@ -68,12 +69,14 @@ describe("strict action targets", () => {
 		]) {
 			if (!prepared.ok) throw new Error(prepared.error);
 			const executionDeadline = performance.now() + ms;
-			const res = await prepared.run({
-				target,
-				request: {},
-				executionDeadline,
-				signal,
-			} as never);
+			const { res, signal } = await browser.run(
+				target() as never,
+				{ executionDeadline },
+				async (signal) => ({
+					signal,
+					res: await prepared.run({ target, request: {} } as never),
+				}),
+			);
 			expect(res.ok).toBe(true);
 			expect(click.mock.calls.at(-1)?.[0].signal).toBe(signal);
 			const budget = click.mock.calls.at(-1)?.[0].timeout;

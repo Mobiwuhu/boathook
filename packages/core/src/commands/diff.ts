@@ -40,7 +40,6 @@ export async function handleDiffUrl(
 	options: Options,
 	context: {
 		json?: boolean;
-		deadline?: number;
 		signal?: AbortSignal;
 	},
 ): Promise<Response> {
@@ -60,14 +59,9 @@ export async function handleDiffUrl(
 	try {
 		const read = async (url: string, path?: string) => {
 			const capture = await loadCapturePage(page, url, {
-				deadline: context.deadline,
 				waitUntil,
 			});
-			const tree = await readSnapshotTree(page, {
-				...options,
-				deadline: context.deadline,
-				signal: context.signal,
-			});
+			const tree = await readSnapshotTree(page, options);
 			if (path) await capture(path, fullPage);
 			return tree;
 		};

@@ -4,6 +4,7 @@ import {
 	type CDPAXNode,
 	getFullAXTreeViaCDP,
 } from "../packages/core/src/browser/cdp-accessibility.ts";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 
 function node(overrides: Partial<CDPAXNode> & { nodeId: string }): CDPAXNode {
 	return {
@@ -325,7 +326,6 @@ describe("buildTree", () => {
 for (const payload of [{ nodes: [] }, { unexpected: "shape" }]) {
 	test(`CDP diagnostics detach the session after reading ${Object.keys(payload)[0]}`, async () => {
 		const detach = mock(async () => {});
-		const signal = new AbortController().signal;
 		const send = mock(
 			async (
 				_method: string,
@@ -338,13 +338,16 @@ for (const payload of [{ nodes: [] }, { unexpected: "shape" }]) {
 				newCDPSession: async () => ({ send, detach }),
 			}),
 		};
-		expect(
-			await getFullAXTreeViaCDP(
-				page as never,
-				performance.now() + 2000,
+		const browser = new BrowserOperations(page.context() as never);
+		const { nodes, signal } = await browser.run(
+			page as never,
+			{ executionDeadline: performance.now() + 2000 },
+			async (signal) => ({
+				nodes: await getFullAXTreeViaCDP(page as never),
 				signal,
-			),
-		).toEqual([]);
+			}),
+		);
+		expect(nodes).toEqual([]);
 		expect(send).toHaveBeenCalledWith(
 			"Accessibility.getFullAXTree",
 			undefined,

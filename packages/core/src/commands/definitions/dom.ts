@@ -17,12 +17,11 @@ function read(description: string, key: ElementProperty) {
 		behavior: readPage,
 		description,
 		args: selector,
-		async run({ target, request, input, executionDeadline }) {
+		async run({ target, request, input }) {
 			return readProperty(
 				await singleElement(target(), input.args.selector),
 				key,
 				!!request.json,
-				executionDeadline,
 			);
 		},
 	});

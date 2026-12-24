@@ -16,6 +16,7 @@ import {
 	requireLiveDocument,
 	sameDocument,
 } from "./document.ts";
+import { driverOptions } from "./driver.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
@@ -292,8 +293,6 @@ export async function captureSnapshot<T>(
 	options: {
 		source: Locator;
 		boxes?: Map<string, Box>;
-		signal?: AbortSignal;
-		timeout: number;
 		scope: unknown;
 		publish?: false;
 		snapshotId?: string;
@@ -330,12 +329,12 @@ export async function captureSnapshot<T>(
 		// AI snapshots replace the driver's lookup table even when a later
 		// operation (projection, title, annotation or cancellation) fails.
 		replacing = options.publish !== false;
-		const signal = options.signal ?? scopedRefs.getStore()?.signal;
+		const optionsForDriver = driverOptions();
+		const signal = optionsForDriver.signal ?? scopedRefs.getStore()?.signal;
 		const raw = await options.source.ariaSnapshotJSON({
+			...optionsForDriver,
 			boxes: !!options.boxes,
-			signal,
 			mode: "ai",
-			timeout: options.timeout,
 		});
 		const parsed = fromAriaSnapshot(raw, options.boxes);
 		const nodes = options.project(parsed);
@@ -353,7 +352,7 @@ export async function captureSnapshot<T>(
 			else continue;
 			const element = await root
 				.locator(`aria-ref=${driverRef}`)
-				.elementHandle({ timeout: Math.min(1500, options.timeout), signal });
+				.elementHandle(driverOptions(1500));
 			if (!element)
 				throw new Error(t("browser.refs.childFrameChangedDuringSnapshotRun"));
 			try {

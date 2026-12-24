@@ -90,8 +90,6 @@ export type ElementInvocation = {
 	tabPage: Page;
 	locator: Locator;
 	target: string;
-	deadline?: number;
-	signal?: AbortSignal;
 	json: boolean;
 };
 
@@ -109,8 +107,6 @@ export async function runElementAction(
 			tabPage: context.page,
 			locator: await locate(page),
 			target,
-			deadline: context.executionDeadline,
-			signal: context.signal,
 			json: !!context.request.json,
 		});
 	} catch (error) {
@@ -122,8 +118,8 @@ export async function runElementAction(
 function setChecked(checked: boolean) {
 	return {
 		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
-		run: ({ locator, deadline, signal, json }: ElementInvocation) =>
-			handleCheck(locator, checked, { deadline, signal, json }),
+		run: ({ locator, json }: ElementInvocation) =>
+			handleCheck(locator, checked, json),
 	};
 }
 
@@ -140,14 +136,12 @@ export const elementActions = {
 		behavior: clickBehavior(),
 		plan: clickBehavior,
 		run: (
-			{ page, locator, target, deadline, signal }: ElementInvocation,
+			{ page, locator, target }: ElementInvocation,
 			input: ClickInput & { near?: string } = {},
 			double = false,
 		) =>
 			handleClick(page, locator, target, {
 				near: input.near,
-				signal,
-				deadline,
 				input,
 				double,
 			}),
@@ -157,21 +151,19 @@ export const elementActions = {
 		value: z
 			.string()
 			.describe(t("commands.locatorActions.anEmptyStringClearsField")),
-		run: ({ locator, json, signal }: ElementInvocation, value: string) =>
-			handleFill(locator, value, json, signal),
+		run: ({ locator, json }: ElementInvocation, value: string) =>
+			handleFill(locator, value, json),
 	},
 	check: setChecked(true),
 	uncheck: setChecked(false),
 	hover: {
 		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
-		run: (
-			{ locator, target, deadline, signal }: ElementInvocation,
-			duration = 0,
-		) => handleHover(locator, target, deadline, duration, signal),
+		run: ({ locator, target }: ElementInvocation, duration = 0) =>
+			handleHover(locator, target, duration),
 	},
 	text: {
 		behavior: readPage,
-		run: ({ locator, json, deadline }: ElementInvocation) =>
-			readProperty(locator, "text", json, deadline),
+		run: ({ locator, json }: ElementInvocation) =>
+			readProperty(locator, "text", json),
 	},
 };

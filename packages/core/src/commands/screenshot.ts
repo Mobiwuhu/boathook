@@ -41,8 +41,6 @@ export async function handleScreenshot(
 		identity: TabState["identity"];
 		json?: boolean;
 		retention?: string;
-		signal?: AbortSignal;
-		deadline?: number;
 	},
 ): Promise<Response> {
 	const directory = options.defaultDir ?? artifactDirectory("screenshots");
@@ -56,7 +54,6 @@ export async function handleScreenshot(
 			verify?: () => Promise<void>,
 		) {
 			const receipt = await capture({
-				deadline: options.deadline,
 				path,
 				viewport: !input.full,
 				locator,
@@ -105,8 +102,6 @@ export async function handleScreenshot(
 					{
 						interactive: true,
 						identity: options.identity,
-						signal: options.signal,
-						deadline: options.deadline,
 					},
 					take,
 				)

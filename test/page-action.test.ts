@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { BrowserContext, Page } from "playwright";
+import { type BrowserContext, errors, type Page } from "playwright";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
 import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
 import { Operation } from "../packages/core/src/runtime/operation.ts";
@@ -14,7 +14,7 @@ async function fixture(throttled = false) {
 		clickFails: true,
 		restore: false,
 		input: false,
-		read: async () => {},
+		read: async (_options: { timeout: number; signal: AbortSignal }) => {},
 	};
 	class Locator {
 		async click() {
@@ -24,9 +24,9 @@ async function fixture(throttled = false) {
 		async evaluateAll() {
 			return -1;
 		}
-		async ariaSnapshotJSON() {
+		async ariaSnapshotJSON(options: { timeout: number; signal: AbortSignal }) {
 			events.push("read");
-			await driver.read();
+			await driver.read(options);
 			events.push("settled");
 			return [{ role: "button", name: "Save", ref: "e1" }];
 		}
@@ -210,6 +210,38 @@ test("an expired observation keeps the completed action and releases its driver 
 		expect(events).not.toContain("settled");
 	} finally {
 		pending.resolve();
+		await commands.close();
+	}
+});
+
+test("a native snapshot timeout uses the observation budget and never replays the action", async () => {
+	const { driver, run, commands, events } = await fixture();
+	driver.clickFails = false;
+	const read = mock(
+		async (_options: { timeout: number; signal: AbortSignal }) => {
+			throw new errors.TimeoutError("snapshot expired");
+		},
+	);
+	driver.read = read;
+	try {
+		const result = await run(
+			{ command: "click", input: { selector: "button" }, observe: true },
+			45_000,
+		);
+		expect(result).toMatchObject({
+			ok: true,
+			data: {
+				action: { status: "completed" },
+				observation: { status: "timeout" },
+			},
+		});
+		expect(events.filter((event) => event === "click")).toHaveLength(1);
+		const options = read.mock.calls[0]?.[0];
+		expect(options?.timeout).toBeGreaterThan(0);
+		expect(options?.timeout).toBeLessThanOrEqual(2750);
+		expect(options?.signal).toBeInstanceOf(AbortSignal);
+		expect(await run({ command: "title" })).toMatchObject({ ok: true });
+	} finally {
 		await commands.close();
 	}
 });

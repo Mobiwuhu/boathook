@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { requireLiveDocument } from "../browser/document.ts";
+import { driverOptions } from "../browser/driver.ts";
 import {
 	attachedTarget,
 	targetLocator,
@@ -9,7 +10,6 @@ import {
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 
 type AssertResult = {
 	passed: boolean;
@@ -36,14 +36,8 @@ async function elementVisible(page: DocumentRoot, selector: string) {
 	return visible;
 }
 
-async function bodyContains(
-	page: DocumentRoot,
-	text: string,
-	deadline?: number,
-) {
-	const body = await page.innerText("body", {
-		timeout: browserTimeout(deadline),
-	});
+async function bodyContains(page: DocumentRoot, text: string) {
+	const body = await page.innerText("body", driverOptions());
 	requireLiveDocument(page);
 	return body.includes(text);
 }
@@ -51,7 +45,6 @@ async function bodyContains(
 export async function evaluateAssertCondition(
 	page: DocumentRoot,
 	condition: AssertCondition,
-	deadline?: number,
 ): Promise<AssertResult> {
 	const fail = (reason: string) => ({ passed: false, reason });
 	const pass = { passed: true, reason: "" };
@@ -67,7 +60,7 @@ export async function evaluateAssertCondition(
 				: pass;
 
 		if ("textContains" in condition)
-			return (await bodyContains(page, condition.textContains, deadline))
+			return (await bodyContains(page, condition.textContains))
 				? pass
 				: fail(
 						t("commands.assert.pageTextDoesNotContain", {
@@ -76,7 +69,7 @@ export async function evaluateAssertCondition(
 					);
 
 		if ("textNotContains" in condition)
-			return (await bodyContains(page, condition.textNotContains, deadline))
+			return (await bodyContains(page, condition.textNotContains))
 				? fail(
 						t("commands.assert.pageTextContainsExpectedItNot", {
 							textNotContains: condition.textNotContains,
@@ -111,9 +104,7 @@ export async function evaluateAssertCondition(
 		if ("elementText" in condition) {
 			const { selector, contains } = condition.elementText;
 			const locator = await attachedTarget(page, selector);
-			const text = await locator.innerText({
-				timeout: browserTimeout(deadline),
-			});
+			const text = await locator.innerText(driverOptions());
 			return text.includes(contains)
 				? pass
 				: fail(
@@ -165,10 +156,9 @@ function formatConditionLabel(condition: AssertCondition): string {
 export async function handleAssert(
 	page: DocumentRoot,
 	condition: AssertCondition,
-	deadline?: number,
 ): Promise<Response> {
 	const label = formatConditionLabel(condition);
-	const result = await evaluateAssertCondition(page, condition, deadline);
+	const result = await evaluateAssertCondition(page, condition);
 
 	if (result.passed) {
 		return { ok: true, data: t("commands.assert.passed", { label }) };

@@ -1,9 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import { measure } from "../browser/display.ts";
+import { checkDriverDeadline, driverOptions } from "../browser/driver.ts";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
 
 type Touch =
@@ -23,15 +23,13 @@ async function touchPoint(ctx: PageInvocation, selector?: string) {
 		return { x: visual.x + visual.width / 2, y: visual.y + visual.height / 2 };
 	}
 	const locator = await singleElement(ctx.target(), selector);
-	const node = await locator.elementHandle({
-		timeout: browserTimeout(ctx.executionDeadline),
-	});
+	const node = await locator.elementHandle(driverOptions());
 	if (!node) throw new Error(t("commands.gesture.touchTargetDisappeared"));
 	try {
 		// Use the same live node for hit testing and the viewport-relative box.
 		// An explicit position also rejects a center point covered by another node.
 		await node.scrollIntoViewIfNeeded({
-			timeout: browserTimeout(ctx.executionDeadline),
+			...driverOptions(),
 		});
 		const position = await node.evaluate((el) => ({
 			x: el.clientWidth / 2,
@@ -40,7 +38,7 @@ async function touchPoint(ctx: PageInvocation, selector?: string) {
 		await node.click({
 			trial: true,
 			position,
-			timeout: browserTimeout(ctx.executionDeadline),
+			...driverOptions(),
 		});
 		const box = await node.boundingBox();
 		if (!box) throw new Error(t("commands.gesture.touchTargetHasNoVisibleBox"));
@@ -56,7 +54,7 @@ export async function handleTouch(
 	ctx: PageInvocation,
 	action: Touch,
 ): Promise<Response> {
-	const { environment, signal, executionDeadline } = ctx;
+	const { environment, signal } = ctx;
 	const start = await touchPoint(ctx, action.target);
 	const end = { ...start };
 	if (action.kind === "swipe") {
@@ -65,7 +63,7 @@ export async function handleTouch(
 			end.x += direction === "left" ? -distance : distance;
 		else end.y += direction === "up" ? -distance : distance;
 	}
-	browserTimeout(executionDeadline);
+	checkDriverDeadline();
 	await environment.touch({
 		start,
 		move: action.kind === "swipe" ? { end, steps: action.steps } : undefined,
@@ -73,7 +71,7 @@ export async function handleTouch(
 	});
 	if (action.kind === "double-tap") {
 		await sleep(80, undefined, { signal });
-		browserTimeout(executionDeadline);
+		checkDriverDeadline();
 		await environment.touch({ start });
 	}
 	return ctx.request.json

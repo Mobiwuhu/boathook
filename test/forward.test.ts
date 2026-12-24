@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import { navigateHistory } from "../packages/core/src/commands/history.ts";
 
 function mockCDPClient(currentIndex: number, entryCount: number) {
@@ -40,12 +41,14 @@ describe("handleForward", () => {
 	test("navigates forward and returns page title", async () => {
 		// currentIndex=0, 2 entries => forward history exists
 		const page = mockPage({}, 0, 2);
-		const signal = new AbortController().signal;
-		const result = await navigateHistory(
+		const browser = new BrowserOperations(page.context() as never);
+		const { result, signal } = await browser.run(
 			page as never,
-			"forward",
-			performance.now() + 5000,
-			signal,
+			{ executionDeadline: performance.now() + 5000 },
+			async (signal) => ({
+				signal,
+				result: await navigateHistory(page as never, "forward"),
+			}),
 		);
 		expect(page._cdpClient.send).toHaveBeenCalledWith(
 			"Page.getNavigationHistory",

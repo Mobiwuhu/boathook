@@ -2,19 +2,20 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
+import { driverScope } from "../browser/operations.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 
-type Budget = { deadline?: number; signal?: AbortSignal };
-type ReplyOptions = Budget & { json?: boolean };
+type ReplyOptions = { json?: boolean };
 
-function remaining({ deadline, signal }: Budget, pause = 0) {
-	signal?.throwIfAborted();
+// Typing has a local pacing constraint in addition to the driver timeout.
+function checkTypingTime(pause = 0) {
+	const { deadline, signal } = driverScope();
 	if (deadline !== undefined && deadline - performance.now() <= pause)
 		throw new Error(
 			t("commands.keyboard.insufficientKeyboardCommandTimeRemaining"),
 		);
-	return browserTimeout(deadline);
+	return signal;
 }
 
 function isFocused(node: Node) {
@@ -50,7 +51,7 @@ export async function handleFocus(
 			};
 		},
 		undefined,
-		{ timeout: remaining(options) },
+		driverOptions(),
 	);
 	if (!result)
 		return {
@@ -71,22 +72,20 @@ export async function handleFocus(
 async function typeKeys(
 	page: Page,
 	text: string,
-	budget: Budget,
 	delay = 0,
 	field?: ElementHandle<Node>,
 ) {
 	let first = true;
 	for (const character of text.replace(/\r\n/g, "\n")) {
-		remaining(budget, first ? 0 : delay);
-		if (!first && delay)
-			await sleep(delay, undefined, { signal: budget.signal });
+		const signal = checkTypingTime(first ? 0 : delay);
+		if (!first && delay) await sleep(delay, undefined, { signal });
 		first = false;
 		if (field && !(await field.evaluate(isFocused)))
 			throw new CommandError(
 				"focus_changed",
 				t("commands.keyboard.typingStoppedBecauseTargetLostKeyboard"),
 			);
-		remaining(budget);
+		checkTypingTime();
 		if (character === "\n" || character === "\r")
 			await page.keyboard.press("Enter");
 		else if (character === "\t") await page.keyboard.press("Tab");
@@ -100,8 +99,8 @@ export async function handleKeyboard(
 	text: string,
 	options: ReplyOptions,
 ): Promise<Response> {
-	remaining(options);
-	if (method === "type") await typeKeys(page, text, options);
+	checkTypingTime();
+	if (method === "type") await typeKeys(page, text);
 	else if (text.length) await page.keyboard.insertText(text);
 	return options.json
 		? jsonResponse({ requestedLength: text.length })
@@ -121,8 +120,8 @@ export async function handleType(
 	options: ReplyOptions & { delay: number; clear?: boolean },
 ): Promise<Response> {
 	const { clear, delay } = options;
-	remaining(options, Math.max(0, Array.from(text).length - 1) * delay);
-	const original = await locator.elementHandle({ timeout: remaining(options) });
+	checkTypingTime(Math.max(0, Array.from(text).length - 1) * delay);
+	const original = await locator.elementHandle(driverOptions());
 	if (!original)
 		return { ok: false, error: t("commands.keyboard.textControlNotFound") };
 	let field: ElementHandle<Node> | undefined;
@@ -170,7 +169,7 @@ export async function handleType(
 				"read_only",
 				t("commands.keyboard.targetReadOnlyAndCannotBe"),
 			);
-		remaining(options, Math.max(0, Array.from(text).length - 1) * delay);
+		checkTypingTime(Math.max(0, Array.from(text).length - 1) * delay);
 		await field.focus();
 		if (!(await field.evaluate(isFocused)))
 			throw new CommandError(
@@ -179,7 +178,7 @@ export async function handleType(
 			);
 		if (clear) {
 			try {
-				await field.fill("", { timeout: remaining(options) });
+				await field.fill("", driverOptions());
 			} catch {
 				throw new CommandError(
 					"not_editable",
@@ -202,11 +201,11 @@ export async function handleType(
 				return true;
 			});
 			if (!movedCaret && (await field.evaluate(isFocused))) {
-				remaining(options);
+				checkTypingTime();
 				await page.keyboard.press("End");
 			}
 		}
-		await typeKeys(page, text, options, delay, field);
+		await typeKeys(page, text, delay, field);
 		const actual = await field
 			.evaluate((node, value) => {
 				if (!(node instanceof HTMLElement) || !node.isConnected) return null;
@@ -247,12 +246,9 @@ export async function handleType(
 export async function handleCheck(
 	locator: Locator,
 	checked: boolean,
-	options: ReplyOptions,
+	json: boolean,
 ): Promise<Response> {
-	const field = await locator.elementHandle({
-		signal: options.signal,
-		timeout: remaining(options),
-	});
+	const field = await locator.elementHandle(driverOptions());
 	if (!field)
 		return { ok: false, error: t("commands.keyboard.controlNotFound") };
 	try {
@@ -263,12 +259,9 @@ export async function handleCheck(
 					"disabled",
 					t("commands.keyboard.targetDisabled"),
 				);
-			await field.setChecked(checked, {
-				signal: options.signal,
-				timeout: remaining(options),
-			});
+			await field.setChecked(checked, driverOptions());
 		}
-		return options.json
+		return json
 			? jsonResponse({ checked, changed })
 			: {
 					ok: true,

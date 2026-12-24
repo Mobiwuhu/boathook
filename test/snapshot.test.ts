@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import {
 	clearRefs,
 	createRefState,
@@ -26,7 +27,7 @@ function mockPage(linked: unknown[]) {
 
 test("annotation takes one structured snapshot and only resolves child or missing boxes", async () => {
 	const refs = createRefState();
-	const signal = new AbortController().signal;
+	const browser = new BrowserOperations({} as never);
 	const box = { x: 10, y: 15, width: 120, height: 24 };
 	const nested = { ...box, x: 190 };
 	const tree = Array.from({ length: 64 }, (_, i) => ({
@@ -60,18 +61,28 @@ test("annotation takes one structured snapshot and only resolves child or missin
 		evaluateHandle: async () => documentFixture(),
 		title: async () => "Fixture",
 	};
-	const result = await withRefState(refs, () =>
-		handleSnapshot(
-			page as never,
-			{ identity: { id: "tab", refs }, signal },
-			async (annotations, version, verify) => {
-				await verify();
-				expect(annotations).toHaveLength(65);
-				expect(annotations[0]?.box).toEqual(box);
-				expect(annotations[64]).toMatchObject({ name: "Child", box: nested });
-				return { ok: true, data: version.snapshotId };
-			},
-		),
+	const { result, signal } = await browser.run(
+		page as never,
+		{},
+		async (signal) => ({
+			signal,
+			result: await withRefState(refs, () =>
+				handleSnapshot(
+					page as never,
+					{ identity: { id: "tab", refs } },
+					async (annotations, version, verify) => {
+						await verify();
+						expect(annotations).toHaveLength(65);
+						expect(annotations[0]?.box).toEqual(box);
+						expect(annotations[64]).toMatchObject({
+							name: "Child",
+							box: nested,
+						});
+						return { ok: true, data: version.snapshotId };
+					},
+				),
+			),
+		}),
 	);
 	expect(result.ok).toBe(true);
 	expect(ariaSnapshotJSON).toHaveBeenCalledTimes(1);

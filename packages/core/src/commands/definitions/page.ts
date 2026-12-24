@@ -116,20 +116,11 @@ export const pageCommands = {
 		usage: t("help.page.jsonSessionNameSnapshotInteractiveSelector"),
 		options: snapshotViewOptions,
 		alias: snapshotViewAliases,
-		run: ({
-			target,
-			request,
-			identity,
-			signal,
-			executionDeadline,
-			input: { options },
-		}) =>
+		run: ({ target, request, identity, input: { options } }) =>
 			handleSnapshot(target(), {
 				...snapshotViewInput(options),
-				deadline: executionDeadline,
 				json: request.json,
 				identity,
-				signal,
 			}),
 	}),
 	...inputCommands,
@@ -160,10 +151,9 @@ export const pageCommands = {
 				throw new Error(t("help.page.provideNonEmptySelector"));
 			const operation = parseScroll(args.target, args.distanceOrY, selector);
 			return {
-				run: ({ target, request, executionDeadline }) =>
+				run: ({ target, request }) =>
 					handleScroll(target(), operation, {
 						selector,
-						deadline: executionDeadline,
 						json: request.json,
 					}),
 			};
@@ -180,9 +170,8 @@ export const pageCommands = {
 				})
 				.describe(t("help.page.cssSelectorOrRef")),
 		}),
-		run: ({ target, request, input, executionDeadline }) =>
+		run: ({ target, request, input }) =>
 			handleScrollIntoView(target(), input.args.target, {
-				deadline: executionDeadline,
 				json: request.json,
 			}),
 	}),
@@ -355,14 +344,12 @@ export const pageCommands = {
 	back: parsedPageCommand({
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
-		run: ({ page, executionDeadline, signal }) =>
-			navigateHistory(page, "back", executionDeadline, signal),
+		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
-		run: ({ page, executionDeadline, signal }) =>
-			navigateHistory(page, "forward", executionDeadline, signal),
+		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
 	reload: parsedPageCommand({
 		behavior: changePage,
@@ -398,8 +385,7 @@ export const pageCommands = {
 			files: z.array(callerPath().min(1).meta({ callerPath: true })).min(1),
 		}),
 
-		run: ({ target, input, executionDeadline }) =>
-			handleUpload(target(), input.args, executionDeadline),
+		run: ({ target, input }) => handleUpload(target(), input.args),
 	}),
 	html: parsedPageCommand({
 		behavior: readPage,
@@ -407,11 +393,10 @@ export const pageCommands = {
 		usage: t("help.page.sessionNameHtmlSelectorRefInner"),
 		args: z.object({ target: z.string().trim().min(1).optional() }),
 		options: z.object({ inner: z.boolean().optional() }),
-		run: ({ target, request, input, executionDeadline }) =>
+		run: ({ target, request, input }) =>
 			handleHtml(target(), input.args.target, {
 				inner: input.options.inner,
 				json: request.json,
-				deadline: executionDeadline,
 			}),
 	}),
 	title: parsedPageCommand({
@@ -444,11 +429,10 @@ export const pageCommands = {
 				description: t("help.page.extractOneHtmlTableAsStructured"),
 				args: z.object({ selector: z.string().trim().min(1) }),
 				options: z.object({ csv: z.boolean().optional() }),
-				run: ({ target, input, request, executionDeadline }) =>
+				run: ({ target, input, request }) =>
 					extractTable(target(), input.args.selector, {
 						csv: input.options.csv,
 						json: request.json,
-						deadline: executionDeadline,
 					}),
 			}),
 			links: parsedPageCommand({

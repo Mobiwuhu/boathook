@@ -106,13 +106,7 @@ export const workflowsCommands = {
 						);
 					return {};
 				},
-				run: ({
-					withScratchPage,
-					request,
-					executionDeadline,
-					signal,
-					input: { args, options },
-				}) =>
+				run: ({ withScratchPage, request, signal, input: { args, options } }) =>
 					withScratchPage((page) =>
 						handleDiffUrl(
 							page,
@@ -124,7 +118,6 @@ export const workflowsCommands = {
 							},
 							{
 								json: request.json,
-								deadline: executionDeadline,
 								signal,
 							},
 						),
@@ -158,10 +151,8 @@ export const workflowsCommands = {
 					"help.workflows.captureBaselineScreenshotsTemporaryPage",
 				),
 				options: z.object({ url: z.array(z.url()).optional() }),
-				run: ({ input, withScratchPage, executionDeadline }) =>
-					withScratchPage((page) =>
-						vrtBaseline(page, input.options.url, executionDeadline),
-					),
+				run: ({ input, withScratchPage }) =>
+					withScratchPage((page) => vrtBaseline(page, input.options.url)),
 			}),
 			check: parsedContextCommand({
 				description: t(
@@ -171,12 +162,11 @@ export const workflowsCommands = {
 					threshold: vrtThreshold.optional(),
 					url: z.array(z.url()).optional(),
 				}),
-				run: ({ input, request, withScratchPage, executionDeadline }) =>
+				run: ({ input, request, withScratchPage }) =>
 					withScratchPage((page) =>
 						vrtCheck(page, {
 							...input.options,
 							json: request.json,
-							deadline: executionDeadline,
 						}),
 					),
 			}),

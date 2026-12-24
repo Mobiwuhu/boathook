@@ -1,5 +1,6 @@
 import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
+import { driverOptions } from "./driver.ts";
 import { singleElement } from "./refs.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
@@ -9,7 +10,6 @@ const MODALS =
 export async function snapshotScope(
 	root: DocumentRoot,
 	selector: string | undefined,
-	timeout: number,
 ): Promise<{ source: Locator; blocked: boolean; modal: boolean }> {
 	const modals = root.locator(MODALS);
 	const top = await modals.evaluateAll((elements) => {
@@ -90,7 +90,7 @@ export async function snapshotScope(
 	// Reject an invalid scope before an AI snapshot can replace driver refs.
 	const source = await singleElement(root, `css=${selector}`);
 	if (!dialog) return { source, blocked: false, modal: false };
-	const handle = await dialog.elementHandle({ timeout });
+	const handle = await dialog.elementHandle(driverOptions());
 	if (!handle)
 		throw new Error(
 			t("browser.snapshotScope.modalChangedDuringSnapshotRunSnapshot"),
@@ -108,7 +108,7 @@ export async function snapshotScope(
 				return false;
 			},
 			handle,
-			{ timeout },
+			driverOptions(),
 		);
 		return { source, blocked: !inside, modal: true };
 	} finally {

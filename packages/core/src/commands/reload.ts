@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { driverOptions, withCDPSession } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
 
 export async function handleReload(
@@ -7,14 +8,11 @@ export async function handleReload(
 ): Promise<Response> {
 	try {
 		if (hard) {
-			const client = await page.context().newCDPSession(page);
-			try {
-				await client.send("Network.clearBrowserCache");
-			} finally {
-				await client.detach();
-			}
+			await withCDPSession(page, (cdp) =>
+				cdp.send("Network.clearBrowserCache"),
+			);
 		}
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await page.reload({ ...driverOptions(), waitUntil: "domcontentloaded" });
 		const title = await page.title();
 		return { ok: true, data: title };
 	} catch (err) {

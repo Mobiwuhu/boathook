@@ -43,8 +43,7 @@ function accessibilityView(description: string, read: typeof auditTree) {
 	return parsedPageCommand({
 		description,
 		behavior: readPage,
-		run: ({ request, page, executionDeadline, signal }) =>
-			read(page, !!request.json, executionDeadline, signal),
+		run: ({ request, page }) => read(page, !!request.json),
 	});
 }
 
@@ -272,14 +271,13 @@ export const diagnosticsCommands = {
 		plan: ({ options }) => {
 			const breakpoints = parseBreakpoints(options.breakpoints);
 			return {
-				run: ({ withPage, withScratchPage, request, executionDeadline }) =>
+				run: ({ withPage, withScratchPage, request }) =>
 					withPage(({ page }) =>
 						withScratchPage((scratch) =>
 							handleResponsive(scratch, {
 								url: options.url ?? page.url(),
 								out: options.out,
 								breakpoints,
-								deadline: executionDeadline,
 								json: request.json,
 							}),
 						),
@@ -320,13 +318,12 @@ export const diagnosticsCommands = {
 						handleSeo(page, { ...shared, json: request.json }),
 				};
 			return {
-				scratch: ({ withScratchPage, request, executionDeadline }) =>
+				scratch: ({ withScratchPage, request }) =>
 					withScratchPage((page) =>
 						handleSeo(page, {
 							...shared,
 							url,
 							json: request.json,
-							deadline: executionDeadline,
 						}),
 					),
 			};

@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
+import { withCDPSession } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -155,15 +156,12 @@ export async function clearCookies(
 				(name === undefined || cookie.name === name),
 		);
 		if (cookies.length) {
-			const cdp = await context.newCDPSession(page);
-			try {
+			await withCDPSession(page, async (cdp) => {
 				for (const { name, domain, path } of cookies) {
 					await cdp.send("Network.deleteCookies", { name, domain, path });
 					count++;
 				}
-			} finally {
-				await cdp.detach().catch(() => {});
-			}
+			});
 		}
 		return json
 			? jsonResponse({

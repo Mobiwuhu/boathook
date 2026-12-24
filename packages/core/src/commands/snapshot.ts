@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import type { Annotation } from "../artifacts/annotation.ts";
+import { checkDriverDeadline, driverOptions } from "../browser/driver.ts";
 import {
 	type AccessibilityNode,
 	captureSnapshot,
@@ -13,7 +14,6 @@ import { snapshotScope } from "../browser/snapshot-scope.ts";
 import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 import { readFields } from "./dom-read.ts";
 import { snapshotFields } from "./snapshot-diff.ts";
 
@@ -55,8 +55,6 @@ type SnapshotOptions = SnapshotView & {
 	values?: boolean;
 	json?: boolean;
 	identity?: TabState["identity"];
-	deadline?: number;
-	signal?: AbortSignal;
 };
 
 function includeNode(node: AccessibilityNode, view: SnapshotView) {
@@ -116,7 +114,7 @@ function flatten(nodes: AccessibilityNode[]) {
 async function describeNodes(
 	page: DocumentRoot,
 	nodes: AccessibilityNode[],
-	{ urls, values = true, signal }: SnapshotOptions,
+	{ urls, values = true }: SnapshotOptions,
 ) {
 	const counts = new Map<string, number>();
 	const key = (node: AccessibilityNode) =>
@@ -161,7 +159,7 @@ async function describeNodes(
 	// The driver selectors address original nodes, including ones in nested
 	// frames. Bound concurrency so repeated table controls cannot flood Chrome.
 	for (let start = 0; start < jobs.length; start += DESCRIBE_BATCH) {
-		signal?.throwIfAborted();
+		checkDriverDeadline();
 		await Promise.all(
 			jobs
 				.slice(start, start + DESCRIBE_BATCH)
@@ -312,16 +310,10 @@ async function prepareView(
 	options: SnapshotOptions,
 	boxes?: Map<string, Annotation["box"]>,
 ) {
-	const scope = await snapshotScope(
-		page,
-		view.selector,
-		browserTimeout(options.deadline),
-	);
+	const scope = await snapshotScope(page, view.selector);
 	return {
 		source: scope.source,
 		boxes,
-		signal: options.signal,
-		timeout: browserTimeout(options.deadline),
 		scope: {
 			...view,
 			values: options.values,
@@ -360,7 +352,6 @@ async function annotationsFor(
 	page: DocumentRoot,
 	refs: Map<string, RefEntry>,
 	boxes: Map<string, Annotation["box"]>,
-	{ deadline, signal }: SnapshotOptions,
 ): Promise<Annotation[]> {
 	const annotations: Annotation[] = [];
 	const entries = [...refs.values()];
@@ -373,7 +364,7 @@ async function annotationsFor(
 						boxes.get(driverRef) ??
 						(await page
 							.locator(`aria-ref=${driverRef}`)
-							.boundingBox({ timeout: browserTimeout(deadline), signal }));
+							.boundingBox(driverOptions()));
 					return box && { ref, role, name, box, number: Number(ref.slice(2)) };
 				}),
 		);
@@ -409,7 +400,7 @@ export async function handleSnapshot(
 			): Promise<CommandSuccess> => {
 				if (annotate && snapshot && boxes) {
 					return await annotate(
-						await annotationsFor(page, refs, boxes, options),
+						await annotationsFor(page, refs, boxes),
 						{ snapshotId: snapshot.snapshotId, revision: version.revision },
 						verify,
 					);
@@ -439,7 +430,7 @@ export async function handleSnapshot(
 			},
 		);
 	} catch (error) {
-		if (isCommandError(error)) throw error;
+		if (options.observation || isCommandError(error)) throw error;
 		return {
 			ok: false,
 			error: error instanceof Error ? error.message : String(error),

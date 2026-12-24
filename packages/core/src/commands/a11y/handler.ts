@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { t } from "@boathook/i18n";
 import type { JSHandle, Page } from "playwright";
 import { getFullAXTreeViaCDP } from "../../browser/cdp-accessibility.ts";
+import { driverOptions } from "../../browser/driver.ts";
 import { refLocator, resolveRef } from "../../browser/refs.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
@@ -51,14 +52,9 @@ export async function auditCoverage(
 	return { ok: true, data: formatCoverageReport(result) };
 }
 
-export async function auditTree(
-	page: Page,
-	json: boolean,
-	deadline?: number,
-	signal?: AbortSignal,
-): Promise<Response> {
+export async function auditTree(page: Page, json: boolean): Promise<Response> {
 	try {
-		const children = await getFullAXTreeViaCDP(page, deadline, signal);
+		const children = await getFullAXTreeViaCDP(page);
 		if (children.length === 0)
 			return { ok: true, data: t("commands.handler.emptyAccessibilityTree") };
 		const snapshot: A11yNode = { role: "WebArea", children };
@@ -135,6 +131,7 @@ export async function handleA11y(
 					return parts.join(" > ");
 				},
 				t("commands.a11y.topDocumentRequired"),
+				driverOptions(),
 			);
 
 			includeSelector = cssSelector;

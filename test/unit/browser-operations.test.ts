@@ -2,6 +2,10 @@ import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { BrowserContext, Page, Response } from "playwright";
 import { PageDialogs } from "../../packages/core/src/browser/dialogs.ts";
+import {
+	driverOptions,
+	withCDPSession,
+} from "../../packages/core/src/browser/driver.ts";
 import { InputHolds } from "../../packages/core/src/browser/input-holds.ts";
 import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
 import { SessionStop } from "../../packages/core/src/runtime/timeout.ts";
@@ -22,6 +26,164 @@ function browserPage(
 	}) as unknown as Page;
 	return { page, events, dialogs: new PageDialogs(page) };
 }
+
+test("concurrent pages use independent driver budgets and a late callback cannot borrow a new one", async () => {
+	const context = {} as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	const a = browserPage(context).page;
+	const b = browserPage(context).page;
+	const stop = new AbortController();
+	const waiting = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const fire = Promise.withResolvers<void>();
+	let stale: Promise<unknown> | undefined;
+	const deadline = performance.now() + 10000;
+	const first = runtime.run(
+		a,
+		{ signal: stop.signal, executionDeadline: deadline },
+		async (signal) => {
+			waiting.resolve();
+			expect(driverOptions(500)).toEqual({ timeout: 500, signal });
+			expect(driverOptions(0).timeout).toBeGreaterThan(0);
+			await resume.promise;
+			expect(driverOptions().signal).toBe(signal);
+			expect(driverOptions().timeout).toBeLessThanOrEqual(9750);
+			stale = fire.promise.then(() => driverOptions());
+			stop.abort(new Error("gone"));
+			expect(() => driverOptions()).toThrow("gone");
+		},
+	);
+	await waiting.promise;
+	await runtime.run(
+		b,
+		{ executionDeadline: deadline + 30000 },
+		async (signal) => {
+			resume.resolve();
+			await first;
+			expect(driverOptions().signal).toBe(signal);
+			expect(signal.aborted).toBe(false);
+			expect(driverOptions().timeout).toBeGreaterThan(30000);
+		},
+	);
+	await runtime.run(a, {}, async () => {
+		fire.resolve();
+		await expect(stale).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_ENDED",
+		});
+	});
+});
+
+test("a managed driver view cannot run under a different runtime even for the same page", async () => {
+	const context = {} as BrowserContext;
+	const first = new BrowserOperations(context);
+	const other = new BrowserOperations(context);
+	const { page } = browserPage(context, { title: async () => "ready" });
+	const view = first.expose(page);
+	await other.run(page, {}, async () => {
+		await expect(view.title()).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_ENDED",
+		});
+	});
+});
+
+test("each CDP send uses the remaining time and closing the target preserves the result", async () => {
+	const calls: ReturnType<typeof driverOptions>[] = [];
+	const detach = mock(async () => {
+		throw new Error("target closed");
+	});
+	const context = {
+		newCDPSession: async () => ({
+			async send(
+				_method: string,
+				_params: unknown,
+				options: ReturnType<typeof driverOptions>,
+			) {
+				calls.push(options);
+			},
+			detach,
+		}),
+	} as unknown as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	const { page } = browserPage(context);
+	const result = await runtime.run(
+		page,
+		{ executionDeadline: performance.now() + 5000 },
+		(signal) =>
+			withCDPSession(page, async (cdp) => {
+				await cdp.send("Page.getNavigationHistory");
+				await Bun.sleep(5);
+				await cdp.send("Page.getNavigationHistory");
+				expect(calls.map((call) => call.signal)).toEqual([signal, signal]);
+				expect(calls[1].timeout).toBeLessThan(calls[0].timeout);
+				return "done";
+			}),
+	);
+	expect(result).toBe("done");
+	expect(detach).toHaveBeenCalledTimes(1);
+});
+
+test("a lost CDP reply releases a cancelled page, detaches once and cannot start another read", async () => {
+	const started = Promise.withResolvers<void>();
+	const pending = Promise.withResolvers<void>();
+	const stop = new AbortController();
+	const detach = mock(async () => {});
+	const sends: ReturnType<typeof driverOptions>[] = [];
+	class Session {
+		async send(
+			_method: string,
+			_params: unknown,
+			options: ReturnType<typeof driverOptions>,
+		) {
+			sends.push(options);
+			started.resolve();
+			await pending.promise;
+		}
+		async detach() {
+			await detach();
+		}
+	}
+	const context = Object.assign(new EventEmitter(), {
+		newCDPSession: async () => new Session(),
+	}) as unknown as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	const { page } = browserPage(context, { title: async () => "usable" });
+	const view = runtime.expose(page);
+	const read = runtime.run(
+		page,
+		{ signal: stop.signal, executionDeadline: performance.now() + 5000 },
+		() =>
+			withCDPSession(view, async (cdp) => {
+				await cdp.send("Page.getNavigationHistory");
+				await cdp.send("Page.getNavigationHistory");
+			}),
+	);
+	try {
+		await started.promise;
+		expect(sends[0]?.timeout).toBeLessThanOrEqual(4750);
+		stop.abort(new Error("client gone"));
+		await expect(read).rejects.toThrow("client gone");
+		expect(sends[0]?.signal?.aborted).toBe(true);
+		expect(detach).toHaveBeenCalledTimes(1);
+		expect(await runtime.run(page, {}, () => view.title())).toBe("usable");
+	} finally {
+		pending.resolve();
+	}
+	await Bun.sleep(0);
+	expect(sends).toHaveLength(1);
+});
+
+test("an expired driver scope cannot open a CDP session", async () => {
+	const newCDPSession = mock(async () => ({}));
+	const context = { newCDPSession } as unknown as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	const { page } = browserPage(context);
+	await expect(
+		runtime.run(page, { executionDeadline: performance.now() - 1 }, () =>
+			withCDPSession(page, (cdp) => cdp.send("Page.getNavigationHistory")),
+		),
+	).rejects.toThrow();
+	expect(newCDPSession).not.toHaveBeenCalled();
+});
 
 test("a released browser view cannot dispatch and an outstanding call keeps its lease", async () => {
 	const context = {} as BrowserContext;
@@ -101,7 +263,7 @@ test("a stalled wheel releases the tab before its late driver failure", async ()
 	const operations = new BrowserOperations(context);
 	const view = operations.expose(page);
 	const stop = new AbortController();
-	const wheel = operations.run(page, stop.signal, () =>
+	const wheel = operations.run(page, { signal: stop.signal }, () =>
 		view.mouse.wheel(0, 300),
 	);
 	await started.promise;
@@ -141,7 +303,7 @@ test("an expired physical press settles before its owner sends the matching rele
 	);
 	const stop = new AbortController();
 	const pressing = holds.run(page, undefined, stop.signal, (signal) =>
-		operations.run(page, signal, (current) =>
+		operations.run(page, { signal: signal }, (current) =>
 			holds
 				.forPage(page, operations.expose(page), "a", current)
 				.down({ kind: "keyboard", value: "Shift" }),
@@ -188,7 +350,7 @@ test("a lost drag move releases the reservation without dropping or reusing the 
 	const view = operations.expose(page);
 	const stop = new AbortController();
 	const work = holds.run(page, undefined, stop.signal, (signal) =>
-		operations.run(page, signal, async (current) => {
+		operations.run(page, { signal: signal }, async (current) => {
 			const input = holds.forPage(page, view, "a", current);
 			await input.down({ kind: "mouse", value: "left" });
 			await input.move(() => view.mouse.move(42, 30));
@@ -204,7 +366,7 @@ test("a lost drag move releases the reservation without dropping or reusing the 
 		const peer = browserPage(context).page;
 		expect(
 			await holds.run(peer, undefined, new AbortController().signal, (signal) =>
-				operations.run(peer, signal, () => 42),
+				operations.run(peer, { signal: signal }, () => 42),
 			),
 		).toBe(42);
 		expect(() => holds.assertIdle()).toThrow();
@@ -242,7 +404,7 @@ test("a late document result cannot release the next command on the same tab", a
 	const exposed = operations.expose(page);
 	const stop = new AbortController();
 	const evaluate = () => exposed.evaluate(() => undefined);
-	const first = operations.run(page, stop.signal, evaluate);
+	const first = operations.run(page, { signal: stop.signal }, evaluate);
 	await started[0].promise;
 	stop.abort(new Error("expired"));
 	await expect(first).rejects.toThrow("expired");
@@ -277,7 +439,7 @@ test("a late snapshot handle is released after its reader has left", async () =>
 	const operations = new BrowserOperations(context);
 	operations.attach(page, dialogs);
 	const stop = new AbortController();
-	const read = operations.run(page, stop.signal, () =>
+	const read = operations.run(page, { signal: stop.signal }, () =>
 		operations.expose(page).evaluateHandle(() => document),
 	);
 	await started.promise;
@@ -352,7 +514,7 @@ test.each([
 			.then(disposed);
 	});
 	const page = operations.expose(tab.page);
-	const running = operations.run(tab.page, controller.signal, () =>
+	const running = operations.run(tab.page, { signal: controller.signal }, () =>
 		page.evaluate(() => window.close()),
 	);
 	try {
@@ -492,7 +654,7 @@ test("cancellation blocks new browser actions, dismisses owned dialogs and waits
 	const controller = new AbortController();
 	let returned = false;
 	const running = operations
-		.run(tab.page, controller.signal, async () => {
+		.run(tab.page, { signal: controller.signal }, async () => {
 			await expect(page.evaluate(() => undefined)).rejects.toMatchObject({
 				name: "AbortError",
 			});
@@ -533,7 +695,7 @@ test("an unanswered dismissal cannot hold the page or overwrite a later dialog",
 	const operations = new BrowserOperations(context);
 	operations.attach(tab.page, tab.dialogs);
 	const controller = new AbortController();
-	const running = operations.run(tab.page, controller.signal, () =>
+	const running = operations.run(tab.page, { signal: controller.signal }, () =>
 		operations.expose(tab.page).evaluate(() => 0),
 	);
 	await opened.promise;
@@ -634,7 +796,7 @@ test("cancellation releases a pending listener and revokes its next action", asy
 	const resume = Promise.withResolvers<void>();
 	const attempted = Promise.withResolvers<unknown>();
 	const stop = new AbortController();
-	const running = operations.run(page, stop.signal, () => {
+	const running = operations.run(page, { signal: stop.signal }, () => {
 		view.on("console", async () => {
 			await resume.promise;
 			attempted.resolve(view.title().catch((error) => error));
@@ -665,7 +827,7 @@ test("an expired listener cannot return a late rejection to the Playwright emitt
 	const resume = Promise.withResolvers<void>();
 	const stop = new AbortController();
 	let emitted: Promise<unknown> | undefined;
-	const running = operations.run(page, stop.signal, () => {
+	const running = operations.run(page, { signal: stop.signal }, () => {
 		view.on("console", async () => {
 			await resume.promise;
 			throw new Error("late listener failure");
@@ -715,7 +877,7 @@ test("a cancelled predicate releases its tab without changing what the driver aw
 	const operations = new BrowserOperations(context);
 	const stop = new AbortController();
 	const running = operations
-		.run(page, stop.signal, () =>
+		.run(page, { signal: stop.signal }, () =>
 			operations.expose(page).waitForResponse(() => {
 				entered.resolve();
 				return reply.promise;
@@ -739,7 +901,7 @@ test("explicit session stop still drains started listeners", async () => {
 	const operations = new BrowserOperations(context);
 	const resume = Promise.withResolvers<void>();
 	const stop = new AbortController();
-	const running = operations.run(page, stop.signal, () => {
+	const running = operations.run(page, { signal: stop.signal }, () => {
 		operations.expose(page).on("console", () => resume.promise);
 		events.emit("console");
 	});
@@ -802,7 +964,7 @@ test("late listener failure cannot affect a new registration of the same callbac
 	const stop = new AbortController();
 	const first = Promise.withResolvers<void>();
 	const listener = mock(() => {}).mockImplementationOnce(() => first.promise);
-	const running = operations.run(page, stop.signal, () => {
+	const running = operations.run(page, { signal: stop.signal }, () => {
 		view.on("console", listener);
 		events.emit("console");
 	});

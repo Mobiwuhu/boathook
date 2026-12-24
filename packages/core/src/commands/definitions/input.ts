@@ -3,7 +3,6 @@ import { type Parser, z } from "incur";
 import { MAX_INPUT_HOLD_MS } from "../../browser/input-holds.ts";
 import { singleElement } from "../../browser/refs.ts";
 import { jsonResponse, type Response } from "../../ipc/result.ts";
-import { browserTimeout } from "../../runtime/timeout.ts";
 import { handleTouch } from "../gesture.ts";
 import { handleFocus, handleKeyboard, handleType } from "../keyboard.ts";
 import {
@@ -130,15 +129,11 @@ function keyboardInput(method: "type" | "inserttext", description: string) {
 		run: ({
 			page,
 			request,
-			executionDeadline,
-			signal,
 			input: {
 				args: { text },
 			},
 		}) => {
 			return handleKeyboard(page, method, text, {
-				deadline: executionDeadline,
-				signal,
 				json: request.json,
 			});
 		},
@@ -281,22 +276,12 @@ export const inputCommands = {
 				options: motionOptions.extend({
 					to: targetArg.describe(t("help.input.dropTargetCssOrRef")),
 				}),
-				run: async ({
-					target,
-					executionDeadline,
-					inputHolds,
-					input: { args, options },
-				}) => {
+				run: async ({ target, inputHolds, input: { args, options } }) => {
 					const root = target();
 					const source = await singleElement(root, args.source);
 					const destination = await singleElement(root, options.to);
 					await inputHolds.drag(() =>
-						dragPointer(
-							source,
-							destination,
-							options,
-							browserTimeout(executionDeadline),
-						),
+						dragPointer(source, destination, options),
 					);
 					return {
 						ok: true,
@@ -345,18 +330,15 @@ export const inputCommands = {
 				description: t("help.input.moveMouseTabViewportCoordinatesIn"),
 				args: moveArgs,
 				options: motionOptions,
-				run: ({ page, inputHolds, executionDeadline, input }) =>
-					inputHolds.move(() =>
-						movePointer(page, input.args, input.options, executionDeadline),
-					),
+				run: ({ page, inputHolds, input }) =>
+					inputHolds.move(() => movePointer(page, input.args, input.options)),
 			}),
 			wheel: parsedPageCommand({
 				behavior: inputAction("direct"),
 				syntax: "delimited",
 				description: t("help.input.sendVerticalAndHorizontalWheelDeltas"),
 				args: wheelArgs,
-				run: ({ page, input, executionDeadline }) =>
-					wheelPointer(page, input.args, executionDeadline),
+				run: ({ page, input }) => wheelPointer(page, input.args),
 			}),
 		},
 	),
@@ -390,8 +372,7 @@ export const inputCommands = {
 		behavior: { effect: "change", inputUse: "direct" },
 		args: locatorArgs,
 		options: locatorOptions,
-		run: ({ locator, target, deadline, signal, json }) =>
-			handleFocus(locator, target, { deadline, signal, json }),
+		run: ({ locator, target, json }) => handleFocus(locator, target, { json }),
 	}),
 	type: locatorCommand("type", {
 		description: t("help.input.appendTextAnElementOneCharacter"),
@@ -407,12 +388,10 @@ export const inputCommands = {
 				.optional()
 				.describe(t("help.input.millisecondsBetweenKeystrokes")),
 		}),
-		run: ({ tabPage, locator, deadline, signal, json }, values, options) => {
+		run: ({ tabPage, locator, json }, values, options) => {
 			return handleType(tabPage, locator, values.text, {
 				clear: options.clear,
 				delay: Number(options.delay ?? 0),
-				deadline,
-				signal,
 				json,
 			});
 		},

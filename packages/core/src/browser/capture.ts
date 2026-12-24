@@ -4,7 +4,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { type Annotation, annotateImage } from "../artifacts/annotation.ts";
 import { writeArtifact } from "../artifacts/store.ts";
-import { browserTimeout, driverCall } from "../runtime/timeout.ts";
+import { driverCall } from "../runtime/timeout.ts";
 import {
 	type Measurement,
 	measure,
@@ -12,6 +12,7 @@ import {
 	type Size,
 } from "./display.ts";
 import { type DocumentHandle, sameDocument } from "./document.ts";
+import { driverOptions } from "./driver.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;
@@ -19,7 +20,6 @@ type ImageFormat = "png" | "jpeg";
 type CaptureScope = { viewport: boolean; locator?: Locator };
 export type CaptureOptions = CaptureScope & {
 	path: string;
-	deadline?: number;
 	annotations?: Annotation[];
 	verify?: () => Promise<void>;
 };
@@ -92,13 +92,14 @@ export class PageImages {
 		before: Measurement,
 		{ kind, css }: Capture,
 		signal?: AbortSignal,
-		deadline?: number,
 	) {
 		signal?.throwIfAborted();
 		await this.display.syncForCapture(before, signal);
 		signal?.throwIfAborted();
 		const clipped = kind !== "viewport";
 		try {
+			// This long-lived session bypasses the managed Page. Even a lost
+			// transport reply must let the display owner restore a clipped capture.
 			const { data } = await driverCall(signal, () =>
 				this.display.client.send(
 					"Page.captureScreenshot",
@@ -107,11 +108,7 @@ export class PageImages {
 						captureBeyondViewport: clipped,
 						clip: clipped ? { ...css, scale: 1 } : undefined,
 					},
-					{
-						signal,
-						timeout:
-							deadline === undefined ? undefined : browserTimeout(deadline),
-					},
+					driverOptions(),
 				),
 			);
 			return Buffer.from(data, "base64");
@@ -143,7 +140,7 @@ export class PageImages {
 		run: (source: Source, capture: Capture) => Promise<T>,
 	) {
 		const handle = locator
-			? await locator.elementHandle({ timeout: 1500 })
+			? await locator.elementHandle(driverOptions(1500))
 			: await page.evaluateHandle(() => ({ doc: document }));
 		if (!handle)
 			throw new Error(t("browser.capture.screenshotTargetDisappeared"));
@@ -187,7 +184,6 @@ export class PageImages {
 				before,
 				geometry,
 				signal,
-				options.deadline,
 			);
 			const { width, height } = await new Image(bytes).metadata();
 			const pixels = { width, height };

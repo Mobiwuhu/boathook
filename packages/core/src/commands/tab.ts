@@ -2,11 +2,12 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
 import type { Page } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import { keepModes } from "../browser/lifecycle.ts";
 import type { ManagedTabs, TabState } from "../browser/tabs.ts";
 import type { Request, Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { DEFAULT_TIMEOUT_MS, driverCall } from "../runtime/timeout.ts";
+import { driverCall } from "../runtime/timeout.ts";
 import { tabNameSchema } from "../session/name.ts";
 import {
 	commandGroup,
@@ -64,15 +65,8 @@ export const tabCommands = commandGroup(
 			description: t("commands.tab.openNewTab"),
 			args: z.object({ url: z.string().optional() }),
 			options: z.object({ name: tabNameSchema.optional() }),
-			run: ({ tabs, tabPage, input, signal, executionDeadline }) =>
-				handleNew(
-					tabs,
-					tabPage,
-					input.args.url,
-					input.options.name,
-					signal,
-					executionDeadline,
-				),
+			run: ({ tabs, tabPage, input, signal }) =>
+				handleNew(tabs, tabPage, input.args.url, input.options.name, signal),
 		}),
 		rename: parsedContextCommand({
 			description: t("commands.tab.renameSelectedTab"),
@@ -198,7 +192,6 @@ async function handleNew(
 	url?: string,
 	name?: string,
 	signal?: AbortSignal,
-	deadline?: number,
 ): Promise<Response> {
 	const tab = await driverCall(signal, () => tabs.newTab(name, signal));
 	signal?.throwIfAborted();
@@ -208,10 +201,7 @@ async function handleNew(
 		return { ok: true, data: t("commands.tab.openedTabBlank", { label }) };
 	await pageFor(tab).goto(url, {
 		waitUntil: "domcontentloaded",
-		timeout:
-			deadline === undefined
-				? DEFAULT_TIMEOUT_MS
-				: Math.max(1, deadline - performance.now()),
+		...driverOptions(),
 	});
 	return { ok: true, data: t("commands.tab.openedTab", { label, url }) };
 }

@@ -37,7 +37,9 @@ const mainFrameSentinel = {};
 
 function mockPage(overrides: Record<string, unknown> = {}) {
 	return {
-		goto: mock(() => Promise.resolve()),
+		goto: mock((_url: string, _options: { timeout: number }) =>
+			Promise.resolve(),
+		),
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		on: mock(() => {}),
@@ -506,8 +508,12 @@ describe("daemon server", () => {
 			});
 			expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 				waitUntil: "domcontentloaded",
-				timeout: 30_000,
+				signal: expect.any(AbortSignal),
+				timeout: expect.any(Number),
 			});
+			const timeout = page.goto.mock.calls[0]?.[1].timeout;
+			expect(timeout).toBeGreaterThan(0);
+			expect(timeout).toBeLessThanOrEqual(29_750);
 		} finally {
 			await shutdown();
 		}
@@ -1245,8 +1251,12 @@ describe("daemon server", () => {
 			});
 			expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 				waitUntil: "domcontentloaded",
-				timeout: 30_000,
+				signal: expect.any(AbortSignal),
+				timeout: expect.any(Number),
 			});
+			const timeout = page.goto.mock.calls[0]?.[1].timeout;
+			expect(timeout).toBeGreaterThan(0);
+			expect(timeout).toBeLessThanOrEqual(29_750);
 		} finally {
 			await shutdown();
 		}

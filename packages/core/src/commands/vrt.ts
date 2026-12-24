@@ -117,7 +117,6 @@ async function captureSet(
 	config: VrtConfig,
 	targets: ReturnType<typeof captureTargets>,
 	directory: string,
-	deadline?: number,
 ) {
 	mkdirSync(directory, { recursive: true });
 	const staging = mkdtempSync(join(directory, ".capture-"));
@@ -131,7 +130,6 @@ async function captureSet(
 		] of targets) {
 			const capture = await loadCapturePage(page, url, {
 				viewport: { width, height },
-				deadline,
 				waitUntil: config.waitAfterNavigation,
 			});
 			await capture(join(staging, filename));
@@ -146,7 +144,6 @@ async function captureSet(
 export async function vrtBaseline(
 	page: Page,
 	urls: readonly string[] = [],
-	deadline?: number,
 ): Promise<Response> {
 	const config = await loadConfig();
 	const targets = captureTargets(config, urls);
@@ -159,7 +156,7 @@ export async function vrtBaseline(
 	}
 
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
-	await captureSet(page, config, targets, baselinesDir, deadline);
+	await captureSet(page, config, targets, baselinesDir);
 	const captured = [...targets.keys()];
 	return {
 		ok: true,
@@ -176,7 +173,6 @@ export async function vrtCheck(
 		url?: readonly string[];
 		threshold?: number;
 		json?: boolean;
-		deadline?: number;
 	} = {},
 ): Promise<Response> {
 	const config = await loadConfig();
@@ -228,7 +224,7 @@ export async function vrtCheck(
 			}),
 		};
 
-	await captureSet(page, config, targets, currentDir, options.deadline);
+	await captureSet(page, config, targets, currentDir);
 	mkdirSync(diffsDir, { recursive: true });
 	const results: {
 		name: string;

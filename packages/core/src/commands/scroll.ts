@@ -1,8 +1,8 @@
 import { t } from "@boathook/i18n";
+import { driverOptions } from "../browser/driver.ts";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 
 const directions = {
 	up: [0, -1],
@@ -132,17 +132,13 @@ function scrollAndMeasure(
 export async function handleScroll(
 	page: DocumentRoot,
 	operation: ScrollOperation,
-	{
-		selector,
-		deadline,
-		json,
-	}: { selector?: string; deadline?: number; json?: boolean } = {},
+	{ selector, json }: { selector?: string; json?: boolean } = {},
 ): Promise<Response> {
 	const target = await attachedTarget(page, selector ?? ":root");
 	const movement = await target.evaluate(
 		scrollAndMeasure,
 		{ operation, useDocument: selector === undefined },
-		{ timeout: browserTimeout(deadline) },
+		driverOptions(),
 	);
 	if (json) return jsonResponse(movement);
 	const edge = movement.atBoundary ? t("commands.scroll.atBoundary") : "";
@@ -159,12 +155,10 @@ export async function handleScroll(
 export async function handleScrollIntoView(
 	page: DocumentRoot,
 	target: string,
-	{ deadline, json }: { deadline?: number; json?: boolean } = {},
+	{ json }: { json?: boolean } = {},
 ): Promise<Response> {
 	const resolved = await attachedTarget(page, target);
-	await resolved.scrollIntoViewIfNeeded({
-		timeout: browserTimeout(deadline),
-	});
+	await resolved.scrollIntoViewIfNeeded(driverOptions());
 	return json
 		? jsonResponse({ scrolled: target })
 		: { ok: true, data: t("commands.scroll.scrolledIntoView", { target }) };

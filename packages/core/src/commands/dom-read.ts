@@ -1,18 +1,15 @@
 import { t } from "@boathook/i18n";
 import type { Locator, Page } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-
-import { browserTimeout } from "../runtime/timeout.ts";
 import { limitText } from "./text.ts";
 
 const properties = {
-	text: async (locator: Locator, timeout: number) =>
-		limitText(await locator.innerText({ timeout })),
+	text: async (locator: Locator) =>
+		limitText(await locator.innerText(driverOptions())),
 	visible: (locator: Locator) => locator.isVisible(),
-	enabled: (locator: Locator, timeout: number) =>
-		locator.isEnabled({ timeout }),
-	checked: (locator: Locator, timeout: number) =>
-		locator.isChecked({ timeout }),
+	enabled: (locator: Locator) => locator.isEnabled(driverOptions()),
+	checked: (locator: Locator) => locator.isChecked(driverOptions()),
 };
 export type ElementProperty = keyof typeof properties;
 
@@ -20,9 +17,8 @@ export async function readProperty(
 	locator: Locator,
 	key: ElementProperty,
 	json: boolean,
-	deadline?: number,
 ): Promise<Response> {
-	const value = await properties[key](locator, browserTimeout(deadline));
+	const value = await properties[key](locator);
 	return json
 		? jsonResponse({ [key]: value })
 		: { ok: true, data: String(value) };
@@ -138,7 +134,7 @@ export async function readField(
 }
 
 export async function readBox(page: Page, locator: Locator): Promise<Response> {
-	const element = await locator.elementHandle({ timeout: 1500 });
+	const element = await locator.elementHandle(driverOptions(1500));
 	if (!element)
 		return { ok: false, error: t("commands.domRead.elementNoLongerAttached") };
 	try {
@@ -165,14 +161,18 @@ export async function readStyles(
 	locator: Locator,
 	property?: string,
 ): Promise<Response> {
-	const styles = await locator.evaluate((el, key) => {
-		const style = getComputedStyle(el);
-		return Object.fromEntries(
-			(key ? [key] : Array.from(style)).map((name) => [
-				name,
-				style.getPropertyValue(name),
-			]),
-		);
-	}, property);
+	const styles = await locator.evaluate(
+		(el, key) => {
+			const style = getComputedStyle(el);
+			return Object.fromEntries(
+				(key ? [key] : Array.from(style)).map((name) => [
+					name,
+					style.getPropertyValue(name),
+				]),
+			);
+		},
+		property,
+		driverOptions(),
+	);
 	return jsonResponse({ styles });
 }

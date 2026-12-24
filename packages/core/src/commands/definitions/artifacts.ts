@@ -155,23 +155,13 @@ export const artifactsCommands = {
 							: options.out;
 					imageOutput(out, [".png", ".jpg", ".jpeg"]);
 					return {
-						run: ({
-							environment,
-							identity,
-							request,
-							config,
-							target,
-							signal,
-							executionDeadline,
-						}) =>
+						run: ({ environment, identity, request, config, target }) =>
 							handleScreenshot(
 								{ capture: environment.capture, target },
 								{ ...options, out },
 								{
 									identity,
 									json: request.json,
-									signal,
-									deadline: executionDeadline,
 									retention: config?.artifacts?.retention?.screenshots,
 								},
 							),

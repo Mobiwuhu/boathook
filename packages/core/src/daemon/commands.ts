@@ -204,7 +204,7 @@ export function createSessionCommands(
 			const invoke = () =>
 				browser.run(
 					page,
-					execution.signal,
+					execution,
 					(signal) =>
 						usePage(
 							tab,
@@ -272,12 +272,12 @@ export function createSessionCommands(
 						? activity.forPage(target.diagnostics)
 						: undefined,
 					execution,
-					(signal, read) =>
-						browser.run(tabs.page(target), signal, (current) =>
+					(observation, read) =>
+						browser.run(tabs.page(target), observation, (current) =>
 							usePage(
 								target,
 								{ ...request, snapshotId: undefined },
-								{ ...execution, signal: current },
+								{ ...observation, signal: current },
 								true,
 								read,
 							),
@@ -363,13 +363,13 @@ export function createSessionCommands(
 			request,
 			withPage: (run) =>
 				useSelected((tab) =>
-					browser.run(tabs.page(tab), execution.signal, (signal) =>
+					browser.run(tabs.page(tab), execution, (signal) =>
 						usePage(tab, request, { ...execution, signal }, keepsSnapshot, run),
 					),
 				),
 			withContext: (run) => {
 				checkBudget(execution);
-				return browser.run(context, execution.signal, (signal) =>
+				return browser.run(context, execution, (signal) =>
 					run({
 						sessionContext: browser.expose(context),
 						setOffline: (offline) => environment.setOffline(offline, signal),
@@ -537,7 +537,7 @@ export function createSessionCommands(
 			return {
 				run: (execution) => {
 					checkBudget(execution);
-					return browser.run(context, execution.signal, (signal) =>
+					return browser.run(context, execution, (signal) =>
 						plugin.run({
 							request: pinned,
 							...execution,
@@ -549,7 +549,7 @@ export function createSessionCommands(
 			};
 		return onTab(pinned, (tab) => (execution) => {
 			const page = tabs.page(tab);
-			return browser.run(page, execution.signal, (signal) =>
+			return browser.run(page, execution, (signal) =>
 				usePage(tab, pinned, { ...execution, signal }, true, () =>
 					browser.withPageDispatch(
 						() => {

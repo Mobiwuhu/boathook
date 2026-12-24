@@ -225,13 +225,14 @@ model {
 
       operations = component '浏览器执行边界' {
         technology 'TypeScript · Patchright'
-        summary '派发实际的浏览器调用，记录对应 Page 的等待。'
+        summary '按当前命令的剩余时限派发驱动调用，跟踪每页的等待和清理。'
         description '
+          内置命令的驱动参数由执行层在派发时生成。普通操作使用当前调用的取消信号和剩余时间，局部时限只能缩短等待。动作后的观察使用自己的时限。临时 CDP 会话用完后解绑，清理与回滚保持独立期限。插件和脚本保留自己的驱动参数。
           调用按执行范围绑定 Page，迟到结果不能释放其他调用的资源。具名 Tab 和临时诊断页通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。命令回调沿用注册者的调用权限。取消后停止等待普通驱动调用、插件命令和已开始的普通回调，保留页面。弹窗答复、驱动清理和临时页关闭共用本次调用的收尾期限。未收到创建回执的临时页归原调用回收，不交给下次请求。迟到回调不得借用新命令的权限，监听器异常在回调边界处理。已发送的动作可能继续生效。正常完成仍追踪调用到结算。跨命令按压按实际 Page 和持有者校验。CLI 通过持有标识续用。命令声明会改变的输入，浏览器执行层校验冲突。显式抬起允许完成拖放。超时与取消先阻止后续派发，给在途输入最多 1.5 秒确认。确认后先取消拖放再抬起键鼠，失联时隔离该页输入，禁止盲目抬起和重放。动作结果与焦点恢复错误独立报告，未交付的按压由执行层收回。关页、导航和停机会触发回收。
         '
         metadata {
           sources [
-            'packages/core/src/browser/operations.ts', 'packages/core/src/browser/input-holds.ts',
+            'packages/core/src/browser/operations.ts', 'packages/core/src/browser/driver.ts', 'packages/core/src/browser/input-holds.ts',
             'packages/core/src/browser/playwright-views.ts',
             'packages/core/src/browser/listeners.ts'
           ]
