@@ -31,10 +31,12 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		url: mock(() => "https://staging.example.com/dashboard"),
 		title: mock(() => Promise.resolve("Dashboard")),
 		locator: mock(() => ({
-			ariaSnapshot: mock(() =>
-				Promise.resolve(
-					'- textbox "Username"\n- textbox "Password"\n- button "Sign in"',
-				),
+			ariaSnapshotJSON: mock(() =>
+				Promise.resolve([
+					{ role: "textbox", name: "Username" },
+					{ role: "textbox", name: "Password" },
+					{ role: "button", name: "Sign in" },
+				]),
 			),
 		})),
 		getByRole: mock((_role: string, _opts: { name: string }) => ({

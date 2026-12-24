@@ -1,7 +1,8 @@
 /// <reference types="chrome-types" />
 
 import type { z } from "incur";
-import type { BrowserContext, ElementHandle, Page } from "patchright-core";
+import type { BrowserContext, Page } from "patchright-core";
+import type { PluginPage } from "./page.ts";
 
 export type CommandAttachment = Readonly<{
 	name: string;
@@ -35,38 +36,6 @@ export type NetworkRule = Omit<chrome.declarativeNetRequest.Rule, "id">;
 export type NetworkRules = {
 	replace(rules: readonly NetworkRule[]): Promise<void>;
 };
-
-export type PluginElement = Pick<ElementHandle, "boundingBox" | "dispose">;
-export type PluginHandle = {
-	asElement(): PluginElement | null;
-	dispose(): Promise<void>;
-};
-
-declare const playwrightPage: Page;
-
-/** Operations bound to one managed tab. */
-export type PluginPage = Readonly<
-	Pick<Page, "url" | "title" | "evaluate"> & {
-		evaluateHandle<Result, Arg>(
-			...args: Parameters<typeof playwrightPage.evaluateHandle<Result, Arg>>
-		): Promise<PluginHandle>;
-		evaluateHandle<Result>(
-			...args: Parameters<typeof playwrightPage.evaluateHandle<Result>>
-		): Promise<PluginHandle>;
-		screenshot(
-			options?: Omit<NonNullable<Parameters<Page["screenshot"]>[0]>, "mask">,
-		): ReturnType<Page["screenshot"]>;
-		mouse: Readonly<
-			Pick<
-				Page["mouse"],
-				"click" | "dblclick" | "down" | "move" | "up" | "wheel"
-			>
-		>;
-		keyboard: Readonly<
-			Pick<Page["keyboard"], "down" | "insertText" | "press" | "type" | "up">
-		>;
-	}
->;
 
 export type PluginExecution = Readonly<{
 	signal: AbortSignal;

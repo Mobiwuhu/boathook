@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Request } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import {
@@ -31,6 +32,11 @@ export const downloadOptions = z.object({
 });
 type Checks = z.infer<typeof downloadOptions>;
 
+type DownloadContext = Pick<
+	PageInvocation,
+	"target" | "page" | "request" | "config" | "executionDeadline" | "signal"
+> & { activeTabState: Pick<PageInvocation["activeTabState"], "downloads"> };
+
 // A failed expectation or cancelled transfer cannot truncate the destination.
 async function publish(
 	source: string,
@@ -51,7 +57,7 @@ async function publish(
 }
 
 async function claim(
-	ctx: PageInvocation,
+	ctx: DownloadContext,
 	signal: AbortSignal,
 	selector?: string,
 ) {
@@ -61,6 +67,8 @@ async function claim(
 	// Link downloads can be disambiguated even when the page starts other files.
 	const href = await locator.evaluate(
 		(el) => el.closest<HTMLAnchorElement>("a[href]")?.href,
+		undefined,
+		driverOptions(),
 	);
 	const urls = new Set<string>();
 	if (href && !href.startsWith("javascript:"))
@@ -73,7 +81,7 @@ async function claim(
 	try {
 		signal.throwIfAborted();
 		const before = downloads.cursor;
-		await locator.click({ timeout: browserTimeout(ctx.executionDeadline) });
+		await locator.click(driverOptions());
 		return await downloads.take(
 			signal,
 			downloads.afterClick(before),
@@ -85,7 +93,7 @@ async function claim(
 }
 
 export async function handleDownload(
-	ctx: PageInvocation,
+	ctx: DownloadContext,
 	checks: Checks,
 	path: string,
 	selector?: string,

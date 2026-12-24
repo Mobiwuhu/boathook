@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { rm, symlink } from "node:fs/promises";
+import { rm, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	parseConfigJson,
@@ -12,18 +12,22 @@ import {
 import { generateToken } from "../../packages/core/src/ipc/auth.ts";
 import { serialiseResponse } from "../../packages/core/src/ipc/protocol.ts";
 import { jsonResponse } from "../../packages/core/src/ipc/result.ts";
+import { exportSessionLogs } from "../../packages/core/src/session/diagnostics.ts";
+import {
+	listSessions,
+	sessionStatus,
+} from "../../packages/core/src/session/inspect.ts";
 import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
+import { readSessionPluginEntries } from "../../packages/core/src/session/plugin-references.ts";
 import { sessionRequest } from "../../packages/core/src/session/request.ts";
 import { writeRecord } from "../../packages/core/src/session/store.ts";
 import {
-	listSessions,
 	removeSession,
 	renameSession,
 	reseedSession,
-	sessionStatus,
 	startSession,
 	stopSession,
 } from "../../packages/core/src/session/supervisor.ts";
@@ -176,4 +180,125 @@ test("idle inventory uses the daemon snapshot while running and follows stopped 
 	const active = await listen("renamed");
 	expect(await listSessions(false, 60000)).toEqual([]);
 	active.close();
+});
+
+test("inventory isolates corrupt records while plugin collection requires a complete inventory", async () => {
+	await listen("healthy");
+	const broken = sessionPaths("broken");
+	prepareSessionDirectories(broken);
+	await Bun.write(broken.sessionPath, "{");
+	const sessions = await listSessions(false);
+	expect(sessions).toHaveLength(2);
+	expect(sessions).toContainEqual(
+		expect.objectContaining({ name: "healthy", state: "running" }),
+	);
+	expect(sessions).toContainEqual(
+		expect.objectContaining({
+			state: "unknown",
+			lastUsedAt: null,
+			issue: "SESSION_RECORD_UNREADABLE",
+		}),
+	);
+	expect((await listSessions(true)).map((s) => s.name)).toEqual(["healthy"]);
+	await expect(readSessionPluginEntries()).rejects.toThrow();
+	await Bun.write(
+		broken.sessionPath,
+		await Bun.file(sessionPaths("healthy").sessionPath).text(),
+	);
+	expect(
+		(await listSessions(false)).filter((s) => s.state === "running"),
+	).toHaveLength(1);
+	await expect(readSessionPluginEntries()).rejects.toThrow();
+});
+
+test("a malformed startup reservation does not hide other sessions", async () => {
+	await listen("healthy");
+	const broken = sessionPaths("broken");
+	prepareSessionDirectories(broken);
+	await Bun.write(join(broken.run, "starting.json"), "{");
+	const sessions = await listSessions(false);
+	expect(sessions.map((s) => s.state).sort()).toEqual(["running", "unknown"]);
+});
+
+test("offline diagnostics isolate rotations, redact free text and preserve corrupt session records", async () => {
+	const paths = sessionPaths("logs");
+	prepareSessionDirectories(paths);
+	const output = join(directory, "events.zip");
+	const commands = new Set(["run-code"]);
+	const identity = {
+		ts: new Date().toISOString(),
+		instanceId: crypto.randomUUID(),
+	};
+	const trace = { ...identity, traceId: crypto.randomUUID(), cmd: "run-code" };
+	const start = { ...trace, event: "executing" };
+	const last = { ...trace, event: "response", durationMs: 32, ok: false };
+	await Bun.write(paths.sessionPath, "broken-private");
+	await Bun.write(
+		`${paths.logPath}.3`,
+		`[INFO] private ${JSON.stringify({ ...start, message: "private", url: "https://private", args: ["private"] })}`,
+	);
+	const other = join(directory, "other.log");
+	await Bun.write(other, JSON.stringify({ ...identity, event: "watchdog" }));
+	await symlink(other, `${paths.logPath}.2`);
+	await Bun.write(
+		`${paths.logPath}.1`,
+		[
+			"{broken",
+			JSON.stringify({ ...start, cmd: "private" }),
+			JSON.stringify({ ...start, traceId: "private" }),
+		].join("\n"),
+	);
+	await Bun.write(
+		paths.logPath,
+		JSON.stringify({ ...last, error: "private", config: { token: "private" } }),
+	);
+	const result = await exportSessionLogs("logs", output, commands);
+	expect(result).toMatchObject({
+		files: 3,
+		events: 2,
+		skippedFiles: 1,
+		omittedLines: 3,
+	});
+	expect((await stat(output)).mode & 0o777).toBe(0o600);
+	const files = await new Bun.Archive(await Bun.file(output).bytes()).files();
+	expect([...files.keys()].sort()).toEqual(["events.jsonl", "summary.json"]);
+	const lines = await files.get("events.jsonl")?.text();
+	expect(
+		lines
+			?.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line)),
+	).toEqual([start, last]);
+	expect(await files.get("summary.json")?.text()).not.toContain("private");
+	await expect(
+		exportSessionLogs("logs", output, commands),
+	).rejects.toMatchObject({ code: "OUTPUT_EXISTS" });
+	expect(await Bun.file(paths.sessionPath).text()).toBe("broken-private");
+});
+
+test("missing sessions, non-events and symlinked directories cannot produce a report", async () => {
+	const paths = sessionPaths("absent");
+	const out = join(directory, "missing.zip");
+	const check = () =>
+		expect(exportSessionLogs("absent", out, new Set())).rejects.toMatchObject({
+			code: "NO_SESSION_LOGS",
+		});
+	await check();
+	prepareSessionDirectories(paths);
+	await Bun.write(paths.logPath, "sensitive text");
+	await check();
+	const other = sessionPaths("other");
+	prepareSessionDirectories(other);
+	await Bun.write(
+		other.logPath,
+		JSON.stringify({
+			ts: new Date().toISOString(),
+			instanceId: crypto.randomUUID(),
+			event: "watchdog",
+		}),
+	);
+	await rm(paths.dir, { recursive: true });
+	await symlink(other.dir, paths.dir);
+	await check();
+	expect(await Bun.file(out).exists()).toBe(false);
 });

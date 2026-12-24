@@ -100,17 +100,19 @@ try {
 		await mkdir(directory);
 		await run(["tar", "-xzf", resolve(archive), "-C", directory]);
 		const release = join(directory, releaseDirectoryName);
-		const { version, plugins } = (await Bun.file(
+		const { version, plugins, chrome } = (await Bun.file(
 			join(release, "manifest.json"),
 		).json()) as {
 			version: string;
+			chrome: { version: string };
 			plugins: Array<{ id: string; version: string; file: string }>;
 		};
 		const notices = await Bun.file(
 			join(release, "licenses", "THIRD-PARTY.md"),
 		).text();
 		assert.match(notices, /patchright-core@.+Apache-2[.]0/);
-		for (const name of ["axe-core", "@axe-core/playwright"]) {
+		assert.match(notices, /rotating-file-stream@.+MIT/);
+		for (const name of ["axe-core", "@axe-core/playwright", "mediabunny"]) {
 			const entry = notices
 				.split("\n")
 				.find((line) => line.startsWith(`- \`${name}@`));
@@ -225,6 +227,11 @@ try {
 			const video = join(storage, "release-smoke.webm");
 			const trace = join(storage, "release-smoke.zip");
 			const scope = [binary, "--session", "qa"];
+			const actual = (
+				await run([...scope, "run-code", "page.context().browser().version()"])
+			).trim();
+			assert.equal(actual, chrome.version);
+			console.log(`PASS: installed Chrome ${actual}`);
 			await run([...scope, "trace", "start", "--screenshots"]);
 			assert.match(
 				await run([...scope, "video", "start", "--size", "640x480"]),
@@ -265,21 +272,33 @@ try {
 			assert.deepEqual([...new Uint8Array(header)], [0x1a, 0x45, 0xdf, 0xa3]);
 			const events = await run(["unzip", "-p", trace, "trace.trace"]);
 			assert.match(events, /"type":"screencast-frame"/);
+			await run([...scope, "tab", "rename", "capture"]);
+			await run([
+				...scope,
+				"tab",
+				"new",
+				"data:text/html,<title>Other</title>",
+				"--name",
+				"other",
+			]);
+			const target = [...scope, "--tab", "capture"];
 			assert.match(
-				await run([...scope, "video", "start", "--size", "640x480"]),
+				await run([...target, "video", "start", "--size", "640x480"]),
 				/640x480/,
 			);
-			await run([...scope, "goto", "data:text/html,<h1>Standalone</h1>"]);
-			assert.match(
-				await run([
-					...scope,
-					"video",
-					"stop",
-					"--out",
-					join(storage, "solo.webm"),
-				]),
-				/\(640x480,/,
+			assert.equal((await run([...scope, "title"])).trim(), "Other");
+			// Closing the CLI's current tab must leave the targeted recorder alive.
+			await run([...scope, "tab", "close"]);
+			await run([...target, "goto", "data:text/html,<h1>Standalone</h1>"]);
+			const solo = join(storage, "solo.webm");
+			const saved = JSON.parse(
+				await run([...scope, "--json", "video", "stop", "--out", solo]),
 			);
+			assert.match(saved.data.text, /\(640x480,/);
+			assert.equal(saved.data.path, solo);
+			assert.deepEqual(saved.attachments, [
+				{ name: "Video", path: solo, contentType: "video/webm" },
+			]);
 		} finally {
 			await run([binary, "session", "stop", "qa"]);
 		}

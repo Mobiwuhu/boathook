@@ -15,10 +15,12 @@
 		"@npmcli/config": "catalog:",
 		"incur": "catalog:",
 		"libnpmpack": "catalog:",
+		"mediabunny": "catalog:",
 		"ms": "catalog:",
 		"npm-package-arg": "catalog:",
 		"playwright": "catalog:",
 		"playwright-core": "catalog:",
+		"rotating-file-stream": "catalog:",
 		"write-file-atomic": "catalog:"
 	},
 	"devDependencies": {

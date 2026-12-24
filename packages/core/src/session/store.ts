@@ -1,10 +1,12 @@
 import { readdir, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { t } from "@boathook/i18n";
 import { z } from "incur";
 import { sessionConfigSchema } from "../config/session.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { profileNameSchema } from "./name.ts";
+import { namedId } from "./paths.ts";
 
 export { readJson, writeRecord };
 
@@ -102,14 +104,21 @@ export async function listDirectories(directory: string): Promise<string[]> {
 		.map((entry) => join(directory, entry.name));
 }
 
+export function sessionDirectories() {
+	return listDirectories(join(stateRoot(), "sessions"));
+}
+
+export async function readStoredSession(directory: string) {
+	const record = await readSession(join(directory, "session.json"));
+	if (record && namedId(record.name) !== basename(directory))
+		throw new Error(t("session.store.directoryMismatch"));
+	return record;
+}
+
+// Resource collection needs every reference, even when the CLI can show a partial list.
 export async function listSessionRecords(): Promise<SessionRecord[]> {
-	const directories = await listDirectories(join(stateRoot(), "sessions"));
-	const sessions = await Promise.all(
-		directories.map((directory) =>
-			readSession(join(directory, "session.json")),
-		),
+	const records = await Promise.all(
+		(await sessionDirectories()).map(readStoredSession),
 	);
-	return sessions
-		.filter((session) => session !== null)
-		.sort((a, b) => a.name.localeCompare(b.name));
+	return records.filter((record) => record !== null);
 }

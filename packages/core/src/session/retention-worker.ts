@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { closeSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
@@ -15,6 +15,7 @@ import {
 } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { withPathLock } from "./lock.ts";
+import { openProcessLog } from "./log.ts";
 import { listDirectories } from "./store.ts";
 
 const registration = z.object({
@@ -31,6 +32,7 @@ function registry() {
 	const installed = join(dir, "retention-entry.json");
 	return {
 		dir,
+		log: join(dir, "retention.log"),
 		file,
 		installed,
 		lock: join(dir, "retention.lock"),
@@ -51,7 +53,7 @@ async function launchWorker(
 	command: string[],
 ) {
 	const id = randomUUID();
-	const log = openSync(join(owner.dir, "retention.log"), "a", 0o600);
+	const log = openProcessLog(owner.log);
 	try {
 		const child = Bun.spawn([...command, workerFlag, id], {
 			detached: true,
@@ -157,7 +159,7 @@ export async function activateRetention(
 
 export async function runRetentionWorker(
 	id: string,
-	sweep: () => Promise<number | undefined>,
+	sweep: (log: string) => Promise<number | undefined>,
 	pause: (delay: number) => Promise<void> = Bun.sleep,
 ) {
 	const owner = registry();
@@ -174,7 +176,7 @@ export async function runRetentionWorker(
 			const scanned = await withPathLock(owner.sweepLock, async () => {
 				const active = await current();
 				if (!active || !(await ownsEntry(owner))) return;
-				return { revision: active.revision, wait: await sweep() };
+				return { revision: active.revision, wait: await sweep(owner.log) };
 			});
 			if (!scanned) return;
 			if (scanned.wait === undefined) {

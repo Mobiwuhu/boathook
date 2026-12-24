@@ -38,6 +38,7 @@ class BrowserOperation {
 		readonly resource: Resource,
 		readonly signal: AbortSignal | undefined,
 		readonly lifecycle: boolean,
+		readonly deadline?: number,
 		private readonly notice?: (dialog: PendingDialog) => void,
 	) {}
 
@@ -216,6 +217,7 @@ type PageLifecycle = {
 };
 
 type BrowserExecution = {
+	owner: BrowserOperations;
 	operation: BrowserOperation;
 	observationOnly?: boolean;
 	orderedInput?: boolean;
@@ -223,8 +225,39 @@ type BrowserExecution = {
 	beforePageDispatch?: () => void;
 };
 
+const current = new AsyncLocalStorage<BrowserExecution>();
+
+function requireExecution(
+	execution: BrowserExecution | undefined,
+	method?: string,
+) {
+	if (
+		!execution ||
+		!(execution.observationOnly
+			? method !== undefined && observationMethods.has(method)
+			: execution.operation.accepting)
+	)
+		throw new CommandError(
+			"BROWSER_OPERATION_ENDED",
+			t("browser.operations.browserOperationHasEnded"),
+		);
+	return execution;
+}
+
+// The page proxy and native driver calls must see the same owner, including
+// in a callback restored from an earlier asynchronous execution.
+export function driverScope() {
+	const execution = current.getStore();
+	const operation = execution && requireExecution(execution).operation;
+	operation?.signal?.throwIfAborted();
+	return { deadline: operation?.deadline, signal: operation?.signal };
+}
+
 export class BrowserOperations {
-	private readonly current = new AsyncLocalStorage<BrowserExecution>();
+	private get execution() {
+		const execution = current.getStore();
+		return execution?.owner === this ? execution : undefined;
+	}
 	private readonly active = new Map<Resource, BrowserOperation>();
 	private readonly pageUses = new Map<Page, PageUse>();
 	private readonly dialogs = new Map<Page, PageDialogs>();
@@ -250,7 +283,10 @@ export class BrowserOperations {
 
 	async run<T>(
 		resource: Resource,
-		signal: AbortSignal | undefined,
+		{
+			signal,
+			executionDeadline,
+		}: { signal?: AbortSignal; executionDeadline?: number } = {},
 		invoke: (signal: AbortSignal) => T,
 		notice?: (dialog: PendingDialog) => void,
 	): Promise<Awaited<T>> {
@@ -269,11 +305,14 @@ export class BrowserOperations {
 			resource,
 			cancellation.signal,
 			false,
+			executionDeadline,
 			notice,
 		);
 		const cancel = () => {
 			// An abort callback may release input held by this operation.
-			this.current.run({ operation }, () => cancellation.abort(signal?.reason));
+			current.run({ owner: this, operation }, () =>
+				cancellation.abort(signal?.reason),
+			);
 		};
 		signal?.addEventListener("abort", cancel, { once: true });
 		this.active.set(resource, operation);
@@ -294,7 +333,7 @@ export class BrowserOperations {
 			this.execute(new BrowserOperation(resource, undefined, true), invoke);
 		const owner =
 			affected === this.context
-				? this.current.getStore()?.operation
+				? this.execution?.operation
 				: this.pageUses.get(affected as Page);
 		if (owner instanceof PageUse) {
 			// The page owns the hook. Expiring the originating command's wait
@@ -314,7 +353,7 @@ export class BrowserOperations {
 		let output: Awaited<T>;
 		signal?.addEventListener("abort", cancel, { once: true });
 		try {
-			const result = this.current.run({ operation }, invoke);
+			const result = current.run({ owner: this, operation }, invoke);
 			output = isPromise(result)
 				? ((await result) as Awaited<T>)
 				: (result as Awaited<T>);
@@ -360,20 +399,18 @@ export class BrowserOperations {
 	// finishes. Ordinary input, including wheel and press, has no such owner.
 	withOrderedInput<T>(run: () => T): T {
 		const execution = this.authorize();
-		return this.current.run({ ...execution, orderedInput: true }, run);
+		return current.run({ ...execution, orderedInput: true }, run);
 	}
 
 	withPageDispatch<T>(beforePageDispatch: () => void, run: () => T): T {
 		const execution = this.authorize();
-		return this.current.run({ ...execution, beforePageDispatch }, run);
+		return current.run({ ...execution, beforePageDispatch }, run);
 	}
 
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
 		const execution = this.authorize(page, "on");
 		return execution.operation.track(() =>
-			Promise.resolve(
-				this.current.run({ ...execution, persistentPage: page }, run),
-			),
+			Promise.resolve(current.run({ ...execution, persistentPage: page }, run)),
 		);
 	}
 
@@ -446,17 +483,7 @@ export class BrowserOperations {
 	}
 
 	private authorize(target?: Resource, method?: string): BrowserExecution {
-		const execution = this.current.getStore();
-		if (
-			!execution ||
-			!(execution.observationOnly
-				? method !== undefined && observationMethods.has(method)
-				: execution.operation.accepting)
-		)
-			throw new CommandError(
-				"BROWSER_OPERATION_ENDED",
-				t("browser.operations.browserOperationHasEnded"),
-			);
+		const execution = requireExecution(this.execution, method);
 		const { operation } = execution;
 		const resource = target ?? operation.resource;
 		if (
@@ -700,12 +727,12 @@ export class BrowserOperations {
 						!operation.accepting ||
 						operation.signal?.aborted;
 					return operation.callback(() =>
-						this.current.run({ ...execution, observationOnly }, call),
+						current.run({ ...execution, observationOnly }, call),
 					);
 				}
 				if (operation.accepting && !operation.signal?.aborted)
 					return operation.callback(
-						() => this.current.run(execution, call),
+						() => current.run(execution, call),
 						role === "listener",
 					);
 				if (persistent) {

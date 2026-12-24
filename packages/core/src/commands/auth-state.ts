@@ -3,8 +3,8 @@ import { dirname } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
 import type { ContextInvocation } from "./definitions/definition.ts";
 import { httpOrigin } from "./web-origin.ts";
@@ -65,11 +65,7 @@ export async function loadAuthState(
 	{
 		sessionContext,
 		withScratchPage,
-		executionDeadline,
-	}: Pick<
-		ContextInvocation,
-		"sessionContext" | "withScratchPage" | "executionDeadline"
-	>,
+	}: Pick<ContextInvocation, "sessionContext" | "withScratchPage">,
 	page: Page,
 	path: string,
 ): Promise<Response> {
@@ -108,7 +104,7 @@ export async function loadAuthState(
 				for (const { origin, localStorage: items } of origins) {
 					await scratch.goto(origin, {
 						waitUntil: "domcontentloaded",
-						timeout: browserTimeout(executionDeadline),
+						...driverOptions(),
 					});
 					await scratch.evaluate(
 						({ origin, marker, items, expectedPrivateDocument }) => {
@@ -134,7 +130,7 @@ export async function loadAuthState(
 		if (state.cookies.length) await sessionContext.addCookies(state.cookies);
 		await page.reload({
 			waitUntil: "domcontentloaded",
-			timeout: browserTimeout(executionDeadline),
+			...driverOptions(),
 		});
 		const cookieCount = state.cookies.length;
 		const lsCount = countLocalStorage(state.origins);

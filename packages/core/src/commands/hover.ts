@@ -1,19 +1,17 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 
 export async function handleHover(
 	locator: Locator,
 	target: string,
-	deadline?: number,
 	duration = 0,
-	signal?: AbortSignal,
 ): Promise<Response> {
-	signal?.throwIfAborted();
-	await locator.hover({ timeout: browserTimeout(deadline) });
-	if (duration) await sleep(duration, undefined, { signal });
+	const options = driverOptions();
+	await locator.hover(options);
+	if (duration) await sleep(duration, undefined, { signal: options.signal });
 	return {
 		ok: true,
 		data: duration

@@ -1,8 +1,12 @@
-import { lstat, rm } from "node:fs/promises";
+import { lstatSync } from "node:fs";
+import { lstat, readlink, rm } from "node:fs/promises";
+import { hostname } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import {
 	profileBrowserProcess,
+	readProfileLock,
 	terminateOwnedChrome,
 } from "../browser/close.ts";
 import { readToken } from "../ipc/auth.ts";
@@ -20,10 +24,19 @@ import {
 	instanceArgument,
 	signalProcess,
 } from "../runtime/process-identity.ts";
-import { clearStartingInstance, readStartingInstance } from "./admission.ts";
+import {
+	clearStartingInstance,
+	readStartingInstance,
+	readStartup,
+} from "./admission.ts";
 import type { SessionPaths } from "./paths.ts";
-import { isSessionDaemonProcess, stopDrainMs } from "./process.ts";
+import {
+	isProcessAlive,
+	isSessionDaemonProcess,
+	stopDrainMs,
+} from "./process.ts";
 import { profileInUse, readSessionProcess } from "./request.ts";
+import { readProcess } from "./store.ts";
 
 const cleanupGraceMs = 5_000;
 const stopReplyMs = stopDrainMs + cleanupGraceMs + 1_000;
@@ -45,6 +58,79 @@ export async function clearAbandonedSocket(path: string): Promise<void> {
 	if (!entry) return;
 	if (!entry.isSocket() || (await socketListening(path))) throw shutdownBusy();
 	await rm(path, { force: true });
+}
+
+// Called only under the session lock, with admission excluded. Never signal a
+// process here. An inaccessible PID or an unfamiliar Chrome lock needs a retry.
+export async function clearAbandonedInstance(
+	paths: SessionPaths,
+	name: string,
+) {
+	const startup = await readStartup(paths);
+	if (
+		startup &&
+		(startup.name !== name ||
+			(startup.ownerPid && isProcessAlive(startup.ownerPid)))
+	)
+		return false;
+	const published = await readProcess(paths.processPath);
+	for (const instance of [published, startup?.instance]) {
+		if (!instance) continue;
+		const { pid, socketPath, id } = instance;
+		if (
+			!id ||
+			!socketPath ||
+			(socketPath !== paths.socketPath && (await socketListening(socketPath)))
+		)
+			return false;
+		const daemon = isSessionDaemonProcess(
+			pid,
+			instanceArgument(socketPath, id),
+		);
+		if (daemon || (daemon === undefined && isProcessAlive(pid))) return false;
+	}
+	const token = lstatSync(paths.tokenPath, { throwIfNoEntry: false });
+	if (
+		token &&
+		(!(published || startup?.instance) ||
+			!/^[a-f0-9]{64}$/.test(readToken(paths.tokenPath) ?? ""))
+	)
+		return false;
+	const lock = await readProfileLock(paths.profilePath);
+	if (lock !== undefined) {
+		const pid = Number(lock.match(/-(\d+)$/)?.[1]);
+		if (
+			!Number.isSafeInteger(pid) ||
+			pid <= 0 ||
+			lock !== `${hostname()}-${pid}` ||
+			(await profileBrowserProcess(paths.profilePath)) ||
+			isProcessAlive(pid)
+		)
+			return false;
+	}
+	const chromeSocket = join(paths.profilePath, "SingletonSocket");
+	const cookie = join(paths.profilePath, "SingletonCookie");
+	const socketLink = lstatSync(chromeSocket, { throwIfNoEntry: false });
+	const cookieLink = lstatSync(cookie, { throwIfNoEntry: false });
+	if (socketLink) {
+		if (!socketLink.isSymbolicLink()) return false;
+		const address = await readlink(chromeSocket);
+		if (!isAbsolute(address) || (await socketListening(address))) return false;
+	}
+	if (cookieLink && !cookieLink.isSymbolicLink()) return false;
+	if (await socketListening(paths.socketPath)) return false;
+	if (lock !== (await readProfileLock(paths.profilePath))) return false;
+	await clearAbandonedSocket(paths.socketPath);
+	if (lock) {
+		// Unlink only profile-local links, never the targets in Chrome's temp directory.
+		if (socketLink) await rm(chromeSocket);
+		if (cookieLink) await rm(cookie);
+		await rm(join(paths.profilePath, "SingletonLock"));
+	}
+	if (token) await rm(paths.tokenPath);
+	if (published) await rm(paths.processPath);
+	if (startup) await clearStartingInstance(paths);
+	return true;
 }
 
 async function sessionOwners(paths: SessionPaths) {

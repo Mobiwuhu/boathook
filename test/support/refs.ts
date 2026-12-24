@@ -14,7 +14,7 @@ export function assignRefs(
 	function linked(node: AccessibilityNode): AccessibilityNode {
 		return {
 			...node,
-			attrs: { ...node.attrs, ref: `e${++seq}` },
+			driverRef: `e${++seq}`,
 			children: node.children?.map(linked),
 		};
 	}

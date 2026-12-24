@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
-import { indexRefs, parseAriaSnapshot } from "../browser/refs.ts";
+import { driverOptions } from "../browser/driver.ts";
+import { fromAriaSnapshot, indexRefs } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
@@ -98,14 +99,14 @@ export async function handleBenchmark(
 		const page = deps.scratchPage ?? (await deps.context.newPage());
 		openedPage = page;
 		// Navigate to test page
-		await page.goto(TEST_PAGE);
+		await page.goto(TEST_PAGE, driverOptions());
 
 		const results: { name: string; p50: number; p95: number; p99: number }[] =
 			[];
 
 		// goto (local)
 		const gotoLocal = await measureOp(
-			() => page.goto(TEST_PAGE).then(() => {}),
+			() => page.goto(TEST_PAGE, driverOptions()).then(() => {}),
 			iterations,
 		);
 		results.push({
@@ -115,8 +116,10 @@ export async function handleBenchmark(
 
 		// snapshot
 		const snapshotDurations = await measureOp(async () => {
-			const snapshot = await page.locator("body").ariaSnapshot({ mode: "ai" });
-			const tree = parseAriaSnapshot(snapshot);
+			const snapshot = await page
+				.locator("body")
+				.ariaSnapshotJSON({ mode: "ai", ...driverOptions() });
+			const tree = fromAriaSnapshot(snapshot);
 			indexRefs(tree, "default");
 		}, iterations);
 		results.push({
@@ -126,7 +129,10 @@ export async function handleBenchmark(
 
 		// screenshot
 		const screenshotDurations = await measureOp(
-			() => page.screenshot({ path: screenshotPath }).then(() => {}),
+			() =>
+				page
+					.screenshot({ path: screenshotPath, ...driverOptions() })
+					.then(() => {}),
 			iterations,
 		);
 		results.push({
@@ -136,13 +142,13 @@ export async function handleBenchmark(
 
 		// click — use a button on the test page
 		const clickDurations = await measureOp(async () => {
-			await page.locator("button").click();
+			await page.locator("button").click(driverOptions());
 		}, iterations);
 		results.push({ name: "click", ...computePercentiles(clickDurations) });
 
 		// fill — use an input on the test page
 		const fillDurations = await measureOp(async () => {
-			await page.locator("input[name=query]").fill("test");
+			await page.locator("input[name=query]").fill("test", driverOptions());
 		}, iterations);
 		results.push({ name: "fill", ...computePercentiles(fillDurations) });
 

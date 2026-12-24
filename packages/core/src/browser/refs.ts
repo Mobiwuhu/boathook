@@ -16,6 +16,7 @@ import {
 	requireLiveDocument,
 	sameDocument,
 } from "./document.ts";
+import { driverOptions } from "./driver.ts";
 import type { DocumentRoot } from "./tabs.ts";
 
 export type AccessibilityNode = {
@@ -31,8 +32,7 @@ export type AccessibilityNode = {
 	disabled?: boolean;
 	expanded?: boolean;
 	truncated?: boolean;
-	/** Extra attributes from the aria snapshot (e.g., "selected", "placeholder") */
-	attrs?: Record<string, string>;
+	driverRef?: string;
 };
 
 export type RefEntry = {
@@ -141,106 +141,61 @@ export function isInteractive(role: string): boolean {
 	return INTERACTIVE_ROLES.has(role);
 }
 
-/**
- * Parse Playwright's ariaSnapshot YAML-like output into AccessibilityNode tree.
- *
- * Format:
- *   - role "name" [attrs]: text content
- *     - child role "name"
- */
-export function parseAriaSnapshot(snapshot: string): AccessibilityNode[] {
-	const lines = snapshot.split("\n");
-	const root: AccessibilityNode[] = [];
-	const stack: { node: AccessibilityNode; indent: number }[] = [];
+// Patchright types ariaSnapshotJSON as Serializable. Only project fields that
+// belong to the public tree. Field text may contain passwords, and URLs can
+// include query parameters. The command reads those separately with redaction.
+type Box = NonNullable<Awaited<ReturnType<Locator["boundingBox"]>>>;
+type AriaNode =
+	| string
+	| {
+			role: string;
+			name?: string;
+			text?: string;
+			ref?: string;
+			level?: number;
+			checked?: boolean | "mixed";
+			disabled?: boolean;
+			expanded?: boolean;
+			selected?: boolean;
+			children?: AriaNode[];
+			box?: Box;
+	  };
+const FIELD_ROLES = new Set([
+	"textbox",
+	"searchbox",
+	"spinbutton",
+	"combobox",
+	"slider",
+]);
 
-	for (const line of lines) {
-		if (line.trim() === "") continue;
-
-		// Measure indent (number of leading spaces before the "- ")
-		const leadingSpace = line.match(/^(\s*)-\s/)?.[1];
-		if (leadingSpace === undefined) continue;
-
-		const indent = leadingSpace.length;
-		const content = line
-			.slice(indent + 2)
-			.replace(/^'((?:[^']|'')*)'(?=:|$)/, (_, key: string) =>
-				key.replaceAll("''", "'"),
-			);
-
-		const node = parseLine(content);
-		if (!node) continue;
-
-		// Find parent based on indent level
-		let parentEntry = stack.at(-1);
-		while (parentEntry && parentEntry.indent >= indent) {
-			stack.pop();
-			parentEntry = stack.at(-1);
-		}
-
-		if (!parentEntry) {
-			root.push(node);
-		} else {
-			const parent = parentEntry.node;
-			if (!parent.children) parent.children = [];
-			parent.children.push(node);
-		}
-
-		stack.push({ node, indent });
-	}
-
-	return root;
+export function isValueRole(role: string) {
+	return FIELD_ROLES.has(role);
 }
 
-function parseLine(content: string): AccessibilityNode | null {
-	// Skip /url, /placeholder etc. metadata lines
-	if (content.startsWith("/")) return null;
-
-	// Pattern: role "name" [attrs]: extra text
-	// or: role: text content
-	// or: role "name" [attrs]
-	// or: role "name"
-	const match = content.match(
-		/^([\w-]+)(?:\s+"((?:[^"\\]|\\.)*)")?((?:\s+\[[^\]]*\])*)(?::\s*(.*))?$/,
-	);
-	if (!match) return null;
-
-	const role = match[1];
-	if (!role) return null;
-	let name = (match[2] ?? "").replace(/\\(["\\])/g, "$1");
-	const attrStr = match[3]?.replace(/[[\]]/g, " ").trim();
-	const trailingText = match[4]?.trim() ?? "";
-
-	// If no quoted name but has trailing text, use trailing text as name
-	// AI-mode textboxes append their current value even for passwords. A
-	// missing label never turns a field value into an accessible name.
-	if (
-		!name &&
-		trailingText &&
-		!["textbox", "searchbox", "spinbutton", "combobox"].includes(role)
-	) {
-		// Remove surrounding quotes if present
-		name = trailingText.replace(/^"(.*)"$/, "$1");
-	}
-
-	const attrs: Record<string, string> = {};
-	if (attrStr) {
-		for (const part of attrStr.split(/\s+/)) {
-			const eqIdx = part.indexOf("=");
-			if (eqIdx >= 0) {
-				attrs[part.slice(0, eqIdx)] = part.slice(eqIdx + 1);
-			} else {
-				attrs[part] = "true";
-			}
+export function fromAriaSnapshot(
+	tree: AriaNode[],
+	boxes?: Map<string, Box>,
+): AccessibilityNode[] {
+	return tree.map((item): AccessibilityNode => {
+		if (typeof item === "string") return { role: "text", name: item };
+		const { role, ref, level, checked, selected, disabled, expanded } = item;
+		const name = item.name || (isValueRole(role) ? "" : (item.text ?? ""));
+		const node: AccessibilityNode = { role, name };
+		if (ref && /^(?:f\d+)?e\d+$/.test(ref)) {
+			node.driverRef = ref;
+			// Child frames report local rectangles. Only main-frame rectangles
+			// are already in screenshot viewport coordinates.
+			if (boxes && ref.startsWith("e") && item.box) boxes.set(ref, item.box);
 		}
-	}
-
-	const node: AccessibilityNode = { role, name, attrs };
-
-	if (attrs.level) {
-		node.level = Number.parseInt(attrs.level, 10);
-	}
-
-	return node;
+		if (level !== undefined) node.level = level;
+		if (checked !== undefined) node.checked = checked;
+		if (selected !== undefined) node.selected = selected;
+		if (disabled !== undefined) node.disabled = disabled;
+		if (expanded !== undefined) node.expanded = expanded;
+		if (item.children?.length)
+			node.children = fromAriaSnapshot(item.children, boxes);
+		return node;
+	});
 }
 
 export function shouldIncludeNode(node: AccessibilityNode, mode: SnapshotMode) {
@@ -270,7 +225,7 @@ export function indexRefs(
 		if (
 			shouldIncludeNode(node, mode) &&
 			(node.name || isInteractive(node.role)) &&
-			/^(?:f\d+)?e\d+$/.test(node.attrs?.ref ?? "")
+			node.driverRef
 		) {
 			entries.push(node);
 		}
@@ -305,7 +260,7 @@ export function indexRefs(
 		nodeRefs?.set(entry, ref);
 		newRefs.set(ref, {
 			ref,
-			driverRef: entry.attrs?.ref as string,
+			driverRef: entry.driverRef as string,
 			role: entry.role,
 			name: entry.name,
 			nthMatch,
@@ -337,13 +292,14 @@ export async function captureSnapshot<T>(
 	root: DocumentRoot,
 	options: {
 		source: Locator;
-		timeout: number;
+		boxes?: Map<string, Box>;
 		scope: unknown;
 		publish?: false;
 		snapshotId?: string;
 		expectedNavigation?: number;
 		blocked: boolean;
-		project: (nodes: AccessibilityNode[]) => Promise<AccessibilityNode[]>;
+		project: (nodes: AccessibilityNode[]) => AccessibilityNode[];
+		describe?: (nodes: AccessibilityNode[]) => Promise<void>;
 	},
 	render: (
 		title: string,
@@ -373,17 +329,22 @@ export async function captureSnapshot<T>(
 		// AI snapshots replace the driver's lookup table even when a later
 		// operation (projection, title, annotation or cancellation) fails.
 		replacing = options.publish !== false;
-		const raw = await options.source.ariaSnapshot({
+		const optionsForDriver = driverOptions();
+		const signal = optionsForDriver.signal ?? scopedRefs.getStore()?.signal;
+		const raw = await options.source.ariaSnapshotJSON({
+			...optionsForDriver,
+			boxes: !!options.boxes,
 			mode: "ai",
-			timeout: options.timeout,
 		});
-		const parsed = parseAriaSnapshot(raw);
-		const nodes = await options.project(parsed);
+		const parsed = fromAriaSnapshot(raw, options.boxes);
+		const nodes = options.project(parsed);
 		const nodeRefs = new WeakMap<AccessibilityNode, string>();
 		const refs =
 			options.blocked || options.publish === false
 				? new Map<string, RefEntry>()
 				: indexRefs(nodes, "default", nodeRefs);
+		// Bind participating documents before any per-node reads. A live table
+		// may replace the first referenced row while we are reading other rows.
 		const seenFrames = new Set<string>();
 		for (const { driverRef } of refs.values()) {
 			const frame = driverRef.match(/^f\d+/)?.[0];
@@ -391,7 +352,7 @@ export async function captureSnapshot<T>(
 			else continue;
 			const element = await root
 				.locator(`aria-ref=${driverRef}`)
-				.elementHandle({ timeout: Math.min(1500, options.timeout) });
+				.elementHandle(driverOptions(1500));
 			if (!element)
 				throw new Error(t("browser.refs.childFrameChangedDuringSnapshotRun"));
 			try {
@@ -402,6 +363,7 @@ export async function captureSnapshot<T>(
 				await element.dispose();
 			}
 		}
+		await options.describe?.(nodes);
 		const title = await root.title();
 		if (options.publish === false && !(await sameDocument(rootDocument)))
 			throw new Error(
@@ -411,24 +373,21 @@ export async function captureSnapshot<T>(
 			throw new Error(
 				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
 			);
-		scopedRefs.getStore()?.signal?.throwIfAborted();
+		signal?.throwIfAborted();
 		// The signature covers this view, without holding a copy of its contents.
 		const signature = Bun.hash.wyhash(
-			JSON.stringify(
-				[
-					options.scope,
-					title,
-					Bun.hash
-						.wyhash(raw.replace(/ (?:\[active\] )?\[ref=(?:f\d+)?e\d+\]/g, ""))
-						.toString(),
-					nodes,
-				],
-				(key, value) => (key === "attrs" ? undefined : value),
+			JSON.stringify([options.scope, title, raw, nodes], (key, value) =>
+				key === "ref" ||
+				key === "driverRef" ||
+				key === "active" ||
+				key === "box"
+					? undefined
+					: value,
 			),
 		);
 		const verify = async () => {
 			const live = await Promise.all(documents.map(sameDocument));
-			scopedRefs.getStore()?.signal?.throwIfAborted();
+			signal?.throwIfAborted();
 			if (state.navigation !== revision || !live.every(Boolean))
 				throw new Error(
 					t("browser.refs.documentChangedDuringScreenshotAnnotation"),
@@ -451,7 +410,7 @@ export async function captureSnapshot<T>(
 			throw new Error(
 				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
 			);
-		scopedRefs.getStore()?.signal?.throwIfAborted();
+		signal?.throwIfAborted();
 		if (replacing) {
 			publishRefs(refs, documents, options.snapshotId);
 			state.signature = signature;

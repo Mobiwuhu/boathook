@@ -37,7 +37,9 @@ const mainFrameSentinel = {};
 
 function mockPage(overrides: Record<string, unknown> = {}) {
 	return {
-		goto: mock(() => Promise.resolve()),
+		goto: mock((_url: string, _options: { timeout: number }) =>
+			Promise.resolve(),
+		),
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		on: mock(() => {}),
@@ -384,12 +386,14 @@ describe("daemon server", () => {
 
 	test("refreshes the snapshot for the active tab", async () => {
 		const config = testPaths();
-		const ariaSnapshot = mock(() => Promise.resolve('- button "Save"'));
+		const ariaSnapshotJSON = mock(() =>
+			Promise.resolve([{ role: "button", name: "Save" }]),
+		);
 		const page = mockPage({
 			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
 				evaluateAll: async () => -1,
-				ariaSnapshot,
+				ariaSnapshotJSON,
 			})),
 		});
 		const { shutdown } = await startServer(
@@ -406,12 +410,12 @@ describe("daemon server", () => {
 			await sendCommand(config.socketPath, "text");
 			const third = await sendCommand(config.socketPath, "snapshot");
 			expect(third.ok).toBe(true);
-			expect(ariaSnapshot).toHaveBeenCalledTimes(3);
+			expect(ariaSnapshotJSON).toHaveBeenCalledTimes(3);
 
 			await sendCommand(config.socketPath, "goto", ["https://example.com"]);
 			const afterGoto = await sendCommand(config.socketPath, "snapshot");
 			expect(afterGoto.ok).toBe(true);
-			expect(ariaSnapshot).toHaveBeenCalledTimes(4);
+			expect(ariaSnapshotJSON).toHaveBeenCalledTimes(4);
 		} finally {
 			await shutdown();
 		}
@@ -424,7 +428,9 @@ describe("daemon server", () => {
 			locator: mock(() => ({
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
-				ariaSnapshot: mock(() => Promise.resolve('- button "Bench"')),
+				ariaSnapshotJSON: mock(() =>
+					Promise.resolve([{ role: "button", name: "Bench" }]),
+				),
 			})),
 			evaluate: mock(() => Promise.resolve(600)),
 			close: mock(() => Promise.resolve()),
@@ -502,8 +508,12 @@ describe("daemon server", () => {
 			});
 			expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 				waitUntil: "domcontentloaded",
-				timeout: 30_000,
+				signal: expect.any(AbortSignal),
+				timeout: expect.any(Number),
 			});
+			const timeout = page.goto.mock.calls[0]?.[1].timeout;
+			expect(timeout).toBeGreaterThan(0);
+			expect(timeout).toBeLessThanOrEqual(29_750);
 		} finally {
 			await shutdown();
 		}
@@ -636,7 +646,8 @@ describe("daemon server", () => {
 	])("activity is committed after browser cleanup and before socket release: %s", async (scenario) => {
 		const config = testPaths();
 		const path = join(config.dir, "stopped-usage.json");
-		const clock = await createUsageClock(path);
+		let now = 1000;
+		const clock = await createUsageClock(path, () => now);
 		clock.touch();
 		let cleaned = false;
 		const save = mock(async () => {
@@ -650,12 +661,13 @@ describe("daemon server", () => {
 			mockDeps(mockPage()),
 			config,
 			async () => {
-				if (scenario === "cleanup") throw new Error("cleanup failed");
 				cleaned = true;
+				now = 2000;
+				if (scenario === "cleanup") throw new Error("cleanup failed");
 			},
 			{ usage: { ...clock, save }, onExit: exit },
 		);
-		if (scenario === "crash") await shutdown({ saveTabs: false, exitCode: 1 });
+		if (scenario === "crash") await shutdown({ reason: "chrome-disconnected" });
 		else {
 			const response = await sendCommand(config.socketPath, shutdownCommand);
 			expect(response.ok).toBe(scenario === "normal");
@@ -667,10 +679,12 @@ describe("daemon server", () => {
 		}
 		await waitUntilCalled(exit);
 		expect(exit).toHaveBeenCalledWith(scenario === "normal" ? 0 : 1);
-		expect(save).toHaveBeenCalledTimes(
-			["normal", "write"].includes(scenario) ? 1 : 0,
-		);
-		expect(existsSync(path)).toBe(scenario === "normal");
+		expect(save).toHaveBeenCalledTimes(1);
+		if (scenario === "write") expect(existsSync(path)).toBe(false);
+		else
+			expect(await Bun.file(path).json()).toEqual({
+				lastUsedAt: new Date(scenario === "normal" ? 1000 : 2000).toISOString(),
+			});
 		expect(existsSync(config.socketPath)).toBe(false);
 	});
 
@@ -1237,8 +1251,12 @@ describe("daemon server", () => {
 			});
 			expect(page.goto).toHaveBeenCalledWith("https://example.com", {
 				waitUntil: "domcontentloaded",
-				timeout: 30_000,
+				signal: expect.any(AbortSignal),
+				timeout: expect.any(Number),
 			});
+			const timeout = page.goto.mock.calls[0]?.[1].timeout;
+			expect(timeout).toBeGreaterThan(0);
+			expect(timeout).toBeLessThanOrEqual(29_750);
 		} finally {
 			await shutdown();
 		}

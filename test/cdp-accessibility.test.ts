@@ -4,6 +4,7 @@ import {
 	type CDPAXNode,
 	getFullAXTreeViaCDP,
 } from "../packages/core/src/browser/cdp-accessibility.ts";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 
 function node(overrides: Partial<CDPAXNode> & { nodeId: string }): CDPAXNode {
 	return {
@@ -325,12 +326,34 @@ describe("buildTree", () => {
 for (const payload of [{ nodes: [] }, { unexpected: "shape" }]) {
 	test(`CDP diagnostics detach the session after reading ${Object.keys(payload)[0]}`, async () => {
 		const detach = mock(async () => {});
+		const send = mock(
+			async (
+				_method: string,
+				_params: unknown,
+				_options: { timeout: number },
+			) => payload,
+		);
 		const page = {
 			context: () => ({
-				newCDPSession: async () => ({ send: async () => payload, detach }),
+				newCDPSession: async () => ({ send, detach }),
 			}),
 		};
-		expect(await getFullAXTreeViaCDP(page as never)).toEqual([]);
+		const browser = new BrowserOperations(page.context() as never);
+		const { nodes, signal } = await browser.run(
+			page as never,
+			{ executionDeadline: performance.now() + 2000 },
+			async (signal) => ({
+				nodes: await getFullAXTreeViaCDP(page as never),
+				signal,
+			}),
+		);
+		expect(nodes).toEqual([]);
+		expect(send).toHaveBeenCalledWith(
+			"Accessibility.getFullAXTree",
+			undefined,
+			{ signal, timeout: expect.any(Number) },
+		);
+		expect(send.mock.calls[0]?.[2].timeout).toBeLessThanOrEqual(1800);
 		expect(detach).toHaveBeenCalledTimes(1);
 	});
 }

@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import { clearRefs, markStale } from "../packages/core/src/browser/refs.ts";
 import type { DocumentRoot } from "../packages/core/src/browser/tabs.ts";
 import {
@@ -126,10 +127,11 @@ test("scrollintoview resolves a snapshot ref and passes the remaining budget", a
 	const { page, locator, scrollIntoViewIfNeeded } = mockPage();
 	try {
 		expect(
-			await handleScrollIntoView(page, "@e1", {
-				deadline: performance.now() + 1000,
-				json: true,
-			}),
+			await new BrowserOperations({} as never).run(
+				page as never,
+				{ executionDeadline: performance.now() + 1000 },
+				() => handleScrollIntoView(page, "@e1", { json: true }),
+			),
 		).toEqual({ ok: true, format: "json", data: { scrolled: "@e1" } });
 		expect(locator.mock.calls[0]?.[0]).toStartWith("aria-ref=");
 		const timeout = (

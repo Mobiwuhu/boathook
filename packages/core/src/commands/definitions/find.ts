@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import { z } from "incur";
+import { driverOptions } from "../../browser/driver.ts";
 import type { DocumentRoot } from "../../browser/tabs.ts";
-import { browserTimeout } from "../../runtime/timeout.ts";
 import { findActions } from "../find.ts";
 import { resolveElementTarget, runElementAction } from "../locator-actions.ts";
 import { commandGroup, parsedPageCommand } from "./definition.ts";
@@ -111,7 +111,7 @@ function findCommand(kind: LocatorKind, description: string) {
 							if (index >= 0) return matches.nth(index);
 							await matches.nth(-index - 1).waitFor({
 								state: "attached",
-								timeout: browserTimeout(context.executionDeadline),
+								...driverOptions(),
 							});
 							const position = (await matches.count()) + index;
 							if (position < 0)

@@ -57,6 +57,10 @@ export function sessionPathsById(id: string) {
 
 export type SessionPaths = ReturnType<typeof sessionPaths>;
 
+export function isSessionId(id: string) {
+	return /^[a-f0-9]{20}$/.test(id);
+}
+
 export function namedId(name: string): string {
 	return createHash("sha256")
 		.update(parseProfileName(name))

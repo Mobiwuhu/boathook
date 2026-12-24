@@ -104,7 +104,7 @@ The timeout applies separately to queueing and execution. For example, a command
 
 Without an explicit `--timeout`, the daemon gives `benchmark`, `trace` and `video start/stop/clean` an execution limit equal to the CLI response timeout (twice the configured command timeout plus one second, 61 seconds by default). The CLI starts its timer before queueing. Set `--timeout` explicitly to choose the execution limit.
 
-Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically.
+Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically. If the CLI disconnects during a `click` or `dblclick`, the driver cancels any remaining wait for the element to become actionable. Input already dispatched to Chrome may still take effect.
 
 On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
@@ -152,6 +152,8 @@ A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up 
 ### Navigate, read and evaluate a page
 
 Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
+
+boathook disables Chrome's back/forward cache to keep iframe references valid after history navigation. Going back or forward across documents may reload the page and reset in-memory state.
 
 `text` reads the selected document’s visible body text, up to 50,000 UTF-16 code units. Pass a selector or snapshot ref to read one element.
 
@@ -232,9 +234,11 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 
 `screenshot take` captures the viewport by default. Use `--full` for the whole page. Very tall pages fall back to the viewport and report `truncated: true`. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
 
+Use `boathook --session qa video start` to record the current CLI tab or `boathook --session qa --tab red video start` to record the tab named `red`. Clicking a Chrome tab leaves the CLI selection unchanged. Recording stays on the chosen tab even after you switch tabs. Each session supports one recording at a time. Save it with `boathook --session qa video stop --out demo.webm`. With `--json`, read the saved file’s absolute path from `data.path` or the `video/webm` entry in `attachments`.
+
 Use `video start --size 640x480` for a standalone recording. If `trace start --screenshots` is already active, the recorder announces that it uses the shared frame size. `video stop` reports the dimensions stored in the WebM file.
 
-Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Capture and marker coordinates use CSS pixels, and the encoded image reflects the device pixel ratio.
+Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Main-page markers use the snapshot’s rounded CSS pixel bounds. For elements inside frames, boathook asks the driver for bounds relative to the main page. The encoded image reflects the device pixel ratio.
 
 ```bash
 boathook --json --session qa screenshot take --annotate --out controls.png
@@ -468,6 +472,7 @@ boathook --session qa tab list
 ```bash
 boathook session list
 boathook session status qa
+boathook session logs qa --out diagnosis.zip
 boathook --json session list --idle 7d
 ```
 
@@ -529,11 +534,21 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 
 A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
 
-**Upgrades and interrupted sessions.** An older `usage.json` cannot confirm a clean shutdown. Sessions left over from an upgrade, a crash or a failed timestamp write can show unknown activity. Automatic deletion skips them. The next successful start and clean stop save a fresh record. Without trusted activity data, a profile may remain indefinitely.
+**Interrupted sessions.** If the daemon can finish cleanup after an error, it records the exit time. After a forced termination, power loss or failed write, activity can show as unknown. With automatic deletion enabled, the cleanup worker starts a full idle interval the first time it confirms that the daemon and Chrome have exited and no restart is in progress. It saves this time once in `stopped-usage.json`. The worker ignores log timestamps and older `usage.json` files. With a 7-day rule, the session is eligible for deletion seven days after that first confirmation.
 
 With automatic removal enabled, starting, restarting or reseeding a regular session starts one shared cleanup process per state directory. After a reboot, use `session start` or `session restart` to resume checks. An upgrade waits for the current scan to finish before handing cleanup to the new version. The worker sleeps for up to a minute between scans. At expiry, it requests a clean stop from an idle browser and rechecks the policy, saved activity time and profile ownership before deletion. Active operations, cleanup in progress and uncertain ownership prevent removal.
 
 If configuration parsing or reading fails, the worker pauses deletion and retries every minute. It resumes after the file is fixed, and exits when removal is disabled or there is no work left. See `run/retention.log` in the state directory.
+
+**Logs.** Each session's `daemon.log` and the shared `run/retention.log` rotate at 10 MiB and retain three previous files (`.1` to `.3`, newest first). A burst of writes can exceed the threshold between checks. Reopening a log counts existing bytes. Removing a session deletes its log history and leaves the shared cleanup log intact. Screenshot, trace and video retention settings are independent.
+
+**Offline diagnostics.** Run `boathook session logs qa --out diagnosis.zip` to export retained events by the original session name, even if the daemon has exited or `session.json` is damaged. Choose a new file. Only the current user can read and write it.
+
+- In `events.jsonl`, group events by `instanceId` for each start and by `traceId` for queueing, execution, response and timeout cleanup. Look for versions at startup, Chrome disconnects, stop reasons and watchdog timeouts. A missing exit record leaves the cause of a crash unknown.
+- `summary.json` counts exported events, omitted lines, skipped files and truncated files. The export reads up to the last 10 MiB per log file. Rotation, log levels or a power failure can leave gaps. If no recognized events remain, the command returns `NO_SESSION_LOGS`.
+- The archive includes only predefined fields. It omits raw text, arguments, scripts, URLs, settings, profiles and the shared cleanup log. Plugin commands appear as `plugin`. Review command names, timestamps and versions before sharing.
+
+`session list` keeps other sessions visible when a record cannot be verified. Such entries show `unknown` with `SESSION_RECORD_UNREADABLE` in JSON. If the name is unavailable, the directory ID following `@` is for identification only. Queries leave damaged tab files untouched. Startup recovery backs them up.
 
 ## Reuse a login
 
@@ -622,7 +637,7 @@ Modules can import project dependencies. Their exported function receives `{ pag
 
 Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
 
-For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
+For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, videos, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
 
 ## Session configuration and plugins
 

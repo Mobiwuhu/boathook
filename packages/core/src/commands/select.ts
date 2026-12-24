@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/result.ts";
 
 type By = "value" | "label";
@@ -68,7 +69,7 @@ async function customList(
 	field: ElementRef,
 	collapsed: boolean,
 ) {
-	if (collapsed) await field.click({ timeout: 5000 });
+	if (collapsed) await field.click(driverOptions(5000));
 	const controls = await field.evaluate((el) =>
 		el instanceof Element
 			? (el.getAttribute("aria-controls") ?? el.getAttribute("aria-owns"))
@@ -81,14 +82,14 @@ async function customList(
 			throw new Error(t("commands.select.expectedOneAssociatedOptionList"));
 		root = frame.locator(`[id=${JSON.stringify(controls)}]`);
 	} else if (
-		(await locator.getAttribute("role")) === "combobox" &&
+		(await locator.getAttribute("role", driverOptions())) === "combobox" &&
 		!(await locator.getByRole("option").count())
 	) {
 		throw new Error(t("commands.select.comboboxHasNoAssociatedOptionList"));
 	}
-	await root.waitFor({ state: "visible", timeout: 5000 });
+	await root.waitFor({ state: "visible", ...driverOptions(5000) });
 	const options = root.getByRole("option");
-	await options.first().waitFor({ state: "visible", timeout: 5000 });
+	await options.first().waitFor({ state: "visible", ...driverOptions(5000) });
 	return root;
 }
 
@@ -97,7 +98,7 @@ export async function handleSelect(
 	inputs: string[],
 	by?: By,
 ): Promise<Response> {
-	const field = await locator.elementHandle({ timeout: 5000 });
+	const field = await locator.elementHandle(driverOptions(5000));
 	if (!field) return { ok: false, error: t("commands.select.controlNotFound") };
 	let options: ElementRef[] = [];
 	try {
@@ -177,11 +178,11 @@ export async function handleSelect(
 		}
 		const indices = chooseOptions(items, inputs, multiple, by);
 		const chosen = indices.map((index) => options[index] as ElementRef);
-		if (native) await field.selectOption(chosen, { timeout: 5000 });
+		if (native) await field.selectOption(chosen, driverOptions(5000));
 		else
 			for (const index of indices) {
 				if (multiple && items[index]?.selected) continue;
-				await (options[index] as ElementRef).click({ timeout: 5000 });
+				await (options[index] as ElementRef).click(driverOptions(5000));
 			}
 		return {
 			ok: true,

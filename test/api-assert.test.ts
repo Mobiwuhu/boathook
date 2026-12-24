@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import { commandOperands } from "../packages/core/src/commands/call.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
@@ -41,6 +42,32 @@ function runApiAssert(
 }
 
 const wrongStatus = ["/api/example", "--status", "404"];
+
+test("API response waits inherit cancellation and respect both timeout limits", async () => {
+	const target = fixturePage();
+	const wait = target.waitForResponse;
+	const calls: Parameters<Page["waitForResponse"]>[1][] = [];
+	target.waitForResponse = (predicate, options) => {
+		calls.push(options);
+		return wait(predicate, options);
+	};
+	const runtime = new BrowserOperations({} as BrowserContext);
+	for (const budget of [2000, 30000]) {
+		await runtime.run(
+			target,
+			{ executionDeadline: performance.now() + budget },
+			async (signal) => {
+				await runApiAssert(wrongStatus, false, target);
+				const options = calls.at(-1);
+				expect(options?.signal).toBe(signal);
+				if (budget === 2000) {
+					expect(options?.timeout).toBeGreaterThan(0);
+					expect(options?.timeout).toBeLessThanOrEqual(1800);
+				} else expect(options?.timeout).toBe(10000);
+			},
+		);
+	}
+});
 
 test("text and JSON preserve failed API assertions", async () => {
 	const text = await runApiAssert(wrongStatus);

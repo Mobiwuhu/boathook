@@ -104,7 +104,7 @@ boathook --session qa --tab home tab keep throttled
 
 未显式指定 `--timeout` 时，守护进程给 `benchmark`、`trace` 和 `video start/stop/clean` 的执行时限与 CLI 等待回执的时限相同，均为配置的命令超时时间乘二再加一秒，默认 61 秒。CLI 从排队前开始计时。显式指定 `--timeout` 时，守护进程按指定值限制执行时间。
 
-用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。
+用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。执行 `click` 或 `dblclick` 时，如果 CLI 断开，驱动会取消对元素可操作状态的等待。已经发给 Chrome 的输入仍可能生效。
 
 命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
@@ -152,6 +152,8 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 ### 导航、读正文和执行表达式
 
 启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
+
+为避免历史导航后出现失效的 iframe 引用，boathook 会关闭 Chrome 的前进后退缓存。跨文档前进或后退时，页面可能重新加载，保存在内存里的状态也可能重置。
 
 `text` 读取所选文档的可见正文，最多 50,000 个 UTF-16 码元。传入选择器或快照引用可读取单个元素的文字。
 
@@ -232,9 +234,11 @@ boathook --session qa viewport set 640 480 2
 
 `screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
 
+`boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存。加上全局选项 `--json` 后，可从 `data.path` 或 `attachments` 中的 `video/webm` 附件读取文件的绝对路径。
+
 单独录像时，`video start --size 640x480` 指定输出尺寸。先启动 `trace start --screenshots` 时，录像沿用现有画面流，启动时提示尺寸限制，`video stop` 报告 WebM 的实际尺寸。
 
-用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。截图范围与标注坐标使用 CSS 像素，图片像素尺寸随设备像素比变化。
+用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。主页面的标注使用快照中取整到 CSS 像素的矩形。帧内元素由驱动返回相对主页面的矩形。图片像素尺寸随设备像素比变化。
 
 ```bash
 boathook --json --session qa screenshot take --annotate --out controls.png
@@ -468,6 +472,7 @@ boathook --session qa tab list
 ```bash
 boathook session list
 boathook session status qa
+boathook session logs qa --out diagnosis.zip
 boathook --json session list --idle 7d
 ```
 
@@ -529,11 +534,21 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 
 运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `stopped-usage.json`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
 
-**升级与异常退出。** 旧版的 `usage.json` 无法证明会话已正常关停。升级后未重开的旧会话、异常退出或未能保存使用时间的会话会显示未知时间，自动删除会跳过这些资料。下次正常启动并停机后会重新保存记录。没有可信时间时，资料可能长期保留。
+**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `stopped-usage.json`，此后扫描不会刷新它。清理进程忽略日志时间和旧版 `usage.json`。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
 
 开启自动删除后，启动、重启普通会话或更换资料时，同一状态目录共用一个清理进程。重启机器后，首次 `session start` 或 `session restart` 可恢复检查。升级时安装器等当前检查结束，再将清理交给新版。清理进程每次最多等待一分钟。到期后会先请求仍在运行的空闲会话正常关停，复查规则、停机时间记录和资料占用情况后再删除。状态不明或操作仍在收尾时会跳过。
 
 配置格式错误或读取失败时，清理进程暂停删除，每分钟重试，修复后自动恢复。关闭删除规则或没有待回收会话时，进程退出。日志位于状态目录的 `run/retention.log`。
+
+**日志轮转。** 每个会话的 `daemon.log` 和共用的 `run/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
+
+**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`session.json` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
+
+- `events.jsonl` 用 `instanceId` 区分每次启动，用 `traceId` 关联同一命令的排队、执行、响应和超时收尾。可以查看就绪时的版本、Chrome 断连、停机原因和监督线程超时。缺少退出记录时，无法仅凭最后一条命令推断崩溃原因。
+- `summary.json` 统计导出的事件、忽略的行、跳过及截断的文件。每个日志文件最多读取末尾 10 MiB。轮转、日志级别或突然掉电都可能让记录不完整。没有可识别事件时返回 `NO_SESSION_LOGS`。
+- 归档仅保留预定义字段，省略原始文本、参数、脚本、网址、配置、浏览器资料和共用的清理日志。插件命令统一记为 `plugin`。分享前请检查命令名、时间和版本信息。
+
+`session list` 遇到无法核验的记录时仍显示其他会话。故障行显示 `unknown`，JSON 中标记 `SESSION_RECORD_UNREADABLE`。无法确认名称时，`@` 后的目录 ID 仅供定位。查询不会备份损坏的标签文件，启动恢复时才会备份。
 
 ## 复用登录态
 
@@ -622,7 +637,7 @@ boathook --json --session qa \
 
 每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
 
-Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
+Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
 
 ## 会话配置与插件
 

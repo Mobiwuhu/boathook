@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
+import { driverOptions } from "../../browser/driver.ts";
 
 /**
  * Simple glob-to-regex matching for --include/--exclude patterns.
@@ -418,7 +419,7 @@ export class CrawlEngine {
 			try {
 				const response = await page.goto(entry.url, {
 					waitUntil: "networkidle",
-					timeout: this.options.timeout,
+					...driverOptions(this.options.timeout),
 				});
 				if (!response?.ok())
 					throw Error(
@@ -510,7 +511,7 @@ export class CrawlEngine {
 				try {
 					const response = await page.goto(entry.url, {
 						waitUntil: "networkidle",
-						timeout: this.options.timeout,
+						...driverOptions(this.options.timeout),
 					});
 					if (!response?.ok())
 						throw Error(
@@ -556,18 +557,25 @@ export class CrawlEngine {
 				const element = page.locator(selector);
 				if (!(await element.count())) break;
 
-				const isDisabled = await element.evaluate((el) => {
-					const htmlEl = el as HTMLElement;
-					return (
-						htmlEl.hasAttribute("disabled") ||
-						htmlEl.getAttribute("aria-disabled") === "true" ||
-						htmlEl.classList.contains("disabled")
-					);
-				});
+				const isDisabled = await element.evaluate(
+					(el) => {
+						const htmlEl = el as HTMLElement;
+						return (
+							htmlEl.hasAttribute("disabled") ||
+							htmlEl.getAttribute("aria-disabled") === "true" ||
+							htmlEl.classList.contains("disabled")
+						);
+					},
+					undefined,
+					driverOptions(this.options.timeout),
+				);
 				if (isDisabled) break;
 
-				await element.click();
-				await page.waitForLoadState("networkidle");
+				await element.click(driverOptions(this.options.timeout));
+				await page.waitForLoadState(
+					"networkidle",
+					driverOptions(this.options.timeout),
+				);
 
 				const data = await extractData(page, this.options.extract);
 				pageNum++;

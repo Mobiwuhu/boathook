@@ -50,6 +50,8 @@ export async function launchChrome(options: BrowserOptions) {
 			...(options.args ?? []),
 			...stealthArgs(stealth.userAgent),
 			"--enable-unsafe-extension-debugging",
+			// Restoring a cached document can leave Patchright with stale iframe IDs.
+			"--disable-back-forward-cache",
 			...(instanceArgument ? [instanceArgument] : []),
 		],
 		ignoreDefaultArgs: [

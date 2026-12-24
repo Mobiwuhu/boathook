@@ -1,15 +1,14 @@
 import { stat } from "node:fs/promises";
 import { t } from "@boathook/i18n";
 import { pluginError } from "@boathook/plugin-sdk";
+import { driverOptions } from "../browser/driver.ts";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 
 export async function handleUpload(
 	page: DocumentRoot,
 	{ target, files: paths }: { target: string; files: string[] },
-	deadline?: number,
 ): Promise<Response> {
 	try {
 		const locator = await attachedTarget(page, target);
@@ -28,9 +27,7 @@ export async function handleUpload(
 					error: t("commands.upload.notRegularFileOrDirectory", { path }),
 				};
 		}
-		await locator.setInputFiles(paths, {
-			timeout: browserTimeout(deadline),
-		});
+		await locator.setInputFiles(paths, driverOptions());
 		if (directory)
 			return {
 				ok: true,

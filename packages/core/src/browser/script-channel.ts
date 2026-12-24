@@ -13,7 +13,7 @@ export type WireMessage = {
 type Dispatcher = {
 	_type: string;
 	_handled?: boolean;
-	abort(params: { errorCode: string }): Promise<void>;
+	_object: { abort(errorCode: string): Promise<void> };
 };
 type ServerConnection = {
 	onmessage: (message: unknown) => void;
@@ -27,8 +27,7 @@ type Client = DriverObjects & {
 	dispatch(message: unknown): void;
 };
 type LocalConnection = DriverObjects & {
-	constructor: new (platform: unknown) => Client;
-	_platform: unknown;
+	constructor: new () => Client;
 	toImpl(page: Page): {
 		guid: string;
 		attribution: { browser: { attribution: { playwright: unknown } } };
@@ -43,7 +42,6 @@ function hasLocalConnection(
 	return (
 		typeof connection === "object" &&
 		connection !== null &&
-		"_platform" in connection &&
 		typeof connection.constructor === "function" &&
 		"toImpl" in connection &&
 		typeof connection.toImpl === "function" &&
@@ -68,7 +66,7 @@ export function openScriptChannel(
 	},
 ) {
 	const { DispatcherConnection, RootDispatcher, PlaywrightDispatcher } =
-		require("playwright-core/lib/server") as {
+		require("playwright-core/lib/coreBundle").server as {
 			DispatcherConnection: new () => ServerConnection;
 			RootDispatcher: new (connection: ServerConnection) => Root;
 			PlaywrightDispatcher: new (
@@ -92,10 +90,11 @@ export function openScriptChannel(
 		if (!open) return;
 		open = false;
 		connection.onmessage = () => {};
-		// Disposing a handler must never authorize a request it has not released.
+		// Abort the underlying route before disposal can forward it to the next
+		// handler. The dispatcher now requires a live command progress controller.
 		for (const dispatcher of connection._dispatcherByGuid.values()) {
 			if (dispatcher._type === "Route" && !dispatcher._handled)
-				void dispatcher.abort({ errorCode: "aborted" }).catch(() => {});
+				void dispatcher._object.abort("aborted").catch(() => {});
 		}
 		root._dispose();
 	}
@@ -158,7 +157,7 @@ export function openScriptChannel(
 
 export function scriptClient(send: (message: WireMessage) => void) {
 	const local = localConnection(chromium);
-	const client = new local.constructor(local._platform);
+	const client = new local.constructor();
 	client.onmessage = send;
 	return {
 		receive: (data: unknown) => client.dispatch(data),

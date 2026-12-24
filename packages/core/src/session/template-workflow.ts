@@ -6,13 +6,13 @@ import {
 	resolveConfig,
 	resolveLogin,
 } from "../config/session.ts";
+import { sessionStatus } from "./inspect.ts";
 import { checkLogin, requireLogin } from "./login-check.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession } from "./request.ts";
 import { readSession } from "./store.ts";
 import {
 	discardLoginSession,
-	sessionStatus,
 	startLockWaitMs,
 	startSession,
 	withProfileProbe,

@@ -1,5 +1,6 @@
 import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
+import { driverOptions } from "../browser/driver.ts";
 import {
 	singleElement,
 	targetLocator,
@@ -9,7 +10,6 @@ import type { DocumentRoot } from "../browser/tabs.ts";
 
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 import { readFields } from "./dom-read.ts";
 
 export function formatTable(
@@ -77,7 +77,7 @@ export function formatLinks(
 export async function extractTable(
 	page: DocumentRoot,
 	selector: string,
-	options: { csv?: boolean; json?: boolean; deadline?: number } = {},
+	options: { csv?: boolean; json?: boolean } = {},
 ): Promise<Response> {
 	const locator = await singleElement(page, selector);
 	const tableData = await locator.evaluate(
@@ -113,7 +113,7 @@ export async function extractTable(
 			return { headers, rows };
 		},
 		undefined,
-		{ timeout: browserTimeout(options.deadline) },
+		driverOptions(),
 	);
 
 	if (!tableData)

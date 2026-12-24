@@ -118,9 +118,19 @@ export class BrowserEnvironment {
 				}),
 			);
 			if (this.opts) await prepareDisplay(client, signal);
-			if (managed) target.display = this.defaults;
-			if (this.opts || target.display !== this.initial)
-				await controller.apply(target.display, this.opts, signal);
+			if (managed) {
+				target.display = this.defaults;
+				if (this.opts || target.display !== this.initial)
+					await controller.apply(target.display, this.opts, signal);
+			} else if (this.opts) {
+				// Scratch pages use page.setViewportSize(). A second CDP override
+				// would replace the requested dimensions on navigation.
+				await controller.applyUserAgent(
+					this.initial.userAgent,
+					this.opts,
+					signal,
+				);
+			}
 			if (this.offline) await network(target, true, undefined, signal);
 			connected(target);
 			if (page.isClosed())

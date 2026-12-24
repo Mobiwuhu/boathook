@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Page } from "playwright";
+import { webmDimensions } from "../../packages/core/src/artifacts/webm.ts";
 import { artifactsCommands } from "../../packages/core/src/commands/definitions/artifacts.ts";
 import { createVideoState } from "../../packages/core/src/commands/video.ts";
 import { prepareCli } from "../support/commands.ts";
@@ -47,7 +48,7 @@ function mockPage({ failStart = false, noOutput = false } = {}) {
 	return { page, screencast, finish };
 }
 
-function setup(retention?: string) {
+function setup(retention?: string, json = false) {
 	const video = createVideoState({ directory, retention });
 	const withPage = mock(async () => {
 		throw new Error("No Page is bound for this command");
@@ -64,7 +65,7 @@ function setup(retention?: string) {
 					videoState: video,
 					videoStatus: video.status,
 					trace: { capturesScreens: false },
-					request: {},
+					request: { json },
 					withPage: page
 						? (start: (context: { page: Page }) => unknown) => start({ page })
 						: withPage,
@@ -83,6 +84,34 @@ function createOldVideo() {
 	utimesSync(path, old, old);
 	return path;
 }
+
+describe("WebM recording dimensions", () => {
+	// Minimal WebM header with an unknown-size Segment and a VP9 track.
+	const prefix =
+		"1a45dfa3874282847765626d1853806701ffffffffffffff1549a966872ad7b1830f42401654ae6b4020ae9ed7810173c581018381018685565f565039e08b";
+	const fields = "ba8201f454b080b0820320";
+	const file = (hex: string) => new Blob([Buffer.from(hex, "hex")]);
+	test("reads VP9 track dimensions in either field order without decoding frames", async () => {
+		for (const data of [fields, "b082032054b080ba8201f4"]) {
+			expect(await webmDimensions(file(prefix + data))).toEqual({
+				width: 800,
+				height: 500,
+			});
+		}
+	});
+	test("ignores invalid sizes, truncated headers and lookalike payloads", async () => {
+		const header = file(prefix + fields);
+		for (let i = 0; i < header.size; i++)
+			expect(await webmDimensions(header.slice(0, i))).toBeUndefined();
+		for (const bytes of [
+			prefix + fields.replace("0320", "0000"),
+			prefix.replace("e08b", "ec8b") + fields,
+			"1853806700",
+			`18538067ff1654ae6bff${fields}`,
+		])
+			expect(await webmDimensions(file(bytes))).toBeUndefined();
+	});
+});
 
 describe("video commands", () => {
 	test("publishes only confirmed recording state across start and stop", async () => {
@@ -198,6 +227,25 @@ describe("video commands", () => {
 		expect(withContext).toHaveBeenCalledTimes(1);
 	});
 
+	test("returns the saved WebM path and attachment in JSON with and without --out", async () => {
+		const { run } = setup(undefined, true);
+		const out = join(directory, "output", "录屏 1.webm");
+		for (const args of [[], ["--out", out]]) {
+			await run(["start"], mockPage().page);
+			const result = await run(["stop", ...args]);
+			const path = args.length
+				? out
+				: join(directory, readdirSync(directory)[0] ?? "");
+			expect(result).toMatchObject({
+				ok: true,
+				format: "json",
+				data: { path, text: expect.stringContaining(path) },
+				attachments: [{ name: "Video", path, contentType: "video/webm" }],
+			});
+			expect(await Bun.file(path).text()).toBe("fake-video-data");
+		}
+	});
+
 	test("shares finalization between the recorded Page and session shutdown", async () => {
 		const { page, finish } = mockPage();
 		const { video, run } = setup();
@@ -229,13 +277,15 @@ describe("video commands", () => {
 
 	test("reports missing output instead of reusing a file at --out", async () => {
 		const { page } = mockPage({ noOutput: true });
-		const { run } = setup();
+		const { run } = setup(undefined, true);
 		const old = createOldVideo();
 		await run(["start"], page);
-		expect(await run(["stop", "--out", old])).toMatchObject({
+		const result = await run(["stop", "--out", old]);
+		expect(result).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("did not produce a video file"),
 		});
+		expect(result).not.toHaveProperty("attachments");
 		expect(await Bun.file(old).text()).toBe("old-video");
 	});
 

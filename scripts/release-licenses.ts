@@ -19,6 +19,10 @@ type Metafile = {
 
 const mplSources = new Map([
 	[
+		"mediabunny@1.66.8",
+		"https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz",
+	],
+	[
 		"axe-core@4.11.1",
 		"https://github.com/dequelabs/axe-core/archive/fbd2f40d36ff954bbf670f5bb14ecaae455d228b.tar.gz",
 	],
@@ -28,8 +32,8 @@ const mplSources = new Map([
 	],
 ]);
 const patchrightPackages = new Set([
-	"patchright@v1.59.4",
-	"patchright-core@v1.59.4",
+	"patchright@1.66.1",
+	"patchright-core@1.66.1",
 ]);
 const supplementalLicenses = new Map([
 	["@npmcli/agent@5.0.2", "npmcli-agent-5.0.2.txt"],

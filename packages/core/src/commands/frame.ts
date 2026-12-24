@@ -1,5 +1,6 @@
 import { t } from "@boathook/i18n";
 import type { Frame, Page } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import { clearRefs } from "../browser/refs.ts";
 import { documentRoot, type TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -41,7 +42,7 @@ async function resolveFrame(
 	if (selection.selector !== undefined) {
 		const element = await documentRoot(page, tab)
 			.locator(selection.selector)
-			.elementHandle({ timeout: 5000 });
+			.elementHandle(driverOptions(5000));
 		if (!element) throw new Error(t("commands.frame.frameElementWasNotFound"));
 		try {
 			const frame = await element.contentFrame();

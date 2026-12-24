@@ -144,7 +144,7 @@ const fixture = Bun.serve({
 		if (pathname === "/canvas")
 			return new Response(
 				`<title>Canvas fixture</title><canvas id="diagram" width="16" height="16"></canvas>
-				<script>document.querySelector('canvas').getContext('2d').fillRect(4, 4, 8, 8)</script>`,
+				<script>window.canvasNode = document.querySelector('canvas'); window.canvasNode.getContext('2d').fillRect(4, 4, 8, 8)</script>`,
 				{ headers },
 			);
 		if (pathname === "/test-login")
@@ -374,6 +374,13 @@ async function checkOfflineQueries(): Promise<void> {
 		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	assert.match(await complete("bash", "session", "lo"), /logs/);
+	assert.match(await complete("bash", "session", "logs", "--o"), /--out/);
+	assert.match(await run("help", "session", "logs"), /--out/);
+	const logs = discovered.commands.find(
+		(item: { name: string }) => item.name === "session logs",
+	);
+	assert.deepEqual(logs.schema.options.required, ["out"]);
 	// A known namespace without an action is an argument error, with or without a session.
 	const groups = new Set<string>();
 	for (const { name } of discovered.commands) {
@@ -473,6 +480,10 @@ async function checkOfflineQueries(): Promise<void> {
 		["ls"],
 		["session", "ls"],
 		["session", "list", "extra"],
+		["session", "logs", "--out", "x"],
+		["session", "logs", "qa"],
+		["session", "logs", "qa", "extra", "--out", "x"],
+		["session", "logs", "qa", "--out", "a", "--out", "b"],
 		["session", "list", "--idle", "0d"],
 		["session", "list", "--idle", "7"],
 		["--session", "missing", "session", "list"],
@@ -1232,6 +1243,32 @@ async function checkColdStart(url: string) {
 	const token = await Bun.file(runtime.token).text();
 	await run(...scoped, "eval", 'localStorage.setItem("cold-start", "kept")');
 	await run("session", "stop", name);
+	const report = join(scratch, "cold-start.zip");
+	const receipt = JSON.parse(
+		await run("--json", "session", "logs", name, "--out", report),
+	);
+	assert.equal(receipt.data.path, report);
+	const files = await new Bun.Archive(await Bun.file(report).bytes()).files();
+	const lines = await files.get("events.jsonl")?.text();
+	assert(lines);
+	assert(!lines.includes(token) && !lines.includes("localStorage"));
+	const events = lines
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	assert(events.every((event) => event.instanceId === previous.id));
+	const ready = events.find((event) => event.event === "ready");
+	assert(ready?.chrome && ready.patchright && ready.boathook);
+	assert.deepEqual(
+		events.filter((event) => event.cmd === "eval").map((event) => event.event),
+		["queued", "executing", "response"],
+	);
+	assert(
+		events.some(
+			(event) =>
+				event.event === "stopped" && event.reason === "request" && event.ok,
+		),
+	);
 
 	const unrelated = Bun.spawn(["sleep", "120"]);
 	try {
@@ -2194,7 +2231,10 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		JSON.parse(
 			await run("--json", ...scope, "--timeout", "1500", "tab", "list"),
 		).data;
-	const timeout = async (...args: string[]) => {
+	const expectTimeout = async (
+		code: "COMMAND_OUTCOME_UNKNOWN" | "WAIT_TIMEOUT",
+		...args: string[]
+	) => {
 		const result = await command([
 			"--json",
 			...scope,
@@ -2203,8 +2243,10 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			...args,
 		]);
 		assert.equal(result.code, 3, result.out);
-		assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+		assert.equal(JSON.parse(result.out).error.code, code, result.out);
 	};
+	const timeout = (...args: string[]) =>
+		expectTimeout("COMMAND_OUTCOME_UNKNOWN", ...args);
 	await run("session", "start", name, "--url", fixtureUrl);
 	await run(...scope, "tab", "rename", "healthy");
 	await run(...scope, "tab", "new", "about:blank", "--name", "stuck");
@@ -2225,6 +2267,52 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		);
 		assert.equal((await status()).pid, pid);
 	};
+	// Disconnect after the driver has begun waiting for actionability. Enabling
+	// the same button afterwards must never deliver a late click or double click.
+	const pendingTab = [...scope, "--tab", "stuck"];
+	await run(
+		...pendingTab,
+		"eval",
+		`document.body.innerHTML = '<button id="delayed" disabled>Wait</button>'; window.hits=0; document.querySelector("#delayed").onclick=()=>window.hits++; true`,
+	);
+	for (const action of ["click", "dblclick"]) {
+		await run(
+			...pendingTab,
+			"eval",
+			'document.querySelector("#delayed").disabled=true',
+		);
+		const waiting = Bun.spawn(
+			[binary, ...pendingTab, "--timeout", "10000", action, "#delayed"],
+			{ env, stdout: "ignore", stderr: "ignore" },
+		);
+		try {
+			const end = performance.now() + 5000;
+			for (;;) {
+				const active = (await status()).activeCommand;
+				if (active?.command === action && active.elapsedMs >= 120) break;
+				assert(performance.now() < end, `${action} did not start`);
+				await Bun.sleep(25);
+			}
+		} finally {
+			waiting.kill("SIGKILL");
+			await waiting.exited;
+		}
+		assert.equal(
+			await run(
+				...pendingTab,
+				"--timeout",
+				"2500",
+				"eval",
+				'document.querySelector("#delayed").disabled=false; new Promise(resolve => setTimeout(()=>resolve(window.hits), 750))',
+			),
+			"0",
+		);
+	}
+	await run(...pendingTab, "eval", "document.body.replaceChildren(); true");
+	await assertAvailable();
+	console.log(
+		"PASS: disconnected click and dblclick cannot activate a subsequently enabled button",
+	);
 	const hold = JSON.parse(
 		await run("--json", ...scope, "--tab", "stuck", "keydown", "Shift"),
 	).data.inputHold;
@@ -2404,7 +2492,9 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await timeout(...healthy, "title");
 		await timeout(...healthy, "snapshot");
 		await timeout(...healthy, "storage", "local", "get", "missing");
-		await timeout(...healthy, "wait", "#run-check");
+		// The driver now times out locator polls even while the renderer is
+		// blocked, so wait reports its condition deadline before the daemon's.
+		await expectTimeout("WAIT_TIMEOUT", ...healthy, "wait", "#run-check");
 		// The renderer stays blocked through both the metrics write and rollback.
 		// Another tab must be able to read and commit a new default before release.
 		await timeout(...healthy, "viewport", "set", "1920x1200");
@@ -4326,7 +4416,8 @@ async function checkRollback(url: string) {
 						if (value === "reject" || value === "reject-rollback") throw Error("test update rejection");
 						if (value === "reject-popup") {
 							const popup = context.waitForEvent("page", { timeout: 5_000 });
-							await context.pages()[0].evaluate(() => { window.open("/popup?config-rollback"); });
+							// Patchright grants user activation only to main-world evaluation.
+							await context.pages()[0].evaluate(() => { window.open("/popup?config-rollback"); }, undefined, { isolatedContext: false });
 							await (await popup).waitForLoadState("domcontentloaded");
 							throw Error("test popup update rejection");
 						}
@@ -4858,6 +4949,17 @@ async function checkInstalledPlugin(url: string) {
 									document.querySelector('#diagram')?.getContext('2d')?.getImageData(8, 8, 1, 1).data[3] === 255
 								);
 								if (!painted) throw new Error("Canvas node was not rendered");
+								for (const isolated of [undefined, true, false]) {
+									const expected = isolated === false;
+									const visible = await page.evaluate(id => window.canvasNode?.id === id, "diagram", isolated);
+									const handle = await page.evaluateHandle(() => window.canvasNode, undefined, isolated);
+									try {
+										if (visible !== expected || Boolean(handle.asElement()) !== expected)
+											throw new Error("Plugin evaluated in the wrong world");
+									} finally {
+										await handle.dispose();
+									}
+								}
 								const evidence = ${JSON.stringify(paintedEvidence)};
 								await page.screenshot({ path: evidence.path });
 								return pluginResponse({ painted }, [evidence]);

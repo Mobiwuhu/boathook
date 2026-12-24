@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Page } from "playwright";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import { inputCommands } from "../packages/core/src/commands/definitions/input.ts";
 import { handleKeyboard } from "../packages/core/src/commands/keyboard.ts";
 import { MAX_TIMEOUT_MS } from "../packages/core/src/runtime/timeout.ts";
@@ -74,7 +75,11 @@ test("keyboard inserttext uses one Unicode insertion without disclosing text", a
 test("an already expired keyboard operation sends no input", async () => {
 	const { page, calls } = keyboardPage();
 	await expect(
-		handleKeyboard(page, "type", "abc", { deadline: performance.now() - 1 }),
+		new BrowserOperations({} as never).run(
+			page,
+			{ executionDeadline: performance.now() - 1 },
+			() => handleKeyboard(page, "type", "abc", {}),
+		),
 	).rejects.toThrow("time remaining");
 	expect(calls).toEqual([]);
 });

@@ -19,8 +19,7 @@ function condition<A extends z.ZodObject>(
 		plan: ({ args }) => {
 			const condition = build(args);
 			return {
-				run: ({ target, executionDeadline }) =>
-					handleAssert(target(), condition, executionDeadline),
+				run: ({ target }) => handleAssert(target(), condition),
 			};
 		},
 	});

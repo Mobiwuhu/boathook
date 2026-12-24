@@ -1,8 +1,8 @@
 import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
+import { driverOptions } from "../browser/driver.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
 import {
 	type ElementInvocation,
@@ -45,7 +45,6 @@ type PreparedField = {
 async function prepareField(
 	root: DocumentRoot,
 	{ key, name, value }: Field,
-	deadline?: number,
 ): Promise<PreparedField> {
 	const locator = namedElementTarget(
 		root,
@@ -54,10 +53,10 @@ async function prepareField(
 	);
 	if (!(await locator.count()))
 		throw new Error(t("commands.form.noMatchingFormFieldFound"));
-	const timeout = browserTimeout(deadline);
+
 	// The strict reads validate the targets before the batch starts writing.
 	if (typeof value === "boolean") {
-		await locator.isChecked({ timeout });
+		await locator.isChecked(driverOptions());
 		const action = value ? elementActions.check : elementActions.uncheck;
 		return {
 			key,
@@ -71,7 +70,7 @@ async function prepareField(
 			el instanceof HTMLSelectElement ||
 			el.matches('[role="listbox"], [role="combobox"]:not(input)'),
 		undefined,
-		{ timeout },
+		driverOptions(),
 	);
 	return {
 		key,
@@ -108,7 +107,7 @@ function report(filled: string[], errors: string[]): Response {
 }
 
 export async function handleForm(
-	context: PageInvocation,
+	context: Pick<PageInvocation, "target" | "page" | "request" | "signal">,
 	fields: Field[],
 ): Promise<Response> {
 	const root = context.target();
@@ -117,7 +116,7 @@ export async function handleForm(
 	for (const field of fields) {
 		context.signal?.throwIfAborted();
 		try {
-			prepared.push(await prepareField(root, field, context.executionDeadline));
+			prepared.push(await prepareField(root, field));
 		} catch (error) {
 			errors.push(
 				`  ✗ ${field.key}: ${error instanceof Error ? error.message : String(error)}`,

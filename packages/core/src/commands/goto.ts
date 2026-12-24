@@ -1,8 +1,8 @@
 import { t } from "@boathook/i18n";
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import type { Display } from "../browser/display.ts";
+import { driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout } from "../runtime/timeout.ts";
 import { describeDisplay } from "./viewport.ts";
 
 // A diagnostic needs a usable document. Interactive goto returns the HTTP
@@ -10,14 +10,13 @@ import { describeDisplay } from "./viewport.ts";
 export async function loadCheckPage(
 	page: Page,
 	url: string,
-	deadline?: number,
 	waitUntil: NonNullable<
 		Parameters<Page["goto"]>[1]
 	>["waitUntil"] = "domcontentloaded",
 ) {
 	const response = await page.goto(url, {
 		waitUntil,
-		timeout: browserTimeout(deadline),
+		...driverOptions(),
 	});
 	if (response && !response.ok())
 		throw new Error(
@@ -38,15 +37,14 @@ export async function loadCapturePage(
 	url: string,
 	options: {
 		viewport?: { width: number; height: number };
-		deadline?: number;
-		waitUntil?: Parameters<typeof loadCheckPage>[3];
+		waitUntil?: Parameters<typeof loadCheckPage>[2];
 	},
 ) {
-	const { viewport, deadline, waitUntil } = options;
+	const { viewport, waitUntil } = options;
 	if (viewport) await page.setViewportSize(viewport);
-	await loadCheckPage(page, url, deadline, waitUntil);
+	await loadCheckPage(page, url, waitUntil);
 	return (path: string, fullPage = true) =>
-		page.screenshot({ path, fullPage, timeout: browserTimeout(deadline) });
+		page.screenshot({ path, fullPage, ...driverOptions() });
 }
 
 function trimSnippet(text: string): string {
@@ -63,7 +61,7 @@ function headerValue(
 async function getBodySnippet(page: Page): Promise<string> {
 	try {
 		return trimSnippet(
-			await page.locator("body").innerText({ timeout: 2_000 }),
+			await page.locator("body").innerText(driverOptions(2_000)),
 		);
 	} catch {
 		return "";
@@ -160,7 +158,7 @@ export async function handleGoto(
 	try {
 		const navigationResponse = await page.goto(url, {
 			waitUntil: "domcontentloaded",
-			timeout: 30_000,
+			...driverOptions(30_000),
 		});
 
 		// Inject stealth patches to fix CreepJS detection.

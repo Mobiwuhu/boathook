@@ -200,12 +200,17 @@ export class PageDisplay {
 		});
 	}
 	async apply(display: Display, opts?: StealthOpts, signal?: AbortSignal) {
-		const { client } = this;
-		const { touchPoints, userAgent } = display;
 		await this.write(display, signal);
-		await driverCall(signal, () => this.touch(touchPoints));
+		await driverCall(signal, () => this.touch(display.touchPoints));
+		await this.applyUserAgent(display.userAgent, opts, signal);
+	}
+	async applyUserAgent(
+		userAgent: string,
+		opts?: StealthOpts,
+		signal?: AbortSignal,
+	) {
 		await driverCall(signal, () =>
-			client.send(
+			this.client.send(
 				"Emulation.setUserAgentOverride",
 				opts && userAgent === opts.userAgent
 					? desktopAgent(opts)

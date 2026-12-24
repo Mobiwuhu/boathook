@@ -24,6 +24,7 @@ import type { TabRegistry } from "../tab.ts";
 import type { createTraceRecorder } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
+type CommandRequest = Readonly<Pick<Request, "json" | "cwd" | "timeout">>;
 type SessionCommandServices = {
 	clipboard: SessionClipboard;
 	config: CommandConfig | null;
@@ -31,7 +32,7 @@ type SessionCommandServices = {
 	trace: ReturnType<typeof createTraceRecorder>;
 };
 export type SessionInvocation = SessionCommandServices & {
-	request: Request;
+	request: CommandRequest & Readonly<Pick<Request, "tab" | "snapshotId">>;
 	executionDeadline?: number;
 	signal?: AbortSignal;
 	withPage: UsePage;
@@ -41,8 +42,9 @@ export type SessionInvocation = SessionCommandServices & {
 };
 export type PageInvocation = Pick<
 	SessionInvocation,
-	"config" | "request" | "executionDeadline" | "signal"
+	"config" | "executionDeadline" | "signal"
 > & {
+	request: CommandRequest;
 	clipboard: SessionClipboard;
 	page: Page;
 	activeTabState: TabState;
@@ -70,7 +72,7 @@ type BrowserInvocation = {
 type SessionServices = Omit<SessionInvocation, "withContext">;
 export type ContextInvocation = SessionServices & BrowserInvocation;
 type Inventory = {
-	request: Readonly<Request>;
+	request: Pick<CommandRequest, "json">;
 	videoState: Pick<SessionCommandServices["videoState"], "directory">;
 };
 

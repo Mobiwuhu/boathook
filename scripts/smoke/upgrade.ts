@@ -106,7 +106,9 @@ try {
 	const before = await unpack(base, "base");
 	const damaged = await unpack(next, "candidate");
 	const from = (await Bun.file(join(before, "manifest.json")).json()).version;
-	const to = (await Bun.file(join(damaged, "manifest.json")).json()).version;
+	const { version: to, chrome } = await Bun.file(
+		join(damaged, "manifest.json"),
+	).json();
 	assert(Bun.semver.order(to, from) > 0);
 
 	await run(["bash", join(before, "install.sh")]);
@@ -206,7 +208,7 @@ try {
 	await run([binary, "session", "start", "qa-busy", "--url", page.url.href]);
 	started.add("qa-busy");
 	const occupied = join(scratch, "occupied");
-	// This command runs on the installed v9.3.0 base, before the upgrade.
+	// The installed base must support run-code before the upgrade starts.
 	const busy = run(
 		[
 			binary,
@@ -215,7 +217,7 @@ try {
 			"qa-busy",
 			"--timeout",
 			"60000",
-			"page-eval",
+			"run-code",
 			`await Bun.write(${JSON.stringify(occupied)}, "started"); await new Promise(() => {});`,
 		],
 		{ success: false },
@@ -258,6 +260,15 @@ try {
 	assert.equal((await status("qa-busy")).state, "stopped");
 	await run([binary, "session", "start", "qa"]);
 	assert.deepEqual(await tabs("qa"), savedTabs);
+	const actual = await run([
+		binary,
+		"--session",
+		"qa",
+		"run-code",
+		"page.context().browser().version()",
+	]);
+	assert.equal(actual, chrome.version);
+	console.log(`PASS: upgraded Chrome ${actual}`);
 	assert.equal(
 		await run([
 			binary,

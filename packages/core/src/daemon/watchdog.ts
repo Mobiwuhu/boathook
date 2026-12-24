@@ -4,6 +4,7 @@ import {
 	profileBrowserProcess,
 	terminateOwnedChrome,
 } from "../browser/close.ts";
+import { recordFinalEvent } from "../session/events.ts";
 
 // Synchronous user code can starve the daemon's timers. Sleep on one shared
 // deadline until it changes, without polling the browser or the main thread.
@@ -14,6 +15,7 @@ self.onmessage = async ({
 		clock: BigInt64Array;
 		profile: string;
 		marker: string;
+		instanceId: string;
 		language: string;
 	};
 }) => {
@@ -32,6 +34,7 @@ self.onmessage = async ({
 		// A completed command may have disarmed us during the profile check.
 		if (Atomics.compareExchange(clock, 0, deadline, -1n) !== deadline) continue;
 		try {
+			recordFinalEvent(data.instanceId, { event: "watchdog" });
 			writeSync(
 				2,
 				withLanguage(language, () =>

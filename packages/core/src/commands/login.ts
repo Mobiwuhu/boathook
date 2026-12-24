@@ -3,6 +3,7 @@ import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import type { Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
+import { driverOptions } from "../browser/driver.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
 import {
 	type CommandConfig,
@@ -73,7 +74,7 @@ export async function handleLogin(
 		// Navigate to login page
 		await page.goto(envConfig.loginUrl, {
 			waitUntil: "domcontentloaded",
-			timeout: 30_000,
+			...driverOptions(30_000),
 		});
 
 		// Fill username field
@@ -135,7 +136,7 @@ async function fillField(
 			const locator = page
 				.getByLabel(name)
 				.or(page.getByRole("textbox", { name }));
-			await locator.fill(value, { timeout: 5_000 });
+			await locator.fill(value, driverOptions(5_000));
 			return;
 		} catch (error) {
 			// An ambiguous match or failed action must never try another control.
@@ -154,7 +155,7 @@ async function clickButton(page: Page, names: string[]): Promise<void> {
 	for (const name of names) {
 		try {
 			const locator = page.getByRole("button", { name });
-			await locator.click({ timeout: 5_000 });
+			await locator.click(driverOptions(5_000));
 			return;
 		} catch (error) {
 			// An ambiguous match or failed action must never try another control.
@@ -176,17 +177,19 @@ async function waitForSuccess(
 	const condition = config.successCondition;
 
 	if ("urlContains" in condition) {
-		await page.waitForURL(`**/*${condition.urlContains}*`, {
-			timeout: 10_000,
-		});
+		await page.waitForURL(
+			`**/*${condition.urlContains}*`,
+			driverOptions(10_000),
+		);
 	} else if ("urlPattern" in condition) {
-		await page.waitForURL(compileSafePattern(condition.urlPattern), {
-			timeout: 10_000,
-		});
+		await page.waitForURL(
+			compileSafePattern(condition.urlPattern),
+			driverOptions(10_000),
+		);
 	} else if ("elementVisible" in condition) {
 		await page.waitForSelector(condition.elementVisible, {
 			state: "visible",
-			timeout: 10_000,
+			...driverOptions(10_000),
 		});
 	}
 }

@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import type { DocumentHandle } from "../packages/core/src/browser/document.ts";
 import {
 	clearRefs,
@@ -202,8 +202,7 @@ describe("wait", () => {
 				source: "window.ready === true",
 				synchronousExpressionRequired: expect.any(String),
 			},
-			{ timeout: expect.any(Number) },
-			false,
+			{ timeout: expect.any(Number), isolatedContext: false },
 		);
 	});
 
@@ -250,5 +249,34 @@ describe("wait", () => {
 		cancellation.abort();
 		expect(await running).toMatchObject({ code: "WAIT_CANCELLED" });
 		expect(target).not.toHaveBeenCalled();
+	});
+
+	test("returns the condition timeout when a false probe uses the remaining wait time", async () => {
+		const { target, evaluate } = fixture();
+		const cancellation = new AbortController();
+		let now = 0;
+		const clock = spyOn(performance, "now").mockImplementation(() => now);
+		let outerDeadline: ReturnType<typeof setTimeout> | undefined;
+		try {
+			evaluate.mockImplementationOnce(async () => {
+				// Chrome used the last 90 ms of the 100 ms command budget.
+				now = 90;
+				outerDeadline = setTimeout(() => cancellation.abort(), 10);
+				return false;
+			});
+			expect(
+				await handleWait(
+					target,
+					undefined,
+					{ fn: "false" },
+					100,
+					cancellation.signal,
+				),
+			).toMatchObject({ code: "WAIT_TIMEOUT" });
+			expect(evaluate).toHaveBeenCalledTimes(1);
+		} finally {
+			clearTimeout(outerDeadline);
+			clock.mockRestore();
+		}
 	});
 });

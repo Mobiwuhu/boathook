@@ -271,14 +271,13 @@ export const diagnosticsCommands = {
 		plan: ({ options }) => {
 			const breakpoints = parseBreakpoints(options.breakpoints);
 			return {
-				run: ({ withPage, withScratchPage, request, executionDeadline }) =>
+				run: ({ withPage, withScratchPage, request }) =>
 					withPage(({ page }) =>
 						withScratchPage((scratch) =>
 							handleResponsive(scratch, {
 								url: options.url ?? page.url(),
 								out: options.out,
 								breakpoints,
-								deadline: executionDeadline,
 								json: request.json,
 							}),
 						),
@@ -319,13 +318,12 @@ export const diagnosticsCommands = {
 						handleSeo(page, { ...shared, json: request.json }),
 				};
 			return {
-				scratch: ({ withScratchPage, request, executionDeadline }) =>
+				scratch: ({ withScratchPage, request }) =>
 					withScratchPage((page) =>
 						handleSeo(page, {
 							...shared,
 							url,
 							json: request.json,
-							deadline: executionDeadline,
 						}),
 					),
 			};
@@ -366,11 +364,8 @@ export const diagnosticsCommands = {
 		plan: ({ args, options }) => {
 			const prepared = prepareApiAssert(options);
 			return {
-				run: ({ page, request, executionDeadline }) =>
-					handleApiAssert(page, args.pattern, prepared, {
-						json: request.json,
-						deadline: executionDeadline,
-					}),
+				run: ({ page, request }) =>
+					handleApiAssert(page, args.pattern, prepared, !!request.json),
 			};
 		},
 	}),

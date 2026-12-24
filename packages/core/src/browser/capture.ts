@@ -12,6 +12,7 @@ import {
 	type Size,
 } from "./display.ts";
 import { type DocumentHandle, sameDocument } from "./document.ts";
+import { driverOptions } from "./driver.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;
@@ -97,13 +98,33 @@ export class PageImages {
 		signal?.throwIfAborted();
 		const clipped = kind !== "viewport";
 		try {
-			const { data } = await driverCall(signal, () =>
-				this.display.client.send("Page.captureScreenshot", {
-					format,
-					captureBeyondViewport: clipped,
-					clip: clipped ? { ...css, scale: 1 } : undefined,
-				}),
-			);
+			// This long-lived session bypasses the managed Page. Even a lost
+			// transport reply must let the display owner restore a clipped capture.
+			const capture = () =>
+				driverCall(signal, () =>
+					this.display.client.send(
+						"Page.captureScreenshot",
+						{
+							format,
+							captureBeyondViewport: clipped,
+							clip: clipped ? { ...css, scale: 1 } : undefined,
+						},
+						driverOptions(),
+					),
+				);
+			// Chromium may have no surface for a frame during a resize. Only repeat
+			// this read on an explicit refusal, within the original command budget.
+			const { data } = await capture().catch((error: unknown) => {
+				if (
+					!(error instanceof Error) ||
+					!error.message.endsWith(
+						"Protocol error (Page.captureScreenshot): Unable to capture screenshot",
+					)
+				)
+					throw error;
+				signal?.throwIfAborted();
+				return capture();
+			});
 			return Buffer.from(data, "base64");
 		} finally {
 			if (clipped) await this.display.restoreAfterClip(before);
@@ -133,7 +154,7 @@ export class PageImages {
 		run: (source: Source, capture: Capture) => Promise<T>,
 	) {
 		const handle = locator
-			? await locator.elementHandle({ timeout: 1500 })
+			? await locator.elementHandle(driverOptions(1500))
 			: await page.evaluateHandle(() => ({ doc: document }));
 		if (!handle)
 			throw new Error(t("browser.capture.screenshotTargetDisappeared"));

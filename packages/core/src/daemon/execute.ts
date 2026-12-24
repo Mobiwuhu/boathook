@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
 import { t, withLanguage } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
@@ -24,6 +23,7 @@ import {
 } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ClientDisconnected } from "../runtime/timeout.ts";
+import { recordFinalEvent, sessionEventData } from "../session/events.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
 	createIdleTimer,
@@ -32,7 +32,8 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import type { createUsageClock } from "../session/usage.ts";
-import { writeRecord } from "../storage/files.ts";
+import { createTabCheckpoint } from "./checkpoint.ts";
+import { commandLogger } from "./command-log.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import { CommandScheduler } from "./scheduler.ts";
 import {
@@ -107,10 +108,8 @@ export async function startServer(
 	const startupSignal = options?.startupSignal;
 	const statePath = options?.statePath;
 	const logger = createLogger();
-	const slowCommandMs = Number.parseInt(
-		process.env.BOATHOOK_SLOW_COMMAND_MS ?? "750",
-		10,
-	);
+	const { id: instanceId } = lifecycle.instance;
+	const traceCommand = commandLogger(logger, instanceId);
 	const maxRssMb = Number.parseInt(process.env.BOATHOOK_MAX_RSS_MB ?? "0", 10);
 	let acceptingCommands = false;
 	let idleTimer: IdleTimer | undefined;
@@ -133,11 +132,9 @@ export async function startServer(
 		}
 	});
 	function stopIfIdle() {
-		if (idleExpired && canAcceptCommands() && !scheduler.busy) void shutdown();
+		if (idleExpired && canAcceptCommands() && !scheduler.busy)
+			void shutdown({ reason: "idle" });
 	}
-	let persistTimer: ReturnType<typeof setTimeout> | undefined;
-	let persistInFlight = Promise.resolve();
-
 	startupSignal?.throwIfAborted();
 
 	function markUsed() {
@@ -149,36 +146,26 @@ export async function startServer(
 	}
 	const commands = createSessionCommands(
 		deps,
-		{ ...options, markUsed, onStalled: () => scheduler.cancelPending() },
+		{
+			plugins: options?.plugins,
+			navigation: options?.navigation,
+			networkRules: options?.networkRules,
+			markUsed,
+			onStalled: () => scheduler.cancelPending(),
+		},
+		() => scheduler.targetsChanged(),
 		() => {
-			scheduleSessionStatePersist();
-			scheduler.targetsChanged();
+			if (canAcceptCommands()) tabCheckpoint?.schedule();
 		},
 	);
+	const tabCheckpoint = statePath
+		? createTabCheckpoint(statePath, commands.snapshot, (error) => {
+				logger.warn(t("daemon.execute.failedPersistSessionState"), {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			})
+		: undefined;
 	await commands.restore();
-
-	function persistTabState(): Promise<void> {
-		if (!statePath) return Promise.resolve();
-		const snapshot = commands.snapshot();
-		const writing = persistInFlight.then(() =>
-			writeRecord(statePath, snapshot),
-		);
-		persistInFlight = writing.catch((error: unknown) => {
-			logger.warn(t("daemon.execute.failedPersistSessionState"), {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		});
-		return writing;
-	}
-
-	function scheduleSessionStatePersist(): void {
-		if (!canAcceptCommands()) return;
-		if (persistTimer) return;
-		persistTimer = setTimeout(() => {
-			persistTimer = undefined;
-			void persistTabState();
-		}, 125);
-	}
 
 	function runMemoryPressureMitigation(allowRefClear: boolean) {
 		if (!Number.isFinite(maxRssMb) || maxRssMb <= 0) return;
@@ -203,10 +190,7 @@ export async function startServer(
 		scheduler.cancelPending();
 		supervisor.cancelAll();
 		idleTimer?.clear();
-		if (persistTimer) {
-			clearTimeout(persistTimer);
-			persistTimer = undefined;
-		}
+		tabCheckpoint?.cancel();
 		const drained =
 			!waitForActive || (await scheduler.waitForActiveRequests(stopDrainMs));
 		if (!drained)
@@ -219,7 +203,6 @@ export async function startServer(
 
 	async function settleShutdown(
 		saveTabs: boolean,
-		exitCode: number,
 		canRetry: boolean,
 	): Promise<ShutdownSettlement> {
 		const drained = await drainCommands(saveTabs);
@@ -227,9 +210,9 @@ export async function startServer(
 			saveTabs && drained && context.browser?.()?.isConnected() !== false;
 		let checkpoint: ShutdownReceipt["checkpoint"] = "retained";
 		let failure: CommandError | undefined;
-		if (graceful && statePath) {
+		if (graceful && tabCheckpoint) {
 			try {
-				await persistTabState();
+				await tabCheckpoint.save();
 				checkpoint = "saved";
 			} catch {
 				failure = new CommandError(
@@ -242,25 +225,30 @@ export async function startServer(
 		try {
 			await using ownership = new AsyncDisposableStack();
 			ownership.defer(lifecycle.release);
-			try {
-				await persistInFlight;
-				if (graceful) await commands.close();
-			} finally {
-				await onShutdown(graceful);
-			}
-			if (graceful && !failure && exitCode === 0) {
+			let clean = false;
+			// Publish only after browser cleanup, while the socket still excludes
+			// the retention worker. A failed close starts a fresh idle interval.
+			ownership.defer(async () => {
 				try {
+					if (!clean) options?.usage?.touch();
 					await options?.usage?.save();
 				} catch (error) {
 					logger.error(t("daemon.execute.failedSaveSessionSLastUsage"), {
 						error: String(error),
 					});
-					failure = new CommandError(
+					failure ??= new CommandError(
 						"STOP_FAILED",
 						t("daemon.execute.sessionStoppedAndLastUsageTime"),
 					);
 				}
+			});
+			try {
+				await tabCheckpoint?.drain();
+				if (graceful) await commands.close();
+			} finally {
+				await onShutdown(graceful);
 			}
+			clean = graceful && !failure;
 		} catch (error) {
 			logger.error(t("daemon.execute.sessionCloseFailed"), {
 				error: String(error),
@@ -283,7 +271,7 @@ export async function startServer(
 				report: issues.length ? { checkpoint, issues } : undefined,
 			};
 		}
-		if (failure || exitCode !== 0) {
+		if (failure || !saveTabs) {
 			return {
 				error:
 					failure ??
@@ -291,7 +279,7 @@ export async function startServer(
 						"STOP_FAILED",
 						t("daemon.execute.sessionCloseFailed"),
 					),
-				exitCode: exitCode || 1,
+				exitCode: 1,
 			};
 		}
 		return { checkpoint };
@@ -299,15 +287,18 @@ export async function startServer(
 
 	let shutdownPromise: Promise<void> | undefined;
 	function shutdown({
-		saveTabs = true,
-		exitCode = 0,
+		reason = "request",
 		acknowledge,
 	}: {
-		saveTabs?: boolean;
-		exitCode?: number;
+		reason?: "signal" | "request" | "idle" | "chrome-disconnected";
 		acknowledge?: (response: Response) => Promise<void>;
 	} = {}) {
 		if (shutdownPromise) return shutdownPromise;
+		const saveTabs = reason !== "chrome-disconnected";
+		logger.info(
+			t("daemon.execute.shutdown"),
+			sessionEventData(instanceId, { event: "stopping", reason }),
+		);
 		acceptingCommands = false;
 		// Only an in-flight command needs a hard limit. Idle shutdown must
 		// never turn a slow checkpoint or plugin cleanup into a forced stop.
@@ -316,9 +307,15 @@ export async function startServer(
 				performance.now() + (saveTabs ? 2 : 1) * stopDrainMs,
 			);
 		shutdownPromise = Promise.resolve()
-			.then(() => settleShutdown(saveTabs, exitCode, acknowledge !== undefined))
+			.then(() => settleShutdown(saveTabs, acknowledge !== undefined))
 			.then(async (settlement) => {
 				const retry = "retry" in settlement;
+				recordFinalEvent(
+					instanceId,
+					retry
+						? { event: "stop-rejected" }
+						: { event: "stopped", reason, ok: !("error" in settlement) },
+				);
 				if (retry) {
 					options?.watchDeadline?.(undefined);
 					shutdownPromise = undefined;
@@ -349,58 +346,32 @@ export async function startServer(
 
 	async function handleConnection(
 		request: Request,
+		trace: ReturnType<typeof traceCommand>,
 		run: RunCommand,
 		execute: ExecuteCommand,
 	): Promise<Response> {
+		if (!canAcceptCommands()) {
+			trace.notStarted();
+			return notStarted();
+		}
 		runMemoryPressureMitigation(false);
-
+		const complete = trace.start();
 		try {
-			const traceId = randomUUID();
-			const startedAt = Date.now();
-			const startCpu = process.cpuUsage();
-			const requestLabel = request.cmd;
-			logger.debug(t("daemon.execute.commandReceived"), {
-				traceId,
-				cmd: requestLabel,
-			});
-
-			const logCommandCompletion = (response: Response) => {
-				const durationMs = Date.now() - startedAt;
-				if (durationMs >= slowCommandMs) {
-					const cpuDelta = process.cpuUsage(startCpu);
-					const mem = process.memoryUsage();
-					logger.warn(t("daemon.execute.slowCommandProfiled"), {
-						traceId,
-						cmd: requestLabel,
-						durationMs,
-						cpuUserMicros: cpuDelta.user,
-						cpuSystemMicros: cpuDelta.system,
-						rssMb: Math.round(mem.rss / 1024 / 1024),
-						heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
-					});
-				}
-				logger.info(t("daemon.execute.commandResponse"), {
-					traceId,
-					cmd: requestLabel,
-					ok: response.ok,
-					durationMs,
-				});
-			};
-
-			const response = await execute(
-				request.cmd,
-				run,
-				commands.deadline(request),
-			).catch(pluginError);
-			logCommandCompletion(response);
-			return response;
+			return complete(
+				await execute(
+					request.cmd,
+					run,
+					commands.deadline(request),
+					trace.cleanup,
+				),
+			);
 		} catch (error) {
-			return pluginError(error);
+			return complete(pluginError(error));
 		}
 	}
 
 	startupSignal?.throwIfAborted();
-	await persistTabState();
+	await tabCheckpoint?.save();
 	startupSignal?.throwIfAborted();
 	await options?.publish?.();
 	startupSignal?.throwIfAborted();
@@ -464,6 +435,7 @@ export async function startServer(
 					return;
 				}
 				await shutdown({
+					reason: wire.command === idleShutdownCommand ? "idle" : "request",
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
 				});
@@ -478,8 +450,9 @@ export async function startServer(
 			// A stalled configuration writer retains the session reservation.
 			// Check before queueing as well as on admission after a queued write.
 			options?.plugins?.requireHealthyConfiguration();
+			const trace = traceCommand(request.cmd);
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
-				if (!connection.isOpen()) return;
+				if (!connection.isOpen()) return trace.notStarted();
 				const client = new AbortController();
 				const disconnected = () => client.abort(new ClientDisconnected());
 				connection.closed.addEventListener("abort", disconnected, {
@@ -494,21 +467,17 @@ export async function startServer(
 							return connection.send(serialiseResponse(response));
 						},
 						async (noticeDialog) =>
-							canAcceptCommands()
-								? handleConnection(
-										request,
-										(execution) =>
-											run({
-												...execution,
-												noticeDialog,
-												signal: AbortSignal.any([
-													execution.signal,
-													client.signal,
-												]),
-											}),
-										execute,
-									)
-								: notStarted(),
+							handleConnection(
+								request,
+								trace,
+								(execution) =>
+									run({
+										...execution,
+										noticeDialog,
+										signal: AbortSignal.any([execution.signal, client.signal]),
+									}),
+								execute,
+							),
 					);
 				} finally {
 					connection.closed.removeEventListener("abort", disconnected);
@@ -523,15 +492,22 @@ export async function startServer(
 							),
 						}
 					: { run: AsyncLocalStorage.bind(serve(plan.run)) };
-			const started = await scheduler.enqueue(
-				work,
-				queueDeadline === undefined
-					? undefined
-					: Math.max(0, queueDeadline - performance.now()),
-				connection.closed,
-				wire.command,
-			);
+
+			const started = await scheduler
+				.enqueue(
+					work,
+					queueDeadline === undefined
+						? undefined
+						: Math.max(0, queueDeadline - performance.now()),
+					connection.closed,
+					wire.command,
+				)
+				.catch((error: unknown) => {
+					trace.notStarted();
+					throw error;
+				});
 			if (!started) {
+				trace.notStarted();
 				options?.plugins?.requireHealthyConfiguration();
 				await connection.send(serialiseResponse(notStarted()));
 			}

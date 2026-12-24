@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import {
 	clearRefs,
 	createRefState,
@@ -12,28 +13,154 @@ import {
 } from "../packages/core/src/commands/snapshot.ts";
 import { documentFixture } from "./support/refs.ts";
 
-function mockPage(ariaOutput: string) {
-	let id = 0;
-	const linked = ariaOutput.replace(
-		/^([ ]*- (?:button|link|textbox) "[^"]*")$/gm,
-		(_, key) => `${key} [ref=e${++id}]`,
-	);
+function mockPage(linked: unknown[]) {
 	return {
 		evaluateHandle: async () => documentFixture(),
 		locator: mock((selector: string) => ({
-			ariaSnapshot: mock(async () => linked),
+			ariaSnapshotJSON: mock(async () => linked),
+			count: async () => 0,
 			evaluateAll: async () => (selector.startsWith("aria-ref=") ? [] : -1),
 		})),
 		title: mock(async () => "Test Page"),
 	} as never;
 }
 
+test("annotation takes one structured snapshot and only resolves child or missing boxes", async () => {
+	const refs = createRefState();
+	const browser = new BrowserOperations({} as never);
+	const box = { x: 10, y: 15, width: 120, height: 24 };
+	const nested = { ...box, x: 190 };
+	const tree = Array.from({ length: 64 }, (_, i) => ({
+		role: "button",
+		ref: `e${i + 1}`,
+		box,
+		name: "Repeated",
+	}));
+	const ariaSnapshotJSON = mock(async () => [
+		...tree,
+		{ role: "button", name: "Child", ref: "f2e8", box },
+		{ role: "button", name: "Missing", ref: "e71" },
+	]);
+	const lookups: string[] = [];
+	const page = {
+		locator: (selector: string) => ({
+			ariaSnapshotJSON,
+			evaluateAll: async () => {
+				expect(selector).not.toStartWith("aria-ref=");
+				return -1;
+			},
+			elementHandle: async () => ({
+				evaluateHandle: async () => documentFixture(),
+				dispose: async () => {},
+			}),
+			boundingBox: async () => {
+				lookups.push(selector);
+				return selector === "aria-ref=f2e8" ? nested : null;
+			},
+		}),
+		evaluateHandle: async () => documentFixture(),
+		title: async () => "Fixture",
+	};
+	const { result, signal } = await browser.run(
+		page as never,
+		{},
+		async (signal) => ({
+			signal,
+			result: await withRefState(refs, () =>
+				handleSnapshot(
+					page as never,
+					{ identity: { id: "tab", refs } },
+					async (annotations, version, verify) => {
+						await verify();
+						expect(annotations).toHaveLength(65);
+						expect(annotations[0]?.box).toEqual(box);
+						expect(annotations[64]).toMatchObject({
+							name: "Child",
+							box: nested,
+						});
+						return { ok: true, data: version.snapshotId };
+					},
+				),
+			),
+		}),
+	);
+	expect(result.ok).toBe(true);
+	expect(ariaSnapshotJSON).toHaveBeenCalledTimes(1);
+	expect(ariaSnapshotJSON).toHaveBeenCalledWith(
+		expect.objectContaining({ mode: "ai", boxes: true, signal }),
+	);
+	expect(lookups).toEqual(["aria-ref=f2e8", "aria-ref=e71"]);
+	expect(refs.documents).toHaveLength(2);
+	expect(refs.snapshotId).toBe(result.ok && result.data);
+	clearRefs(refs);
+});
+
+test("plain buttons share a disclosure check and keep driver metadata private", async () => {
+	const locator = mock((_selector: string) => ({
+		count: async () => 0,
+		evaluateAll: async () => -1,
+		ariaSnapshotJSON: async () =>
+			Array.from({ length: 60 }, (_, i) => ({
+				role: "button",
+				name: `Save${i}`,
+				ref: `e${i + 1}`,
+			})),
+	}));
+	const page = { ...(mockPage([]) as object), locator };
+	const result = await handleSnapshot(page as never, { json: true });
+	expect(result.ok).toBe(true);
+	expect(JSON.stringify(result)).not.toContain("driverRef");
+	expect(
+		locator.mock.calls.filter(([selector]) => selector.startsWith("aria-ref=")),
+	).toHaveLength(0);
+});
+
+test("pins a child document before per-node enrichment and checks it again after navigation", async () => {
+	const refs = createRefState();
+	let replaced = false;
+	let navigated = false;
+	const page = {
+		...(mockPage([]) as object),
+		locator: (selector: string) => ({
+			ariaSnapshotJSON: async () => [
+				{ role: "button", ref: "f1e19", name: "Save" },
+			],
+			elementHandle: async () => {
+				if (replaced) throw Error("first row has already been replaced");
+				return {
+					evaluateHandle: async () => ({
+						evaluate: async () => !navigated,
+						dispose: async () => {},
+					}),
+					dispose: async () => {},
+				};
+			},
+			evaluateAll: async () => {
+				if (selector === "aria-ref=f1e19") replaced = true;
+				return -1;
+			},
+		}),
+	};
+	const result = await withRefState(refs, () => handleSnapshot(page as never));
+	expect(result.ok).toBe(true);
+	expect(replaced).toBe(true);
+	expect(refs.documents).toHaveLength(2);
+	refs.navigation++;
+	expect(await verifyDocuments(refs)).toBe(true);
+	navigated = true;
+	refs.navigation++;
+	expect(await verifyDocuments(refs)).toBe(false);
+	expect(refs.entries.size).toBe(0);
+});
+
 describe("handleSnapshot", () => {
 	test("returns interactive elements with refs in default mode", async () => {
 		clearRefs();
-		const page = mockPage(
-			`- link "Home"\n- button "Submit"\n- textbox "Email"`,
-		);
+		const page = mockPage([
+			{ role: "link", name: "Home", ref: "e1" },
+			{ role: "button", name: "Submit", ref: "e2" },
+			{ role: "textbox", name: "Email", ref: "e3" },
+		]);
 
 		const result = await handleSnapshot(page);
 
@@ -48,9 +175,11 @@ describe("handleSnapshot", () => {
 
 	test("interactive mode keeps headings and omits prose", async () => {
 		clearRefs();
-		const page = mockPage(
-			`- heading "Title" [level=1]\n- paragraph: Some text\n- button "OK"`,
-		);
+		const page = mockPage([
+			{ role: "heading", name: "Title", level: 1 },
+			{ role: "paragraph", text: "Some text" },
+			{ role: "button", name: "OK", ref: "e1" },
+		]);
 
 		const result = await handleSnapshot(page, { interactive: true });
 
@@ -64,9 +193,11 @@ describe("handleSnapshot", () => {
 
 	test("default shows structural elements without driver bindings", async () => {
 		clearRefs();
-		const page = mockPage(
-			`- heading "Dashboard" [level=1]\n- paragraph: Welcome back.\n- button "Create"`,
-		);
+		const page = mockPage([
+			{ role: "heading", name: "Dashboard", level: 1 },
+			{ role: "paragraph", text: "Welcome back." },
+			{ role: "button", name: "Create", ref: "e1" },
+		]);
 
 		const result = await handleSnapshot(page);
 
@@ -80,9 +211,20 @@ describe("handleSnapshot", () => {
 
 	test("default snapshots include generic containers and nested driver refs", async () => {
 		clearRefs();
-		const page = mockPage(
-			'- navigation "Main" [ref=e2]:\n  - generic [ref=e4]:\n    - link "Home" [ref=e5]',
-		);
+		const page = mockPage([
+			{
+				role: "navigation",
+				name: "Main",
+				ref: "e2",
+				children: [
+					{
+						role: "generic",
+						ref: "e4",
+						children: [{ role: "link", name: "Home", ref: "e5" }],
+					},
+				],
+			},
+		]);
 		const result = await handleSnapshot(page);
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -95,7 +237,10 @@ describe("handleSnapshot", () => {
 	});
 	test("populates ref registry", async () => {
 		clearRefs();
-		const page = mockPage(`- button "Save"\n- link "Cancel"`);
+		const page = mockPage([
+			{ role: "button", name: "Save", ref: "e1" },
+			{ role: "link", name: "Cancel", ref: "e2" },
+		]);
 
 		await handleSnapshot(page);
 
@@ -108,7 +253,7 @@ describe("handleSnapshot", () => {
 	test("shows duplicate indicators", async () => {
 		clearRefs();
 		const page = mockPage(
-			`- button "Delete"\n- button "Delete"\n- button "Delete"`,
+			[1, 2, 3].map((i) => ({ role: "button", name: "Delete", ref: `e${i}` })),
 		);
 
 		const result = await handleSnapshot(page);
@@ -123,10 +268,11 @@ describe("handleSnapshot", () => {
 
 	test("truncates output exceeding 10,000 characters", async () => {
 		clearRefs();
-		const lines = Array.from(
-			{ length: 500 },
-			(_, i) => `- button "Button with a reasonably long name number ${i + 1}"`,
-		).join("\n");
+		const lines = Array.from({ length: 500 }, (_, i) => ({
+			role: "button",
+			name: `Button with a reasonably long name number ${i + 1}`,
+			ref: `e${i + 1}`,
+		}));
 
 		const page = mockPage(lines);
 
@@ -141,7 +287,10 @@ describe("handleSnapshot", () => {
 
 	test("shows unnamed controls in default mode", async () => {
 		clearRefs();
-		const page = mockPage(`- button ""\n- button "Valid"`);
+		const page = mockPage([
+			{ role: "button", ref: "e1" },
+			{ role: "button", name: "Valid", ref: "e2" },
+		]);
 
 		const result = await handleSnapshot(page);
 
@@ -158,9 +307,11 @@ describe("handleSnapshot", () => {
 
 	test("returns JSON when json option is true", async () => {
 		clearRefs();
-		const page = mockPage(
-			`- link "Home"\n- button "Submit"\n- textbox "Email"`,
-		);
+		const page = mockPage([
+			{ role: "link", name: "Home", ref: "e1" },
+			{ role: "button", name: "Submit", ref: "e2" },
+			{ role: "textbox", name: "Email", ref: "e3" },
+		]);
 
 		const result = await handleSnapshot(page, { json: true });
 
@@ -175,7 +326,10 @@ describe("handleSnapshot", () => {
 
 	test("returns JSON with mode flags", async () => {
 		clearRefs();
-		const page = mockPage(`- heading "Title" [level=1]\n- button "OK"`);
+		const page = mockPage([
+			{ role: "heading", name: "Title", level: 1 },
+			{ role: "button", name: "OK", ref: "e1" },
+		]);
 
 		const result = await handleSnapshot(page, {
 			interactive: true,
@@ -192,9 +346,17 @@ describe("handleSnapshot", () => {
 
 	test("default and compact views use the same original nodes and omit refs for unbound nodes", async () => {
 		clearRefs();
-		const page = mockPage(
-			'- generic [ref=e1]:\n  - heading "Welcome" [level=1] [ref=e2]\n  - button "Submit" [active] [ref=e3]\n  - button "No driver ID" [disabled]',
-		);
+		const page = mockPage([
+			{
+				role: "generic",
+				ref: "e1",
+				children: [
+					{ role: "heading", name: "Welcome", level: 1, ref: "e2" },
+					{ role: "button", name: "Submit", active: true, ref: "e3" },
+					{ role: "button", name: "No driver ID", disabled: true },
+				],
+			},
+		]);
 		const full = await handleSnapshot(page);
 		const compact = await handleSnapshot(page, { compact: true });
 		expect(full.ok && full.data).toContain("[generic]");
@@ -212,7 +374,10 @@ describe("handleSnapshot", () => {
 		const refs = createRefState();
 		const identity = { id: "t-1", refs };
 		await withRefState(refs, async () => {
-			await handleSnapshot(mockPage('- button "Save" [ref=e15]'), { identity });
+			await handleSnapshot(
+				mockPage([{ role: "button", name: "Save", ref: "e15" }]),
+				{ identity },
+			);
 			const previous = refs.entries;
 			const id = refs.snapshotId;
 			expect(id).toStartWith("s-");
@@ -220,19 +385,19 @@ describe("handleSnapshot", () => {
 				[0, "ELEMENT_NOT_FOUND"],
 				[2, "AMBIGUOUS_TARGET"],
 			] as const) {
-				const ariaSnapshot = mock(async () => "");
+				const ariaSnapshotJSON = mock(async () => []);
 				const page = {
 					evaluateHandle: async () => documentFixture(),
 					locator: () => ({
 						evaluateAll: async () => -1,
 						count: async () => count,
-						ariaSnapshot,
+						ariaSnapshotJSON,
 					}),
 				};
 				await expect(
 					handleSnapshot(page as never, { identity, selector: "button" }),
 				).rejects.toMatchObject({ code });
-				expect(ariaSnapshot).not.toHaveBeenCalled();
+				expect(ariaSnapshotJSON).not.toHaveBeenCalled();
 				expect(refs.snapshotId).toBe(id);
 				expect(refs.entries).toBe(previous);
 			}
@@ -242,7 +407,7 @@ describe("handleSnapshot", () => {
 		const refs = createRefState();
 		const identity = { id: "t-1", refs };
 		await withRefState(refs, async () => {
-			const original = mockPage('- button "Save" [ref=e15]');
+			const original = mockPage([{ role: "button", name: "Save", ref: "e15" }]);
 			await handleSnapshot(original, { identity });
 			const id = refs.snapshotId;
 			expect(id).toStartWith("s-");
@@ -261,7 +426,9 @@ describe("handleSnapshot", () => {
 			expect([...refs.entries.keys()]).toEqual(previous);
 			const dispose = mock(async () => {});
 			const after = {
-				...(mockPage('- button "Other" [ref=e16]') as object),
+				...(mockPage([
+					{ role: "button", name: "Other", ref: "e16" },
+				]) as object),
 				evaluateHandle: async () => ({ dispose }),
 				title: async () => {
 					throw Error("after driver");
@@ -286,13 +453,13 @@ describe("handleSnapshot", () => {
 			expect([...refs.entries.keys()]).not.toEqual(previous);
 		});
 	});
-	test("returns error when ariaSnapshot fails", async () => {
+	test("returns error when ariaSnapshotJSON fails", async () => {
 		clearRefs();
 		const page = {
 			evaluateHandle: async () => documentFixture(),
 			locator: mock((_s: string) => ({
 				evaluateAll: async () => -1,
-				ariaSnapshot: mock(() =>
+				ariaSnapshotJSON: mock(() =>
 					Promise.reject(new Error("Accessibility not available")),
 				),
 			})),
@@ -313,7 +480,7 @@ test("a cancelled capture cannot publish or leak handles", async () => {
 	const stop = new AbortController();
 	const dispose = mock(async () => {});
 	const page = {
-		...(mockPage('- button "Stale" [ref=e17]') as object),
+		...(mockPage([{ role: "button", name: "Stale", ref: "e17" }]) as object),
 		evaluateHandle: async () => ({ dispose }),
 		title: async () => {
 			stop.abort();
@@ -334,7 +501,7 @@ test("a cancelled capture cannot publish or leak handles", async () => {
 test("equal driver tokens have distinct public refs on each tab and snapshot", async () => {
 	const first = createRefState();
 	const second = createRefState();
-	const page = mockPage('- button "Save" [ref=e24]');
+	const page = mockPage([{ role: "button", name: "Save", ref: "e24" }]);
 	const read = async (state: typeof first) =>
 		withRefState(state, async () => {
 			const result = await handleSnapshot(page, { json: true });
@@ -357,7 +524,7 @@ test("fragment navigation keeps a document alive and replacement releases it onc
 	let present = true;
 	const dispose = mock(async () => {});
 	const page = {
-		...(mockPage('- button "Save" [ref=e17]') as object),
+		...(mockPage([{ role: "button", name: "Save", ref: "e17" }]) as object),
 		evaluateHandle: async () => ({ dispose, evaluate: async () => present }),
 	};
 	await withRefState(state, () => handleSnapshot(page as never));

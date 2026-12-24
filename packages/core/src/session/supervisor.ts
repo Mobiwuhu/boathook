@@ -1,16 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync } from "node:fs";
+import { closeSync, existsSync } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { getLanguage, t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
-import { readProfileLock } from "../browser/close.ts";
 import { copyProfile } from "../browser/profile.ts";
 import { readIdleDeletionMs, readLocalConfig } from "../config/local.ts";
 import {
 	changePluginState,
-	configSummary,
-	launchSettings,
 	resolveStartConfig,
 	type SessionConfig,
 	type StartOptions,
@@ -27,14 +24,18 @@ import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import {
-	listStartingSessions,
 	occupiesSessionSlot,
 	readStartingInstance,
-	readStartingSession,
 	type TrackSessionLaunch,
 	withSessionSlot,
 } from "./admission.ts";
+import { inspect } from "./inspect.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
+import {
+	openProcessLog,
+	rotateProcessLog,
+	useProcessLogStreams,
+} from "./log.ts";
 import { requireLogin } from "./login-check.ts";
 import { type NavigationPlan, planNavigation } from "./navigation.ts";
 import {
@@ -48,13 +49,18 @@ import {
 	withPendingPluginReferences,
 } from "./plugin-references.ts";
 import {
+	clearAbandonedInstance,
 	clearAbandonedSocket,
 	stopIfStillIdle,
 	stopRunning,
 	waitForBrowserShutdown,
 } from "./recovery.ts";
-import { requireSession, running, sessionActivity } from "./request.ts";
-import { removalCandidate, sweepSessions } from "./retention.ts";
+import { requireSession, running } from "./request.ts";
+import {
+	type Nomination,
+	removalCandidate,
+	sweepSessions,
+} from "./retention.ts";
 import { runRetentionWorker, scheduleRemoval } from "./retention-worker.ts";
 import {
 	browserStartTimeoutMs,
@@ -63,15 +69,13 @@ import {
 	startupCleanupTimeoutMs,
 } from "./startup.ts";
 import {
-	listSessionRecords,
 	readSession,
 	renameRecordDirectory,
 	type SessionRecord,
 	writeRecord,
 } from "./store.ts";
-import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
-import { isIdle, saveLastUsed } from "./usage.ts";
+import { saveLastUsed } from "./usage.ts";
 
 export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
@@ -104,45 +108,6 @@ function withSessionPluginReferences<T>(
 	);
 }
 
-async function inspect(
-	paths: SessionPaths,
-	record: SessionRecord,
-	{ allowUnknown = false, includeActiveCommand = false, starting = false } = {},
-) {
-	const activity = await sessionActivity(paths).catch((error: unknown) => {
-		if (
-			(allowUnknown || starting) &&
-			isCommandError(error) &&
-			error.code === "SESSION_BUSY"
-		)
-			return undefined;
-		throw error;
-	});
-	const active = activity?.instance;
-	let state: "running" | "starting" | "stopped" | "unknown" = "stopped";
-	if (active) state = "running";
-	else if (starting) state = "starting";
-	else if (!activity) state = "unknown";
-	const { config, ...session } = record;
-	return {
-		...session,
-		...launchSettings(config),
-		lastUsedAt: state === "starting" ? null : (activity?.lastUsedAt ?? null),
-		activeUrl: readActiveTabUrl(paths.statePath),
-		config: { path: paths.sessionPath, ...configSummary(config) },
-		state,
-		pid: active?.pid,
-		...(active?.restartRequired && { restartRequired: true }),
-		...(includeActiveCommand &&
-			active && {
-				activeCommand: active.activeCommand,
-				running: active.running,
-				queued: active.queued,
-				configurationUpdate: active.configurationUpdate,
-			}),
-	} as const;
-}
-
 async function finishStart(
 	paths: SessionPaths,
 	record: SessionRecord,
@@ -155,47 +120,6 @@ async function finishStart(
 			await requireLogin(record.name, record.config.login);
 	}
 	return inspect(paths, record);
-}
-
-function startingStatus(name: string) {
-	return { name, state: "starting", lastUsedAt: null } as const;
-}
-
-export async function listSessions(onlyRunning: boolean, idleMs?: number) {
-	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
-	// Read reservations first. A published session may lose its reservation during this query.
-	const startups = onlyRunning ? [] : await listStartingSessions();
-	const starting = new Set(startups.map((startup) => startup.name));
-	const records = await listSessionRecords();
-	const sessions = await Promise.all(
-		records.map((record) =>
-			inspect(sessionPaths(record.name), record, {
-				allowUnknown: true,
-				includeActiveCommand: cutoff !== undefined,
-				starting: starting.delete(record.name),
-			}),
-		),
-	);
-	return [...sessions, ...Array.from(starting, startingStatus)]
-		.filter(
-			(s) =>
-				(!onlyRunning || s.state === "running") &&
-				(cutoff === undefined || isIdle(s, cutoff)),
-		)
-		.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-export async function sessionStatus(name: string) {
-	const paths = sessionPaths(name);
-	const starting = (await readStartingSession(paths))?.name === name;
-	if (starting) {
-		const record = await readSession(paths.sessionPath);
-		if (record?.name !== name) return startingStatus(name);
-		return inspect(paths, record, { includeActiveCommand: true, starting });
-	}
-	return inspect(paths, await requireSession(paths, name), {
-		includeActiveCommand: true,
-	});
 }
 
 async function launch(
@@ -215,7 +139,7 @@ async function launch(
 	};
 	if (browsersPath && existsSync(browsersPath))
 		env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
-	const log = openSync(paths.logPath, "a", 0o600);
+	const log = openProcessLog(paths.logPath);
 	const prepared = Promise.withResolvers<StartupResult>();
 	const ready = Promise.withResolvers<StartupResult>();
 	let child: Bun.Subprocess;
@@ -652,7 +576,7 @@ export async function renameSession(name: string, newName: string) {
 			return inspect(target, next);
 		},
 	);
-	if (name !== newName && renamed.lastUsedAt) await scheduleRemoval();
+	if (name !== newName) await scheduleRemoval();
 	return renamed;
 }
 
@@ -681,28 +605,39 @@ async function expiredSession(paths: SessionPaths, name: string) {
 
 // The scan is only a hint. Serialize with start, rename and template save.
 // A running daemon owns admission until it accepts the conditional stop.
-export function removeExpiredSession(name: string) {
+export function removeExpiredSession(name: string, expected?: Nomination) {
 	const paths = sessionPaths(name);
 	return withSessionLock(
 		paths,
 		async () => {
 			const candidate = await expiredSession(paths, name);
 			if (!candidate) return false;
-			const { instance, lastUsedAt } = candidate;
-			if (instance && !(await stopIfStillIdle(paths, instance.id, lastUsedAt)))
-				return false;
-			// Automatic removal needs positive evidence that even an unknown
-			// or stale Chrome owner has released the profile.
+			const { revision, instanceId, lastUsedAt } = candidate;
 			if (
-				existsSync(paths.processPath) ||
-				existsSync(paths.tokenPath) ||
-				(await readProfileLock(paths.profilePath)) !== undefined ||
-				(await occupiesSessionSlot(paths))
+				expected &&
+				(expected.revision !== revision ||
+					expected.instanceId !== instanceId ||
+					expected.lastUsedAt !== lastUsedAt)
 			)
 				return false;
-			const stopped = await expiredSession(paths, name);
-			if (stopped?.instance !== null || stopped.lastUsedAt !== lastUsedAt)
+			if (
+				instanceId &&
+				(!lastUsedAt || !(await stopIfStillIdle(paths, instanceId, lastUsedAt)))
+			)
 				return false;
+			if (!(await clearAbandonedInstance(paths, name))) return false;
+			const stopped = await expiredSession(paths, name);
+			if (
+				stopped?.revision !== revision ||
+				stopped.instanceId !== undefined ||
+				stopped.lastUsedAt !== lastUsedAt
+			)
+				return false;
+			if (!lastUsedAt) {
+				// First verified absence starts a full interval, even for an old profile.
+				await saveLastUsed(paths.usagePath, new Date().toISOString());
+				return false;
+			}
 			await removeStoppedSession(paths, name);
 			return true;
 		},
@@ -711,7 +646,15 @@ export function removeExpiredSession(name: string) {
 }
 
 export function runSessionRetention(id: string) {
-	return runRetentionWorker(id, () => sweepSessions(removeExpiredSession));
+	useProcessLogStreams([2]);
+	return runRetentionWorker(id, async (log) => {
+		const finish = await rotateProcessLog(log, [2]);
+		try {
+			return await sweepSessions(removeExpiredSession);
+		} finally {
+			await finish();
+		}
+	});
 }
 
 export async function discardLoginSession(name: string) {

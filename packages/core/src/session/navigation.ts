@@ -1,3 +1,4 @@
+import { copyFileSync } from "node:fs";
 import { z } from "incur";
 import { newTabId } from "./name.ts";
 import { readTabSnapshot, tabSnapshotSchema } from "./tab-state.ts";
@@ -14,7 +15,9 @@ export function planNavigation(
 	entryUrl: string | undefined,
 	useEntry: boolean,
 ): NavigationPlan {
-	const saved = readTabSnapshot(statePath);
+	const saved = readTabSnapshot(statePath, () =>
+		copyFileSync(statePath, `${statePath}.corrupt-${Date.now()}`),
+	);
 	if (saved && saved.tabs.length === 0 && !useEntry)
 		return { ...saved, requireActiveNavigation: false, pluginUrl: entryUrl };
 	const activeTab = saved?.tabs.find(({ id }) => id === saved.activeTabId);

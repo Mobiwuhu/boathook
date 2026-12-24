@@ -1,12 +1,13 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { existsSync, lstatSync } from "node:fs";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import { openSessionSocket } from "../../packages/core/src/daemon/server.ts";
 import { generateToken } from "../../packages/core/src/ipc/auth.ts";
 import { instanceCommand } from "../../packages/core/src/ipc/protocol.ts";
+import { instanceArgument } from "../../packages/core/src/runtime/process-identity.ts";
 import { withPathLock } from "../../packages/core/src/session/lock.ts";
 import {
 	namedId,
@@ -29,7 +30,10 @@ import {
 	saveProfileTemplate,
 	writeLoginDraft,
 } from "../../packages/core/src/session/templates.ts";
-import { createUsageClock } from "../../packages/core/src/session/usage.ts";
+import {
+	createUsageClock,
+	readLastUsed,
+} from "../../packages/core/src/session/usage.ts";
 import { startTestServer } from "../support/session-server.ts";
 import { sendSocketRequest } from "../support/socket-command.ts";
 
@@ -323,8 +327,183 @@ test("a restart between revocation and daemon readiness keeps a single worker al
 		await createUsageClock(paths.usagePath);
 		expect(await sweepSessions(removeExpiredSession)).toBeGreaterThan(0);
 	});
-	// Without a transition in progress, unknown history alone needs no timer.
-	expect(await sweepSessions(removeExpiredSession)).toBeUndefined();
+	expect(await readLastUsed(paths.usagePath)).toBeNull();
+	expect(await sweepSessions(removeExpiredSession)).toBeGreaterThan(0);
+	expect(await readLastUsed(paths.usagePath)).not.toBeNull();
+	expect(existsSync(paths.profilePath)).toBe(true);
+});
+
+test("first verified absence starts one full interval across scans, restarts and an inclusive cutoff", async () => {
+	const paths = await seed("lost");
+	const corrupt = await seed("corrupt");
+	await Bun.write(corrupt.usagePath, "{");
+	await rm(paths.usagePath);
+	await writeRecord(join(paths.dir, "usage.json"), {
+		lastUsedAt: new Date(0).toISOString(),
+	});
+	await Bun.write(paths.statePath, "checkpoint");
+	await Bun.write(`${paths.logPath}.1`, "history");
+	const log = join(root, "run", "retention.log");
+	await Bun.write(log, "global");
+	await configure({ session: { deleteIfIdleFor: "unlimited" } });
+	await sweepSessions(removeExpiredSession);
+	expect(await readLastUsed(paths.usagePath)).toBeNull();
+	await configure(policy);
+	const start = Date.now();
+	try {
+		setSystemTime(start);
+		await sweepSessions(removeExpiredSession);
+		const first = new Date(start).toISOString();
+		expect(await readLastUsed(paths.usagePath)).toBe(first);
+		expect(await readLastUsed(corrupt.usagePath)).toBe(first);
+		setSystemTime(start + week - 1);
+		await sweepSessions(removeExpiredSession);
+		expect(await readLastUsed(paths.usagePath)).toBe(first);
+		expect(await Bun.file(paths.statePath).text()).toBe("checkpoint");
+		expect(await Bun.file(join(paths.profilePath, "sentinel")).text()).toBe(
+			"keep",
+		);
+		setSystemTime(start + week);
+		await sweepSessions(removeExpiredSession);
+		expect(existsSync(paths.dir)).toBe(false);
+		expect(existsSync(corrupt.dir)).toBe(false);
+		expect(await Bun.file(log).text()).toBe("global");
+	} finally {
+		setSystemTime();
+	}
+});
+
+test("dead local locks and verified stale registrations can be cleared without signaling a reused PID", async () => {
+	await configure(policy);
+	const paths = await seed("abandoned");
+	await rm(paths.usagePath);
+	const exited = Bun.spawn([process.execPath, "-e", "process.exit(0)"]);
+	expect(await exited.exited).toBe(0);
+	const lock = join(paths.profilePath, "SingletonLock");
+	await symlink(`${hostname()}-${exited.pid}`, lock);
+	const socket = join(paths.profilePath, "SingletonSocket");
+	const cookie = join(paths.profilePath, "SingletonCookie");
+	const sentinel = join(root, "outside");
+	await Bun.write(sentinel, "untouched");
+	await symlink(sentinel, cookie);
+	await symlink(join(root, "absent.sock"), socket);
+	const instance = {
+		pid: process.pid,
+		id: crypto.randomUUID(),
+		socketPath: paths.socketPath,
+	};
+	await writeRecord(paths.processPath, instance);
+	const starting = join(paths.run, "starting.json");
+	await writeRecord(starting, {
+		name: "abandoned",
+		ownerPid: exited.pid,
+		instance,
+	});
+	generateToken(paths.tokenPath);
+	await sweepSessions(removeExpiredSession);
+	expect(await readLastUsed(paths.usagePath)).not.toBeNull();
+	for (const path of [
+		lock,
+		socket,
+		cookie,
+		paths.processPath,
+		paths.tokenPath,
+		starting,
+	])
+		expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
+	expect(await Bun.file(sentinel).text()).toBe("untouched");
+	expect(existsSync(paths.profilePath)).toBe(true);
+});
+
+test("a live instance marker, startup, listener or uncertain profile keeps missing activity unclaimed", async () => {
+	await configure(policy);
+	const paths = await seed("uncertain");
+	await rm(paths.usagePath);
+	const starting = join(paths.run, "starting.json");
+	const lock = join(paths.profilePath, "SingletonLock");
+	const id = crypto.randomUUID();
+	const proc = Bun.spawn([
+		process.execPath,
+		"-e",
+		"await Bun.sleep(30000)",
+		"--",
+		"--boathook-daemon",
+		instanceArgument(paths.socketPath, id),
+		`--user-data-dir=${paths.profilePath}`,
+	]);
+	const verify = async () => {
+		expect(await sweepSessions(removeExpiredSession)).toBeGreaterThan(0);
+		expect(await readLastUsed(paths.usagePath)).toBeNull();
+		expect(proc.exitCode).toBeNull();
+	};
+	try {
+		await writeRecord(paths.processPath, {
+			pid: proc.pid,
+			id,
+			socketPath: paths.socketPath,
+		});
+		await verify();
+		await rm(paths.processPath);
+		await writeRecord(starting, { name: "uncertain", ownerPid: process.pid });
+		await verify();
+		await rm(starting);
+		const socket = join(paths.profilePath, "SingletonSocket");
+		const other = sessionPaths("browser");
+		prepareSessionDirectories(other);
+		const chrome = await openSessionSocket(other.socketPath);
+		try {
+			await symlink(other.socketPath, socket);
+			await verify();
+			await rm(socket);
+		} finally {
+			chrome.close();
+		}
+		for (const owner of [
+			`${hostname()}-${proc.pid}`,
+			"unknown",
+			"another-host-2147483647",
+		]) {
+			await symlink(owner, lock);
+			await verify();
+			await rm(lock);
+		}
+		for (const socketPath of [
+			paths.socketPath,
+			sessionPaths("old").socketPath,
+		]) {
+			prepareSessionDirectories(sessionPaths("old"));
+			const listener = await openSessionSocket(socketPath);
+			try {
+				await writeRecord(paths.processPath, {
+					pid: process.pid,
+					id,
+					socketPath,
+				});
+				await verify();
+				await rm(paths.processPath);
+			} finally {
+				listener.close();
+			}
+		}
+	} finally {
+		proc.kill();
+		await proc.exited;
+	}
+});
+
+test("a scan cannot reclaim a new session with the same name and timestamp", async () => {
+	await configure(policy);
+	const paths = await seed("reused");
+	const saved = await Bun.file(paths.usagePath).json();
+	let checked = false;
+	await sweepSessions(async (name, nomination) => {
+		await rm(paths.dir, { recursive: true });
+		await seed(name);
+		await writeRecord(paths.usagePath, saved);
+		checked = true;
+		return removeExpiredSession(name, nomination);
+	});
+	expect(checked).toBe(true);
 	expect(existsSync(paths.profilePath)).toBe(true);
 });
 

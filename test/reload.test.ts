@@ -26,6 +26,7 @@ describe("handleReload", () => {
 		expect(result).toEqual({ ok: true, data: "Reloaded Page" });
 		expect(page.reload).toHaveBeenCalledWith({
 			waitUntil: "domcontentloaded",
+			timeout: 30000,
 		});
 	});
 
@@ -35,10 +36,13 @@ describe("handleReload", () => {
 		expect(result).toEqual({ ok: true, data: "Reloaded Page" });
 		expect(page._mockClient.send).toHaveBeenCalledWith(
 			"Network.clearBrowserCache",
+			undefined,
+			{ timeout: 30000 },
 		);
 		expect(page._mockClient.detach).toHaveBeenCalled();
 		expect(page.reload).toHaveBeenCalledWith({
 			waitUntil: "domcontentloaded",
+			timeout: 30000,
 		});
 	});
 

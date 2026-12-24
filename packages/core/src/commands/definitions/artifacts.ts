@@ -155,23 +155,13 @@ export const artifactsCommands = {
 							: options.out;
 					imageOutput(out, [".png", ".jpg", ".jpeg"]);
 					return {
-						run: ({
-							environment,
-							identity,
-							request,
-							config,
-							target,
-							signal,
-							executionDeadline,
-						}) =>
+						run: ({ environment, identity, request, config, target }) =>
 							handleScreenshot(
 								{ capture: environment.capture, target },
 								{ ...options, out },
 								{
 									identity,
 									json: request.json,
-									signal,
-									deadline: executionDeadline,
 									retention: config?.artifacts?.retention?.screenshots,
 								},
 							),
@@ -269,8 +259,8 @@ export const artifactsCommands = {
 				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
 				extendedTimeout: true,
 				options: z.object({ out: callerPath().min(1).optional() }),
-				run: ({ input, videoState }) =>
-					stopVideo(videoState, input.options.out),
+				run: ({ input, videoState, request }) =>
+					stopVideo(videoState, input.options.out, request.json),
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),

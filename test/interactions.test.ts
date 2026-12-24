@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import {
 	type AccessibilityNode,
 	clearRefs,
@@ -39,10 +40,14 @@ describe("strict action targets", () => {
 	test.each([
 		500, 45000,
 	])("click, nearest and role actions borrow the remaining %i ms including dialog handoff", async (ms) => {
-		const click = mock(async (_options: { timeout: number }) => {});
+		const browser = new BrowserOperations({} as never);
+		const click = mock(
+			async (_options: { timeout: number; signal: AbortSignal }) => {},
+		);
 		const boundingBox = async () => ({ x: 0, y: 0, width: 20, height: 20 });
 		const locator = {
 			click,
+			dblclick: click,
 			boundingBox,
 			elementHandles: async () => [
 				{ click, boundingBox, dispose: async () => {} },
@@ -55,6 +60,7 @@ describe("strict action targets", () => {
 		});
 		for (const prepared of [
 			prepareCli(pageCommands.click, "click", ["--", "#go"]),
+			prepareCli(pageCommands.dblclick, "dblclick", ["--", "#go"]),
 			prepareCli(pageCommands.click, "click", ["--near", "Title", "--", "#go"]),
 			prepareCli(pageCommands.find.actions.role, "find role", [
 				"button",
@@ -63,19 +69,23 @@ describe("strict action targets", () => {
 		]) {
 			if (!prepared.ok) throw new Error(prepared.error);
 			const executionDeadline = performance.now() + ms;
-			const res = await prepared.run({
-				target,
-				request: {},
-				executionDeadline,
-			} as never);
+			const { res, signal } = await browser.run(
+				target() as never,
+				{ executionDeadline },
+				async (signal) => ({
+					signal,
+					res: await prepared.run({ target, request: {} } as never),
+				}),
+			);
 			expect(res.ok).toBe(true);
+			expect(click.mock.calls.at(-1)?.[0].signal).toBe(signal);
 			const budget = click.mock.calls.at(-1)?.[0].timeout;
 			expect(budget).toBeGreaterThanOrEqual(
 				Math.max(1, executionDeadline - performance.now() - 251),
 			);
 			expect(budget).toBeLessThanOrEqual(ms - Math.min(250, ms / 10));
 		}
-		expect(click).toHaveBeenCalledTimes(3);
+		expect(click).toHaveBeenCalledTimes(4);
 	});
 	test.each([
 		"combobox",

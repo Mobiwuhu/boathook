@@ -3,11 +3,11 @@ import {
 	type AccessibilityNode,
 	clearRefs,
 	createRefState,
+	fromAriaSnapshot,
 	getRefs,
 	getRefsGeneration,
 	isStale,
 	markStale,
-	parseAriaSnapshot,
 	resolveLocator,
 	resolveRef,
 	verifyDocuments,
@@ -43,58 +43,46 @@ function makeNode(
 	return { role, name, children };
 }
 
-describe("parseAriaSnapshot", () => {
-	test("parses simple nodes", () => {
-		const snapshot = `- heading "Title" [level=1]\n- button "Submit"`;
-		const nodes = parseAriaSnapshot(snapshot);
-
-		expect(nodes.length).toBe(2);
-		expect(nodes[0].role).toBe("heading");
-		expect(nodes[0].name).toBe("Title");
-		expect(nodes[0].level).toBe(1);
-		expect(nodes[1].role).toBe("button");
-		expect(nodes[1].name).toBe("Submit");
+describe("fromAriaSnapshot", () => {
+	test("preserves nested text, punctuation, levels and state", () => {
+		const [root] = fromAriaSnapshot([
+			{
+				role: "main",
+				children: [
+					"Hello: world",
+					{ role: "heading", name: "Title", level: 2 },
+					{ role: "paragraph", text: "Welcome back." },
+					{ role: "checkbox", checked: "mixed", disabled: true, ref: "e1" },
+					{ role: "tab", name: "Selected", selected: true },
+					{ role: "button", expanded: true },
+				],
+			},
+		]);
+		expect(root?.children).toEqual([
+			{ role: "text", name: "Hello: world" },
+			{ role: "heading", name: "Title", level: 2 },
+			{ role: "paragraph", name: "Welcome back." },
+			{
+				role: "checkbox",
+				name: "",
+				checked: "mixed",
+				disabled: true,
+				driverRef: "e1",
+			},
+			{ role: "tab", name: "Selected", selected: true },
+			{ role: "button", name: "", expanded: true },
+		]);
 	});
-
-	test("parses nested nodes", () => {
-		const snapshot = `- navigation "Main":\n  - link "Home"\n  - link "About"`;
-		const nodes = parseAriaSnapshot(snapshot);
-
-		expect(nodes.length).toBe(1);
-		expect(nodes[0].role).toBe("navigation");
-		expect(nodes[0].children?.length).toBe(2);
-		expect(nodes[0].children?.[0].name).toBe("Home");
-	});
-
-	test("never interprets an unlabeled field value as its name", () => {
-		const nodes = parseAriaSnapshot(
-			'- textbox [active] [ref=e1]: private\n- searchbox [ref=e2]: private\n- textbox "Label" [ref=e3]: private',
-		);
-		expect(nodes.map((node) => node.name)).toEqual(["", "", "Label"]);
+	test("never uses a field value as a name or copies unfiltered metadata", () => {
+		const raw = [
+			{ role: "textbox", text: "private", placeholder: "private" },
+			{ role: "searchbox", text: "private" },
+			{ role: "textbox", name: "Label", text: "private" },
+			{ role: "link", name: "Home", url: "/path?secret=private" },
+		];
+		const nodes = fromAriaSnapshot(raw);
+		expect(nodes.map((node) => node.name)).toEqual(["", "", "Label", "Home"]);
 		expect(JSON.stringify(nodes)).not.toContain("private");
-	});
-	test("parses text content as name", () => {
-		const snapshot = `- paragraph: Welcome back.`;
-		const nodes = parseAriaSnapshot(snapshot);
-
-		expect(nodes[0].role).toBe("paragraph");
-		expect(nodes[0].name).toBe("Welcome back.");
-	});
-
-	test("skips /url metadata lines", () => {
-		const snapshot = `- link "Home":\n  - /url: "#home"`;
-		const nodes = parseAriaSnapshot(snapshot);
-
-		expect(nodes.length).toBe(1);
-		expect(nodes[0].children).toBeUndefined();
-	});
-
-	test("parses text nodes with quoted content", () => {
-		const snapshot = `- text: "Count: 0"`;
-		const nodes = parseAriaSnapshot(snapshot);
-
-		expect(nodes[0].role).toBe("text");
-		expect(nodes[0].name).toBe("Count: 0");
 	});
 });
 

@@ -1,4 +1,4 @@
-import { copyFileSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { z } from "incur";
 import { tabNameSchema } from "./name.ts";
 
@@ -31,17 +31,21 @@ export const tabSnapshotSchema = z
 export type SavedTab = z.infer<typeof savedTabSchema>;
 export type TabSnapshot = z.infer<typeof tabSnapshotSchema>;
 
-export function readTabSnapshot(path: string): TabSnapshot | null {
+export function readTabSnapshot(
+	path: string,
+	onCorrupt?: () => void,
+): TabSnapshot | null {
+	let raw: string;
 	try {
-		return tabSnapshotSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+		raw = readFileSync(path, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-			try {
-				copyFileSync(path, `${path}.corrupt-${Date.now()}`);
-			} catch {
-				// Best effort when the damaged state cannot be read.
-			}
-		}
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+	try {
+		return tabSnapshotSchema.parse(JSON.parse(raw));
+	} catch {
+		onCorrupt?.();
 		return null;
 	}
 }

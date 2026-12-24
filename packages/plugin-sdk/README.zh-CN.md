@@ -56,9 +56,12 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 ## 插件接口
 
+普通页面命令使用 SDK 定义的 `PluginPage`、`PluginHandle` 和 `PluginElement`。宿主负责适配底层驱动。只有确实需要原生能力时，才在 `prepareContext` 中直接使用 `context`，或在 `preparePage` 中使用 `rawPage`。这些原生接口的类型随 Patchright 版本变化。
+
 `create({ command })` 是同步工厂。每个运行中的会话为本插件调用一次，共享状态保存在闭包中。打包也会调用工厂收集命令声明，浏览器初始化放在生命周期钩子里。
 
 - `command.page({ name, summary, args, flags, run })` 将 `{ page, input, execution }` 交给 `run`。boathook 在前面的会话独占操作结束后绑定标签页。同一页按序执行至清理结束，不同页可以并行。
+- 受管页的 `page.evaluate(fn, arg, isolatedContext?)` 和 `page.evaluateHandle(fn, arg, isolatedContext?)` 默认在隔离环境执行。要访问网站脚本定义的全局变量，将第三个参数设为 `false`。`preparePage` 中的 `rawPage` 遵循驱动原生接口。
 - `command.inspect({ name, summary, args, flags, run })` 只提供 `input`、`execution` 和 `config.current` 副本。检查按会话顺序执行，不能改配置或访问页面，也不会更新 `LAST USED`。
 - `command.session({ name, summary, args, flags, run })` 将 `{ config, input, execution }` 交给 `run`。命令在会话内独占执行，零页时也可用。`config.current` 提供含默认值的已提交配置。返回 `config.change(saved => ({ options, data }))` 可提交新的配置和成功回执。
 - `input` 由解析后的 `args` 与 `flags` 合并而成，字段名必须唯一。文件参数用 `callerPath()` 按调用 CLI 时的目录解析相对路径。文件列表用 `z.array(callerPath())`。

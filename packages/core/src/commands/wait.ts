@@ -5,6 +5,7 @@ import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "incur";
 import { errors } from "playwright";
 import { requireLiveDocument } from "../browser/document.ts";
+import { driverOptions } from "../browser/driver.ts";
 import {
 	requireAttachedRef,
 	requireCurrentRefs,
@@ -143,7 +144,10 @@ export async function handleWait(
 				if (!(error instanceof errors.TimeoutError)) throw error;
 				continue;
 			}
-			await sleep(timeout, undefined, { signal });
+			// A false probe can consume the remaining polling budget in Chrome.
+			const pause = Math.min(timeout, deadline - performance.now());
+			if (pause <= 0) return timedOut(condition);
+			await sleep(pause, undefined, { signal });
 		}
 	};
 
@@ -185,7 +189,7 @@ export async function handleWait(
 				if (left <= 0) return timedOut(description);
 				await locator.waitFor({
 					state: expected,
-					timeout: Math.min(timeout, left),
+					...driverOptions(Math.min(timeout, left)),
 				});
 				requireLiveDocument(root);
 				if (isRef) await requireCurrentRefs();
@@ -203,7 +207,7 @@ export async function handleWait(
 			return await poll(
 				t("commands.wait.loadState", { load }),
 				async (timeout) => {
-					await target().waitForLoadState(load, { timeout });
+					await target().waitForLoadState(load, driverOptions(timeout));
 					return success(t("commands.wait.reachedLoadState", { load }), {
 						state: load,
 					});
@@ -231,7 +235,7 @@ export async function handleWait(
 			return await poll(
 				t("commands.wait.pageTextContain", { text }),
 				async (timeout) => {
-					const body = await target().innerText("body", { timeout });
+					const body = await target().innerText("body", driverOptions(timeout));
 					if (body.includes(text))
 						return success(t("commands.wait.pageContains", { text }), {
 							waited: "text",
@@ -276,8 +280,7 @@ export async function handleWait(
 								"commands.wait.synchronousExpressionRequired",
 							),
 						},
-						{ timeout },
-						false,
+						{ ...driverOptions(timeout), isolatedContext: false },
 					);
 				if (typeof result === "object")
 					return {

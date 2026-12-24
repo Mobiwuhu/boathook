@@ -43,12 +43,11 @@ export async function handleSeo(
 		checks?: Set<string>;
 		score?: boolean;
 		json?: boolean;
-		deadline?: number;
 	} = {},
 ): Promise<Response> {
 	try {
 		if (options.url !== undefined) {
-			await loadCheckPage(page, options.url, options.deadline);
+			await loadCheckPage(page, options.url);
 		}
 
 		const pageUrl = page.url();

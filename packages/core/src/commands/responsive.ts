@@ -65,10 +65,9 @@ export async function handleResponsive(
 		breakpoints: Breakpoint[];
 		out?: string;
 		json?: boolean;
-		deadline?: number;
 	},
 ): Promise<Response> {
-	const { url, breakpoints, out, json, deadline } = options;
+	const { url, breakpoints, out, json } = options;
 	const outDir = out ?? artifactDirectory("responsive");
 	const timestamp = Date.now();
 
@@ -89,7 +88,6 @@ export async function handleResponsive(
 			);
 			const capture = await loadCapturePage(page, url, {
 				viewport: { width: bp.width, height: bp.height },
-				deadline,
 			});
 			await capture(screenshotPath);
 			results.push({

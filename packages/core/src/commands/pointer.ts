@@ -1,8 +1,9 @@
 import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Locator, Page } from "playwright";
+import { checkDriverDeadline, driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 
 const finite = z
 	.string()
@@ -84,11 +85,10 @@ export function movePointer(
 	page: Page,
 	args: z.infer<typeof moveArgs>,
 	options: MotionInput,
-	deadline?: number,
 ): Promise<Response> {
 	const x = Number(args.x),
 		y = Number(args.y);
-	browserTimeout(deadline);
+	checkDriverDeadline();
 	return page.mouse
 		.move(x, y, motion(options))
 		.then(() => jsonResponse({ moved: true, x, y }));
@@ -97,7 +97,6 @@ export function movePointer(
 export async function wheelPointer(
 	page: Page,
 	args: z.infer<typeof wheelArgs>,
-	deadline?: number,
 ): Promise<Response> {
 	const deltaY = Number(args.dy ?? 100),
 		deltaX = Number(args.dx ?? 0);
@@ -114,7 +113,7 @@ export async function wheelPointer(
 					});
 				}),
 			paint,
-			{ timeout: browserTimeout(deadline) },
+			driverOptions(),
 		);
 		await ready.dispose();
 	};
@@ -128,7 +127,10 @@ export async function dragPointer(
 	source: Locator,
 	target: Locator,
 	options: MotionInput,
-	timeout: number,
 ): Promise<void> {
-	await source.dragTo(target, { ...motion(options), timeout });
+	// The input owner must see the actual release before handing the page over.
+	await source.dragTo(target, {
+		...motion(options),
+		timeout: driverOptions().timeout,
+	});
 }

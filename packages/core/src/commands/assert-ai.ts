@@ -3,6 +3,7 @@ import { t } from "@boathook/i18n";
 import { z } from "incur";
 import type { Page } from "playwright";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
+import { driverOptions } from "../browser/driver.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
 import type { Response } from "../ipc/protocol.ts";
 
@@ -100,7 +101,7 @@ export async function handleAssertAi(
 	// Also get page text for context
 	let pageText = "";
 	try {
-		pageText = await page.innerText("body");
+		pageText = await page.innerText("body", driverOptions());
 		// Truncate to avoid token limits
 		if (pageText.length > 3000) {
 			pageText = `${pageText.slice(0, 3000)}...`;
