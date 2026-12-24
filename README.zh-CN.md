@@ -472,6 +472,7 @@ boathook --session qa tab list
 ```bash
 boathook session list
 boathook session status qa
+boathook session logs qa --out diagnosis.zip
 boathook --json session list --idle 7d
 ```
 
@@ -540,6 +541,14 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 配置格式错误或读取失败时，清理进程暂停删除，每分钟重试，修复后自动恢复。关闭删除规则或没有待回收会话时，进程退出。日志位于状态目录的 `run/retention.log`。
 
 **日志轮转。** 每个会话的 `daemon.log` 和共用的 `run/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
+
+**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`session.json` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
+
+- `events.jsonl` 用 `instanceId` 区分每次启动，用 `traceId` 关联同一命令的排队、执行、响应和超时收尾。可以查看就绪时的版本、Chrome 断连、停机原因和监督线程超时。缺少退出记录时，无法仅凭最后一条命令推断崩溃原因。
+- `summary.json` 统计导出的事件、忽略的行、跳过及截断的文件。每个日志文件最多读取末尾 10 MiB。轮转、日志级别或突然掉电都可能让记录不完整。没有可识别事件时返回 `NO_SESSION_LOGS`。
+- 归档仅保留预定义字段，省略原始文本、参数、脚本、网址、配置、浏览器资料和共用的清理日志。插件命令统一记为 `plugin`。分享前请检查命令名、时间和版本信息。
+
+`session list` 遇到无法核验的记录时仍显示其他会话。故障行显示 `unknown`，JSON 中标记 `SESSION_RECORD_UNREADABLE`。无法确认名称时，`@` 后的目录 ID 仅供定位。查询不会备份损坏的标签文件，启动恢复时才会备份。
 
 ## 复用登录态
 

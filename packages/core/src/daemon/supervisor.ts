@@ -13,6 +13,7 @@ export type ExecuteCommand = (
 	command: string,
 	run: (execution: CommandExecution) => Promise<Response>,
 	timeout?: number,
+	onCleanup?: (phase: "draining" | "settled") => void,
 ) => Promise<Response>;
 type Invocation = {
 	name: string;
@@ -65,11 +66,18 @@ export class CommandSupervisor {
 	): Work<void> => {
 		const done = Promise.withResolvers<void>();
 		let available = true;
-		const execute: ExecuteCommand = async (name, run, timeout) => {
+		const execute: ExecuteCommand = async (name, run, timeout, onCleanup) => {
 			if (!available)
 				throw new Error(t("daemon.supervisor.reservationAlreadyUsed"));
 			available = false;
-			const scope = new Operation(() => this.publishDeadline());
+			let draining = false;
+			const scope = new Operation(() => {
+				this.publishDeadline();
+				if (!draining && scope.status === "draining") {
+					draining = true;
+					onCleanup?.("draining");
+				}
+			});
 			const invocation = {
 				name,
 				startedAt: performance.now(),
@@ -86,6 +94,7 @@ export class CommandSupervisor {
 			done.resolve(
 				work.settled.then(() => {
 					this.running.delete(invocation);
+					if (draining) onCleanup?.("settled");
 				}),
 			);
 			try {

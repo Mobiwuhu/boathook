@@ -9,7 +9,7 @@ import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { isPathLocked, withPathLock } from "./lock.ts";
 import { profileNameSchema } from "./name.ts";
-import { type SessionPaths, sessionPathsById } from "./paths.ts";
+import { isSessionId, type SessionPaths, sessionPathsById } from "./paths.ts";
 import { isProcessAlive, isSessionDaemonProcess } from "./process.ts";
 import { profileInUse } from "./request.ts";
 import {
@@ -78,18 +78,10 @@ export async function readStartingSession(paths: SessionPaths) {
 	return occupied ? startup : null;
 }
 
-async function sessionRunIds() {
+export async function sessionRunIds() {
 	return (await listDirectories(join(stateRoot(), "run")))
 		.map((directory) => basename(directory))
-		.filter((id) => /^[a-f0-9]{20}$/.test(id));
-}
-
-export async function listStartingSessions() {
-	const ids = await sessionRunIds();
-	const startups = await Promise.all(
-		ids.map((id) => readStartingSession(sessionPathsById(id))),
-	);
-	return startups.filter((startup) => startup !== null);
+		.filter(isSessionId);
 }
 
 async function checkCapacity(paths: SessionPaths, limit: number) {

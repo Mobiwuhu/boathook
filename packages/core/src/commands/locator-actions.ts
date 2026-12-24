@@ -94,7 +94,7 @@ export type ElementInvocation = {
 };
 
 export async function runElementAction(
-	context: PageInvocation,
+	context: Pick<PageInvocation, "target" | "page" | "request">,
 	target: string,
 	locate: (root: DocumentRoot) => Locator | Promise<Locator>,
 	run: (element: ElementInvocation) => Promise<Response>,

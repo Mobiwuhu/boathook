@@ -32,6 +32,11 @@ export const downloadOptions = z.object({
 });
 type Checks = z.infer<typeof downloadOptions>;
 
+type DownloadContext = Pick<
+	PageInvocation,
+	"target" | "page" | "request" | "config" | "executionDeadline" | "signal"
+> & { activeTabState: Pick<PageInvocation["activeTabState"], "downloads"> };
+
 // A failed expectation or cancelled transfer cannot truncate the destination.
 async function publish(
 	source: string,
@@ -52,7 +57,7 @@ async function publish(
 }
 
 async function claim(
-	ctx: PageInvocation,
+	ctx: DownloadContext,
 	signal: AbortSignal,
 	selector?: string,
 ) {
@@ -88,7 +93,7 @@ async function claim(
 }
 
 export async function handleDownload(
-	ctx: PageInvocation,
+	ctx: DownloadContext,
 	checks: Checks,
 	path: string,
 	selector?: string,

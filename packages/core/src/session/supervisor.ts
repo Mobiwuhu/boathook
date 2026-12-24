@@ -8,8 +8,6 @@ import { copyProfile } from "../browser/profile.ts";
 import { readIdleDeletionMs, readLocalConfig } from "../config/local.ts";
 import {
 	changePluginState,
-	configSummary,
-	launchSettings,
 	resolveStartConfig,
 	type SessionConfig,
 	type StartOptions,
@@ -26,13 +24,12 @@ import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import {
-	listStartingSessions,
 	occupiesSessionSlot,
 	readStartingInstance,
-	readStartingSession,
 	type TrackSessionLaunch,
 	withSessionSlot,
 } from "./admission.ts";
+import { inspect } from "./inspect.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
 import {
 	openProcessLog,
@@ -58,7 +55,7 @@ import {
 	stopRunning,
 	waitForBrowserShutdown,
 } from "./recovery.ts";
-import { requireSession, running, sessionActivity } from "./request.ts";
+import { requireSession, running } from "./request.ts";
 import {
 	type Nomination,
 	removalCandidate,
@@ -72,15 +69,13 @@ import {
 	startupCleanupTimeoutMs,
 } from "./startup.ts";
 import {
-	listSessionRecords,
 	readSession,
 	renameRecordDirectory,
 	type SessionRecord,
 	writeRecord,
 } from "./store.ts";
-import { readActiveTabUrl } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
-import { isIdle, saveLastUsed } from "./usage.ts";
+import { saveLastUsed } from "./usage.ts";
 
 export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
@@ -113,45 +108,6 @@ function withSessionPluginReferences<T>(
 	);
 }
 
-async function inspect(
-	paths: SessionPaths,
-	record: SessionRecord,
-	{ allowUnknown = false, includeActiveCommand = false, starting = false } = {},
-) {
-	const activity = await sessionActivity(paths).catch((error: unknown) => {
-		if (
-			(allowUnknown || starting) &&
-			isCommandError(error) &&
-			error.code === "SESSION_BUSY"
-		)
-			return undefined;
-		throw error;
-	});
-	const active = activity?.instance;
-	let state: "running" | "starting" | "stopped" | "unknown" = "stopped";
-	if (active) state = "running";
-	else if (starting) state = "starting";
-	else if (!activity) state = "unknown";
-	const { config, ...session } = record;
-	return {
-		...session,
-		...launchSettings(config),
-		lastUsedAt: state === "starting" ? null : (activity?.lastUsedAt ?? null),
-		activeUrl: readActiveTabUrl(paths.statePath),
-		config: { path: paths.sessionPath, ...configSummary(config) },
-		state,
-		pid: active?.pid,
-		...(active?.restartRequired && { restartRequired: true }),
-		...(includeActiveCommand &&
-			active && {
-				activeCommand: active.activeCommand,
-				running: active.running,
-				queued: active.queued,
-				configurationUpdate: active.configurationUpdate,
-			}),
-	} as const;
-}
-
 async function finishStart(
 	paths: SessionPaths,
 	record: SessionRecord,
@@ -164,47 +120,6 @@ async function finishStart(
 			await requireLogin(record.name, record.config.login);
 	}
 	return inspect(paths, record);
-}
-
-function startingStatus(name: string) {
-	return { name, state: "starting", lastUsedAt: null } as const;
-}
-
-export async function listSessions(onlyRunning: boolean, idleMs?: number) {
-	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
-	// Read reservations first. A published session may lose its reservation during this query.
-	const startups = onlyRunning ? [] : await listStartingSessions();
-	const starting = new Set(startups.map((startup) => startup.name));
-	const records = await listSessionRecords();
-	const sessions = await Promise.all(
-		records.map((record) =>
-			inspect(sessionPaths(record.name), record, {
-				allowUnknown: true,
-				includeActiveCommand: cutoff !== undefined,
-				starting: starting.delete(record.name),
-			}),
-		),
-	);
-	return [...sessions, ...Array.from(starting, startingStatus)]
-		.filter(
-			(s) =>
-				(!onlyRunning || s.state === "running") &&
-				(cutoff === undefined || isIdle(s, cutoff)),
-		)
-		.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-export async function sessionStatus(name: string) {
-	const paths = sessionPaths(name);
-	const starting = (await readStartingSession(paths))?.name === name;
-	if (starting) {
-		const record = await readSession(paths.sessionPath);
-		if (record?.name !== name) return startingStatus(name);
-		return inspect(paths, record, { includeActiveCommand: true, starting });
-	}
-	return inspect(paths, await requireSession(paths, name), {
-		includeActiveCommand: true,
-	});
 }
 
 async function launch(

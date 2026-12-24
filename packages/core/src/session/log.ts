@@ -12,8 +12,8 @@ import {
 import { finished } from "node:stream/promises";
 import { createStream } from "rotating-file-stream";
 
-const limit = 10 * 1024 * 1024;
-const history = 3;
+export const logLimit = 10 * 1024 * 1024;
+export const logHistory = 3;
 const { symbols } = dlopen(
 	process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6",
 	{
@@ -21,7 +21,7 @@ const { symbols } = dlopen(
 	},
 );
 
-function privateFile(file: Stats) {
+export function privateFile(file: Stats) {
 	return file.isFile() && file.nlink === 1 && file.uid === process.getuid?.();
 }
 
@@ -94,13 +94,13 @@ export async function rotateProcessLog(
 			if (!bound) bound = bind();
 			if (!bound) return;
 			const file = fstatSync(outputs[0]);
-			if (file.size < limit) return;
+			if (file.size < logLimit) return;
 			const current = lstatSync(path);
 			if (file.dev !== current.dev || file.ino !== current.ino) {
 				bound = false;
 				return;
 			}
-			for (let i = 1; i <= history; i++) {
+			for (let i = 1; i <= logHistory; i++) {
 				const entry = lstatSync(`${path}.${i}`, { throwIfNoEntry: false });
 				if (entry && !privateFile(entry)) return;
 			}
@@ -108,8 +108,8 @@ export async function rotateProcessLog(
 			// checks the actual file size and rotates the numbered archives.
 			bound = false;
 			const stream = createStream(path, {
-				rotate: history,
-				size: `${limit}B`,
+				rotate: logHistory,
+				size: `${logLimit}B`,
 				mode: 0o600,
 			});
 			await finished(stream.end());

@@ -1,5 +1,7 @@
 import {
+	BUILTIN_COMMANDS,
 	describeDevice,
+	exportSessionLogs,
 	listDevices,
 	listSessions,
 	positiveDurationMs,
@@ -298,6 +300,21 @@ export function createProgram(json: boolean) {
 					(data) =>
 						t("cli.program.lastUsed", { lastUsedAt: data.lastUsedAt ?? "-" }),
 				),
+		}),
+		local("session logs", {
+			description: t("cli.program.exportSessionLogs"),
+			args: requiredName,
+			options: z.object({
+				out: z.string().min(1).describe(t("cli.program.diagnosticsPath")),
+			}),
+			async run({ args, options }) {
+				const result = await exportSessionLogs(
+					args.name,
+					options.out,
+					BUILTIN_COMMANDS,
+				);
+				writeResult("session logs", result, { json, text: result.path });
+			},
 		}),
 		local("session stop", {
 			description: t("cli.program.closeBrowserSessionAndRetainRecoverable"),

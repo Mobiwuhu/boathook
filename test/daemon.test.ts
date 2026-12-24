@@ -667,7 +667,7 @@ describe("daemon server", () => {
 			},
 			{ usage: { ...clock, save }, onExit: exit },
 		);
-		if (scenario === "crash") await shutdown({ saveTabs: false, exitCode: 1 });
+		if (scenario === "crash") await shutdown({ reason: "chrome-disconnected" });
 		else {
 			const response = await sendCommand(config.socketPath, shutdownCommand);
 			expect(response.ok).toBe(scenario === "normal");

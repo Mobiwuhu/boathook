@@ -56,6 +56,8 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 ## 插件接口
 
+普通页面命令使用 SDK 定义的 `PluginPage`、`PluginHandle` 和 `PluginElement`。宿主负责适配底层驱动。只有确实需要原生能力时，才在 `prepareContext` 中直接使用 `context`，或在 `preparePage` 中使用 `rawPage`。这些原生接口的类型随 Patchright 版本变化。
+
 `create({ command })` 是同步工厂。每个运行中的会话为本插件调用一次，共享状态保存在闭包中。打包也会调用工厂收集命令声明，浏览器初始化放在生命周期钩子里。
 
 - `command.page({ name, summary, args, flags, run })` 将 `{ page, input, execution }` 交给 `run`。boathook 在前面的会话独占操作结束后绑定标签页。同一页按序执行至清理结束，不同页可以并行。

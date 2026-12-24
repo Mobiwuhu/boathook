@@ -107,7 +107,7 @@ function report(filled: string[], errors: string[]): Response {
 }
 
 export async function handleForm(
-	context: PageInvocation,
+	context: Pick<PageInvocation, "target" | "page" | "request" | "signal">,
 	fields: Field[],
 ): Promise<Response> {
 	const root = context.target();

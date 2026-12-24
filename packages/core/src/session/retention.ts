@@ -1,16 +1,18 @@
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { readIdleDeletionMs } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { stateRoot } from "../storage/paths.ts";
 import { startupPath } from "./admission.ts";
 import { isPathLocked } from "./lock.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { sessionActivity } from "./request.ts";
-import { listDirectories, readSession, type SessionRecord } from "./store.ts";
+import {
+	readStoredSession,
+	type SessionRecord,
+	sessionDirectories,
+} from "./store.ts";
 import { isPendingLoginSession } from "./templates.ts";
 
 const minute = 60_000;
@@ -89,13 +91,12 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 	const logger = createLogger();
 	let removed = false;
 	let next = Infinity;
-	const directories = await listDirectories(join(stateRoot(), "sessions"));
+	const directories = await sessionDirectories();
 	for (const dir of directories) {
 		try {
-			const record = await readSession(join(dir, "session.json"));
+			const record = await readStoredSession(dir);
 			if (!record) continue;
 			const paths = sessionPaths(record.name);
-			if (paths.dir !== dir) continue;
 			const candidate = await removalCandidate(paths, record, deleteIfIdleFor);
 			if (!candidate) {
 				// A restart can revoke the checkpoint before its new daemon is ready.

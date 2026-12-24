@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { getLanguage, t, withLanguage } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { z } from "incur";
+import driver from "playwright/package.json";
 import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
@@ -19,6 +20,7 @@ import {
 } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
+import { recordFinalEvent, sessionEventData } from "../session/events.ts";
 import { rotateProcessLog, useProcessLogStreams } from "../session/log.ts";
 import {
 	type NavigationPlan,
@@ -83,7 +85,7 @@ async function awaitNavigation(signal: AbortSignal): Promise<NavigationPlan> {
 
 // One small worker per daemon, no extra command processes. All active
 // requests share the earliest hard deadline. Zero disarms the watchdog.
-function createWatchdog(profile: string, marker: string) {
+function createWatchdog(profile: string, marker: string, instanceId: string) {
 	const clock = new BigInt64Array(new SharedArrayBuffer(8));
 	const worker = new Worker(
 		compiledExecutable
@@ -91,7 +93,13 @@ function createWatchdog(profile: string, marker: string) {
 			: new URL("./watchdog.ts", import.meta.url),
 		{ smol: true, ref: false },
 	);
-	worker.postMessage({ clock, profile, marker, language: getLanguage() });
+	worker.postMessage({
+		clock,
+		profile,
+		marker,
+		instanceId,
+		language: getLanguage(),
+	});
 	return (deadline: number | undefined) => {
 		const value =
 			deadline === undefined
@@ -111,13 +119,16 @@ function createWatchdog(profile: string, marker: string) {
 	};
 }
 
-export async function runSessionDaemon(): Promise<void> {
+export async function runSessionDaemon(version: string): Promise<void> {
 	useProcessLogStreams([1, 2]);
 	const launch = launchSchema.parse(JSON.parse(await Bun.stdin.text()));
-	await withLanguage(launch.language, () => startDaemon(launch));
+	await withLanguage(launch.language, () => startDaemon(launch, version));
 }
 
-async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
+async function startDaemon(
+	{ id, record }: z.infer<typeof launchSchema>,
+	version: string,
+) {
 	const paths = sessionPaths(record.name);
 	prepareSessionDirectories(paths);
 	const logger = createLogger();
@@ -136,26 +147,26 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	};
 	const instance = { id, pid: process.pid, socketPath: paths.socketPath };
 	const marker = instanceArgument(paths.socketPath, id);
-	const watchDeadline = createWatchdog(paths.profilePath, marker);
+	const watchDeadline = createWatchdog(paths.profilePath, marker, id);
 
 	const startup = new AbortController();
 	let daemon: Awaited<ReturnType<typeof startServer>> | undefined;
-	let pendingShutdown: { saveTabs: boolean; exitCode: number } | undefined;
+	type StopReason = "signal" | "chrome-disconnected";
+	let pendingShutdown: StopReason | undefined;
 	function cancelStartup(reason: string) {
 		if (startup.signal.aborted) return;
 		startup.abort(new Error(reason));
 		watchDeadline(performance.now() + startupCleanupTimeoutMs);
 	}
-	function terminate(saveTabs: boolean, exitCode: number, reason: string) {
-		if (daemon) {
-			void daemon.shutdown({ saveTabs, exitCode });
-		} else {
-			pendingShutdown ??= { saveTabs, exitCode };
-			cancelStartup(reason);
+	function terminate(reason: StopReason, message: string) {
+		if (daemon) void daemon.shutdown({ reason });
+		else {
+			pendingShutdown ??= reason;
+			cancelStartup(message);
 		}
 	}
 	const onSignal = () =>
-		terminate(true, 0, t("daemon.main.sessionStartupWasCancelled"));
+		terminate("signal", t("daemon.main.sessionStartupWasCancelled"));
 	const onLauncherExit = () =>
 		cancelStartup(t("daemon.main.sessionStartupWasCancelled"));
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
@@ -172,10 +183,12 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 	let browser: Awaited<ReturnType<typeof launchChrome>> | undefined;
 	let browserClosed = false;
 	function onDisconnect() {
-		logger.error(t("daemon.main.chromeDisconnectedClosingSession"));
+		logger.error(
+			t("daemon.main.chromeDisconnectedClosingSession"),
+			sessionEventData(id, { event: "chrome-disconnected" }),
+		);
 		terminate(
-			false,
-			1,
+			"chrome-disconnected",
 			t("daemon.main.chromeDisconnectedBeforeSessionWasReady"),
 		);
 	}
@@ -301,9 +314,21 @@ async function startDaemon({ id, record }: z.infer<typeof launchSchema>) {
 			}),
 		);
 		watchDeadline(undefined);
+		recordFinalEvent(id, { event: "startup-failed" });
 		signalStartupFailure(error, failureCode);
 		throw error;
 	}
-	if (pendingShutdown) await daemon.shutdown(pendingShutdown);
-	else if (process.connected) signalStartup({ ok: true, phase: "ready" });
+	if (pendingShutdown) await daemon.shutdown({ reason: pendingShutdown });
+	else if (process.connected) {
+		logger.info(
+			t("daemon.main.sessionStartupPhase"),
+			sessionEventData(id, {
+				event: "ready",
+				boathook: version,
+				chrome: browser.context.browser()?.version(),
+				patchright: driver.version,
+			}),
+		);
+		signalStartup({ ok: true, phase: "ready" });
+	}
 }

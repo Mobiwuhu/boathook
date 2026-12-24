@@ -24,6 +24,8 @@ export { loadProductPlugin } from "./plugins/modules.ts";
 export { positiveDurationMs } from "./runtime/duration.ts";
 export { chromeExecutable } from "./runtime/executables.ts";
 export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
+export { exportSessionLogs } from "./session/diagnostics.ts";
+export { listSessions, sessionStatus } from "./session/inspect.ts";
 export {
 	parseProfileName,
 	profileNameSchema,
@@ -37,11 +39,9 @@ export { SessionStopError } from "./session/recovery.ts";
 export { sessionCommand, sessionRequest } from "./session/request.ts";
 export { activateRetention } from "./session/retention-worker.ts";
 export {
-	listSessions,
 	removeSession,
 	renameSession,
 	reseedSession,
-	sessionStatus,
 	setSessionPluginEnabled,
 	startSession,
 	stopSession,

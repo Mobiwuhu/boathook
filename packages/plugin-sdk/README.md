@@ -56,6 +56,8 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 ## Plugin API
 
+Use the SDK’s `PluginPage`, `PluginHandle` and `PluginElement` for page commands. The host adapts them to the browser driver. For native operations, `prepareContext` provides `context` and `preparePage` provides `rawPage`. Those native types follow the installed Patchright version.
+
 `create({ command })` runs synchronously once for this plugin in each running session. Keep shared state in its closure. Packaging calls the same factory to discover commands. Browser setup belongs in lifecycle hooks.
 
 - `command.page({ name, summary, args, flags, run })` gives `run` a `{ page, input, execution }` object. boathook binds the tab after earlier exclusive session operations finish. The same tab runs commands in order through cleanup. Different tabs can run commands concurrently.

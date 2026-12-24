@@ -33,7 +33,8 @@ async function dispatch(argv: string[]): Promise<void> {
 	});
 	if (argv[0] === "--boathook-daemon") {
 		const { runSessionDaemon } = await import("@boathook/core/daemon");
-		await runSessionDaemon();
+		const { default: pkg } = await import("../package.json");
+		await runSessionDaemon(pkg.version);
 		return;
 	}
 	const cli = await import("./command.ts");

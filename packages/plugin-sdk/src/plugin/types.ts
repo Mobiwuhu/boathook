@@ -1,7 +1,8 @@
 /// <reference types="chrome-types" />
 
 import type { z } from "incur";
-import type { BrowserContext, ElementHandle, Page } from "patchright-core";
+import type { BrowserContext, Page } from "patchright-core";
+import type { PluginPage } from "./page.ts";
 
 export type CommandAttachment = Readonly<{
 	name: string;
@@ -35,56 +36,6 @@ export type NetworkRule = Omit<chrome.declarativeNetRequest.Rule, "id">;
 export type NetworkRules = {
 	replace(rules: readonly NetworkRule[]): Promise<void>;
 };
-
-export type PluginElement = Pick<ElementHandle, "boundingBox" | "dispose">;
-export type PluginHandle = {
-	asElement(): PluginElement | null;
-	dispose(): Promise<void>;
-};
-
-declare const playwrightPage: Page;
-
-type PageFunction<Result, Arg> = Parameters<
-	typeof playwrightPage.evaluate<Result, Arg>
->[0];
-
-/** Operations bound to one managed tab. */
-export type PluginPage = Readonly<
-	Pick<Page, "url" | "title"> & {
-		evaluate<Result, Arg>(
-			fn: PageFunction<Result, Arg>,
-			arg: Arg,
-			isolatedContext?: boolean,
-		): Promise<Result>;
-		evaluate<Result>(
-			fn: PageFunction<Result, void>,
-			arg?: unknown,
-			isolatedContext?: boolean,
-		): Promise<Result>;
-		evaluateHandle<Result, Arg>(
-			fn: PageFunction<Result, Arg>,
-			arg: Arg,
-			isolatedContext?: boolean,
-		): Promise<PluginHandle>;
-		evaluateHandle<Result>(
-			fn: PageFunction<Result, void>,
-			arg?: unknown,
-			isolatedContext?: boolean,
-		): Promise<PluginHandle>;
-		screenshot(
-			options?: Omit<NonNullable<Parameters<Page["screenshot"]>[0]>, "mask">,
-		): ReturnType<Page["screenshot"]>;
-		mouse: Readonly<
-			Pick<
-				Page["mouse"],
-				"click" | "dblclick" | "down" | "move" | "up" | "wheel"
-			>
-		>;
-		keyboard: Readonly<
-			Pick<Page["keyboard"], "down" | "insertText" | "press" | "type" | "up">
-		>;
-	}
->;
 
 export type PluginExecution = Readonly<{
 	signal: AbortSignal;

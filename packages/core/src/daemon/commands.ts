@@ -92,12 +92,13 @@ function checkBudget({ executionDeadline, signal }: CommandExecution): void {
 export function createSessionCommands(
 	deps: ServerDeps,
 	options:
-		| (Omit<ServerOptions, "usage"> & {
+		| (Pick<ServerOptions, "plugins" | "navigation" | "networkRules"> & {
 				markUsed?: () => void;
 				onStalled?: () => void;
 		  })
 		| undefined,
-	onTabsChanged: () => void,
+	targetsChanged: () => void,
+	onSnapshotChanged?: () => void,
 ) {
 	const { context, config } = deps;
 	const replies = new DialogReplies();
@@ -149,7 +150,10 @@ export function createSessionCommands(
 				}
 			});
 		},
-		changed: onTabsChanged,
+		changed() {
+			targetsChanged();
+			onSnapshotChanged?.();
+		},
 		error: (error) =>
 			logger.warn(t("daemon.commands.managedTabOperationFailed"), {
 				error: String(error),
@@ -343,7 +347,7 @@ export function createSessionCommands(
 				execution.signal,
 			);
 		} finally {
-			onTabsChanged();
+			targetsChanged();
 			if (!keepsSnapshot) tab.identity.refs.snapshotId = undefined;
 		}
 	}

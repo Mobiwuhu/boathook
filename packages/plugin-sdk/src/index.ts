@@ -20,6 +20,7 @@ export {
 	matchCommand,
 	parseCommandInput,
 } from "./plugin/input.ts";
+export type { PluginElement, PluginHandle, PluginPage } from "./plugin/page.ts";
 export type {
 	BoathookPlugin,
 	CommandAttachment,
@@ -32,11 +33,8 @@ export type {
 	PageCommandContext,
 	PluginCommand,
 	PluginConfig,
-	PluginElement,
 	PluginExecution,
-	PluginHandle,
 	PluginInstance,
-	PluginPage,
 	Response,
 	SessionCommandContext,
 } from "./plugin/types.ts";

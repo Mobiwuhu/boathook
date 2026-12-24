@@ -17,7 +17,12 @@ type Touch =
 			steps: number;
 	  };
 
-async function touchPoint(ctx: PageInvocation, selector?: string) {
+type GestureContext = Pick<
+	PageInvocation,
+	"target" | "page" | "request" | "environment" | "signal"
+>;
+
+async function touchPoint(ctx: GestureContext, selector?: string) {
 	if (!selector) {
 		const { visual } = await measure(ctx.page);
 		return { x: visual.x + visual.width / 2, y: visual.y + visual.height / 2 };
@@ -49,7 +54,7 @@ async function touchPoint(ctx: PageInvocation, selector?: string) {
 // Chromium accepts native touch input even when a desktop page advertises
 // zero touch points. Never replay a failed touch sequence with the mouse.
 export async function handleTouch(
-	ctx: PageInvocation,
+	ctx: GestureContext,
 	action: Touch,
 ): Promise<Response> {
 	const { environment, signal } = ctx;

@@ -472,6 +472,7 @@ boathook --session qa tab list
 ```bash
 boathook session list
 boathook session status qa
+boathook session logs qa --out diagnosis.zip
 boathook --json session list --idle 7d
 ```
 
@@ -540,6 +541,14 @@ With automatic removal enabled, starting, restarting or reseeding a regular sess
 If configuration parsing or reading fails, the worker pauses deletion and retries every minute. It resumes after the file is fixed, and exits when removal is disabled or there is no work left. See `run/retention.log` in the state directory.
 
 **Logs.** Each session's `daemon.log` and the shared `run/retention.log` rotate at 10 MiB and retain three previous files (`.1` to `.3`, newest first). A burst of writes can exceed the threshold between checks. Reopening a log counts existing bytes. Removing a session deletes its log history and leaves the shared cleanup log intact. Screenshot, trace and video retention settings are independent.
+
+**Offline diagnostics.** Run `boathook session logs qa --out diagnosis.zip` to export retained events by the original session name, even if the daemon has exited or `session.json` is damaged. Choose a new file. Only the current user can read and write it.
+
+- In `events.jsonl`, group events by `instanceId` for each start and by `traceId` for queueing, execution, response and timeout cleanup. Look for versions at startup, Chrome disconnects, stop reasons and watchdog timeouts. A missing exit record leaves the cause of a crash unknown.
+- `summary.json` counts exported events, omitted lines, skipped files and truncated files. The export reads up to the last 10 MiB per log file. Rotation, log levels or a power failure can leave gaps. If no recognized events remain, the command returns `NO_SESSION_LOGS`.
+- The archive includes only predefined fields. It omits raw text, arguments, scripts, URLs, settings, profiles and the shared cleanup log. Plugin commands appear as `plugin`. Review command names, timestamps and versions before sharing.
+
+`session list` keeps other sessions visible when a record cannot be verified. Such entries show `unknown` with `SESSION_RECORD_UNREADABLE` in JSON. If the name is unavailable, the directory ID following `@` is for identification only. Queries leave damaged tab files untouched. Startup recovery backs them up.
 
 ## Reuse a login
 

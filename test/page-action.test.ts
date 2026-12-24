@@ -67,12 +67,15 @@ async function fixture(throttled = false) {
 			return "fixture";
 		},
 	}) as unknown as Page;
+	const changed = mock(() => {});
 	const commands = createSessionCommands(
 		{ page, context, config: null, sessionName: "test" },
 		{ markUsed: touch },
 		() => {},
+		changed,
 	);
 	await commands.restore();
+	changed.mockClear();
 	async function run(call: WireRequest, timeout?: number) {
 		const plan = commands.plan(await commands.decode({ ...call, json: true }));
 		if ("response" in plan) return plan.response;
@@ -91,11 +94,11 @@ async function fixture(throttled = false) {
 	if (throttled)
 		await run({ command: "tab keep", input: { mode: "throttled" } });
 	events.length = 0;
-	return { run, driver, commands, events, touch };
+	return { run, driver, commands, events, touch, changed };
 }
 
 test("invalid input cannot focus the page, mark usage or consume a snapshot ID", async () => {
-	const { run, touch, events, commands } = await fixture();
+	const { run, touch, events, commands, changed } = await fixture();
 	try {
 		const result = await run({ command: "snapshot" });
 		if (!result.ok) throw Error(result.error);
@@ -114,6 +117,7 @@ test("invalid input cannot focus the page, mark usage or consume a snapshot ID",
 		expect(await run({ command: "title", snapshotId })).toMatchObject({
 			ok: true,
 		});
+		expect(changed).not.toHaveBeenCalled();
 	} finally {
 		await commands.close();
 	}

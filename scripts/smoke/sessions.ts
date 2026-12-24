@@ -374,6 +374,13 @@ async function checkOfflineQueries(): Promise<void> {
 		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	assert.match(await complete("bash", "session", "lo"), /logs/);
+	assert.match(await complete("bash", "session", "logs", "--o"), /--out/);
+	assert.match(await run("help", "session", "logs"), /--out/);
+	const logs = discovered.commands.find(
+		(item: { name: string }) => item.name === "session logs",
+	);
+	assert.deepEqual(logs.schema.options.required, ["out"]);
 	// A known namespace without an action is an argument error, with or without a session.
 	const groups = new Set<string>();
 	for (const { name } of discovered.commands) {
@@ -473,6 +480,10 @@ async function checkOfflineQueries(): Promise<void> {
 		["ls"],
 		["session", "ls"],
 		["session", "list", "extra"],
+		["session", "logs", "--out", "x"],
+		["session", "logs", "qa"],
+		["session", "logs", "qa", "extra", "--out", "x"],
+		["session", "logs", "qa", "--out", "a", "--out", "b"],
 		["session", "list", "--idle", "0d"],
 		["session", "list", "--idle", "7"],
 		["--session", "missing", "session", "list"],
@@ -1232,6 +1243,32 @@ async function checkColdStart(url: string) {
 	const token = await Bun.file(runtime.token).text();
 	await run(...scoped, "eval", 'localStorage.setItem("cold-start", "kept")');
 	await run("session", "stop", name);
+	const report = join(scratch, "cold-start.zip");
+	const receipt = JSON.parse(
+		await run("--json", "session", "logs", name, "--out", report),
+	);
+	assert.equal(receipt.data.path, report);
+	const files = await new Bun.Archive(await Bun.file(report).bytes()).files();
+	const lines = await files.get("events.jsonl")?.text();
+	assert(lines);
+	assert(!lines.includes(token) && !lines.includes("localStorage"));
+	const events = lines
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	assert(events.every((event) => event.instanceId === previous.id));
+	const ready = events.find((event) => event.event === "ready");
+	assert(ready?.chrome && ready.patchright && ready.boathook);
+	assert.deepEqual(
+		events.filter((event) => event.cmd === "eval").map((event) => event.event),
+		["queued", "executing", "response"],
+	);
+	assert(
+		events.some(
+			(event) =>
+				event.event === "stopped" && event.reason === "request" && event.ok,
+		),
+	);
 
 	const unrelated = Bun.spawn(["sleep", "120"]);
 	try {

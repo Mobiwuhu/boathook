@@ -1,6 +1,15 @@
 {
 	"forbidden": [
 		{
+			"name": "plugin-page-contract-is-driver-independent",
+			"severity": "error",
+			"from": { "path": "^packages/plugin-sdk/src/plugin/page[.]ts$" },
+			"to": {
+				"path": "(?:^|/)(?:patchright|playwright)(?:-core)?(?:/|$)",
+				"reachable": true
+			}
+		},
+		{
 			"name": "cli-is-an-entry-point",
 			"severity": "error",
 			"from": {
@@ -122,7 +131,7 @@
 	],
 	"options": {
 		"doNotFollow": {
-			"path": "^node_modules"
+			"path": "(?:^|/)node_modules/"
 		},
 		"tsPreCompilationDeps": true,
 		"enhancedResolveOptions": {
@@ -130,7 +139,7 @@
 			"conditionNames": ["bun", "import", "default"]
 		},
 		"exclude": {
-			"path": "(?:^|/)(?:node_modules|dist)/"
+			"path": "(?:^|/)dist/"
 		}
 	}
 }
