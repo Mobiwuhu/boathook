@@ -38,13 +38,32 @@ jobs:
       - name: Run unit and fuzz tests
         run: bun test
 
+      # Upstream replaces the v1.8.0 release asset. Build the revision of the verified JAR.
+      - name: Check out TLC sources
+        if: matrix.os == 'ubuntu-24.04'
+        uses: actions/checkout@v4
+        with:
+          repository: tlaplus/tlaplus
+          ref: 7c00e6c4f31e587b17fdd8a9a619ddd150d2bd6e
+          path: .tlaplus
+          sparse-checkout: tlatools/org.lamport.tlatools
+          persist-credentials: false
+
+      - name: Verify and build TLC
+        if: matrix.os == 'ubuntu-24.04'
+        working-directory: .tlaplus
+        shell: bash
+        run: |
+          tools=tlatools/org.lamport.tlatools
+          git ls-files -z -- "$tools" | xargs -0 sha256sum > "$RUNNER_TEMP/tlc-sources.sha256"
+          echo "18fa9b55eb7da82a5244e0ddc9ca5aaa3a0a28868d4ac3ea72550365538fd9d8  $RUNNER_TEMP/tlc-sources.sha256" | sha256sum --check
+          ant -f "$tools/customBuild.xml" -Dgit.revision="$(git rev-parse HEAD)" \
+            -Dgit.shortRevision="$(git rev-parse --short HEAD)" compile compile-test dist
+          echo "BOATHOOK_TLC_JAR=$PWD/$tools/dist/tla2tools.jar" >> "$GITHUB_ENV"
+
       - name: Check all TLA+ models and expected counterexamples
         if: matrix.os == 'ubuntu-24.04'
-        run: |
-          export BOATHOOK_TLC_JAR="$RUNNER_TEMP/tla2tools.jar"
-          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o "$BOATHOOK_TLC_JAR"
-          echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  $BOATHOOK_TLC_JAR" | sha256sum --check
-          sh test/model/check.sh
+        run: sh test/model/check.sh
 
       - name: Build boathook
         run: bun run build

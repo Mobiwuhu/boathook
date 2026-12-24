@@ -38,6 +38,10 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { withTimeout } from "../../packages/core/src/runtime/timeout.ts";
+import {
+	browserStartTimeoutMs,
+	daemonPrepareTimeoutMs,
+} from "../../packages/core/src/session/startup.ts";
 import { checkClipboard } from "./clipboard.ts";
 import { checkConditions } from "./conditions.ts";
 import { checkDialogs } from "./dialogs.ts";
@@ -1117,11 +1121,17 @@ async function checkAbandonedStarts() {
 			},
 		);
 		try {
-			const readyBy = performance.now() + 15_000;
+			// prepareContext runs after daemon preparation and Chrome launch.
+			const readyBy =
+				performance.now() + daemonPrepareTimeoutMs + browserStartTimeoutMs;
 			while (!existsSync(entered)) {
 				assert(
-					launcher.exitCode === null && performance.now() < readyBy,
-					"startup hook was not reached",
+					launcher.exitCode === null && launcher.signalCode === null,
+					`${name} launcher exited before prepareContext (${launcher.signalCode ?? launcher.exitCode})`,
+				);
+				assert(
+					performance.now() < readyBy,
+					`${name} timed out waiting for prepareContext`,
 				);
 				await Bun.sleep(25);
 			}
@@ -1190,6 +1200,9 @@ async function checkAbandonedStarts() {
 		console.log(
 			"PASS: abandoned startups release their slot and can be stopped by their recorded owner",
 		);
+	} catch (error) {
+		await reportSessionLogs(root);
+		throw error;
 	} finally {
 		await Bun.write(release, "release");
 		for (const name of ["disconnected", "cancelled", "spare"])
