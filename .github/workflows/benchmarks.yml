@@ -1,8 +1,7 @@
 name: Benchmarks
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -16,7 +15,7 @@ jobs:
       BOATHOOK_BENCHMARK_ITERATIONS: 5
 
     steps:
-      - name: Checkout
+      - name: Checkout ${{ github.ref }} at ${{ github.sha }}
         uses: actions/checkout@v4
 
       - name: Install Bun
@@ -34,12 +33,18 @@ jobs:
         run: bun run build
 
       - name: Run regression benchmark suite
+        id: regression
         continue-on-error: true
         run: bun run bench:regression
 
       - name: Run workload benchmark suite
+        id: workload
         continue-on-error: true
         run: bun run bench:workloads
+
+      - name: Both benchmarks passed
+        if: steps.regression.outcome == 'success' && steps.workload.outcome == 'success'
+        run: echo 'Both suites passed.'
 
       - name: Upload benchmark artifacts
         if: always()

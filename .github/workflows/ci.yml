@@ -11,17 +11,49 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  source:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.verify.outputs.tested }}
+      benchmarked: ${{ steps.verify.outputs.benchmarked }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Match the tested PR merge to this push
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: bun .github/scripts/verify-merge.ts
+
+  # PRs always run the full matrix. Only a positive match can skip it on main.
   test:
+    needs: source
+    if: >-
+      !cancelled() && (github.event_name == 'pull_request' || needs.source.outputs.tested != 'true')
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout ${{ github.ref }} at ${{ github.sha }}
+        uses: actions/checkout@v4
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-24.04' && '0' || '1' }}
-      - uses: oven-sh/setup-bun@v2
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
 
@@ -88,3 +120,9 @@ jobs:
 
       - name: Run HTTP and WebSocket smoke tests
         run: bun run test:network
+
+  benchmark-fallback:
+    needs: source
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.source.outputs.benchmarked != 'true'
+    uses: ./.github/workflows/benchmarks.yml

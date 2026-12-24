@@ -795,6 +795,10 @@ bun x --bun likec4@1.61.1 start .
 
 ### 自动发版
 
+每个 PR 都跑四个平台的单元测试、模糊测试、会话和网络冒烟测试，以及 Linux 模型检查和两套基准测试。合入 `main` 后，[CI](.github/workflows/ci.yml) 分别判断能否复用四平台检查和基准测试。仅限同仓 PR，要求合入前 24 小时内发起的最新检查已通过，应执行的步骤完整，实际检出的文件树和父提交顺序与合入提交一致。证据不足、Squash 合并或改动 `.github/`、`.bun-version`、`bun.lock` 时重新检查。工作流摘要附有匹配的运行链接。
+
+每次发版都重新构建、安装并冒烟验证三个平台的正式包。发布后，独立的只读任务核对标签，下载公开归档、校验文件和两个 npm 包并验证摘要。若注册表同步延迟，可以单独重试核验任务。
+
 `main` 通过 CI 后，[发版流程](.github/workflows/release.yml)按上次发布以来的最高级别统一升级 CLI 和两个 npm 包。按 Conventional Commits 约定，`fix` 升 patch，`feat` 升 minor，`!` 或 `BREAKING CHANGE:` 尾注升 major，`0.x` 同样适用。仅有维护提交时跳过发布，标记了破坏性变更的除外。Squash 合并时保留类型和破坏性标记。
 
 ## 许可证

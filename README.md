@@ -795,6 +795,10 @@ bun x --bun likec4@1.61.1 start .
 
 ### Release versioning
 
+Each PR runs all four platforms, including unit, fuzz, session and network tests, the Linux model checks and both benchmark suites. On `main`, [CI](.github/workflows/ci.yml) can reuse the matrix and benchmarks independently for a same-repository merge. The latest PR run must have passed within the 24 hours before merge, with the expected steps and the same tested tree and ordered parents. Missing evidence, squash merges and changes to `.github/`, `.bun-version` or `bun.lock` trigger fresh checks. The workflow summary links the matching runs.
+
+Releases always build, install and smoke-test the three platform archives. A read-only job checks the published tag and downloads the public archives, checksums and both npm tarballs to verify their digests. Retry that job independently if registry propagation is delayed.
+
 After CI passes on `main`, the [release workflow](.github/workflows/release.yml) applies the largest Conventional Commits bump since the last release to the CLI and both npm packages. `fix` bumps patch, `feat` bumps minor, and `!` or a `BREAKING CHANGE:` footer bumps major, including from `0.x`. Maintenance-only changes skip release unless marked breaking. Preserve the type and breaking markers when squashing.
 
 ## License
