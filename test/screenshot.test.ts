@@ -57,6 +57,38 @@ afterEach(() => {
 });
 
 describe("screenshot command", () => {
+	const unavailable = new Error(
+		"send: Protocol error (Page.captureScreenshot): Unable to capture screenshot",
+	);
+	test("retries a missing Chrome frame once without replaying the page action", async () => {
+		const { send, page, images } = mockPage();
+		send.mockRejectedValueOnce(unavailable);
+		await images.sample(page, { viewport: true });
+		expect(send.mock.calls.map(([name]) => name)).toEqual([
+			"Page.captureScreenshot",
+			"Page.captureScreenshot",
+		]);
+	});
+	test("does not loop, repeat transport failures or retry after cancellation", async () => {
+		for (const error of [unavailable, new Error("Target closed")]) {
+			const { send, page, images } = mockPage();
+			send.mockRejectedValue(error);
+			await expect(images.sample(page, { viewport: true })).rejects.toThrow(
+				error.message,
+			);
+			expect(send).toHaveBeenCalledTimes(error === unavailable ? 2 : 1);
+		}
+		const { send, page, images } = mockPage();
+		const controller = new AbortController();
+		send.mockImplementationOnce(async () => {
+			controller.abort();
+			throw unavailable;
+		});
+		await expect(
+			images.sample(page, { viewport: true }, controller.signal),
+		).rejects.toThrow();
+		expect(send).toHaveBeenCalledTimes(1);
+	});
 	test("full-page screenshot with explicit path", async () => {
 		const page = mockPage();
 		const outPath = join(TEST_DIR, "test.png");
