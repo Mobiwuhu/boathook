@@ -234,7 +234,7 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 
 `screenshot take` captures the viewport by default. Use `--full` for the whole page. Very tall pages fall back to the viewport and report `truncated: true`. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
 
-Use `boathook --session qa video start` to record the current CLI tab or `boathook --session qa --tab red video start` to record the tab named `red`. Clicking a Chrome tab leaves the CLI selection unchanged. Recording stays on the chosen tab even after you switch tabs. Each session supports one recording at a time. Save it with `boathook --session qa video stop --out demo.webm`.
+Use `boathook --session qa video start` to record the current CLI tab or `boathook --session qa --tab red video start` to record the tab named `red`. Clicking a Chrome tab leaves the CLI selection unchanged. Recording stays on the chosen tab even after you switch tabs. Each session supports one recording at a time. Save it with `boathook --session qa video stop --out demo.webm`. With `--json`, read the saved file’s absolute path from `data.path` or the `video/webm` entry in `attachments`.
 
 Use `video start --size 640x480` for a standalone recording. If `trace start --screenshots` is already active, the recorder announces that it uses the shared frame size. `video stop` reports the dimensions stored in the WebM file.
 
@@ -637,7 +637,7 @@ Modules can import project dependencies. Their exported function receives `{ pag
 
 Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
 
-For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
+For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, videos, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
 
 ## Session configuration and plugins
 

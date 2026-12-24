@@ -48,7 +48,7 @@ function mockPage({ failStart = false, noOutput = false } = {}) {
 	return { page, screencast, finish };
 }
 
-function setup(retention?: string) {
+function setup(retention?: string, json = false) {
 	const video = createVideoState({ directory, retention });
 	const withPage = mock(async () => {
 		throw new Error("No Page is bound for this command");
@@ -65,7 +65,7 @@ function setup(retention?: string) {
 					videoState: video,
 					videoStatus: video.status,
 					trace: { capturesScreens: false },
-					request: {},
+					request: { json },
 					withPage: page
 						? (start: (context: { page: Page }) => unknown) => start({ page })
 						: withPage,
@@ -227,6 +227,25 @@ describe("video commands", () => {
 		expect(withContext).toHaveBeenCalledTimes(1);
 	});
 
+	test("returns the saved WebM path and attachment in JSON with and without --out", async () => {
+		const { run } = setup(undefined, true);
+		const out = join(directory, "output", "录屏 1.webm");
+		for (const args of [[], ["--out", out]]) {
+			await run(["start"], mockPage().page);
+			const result = await run(["stop", ...args]);
+			const path = args.length
+				? out
+				: join(directory, readdirSync(directory)[0] ?? "");
+			expect(result).toMatchObject({
+				ok: true,
+				format: "json",
+				data: { path, text: expect.stringContaining(path) },
+				attachments: [{ name: "Video", path, contentType: "video/webm" }],
+			});
+			expect(await Bun.file(path).text()).toBe("fake-video-data");
+		}
+	});
+
 	test("shares finalization between the recorded Page and session shutdown", async () => {
 		const { page, finish } = mockPage();
 		const { video, run } = setup();
@@ -258,13 +277,15 @@ describe("video commands", () => {
 
 	test("reports missing output instead of reusing a file at --out", async () => {
 		const { page } = mockPage({ noOutput: true });
-		const { run } = setup();
+		const { run } = setup(undefined, true);
 		const old = createOldVideo();
 		await run(["start"], page);
-		expect(await run(["stop", "--out", old])).toMatchObject({
+		const result = await run(["stop", "--out", old]);
+		expect(result).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("did not produce a video file"),
 		});
+		expect(result).not.toHaveProperty("attachments");
 		expect(await Bun.file(old).text()).toBe("old-video");
 	});
 

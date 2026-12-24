@@ -234,7 +234,7 @@ boathook --session qa viewport set 640 480 2
 
 `screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
 
-`boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存。
+`boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存。加上全局选项 `--json` 后，可从 `data.path` 或 `attachments` 中的 `video/webm` 附件读取文件的绝对路径。
 
 单独录像时，`video start --size 640x480` 指定输出尺寸。先启动 `trace start --screenshots` 时，录像沿用现有画面流，启动时提示尺寸限制，`video stop` 报告 WebM 的实际尺寸。
 
@@ -637,7 +637,7 @@ boathook --json --session qa \
 
 每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
 
-Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
+Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
 
 ## 会话配置与插件
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import {
@@ -224,23 +224,35 @@ export async function startVideo(
 export async function stopVideo(
 	video: ReturnType<typeof createVideoState>,
 	out?: string,
+	json = false,
 ): Promise<Response> {
 	try {
 		const file = await video.finish(undefined, out);
-		return file
-			? {
-					ok: true,
-					data: t("commands.video.videoSavedS", {
-						path: file.path,
-						suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
-						elapsed: file.elapsed,
-						value: formatArtifactBytes(file.sizeBytes),
-					}),
-				}
-			: {
-					ok: false,
-					error: t("commands.video.noVideoRecordingInProgressStart"),
-				};
+		if (!file)
+			return {
+				ok: false,
+				error: t("commands.video.noVideoRecordingInProgressStart"),
+			};
+		const path = resolve(file.path);
+		const text = t("commands.video.videoSavedS", {
+			path: file.path,
+			suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
+			elapsed: file.elapsed,
+			value: formatArtifactBytes(file.sizeBytes),
+		});
+		const response = json
+			? jsonResponse({ text, path })
+			: { ok: true as const, data: text };
+		return {
+			...response,
+			attachments: [
+				{
+					name: t("commands.video.attachment.video"),
+					path,
+					contentType: "video/webm",
+				},
+			],
+		};
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return {

@@ -290,16 +290,15 @@ try {
 			// Closing the CLI's current tab must leave the targeted recorder alive.
 			await run([...scope, "tab", "close"]);
 			await run([...target, "goto", "data:text/html,<h1>Standalone</h1>"]);
-			assert.match(
-				await run([
-					...scope,
-					"video",
-					"stop",
-					"--out",
-					join(storage, "solo.webm"),
-				]),
-				/\(640x480,/,
+			const solo = join(storage, "solo.webm");
+			const saved = JSON.parse(
+				await run([...scope, "--json", "video", "stop", "--out", solo]),
 			);
+			assert.match(saved.data.text, /\(640x480,/);
+			assert.equal(saved.data.path, solo);
+			assert.deepEqual(saved.attachments, [
+				{ name: "Video", path: solo, contentType: "video/webm" },
+			]);
 		} finally {
 			await run([binary, "session", "stop", "qa"]);
 		}

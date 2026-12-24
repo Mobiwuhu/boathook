@@ -259,8 +259,8 @@ export const artifactsCommands = {
 				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
 				extendedTimeout: true,
 				options: z.object({ out: callerPath().min(1).optional() }),
-				run: ({ input, videoState }) =>
-					stopVideo(videoState, input.options.out),
+				run: ({ input, videoState, request }) =>
+					stopVideo(videoState, input.options.out, request.json),
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),
