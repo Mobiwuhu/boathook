@@ -147,10 +147,14 @@ export async function startServer(
 		}
 		options?.usage?.touch();
 	}
-	const commands = createSessionCommands(deps, { ...options, markUsed }, () => {
-		scheduleSessionStatePersist();
-		scheduler.targetsChanged();
-	});
+	const commands = createSessionCommands(
+		deps,
+		{ ...options, markUsed, onStalled: () => scheduler.cancelPending() },
+		() => {
+			scheduleSessionStatePersist();
+			scheduler.targetsChanged();
+		},
+	);
 	await commands.restore();
 
 	function persistTabState(): Promise<void> {
@@ -427,7 +431,9 @@ export async function startServer(
 					serialiseResponse(
 						jsonResponse({
 							...lifecycle.instance,
-							activeCommand: supervisor.activeCommand,
+							...supervisor.activity,
+							queued: scheduler.queued,
+							configurationUpdate: options?.plugins?.configurationUpdate,
 							lastUsedAt: options?.usage?.lastUsedAt,
 							...(options?.plugins?.restartRequired && {
 								restartRequired: true,
@@ -469,6 +475,9 @@ export async function startServer(
 				await connection.send(serialiseResponse(await plan.response));
 				return;
 			}
+			// A stalled configuration writer retains the session reservation.
+			// Check before queueing as well as on admission after a queued write.
+			options?.plugins?.requireHealthyConfiguration();
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return;
 				const client = new AbortController();
@@ -520,8 +529,12 @@ export async function startServer(
 					? undefined
 					: Math.max(0, queueDeadline - performance.now()),
 				connection.closed,
+				wire.command,
 			);
-			if (!started) await connection.send(serialiseResponse(notStarted()));
+			if (!started) {
+				options?.plugins?.requireHealthyConfiguration();
+				await connection.send(serialiseResponse(notStarted()));
+			}
 		} catch (error) {
 			await connection.send(serialiseResponse(pluginError(error)));
 		}

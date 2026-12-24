@@ -62,6 +62,7 @@ function setup(retention?: string) {
 		return prepared.ok
 			? prepared.run({
 					videoState: video,
+					videoStatus: video.status,
 					trace: { capturesScreens: false },
 					request: {},
 					withPage: page
@@ -84,6 +85,37 @@ function createOldVideo() {
 }
 
 describe("video commands", () => {
+	test("publishes only confirmed recording state across start and stop", async () => {
+		const { video, run } = setup();
+		const begin = Promise.withResolvers<void>();
+		const end = Promise.withResolvers<void>();
+		const page = {
+			screencast: {
+				async start({ path }: { path: string }) {
+					await begin.promise;
+					return {
+						async dispose() {
+							await end.promise;
+							await Bun.write(path, "recorded");
+						},
+					};
+				},
+			},
+		} as unknown as Page;
+		const before = await run(["status"]);
+		const starting = video.start(page);
+		expect(await run(["status"])).toEqual(before);
+		begin.resolve();
+		await starting;
+		const stopping = video.finish(page);
+		expect(await run(["status"])).toMatchObject({
+			data: expect.stringContaining("in progress"),
+		});
+		end.resolve();
+		await stopping;
+		expect(await run(["status"])).toEqual(before);
+	});
+
 	test("uses the original page and viewport by default", async () => {
 		const { page, screencast } = mockPage();
 		const { video, run } = setup();

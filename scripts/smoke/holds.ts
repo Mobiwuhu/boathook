@@ -16,8 +16,7 @@ type InputEvent = {
 
 export async function checkHolds({ run, command, sessions }: Harness) {
 	const navigate = Promise.withResolvers<void>();
-	const resumeMove = Promise.withResolvers<void>();
-	let moving = false;
+	let pendingMove: (() => void) | undefined;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -27,8 +26,9 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 				return new Response(null, { status: 204 });
 			}
 			if (new URL(request.url).pathname === "/pending-move") {
-				moving = true;
-				await resumeMove.promise;
+				await new Promise<void>((resolve) => {
+					pendingMove = resolve;
+				});
 				return new Response(null, { status: 204 });
 			}
 			return new Response(fixture, {
@@ -74,6 +74,46 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 		return list.findLast(
 			(e) => e.type === type && (key === undefined || key === e.key),
 		);
+	}
+	async function timeoutMove(tab: string, whileBlocked?: () => Promise<void>) {
+		const hold = await begin(tab, "mouse", "down", "left");
+		await carried(
+			tab,
+			hold,
+			"eval",
+			`addEventListener("mousemove", () => {
+            const request = new XMLHttpRequest();
+            request.open("GET", "/pending-move", false);
+            request.send();
+        }, { once: true })`,
+		);
+		try {
+			assert.equal(
+				await fail(
+					"--tab",
+					tab,
+					"--input-hold",
+					hold,
+					"--timeout",
+					"1500",
+					"mouse",
+					"move",
+					"180",
+					"200",
+					"--steps",
+					"3",
+				),
+				"COMMAND_OUTCOME_UNKNOWN",
+			);
+			assert.ok(
+				pendingMove,
+				"the mouse move must be in flight when the caller times out",
+			);
+			await whileBlocked?.();
+		} finally {
+			pendingMove?.();
+			pendingMove = undefined;
+		}
 	}
 	sessions.add(name);
 	try {
@@ -304,44 +344,11 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 		);
 		const beforeTimeout = await events(first);
 		assert.equal(last(beforeTimeout, "mouseup")?.buttons, 0);
-		const timeout = await begin(first, "mouse", "down", "left");
-		// Block one real move inside its event handler until the CLI deadline.
-		// A long string of native drag steps is not a reliable clock on hidden tabs.
-		await carried(
-			first,
-			timeout,
-			"eval",
-			`addEventListener("mousemove", () => {
-          const request = new XMLHttpRequest();
-          request.open("GET", "/pending-move", false);
-          request.send();
-        }, { once: true })`,
-		);
-		try {
-			assert.equal(
-				await fail(
-					"--tab",
-					first,
-					"--input-hold",
-					timeout,
-					"--timeout",
-					"1500",
-					"mouse",
-					"move",
-					"180",
-					"200",
-					"--steps",
-					"3",
-				),
-				"COMMAND_OUTCOME_UNKNOWN",
-			);
-			assert.ok(
-				moving,
-				"the mouse move must be in flight when the caller times out",
-			);
-		} finally {
-			resumeMove.resolve();
-		}
+		// Each remaining drag step can wait for a browser timer. Keep this
+		// recovery case in the foreground so background throttling does not
+		// turn a prompt reply into a missing acknowledgement.
+		await page(first, "tab", "switch");
+		await timeoutMove(first);
 		const drained = await events(first);
 		const motion = drained
 			.slice(beforeTimeout.length)
@@ -359,6 +366,27 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 		assert.equal(motion.at(-1)?.type, "mouseup");
 		console.log(
 			"PASS: explicit cancel, abandoned receipt expiry and command-timeout cleanup",
+		);
+
+		// Keep the background renderer blocked past the input cleanup deadline.
+		// Only the affected tab should be fenced. Closing it must not send up.
+		await cli("tab", "new", url("silent"), "--name", "silent");
+		await page("other", "tab", "switch");
+		await page("silent", "mouse", "move", "140", "160");
+		await timeoutMove("silent", async () => {
+			assert.equal(
+				await fail("--tab", "silent", "--timeout", "5000", "title"),
+				"INPUT_CLEANUP_FAILED",
+			);
+			assert.equal(await page("other", "title"), "Input hold fixture");
+		});
+		await page("silent", "tab", "close");
+		const recordedButtons = (await events("other", undefined, "silent"))
+			.filter((e) => e.type.startsWith("mouse"))
+			.map((e) => e.type);
+		assert.deepEqual(recordedButtons, ["mousedown"]);
+		console.log(
+			"PASS: an unacknowledged background move fences only its tab without a speculative release",
 		);
 
 		for (const reply of ["accept", "dismiss"]) {

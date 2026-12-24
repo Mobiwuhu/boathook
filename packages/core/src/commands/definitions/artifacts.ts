@@ -272,9 +272,9 @@ export const artifactsCommands = {
 				run: ({ input, videoState }) =>
 					stopVideo(videoState, input.options.out),
 			}),
-			status: inspectCommand({
+			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),
-				run: ({ videoState }) => ({ ok: true, data: videoState.status() }),
+				run: ({ videoStatus }) => ({ ok: true, data: videoStatus() }),
 			}),
 			list: inspectCommand({
 				description: t("help.artifacts.listSavedVideos"),

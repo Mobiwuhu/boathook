@@ -3,10 +3,13 @@ import type { Response } from "../ipc/result.ts";
 
 export type PublishedState = {
 	readonly traceStartedAt?: number;
+	readonly videoStatus: () => string;
 	readonly listTabs: () => Response;
 };
 
-export function traceStatus({ traceStartedAt }: PublishedState): Response {
+export function traceStatus({
+	traceStartedAt,
+}: Pick<PublishedState, "traceStartedAt">): Response {
 	if (traceStartedAt === undefined)
 		return { ok: true, data: t("commands.queries.noTraceRecordingActive") };
 	const elapsed = Math.floor((Date.now() - traceStartedAt) / 1000);

@@ -78,7 +78,9 @@ boathook --session qa --tab "$TAB_ID" snapshot
 boathook --session qa title
 ```
 
-同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页管理和共享配置变更会独占会话。
+同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页增删或切换、共享配置变更会独占会话。
+
+`a11y headings`、`a11y coverage`、`a11y tree` 和不带 URL 的 `seo` 只占用目标标签页。键盘焦点遍历和 `seo URL` 仍独占会话。`video status` 读取最近确认的录制状态。截图、跟踪、视频和 VRT 清单读取查询时可见的文件。这些状态和清单查询无需进入浏览器队列。
 
 ### 控制后台标签页
 
@@ -106,7 +108,11 @@ boathook --session qa --tab home tab keep throttled
 
 命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
-排队中的会话命令可能让所有标签页的后续命令等待。取消后，boathook 停止等待下载回执、爬取间隔和事件订阅。每次浏览器操作的弹窗回复、驱动清理和临时页关闭共用一秒收尾时间。按压输入有单独的恢复规则。更新插件配置时，等待页面准备的阶段可以取消。一旦开始应用变更，会话会保留执行权直到提交或回滚结束。
+排队中的会话命令可能让所有标签页的后续命令等待。运行 `boathook --json session status qa`，在 `data.running` 中查找 `data.queued.barrier.waitingFor` 列出的标签页 ID，就能定位队列中第一条独占命令在等待哪些操作。`data.queued.count` 是当前排队的命令总数。
+
+取消后，boathook 停止等待下载回执、爬取间隔和事件订阅。每次浏览器操作的弹窗回复、驱动清理和临时页关闭共用一秒收尾时间。按压输入有单独的恢复规则。更新插件配置时，等待页面准备的阶段可以取消。一旦开始应用变更，会话会保留执行权直到提交或回滚结束。
+
+更新期间调用方超时或断连时，已排队和新到的浏览器命令都会返回 `CONFIG_UPDATE_PENDING`，且不会执行。`data.configurationUpdate` 会列出插件名、当前阶段（`apply` 应用、`persist` 保存或 `rollback` 回滚）、已用时间和 `stalled` 标记。确认提交或成功回滚后，可以重新发起命令。若更新始终没有返回或回滚失败，用 `boathook session restart qa` 重启会话。重启可能丢失未保存的页面内容。
 
 插件运行在守护进程内，取消后仍可能继续自己的异步工作。如果守护进程的事件循环在命令到期 10 秒后仍无法处理超时，看门狗可以终止该会话。命令本身的超时时间不变，主动停机仍最多等待在途命令收尾 5 秒。CLI 可能收到 `SESSION_DISCONNECTED`。用 `boathook session start qa` 重新打开最近保存的标签页，未保存的页面内容可能丢失。
 
@@ -781,6 +787,8 @@ sh test/model/check.sh drop
 [超时收尾模型](test/model/BoundedDrain.tla)允许普通浏览器或插件调用一直不返回。`drain` 检查命令能否停止本地等待、释放执行权并保留标签页和会话。`tab-close` 和 `session-close` 分别模拟自动关页和停会话，两者都会违反 `PreserveBrowser`。`unbounded` 模拟无限等待，违反 `Resolved`。模型将期限抽象成事件，实际时长由编译版测试验证。
 
 运行 `sh test/model/check.sh barrier`，在受阻页和另一页的读取之间插入一条会话命令。两页必须保持打开，另一页的读取必须真正开始。`barrier-call`、`barrier-cleanup` 和 `barrier-session` 分别去掉页面调用、清理和会话等待页面准备的本地时限，均应产生违反 `PeerRuns` 的反例。
+
+[插件配置事务模型](test/model/ConfigTransaction.tla)允许插件或存储一直不回执。运行 `sh test/model/check.sh transaction`，检查取消后等待方能否收到结果，以及浏览器命令能否只在配置已确认时开始执行。`transaction-queue`、`transaction-late` 和 `transaction-release` 分别模拟遗漏排队请求、遗漏新请求和过早放行。
 
 用[页面动作模型](test/model/PageAction.tla)检查准入、弹窗回复、持有输入、焦点恢复与观察收尾。`drop` 故意将拖拽取消改成松手，TLC 应给出误提交的反例。`unsafe-resume` 模拟恢复调度时错误放行未清理的输入。`returned` 模拟遗漏以回执返回的输入失败。
 

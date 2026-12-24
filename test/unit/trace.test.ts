@@ -3,6 +3,7 @@ import {
 	existsSync,
 	mkdtempSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -149,6 +150,7 @@ describe("saved traces", () => {
 		writeFileSync(oldPath, "old-trace");
 		writeFileSync(newPath, "new-trace");
 		writeFileSync(join(tracesDir, "note.txt"), "ignore");
+		symlinkSync("loop.zip", join(tracesDir, "loop.zip"));
 		const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
 		utimesSync(oldPath, oldTime, oldTime);
 		expect(listTraces(tracesDir)).toMatchObject({

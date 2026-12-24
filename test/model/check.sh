@@ -16,6 +16,24 @@ check() {
   fault=none
   violation=''
   case "$name" in
+    transaction|transaction-queue|transaction-late|transaction-release)
+      model=ConfigTransaction
+      case "$name" in
+        transaction-queue) fault=queue; violation=Responds ;;
+        transaction-late) fault=late; violation=Responds ;;
+        transaction-release) fault=release; violation=Confirmed ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANT Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION Spec
+INVARIANT Confirmed
+PROPERTY Responds
+EOF
+      run_model
+      return
+      ;;
     config-read|config-split|config-restart|config-stale|config-merge|config-resample)
       model=ConfigRestart
       checks='INVARIANTS Explicit Snapshot Follow'
@@ -254,7 +272,7 @@ if [ "$requested" = all ] || [ "$requested" = config ]; then
   if [ "$requested" = config ]; then exit 0; fi
 fi
 if [ "$requested" = all ]; then
-  for scenario_name in viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session; do
+  for scenario_name in transaction transaction-queue transaction-late transaction-release viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session; do
     check "$scenario_name"
   done
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do

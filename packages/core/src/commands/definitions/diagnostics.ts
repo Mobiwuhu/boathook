@@ -33,17 +33,17 @@ import {
 import {
 	callerPath,
 	commandGroup,
+	pageReport,
 	parsedContextCommand,
 	parsedPageCommand,
 	readPage,
 } from "./definition.ts";
 
 function accessibilityView(description: string, read: typeof auditTree) {
-	return parsedContextCommand({
+	return parsedPageCommand({
 		description,
-		keepsSnapshot: true,
-		run: ({ request, withPage }) =>
-			withPage(({ page }) => read(page, !!request.json)),
+		behavior: readPage,
+		run: ({ request, page }) => read(page, !!request.json),
 	});
 }
 
@@ -197,10 +197,14 @@ export const diagnosticsCommands = {
 				t("help.diagnostics.readAccessibilityTree"),
 				auditTree,
 			),
-			"tab-order": accessibilityView(
-				t("help.diagnostics.checkKeyboardTraversalAndRestoreFocus"),
-				auditTabOrder,
-			),
+			"tab-order": parsedContextCommand({
+				description: t(
+					"help.diagnostics.checkKeyboardTraversalAndRestoreFocus",
+				),
+				keepsSnapshot: true,
+				run: ({ withPage, request }) =>
+					withPage(({ page }) => auditTabOrder(page, !!request.json)),
+			}),
 			headings: accessibilityView(
 				t("help.diagnostics.checkPageHeadingHierarchy"),
 				auditHeadings,
@@ -282,7 +286,7 @@ export const diagnosticsCommands = {
 			};
 		},
 	}),
-	seo: parsedContextCommand({
+	seo: pageReport({
 		description: t("help.diagnostics.runSeoAuditCurrentPage"),
 		usage: t("help.diagnostics.jsonSessionNameSeoUrlCheck"),
 		args: z.object({
@@ -306,28 +310,24 @@ export const diagnosticsCommands = {
 			check: z.string().optional(),
 			score: z.boolean().optional(),
 		}),
-		keepsSnapshot: true,
 		plan: ({ args: { url }, options }) => {
 			const checks = parseSeoChecks(options.check);
+			const shared = { checks, score: options.score };
+			if (url === undefined)
+				return {
+					read: ({ page, request }) =>
+						handleSeo(page, { ...shared, json: request.json }),
+				};
 			return {
-				run: ({ withScratchPage, withPage, request, executionDeadline }) =>
-					url === undefined
-						? withPage(({ page }) =>
-								handleSeo(page, {
-									checks,
-									score: options.score,
-									json: request.json,
-								}),
-							)
-						: withScratchPage((page) =>
-								handleSeo(page, {
-									url,
-									checks,
-									score: options.score,
-									json: request.json,
-									deadline: executionDeadline,
-								}),
-							),
+				scratch: ({ withScratchPage, request, executionDeadline }) =>
+					withScratchPage((page) =>
+						handleSeo(page, {
+							...shared,
+							url,
+							json: request.json,
+							deadline: executionDeadline,
+						}),
+					),
 			};
 		},
 	}),

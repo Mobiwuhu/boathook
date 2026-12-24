@@ -134,7 +134,12 @@ async function inspect(
 		pid: active?.pid,
 		...(active?.restartRequired && { restartRequired: true }),
 		...(includeActiveCommand &&
-			active?.activeCommand && { activeCommand: active.activeCommand }),
+			active && {
+				activeCommand: active.activeCommand,
+				running: active.running,
+				queued: active.queued,
+				configurationUpdate: active.configurationUpdate,
+			}),
 	} as const;
 }
 

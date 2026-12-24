@@ -90,21 +90,26 @@ export const VIDEO_ARTIFACT_KIND: ArtifactKind = {
 	extensions: new Set([".webm"]),
 };
 
-function isArtifactFile(filepath: string, kind: ArtifactKind): boolean {
-	try {
-		return (
-			kind.extensions.has(extname(filepath).toLowerCase()) &&
-			statSync(filepath).isFile()
-		);
-	} catch {
-		return false;
-	}
-}
-
 export function formatArtifactBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Cleanup can remove an entry after readdir. An unreadable entry must not
+// prevent listing the other artifacts, and each file needs only one stat.
+export function artifactFile(
+	dir: string,
+	name: string,
+): ArtifactEntry | undefined {
+	const path = join(dir, name);
+	try {
+		const stat = statSync(path);
+		if (stat.isFile())
+			return { name, path, sizeBytes: stat.size, mtimeMs: stat.mtimeMs };
+	} catch {
+		return undefined;
+	}
 }
 
 export function listArtifactFiles(
@@ -113,19 +118,13 @@ export function listArtifactFiles(
 ): ArtifactEntry[] {
 	if (!existsSync(dir)) return [];
 
-	return readdirSync(dir)
-		.filter((name) => isArtifactFile(join(dir, name), kind))
-		.map((name) => {
-			const path = join(dir, name);
-			const stat = statSync(path);
-			return {
-				name,
-				path,
-				sizeBytes: stat.size,
-				mtimeMs: stat.mtimeMs,
-			};
-		})
-		.sort((a, b) => b.mtimeMs - a.mtimeMs);
+	const files: ArtifactEntry[] = [];
+	for (const name of readdirSync(dir)) {
+		if (!kind.extensions.has(extname(name).toLowerCase())) continue;
+		const file = artifactFile(dir, name);
+		if (file) files.push(file);
+	}
+	return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
 export const artifactCleanOptions = z.object({

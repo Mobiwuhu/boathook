@@ -93,6 +93,16 @@ export function createProgram(json: boolean) {
 			state: string;
 			pendingTemplateDraft?: string;
 			activeCommand?: { command: string; elapsedMs: number; phase: string };
+			queued?: {
+				count: number;
+				barrier?: { command: string; waitingFor: string[] };
+			};
+			configurationUpdate?: {
+				plugin: string;
+				stage: string;
+				stalled: boolean;
+				elapsedMs: number;
+			};
 			restartRequired?: boolean;
 			checkpoint?: "saved" | "retained";
 		},
@@ -115,6 +125,26 @@ export function createProgram(json: boolean) {
 				text += t("cli.program.hasBeenRunningMilliseconds", {
 					label,
 					command,
+					elapsedMs,
+				});
+			}
+			if (data.queued?.count) {
+				const { count, barrier } = data.queued;
+				text += t("cli.program.queuedCommands", { count });
+				if (barrier)
+					text += t("cli.program.queuedExclusive", {
+						command: barrier.command,
+						targets:
+							barrier.waitingFor.join(", ") ||
+							data.activeCommand?.command ||
+							"-",
+					});
+			}
+			if (data.configurationUpdate?.stalled) {
+				const { plugin, stage, elapsedMs } = data.configurationUpdate;
+				text += t("cli.program.stalledConfiguration", {
+					plugin,
+					stage,
 					elapsedMs,
 				});
 			}

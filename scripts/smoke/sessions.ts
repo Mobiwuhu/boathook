@@ -2344,13 +2344,63 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		return new Response("resumed");
 	};
 	const healthy = ["--tab", "healthy"];
+	// Hold a real request open until the other tab has completed its reports.
+	// Queue expiry or the first page timing out cannot satisfy this check.
+	const waiting = command([
+		"--json",
+		...scope,
+		...healthy,
+		"--timeout",
+		"15000",
+		"eval",
+		'fetch("/drain").then(r=>r.text())',
+	]);
+	try {
+		await withTimeout(() => entered.promise, 5000);
+		const other = ["--json", ...scope, "--tab", "stuck", "--timeout", "5000"];
+		await Promise.all(
+			[
+				["a11y", "headings"],
+				["a11y", "tree"],
+				["a11y", "coverage"],
+				["seo", "--score"],
+				["video", "status"],
+				["screenshot", "list"],
+				["screenshot", "count"],
+				["trace", "list"],
+				["video", "list"],
+				["vrt", "list"],
+				["title"],
+			].map((args) => run(...other, ...args)),
+		);
+		const live = await status();
+		assert.equal(live.running.length, 1);
+		assert.equal(live.running[0].command, "eval");
+		assert.equal(live.queued.count, 0);
+		assert.equal(live.pid, pid);
+	} finally {
+		unblock.resolve();
+		drainResponse = undefined;
+	}
+	const completed = await waiting;
+	assert.equal(completed.code, 0, completed.out);
+	assert.equal(JSON.parse(completed.out).data.text, "resumed");
+	await run(...scope, ...healthy, "seo", fixtureUrl);
+	await assertAvailable();
+	const rendererEntered = Promise.withResolvers<void>();
+	const resumeRenderer = Promise.withResolvers<void>();
+	drainResponse = async () => {
+		rendererEntered.resolve();
+		await resumeRenderer.promise;
+		return new Response("resumed");
+	};
 	try {
 		await timeout(
 			...healthy,
 			"eval",
 			'(()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/drain",false);xhr.send();window.afterRead=xhr.responseText})()',
 		);
-		await withTimeout(() => entered.promise, 5_000);
+		await withTimeout(() => rendererEntered.promise, 5_000);
 		await timeout(...healthy, "title");
 		await timeout(...healthy, "snapshot");
 		await timeout(...healthy, "storage", "local", "get", "missing");
@@ -2363,7 +2413,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await run(...other, "viewport", "set", "1024x768");
 		assert.equal(await run(...scope, "--tab", "stuck", "title"), "");
 	} finally {
-		unblock.resolve();
+		resumeRenderer.resolve();
 		drainResponse = undefined;
 	}
 	assert.equal(

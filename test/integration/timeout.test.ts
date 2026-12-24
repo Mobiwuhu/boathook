@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { ConsoleBuffer } from "../../packages/core/src/browser/cdp-console.ts";
 import {
@@ -16,6 +17,7 @@ import {
 	shutdownCommand,
 } from "../../packages/core/src/ipc/protocol.ts";
 import { createSessionPlugins } from "../../packages/core/src/plugins/host.ts";
+import { instanceSchema } from "../../packages/core/src/session/store.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -83,6 +85,21 @@ function sendCommand(
 	return sendSocketRequest<Response>(socketPath, payload);
 }
 
+async function waitForInstance(
+	socketPath: string,
+	ready: (state: ReturnType<typeof instanceSchema.parse>) => boolean,
+) {
+	const deadline = performance.now() + 1000;
+	while (true) {
+		const response = await sendCommand(socketPath, instanceCommand);
+		if (!response.ok) throw Error(response.error);
+		const state = instanceSchema.parse(response.data);
+		if (ready(state)) return state;
+		if (performance.now() >= deadline) throw Error(JSON.stringify(state));
+		await Bun.sleep(5);
+	}
+}
+
 beforeEach(() => {
 	mkdirSync(TEST_DIR, { recursive: true });
 });
@@ -92,6 +109,202 @@ afterEach(() => {
 });
 
 describe("integration: timeout", () => {
+	test("page readers and inventory bypass a busy peer, but a queued switch orders later reads", async () => {
+		const config = testPaths();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const left = mockPage({
+			evaluate: async () => {
+				entered.resolve();
+				await release.promise;
+				return 1;
+			},
+			bringToFront: async () => {},
+		});
+		const right = mockPage({ evaluate: async () => [] });
+		const { shutdown } = await startServer(
+			mockDeps(left, { context: mockContext({ pages: () => [left, right] }) }),
+			config,
+			async () => {},
+		);
+		const send = (cmd: string, args: string[] = [], tab?: string) =>
+			sendSocketRequest<Response>(config.socketPath, {
+				cmd,
+				args,
+				tab,
+				queueTimeout: 2000,
+				json: true,
+			});
+		try {
+			const tabs = await send("tab", ["list"]);
+			if (!tabs.ok) throw Error(tabs.error);
+			const [a, b] = (tabs.data as { tabId: string }[]).map((t) => t.tabId);
+			const busy = send("eval", ["'private-expression'"], a);
+			await entered.promise;
+			const results = await Promise.all([
+				send("video", ["status"]),
+				send("screenshot", ["count"]),
+				send("screenshot", ["list"]),
+				send("a11y", ["headings"], b),
+				send("title", [], b),
+			]);
+			expect(results.map((r) => r.ok || r.code)).toEqual(
+				results.map(() => true),
+			);
+			const barrier = send("tab", ["switch"], a);
+			await waitForInstance(
+				config.socketPath,
+				(state) => !!state.queued?.barrier,
+			);
+			const follower = send("title", [], b);
+			try {
+				const receipt = await waitForInstance(
+					config.socketPath,
+					(state) => state.queued?.count === 2,
+				);
+				expect(receipt).toMatchObject({
+					running: [{ command: "eval", tabId: a }],
+					queued: {
+						count: 2,
+						barrier: { command: "tab switch", waitingFor: [a] },
+					},
+				});
+				expect(JSON.stringify(await send(instanceCommand))).not.toContain(
+					"private-expression",
+				);
+			} finally {
+				release.resolve();
+				await busy;
+			}
+			expect(await barrier).toMatchObject({ ok: true });
+			expect(await follower).toMatchObject({ ok: true });
+			expect(await send(instanceCommand)).toMatchObject({
+				data: { running: [], queued: { count: 0 } },
+			});
+		} finally {
+			release.resolve();
+			await shutdown();
+		}
+	});
+
+	test.each([
+		"apply",
+		"persist",
+		"rollback",
+		"disconnect",
+	] as const)("stalled plugin %s refuses queued and new work until the transaction settles", async (scenario) => {
+		const stage = scenario === "disconnect" ? "apply" : scenario;
+		const config = testPaths();
+		const entry = join(config.dir, "transaction.ts");
+		await Bun.write(
+			entry,
+			`import {definePlugin} from ${JSON.stringify(import.meta.resolve("@boathook/plugin-sdk"))};
+import {z} from ${JSON.stringify(import.meta.resolve("incur"))};
+export const entered = Promise.withResolvers();
+export const release = Promise.withResolvers();
+export function pause() {
+  entered.resolve();
+  return release.promise;
+}
+export default definePlugin({
+  name: "txn", version: "1.0.0", optionsSchema: z.object({ value: z.string() }),
+  create({ command }) {
+    return {
+      async applyOptions({ onRollback }) {
+        const stage = ${JSON.stringify(stage)};
+        if (stage === "apply") await pause();
+        if (stage === "rollback") {
+          onRollback(pause);
+          throw Error("apply failed");
+        }
+      },
+      commands: [command.session({
+        name: "set", summary: "Set",
+        run({ config }) {
+          return config.change(() => ({ options: { value: "changed" }, data: "ok" }));
+        },
+      })],
+    };
+  },
+});`,
+		);
+		const { entered, release, pause } = await import(entry);
+		const settings = await resolveConfig(
+			{
+				plugins: [
+					{ id: "txn", entry, enabled: true, options: { value: "old" } },
+				],
+			},
+			config.dir,
+		);
+		const persist = mock(async () => {
+			if (stage === "persist") await pause();
+		});
+		const plugins = await createSessionPlugins(settings, persist);
+		const title = mock(async () => "peer");
+		const { shutdown } = await startServer(
+			mockDeps(mockPage({ title })),
+			config,
+			async () => {},
+			{ plugins },
+		);
+		const read = () =>
+			sendSocketRequest(config.socketPath, {
+				cmd: "title",
+				queueTimeout: 2000,
+			});
+		const client =
+			scenario === "disconnect" ? connect(config.socketPath) : undefined;
+		try {
+			const writer = client
+				? undefined
+				: sendCommand(config.socketPath, "txn:set", [], 500);
+			client?.write(
+				`${JSON.stringify({ command: "plugin txn set", timeout: 10000 })}\n`,
+			);
+			await entered.promise;
+			title.mockClear();
+			const queued = read();
+			await waitForInstance(
+				config.socketPath,
+				(state) => state.queued?.count === 1,
+			);
+			if (client) client.destroy();
+			else
+				expect(await writer).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+			expect(await queued).toMatchObject({ code: "CONFIG_UPDATE_PENDING" });
+			expect(await read()).toMatchObject({ code: "CONFIG_UPDATE_PENDING" });
+			expect(title).not.toHaveBeenCalled();
+			expect(
+				await sendCommand(config.socketPath, instanceCommand),
+			).toMatchObject({
+				data: {
+					configurationUpdate: { plugin: "txn", stage, stalled: true },
+					queued: { count: 0 },
+				},
+			});
+			expect(
+				await sendCommand(config.socketPath, "tab", ["list"]),
+			).toMatchObject({ ok: true });
+			release.resolve();
+			await waitForInstance(
+				config.socketPath,
+				(state) => !state.configurationUpdate && !state.running?.length,
+			);
+			expect(await read()).toMatchObject({ ok: true });
+			expect(title).toHaveBeenCalledTimes(1);
+			expect(persist).toHaveBeenCalledTimes(stage === "persist" ? 1 : 0);
+			expect(
+				await sendCommand(config.socketPath, instanceCommand),
+			).not.toHaveProperty("data.configurationUpdate");
+		} finally {
+			client?.destroy();
+			release.resolve();
+			await shutdown();
+			await plugins.cleanup();
+		}
+	});
+
 	test("disconnect removes subscriptions without waiting for idle", async () => {
 		const events = new EventEmitter();
 		const page = mockPage({

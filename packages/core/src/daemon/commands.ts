@@ -15,10 +15,9 @@ import type {
 	ExecutionPlan,
 	PageBehavior,
 	PageInvocation,
-	RunInventory,
 	SessionInvocation,
 } from "../commands/definitions/definition.ts";
-import { observable } from "../commands/definitions/definition.ts";
+import { observable, readPage } from "../commands/definitions/definition.ts";
 import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { runScript } from "../commands/script.ts";
 import { listTabs } from "../commands/tab.ts";
@@ -93,7 +92,10 @@ function checkBudget({ executionDeadline, signal }: CommandExecution): void {
 export function createSessionCommands(
 	deps: ServerDeps,
 	options:
-		| (Omit<ServerOptions, "usage"> & { markUsed?: () => void })
+		| (Omit<ServerOptions, "usage"> & {
+				markUsed?: () => void;
+				onStalled?: () => void;
+		  })
 		| undefined,
 	onTabsChanged: () => void,
 ) {
@@ -398,20 +400,6 @@ export function createSessionCommands(
 		};
 	}
 
-	function inspect(request: Request, read: RunInventory): CommandPlan {
-		return {
-			inspection: true,
-			allowHeldInput: true,
-			run: async () =>
-				read({
-					request,
-					videoState: {
-						directory: videos.directory,
-						status: () => videos.status(),
-					},
-				}),
-		};
-	}
 	function prepare(request: Request): CommandPlan {
 		const selected = selectBuiltinCommand(request.cmd, request.args);
 		if (selected?.failure) return { response: selected.failure };
@@ -434,19 +422,31 @@ export function createSessionCommands(
 					? prepared.run({
 							listTabs: () => listTabs(tabs, !!request.json),
 							traceStartedAt: trace.startedAt,
+							videoStatus: videos.status,
 						})
 					: prepared,
 			};
 		}
 		if (definition?.scope === "inspect") {
 			const prepared = definition.prepare(path, fields, request);
-			return prepared.ok
-				? inspect(pinned, prepared.run)
-				: { response: prepared };
+			return {
+				response: prepared.ok
+					? prepared.run({
+							request: pinned,
+							videoState: { directory: videos.directory },
+						})
+					: prepared,
+			};
 		}
 		if (definition?.scope === "session") {
 			const prepared = definition.prepare(path, fields, request);
 			if (!prepared.ok) return { response: prepared };
+			if ("read" in prepared)
+				return onTab(
+					pinned,
+					(tab) => (execution) =>
+						runPage(tab, pinned, execution, readPage, prepared.read),
+				);
 			return {
 				inspection: prepared.inspection,
 				allowHeldInput: prepared.allowHeldInput,
@@ -538,7 +538,12 @@ export function createSessionCommands(
 				run: (execution) => {
 					checkBudget(execution);
 					return browser.run(context, execution.signal, (signal) =>
-						plugin.run({ request: pinned, ...execution, signal }),
+						plugin.run({
+							request: pinned,
+							...execution,
+							signal,
+							onStalled: options?.onStalled,
+						}),
 					);
 				},
 			};

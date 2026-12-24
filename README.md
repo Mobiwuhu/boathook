@@ -78,7 +78,9 @@ boathook --session qa --tab "$TAB_ID" snapshot
 boathook --session qa title
 ```
 
-Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, tab management, and shared configuration changes take exclusive access to the session.
+Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, changes to the tab list or selection, and shared configuration updates reserve the session.
+
+`a11y headings`, `a11y coverage`, `a11y tree` and `seo` without a URL run on the selected tab. Keyboard traversal and `seo URL` still reserve the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
 
 ### Control background tabs
 
@@ -106,7 +108,11 @@ Check `activeCommand.phase` with `boathook --json session status qa`. The comman
 
 On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
-A queued session command can delay later work on every tab. On cancellation, boathook stops waiting for downloads, crawl intervals and subscriptions. Dialog replies, driver cleanup and closing temporary pages share one second of cleanup time per browser operation. Held input has separate recovery rules. A plugin update can stop waiting for page preparation. Once the plugin starts applying changes, the session stays reserved until the update commits or rolls back.
+A queued session command can delay later work on every tab. In `boathook --json session status qa`, match the tab IDs in `data.queued.barrier.waitingFor` to `data.running` to see which commands the first queued session command is waiting for. `data.queued.count` counts all waiting commands.
+
+On cancellation, boathook stops waiting for downloads, crawl intervals and subscriptions. Dialog replies, driver cleanup and closing temporary pages share one second of cleanup time per browser operation. Held input has separate recovery rules. A plugin update can stop waiting for page preparation. Once the plugin starts applying changes, the session stays reserved until the update commits or rolls back.
+
+If the caller times out or disconnects during an update, queued and new browser commands return `CONFIG_UPDATE_PENDING` without running. Check `data.configurationUpdate` for the plugin, stage (`apply`, `persist` or `rollback`), elapsed time and `stalled` flag. A confirmed commit or successful rollback lets you submit new commands. If the update never returns or rollback fails, use `boathook session restart qa`. Restarting can discard unsaved page changes.
 
 Plugin code runs in the daemon and may continue its own asynchronous work after cancellation. If the daemon's event loop cannot process a command timeout within 10 seconds of its deadline, the watchdog can terminate the session. This grace period leaves the command timeout and the 5-second wait for active commands during explicit shutdown unchanged. The CLI may report `SESSION_DISCONNECTED`. Reopen saved tabs with `boathook session start qa`. Unsaved page state can be lost.
 
@@ -781,6 +787,8 @@ The `holds-stall` and `action-stall` checks reproduce a driver that never acknow
 The [bounded drain model](test/model/BoundedDrain.tla) lets an ordinary browser or plugin call go unanswered. In `drain` the command must give up its local wait and release its reservation while keeping the tabs and session open. The `tab-close` and `session-close` counterexamples violate `PreserveBrowser`. The `unbounded` counterexample waits indefinitely and violates `Resolved`. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
 
 Run `sh test/model/check.sh barrier` to put a session command between a stalled tab and a read on another tab. The read must start while both tabs stay open. Removing the local limit on the page call, its cleanup or the session's wait for page preparation produces a `PeerRuns` counterexample in `barrier-call`, `barrier-cleanup` or `barrier-session` respectively.
+
+The [configuration transaction model](test/model/ConfigTransaction.tla) allows the plugin or storage to stay silent indefinitely. Run `sh test/model/check.sh transaction` to check that waiting callers get a decision after cancellation and that browser work can start only with confirmed settings. `transaction-queue`, `transaction-late` and `transaction-release` reproduce lost replies for queued or new work and premature admission.
 
 The [page action model](test/model/PageAction.tla) checks admission, dialog replies, held input, focus recovery and observation completion. The `drop` fault deliberately releases a cancelled drag so TLC must produce an unintended drop. The `unsafe-resume` fault allows new input after failed cleanup. `returned` simulates overlooking an input failure returned as a response.
 
