@@ -33,7 +33,7 @@ const chromeBuilds = {
 			archive: "ffmpeg-linux.zip",
 			executable: "ffmpeg-linux",
 			sha256:
-				"ebc74fc5b94830176a3c2914ae96bd8bc7f6a91f4f33890230f84a172ee61ccc",
+				"ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
 		},
 	},
 	"darwin-arm64": {
@@ -43,7 +43,7 @@ const chromeBuilds = {
 			archive: "ffmpeg-mac-arm64.zip",
 			executable: "ffmpeg-mac",
 			sha256:
-				"7d77eb0d44b59acc4065faa2476c0df1a242cc904c346f820626818c953c5277",
+				"63e48ce8d4a6d9d496383e5ac557b26466e719fa29126bbbd5f5f7016ac9229c",
 		},
 	},
 	"darwin-x64": {
@@ -53,7 +53,7 @@ const chromeBuilds = {
 			archive: "ffmpeg-mac.zip",
 			executable: "ffmpeg-mac",
 			sha256:
-				"17ed15a2fa60d3c74181befcb2bdf7c9bb288d19b2a3b9893b94b63f2ce260e4",
+				"ffdf08ab13def2b63e81ed9782e39debc5bd498220e8e134f9a36e984db6d9db",
 		},
 	},
 };
@@ -74,8 +74,8 @@ const chrome = {
 	sha256: chromeBuild.sha256,
 	directory: chromeDirectory,
 };
-// Patchright 1.59.4 resolves FFmpeg through its Playwright browser registry.
-const ffmpegRevision = "1011";
+// Patchright 1.66.1 resolves FFmpeg through its Playwright browser registry.
+const ffmpegRevision = "1013";
 const ffmpeg = {
 	url: `https://cdn.playwright.dev/builds/ffmpeg/${ffmpegRevision}/${chromeBuild.ffmpeg.archive}`,
 	sha256: chromeBuild.ffmpeg.sha256,

@@ -144,7 +144,7 @@ const fixture = Bun.serve({
 		if (pathname === "/canvas")
 			return new Response(
 				`<title>Canvas fixture</title><canvas id="diagram" width="16" height="16"></canvas>
-				<script>document.querySelector('canvas').getContext('2d').fillRect(4, 4, 8, 8)</script>`,
+				<script>window.canvasNode = document.querySelector('canvas'); window.canvasNode.getContext('2d').fillRect(4, 4, 8, 8)</script>`,
 				{ headers },
 			);
 		if (pathname === "/test-login")
@@ -2194,7 +2194,10 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		JSON.parse(
 			await run("--json", ...scope, "--timeout", "1500", "tab", "list"),
 		).data;
-	const timeout = async (...args: string[]) => {
+	const expectTimeout = async (
+		code: "COMMAND_OUTCOME_UNKNOWN" | "WAIT_TIMEOUT",
+		...args: string[]
+	) => {
 		const result = await command([
 			"--json",
 			...scope,
@@ -2203,8 +2206,10 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			...args,
 		]);
 		assert.equal(result.code, 3, result.out);
-		assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
+		assert.equal(JSON.parse(result.out).error.code, code, result.out);
 	};
+	const timeout = (...args: string[]) =>
+		expectTimeout("COMMAND_OUTCOME_UNKNOWN", ...args);
 	await run("session", "start", name, "--url", fixtureUrl);
 	await run(...scope, "tab", "rename", "healthy");
 	await run(...scope, "tab", "new", "about:blank", "--name", "stuck");
@@ -2404,7 +2409,9 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await timeout(...healthy, "title");
 		await timeout(...healthy, "snapshot");
 		await timeout(...healthy, "storage", "local", "get", "missing");
-		await timeout(...healthy, "wait", "#run-check");
+		// The driver now times out locator polls even while the renderer is
+		// blocked, so wait reports its condition deadline before the daemon's.
+		await expectTimeout("WAIT_TIMEOUT", ...healthy, "wait", "#run-check");
 		// The renderer stays blocked through both the metrics write and rollback.
 		// Another tab must be able to read and commit a new default before release.
 		await timeout(...healthy, "viewport", "set", "1920x1200");
@@ -4326,7 +4333,8 @@ async function checkRollback(url: string) {
 						if (value === "reject" || value === "reject-rollback") throw Error("test update rejection");
 						if (value === "reject-popup") {
 							const popup = context.waitForEvent("page", { timeout: 5_000 });
-							await context.pages()[0].evaluate(() => { window.open("/popup?config-rollback"); });
+							// Patchright grants user activation only to main-world evaluation.
+							await context.pages()[0].evaluate(() => { window.open("/popup?config-rollback"); }, undefined, { isolatedContext: false });
 							await (await popup).waitForLoadState("domcontentloaded");
 							throw Error("test popup update rejection");
 						}
@@ -4858,6 +4866,17 @@ async function checkInstalledPlugin(url: string) {
 									document.querySelector('#diagram')?.getContext('2d')?.getImageData(8, 8, 1, 1).data[3] === 255
 								);
 								if (!painted) throw new Error("Canvas node was not rendered");
+								for (const isolated of [undefined, true, false]) {
+									const expected = isolated === false;
+									const visible = await page.evaluate(id => window.canvasNode?.id === id, "diagram", isolated);
+									const handle = await page.evaluateHandle(() => window.canvasNode, undefined, isolated);
+									try {
+										if (visible !== expected || Boolean(handle.asElement()) !== expected)
+											throw new Error("Plugin evaluated in the wrong world");
+									} finally {
+										await handle.dispose();
+									}
+								}
 								const evidence = ${JSON.stringify(paintedEvidence)};
 								await page.screenshot({ path: evidence.path });
 								return pluginResponse({ painted }, [evidence]);

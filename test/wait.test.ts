@@ -202,8 +202,7 @@ describe("wait", () => {
 				source: "window.ready === true",
 				synchronousExpressionRequired: expect.any(String),
 			},
-			{ timeout: expect.any(Number) },
-			false,
+			{ timeout: expect.any(Number), isolatedContext: false },
 		);
 	});
 

@@ -38,6 +38,27 @@ async function setup(session = new BrowserEnvironment(), managed = true) {
 	return { ...fixture, environment, session, run };
 }
 
+test("scratch pages retain the session user agent while the driver owns their viewport", async () => {
+	const session = new BrowserEnvironment({
+		userAgent: "Test desktop",
+		navigatorPlatform: "MacIntel",
+		chromeMajor: "159",
+		chromeFullVersion: "159.0.8154.112",
+		platformVersion: "15.0",
+		architecture: "arm",
+		bitness: "64",
+	});
+	for (const managed of [false, true]) {
+		const { page, client, actual, send } = displayFixture();
+		await session.attach(page, client, managed);
+		expect(actual.userAgent).toBe("Test desktop");
+		const methods = send.mock.calls.map(([method]) => method);
+		expect(methods.includes("Emulation.setDeviceMetricsOverride")).toBe(
+			managed,
+		);
+	}
+});
+
 test("viewport changes and navigation reserve only the selected tab", () => {
 	const { get, set } = pageCommands.viewport.actions;
 	const read = prepareCli(get, "viewport", []);

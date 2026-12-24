@@ -11,6 +11,7 @@ import {
 	listArtifactFiles,
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
+import { webmDimensions } from "../artifacts/webm.ts";
 import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -18,18 +19,6 @@ import { jsonResponse } from "../ipc/result.ts";
 export const videoUsage = t("commands.video.sessionNameTabTabVideoStart");
 
 type Size = { width: number; height: number };
-// Patchright writes VP8 WebM. Read the first keyframe's coded dimensions
-// instead of duplicating the driver's viewport and scaling rules.
-async function videoDimensions(file: Bun.BunFile): Promise<Size | undefined> {
-	const header = Buffer.from(await file.slice(0, 65536).arrayBuffer());
-	const codec = header.indexOf("V_VP8");
-	if (codec < 0) return;
-	const marker = header.indexOf(Buffer.from([0x9d, 0x01, 0x2a]), codec + 5);
-	if (marker < 0 || marker + 7 > header.length) return;
-	const width = header.readUInt16LE(marker + 3) & 0x3fff;
-	const height = header.readUInt16LE(marker + 5) & 0x3fff;
-	if (width && height) return { width, height };
-}
 
 type SavedVideo = {
 	size?: Size;
@@ -100,7 +89,9 @@ export function createVideoState({
 			const staged = Bun.file(join(current.staging, "recording.webm"));
 			if (!(await staged.exists()) || staged.size === 0)
 				throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
-			const size = await videoDimensions(staged);
+			const size = webmDimensions(
+				Buffer.from(await staged.slice(0, 65536).arrayBuffer()),
+			);
 			const sizeBytes = await Bun.write(path, staged);
 			applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
 			return {

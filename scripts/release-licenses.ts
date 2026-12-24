@@ -28,8 +28,8 @@ const mplSources = new Map([
 	],
 ]);
 const patchrightPackages = new Set([
-	"patchright@v1.59.4",
-	"patchright-core@v1.59.4",
+	"patchright@1.66.1",
+	"patchright-core@1.66.1",
 ]);
 const supplementalLicenses = new Map([
 	["@npmcli/agent@5.0.2", "npmcli-agent-5.0.2.txt"],

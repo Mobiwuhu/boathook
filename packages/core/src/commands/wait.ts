@@ -276,8 +276,7 @@ export async function handleWait(
 								"commands.wait.synchronousExpressionRequired",
 							),
 						},
-						{ timeout },
-						false,
+						{ timeout, isolatedContext: false },
 					);
 				if (typeof result === "object")
 					return {

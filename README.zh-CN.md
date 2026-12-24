@@ -153,6 +153,8 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
 
+为避免历史导航后出现失效的 iframe 引用，boathook 会关闭 Chrome 的前进后退缓存。跨文档前进或后退时，页面可能重新加载，保存在内存里的状态也可能重置。
+
 `text` 读取所选文档的可见正文，最多 50,000 个 UTF-16 码元。传入选择器或快照引用可读取单个元素的文字。
 
 `eval` 接受 JavaScript 表达式，也可用 `--stdin` 读取多行 UTF-8 文本。源码上限为 128 KiB。
@@ -231,6 +233,8 @@ boathook --session qa viewport set 640 480 2
 `viewport get` 显示实测尺寸、该页设置和新页默认值。JSON 还提供驱动记录 `driver` 和差异 `differences`。脚本、插件或外部 CDP 客户端改动页面后，驱动记录可能过时，请查看 `actual`。这些改动不会传播到新标签页。
 
 `screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
+
+`boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存。
 
 单独录像时，`video start --size 640x480` 指定输出尺寸。先启动 `trace start --screenshots` 时，录像沿用现有画面流，启动时提示尺寸限制，`video stop` 报告 WebM 的实际尺寸。
 

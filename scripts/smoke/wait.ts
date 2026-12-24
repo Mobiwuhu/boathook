@@ -106,7 +106,7 @@ export async function checkWait({ run, command, sessions }: Harness) {
 			assert.deepEqual(await data("wait", "--load", state), { state });
 		await cli(
 			"run-code",
-			"page.frame({name:'child'}).evaluate(() => window.appReady = true, undefined, false)",
+			"page.frame({name:'child'}).evaluate(() => window.appReady = true, undefined, { isolatedContext: false })",
 		);
 		await cli(
 			"wait",

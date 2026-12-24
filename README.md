@@ -153,6 +153,8 @@ A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up 
 
 Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
 
+boathook disables Chrome's back/forward cache to keep iframe references valid after history navigation. Going back or forward across documents may reload the page and reset in-memory state.
+
 `text` reads the selected document’s visible body text, up to 50,000 UTF-16 code units. Pass a selector or snapshot ref to read one element.
 
 `eval` accepts a JavaScript expression or up to 128 KiB of UTF-8 through `--stdin`.
@@ -231,6 +233,8 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 `viewport get` reports actual geometry, the applied profile and new-tab defaults. JSON also includes `driver` and `differences`. Check `actual` after a script, plugin or external CDP client changes the page. Those changes do not update the defaults. A driver can still report its old size.
 
 `screenshot take` captures the viewport by default. Use `--full` for the whole page. Very tall pages fall back to the viewport and report `truncated: true`. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
+
+Use `boathook --session qa video start` to record the current CLI tab or `boathook --session qa --tab red video start` to record the tab named `red`. Clicking a Chrome tab leaves the CLI selection unchanged. Recording stays on the chosen tab even after you switch tabs. Each session supports one recording at a time. Save it with `boathook --session qa video stop --out demo.webm`.
 
 Use `video start --size 640x480` for a standalone recording. If `trace start --screenshots` is already active, the recorder announces that it uses the shared frame size. `video stop` reports the dimensions stored in the WebM file.
 

@@ -141,14 +141,20 @@ function bindPage(page: Page): PluginPage {
 		url: () => page.url(),
 		title: () => page.title(),
 		evaluate<Result, Arg>(
-			...args: Parameters<typeof page.evaluate<Result, Arg>>
+			fn: Parameters<typeof page.evaluate<Result, Arg>>[0],
+			arg: Arg,
+			isolatedContext = true,
 		) {
-			return page.evaluate<Result, Arg>(...args);
+			return page.evaluate<Result, Arg>(fn, arg, { isolatedContext });
 		},
 		async evaluateHandle<Result, Arg>(
-			...args: Parameters<typeof page.evaluateHandle<Result, Arg>>
+			fn: Parameters<typeof page.evaluateHandle<Result, Arg>>[0],
+			arg: Arg,
+			isolatedContext = true,
 		) {
-			const handle = await page.evaluateHandle<Result, Arg>(...args);
+			const handle = await page.evaluateHandle<Result, Arg>(fn, arg, {
+				isolatedContext,
+			});
 			return Object.freeze({
 				dispose: () => handle.dispose(),
 				asElement() {

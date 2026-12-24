@@ -27,8 +27,8 @@ export async function navigateHistory(
 		} finally {
 			await client.detach();
 		}
-		// BFCache restores commit without a fresh DOMContentLoaded. Waiting on a
-		// race with a URL poll leaves the driver operation running in the tab.
+		// Same-document navigation can commit without a new DOMContentLoaded.
+		// Await the driver operation before checking the document's ready state.
 		if (direction === "back") await page.goBack({ waitUntil: "commit" });
 		else await page.goForward({ waitUntil: "commit" });
 		await page.evaluate(() => {

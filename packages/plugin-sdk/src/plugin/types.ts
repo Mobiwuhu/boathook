@@ -44,14 +44,32 @@ export type PluginHandle = {
 
 declare const playwrightPage: Page;
 
+type PageFunction<Result, Arg> = Parameters<
+	typeof playwrightPage.evaluate<Result, Arg>
+>[0];
+
 /** Operations bound to one managed tab. */
 export type PluginPage = Readonly<
-	Pick<Page, "url" | "title" | "evaluate"> & {
+	Pick<Page, "url" | "title"> & {
+		evaluate<Result, Arg>(
+			fn: PageFunction<Result, Arg>,
+			arg: Arg,
+			isolatedContext?: boolean,
+		): Promise<Result>;
+		evaluate<Result>(
+			fn: PageFunction<Result, void>,
+			arg?: unknown,
+			isolatedContext?: boolean,
+		): Promise<Result>;
 		evaluateHandle<Result, Arg>(
-			...args: Parameters<typeof playwrightPage.evaluateHandle<Result, Arg>>
+			fn: PageFunction<Result, Arg>,
+			arg: Arg,
+			isolatedContext?: boolean,
 		): Promise<PluginHandle>;
 		evaluateHandle<Result>(
-			...args: Parameters<typeof playwrightPage.evaluateHandle<Result>>
+			fn: PageFunction<Result, void>,
+			arg?: unknown,
+			isolatedContext?: boolean,
 		): Promise<PluginHandle>;
 		screenshot(
 			options?: Omit<NonNullable<Parameters<Page["screenshot"]>[0]>, "mask">,

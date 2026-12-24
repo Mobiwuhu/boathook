@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Page } from "playwright";
+import { webmDimensions } from "../../packages/core/src/artifacts/webm.ts";
 import { artifactsCommands } from "../../packages/core/src/commands/definitions/artifacts.ts";
 import { createVideoState } from "../../packages/core/src/commands/video.ts";
 import { prepareCli } from "../support/commands.ts";
@@ -83,6 +84,33 @@ function createOldVideo() {
 	utimesSync(path, old, old);
 	return path;
 }
+
+describe("WebM recording dimensions", () => {
+	// Unknown-size Segment, two-byte Tracks length, audio followed by video.
+	const prefix = "1853806701ffffffffffffff1654ae6b4013ae82e180ae8de08b";
+	const fields = "ba8201f454b080b0820320";
+	test("reads the video track in either field order without inspecting frame bytes", () => {
+		for (const data of [fields, "b082032054b080ba8201f4"]) {
+			expect(webmDimensions(Buffer.from(prefix + data, "hex"))).toEqual({
+				width: 800,
+				height: 500,
+			});
+		}
+	});
+	test("ignores invalid sizes, truncated headers and lookalike payloads", () => {
+		const header = Buffer.from(prefix + fields, "hex");
+		for (let i = 0; i < header.length; i++)
+			expect(webmDimensions(header.subarray(0, i))).toBeUndefined();
+		for (const bytes of [
+			prefix + fields.replace("0320", "0000"),
+			`${prefix.replace("e08b", "ec8b")}${fields}`,
+			"1853806700",
+			`18538067ff1654ae6bff${fields}`,
+		]) {
+			expect(webmDimensions(Buffer.from(bytes, "hex"))).toBeUndefined();
+		}
+	});
+});
 
 describe("video commands", () => {
 	test("publishes only confirmed recording state across start and stop", async () => {
