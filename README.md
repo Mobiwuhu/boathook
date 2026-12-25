@@ -153,6 +153,8 @@ A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up 
 
 Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
 
+By default, `goto` allows 60 seconds for `DOMContentLoaded`, then waits up to 5 more seconds for `load`. If only that second wait times out, the navigation still succeeds. An explicit `commands.timeout` or `--timeout` sets one execution limit for both stages. Use `wait` for a specific element when the application renders asynchronously.
+
 boathook disables Chrome's back/forward cache to keep iframe references valid after history navigation. Going back or forward across documents may reload the page and reset in-memory state.
 
 `text` reads the selected document’s visible body text, up to 50,000 UTF-16 code units. Pass a selector or snapshot ref to read one element.

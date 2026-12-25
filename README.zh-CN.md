@@ -153,6 +153,8 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
 
+`goto` 默认最多等 60 秒到 `DOMContentLoaded`，随后再等最多 5 秒到 `load`。仅第二段等待超时时，导航仍然成功。显式设置 `commands.timeout` 或 `--timeout` 时，两段等待共用指定的执行时限。页面异步渲染时，可用 `wait` 等待目标元素出现。
+
 为避免历史导航后出现失效的 iframe 引用，boathook 会关闭 Chrome 的前进后退缓存。跨文档前进或后退时，页面可能重新加载，保存在内存里的状态也可能重置。
 
 `text` 读取所选文档的可见正文，最多 50,000 个 UTF-16 码元。传入选择器或快照引用可读取单个元素的文字。

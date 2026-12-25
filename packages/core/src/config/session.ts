@@ -198,6 +198,13 @@ export function commandTimeoutMs(config: SessionConfig) {
 	return timeout ? milliseconds(timeout) : undefined;
 }
 
+export function commandTimeoutSettings(config: SessionConfig) {
+	return {
+		timeout: commandTimeoutMs(config),
+		timeoutDefaulted: config.defaulted.includes("commands.timeout"),
+	};
+}
+
 export function templateConfig(
 	config: SessionConfig,
 	startUrl: string,

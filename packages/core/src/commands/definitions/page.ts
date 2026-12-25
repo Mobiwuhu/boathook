@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
 import { singleElement } from "../../browser/refs.ts";
-import { resolveTimeout } from "../../runtime/timeout.ts";
+import { navigationTimeout, resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
@@ -86,9 +86,10 @@ export const pageCommands = {
 					? resolveViewport({ size: viewport, device, preset })
 					: undefined;
 			return {
-				run: async ({ page, environment, request }) => {
+				run: async ({ page, environment, request, config }) => {
 					if (display) await environment.setDisplay(display);
-					return handleGoto(page, args.url, display, request.json);
+					const timeout = navigationTimeout(request.timeout, config);
+					return handleGoto(page, args.url, display, request.json, timeout);
 				},
 			};
 		},

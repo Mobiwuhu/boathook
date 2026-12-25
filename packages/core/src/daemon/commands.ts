@@ -32,7 +32,7 @@ import {
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
 import {
-	resolveTimeout,
+	commandBudget,
 	responseTimeout,
 	waitForResult,
 } from "../runtime/timeout.ts";
@@ -661,7 +661,7 @@ export function createSessionCommands(
 			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
 		deadline(request: Request) {
 			const selected = selectBuiltinCommand(request.cmd, request.args);
-			const budget = resolveTimeout(request.timeout, config?.timeout);
+			const budget = commandBudget(request.cmd, request.timeout, config);
 			// Even long-running commands must expire if the socket stays open.
 			if (
 				request.timeout === undefined &&

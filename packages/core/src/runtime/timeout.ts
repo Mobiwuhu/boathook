@@ -1,5 +1,7 @@
 import { t } from "@boathook/i18n";
 export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_NAVIGATION_MS = 60_000;
+export const LOAD_WAIT_MS = 5_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const ROLLBACK_TIMEOUT_MS = 1000;
 
@@ -62,6 +64,27 @@ export function resolveTimeout(
 	if (cliTimeout && cliTimeout > 0) return cliTimeout;
 	if (configTimeout && configTimeout > 0) return configTimeout;
 	return DEFAULT_TIMEOUT_MS;
+}
+
+export type CommandTimeouts = { timeout?: number; timeoutDefaulted?: boolean };
+
+export function navigationTimeout(
+	timeout: number | undefined,
+	config: CommandTimeouts | null,
+) {
+	return timeout ?? (config?.timeoutDefaulted ? undefined : config?.timeout);
+}
+
+// A caller-supplied timeout covers the whole command. Only the default
+// navigation budget gets a separate window for the optional load event.
+export function commandBudget(
+	command: string,
+	timeout: number | undefined,
+	config: CommandTimeouts | null,
+) {
+	if (command === "goto" && navigationTimeout(timeout, config) === undefined)
+		return DEFAULT_NAVIGATION_MS + LOAD_WAIT_MS;
+	return resolveTimeout(timeout, config?.timeout);
 }
 
 export class ClientDisconnected extends DOMException {

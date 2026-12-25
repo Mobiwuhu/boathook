@@ -1,8 +1,13 @@
 import { t } from "@boathook/i18n";
-import type { Page, Response as PlaywrightResponse } from "playwright";
+import {
+	errors,
+	type Page,
+	type Response as PlaywrightResponse,
+} from "playwright";
 import type { Display } from "../browser/display.ts";
 import { driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
+import { DEFAULT_NAVIGATION_MS, LOAD_WAIT_MS } from "../runtime/timeout.ts";
 import { describeDisplay } from "./viewport.ts";
 
 // A diagnostic needs a usable document. Interactive goto returns the HTTP
@@ -137,6 +142,7 @@ export async function handleGoto(
 	url: string,
 	display?: Display,
 	json?: boolean,
+	navigationTimeout = DEFAULT_NAVIGATION_MS,
 ): Promise<Response> {
 	if (!url)
 		return { ok: false, error: t("commands.goto.usageSessionNameGotoUrl") };
@@ -158,8 +164,14 @@ export async function handleGoto(
 	try {
 		const navigationResponse = await page.goto(url, {
 			waitUntil: "domcontentloaded",
-			...driverOptions(30_000),
+			...driverOptions(navigationTimeout),
 		});
+		try {
+			await page.waitForLoadState("load", driverOptions(LOAD_WAIT_MS));
+		} catch (error) {
+			// Slow subresources can outlive a usable document.
+			if (!(error instanceof errors.TimeoutError)) throw error;
+		}
 
 		// Inject stealth patches to fix CreepJS detection.
 		// This runs on every navigation since addInitScript only affects new pages.

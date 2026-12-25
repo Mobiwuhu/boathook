@@ -1,12 +1,12 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
-import { commandTimeoutMs } from "../config/session.ts";
+import { commandTimeoutSettings } from "../config/session.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
-import { resolveTimeout, responseTimeout } from "../runtime/timeout.ts";
+import { commandBudget, responseTimeout } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readProcess, readSession } from "./store.ts";
 import { readLastUsed } from "./usage.ts";
@@ -84,12 +84,17 @@ export async function requireSession(paths: SessionPaths, name: string) {
 export async function sessionRequest(
 	name: string,
 	payload: Record<string, unknown> & {
+		command: string;
 		timeout?: number;
 	},
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
-	const budget = resolveTimeout(payload.timeout, commandTimeoutMs(config));
+	const budget = commandBudget(
+		payload.command,
+		payload.timeout,
+		commandTimeoutSettings(config),
+	);
 	const waitMs = responseTimeout(budget);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);

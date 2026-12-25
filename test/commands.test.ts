@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { errors } from "playwright";
 import { handleGoto } from "../packages/core/src/commands/goto.ts";
 import { handleText } from "../packages/core/src/commands/text.ts";
 
@@ -6,6 +7,7 @@ import { handleText } from "../packages/core/src/commands/text.ts";
 function mockPage(overrides: Record<string, unknown> = {}) {
 	return {
 		goto: mock(() => Promise.resolve()),
+		waitForLoadState: mock(async () => {}),
 		title: mock(() => Promise.resolve("Example Domain")),
 		url: mock(() => "https://example.com"),
 		innerText: mock(() => Promise.resolve("Hello World")),
@@ -36,6 +38,17 @@ describe("handleGoto", () => {
 			waitUntil: "domcontentloaded",
 			timeout: 30_000,
 		});
+	});
+
+	test("keeps the navigation receipt when only the optional load wait times out", async () => {
+		const page = mockPage({
+			waitForLoadState: mock(async () => {
+				throw new errors.TimeoutError("slow image");
+			}),
+		});
+		const result = await handleGoto(page as never, "https://example.com");
+		expect(page.waitForLoadState).toHaveBeenCalledTimes(1);
+		expect(result.ok).toBe(true);
 	});
 
 	test("returns error when URL arg is missing", async () => {

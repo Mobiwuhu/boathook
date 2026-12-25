@@ -17,6 +17,7 @@ import {
 import {
 	changePluginState,
 	commandTimeoutMs,
+	commandTimeoutSettings,
 	configInputSchema,
 	enabledPluginSpecs,
 	inspectConfig,
@@ -33,6 +34,7 @@ import {
 	snapshot,
 } from "../packages/core/src/config/settings.ts";
 import { jsonResponse } from "../packages/core/src/ipc/result.ts";
+import { commandBudget } from "../packages/core/src/runtime/timeout.ts";
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
 import * as requests from "../packages/core/src/session/request.ts";
@@ -622,6 +624,17 @@ describe("session configuration", () => {
 				},
 			},
 		});
+	});
+
+	test("goto distinguishes the built-in default from an explicit 30s timeout", async () => {
+		const defaults = commandTimeoutSettings(await resolveStartConfig({}, {}));
+		const configured = commandTimeoutSettings(
+			await resolveStartConfig({ commands: { timeout: "30s" } }, {}),
+		);
+		expect(commandBudget("goto", undefined, defaults)).toBe(65_000);
+		expect(commandBudget("title", undefined, defaults)).toBe(30_000);
+		expect(commandBudget("goto", undefined, configured)).toBe(30_000);
+		expect(commandBudget("goto", 90_000, configured)).toBe(90_000);
 	});
 
 	test("parses command timeout units and uses command line start options last", async () => {
