@@ -34,7 +34,6 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 	let definition = roots.get(name)?.definition;
 	if (!definition) return;
 	const prefix: string[] = [];
-	let timeout = definition.timeout;
 	while ("actions" in definition) {
 		const action = args[prefix.length];
 		const leaf: CatalogEntry | undefined =
@@ -45,11 +44,9 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 			return invalidSubcommand([name, ...prefix].join(" "), definition, action);
 		prefix.push(action);
 		definition = leaf;
-		timeout = leaf.timeout ?? timeout;
 	}
 	return {
 		definition,
-		timeout,
 		args: args.slice(prefix.length),
 		prefix,
 		failure: undefined,
@@ -64,7 +61,6 @@ function invalidSubcommand(
 	const usage = commandUsage(name, definition);
 	return {
 		definition: undefined,
-		timeout: undefined,
 		failure: {
 			ok: false as const,
 			code: "INVALID_ARGUMENTS",

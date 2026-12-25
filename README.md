@@ -100,9 +100,11 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 ### Recover after a timeout
 
-The timeout applies separately to queueing and execution. For example, a command with `--timeout 30000` can still run for 30 seconds after waiting 20 seconds in the queue.
+Queueing and execution have separate timers. `commands.timeout` sets the queue limit and the execution limit for actions without their own default, including plugin commands. It defaults to 30 seconds.
 
-Without an explicit `--timeout`, the daemon gives `benchmark`, `trace` and `video start/stop/clean` an execution limit equal to the CLI response timeout (twice the configured command timeout plus one second, 61 seconds by default). The CLI starts its timer before queueing. Set `--timeout` explicitly to choose the execution limit.
+`goto` has a 65-second execution limit. `reload`, `back`, `forward`, `benchmark`, `trace stop` and `video stop` each have 60 seconds. Changing `commands.timeout` leaves those execution limits in place.
+
+Pass `--timeout` in milliseconds before the command to override both limits for one call. With `boathook --session qa --timeout 90000 goto https://example.com`, the navigation still has 90 seconds to run after waiting 20 seconds in the queue. The CLI allows time for both phases plus one second for the reply, up to the timer limit.
 
 Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically. If the CLI disconnects during a `click` or `dblclick`, the driver cancels any remaining wait for the element to become actionable. Input already dispatched to Chrome may still take effect.
 
@@ -155,7 +157,7 @@ If a command returns `INPUT_HELD`, use the ID from the current press for follow-
 
 Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
 
-By default, `goto` allows 60 seconds for `DOMContentLoaded`, then waits up to 5 more seconds for `load`. If only that second wait times out, the navigation still succeeds. An explicit `commands.timeout` or `--timeout` sets one execution limit for both stages. Use `wait` for a specific element when the application renders asynchronously.
+By default, `goto` allows 60 seconds for `DOMContentLoaded`, then waits up to 5 more seconds for `load`. If only that second wait times out, the navigation still succeeds. With `--timeout`, the first stage can use the entire execution budget. The second stage uses up to 5 seconds of the time left. Use `wait` for a specific element when the application renders asynchronously.
 
 boathook disables Chrome's back/forward cache to keep iframe references valid after history navigation. Going back or forward across documents may reload the page and reset in-memory state.
 
@@ -714,7 +716,7 @@ A session file uses the same nested keys as the global file. For example, save t
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot, including unset values. On the first reopen after a snapshot field is introduced, it takes the current global value or its built-in default and saves the result for subsequent starts.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
-Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
+Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The fallback command timeout is 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
 
 Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login` and `environments` each replace a whole value.
 

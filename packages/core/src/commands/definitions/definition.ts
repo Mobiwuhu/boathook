@@ -17,7 +17,6 @@ import type {
 	WireRequest,
 } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
-import type { TimeoutPolicy } from "../../runtime/timeout.ts";
 import type { SessionClipboard } from "../clipboard.ts";
 import type { DialogInput } from "../dialog.ts";
 import type { PublishedState } from "../queries.ts";
@@ -94,7 +93,7 @@ type CommandMetadata = {
 	args?: z.ZodObject;
 	options?: z.ZodObject;
 	subcommands?: readonly string[];
-	timeout?: TimeoutPolicy;
+	defaultTimeoutMs?: number;
 	keepsSnapshot?: boolean;
 	behavior?: PageBehavior;
 };
@@ -164,7 +163,7 @@ export type BuiltinCommand =
 	| QueryCommand
 	| InspectionCommand;
 
-type GroupMetadata = Pick<CommandMetadata, "description" | "usage" | "timeout">;
+type GroupMetadata = Pick<CommandMetadata, "description" | "usage">;
 export type CommandGroup = GroupMetadata &
 	ReturnType<typeof groupSchema> & {
 		actions: Record<string, BuiltinCommand | CommandGroup>;
@@ -207,7 +206,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "description"
 	| "usage"
 	| "details"
-	| "timeout"
+	| "defaultTimeoutMs"
 	| "keepsSnapshot"
 	| "behavior"
 	| "subcommands"

@@ -722,27 +722,24 @@ export default definePlugin({
 		}
 	});
 
-	test("config file timeout is respected", async () => {
+	test("commands without an execution default use the session timeout", async () => {
 		const config = testPaths();
-		const navigation = Promise.withResolvers<void>();
-		const page = mockPage({ goto: mock(() => navigation.promise) });
+		const title = Promise.withResolvers<string>();
+		const page = mockPage({ title: mock(() => title.promise) });
 		const { shutdown } = await startServer(
 			mockDeps(page, { config: { environments: {}, timeout: 150 } }),
 			config,
 			async () => {},
 		);
-
 		try {
-			const response = await sendCommand(config.socketPath, "goto", [
-				"https://slow.example.com",
-			]);
+			const response = await sendCommand(config.socketPath, "title", []);
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
 				expect(response.error).toContain("150 ms");
 			}
 		} finally {
-			navigation.resolve();
+			title.resolve("late");
 			await shutdown();
 		}
 	});

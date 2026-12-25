@@ -215,8 +215,7 @@ export const diagnosticsCommands = {
 		description: t("help.diagnostics.measureCommandLatency"),
 		usage: t("help.diagnostics.jsonSessionNameBenchmarkIterationsN"),
 		options: benchmarkOptions,
-
-		timeout: "extended",
+		defaultTimeoutMs: 60_000,
 		run: ({ request, sessionContext, input, withScratchPage }) =>
 			withScratchPage(
 				(scratchPage) =>

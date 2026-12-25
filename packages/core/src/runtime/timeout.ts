@@ -3,11 +3,6 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const ROLLBACK_TIMEOUT_MS = 1000;
 
-// One queue budget, one execution budget and time to deliver the reply.
-export function responseTimeout(budget: number) {
-	return Math.min(2 * budget + 1_000, MAX_TIMEOUT_MS);
-}
-
 // Leave time for a browser diagnostic before the outer command deadline.
 // A zero Playwright timeout disables its timer, so an expired call must fail.
 export function browserTimeout(deadline?: number) {
@@ -49,34 +44,25 @@ export async function withTimeout<T>(
 	}
 }
 
-// Caller override, configured session timeout, then the command default.
-export function resolveTimeout(
-	cliTimeout: number | undefined,
-	configTimeout: number | undefined,
-	defaultMs = DEFAULT_TIMEOUT_MS,
-): number {
-	if (cliTimeout && cliTimeout > 0) return cliTimeout;
-	if (configTimeout && configTimeout > 0) return configTimeout;
-	return defaultMs;
+export function resolveTimeout(cliMs?: number, fallbackMs?: number): number {
+	if (cliMs && cliMs > 0) return cliMs;
+	return fallbackMs && fallbackMs > 0 ? fallbackMs : DEFAULT_TIMEOUT_MS;
 }
 
-export type TimeoutPolicy = { defaultMs: number } | "extended";
-
-// Queue and execution normally get the same budget. Long-running actions
-// may use the response window for execution unless the caller set --timeout.
-export function commandTimings(
-	policy: TimeoutPolicy | undefined,
-	timeout: number | undefined,
-	configTimeout?: number,
-) {
-	const queueMs = resolveTimeout(
-		timeout,
-		configTimeout,
-		policy === "extended" ? undefined : policy?.defaultMs,
-	);
-	const responseMs = responseTimeout(queueMs);
-	const executionMs =
-		policy === "extended" && timeout === undefined ? responseMs : queueMs;
+// A command owns its execution default. Waiting for admission uses the session
+// budget. The client must allow both phases and delivery of the reply.
+export function commandTimings({
+	cliMs,
+	configMs,
+	defaultTimeoutMs,
+}: {
+	cliMs?: number;
+	configMs?: number;
+	defaultTimeoutMs?: number;
+}) {
+	const queueMs = resolveTimeout(cliMs, configMs);
+	const executionMs = resolveTimeout(cliMs, defaultTimeoutMs ?? configMs);
+	const responseMs = Math.min(queueMs + executionMs + 1_000, MAX_TIMEOUT_MS);
 	return { queueMs, executionMs, responseMs };
 }
 

@@ -516,10 +516,25 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		expect(() => commandCall(argv)).toThrow();
 });
 
-test("the command tree owns caller paths and effective leaf timeouts", () => {
-	expect(selectBuiltinCommand("video", ["start"])?.timeout).toBe("extended");
-	expect(selectBuiltinCommand("trace", ["stop"])?.timeout).toBe("extended");
-	expect(selectBuiltinCommand("video", ["status"])?.timeout).toBeUndefined();
+test("only the scheduled leaves that need longer execution declare a timeout", () => {
+	const defaults = new Map<string, number>();
+	for (const { name } of commandLeaves(commandDescriptions)) {
+		const [root = "", ...args] = name.split(" ");
+		const ms = selectBuiltinCommand(root, args)?.definition?.defaultTimeoutMs;
+		if (ms !== undefined) defaults.set(name, ms);
+	}
+	expect(Object.fromEntries(defaults)).toEqual({
+		goto: 65_000,
+		reload: 60_000,
+		back: 60_000,
+		forward: 60_000,
+		benchmark: 60_000,
+		"trace stop": 60_000,
+		"video stop": 60_000,
+	});
+});
+
+test("the command tree owns caller paths", () => {
 	expect(() =>
 		commandCall(["run-code", "--filename", "script.ts", "extra"]),
 	).toThrow();

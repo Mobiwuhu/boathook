@@ -522,7 +522,7 @@ describe("daemon server", () => {
 		}
 	});
 
-	test("goto respects configured and explicit budgets across both waits", async () => {
+	test("goto keeps its default under a short session timeout and honors both CLI limits", async () => {
 		const config = testPaths();
 		const page = mockPage();
 		const { shutdown } = await startServer(
@@ -535,10 +535,8 @@ describe("daemon server", () => {
 			expect(await sendRawRequest(config.socketPath, request)).toMatchObject({
 				ok: true,
 			});
-			expect(page.goto.mock.calls[0][1].timeout).toBeLessThan(1_500);
-			expect(page.waitForLoadState.mock.calls[0][1].timeout).toBeLessThan(
-				1_500,
-			);
+			expect(page.goto.mock.calls[0][1].timeout).toBe(60_000);
+			expect(page.waitForLoadState.mock.calls[0][1].timeout).toBe(5_000);
 			expect(
 				await sendRawRequest(config.socketPath, {
 					...request,
@@ -547,6 +545,13 @@ describe("daemon server", () => {
 			).toMatchObject({ ok: true });
 			expect(page.goto.mock.calls[1][1].timeout).toBeGreaterThan(60_000);
 			expect(page.waitForLoadState.mock.calls[1][1].timeout).toBe(5_000);
+			expect(
+				await sendRawRequest(config.socketPath, { ...request, timeout: 1_500 }),
+			).toMatchObject({ ok: true });
+			expect(page.goto.mock.calls[2][1].timeout).toBeLessThan(1_500);
+			expect(
+				page.waitForLoadState.mock.calls[2][1].timeout,
+			).toBeLessThanOrEqual(page.goto.mock.calls[2][1].timeout);
 		} finally {
 			await shutdown();
 		}

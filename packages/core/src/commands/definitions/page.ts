@@ -13,7 +13,7 @@ import {
 	extractTable,
 	prepareLinkFilter,
 } from "../extract.ts";
-import { gotoTimeout, handleGoto } from "../goto.ts";
+import { DEFAULT_NAVIGATION_MS, GOTO_TIMEOUT_MS, handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
@@ -59,7 +59,7 @@ import {
 export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
-		timeout: gotoTimeout,
+		defaultTimeoutMs: GOTO_TIMEOUT_MS,
 		behavior: changePage,
 		description: t("help.page.navigateUrlAndReportTitleFinal"),
 		args: z.object({ url: z.string().min(1) }),
@@ -87,10 +87,15 @@ export const pageCommands = {
 					? resolveViewport({ size: viewport, device, preset })
 					: undefined;
 			return {
-				run: async ({ page, environment, request, config }) => {
+				run: async ({ page, environment, request }) => {
 					if (display) await environment.setDisplay(display);
-					const timeout = request.timeout ?? config?.timeout;
-					return handleGoto(page, args.url, display, request.json, timeout);
+					return handleGoto(
+						page,
+						args.url,
+						display,
+						request.json,
+						request.timeout,
+					);
 				},
 			};
 		},
@@ -344,16 +349,19 @@ export const pageCommands = {
 		run: ({ page }) => handleUrl(page),
 	}),
 	back: parsedPageCommand({
+		defaultTimeoutMs: DEFAULT_NAVIGATION_MS,
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
 		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
+		defaultTimeoutMs: DEFAULT_NAVIGATION_MS,
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
 		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
 	reload: parsedPageCommand({
+		defaultTimeoutMs: DEFAULT_NAVIGATION_MS,
 		behavior: changePage,
 		description: t("help.page.reloadCurrentPage"),
 		usage: t("help.page.sessionNameReloadHardFlagsHard"),

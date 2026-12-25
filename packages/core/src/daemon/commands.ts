@@ -652,8 +652,11 @@ export function createSessionCommands(
 			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
 		deadline(request: Request) {
 			const selected = selectBuiltinCommand(request.cmd, request.args);
-			return commandTimings(selected?.timeout, request.timeout, config?.timeout)
-				.executionMs;
+			return commandTimings({
+				defaultTimeoutMs: selected?.definition?.defaultTimeoutMs,
+				cliMs: request.timeout,
+				configMs: config?.timeout,
+			}).executionMs;
 		},
 	};
 }

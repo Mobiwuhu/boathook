@@ -198,13 +198,6 @@ export function commandTimeoutMs(config: SessionConfig) {
 	return timeout ? milliseconds(timeout) : undefined;
 }
 
-// Only an explicit setting overrides a command's own default.
-export function configuredCommandTimeoutMs(config: SessionConfig) {
-	return config.defaulted.includes("commands.timeout")
-		? undefined
-		: commandTimeoutMs(config);
-}
-
 export function templateConfig(
 	config: SessionConfig,
 	startUrl: string,
