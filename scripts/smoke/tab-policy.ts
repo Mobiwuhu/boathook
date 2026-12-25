@@ -173,9 +173,15 @@ export async function checkTabPolicy(
 		const fallback = await keep("background", "throttled");
 		assert.equal(fallback.focusEmulated, false);
 		assert.equal(fallback.nativeThrottling, true);
-		await Bun.sleep(1250);
+		const resumeDeadline = performance.now() + 10_000;
+		while ((beats.get("/background") ?? 0) <= frozenStart) {
+			assert(
+				performance.now() < resumeDeadline,
+				"Background tab did not resume its heartbeat within 10 seconds",
+			);
+			await Bun.sleep(100);
+		}
 		const resumed = await metrics("background");
-		assert((beats.get("/background") ?? 0) > frozenStart);
 		assert.equal(resumed.frozen, "no");
 		assert.equal(resumed.visibility, "hidden");
 		const nativeStart = beats.get("/background") ?? 0;
