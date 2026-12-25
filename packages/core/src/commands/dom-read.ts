@@ -134,7 +134,7 @@ export async function readField(
 }
 
 export async function readBox(page: Page, locator: Locator): Promise<Response> {
-	const element = await locator.elementHandle(driverOptions(1500));
+	const element = await locator.elementHandle(driverOptions());
 	if (!element)
 		return { ok: false, error: t("commands.domRead.elementNoLongerAttached") };
 	try {

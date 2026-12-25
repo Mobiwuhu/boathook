@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import { type InstalledPlugin, installedPlugins } from "../plugins/catalog.ts";
 import { pluginIdSchema } from "../plugins/manifest.ts";
 import {

@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import {
 	type ArtifactKind,
 	artifactCleanOptions,
@@ -99,11 +99,9 @@ function cleanCommand(
 	kind: ArtifactKind,
 	directory: (context: Pick<SessionInvocation, "videoState">) => string = () =>
 		artifactDirectory(kind.directory),
-	extendedTimeout?: boolean,
 ) {
 	return parsedSessionCommand({
 		description: t("help.artifacts.deleteSaved", { plural: kind.label() }),
-		extendedTimeout,
 		options: artifactCleanOptions,
 		run: (context) =>
 			cleanArtifactFiles({
@@ -191,7 +189,6 @@ export const artifactsCommands = {
 		{
 			description: t("help.artifacts.recordViewAndManagePlaywrightTraces"),
 			usage: t("help.artifacts.sessionNameTraceStartScreenshotsSnapshots"),
-			extendedTimeout: true,
 		},
 		{
 			start: parsedContextCommand({
@@ -205,6 +202,7 @@ export const artifactsCommands = {
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveTrace"),
+				defaultTimeoutMs: 30_000,
 				options: z.object({ out: callerPath().optional() }),
 				run: ({ sessionContext, trace, input }) =>
 					trace.stop(sessionContext.tracing, input.options.out),
@@ -224,8 +222,11 @@ export const artifactsCommands = {
 					latest: z.boolean().optional(),
 					port: z.string().optional(),
 				}),
-				run: ({ input }) =>
-					viewTrace({ path: input.args.target, ...input.options }),
+				run: ({ input, executionDeadline, signal }) =>
+					viewTrace(
+						{ path: input.args.target, ...input.options },
+						{ executionDeadline, signal },
+					),
 			}),
 			clean: cleanCommand(TRACE_ARTIFACT_KIND),
 		},
@@ -238,7 +239,6 @@ export const artifactsCommands = {
 		{
 			start: parsedSessionCommand({
 				description: t("help.artifacts.startRecordingSelectedTab"),
-				extendedTimeout: true,
 				options: z.object({ size: z.string().optional() }),
 				plan: ({ options }) => {
 					const size =
@@ -257,7 +257,7 @@ export const artifactsCommands = {
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
-				extendedTimeout: true,
+				defaultTimeoutMs: 60_000,
 				options: z.object({ out: callerPath().min(1).optional() }),
 				run: ({ input, videoState, request }) =>
 					stopVideo(videoState, input.options.out, request.json),
@@ -274,7 +274,6 @@ export const artifactsCommands = {
 			clean: cleanCommand(
 				VIDEO_ARTIFACT_KIND,
 				({ videoState }) => videoState.directory,
-				true,
 			),
 		},
 	),

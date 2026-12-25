@@ -9,7 +9,7 @@ import {
 	type NetworkRules,
 } from "@boathook/plugin-sdk";
 import { compileSafePattern, RingBuffer } from "@boathook/plugin-sdk/utilities";
-import { z } from "incur";
+import { z } from "zod";
 import { version } from "../package.json";
 import { compileHeaderRules } from "./rules.ts";
 

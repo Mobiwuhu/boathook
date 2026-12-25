@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { z } from "incur";
+import { z } from "zod";
 import { tabNameSchema } from "./name.ts";
 
 const savedTabSchema = z.object({

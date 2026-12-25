@@ -100,9 +100,22 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 ### Recover after a timeout
 
-The timeout applies separately to queueing and execution. For example, a command with `--timeout 30000` can still run for 30 seconds after waiting 20 seconds in the queue.
+Queueing and execution have separate timers. `commands.timeout` sets the queue limit and the execution limit for actions without their own default, including plugin commands. New sessions default to 25 seconds. Reopening a session keeps its saved timeout.
 
-Without an explicit `--timeout`, the daemon gives `benchmark`, `trace` and `video start/stop/clean` an execution limit equal to the CLI response timeout (twice the configured command timeout plus one second, 61 seconds by default). The CLI starts its timer before queueing. Set `--timeout` explicitly to choose the execution limit.
+These actions have their own execution limits. For them, `commands.timeout` changes only the queue limit.
+
+| Action | Default execution limit |
+| --- | --- |
+| `back`, `forward`, `reload` | 10 seconds |
+| `trace stop` | 30 seconds |
+| `benchmark`, `video stop` | 60 seconds |
+| `goto` | 60 seconds for `DOMContentLoaded`, then up to 5 seconds for `load` |
+
+Each step uses the time left in the command. For example, `login` can spend up to 5 seconds looking for a preferred field or button before trying another name. Once a fill or click starts, a timeout ends the attempt. Check the page before retrying.
+
+Chrome can still finish a navigation after a timeout. Reloading immediately can interrupt that navigation. Check `url` and `snapshot` first.
+
+Pass `--timeout` in milliseconds before the command to override both limits for one call. With `boathook --session qa --timeout 90000 goto https://example.com`, the navigation still has 90 seconds to run after waiting 20 seconds in the queue. The CLI allows time for both phases plus one second for the reply, up to the timer limit.
 
 Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically. If the CLI disconnects during a `click` or `dblclick`, the driver cancels any remaining wait for the element to become actionable. Input already dispatched to Chrome may still take effect.
 
@@ -149,9 +162,13 @@ Replace `ID` with `data.inputHold` from the preceding press receipt. Use the sam
 
 A hold expires in 10 seconds. Pass `--hold-for MS` on the first press to set up to 30 seconds. Use `--input-hold ID input cancel` to release both inputs. Navigation, tab close, session stop, timeouts and failed input actions also clean up holds. A mismatched release leaves the original hold intact. On expiry or timeout, boathook blocks new input and allows up to 1.5 seconds for the in-flight press or move to settle. Without an acknowledgement it keeps the input blocked and does not guess when to release the button. Other tabs can still run page commands. Chrome can throttle each step on a background tab. Use fewer `--steps` for a held move when the path is unimportant. If a held key or button cannot be released, boathook keeps the tab open and blocks reuse of that hold. Close the affected tab with `tab close` before continuing.
 
+If a command returns `INPUT_HELD`, use the ID from the current press for follow-up input or wait for automatic release. Check the page before retrying. With `--json`, `error.details` includes `tabId`, `kind` (`mouse`, `keyboard` or `both`), `button` when applicable, `expiresAt` (Unix milliseconds) and `remainingMs`. A session-wide command lists the blocking tabs in `error.details.holds`. The countdown estimates time until expiry. It is `null` when release is unconfirmed. The error omits the hold ID and key value.
+
 ### Navigate, read and evaluate a page
 
 Use `session start NAME --url URL` to open the first page of a named session and `goto URL` to navigate the selected tab. `goto` reports the final URL, title, actual HTTP status, and any redirect hops. A completed navigation to an HTTP error page still returns its status and document. A failed request returns a navigation error. Same-document and other navigations without an HTTP response carry a null status in JSON.
+
+By default, `goto` allows 60 seconds for `DOMContentLoaded`, then waits up to 5 more seconds for `load`. If only that second wait times out, the navigation still succeeds. With `--timeout`, the first stage can use the entire execution budget. The second stage uses up to 5 seconds of the time left. Use `wait` for a specific element when the application renders asynchronously.
 
 boathook disables Chrome's back/forward cache to keep iframe references valid after history navigation. Going back or forward across documents may reload the page and reset in-memory state.
 
@@ -428,7 +445,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output.
 
-Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
+Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
 
 If the action completed and observation reports `busy`, `failed` or `timeout`, run `snapshot` on the observation tab. Repeating the action could submit the form twice. If a dialog intervenes, answer it to receive the result.
 
@@ -639,6 +656,8 @@ Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need
 
 For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, videos, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
 
+Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
+
 ## Session configuration and plugins
 
 Plugins are optional. Use [headers](packages/headers/README.md) to set a request header for one session. Without a host filter it applies to all hosts in that session.
@@ -699,7 +718,7 @@ A session file uses the same nested keys as the global file. For example, save t
 {
   "browser": { "headed": false, "args": [] },
   "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
-  "commands": { "timeout": "30s" },
+  "commands": { "timeout": "25s" },
   "artifacts": { "retention": { "screenshots": "1d" } }
 }
 ```
@@ -708,7 +727,7 @@ A session file uses the same nested keys as the global file. For example, save t
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot, including unset values. On the first reopen after a snapshot field is introduced, it takes the current global value or its built-in default and saves the result for subsequent starts.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
-Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The command deadline defaults to 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
+Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The fallback command timeout is 25 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
 
 Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login` and `environments` each replace a whole value.
 

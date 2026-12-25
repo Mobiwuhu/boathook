@@ -10,6 +10,40 @@ describe("parseArgs", () => {
 		expect(parseArgs(["--session", name, "title"]).session).toBe(name);
 	});
 
+	test("preserves the name constraint in validation errors", () => {
+		expect(() => parseArgs(["--session", "a".repeat(65), "title"])).toThrow(
+			/--session.*64/,
+		);
+	});
+
+	test("only the leading flags control the output and the selected session", () => {
+		const tail = [
+			"--filename",
+			"test.ts",
+			"--",
+			"--session",
+			"other",
+			"--json",
+		];
+		expect(
+			parseArgs([
+				"--session=qa",
+				"--json",
+				"--json=false",
+				"run-code",
+				...tail,
+			]),
+		).toMatchObject({
+			cmd: "run-code",
+			args: tail,
+			session: "qa",
+			json: false,
+		});
+		expect(() =>
+			parseArgs(["--snapshot-id=s1", "--snapshotId=s2", "title"]),
+		).toThrow("repeated");
+	});
+
 	test("preserves a tab name for the daemon to resolve", () => {
 		expect(
 			parseArgs(["--session", "qa", "--tab", "codem", "title"]),

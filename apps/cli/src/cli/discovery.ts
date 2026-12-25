@@ -10,6 +10,7 @@ import {
 	type PluginManifest,
 	pluginManifestSchema,
 } from "@boathook/plugin-sdk/manifest";
+import { readHelpPath } from "./operands.ts";
 import { longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 import { createProgram } from "./program.ts";
@@ -141,7 +142,7 @@ export function helpFor(
 	cmd: string,
 	args: string[],
 ): { name: string; matches: CommandDescription[] } {
-	const words = args.filter((arg) => arg !== "--help" && arg !== "-h");
+	const words = readHelpPath(args);
 	const name = (
 		cmd === "help" || cmd.startsWith("-") ? words : [cmd, ...words]
 	).join(" ");

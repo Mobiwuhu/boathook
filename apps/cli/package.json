@@ -13,6 +13,8 @@
 		"@boathook/i18n": "workspace:*",
 		"@boathook/core": "workspace:*",
 		"@boathook/plugin-sdk": "workspace:*",
-		"incur": "catalog:"
+		"@optique/core": "catalog:",
+		"@optique/zod": "catalog:",
+		"zod": "catalog:"
 	}
 }

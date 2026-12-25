@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t, withLanguage } from "@boathook/i18n";
-import { CommandError, pluginError } from "@boathook/plugin-sdk";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
+import { timingsForCommand } from "../commands/catalog.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	idleShutdownCommand,
@@ -16,13 +17,13 @@ import {
 	shutdownCommand,
 	type WireRequest,
 } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import { errorResponse, jsonResponse } from "../ipc/result.ts";
 import {
 	PluginDisposalError,
 	type SessionPluginHost,
 } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { ClientDisconnected } from "../runtime/timeout.ts";
+import { ClientDisconnected, remainingMs } from "../runtime/timeout.ts";
 import { recordFinalEvent, sessionEventData } from "../session/events.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
@@ -326,7 +327,7 @@ export async function startServer(
 					await acknowledge?.(
 						"error" in settlement
 							? {
-									...pluginError(settlement.error),
+									...errorResponse(settlement.error),
 									...("report" in settlement &&
 										settlement.report && {
 											report: jsonResponse(settlement.report),
@@ -346,6 +347,7 @@ export async function startServer(
 
 	async function handleConnection(
 		request: Request,
+		executionMs: number,
 		trace: ReturnType<typeof traceCommand>,
 		run: RunCommand,
 		execute: ExecuteCommand,
@@ -358,15 +360,10 @@ export async function startServer(
 		const complete = trace.start();
 		try {
 			return complete(
-				await execute(
-					request.cmd,
-					run,
-					commands.deadline(request),
-					trace.cleanup,
-				),
+				await execute(request.cmd, run, executionMs, trace.cleanup),
 			);
 		} catch (error) {
-			return complete(pluginError(error));
+			return complete(errorResponse(error));
 		}
 	}
 
@@ -381,16 +378,13 @@ export async function startServer(
 			const wire = readSocketRequest(line, token);
 			await withLanguage(wire.language, () => runRequest(wire, connection));
 		} catch (error) {
-			await connection.send(serialiseResponse(pluginError(error)));
+			await connection.send(serialiseResponse(errorResponse(error)));
 		}
 	});
 
 	async function runRequest(wire: WireRequest, connection: Connection) {
 		try {
-			const queueDeadline =
-				wire.queueTimeout === undefined
-					? undefined
-					: performance.now() + wire.queueTimeout;
+			const receivedAt = performance.now();
 			if (wire.session !== undefined)
 				throw new CommandError(
 					"INVALID_SESSION_TARGET",
@@ -450,6 +444,10 @@ export async function startServer(
 			// A stalled configuration writer retains the session reservation.
 			// Check before queueing as well as on admission after a queued write.
 			options?.plugins?.requireHealthyConfiguration();
+			const { queueMs, executionMs } = timingsForCommand(
+				wire,
+				deps.config?.timeout,
+			);
 			const trace = traceCommand(request.cmd);
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return trace.notStarted();
@@ -469,6 +467,7 @@ export async function startServer(
 						async (noticeDialog) =>
 							handleConnection(
 								request,
+								executionMs,
 								trace,
 								(execution) =>
 									run({
@@ -496,9 +495,7 @@ export async function startServer(
 			const started = await scheduler
 				.enqueue(
 					work,
-					queueDeadline === undefined
-						? undefined
-						: Math.max(0, queueDeadline - performance.now()),
+					remainingMs(receivedAt + queueMs),
 					connection.closed,
 					wire.command,
 				)
@@ -512,7 +509,7 @@ export async function startServer(
 				await connection.send(serialiseResponse(notStarted()));
 			}
 		} catch (error) {
-			await connection.send(serialiseResponse(pluginError(error)));
+			await connection.send(serialiseResponse(errorResponse(error)));
 		}
 	}
 	if (canAcceptCommands())

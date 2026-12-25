@@ -12,7 +12,7 @@ async function withNearest(
 	perform: (element: ElementHandle) => Promise<Response>,
 ) {
 	const anchor = page.getByText(near);
-	const box = await anchor.boundingBox(driverOptions(5000));
+	const box = await anchor.boundingBox(driverOptions());
 	if (!box) throw new Error(t("commands.click.nearAnchorMustBeVisible"));
 	const x = box.x + box.width / 2,
 		y = box.y + box.height / 2;

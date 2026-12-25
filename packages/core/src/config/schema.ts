@@ -1,4 +1,4 @@
-import { z } from "incur";
+import { z } from "zod";
 import type { configInputSchema } from "./fields.ts";
 
 export const TRUST_PROJECT_CONFIG_ENV = "BOATHOOK_TRUST_PROJECT_CONFIG";

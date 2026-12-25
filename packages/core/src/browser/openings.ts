@@ -1,4 +1,5 @@
 import type { CDPSession, Page } from "playwright";
+import { optionalWaitMs } from "../runtime/timeout.ts";
 import type { PageDownloads } from "./downloads.ts";
 
 // Chrome's userGesture bit survives timers. A popup from an earlier click can
@@ -82,10 +83,7 @@ export class Openings {
 
 	async finish(signal: AbortSignal, deadline?: number) {
 		if (this.intents === 0) return;
-		const budget = Math.min(
-			1000,
-			deadline === undefined ? Infinity : deadline - performance.now() - 50,
-		);
+		const budget = optionalWaitMs(deadline, 1000);
 		const stop = () => this.settled.resolve(undefined);
 		let candidate: string | undefined;
 		if (!signal.aborted && budget > 0) {

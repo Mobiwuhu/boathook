@@ -1,5 +1,5 @@
 import { pluginError } from "@boathook/plugin-sdk";
-import { commandCall } from "../../packages/core/src/commands/call.ts";
+import { commandCall } from "../../apps/cli/src/cli/operands.ts";
 export function socketCall({
 	cmd,
 	args = [],

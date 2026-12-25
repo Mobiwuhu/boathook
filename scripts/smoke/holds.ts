@@ -40,11 +40,12 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 	const cli = (...args: string[]) => run("--session", name, ...args);
 	const data = async (...args: string[]) =>
 		JSON.parse(await run("--json", "--session", name, ...args)).data;
-	const fail = async (...args: string[]) => {
+	const failure = async (...args: string[]) => {
 		const result = await command(["--json", "--session", name, ...args]);
 		assert.notEqual(result.code, 0, JSON.stringify({ args, result }));
-		return JSON.parse(result.out).error.code;
+		return JSON.parse(result.out).error;
 	};
+	const fail = async (...args: string[]) => (await failure(...args)).code;
 	const page = (tab: string, ...args: string[]) => cli("--tab", tab, ...args);
 	const eventLog = "document.documentElement.dataset.events || '[]'";
 	const events = async (
@@ -206,7 +207,11 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 			await fail("--input-hold", key, "config", "inspect"),
 			"INVALID_ARGUMENTS",
 		);
-		assert.equal(await fail("run-code", "1"), "INPUT_HELD");
+		const blocked = await failure("run-code", "1");
+		assert.equal(blocked.code, "INPUT_HELD");
+		assert.equal(blocked.details.holds[0].tabId, first);
+		assert.equal(blocked.details.holds[0].kind, "keyboard");
+		assert.ok(!JSON.stringify(blocked).includes(key));
 		await page("other", "press", "a");
 		assert.equal(last(await events("other"), "keydown", "a")?.shift, false);
 		await carried(first, key, "press", "a");
@@ -260,10 +265,29 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 			await fail("--tab", first, "mouse", "move", "100", "120"),
 			"INPUT_HELD",
 		);
-		assert.equal(
-			await fail("--tab", first, "mouse", "up", "left"),
-			"INPUT_HELD",
+		const denied = await failure("--tab", first, "mouse", "up", "left");
+		assert.equal(denied.code, "INPUT_HELD");
+		assert.equal(denied.details.tabId, first);
+		assert.equal(denied.details.kind, "mouse");
+		assert.equal(denied.details.button, "left");
+		assert.ok(
+			denied.details.remainingMs > 0 && denied.details.remainingMs <= 30_000,
 		);
+		assert.ok(!JSON.stringify(denied).includes(mouse));
+		const text = await command([
+			"--session",
+			name,
+			"--tab",
+			first,
+			"eval",
+			"1",
+		]);
+		assert.equal(text.code, 2);
+		assert.match(
+			text.err,
+			/INPUT_HELD: .*left mouse button.*ms.*--input-hold.*Check the page/,
+		);
+		assert.ok(!text.err.includes(mouse));
 		assert.equal(
 			await fail("--tab", first, "--input-hold", mouse, "click", "#field"),
 			"INPUT_HOLD_CONFLICT",
@@ -400,7 +424,10 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 				"#ask",
 			);
 			assert.ok(notice.waitingForDialog && notice.dialogId && notice.actionId);
-			assert.equal(await fail("--tab", first, "dialog", reply), "INPUT_HELD");
+			const conflict = await failure("--tab", first, "dialog", reply);
+			assert.equal(conflict.code, "INPUT_HELD");
+			assert.equal(conflict.details.tabId, first);
+			assert.equal(conflict.details.kind, "keyboard");
 			for (const [tab, id] of [
 				["other", notice.dialogId],
 				[first, `d-${crypto.randomUUID()}`],

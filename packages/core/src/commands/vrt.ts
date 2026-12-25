@@ -10,8 +10,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { Page } from "playwright";
+import { z } from "zod";
 import { artifactFile } from "../artifacts/store.ts";
 import { compareScreenshots } from "../artifacts/visual-diff.ts";
 import type { Response } from "../ipc/protocol.ts";

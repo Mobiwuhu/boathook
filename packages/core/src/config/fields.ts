@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { pluginIdSchema } from "../plugins/manifest.ts";
 import {
 	durationMs,
@@ -8,7 +8,10 @@ import {
 	stopDuration,
 	unlimited,
 } from "../runtime/duration.ts";
-import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import {
+	DEFAULT_COMMAND_TIMEOUT_MS,
+	MAX_TIMEOUT_MS,
+} from "../runtime/timeout.ts";
 import { environmentSchema } from "./schema.ts";
 import { follow, global, settingsSchema, snapshot } from "./settings.ts";
 
@@ -101,7 +104,7 @@ export const fields = {
 	},
 	commands: {
 		timeout: snapshot(commandTimeout, {
-			fallback: `${DEFAULT_TIMEOUT_MS / 1000}s`,
+			fallback: `${DEFAULT_COMMAND_TIMEOUT_MS / 1000}s`,
 		}),
 	},
 	artifacts: {

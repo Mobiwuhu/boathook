@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { handleAssertAi, modelOptions, resolveModel } from "../assert-ai.ts";
 import { crawlArgs, crawlOptions, handleCrawl } from "../crawl/handler.ts";
 import { handleDiffUrl } from "../diff.ts";
@@ -59,13 +59,13 @@ export const workflowsCommands = {
 		plan: ({ args, options }) => {
 			const model = resolveModel(options);
 			return {
-				run: ({ page, environment, signal }) =>
+				run: ({ page, environment, signal, executionDeadline }) =>
 					handleAssertAi(
 						page,
 						args.assertion.join(" "),
 						model,
 						environment.saveImage,
-						signal,
+						{ signal, executionDeadline },
 					),
 			};
 		},

@@ -15,12 +15,12 @@ import {
 } from "@boathook/core";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { Completions, z } from "incur";
+import { z } from "zod";
 import { ciOptions, initCI } from "./ci-init.ts";
 import { configOption, createConfigProgram, readConfig } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { local } from "./local.ts";
-import { completionShell } from "./options.ts";
+import { completionFlag, completionShell, shells } from "./options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./output.ts";
 import { createPluginProgram } from "./plugins.ts";
 import { createTemplateProgram } from "./template.ts";
@@ -188,8 +188,10 @@ export function createProgram(json: boolean) {
 			usage: t("cli.program.completionsBashZshFish"),
 			args: z.object({ shell: completionShell.default("bash") }),
 			run({ args }) {
-				// macOS still ships Bash 3.2, which lacks the nosort option.
-				const script = `${Completions.register(args.shell, "boathook").replace(" -o nosort", "")}\n`;
+				const script = shells[args.shell].generateScript("boathook", [
+					completionFlag,
+					args.shell,
+				]);
 				writeResult(
 					"completions",
 					{ script },

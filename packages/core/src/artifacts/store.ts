@@ -8,7 +8,7 @@ import {
 import { mkdir, rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { durationMs } from "../runtime/duration.ts";

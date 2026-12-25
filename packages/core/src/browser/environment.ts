@@ -3,7 +3,7 @@ import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { CDPSession, Page } from "playwright";
 
 import {
-	DEFAULT_TIMEOUT_MS,
+	DEFAULT_OPERATION_TIMEOUT_MS,
 	driverCall,
 	rollbackSignal,
 	waitForResult,
@@ -110,7 +110,7 @@ export class BrowserEnvironment {
 		});
 		await this.serialize(async () => {
 			// Browser-created popups have no command deadline of their own.
-			const signal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+			const signal = AbortSignal.timeout(DEFAULT_OPERATION_TIMEOUT_MS);
 			// Use the same CDP session for the default and later tab keep changes.
 			await driverCall(signal, () =>
 				client.send("Emulation.setFocusEmulationEnabled", {

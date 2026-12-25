@@ -241,8 +241,8 @@ test("a native snapshot timeout uses the observation budget and never replays th
 		});
 		expect(events.filter((event) => event === "click")).toHaveLength(1);
 		const options = read.mock.calls[0]?.[0];
-		expect(options?.timeout).toBeGreaterThan(0);
-		expect(options?.timeout).toBeLessThanOrEqual(2750);
+		expect(options?.timeout).toBeGreaterThan(3000);
+		expect(options?.timeout).toBeLessThanOrEqual(4750);
 		expect(options?.signal).toBeInstanceOf(AbortSignal);
 		expect(await run({ command: "title" })).toMatchObject({ ok: true });
 	} finally {

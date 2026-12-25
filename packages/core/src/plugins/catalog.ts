@@ -2,8 +2,8 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
 import parsePackageArg from "npm-package-arg";
+import { z } from "zod";
 import { withPathLock } from "../session/lock.ts";
 import {
 	ensurePrivateDirectory,

@@ -2,7 +2,7 @@ import { cp, lstat, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import { readJson, writeRecord } from "../storage/files.ts";
 
 const defaultProfile = "Default";

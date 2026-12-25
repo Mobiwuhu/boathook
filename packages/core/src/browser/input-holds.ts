@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { Frame, Page } from "playwright";
+import { DetailedCommandError } from "../ipc/result.ts";
 import { driverCall, rollbackSignal } from "../runtime/timeout.ts";
 
 const INPUT_DRAIN_MS = 1500;
@@ -55,6 +56,7 @@ export type HeldInput =
 	| { kind: "mouse"; value: "left" | "middle" | "right"; moved?: boolean };
 
 type Lease = {
+	tabId: string;
 	owner: string;
 	inputs: HeldInput[];
 	expiresAt: number;
@@ -89,11 +91,42 @@ async function abortInput(page: Page, input: HeldInput, signal?: AbortSignal) {
 	await driverCall(signal, () => send(page, input, "up"));
 }
 
-function busy() {
-	return new CommandError(
+function describeHold(lease: Lease, now: number) {
+	const mouse = lease.inputs.find((input) => input.kind === "mouse");
+	const keyboard = lease.inputs.some((input) => input.kind === "keyboard");
+	const kind = mouse ? (keyboard ? "both" : "mouse") : "keyboard";
+	const input = mouse
+		? t(keyboard ? "browser.inputHolds.both" : "browser.inputHolds.mouse", {
+				button: mouse.value,
+			})
+		: t("browser.inputHolds.keyboard");
+	const { tabId, expiresAt } = lease;
+	// Cleanup may be waiting for Chrome or have failed. A deadline is not a release receipt.
+	const remainingMs = lease.cleaning ? null : Math.max(0, expiresAt - now);
+	const text =
+		remainingMs === null
+			? t("browser.inputHolds.releaseUnconfirmed", { tabId, input })
+			: t("browser.inputHolds.expiresIn", { tabId, input, ms: remainingMs });
+	return {
+		text,
+		details: {
+			tabId,
+			kind,
+			...(mouse && { button: mouse.value }),
+			expiresAt,
+			remainingMs,
+		},
+	};
+}
+
+function busy(lease: Lease) {
+	const { text, details } = describeHold(lease, Date.now());
+	return new DetailedCommandError(
 		"INPUT_HELD",
-		t("browser.inputHolds.inputHeldThisTabByAnother"),
-		2,
+		lease.cleaning
+			? text
+			: t("browser.inputHolds.inputHeldThisTabByAnother", { hold: text }),
+		details,
 	);
 }
 
@@ -115,17 +148,34 @@ export class InputHolds {
 	) {}
 
 	assertIdle() {
-		if (this.leases.size)
-			throw new CommandError(
-				"INPUT_HELD",
-				t("browser.inputHolds.releaseHeldInputBeforeRunningSession"),
-				2,
-			);
+		if (!this.leases.size) return;
+		const now = Date.now();
+		const holds = Array.from(this.leases.values(), (lease) =>
+			describeHold(lease, now),
+		);
+		throw new DetailedCommandError(
+			"INPUT_HELD",
+			t("browser.inputHolds.releaseHeldInputBeforeRunningSession", {
+				holds: holds.map((hold) => hold.text).join(" "),
+			}),
+			{ holds: holds.map((hold) => hold.details) },
+		);
+	}
+
+	private conflict(page: Page, owner: string | undefined) {
+		const lease = this.leases.get(page);
+		return lease && (lease.owner !== owner || lease.cleaning)
+			? lease
+			: undefined;
 	}
 
 	owns(page: Page, owner: string | undefined) {
-		const lease = this.leases.get(page);
-		return !lease || (lease.owner === owner && !lease.cleaning);
+		return !this.conflict(page, owner);
+	}
+
+	assertAvailable(page: Page, owner: string | undefined) {
+		const lease = this.conflict(page, owner);
+		if (lease) throw busy(lease);
 	}
 
 	assertCompatible(page: Page, use: InputUse | undefined) {
@@ -169,7 +219,7 @@ export class InputHolds {
 				"INPUT_CLEANUP_FAILED",
 				t("browser.inputHolds.heldInputCouldNotBeReleased"),
 			);
-		if (active && active.owner !== owner) throw busy();
+		if (active && active.owner !== owner) throw busy(active);
 		if (!active && owner !== undefined) throw noHold();
 		signal.throwIfAborted();
 		const operation: Work = {
@@ -255,7 +305,7 @@ export class InputHolds {
 						t("browser.inputHolds.inputHoldsRequireAdmittedPageWork"),
 					);
 				let lease = this.leases.get(raw);
-				if (lease && lease.owner !== operation.owner) throw busy();
+				if (lease && lease.owner !== operation.owner) throw busy(lease);
 				if (lease && duration !== undefined)
 					throw new CommandError(
 						"INVALID_ARGUMENTS",
@@ -283,6 +333,7 @@ export class InputHolds {
 							);
 					};
 					lease = {
+						tabId,
 						owner,
 						inputs: [],
 						expiresAt: Date.now() + timeout,

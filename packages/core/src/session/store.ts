@@ -1,7 +1,7 @@
 import { readdir, rename } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { sessionConfigSchema } from "../config/session.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";

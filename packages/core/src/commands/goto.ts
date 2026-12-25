@@ -1,9 +1,14 @@
 import { t } from "@boathook/i18n";
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import type { Display } from "../browser/display.ts";
-import { driverOptions } from "../browser/driver.ts";
+import { driverOptions, optionalDriverWait } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { describeDisplay } from "./viewport.ts";
+
+const DEFAULT_NAVIGATION_MS = 60_000;
+const LOAD_WAIT_MS = 5_000;
+const ERROR_SNIPPET_MS = 2_000;
+export const GOTO_TIMEOUT_MS = DEFAULT_NAVIGATION_MS + LOAD_WAIT_MS;
 
 // A diagnostic needs a usable document. Interactive goto returns the HTTP
 // status to its caller so an error page can still be inspected deliberately.
@@ -61,7 +66,7 @@ function headerValue(
 async function getBodySnippet(page: Page): Promise<string> {
 	try {
 		return trimSnippet(
-			await page.locator("body").innerText(driverOptions(2_000)),
+			await page.locator("body").innerText(driverOptions(ERROR_SNIPPET_MS)),
 		);
 	} catch {
 		return "";
@@ -137,6 +142,7 @@ export async function handleGoto(
 	url: string,
 	display?: Display,
 	json?: boolean,
+	navigationTimeout = DEFAULT_NAVIGATION_MS,
 ): Promise<Response> {
 	if (!url)
 		return { ok: false, error: t("commands.goto.usageSessionNameGotoUrl") };
@@ -158,8 +164,11 @@ export async function handleGoto(
 	try {
 		const navigationResponse = await page.goto(url, {
 			waitUntil: "domcontentloaded",
-			...driverOptions(30_000),
+			...driverOptions(navigationTimeout),
 		});
+		await optionalDriverWait(LOAD_WAIT_MS, (options) =>
+			page.waitForLoadState("load", options),
+		);
 
 		// Inject stealth patches to fix CreepJS detection.
 		// This runs on every navigation since addInitScript only affects new pages.

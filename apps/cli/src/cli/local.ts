@@ -1,11 +1,16 @@
-import { requireTemplateLoginSession } from "@boathook/core";
+import {
+	bindFields,
+	type CommandContract,
+	requireTemplateLoginSession,
+} from "@boathook/core";
 import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	isCommandError,
-	parseCommandInput,
+	type ParsedInput,
 } from "@boathook/plugin-sdk";
-import { Errors, type Parser, z } from "incur";
+import { z } from "zod";
+import { readOperands } from "./operands.ts";
 import { selectSession } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 
@@ -36,17 +41,22 @@ export function local<
 		args?: A;
 		options?: O;
 		usage?: string;
+		syntax?: CommandContract["syntax"];
 		timeout?: true;
-	} & Runner<Parser.parse.ReturnType<A, O>>,
+	} & Runner<ParsedInput<A, O>>,
 ) {
 	const schema = (value?: z.ZodObject) =>
 		value && z.toJSONSchema(value, { io: "input", unrepresentable: "any" });
-	return {
+	const contract = {
 		name,
+		syntax: spec.syntax,
+		schema: { args: schema(spec.args), options: schema(spec.options) },
+	};
+	return {
+		...contract,
 		description: spec.description,
 		usage: spec.usage,
 		scope: spec.session === "required" ? ("session" as const) : undefined,
-		schema: { args: schema(spec.args), options: schema(spec.options) },
 		async execute(argv: string[], target: CommandTarget = {}) {
 			if (
 				target.tab ||
@@ -61,16 +71,19 @@ export function local<
 					t("cli.local.unsupportedBrowserOptions", { name }),
 					2,
 				);
-			let input: Parser.parse.ReturnType<A, O>;
+			let input: ParsedInput<A, O>;
 			try {
-				input = parseCommandInput<A, O>(argv, spec.args, spec.options);
+				const { input: named } = readOperands(contract, argv);
+				const fields = bindFields(contract, named);
+				input = {
+					args: spec.args?.parse(fields.args) ?? {},
+					options: spec.options?.parse(fields.options) ?? {},
+				} as ParsedInput<A, O>;
 			} catch (error) {
 				if (isCommandError(error)) throw error;
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
-					error instanceof Errors.BaseError
-						? error.shortMessage
-						: String(error),
+					error instanceof z.ZodError ? z.prettifyError(error) : String(error),
 					2,
 				);
 			}

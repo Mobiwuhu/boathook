@@ -40,6 +40,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 		goto: mock((_url: string, _options: { timeout: number }) =>
 			Promise.resolve(),
 		),
+		waitForLoadState: mock(async () => {}),
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		on: mock(() => {}),
@@ -511,9 +512,46 @@ describe("daemon server", () => {
 				signal: expect.any(AbortSignal),
 				timeout: expect.any(Number),
 			});
-			const timeout = page.goto.mock.calls[0]?.[1].timeout;
-			expect(timeout).toBeGreaterThan(0);
-			expect(timeout).toBeLessThanOrEqual(29_750);
+			expect(page.goto.mock.calls[0]?.[1].timeout).toBe(60_000);
+			expect(page.waitForLoadState).toHaveBeenCalledWith("load", {
+				timeout: 5_000,
+				signal: expect.any(AbortSignal),
+			});
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test("goto keeps its default under a short session timeout and honors both CLI limits", async () => {
+		const config = testPaths();
+		const page = mockPage();
+		const { shutdown } = await startServer(
+			mockDeps(page, { config: { timeout: 1_500 } }),
+			config,
+			async () => {},
+		);
+		try {
+			const request = { cmd: "goto", args: ["https://example.com"] };
+			expect(await sendRawRequest(config.socketPath, request)).toMatchObject({
+				ok: true,
+			});
+			expect(page.goto.mock.calls[0][1].timeout).toBe(60_000);
+			expect(page.waitForLoadState.mock.calls[0][1].timeout).toBe(5_000);
+			expect(
+				await sendRawRequest(config.socketPath, {
+					...request,
+					timeout: 90_000,
+				}),
+			).toMatchObject({ ok: true });
+			expect(page.goto.mock.calls[1][1].timeout).toBeGreaterThan(60_000);
+			expect(page.waitForLoadState.mock.calls[1][1].timeout).toBe(5_000);
+			expect(
+				await sendRawRequest(config.socketPath, { ...request, timeout: 1_500 }),
+			).toMatchObject({ ok: true });
+			expect(page.goto.mock.calls[2][1].timeout).toBeLessThan(1_500);
+			expect(
+				page.waitForLoadState.mock.calls[2][1].timeout,
+			).toBeLessThanOrEqual(page.goto.mock.calls[2][1].timeout);
 		} finally {
 			await shutdown();
 		}
@@ -1254,9 +1292,7 @@ describe("daemon server", () => {
 				signal: expect.any(AbortSignal),
 				timeout: expect.any(Number),
 			});
-			const timeout = page.goto.mock.calls[0]?.[1].timeout;
-			expect(timeout).toBeGreaterThan(0);
-			expect(timeout).toBeLessThanOrEqual(29_750);
+			expect(page.goto.mock.calls[0]?.[1].timeout).toBe(60_000);
 		} finally {
 			await shutdown();
 		}

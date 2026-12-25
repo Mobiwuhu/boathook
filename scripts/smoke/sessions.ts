@@ -223,18 +223,14 @@ async function reportSessionLogs(root: string) {
 }
 
 async function complete(shell: string, ...words: string[]) {
-	const result = await command(
-		["--", "boathook", ...words],
-		undefined,
-		scratch,
-		{
-			COMPLETE: shell,
-			_COMPLETE_INDEX: String(words.length),
-		},
-	);
+	const result = await command(["--boathook-complete", shell, ...words]);
 	assert.equal(result.code, 0, result.err);
 	assert.equal(result.err, "");
-	return result.out;
+	// Each generated shell script reads one candidate per line.
+	return result.out
+		.split("\n")
+		.map((line) => line.split(/[\0\t]/, 1)[0])
+		.join("\n");
 }
 
 function storageId(name: string): string {
@@ -322,7 +318,7 @@ async function checkOfflineQueries(): Promise<void> {
 		assert.ok(help.commands[0].flags.includes("--filename"));
 	}
 	for (const shell of ["bash", "zsh", "fish"]) {
-		assert.match(await run("completions", shell), /boathook/);
+		assert.match(await run("completions", shell), /--boathook-complete/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
 		assert.match(await complete(shell, "--obs"), /--observe/);
 		const roots = await complete(shell, "");
@@ -349,7 +345,8 @@ async function checkOfflineQueries(): Promise<void> {
 			/--idle-timeout/,
 		);
 		const snapshot = await complete(shell, "--session", "qa", "snapshot", "-");
-		assert.match(snapshot, /-i/);
+		assert.match(snapshot, /^-i$/m);
+		assert.match(snapshot, /^--interactive$/m);
 		assert.doesNotMatch(snapshot, /--delta|--full/);
 		const diff = await complete(shell, "diff", "");
 		assert.match(diff, /screenshot/);
@@ -4076,12 +4073,13 @@ async function checkPlugin(url: string) {
 					}),
 					command.session({
 						name: "file paths", summary: "Inspect caller-relative paths",
-						args: z.object({ source: reportFile, label: z.string() }),
-						flags: z.object({ outputFile: reportFile }),
+						args: z.object({ source: reportFile, label: z.string(), offset: z.number().int().optional() }),
+						flags: z.object({ outputFile: reportFile, includeBody: z.boolean().default(true) }),
 						run: async ({ input }) => ({
 							source: input.source,
-							content: await Bun.file(input.source).text(),
+							content: input.includeBody ? await Bun.file(input.source).text() : null,
 							label: input.label,
+							offset: input.offset,
 							output: input.outputFile,
 						}),
 					}),
@@ -4172,6 +4170,32 @@ async function checkPlugin(url: string) {
 		source: join(pathCaller, "input.txt"),
 		content: "from caller",
 		label: "./plain",
+		output: join(pathCaller, "report.json"),
+	});
+	const literal = await command(
+		[
+			"--json",
+			...scoped,
+			"plugin",
+			"report",
+			"file",
+			"paths",
+			"input.txt",
+			"--outputFile=report.json",
+			"--no-include-body",
+			"--",
+			"--include-body",
+			"-5",
+		],
+		undefined,
+		pathCaller,
+	);
+	assert.equal(literal.code, 0, literal.out);
+	assert.deepEqual(JSON.parse(literal.out).data, {
+		source: join(pathCaller, "input.txt"),
+		content: null,
+		label: "--include-body",
+		offset: -5,
 		output: join(pathCaller, "report.json"),
 	});
 	assert.deepEqual(

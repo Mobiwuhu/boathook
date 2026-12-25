@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { driverOptions } from "../../browser/driver.ts";
 import type { DocumentRoot } from "../../browser/tabs.ts";
 import { findActions } from "../find.ts";

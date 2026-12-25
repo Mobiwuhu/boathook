@@ -231,17 +231,21 @@ describe("integration: benchmark", () => {
 				context: mockContext({
 					newPage: async () => mockPage({ goto: () => blocked.promise }),
 				}),
-				config: { environments: {}, timeout: 50 },
+				config: null,
 			},
 			config,
 			async () => {},
 		);
 		try {
-			const response = await sendCommand(config.socketPath, "benchmark", [
-				"--iterations",
-				"1",
-			]);
-			expect(response).toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+			const response = await sendSocketRequest<Response>(config.socketPath, {
+				cmd: "benchmark",
+				args: ["--iterations", "1"],
+				timeout: 150,
+			});
+			expect(response).toMatchObject({
+				code: "COMMAND_OUTCOME_UNKNOWN",
+				error: expect.stringContaining("150 ms"),
+			});
 			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
 				ok: true,
 			});

@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { z } from "incur";
+import { z } from "zod";
 import { readJson, writeRecord } from "../storage/files.ts";
 
 const usageSchema = z.object({ lastUsedAt: z.iso.datetime({ precision: 3 }) });

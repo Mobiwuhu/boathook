@@ -1,12 +1,15 @@
 import { t } from "@boathook/i18n";
 import type { Response } from "../ipc/protocol.ts";
 import { Operation, type Work } from "../runtime/operation.ts";
-import { CommandTimeout, SessionStop } from "../runtime/timeout.ts";
+import {
+	CommandTimeout,
+	type ExecutionScope,
+	SessionStop,
+} from "../runtime/timeout.ts";
 import type { Reservation } from "./scheduler.ts";
 
-export type CommandExecution = {
+export type CommandExecution = ExecutionScope & {
 	signal: AbortSignal;
-	executionDeadline?: number;
 	tryRead?: Reservation["tryBorrow"];
 };
 export type ExecuteCommand = (

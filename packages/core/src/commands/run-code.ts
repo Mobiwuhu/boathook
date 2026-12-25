@@ -6,8 +6,8 @@ import {
 	pluginError,
 	pluginResponse,
 } from "@boathook/plugin-sdk";
-import { z } from "incur";
 import type { BrowserContext, Page } from "playwright";
+import { z } from "zod";
 import type { Response } from "../ipc/result.ts";
 import type { ReadCliInput } from "./definitions/definition.ts";
 import { evaluationResult } from "./eval.ts";

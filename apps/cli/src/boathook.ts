@@ -24,7 +24,7 @@ async function dispatch(argv: string[]): Promise<void> {
 		await runSessionRetention(argv[1]);
 		return;
 	}
-	const { z } = await import("incur");
+	const { z } = await import("zod");
 	const { localeError: english } = z.locales.en();
 	const { localeError: chinese } = z.locales.zhCN();
 	z.config({

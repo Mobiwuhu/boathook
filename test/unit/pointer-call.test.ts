@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import type { CDPSession } from "playwright";
+import { commandCall } from "../../apps/cli/src/cli/operands.ts";
 import { touchContact } from "../../packages/core/src/browser/touch.ts";
-import {
-	commandCall,
-	commandOperands,
-} from "../../packages/core/src/commands/call.ts";
+import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import {
 	clickOptions,
 	motionOptions,

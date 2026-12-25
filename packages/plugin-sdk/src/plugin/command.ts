@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
-import { type Parser, z } from "incur";
+import { z } from "zod";
 import { t } from "#i18n";
 import { CommandError, isCommandError } from "./errors.ts";
-import { parseCommandInput } from "./input.ts";
+import { type ParsedInput, parseCommandInput } from "./input.ts";
 import {
 	type BoathookPlugin,
 	type CommandAttachment,
@@ -82,8 +82,7 @@ type InputSchema = z.ZodObject | undefined;
 export type CommandInput<
 	Args extends InputSchema,
 	Flags extends InputSchema,
-> = Parser.parse.ReturnType<Args, Flags>["args"] &
-	Parser.parse.ReturnType<Args, Flags>["options"];
+> = ParsedInput<Args, Flags>["args"] & ParsedInput<Args, Flags>["options"];
 
 type CommandDeclaration<Args, Flags> = Pick<
 	PluginCommand,

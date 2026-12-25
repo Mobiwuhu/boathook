@@ -1,11 +1,12 @@
 import { resolve } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { Page } from "playwright";
+import { z } from "zod";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import { driverOptions } from "../browser/driver.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { type ExecutionScope, stepSignal } from "../runtime/timeout.ts";
 
 export const modelOptions = z.object({
 	model: z.string().trim().min(1).optional(),
@@ -61,7 +62,7 @@ export async function handleAssertAi(
 	assertion: string,
 	{ model, resolvedProvider, baseUrl: resolvedBaseUrl, key }: ModelSettings,
 	saveImage: PageEnvironment["saveImage"],
-	signal?: AbortSignal,
+	execution: ExecutionScope,
 ): Promise<Response> {
 	const apiKey = process.env[key];
 	if (!apiKey)
@@ -141,8 +142,7 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 
 	try {
 		let result: AiAssertResult;
-		const deadline = AbortSignal.timeout(60_000);
-		const request = signal ? AbortSignal.any([signal, deadline]) : deadline;
+		const request = stepSignal(execution);
 		request.throwIfAborted();
 
 		if (resolvedProvider === "anthropic") {

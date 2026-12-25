@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 import { readConcurrentSessionLimit } from "../config/local.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";

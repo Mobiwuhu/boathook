@@ -9,6 +9,7 @@ import type {
 	WebSocketRoute,
 } from "playwright";
 import {
+	type ExecutionScope,
 	ROLLBACK_TIMEOUT_MS,
 	SessionStop,
 	waitForResult,
@@ -283,10 +284,7 @@ export class BrowserOperations {
 
 	async run<T>(
 		resource: Resource,
-		{
-			signal,
-			executionDeadline,
-		}: { signal?: AbortSignal; executionDeadline?: number } = {},
+		{ signal, executionDeadline }: ExecutionScope = {},
 		invoke: (signal: AbortSignal) => T,
 		notice?: (dialog: PendingDialog) => void,
 	): Promise<Awaited<T>> {

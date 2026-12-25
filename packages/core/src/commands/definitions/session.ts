@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { loadAuthState, saveAuthState } from "../auth-state.ts";
 import {
 	clearCookies,

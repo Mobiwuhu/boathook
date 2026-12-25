@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
-import { type Parser, z } from "incur";
+import type { ParsedInput } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
+import { z } from "zod";
 import type { PageEnvironment } from "../../browser/environment.ts";
 import type {
 	InputUse,
@@ -16,6 +17,7 @@ import type {
 	WireRequest,
 } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
+import type { ExecutionScope } from "../../runtime/timeout.ts";
 import type { SessionClipboard } from "../clipboard.ts";
 import type { DialogInput } from "../dialog.ts";
 import type { PublishedState } from "../queries.ts";
@@ -27,34 +29,31 @@ import type { createVideoState } from "../video.ts";
 type CommandRequest = Readonly<Pick<Request, "json" | "cwd" | "timeout">>;
 type SessionCommandServices = {
 	clipboard: SessionClipboard;
-	config: CommandConfig | null;
+	config: Omit<CommandConfig, "timeout"> | null;
 	videoState: ReturnType<typeof createVideoState>;
 	trace: ReturnType<typeof createTraceRecorder>;
 };
-export type SessionInvocation = SessionCommandServices & {
-	request: CommandRequest & Readonly<Pick<Request, "tab" | "snapshotId">>;
-	executionDeadline?: number;
-	signal?: AbortSignal;
-	withPage: UsePage;
-	withContext: <T>(
-		run: (context: BrowserInvocation) => T | Promise<T>,
-	) => Promise<T>;
-};
-export type PageInvocation = Pick<
-	SessionInvocation,
-	"config" | "executionDeadline" | "signal"
-> & {
-	request: CommandRequest;
-	clipboard: SessionClipboard;
-	page: Page;
-	activeTabState: TabState;
-	script: (script: Script) => Promise<Response>;
-	inputHolds: PageInputHolds;
-	environment: PageEnvironment;
-	target: () => DocumentRoot;
-	identity: TabState["identity"];
-	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
-};
+export type SessionInvocation = SessionCommandServices &
+	ExecutionScope & {
+		request: CommandRequest & Readonly<Pick<Request, "tab" | "snapshotId">>;
+		withPage: UsePage;
+		withContext: <T>(
+			run: (context: BrowserInvocation) => T | Promise<T>,
+		) => Promise<T>;
+	};
+export type PageInvocation = Pick<SessionInvocation, "config"> &
+	ExecutionScope & {
+		request: CommandRequest;
+		clipboard: SessionClipboard;
+		page: Page;
+		activeTabState: TabState;
+		script: (script: Script) => Promise<Response>;
+		inputHolds: PageInputHolds;
+		environment: PageEnvironment;
+		target: () => DocumentRoot;
+		identity: TabState["identity"];
+		withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
+	};
 type UsePage = <T>(run: (page: PageInvocation) => T | Promise<T>) => Promise<T>;
 type BrowserInvocation = {
 	sessionContext: BrowserContext;
@@ -92,7 +91,7 @@ type CommandMetadata = {
 	args?: z.ZodObject;
 	options?: z.ZodObject;
 	subcommands?: readonly string[];
-	extendedTimeout?: boolean;
+	defaultTimeoutMs?: number;
 	keepsSnapshot?: boolean;
 	behavior?: PageBehavior;
 };
@@ -162,10 +161,7 @@ export type BuiltinCommand =
 	| QueryCommand
 	| InspectionCommand;
 
-type GroupMetadata = Pick<
-	CommandMetadata,
-	"description" | "usage" | "extendedTimeout"
->;
+type GroupMetadata = Pick<CommandMetadata, "description" | "usage">;
 export type CommandGroup = GroupMetadata &
 	ReturnType<typeof groupSchema> & {
 		actions: Record<string, BuiltinCommand | CommandGroup>;
@@ -208,7 +204,7 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "description"
 	| "usage"
 	| "details"
-	| "extendedTimeout"
+	| "defaultTimeoutMs"
 	| "keepsSnapshot"
 	| "behavior"
 	| "subcommands"
@@ -219,8 +215,8 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	args?: Args;
 	options?: Options;
 	alias?: Record<string, string>;
-	plan?: (input: Parser.parse.ReturnType<Args, Options>) => ExecutionPlan;
-	run: Run<Context & { input: Parser.parse.ReturnType<Args, Options> }>;
+	plan?: (input: ParsedInput<Args, Options>) => ExecutionPlan;
+	run: Run<Context & { input: ParsedInput<Args, Options> }>;
 };
 
 // A plan can close over validated inputs when execution needs a resolved value.
@@ -229,9 +225,7 @@ type PreparedDefinition<C, A extends Schema, O extends Schema> =
 	| ParsedCommand<C, A, O>
 	| (Omit<ParsedCommand<C, A, O>, "run" | "plan"> & {
 			run?: never;
-			plan(
-				input: Parser.parse.ReturnType<A, O>,
-			): ExecutionPlan & { run: Run<C> };
+			plan(input: ParsedInput<A, O>): ExecutionPlan & { run: Run<C> };
 	  });
 
 function flagName(key: string, alias?: string) {
@@ -271,7 +265,7 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 		alias,
 		...metadata
 	}: Omit<ParsedCommand<never, A, O>, "plan" | "run">,
-	bind: (input: Parser.parse.ReturnType<A, O>) => Result,
+	bind: (input: ParsedInput<A, O>) => Result,
 ) {
 	const flags = optionFlags(options, alias);
 	const validation = {
@@ -297,7 +291,7 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 				return bind({
 					args: args?.parse(fields.args, validation) ?? {},
 					options: options?.parse(fields.options, validation) ?? {},
-				} as Parser.parse.ReturnType<A, O>);
+				} as ParsedInput<A, O>);
 			} catch (error) {
 				const message =
 					error instanceof z.ZodError
@@ -339,7 +333,7 @@ export function dialogControl<
 	reply,
 	...metadata
 }: Omit<ParsedCommand<never, A, O>, "run" | "plan"> & {
-	reply: (input: Parser.parse.ReturnType<A, O>) => DialogInput;
+	reply: (input: ParsedInput<A, O>) => DialogInput;
 }): DialogControl {
 	return {
 		scope: "page",
@@ -412,7 +406,7 @@ export function pageReport<A extends Schema, O extends Schema>({
 	...metadata
 }: Omit<ParsedCommand<never, A, O>, "plan" | "run"> & {
 	plan(
-		input: Parser.parse.ReturnType<A, O>,
+		input: ParsedInput<A, O>,
 	): { read: Run<PageInvocation> } | { scratch: Run<ContextInvocation> };
 }): SessionCommand {
 	return {

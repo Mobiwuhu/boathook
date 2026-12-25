@@ -42,6 +42,7 @@ export function writeCommandResponse(
 	}
 	writeError(command, error, target.json, target.session, {
 		data: response.report && commandData(response.report),
+		details: response.details,
 		attachments: response.attachments,
 	});
 }
@@ -70,7 +71,11 @@ export function writeError(
 	error: unknown,
 	json?: boolean,
 	session?: string,
-	options?: OutputDetails & { data?: unknown; fieldErrors?: unknown },
+	options?: OutputDetails & {
+		data?: unknown;
+		fieldErrors?: unknown;
+		details?: Record<string, unknown>;
+	},
 ): void {
 	const code = isCommandError(error) ? error.code : "COMMAND_FAILED";
 	const message = error instanceof Error ? error.message : String(error);
@@ -83,7 +88,12 @@ export function writeError(
 				session,
 				data: error instanceof SessionStopError ? error.data : options?.data,
 				attachments: options?.attachments,
-				error: { code, message, fieldErrors: options?.fieldErrors },
+				error: {
+					code,
+					message,
+					details: options?.details,
+					fieldErrors: options?.fieldErrors,
+				},
 			})}\n`,
 		);
 	} else {

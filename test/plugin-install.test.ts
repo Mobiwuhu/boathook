@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
-import { z } from "incur";
+import { z } from "zod";
 import {
 	resolveConfig,
 	type SessionConfig,

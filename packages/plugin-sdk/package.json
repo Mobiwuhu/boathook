@@ -23,7 +23,7 @@
 	"dependencies": {
 		"@boathook/i18n": "workspace:*",
 		"chrome-types": "catalog:",
-		"incur": "catalog:",
-		"patchright-core": "catalog:"
+		"patchright-core": "catalog:",
+		"zod": "catalog:"
 	}
 }

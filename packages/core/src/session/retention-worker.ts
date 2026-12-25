@@ -3,7 +3,7 @@ import { closeSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { readIdleDeletionMs } from "../config/local.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";

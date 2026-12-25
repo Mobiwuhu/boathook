@@ -1,7 +1,6 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import { singleElement } from "../../browser/refs.ts";
-import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
@@ -13,7 +12,7 @@ import {
 	extractTable,
 	prepareLinkFilter,
 } from "../extract.ts";
-import { handleGoto } from "../goto.ts";
+import { GOTO_TIMEOUT_MS, handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
@@ -59,6 +58,7 @@ import {
 export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
+		defaultTimeoutMs: GOTO_TIMEOUT_MS,
 		behavior: changePage,
 		description: t("help.page.navigateUrlAndReportTitleFinal"),
 		args: z.object({ url: z.string().min(1) }),
@@ -88,7 +88,13 @@ export const pageCommands = {
 			return {
 				run: async ({ page, environment, request }) => {
 					if (display) await environment.setDisplay(display);
-					return handleGoto(page, args.url, display, request.json);
+					return handleGoto(
+						page,
+						args.url,
+						display,
+						request.json,
+						request.timeout,
+					);
 				},
 			};
 		},
@@ -321,15 +327,12 @@ export const pageCommands = {
 				behavior: {
 					effect: "invalidate",
 				},
-				run: ({ target, request, config, executionDeadline, signal }) =>
+				run: ({ target, request, executionDeadline, signal }) =>
 					handleWait(
 						target,
 						args.target,
 						options,
-						executionDeadline === undefined
-							? resolveTimeout(request.timeout, config?.timeout)
-							: Math.max(1, executionDeadline - performance.now()),
-						signal,
+						{ executionDeadline, signal },
 						!!request.json,
 						condition,
 					),
@@ -342,16 +345,19 @@ export const pageCommands = {
 		run: ({ page }) => handleUrl(page),
 	}),
 	back: parsedPageCommand({
+		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
 		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
+		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
 		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
 	reload: parsedPageCommand({
+		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.reloadCurrentPage"),
 		usage: t("help.page.sessionNameReloadHardFlagsHard"),

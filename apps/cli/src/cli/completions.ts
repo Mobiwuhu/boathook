@@ -1,13 +1,19 @@
 import { requireTemplateLoginSession } from "@boathook/core";
-import { Completions } from "incur";
+import { text } from "@optique/core/message";
+import type { Suggestion } from "@optique/core/parser";
 import {
 	type CommandDescription,
 	commandFlags,
 	describeCommands,
 	flattenCommands,
 } from "./discovery.ts";
-import { completionShell, globalFlags } from "./options.ts";
-import { globalArgsEnd, parseArgs } from "./parse.ts";
+import {
+	completionFlag,
+	completionShell,
+	globalFlags,
+	shells,
+} from "./options.ts";
+import { parseInvocation } from "./parse.ts";
 
 type CompletionNode = {
 	description?: string;
@@ -54,26 +60,17 @@ function completionTree(descriptions: CommandDescription[]) {
 }
 
 export async function completeFromShell(argv: string[]): Promise<boolean> {
-	const shell = completionShell.safeParse(process.env.COMPLETE).data;
-	if (!shell || argv[0] !== "--") return false;
-
-	const words = argv.slice(1);
-	const configuredIndex = process.env._COMPLETE_INDEX;
-	const index =
-		configuredIndex === undefined ? words.length - 1 : Number(configuredIndex);
-	if (!Number.isSafeInteger(index) || index < 1 || index > words.length)
-		return true;
-	const current = words[index] ?? "";
-	const previous = words.slice(1, index);
-	const end = globalArgsEnd(previous);
-	if (end > previous.length) return true;
-	let target: ReturnType<typeof parseArgs>;
+	if (argv[0] !== completionFlag) return false;
+	const shell = completionShell.safeParse(argv[1]).data;
+	if (!shell) return true;
+	const current = argv.length > 2 ? (argv.at(-1) ?? "") : "";
+	let parsed: ReturnType<typeof parseInvocation>;
 	try {
-		target = parseArgs(previous);
+		parsed = parseInvocation(argv.slice(2, -1));
 	} catch {
 		return true;
 	}
-	const path = previous.slice(end);
+	const { options: target, words: path } = parsed;
 	let session: string | undefined;
 	if (path[0] === "plugin")
 		session = target.draft
@@ -92,23 +89,26 @@ export async function completeFromShell(argv: string[]): Promise<boolean> {
 		active = child;
 		matched++;
 	}
-	const candidates = current.startsWith("-")
-		? active.flags.map((value) => ({ value }))
-		: [
-				...[...active.children].map(([value, child]) => ({
-					value,
-					description: child.description,
-				})),
-				...(matched === path.length
-					? (active.firstArgumentValues ?? [])
-					: []
-				).map((value) => ({ value })),
-			];
-	process.stdout.write(
-		Completions.format(
-			shell,
-			candidates.filter(({ value }) => value.startsWith(current)),
-		),
-	);
+	const suggestions: Suggestion[] = [];
+	function suggest(value: string, description?: string) {
+		if (value.startsWith(current))
+			suggestions.push({
+				kind: "literal",
+				text: value,
+				description: description ? [text(description)] : undefined,
+			});
+	}
+	if (current.startsWith("-")) {
+		for (const flag of active.flags) suggest(flag);
+	} else {
+		for (const [name, child] of active.children)
+			suggest(name, child.description);
+		if (matched === path.length)
+			for (const value of active.firstArgumentValues ?? []) suggest(value);
+	}
+	// Optique 1.4 emits one NUL-delimited pair per zsh chunk, but its
+	// generated script reads one pair per line. Bash and fish supply newlines.
+	const chunks = shells[shell].encodeSuggestions(suggestions);
+	process.stdout.write([...chunks].join(shell === "zsh" ? "\n" : ""));
 	return true;
 }

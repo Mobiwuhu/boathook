@@ -352,7 +352,7 @@ export async function captureSnapshot<T>(
 			else continue;
 			const element = await root
 				.locator(`aria-ref=${driverRef}`)
-				.elementHandle(driverOptions(1500));
+				.elementHandle(driverOptions());
 			if (!element)
 				throw new Error(t("browser.refs.childFrameChangedDuringSnapshotRun"));
 			try {

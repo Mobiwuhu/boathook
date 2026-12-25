@@ -9,14 +9,14 @@ Write TypeScript plugins for the boathook browser automation CLI. A plugin can a
 Add the SDK to your plugin project.
 
 ```bash
-bun add @boathook/plugin-sdk incur
+bun add @boathook/plugin-sdk zod@4
 ```
 
 Save this plugin as `page-info.ts` in your project. The `capture` command saves a screenshot and returns the active tab's title.
 
 ```ts
 import { callerPath, definePlugin, getLanguage, pluginResponse } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
 
 const screenshotLabel = { en: "Page screenshot", "zh-CN": "页面截图" };
 

@@ -5,13 +5,14 @@ import type { ElementHandle, Locator, Page } from "playwright";
 import { driverOptions } from "../browser/driver.ts";
 import { driverScope } from "../browser/operations.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
+import { remainingMs } from "../runtime/timeout.ts";
 
 type ReplyOptions = { json?: boolean };
 
 // Typing has a local pacing constraint in addition to the driver timeout.
 function checkTypingTime(pause = 0) {
 	const { deadline, signal } = driverScope();
-	if (deadline !== undefined && deadline - performance.now() <= pause)
+	if (remainingMs(deadline) <= pause)
 		throw new Error(
 			t("commands.keyboard.insufficientKeyboardCommandTimeRemaining"),
 		);

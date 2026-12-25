@@ -284,7 +284,7 @@ export default async ({ page, context, input }) => {
 	const startup = (await Bun.file(inspected.path).json()).config;
 	assert.equal(startup.revision, inspected.revision);
 	assert.deepEqual(startup.browser, { headed: false, args: [] });
-	assert.equal(startup.commands.timeout, "30s");
+	assert.equal(startup.commands.timeout, "25s");
 	assert.equal(
 		startup.commands.timeout,
 		inspected.settings.commands.timeout.value,

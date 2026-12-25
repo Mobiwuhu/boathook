@@ -3,8 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import { t } from "@boathook/i18n";
 import { callerPath } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import { z } from "incur";
 import { errors, type Page } from "playwright";
+import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -175,7 +175,7 @@ export async function handleApiAssert(
 		maxSize,
 		header: expectedHeaders = [],
 	} = options;
-	const wait = driverOptions(10_000);
+	const wait = driverOptions();
 
 	try {
 		// Wait for a matching network response

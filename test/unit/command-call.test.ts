@@ -1,15 +1,18 @@
 import { expect, test } from "bun:test";
-import { indexCommands, matchCommand } from "@boathook/plugin-sdk";
-import { z } from "incur";
-import { local } from "../../apps/cli/src/cli/local.ts";
 import {
-	commandCall,
-	commandOperands,
-} from "../../packages/core/src/commands/call.ts";
+	indexCommands,
+	matchCommand,
+	parseCommandInput,
+} from "@boathook/plugin-sdk";
+import { z } from "zod";
+import { local } from "../../apps/cli/src/cli/local.ts";
+import { commandCall } from "../../apps/cli/src/cli/operands.ts";
+import { commandOperands } from "../../packages/core/src/commands/call.ts";
 import {
 	commandDescriptions,
 	commandLeaves,
 	selectBuiltinCommand,
+	timingsForCommand,
 } from "../../packages/core/src/commands/catalog.ts";
 
 test("new groups use complete paths and stop matching at a leaf", async () => {
@@ -34,6 +37,179 @@ test("new groups use complete paths and stop matching at a leaf", async () => {
 		expect(() => indexCommands(names.map((name) => ({ name })))).toThrow(
 			"Conflicting commands",
 		);
+});
+
+test("plugin SDK collects repeated values before applying Zod once", () => {
+	let calls = 0;
+	const args = z.object({ action: z.string(), rest: z.array(z.string()) });
+	const flags = z.object({
+		itemName: z.array(z.string()).transform((values) => {
+			calls++;
+			return values.join(",");
+		}),
+		limit: z.number().int().default(2),
+	});
+	expect(
+		parseCommandInput(
+			[
+				"list",
+				"--item-name=--literal",
+				"--itemName",
+				"list",
+				"--",
+				"--json",
+				"two words",
+			],
+			args,
+			flags,
+		),
+	).toEqual({
+		args: { action: "list", rest: ["--json", "two words"] },
+		options: { itemName: "--literal,list", limit: 2 },
+	});
+	expect(calls).toBe(1);
+});
+
+test("API 6 restores numeric operands and option values before Zod transforms", () => {
+	const count = z
+		.number()
+		.int()
+		.transform((n) => n + 1);
+	const args = z.object({ offset: count, label: z.string() });
+	const flags = z.object({ maxCount: count });
+	expect(
+		parseCommandInput(["--max-count=12", "--", "-5", "007"], args, flags),
+	).toEqual({
+		args: { offset: -4, label: "007" },
+		options: { maxCount: 13 },
+	});
+	for (const value of ["", " ", "bad", "1.5"]) {
+		expect(() =>
+			parseCommandInput(["--max-count=12", value, "ok"], args, flags),
+		).toThrow();
+		expect(() =>
+			parseCommandInput([`--max-count=${value}`, "0", "ok"], args, flags),
+		).toThrow();
+	}
+});
+
+test("declared plugin options take precedence over negation in either field order", () => {
+	for (const fields of [
+		{ noCache: z.boolean(), cache: z.boolean() },
+		{ cache: z.boolean(), noCache: z.boolean() },
+	]) {
+		const flags = z.object(fields);
+		const argv = ["--cache=false", "--no-cache"];
+		expect(parseCommandInput(argv, undefined, flags).options).toEqual({
+			cache: false,
+			noCache: true,
+		});
+	}
+});
+
+test("boolean flags distinguish a declared no prefix from negation and reject duplicate aliases", () => {
+	const flags = z.object({
+		noCache: z.boolean().default(false),
+		useColor: z.boolean().default(true),
+	});
+	const read = (...argv: string[]) =>
+		parseCommandInput(argv, undefined, flags).options;
+	expect(read()).toEqual({ noCache: false, useColor: true });
+	expect(read("--no-cache", "--no-use-color")).toEqual({
+		noCache: true,
+		useColor: false,
+	});
+	expect(read("--use-color=false").useColor).toBe(false);
+	expect(() => read("--useColor", "--no-use-color")).toThrow("Repeated");
+	expect(() => read("--no-cache", "--noCache")).toThrow("Repeated");
+	expect(() => read("--use-color=maybe")).toThrow();
+});
+
+test("local Optique operands preserve aliases, negation and Zod transforms", async () => {
+	let calls = 0;
+	const action = local("sample local", {
+		description: "test",
+		args: z.object({ name: z.string() }),
+		options: z.object({
+			useColor: z.boolean().default(true),
+			itemName: z.array(z.string()).transform((items) => {
+				calls++;
+				return items.join(",");
+			}),
+		}),
+		run: (input) => input,
+	});
+	expect(
+		await action.execute([
+			"--itemName=--x",
+			"--no-use-color",
+			"demo",
+			"--item-name=two",
+		]),
+	).toEqual({
+		args: { name: "demo" },
+		options: { useColor: false, itemName: "--x,two" },
+	});
+	expect(calls).toBe(1);
+	await expect(
+		action.execute(["--use-color=false", "--useColor", "demo"]),
+	).rejects.toThrow(/Repeated/);
+	await expect(
+		action.execute(["--item-name", "--use-color", "demo"]),
+	).rejects.toThrow(/requires|missing/i);
+});
+
+test("local commands opt into literal arguments and bind numbers from the same schema", async () => {
+	const action = local("sample", {
+		description: "test",
+		syntax: "delimited",
+		args: z.object({ label: z.string() }),
+		options: z.object({ maxCount: z.number().int(), useColor: z.boolean() }),
+		run: (input) => input,
+	});
+	expect(
+		await action.execute([
+			"--max-count",
+			"-2",
+			"--use-color=false",
+			"--",
+			"--use-color",
+		]),
+	).toEqual({
+		args: { label: "--use-color" },
+		options: { maxCount: -2, useColor: false },
+	});
+	await expect(
+		action.execute(["--maxCount=", "--use-color", "demo"]),
+	).rejects.toThrow();
+});
+
+test("one flag grammar covers declared aliases, boolean values and negation", () => {
+	for (const option of [
+		"--http-only=false",
+		"--httpOnly=false",
+		"--no-http-only",
+	]) {
+		const call = commandCall(["cookies", "set", "key", "v", option]);
+		expect(call.input.httpOnly).toBe(false);
+		expect(commandOperands(call).fields.options.httpOnly).toBe(false);
+		expect(() =>
+			commandCall(["cookies", "set", "key", "v", option, "--http-only"]),
+		).toThrow(/Repeated/);
+	}
+	expect(commandCall(["snapshot", "--no-interactive"]).input.interactive).toBe(
+		false,
+	);
+	expect(() => commandCall(["snapshot", "-i", "--no-interactive"])).toThrow(
+		/Repeated/,
+	);
+	for (const invalid of [
+		"--interactive=maybe",
+		"--no-interactive=true",
+		"--no-selector",
+	]) {
+		expect(() => commandCall(["snapshot", invalid])).toThrow();
+	}
 });
 
 test("every published browser path has a unique callable leaf", () => {
@@ -126,6 +302,9 @@ test("terminal spelling and named input agree without smuggling options into pos
 		commandCall(["tab", "new", "--name", "one", "--name", "two"]),
 	).toThrow();
 	expect(() => commandCall(["tab", "missing"])).toThrow();
+	expect(
+		commandCall(["wait", "--download", "--expect-max-size", "1024"]).input,
+	).toEqual({ download: "", expectMaxSize: "1024" });
 });
 
 test("one public path per operation in both the CLI and IPC", () => {
@@ -338,12 +517,46 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		expect(() => commandCall(argv)).toThrow();
 });
 
-test("the command tree owns caller paths and effective leaf timeouts", () => {
-	expect(selectBuiltinCommand("video", ["start"])?.extendedTimeout).toBe(true);
-	expect(selectBuiltinCommand("trace", ["stop"])?.extendedTimeout).toBe(true);
-	expect(selectBuiltinCommand("video", ["status"])?.extendedTimeout).not.toBe(
-		true,
-	);
+test("only scheduled actions with distinct execution budgets declare a timeout", () => {
+	const defaults = new Map<string, number>();
+	for (const { name } of commandLeaves(commandDescriptions)) {
+		const [root = "", ...args] = name.split(" ");
+		const ms = selectBuiltinCommand(root, args)?.definition?.defaultTimeoutMs;
+		if (ms !== undefined) defaults.set(name, ms);
+	}
+	expect(Object.fromEntries(defaults)).toEqual({
+		goto: 65_000,
+		reload: 10_000,
+		back: 10_000,
+		forward: 10_000,
+		benchmark: 60_000,
+		"trace stop": 30_000,
+		"video stop": 60_000,
+	});
+});
+
+test("every command path and plugin shares queue, execution and response timing", () => {
+	for (const { name: command } of [
+		...commandLeaves(commandDescriptions),
+		{ name: "plugin sample trace stop" },
+	]) {
+		const [root = "", ...actions] = command.split(" ");
+		const executionMs =
+			selectBuiltinCommand(root, actions)?.definition?.defaultTimeoutMs ?? 3200;
+		expect(timingsForCommand({ command }, 3200)).toEqual({
+			queueMs: 3200,
+			executionMs,
+			responseMs: 4200 + executionMs,
+		});
+		expect(timingsForCommand({ command, timeout: 800 }, 3200)).toEqual({
+			queueMs: 800,
+			executionMs: 800,
+			responseMs: 2600,
+		});
+	}
+});
+
+test("the command tree owns caller paths", () => {
 	expect(() =>
 		commandCall(["run-code", "--filename", "script.ts", "extra"]),
 	).toThrow();

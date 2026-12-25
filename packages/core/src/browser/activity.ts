@@ -3,7 +3,7 @@ import type { Request } from "playwright";
 import type { PageDiagnostics } from "./page-diagnostics.ts";
 
 const limit = 20;
-const quietMs = 75;
+const quietMs = 100;
 function describe(request: Request) {
 	const url = URL.parse(request.url());
 	return {

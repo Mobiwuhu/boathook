@@ -1,6 +1,6 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { Locator, Page } from "playwright";
+import { z } from "zod";
 import { checkDriverDeadline, driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";

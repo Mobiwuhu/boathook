@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "incur";
 import type { Page } from "playwright";
+import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
 import { keepModes } from "../browser/lifecycle.ts";
 import type { ManagedTabs, TabState } from "../browser/tabs.ts";

@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
+import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
 import {
 	fields,
 	localConfigSchema,
@@ -33,6 +34,10 @@ import {
 	snapshot,
 } from "../packages/core/src/config/settings.ts";
 import { jsonResponse } from "../packages/core/src/ipc/result.ts";
+import {
+	commandTimings,
+	MAX_TIMEOUT_MS,
+} from "../packages/core/src/runtime/timeout.ts";
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
 import * as requests from "../packages/core/src/session/request.ts";
@@ -378,7 +383,7 @@ describe("session configuration", () => {
 		const empty = await resolveConfig({});
 		expect(empty).toMatchObject({
 			browser: { args: [], headed: false },
-			commands: { timeout: "30s" },
+			commands: { timeout: "25s" },
 		});
 		const defaults = await inspectSettings(path, empty);
 		expect(defaults).toMatchObject({
@@ -395,7 +400,7 @@ describe("session configuration", () => {
 				stopIfIdleFor: { value: null, policy: "follow" },
 				deleteIfIdleFor: { policy: "global", applies: "live" },
 			},
-			commands: { timeout: { value: "30s" } },
+			commands: { timeout: { value: "25s" } },
 		});
 		const config = await resolveConfig({
 			browser: { args: [] },
@@ -440,11 +445,12 @@ describe("session configuration", () => {
 		const { timeout } = fields.commands;
 		try {
 			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "10m" };
+			fields.commands.timeout = { ...timeout, fallback: "30s" };
 			const config = await resolveConfig({});
 			await mkdir(dirname(sessionPath), { recursive: true });
 			await writeRecord(sessionPath, { name, config });
 			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "20m" };
-			fields.commands.timeout = { ...timeout, fallback: "45s" };
+			fields.commands.timeout = timeout;
 			const { config: saved } = await requests.requireSession(paths, name);
 			expect(saved).toEqual(config);
 			expect(saved.session?.stopIfIdleFor).toBe("10m");
@@ -461,7 +467,7 @@ describe("session configuration", () => {
 			expect(commandTimeoutMs(reopened)).toBe(30_000);
 			expect(reopened.revision).not.toBe(saved.revision);
 			const reset = await resolveStartConfig({}, { config: {} }, reopened);
-			expect(commandTimeoutMs(reset)).toBe(45_000);
+			expect(commandTimeoutMs(reset)).toBe(25_000);
 		} finally {
 			fields.session.stopIfIdleFor = stopIfIdleFor;
 			fields.commands.timeout = timeout;
@@ -622,6 +628,47 @@ describe("session configuration", () => {
 				},
 			},
 		});
+	});
+
+	test("a declared execution default is independent of the session queue budget", async () => {
+		const goto = selectBuiltinCommand("goto", [])?.definition?.defaultTimeoutMs;
+		for (const [config, configMs] of [
+			[{}, 25_000],
+			[{ commands: { timeout: "30s" } }, 30_000],
+			[{ commands: { timeout: "1s" } }, 1_000],
+			[{ commands: { timeout: "2m" } }, 120_000],
+		] as const) {
+			const sessionMs = commandTimeoutMs(await resolveStartConfig(config, {}));
+			expect(sessionMs).toBe(configMs);
+			expect(
+				commandTimings({ defaultTimeoutMs: goto, configMs: sessionMs }),
+			).toEqual({
+				queueMs: configMs,
+				executionMs: 65_000,
+				responseMs: configMs + 66_000,
+			});
+			expect(commandTimings({ configMs: sessionMs }).executionMs).toBe(
+				configMs,
+			);
+		}
+	});
+
+	test("only an explicit invocation overrides both budgets", () => {
+		const opts = { defaultTimeoutMs: 42_000, configMs: 500 };
+		expect(commandTimings(opts)).toEqual({
+			queueMs: 500,
+			executionMs: 42_000,
+			responseMs: 43_500,
+		});
+		for (const cliMs of [100, 90_000])
+			expect(commandTimings({ ...opts, cliMs })).toEqual({
+				queueMs: cliMs,
+				executionMs: cliMs,
+				responseMs: cliMs + cliMs + 1000,
+			});
+		expect(commandTimings({ cliMs: MAX_TIMEOUT_MS }).responseMs).toBe(
+			MAX_TIMEOUT_MS,
+		);
 	});
 
 	test("parses command timeout units and uses command line start options last", async () => {

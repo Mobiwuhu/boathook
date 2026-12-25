@@ -1,16 +1,12 @@
 import { copyFile, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
-import { z } from "incur";
 import type { Request } from "playwright";
+import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
 import { singleElement } from "./../browser/refs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import {
-	browserTimeout,
-	driverCall,
-	resolveTimeout,
-} from "../runtime/timeout.ts";
+import { driverCall, stepSignal } from "../runtime/timeout.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
 
 const bytes = z
@@ -34,7 +30,7 @@ type Checks = z.infer<typeof downloadOptions>;
 
 type DownloadContext = Pick<
 	PageInvocation,
-	"target" | "page" | "request" | "config" | "executionDeadline" | "signal"
+	"target" | "page" | "request" | "executionDeadline" | "signal"
 > & { activeTabState: Pick<PageInvocation["activeTabState"], "downloads"> };
 
 // A failed expectation or cancelled transfer cannot truncate the destination.
@@ -108,12 +104,7 @@ export async function handleDownload(
 			exitCode: 2,
 			error: t("commands.download.provideValidPathAndOrderedSize"),
 		};
-	const deadline =
-		ctx.executionDeadline ??
-		performance.now() +
-			resolveTimeout(ctx.request.timeout, ctx.config?.timeout);
-	const timeout = AbortSignal.timeout(browserTimeout(deadline));
-	const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+	const signal = stepSignal(ctx);
 	let cancel: (() => void) | undefined;
 	try {
 		const file = await claim(ctx, signal, selector);

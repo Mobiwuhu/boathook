@@ -1,6 +1,6 @@
 import {
 	BUILTIN_COMMANDS,
-	cliCommandCall,
+	readBuiltinCliInput,
 	requireTemplateLoginSession,
 	sessionRequest,
 } from "@boathook/core";
@@ -12,6 +12,7 @@ import {
 } from "@boathook/plugin-sdk";
 import { completeFromShell } from "./cli/completions.ts";
 import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
+import { commandCall } from "./cli/operands.ts";
 import { globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
@@ -81,18 +82,13 @@ export async function run(argv: string[]): Promise<void> {
 			);
 			return;
 		}
+		const operands = separator === -1 ? args : [...args, "--", ...rawArgs];
 		if (!daemonCommand) {
 			const local = indexCommands(createProgram(json));
-			const words = [cmd === "--version" ? "version" : cmd, ...args];
+			const words = [cmd === "--version" ? "version" : cmd, ...operands];
 			const match = matchCommand(local, words);
 			if (match) {
 				command = match.command.name;
-				if (separator !== -1)
-					throw new CommandError(
-						"INVALID_ARGUMENTS",
-						t("cli.command.unexpectedSeparator"),
-						2,
-					);
 				await match.command.execute(match.argv, parsed);
 				return;
 			}
@@ -121,7 +117,6 @@ export async function run(argv: string[]): Promise<void> {
 		session = parsed.draft
 			? await requireTemplateLoginSession(parsed.draft)
 			: selectSession(session);
-		const operands = separator === -1 ? args : [...args, "--", ...rawArgs];
 		if (!daemonCommand) {
 			command = [cmd, args[0]].join(" ");
 			await runPluginCommand({
@@ -138,7 +133,8 @@ export async function run(argv: string[]): Promise<void> {
 			return;
 		}
 		const cwd = process.cwd();
-		const call = await cliCommandCall([cmd, ...operands], Bun.stdin);
+		const call = commandCall([cmd, ...operands]);
+		await readBuiltinCliInput(call, Bun.stdin);
 		const response = await sessionRequest(session, {
 			...call,
 			cwd,

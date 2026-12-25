@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { indexCommands } from "@boathook/plugin-sdk";
-import { z } from "incur";
+import { z } from "zod";
+import { commandTimings } from "../runtime/timeout.ts";
 import { artifactsCommands } from "./definitions/artifacts.ts";
 import {
 	type BuiltinCommand,
@@ -34,7 +35,6 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 	let definition = roots.get(name)?.definition;
 	if (!definition) return;
 	const prefix: string[] = [];
-	let extendedTimeout = definition.extendedTimeout;
 	while ("actions" in definition) {
 		const action = args[prefix.length];
 		const leaf: CatalogEntry | undefined =
@@ -45,15 +45,26 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 			return invalidSubcommand([name, ...prefix].join(" "), definition, action);
 		prefix.push(action);
 		definition = leaf;
-		extendedTimeout = leaf.extendedTimeout ?? extendedTimeout;
 	}
 	return {
 		definition,
-		extendedTimeout,
 		args: args.slice(prefix.length),
 		prefix,
 		failure: undefined,
 	};
+}
+
+export function timingsForCommand(
+	{ command, timeout }: { command: string; timeout?: number },
+	configMs?: number,
+) {
+	const [root = "", ...actions] = command.split(" ");
+	const selected = selectBuiltinCommand(root, actions);
+	return commandTimings({
+		cliMs: timeout,
+		configMs,
+		defaultTimeoutMs: selected?.definition?.defaultTimeoutMs,
+	});
 }
 
 function invalidSubcommand(

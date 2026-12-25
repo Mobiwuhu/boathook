@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import { z } from "incur";
+import { z } from "zod";
 import {
 	a11yStandards,
 	auditCoverage,
@@ -215,8 +215,7 @@ export const diagnosticsCommands = {
 		description: t("help.diagnostics.measureCommandLatency"),
 		usage: t("help.diagnostics.jsonSessionNameBenchmarkIterationsN"),
 		options: benchmarkOptions,
-
-		extendedTimeout: true,
+		defaultTimeoutMs: 60_000,
 		run: ({ request, sessionContext, input, withScratchPage }) =>
 			withScratchPage(
 				(scratchPage) =>
@@ -347,13 +346,10 @@ export const diagnosticsCommands = {
 				.default(SUBSCRIBE_DEFAULT_IDLE_SECONDS),
 		}),
 		run: ({ page, activeTabState, input, executionDeadline, signal }) =>
-			handleSubscribe(
-				page,
-				activeTabState.consoleBuffer,
-				input.options,
+			handleSubscribe(page, activeTabState.consoleBuffer, input.options, {
 				executionDeadline,
 				signal,
-			),
+			}),
 	}),
 	"api-assert": parsedPageCommand({
 		behavior: readPage,

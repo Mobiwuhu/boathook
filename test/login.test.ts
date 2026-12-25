@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { errors } from "playwright";
 import { sessionCommands } from "../packages/core/src/commands/definitions/session.ts";
 import type { handleLogin as login } from "../packages/core/src/commands/login.ts";
 import {
@@ -40,6 +41,7 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 			),
 		})),
 		getByRole: mock((_role: string, _opts: { name: string }) => ({
+			waitFor: mock(async () => {}),
 			fill: mock(() => Promise.resolve()),
 			click: mock(() => Promise.resolve()),
 			nth: mock(() => ({
@@ -175,6 +177,50 @@ describe("login command", () => {
 		);
 	});
 
+	test("a timed-out login action never tries another matching control", async () => {
+		const fill = mock(async () => {
+			throw new errors.TimeoutError("could not fill testuser");
+		});
+		const page = mockPage({
+			getByRole: () => ({ waitFor: async () => {}, fill }),
+		});
+		const result = await handleLogin(VALID_CONFIG, page, ["--env", "staging"]);
+		expect(result.ok).toBe(false);
+		expect(fill).toHaveBeenCalledTimes(1);
+		expect(JSON.stringify(result)).not.toContain("testuser");
+	});
+
+	test("only a passive timeout can switch the login control, never an uncertain submit", async () => {
+		process.env.BOATHOOK_PROD_USER = "login-user";
+		process.env.BOATHOOK_PROD_PASS = "login-password";
+		const actions: string[] = [];
+		const page = mockPage({
+			getByRole: (_role: string, { name }: { name: string }) => ({
+				async waitFor({ timeout }: { timeout: number }) {
+					actions.push(`probe ${name} ${timeout}`);
+					if (name === "Username") throw new errors.TimeoutError("absent");
+				},
+				async fill() {
+					actions.push(`fill ${name}`);
+				},
+				async click() {
+					actions.push(`click ${name}`);
+					throw new errors.TimeoutError("uncertain");
+				},
+			}),
+		});
+		expect(
+			await handleLogin(VALID_CONFIG, page, ["--env", "production"]),
+		).toMatchObject({ ok: false, error: expect.stringContaining("uncertain") });
+		expect(actions).toEqual([
+			"probe Username 5000",
+			"fill Email",
+			"fill Password",
+			"probe Sign in 5000",
+			"click Sign in",
+		]);
+	});
+
 	test("returns success with current URL on login", async () => {
 		const page = mockPage({
 			url: mock(() => "https://staging.example.com/dashboard"),
@@ -219,6 +265,7 @@ describe("login command", () => {
 		// getByRole returns a locator whose fill always rejects, simulating a missing field
 		const page = mockPage({
 			getByRole: mock(() => ({
+				waitFor: mock(() => Promise.reject(new Error("Element not found"))),
 				fill: mock(() => Promise.reject(new Error("Element not found"))),
 				click: mock(() => Promise.reject(new Error("Element not found"))),
 			})),

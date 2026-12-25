@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { t } from "@boathook/i18n";
-import type { z } from "incur";
 import writeFileAtomic from "write-file-atomic";
+import type { z } from "zod";
 
 export async function readJson<T>(
 	path: string,

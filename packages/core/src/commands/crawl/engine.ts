@@ -129,7 +129,6 @@ export type CrawlOptions = {
 	sameOrigin: boolean;
 	allowPrivateNetwork: boolean;
 	dryRun: boolean;
-	timeout: number;
 };
 
 /**
@@ -419,7 +418,7 @@ export class CrawlEngine {
 			try {
 				const response = await page.goto(entry.url, {
 					waitUntil: "networkidle",
-					...driverOptions(this.options.timeout),
+					...driverOptions(),
 				});
 				if (!response?.ok())
 					throw Error(
@@ -511,7 +510,7 @@ export class CrawlEngine {
 				try {
 					const response = await page.goto(entry.url, {
 						waitUntil: "networkidle",
-						...driverOptions(this.options.timeout),
+						...driverOptions(),
 					});
 					if (!response?.ok())
 						throw Error(
@@ -567,15 +566,12 @@ export class CrawlEngine {
 						);
 					},
 					undefined,
-					driverOptions(this.options.timeout),
+					driverOptions(),
 				);
 				if (isDisabled) break;
 
-				await element.click(driverOptions(this.options.timeout));
-				await page.waitForLoadState(
-					"networkidle",
-					driverOptions(this.options.timeout),
-				);
+				await element.click(driverOptions());
+				await page.waitForLoadState("networkidle", driverOptions());
 
 				const data = await extractData(page, this.options.extract);
 				pageNum++;

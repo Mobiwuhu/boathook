@@ -100,9 +100,22 @@ boathook --session qa --tab home tab keep throttled
 
 ### 超时后如何恢复
 
-排队和执行分别计时。例如，设置 `--timeout 30000` 后，命令排队 20 秒才开始执行，仍有 30 秒的执行时间。
+排队和执行分别计时。`commands.timeout` 决定排队时限，也决定普通命令和插件命令的默认执行时限。新会话默认使用 25 秒。重新打开已有会话时，若未传入新配置，会沿用该会话保存的时限。
 
-未显式指定 `--timeout` 时，守护进程给 `benchmark`、`trace` 和 `video start/stop/clean` 的执行时限与 CLI 等待回执的时限相同，均为配置的命令超时时间乘二再加一秒，默认 61 秒。CLI 从排队前开始计时。显式指定 `--timeout` 时，守护进程按指定值限制执行时间。
+以下动作各自声明了执行时限。对这些动作，`commands.timeout` 只影响排队时限。
+
+| 动作 | 默认执行时限 |
+| --- | --- |
+| `back`、`forward`、`reload` | 10 秒 |
+| `trace stop` | 30 秒 |
+| `benchmark`、`video stop` | 60 秒 |
+| `goto` | 最多等 60 秒到 `DOMContentLoaded`，随后最多再等 5 秒到 `load` |
+
+命令内的每一步都使用剩余时间。例如，`login` 最多用 5 秒查找首选输入框或按钮，找不到时再尝试其他名称。填写或点击一旦开始，超时后就会停止尝试。请先检查页面，再决定是否重试。
+
+导航超时后，Chrome 仍可能完成原请求。立即再次刷新可能中断尚未结束的导航。先用 `url` 和 `snapshot` 检查当前页面。
+
+要临时调整排队和执行时限，可在命令前加 `--timeout`，单位为毫秒。例如，执行 `boathook --session qa --timeout 90000 goto https://example.com` 时，即使排队等了 20 秒，导航仍有 90 秒的执行时间。CLI 等待回执的时间为排队时限与执行时限之和再加 1 秒，最高不超过计时器上限。
 
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。执行 `click` 或 `dblclick` 时，如果 CLI 断开，驱动会取消对元素可操作状态的等待。已经发给 Chrome 的输入仍可能生效。
 
@@ -149,9 +162,13 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，最多再等 1.5 秒确认在途的按压或移动。无法确认时保留输入限制，不盲目松开鼠标。其他标签页仍可执行页面命令。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。如果按键或鼠标按压无法释放，boathook 会保留该页并阻止复用这次按压。请用 `tab close` 关闭受影响的标签页后再继续。
 
+遇到 `INPUT_HELD` 时，继续操作请使用本次按压返回的 ID，或等待自动释放。重试前先检查页面结果。`--json` 回执的 `error.details` 包含 `tabId`、`kind`（`mouse`、`keyboard` 或 `both`）、鼠标按键 `button`（如有）、到期时间 `expiresAt`（Unix 毫秒时间戳）和距到期的估计时间 `remainingMs`。会话级命令在 `error.details.holds` 中逐页列出占用信息。到期后仍需确认释放，清理期间或释放失败时 `remainingMs` 为 `null`。错误回执不会暴露按压 ID 和键盘按键值。
+
 ### 导航、读正文和执行表达式
 
 启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
+
+`goto` 默认最多等 60 秒到 `DOMContentLoaded`，随后再等最多 5 秒到 `load`。仅第二段等待超时时，导航仍然成功。设置 `--timeout` 后，第一段可用完整的执行时限，第二段在剩余时间内最多再等 5 秒。页面异步渲染时，可用 `wait` 等待目标元素出现。
 
 为避免历史导航后出现失效的 iframe 引用，boathook 会关闭 Chrome 的前进后退缓存。跨文档前进或后退时，页面可能重新加载，保存在内存里的状态也可能重置。
 
@@ -428,7 +445,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。
 
-先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
+先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
 
 如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，只需在观察页重新运行 `snapshot`。重复操作可能导致二次提交。遇到弹窗时先答复，即可取得原动作的结果。
 
@@ -639,6 +656,8 @@ boathook --json --session qa \
 
 Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
 
+本机、浏览器和插件命令共用一套选项写法。长选项可用帮助中的 `--http-only` 或对应字段名 `--httpOnly`。布尔选项支持 `--interactive`、`--interactive=true`、`--interactive=false` 和 `--no-interactive`。命令显式声明的 `--no-` 开头的选项优先。只有列表选项可重复传入，混用别名也算重复。命令支持 `--` 时，分隔符之后的内容按原文传入。
+
 ## 会话配置与插件
 
 插件按需安装。例如，[headers](packages/headers/README.zh-CN.md) 可以给单个会话设置请求头。省略域名过滤条件时，规则对该会话访问的所有主机生效。
@@ -699,7 +718,7 @@ boathook --json --session qa config inspect
 {
   "browser": { "headed": false, "args": [] },
   "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
-  "commands": { "timeout": "30s" },
+  "commands": { "timeout": "25s" },
   "artifacts": { "retention": { "screenshots": "1d" } }
 }
 ```
@@ -708,7 +727,7 @@ boathook --json --session qa config inspect
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照，包括留空的项。旧会话第一次重开遇到新增的快照字段时，取当前全局值或内置默认值，保存后供后续重开使用。
 - **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
 
-全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令超时默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
+全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 25 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 

@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
 import { callerPath, definePlugin } from "@boathook/plugin-sdk";
 import { describePlugin } from "@boathook/plugin-sdk/manifest";
-import { z } from "incur";
+import { z } from "zod";
+import { commandCall, readOperands } from "../apps/cli/src/cli/operands.ts";
 import {
 	bindFields,
-	commandCall,
 	commandOperands,
-	readOperands,
 } from "../packages/core/src/commands/call.ts";
 import { parsedSessionCommand } from "../packages/core/src/commands/definitions/definition.ts";
 import { prepareCli } from "./support/commands.ts";
@@ -133,7 +132,6 @@ test("plugin path metadata follows the action even with flags before it", () => 
 		const { input: fields } = readOperands(
 			contract,
 			argv.map((arg) => (arg === "import" ? action : arg)),
-			true,
 		);
 		expect(bindFields(contract, fields, "/caller")).toEqual({
 			args: {
@@ -160,6 +158,34 @@ test("only path-valued operands use the caller directory", () => {
 	).toEqual(["@e7", ["/caller/a.txt", "/caller/b c.txt", "/tmp/d"]]);
 });
 
+test("an explicit no-prefixed plugin option cannot be mistaken for a negation", async () => {
+	const plugin = definePlugin({
+		name: "flags",
+		version: "1.0.0",
+		create: ({ command }) => ({
+			commands: [
+				command.session({
+					name: "read",
+					summary: "Read flags",
+					flags: z.object({ noCache: z.boolean(), cache: z.boolean() }),
+					run: ({ input }) => input,
+				}),
+			],
+		}),
+	});
+	const instance = plugin.create();
+	const [action] = instance.commands ?? [];
+	if (action?.scope !== "session") throw Error("missing fixture");
+	const manifest = describePlugin(plugin, instance);
+	const call = commandCall(
+		["plugin", plugin.name, "read", "--no-cache", "--cache=false"],
+		manifest,
+	);
+	expect(call.input).toEqual({ noCache: true, cache: false });
+	const { args } = commandOperands(call, manifest);
+	expect(await action.prepare(args)({} as never)).toEqual(call.input);
+});
+
 test("API 6 keeps literal option values, false switches and arrays at the external argv boundary", async () => {
 	const plugin = definePlugin({
 		name: "literal-flags",
@@ -184,6 +210,41 @@ test("API 6 keeps literal option values, false switches and arrays at the extern
 	const manifest = describePlugin(plugin, instance);
 	const [show] = instance.commands ?? [];
 	if (show?.scope !== "session") throw Error("missing fixture");
+	const stdin = commandCall(
+		["plugin", plugin.name, "show", "--name=demo", "--tags=a", "-"],
+		manifest,
+	);
+	const { args: stdinArgs } = commandOperands(stdin, manifest);
+	expect(stdinArgs).not.toContain("--");
+	expect(await show.prepare(stdinArgs)({} as never)).toEqual({
+		key: "-",
+		name: "demo",
+		tags: ["a"],
+		verbose: true,
+	});
+	for (const flag of ["--verbose=false", "--no-verbose"]) {
+		const call = commandCall(
+			[
+				"plugin",
+				plugin.name,
+				"show",
+				flag,
+				"--name=demo",
+				"--tags=--one",
+				"--tags=two",
+				"--",
+				"--verbose",
+			],
+			manifest,
+		);
+		const { args } = commandOperands(call, manifest);
+		expect(await show.prepare(args)({} as never)).toEqual({
+			key: "--verbose",
+			name: "demo",
+			tags: ["--one", "two"],
+			verbose: false,
+		});
+	}
 	for (const name of ["Save", "", "--help", "--name=x"]) {
 		const input = { key: "demo", name, verbose: false, tags: ["a", "--b"] };
 		const { args } = commandOperands(
