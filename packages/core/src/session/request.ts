@@ -1,13 +1,12 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
-import { selectBuiltinCommand } from "../commands/catalog.ts";
+import { timingsForCommand } from "../commands/catalog.ts";
 import { commandTimeoutMs } from "../config/session.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
-import { commandTimings } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readProcess, readSession } from "./store.ts";
 import { readLastUsed } from "./usage.ts";
@@ -91,13 +90,7 @@ export async function sessionRequest(
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
-	const [root = "", ...actions] = payload.command.split(" ");
-	const selected = selectBuiltinCommand(root, actions);
-	const { queueMs, responseMs } = commandTimings({
-		defaultTimeoutMs: selected?.definition?.defaultTimeoutMs,
-		cliMs: payload.timeout,
-		configMs: commandTimeoutMs(config),
-	});
+	const { responseMs } = timingsForCommand(payload, commandTimeoutMs(config));
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);
 		throw new CommandError(
@@ -116,7 +109,6 @@ export async function sessionRequest(
 			{
 				...payload,
 				token,
-				queueTimeout: queueMs,
 			},
 			responseMs,
 		);

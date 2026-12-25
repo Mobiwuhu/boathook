@@ -204,7 +204,7 @@ describe("saved traces", () => {
 			ok: true,
 			data: expect.stringContaining("http://127.0.0.1:9300/\n(PID: 12345)"),
 		});
-		expect(spawn).toHaveBeenCalledWith(path, "9300");
+		expect(spawn).toHaveBeenCalledWith(path, "9300", expect.any(AbortSignal));
 		expect(
 			await viewTrace(
 				{ path },

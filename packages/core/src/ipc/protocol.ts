@@ -65,7 +65,6 @@ export type Request = {
 	json?: boolean;
 	/** Authentication token for socket security */
 	token?: string;
-	queueTimeout?: number;
 };
 
 export type { CommandFailure } from "@boathook/plugin-sdk";
@@ -97,13 +96,6 @@ function parseCommonFields(obj: Record<string, unknown>): {
 	return { timeout, session, json, token };
 }
 
-function queueTimeoutField(obj: Record<string, unknown>) {
-	const ms = obj.queueTimeout;
-	return typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0
-		? { queueTimeout: Math.min(ms, MAX_TIMEOUT_MS) }
-		: {};
-}
-
 export type WireRequest = Omit<Request, "cmd" | "args" | "fields"> &
 	z.infer<typeof callSchema> & { language?: "en" | "zh-CN" };
 function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
@@ -131,7 +123,6 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		session: common.session,
 		json: common.json,
 		token: common.token,
-		...queueTimeoutField(obj),
 	};
 }
 

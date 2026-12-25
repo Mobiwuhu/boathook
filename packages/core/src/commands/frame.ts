@@ -42,7 +42,7 @@ async function resolveFrame(
 	if (selection.selector !== undefined) {
 		const element = await documentRoot(page, tab)
 			.locator(selection.selector)
-			.elementHandle(driverOptions(5000));
+			.elementHandle(driverOptions());
 		if (!element) throw new Error(t("commands.frame.frameElementWasNotFound"));
 		try {
 			const frame = await element.contentFrame();

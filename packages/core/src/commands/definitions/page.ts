@@ -1,7 +1,6 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
 import { singleElement } from "../../browser/refs.ts";
-import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
@@ -13,7 +12,7 @@ import {
 	extractTable,
 	prepareLinkFilter,
 } from "../extract.ts";
-import { DEFAULT_NAVIGATION_MS, GOTO_TIMEOUT_MS, handleGoto } from "../goto.ts";
+import { GOTO_TIMEOUT_MS, handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
@@ -328,15 +327,12 @@ export const pageCommands = {
 				behavior: {
 					effect: "invalidate",
 				},
-				run: ({ target, request, config, executionDeadline, signal }) =>
+				run: ({ target, request, executionDeadline, signal }) =>
 					handleWait(
 						target,
 						args.target,
 						options,
-						executionDeadline === undefined
-							? resolveTimeout(request.timeout, config?.timeout)
-							: Math.max(1, executionDeadline - performance.now()),
-						signal,
+						{ executionDeadline, signal },
 						!!request.json,
 						condition,
 					),
@@ -349,19 +345,19 @@ export const pageCommands = {
 		run: ({ page }) => handleUrl(page),
 	}),
 	back: parsedPageCommand({
-		defaultTimeoutMs: DEFAULT_NAVIGATION_MS,
+		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
 		run: ({ page }) => navigateHistory(page, "back"),
 	}),
 	forward: parsedPageCommand({
-		defaultTimeoutMs: DEFAULT_NAVIGATION_MS,
+		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
 		run: ({ page }) => navigateHistory(page, "forward"),
 	}),
 	reload: parsedPageCommand({
-		defaultTimeoutMs: DEFAULT_NAVIGATION_MS,
+		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.reloadCurrentPage"),
 		usage: t("help.page.sessionNameReloadHardFlagsHard"),

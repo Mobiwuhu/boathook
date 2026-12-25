@@ -4,13 +4,46 @@ export const DEFAULT_OPERATION_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const ROLLBACK_TIMEOUT_MS = 1000;
 
-// Leave time for a browser diagnostic before the outer command deadline.
-// A zero Playwright timeout disables its timer, so an expired call must fail.
-export function browserTimeout(deadline?: number) {
-	if (deadline === undefined) return DEFAULT_OPERATION_TIMEOUT_MS;
-	const remaining = deadline - performance.now();
-	if (remaining <= 0) throw new CommandTimeout(0);
-	return Math.max(1, Math.floor(remaining - Math.min(250, remaining / 10)));
+// All deadlines use the monotonic clock. Optional work may be skipped at zero.
+export function remainingMs(
+	deadline: number | undefined,
+	{
+		maxMs = Infinity,
+		reserveMs = 0,
+	}: { maxMs?: number; reserveMs?: number } = {},
+) {
+	const left =
+		deadline === undefined
+			? Infinity
+			: deadline - performance.now() - reserveMs;
+	return Math.max(0, Math.min(left, maxMs));
+}
+
+// Optional work must leave room for the original command receipt.
+export function optionalWaitMs(deadline: number | undefined, maxMs: number) {
+	return Math.floor(remainingMs(deadline, { maxMs, reserveMs: 50 }));
+}
+
+// Required steps need time to report a specific failure before the command expires.
+// A zero Playwright timeout would disable its timer. Never dispatch after expiry.
+export function stepTimeout(deadline?: number, maxMs = Infinity) {
+	const left = remainingMs(deadline);
+	if (left <= 0) throw new CommandTimeout(0);
+	const available =
+		deadline === undefined
+			? DEFAULT_OPERATION_TIMEOUT_MS
+			: left - Math.min(250, left / 10);
+	return Math.max(1, Math.floor(Math.min(available, maxMs)));
+}
+
+export type ExecutionScope = {
+	executionDeadline?: number;
+	signal?: AbortSignal;
+};
+
+export function stepSignal({ executionDeadline, signal }: ExecutionScope) {
+	const timeout = AbortSignal.timeout(stepTimeout(executionDeadline));
+	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 export class CommandTimeout extends Error {

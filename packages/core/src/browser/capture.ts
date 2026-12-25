@@ -154,7 +154,7 @@ export class PageImages {
 		run: (source: Source, capture: Capture) => Promise<T>,
 	) {
 		const handle = locator
-			? await locator.elementHandle(driverOptions(1500))
+			? await locator.elementHandle(driverOptions())
 			: await page.evaluateHandle(() => ({ doc: document }));
 		if (!handle)
 			throw new Error(t("browser.capture.screenshotTargetDisappeared"));

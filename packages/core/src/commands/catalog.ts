@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { indexCommands } from "@boathook/plugin-sdk";
 import { z } from "zod";
+import { commandTimings } from "../runtime/timeout.ts";
 import { artifactsCommands } from "./definitions/artifacts.ts";
 import {
 	type BuiltinCommand,
@@ -51,6 +52,19 @@ export function selectBuiltinCommand(name: string, args: string[]) {
 		prefix,
 		failure: undefined,
 	};
+}
+
+export function timingsForCommand(
+	{ command, timeout }: { command: string; timeout?: number },
+	configMs?: number,
+) {
+	const [root = "", ...actions] = command.split(" ");
+	const selected = selectBuiltinCommand(root, actions);
+	return commandTimings({
+		cliMs: timeout,
+		configMs,
+		defaultTimeoutMs: selected?.definition?.defaultTimeoutMs,
+	});
 }
 
 function invalidSubcommand(

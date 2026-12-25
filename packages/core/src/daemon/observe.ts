@@ -4,8 +4,10 @@ import type { TabState } from "../browser/tabs.ts";
 import type { PageInvocation } from "../commands/definitions/definition.ts";
 import { handleSnapshot } from "../commands/snapshot.ts";
 import { childOperation } from "../runtime/operation.ts";
-import { CommandTimeout } from "../runtime/timeout.ts";
+import { CommandTimeout, optionalWaitMs } from "../runtime/timeout.ts";
 import type { CommandExecution } from "./supervisor.ts";
+
+const OBSERVE_TIMEOUT_MS = 5_000;
 
 async function snapshot({ target, identity }: PageInvocation) {
 	const root = target();
@@ -44,9 +46,9 @@ export async function observe(
 	) => ReturnType<typeof snapshot>,
 ): Promise<Observation> {
 	const tabId = tab.identity.id;
-	const budget = Math.min(
-		3000,
-		(execution.executionDeadline ?? Infinity) - performance.now() - 50,
+	const budget = optionalWaitMs(
+		execution.executionDeadline,
+		OBSERVE_TIMEOUT_MS,
 	);
 	if (budget <= 0) return { tabId, status: "timeout" };
 	if (!activity) return { tabId, status: "busy" };

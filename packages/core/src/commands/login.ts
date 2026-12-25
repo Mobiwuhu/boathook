@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { artifactDirectory } from "../artifacts/store.ts";
-import { driverOptions } from "../browser/driver.ts";
+import { driverOptions, optionalDriverWait } from "../browser/driver.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
 import {
 	type CommandConfig,
@@ -13,12 +13,13 @@ import {
 } from "../config/schema.ts";
 import type { Response } from "../ipc/protocol.ts";
 
-const DEFAULT_USERNAME_FIELDS = ["Username", "Email"];
-const DEFAULT_PASSWORD_FIELDS = ["Password"];
+const PREFERRED_CONTROL_MS = 5_000;
+const DEFAULT_USERNAME_FIELDS = ["Username", "Email"] as const;
+const DEFAULT_PASSWORD_FIELDS = ["Password"] as const;
 const DEFAULT_SUBMIT_BUTTONS = [
 	/* i18n-technical: Machine-readable syntax or value */ "Sign in",
 	/* i18n-technical: Machine-readable syntax or value */ "Log in",
-];
+] as const;
 
 export async function handleLogin(
 	config: CommandConfig | null,
@@ -74,26 +75,27 @@ export async function handleLogin(
 		// Navigate to login page
 		await page.goto(envConfig.loginUrl, {
 			waitUntil: "domcontentloaded",
-			...driverOptions(30_000),
+			...driverOptions(),
 		});
 
-		// Fill username field
-		const usernameNames = envConfig.usernameField
-			? [envConfig.usernameField]
-			: DEFAULT_USERNAME_FIELDS;
-		await fillField(page, usernameNames, username);
-
-		// Fill password field
-		const passwordNames = envConfig.passwordField
-			? [envConfig.passwordField]
-			: DEFAULT_PASSWORD_FIELDS;
-		await fillField(page, passwordNames, password);
-
-		// Click submit button
-		const submitNames = envConfig.submitButton
-			? [envConfig.submitButton]
-			: DEFAULT_SUBMIT_BUTTONS;
-		await clickButton(page, submitNames);
+		await fillField(
+			page,
+			envConfig.usernameField,
+			DEFAULT_USERNAME_FIELDS,
+			username,
+		);
+		await fillField(
+			page,
+			envConfig.passwordField,
+			DEFAULT_PASSWORD_FIELDS,
+			password,
+		);
+		const button = await loginControl(
+			envConfig.submitButton,
+			DEFAULT_SUBMIT_BUTTONS,
+			(name) => page.getByRole("button", { name }),
+		);
+		await button.click(driverOptions());
 
 		// Wait for success condition
 		await waitForSuccess(page, envConfig);
@@ -126,48 +128,48 @@ export async function handleLogin(
 	}
 }
 
-async function fillField(
-	page: Page,
-	names: string[],
-	value: string,
-): Promise<void> {
-	for (const name of names) {
-		try {
-			const locator = page
-				.getByLabel(name)
-				.or(page.getByRole("textbox", { name }));
-			await locator.fill(value, driverOptions(5_000));
-			return;
-		} catch (error) {
-			// An ambiguous match or failed action must never try another control.
-			if (!(error instanceof Error && error.name === "TimeoutError"))
-				throw error;
-		}
+// Only probe alternatives before dispatch. A timed-out fill or submit may have taken effect.
+type ControlNames = readonly [string, ...string[]];
+async function loginControl(
+	configured: string | undefined,
+	[first, ...others]: ControlNames,
+	locate: (name: string) => Locator,
+) {
+	if (configured) return locate(configured);
+	let control = locate(first);
+	for (const name of others) {
+		if (
+			await optionalDriverWait(PREFERRED_CONTROL_MS, (options) =>
+				control.waitFor({ state: "visible", ...options }),
+			)
+		)
+			break;
+		control = locate(name);
 	}
-	throw new Error(
-		t("commands.login.couldNotFindInputFieldMatching", {
-			names: names.join(", "),
-		}),
-	);
+	return control;
 }
 
-async function clickButton(page: Page, names: string[]): Promise<void> {
-	for (const name of names) {
-		try {
-			const locator = page.getByRole("button", { name });
-			await locator.click(driverOptions(5_000));
-			return;
-		} catch (error) {
-			// An ambiguous match or failed action must never try another control.
-			if (!(error instanceof Error && error.name === "TimeoutError"))
-				throw error;
-		}
-	}
-	throw new Error(
-		t("commands.login.couldNotFindSubmitButtonMatching", {
-			names: names.join(", "),
-		}),
+async function fillField(
+	page: Page,
+	configured: string | undefined,
+	names: ControlNames,
+	value: string,
+) {
+	const field = await loginControl(configured, names, (name) =>
+		page.getByLabel(name).or(page.getByRole("textbox", { name })),
 	);
+	const options = driverOptions();
+	try {
+		await field.fill(value, options);
+	} catch {
+		// A driver error may contain the supplied username or password.
+		options.signal?.throwIfAborted();
+		throw new Error(
+			t("commands.login.couldNotFillField", {
+				names: configured || names.join(", "),
+			}),
+		);
+	}
 }
 
 async function waitForSuccess(
@@ -177,19 +179,16 @@ async function waitForSuccess(
 	const condition = config.successCondition;
 
 	if ("urlContains" in condition) {
-		await page.waitForURL(
-			`**/*${condition.urlContains}*`,
-			driverOptions(10_000),
-		);
+		await page.waitForURL(`**/*${condition.urlContains}*`, driverOptions());
 	} else if ("urlPattern" in condition) {
 		await page.waitForURL(
 			compileSafePattern(condition.urlPattern),
-			driverOptions(10_000),
+			driverOptions(),
 		);
 	} else if ("elementVisible" in condition) {
 		await page.waitForSelector(condition.elementVisible, {
 			state: "visible",
-			...driverOptions(10_000),
+			...driverOptions(),
 		});
 	}
 }

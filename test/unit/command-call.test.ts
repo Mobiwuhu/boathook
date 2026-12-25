@@ -12,6 +12,7 @@ import {
 	commandDescriptions,
 	commandLeaves,
 	selectBuiltinCommand,
+	timingsForCommand,
 } from "../../packages/core/src/commands/catalog.ts";
 
 test("new groups use complete paths and stop matching at a leaf", async () => {
@@ -516,7 +517,7 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 		expect(() => commandCall(argv)).toThrow();
 });
 
-test("only the scheduled leaves that need longer execution declare a timeout", () => {
+test("only scheduled actions with distinct execution budgets declare a timeout", () => {
 	const defaults = new Map<string, number>();
 	for (const { name } of commandLeaves(commandDescriptions)) {
 		const [root = "", ...args] = name.split(" ");
@@ -525,13 +526,34 @@ test("only the scheduled leaves that need longer execution declare a timeout", (
 	}
 	expect(Object.fromEntries(defaults)).toEqual({
 		goto: 65_000,
-		reload: 60_000,
-		back: 60_000,
-		forward: 60_000,
+		reload: 10_000,
+		back: 10_000,
+		forward: 10_000,
 		benchmark: 60_000,
-		"trace stop": 60_000,
+		"trace stop": 30_000,
 		"video stop": 60_000,
 	});
+});
+
+test("every command path and plugin shares queue, execution and response timing", () => {
+	for (const { name: command } of [
+		...commandLeaves(commandDescriptions),
+		{ name: "plugin sample trace stop" },
+	]) {
+		const [root = "", ...actions] = command.split(" ");
+		const executionMs =
+			selectBuiltinCommand(root, actions)?.definition?.defaultTimeoutMs ?? 3200;
+		expect(timingsForCommand({ command }, 3200)).toEqual({
+			queueMs: 3200,
+			executionMs,
+			responseMs: 4200 + executionMs,
+		});
+		expect(timingsForCommand({ command, timeout: 800 }, 3200)).toEqual({
+			queueMs: 800,
+			executionMs: 800,
+			responseMs: 2600,
+		});
+	}
 });
 
 test("the command tree owns caller paths", () => {

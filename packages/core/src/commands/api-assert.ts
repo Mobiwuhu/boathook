@@ -175,7 +175,7 @@ export async function handleApiAssert(
 		maxSize,
 		header: expectedHeaders = [],
 	} = options;
-	const wait = driverOptions(10_000);
+	const wait = driverOptions();
 
 	try {
 		// Wait for a matching network response

@@ -132,7 +132,7 @@ describe("integration: timeout", () => {
 				cmd,
 				args,
 				tab,
-				queueTimeout: 2000,
+				timeout: 2000,
 				json: true,
 			});
 		try {
@@ -251,7 +251,7 @@ export default definePlugin({
 		const read = () =>
 			sendSocketRequest(config.socketPath, {
 				cmd: "title",
-				queueTimeout: 2000,
+				timeout: 2000,
 			});
 		const client =
 			scenario === "disconnect" ? connect(config.socketPath) : undefined;
@@ -317,8 +317,7 @@ export default definePlugin({
 			page,
 			new ConsoleBuffer(10),
 			{ idleTimeout: 30 },
-			undefined,
-			controller.signal,
+			{ signal: controller.signal },
 		);
 		expect(events.listenerCount("response")).toBe(1);
 		controller.abort();
@@ -346,7 +345,7 @@ export default definePlugin({
 				"ready",
 				{ ...resolveModel({ baseUrl: server.url.href }), key },
 				async () => Buffer.from("test"),
-				controller.signal,
+				{ signal: controller.signal },
 			);
 			await entered.promise;
 			controller.abort();
@@ -419,12 +418,12 @@ export default definePlugin({
 				cmd: "tab",
 				args: ["rename", "other"],
 				tab: right?.tabId,
-				queueTimeout: 2000,
+				timeout: 2000,
 			});
 			const read = sendSocketRequest<Response>(config.socketPath, {
 				cmd: "title",
 				tab: right?.tabId,
-				queueTimeout: 2000,
+				timeout: 2000,
 			});
 			const results = await Promise.all([download, rename, read]);
 			expect(results.slice(1)).toMatchObject([
@@ -480,7 +479,7 @@ export default definePlugin({
 			expect(
 				await sendSocketRequest<Response>(config.socketPath, {
 					cmd: "title",
-					queueTimeout: 2200,
+					timeout: 2200,
 				}),
 			).toMatchObject({ ok: true, data: "Mock Title" });
 		} finally {
@@ -523,7 +522,7 @@ export default definePlugin({
 			expect(
 				await sendSocketRequest<Response>(config.socketPath, {
 					cmd: "title",
-					queueTimeout: 2200,
+					timeout: 2200,
 				}),
 			).toMatchObject({ ok: true });
 		} finally {
@@ -718,6 +717,46 @@ export default definePlugin({
 			}
 		} finally {
 			navigation.resolve();
+			await shutdown();
+		}
+	});
+
+	test("a socket command cannot wait past its queue budget or execute after expiry", async () => {
+		const config = testPaths();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const title = mock(async () => "ready");
+		const page = mockPage({
+			title,
+			evaluate: async () => {
+				entered.resolve();
+				await release.promise;
+				return 1;
+			},
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page, { config: { environments: {}, timeout: 110 } }),
+			config,
+			async () => {},
+		);
+		const busy = sendCommand(config.socketPath, "eval", ["1"], 2000);
+		try {
+			await entered.promise;
+			const blocked = await Promise.all([
+				sendCommand(config.socketPath, "title"),
+				sendCommand(config.socketPath, "title", [], 70),
+			]);
+			for (const result of blocked)
+				expect(result).toMatchObject({ code: "COMMAND_NOT_STARTED" });
+			expect(title).not.toHaveBeenCalled();
+			release.resolve();
+			expect((await busy).ok).toBe(true);
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				data: "ready",
+			});
+			expect(title).toHaveBeenCalledTimes(1);
+		} finally {
+			release.resolve();
 			await shutdown();
 		}
 	});

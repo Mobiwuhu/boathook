@@ -102,7 +102,18 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 Queueing and execution have separate timers. `commands.timeout` sets the queue limit and the execution limit for actions without their own default, including plugin commands. New sessions default to 25 seconds. Reopening a session keeps its saved timeout.
 
-`goto` has a 65-second execution limit. `reload`, `back`, `forward`, `benchmark`, `trace stop` and `video stop` each have 60 seconds. Changing `commands.timeout` leaves those execution limits in place.
+These actions have their own execution limits. For them, `commands.timeout` changes only the queue limit.
+
+| Action | Default execution limit |
+| --- | --- |
+| `back`, `forward`, `reload` | 10 seconds |
+| `trace stop` | 30 seconds |
+| `benchmark`, `video stop` | 60 seconds |
+| `goto` | 60 seconds for `DOMContentLoaded`, then up to 5 seconds for `load` |
+
+Each step uses the time left in the command. For example, `login` can spend up to 5 seconds looking for a preferred field or button before trying another name. Once a fill or click starts, a timeout ends the attempt. Check the page before retrying.
+
+Chrome can still finish a navigation after a timeout. Reloading immediately can interrupt that navigation. Check `url` and `snapshot` first.
 
 Pass `--timeout` in milliseconds before the command to override both limits for one call. With `boathook --session qa --timeout 90000 goto https://example.com`, the navigation still has 90 seconds to run after waiting 20 seconds in the queue. The CLI allows time for both phases plus one second for the reply, up to the timer limit.
 
@@ -434,7 +445,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output.
 
-Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
+Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
 
 If the action completed and observation reports `busy`, `failed` or `timeout`, run `snapshot` on the observation tab. Repeating the action could submit the form twice. If a dialog intervenes, answer it to receive the result.
 

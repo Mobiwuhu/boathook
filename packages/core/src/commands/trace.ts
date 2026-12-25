@@ -13,10 +13,7 @@ import {
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
-import {
-	DEFAULT_OPERATION_TIMEOUT_MS,
-	withTimeout,
-} from "../runtime/timeout.ts";
+import { type ExecutionScope, stepSignal } from "../runtime/timeout.ts";
 
 const tracesDirectory = artifactDirectory("traces");
 type Tracing = BrowserContext["tracing"];
@@ -169,7 +166,12 @@ export function listTraces(
 	};
 }
 
-async function spawnViewer(trace: string, port?: string) {
+async function spawnViewer(
+	trace: string,
+	port: string | undefined,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
 	const ready = Promise.withResolvers<string>();
 	const child = Bun.spawn(
 		[
@@ -190,17 +192,19 @@ async function spawnViewer(trace: string, port?: string) {
 			},
 		},
 	);
+	const cancel = () => ready.reject(signal.reason);
+	signal.addEventListener("abort", cancel, { once: true });
 	try {
-		const url = await withTimeout(
-			() => ready.promise,
-			DEFAULT_OPERATION_TIMEOUT_MS,
-		);
+		const url = await ready.promise;
+		signal.throwIfAborted();
 		child.disconnect();
 		child.unref();
 		return { pid: child.pid, url };
 	} catch (error) {
 		child.kill();
 		throw error;
+	} finally {
+		signal.removeEventListener("abort", cancel);
 	}
 }
 
@@ -209,7 +213,11 @@ export async function viewTrace(
 	{
 		spawn = spawnViewer,
 		tracesDir = tracesDirectory,
-	}: { spawn?: typeof spawnViewer; tracesDir?: string } = {},
+		...execution
+	}: ExecutionScope & {
+		spawn?: typeof spawnViewer;
+		tracesDir?: string;
+	} = {},
 ): Promise<Response> {
 	const selected = latest
 		? listArtifactFiles(tracesDir, TRACE_ARTIFACT_KIND)[0]?.path
@@ -230,7 +238,7 @@ export async function viewTrace(
 	if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
 		return { ok: false, error: t("commands.trace.invalidPort") };
 	try {
-		const { pid, url } = await spawn(tracePath, port);
+		const { pid, url } = await spawn(tracePath, port, stepSignal(execution));
 		const parts = [
 			t("commands.trace.traceViewerOpened", { value: basename(tracePath) }),
 			url,

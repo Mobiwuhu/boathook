@@ -346,13 +346,10 @@ export const diagnosticsCommands = {
 				.default(SUBSCRIBE_DEFAULT_IDLE_SECONDS),
 		}),
 		run: ({ page, activeTabState, input, executionDeadline, signal }) =>
-			handleSubscribe(
-				page,
-				activeTabState.consoleBuffer,
-				input.options,
+			handleSubscribe(page, activeTabState.consoleBuffer, input.options, {
 				executionDeadline,
 				signal,
-			),
+			}),
 	}),
 	"api-assert": parsedPageCommand({
 		behavior: readPage,

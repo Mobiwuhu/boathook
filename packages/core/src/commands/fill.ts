@@ -9,11 +9,11 @@ export async function handleFill(
 	json = false,
 ): Promise<Response> {
 	// Pin the field through the readback. A re-render may replace the selector.
-	const field = await locator.elementHandle(driverOptions(10000));
+	const field = await locator.elementHandle(driverOptions());
 	if (!field) return { ok: false, error: t("commands.fill.fieldNotFound") };
 	try {
 		try {
-			await field.fill(value, driverOptions(10000));
+			await field.fill(value, driverOptions());
 		} catch {
 			// Driver errors include the entire fill argument, even for passwords.
 			return {

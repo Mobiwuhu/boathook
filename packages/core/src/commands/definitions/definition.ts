@@ -17,6 +17,7 @@ import type {
 	WireRequest,
 } from "../../ipc/protocol.ts";
 import type { Response } from "../../ipc/result.ts";
+import type { ExecutionScope } from "../../runtime/timeout.ts";
 import type { SessionClipboard } from "../clipboard.ts";
 import type { DialogInput } from "../dialog.ts";
 import type { PublishedState } from "../queries.ts";
@@ -28,34 +29,31 @@ import type { createVideoState } from "../video.ts";
 type CommandRequest = Readonly<Pick<Request, "json" | "cwd" | "timeout">>;
 type SessionCommandServices = {
 	clipboard: SessionClipboard;
-	config: CommandConfig | null;
+	config: Omit<CommandConfig, "timeout"> | null;
 	videoState: ReturnType<typeof createVideoState>;
 	trace: ReturnType<typeof createTraceRecorder>;
 };
-export type SessionInvocation = SessionCommandServices & {
-	request: CommandRequest & Readonly<Pick<Request, "tab" | "snapshotId">>;
-	executionDeadline?: number;
-	signal?: AbortSignal;
-	withPage: UsePage;
-	withContext: <T>(
-		run: (context: BrowserInvocation) => T | Promise<T>,
-	) => Promise<T>;
-};
-export type PageInvocation = Pick<
-	SessionInvocation,
-	"config" | "executionDeadline" | "signal"
-> & {
-	request: CommandRequest;
-	clipboard: SessionClipboard;
-	page: Page;
-	activeTabState: TabState;
-	script: (script: Script) => Promise<Response>;
-	inputHolds: PageInputHolds;
-	environment: PageEnvironment;
-	target: () => DocumentRoot;
-	identity: TabState["identity"];
-	withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
-};
+export type SessionInvocation = SessionCommandServices &
+	ExecutionScope & {
+		request: CommandRequest & Readonly<Pick<Request, "tab" | "snapshotId">>;
+		withPage: UsePage;
+		withContext: <T>(
+			run: (context: BrowserInvocation) => T | Promise<T>,
+		) => Promise<T>;
+	};
+export type PageInvocation = Pick<SessionInvocation, "config"> &
+	ExecutionScope & {
+		request: CommandRequest;
+		clipboard: SessionClipboard;
+		page: Page;
+		activeTabState: TabState;
+		script: (script: Script) => Promise<Response>;
+		inputHolds: PageInputHolds;
+		environment: PageEnvironment;
+		target: () => DocumentRoot;
+		identity: TabState["identity"];
+		withPageLifetime: <T>(run: () => T) => Promise<Awaited<T>>;
+	};
 type UsePage = <T>(run: (page: PageInvocation) => T | Promise<T>) => Promise<T>;
 type BrowserInvocation = {
 	sessionContext: BrowserContext;

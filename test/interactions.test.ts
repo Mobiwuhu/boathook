@@ -143,6 +143,39 @@ describe("strict action targets", () => {
 });
 
 describe("fill receipts", () => {
+	test("element lookup and fill share the same deadline without a ten-second cap", async () => {
+		const runtime = new BrowserOperations({} as never);
+		const page = mockPage();
+		const calls: { timeout: number; signal?: AbortSignal }[] = [];
+		const field = {
+			fill: async (_: string, options: (typeof calls)[number]) => {
+				calls.push(options);
+			},
+			evaluate: async () => ({ actualLength: 1 }),
+			dispose: async () => {},
+		};
+		const locator = {
+			elementHandle: async (options: (typeof calls)[number]) => {
+				calls.push(options);
+				return field;
+			},
+		};
+		await runtime.run(
+			page,
+			{ executionDeadline: performance.now() + 45_000 },
+			async (signal) => {
+				expect((await handleFill(locator as never, "x")).ok).toBe(true);
+				expect(calls).toHaveLength(2);
+				for (const options of calls) {
+					expect(options.signal).toBe(signal);
+					expect(options.timeout).toBeGreaterThan(44_000);
+					expect(options.timeout).toBeLessThanOrEqual(44_750);
+				}
+				expect(calls[1]?.timeout).toBeLessThanOrEqual(calls[0]?.timeout ?? 0);
+			},
+		);
+	});
+
 	test.each([
 		"",
 		"sensitive",
@@ -158,7 +191,7 @@ describe("fill receipts", () => {
 			true,
 		);
 		expect(node.fill).toHaveBeenCalledTimes(1);
-		expect(node.fill).toHaveBeenCalledWith(value, { timeout: 10000 });
+		expect(node.fill).toHaveBeenCalledWith(value, { timeout: 30_000 });
 		expect(node.dispose).toHaveBeenCalledTimes(1);
 		expect(response).toEqual({
 			ok: true,

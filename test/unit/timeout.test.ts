@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-	browserTimeout,
 	commandTimings,
+	remainingMs,
 	resolveTimeout,
+	stepSignal,
+	stepTimeout,
 	withTimeout,
 } from "../../packages/core/src/runtime/timeout.ts";
 
@@ -45,7 +47,37 @@ test("command defaults are independent of unscoped browser operations", () => {
 		executionMs: 25_000,
 		responseMs: 51_000,
 	});
-	expect(browserTimeout()).toBe(30_000);
+	expect(stepTimeout()).toBe(30_000);
+});
+
+test("optional waits respect a local cap and never extend an expired deadline", () => {
+	const deadline = performance.now() + 5_000;
+	expect(remainingMs(deadline, { maxMs: 500 })).toBe(500);
+	expect(remainingMs(deadline, { reserveMs: 4_000 })).toBeLessThanOrEqual(
+		1_000,
+	);
+	expect(remainingMs(deadline, { reserveMs: 6_000 })).toBe(0);
+	expect(stepTimeout(deadline, 500)).toBe(500);
+	expect(stepTimeout(deadline, 10_000)).toBeLessThanOrEqual(4_750);
+	expect(() => stepTimeout(performance.now() - 1, 500)).toThrow();
+});
+
+test("external waits stop at the shared deadline or on cancellation", async () => {
+	const stop = new AbortController();
+	const signal = stepSignal({
+		signal: stop.signal,
+		executionDeadline: performance.now() + 5000,
+	});
+	stop.abort(new Error("stopped"));
+	expect(signal.reason).toBe(stop.signal.reason);
+	expect(() =>
+		stepSignal({ executionDeadline: performance.now() - 1 }),
+	).toThrow();
+	const short = stepSignal({ executionDeadline: performance.now() + 50 });
+	await new Promise<void>((done) =>
+		short.addEventListener("abort", () => done(), { once: true }),
+	);
+	expect(short.reason.name).toBe("TimeoutError");
 });
 
 describe("resolveTimeout", () => {

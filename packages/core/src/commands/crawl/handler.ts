@@ -116,7 +116,6 @@ export async function handleCrawl(
 		sameOrigin: !allowExternal,
 		allowPrivateNetwork,
 		dryRun,
-		timeout: 30_000,
 	};
 	const engine = new CrawlEngine(crawlOptions);
 

@@ -24,7 +24,11 @@ import {
 import type { Request } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { waitForResult } from "../runtime/timeout.ts";
+import {
+	type ExecutionScope,
+	remainingMs,
+	waitForResult,
+} from "../runtime/timeout.ts";
 import { commandWords, type SessionPluginManifest } from "./manifest.ts";
 import { loadProductPlugin, validateRuntimeOptions } from "./modules.ts";
 import { bindPage } from "./page.ts";
@@ -32,10 +36,8 @@ import { pluginSignal } from "./signal.ts";
 
 const savedOptions = z.json().optional();
 
-type PluginInvocation = {
+type PluginInvocation = ExecutionScope & {
 	request: Request;
-	executionDeadline?: number;
-	signal?: AbortSignal;
 	onStalled?: () => void;
 };
 
@@ -98,7 +100,7 @@ function commandExecution(
 		remainingMs: () =>
 			executionDeadline === undefined
 				? undefined
-				: Math.max(0, executionDeadline - performance.now()),
+				: remainingMs(executionDeadline),
 	});
 }
 

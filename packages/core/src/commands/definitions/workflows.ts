@@ -59,13 +59,13 @@ export const workflowsCommands = {
 		plan: ({ args, options }) => {
 			const model = resolveModel(options);
 			return {
-				run: ({ page, environment, signal }) =>
+				run: ({ page, environment, signal, executionDeadline }) =>
 					handleAssertAi(
 						page,
 						args.assertion.join(" "),
 						model,
 						environment.saveImage,
-						signal,
+						{ signal, executionDeadline },
 					),
 			};
 		},

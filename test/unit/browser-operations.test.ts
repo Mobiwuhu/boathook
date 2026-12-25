@@ -1,9 +1,15 @@
 import { expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { BrowserContext, Page, Response } from "playwright";
+import {
+	type BrowserContext,
+	errors,
+	type Page,
+	type Response,
+} from "playwright";
 import { PageDialogs } from "../../packages/core/src/browser/dialogs.ts";
 import {
 	driverOptions,
+	optionalDriverWait,
 	withCDPSession,
 } from "../../packages/core/src/browser/driver.ts";
 import { InputHolds } from "../../packages/core/src/browser/input-holds.ts";
@@ -70,6 +76,39 @@ test("concurrent pages use independent driver budgets and a late callback cannot
 		await expect(stale).rejects.toMatchObject({
 			code: "BROWSER_OPERATION_ENDED",
 		});
+	});
+});
+
+test("optional waits skip work without room for a receipt and preserve cancellation and page errors", async () => {
+	const context = {} as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	const { page } = browserPage(context);
+	const probe = mock(async () => {
+		throw new errors.TimeoutError("slow");
+	});
+	await runtime.run(
+		page,
+		{ executionDeadline: performance.now() + 40 },
+		async () => {
+			expect(await optionalDriverWait(5000, probe)).toBe(false);
+			expect(probe).not.toHaveBeenCalled();
+		},
+	);
+	const stop = new AbortController();
+	await runtime.run(page, { signal: stop.signal }, async () => {
+		expect(await optionalDriverWait(5000, probe)).toBe(false);
+		expect(probe).toHaveBeenCalledTimes(1);
+		await expect(
+			optionalDriverWait(5000, async () => {
+				throw new Error("closed");
+			}),
+		).rejects.toThrow("closed");
+		await expect(
+			optionalDriverWait(5000, async () => {
+				stop.abort(new Error("cancelled"));
+				throw new errors.TimeoutError("late");
+			}),
+		).rejects.toThrow("cancelled");
 	});
 });
 

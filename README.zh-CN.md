@@ -102,9 +102,20 @@ boathook --session qa --tab home tab keep throttled
 
 排队和执行分别计时。`commands.timeout` 决定排队时限，也决定普通命令和插件命令的默认执行时限。新会话默认使用 25 秒。重新打开已有会话时，若未传入新配置，会沿用该会话保存的时限。
 
-`goto` 默认最多执行 65 秒。`reload`、`back`、`forward`、`benchmark`、`trace stop` 和 `video stop` 默认最多执行 60 秒。修改 `commands.timeout` 不影响这些动作的执行时限。
+以下动作各自声明了执行时限。对这些动作，`commands.timeout` 只影响排队时限。
 
-要临时调整这两段时限，可在命令前加 `--timeout`，单位为毫秒。例如，执行 `boathook --session qa --timeout 90000 goto https://example.com` 时，即使排队等了 20 秒，导航仍有 90 秒的执行时间。CLI 等待回执的时间为排队时限与执行时限之和再加 1 秒，最高不超过计时器上限。
+| 动作 | 默认执行时限 |
+| --- | --- |
+| `back`、`forward`、`reload` | 10 秒 |
+| `trace stop` | 30 秒 |
+| `benchmark`、`video stop` | 60 秒 |
+| `goto` | 最多等 60 秒到 `DOMContentLoaded`，随后最多再等 5 秒到 `load` |
+
+命令内的每一步都使用剩余时间。例如，`login` 最多用 5 秒查找首选输入框或按钮，找不到时再尝试其他名称。填写或点击一旦开始，超时后就会停止尝试。请先检查页面，再决定是否重试。
+
+导航超时后，Chrome 仍可能完成原请求。立即再次刷新可能中断尚未结束的导航。先用 `url` 和 `snapshot` 检查当前页面。
+
+要临时调整排队和执行时限，可在命令前加 `--timeout`，单位为毫秒。例如，执行 `boathook --session qa --timeout 90000 goto https://example.com` 时，即使排队等了 20 秒，导航仍有 90 秒的执行时间。CLI 等待回执的时间为排队时限与执行时限之和再加 1 秒，最高不超过计时器上限。
 
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。执行 `click` 或 `dblclick` 时，如果 CLI 断开，驱动会取消对元素可操作状态的等待。已经发给 Chrome 的输入仍可能生效。
 
@@ -434,7 +445,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。
 
-先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
+先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
 
 如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，只需在观察页重新运行 `snapshot`。重复操作可能导致二次提交。遇到弹窗时先答复，即可取得原动作的结果。
 

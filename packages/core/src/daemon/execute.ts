@@ -4,6 +4,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
+import { timingsForCommand } from "../commands/catalog.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	idleShutdownCommand,
@@ -22,7 +23,7 @@ import {
 	type SessionPluginHost,
 } from "../plugins/host.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { ClientDisconnected } from "../runtime/timeout.ts";
+import { ClientDisconnected, remainingMs } from "../runtime/timeout.ts";
 import { recordFinalEvent, sessionEventData } from "../session/events.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import {
@@ -346,6 +347,7 @@ export async function startServer(
 
 	async function handleConnection(
 		request: Request,
+		executionMs: number,
 		trace: ReturnType<typeof traceCommand>,
 		run: RunCommand,
 		execute: ExecuteCommand,
@@ -358,12 +360,7 @@ export async function startServer(
 		const complete = trace.start();
 		try {
 			return complete(
-				await execute(
-					request.cmd,
-					run,
-					commands.deadline(request),
-					trace.cleanup,
-				),
+				await execute(request.cmd, run, executionMs, trace.cleanup),
 			);
 		} catch (error) {
 			return complete(errorResponse(error));
@@ -387,10 +384,7 @@ export async function startServer(
 
 	async function runRequest(wire: WireRequest, connection: Connection) {
 		try {
-			const queueDeadline =
-				wire.queueTimeout === undefined
-					? undefined
-					: performance.now() + wire.queueTimeout;
+			const receivedAt = performance.now();
 			if (wire.session !== undefined)
 				throw new CommandError(
 					"INVALID_SESSION_TARGET",
@@ -450,6 +444,10 @@ export async function startServer(
 			// A stalled configuration writer retains the session reservation.
 			// Check before queueing as well as on admission after a queued write.
 			options?.plugins?.requireHealthyConfiguration();
+			const { queueMs, executionMs } = timingsForCommand(
+				wire,
+				deps.config?.timeout,
+			);
 			const trace = traceCommand(request.cmd);
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return trace.notStarted();
@@ -469,6 +467,7 @@ export async function startServer(
 						async (noticeDialog) =>
 							handleConnection(
 								request,
+								executionMs,
 								trace,
 								(execution) =>
 									run({
@@ -496,9 +495,7 @@ export async function startServer(
 			const started = await scheduler
 				.enqueue(
 					work,
-					queueDeadline === undefined
-						? undefined
-						: Math.max(0, queueDeadline - performance.now()),
+					remainingMs(receivedAt + queueMs),
 					connection.closed,
 					wire.command,
 				)

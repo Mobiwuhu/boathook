@@ -202,7 +202,7 @@ export const artifactsCommands = {
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveTrace"),
-				defaultTimeoutMs: 60_000,
+				defaultTimeoutMs: 30_000,
 				options: z.object({ out: callerPath().optional() }),
 				run: ({ sessionContext, trace, input }) =>
 					trace.stop(sessionContext.tracing, input.options.out),
@@ -222,8 +222,11 @@ export const artifactsCommands = {
 					latest: z.boolean().optional(),
 					port: z.string().optional(),
 				}),
-				run: ({ input }) =>
-					viewTrace({ path: input.args.target, ...input.options }),
+				run: ({ input, executionDeadline, signal }) =>
+					viewTrace(
+						{ path: input.args.target, ...input.options },
+						{ executionDeadline, signal },
+					),
 			}),
 			clean: cleanCommand(TRACE_ARTIFACT_KIND),
 		},

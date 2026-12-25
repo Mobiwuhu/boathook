@@ -18,7 +18,8 @@ function fixture() {
 	const cancel = new AbortController();
 	const ctx = {
 		activeTabState: { downloads },
-		request: { json: true, timeout: 500 },
+		request: { json: true },
+		executionDeadline: performance.now() + 500,
 		signal: cancel.signal,
 	} as unknown as PageInvocation;
 	return { page, downloads, emit, cancel, ctx };

@@ -31,7 +31,7 @@ import {
 } from "../ipc/protocol.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { commandTimings, waitForResult } from "../runtime/timeout.ts";
+import { remainingMs, waitForResult } from "../runtime/timeout.ts";
 import { completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
@@ -77,7 +77,7 @@ async function attachPageDiagnostics(
 
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {
 	signal.throwIfAborted();
-	if (executionDeadline !== undefined && performance.now() >= executionDeadline)
+	if (!remainingMs(executionDeadline))
 		throw new CommandError(
 			"COMMAND_NOT_STARTED",
 			t("daemon.commands.commandPreparationTimeoutOperationNotExecuted"),
@@ -650,13 +650,5 @@ export function createSessionCommands(
 		snapshot: () => tabs.snapshot(),
 		clearMemory: (allowRefClear: boolean) =>
 			browser.lifecycle(context, () => tabs.clearMemory(allowRefClear)),
-		deadline(request: Request) {
-			const selected = selectBuiltinCommand(request.cmd, request.args);
-			return commandTimings({
-				defaultTimeoutMs: selected?.definition?.defaultTimeoutMs,
-				cliMs: request.timeout,
-				configMs: config?.timeout,
-			}).executionMs;
-		},
 	};
 }

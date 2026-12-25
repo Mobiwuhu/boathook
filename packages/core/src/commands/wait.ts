@@ -13,7 +13,12 @@ import {
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { browserTimeout, MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
+import {
+	type ExecutionScope,
+	MAX_TIMEOUT_MS,
+	remainingMs,
+	stepTimeout,
+} from "../runtime/timeout.ts";
 import { downloadOptions } from "./download.ts";
 
 const POLL_MS = 100;
@@ -101,8 +106,7 @@ export async function handleWait(
 	target: () => DocumentRoot,
 	operand: string | undefined,
 	options: Options,
-	budgetMs: number,
-	signal?: AbortSignal,
+	{ executionDeadline, signal }: ExecutionScope,
 	json = false,
 	condition = parseWaitCondition(operand, options),
 ): Promise<Response> {
@@ -125,8 +129,9 @@ export async function handleWait(
 	});
 	// Leave time for the daemon to report a condition timeout before the enclosing
 	// execution deadline. Short browser waits let cancellation stop polling.
-	const remaining = browserTimeout(performance.now() + budgetMs);
-	const deadline = performance.now() + remaining;
+	const now = performance.now();
+	const remaining = stepTimeout(executionDeadline);
+	const deadline = now + remaining;
 	const poll = async (
 		condition: string,
 		test: (timeout: number) => Promise<Response | undefined>,
@@ -155,7 +160,7 @@ export async function handleWait(
 		signal?.throwIfAborted();
 		if (condition.duration !== undefined) {
 			const ms = condition.duration;
-			if (ms >= budgetMs) {
+			if (ms >= remainingMs(executionDeadline)) {
 				await sleep(Math.max(1, Math.floor(remaining)), undefined, { signal });
 				return timedOut(t("commands.wait.msDelay", { ms }));
 			}

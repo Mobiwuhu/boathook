@@ -43,7 +43,7 @@ function runApiAssert(
 
 const wrongStatus = ["/api/example", "--status", "404"];
 
-test("API response waits inherit cancellation and respect both timeout limits", async () => {
+test("API response waits use the remaining command time and inherit cancellation", async () => {
 	const target = fixturePage();
 	const wait = target.waitForResponse;
 	const calls: Parameters<Page["waitForResponse"]>[1][] = [];
@@ -63,7 +63,10 @@ test("API response waits inherit cancellation and respect both timeout limits", 
 				if (budget === 2000) {
 					expect(options?.timeout).toBeGreaterThan(0);
 					expect(options?.timeout).toBeLessThanOrEqual(1800);
-				} else expect(options?.timeout).toBe(10000);
+				} else {
+					expect(options?.timeout).toBeGreaterThan(29_000);
+					expect(options?.timeout).toBeLessThanOrEqual(29_750);
+				}
 			},
 		);
 	}
