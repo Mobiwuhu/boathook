@@ -497,12 +497,7 @@ export function createSessionCommands(
 					dialog.dialogId !== undefined &&
 					pending?.waiting &&
 					replies.actionId(pending) !== undefined;
-				if (!delegated && !holds.owns(tabs.page(tab), pinned.inputHold))
-					throw new CommandError(
-						"INPUT_HELD",
-						t("daemon.commands.thisTabHasInputHeldBy"),
-						2,
-					);
+				if (!delegated) holds.assertAvailable(tabs.page(tab), pinned.inputHold);
 				// Reply to this exact dialog. It may outlive the command that opened it.
 				return {
 					response: replies.answer(pending, !!pinned.json, () =>

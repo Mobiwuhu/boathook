@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t, withLanguage } from "@boathook/i18n";
-import { CommandError, pluginError } from "@boathook/plugin-sdk";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
@@ -16,7 +16,7 @@ import {
 	shutdownCommand,
 	type WireRequest,
 } from "../ipc/protocol.ts";
-import { jsonResponse } from "../ipc/result.ts";
+import { errorResponse, jsonResponse } from "../ipc/result.ts";
 import {
 	PluginDisposalError,
 	type SessionPluginHost,
@@ -326,7 +326,7 @@ export async function startServer(
 					await acknowledge?.(
 						"error" in settlement
 							? {
-									...pluginError(settlement.error),
+									...errorResponse(settlement.error),
 									...("report" in settlement &&
 										settlement.report && {
 											report: jsonResponse(settlement.report),
@@ -366,7 +366,7 @@ export async function startServer(
 				),
 			);
 		} catch (error) {
-			return complete(pluginError(error));
+			return complete(errorResponse(error));
 		}
 	}
 
@@ -381,7 +381,7 @@ export async function startServer(
 			const wire = readSocketRequest(line, token);
 			await withLanguage(wire.language, () => runRequest(wire, connection));
 		} catch (error) {
-			await connection.send(serialiseResponse(pluginError(error)));
+			await connection.send(serialiseResponse(errorResponse(error)));
 		}
 	});
 
@@ -512,7 +512,7 @@ export async function startServer(
 				await connection.send(serialiseResponse(notStarted()));
 			}
 		} catch (error) {
-			await connection.send(serialiseResponse(pluginError(error)));
+			await connection.send(serialiseResponse(errorResponse(error)));
 		}
 	}
 	if (canAcceptCommands())

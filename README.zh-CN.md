@@ -149,6 +149,8 @@ boathook --session qa --tab shop --input-hold ID mouse up left
 
 按压默认在 10 秒后到期。首次按下时可用 `--hold-for MS` 指定时长，最长 30 秒。用 `--input-hold ID input cancel` 释放两类按键。导航、关页、停止会话和命令超时同样会清理按压。输入动作执行失败时也会回收按压。松错键会在派发前被拒绝，原按压保留。按压到期或命令超时后，boathook 阻止新输入，最多再等 1.5 秒确认在途的按压或移动。无法确认时保留输入限制，不盲目松开鼠标。其他标签页仍可执行页面命令。Chrome 可能逐步限制后台页的移动频率。只关心落点时，可减少按住鼠标移动的 `--steps`。如果按键或鼠标按压无法释放，boathook 会保留该页并阻止复用这次按压。请用 `tab close` 关闭受影响的标签页后再继续。
 
+遇到 `INPUT_HELD` 时，继续操作请使用本次按压返回的 ID，或等待自动释放。重试前先检查页面结果。`--json` 回执的 `error.details` 包含 `tabId`、`kind`（`mouse`、`keyboard` 或 `both`）、鼠标按键 `button`（如有）、到期时间 `expiresAt`（Unix 毫秒时间戳）和距到期的估计时间 `remainingMs`。会话级命令在 `error.details.holds` 中逐页列出占用信息。到期后仍需确认释放，清理期间或释放失败时 `remainingMs` 为 `null`。错误回执不会暴露按压 ID 和键盘按键值。
+
 ### 导航、读正文和执行表达式
 
 启动具名会话用 `session start NAME --url URL`，已有标签页内用 `goto URL`。`goto` 返回最终地址、标题、实际 HTTP 状态和重定向链。HTTP 错误页加载成功时会返回状态和页面结果。请求失败时会返回导航错误。同文档导航等没有 HTTP 响应的情况在 JSON 中用空状态值表示。
