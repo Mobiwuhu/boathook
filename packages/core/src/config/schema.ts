@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { CommandTimeouts } from "../runtime/timeout.ts";
 import type { configInputSchema } from "./fields.ts";
 
 export const TRUST_PROJECT_CONFIG_ENV = "BOATHOOK_TRUST_PROJECT_CONFIG";
@@ -22,10 +21,10 @@ export type EnvironmentConfig = z.infer<typeof environmentSchema>;
 export type CommandConfig = Pick<
 	z.infer<typeof configInputSchema>,
 	"environments" | "artifacts"
-> &
-	CommandTimeouts & {
-		projectDir?: string;
-	};
+> & {
+	timeout?: number;
+	projectDir?: string;
+};
 
 export function trustsConfiguredLogin(): boolean {
 	const value = process.env[TRUST_PROJECT_CONFIG_ENV];

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
 import { z } from "zod";
+import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
 import {
 	fields,
 	localConfigSchema,
@@ -17,8 +18,8 @@ import {
 import {
 	changePluginState,
 	commandTimeoutMs,
-	commandTimeoutSettings,
 	configInputSchema,
+	configuredCommandTimeoutMs,
 	enabledPluginSpecs,
 	inspectConfig,
 	inspectSettings,
@@ -34,7 +35,7 @@ import {
 	snapshot,
 } from "../packages/core/src/config/settings.ts";
 import { jsonResponse } from "../packages/core/src/ipc/result.ts";
-import { commandBudget } from "../packages/core/src/runtime/timeout.ts";
+import { commandTimings } from "../packages/core/src/runtime/timeout.ts";
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
 import * as requests from "../packages/core/src/session/request.ts";
@@ -627,14 +628,48 @@ describe("session configuration", () => {
 	});
 
 	test("goto distinguishes the built-in default from an explicit 30s timeout", async () => {
-		const defaults = commandTimeoutSettings(await resolveStartConfig({}, {}));
-		const configured = commandTimeoutSettings(
+		const defaults = configuredCommandTimeoutMs(
+			await resolveStartConfig({}, {}),
+		);
+		const configured = configuredCommandTimeoutMs(
 			await resolveStartConfig({ commands: { timeout: "30s" } }, {}),
 		);
-		expect(commandBudget("goto", undefined, defaults)).toBe(65_000);
-		expect(commandBudget("title", undefined, defaults)).toBe(30_000);
-		expect(commandBudget("goto", undefined, configured)).toBe(30_000);
-		expect(commandBudget("goto", 90_000, configured)).toBe(90_000);
+		const goto = selectBuiltinCommand("goto", [])?.timeout;
+		const ordinary = selectBuiltinCommand("title", [])?.timeout;
+		expect(commandTimings(goto, undefined, defaults)).toEqual({
+			queueMs: 65_000,
+			executionMs: 65_000,
+			responseMs: 131_000,
+		});
+		expect(commandTimings(ordinary, undefined, defaults).executionMs).toBe(
+			30_000,
+		);
+		expect(commandTimings(goto, undefined, configured).executionMs).toBe(
+			30_000,
+		);
+		expect(commandTimings(goto, 90_000, configured).executionMs).toBe(90_000);
+	});
+
+	test("a declared default applies to both sides without registering a command name", () => {
+		const policy = { defaultMs: 42_000 };
+		expect(commandTimings(policy, undefined)).toEqual({
+			queueMs: 42_000,
+			executionMs: 42_000,
+			responseMs: 85_000,
+		});
+		expect(commandTimings(policy, undefined, 500).queueMs).toBe(500);
+		expect(commandTimings(policy, 100, 500)).toEqual({
+			queueMs: 100,
+			executionMs: 100,
+			responseMs: 1200,
+		});
+		const trace = selectBuiltinCommand("trace", ["stop"])?.timeout;
+		expect(commandTimings(trace, undefined, 500)).toEqual({
+			queueMs: 500,
+			executionMs: 2000,
+			responseMs: 2000,
+		});
+		expect(commandTimings(trace, 100, 500).executionMs).toBe(100);
 	});
 
 	test("parses command timeout units and uses command line start options last", async () => {

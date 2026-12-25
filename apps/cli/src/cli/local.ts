@@ -1,4 +1,8 @@
-import { requireTemplateLoginSession } from "@boathook/core";
+import {
+	bindFields,
+	type CommandContract,
+	requireTemplateLoginSession,
+} from "@boathook/core";
 import { t } from "@boathook/i18n";
 import {
 	CommandError,
@@ -6,7 +10,7 @@ import {
 	type ParsedInput,
 } from "@boathook/plugin-sdk";
 import { z } from "zod";
-import { parseOperands } from "./operands.ts";
+import { readOperands } from "./operands.ts";
 import { selectSession } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 
@@ -37,6 +41,7 @@ export function local<
 		args?: A;
 		options?: O;
 		usage?: string;
+		syntax?: CommandContract["syntax"];
 		timeout?: true;
 	} & Runner<ParsedInput<A, O>>,
 ) {
@@ -44,6 +49,7 @@ export function local<
 		value && z.toJSONSchema(value, { io: "input", unrepresentable: "any" });
 	const contract = {
 		name,
+		syntax: spec.syntax,
 		schema: { args: schema(spec.args), options: schema(spec.options) },
 	};
 	return {
@@ -67,7 +73,8 @@ export function local<
 				);
 			let input: ParsedInput<A, O>;
 			try {
-				const fields = parseOperands(contract, argv, "local");
+				const { input: named } = readOperands(contract, argv);
+				const fields = bindFields(contract, named);
 				input = {
 					args: spec.args?.parse(fields.args) ?? {},
 					options: spec.options?.parse(fields.options) ?? {},

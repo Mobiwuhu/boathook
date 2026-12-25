@@ -108,7 +108,6 @@
 	"cli.command.globalOptionsCommand": "boathook [global options] <command>",
 	"cli.command.inputHoldsAndObservationsRequireBuilt": "Input holds and observations require a built-in page command.",
 	"cli.command.missingSubcommandRunHelpUsage": "Missing subcommand. Run 'boathook help {{group}}' for usage.",
-	"cli.command.unexpectedSeparator": "Unexpected -- separator.",
 	"cli.command.unknownCommand": "Unknown command: {{value}}",
 	"cli.command.useObserveBeforePageActionInclude": "Use --observe before a page action to include a snapshot, requests and page errors.",
 	"cli.command.useSessionNameSessionOrDraft": "Use --session NAME for a session or --draft NAME for a template login draft.",

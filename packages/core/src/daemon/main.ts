@@ -8,7 +8,7 @@ import { closeProfileBrowser } from "../browser/close.ts";
 import { launchChrome } from "../browser/launch.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
-	commandTimeoutSettings,
+	configuredCommandTimeoutMs,
 	launchSettings,
 	requireLoginCheckFile,
 } from "../config/session.ts";
@@ -138,7 +138,7 @@ async function startDaemon(
 	const config: CommandConfig = {
 		environments,
 		artifacts,
-		...commandTimeoutSettings(settings),
+		timeout: configuredCommandTimeoutMs(settings),
 		projectDir,
 	};
 	const browserSettings = {

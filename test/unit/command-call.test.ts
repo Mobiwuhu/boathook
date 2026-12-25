@@ -121,6 +121,59 @@ test("local Optique operands preserve aliases, negation and Zod transforms", asy
 	).rejects.toThrow(/requires|missing/i);
 });
 
+test("local commands opt into literal arguments and bind numbers from the same schema", async () => {
+	const action = local("sample", {
+		description: "test",
+		syntax: "delimited",
+		args: z.object({ label: z.string() }),
+		options: z.object({ maxCount: z.number().int(), useColor: z.boolean() }),
+		run: (input) => input,
+	});
+	expect(
+		await action.execute([
+			"--max-count",
+			"-2",
+			"--use-color=false",
+			"--",
+			"--use-color",
+		]),
+	).toEqual({
+		args: { label: "--use-color" },
+		options: { maxCount: -2, useColor: false },
+	});
+	await expect(
+		action.execute(["--maxCount=", "--use-color", "demo"]),
+	).rejects.toThrow();
+});
+
+test("one flag grammar covers declared aliases, boolean values and negation", () => {
+	for (const option of [
+		"--http-only=false",
+		"--httpOnly=false",
+		"--no-http-only",
+	]) {
+		const call = commandCall(["cookies", "set", "key", "v", option]);
+		expect(call.input.httpOnly).toBe(false);
+		expect(commandOperands(call).fields.options.httpOnly).toBe(false);
+		expect(() =>
+			commandCall(["cookies", "set", "key", "v", option, "--http-only"]),
+		).toThrow(/Repeated/);
+	}
+	expect(commandCall(["snapshot", "--no-interactive"]).input.interactive).toBe(
+		false,
+	);
+	expect(() => commandCall(["snapshot", "-i", "--no-interactive"])).toThrow(
+		/Repeated/,
+	);
+	for (const invalid of [
+		"--interactive=maybe",
+		"--no-interactive=true",
+		"--no-selector",
+	]) {
+		expect(() => commandCall(["snapshot", invalid])).toThrow();
+	}
+});
+
 test("every published browser path has a unique callable leaf", () => {
 	const names = commandLeaves(commandDescriptions).map(({ name }) => name);
 	expect(new Set(names).size).toBe(names.length);
@@ -427,11 +480,9 @@ test("nested paths keep literal operands and expose defaulted booleans as switch
 });
 
 test("the command tree owns caller paths and effective leaf timeouts", () => {
-	expect(selectBuiltinCommand("video", ["start"])?.extendedTimeout).toBe(true);
-	expect(selectBuiltinCommand("trace", ["stop"])?.extendedTimeout).toBe(true);
-	expect(selectBuiltinCommand("video", ["status"])?.extendedTimeout).not.toBe(
-		true,
-	);
+	expect(selectBuiltinCommand("video", ["start"])?.timeout).toBe("extended");
+	expect(selectBuiltinCommand("trace", ["stop"])?.timeout).toBe("extended");
+	expect(selectBuiltinCommand("video", ["status"])?.timeout).toBeUndefined();
 	expect(() =>
 		commandCall(["run-code", "--filename", "script.ts", "extra"]),
 	).toThrow();

@@ -1,5 +1,6 @@
 export { runTraceViewer } from "./artifacts/trace-viewer.ts";
 export {
+	bindFields,
 	type CommandContract,
 	type CommandInput,
 	flagsOf,

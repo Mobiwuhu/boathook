@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
 import { singleElement } from "../../browser/refs.ts";
-import { navigationTimeout, resolveTimeout } from "../../runtime/timeout.ts";
+import { resolveTimeout } from "../../runtime/timeout.ts";
 import { handleAttr } from "../attr.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
@@ -13,7 +13,7 @@ import {
 	extractTable,
 	prepareLinkFilter,
 } from "../extract.ts";
-import { handleGoto } from "../goto.ts";
+import { gotoTimeout, handleGoto } from "../goto.ts";
 import { navigateHistory } from "../history.ts";
 import { handleHtml } from "../html.ts";
 import { elementActions, runElementAction } from "../locator-actions.ts";
@@ -59,6 +59,7 @@ import {
 export const pageCommands = {
 	...domCommands,
 	goto: parsedPageCommand({
+		timeout: gotoTimeout,
 		behavior: changePage,
 		description: t("help.page.navigateUrlAndReportTitleFinal"),
 		args: z.object({ url: z.string().min(1) }),
@@ -88,7 +89,7 @@ export const pageCommands = {
 			return {
 				run: async ({ page, environment, request, config }) => {
 					if (display) await environment.setDisplay(display);
-					const timeout = navigationTimeout(request.timeout, config);
+					const timeout = request.timeout ?? config?.timeout;
 					return handleGoto(page, args.url, display, request.json, timeout);
 				},
 			};

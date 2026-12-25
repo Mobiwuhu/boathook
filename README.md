@@ -643,6 +643,8 @@ Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need
 
 For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, videos, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
 
+Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
+
 ## Session configuration and plugins
 
 Plugins are optional. Use [headers](packages/headers/README.md) to set a request header for one session. Without a host filter it applies to all hosts in that session.

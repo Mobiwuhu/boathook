@@ -1,7 +1,5 @@
 import { t } from "@boathook/i18n";
 export const DEFAULT_TIMEOUT_MS = 30_000;
-export const DEFAULT_NAVIGATION_MS = 60_000;
-export const LOAD_WAIT_MS = 5_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const ROLLBACK_TIMEOUT_MS = 1000;
 
@@ -51,40 +49,35 @@ export async function withTimeout<T>(
 	}
 }
 
-/**
- * Resolve the timeout to use, following three-tier precedence:
- * 1. CLI --timeout flag (highest)
- * 2. Config file timeout
- * 3. Hardcoded default (30s)
- */
+// Caller override, configured session timeout, then the command default.
 export function resolveTimeout(
 	cliTimeout: number | undefined,
 	configTimeout: number | undefined,
+	defaultMs = DEFAULT_TIMEOUT_MS,
 ): number {
 	if (cliTimeout && cliTimeout > 0) return cliTimeout;
 	if (configTimeout && configTimeout > 0) return configTimeout;
-	return DEFAULT_TIMEOUT_MS;
+	return defaultMs;
 }
 
-export type CommandTimeouts = { timeout?: number; timeoutDefaulted?: boolean };
+export type TimeoutPolicy = { defaultMs: number } | "extended";
 
-export function navigationTimeout(
+// Queue and execution normally get the same budget. Long-running actions
+// may use the response window for execution unless the caller set --timeout.
+export function commandTimings(
+	policy: TimeoutPolicy | undefined,
 	timeout: number | undefined,
-	config: CommandTimeouts | null,
+	configTimeout?: number,
 ) {
-	return timeout ?? (config?.timeoutDefaulted ? undefined : config?.timeout);
-}
-
-// A caller-supplied timeout covers the whole command. Only the default
-// navigation budget gets a separate window for the optional load event.
-export function commandBudget(
-	command: string,
-	timeout: number | undefined,
-	config: CommandTimeouts | null,
-) {
-	if (command === "goto" && navigationTimeout(timeout, config) === undefined)
-		return DEFAULT_NAVIGATION_MS + LOAD_WAIT_MS;
-	return resolveTimeout(timeout, config?.timeout);
+	const queueMs = resolveTimeout(
+		timeout,
+		configTimeout,
+		policy === "extended" ? undefined : policy?.defaultMs,
+	);
+	const responseMs = responseTimeout(queueMs);
+	const executionMs =
+		policy === "extended" && timeout === undefined ? responseMs : queueMs;
+	return { queueMs, executionMs, responseMs };
 }
 
 export class ClientDisconnected extends DOMException {

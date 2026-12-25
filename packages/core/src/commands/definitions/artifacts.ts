@@ -11,6 +11,7 @@ import {
 	TRACE_ARTIFACT_KIND,
 	VIDEO_ARTIFACT_KIND,
 } from "../../artifacts/store.ts";
+import type { TimeoutPolicy } from "../../runtime/timeout.ts";
 import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handlePdf } from "../pdf.ts";
 import { traceStatus } from "../queries.ts";
@@ -99,11 +100,11 @@ function cleanCommand(
 	kind: ArtifactKind,
 	directory: (context: Pick<SessionInvocation, "videoState">) => string = () =>
 		artifactDirectory(kind.directory),
-	extendedTimeout?: boolean,
+	timeout?: TimeoutPolicy,
 ) {
 	return parsedSessionCommand({
 		description: t("help.artifacts.deleteSaved", { plural: kind.label() }),
-		extendedTimeout,
+		timeout,
 		options: artifactCleanOptions,
 		run: (context) =>
 			cleanArtifactFiles({
@@ -191,7 +192,7 @@ export const artifactsCommands = {
 		{
 			description: t("help.artifacts.recordViewAndManagePlaywrightTraces"),
 			usage: t("help.artifacts.sessionNameTraceStartScreenshotsSnapshots"),
-			extendedTimeout: true,
+			timeout: "extended",
 		},
 		{
 			start: parsedContextCommand({
@@ -238,7 +239,7 @@ export const artifactsCommands = {
 		{
 			start: parsedSessionCommand({
 				description: t("help.artifacts.startRecordingSelectedTab"),
-				extendedTimeout: true,
+				timeout: "extended",
 				options: z.object({ size: z.string().optional() }),
 				plan: ({ options }) => {
 					const size =
@@ -257,7 +258,7 @@ export const artifactsCommands = {
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
-				extendedTimeout: true,
+				timeout: "extended",
 				options: z.object({ out: callerPath().min(1).optional() }),
 				run: ({ input, videoState, request }) =>
 					stopVideo(videoState, input.options.out, request.json),
@@ -274,7 +275,7 @@ export const artifactsCommands = {
 			clean: cleanCommand(
 				VIDEO_ARTIFACT_KIND,
 				({ videoState }) => videoState.directory,
-				true,
+				"extended",
 			),
 		},
 	),

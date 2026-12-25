@@ -108,7 +108,6 @@
 	"cli.command.globalOptionsCommand": "boathook [全局选项] <命令>",
 	"cli.command.inputHoldsAndObservationsRequireBuilt": "输入持有和观察需要内置的页面命令。",
 	"cli.command.missingSubcommandRunHelpUsage": "缺少子命令。请运行 'boathook help {{group}}' 查看用法。",
-	"cli.command.unexpectedSeparator": "意外遇到 -- 分隔符。",
 	"cli.command.unknownCommand": "未知命令：{{value}}",
 	"cli.command.useObserveBeforePageActionInclude": "在页面操作前使用 --observe 以包含快照、请求和页面错误。",
 	"cli.command.useSessionNameSessionOrDraft": "使用 --session NAME 指定会话，或使用 --draft NAME 指定模板登录草稿。",

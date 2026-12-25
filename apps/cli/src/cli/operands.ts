@@ -36,7 +36,6 @@ function terminalOption(
 	{ type, implicitValue }: Flag,
 	positive: string[],
 	negative: string | undefined,
-	allowBooleanValue: boolean,
 ): Parser<"sync", Value, unknown> {
 	const names = (negative ? [...positive, negative] : positive) as [
 		OptionName,
@@ -61,12 +60,7 @@ function terminalOption(
 			let value: string | undefined;
 			if (type === "boolean") {
 				value = inline ? word.slice(key.length + 1) : String(key !== negative);
-				if (
-					inline &&
-					(!allowBooleanValue ||
-						key === negative ||
-						!["true", "false"].includes(value))
-				)
+				if (inline && (key === negative || !["true", "false"].includes(value)))
 					return failure(t("commands.call.unexpectedValue", { key }));
 			} else if (!inline && (next === undefined || next.startsWith("--"))) {
 				if (implicitValue === undefined)
@@ -129,62 +123,44 @@ export function readHelpPath(argv: string[]) {
 	return parsed.value.path;
 }
 
-export function parseOperands(
-	contract: CommandContract,
-	argv: string[],
-	kind: "builtin" | "local" | "plugin" = "builtin",
-) {
+export function readOperands(contract: CommandContract, argv: string[]) {
 	const { name, syntax, schema } = contract;
+	const tail = argv.indexOf("--");
+	if (tail !== -1 && syntax !== "delimited")
+		return invalid(t("commands.call.unexpectedSeparator"));
+
 	const flags = Map.groupBy(flagsOf(contract), ({ name }) => name);
 	const entries = [...flags.values()].map((group) => {
-		const [field, ...aliases] = group as [Flag, ...Flag[]];
-		const names = [field.flag, ...aliases.map(({ flag }) => flag)];
-		if (kind !== "builtin")
-			names.push(
-				/* i18n-technical: Machine-readable syntax or value */ `--${field.name}`,
-			);
-		return { field, positive: [...new Set(names)] };
+		const field = group[0] as Flag;
+		const names = new Set(group.map(({ flag }) => flag));
+		names.add(
+			/* i18n-technical: Machine-readable syntax or value */ `--${field.name}`,
+		);
+		return { field, positive: [...names] };
 	});
 	const known = new Set(entries.flatMap(({ positive }) => positive));
 	const parsers = entries.map(({ field, positive }) => {
-		const negation = /* i18n-technical: Machine-readable syntax or value */ `--no-${field.flag.slice(2)}`;
+		// Prefer the long spelling over a short alias. Declared names win.
+		const long = positive.find((key) => key.startsWith("--"));
+		const negation = long?.replace(/^--/, "--no-");
 		const negative =
-			kind === "local" && field.type === "boolean" && !known.has(negation)
+			field.type === "boolean" && negation && !known.has(negation)
 				? negation
 				: undefined;
 		if (negative) known.add(negative);
-		return [
-			field.name,
-			terminalOption(field, positive, negative, kind === "local"),
-		] as const;
+		return [field.name, terminalOption(field, positive, negative)] as const;
 	});
-	const tail = argv.indexOf("--");
-	if (
-		tail !== -1 &&
-		(kind === "local" || (kind === "builtin" && syntax !== "delimited"))
-	)
-		return invalid(t("commands.call.unexpectedSeparator"));
-
 	const parser = object({
 		options: object(Object.fromEntries(parsers)),
 		operands: terminalArguments((word) => known.has(flagName(word))),
 	});
 	const parsed = parseSync(parser, tail < 0 ? argv : argv.slice(0, tail));
 	if (!parsed.success) return invalid(formatMessage(parsed.error));
-	const options: CommandInput = Object.create(null);
-	for (const {
-		field: { name, type },
-	} of entries) {
-		const raw = parsed.value.options[name];
-		if (raw === undefined) continue;
-		if (typeof raw === "string" || typeof raw === "boolean") {
-			options[name] =
-				kind === "local" && (type === "number" || type === "integer")
-					? Number(raw)
-					: raw;
-		} else if (raw.length) options[name] = [...raw];
+	const input: CommandInput = Object.create(null);
+	for (const [key, raw] of Object.entries(parsed.value.options)) {
+		if (typeof raw === "string" || typeof raw === "boolean") input[key] = raw;
+		else if (raw?.length) input[key] = [...raw];
 	}
-	const args: CommandInput = Object.create(null);
 	const fields = schemaFields(schema.args);
 	const trailing = fields.find(([, field]) => field?.afterSeparator);
 	const positionals = fields.filter((entry) => entry !== trailing);
@@ -201,13 +177,13 @@ export function parseOperands(
 	if (unknown.length) return invalid(unknownFlagsError(name, unknown));
 	if (tail !== -1) {
 		const rest = argv.slice(tail + 1);
-		if (trailing) args[trailing[0]] = rest;
+		if (trailing) input[trailing[0]] = rest;
 		else words.push(...rest);
 	}
 	for (const [key, field] of positionals) {
 		if (!words.length) break;
-		if (suppliedByOption(field, options)) continue;
-		args[key] =
+		if (suppliedByOption(field, input)) continue;
+		input[key] =
 			field?.type === "array" ? words.splice(0) : (words.shift() as string);
 	}
 	if (words.length)
@@ -216,19 +192,10 @@ export function parseOperands(
 				name +
 				t("commands.call.usage"),
 		);
-	return { args, options };
-}
-
-export function readOperands(
-	contract: CommandContract,
-	argv: string[],
-	kind?: "builtin" | "plugin",
-) {
-	const { args, options } = parseOperands(contract, argv, kind);
-	return { command: contract.name, input: { ...options, ...args } };
+	return { command: name, input };
 }
 
 export function commandCall(words: string[], plugin?: PluginManifest) {
 	const { command, argv } = matchCommandContract(words, plugin);
-	return readOperands(command, argv, plugin ? "plugin" : "builtin");
+	return readOperands(command, argv);
 }

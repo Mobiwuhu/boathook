@@ -7,8 +7,11 @@ import {
 import type { Display } from "../browser/display.ts";
 import { driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { DEFAULT_NAVIGATION_MS, LOAD_WAIT_MS } from "../runtime/timeout.ts";
 import { describeDisplay } from "./viewport.ts";
+
+const DEFAULT_NAVIGATION_MS = 60_000;
+const LOAD_WAIT_MS = 5_000;
+export const gotoTimeout = { defaultMs: DEFAULT_NAVIGATION_MS + LOAD_WAIT_MS };
 
 // A diagnostic needs a usable document. Interactive goto returns the HTTP
 // status to its caller so an error page can still be inspected deliberately.

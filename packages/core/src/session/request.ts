@@ -1,12 +1,13 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
-import { commandTimeoutSettings } from "../config/session.ts";
+import { selectBuiltinCommand } from "../commands/catalog.ts";
+import { configuredCommandTimeoutMs } from "../config/session.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
-import { commandBudget, responseTimeout } from "../runtime/timeout.ts";
+import { commandTimings } from "../runtime/timeout.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readProcess, readSession } from "./store.ts";
 import { readLastUsed } from "./usage.ts";
@@ -90,12 +91,13 @@ export async function sessionRequest(
 ) {
 	const paths = sessionPaths(name);
 	const { config } = await requireSession(paths, name);
-	const budget = commandBudget(
-		payload.command,
+	const [root = "", ...actions] = payload.command.split(" ");
+	const selected = selectBuiltinCommand(root, actions);
+	const { queueMs, responseMs } = commandTimings(
+		selected?.timeout,
 		payload.timeout,
-		commandTimeoutSettings(config),
+		configuredCommandTimeoutMs(config),
 	);
-	const waitMs = responseTimeout(budget);
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);
 		throw new CommandError(
@@ -114,9 +116,9 @@ export async function sessionRequest(
 			{
 				...payload,
 				token,
-				queueTimeout: budget,
+				queueTimeout: queueMs,
 			},
-			waitMs,
+			responseMs,
 		);
 	} catch (error) {
 		if (error instanceof Error && error.message === "DAEMON_NOT_RUNNING")

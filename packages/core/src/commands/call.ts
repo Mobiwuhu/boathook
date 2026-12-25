@@ -33,6 +33,7 @@ function pluginActions(plugin: PluginManifest) {
 	return indexCommands<CommandContract>(
 		plugin.commands.map(({ path, args, flags }) => ({
 			name: ["plugin", plugin.id, ...path].join(" "),
+			syntax: "delimited",
 			schema: { args, options: flags },
 		})),
 	);
@@ -185,19 +186,16 @@ export function commandOperands(
 	}
 	const fields = bindFields(contract, input, cwd);
 	if (!plugin) return { cmd: cmd as string, args: prefix, fields };
-	// Plugin API 6 accepts argv. Encode flags at this one external boundary.
-	// Inline values keep empty strings and leading hyphens unambiguous.
+	// API 6 accepts argv. Use field names and explicit values so cache=false
+	// and noCache=true cannot both become the same --no-cache switch.
 	const args: string[] = [];
-	for (const { name, flag } of flagsOf(contract)) {
-		const option = fields.options[name];
-		if (option === undefined) continue;
-		if (typeof option === "boolean")
-			args.push(option ? flag : `--no-${flag.slice(2)}`);
-		else
-			for (const item of Array.isArray(option) ? option : [option])
-				args.push(`${flag}=${item}`);
+	for (const [name, value] of Object.entries(fields.options)) {
+		for (const item of Array.isArray(value) ? value : [value])
+			args.push(`--${name}=${item}`);
 	}
 	const positional = Object.values(fields.args).flat().map(String);
+	// Preserve literal option-like operands when adapting named input to API 6.
+	if (positional.some((value) => value.startsWith("-"))) args.push("--");
 	args.push(...positional);
 	return { cmd: prefix.join(":"), args, fields };
 }

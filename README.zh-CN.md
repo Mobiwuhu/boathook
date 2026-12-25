@@ -643,6 +643,8 @@ boathook --json --session qa \
 
 Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
 
+本机、浏览器和插件命令共用一套选项写法。长选项可用帮助中的 `--http-only` 或对应字段名 `--httpOnly`。布尔选项支持 `--interactive`、`--interactive=true`、`--interactive=false` 和 `--no-interactive`。命令显式声明的 `--no-` 开头的选项优先。只有列表选项可重复传入，混用别名也算重复。命令支持 `--` 时，分隔符之后的内容按原文传入。
+
 ## 会话配置与插件
 
 插件按需安装。例如，[headers](packages/headers/README.zh-CN.md) 可以给单个会话设置请求头。省略域名过滤条件时，规则对该会话访问的所有主机生效。

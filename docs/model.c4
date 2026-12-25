@@ -21,7 +21,7 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
+        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
@@ -42,7 +42,8 @@ model {
           'apps/cli/src/boathook.ts', 'apps/cli/src/command.ts', 'apps/cli/src/cli/output.ts',
           'apps/cli/src/cli/local.ts', 'apps/cli/src/cli/program.ts', 'apps/cli/src/cli/plugins.ts',
           'apps/cli/src/cli/discovery.ts', 'apps/cli/src/cli/config.ts', 'apps/cli/src/cli/completions.ts',
-          'apps/cli/src/cli/options.ts', 'apps/cli/src/cli/parse.ts', 'packages/core/src/commands/call.ts',
+          'apps/cli/src/cli/options.ts', 'apps/cli/src/cli/parse.ts', 'apps/cli/src/cli/operands.ts',
+          'packages/core/src/commands/call.ts', 'packages/core/src/commands/catalog.ts',
           'packages/core/src/commands/devices.ts',
           'packages/core/src/config/session.ts',
           'packages/core/src/session/supervisor.ts', 'packages/core/src/session/inspect.ts', 'packages/core/src/session/diagnostics.ts',
@@ -149,7 +150,7 @@ model {
         '
         description '
           绑定页的插件命令读取自身记录时保留快照。该命令实际派发的页面调用由浏览器执行层识别，命令运行时据此作废该页的快照版本。
-          CLI 提交完整路径与具名输入。命令监督器持有取消、执行状态和最早期限。请求与观察分别管理时限。长任务使用有上限的执行预算。限速等待、事件订阅和外部断言请求跟随命令取消。超时后撤销本次浏览器调用权限，健康的页面和会话保持开放。脚本超时或客户端断开时撤销本次调用的通道、终止 Worker 并释放执行权。其他命令在子操作和本次资源清理后通知调度器。命令从具名字段准备执行计划，动作决定输入、弹窗跟随和快照策略。参数校验失败不会取得页面执行权或改变快照。浏览器执行层统一提供操作范围内的取消信号。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。显式名称在提交时解析成稳定 Tab ID，仅作用于本次请求。省略目标则在准入时读取会话当前 Tab。显式切换当前 Tab 在所选目标准备好后提交，影响后续未定向的命令。脚本独占会话。导航回执记录最终 URL、HTTP 状态和重定向链。text、html、attr 与 eval 使用当前选择的文档。回执区分发起动作的标签、打开的标签和当前标签。原生弹窗通过挂起动作和弹窗 ID 交接一次回复，回复者不取得按压所有权。原动作继续持有执行权直至结算。只在交接后短期保留该动作的结果。可选观察在动作完成后复用快照发布，独立报告观察页、请求收敛、页面异常与观察错误。
+          CLI 提交完整路径与具名输入。命令监督器持有取消、执行状态和最早期限。请求与观察分别管理时限。命令组和动作可声明超时策略，动作优先。CLI 和 daemon 根据相同的策略与会话设置分别计算排队、回执和执行时限。显式 --timeout 优先。限速等待、事件订阅和外部断言请求跟随命令取消。超时后撤销本次浏览器调用权限，健康的页面和会话保持开放。脚本超时或客户端断开时撤销本次调用的通道、终止 Worker 并释放执行权。其他命令在子操作和本次资源清理后通知调度器。命令从具名字段准备执行计划，动作决定输入、弹窗跟随和快照策略。参数校验失败不会取得页面执行权或改变快照。浏览器执行层统一提供操作范围内的取消信号。资源检查沿用所需的执行权，只有实际操作在准入和完成时推进会话时间。状态查询读取已发布的数据。浏览器命令在准入时绑定 Page 或取得会话执行权。显式名称在提交时解析成稳定 Tab ID，仅作用于本次请求。省略目标则在准入时读取会话当前 Tab。显式切换当前 Tab 在所选目标准备好后提交，影响后续未定向的命令。脚本独占会话。导航回执记录最终 URL、HTTP 状态和重定向链。text、html、attr 与 eval 使用当前选择的文档。回执区分发起动作的标签、打开的标签和当前标签。原生弹窗通过挂起动作和弹窗 ID 交接一次回复，回复者不取得按压所有权。原动作继续持有执行权直至结算。只在交接后短期保留该动作的结果。可选观察在动作完成后复用快照发布，独立报告观察页、请求收敛、页面异常与观察错误。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {

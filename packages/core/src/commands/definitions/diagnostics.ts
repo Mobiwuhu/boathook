@@ -216,7 +216,7 @@ export const diagnosticsCommands = {
 		usage: t("help.diagnostics.jsonSessionNameBenchmarkIterationsN"),
 		options: benchmarkOptions,
 
-		extendedTimeout: true,
+		timeout: "extended",
 		run: ({ request, sessionContext, input, withScratchPage }) =>
 			withScratchPage(
 				(scratchPage) =>

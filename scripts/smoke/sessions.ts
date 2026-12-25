@@ -4074,10 +4074,10 @@ async function checkPlugin(url: string) {
 					command.session({
 						name: "file paths", summary: "Inspect caller-relative paths",
 						args: z.object({ source: reportFile, label: z.string() }),
-						flags: z.object({ outputFile: reportFile }),
+						flags: z.object({ outputFile: reportFile, includeBody: z.boolean().default(true) }),
 						run: async ({ input }) => ({
 							source: input.source,
-							content: await Bun.file(input.source).text(),
+							content: input.includeBody ? await Bun.file(input.source).text() : null,
 							label: input.label,
 							output: input.outputFile,
 						}),
@@ -4169,6 +4169,30 @@ async function checkPlugin(url: string) {
 		source: join(pathCaller, "input.txt"),
 		content: "from caller",
 		label: "./plain",
+		output: join(pathCaller, "report.json"),
+	});
+	const literal = await command(
+		[
+			"--json",
+			...scoped,
+			"plugin",
+			"report",
+			"file",
+			"paths",
+			"input.txt",
+			"--outputFile=report.json",
+			"--no-include-body",
+			"--",
+			"--include-body",
+		],
+		undefined,
+		pathCaller,
+	);
+	assert.equal(literal.code, 0, literal.out);
+	assert.deepEqual(JSON.parse(literal.out).data, {
+		source: join(pathCaller, "input.txt"),
+		content: null,
+		label: "--include-body",
 		output: join(pathCaller, "report.json"),
 	});
 	assert.deepEqual(
