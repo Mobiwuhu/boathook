@@ -383,7 +383,7 @@ describe("session configuration", () => {
 		const empty = await resolveConfig({});
 		expect(empty).toMatchObject({
 			browser: { args: [], headed: false },
-			commands: { timeout: "30s" },
+			commands: { timeout: "25s" },
 		});
 		const defaults = await inspectSettings(path, empty);
 		expect(defaults).toMatchObject({
@@ -400,7 +400,7 @@ describe("session configuration", () => {
 				stopIfIdleFor: { value: null, policy: "follow" },
 				deleteIfIdleFor: { policy: "global", applies: "live" },
 			},
-			commands: { timeout: { value: "30s" } },
+			commands: { timeout: { value: "25s" } },
 		});
 		const config = await resolveConfig({
 			browser: { args: [] },
@@ -445,11 +445,12 @@ describe("session configuration", () => {
 		const { timeout } = fields.commands;
 		try {
 			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "10m" };
+			fields.commands.timeout = { ...timeout, fallback: "30s" };
 			const config = await resolveConfig({});
 			await mkdir(dirname(sessionPath), { recursive: true });
 			await writeRecord(sessionPath, { name, config });
 			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "20m" };
-			fields.commands.timeout = { ...timeout, fallback: "45s" };
+			fields.commands.timeout = timeout;
 			const { config: saved } = await requests.requireSession(paths, name);
 			expect(saved).toEqual(config);
 			expect(saved.session?.stopIfIdleFor).toBe("10m");
@@ -466,7 +467,7 @@ describe("session configuration", () => {
 			expect(commandTimeoutMs(reopened)).toBe(30_000);
 			expect(reopened.revision).not.toBe(saved.revision);
 			const reset = await resolveStartConfig({}, { config: {} }, reopened);
-			expect(commandTimeoutMs(reset)).toBe(45_000);
+			expect(commandTimeoutMs(reset)).toBe(25_000);
 		} finally {
 			fields.session.stopIfIdleFor = stopIfIdleFor;
 			fields.commands.timeout = timeout;
@@ -632,7 +633,7 @@ describe("session configuration", () => {
 	test("a declared execution default is independent of the session queue budget", async () => {
 		const goto = selectBuiltinCommand("goto", [])?.definition?.defaultTimeoutMs;
 		for (const [config, configMs] of [
-			[{}, 30_000],
+			[{}, 25_000],
 			[{ commands: { timeout: "30s" } }, 30_000],
 			[{ commands: { timeout: "1s" } }, 1_000],
 			[{ commands: { timeout: "2m" } }, 120_000],

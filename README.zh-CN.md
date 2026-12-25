@@ -100,7 +100,7 @@ boathook --session qa --tab home tab keep throttled
 
 ### 超时后如何恢复
 
-排队和执行分别计时。`commands.timeout` 默认是 30 秒，决定排队时限。没有单独声明执行时限的动作（包括插件命令）也用它作为执行时限。
+排队和执行分别计时。`commands.timeout` 决定排队时限，也决定普通命令和插件命令的默认执行时限。新会话默认使用 25 秒。重新打开已有会话时，若未传入新配置，会沿用该会话保存的时限。
 
 `goto` 默认最多执行 65 秒。`reload`、`back`、`forward`、`benchmark`、`trace stop` 和 `video stop` 默认最多执行 60 秒。修改 `commands.timeout` 不影响这些动作的执行时限。
 
@@ -707,7 +707,7 @@ boathook --json --session qa config inspect
 {
   "browser": { "headed": false, "args": [] },
   "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
-  "commands": { "timeout": "30s" },
+  "commands": { "timeout": "25s" },
   "artifacts": { "retention": { "screenshots": "1d" } }
 }
 ```
@@ -716,7 +716,7 @@ boathook --json --session qa config inspect
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照，包括留空的项。旧会话第一次重开遇到新增的快照字段时，取当前全局值或内置默认值，保存后供后续重开使用。
 - **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
 
-全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 30 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
+全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 25 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 

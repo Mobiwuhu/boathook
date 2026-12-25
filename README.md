@@ -100,7 +100,7 @@ Chrome can still slow down background rendering and pointer input with focus emu
 
 ### Recover after a timeout
 
-Queueing and execution have separate timers. `commands.timeout` sets the queue limit and the execution limit for actions without their own default, including plugin commands. It defaults to 30 seconds.
+Queueing and execution have separate timers. `commands.timeout` sets the queue limit and the execution limit for actions without their own default, including plugin commands. New sessions default to 25 seconds. Reopening a session keeps its saved timeout.
 
 `goto` has a 65-second execution limit. `reload`, `back`, `forward`, `benchmark`, `trace stop` and `video stop` each have 60 seconds. Changing `commands.timeout` leaves those execution limits in place.
 
@@ -707,7 +707,7 @@ A session file uses the same nested keys as the global file. For example, save t
 {
   "browser": { "headed": false, "args": [] },
   "session": { "startUrl": "https://example.com", "stopIfIdleFor": "90s" },
-  "commands": { "timeout": "30s" },
+  "commands": { "timeout": "25s" },
   "artifacts": { "retention": { "screenshots": "1d" } }
 }
 ```
@@ -716,7 +716,7 @@ A session file uses the same nested keys as the global file. For example, save t
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot, including unset values. On the first reopen after a snapshot field is introduced, it takes the current global value or its built-in default and saves the result for subsequent starts.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
-Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The fallback command timeout is 30 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
+Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The fallback command timeout is 25 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
 
 Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login` and `environments` each replace a whole value.
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-	DEFAULT_TIMEOUT_MS,
+	browserTimeout,
+	commandTimings,
 	resolveTimeout,
 	withTimeout,
 } from "../../packages/core/src/runtime/timeout.ts";
@@ -38,6 +39,15 @@ describe("withTimeout", () => {
 	});
 });
 
+test("command defaults are independent of unscoped browser operations", () => {
+	expect(commandTimings({})).toEqual({
+		queueMs: 25_000,
+		executionMs: 25_000,
+		responseMs: 51_000,
+	});
+	expect(browserTimeout()).toBe(30_000);
+});
+
 describe("resolveTimeout", () => {
 	test("returns CLI timeout when provided", () => {
 		expect(resolveTimeout(5000, 10000)).toBe(5000);
@@ -48,7 +58,7 @@ describe("resolveTimeout", () => {
 	});
 
 	test("returns default when neither CLI nor config timeout", () => {
-		expect(resolveTimeout(undefined, undefined)).toBe(DEFAULT_TIMEOUT_MS);
+		expect(resolveTimeout(undefined, undefined)).toBe(25_000);
 	});
 
 	test("CLI timeout overrides config timeout", () => {
@@ -60,6 +70,6 @@ describe("resolveTimeout", () => {
 	});
 
 	test("treats 0 config timeout as unset (falls through to default)", () => {
-		expect(resolveTimeout(undefined, 0)).toBe(DEFAULT_TIMEOUT_MS);
+		expect(resolveTimeout(undefined, 0)).toBe(25_000);
 	});
 });

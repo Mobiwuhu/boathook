@@ -13,7 +13,10 @@ import {
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
-import { DEFAULT_TIMEOUT_MS, withTimeout } from "../runtime/timeout.ts";
+import {
+	DEFAULT_OPERATION_TIMEOUT_MS,
+	withTimeout,
+} from "../runtime/timeout.ts";
 
 const tracesDirectory = artifactDirectory("traces");
 type Tracing = BrowserContext["tracing"];
@@ -188,7 +191,10 @@ async function spawnViewer(trace: string, port?: string) {
 		},
 	);
 	try {
-		const url = await withTimeout(() => ready.promise, DEFAULT_TIMEOUT_MS);
+		const url = await withTimeout(
+			() => ready.promise,
+			DEFAULT_OPERATION_TIMEOUT_MS,
+		);
 		child.disconnect();
 		child.unref();
 		return { pid: child.pid, url };

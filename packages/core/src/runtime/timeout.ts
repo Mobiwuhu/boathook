@@ -1,12 +1,13 @@
 import { t } from "@boathook/i18n";
-export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_COMMAND_TIMEOUT_MS = 25_000;
+export const DEFAULT_OPERATION_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const ROLLBACK_TIMEOUT_MS = 1000;
 
 // Leave time for a browser diagnostic before the outer command deadline.
 // A zero Playwright timeout disables its timer, so an expired call must fail.
 export function browserTimeout(deadline?: number) {
-	if (deadline === undefined) return DEFAULT_TIMEOUT_MS;
+	if (deadline === undefined) return DEFAULT_OPERATION_TIMEOUT_MS;
 	const remaining = deadline - performance.now();
 	if (remaining <= 0) throw new CommandTimeout(0);
 	return Math.max(1, Math.floor(remaining - Math.min(250, remaining / 10)));
@@ -26,7 +27,7 @@ export async function withTimeout<T>(
 	fn: (deadline: number) => Promise<T>,
 	ms: number,
 ): Promise<T> {
-	const effectiveMs = ms > 0 ? ms : DEFAULT_TIMEOUT_MS;
+	const effectiveMs = ms > 0 ? ms : DEFAULT_OPERATION_TIMEOUT_MS;
 	const deadline = performance.now() + effectiveMs;
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -46,7 +47,7 @@ export async function withTimeout<T>(
 
 export function resolveTimeout(cliMs?: number, fallbackMs?: number): number {
 	if (cliMs && cliMs > 0) return cliMs;
-	return fallbackMs && fallbackMs > 0 ? fallbackMs : DEFAULT_TIMEOUT_MS;
+	return fallbackMs && fallbackMs > 0 ? fallbackMs : DEFAULT_COMMAND_TIMEOUT_MS;
 }
 
 // A command owns its execution default. Waiting for admission uses the session
