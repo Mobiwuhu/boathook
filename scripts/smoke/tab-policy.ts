@@ -173,17 +173,10 @@ export async function checkTabPolicy(
 		const fallback = await keep("background", "throttled");
 		assert.equal(fallback.focusEmulated, false);
 		assert.equal(fallback.nativeThrottling, true);
-		const resumeDeadline = performance.now() + 10_000;
-		while ((beats.get("/background") ?? 0) <= frozenStart) {
-			assert(
-				performance.now() < resumeDeadline,
-				"Background tab did not resume its heartbeat within 10 seconds",
-			);
-			await Bun.sleep(100);
-		}
 		const resumed = await metrics("background");
 		assert.equal(resumed.frozen, "no");
 		assert.equal(resumed.visibility, "hidden");
+		// Chrome chooses when to run hidden timers, including after the sample.
 		const nativeStart = beats.get("/background") ?? 0;
 		await Bun.sleep(950);
 		const nativeBeats = (beats.get("/background") ?? 0) - nativeStart;
@@ -192,9 +185,18 @@ export async function checkTabPolicy(
 			JSON.stringify({ nativeBeats, liveBeats }),
 		);
 		await keep("background", "frozen");
+		const beforeSwitch = beats.get("/background") ?? 0;
 		await cli("--tab", "background", "tab", "switch");
 		assert.equal(await cli("title"), "background");
 		assert.equal(await focus("background"), "true");
+		const resumeDeadline = performance.now() + 10_000;
+		while ((beats.get("/background") ?? 0) <= beforeSwitch) {
+			assert(
+				performance.now() < resumeDeadline,
+				"Foreground tab did not resume its heartbeat within 10 seconds",
+			);
+			await Bun.sleep(100);
+		}
 		assert.equal((await metrics("front")).visibility, "visible");
 		await cli("fill", "#field", "awake");
 		assert.equal(await cli("get", "value", "#field"), "awake");
