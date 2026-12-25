@@ -144,6 +144,7 @@ async function startDaemon(
 	const browserSettings = {
 		proxy: options?.proxy?.enabled ? options.proxy : undefined,
 		args: options?.args,
+		serviceWorkers: options?.serviceWorkers,
 	};
 	const instance = { id, pid: process.pid, socketPath: paths.socketPath };
 	const marker = instanceArgument(paths.socketPath, id);

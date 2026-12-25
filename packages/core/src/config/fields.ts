@@ -89,6 +89,7 @@ export const fields = {
 		headed: snapshot(z.boolean(), { fallback: false }),
 		args: snapshot(z.array(chromeArg), { fallback: [] }),
 		proxy: snapshot(proxySchema, { sensitive: true, preserveMissing: true }),
+		serviceWorkers: snapshot(z.enum(["allow", "block"]), { fallback: "allow" }),
 	},
 	session: {
 		startUrl: snapshot(z.string().url(), {

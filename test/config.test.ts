@@ -415,7 +415,9 @@ describe("session configuration", () => {
 	});
 
 	test("equal browser values retain their distinct sources across a reopen", async () => {
-		const input = { browser: { args: [], headed: false } };
+		const input = {
+			browser: { args: [], headed: false, serviceWorkers: "allow" as const },
+		};
 		const defaults = await resolveConfig({}, root);
 		const inherited = await resolveConfig({}, root, input);
 		const explicit = await resolveConfig(input, root);
@@ -714,7 +716,11 @@ describe("session configuration", () => {
 		const resolve = (browser: object = {}) =>
 			resolveConfig(parseConfigJson(JSON.stringify({ browser })), root);
 		const empty = await resolve();
-		expect(empty.browser).toEqual({ args: [], headed: false });
+		expect(empty.browser).toEqual({
+			args: [],
+			headed: false,
+			serviceWorkers: "allow",
+		});
 		const args = ["--disable-features=First,Second", "--window-size=800,600"];
 		await Bun.write(local, JSON.stringify({ browser: { args } }));
 		const inherited = await resolve({
@@ -737,6 +743,32 @@ describe("session configuration", () => {
 		expect(JSON.stringify(inspectConfig(override))).not.toContain(
 			"--disable-features",
 		);
+	});
+
+	test("snapshots the browser context Service Worker policy", async () => {
+		const global = localConfigSchema.parse({
+			browser: { serviceWorkers: "block" },
+		});
+		const inherited = await resolveConfig({}, root, global);
+		expect(inherited.browser?.serviceWorkers).toBe("block");
+		expect((await reopenConfig(inherited, {})).browser?.serviceWorkers).toBe(
+			"block",
+		);
+		const config = parseConfigJson('{"browser":{"serviceWorkers":"allow"}}');
+		const overridden = await resolveStartConfig(global, { config }, inherited);
+		expect(overridden.browser?.serviceWorkers).toBe("allow");
+		expect(await inspectSettings("session.json", overridden)).toMatchObject({
+			browser: {
+				serviceWorkers: {
+					value: "allow",
+					policy: "snapshot",
+					overridden: true,
+				},
+			},
+		});
+		expect(() =>
+			parseConfigJson('{"browser":{"serviceWorkers":"disable"}}'),
+		).toThrow("browser.serviceWorkers");
 	});
 
 	test("rejects invalid local defaults before starting a browser", async () => {

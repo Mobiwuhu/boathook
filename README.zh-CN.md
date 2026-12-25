@@ -735,6 +735,17 @@ boathook --json --session qa config inspect
 
 `config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 
+### Service Worker
+
+在全局或会话配置中将 `browser.serviceWorkers` 设为 `"block"`，可阻止页面注册新的 Service Worker。默认值 `"allow"` 允许注册。会话启动或重启时，boathook 在创建浏览器上下文时应用该配置。
+
+```bash
+printf '%s\n' '{"browser":{"serviceWorkers":"block"}}' |
+  boathook session start qa-sw --config -
+```
+
+复用 profile 时，其中已注册的 Service Worker 仍可能接管请求。
+
 ### Chrome 启动参数
 
 [全局配置](#自动停机和删除)中的 `browser.args` 指定新会话的默认启动参数。
