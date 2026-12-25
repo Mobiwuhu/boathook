@@ -50,7 +50,7 @@
 	"browser.inputHolds.heldInputCouldNotBeReleased": "The held input could not be released. Close this tab before sending more input.",
 	"browser.inputHolds.inputHeldThisTabByAnother": "Input is held on this tab by another caller. Use its input hold ID or wait for release.",
 	"browser.inputHolds.inputHoldEndedNavigation": "Input hold ended on navigation.",
-	"browser.inputHolds.inputHoldExpired": "Input hold expired.",
+	"browser.inputHolds.inputHoldExpired": "Input hold expired. The press may already have taken effect. Check the result on the page before deciding whether to retry.",
 	"browser.inputHolds.inputHoldsRequireAdmittedPageWork": "Input holds require admitted page work.",
 	"browser.inputHolds.noMatchingInputHoldThisTab": "No matching input hold on this tab. It may have expired or been released.",
 	"browser.inputHolds.releaseExistingKeyOrButtonThis": "Release the existing key or button of this kind first.",

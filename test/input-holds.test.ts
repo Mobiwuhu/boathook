@@ -47,6 +47,27 @@ test("revocation waits for interrupted dispatch before physically releasing inpu
 	).resolves.toBe(1);
 });
 
+test("expiry during dispatch warns about retries and releases the input once", async () => {
+	const { holds, page, down, up } = fixture();
+	const work = holds.run(page, undefined, signal(), (current) => {
+		down.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					current.addEventListener("abort", () => resolve(), { once: true });
+				}),
+		);
+		return holds.forPage(page, page, "tab", current).down(key, 10);
+	});
+	await expect(work).rejects.toMatchObject({
+		code: "INPUT_HOLD_EXPIRED",
+		message: expect.stringMatching(
+			/may already have taken effect.*Check the result.*retry/,
+		),
+	});
+	expect(up.mock.calls).toEqual([["Shift"]]);
+	holds.assertIdle();
+});
+
 test("a rejected release preserves the previous owner's hold without sending input", async () => {
 	const { holds, page, up } = fixture();
 	const { inputHold } = await holds.run(page, undefined, signal(), (current) =>

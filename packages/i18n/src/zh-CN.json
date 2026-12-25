@@ -50,7 +50,7 @@
 	"browser.inputHolds.heldInputCouldNotBeReleased": "无法释放已持有的输入。在发送更多输入前，请先关闭此标签页。",
 	"browser.inputHolds.inputHeldThisTabByAnother": "该标签页已被其他调用方持有输入。请使用其输入持有ID或等待释放。",
 	"browser.inputHolds.inputHoldEndedNavigation": "输入持有在导航时结束。",
-	"browser.inputHolds.inputHoldExpired": "输入持有已过期。",
+	"browser.inputHolds.inputHoldExpired": "按压已过期，操作可能已生效。请先检查页面结果，再决定是否重试。",
 	"browser.inputHolds.inputHoldsRequireAdmittedPageWork": "输入持有需要页面工作被确认。",
 	"browser.inputHolds.noMatchingInputHoldThisTab": "该标签页无匹配的输入持有。它可能已过期或已被释放。",
 	"browser.inputHolds.releaseExistingKeyOrButtonThis": "请先释放该类的现有键或按钮。",
