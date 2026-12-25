@@ -21,6 +21,13 @@ function inputType(field: unknown): string | undefined {
 	return def.type;
 }
 
+// API 6 transports scalar values as strings. Restore numeric fields before
+// applying Zod, without turning an empty token into zero.
+function scalarValue(type: string | undefined, value: string) {
+	if (type !== "number") return value;
+	return value.trim() ? Number(value) : Number.NaN;
+}
+
 // API 6 plugins receive argv. Keep tokenization here so
 // plugin bundles need no CLI framework. Run each schema on the whole object once.
 export function parseCommandInput<A extends Schema, F extends Schema>(
@@ -46,7 +53,8 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 			names.set(name, { key, type });
 			specs[name] = spec;
 		}
-		if (type === "boolean") {
+		// A generated negation must never replace a declared option.
+		if (type === "boolean" && !names.has(`no-${flag}`)) {
 			names.set(`no-${flag}`, { key, type, negative: true });
 			specs[`no-${flag}`] = { type: "boolean" };
 		}
@@ -71,15 +79,17 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 			2,
 		);
 	for (const [index, [name, field]] of fields.entries()) {
-		if (index >= positionals.length) break;
-		if (inputType(field) === "array") {
+		const value = positionals[index];
+		if (value === undefined) break;
+		const type = inputType(field);
+		if (type === "array") {
 			if (index !== fields.length - 1)
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
 					t("sdk.input.unexpectedPositionalArguments"),
 				);
 			positional[name] = positionals.slice(index);
-		} else positional[name] = positionals[index];
+		} else positional[name] = scalarValue(type, value);
 	}
 	for (const token of tokens) {
 		if (token.kind !== "option") continue;
@@ -119,7 +129,7 @@ export function parseCommandInput<A extends Schema, F extends Schema>(
 			flags[key] ??= [];
 			const values = flags[key];
 			if (Array.isArray(values)) values.push(value);
-		} else flags[key] = type === "number" ? Number(value) : value;
+		} else flags[key] = scalarValue(type, value);
 	}
 	return {
 		args: args?.parse(positional) ?? {},

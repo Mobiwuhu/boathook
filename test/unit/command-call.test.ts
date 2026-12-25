@@ -69,6 +69,43 @@ test("plugin SDK collects repeated values before applying Zod once", () => {
 	expect(calls).toBe(1);
 });
 
+test("API 6 restores numeric operands and option values before Zod transforms", () => {
+	const count = z
+		.number()
+		.int()
+		.transform((n) => n + 1);
+	const args = z.object({ offset: count, label: z.string() });
+	const flags = z.object({ maxCount: count });
+	expect(
+		parseCommandInput(["--max-count=12", "--", "-5", "007"], args, flags),
+	).toEqual({
+		args: { offset: -4, label: "007" },
+		options: { maxCount: 13 },
+	});
+	for (const value of ["", " ", "bad", "1.5"]) {
+		expect(() =>
+			parseCommandInput(["--max-count=12", value, "ok"], args, flags),
+		).toThrow();
+		expect(() =>
+			parseCommandInput([`--max-count=${value}`, "0", "ok"], args, flags),
+		).toThrow();
+	}
+});
+
+test("declared plugin options take precedence over negation in either field order", () => {
+	for (const fields of [
+		{ noCache: z.boolean(), cache: z.boolean() },
+		{ cache: z.boolean(), noCache: z.boolean() },
+	]) {
+		const flags = z.object(fields);
+		const argv = ["--cache=false", "--no-cache"];
+		expect(parseCommandInput(argv, undefined, flags).options).toEqual({
+			cache: false,
+			noCache: true,
+		});
+	}
+});
+
 test("boolean flags distinguish a declared no prefix from negation and reject duplicate aliases", () => {
 	const flags = z.object({
 		noCache: z.boolean().default(false),

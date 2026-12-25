@@ -4073,12 +4073,13 @@ async function checkPlugin(url: string) {
 					}),
 					command.session({
 						name: "file paths", summary: "Inspect caller-relative paths",
-						args: z.object({ source: reportFile, label: z.string() }),
+						args: z.object({ source: reportFile, label: z.string(), offset: z.number().int().optional() }),
 						flags: z.object({ outputFile: reportFile, includeBody: z.boolean().default(true) }),
 						run: async ({ input }) => ({
 							source: input.source,
 							content: input.includeBody ? await Bun.file(input.source).text() : null,
 							label: input.label,
+							offset: input.offset,
 							output: input.outputFile,
 						}),
 					}),
@@ -4184,6 +4185,7 @@ async function checkPlugin(url: string) {
 			"--no-include-body",
 			"--",
 			"--include-body",
+			"-5",
 		],
 		undefined,
 		pathCaller,
@@ -4193,6 +4195,7 @@ async function checkPlugin(url: string) {
 		source: join(pathCaller, "input.txt"),
 		content: null,
 		label: "--include-body",
+		offset: -5,
 		output: join(pathCaller, "report.json"),
 	});
 	assert.deepEqual(
