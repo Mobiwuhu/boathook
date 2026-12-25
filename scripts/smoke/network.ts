@@ -45,6 +45,23 @@ function fixture(tls?: { cert: Bun.BunFile; key: Bun.BunFile }) {
 		fetch(request, server) {
 			const received = headers.map((name) => request.headers.get(name));
 			const { pathname } = new URL(request.url);
+			if (pathname === "/service-worker.js") {
+				return new Response("self.skipWaiting();", {
+					headers: { "content-type": "application/javascript" },
+				});
+			}
+			if (pathname === "/service-worker-check") {
+				return new Response(
+					`<!doctype html><script>
+					  async function check() {
+					    await navigator.serviceWorker.register("/service-worker.js").catch(() => {});
+					    document.documentElement.dataset.registrations = (await navigator.serviceWorker.getRegistrations()).length;
+					  }
+					  check();
+					</script>`,
+					{ headers: { "content-type": "text/html" } },
+				);
+			}
 			if (pathname === "/socket" && server.upgrade(request, { data: received }))
 				return;
 			if (pathname.startsWith("/page/")) {
@@ -188,6 +205,7 @@ export default async ({ page, context, input }) => {
 `,
 	);
 	const config = JSON.stringify({
+		browser: { serviceWorkers: "block" },
 		plugins: [
 			{
 				id: "headers",
@@ -283,7 +301,11 @@ export default async ({ page, context, input }) => {
 	const inspected = await session("qa", "config", "inspect");
 	const startup = (await Bun.file(inspected.path).json()).config;
 	assert.equal(startup.revision, inspected.revision);
-	assert.deepEqual(startup.browser, { headed: false, args: [] });
+	assert.deepEqual(startup.browser, {
+		headed: false,
+		args: [],
+		serviceWorkers: "block",
+	});
 	assert.equal(startup.commands.timeout, "25s");
 	assert.equal(
 		startup.commands.timeout,
@@ -393,6 +415,20 @@ export default async ({ page, context, input }) => {
 	);
 	await verifyTraffic("qa", "127.0.0.1", initial);
 	await verifyTraffic("plain", "127.0.0.1", empty);
+	const registrations = (name: string) =>
+		session(
+			name,
+			"run-code",
+			`await page.goto(input.url);
+			return Number(await page.locator("html[data-registrations]").getAttribute("data-registrations"));`,
+			"--input-json",
+			JSON.stringify({ url: new URL("/service-worker-check", plain.url).href }),
+		);
+	assert.equal(await registrations("plain"), 1);
+	assert.equal(await registrations("qa"), 0);
+	console.log(
+		"PASS: browser.serviceWorkers blocks page registration while the headers extension handles HTTP and WebSocket traffic",
+	);
 	const diagnostics = await Promise.all(
 		["http", "ws"].map((transport) =>
 			command(

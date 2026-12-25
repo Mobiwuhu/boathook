@@ -735,6 +735,17 @@ On successful startup, boathook saves the effective session settings in `session
 
 `config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options. The overview checks that session settings and the running plugin list share one revision. If they still differ after one reread, retry the command (`SESSION_BUSY`).
 
+### Service Workers
+
+Set `browser.serviceWorkers` to `"block"` in global or session configuration to prevent pages from registering new Service Workers. The default `"allow"` permits registration. The policy applies when boathook creates the browser context on start or restart.
+
+```bash
+printf '%s\n' '{"browser":{"serviceWorkers":"block"}}' |
+  boathook session start qa-sw --config -
+```
+
+A previously registered Service Worker in a reused profile can still serve requests.
+
 ### Chrome launch arguments
 
 The `browser.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.

@@ -13,6 +13,7 @@ import { applyStealthScripts, buildStealthUA, stealthArgs } from "./stealth.ts";
 
 type BrowserOptions = {
 	proxy?: BrowserContextOptions["proxy"];
+	serviceWorkers?: BrowserContextOptions["serviceWorkers"];
 	args?: string[];
 	instanceArgument?: string;
 	profilePath: string;
@@ -28,6 +29,7 @@ export async function launchChrome(options: BrowserOptions) {
 		extensionDirectory,
 		executablePath,
 		proxy,
+		serviceWorkers,
 		headless,
 	} = options;
 	const profile = await realpath(ensurePrivateDirectory(profilePath));
@@ -45,6 +47,7 @@ export async function launchChrome(options: BrowserOptions) {
 		executablePath,
 		headless,
 		proxy,
+		serviceWorkers,
 		viewport: desktopSize,
 		args: [
 			...(options.args ?? []),
