@@ -194,8 +194,9 @@ export function commandOperands(
 			args.push(`--${name}=${item}`);
 	}
 	const positional = Object.values(fields.args).flat().map(String);
-	// Preserve literal option-like operands when adapting named input to API 6.
-	if (positional.some((value) => value.startsWith("-"))) args.push("--");
+	// A lone dash is already a positional. Only option-like values need --.
+	if (positional.some((value) => value.length > 1 && value.startsWith("-")))
+		args.push("--");
 	args.push(...positional);
 	return { cmd: prefix.join(":"), args, fields };
 }

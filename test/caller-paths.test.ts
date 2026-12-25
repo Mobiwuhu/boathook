@@ -210,6 +210,18 @@ test("API 6 keeps literal option values, false switches and arrays at the extern
 	const manifest = describePlugin(plugin, instance);
 	const [show] = instance.commands ?? [];
 	if (show?.scope !== "session") throw Error("missing fixture");
+	const stdin = commandCall(
+		["plugin", plugin.name, "show", "--name=demo", "--tags=a", "-"],
+		manifest,
+	);
+	const { args: stdinArgs } = commandOperands(stdin, manifest);
+	expect(stdinArgs).not.toContain("--");
+	expect(await show.prepare(stdinArgs)({} as never)).toEqual({
+		key: "-",
+		name: "demo",
+		tags: ["a"],
+		verbose: true,
+	});
 	for (const flag of ["--verbose=false", "--no-verbose"]) {
 		const call = commandCall(
 			[
