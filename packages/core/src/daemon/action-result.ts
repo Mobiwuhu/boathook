@@ -71,9 +71,10 @@ export function completedAction(
 			tabId2: observation.tabId,
 			status: observation.status,
 		});
-		if (observation.status === "completed")
+		if (observation.status === "completed" || observation.network)
 			data += `\n${JSON.stringify(observation)}`;
-		else data += t("daemon.actionResult.runSnapshotThatTabDoNot");
+		if (observation.status !== "completed")
+			data += t("daemon.actionResult.runSnapshotThatTabDoNot");
 	}
 	return { ok: true, data, attachments };
 }

@@ -205,7 +205,15 @@ test("an expired observation keeps the completed action and releases its driver 
 			ok: true,
 			data: {
 				action: { status: "completed" },
-				observation: { status: "timeout" },
+				observation: {
+					status: "timeout",
+					network: {
+						requests: 0,
+						requestIds: [],
+						truncated: false,
+						settled: true,
+					},
+				},
 			},
 		});
 		expect(events.filter((event) => event === "click")).toHaveLength(1);
@@ -236,7 +244,15 @@ test("a native snapshot timeout uses the observation budget and never replays th
 			ok: true,
 			data: {
 				action: { status: "completed" },
-				observation: { status: "timeout" },
+				observation: {
+					status: "timeout",
+					network: {
+						requests: 0,
+						requestIds: [],
+						truncated: false,
+						settled: true,
+					},
+				},
 			},
 		});
 		expect(events.filter((event) => event === "click")).toHaveLength(1);

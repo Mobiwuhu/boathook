@@ -509,6 +509,8 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
 
+`data.observation.network.requestIds` 列出观察窗口内该页发起的前 20 个 HTTP 请求 ID。`requests` 是总数，`truncated` 表示是否省略了 ID。观察超时时也会保留已收集到的摘要。历史淘汰前，在同一页用 `network request-body ID` 和 `network response-body ID` 核对详情。窗口内可能混入后台请求，延迟请求可能落在窗口外。即使 `settled` 为真，也应核对目标对象和保存后的值。
+
 如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，只需在观察页重新运行 `snapshot`。重复操作可能导致二次提交。遇到弹窗时先答复，即可取得原动作的结果。
 
 ### 恢复会话

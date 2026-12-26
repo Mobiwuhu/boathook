@@ -14,6 +14,7 @@ function describe(request: Request) {
 
 export class PageActivity {
 	private requests = 0;
+	private readonly requestIds: string[] = [];
 	private quietUntil = 0;
 	private readonly pending = new Set<Request>();
 	private readonly failed: (ReturnType<typeof describe> & {
@@ -37,7 +38,8 @@ export class PageActivity {
 		this.popups.clear();
 		this.pending.clear();
 	}
-	start(request: Request) {
+	start(request: Request, id: string) {
+		if (this.requestIds.length < limit) this.requestIds.push(id);
 		this.requests++;
 		this.pending.add(request);
 	}
@@ -73,11 +75,16 @@ export class PageActivity {
 	summary(waitedMs: number) {
 		return {
 			requests: this.requests,
-			settled: !this.pending.size && performance.now() >= this.quietUntil,
+			requestIds: this.requestIds.slice(),
+			truncated: this.requests > this.requestIds.length,
+			settled:
+				this.quietUntil > 0 &&
+				!this.pending.size &&
+				performance.now() >= this.quietUntil,
 			waitedMs,
-			failed: this.failed,
-			pending: Array.from(this.pending).slice(0, limit).map(describe),
-			pageErrors: this.pageErrors,
+			failed: this.failed.slice(),
+			pending: Array.from(this.pending.values().take(limit), describe),
+			pageErrors: this.pageErrors.slice(),
 		};
 	}
 }

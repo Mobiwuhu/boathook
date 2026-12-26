@@ -509,6 +509,8 @@ Place `--observe` before navigation, clicks, field edits, uploads, keyboard inpu
 
 Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
 
+`data.observation.network.requestIds` lists the first 20 HTTP requests that started on the observed tab during this window. `requests` counts them all and `truncated` flags omitted IDs. An observation timeout can still include the partial summary. Use `network request-body ID` and `network response-body ID` on that tab before history expires. Background traffic can overlap an action and delayed requests can start after the window. Check the target and the saved value even when `settled` is true.
+
 If the action completed and observation reports `busy`, `failed` or `timeout`, run `snapshot` on the observation tab. Repeating the action could submit the form twice. If a dialog intervenes, answer it to receive the result.
 
 ### Resume a session
