@@ -3,6 +3,10 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { withLanguage } from "@boathook/i18n";
 import {
+	createRefState,
+	withRefState,
+} from "../../packages/core/src/browser/refs.ts";
+import {
 	type BenchmarkDeps,
 	computePercentiles,
 	formatBenchmarkResults,
@@ -10,6 +14,7 @@ import {
 } from "../../packages/core/src/commands/benchmark.ts";
 import { diagnosticsCommands } from "../../packages/core/src/commands/definitions/diagnostics.ts";
 import { prepareCli } from "../support/commands.ts";
+import { assignRefs } from "../support/refs.ts";
 
 describe("benchmark arguments", () => {
 	const prepare = (...args: string[]) =>
@@ -85,7 +90,13 @@ describe("formatBenchmarkResults", () => {
 
 describe("handleBenchmark", () => {
 	function mockTempPage() {
+		const details = mock(async () => ({ e2: { value: "sample" } }));
+		const dispose = mock(async () => {});
 		return {
+			details,
+			dispose,
+			evaluate: async () => false,
+			evaluateHandle: async () => ({ evaluate: details, dispose }),
 			goto: mock(() => Promise.resolve()),
 			title: mock(() => Promise.resolve("Test")),
 			screenshot: mock((_options: { path: string }) =>
@@ -95,7 +106,7 @@ describe("handleBenchmark", () => {
 				click: mock(() => Promise.resolve()),
 				fill: mock(() => Promise.resolve()),
 				ariaSnapshotJSON: mock(() =>
-					Promise.resolve([{ role: "button", name: "Test" }]),
+					Promise.resolve([{ role: "textbox", name: "Query", ref: "e2" }]),
 				),
 			})),
 			close: mock(() => Promise.resolve()),
@@ -127,14 +138,39 @@ describe("handleBenchmark", () => {
 		}
 	});
 
-	test("respects --iterations flag", async () => {
-		const deps = makeDeps();
-		const result = await handleBenchmark(deps, { iterations: 3 });
+	test("times full snapshots for each iteration without replacing the current tab's refs", async () => {
+		const page = mockTempPage();
+		const refs = createRefState();
+		await withRefState(refs, async () => {
+			const selected = assignRefs(
+				{ role: "button", name: "Current" },
+				"default",
+			);
+			const result = await handleBenchmark(makeDeps(page), { iterations: 3 });
+			expect(result).toMatchObject({
+				ok: true,
+				data: expect.stringContaining("3 iterations"),
+			});
+			expect(page.details).toHaveBeenCalledTimes(3);
+			expect(page.dispose).toHaveBeenCalledTimes(3);
+			expect(refs.entries).toBe(selected);
+			expect(refs.generation).toBe(1);
+		});
+	});
 
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("3 iterations");
-		}
+	test("fails the benchmark and releases both document handles when the second preview fails", async () => {
+		const page = mockTempPage();
+		page.details
+			.mockResolvedValueOnce({ e2: { value: "first" } })
+			.mockRejectedValueOnce(new Error("preview failed"));
+		const result = await handleBenchmark(makeDeps(page), { iterations: 3 });
+		expect(result).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("preview failed"),
+		});
+		expect(page.dispose).toHaveBeenCalledTimes(2);
+		expect(page.screenshot).not.toHaveBeenCalled();
+		expect(page.close).toHaveBeenCalledTimes(1);
 	});
 
 	test.each([
@@ -167,18 +203,7 @@ describe("handleBenchmark", () => {
 	});
 
 	test("uses a temporary page from context, not the main page", async () => {
-		const tempPage = {
-			goto: mock(() => Promise.resolve()),
-			screenshot: mock(() => Promise.resolve(Buffer.from(""))),
-			locator: mock(() => ({
-				click: mock(() => Promise.resolve()),
-				fill: mock(() => Promise.resolve()),
-				ariaSnapshotJSON: mock(() =>
-					Promise.resolve([{ role: "button", name: "Test" }]),
-				),
-			})),
-			close: mock(() => Promise.resolve()),
-		};
+		const tempPage = mockTempPage();
 		const contextMock = {
 			newPage: mock(() => Promise.resolve(tempPage)),
 		};

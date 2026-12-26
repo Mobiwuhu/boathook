@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Response } from "../../packages/core/src/ipc/protocol.ts";
+import { documentFixture } from "../support/refs.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -38,7 +39,8 @@ function mockPage(overrides: Record<string, unknown> = {}) {
 				Promise.resolve([{ role: "button", name: "Test" }]),
 			),
 		})),
-		evaluate: mock(() => Promise.resolve(500)),
+		evaluate: async () => false,
+		evaluateHandle: async () => documentFixture(),
 		close: mock(() => Promise.resolve()),
 		...overrides,
 	} as never;

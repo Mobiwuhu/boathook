@@ -548,7 +548,8 @@ describe("daemon server", () => {
 					Promise.resolve([{ role: "button", name: "Bench" }]),
 				),
 			})),
-			evaluate: mock(() => Promise.resolve(600)),
+			evaluate: async () => false,
+			evaluateHandle: async () => documentFixture(),
 			close: mock(() => Promise.resolve()),
 		});
 		const openScratchPage = mock(() => Promise.resolve(scratchPage));
