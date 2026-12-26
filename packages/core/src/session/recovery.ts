@@ -25,6 +25,7 @@ import {
 } from "../runtime/process-identity.ts";
 import {
 	clearStartingInstance,
+	profileInUse,
 	readStartingInstance,
 	readStartup,
 } from "./admission.ts";
@@ -34,7 +35,7 @@ import {
 	isSessionDaemonProcess,
 	stopDrainMs,
 } from "./process.ts";
-import { profileInUse, readSessionProcess } from "./request.ts";
+import { readSessionProcess } from "./request.ts";
 import { SessionStopError } from "./stop-error.ts";
 import { readProcess } from "./store.ts";
 

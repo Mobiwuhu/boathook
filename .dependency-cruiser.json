@@ -31,6 +31,15 @@
 			}
 		},
 		{
+			"name": "session-client-does-not-load-the-browser",
+			"severity": "error",
+			"from": { "path": "^packages/core/src/(?:client|session/request)[.]ts$" },
+			"to": {
+				"path": "^packages/core/src/(?:browser|daemon)/",
+				"dependencyTypesNot": ["type-only", "type-import"]
+			}
+		},
+		{
 			"name": "plugins-use-sdk",
 			"severity": "error",
 			"from": {

@@ -1,6 +1,5 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { profileBrowserProcess } from "../browser/close.ts";
 import { timingsForCommand } from "../commands/call.ts";
 import { commandTimeoutMs } from "../config/record.ts";
 import { readToken } from "../ipc/auth.ts";
@@ -24,12 +23,6 @@ export async function readSessionProcess(paths: SessionPaths) {
 			3,
 		);
 	return record;
-}
-
-export async function profileInUse(paths: SessionPaths): Promise<boolean> {
-	if (await socketListening(paths.socketPath)) return true;
-	await readSessionProcess(paths);
-	return Boolean(await profileBrowserProcess(paths.profilePath));
 }
 
 export async function running(paths: SessionPaths) {
