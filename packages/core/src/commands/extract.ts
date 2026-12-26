@@ -10,7 +10,7 @@ import type { DocumentRoot } from "../browser/tabs.ts";
 
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { readFields } from "./dom-read.ts";
+import { readFields } from "./dom-fields.ts";
 
 export function formatTable(
 	headers: string[],

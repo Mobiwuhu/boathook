@@ -174,6 +174,65 @@ test("matches repeated controls by driver ref after navigation despite reorderin
 	expect(refs.documents).toHaveLength(1);
 });
 
+test("one document read covers field previews and keeps unavailable or private values absent", async () => {
+	const fields = Array.from({ length: 48 }, (_, i) => ({
+		role: "textbox",
+		name: "Field " + i,
+		ref: "f3e" + i,
+	}));
+	const read = mock(
+		async (
+			_fn: unknown,
+			{ batch }: { batch: Record<string, { value: boolean }> },
+		) =>
+			Object.fromEntries(
+				Object.entries(batch)
+					.toReversed()
+					.flatMap(([ref, options]) => {
+						expect(options.value).toBe(true);
+						if (ref === "f3e2") return [];
+						return [
+							[ref, ref === "f3e1" ? {} : { value: ref === "f3e0" ? "" : ref }],
+						];
+					}),
+			),
+	);
+	const exact: string[] = [];
+	const page = {
+		...(mockPage([]) as object),
+		evaluateHandle: async () => ({ ...documentFixture(), evaluate: read }),
+		locator: (selector: string) => ({
+			ariaSnapshotJSON: async () => fields,
+			evaluateAll: async () => {
+				if (selector.includes(":modal")) return -1;
+				exact.push(selector);
+				return { single: { value: "recovered" } };
+			},
+		}),
+	};
+	const result = await handleSnapshot(page as never, { json: true });
+	if (!result.ok) throw Error(result.error);
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(exact).toEqual(["aria-ref=f3e2"]);
+	const nodes = (result.data as { nodes: { value?: string }[] }).nodes;
+	expect(nodes.map((n) => n.value)).toEqual([
+		"",
+		undefined,
+		"recovered",
+		...fields.slice(3).map((f) => f.ref),
+	]);
+	read.mockClear();
+	exact.length = 0;
+	const observation = await handleSnapshot(page as never, {
+		json: true,
+		values: false,
+		observation: true,
+	});
+	expect(observation.ok).toBe(true);
+	expect(read).not.toHaveBeenCalled();
+	expect(exact).toEqual([]);
+});
+
 test("plain buttons share a disclosure check and keep driver metadata private", async () => {
 	const locator = mock((_selector: string) => ({
 		count: async () => 0,

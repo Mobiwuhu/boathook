@@ -35,7 +35,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			const { pathname } = new URL(request.url);
 			const html =
 				pathname === "/frames/nested"
-					? '<title>Nested</title><div id="nested"><a href="next?token=hidden#secret">Nested destination</a><button onclick="this.dataset.clicked=1">Nested action</button></div>'
+					? '<title>Nested</title><div id="nested"><a href="next?token=hidden#secret">Nested destination</a><button onclick="this.dataset.clicked=1">Nested action</button><input aria-label="Nested field" value="in-frame"><input autocomplete="cc-number" aria-label="Nested card" value="frame-demo"></div>'
 					: pathname === "/child"
 						? '<title>Child</title><main id="child"><p>Child only text</p><iframe sandbox="allow-scripts" src="/frames/nested"></iframe></main>'
 						: `<!doctype html><title>Snapshot fixture</title>
@@ -84,6 +84,8 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		assert.equal(byName(initial.nodes, "Ordinary").value, "before");
 		assert.equal(byName(initial.nodes, "Secret control").value, undefined);
 		assert.equal(byName(initial.nodes, "Card").value, undefined);
+		assert.equal(byName(initial.nodes, "Nested field").value, "in-frame");
+		assert.equal(byName(initial.nodes, "Nested card").value, undefined);
 		assert.equal(byName(initial.nodes, "Disabled button").disabled, true);
 		assert.equal(byName(initial.nodes, "Expand button").expanded, false);
 		assert.equal(byName(initial.nodes, "Checked setting").checked, false);
@@ -92,7 +94,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		assert.equal(byName(initial.nodes, "Destination").url, undefined);
 		assert.doesNotMatch(
 			JSON.stringify(initial),
-			/password-demo|credit-card-demo|otp-demo/,
+			/password-demo|credit-card-demo|otp-demo|frame-demo/,
 		);
 		const anonymous = initial.nodes.find(
 			(node: Node) =>
@@ -399,7 +401,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			grid.append(script);
 			const child = document.createElement('div');
 			grid.append(child);
-			child.attachShadow({mode: 'open'}).innerHTML = '<button id="shadow-edit" aria-expanded="false">Rename</button>';
+			child.attachShadow({mode: 'open'}).innerHTML = '<button id="shadow-edit" aria-expanded="false">Rename</button><input aria-label="Shadow field" value="in-shadow"><input autocomplete="one-time-code" aria-label="Shadow code" value="shadow-demo">';
 		`,
 		);
 		const shadow = await read("-s", "#grid", "--regex", "^shadow-edit$");
@@ -410,6 +412,9 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			),
 		);
 		const grid = await read("--selector", "#grid");
+		assert.equal(byName(grid.nodes, "Shadow field").value, "in-shadow");
+		assert.equal(byName(grid.nodes, "Shadow code").value, undefined);
+		assert.doesNotMatch(JSON.stringify(grid), /shadow-demo/);
 		const controls = grid.nodes.filter((node: Node) => node.name === "Rename");
 		assert.equal(controls.length, 26);
 		for (const [i, node] of controls.entries()) {
