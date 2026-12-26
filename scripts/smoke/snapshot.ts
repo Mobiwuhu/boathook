@@ -6,6 +6,7 @@ type Node = {
 	name: string;
 	ref?: string;
 	hint?: string;
+	matchPath?: number[];
 	checked?: boolean;
 	selected?: boolean;
 	expanded?: boolean;
@@ -126,6 +127,69 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"false",
 		);
 
+		const limited = await read(
+			"-s",
+			"#region",
+			"-i",
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"1",
+		);
+		assert.deepEqual(limited.search, { total: 2, shown: 1, truncated: true });
+		const hit = byName(limited.nodes, "Edit");
+		assert.ok(hit.ref && hit.matchPath?.length);
+		assert.match(hit.hint ?? "", /Order 83/);
+		assert.equal(limited.nodes.filter((node: Node) => node.ref).length, 1);
+		assert.equal(
+			limited.nodes.filter((node: Node) => node.name === "Edit").length,
+			1,
+		);
+		for (const args of [
+			["--regex", "("],
+			["--regex", "(a+)+"],
+			["--text", "x", "--regex", "y"],
+			["--max-results", "3"],
+			["--text", "x", "--max-results", "0"],
+			["--text", "x", "--text", "y"],
+			["--regex", "x", "--regex", "y"],
+			["--text", "x", "--max-results", "2", "--max-results", "1"],
+		]) {
+			assert.equal((await fail("snapshot", ...args)).code, "INVALID_ARGUMENTS");
+		}
+		await cli("--snapshot-id", limited.snapshotId, "title");
+		assert.equal(
+			await cli(
+				"eval",
+				"Boolean(document.querySelector('#edit83').dataset.clicked)",
+			),
+			"false",
+		);
+		const matched = await read("-i", "--text", "oRDeR 83");
+		assert.equal(matched.search.total, 1);
+		assert.equal((await fail("text", hit.ref)).code, "STALE_REF");
+		await cli(
+			"--snapshot-id",
+			matched.snapshotId,
+			"click",
+			byName(matched.nodes, "Edit").ref as string,
+		);
+		assert.equal(
+			await cli("eval", "document.querySelector('#edit83').dataset.clicked"),
+			"1",
+		);
+		const noMatch = await read(
+			"-u",
+			"--regex",
+			"password-demo|credit-card-demo|otp-demo|^before$|sensitive-url|token=hidden|sample:password|#secret",
+		);
+		assert.deepEqual(noMatch.search, { total: 0, shown: 0, truncated: false });
+		assert.deepEqual(noMatch.nodes, []);
+		assert.equal((await read("--text", "/frames/next")).search.total, 0);
+		const destination = await read("-u", "--text", "/frames/next");
+		assert.equal(destination.search.total, 1);
+		assert.ok(byName(destination.nodes, "Nested destination").ref);
+		assert.doesNotMatch(JSON.stringify(destination), /token=hidden|#secret/);
 		const interactive = await read("-i");
 		byName(interactive.nodes, "Fixture heading");
 		assert.ok(
@@ -206,6 +270,18 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		assert.ok(
 			!modal.nodes.some((node: Node) => node.name === "Background action"),
 		);
+		assert.equal((await read("--text", "Background action")).search.total, 0);
+		const backgroundHit = await read(
+			"-s",
+			"#background",
+			"--text",
+			"Background action",
+		);
+		assert.equal(backgroundHit.blockedByModal, true);
+		assert.equal(
+			byName(backgroundHit.nodes, "Background action").ref,
+			undefined,
+		);
 		const background = await read("--selector", "#background");
 		assert.equal(background.blockedByModal, true);
 		assert.equal(byName(background.nodes, "Background action").ref, undefined);
@@ -262,6 +338,13 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			grid.append(child);
 			child.attachShadow({mode: 'open'}).innerHTML = '<button id="shadow-edit" aria-expanded="false">Rename</button>';
 		`,
+		);
+		const shadow = await read("-s", "#grid", "--regex", "^shadow-edit$");
+		assert.equal(shadow.search.total, 1);
+		assert.ok(
+			shadow.nodes.find(
+				(node: Node) => node.hint === "shadow-edit" && node.ref,
+			),
 		);
 		const grid = await read("--selector", "#grid");
 		const controls = grid.nodes.filter((node: Node) => node.name === "Rename");
@@ -323,6 +406,9 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--compact",
 			"-u",
 			"--urls",
+			"--text",
+			"--regex",
+			"--max-results",
 		]);
 		console.log(
 			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal",

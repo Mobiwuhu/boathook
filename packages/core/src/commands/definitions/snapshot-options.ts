@@ -1,3 +1,5 @@
+import { t } from "@boathook/i18n";
+import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { z } from "zod";
 
 export const snapshotViewOptions = z.object({
@@ -26,5 +28,33 @@ export function snapshotViewInput(
 	return {
 		...options,
 		depth: options.depth === undefined ? undefined : Number(options.depth),
+	};
+}
+
+export const snapshotOptions = snapshotViewOptions.extend({
+	text: z.string().min(1).optional(),
+	regex: z.string().min(1).optional(),
+	maxResults: z
+		.string()
+		.regex(/^[1-9]\d*$/)
+		.refine((value) => Number.isSafeInteger(Number(value)))
+		.optional(),
+});
+
+export function snapshotInput({
+	text,
+	regex,
+	maxResults,
+	...view
+}: z.infer<typeof snapshotOptions>) {
+	if (text && regex) throw new Error(t("commands.snapshot.chooseSearch"));
+	if (maxResults && !text && !regex)
+		throw new Error(t("commands.snapshot.limitNeedsSearch"));
+	const query = regex ? compileSafePattern(regex) : text?.toLowerCase();
+	return {
+		...snapshotViewInput(view),
+		search: query
+			? { query, limit: maxResults ? Number(maxResults) : undefined }
+			: undefined,
 	};
 }

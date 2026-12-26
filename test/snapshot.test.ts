@@ -7,10 +7,12 @@ import {
 	verifyDocuments,
 	withRefState,
 } from "../packages/core/src/browser/refs.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 import {
 	handleSnapshot,
 	readSnapshotTree,
 } from "../packages/core/src/commands/snapshot.ts";
+import { prepareCli } from "./support/commands.ts";
 import { documentFixture } from "./support/refs.ts";
 
 function mockPage(linked: unknown[]) {
@@ -621,4 +623,124 @@ test("fragment navigation keeps a document alive and replacement releases it onc
 	expect(await verifyDocuments(state)).toBe(false);
 	expect(state.entries.size).toBe(0);
 	expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+describe("read-only snapshot search", () => {
+	const prepare = (...args: string[]) =>
+		prepareCli(pageCommands.snapshot, "snapshot", args);
+	const rows = [
+		{ role: "button", name: "Edit", ref: "e1" },
+		{ role: "button", name: "Notes", ref: "e2" },
+		{ role: "button", name: "Edit", ref: "e3" },
+		{ role: "button", name: "Edit", ref: "e4" },
+	];
+	async function run(json: boolean, ...args: string[]) {
+		const action = prepare(...args);
+		if (!action.ok) throw new Error(action.error);
+		const state = createRefState();
+		const page = mockPage([
+			{ role: "group", name: "Orders", ref: "e8", children: rows },
+		]);
+		const result = await withRefState(state, () =>
+			action.run({
+				target: () => page,
+				request: { json },
+				identity: { id: "tab", refs: state },
+			} as never),
+		);
+		if (!result.ok) throw new Error(result.error);
+		const entries = [...state.entries.values()];
+		clearRefs(state);
+		return { entries, data: result.data };
+	}
+	test("reports every match, preserves original paths and publishes only displayed hits", async () => {
+		const { data, entries } = await run(
+			true,
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"2",
+		);
+		expect(
+			entries.map((e) => [e.driverRef, e.nthMatch, e.totalMatches]),
+		).toEqual([
+			["e1", 0, 3],
+			["e3", 1, 3],
+		]);
+		expect(JSON.parse(JSON.stringify(data))).toMatchObject({
+			search: { total: 3, shown: 2, truncated: true },
+			nodes: [
+				{
+					name: "Orders",
+					children: [
+						{ name: "Edit", matchPath: [0, 0], ref: entries[0]?.ref },
+						{ name: "Notes" },
+						{ name: "Edit", matchPath: [0, 2], ref: entries[1]?.ref },
+					],
+				},
+			],
+		});
+		expect(JSON.stringify(data).match(/"ref":/g)).toHaveLength(2);
+	});
+	test("literal matching ignores case, respects view and distinguishes an empty result", async () => {
+		const { data, entries } = await run(
+			true,
+			"-i",
+			"--text",
+			"eDiT",
+			"--max-results",
+			"1",
+		);
+		expect(data).toMatchObject({
+			search: { total: 3, shown: 1, truncated: true },
+			nodes: [{ matchPath: [0], ref: entries[0]?.ref }, { name: "Notes" }],
+		});
+		for (const args of [
+			["--text", ".*"],
+			["--regex", "^edit$"],
+			["--depth", "0", "--text", "Edit"],
+		]) {
+			const noMatch = await run(true, ...args);
+			expect(noMatch.data).toMatchObject({
+				search: { total: 0, shown: 0, truncated: false },
+				nodes: [],
+			});
+			expect(noMatch.entries).toEqual([]);
+		}
+	});
+	test("plain text marks hits and keeps the full duplicate count", async () => {
+		const { data, entries } = await run(
+			false,
+			"--text",
+			"edit",
+			"--max-results",
+			"1",
+		);
+		expect(data).toContain(`> ${entries[0]?.ref} [button] "Edit" (1 of 3)`);
+		expect(data).toContain('[group] "Orders"');
+		expect(data).toContain('[button] "Notes"');
+		expect(entries).toHaveLength(1);
+	});
+	test("rejects invalid input before a snapshot can replace any refs", () => {
+		for (const args of [
+			["--text"],
+			["--regex", ""],
+			["--regex", "("],
+			["--regex", "(a+)+"],
+			["--text", "a", "--regex", "b"],
+			["--text", "a", "--text", "b"],
+			["--max-results", "1"],
+			...["0", "-1", "1.5", "9007199254740992"].map((value) => [
+				"--text",
+				"x",
+				"--max-results",
+				value,
+			]),
+		]) {
+			expect(prepare(...args)).toMatchObject({
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+			});
+		}
+	});
 });

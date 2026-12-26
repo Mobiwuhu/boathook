@@ -403,6 +403,8 @@ async function checkOfflineQueries(): Promise<void> {
 		const snapshot = await complete(shell, "--session", "qa", "snapshot", "-");
 		assert.match(snapshot, /^-i$/m);
 		assert.match(snapshot, /^--interactive$/m);
+		for (const flag of ["--text", "--regex", "--max-results"])
+			assert.ok(snapshot.split("\n").includes(flag), flag);
 		assert.doesNotMatch(snapshot, /--delta|--full/);
 		const diff = await complete(shell, "diff", "");
 		assert.match(diff, /screenshot/);
@@ -486,6 +488,8 @@ async function checkOfflineQueries(): Promise<void> {
 		"boolean",
 	);
 	assert.equal(snapshot.schema.options.properties["--selector"].type, "string");
+	for (const flag of ["--text", "--regex", "--max-results"])
+		assert.equal(snapshot.schema.options.properties[flag].type, "string");
 	assert.equal(snapshot.schema.options.properties["-f"], undefined);
 	for (const flag of ["--full", "--delta"])
 		assert.equal(snapshot.schema.options.properties[flag], undefined);

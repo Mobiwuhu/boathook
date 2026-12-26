@@ -43,6 +43,10 @@ boathook --session qa snapshot --selector a
 
 默认显示无障碍树。`-i` 或 `--interactive` 保留控件、标题、状态和对话框。`--selector CSS` 将范围限定为当前帧内唯一匹配的元素。`--depth N` 限制显示深度，根节点从 0 算起。`--compact` 隐去无名分组并保留其中的内容。`--urls` 显示解析后的 HTTP(S) 链接目标，省去凭据、查询参数和锚点。可见模态框打开时，默认范围跟随模态框。显式选择背景范围时，只能查看内容，结果不含引用。
 
+运行 `boathook --json --session qa snapshot --regex '^Save' --max-results 2`，在当前视图中只读搜索，显示前两处命中及其祖先与相邻节点。`--text save` 按字面查找子串，忽略大小写。`--regex` 区分大小写。两者都检索名称、提示与 `--urls` 显示的链接网址，排除表单值。
+
+`data.search` 返回命中总数 `total`、显示数 `shown` 和截断标记 `truncated`。命中项的 `matchPath` 是筛选前视图中从 0 开始的索引路径。只有命中项可能带引用。即使只显示一条，也要查看总数再选择操作目标。搜索成功后，旧引用失效，即使没有匹配项。
+
 ### 比较两个网址
 
 ```bash

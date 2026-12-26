@@ -51,9 +51,9 @@ import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
 import { inputCommands } from "./input.ts";
 import {
+	snapshotInput,
+	snapshotOptions,
 	snapshotViewAliases,
-	snapshotViewInput,
-	snapshotViewOptions,
 } from "./snapshot-options.ts";
 
 export const pageCommands = {
@@ -121,14 +121,15 @@ export const pageCommands = {
 		behavior: readPage,
 		description: t("help.page.showSelectedDocumentSAccessibilityTree"),
 		usage: t("help.page.jsonSessionNameSnapshotInteractiveSelector"),
-		options: snapshotViewOptions,
+		options: snapshotOptions,
 		alias: snapshotViewAliases,
-		run: ({ target, request, identity, input: { options } }) =>
-			handleSnapshot(target(), {
-				...snapshotViewInput(options),
-				json: request.json,
-				identity,
-			}),
+		plan: ({ options }) => {
+			const input = snapshotInput(options);
+			return {
+				run: ({ target, request, identity }) =>
+					handleSnapshot(target(), { ...input, json: request.json, identity }),
+			};
+		},
 	}),
 	...inputCommands,
 	find: findCommands,

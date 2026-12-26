@@ -18,7 +18,7 @@ const result = await Bun.build({
 	entrypoints: [
 		"standalone.ts",
 		"../../packages/core/src/daemon/watchdog.ts",
-		"../../packages/core/src/commands/network-filter-worker.ts",
+		"../../packages/core/src/commands/pattern-filter-worker.ts",
 		"../../packages/core/src/commands/script-worker.ts",
 		"../../packages/core/src/browser/intercept-worker.ts",
 	],

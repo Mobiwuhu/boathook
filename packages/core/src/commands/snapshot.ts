@@ -16,6 +16,7 @@ import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
 import { readFields } from "./dom-read.ts";
+import { filterPattern } from "./pattern-filter.ts";
 import { snapshotFields } from "./snapshot-diff.ts";
 
 const MAX_OUTPUT_LENGTH = 10_000;
@@ -51,7 +52,11 @@ export type SnapshotView = {
 	urls?: boolean;
 };
 
+type Search = { query: string | RegExp; limit?: number };
+type SearchResult = { paths: Map<AccessibilityNode, number[]>; total: number };
+
 type SnapshotOptions = SnapshotView & {
+	search?: Search;
 	observation?: boolean;
 	values?: boolean;
 	json?: boolean;
@@ -283,16 +288,73 @@ async function describeNodes(
 	}
 }
 
+// Search the public projection, never the raw ARIA data or form values.
+// Keep driver identity and duplicate ordinals from the full view. Paths are
+// coordinates for readers, never selectors or keys for binding a ref.
+async function searchTree(
+	nodes: AccessibilityNode[],
+	{ query, limit }: Search,
+	refs: Map<string, RefEntry>,
+	nodeRefs: WeakMap<AccessibilityNode, string>,
+) {
+	const fields = ({ name, hint, url }: AccessibilityNode) => [
+		name,
+		...(hint ? [hint] : []),
+		...(url ? [url] : []),
+	];
+	const all = flatten(nodes);
+	const hits =
+		typeof query === "string"
+			? all.filter((node) =>
+					fields(node).some((value) => value.toLowerCase().includes(query)),
+				)
+			: await filterPattern(all, query, fields, driverOptions().signal);
+	const shown = new Set(hits.slice(0, limit));
+	const hidden = new Set(hits.slice(shown.size));
+	const paths = new Map<AccessibilityNode, number[]>();
+	function select(
+		branch: AccessibilityNode[],
+		path: number[],
+	): AccessibilityNode[] {
+		return branch.filter((node, index) => {
+			const here = [...path, index];
+			if (shown.has(node)) paths.set(node, here);
+			else {
+				const ref = nodeRefs.get(node);
+				if (ref) {
+					refs.delete(ref);
+					nodeRefs.delete(node);
+				}
+			}
+			if (node.children) {
+				const children = select(node.children, here);
+				node.children = children.length ? children : undefined;
+			}
+			const prev = branch[index - 1],
+				next = branch[index + 1];
+			return (
+				shown.has(node) ||
+				!!node.children ||
+				(!hidden.has(node) &&
+					((prev && shown.has(prev)) || (next && shown.has(next))))
+			);
+		});
+	}
+	return { nodes: select(nodes, []), paths, total: hits.length };
+}
+
 function snapshotNodes(
 	nodes: AccessibilityNode[],
 	refs: WeakMap<AccessibilityNode, string>,
+	search?: SearchResult,
 ) {
 	return nodes.map((node): Record<string, unknown> => {
 		const { children } = node;
 		return {
 			...snapshotFields(node),
 			ref: refs.get(node),
-			...(children ? { children: snapshotNodes(children, refs) } : {}),
+			...(search?.paths.has(node) ? { matchPath: search.paths.get(node) } : {}),
+			...(children ? { children: snapshotNodes(children, refs, search) } : {}),
 		};
 	});
 }
@@ -302,8 +364,15 @@ function formatTree(
 	refs: Map<string, RefEntry>,
 	nodeRefs: WeakMap<AccessibilityNode, string>,
 	header: string,
+	search?: SearchResult,
 ): string {
-	let text = header;
+	const summary = (shown: number) =>
+		search
+			? t("commands.snapshot.matchCount", { shown, total: search.total })
+			: "";
+	const headerLength = header.length + summary(search?.paths.size ?? 0).length;
+	let shown = 0;
+	let text = "";
 	let truncated = false;
 	const walk = (branch: AccessibilityNode[], depth: number) => {
 		for (const node of branch) {
@@ -329,16 +398,25 @@ function formatTree(
 					: [`${field}=${JSON.stringify(node[field])}`],
 			);
 			const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
-			const line = `${"  ".repeat(depth)}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}${suffix.length ? ` ${suffix.join(" ")}` : ""}${node.truncated ? t("commands.snapshot.moreChildren") : ""}\n`;
-			if (truncated || text.length + line.length > MAX_OUTPUT_LENGTH) {
+			const matched = search?.paths.has(node);
+			const line = `${"  ".repeat(depth)}${matched ? "> " : ""}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}${suffix.length ? ` ${suffix.join(" ")}` : ""}${node.truncated ? t("commands.snapshot.moreChildren") : ""}\n`;
+			if (
+				truncated ||
+				headerLength + text.length + line.length > MAX_OUTPUT_LENGTH
+			) {
 				truncated = true;
 				if (ref) refs.delete(ref);
-			} else text += line;
+			} else {
+				text += line;
+				if (matched) shown++;
+			}
 			if (node.children) walk(node.children, depth + 1);
 		}
 	};
 	walk(nodes, 0);
 	return (
+		header +
+		summary(shown) +
 		text +
 		(truncated ? t("commands.snapshot.moreElementsNarrowSelectorDepthOr") : "")
 	).trimEnd();
@@ -367,6 +445,11 @@ async function prepareView(
 		scope: {
 			...view,
 			values: options.values,
+			search: options.search && {
+				query: options.search.query.toString(),
+				regex: options.search.query instanceof RegExp,
+				limit: options.search.limit,
+			},
 			modal: scope.modal,
 			blocked: scope.blocked,
 		},
@@ -460,6 +543,10 @@ export async function handleSnapshot(
 						verify,
 					);
 				}
+				const search = options.search
+					? await searchTree(nodes, options.search, refs, nodeRefs)
+					: undefined;
+				const visible = search?.nodes ?? nodes;
 				const blocked = prepared.blocked
 					? t("commands.snapshot.blockedByModalBackgroundElementsHave")
 					: "";
@@ -476,11 +563,20 @@ export async function handleSnapshot(
 						...(options.observation
 							? version
 							: { kind: "full", revision: version.revision }),
-						nodes: snapshotNodes(nodes, nodeRefs),
+						...(search
+							? {
+									search: {
+										total: search.total,
+										shown: search.paths.size,
+										truncated: search.paths.size < search.total,
+									},
+								}
+							: {}),
+						nodes: snapshotNodes(visible, nodeRefs, search),
 					});
 				return {
 					ok: true,
-					data: formatTree(nodes, refs, nodeRefs, header),
+					data: formatTree(visible, refs, nodeRefs, header, search),
 				};
 			},
 		);

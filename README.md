@@ -43,6 +43,10 @@ Use the ref printed in your snapshot. For example, `boathook --session qa assert
 
 The default view shows the accessibility tree. Use `-i` or `--interactive` for controls, headings, status and dialogs. `--selector CSS` scopes the tree to a unique element in the selected frame. `--depth N` limits the displayed depth starting at 0. `--compact` removes unnamed grouping containers while keeping their contents. `--urls` adds resolved HTTP(S) link destinations without credentials, queries or fragments. The default scope follows a visible modal. Explicit background scopes are read-only and have no refs.
 
+Search the current view without clicking. `boathook --json --session qa snapshot --regex '^Save' --max-results 2` shows the first two matches with their ancestors and neighboring siblings. Use `--text save` for a case-insensitive substring. Regular expressions are case-sensitive. Both check names, hints and link destinations shown by `--urls`. Form values are excluded from matching.
+
+`data.search` reports `total`, `shown` and `truncated`. Each hit has a zero-based `matchPath` in the view before filtering. Only hits can have refs. A limit of one still reports the full count. Check it before choosing a target. Search replaces previous refs even if it finds nothing.
+
 ### Compare two URLs
 
 ```bash
