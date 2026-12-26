@@ -209,6 +209,39 @@ boathook --session qa console --exceptions --clear
 
 `intercept add` 按 URL 模式匹配请求，也可限定逗号分隔的资源类型。`--abort` 中断匹配的请求。模拟响应可用 `--allow-origin` 允许一个精确的 HTTP(S) 来源读取。
 
+### 查看 WebSocket 消息
+
+```bash
+boathook --json --session qa --tab edit network requests --type websocket
+boathook --json --session qa --tab edit network request CONNECTION_ID
+boathook --json --session qa --tab edit network frames CONNECTION_ID --direction received --content all
+```
+
+每次重连都会得到新的 ID。通过请求详情查看握手和 `socket.state`。收发方向以页面为准，省略 `--direction` 可查看双向消息。默认 `--content text` 返回文本和二进制摘要，`none` 仅返回元数据，`all` 还返回二进制的 Base64。每页共保留最近 500 条请求和连接，消息最多 1,000 条、正文合计最多 4 MiB。单条超过 1 MiB 时仅记录元数据。解码前检查 `evicted` 和 `truncated`。消息和请求头可能包含敏感信息。清空网络历史会保留规则和累计计数。
+
+### 在同一页跨命令模拟请求
+
+请在专用测试页加载可信的本地 JS 或 TS 文件。脚本拥有当前用户的系统权限，路径按调用目录解析。以下示例假设 edit 页会提交计划 42 的新标题、读取详情或连接 `/ws`。在登记对应规则后和移除前操作页面，再根据回执核对结果。
+
+```bash
+pattern='**/api/plan/{save,detail}{,?*}'
+boathook --json --session qa --tab edit intercept add "$pattern" --handler ./examples/plan.js
+boathook --json --session qa --tab edit intercept list
+boathook --json --session qa --tab edit network requests --method POST
+boathook --json --session qa --tab edit network request REQUEST_ID
+boathook --session qa --tab edit intercept remove "$pattern"
+
+boathook --session qa --tab edit intercept add '**/ws' --resource-type websocket --handler ./examples/events.ts
+boathook --session qa --tab edit intercept remove '**/ws'
+```
+
+[plan.js](examples/plan.js) 默认导出 `(route, request)`。第一次保存返回 503，第二次返回 200，随后查询详情时只改写标题。先确认页面显示本次错误，再重试。将请求详情里 `interceptions` 的规则 ID 与登记回执对照。`mocked` 且 `upstream: not_sent` 表示该规则在本地应答，不能据此确认后端已保存。Service Worker 接管的请求和弹窗首个请求可能绕过页面路由。
+
+- HTTP 规则按 Playwright URL glob 匹配，可叠加 `--method POST` 和 `--resource-type xhr,fetch`。固定应答、`--abort`、`--handler FILE` 三选一。后登记的规则优先，脚本可调用 `route.fulfill()`、`route.abort()` 或 `route.fallback()` 交给下一条规则。跨域读取模拟响应需要显式指定 `--allow-origin`。
+- 加工上游响应时只能调用一次 `route.fetch({ maxRedirects: 0 })`，之后只能应答或中止。API 客户端会绕过浏览器插件规则，因此首版只允许无插件会话中的同源 GET，排除导航和事件流。动态正文解码后上限为 4 MiB。禁止加工后再次放行原请求。
+- WebSocket 必须用 `--resource-type websocket` 搭配 `--abort` 或 `--handler`，只影响后续新连接。纯本地回显可写 `export default ws => ws.onMessage(m => ws.send(m))`。[events.ts](examples/events.ts) 用 `ws.connectToServer()` 连接真实服务，丢弃第一次匹配的推送。在某一方向注册监听后，脚本负责该方向的转发。丢弃的推送标为 `action: dropped`，不计入页面已接收数。
+- 刷新保留每条规则独立的模块状态。同一模式重新登记时加载成功后才替换。改变方法或资源范围前先移除旧规则。移除、替换和 `intercept clear` 会关闭对应规则接管的连接，关页时释放规则。每次请求或消息处理沿用会话的 `commands.timeout`。抛错或 HTTP 漏答时中止本次操作。超时或 Worker 退出后规则标为 `faulted`，继续阻止匹配流量，直到替换或移除。
+
 ### 查看和重置浏览器状态
 
 ```bash
@@ -495,7 +528,7 @@ boathook --json session list --idle 7d
 
 `LAST USED` 使用带毫秒的 ISO 8601 UTC 时间戳。启动浏览器、执行操作和操作结束都会更新时间。列出会话或标签页、查看状态和停机不会刷新它。多个标签页同时执行时取最近的时间，系统时钟回拨也不会让记录倒退。参数校验失败、排队时取消、用 `plugin headers list` 检查配置都不会续期。
 
-查看 `viewport get`、`throttle status`、`frame list`、`intercept list`、`console`、`network requests` 和 `network request` 也不会续期。使用 `--clear` 清除记录会更新时间。
+查看 `viewport get`、`throttle status`、`frame list`、`intercept list`、`console`、`network requests`、`network request` 和 `network frames` 也不会续期。使用 `--clear` 清除记录会更新时间。
 
 `--idle` 和 `--older-than` 均接受整数分钟（`30m`）、小时（`24h`）或天（`7d`）。一天固定按 24 小时计算，跨夏令时切换也一样。
 

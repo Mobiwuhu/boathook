@@ -19,6 +19,7 @@ import {
 	listNetwork,
 	type NetworkPart,
 	networkDetail,
+	networkFrames,
 	networkPart,
 	prepareRequestFilters,
 } from "../network.ts";
@@ -143,6 +144,24 @@ export const diagnosticsCommands = {
 					networkDetail(
 						activeTabState.diagnostics,
 						input.args.id,
+						input.options.content,
+					),
+			}),
+			frames: parsedPageCommand({
+				behavior: readPage,
+				description: t("help.diagnostics.networkFrames"),
+				usage: t("help.diagnostics.networkFramesUsage"),
+				args: z.object({ id: z.string().min(1) }),
+				options: z.object({
+					direction: z.enum(["sent", "received"]).optional(),
+					content: z.enum(["none", "text", "all"]).default("text"),
+				}),
+				plan: () => ({ inspection: true }),
+				run: ({ activeTabState, input }) =>
+					networkFrames(
+						activeTabState.diagnostics,
+						input.args.id,
+						input.options.direction,
 						input.options.content,
 					),
 			}),

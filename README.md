@@ -209,6 +209,39 @@ boathook --session qa console --exceptions --clear
 
 `intercept add` matches a URL pattern and optionally a comma-separated list of resource types. `--abort` fails the matched request. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
 
+### Read WebSocket messages
+
+```bash
+boathook --json --session qa --tab edit network requests --type websocket
+boathook --json --session qa --tab edit network request CONNECTION_ID
+boathook --json --session qa --tab edit network frames CONNECTION_ID --direction received --content all
+```
+
+Every connection has its own ID. Check `socket.state` and the handshake in the request detail. Read messages in either direction from the page’s perspective. The default `--content text` includes text and binary metadata. Use `none` for metadata only or `all` for Base64 binary payloads too. The page shares a history of 500 requests and connections, up to 1,000 messages and 4 MiB of payload. Individual messages over 1 MiB have metadata only. Check `evicted` and `truncated` before decoding. Headers and messages may contain secrets. Clearing history leaves rules and counters in place.
+
+### Mock one tab across commands
+
+Use a dedicated test tab and trusted local JS or TS files. Handlers have your OS permissions. File paths resolve from the caller’s directory. These examples assume an edit page that posts a title for plan 42 and reads its details, or connects to `/ws`. Trigger the page actions after registering each rule and before removing it.
+
+```bash
+pattern='**/api/plan/{save,detail}{,?*}'
+boathook --json --session qa --tab edit intercept add "$pattern" --handler ./examples/plan.js
+boathook --json --session qa --tab edit intercept list
+boathook --json --session qa --tab edit network requests --method POST
+boathook --json --session qa --tab edit network request REQUEST_ID
+boathook --session qa --tab edit intercept remove "$pattern"
+
+boathook --session qa --tab edit intercept add '**/ws' --resource-type websocket --handler ./examples/events.ts
+boathook --session qa --tab edit intercept remove '**/ws'
+```
+
+[plan.js](examples/plan.js) exports `(route, request)`. It replies 503 once, then 200, and changes only the title on the next detail GET. Check the page’s error before retrying. Match the request’s `interceptions` to the rule ID. A local `mocked` response with `upstream: not_sent` does not establish persistence. Service Workers and the first request of a popup can escape page routes.
+
+- HTTP rules use a Playwright URL glob. Add `--method POST` or `--resource-type xhr,fetch` to narrow the match. Choose a fixed response, `--abort`, or `--handler FILE`. The newest match runs first. Use `route.fulfill()`, `route.abort()` or `route.fallback()` to decide. Only `--allow-origin` can grant cross-origin reads of mock responses.
+- To transform a response, use `route.fetch({ maxRedirects: 0 })` once, then fulfill or abort. This is restricted to same-origin GET requests in sessions without plugins, excluding navigations and event streams. The API client bypasses browser plugin rules. Dynamic bodies are limited to 4 MiB after decoding. The original request cannot be forwarded again.
+- WebSocket rules require `--resource-type websocket` with `--abort` or `--handler` and only apply to new connections. For local echo, export `ws => ws.onMessage(m => ws.send(m))` as the default. [events.ts](examples/events.ts) calls `ws.connectToServer()` and drops the first matching server push. A listener owns forwarding in its direction. A dropped push stays visible with `action: dropped` and does not count as received.
+- Each rule keeps its own module state through reloads. Same-pattern registration replaces the handler after loading. Remove it first to change the method or resource scope. Removal, replacement and `intercept clear` close the affected routed sockets. Closing the tab releases its rules. Each request or message uses the session’s `commands.timeout`. A thrown error or missing HTTP decision fails the operation. A timeout or worker exit leaves the rule `faulted` and blocks matches until replacement or removal.
+
 ### Inspect and reset browser state
 
 ```bash
@@ -495,7 +528,7 @@ boathook --json session list --idle 7d
 
 `LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. Plugin inspections such as `plugin headers list` leave the timestamp intact.
 
-Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests` and `network request` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
+Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests`, `network request` and `network frames` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
 
 Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--older-than`. A day is always 24 elapsed hours, even across daylight saving changes.
 

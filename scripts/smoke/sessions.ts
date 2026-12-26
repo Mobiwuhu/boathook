@@ -54,6 +54,7 @@ import { checkFind } from "./find.ts";
 import { checkHolds } from "./holds.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkImages } from "./images.ts";
+import { checkInterception } from "./intercept.ts";
 import { checkKeyboard } from "./keyboard.ts";
 import { checkNavigation } from "./navigation.ts";
 import { checkNetworkCommands } from "./network-commands.ts";
@@ -310,6 +311,16 @@ async function checkOfflineQueries(): Promise<void> {
 		"response-body",
 	];
 	const networkHelp = await run("help", "network");
+	assert.match(networkHelp, /frames/);
+	const framesHelp = JSON.parse(
+		await run("--json", "help", "network", "frames"),
+	).data.commands[0];
+	assert.deepEqual(framesHelp.flags, ["--direction", "--content"]);
+	assert.deepEqual(framesHelp.schema.args.required, ["id"]);
+	const addHelp = await run("help", "intercept", "add");
+	assert.match(addHelp, /--method/);
+	assert.match(addHelp, /--handler/);
+	assert.match(addHelp, /websocket/);
 	for (const part of networkParts) {
 		assert.ok(networkHelp.includes(part), part);
 		const help = JSON.parse(await run("--json", "help", "network", part)).data;
@@ -332,6 +343,15 @@ async function checkOfflineQueries(): Promise<void> {
 			assert.ok(consoleFlags.includes(flag));
 		const networkActions = await complete(shell, "network", "");
 		for (const part of networkParts) assert.ok(networkActions.includes(part));
+		assert.match(networkActions, /frames/);
+		assert.match(
+			await complete(shell, "network", "frames", "id", "--d"),
+			/--direction/,
+		);
+		assert.match(
+			await complete(shell, "intercept", "add", "list", "--h"),
+			/--handler/,
+		);
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
@@ -5334,6 +5354,7 @@ try {
 	await checkDiffUrl({ run, command, sessions, scratch });
 	await checkImages({ run, command, sessions, scratch });
 	await checkNetworkCommands({ run, command, sessions, scratch });
+	await checkInterception({ run, command, sessions, scratch });
 	await checkStorage({ run, command, sessions, scratch });
 	await checkClipboard({ run, command, sessions, scratch });
 	await checkHolds({ run, command, sessions, scratch });

@@ -134,6 +134,7 @@ export async function run(argv: string[]): Promise<void> {
 		}
 		const cwd = process.cwd();
 		const call = commandCall([cmd, ...operands]);
+		command = call.command;
 		await readBuiltinCliInput(call, Bun.stdin);
 		const response = await sessionRequest(session, {
 			...call,
@@ -145,7 +146,7 @@ export async function run(argv: string[]): Promise<void> {
 			...(timeout !== undefined && { timeout }),
 			json,
 		});
-		writeCommandResponse(cmd, response, { json, session });
+		writeCommandResponse(command, response, { json, session });
 	} catch (error) {
 		writeError(
 			command,

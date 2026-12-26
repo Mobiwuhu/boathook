@@ -20,6 +20,7 @@ views {
       boathook.daemon.execution,
       boathook.daemon.builtins,
       boathook.daemon.scripts,
+      boathook.daemon.interception,
       boathook.daemon.observations,
       boathook.daemon.scheduler,
       boathook.daemon.lifecycle,
@@ -70,8 +71,9 @@ views {
 
   view browserState of boathook.daemon {
     title 'boathook · 浏览器状态命令'
-    description 'Cookie 修改独占会话并定位到精确主机和路径。网页存储在绑定页的顶层文档核对来源。'
+    description 'Cookie 修改独占会话。网页存储在绑定页按来源隔离。网络拦截和消息历史由各标签页独立管理。'
     include boathook.daemon.scheduler, boathook.daemon.execution,
+      boathook.daemon.interception, boathook.daemon.diagnostics, boathook.daemon.tabs,
       boathook.daemon.builtins, boathook.daemon.operations, chrome
     autoLayout TopBottom 44 44
   }

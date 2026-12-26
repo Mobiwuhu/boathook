@@ -98,13 +98,19 @@ export function prepareRequestFilters(filters: RequestFilters) {
 		filters.status === undefined ? undefined : statusRange(filters.status);
 	if (filters.status !== undefined && !range)
 		throw new Error(t("commands.network.expectedAnHttpStatusClassXx"));
-	const method = filters.method?.toUpperCase();
-	if (
-		filters.method !== undefined &&
-		!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(filters.method)
-	)
+	return {
+		urlPattern,
+		clear: filters.clear,
+		types,
+		range,
+		method: httpMethod(filters.method),
+	};
+}
+
+export function httpMethod(value?: string) {
+	if (value !== undefined && !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(value))
 		throw new Error(t("commands.network.expectedAnHttpMethod"));
-	return { urlPattern, clear: filters.clear, types, range, method };
+	return value?.toUpperCase();
 }
 
 async function filterRequestUrls(
@@ -279,6 +285,23 @@ export async function networkPart(
 			);
 		}
 	}
+}
+
+export function networkFrames(
+	diagnostics: PageDiagnostics,
+	id: string,
+	direction: "sent" | "received" | undefined,
+	content: ContentMode,
+): Response {
+	const entry = diagnostics.detail(id);
+	if (!entry) return unavailableRequest(diagnostics, id);
+	if (!entry.socket)
+		return {
+			ok: false,
+			code: "NOT_WEBSOCKET",
+			error: t("commands.network.notWebSocket"),
+		};
+	return jsonResponse(diagnostics.sockets.read(entry, direction, content), 2);
 }
 
 function unavailableRequest(

@@ -415,6 +415,52 @@ export default async ({ page, context, input }) => {
 	);
 	await verifyTraffic("qa", "127.0.0.1", initial);
 	await verifyTraffic("plain", "127.0.0.1", empty);
+	const connections = await session(
+		"qa",
+		"network",
+		"requests",
+		"--type",
+		"websocket",
+	);
+	for (const protocol of ["ws:", "wss:"]) {
+		const socket = connections.find((item: { url: string }) =>
+			item.url.startsWith(protocol),
+		);
+		assert.equal(socket?.status, 101);
+		const events = await session(
+			"qa",
+			"network",
+			"frames",
+			socket.id,
+			"--direction",
+			"received",
+		);
+		assert.deepEqual(JSON.parse(events.frames[0].content), initial);
+	}
+	// An APIRequestContext would skip both the headers extension and peer rules.
+	const guarded = "**/page/guarded";
+	await Bun.write(
+		join(scratch, "upstream.ts"),
+		"export default async route => route.fulfill({ response: await route.fetch() });",
+	);
+	await session("qa", "intercept", "add", guarded, "--handler", "upstream.ts");
+	const guardedResult = await session(
+		"qa",
+		"eval",
+		"fetch('/page/guarded').then(()=>'sent', ()=>'blocked')",
+	);
+	assert.equal(guardedResult.text, "blocked");
+	assert.equal(
+		(await session("qa", "intercept", "list"))[0].lastError.code,
+		"FETCH_NOT_ALLOWED",
+	);
+	assert(!visits.has("/page/guarded"));
+	await session("qa", "intercept", "remove", guarded);
+	await session("qa", "eval", "fetch('/page/guarded').then(r=>r.status)");
+	assert.deepEqual(visits.get("/page/guarded"), initial);
+	console.log(
+		"PASS: WS/WSS frames carry the expected handshake fixture, and route.fetch cannot bypass plugin headers",
+	);
 	const registrations = (name: string) =>
 		session(
 			name,

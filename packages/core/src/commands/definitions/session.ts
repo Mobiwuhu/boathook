@@ -13,7 +13,6 @@ import { configureDialogs } from "../dialog.ts";
 import { listFrames, prepareFrameTarget, selectFrame } from "../frame.ts";
 import {
 	addInterceptRule,
-	clearInterceptRules,
 	listInterceptRules,
 	prepareInterceptRule,
 	removeInterceptRule,
@@ -31,6 +30,7 @@ import {
 import { httpOrigin } from "../web-origin.ts";
 import { clipboardCommands } from "./clipboard.ts";
 import {
+	callerPath,
 	commandGroup,
 	dialogControl,
 	parsedContextCommand,
@@ -281,14 +281,29 @@ export const sessionCommands = {
 	intercept: commandGroup(
 		{
 			description: t("help.session.mockOrBlockNetworkRequests"),
-			usage: t("help.session.sessionNameInterceptAddPatternStatus"),
+			usage: [
+				t("help.session.interceptAddUsage"),
+				t("help.session.interceptManagementUsage"),
+			].join("\n"),
 		},
 		{
 			add: parsedPageCommand({
 				behavior: { effect: "invalidate" },
 				description: t("help.session.mockOrBlockRequestsMatchingUrl"),
+				usage: t("help.session.interceptAddUsage"),
 				args: z.object({ pattern: interceptPattern }),
 				options: z.object({
+					method: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptMethod")),
+					handler: callerPath()
+						.min(1)
+						.optional()
+						.meta({
+							callerPath: true,
+							description: t("help.session.interceptHandler"),
+						}),
 					status: z.string().optional(),
 					abort: z.boolean().optional(),
 					resourceType: z.string().optional(),
@@ -299,12 +314,14 @@ export const sessionCommands = {
 				plan: ({ args, options }) => {
 					const rule = prepareInterceptRule(options);
 					return {
-						run: ({ page, activeTabState, withPageLifetime }) =>
+						run: ({ activeTabState, withPageLifetime, request, signal }) =>
 							withPageLifetime(() =>
 								addInterceptRule(
-									{ page, interceptState: activeTabState.interceptState },
+									activeTabState.interceptState,
 									args.pattern,
 									rule,
+									request.json,
+									signal,
 								),
 							),
 					};
@@ -314,11 +331,12 @@ export const sessionCommands = {
 				behavior: { effect: "invalidate" },
 				description: t("help.session.removeRuleUrlPattern"),
 				args: z.object({ pattern: interceptPattern }),
-				run: ({ page, activeTabState, withPageLifetime, input: { args } }) =>
+				run: ({ activeTabState, withPageLifetime, request, input: { args } }) =>
 					withPageLifetime(() =>
 						removeInterceptRule(
-							{ page, interceptState: activeTabState.interceptState },
+							activeTabState.interceptState,
 							args.pattern,
+							request.json,
 						),
 					),
 			}),
@@ -332,12 +350,13 @@ export const sessionCommands = {
 			clear: parsedPageCommand({
 				behavior: { effect: "invalidate" },
 				description: t("help.session.removeAllInterceptionRulesInThis"),
-				run: ({ page, activeTabState, withPageLifetime }) =>
+				run: ({ activeTabState, withPageLifetime, request }) =>
 					withPageLifetime(() =>
-						clearInterceptRules({
-							page,
-							interceptState: activeTabState.interceptState,
-						}),
+						removeInterceptRule(
+							activeTabState.interceptState,
+							undefined,
+							request.json,
+						),
 					),
 			}),
 		},

@@ -209,10 +209,19 @@ model {
 
       diagnostics = component '页面诊断' {
         technology 'Patchright · CDP'
-        summary '按页记录请求和未捕获异常。'
-        description '同一组页面事件推送到有界诊断历史和独立的动作观察窗口。请求标识在本页存活期间不变。普通控制台与未捕获异常分别读取和清空，动作观察独立收集。诊断记录隐藏敏感头和查询值。请求详情可显式读取限长正文。'
+        summary '按页记录 HTTP、WebSocket 消息和未捕获异常。'
+        description '页面事件写入有界历史。每次建连分配独立 ID，按方向读取帧内容和处理结果。HTTP 请求通过驱动对象关联命中记录。展示 URL 隐藏查询值，详情可读原始头。动作观察独立收集，清空历史不改变活动规则。'
         metadata {
-          sources ['packages/core/src/browser/page-diagnostics.ts', 'packages/core/src/browser/activity.ts', 'packages/core/src/browser/response-content.ts']
+          sources ['packages/core/src/browser/page-diagnostics.ts', 'packages/core/src/browser/socket-history.ts', 'packages/core/src/browser/activity.ts', 'packages/core/src/browser/response-content.ts']
+        }
+      }
+
+      interception = component '按页拦截' {
+        technology 'Patchright · Bun Worker'
+        summary 'Tab 持有 HTTP 和 WebSocket 规则，动态规则各自使用独立 Worker。'
+        description '守护进程持有路由和发送权限。回调直接处理请求与消息，无需重新排队。只在加载成功后替换规则。脚本超时或失效时中止已接管的操作。撤销和关页释放处理器与关联连接。'
+        metadata {
+          sources ['packages/core/src/browser/interception.ts', 'packages/core/src/browser/http-route.ts', 'packages/core/src/browser/intercept-worker.ts', 'packages/core/src/browser/handler.ts', 'packages/core/src/browser/websocket-route.ts']
         }
       }
 
@@ -533,6 +542,11 @@ model {
   }
 
   boathook.daemon.builtins -> boathook.daemon.scripts '交付文件或内联脚本'
+  boathook.daemon.builtins -> boathook.daemon.interception '注册、检查或撤销规则'
+  boathook.daemon.tabs -> boathook.daemon.interception '持有并释放本页的规则'
+  boathook.daemon.interception -> boathook.daemon.diagnostics '记录实际处理结果'
+  boathook.daemon.scripts -> boathook.daemon.interception '临时脚本借用会话的 WebSocket 路由绑定'
+  boathook.daemon.interception -> chrome '处理本页匹配的请求和连接'
   boathook.daemon.scripts -> boathook.daemon.operations '借用已绑定的页面与会话'
   boathook.daemon.operations -> chrome '派发并结算浏览器调用' {
     technology 'Patchright'

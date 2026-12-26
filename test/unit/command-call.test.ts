@@ -212,6 +212,52 @@ test("one flag grammar covers declared aliases, boolean values and negation", ()
 	}
 });
 
+test("network messages and interception use named fields and resolve scripts at the caller", () => {
+	const frames = commandCall([
+		"network",
+		"frames",
+		"request",
+		"--direction",
+		"received",
+		"--content",
+		"all",
+	]);
+	expect(frames).toMatchObject({
+		command: "network frames",
+		input: { id: "request", direction: "received", content: "all" },
+	});
+	const rule = commandCall([
+		"intercept",
+		"add",
+		"list",
+		"--method",
+		"POST",
+		"--handler",
+		"./mock.ts",
+	]);
+	expect(rule).toMatchObject({
+		command: "intercept add",
+		input: { pattern: "list", method: "POST", handler: "./mock.ts" },
+	});
+	expect(
+		commandOperands(rule, undefined, "/fixture").fields.options.handler,
+	).toBe("/fixture/mock.ts");
+	for (const flag of ["--method", "--handler"])
+		expect(() =>
+			commandCall(["intercept", "add", "**/*", flag, "A", flag, "B"]),
+		).toThrow(/Repeated/);
+	expect(() =>
+		commandCall([
+			"network",
+			"frames",
+			"id",
+			"--content",
+			"none",
+			"--content",
+			"all",
+		]),
+	).toThrow(/Repeated/);
+});
 test("every published browser path has a unique callable leaf", () => {
 	const names = commandLeaves(commandDescriptions).map(({ name }) => name);
 	expect(new Set(names).size).toBe(names.length);
