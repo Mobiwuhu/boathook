@@ -1,42 +1,38 @@
 import { describe, expect, test } from "bun:test";
-import type { Response } from "../packages/core/src/ipc/protocol.ts";
 import {
 	parseRequest,
 	serialiseResponse,
-	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
 import { jsonResponse } from "../packages/core/src/ipc/result.ts";
 
 describe("parseRequest", () => {
-	for (const [command, input] of [
-		["goto", { url: "https://example.com" }],
-		["text", {}],
-		[shutdownCommand, {}],
-		["snapshot", { i: true }],
-		["click", { selector: "@e1" }],
-		["fill", { selector: "@e3", value: "hello world" }],
-		["select", { selector: "@e5", option: "Admin" }],
-		["auth-state save", { path: "/tmp/auth.json" }],
-		["login", { env: "staging" }],
-		["tab list", {}],
-		["tab switch", {}],
-		["plugin example collect", { count: 2 }],
-		["status", {}],
-	] as const) {
-		test(`parses ${command} with a named input`, () => {
-			const call = {
-				command,
-				input,
-				tab: "codem",
-				cwd: "/tmp/project",
-				timeout: 400,
-				observe: true,
-				json: true,
-				session: "worker-1",
-			};
-			expect(parseRequest(JSON.stringify(call))).toEqual(call);
-		});
-	}
+	test("preserves named plugin input and normalizes the request envelope", () => {
+		const call = {
+			command: "plugin example collect",
+			input: { selector: "@e1", count: 2, enabled: false, args: ["", "a b"] },
+			tab: "codem",
+			cwd: "/tmp/project",
+			timeout: 400,
+			observe: true,
+			json: true,
+			language: "zh-CN",
+			snapshotId: "s1",
+			session: "worker-1",
+		};
+		expect(
+			parseRequest(JSON.stringify({ ...call, session: " worker-1 " })),
+		).toEqual(call);
+	});
+
+	test("ignores relative caller paths and empty session names", () => {
+		const request = parseRequest(
+			JSON.stringify({ command: "title", cwd: "./project", session: "  " }),
+		);
+		expect(request.cwd).toBeUndefined();
+		expect(request.session).toBeUndefined();
+		expect(request.json).toBe(false);
+	});
+
 	test("rejects malformed or positional wire messages", () => {
 		for (const raw of [
 			"not json",
@@ -64,23 +60,13 @@ describe("serialiseResponse", () => {
 		});
 	});
 
-	test("serialises a success response", () => {
-		const response: Response = { ok: true, data: "Example Domain" };
-		const json = serialiseResponse(response);
-		expect(JSON.parse(json)).toEqual({ ok: true, data: "Example Domain" });
-	});
-
-	test("serialises an error response", () => {
-		const response: Response = { ok: false, error: "Something went wrong" };
-		const json = serialiseResponse(response);
-		expect(JSON.parse(json)).toEqual({
-			ok: false,
-			error: "Something went wrong",
-		});
-	});
-
-	test("output ends with a newline", () => {
-		const json = serialiseResponse({ ok: true, data: "test" });
-		expect(json.endsWith("\n")).toBe(true);
+	test("keeps text and failure records on separate lines, including embedded newlines", () => {
+		const records = [
+			{ ok: true, data: "Example\nDomain" },
+			{ ok: false, error: "Something went wrong" },
+		] as const;
+		const lines = records.map(serialiseResponse).join("").split("\n");
+		expect(lines.pop()).toBe("");
+		expect(lines.map((line) => JSON.parse(line))).toEqual(records);
 	});
 });

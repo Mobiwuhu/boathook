@@ -328,6 +328,7 @@ describe("handleSnapshot", () => {
 		clearRefs();
 		const page = mockPage([
 			{ role: "heading", name: "Title", level: 1 },
+			{ role: "paragraph", text: "Prose" },
 			{ role: "button", name: "OK", ref: "e1" },
 		]);
 
@@ -340,7 +341,12 @@ describe("handleSnapshot", () => {
 		if (result.ok) {
 			const parsed = result.data;
 			expect(parsed.title).toBe("Test Page");
-			expect(Array.isArray(parsed.nodes)).toBe(true);
+			expect(parsed.view.interactive).toBe(true);
+			expect(parsed.nodes).toHaveLength(2);
+			expect(parsed.nodes).toMatchObject([
+				{ role: "heading", name: "Title", level: 1 },
+				{ role: "button", name: "OK", ref: "@e1" },
+			]);
 		}
 	});
 

@@ -90,7 +90,7 @@ describe("eval command", () => {
 		const res = await handleEval(page, ["document", ".title"]);
 
 		expect(res.ok).toBe(true);
-		expect(page.evaluate).toHaveBeenCalled();
+		expect(page.evaluate).toHaveBeenCalledWith("document .title");
 	});
 
 	test("returns error when no expression provided", async () => {

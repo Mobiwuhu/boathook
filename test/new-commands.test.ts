@@ -149,59 +149,29 @@ describe("dialog command", () => {
 		}
 	});
 
-	test("auto-accept sets mode", async () => {
+	test("dialog status tracks auto-accept, auto-dismiss and disabling the policy", async () => {
 		const config = testPaths();
-		const page = mockPage();
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage()),
 			config,
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "dialog", ["auto-accept"]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain("accept");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
-	test("auto-dismiss sets mode", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-		try {
-			const r = await sendCommand(config.socketPath, "dialog", [
-				"auto-dismiss",
-			]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain("dismiss");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
-	test("auto-off disables auto mode", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-		try {
-			const r = await sendCommand(config.socketPath, "dialog", ["auto-off"]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain("disabled");
+			for (const [action, mode, label] of [
+				["auto-accept", "accept", "accept"],
+				["auto-dismiss", "dismiss", "dismiss"],
+				["auto-off", "none", "disabled"],
+			] as const) {
+				expect(
+					await sendCommand(config.socketPath, "dialog", [action]),
+				).toMatchObject({ ok: true, data: expect.stringContaining(label) });
+				expect(
+					await sendSocketRequest(config.socketPath, {
+						cmd: "dialog",
+						args: ["status"],
+						json: true,
+					}),
+				).toMatchObject({ ok: true, data: { autoMode: mode } });
 			}
 		} finally {
 			await shutdown();
@@ -324,48 +294,51 @@ describe("intercept command", () => {
 		}
 	});
 
-	test("add creates an intercept rule", async () => {
+	test("intercept clear removes registered rules from the same tab", async () => {
 		const config = testPaths();
-		const page = mockPage();
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage()),
 			config,
 			async () => {},
 		);
+		const intercept = (...args: string[]) =>
+			sendCommand(config.socketPath, "intercept", args);
+		const list = () =>
+			sendSocketRequest(config.socketPath, {
+				cmd: "intercept",
+				args: ["list"],
+				json: true,
+			});
 		try {
-			const r = await sendCommand(config.socketPath, "intercept", [
+			const pattern = "**/api/*";
+			const added = await intercept(
 				"add",
-				"**/api/*",
+				pattern,
 				"--status",
 				"200",
 				"--body",
 				'{"mock":true}',
-			]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain("Intercept added");
-				expect(r.data).toContain("**/api/*");
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
-	test("clear removes all rules", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-		try {
-			await sendCommand(config.socketPath, "intercept", ["add", "**/api/*"]);
-			const r = await sendCommand(config.socketPath, "intercept", ["clear"]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain("cleared");
-			}
+			);
+			expect(added).toMatchObject({
+				ok: true,
+				data: expect.stringContaining("Intercept added"),
+			});
+			if (added.ok) expect(added.data).toContain(pattern);
+			expect(await intercept("add", "**/images/*", "--abort")).toMatchObject({
+				ok: true,
+			});
+			expect(await list()).toMatchObject({
+				ok: true,
+				data: expect.arrayContaining([
+					expect.objectContaining({ pattern }),
+					expect.objectContaining({ pattern: "**/images/*" }),
+				]),
+			});
+			expect(await intercept("clear")).toMatchObject({
+				ok: true,
+				data: expect.stringContaining("cleared"),
+			});
+			expect(await list()).toMatchObject({ ok: true, data: [] });
 		} finally {
 			await shutdown();
 		}
@@ -515,53 +488,33 @@ describe("storage command", () => {
 		}
 	});
 
-	test("local returns localStorage entries", async () => {
+	test.each([
+		"local",
+		"session",
+	])("%s get queries the requested storage area", async (type) => {
 		const config = testPaths();
-		const page = mockPage({
-			evaluate: mock(() =>
-				Promise.resolve({ kind: "entries", entries: [{ key: "token" }] }),
-			),
-		});
+		const evaluate = mock(async (_fn: unknown, { area }: { area: string }) => ({
+			kind: "entries",
+			entries: [{ key: area === "localStorage" ? "token" : "sid" }],
+		}));
 		const { shutdown } = await startServer(
-			mockDeps(page),
+			mockDeps(mockPage({ evaluate })),
 			config,
 			async () => {},
 		);
 		try {
-			const r = await sendCommand(config.socketPath, "storage", [
-				"local",
+			const result = await sendCommand(config.socketPath, "storage", [
+				type,
 				"get",
 			]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain('"token"');
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
-	test("session returns sessionStorage entries", async () => {
-		const config = testPaths();
-		const page = mockPage({
-			evaluate: mock(() =>
-				Promise.resolve({ kind: "entries", entries: [{ key: "sid" }] }),
-			),
-		});
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-		try {
-			const r = await sendCommand(config.socketPath, "storage", [
-				"session",
-				"get",
-			]);
-			expect(r.ok).toBe(true);
-			if (r.ok) {
-				expect(r.data).toContain('"sid"');
-			}
+			expect(result).toMatchObject({
+				ok: true,
+				data: expect.stringContaining(type === "local" ? '"token"' : '"sid"'),
+			});
+			expect(evaluate).toHaveBeenCalledWith(
+				expect.any(Function),
+				expect.objectContaining({ area: `${type}Storage` }),
+			);
 		} finally {
 			await shutdown();
 		}

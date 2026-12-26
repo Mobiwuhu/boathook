@@ -70,6 +70,7 @@ describe("formatBenchmarkResults", () => {
 		expect(output).toContain("Benchmark (10 iterations each)");
 		expect(output).toContain("goto (local)");
 		expect(output).toContain("snapshot");
+		expect(output).toContain("Target: p95 < 200ms");
 		expect(output).toContain("p50:");
 		expect(output).toContain("p95:");
 		expect(output).toContain("p99:");
@@ -79,11 +80,6 @@ describe("formatBenchmarkResults", () => {
 		expect(chinese).toContain("goto（本地）");
 		expect(chinese).toContain("目标：p95 < 200ms");
 		expect(results[0]?.name).toBe("goto");
-	});
-
-	test("includes target line", () => {
-		const output = formatBenchmarkResults([], 5);
-		expect(output).toContain("Target: p95 < 200ms");
 	});
 });
 
@@ -114,13 +110,6 @@ describe("handleBenchmark", () => {
 		};
 	}
 
-	test("completes without error", async () => {
-		const deps = makeDeps();
-		const result = await handleBenchmark(deps, { iterations: 2 });
-
-		expect(result.ok).toBe(true);
-	});
-
 	test("output contains all expected operations", async () => {
 		const deps = makeDeps();
 		const result = await handleBenchmark(deps, { iterations: 2 });
@@ -132,15 +121,6 @@ describe("handleBenchmark", () => {
 			expect(result.data).toContain("screenshot");
 			expect(result.data).toContain("click");
 			expect(result.data).toContain("fill");
-		}
-	});
-
-	test("output contains percentile values", async () => {
-		const deps = makeDeps();
-		const result = await handleBenchmark(deps, { iterations: 2 });
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
 			expect(result.data).toContain("p50:");
 			expect(result.data).toContain("p95:");
 			expect(result.data).toContain("p99:");

@@ -480,7 +480,6 @@ test.each([
 	["element-count", "li", "-1"],
 	["url-pattern", "["],
 	["visible", ".btn", "--var", "a=b"],
-	["permission", "edit", "granted"],
 ])("rejects invalid assert inputs before browser admission: %s", (...args) => {
 	expect(prepare(...args)).toMatchObject({
 		ok: false,

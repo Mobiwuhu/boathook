@@ -70,6 +70,28 @@ import { checkTabPolicy } from "./tab-policy.ts";
 import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
 
+// The two suites have independent profile, socket, server and cleanup state.
+// Wait for both, even when one fails, so neither leaves browser processes behind.
+const suite = Bun.argv[2];
+if (!suite) {
+	const children = ["lifecycle", "pages"].map((name) =>
+		Bun.spawn([process.execPath, import.meta.path, name], {
+			stdout: "inherit",
+			stderr: "inherit",
+		}),
+	);
+	const codes = await Promise.all(children.map((child) => child.exited));
+	if (codes.some((code) => code !== 0)) {
+		console.error("Session smoke exit codes", {
+			lifecycle: codes[0],
+			pages: codes[1],
+		});
+		process.exit(1);
+	}
+	process.exit(0);
+}
+assert(suite === "lifecycle" || suite === "pages");
+
 const repo = resolve(import.meta.dir, "../..");
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
 const defaultIdleSeconds = 86_400;
@@ -86,7 +108,7 @@ async function writeConfigFile(json: string): Promise<string> {
 	return path;
 }
 
-const sessions = new Set(["qa", "qb"]);
+const sessions = new Set(suite === "lifecycle" ? ["qa", "qb"] : []);
 const state = join(
 	scratch,
 	"profiles",
@@ -1713,16 +1735,49 @@ async function checkCommandConfig(url: string): Promise<void> {
 			},
 		},
 	};
-	const validated = JSON.parse(
-		await run(
-			"--json",
-			"config",
-			"validate",
-			"--config",
-			await writeConfigFile(JSON.stringify(settings)),
-		),
-	).data;
+	// Exercise the file and stdin boundary with the same binary used for startup.
+	const input = JSON.stringify(settings);
+	const file = "./session config.json";
+	await writeFile(join(dir, file), input);
+	const validate = ["--json", "config", "validate", "--config"];
+	const [fromFile, fromStdin, missing, malformed] = await Promise.all([
+		command([...validate, file], undefined, dir),
+		command([...validate, "-"], input, dir),
+		command([...validate, "./missing.json"], undefined, dir),
+		command([...validate, "-"], "{/*comment*/}", dir),
+	]);
+	for (const result of [fromFile, fromStdin])
+		assert.equal(result.code, 0, result.out + result.err);
+	const validated = JSON.parse(fromFile.out).data;
 	assert.equal(validated.valid, true);
+	assert.deepEqual(JSON.parse(fromStdin.out).data, validated);
+	for (const result of [missing, malformed]) {
+		assert.notEqual(result.code, 0);
+		assert.equal(JSON.parse(result.out).error.code, "INVALID_CONFIG");
+	}
+	const invalid = { BOATHOOK_STATE_DIR: join(dir, "invalid-global") };
+	await Bun.write(
+		join(invalid.BOATHOOK_STATE_DIR, "config.json"),
+		'{"language":"zh-CN","session":{"stopIfIdleFor":"invalid"}}',
+	);
+	const [invalidFile, startup] = await Promise.all([
+		command([...validate, file], undefined, dir, invalid),
+		command(
+			["--json", "session", "start", "invalid", "--config", file],
+			undefined,
+			dir,
+			invalid,
+		),
+	]);
+	assert.equal(invalidFile.code, 2);
+	assert.equal(startup.code, 2);
+	const failure = JSON.parse(invalidFile.out).error;
+	assert.equal(failure.code, "INVALID_CONFIG");
+	assert.match(failure.message, /无法读取本机配置/);
+	assert.deepEqual(JSON.parse(startup.out).error, failure);
+	console.log(
+		"PASS: configuration input via file and stdin, malformed input and localized startup diagnostics",
+	);
 	sessions.add(name);
 	const started = await command(
 		["session", "start", name, "--config", "-"],
@@ -5458,7 +5513,7 @@ async function checkCanvasPlugin(
 	);
 }
 
-try {
+async function checkLifecycle() {
 	await checkOfflineQueries();
 	await buildFixtureSdk(fixtureSdk, repo);
 	await checkAbandonedStarts();
@@ -5489,6 +5544,17 @@ try {
 	await checkTabs();
 	await run("session", "stop", "qb");
 	await checkTimingExample(fixture.url.href);
+	await checkCommandRecovery(fixture.url.href);
+	await checkNamedTabs(fixture.url.href);
+	await checkPageResources(fixture.url.href);
+	await checkTabExecution();
+	await checkTabRestoreAfterOutage();
+	console.log(
+		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
+	);
+}
+
+async function checkPages() {
 	await checkTargets({ run, command, sessions, scratch });
 	await checkOpenings({ run, command, sessions, scratch });
 	await checkDialogs({ run, command, sessions, scratch });
@@ -5515,14 +5581,11 @@ try {
 	await checkNavigation({ run, command, sessions, scratch });
 	await checkPinAndDialogs({ command, scratch });
 	await checkConditions({ run, command, sessions, scratch });
-	await checkCommandRecovery(fixture.url.href);
-	await checkNamedTabs(fixture.url.href);
-	await checkPageResources(fixture.url.href);
-	await checkTabExecution();
-	await checkTabRestoreAfterOutage();
-	console.log(
-		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
-	);
+}
+
+try {
+	if (suite === "lifecycle") await checkLifecycle();
+	else await checkPages();
 } catch (error) {
 	await reportSessionLogs(state);
 	throw error;

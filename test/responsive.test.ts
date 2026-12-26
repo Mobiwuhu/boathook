@@ -46,50 +46,58 @@ describe("formatResponsiveResults", () => {
 });
 
 describe("handleResponsive", () => {
-	test("captures screenshots at default breakpoints", async () => {
-		const viewportChanges: { width: number; height: number }[] = [];
+	test.each([
+		{
+			label: "default",
+			sizes: undefined,
+			expected: [
+				[375, 667],
+				[768, 1024],
+				[1440, 900],
+				[1920, 1080],
+			],
+		},
+		{
+			label: "custom",
+			sizes: "320x568,1920x1080",
+			expected: [
+				[320, 568],
+				[1920, 1080],
+			],
+		},
+	])("captures screenshots at $label breakpoints", async ({
+		sizes,
+		expected,
+	}) => {
+		const captures: number[][] = [];
+		let viewport: number[] = [];
 		const page = {
-			goto: mock(() => Promise.resolve({ ok: () => true })),
-			setViewportSize: mock((size: { width: number; height: number }) => {
-				viewportChanges.push(size);
-				return Promise.resolve();
-			}),
-			screenshot: mock(() => Promise.resolve()),
+			goto: mock(async () => ({ ok: () => true })),
+			async setViewportSize({
+				width,
+				height,
+			}: {
+				width: number;
+				height: number;
+			}) {
+				viewport = [width, height];
+			},
+			async screenshot() {
+				captures.push(viewport);
+			},
 		} as never;
-
+		const breakpoints = parseBreakpoints(sizes);
 		const result = await handleResponsive(page, {
-			breakpoints: parseBreakpoints(),
+			breakpoints,
 			out: "/tmp/test-responsive",
 			url: "https://example.org/",
 		});
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			expect(result.data).toContain("4 breakpoints captured");
-			expect(result.data).toContain("mobile");
-			expect(result.data).toContain("tablet");
-			expect(result.data).toContain("desktop");
-			expect(result.data).toContain("wide");
+			expect(result.data).toContain(`${expected.length} breakpoints captured`);
+			for (const bp of breakpoints) expect(result.data).toContain(bp.name);
 		}
-		expect(viewportChanges).toHaveLength(4);
-	});
-
-	test("uses custom breakpoints", async () => {
-		const page = {
-			setViewportSize: mock(() => Promise.resolve()),
-			goto: mock(() => Promise.resolve({ ok: () => true })),
-			screenshot: mock(() => Promise.resolve()),
-		} as never;
-
-		const result = await handleResponsive(page, {
-			breakpoints: parseBreakpoints("320x568,1920x1080"),
-			out: "/tmp/test-responsive",
-			url: "https://example.org/",
-		});
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
-			expect(result.data).toContain("2 breakpoints captured");
-		}
+		expect(captures).toEqual(expected);
 	});
 
 	test("navigates to URL when --url provided", async () => {

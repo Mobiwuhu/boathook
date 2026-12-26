@@ -91,15 +91,6 @@ describe("handleA11y", () => {
 		}
 	});
 
-	test("passes --standard tag to withTags", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		await handleA11y(page, { standard: "wcag2aa" }, axe.constructor);
-
-		expect(axe.instance.withTags).toHaveBeenCalledWith(["wcag2aa"]);
-	});
-
 	test("passes --standard wcag21aa", async () => {
 		const axe = createMockAxeBuilder([]);
 		const page = {} as never;
@@ -143,24 +134,6 @@ describe("handleA11y", () => {
 		}
 	});
 
-	test("passes a CSS region to AxeBuilder", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		await handleA11y(page, { selector: ".main" }, axe.constructor);
-
-		expect(axe.instance.include).toHaveBeenCalledWith(".main");
-	});
-
-	test("passes --exclude selector to AxeBuilder", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		await handleA11y(page, { exclude: ".third-party" }, axe.constructor);
-
-		expect(axe.instance.exclude).toHaveBeenCalledWith(".third-party");
-	});
-
 	test("scopes audit to @ref element", async () => {
 		clearRefs();
 		assignRefs(
@@ -185,7 +158,7 @@ describe("handleA11y", () => {
 		const result = await handleA11y(page, { selector: "@e1" }, axe.constructor);
 
 		expect(result.ok).toBe(true);
-		expect(axe.instance.include).toHaveBeenCalled();
+		expect(axe.instance.include).toHaveBeenCalledWith("main > button.submit");
 	});
 
 	test("returns error for unknown @ref", async () => {

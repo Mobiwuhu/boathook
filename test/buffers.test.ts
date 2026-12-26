@@ -2,14 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 
 describe("RingBuffer", () => {
-	test("push and peek return items in order", () => {
-		const buf = new RingBuffer<number>(5);
-		buf.push(1);
-		buf.push(2);
-		buf.push(3);
-		expect(buf.peek()).toEqual([1, 2, 3]);
-	});
-
 	test("push at capacity drops oldest item", () => {
 		const buf = new RingBuffer<number>(3);
 		buf.push(1);

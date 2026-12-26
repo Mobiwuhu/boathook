@@ -71,26 +71,6 @@ afterEach(() => {
 });
 
 describe("integration: benchmark", () => {
-	test("benchmark completes without error", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			{ page, context: mockContext(), config: null },
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "benchmark", [
-				"--iterations",
-				"2",
-			]);
-			expect(response.ok).toBe(true);
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("benchmark output contains all expected operations", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -112,6 +92,9 @@ describe("integration: benchmark", () => {
 				expect(response.data).toContain("screenshot");
 				expect(response.data).toContain("click");
 				expect(response.data).toContain("fill");
+				expect(response.data).toContain("p50:");
+				expect(response.data).toContain("p95:");
+				expect(response.data).toContain("p99:");
 			}
 		} finally {
 			await shutdown();
@@ -163,31 +146,6 @@ describe("integration: benchmark", () => {
 						},
 					},
 				});
-			}
-		} finally {
-			await shutdown();
-		}
-	});
-
-	test("benchmark output contains p50, p95, p99", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			{ page, context: mockContext(), config: null },
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "benchmark", [
-				"--iterations",
-				"2",
-			]);
-			expect(response.ok).toBe(true);
-			if (response.ok) {
-				expect(response.data).toContain("p50:");
-				expect(response.data).toContain("p95:");
-				expect(response.data).toContain("p99:");
 			}
 		} finally {
 			await shutdown();

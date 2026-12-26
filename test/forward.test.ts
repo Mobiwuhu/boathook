@@ -73,6 +73,7 @@ describe("handleForward", () => {
 		});
 		// Should NOT have called goForward since CDP says no history
 		expect(page.goForward).not.toHaveBeenCalled();
+		expect(page._cdpClient.detach).toHaveBeenCalledTimes(1);
 	});
 
 	test("returns error when goForward throws", async () => {
@@ -90,12 +91,6 @@ describe("handleForward", () => {
 		if (!result.ok) {
 			expect(result.error).toContain("Navigation failed");
 		}
-	});
-
-	test("detaches CDP session after history check", async () => {
-		const page = mockPage({}, 0, 1);
-		await navigateHistory(page as never, "forward");
-		expect(page._cdpClient.detach).toHaveBeenCalled();
 	});
 
 	test("detaches CDP session even when client.send rejects", async () => {

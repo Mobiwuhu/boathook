@@ -164,14 +164,31 @@ describe("login command", () => {
 	});
 
 	test("navigates to login URL and fills credentials", async () => {
-		const page = mockPage();
+		const actions: string[][] = [];
+		const page = mockPage({
+			getByRole: (_role: string, { name }: { name: string }) => ({
+				async waitFor() {},
+				async fill(value: string) {
+					actions.push([name, value]);
+				},
+				async click() {
+					actions.push([name]);
+				},
+			}),
+		});
 
 		const res = await handleLogin(VALID_CONFIG, page, ["--env", "staging"]);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
 			expect(res.data).toContain("Logged in to staging");
+			expect(res.data).toContain("https://staging.example.com/dashboard");
 		}
 
+		expect(actions).toEqual([
+			["Username", "testuser"],
+			["Password", "testpass"],
+			["Sign in"],
+		]);
 		expect(page.goto).toHaveBeenCalledWith(
 			"https://staging.example.com/login",
 			expect.objectContaining({ waitUntil: "domcontentloaded" }),
@@ -220,18 +237,6 @@ describe("login command", () => {
 			"probe Sign in 5000",
 			"click Sign in",
 		]);
-	});
-
-	test("returns success with current URL on login", async () => {
-		const page = mockPage({
-			url: mock(() => "https://staging.example.com/dashboard"),
-		});
-
-		const res = await handleLogin(VALID_CONFIG, page, ["--env", "staging"]);
-		expect(res.ok).toBe(true);
-		if (res.ok) {
-			expect(res.data).toContain("https://staging.example.com/dashboard");
-		}
 	});
 
 	test("returns error with screenshot path when page.goto fails", async () => {

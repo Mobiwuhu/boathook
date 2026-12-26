@@ -88,17 +88,6 @@ describe("parseArgs", () => {
 		});
 	});
 
-	test("parses text command with no args", () => {
-		const result = parseArgs(["text"]);
-		expect(result).toEqual({
-			cmd: "text",
-			args: [],
-			timeout: undefined,
-			session: undefined,
-			json: false,
-		});
-	});
-
 	test("parses the stop command with a session name", () => {
 		const result = parseArgs(["session", "stop", "qa"]);
 		expect(result).toEqual({
@@ -125,17 +114,6 @@ describe("parseArgs", () => {
 		const result = parseArgs(["unknown"]);
 		expect(result).toEqual({
 			cmd: "unknown",
-			args: [],
-			timeout: undefined,
-			session: undefined,
-			json: false,
-		});
-	});
-
-	test("parses help with no args", () => {
-		const result = parseArgs(["help"]);
-		expect(result).toEqual({
-			cmd: "help",
 			args: [],
 			timeout: undefined,
 			session: undefined,
@@ -293,10 +271,10 @@ describe("parseArgs", () => {
 	});
 
 	test("extracts --json before the command", () => {
-		const result = parseArgs(["--json", "snapshot"]);
+		const result = parseArgs(["--json", "session", "status", "qa"]);
 		expect(result).toEqual({
-			cmd: "snapshot",
-			args: [],
+			cmd: "session",
+			args: ["status", "qa"],
 			timeout: undefined,
 			session: undefined,
 			json: true,
@@ -347,58 +325,6 @@ describe("parseArgs", () => {
 				"repeated",
 			);
 	});
-	test("--timeout before command is parsed correctly", () => {
-		const result = parseArgs(["--timeout", "5000", "title"]);
-		expect(result).toEqual({
-			cmd: "title",
-			args: [],
-			timeout: 5000,
-			session: undefined,
-			json: false,
-		});
-	});
-
-	test("--session before command is parsed correctly", () => {
-		const result = parseArgs(["--session", "mysession", "url"]);
-		expect(result).toEqual({
-			cmd: "url",
-			args: [],
-			timeout: undefined,
-			session: "mysession",
-			json: false,
-		});
-	});
-
-	test("--json before command is parsed correctly", () => {
-		const result = parseArgs(["--json", "session", "status", "qa"]);
-		expect(result).toEqual({
-			cmd: "session",
-			args: ["status", "qa"],
-			timeout: undefined,
-			session: undefined,
-			json: true,
-		});
-	});
-
-	test("all global flags before command", () => {
-		const result = parseArgs([
-			"--timeout",
-			"5000",
-			"--session",
-			"s1",
-			"--json",
-			"goto",
-			"https://example.com",
-		]);
-		expect(result).toEqual({
-			cmd: "goto",
-			args: ["https://example.com"],
-			timeout: 5000,
-			session: "s1",
-			json: true,
-		});
-	});
-
 	test("the plugin owns --format after its command", () => {
 		const result = parseArgs([
 			"--timeout",

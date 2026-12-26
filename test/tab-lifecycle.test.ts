@@ -238,7 +238,7 @@ test.each([
 	});
 });
 
-test("a lost modifier press does not send a speculative release or admit further input", async () => {
+test.concurrent("a lost modifier press does not send a speculative release or admit further input", async () => {
 	const started = Promise.withResolvers<void>();
 	const reply = Promise.withResolvers<void>();
 	const calls: string[] = [];
@@ -265,7 +265,7 @@ test("a lost modifier press does not send a speculative release or admit further
 	expect(calls).toEqual([]);
 });
 
-test("lost touch and cancellation replies cannot keep the command draining", async () => {
+test.concurrent("lost touch and cancellation replies cannot keep the command draining", async () => {
 	const { environment, page, cdp, controls } = await setup();
 	const stop = new AbortController();
 	const events: string[] = [];

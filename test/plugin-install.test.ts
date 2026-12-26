@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
@@ -12,10 +12,10 @@ import {
 import {
 	installedPlugins,
 	pluginDirectory,
+	readPackagedPluginManifest,
 	withPluginCatalogLock,
 	writeInstalledPlugin,
 } from "../packages/core/src/plugins/catalog.ts";
-import { installPlugin } from "../packages/core/src/plugins/install.ts";
 import { loadProductPlugin } from "../packages/core/src/plugins/modules.ts";
 import { collectUnusedPluginPackages } from "../packages/core/src/plugins/retention.ts";
 import { withTimeout } from "../packages/core/src/runtime/timeout.ts";
@@ -123,6 +123,28 @@ async function withPackageFixture(run: (source: string) => Promise<void>) {
 	}
 }
 
+// The compiled installer smoke test covers packaging, replacement and automatic
+// collection. Exercise reference lifetimes here from a published on-disk slot.
+async function publishFixture(source: string) {
+	const name = "sample-boathook-plugin";
+	const packages = join(pluginDirectory(), "packages");
+	await mkdir(packages, { recursive: true });
+	const slot = await mkdtemp(join(packages, "pkg-"));
+	await cp(source, join(slot, "node_modules", name), { recursive: true });
+	await writeRecord(join(slot, "package.json"), {
+		dependencies: { [name]: "1.0.0" },
+	});
+	await writeRecord(join(slot, "bun.lock"), {
+		packages: { [name]: [`${name}@1.0.0`] },
+	});
+	const manifest = await readPackagedPluginManifest(slot, name);
+	if (!manifest) throw Error("Missing plugin fixture manifest");
+	const plugin = { ...manifest, source, entry: Bun.resolveSync(name, slot) };
+	await withPluginCatalogLock(() => writeInstalledPlugin(plugin));
+	await collectUnusedPluginPackages();
+	return plugin;
+}
+
 async function saveStoppedSession(name: string, config?: SessionConfig) {
 	const paths = sessionPaths(name);
 	prepareSessionDirectories(paths);
@@ -153,7 +175,7 @@ test("stopping a session does not wait for the plugin catalog lock", async () =>
 	});
 });
 
-test("installation collects only unused published packages", async () => {
+test("collection removes only unused published packages", async () => {
 	await withPackageFixture(async (source) => {
 		const definition = {
 			name: "sample.fixture",
@@ -171,10 +193,10 @@ test("installation collects only unused published packages", async () => {
 			apiVersion: definition.apiVersion,
 			commands: [],
 		});
-		const first = await installPlugin(source);
+		const first = await publishFixture(source);
 		const unrelated = await saveStoppedSession("unrelated");
 		const second = await withPathLock(unrelated.lockPath, () =>
-			installPlugin(source),
+			publishFixture(source),
 		);
 		expect(await Bun.file(first.entry).exists()).toBe(false);
 		expect(await Bun.file(second.entry).exists()).toBe(true);
@@ -194,10 +216,10 @@ test("installation collects only unused published packages", async () => {
 			return resume.promise;
 		};
 		const enable = setSessionPluginEnabled("pinned", definition.name, true);
-		let third: Awaited<ReturnType<typeof installPlugin>>;
+		let third: Awaited<ReturnType<typeof publishFixture>>;
 		try {
 			await withTimeout(() => Promise.race([imported.promise, enable]), 1_000);
-			third = await installPlugin(source);
+			third = await publishFixture(source);
 			expect(await Bun.file(second.entry).exists()).toBe(true);
 		} finally {
 			resume.resolve();
@@ -228,7 +250,7 @@ test("an unpublished daemon retains its selected package after the supervisor re
 			apiVersion: PLUGIN_API_VERSION,
 			commands: [],
 		});
-		const first = await installPlugin(source);
+		const first = await publishFixture(source);
 		const paths = sessionPaths("publishing");
 		prepareSessionDirectories(paths);
 		const instance = { id: crypto.randomUUID(), pid: process.pid };
@@ -242,7 +264,7 @@ test("an unpublished daemon retains its selected package after the supervisor re
 				return selected;
 			},
 		);
-		const latest = await installPlugin(source);
+		const latest = await publishFixture(source);
 		expect(await Bun.file(first.entry).exists()).toBe(true);
 
 		await saveStoppedSession("publishing", config);
@@ -260,7 +282,7 @@ test("an unpublished daemon retains its selected package after the supervisor re
 	});
 });
 
-test("installation uses the static manifest and activation rejects drift", async () => {
+test("catalog reads the static manifest and activation rejects drift", async () => {
 	await withPackageFixture(async (source) => {
 		const trace = join(source, "loaded");
 		await Bun.write(
@@ -283,7 +305,7 @@ test("installation uses the static manifest and activation rejects drift", async
 				},
 			],
 		});
-		const installed = await installPlugin(source);
+		const installed = await publishFixture(source);
 		expect(
 			(await installedPlugins()).get(installed.id)?.commands[0]?.path,
 		).toEqual(["stale"]);

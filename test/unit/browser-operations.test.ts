@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { test as bunTest, expect, mock } from "bun:test";
 import { EventEmitter } from "node:events";
 import {
 	type BrowserContext,
@@ -15,6 +15,9 @@ import {
 import { InputHolds } from "../../packages/core/src/browser/input-holds.ts";
 import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
 import { SessionStop } from "../../packages/core/src/runtime/timeout.ts";
+
+// Each case owns its runtime and mock pages. Overlap independent driver deadlines.
+const test = bunTest.concurrent;
 
 function browserPage(
 	context: BrowserContext,

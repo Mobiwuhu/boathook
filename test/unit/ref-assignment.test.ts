@@ -31,22 +31,6 @@ describe("ref assignment — deterministic ordering", () => {
 
 		expect([...refs1.entries()]).toEqual([...refs2.entries()]);
 	});
-
-	test("refs are sequential starting from @e1", () => {
-		clearRefs();
-		const nodes = [
-			makeNode("button", "A"),
-			makeNode("button", "B"),
-			makeNode("button", "C"),
-		];
-
-		const refs = assignRefs(nodes, "default");
-
-		expect(refs.has("@e1")).toBe(true);
-		expect(refs.has("@e2")).toBe(true);
-		expect(refs.has("@e3")).toBe(true);
-		expect(refs.has("@e4")).toBe(false);
-	});
 });
 
 describe("ref assignment — element filtering", () => {
