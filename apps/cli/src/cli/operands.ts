@@ -195,7 +195,12 @@ export function readOperands(contract: CommandContract, argv: string[]) {
 	return { command: name, input };
 }
 
-export function commandCall(words: string[], plugin?: PluginManifest) {
+export function commandCall(
+	words: string[],
+	plugin?: PluginManifest,
+	onCommand?: (name: string) => void,
+) {
 	const { command, argv } = matchCommandContract(words, plugin);
+	onCommand?.(command.name);
 	return readOperands(command, argv);
 }

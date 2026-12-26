@@ -17,6 +17,13 @@ export async function checkObservations({
 	const observed = async (...args: string[]) => {
 		const result = await data("--observe", ...args);
 		assert.equal(result.action.status, "completed");
+		if (args[0] === "click")
+			assert.deepEqual(result.result, {
+				clicked: true,
+				target: args[1],
+				button: "left",
+				clickCount: 1,
+			});
 		const { observation } = result;
 		assert.equal(observation.status, "completed", JSON.stringify(result));
 		assert.equal(observation.tabId, result.activeTabId);

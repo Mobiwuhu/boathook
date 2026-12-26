@@ -11,6 +11,7 @@ type Field = {
 };
 
 function formContext(...fields: Field[]) {
+	const request = { json: false };
 	const fill = mock(async (_value: string) => {});
 	const setChecked = mock(async (value: boolean) => value);
 	function match(nodes: Field[]) {
@@ -53,7 +54,8 @@ function formContext(...fields: Field[]) {
 			match(fields.filter((field) => field.name === name && field.placeholder)),
 	};
 	return {
-		context: { target: () => root, request: {} } as never,
+		context: { target: () => root, request } as never,
+		request,
 		fill,
 		setChecked,
 	};
@@ -77,6 +79,45 @@ test.each([
 	[["--data", '{"Email":"value"}', "surplus"]],
 ])("rejects invalid form arguments during preparation %j", (args) => {
 	expect(prepare(args)).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+});
+
+test("JSON form receipts report field outcomes without exposing supplied values", async () => {
+	const { context, request, fill } = formContext(
+		{ name: "Code", role: "textbox" },
+		{ name: "One", role: "checkbox" },
+	);
+	request.json = true;
+	const action = prepare([
+		"--data",
+		JSON.stringify({ Code: "sensitive", One: true }),
+	]);
+	if (!action.ok) throw Error(action.error);
+	const result = await action.run(context);
+	expect(result).toMatchObject({
+		ok: true,
+		format: "json",
+		data: {
+			filled: [
+				{ key: "Code", result: { requestedLength: 9 } },
+				{ key: "One", result: { checked: true } },
+			],
+		},
+	});
+	expect(JSON.stringify(result)).not.toContain("sensitive");
+	const invalid = prepare([
+		"--data",
+		JSON.stringify({ Code: "sensitive", Missing: "ignored" }),
+	]);
+	if (!invalid.ok) throw Error(invalid.error);
+	const failure = await invalid.run(context);
+	expect(failure).toMatchObject({
+		ok: false,
+		report: {
+			format: "json",
+			data: { filled: [], errors: [{ key: "Missing" }] },
+		},
+	});
+	expect(fill).toHaveBeenCalledTimes(1);
 });
 
 test("form resolves accessible names, labels and placeholders using the element actions", async () => {

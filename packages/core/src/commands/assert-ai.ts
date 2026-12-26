@@ -5,7 +5,7 @@ import { z } from "zod";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
 import { driverOptions } from "../browser/driver.ts";
 import type { PageEnvironment } from "../browser/environment.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { type ExecutionScope, stepSignal } from "../runtime/timeout.ts";
 
 export const modelOptions = z.object({
@@ -63,6 +63,7 @@ export async function handleAssertAi(
 	{ model, resolvedProvider, baseUrl: resolvedBaseUrl, key }: ModelSettings,
 	saveImage: PageEnvironment["saveImage"],
 	execution: ExecutionScope,
+	json = false,
 ): Promise<Response> {
 	const apiKey = process.env[key];
 	if (!apiKey)
@@ -167,8 +168,12 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 		}
 
 		const confidencePct = Math.round(result.confidence * 100);
+		const report =
+			json &&
+			jsonResponse({ assertion, ...result, path: resolve(screenshotPath) });
 
 		if (result.passed) {
+			if (report) return { ...report, attachments };
 			return {
 				ok: true,
 				data: t("commands.assertAi.passedEvidence", {
@@ -183,6 +188,7 @@ Please evaluate the screenshot against the assertion and respond with JSON.`;
 
 		return {
 			ok: false,
+			...(report && { report }),
 			error: t("commands.assertAi.failConfidenceScreenshot", {
 				confidencePct,
 				assertion,

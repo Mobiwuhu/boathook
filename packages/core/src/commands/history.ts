@@ -1,11 +1,12 @@
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { driverOptions, withCDPSession } from "../browser/driver.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 export async function navigateHistory(
 	page: Page,
 	direction: "back" | "forward",
+	json = false,
 ): Promise<Response> {
 	try {
 		const { currentIndex, entries } = await withCDPSession(page, (cdp) =>
@@ -40,7 +41,10 @@ export async function navigateHistory(
 					}),
 				);
 		});
-		return { ok: true, data: await page.title() };
+		const title = await page.title();
+		return json
+			? jsonResponse({ title, url: page.url() })
+			: { ok: true, data: title };
 	} catch (error) {
 		return {
 			ok: false,

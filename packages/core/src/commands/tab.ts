@@ -65,8 +65,15 @@ export const tabCommands = commandGroup(
 			description: t("commands.tab.openNewTab"),
 			args: z.object({ url: z.string().optional() }),
 			options: z.object({ name: tabNameSchema.optional() }),
-			run: ({ tabs, tabPage, input, signal }) =>
-				handleNew(tabs, tabPage, input.args.url, input.options.name, signal),
+			run: ({ tabs, tabPage, input, signal, request }) =>
+				handleNew(
+					tabs,
+					tabPage,
+					input.args.url,
+					input.options.name,
+					signal,
+					request.json,
+				),
 		}),
 		rename: parsedContextCommand({
 			description: t("commands.tab.renameSelectedTab"),
@@ -74,6 +81,11 @@ export const tabCommands = commandGroup(
 			run: ({ tabs, request, input }) => {
 				const selected = resolveTabTarget(tabs, request);
 				tabs.rename(selected, input.args.name);
+				if (request.json)
+					return jsonResponse({
+						tabId: selected.identity.id,
+						name: selected.name,
+					});
 				return {
 					ok: true,
 					data: t("commands.tab.renamedTab", {
@@ -122,6 +134,13 @@ export const tabCommands = commandGroup(
 				// ManagedTabs keeps the closing page unavailable until teardown finishes.
 				await driverCall(signal, () => tabs.close(selected));
 				const activeTab = tabs.find();
+				if (request.json)
+					return jsonResponse({
+						tabId: selected.identity.id,
+						index,
+						closed: true,
+						activeTabId: activeTab?.identity.id ?? null,
+					});
 				const data = t("commands.tab.closedTab", { index });
 				if (!activeTab || signal?.aborted) return { ok: true, data };
 				return {
@@ -192,16 +211,26 @@ async function handleNew(
 	url?: string,
 	name?: string,
 	signal?: AbortSignal,
+	json = false,
 ): Promise<Response> {
 	const tab = await driverCall(signal, () => tabs.newTab(name, signal));
 	signal?.throwIfAborted();
 	const index = tabs.activate(tab) + 1;
 	const label = /* i18n-technical: Machine-readable syntax or value */ `${index} (${tab.name ?? tab.identity.id})`;
+	if (url)
+		await pageFor(tab).goto(url, {
+			waitUntil: "domcontentloaded",
+			...driverOptions(),
+		});
+	if (json)
+		return jsonResponse({
+			tabId: tab.identity.id,
+			activeTabId: tab.identity.id,
+			index,
+			name: tab.name,
+			url: pageFor(tab).url(),
+		});
 	if (!url)
 		return { ok: true, data: t("commands.tab.openedTabBlank", { label }) };
-	await pageFor(tab).goto(url, {
-		waitUntil: "domcontentloaded",
-		...driverOptions(),
-	});
 	return { ok: true, data: t("commands.tab.openedTab", { label, url }) };
 }

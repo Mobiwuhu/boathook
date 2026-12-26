@@ -11,6 +11,7 @@ import { z } from "zod";
 import { local } from "./local.ts";
 import { commandCall } from "./operands.ts";
 import { writeCommandResponse, writeResult } from "./output.ts";
+import type { CommandTarget } from "./parse.ts";
 
 export function createPluginProgram(json: boolean) {
 	function toggle(action: "enable" | "disable", description: string) {
@@ -79,15 +80,14 @@ export async function runPluginCommand({
 	timeout,
 	tab,
 	snapshotId,
+	inputHold,
+	observe,
 	onCommand,
-}: {
+}: CommandTarget & {
 	session: string;
 	args: string[];
 	json: boolean;
-	timeout?: number;
-	tab?: string;
-	snapshotId?: string;
-	onCommand?: (command: string) => void;
+	onCommand: (command: string) => void;
 }): Promise<void> {
 	const [id, ...path] = args;
 	if (!id)
@@ -103,9 +103,13 @@ export async function runPluginCommand({
 			"PLUGIN_NOT_ENABLED",
 			t("cli.plugins.sessionNotEnabledPlugin", { session, id }),
 		);
-	const call = commandCall(["plugin", id, ...path], plugin);
-	const name = call.command;
-	onCommand?.(name);
+	const call = commandCall(["plugin", id, ...path], plugin, onCommand);
+	if (inputHold || observe)
+		throw new CommandError(
+			"INVALID_ARGUMENTS",
+			t("cli.command.inputHoldsAndObservationsRequireBuilt"),
+			2,
+		);
 	const result = await sessionRequest(session, {
 		...call,
 		cwd: process.cwd(),
@@ -115,7 +119,7 @@ export async function runPluginCommand({
 		json: true,
 	});
 	writeCommandResponse(
-		name,
+		call.command,
 		result,
 		{ json, session },
 		"PLUGIN_COMMAND_FAILED",

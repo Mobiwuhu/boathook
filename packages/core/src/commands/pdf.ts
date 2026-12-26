@@ -3,9 +3,13 @@ import { dirname, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { artifactDirectory, defaultArtifactPath } from "../artifacts/store.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
-export async function handlePdf(page: Page, out?: string): Promise<Response> {
+export async function handlePdf(
+	page: Page,
+	out?: string,
+	json = false,
+): Promise<Response> {
 	try {
 		const outputPath =
 			out || defaultArtifactPath(artifactDirectory("exports"), "page", "pdf");
@@ -19,8 +23,12 @@ export async function handlePdf(page: Page, out?: string): Promise<Response> {
 		await page.pdf({ path: outputPath });
 
 		return {
-			ok: true,
-			data: t("commands.pdf.pdfSaved", { outputPath }),
+			...(json
+				? jsonResponse({ path: resolve(outputPath) })
+				: {
+						ok: true as const,
+						data: t("commands.pdf.pdfSaved", { outputPath }),
+					}),
 			attachments: [
 				{
 					name: t("commands.pdf.attachment.pDF"),

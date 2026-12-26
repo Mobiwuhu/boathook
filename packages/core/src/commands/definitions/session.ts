@@ -1,5 +1,6 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
+import { jsonResponse } from "../../ipc/result.ts";
 import { loadAuthState, saveAuthState } from "../auth-state.ts";
 import {
 	clearCookies,
@@ -154,8 +155,9 @@ function offlineMode(offline: boolean) {
 			? t("help.session.disconnectThisSession")
 			: t("help.session.restoreConnectivityInThisSession"),
 		keepsSnapshot: true,
-		run: async ({ setOffline }) => {
+		run: async ({ setOffline, request }) => {
 			await setOffline(offline);
+			if (request.json) return jsonResponse({ offline });
 			return {
 				ok: true,
 				data: offline
@@ -176,15 +178,20 @@ export const sessionCommands = {
 			save: parsedContextCommand({
 				description: t("help.session.saveCookiesAndLocalstorageFile"),
 				args: authPath,
-				run: ({ sessionContext, input }) =>
-					saveAuthState(sessionContext, input.args.path),
+				run: ({ sessionContext, input, request }) =>
+					saveAuthState(sessionContext, input.args.path, request.json),
 			}),
 			load: parsedContextCommand({
 				description: t("help.session.loadCookiesAndLocalstorageFromFile"),
 				args: authPath,
 				run: (context) =>
 					context.withPage(({ page }) =>
-						loadAuthState(context, page, context.input.args.path),
+						loadAuthState(
+							context,
+							page,
+							context.input.args.path,
+							context.request.json,
+						),
 					),
 			}),
 		},
@@ -200,8 +207,14 @@ export const sessionCommands = {
 				.min(1, { error: () => t("help.session.provideEnv") }),
 		}),
 
-		run: ({ page, input, config, environment }) =>
-			handleLogin(config, page, input.options.env, environment.saveImage),
+		run: ({ page, input, config, environment, request }) =>
+			handleLogin(
+				config,
+				page,
+				input.options.env,
+				environment.saveImage,
+				request.json,
+			),
 	}),
 	tab: tabCommands,
 
@@ -266,15 +279,16 @@ export const sessionCommands = {
 				plan: ({ args, options }) => {
 					const selection = prepareFrameTarget(args.target, options.selector);
 					return {
-						run: ({ page, activeTabState }) =>
-							selectFrame(page, activeTabState, selection),
+						run: ({ page, activeTabState, request }) =>
+							selectFrame(page, activeTabState, selection, request.json),
 					};
 				},
 			}),
 			main: parsedPageCommand({
 				behavior: readPage,
 				description: t("help.session.returnMainDocument"),
-				run: ({ page, activeTabState }) => selectFrame(page, activeTabState),
+				run: ({ page, activeTabState, request }) =>
+					selectFrame(page, activeTabState, undefined, request.json),
 			}),
 		},
 	),

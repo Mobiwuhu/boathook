@@ -425,6 +425,7 @@ export function createSessionCommands(
 				response: prepared.ok
 					? prepared.run({
 							listTabs: () => listTabs(tabs, !!request.json),
+							json: request.json,
 							traceStartedAt: trace.startedAt,
 							videoStatus: videos.status,
 						})
@@ -501,7 +502,7 @@ export function createSessionCommands(
 				// Reply to this exact dialog. It may outlive the command that opened it.
 				return {
 					response: replies.answer(pending, !!pinned.json, () =>
-						answerDialog(pending, dialog),
+						answerDialog(pending, dialog, pinned.json),
 					),
 				};
 			}

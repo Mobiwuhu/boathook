@@ -20,17 +20,37 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 	try {
 		sessions.add(name);
 		await run("session", "start", name, "--url", page);
-		for (const values of [
-			["visible", "#email"],
-			["not-visible", "#missing"],
-			["text-contains", "Welcome"],
-			["text-not-contains", "Goodbye"],
-			["url-contains", "/fixture"],
-			["url-pattern", "fixture$"],
-			["element-text", "h1", "Welcome"],
-			["element-count", "button", "1"],
-		])
-			assert.match(JSON.stringify(await data("assert", ...values)), /PASS/);
+		for (const [values, condition] of [
+			[["visible", "#email"], { visible: "#email" }],
+			[["not-visible", "#missing"], { notVisible: "#missing" }],
+			[["text-contains", "Welcome"], { textContains: "Welcome" }],
+			[["text-not-contains", "Goodbye"], { textNotContains: "Goodbye" }],
+			[["url-contains", "/fixture"], { urlContains: "/fixture" }],
+			[["url-pattern", "fixture$"], { urlPattern: "fixture$" }],
+			[
+				["element-text", "h1", "Welcome"],
+				{ elementText: { selector: "h1", contains: "Welcome" } },
+			],
+			[
+				["element-count", "button", "1"],
+				{ elementCount: { selector: "button", count: 1 } },
+			],
+		] as const) {
+			assert.deepEqual(await data("assert", ...values), {
+				passed: true,
+				condition,
+			});
+			assert.match(await run("--session", name, "assert", ...values), /PASS/);
+		}
+		const failed = await command([...scope, "assert", "visible", "#missing"]);
+		assert.equal(failed.code, 1);
+		const failure = JSON.parse(failed.out);
+		assert.equal(failure.command, "assert visible");
+		assert.equal(failure.error.code, "COMMAND_FAILED");
+		assert.deepEqual(failure.data, {
+			passed: false,
+			condition: { visible: "#missing" },
+		});
 		await data("focus", "#email");
 		assert.equal((await data("a11y", "headings")).headings[0].text, "Welcome");
 		assert.equal((await data("a11y", "coverage")).interactive.total, 2);

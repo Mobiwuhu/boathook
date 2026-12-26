@@ -55,7 +55,7 @@ export async function auditCoverage(
 export async function auditTree(page: Page, json: boolean): Promise<Response> {
 	try {
 		const children = await getFullAXTreeViaCDP(page);
-		if (children.length === 0)
+		if (!json && children.length === 0)
 			return { ok: true, data: t("commands.handler.emptyAccessibilityTree") };
 		const snapshot: A11yNode = { role: "WebArea", children };
 		if (json) return jsonResponse(snapshot, 2);

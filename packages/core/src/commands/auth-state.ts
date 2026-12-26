@@ -4,7 +4,7 @@ import { t } from "@boathook/i18n";
 import type { BrowserContext, Page } from "playwright";
 import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
 import type { ContextInvocation } from "./definitions/definition.ts";
 import { httpOrigin } from "./web-origin.ts";
@@ -20,6 +20,7 @@ function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 export async function saveAuthState(
 	context: BrowserContext,
 	path: string,
+	json = false,
 ): Promise<Response> {
 	try {
 		mkdirSync(dirname(path), { recursive: true });
@@ -29,6 +30,8 @@ export async function saveAuthState(
 
 		const cookieCount = state.cookies.length;
 		const lsCount = countLocalStorage(state.origins);
+		if (json)
+			return jsonResponse({ path, cookieCount, localStorageCount: lsCount });
 
 		return {
 			ok: true,
@@ -68,6 +71,7 @@ export async function loadAuthState(
 	}: Pick<ContextInvocation, "sessionContext" | "withScratchPage">,
 	page: Page,
 	path: string,
+	json = false,
 ): Promise<Response> {
 	let state: z.output<typeof authState> | null;
 	try {
@@ -134,6 +138,8 @@ export async function loadAuthState(
 		});
 		const cookieCount = state.cookies.length;
 		const lsCount = countLocalStorage(state.origins);
+		if (json)
+			return jsonResponse({ path, cookieCount, localStorageCount: lsCount });
 
 		return {
 			ok: true,

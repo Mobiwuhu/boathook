@@ -27,6 +27,7 @@ async function handleAuthState(
 	);
 	if (!plan.ok) return plan;
 	return plan.run({
+		request: {},
 		withContext: (run: (context: unknown) => unknown) =>
 			run({
 				sessionContext,

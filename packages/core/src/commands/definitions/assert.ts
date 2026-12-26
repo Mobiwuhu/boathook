@@ -18,7 +18,8 @@ function condition<A extends z.ZodObject>(
 		plan: ({ args }) => {
 			const condition = build(args);
 			return {
-				run: ({ target }) => handleAssert(target(), condition),
+				run: ({ target, request }) =>
+					handleAssert(target(), condition, request.json),
 			};
 		},
 	});

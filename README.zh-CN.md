@@ -716,7 +716,25 @@ boathook --json --session qa \
 
 每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
 
-Agent 可以用 `boathook --json --llms-full` 获取命令目录。`--json` 等全局选项放在命令前。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。命令失败时仍会返回已生成的附件。
+## 读取 JSON 回执
+
+全局选项放在命令前。用 `boathook --json --llms-full` 获取命令目录，用 `boathook --json help intercept add` 查看具体动作，用 `boathook --json --session qa --llms-full` 列出包含当前会话插件的目录。全局选项记录在 `data.globals` 中，各动作的选项记录在各自的 `flags` 或参数定义里。插件也可以在完整动作名后声明自己的选项。
+
+```bash
+boathook --json --session qa click '#save'
+```
+
+```json
+{"ok":true,"command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
+```
+
+这条回执仅确认点击已执行。保存是否成功还要查对应请求或回读保存结果。加上 `--observe` 后，用 `data.action.status` 判断动作状态，从 `data.result` 读动作结果，从 `data.observation` 读页面检查结果。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。失败时也可以读取已生成的附件。
+
+从 v9.5.0 更新脚本时，重点检查以下字段。
+
+- 成功和失败都按完整 `command` 匹配，例如 `intercept add`、`network request` 和 `plugin timing timing`。参数值不进入命令名。帮助返回 `command: "help"`，查询的路径见 `data.commands`。只能识别命令组时，错误回执保留组名。根命令未知或解析全局参数失败时用 `boathook`。
+- 原来从 `data.text` 解析操作提示的脚本，改为直接读取结果字段。固定 HTTP 响应看 `data.action`、`data.pattern` 和 `data.status`，表单看 `data.filled`，录制状态看 `data.recording`，保存 PDF 和 trace 后看 `data.path`。`title` 等文本读取仍提供 `data.text`，脚本和插件可自行定义返回值。
+- 遇到 `ok: false` 时，按 `error.code` 和进程退出码处理。断言失败时还可以读取 `data`。`assert` 看 `data.passed`，`api-assert` 看 `data.assertions[]` 各项的 `kind` 和 `passed`，`vrt check` 看 `data.failCount`。后两者的失败报告已移到 `data`，无需再解析 `error.message`。
 
 本机、浏览器和插件命令共用一套选项写法。长选项可用帮助中的 `--http-only` 或对应字段名 `--httpOnly`。布尔选项支持 `--interactive`、`--interactive=true`、`--interactive=false` 和 `--no-interactive`。命令显式声明的 `--no-` 开头的选项优先。只有列表选项可重复传入，混用别名也算重复。命令支持 `--` 时，分隔符之后的内容按原文传入。
 

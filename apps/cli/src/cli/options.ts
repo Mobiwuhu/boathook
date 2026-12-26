@@ -20,6 +20,7 @@ export const completionFlag = "--boathook-complete";
 
 const nonEmpty = zod(z.string().min(1), { placeholder: "" });
 const profile = zod(profileNameSchema, { placeholder: "" });
+export const jsonFlag = "--json";
 const globals = {
 	observe: optional(
 		flag("--observe", {
@@ -69,7 +70,7 @@ const globals = {
 	json: map(
 		multiple(
 			or(
-				flag("--json", "--json=true", {
+				flag(jsonFlag, "--json=true", {
 					description: [text(t("cli.options.outputJsonResponse"))],
 				}),
 				map(flag("--no-json", "--json=false"), () => false),

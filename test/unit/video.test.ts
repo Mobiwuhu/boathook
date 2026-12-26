@@ -64,6 +64,7 @@ function setup(retention?: string, json = false) {
 			? prepared.run({
 					videoState: video,
 					videoStatus: video.status,
+					json,
 					trace: { capturesScreens: false },
 					request: { json },
 					withPage: page
@@ -231,8 +232,27 @@ describe("video commands", () => {
 		const { run } = setup(undefined, true);
 		const out = join(directory, "output", "录屏 1.webm");
 		for (const args of [[], ["--out", out]]) {
-			await run(["start"], mockPage().page);
+			expect(await run(["start"], mockPage().page)).toMatchObject({
+				ok: true,
+				data: {
+					recording: true,
+					shared: false,
+					size: { width: 390, height: 844 },
+				},
+			});
+			expect(await run(["status"])).toMatchObject({
+				ok: true,
+				data: {
+					recording: true,
+					interrupted: false,
+					elapsedSeconds: expect.any(Number),
+				},
+			});
 			const result = await run(["stop", ...args]);
+			expect(await run(["status"])).toMatchObject({
+				ok: true,
+				data: { recording: false, interrupted: false },
+			});
 			const path = args.length
 				? out
 				: join(directory, readdirSync(directory)[0] ?? "");

@@ -67,6 +67,7 @@ function handleLogin(
 	const call = prepareCli(sessionCommands.login, "login", args);
 	return call.ok
 		? call.run({
+				request: {},
 				config,
 				page,
 				environment: { saveImage: page.screenshot },

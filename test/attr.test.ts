@@ -79,6 +79,10 @@ describe("attr @ref", () => {
 			ok: true,
 			data: "@e1 has no attributes",
 		});
+		expect(await handleAttr(page, "@e1", undefined, true)).toEqual({
+			ok: true,
+			data: "",
+		});
 	});
 	test("rejects unknown and stale refs before accessing the document", async () => {
 		const page = {} as never;

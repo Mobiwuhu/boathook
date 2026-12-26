@@ -716,7 +716,25 @@ Modules can import project dependencies. Their exported function receives `{ pag
 
 Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
 
-For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, videos, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
+## Read JSON results
+
+Put global options before the command. Use `boathook --json --llms-full` to discover commands, `boathook --json help intercept add` to inspect a single action, and `boathook --json --session qa --llms-full` to include plugins enabled in that session. The catalog lists global options under `data.globals` and action options under each entry’s `flags` or schema. A plugin can define its own options after the action.
+
+```bash
+boathook --json --session qa click '#save'
+```
+
+```json
+{"ok":true,"command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
+```
+
+This confirms that the click ran. Check the relevant request or the saved state separately. With `--observe`, read the action status in `data.action.status`, its result in `data.result` and the page inspection in `data.observation`. Screenshots, videos, traces and plugin files appear in `attachments` with `name`, `path` and `contentType`, including on failure when available.
+
+When updating scripts from v9.5.0, check the following fields.
+
+- Match the entire `command` on success and failure, such as `intercept add`, `network request` or `plugin timing timing`. It excludes operands. Help returns `command: "help"` and lists the requested paths in `data.commands`. If only a group is known, the error names that group. An unknown root or an invalid global invocation uses `boathook`.
+- Replace checks against translated `data.text` confirmations with result fields. For example, read `data.action`, `data.pattern` and `data.status` for a fixed HTTP response, `data.filled` for a form, `data.recording` for recording status and `data.path` for a saved PDF or trace. Direct text reads such as `title` keep `data.text`. Scripts and plugins can return their own values.
+- On `ok: false`, branch on `error.code` and the process exit status. A failed assertion can also return `data`. Read `data.passed` for `assert`, `data.assertions[].kind` and `passed` for `api-assert`, or `data.failCount` for `vrt check`. The last two now place the report in `data` so the caller can read it without parsing `error.message`.
 
 Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
 

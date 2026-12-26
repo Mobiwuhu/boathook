@@ -8,6 +8,24 @@ import {
 	helpFor,
 } from "../apps/cli/src/cli/discovery.ts";
 
+test("all groups and actions publish the global JSON switch before the command", async () => {
+	const commands = await describeCommands();
+	for (const item of flattenCommands(commands)) {
+		if ("plugin" in item) continue;
+		const [headline] = item.usage?.split("\n") ?? [];
+		expect(headline, item.name).toMatch(
+			/^boathook (?:\[--observe\] )?\[--json\] /,
+		);
+		expect(headline?.match(/\[--json\]/g)).toHaveLength(1);
+		expect(commandHelp(item)).toContain(headline ?? "");
+		expect(item.flags ?? []).not.toContain("--json");
+		const { matches } = helpFor(commands, "help", item.name.split(" "));
+		expect(matches.find(({ name }) => name === item.name)?.usage).toBe(
+			item.usage,
+		);
+	}
+});
+
 test("help explains flags mentioned in the synopsis and does not repeat hand-written help", () => {
 	const help = new Map(
 		commandDescriptions.map((command) => [command.name, commandHelp(command)]),

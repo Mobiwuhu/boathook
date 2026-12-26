@@ -15,7 +15,20 @@ type ApiAssertResult = {
 	status: number;
 	timing: number | null;
 	size: number | null;
-	assertions: { name: string; passed: boolean; detail: string }[];
+	assertions: {
+		kind:
+			| "status"
+			| "timing"
+			| "bodyContains"
+			| "bodyNotContains"
+			| "maxSize"
+			| "header"
+			| "schema";
+		header?: string;
+		name: string;
+		passed: boolean;
+		detail: string;
+	}[];
 };
 
 const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -205,11 +218,12 @@ export async function handleApiAssert(
 		});
 		const body = bytes?.toString("utf8");
 		const size = bytes?.byteLength ?? null;
-		const assertions: { name: string; passed: boolean; detail: string }[] = [];
+		const assertions: ApiAssertResult["assertions"] = [];
 
 		// Status assertion
 		if (expectedStatus !== undefined) {
 			assertions.push({
+				kind: "status",
 				name: t("commands.apiAssert.label.status"),
 				passed: status === expectedStatus,
 				detail: t("commands.apiAssert.expectedStatus", {
@@ -222,6 +236,7 @@ export async function handleApiAssert(
 		// Timing assertion
 		if (timingBudget !== undefined) {
 			assertions.push({
+				kind: "timing",
 				name: t("commands.apiAssert.label.timing"),
 				passed: timing !== null && timing <= timingBudget,
 				detail:
@@ -234,6 +249,7 @@ export async function handleApiAssert(
 		// Body contains
 		if (bodyContains) {
 			assertions.push({
+				kind: "bodyContains",
 				name: t("commands.apiAssert.bodyContains"),
 				passed: body?.includes(bodyContains) === true,
 				detail: bodyFailure ?? bodyContains,
@@ -243,6 +259,7 @@ export async function handleApiAssert(
 		// Body not contains
 		if (bodyNotContains) {
 			assertions.push({
+				kind: "bodyNotContains",
 				name: t("commands.apiAssert.bodyNotContains"),
 				passed: body?.includes(bodyNotContains) === false,
 				detail: bodyFailure ?? bodyNotContains,
@@ -252,6 +269,7 @@ export async function handleApiAssert(
 		// Max size
 		if (maxSize !== undefined) {
 			assertions.push({
+				kind: "maxSize",
 				name: t("commands.apiAssert.label.size"),
 				passed: size !== null && size <= maxSize,
 				detail:
@@ -274,6 +292,8 @@ export async function handleApiAssert(
 
 			if (expectedValue === "*") {
 				assertions.push({
+					kind: "header",
+					header: key,
 					name: t("commands.apiAssert.headerLabel", {
 						headerName: headerName.trim(),
 					}),
@@ -282,6 +302,8 @@ export async function handleApiAssert(
 				});
 			} else {
 				assertions.push({
+					kind: "header",
+					header: key,
 					name: t("commands.apiAssert.headerLabel", {
 						headerName: headerName.trim(),
 					}),
@@ -303,6 +325,7 @@ export async function handleApiAssert(
 					);
 				const issues = validateSchema(JSON.parse(body), schema.rules);
 				assertions.push({
+					kind: "schema",
 					name: t("commands.apiAssert.label.schema"),
 					passed: issues.length === 0,
 					detail: issues.length
@@ -311,6 +334,7 @@ export async function handleApiAssert(
 				});
 			} catch (error) {
 				assertions.push({
+					kind: "schema",
 					name: t("commands.apiAssert.label.schema"),
 					passed: false,
 					detail:
@@ -334,7 +358,14 @@ export async function handleApiAssert(
 		if (json) {
 			return allPassed
 				? jsonResponse(result)
-				: { ok: false, error: JSON.stringify(result) };
+				: {
+						ok: false,
+						error: t("commands.apiAssert.resultAssertionsPassed", {
+							passed,
+							length: assertions.length,
+						}),
+						report: jsonResponse(result),
+					};
 		}
 
 		const duration = timing === null ? "" : ` (${timing.toFixed(1)}ms)`;

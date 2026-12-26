@@ -343,6 +343,11 @@ test.each([
 		elementCounts: { li: 5 },
 	});
 	expect((await runAssert(page, args)).ok).toBe(true);
+	expect(await runAssert(page, args, true)).toMatchObject({
+		ok: true,
+		format: "json",
+		data: { passed: true, condition: expect.any(Object) },
+	});
 });
 
 test.each([
@@ -366,11 +371,15 @@ test.each([
 	});
 });
 
-function runAssert(page: ReturnType<typeof createMockPage>, args: string[]) {
+function runAssert(
+	page: ReturnType<typeof createMockPage>,
+	args: string[],
+	json = false,
+) {
 	const prepared = prepare(...args);
 	if (!prepared.ok) throw new Error(prepared.error);
 	if (!("run" in prepared)) throw Error("Expected a runnable assertion");
-	return prepared.run({ target: () => page } as Parameters<
+	return prepared.run({ target: () => page, request: { json } } as Parameters<
 		typeof prepared.run
 	>[0]);
 }

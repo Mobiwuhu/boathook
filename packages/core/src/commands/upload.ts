@@ -4,11 +4,12 @@ import { pluginError } from "@boathook/plugin-sdk";
 import { driverOptions } from "../browser/driver.ts";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 export async function handleUpload(
 	page: DocumentRoot,
 	{ target, files: paths }: { target: string; files: string[] },
+	json = false,
 ): Promise<Response> {
 	try {
 		const locator = await attachedTarget(page, target);
@@ -28,6 +29,12 @@ export async function handleUpload(
 				};
 		}
 		await locator.setInputFiles(paths, driverOptions());
+		if (json)
+			return jsonResponse({
+				target,
+				directory,
+				...(directory ? {} : { count: paths.length }),
+			});
 		if (directory)
 			return {
 				ok: true,

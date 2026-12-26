@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { inputModifier } from "../browser/input-holds.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 type PressKeyboard = Pick<Page["keyboard"], "press" | "up">;
 
@@ -65,6 +65,7 @@ async function pressKey(keyboard: PressKeyboard, chord: string) {
 export async function handlePress(
 	keyboard: PressKeyboard,
 	keys: readonly string[],
+	json = false,
 ): Promise<Response> {
 	if (keys.length === 0) {
 		return {
@@ -78,6 +79,7 @@ export async function handlePress(
 			await pressKey(keyboard, key);
 		}
 
+		if (json) return jsonResponse({ pressed: keys });
 		const result = `Pressed ${keys.join(", ")}`;
 		return { ok: true, data: result };
 	} catch (err) {

@@ -183,7 +183,8 @@ export const artifactsCommands = {
 		usage: t("help.artifacts.sessionNamePdfOutPathIf"),
 		options: z.object({ out: callerPath().optional() }),
 
-		run: ({ page, input }) => handlePdf(page, input.options.out),
+		run: ({ page, input, request }) =>
+			handlePdf(page, input.options.out, request.json),
 	}),
 	trace: commandGroup(
 		{
@@ -197,15 +198,15 @@ export const artifactsCommands = {
 					screenshots: z.boolean().optional(),
 					snapshots: z.boolean().optional(),
 				}),
-				run: ({ sessionContext, trace, input }) =>
-					trace.start(sessionContext.tracing, input.options),
+				run: ({ sessionContext, trace, input, request }) =>
+					trace.start(sessionContext.tracing, input.options, request.json),
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveTrace"),
 				defaultTimeoutMs: 30_000,
 				options: z.object({ out: callerPath().optional() }),
-				run: ({ sessionContext, trace, input }) =>
-					trace.stop(sessionContext.tracing, input.options.out),
+				run: ({ sessionContext, trace, input, request }) =>
+					trace.stop(sessionContext.tracing, input.options.out, request.json),
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.readLastPublishedTraceRecordingState"),
@@ -222,9 +223,9 @@ export const artifactsCommands = {
 					latest: z.boolean().optional(),
 					port: z.string().optional(),
 				}),
-				run: ({ input, executionDeadline, signal }) =>
+				run: ({ input, executionDeadline, signal, request }) =>
 					viewTrace(
-						{ path: input.args.target, ...input.options },
+						{ path: input.args.target, ...input.options, json: request.json },
 						{ executionDeadline, signal },
 					),
 			}),
@@ -248,9 +249,15 @@ export const artifactsCommands = {
 					if (options.size !== undefined && !size)
 						throw new Error(t("help.artifacts.invalidSizeFormatExpectedWxhE"));
 					return {
-						run: ({ withPage, videoState, trace }) =>
+						run: ({ withPage, videoState, trace, request }) =>
 							withPage(({ page }) =>
-								startVideo(videoState, page, size, trace.capturesScreens),
+								startVideo(
+									videoState,
+									page,
+									size,
+									trace.capturesScreens,
+									request.json,
+								),
 							),
 					};
 				},
@@ -264,7 +271,7 @@ export const artifactsCommands = {
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),
-				run: ({ videoStatus }) => ({ ok: true, data: videoStatus() }),
+				run: ({ videoStatus, json }) => videoStatus(json),
 			}),
 			list: inspectCommand({
 				description: t("help.artifacts.listSavedVideos"),

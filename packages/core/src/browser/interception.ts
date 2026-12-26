@@ -87,12 +87,12 @@ export class Rule {
 			allowOrigin,
 			resourceTypes: types && [...types],
 			...(abort
-				? { abort: true }
+				? { action: "abort", abort: true }
 				: passthrough
-					? { passthrough: true }
+					? { action: "passthrough", passthrough: true }
 					: handler
-						? { handler: basename(handler) }
-						: { status, contentType }),
+						? { action: "handler", handler: basename(handler) }
+						: { action: "mock", status, contentType }),
 			...this.counts,
 			...(types?.has("websocket") && {
 				messages: { ...this.messages },

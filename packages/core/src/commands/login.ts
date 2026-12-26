@@ -11,7 +11,7 @@ import {
 	TRUST_PROJECT_CONFIG_ENV,
 	trustsConfiguredLogin,
 } from "../config/schema.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 const PREFERRED_CONTROL_MS = 5_000;
 const DEFAULT_USERNAME_FIELDS = ["Username", "Email"] as const;
@@ -26,6 +26,7 @@ export async function handleLogin(
 	page: Page,
 	envName: string,
 	saveImage: PageEnvironment["saveImage"],
+	json = false,
 ): Promise<Response> {
 	if (!config) {
 		return {
@@ -101,6 +102,7 @@ export async function handleLogin(
 		await waitForSuccess(page, envConfig);
 
 		const currentUrl = page.url();
+		if (json) return jsonResponse({ environment: envName, url: currentUrl });
 		return {
 			ok: true,
 			data: t("commands.login.loggedInCurrentPage", { envName, currentUrl }),
@@ -110,6 +112,7 @@ export async function handleLogin(
 
 		// Auto-screenshot on failure
 		let screenshotInfo = "";
+		let attachments: Response["attachments"];
 		try {
 			const screenshotPath = join(
 				artifactDirectory("screenshots"),
@@ -117,6 +120,14 @@ export async function handleLogin(
 			);
 			await saveImage({ path: screenshotPath, viewport: true });
 			screenshotInfo = t("commands.login.screenshotSaved", { screenshotPath });
+			if (json)
+				attachments = [
+					{
+						name: t("commands.login.failureScreenshot"),
+						path: screenshotPath,
+						contentType: "image/png",
+					},
+				];
 		} catch {
 			// Ignore screenshot failure
 		}
@@ -124,6 +135,7 @@ export async function handleLogin(
 		return {
 			ok: false,
 			error: t("commands.login.loginFailed", { message, screenshotInfo }),
+			...(attachments && { attachments }),
 		};
 	}
 }

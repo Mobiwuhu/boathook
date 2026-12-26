@@ -81,9 +81,16 @@ test("text and JSON preserve failed API assertions", async () => {
 	const json = await runApiAssert(wrongStatus, true);
 	expect(json.ok).toBe(false);
 	if (!json.ok)
-		expect(JSON.parse(json.error).assertions).toEqual([
-			{ name: "Status", passed: false, detail: "200 (expected 404)" },
-		]);
+		expect(json.report?.data).toMatchObject({
+			assertions: [
+				{
+					kind: "status",
+					name: "Status",
+					passed: false,
+					detail: "200 (expected 404)",
+				},
+			],
+		});
 });
 
 test("api-assert reads its schema from the caller directory", async () => {
@@ -107,7 +114,12 @@ test("api-assert reads its schema from the caller directory", async () => {
 			ok: true,
 			data: {
 				assertions: [
-					{ name: "Schema", passed: true, detail: `Valid against ${path}` },
+					{
+						kind: "schema",
+						name: "Schema",
+						passed: true,
+						detail: `Valid against ${path}`,
+					},
 				],
 			},
 		});
@@ -161,15 +173,17 @@ test("fails negative body and size checks when the response body is unreadable",
 	);
 	expect(result.ok).toBe(false);
 	if (!result.ok)
-		expect(JSON.parse(result.error)).toMatchObject({
+		expect(result.report?.data).toMatchObject({
 			size: null,
 			assertions: [
 				{
+					kind: "bodyNotContains",
 					name: "Body not contains",
 					passed: false,
 					detail: "Read response body: body unavailable",
 				},
 				{
+					kind: "maxSize",
 					name: "Size",
 					passed: false,
 					detail: "Read response body: body unavailable",

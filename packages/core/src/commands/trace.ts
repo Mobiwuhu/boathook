@@ -40,6 +40,7 @@ export function createTraceRecorder({
 				screenshots = false,
 				snapshots = false,
 			}: { screenshots?: boolean; snapshots?: boolean },
+			json = false,
 		): Promise<Response> {
 			if (startedAt !== undefined)
 				return {
@@ -58,6 +59,13 @@ export function createTraceRecorder({
 					}),
 				};
 			}
+			if (json)
+				return jsonResponse({
+					recording: true,
+					startedAt,
+					screenshots,
+					snapshots,
+				});
 			const features = [
 				screenshots && "screenshots",
 				snapshots && "snapshots",
@@ -73,6 +81,7 @@ export function createTraceRecorder({
 		async stop(
 			tracing: Pick<Tracing, "stop">,
 			out?: string,
+			json = false,
 		): Promise<Response> {
 			if (startedAt === undefined)
 				return {
@@ -128,6 +137,11 @@ export function createTraceRecorder({
 					attachments,
 				};
 			}
+			if (json)
+				return {
+					...jsonResponse({ path: resolve(savePath), elapsedSeconds: elapsed }),
+					attachments,
+				};
 			return {
 				ok: true,
 				data: t("commands.trace.traceSavedSRecordingViewSession", {
@@ -209,7 +223,12 @@ async function spawnViewer(
 }
 
 export async function viewTrace(
-	{ path, latest, port }: { path?: string; latest?: boolean; port?: string },
+	{
+		path,
+		latest,
+		port,
+		json,
+	}: { path?: string; latest?: boolean; port?: string; json?: boolean },
 	{
 		spawn = spawnViewer,
 		tracesDir = tracesDirectory,
@@ -239,6 +258,7 @@ export async function viewTrace(
 		return { ok: false, error: t("commands.trace.invalidPort") };
 	try {
 		const { pid, url } = await spawn(tracePath, port, stepSignal(execution));
+		if (json) return jsonResponse({ path: tracePath, url, pid });
 		const parts = [
 			t("commands.trace.traceViewerOpened", { value: basename(tracePath) }),
 			url,

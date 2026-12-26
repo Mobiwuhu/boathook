@@ -39,7 +39,6 @@ export async function run(argv: string[]): Promise<void> {
 			timeout,
 			observe,
 		} = parsed;
-		command = cmd;
 		json = parsed.json;
 		session = selected;
 		const daemonCommand = BUILTIN_COMMANDS.has(cmd);
@@ -48,6 +47,7 @@ export async function run(argv: string[]): Promise<void> {
 			["help", "--help", "-h"].includes(cmd) ||
 			args.some((arg) => arg === "--help" || arg === "-h");
 		if (discovery || help) {
+			command = discovery ? cmd : "help";
 			const pluginHelp = help && (cmd === "help" ? args[0] : cmd) === "plugin";
 			if ((discovery || pluginHelp) && parsed.draft)
 				session = await requireTemplateLoginSession(parsed.draft);
@@ -76,13 +76,14 @@ export async function run(argv: string[]): Promise<void> {
 							...matches.map((item) => `  ${item.name}  ${item.description}`),
 						].join("\n");
 			writeResult(
-				cmd,
+				command,
 				{ commands: matches, globals: globalFlags },
 				{ json, text },
 			);
 			return;
 		}
 		const operands = separator === -1 ? args : [...args, "--", ...rawArgs];
+		if (daemonCommand) command = cmd;
 		if (!daemonCommand) {
 			const local = indexCommands(createProgram(json));
 			const words = [cmd === "--version" ? "version" : cmd, ...operands];
@@ -92,8 +93,10 @@ export async function run(argv: string[]): Promise<void> {
 				await match.command.execute(match.argv, parsed);
 				return;
 			}
+			const paths = Array.from(local.keys());
+			if (paths.some((path) => path.startsWith(`${cmd} `))) command = cmd;
 			const group = words.join(" ");
-			if (Array.from(local.keys()).some((path) => path.startsWith(`${group} `)))
+			if (paths.some((path) => path.startsWith(`${group} `)))
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
 					t("cli.command.missingSubcommandRunHelpUsage", { group }),
@@ -107,34 +110,27 @@ export async function run(argv: string[]): Promise<void> {
 					}),
 					2,
 				);
-			if (inputHold || observe)
-				throw new CommandError(
-					"INVALID_ARGUMENTS",
-					t("cli.command.inputHoldsAndObservationsRequireBuilt"),
-					2,
-				);
 		}
+		// Resolve the public path before operand and session validation can fail.
+		const onCommand = (name: string) => {
+			command = name;
+		};
+		const call = daemonCommand
+			? commandCall([cmd, ...operands], undefined, onCommand)
+			: undefined;
 		session = parsed.draft
 			? await requireTemplateLoginSession(parsed.draft)
 			: selectSession(session);
-		if (!daemonCommand) {
-			command = [cmd, args[0]].join(" ");
+		if (!call) {
 			await runPluginCommand({
+				...parsed,
 				session,
 				args: operands,
-				json,
-				timeout,
-				tab,
-				snapshotId,
-				onCommand: (name) => {
-					command = name;
-				},
+				onCommand,
 			});
 			return;
 		}
 		const cwd = process.cwd();
-		const call = commandCall([cmd, ...operands]);
-		command = call.command;
 		await readBuiltinCliInput(call, Bun.stdin);
 		const response = await sessionRequest(session, {
 			...call,

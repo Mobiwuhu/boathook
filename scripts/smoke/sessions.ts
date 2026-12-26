@@ -276,9 +276,14 @@ async function checkOfflineQueries(): Promise<void> {
 		await run("help", "snapshot"),
 		/boathook \[--json\] --session NAME snapshot/,
 	);
-	assert.ok((await run("help", "help")).includes("boathook help [COMMAND]"));
-	assert.match(await run("help", "version"), /boathook version/);
-	assert.match(await run("help", "plugin"), /boathook plugin install SOURCE/);
+	assert.ok(
+		(await run("help", "help")).includes("boathook [--json] help [COMMAND]"),
+	);
+	assert.match(await run("help", "version"), /boathook \[--json\] version/);
+	assert.match(
+		await run("help", "plugin"),
+		/boathook \[--json\] plugin install SOURCE/,
+	);
 	assert.equal(
 		await run("plugin", "install", "example", "--help"),
 		await run("help", "plugin", "install"),
@@ -507,7 +512,60 @@ async function checkOfflineQueries(): Promise<void> {
 			),
 		);
 	}
-	assert.deepEqual(JSON.parse(await run("--json", "session", "list")).data, []);
+	assert.deepEqual(JSON.parse(await run("--json", "session", "list")), {
+		ok: true,
+		command: "session list",
+		data: [],
+	});
+	for (const [expected, code, exit, args] of [
+		["boathook", "COMMAND_NOT_FOUND", 2, ["not-a-command", "secret"]],
+		[
+			"session logs",
+			"INVALID_ARGUMENTS",
+			2,
+			["session", "logs", "demo", "--out", "secret", "--out", "other"],
+		],
+		[
+			"storage local set",
+			"INVALID_ARGUMENTS",
+			2,
+			[
+				"--session",
+				"missing",
+				"storage",
+				"local",
+				"set",
+				"k",
+				"v",
+				"--unknown",
+			],
+		],
+		["network request", "SESSION_REQUIRED", 2, ["network", "request", "id"]],
+		[
+			"intercept add",
+			"SESSION_NOT_FOUND",
+			2,
+			["--session", "missing", "intercept", "add", "**/path", "--abort"],
+		],
+		[
+			"plugin",
+			"SESSION_NOT_FOUND",
+			2,
+			["--session", "missing", "plugin", "unknown", "secret"],
+		],
+	] as const) {
+		const result = await command(["--json", ...args], undefined, scratch, {
+			BOATHOOK_SESSION: "",
+		});
+		assert.equal(result.code, exit, result.out);
+		const receipt = JSON.parse(result.out);
+		assert.equal(receipt.ok, false);
+		assert.equal(receipt.command, expected);
+		assert.equal(receipt.error.code, code);
+	}
+	console.log(
+		"PASS: JSON paths are resolved before validation and never include arguments",
+	);
 	const lateFormat = await command(["session", "list", "--format", "json"]);
 	assert.equal(lateFormat.code, 2);
 	assert.match(lateFormat.err, /^INVALID_ARGUMENTS:/);
@@ -1521,6 +1579,7 @@ async function checkPaths() {
 		caller,
 	);
 	assert.equal(trace.code, 0, trace.out + trace.err);
+	assert.equal(JSON.parse(trace.out).data.path, join(caller, "trace.zip"));
 	assert.deepEqual(JSON.parse(trace.out).attachments, [
 		{
 			name: "Trace",
@@ -4019,9 +4078,23 @@ async function checkTimingExample(url: string) {
 		}),
 	);
 	assert.equal(started.code, 0, JSON.stringify(started));
-	const { data } = JSON.parse(
-		await run("--json", "--session", session, "plugin", "timing", "timing"),
-	);
+	const path = ["plugin", "timing", "timing"];
+	const scope = ["--json", "--session", session];
+	const help = JSON.parse(await run(...scope, "help", ...path));
+	assert.ok(help.data.commands[0].usage.includes("[--json]"));
+	for (const args of [
+		[...path, "--unknown"],
+		["--observe", ...path],
+	]) {
+		const invalid = await command([...scope, ...args]);
+		assert.equal(invalid.code, 2, invalid.out);
+		const result = JSON.parse(invalid.out);
+		assert.equal(result.command, path.join(" "));
+		assert.equal(result.error.code, "INVALID_ARGUMENTS");
+	}
+	const timing = JSON.parse(await run(...scope, ...path));
+	assert.equal(timing.command, path.join(" "));
+	const { data } = timing;
 	assert.equal(data.url, url);
 	for (const field of [
 		"ttfb",
@@ -4270,6 +4343,19 @@ async function checkPlugin(url: string) {
 			({ name }: { name: string }) => name === "plugin fixture show page",
 		),
 	);
+	const badOperand = await command([
+		"--json",
+		...scoped,
+		"plugin",
+		"fixture",
+		"show",
+		"page",
+		"--unknown",
+		"private-operand",
+	]);
+	assert.equal(badOperand.code, 2, badOperand.out);
+	assert.equal(JSON.parse(badOperand.out).command, "plugin fixture show page");
+	assert.equal(JSON.parse(badOperand.out).error.code, "INVALID_ARGUMENTS");
 	const stale = await command([
 		"--json",
 		...scoped,
@@ -5079,6 +5165,10 @@ async function checkInstalledPlugin(url: string) {
 	assert.deepEqual(
 		help.commands.map(({ name }: { name: string }) => name),
 		[`plugin ${installed.id} title`],
+	);
+	assert.equal(
+		help.commands[0].usage,
+		"boathook [--json] --session NAME plugin installed-fixture title",
 	);
 	assert.equal(help.commands[0].plugin.apiVersion, PLUGIN_API_VERSION);
 	assert.equal(

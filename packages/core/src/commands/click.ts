@@ -2,7 +2,7 @@ import { t } from "@boathook/i18n";
 import type { ElementHandle, Locator } from "playwright";
 import { driverOptions } from "../browser/driver.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/result.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { type ClickInput, clickInput } from "./pointer.ts";
 
 async function withNearest(
@@ -47,18 +47,27 @@ type ActivationOptions = {
 	near?: string;
 	input?: ClickInput;
 	double?: boolean;
+	json?: boolean;
 };
 
 export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near, input, double }: ActivationOptions = {},
+	{ near, input, double, json }: ActivationOptions = {},
 ): Promise<Response> {
 	const activate = async (element: Locator | ElementHandle) => {
 		const options = { ...driverOptions(), ...clickInput(input ?? {}) };
 		if (double) await element.dblclick(options);
 		else await element.click(options);
+		if (json)
+			return jsonResponse({
+				clicked: true,
+				target,
+				button: input?.button ?? "left",
+				clickCount: double ? 2 : 1,
+				near,
+			});
 		return {
 			ok: true as const,
 			data: double

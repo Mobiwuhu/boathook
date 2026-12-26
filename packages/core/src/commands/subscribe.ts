@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import type { ConsoleBuffer } from "../browser/cdp-console.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import {
 	type ExecutionScope,
 	stepTimeout,
@@ -21,6 +21,7 @@ export async function handleSubscribe(
 		idleTimeout: number;
 	},
 	{ executionDeadline, signal }: ExecutionScope,
+	json = false,
 ): Promise<Response> {
 	const eventTypes = options.events?.split(",") ?? [
 		"navigation",
@@ -65,7 +66,7 @@ export async function handleSubscribe(
 		};
 	}
 
-	const events: string[] = [];
+	const events: Record<string, unknown>[] = [];
 	const listeners: (() => void)[] = [];
 	const finished = Promise.withResolvers<void>();
 	const idleTimer = setTimeout(finished.resolve, idleMs);
@@ -73,7 +74,7 @@ export async function handleSubscribe(
 	const endCapture = () => finished.resolve();
 
 	const addEvent = (event: Record<string, unknown>) => {
-		events.push(JSON.stringify(event));
+		events.push(event);
 		idleTimer.refresh();
 	};
 
@@ -186,8 +187,9 @@ export async function handleSubscribe(
 		for (const cleanup of listeners) cleanup();
 	}
 
+	if (json) return jsonResponse(events);
 	return {
 		ok: true,
-		data: events.join("\n"),
+		data: events.map((event) => JSON.stringify(event)).join("\n"),
 	};
 }

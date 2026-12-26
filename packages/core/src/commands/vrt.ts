@@ -8,7 +8,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
 import { z } from "zod";
@@ -59,7 +59,7 @@ async function loadConfig() {
 	);
 }
 
-export function vrtInit(): Response {
+export function vrtInit(json = false): Response {
 	const dirs = [
 		DEFAULT_VRT_DIR,
 		join(DEFAULT_VRT_DIR, "baselines"),
@@ -72,10 +72,17 @@ export function vrtInit(): Response {
 	}
 
 	const configPath = join(DEFAULT_VRT_DIR, "config.json");
-	if (!existsSync(configPath)) {
+	const created = !existsSync(configPath);
+	if (created) {
 		writeFileSync(configPath, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`);
 	}
 
+	if (json)
+		return jsonResponse({
+			directory: resolve(DEFAULT_VRT_DIR),
+			configPath: resolve(configPath),
+			created,
+		});
 	return {
 		ok: true,
 		data: t("commands.vrt.vrtInitializedInBaselinesBaselineScreenshots", {
@@ -144,6 +151,7 @@ async function captureSet(
 export async function vrtBaseline(
 	page: Page,
 	urls: readonly string[] = [],
+	json = false,
 ): Promise<Response> {
 	const config = await loadConfig();
 	const targets = captureTargets(config, urls);
@@ -158,6 +166,7 @@ export async function vrtBaseline(
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
 	await captureSet(page, config, targets, baselinesDir);
 	const captured = [...targets.keys()];
+	if (json) return jsonResponse({ directory: resolve(baselinesDir), captured });
 	return {
 		ok: true,
 		data: t("commands.vrt.capturedBaselineScreenshotS", {
@@ -273,7 +282,15 @@ export async function vrtCheck(
 		const report = { pass: allPass, passCount, failCount, results };
 		return allPass
 			? jsonResponse(report, 2)
-			: { ok: false, error: JSON.stringify(report, null, 2) };
+			: {
+					ok: false,
+					error: t("commands.vrt.vrtCheckPassed", {
+						suffix: "FAIL",
+						passCount,
+						length: results.length,
+					}),
+					report: jsonResponse(report),
+				};
 	}
 
 	const lines: string[] = [];
@@ -312,6 +329,7 @@ export async function vrtCheck(
 
 export function vrtUpdate(
 	selection: { all: true } | { name: string },
+	json = false,
 ): Response {
 	const currentDir = join(DEFAULT_VRT_DIR, "current");
 	const baselinesDir = join(DEFAULT_VRT_DIR, "baselines");
@@ -362,6 +380,7 @@ export function vrtUpdate(
 		};
 	}
 
+	if (json) return jsonResponse({ directory: resolve(baselinesDir), updated });
 	return {
 		ok: true,
 		data: t("commands.vrt.updatedBaselineS", {

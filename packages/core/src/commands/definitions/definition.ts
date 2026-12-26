@@ -458,7 +458,7 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 		},
 	);
 	const invocation = [
-		t("help.definition.jsonSessionName", {
+		t("help.definition.sessionName", {
 			prefix,
 			suffix: command.requiresTab ? t("help.definition.tabTab") : "",
 		}),

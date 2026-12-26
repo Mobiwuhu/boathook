@@ -18,8 +18,9 @@ export async function handleAttr(
 			ok: false,
 			error: t("commands.attr.targetChangedWhileReadingAttributes"),
 		};
+	const text = attributes[0]?.value ?? "";
 	return {
 		ok: true,
-		data: attributes[0]?.value || t("commands.attr.noAttributes", { target }),
+		data: json || text ? text : t("commands.attr.noAttributes", { target }),
 	};
 }

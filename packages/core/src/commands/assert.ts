@@ -9,7 +9,7 @@ import {
 	validateMatches,
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 type AssertResult = {
 	passed: boolean;
@@ -156,16 +156,19 @@ function formatConditionLabel(condition: AssertCondition): string {
 export async function handleAssert(
 	page: DocumentRoot,
 	condition: AssertCondition,
+	json = false,
 ): Promise<Response> {
 	const label = formatConditionLabel(condition);
 	const result = await evaluateAssertCondition(page, condition);
 
 	if (result.passed) {
+		if (json) return jsonResponse({ passed: true, condition });
 		return { ok: true, data: t("commands.assert.passed", { label }) };
 	}
 
 	return {
 		ok: false,
 		error: t("commands.assert.fail", { label, reason: result.reason }),
+		...(json && { report: jsonResponse({ passed: false, condition }) }),
 	};
 }

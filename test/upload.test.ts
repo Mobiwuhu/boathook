@@ -9,7 +9,9 @@ import { prepareCli } from "./support/commands.ts";
 
 function handleUpload(page: never, args: string[]) {
 	const call = prepareCli(pageCommands.upload, "upload", args);
-	return call.ok ? call.run({ target: () => page } as never) : call;
+	return call.ok
+		? call.run({ target: () => page, request: {} } as never)
+		: call;
 }
 
 import { assignRefs } from "./support/refs.ts";

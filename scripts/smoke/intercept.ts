@@ -198,6 +198,7 @@ export async function checkInterception({
 			resolve(import.meta.dir, "../../examples/plan.js"),
 		);
 		assert.equal(registration.state, "active");
+		assert.equal(registration.action, "handler");
 		assert.equal(registration.replacedRuleId, null);
 		await cli("tab", "rename", "edit");
 		assert.equal(
@@ -418,7 +419,7 @@ export async function checkInterception({
 			"PASS: remove and clear abort the last paused POST before Chromium resumes network traffic",
 		);
 		const scoped = "**/api/guard/scoped";
-		await data(
+		const mockRule = await data(
 			"intercept",
 			"add",
 			scoped,
@@ -429,6 +430,9 @@ export async function checkInterception({
 			"--status",
 			"423",
 		);
+		assert.equal(mockRule.action, "mock");
+		assert.equal(mockRule.status, 423);
+		assert.equal(mockRule.pattern, scoped);
 		assert.equal(await probe("scoped"), "423");
 		assert.equal(await probe("scoped", "GET"), "200");
 		assert.equal(
@@ -477,6 +481,7 @@ export async function checkInterception({
 			await fail("intercept", "add", scoped, "--type", "xhr", "--abort"),
 			"INTERCEPT_CONFLICT",
 		);
+		assert.equal(blockedRule.action, "abort");
 		assert.equal(await probe("scoped"), "blocked");
 		assert.equal(
 			(await data("intercept", "list"))[0].ruleId,
@@ -938,7 +943,7 @@ export async function checkInterception({
 			),
 		);
 		await cli("intercept", "remove", "**/stream/*");
-		await addSocket("--passthrough");
+		assert.equal((await addSocket("--passthrough")).action, "passthrough");
 		const kept = await clearAndSend("proxy");
 		assert.equal((await data("intercept", "list"))[0].passthrough, true);
 		assert.deepEqual(

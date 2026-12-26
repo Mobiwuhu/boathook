@@ -59,13 +59,14 @@ export const workflowsCommands = {
 		plan: ({ args, options }) => {
 			const model = resolveModel(options);
 			return {
-				run: ({ page, environment, signal, executionDeadline }) =>
+				run: ({ page, environment, signal, executionDeadline, request }) =>
 					handleAssertAi(
 						page,
 						args.assertion.join(" "),
 						model,
 						environment.saveImage,
 						{ signal, executionDeadline },
+						request.json,
 					),
 			};
 		},
@@ -144,15 +145,17 @@ export const workflowsCommands = {
 		{
 			init: parsedSessionCommand({
 				description: t("help.workflows.initializeVrtDirectoryAndConfiguration"),
-				run: () => vrtInit(),
+				run: ({ request }) => vrtInit(request.json),
 			}),
 			baseline: parsedContextCommand({
 				description: t(
 					"help.workflows.captureBaselineScreenshotsTemporaryPage",
 				),
 				options: z.object({ url: z.array(z.url()).optional() }),
-				run: ({ input, withScratchPage }) =>
-					withScratchPage((page) => vrtBaseline(page, input.options.url)),
+				run: ({ input, withScratchPage, request }) =>
+					withScratchPage((page) =>
+						vrtBaseline(page, input.options.url, request.json),
+					),
 			}),
 			check: parsedContextCommand({
 				description: t(
@@ -177,8 +180,14 @@ export const workflowsCommands = {
 					only: z.string().min(1).optional(),
 				}),
 				plan: ({ options: { all, only } }) => {
-					if (all && !only) return { run: () => vrtUpdate({ all: true }) };
-					if (only && !all) return { run: () => vrtUpdate({ name: only }) };
+					if (all && !only)
+						return {
+							run: ({ request }) => vrtUpdate({ all: true }, request.json),
+						};
+					if (only && !all)
+						return {
+							run: ({ request }) => vrtUpdate({ name: only }, request.json),
+						};
 					throw new Error(t("help.workflows.specifyEitherAllOrOnlyName"));
 				},
 			}),
