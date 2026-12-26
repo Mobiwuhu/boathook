@@ -890,6 +890,8 @@ bun run test:integration
 bun run test:network
 ```
 
+不带参数的 `bun run test:integration` 每次并行运行两组，直至完成全部测试组。传入组名可让各组在独立进程中并行运行，例如 `bun run test:integration lifecycle config`。可按[测试组清单](scripts/smoke/suites.ts)和 [CI 矩阵](.github/workflows/ci.yml)复现单个分片。
+
 最后两条命令会使用 Chrome、独立的用户资料和本地测试服务。网络测试还需要 OpenSSL。
 
 安装 Java 和 TLC 后，可运行[有界模型检查](test/model/SessionControl.tla)，验证选页、命令顺序和清理行为。上游会替换 v1.8.0 的下载文件。要复现 [CI 构建](.github/workflows/ci.yml)，请用 Apache Ant 构建工作流中固定的 TLA+ Tools 源码版本。`parallel` 场景展示两个标签页并行调用浏览器的轨迹。`observe` 检查跨页观察只使用空闲标签页，`unsafe-read` 展示移除这一条件后的并发冲突。

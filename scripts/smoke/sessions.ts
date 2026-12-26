@@ -66,31 +66,10 @@ import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
 import { checkStorage } from "./storage.ts";
+import type { Suite } from "./suites.ts";
 import { checkTabPolicy } from "./tab-policy.ts";
 import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
-
-// The two suites have independent profile, socket, server and cleanup state.
-// Wait for both, even when one fails, so neither leaves browser processes behind.
-const suite = Bun.argv[2];
-if (!suite) {
-	const children = ["lifecycle", "pages"].map((name) =>
-		Bun.spawn([process.execPath, import.meta.path, name], {
-			stdout: "inherit",
-			stderr: "inherit",
-		}),
-	);
-	const codes = await Promise.all(children.map((child) => child.exited));
-	if (codes.some((code) => code !== 0)) {
-		console.error("Session smoke exit codes", {
-			lifecycle: codes[0],
-			pages: codes[1],
-		});
-		process.exit(1);
-	}
-	process.exit(0);
-}
-assert(suite === "lifecycle" || suite === "pages");
 
 const repo = resolve(import.meta.dir, "../..");
 const binary = process.env.BOATHOOK_SMOKE_BINARY ?? join(repo, "dist/boathook");
@@ -108,7 +87,7 @@ async function writeConfigFile(json: string): Promise<string> {
 	return path;
 }
 
-const sessions = new Set(suite === "lifecycle" ? ["qa", "qb"] : []);
+const sessions = new Set<string>();
 const state = join(
 	scratch,
 	"profiles",
@@ -146,7 +125,7 @@ const signInHtml = `<!doctype html>
 	<label>Password <input name="password" type="password" autocomplete="new-password"></label>
 	<button style="display:block;margin-top:150px">Sign in</button>
 </form>`;
-let delayFirstNavigation = true;
+let delayFirstNavigation = false;
 let heldWrites = 0;
 let drainResponse: (() => Promise<Response>) | undefined;
 const fixture = Bun.serve({
@@ -673,6 +652,7 @@ async function clickCheck(name: string, selector = "--session"): Promise<void> {
 }
 
 async function checkSessions(url: string) {
+	delayFirstNavigation = true;
 	const [one, two] = await Promise.all([
 		run("--json", "session", "start", "qa", "--url", url),
 		run("--json", "session", "start", "qa", "--url", url),
@@ -5513,79 +5493,95 @@ async function checkCanvasPlugin(
 	);
 }
 
-async function checkLifecycle() {
-	await checkOfflineQueries();
-	await buildFixtureSdk(fixtureSdk, repo);
-	await checkAbandonedStarts();
-	// Exercise simultaneous browser startups before opening qa and qb.
-	await checkInstanceLimits();
-	await checkSessions(fixture.url.href);
-	await checkIdleShutdown(fixture.url.href);
-	await checkRetention();
-	await checkColdStart(fixture.url.href);
-	await checkDispatch();
-	await checkPaths();
-	await checkChromeArgs();
-	await checkCommandConfig(fixture.url.href);
-	await checkEventCapture();
-	await checkRunCode();
-	await checkCancellation();
-	await checkForcedStop(fixture.url.href);
-	await checkTemplate(fixture.url.href);
-	await checkVerifiedTemplate(fixture.url.href);
-	await checkImportedTemplate(fixture.url.href);
-	await run("session", "stop", "qa");
-	await checkMultiSiteDraft(fixture.url.href);
-	await checkPlugin(fixture.url.href);
-	await checkDisposalFailures(fixture.url.href);
-	await checkRollback(fixture.url.href);
-	await checkScopedRegistryPlugin();
-	await checkInstalledPlugin(fixture.url.href);
-	await checkTabs();
-	await run("session", "stop", "qb");
-	await checkTimingExample(fixture.url.href);
-	await checkCommandRecovery(fixture.url.href);
-	await checkNamedTabs(fixture.url.href);
-	await checkPageResources(fixture.url.href);
-	await checkTabExecution();
-	await checkTabRestoreAfterOutage();
-	console.log(
-		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
-	);
-}
-
-async function checkPages() {
-	await checkTargets({ run, command, sessions, scratch });
-	await checkOpenings({ run, command, sessions, scratch });
-	await checkDialogs({ run, command, sessions, scratch });
-	await checkObservations({ run, command, sessions, scratch });
-	await checkEnvironment({ run, command, sessions, scratch });
-	await checkDisplay({ run, command, sessions, scratch });
-	await checkImagePoints(scratch);
-	await checkDom({ run, command, sessions, scratch });
-	await checkTabPolicy({ run, command, sessions, scratch });
-	await checkFind({ run, command, sessions, scratch });
-	await checkWait({ run, command, sessions, scratch });
-	await checkDownload({ run, command, sessions, scratch });
-	await checkScroll({ run, command, sessions, scratch });
-	await checkKeyboard({ run, command, sessions, scratch });
-	await checkPointer({ run, command, sessions, scratch });
-	await checkSnapshot({ run, command, sessions, scratch });
-	await checkDiffUrl({ run, command, sessions, scratch });
-	await checkImages({ run, command, sessions, scratch });
-	await checkNetworkCommands({ run, command, sessions, scratch });
-	await checkInterception({ run, command, sessions, scratch });
-	await checkStorage({ run, command, sessions, scratch });
-	await checkClipboard({ run, command, sessions, scratch });
-	await checkHolds({ run, command, sessions, scratch });
-	await checkNavigation({ run, command, sessions, scratch });
-	await checkPinAndDialogs({ command, scratch });
-	await checkConditions({ run, command, sessions, scratch });
-}
+// Each CI process owns its fixture, state directory, sockets and cleanup.
+// Keep checks that share a session or template in the same suite.
+const suites: Record<Suite, () => Promise<void>> = {
+	async lifecycle() {
+		sessions.add("qa");
+		sessions.add("qb");
+		await checkAbandonedStarts();
+		await checkInstanceLimits();
+		await checkSessions(fixture.url.href);
+		await checkIdleShutdown(fixture.url.href);
+		await checkDispatch();
+		await checkPaths();
+		await checkRunCode();
+		await checkCancellation();
+		await checkForcedStop(fixture.url.href);
+		await run("session", "stop", "qa");
+		await checkTabs();
+		await run("session", "stop", "qb");
+	},
+	async config() {
+		await checkRetention();
+		await checkColdStart(fixture.url.href);
+		await checkChromeArgs();
+		await checkCommandConfig(fixture.url.href);
+		await checkEventCapture();
+		await checkNamedTabs(fixture.url.href);
+		await checkPageResources(fixture.url.href);
+		await checkTabExecution();
+		await checkTabRestoreAfterOutage();
+		await checkCommandRecovery(fixture.url.href);
+	},
+	async plugins() {
+		sessions.add("qb");
+		await run("session", "start", "qb", "--url", fixture.url.href);
+		await checkTemplate(fixture.url.href);
+		await checkVerifiedTemplate(fixture.url.href);
+		await checkImportedTemplate(fixture.url.href);
+		await checkMultiSiteDraft(fixture.url.href);
+		await checkPlugin(fixture.url.href);
+		await run("session", "stop", "qb");
+		await checkDisposalFailures(fixture.url.href);
+		await checkRollback(fixture.url.href);
+		await checkScopedRegistryPlugin();
+		await checkInstalledPlugin(fixture.url.href);
+		await checkTimingExample(fixture.url.href);
+	},
+	async pages() {
+		await checkTargets({ run, command, sessions, scratch });
+		await checkOpenings({ run, command, sessions, scratch });
+		await checkDialogs({ run, command, sessions, scratch });
+		await checkObservations({ run, command, sessions, scratch });
+		await checkEnvironment({ run, command, sessions, scratch });
+		await checkDisplay({ run, command, sessions, scratch });
+		await checkImagePoints(scratch);
+		await checkDom({ run, command, sessions, scratch });
+		await checkTabPolicy({ run, command, sessions, scratch });
+	},
+	async input() {
+		await checkFind({ run, command, sessions, scratch });
+		await checkWait({ run, command, sessions, scratch });
+		await checkDownload({ run, command, sessions, scratch });
+		await checkScroll({ run, command, sessions, scratch });
+		await checkKeyboard({ run, command, sessions, scratch });
+		await checkPointer({ run, command, sessions, scratch });
+		await checkSnapshot({ run, command, sessions, scratch });
+		await checkDiffUrl({ run, command, sessions, scratch });
+		await checkImages({ run, command, sessions, scratch });
+	},
+	async network() {
+		await checkNetworkCommands({ run, command, sessions, scratch });
+		await checkInterception({ run, command, sessions, scratch });
+		await checkStorage({ run, command, sessions, scratch });
+		await checkClipboard({ run, command, sessions, scratch });
+		await checkHolds({ run, command, sessions, scratch });
+		await checkNavigation({ run, command, sessions, scratch });
+		await checkPinAndDialogs({ command, scratch });
+		await checkConditions({ run, command, sessions, scratch });
+	},
+};
 
 try {
-	if (suite === "lifecycle") await checkLifecycle();
-	else await checkPages();
+	const name = Bun.argv[2] as Suite;
+	assert(Object.hasOwn(suites, name), `Unknown smoke suite: ${name}`);
+	// Offline checks require an empty workspace before the SDK is built.
+	if (name === "lifecycle") await checkOfflineQueries();
+	await buildFixtureSdk(fixtureSdk, repo);
+	console.log(`Running smoke suite: ${name}`);
+	await suites[name]();
+	console.log(`PASS: smoke suite ${name}`);
 } catch (error) {
 	await reportSessionLogs(state);
 	throw error;

@@ -200,7 +200,7 @@ run_model() {
 
   printf '\n%s\n' "$name"
   if [ -n "$violation" ] && [ "$status" -ne 0 ] && grep -Fq -e "Invariant $violation is violated." -e "Action property $violation is violated." -e "Temporal property $violation was violated" "$log"; then
-    if [ "$requested" = all ] || [ "$requested" = config ]; then
+    if [ "$requested" = all ] || [ "$requested" = except-wait ] || [ "$requested" = config ]; then
       printf 'Expected trace found for %s\n' "$violation"
     else
       cat "$log"
@@ -265,7 +265,7 @@ EOF
 }
 
 requested=${1:-all}
-if [ "$requested" = all ] || [ "$requested" = config ]; then
+if [ "$requested" = all ] || [ "$requested" = except-wait ] || [ "$requested" = config ]; then
   for scenario_name in config-read config-split config-restart config-stale config-merge config-resample; do
     check "$scenario_name"
   done
@@ -283,7 +283,9 @@ check_remaining() {
   done
 }
 
-if [ "$requested" = all ]; then
+if [ "$requested" = except-wait ]; then
+  check_remaining
+elif [ "$requested" = all ]; then
   # The wait graph takes about as long as the other scenarios combined.
   # Run it in a separate TLC workspace and propagate either failure.
   sh "$model_dir/check.sh" wait &

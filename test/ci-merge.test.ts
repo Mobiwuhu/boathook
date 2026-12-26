@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { evidence } from "../.github/scripts/verify-merge.ts";
+import { suites } from "../scripts/smoke/suites.ts";
 
 const push = {
 	repo: "owner/tool",
@@ -10,23 +11,44 @@ const push = {
 };
 const checkout = "5".repeat(40);
 type Step = {
+	run?: string;
 	name: string;
 	if?: string;
 	uses?: string;
 	with?: { ref?: string };
 };
-type Job = { steps: Step[]; strategy: { matrix: { os: string[] } } };
-async function load(file: string, name: string) {
+type Job = {
+	steps: Step[];
+	"runs-on": string;
+	strategy: {
+		matrix: {
+			suites?: string[];
+			group?: string[];
+			include: { os: string; job: string }[];
+		};
+	};
+	needs: string[];
+};
+async function load(file: string) {
 	const filePath = new URL(`../.github/workflows/${file}.yml`, import.meta.url);
 	const workflow = Bun.YAML.parse(await Bun.file(filePath).text()) as {
 		jobs: Record<string, Job>;
 	};
-	const job = workflow.jobs[name];
-	if (!job) throw Error(name);
-	return job;
+	return workflow.jobs;
 }
-const ci = await load("ci", "test");
-const benchmarks = await load("benchmarks", "benchmarks");
+const ci = await load("ci");
+const benchmarks = await load("benchmarks");
+const platforms = ci.test.strategy.matrix.include;
+function expand(jobs: Record<string, Job>, id: string) {
+	const job = jobs[id];
+	const matrix = job.strategy?.matrix;
+	return (matrix?.suites ?? matrix?.group ?? [""]).map((shard) => ({
+		os: job["runs-on"],
+		id,
+		shard,
+		steps: job.steps,
+	}));
+}
 function fixture(workflow: "ci" | "benchmarks" = "ci") {
 	const pr = {
 		number: 42,
@@ -50,18 +72,26 @@ function fixture(workflow: "ci" | "benchmarks" = "ci") {
 		tree: { sha: push.tree },
 		parents: [{ sha: push.base }, { sha: push.head }],
 	};
-	const platforms =
-		workflow === "ci" ? ci.strategy.matrix.os : ["ubuntu-24.04"];
-	const jobs = platforms.map((os) => ({
-		name: workflow === "ci" ? `test (${os})` : "benchmarks",
+	const instances =
+		workflow === "ci"
+			? [...platforms.map((p) => p.job), "models"].flatMap((id) =>
+					expand(ci, id),
+				)
+			: expand(benchmarks, "benchmarks");
+	const jobs = instances.map(({ os, id, shard, steps }) => ({
+		name: shard ? `${id} (${shard})` : id,
 		labels: [os],
 		head_sha: push.head,
 		run_id: run.id,
 		conclusion: "success",
-		steps: (workflow === "ci" ? ci : benchmarks).steps.map((step) => {
+		steps: steps.map((step) => {
 			const condition = step.if ?? "";
+			const prefix = condition.match(
+				/startsWith\(matrix.suites, '([^']+)'\)/,
+			)?.[1];
 			const skip =
-				(condition.includes("matrix.os") && os !== "ubuntu-24.04") ||
+				(prefix && !shard.startsWith(prefix)) ||
+				(condition.includes("github.job") && id !== "linux") ||
 				(condition.includes("runner.os") &&
 					!condition.includes(os.startsWith("macos") ? "macOS" : "Linux"));
 			return {
@@ -95,9 +125,42 @@ function fixture(workflow: "ci" | "benchmarks" = "ci") {
 	return { check, pr, run, listing, job, first, commit };
 }
 
+test("each protected platform covers every smoke suite exactly once", () => {
+	expect(platforms).toHaveLength(4);
+	expect(ci.test.needs).toContain("models");
+	for (const { job, os } of platforms) {
+		expect(ci.test.needs).toContain(job);
+		expect(ci[job]["runs-on"]).toBe(os);
+		const selected = expand(ci, job).flatMap(({ shard }) => shard.split(" "));
+		expect(selected.sort()).toEqual([...suites].sort());
+	}
+});
+
+test("a protected status requires every shard, including both Linux model checks", () => {
+	const gate = ci.test.steps[0];
+	if (!gate?.run) throw Error("missing platform gate");
+	for (const { job } of platforms) {
+		for (const result of ["success", "skipped", "cancelled", "failure", ""]) {
+			for (const models of ["success", "skipped", "cancelled", "failure", ""]) {
+				const { exitCode } = Bun.spawnSync(["bash", "-e", "-c", gate.run], {
+					env: {
+						...process.env,
+						RESULT: result,
+						MODELS: models,
+						PLATFORM: job,
+					},
+				});
+				expect(exitCode === 0).toBe(
+					result === "success" && (job !== "linux" || models === "success"),
+				);
+			}
+		}
+	}
+});
+
 test("only a matching PR checkout with all four real platform workflows can be reused", async () => {
 	const { check, listing } = fixture();
-	expect(listing.jobs).toHaveLength(4);
+	expect(listing.jobs).toHaveLength(13);
 	expect(await check()).toBe(10);
 	for (const { steps } of listing.jobs) {
 		for (const step of steps) {
@@ -107,7 +170,11 @@ test("only a matching PR checkout with all four real platform workflows can be r
 			step.conclusion = "success";
 		}
 	}
-	for (const job of [ci, benchmarks]) {
+	for (const job of [
+		ci.models,
+		...platforms.map((p) => ci[p.job]),
+		benchmarks.benchmarks,
+	]) {
 		expect(job.steps[0]?.uses).toStartWith("actions/checkout@");
 		expect(job.steps[0]?.with?.ref).toBeUndefined();
 	}
