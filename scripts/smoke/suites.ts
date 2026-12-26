@@ -25,12 +25,12 @@ async function run(name: string) {
 
 if (import.meta.main) {
 	const requested = Bun.argv.slice(2);
-	// Keep local runs at two groups at a time. CI specifies a shard.
-	const names = requested.length ? requested : suites;
-	const width = requested.length || 2;
-	for (let i = 0; i < names.length; i += width) {
-		// Let every child finish cleanup even if another suite fails.
-		await Promise.all(names.slice(i, i + width).map(run));
-		if (process.exitCode) break;
+	// Each suite can start several browsers. Bound contention on three-suite
+	// runners without shortening the shard or changing any command deadlines.
+	const pending = requested.length ? requested : [...suites];
+	async function worker() {
+		for (let name = pending.shift(); name !== undefined; name = pending.shift())
+			await run(name);
 	}
+	await Promise.all([worker(), worker()]);
 }

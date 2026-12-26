@@ -373,7 +373,10 @@ export async function checkKeyboard({ run, command, sessions }: Harness) {
 		await background("tab", "keep", "throttled");
 		await background("frame", "switch", "--selector", "#child");
 		await background("type", "#name", "--clear", "background-child");
-		await background("press", "z");
+		// On focus restoration failure, JSON preserves both the dispatched key and the error.
+		assert.deepEqual(await data("--tab", "target", "press", "z"), {
+			pressed: ["z"],
+		});
 		assert.equal(
 			await background("get", "value", "#name"),
 			"background-childz",

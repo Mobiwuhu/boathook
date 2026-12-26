@@ -890,7 +890,7 @@ bun run test:integration
 bun run test:network
 ```
 
-不带参数的 `bun run test:integration` 每次并行运行两组，直至完成全部测试组。传入组名可让各组在独立进程中并行运行，例如 `bun run test:integration lifecycle config`。可按[测试组清单](scripts/smoke/suites.ts)和 [CI 矩阵](.github/workflows/ci.yml)复现单个分片。
+`bun run test:integration` 在独立进程中运行所有测试组，最多同时运行两组。传入组名时只运行指定的组，并发上限相同，例如 `bun run test:integration lifecycle config`。可按[测试组清单](scripts/smoke/suites.ts)和 [CI 矩阵](.github/workflows/ci.yml)复现单个分片。
 
 最后两条命令会使用 Chrome、独立的用户资料和本地测试服务。网络测试还需要 OpenSSL。
 

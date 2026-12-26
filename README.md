@@ -890,7 +890,7 @@ bun run test:integration
 bun run test:network
 ```
 
-Without arguments, `bun run test:integration` runs all suites two at a time. Pass suite names to run them in parallel in isolated processes, for example `bun run test:integration lifecycle config`. See the [suite list](scripts/smoke/suites.ts) and [CI matrix](.github/workflows/ci.yml) to reproduce a shard.
+`bun run test:integration` runs all suites in isolated processes, with at most two running at once. Pass suite names to run just those suites with the same limit, for example `bun run test:integration lifecycle config`. See the [suite list](scripts/smoke/suites.ts) and [CI matrix](.github/workflows/ci.yml) to reproduce a shard.
 
 The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 
