@@ -290,7 +290,11 @@ function sendOversizedRequest(socketPath: string): Promise<void> {
 }
 
 describe("daemon server", () => {
-	test("a rejected snapshot never enters the page action", async () => {
+	test.each([
+		[{ snapshotId: "s-outdated" }, "STALE_REF"],
+		[{ tab: "t-missing" }, "TAB_GONE"],
+		[{ tab: "missing" }, "TAB_NOT_FOUND"],
+	] as const)("a rejected target %j never enters the page action", async (selector, code) => {
 		const config = testPaths();
 		const click = mock(async () => {});
 		const page = mockPage({ locator: () => ({ click }) });
@@ -303,15 +307,23 @@ describe("daemon server", () => {
 			const result = await sendRawRequest(config.socketPath, {
 				cmd: "click",
 				args: ["#save"],
-				snapshotId: "s-outdated",
+				...selector,
 				json: true,
 			});
 			expect(result).toMatchObject({
 				ok: false,
-				code: "STALE_REF",
+				code,
 				exitCode: 2,
 				report: { data: { action: { status: "not-started" } } },
 			});
+			const read = await sendRawRequest(config.socketPath, {
+				cmd: "title",
+				args: [],
+				...selector,
+				json: true,
+			});
+			expect(read).toMatchObject({ ok: false, code, exitCode: 2 });
+			expect(read).not.toHaveProperty("report");
 			expect(click).not.toHaveBeenCalled();
 		} finally {
 			await shutdown();

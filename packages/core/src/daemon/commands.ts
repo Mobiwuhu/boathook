@@ -29,7 +29,7 @@ import {
 	runtimeConfigCommand,
 	type WireRequest,
 } from "../ipc/protocol.ts";
-import { jsonResponse, type Response } from "../ipc/result.ts";
+import { errorResponse, jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { remainingMs, waitForResult } from "../runtime/timeout.ts";
 import { ActionProgress, completedAction } from "./action-result.ts";
@@ -429,7 +429,27 @@ export function createSessionCommands(
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
-		const pinned = { ...request, tab: tabs.pin(request.tab) };
+		// An action can fail while pinning a name or later at admission. Use
+		// the actual prepared behavior for both, including mixed read/write verbs.
+		const pagePlan =
+			definition?.scope === "page"
+				? definition.prepare(path, fields, request)
+				: undefined;
+		if (pagePlan && !pagePlan.ok) return { response: pagePlan };
+		const action =
+			request.json &&
+			pagePlan &&
+			!("dialog" in pagePlan) &&
+			observable(pagePlan.behavior)
+				? new ActionProgress()
+				: undefined;
+		let pinned: Request;
+		try {
+			pinned = { ...request, tab: tabs.pin(request.tab) };
+		} catch (error) {
+			if (!action) throw error;
+			return { response: action.receipt(errorResponse(error)) };
+		}
 		if (definition?.scope === "query") {
 			const prepared = definition.prepare(path, fields, request);
 			return {
@@ -472,11 +492,9 @@ export function createSessionCommands(
 					),
 			};
 		}
-		if (definition) {
-			const prepared = definition.prepare(path, fields, request);
-			if (!prepared.ok) return { response: prepared };
-			if ("dialog" in prepared) {
-				const { dialog } = prepared;
+		if (pagePlan) {
+			if ("dialog" in pagePlan) {
+				const { dialog } = pagePlan;
 				if (dialog.action === "status" && dialog.actionId !== undefined)
 					return {
 						response: replies.status(
@@ -517,10 +535,6 @@ export function createSessionCommands(
 					),
 				};
 			}
-			const action =
-				request.json && observable(prepared.behavior)
-					? new ActionProgress()
-					: undefined;
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
@@ -528,18 +542,18 @@ export function createSessionCommands(
 						tab,
 						pinned,
 						execution,
-						prepared.behavior,
-						prepared.run,
+						pagePlan.behavior,
+						pagePlan.run,
 						action,
 					);
-			const scheduled: Scheduled<RunCommand> = prepared.exclusive
+			const scheduled: Scheduled<RunCommand> = pagePlan.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
 			return {
 				...scheduled,
 				action,
-				inspection: prepared.inspection,
-				allowHeldInput: prepared.allowHeldInput,
+				inspection: pagePlan.inspection,
+				allowHeldInput: pagePlan.allowHeldInput,
 			};
 		}
 		const plugin = plugins?.prepare(pinned.cmd, pinned.args);

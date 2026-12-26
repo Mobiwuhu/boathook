@@ -102,7 +102,9 @@ export async function checkObservations({
 		assert.equal(await cli("title"), "Observe!!");
 		const text = await cli("--timeout", "1100", "--observe", "click", "#slow");
 		assert.match(text, /Action completed.*timeout.*Do not repeat/);
-		const details = JSON.parse(text.trimEnd().split("\n").at(-1)!);
+		const lastLine = text.trimEnd().split("\n").at(-1);
+		assert(lastLine);
+		const details = JSON.parse(lastLine);
 		assert.equal(details.status, "timeout");
 		assert.equal(details.network.requestIds.length, 1);
 		assert.deepEqual(details.network.pending, [

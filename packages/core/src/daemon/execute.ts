@@ -33,6 +33,7 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import type { createUsageClock } from "../session/usage.ts";
+import type { ActionProgress } from "./action-result.ts";
 import { createTabCheckpoint } from "./checkpoint.ts";
 import { commandLogger } from "./command-log.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
@@ -383,6 +384,9 @@ export async function startServer(
 	});
 
 	async function runRequest(wire: WireRequest, connection: Connection) {
+		let action: ActionProgress | undefined;
+		const receipt = (response: Response) =>
+			action?.receipt(response) ?? response;
 		try {
 			const receivedAt = performance.now();
 			if (wire.session !== undefined)
@@ -441,6 +445,7 @@ export async function startServer(
 				await connection.send(serialiseResponse(await plan.response));
 				return;
 			}
+			action = plan.action;
 			// A stalled configuration writer retains the session reservation.
 			// Check before queueing as well as on admission after a queued write.
 			options?.plugins?.requireHealthyConfiguration();
@@ -449,8 +454,6 @@ export async function startServer(
 				deps.config?.timeout,
 			);
 			const trace = traceCommand(request.cmd);
-			const receipt = (response: Response) =>
-				plan.action?.receipt(response) ?? response;
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return trace.notStarted();
 				const client = new AbortController();
@@ -511,7 +514,7 @@ export async function startServer(
 				await connection.send(serialiseResponse(receipt(notStarted())));
 			}
 		} catch (error) {
-			await connection.send(serialiseResponse(errorResponse(error)));
+			await connection.send(serialiseResponse(receipt(errorResponse(error))));
 		}
 	}
 	if (canAcceptCommands())
