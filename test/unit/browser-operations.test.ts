@@ -465,6 +465,129 @@ test("a late document result cannot release the next command on the same tab", a
 	).resolves.toBe("available");
 });
 
+test.each([
+	"cancel",
+	"stop",
+	"delivered",
+])("CDP attachment on %s has exactly one owner", async (mode) => {
+	const reply = Promise.withResolvers<void>();
+	const detach = mock(async () => {});
+	const context = {
+		async newCDPSession() {
+			await reply.promise;
+			return { detach };
+		},
+	} as unknown as BrowserContext;
+	const { page } = browserPage(context);
+	const ops = new BrowserOperations(context);
+	const stop = new AbortController();
+	const run = mock(async () => {
+		if (mode === "delivered") stop.abort();
+		return "received";
+	});
+	const running = ops.run(page, { signal: stop.signal }, () =>
+		withCDPSession(ops.expose(page), run),
+	);
+	if (mode === "cancel") {
+		stop.abort(new Error("expired"));
+		await expect(running).rejects.toThrow("expired");
+		expect(run).not.toHaveBeenCalled();
+		reply.resolve();
+		await Bun.sleep(0);
+	} else {
+		if (mode === "stop") stop.abort(new SessionStop());
+		reply.resolve();
+		expect(await running).toBe("received");
+		expect(run).toHaveBeenCalledTimes(1);
+	}
+	expect(detach).toHaveBeenCalledTimes(1);
+});
+
+test("cancelled collection releases distinct handles independently even with modifiers and broken cleanup", async () => {
+	const context = {} as BrowserContext;
+	const delayed = Promise.withResolvers<void>();
+	const stalled = Promise.withResolvers<void>();
+	const bad = {
+		dispose: mock(() => {
+			throw new Error("closed");
+		}),
+	};
+	const slow = { dispose: mock(() => stalled.promise) };
+	const last = { dispose: mock(async () => {}) };
+	const { page } = browserPage(context);
+	Object.assign(page, {
+		async $$() {
+			await delayed.promise;
+			return [slow, bad, last, last];
+		},
+	});
+	const ops = new BrowserOperations(context);
+	const stop = new AbortController();
+	const running = ops.run(page, { signal: stop.signal }, () =>
+		ops.withOrderedInput(() => ops.expose(page).$$("option")),
+	);
+	stop.abort(new Error("expired"));
+	delayed.resolve();
+	try {
+		await expect(running).rejects.toThrow("expired");
+		await ops.run(page, {}, () => {});
+		await Bun.sleep(0);
+		for (const entry of [bad, slow, last])
+			expect(entry.dispose).toHaveBeenCalledTimes(1);
+	} finally {
+		stalled.resolve();
+	}
+});
+
+test("a failed handle wrap preserves the error and releases the entire batch", async () => {
+	const context = {} as BrowserContext;
+	const first = { dispose: mock(async () => {}) };
+	const broken = {
+		get cookies(): never {
+			throw new Error("broken wrapper");
+		},
+		pages() {},
+		dispose: mock(async () => {
+			throw new Error("cleanup failed");
+		}),
+	};
+	const { page } = browserPage(context);
+	Object.assign(page, {
+		async $$() {
+			return [first, broken];
+		},
+	});
+	const ops = new BrowserOperations(context);
+	await expect(
+		ops.run(page, {}, () => ops.expose(page).$$("div")),
+	).rejects.toThrow("broken wrapper");
+	expect(first.dispose).toHaveBeenCalledTimes(1);
+	expect(broken.dispose).toHaveBeenCalledTimes(1);
+});
+
+test("a cancelled lookup does not dispose a borrowed response", async () => {
+	const context = {} as BrowserContext;
+	const { page } = browserPage(context);
+	const reply = Promise.withResolvers<void>();
+	const dispose = mock(async () => {});
+	Object.assign(page, {
+		async waitForResponse() {
+			await reply.promise;
+			return { dispose };
+		},
+	});
+	const ops = new BrowserOperations(context);
+	const stop = new AbortController();
+	const running = ops.run(page, { signal: stop.signal }, () =>
+		ops.expose(page).waitForResponse("**"),
+	);
+	stop.abort(new Error("expired"));
+	await expect(running).rejects.toThrow("expired");
+	reply.resolve();
+	await Bun.sleep(0);
+	expect(dispose).not.toHaveBeenCalled();
+});
+
 test("a late snapshot handle is released after its reader has left", async () => {
 	const context = {} as BrowserContext;
 	const { page, dialogs } = browserPage(context);

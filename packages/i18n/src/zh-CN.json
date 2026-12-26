@@ -75,6 +75,7 @@
 	"browser.operations.onlyBrowserCanEmitItsEvents": "只有浏览器可以发出其事件。",
 	"browser.operations.overlappingBrowserOperationsSameResource": "同一资源上的浏览器操作冲突",
 	"browser.operations.overlappingWorkSameBrowserPage": "同一浏览器页面上的重叠操作",
+	"browser.operations.releaseUnconfirmed": "未能确认尚未交付的浏览器资源是否已释放。",
 	"browser.operations.scratchPagesRequireManagedBrowserPages": "临时页面需要管理的浏览器页面。",
 	"browser.operations.thisOperationOwnsBrowserContextUse": "此操作拥有一个浏览器上下文。请使用其页面和方法。",
 	"browser.operations.useSessionStopCloseSessionS": "使用 boathook session stop 关闭会话的浏览器上下文。",

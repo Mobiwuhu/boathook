@@ -75,6 +75,7 @@
 	"browser.operations.onlyBrowserCanEmitItsEvents": "Only the browser can emit its events.",
 	"browser.operations.overlappingBrowserOperationsSameResource": "Overlapping browser operations for the same resource",
 	"browser.operations.overlappingWorkSameBrowserPage": "Overlapping work on the same browser page",
+	"browser.operations.releaseUnconfirmed": "Could not confirm release of an undelivered browser resource.",
 	"browser.operations.scratchPagesRequireManagedBrowserPages": "Scratch pages require managed browser pages.",
 	"browser.operations.thisOperationOwnsBrowserContextUse": "This operation owns a browser context. Use its pages and methods.",
 	"browser.operations.useSessionStopCloseSessionS": "Use boathook session stop to close the session's browser context.",

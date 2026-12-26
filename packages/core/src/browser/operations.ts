@@ -3,14 +3,18 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type {
 	BrowserContext,
+	CDPSession,
 	Dialog,
+	JSHandle,
 	Page,
 	Route,
 	WebSocketRoute,
 } from "playwright";
+import { createLogger } from "../runtime/logger.ts";
 import {
 	type ExecutionScope,
 	ROLLBACK_TIMEOUT_MS,
+	rollbackSignal,
 	SessionStop,
 	waitForResult,
 } from "../runtime/timeout.ts";
@@ -151,6 +155,60 @@ function contextObject(value: object): value is BrowserContext {
 	return (
 		typeof context.pages === "function" && typeof context.cookies === "function"
 	);
+}
+
+// Only calls that allocate handles transfer ownership. In particular, a Page,
+// an alias such as asElement(), or a cached response is never ours to dispose.
+const handleCreators = new Set([
+	"$",
+	"$$",
+	"elementHandle",
+	"elementHandles",
+	"evaluateHandle",
+	"waitForFunction",
+	"waitForSelector",
+	"frameElement",
+	"addScriptTag",
+	"addStyleTag",
+	"getProperty",
+	"getProperties",
+]);
+
+async function disposeHandles(value: unknown) {
+	if (!value) return;
+	if (!Array.isArray(value) && !(value instanceof Map))
+		return (value as JSHandle).dispose();
+	const handles = new Set<JSHandle>(value.values());
+	// Start every release even when a sibling throws synchronously or hangs.
+	await Promise.all(Array.from(handles, async (handle) => handle.dispose()));
+}
+
+// Race the raw creation once. From a successful synchronous wrap onwards the
+// receiver owns cleanup, even if cancellation arrives before its next turn.
+async function receiveOwned<T, R>(
+	signal: AbortSignal | undefined,
+	result: PromiseLike<T>,
+	accept: (value: T) => R,
+	release: (value: T) => Promise<void>,
+): Promise<R> {
+	const opening = Promise.resolve(result);
+	try {
+		const value = await waitForResult(signal, opening);
+		if (!(signal?.reason instanceof SessionStop)) signal?.throwIfAborted();
+		return accept(value);
+	} catch (error) {
+		// A late object may arrive after the operation and its grace period ended.
+		// Its release must neither take the next page lease nor replace this error.
+		void opening
+			.then(
+				(value) => waitForResult(rollbackSignal(), release(value)),
+				() => {},
+			)
+			.catch(() => {
+				createLogger().warn(t("browser.operations.releaseUnconfirmed"));
+			});
+		throw error;
+	}
 }
 
 const listenerMethods = new Set([
@@ -425,17 +483,13 @@ export class BrowserOperations {
 		return operation.track(async () => {
 			const { signal } = operation;
 			let page = reuse ? this.scratch : undefined;
-			if (!page || page.isClosed()) {
-				const opening = newScratchPage();
-				try {
-					page = await waitForResult(signal, opening);
-				} catch (error) {
-					// A late scratch page belongs only to this request.
-					if (signal?.aborted)
-						void opening.then((late) => closePage(late)).catch(() => {});
-					throw error;
-				}
-			}
+			if (!page || page.isClosed())
+				page = await receiveOwned(
+					signal,
+					newScratchPage(),
+					(value) => value,
+					closePage,
+				);
 			try {
 				signal?.throwIfAborted();
 				return await run(this.expose(page));
@@ -573,17 +627,18 @@ export class BrowserOperations {
 					execution.beforePageDispatch?.();
 				const result = this.invoke(execution, method, resource, input);
 				if (!isPromise(result)) return this.views.wrap(result, resource);
+				if (attachment || handleCreators.has(name)) {
+					return receiveOwned(
+						operation.signal,
+						result,
+						(value) => this.views.wrap(value, resource),
+						attachment
+							? (value) => (value as CDPSession).detach()
+							: disposeHandles,
+					);
+				}
 				const reply = Promise.resolve(result).then(async (value) => {
 					if (!operation.lifecycle && value && typeof value === "object") {
-						// A cancelled snapshot has no caller left to dispose a late handle.
-						if (
-							operation.signal?.aborted &&
-							"dispose" in value &&
-							typeof value.dispose === "function"
-						) {
-							await value.dispose();
-							return;
-						}
 						const page = this.pageFor(value);
 						if (page === value) await this.ready(page);
 					}
