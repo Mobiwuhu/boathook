@@ -588,6 +588,68 @@ test("a cancelled lookup does not dispose a borrowed response", async () => {
 	expect(dispose).not.toHaveBeenCalled();
 });
 
+test("one owner disposes a handle when cancellation races the resolved driver reply", async () => {
+	const context = {} as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	// Exercise both sides of the handoff without prescribing which turn must win.
+	for (let depth = 0; depth <= 5; depth++) {
+		const { page } = browserPage(context);
+		const stop = new AbortController();
+		const cancel = (left: number): void =>
+			left
+				? queueMicrotask(() => cancel(left - 1))
+				: stop.abort(new Error("expired"));
+		const dispose = mock(async () => {});
+		Object.assign(page, {
+			async evaluateHandle() {
+				await Promise.resolve();
+				cancel(depth);
+				return { dispose };
+			},
+		});
+		await runtime
+			.run(page, { signal: stop.signal }, async () => {
+				const handle = await runtime
+					.expose(page)
+					.evaluateHandle(() => document);
+				await handle.dispose();
+			})
+			.catch((error) => expect(error).toBe(stop.signal.reason));
+		await Bun.sleep(0);
+		expect(dispose).toHaveBeenCalledTimes(1);
+	}
+});
+
+test("a late scratch page closes without replacing the next cached page", async () => {
+	const context = {} as BrowserContext;
+	const late = browserPage(context).page;
+	const current = browserPage(context).page;
+	const opening = Promise.withResolvers<Page>();
+	const create = mock(async () => current).mockImplementationOnce(
+		() => opening.promise,
+	);
+	const close = mock(async (_page: Page) => {});
+	const runtime = new BrowserOperations(context, {
+		newScratchPage: create,
+		closePage: close,
+	});
+	const read = mock(async (page: Page) => page);
+	const scratch = () => runtime.withScratchPage(read, { reuse: true });
+	const stop = new AbortController();
+	const cancelled = runtime.run(context, { signal: stop.signal }, scratch);
+	stop.abort(new Error("expired"));
+	await expect(cancelled).rejects.toThrow("expired");
+	expect(read).not.toHaveBeenCalled();
+	const cached = await runtime.run(context, {}, scratch);
+	opening.resolve(late);
+	await Bun.sleep(0);
+	expect(await runtime.run(context, {}, scratch)).toBe(cached);
+	expect(cached).toBe(runtime.expose(current));
+	expect(create).toHaveBeenCalledTimes(2);
+	expect(close).toHaveBeenCalledTimes(1);
+	expect(close.mock.calls[0]?.[0]).toBe(late);
+});
+
 test("a late snapshot handle is released after its reader has left", async () => {
 	const context = {} as BrowserContext;
 	const { page, dialogs } = browserPage(context);
