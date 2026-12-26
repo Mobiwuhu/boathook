@@ -44,6 +44,11 @@ export type RefEntry = {
 	totalMatches: number;
 };
 
+export type SnapshotDocument = {
+	handle: Pick<DocumentHandle, "evaluate">;
+	contains: (ref: string) => boolean;
+};
+
 export type SnapshotMode = "default" | "interactive";
 
 const INTERACTIVE_ROLES = new Set([
@@ -175,6 +180,7 @@ export function isValueRole(role: string) {
 export function fromAriaSnapshot(
 	tree: AriaNode[],
 	boxes?: Map<string, Box>,
+	seen = new Set<string>(),
 ): AccessibilityNode[] {
 	return tree.map((item): AccessibilityNode => {
 		if (typeof item === "string") return { role: "text", name: item };
@@ -182,6 +188,13 @@ export function fromAriaSnapshot(
 		const name = item.name || (isValueRole(role) ? "" : (item.text ?? ""));
 		const node: AccessibilityNode = { role, name };
 		if (ref && /^(?:f\d+)?e\d+$/.test(ref)) {
+			if (seen.has(ref))
+				throw new CommandError(
+					"STALE_REF",
+					t("browser.refs.duplicateDriverRef"),
+					2,
+				);
+			seen.add(ref);
 			node.driverRef = ref;
 			// Child frames report local rectangles. Only main-frame rectangles
 			// are already in screenshot viewport coordinates.
@@ -193,7 +206,7 @@ export function fromAriaSnapshot(
 		if (disabled !== undefined) node.disabled = disabled;
 		if (expanded !== undefined) node.expanded = expanded;
 		if (item.children?.length)
-			node.children = fromAriaSnapshot(item.children, boxes);
+			node.children = fromAriaSnapshot(item.children, boxes, seen);
 		return node;
 	});
 }
@@ -299,7 +312,10 @@ export async function captureSnapshot<T>(
 		expectedNavigation?: number;
 		blocked: boolean;
 		project: (nodes: AccessibilityNode[]) => AccessibilityNode[];
-		describe?: (nodes: AccessibilityNode[]) => Promise<void>;
+		describe?: (
+			nodes: AccessibilityNode[],
+			document: SnapshotDocument,
+		) => Promise<void>;
 	},
 	render: (
 		title: string,
@@ -324,7 +340,11 @@ export async function captureSnapshot<T>(
 				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
 			);
 		// A plain object avoids Chrome adopting Document handles into a new realm.
-		const rootDocument = await root.evaluateHandle(() => ({ doc: document }));
+		const rootDocument = await root.evaluateHandle(
+			() => ({ doc: document }),
+			undefined,
+			{ isolatedContext: true },
+		);
 		documents.push(rootDocument);
 		// AI snapshots replace the driver's lookup table even when a later
 		// operation (projection, title, annotation or cancellation) fails.
@@ -337,6 +357,12 @@ export async function captureSnapshot<T>(
 			mode: "ai",
 		});
 		const parsed = fromAriaSnapshot(raw, options.boxes);
+		// Patchright merges child documents only below an iframe node. Take
+		// the selected document's prefix from an actual top-level driver ref
+		// before projection can flatten iframe boundaries. It can be "" or fN.
+		const rootPrefix = parsed
+			.find((node) => node.driverRef)
+			?.driverRef?.split("e", 1)[0];
 		const nodes = options.project(parsed);
 		const nodeRefs = new WeakMap<AccessibilityNode, string>();
 		const refs =
@@ -345,7 +371,7 @@ export async function captureSnapshot<T>(
 				: indexRefs(nodes, "default", nodeRefs);
 		// Bind participating documents before any per-node reads. A live table
 		// may replace the first referenced row while we are reading other rows.
-		const seenFrames = new Set<string>();
+		const seenFrames = new Set<string>(rootPrefix ? [rootPrefix] : []);
 		for (const { driverRef } of refs.values()) {
 			const frame = driverRef.match(/^f\d+/)?.[0];
 			if (frame && !seenFrames.has(frame)) seenFrames.add(frame);
@@ -363,7 +389,11 @@ export async function captureSnapshot<T>(
 				await element.dispose();
 			}
 		}
-		await options.describe?.(nodes);
+		await options.describe?.(nodes, {
+			handle: rootDocument,
+			contains: (ref) =>
+				rootPrefix !== undefined && ref.startsWith(`${rootPrefix}e`),
+		});
 		const title = await root.title();
 		if (options.publish === false && !(await sameDocument(rootDocument)))
 			throw new Error(

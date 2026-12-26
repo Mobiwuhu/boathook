@@ -87,6 +87,7 @@
 	"browser.refs.childFrameChangedDuringSnapshotRun": "子框架在快照期间发生更改。请重新运行快照。",
 	"browser.refs.documentChangedDuringScreenshotAnnotation": "文档在截图注释期间发生更改。",
 	"browser.refs.documentChangedDuringSnapshotRunSnapshot": "文档在快照期间发生更改。请重新运行快照。",
+	"browser.refs.duplicateDriverRef": "多个节点共用了同一驱动引用。请重新获取快照。",
 	"browser.refs.matchedElementsUseUniqueSelectorOr": "匹配到 {{count}} 个元素。请使用唯一选择器或快照引用。",
 	"browser.refs.noElementMatchesSelector": "未找到匹配选择器的元素：{{selector}}",
 	"browser.refs.originalNodeGoneDetachedOrReplaced": "原始节点已消失（已脱离或被替换）。请重新运行快照。",

@@ -238,6 +238,66 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--urls",
 			"--interactive",
 		);
+		// Force the metadata batch, including a shadow control. A marker in
+		// the page's own JS world must not be able to redirect the driver's ref.
+		await cli(
+			"eval",
+			`
+			const host = document.querySelector('#region');
+			const grid = document.createElement('section');
+			grid.id = 'grid';
+			host.prepend(grid);
+			for (let i = 0; i < 25; ++i) {
+				const button = document.createElement('button');
+				button.id = 'row-' + i;
+				button.textContent = 'Rename';
+				button.setAttribute('aria-expanded', 'false');
+				button.onclick = () => grid.dataset.clicked = button.id;
+				grid.append(button);
+			}
+			const script = document.createElement('script');
+			script.textContent = "for(const el of document.querySelectorAll('#grid button')) el._ariaRef = { ref: 'e1', role: 'button', name: 'Rename' }";
+			grid.append(script);
+			const child = document.createElement('div');
+			grid.append(child);
+			child.attachShadow({mode: 'open'}).innerHTML = '<button id="shadow-edit" aria-expanded="false">Rename</button>';
+		`,
+		);
+		const grid = await read("--selector", "#grid");
+		const controls = grid.nodes.filter((node: Node) => node.name === "Rename");
+		assert.equal(controls.length, 26);
+		for (const [i, node] of controls.entries()) {
+			assert.equal(node.hint, i === 25 ? "shadow-edit" : `row-${i}`);
+			assert.equal(node.expanded, false);
+		}
+		await cli(
+			"eval",
+			"document.querySelector('#grid').prepend(document.querySelector('#row-17'))",
+		);
+		// Eval retires the snapshot ID, but a moved node keeps its original ref.
+		assert.equal(
+			(await fail("--snapshot-id", grid.snapshotId, "click", controls[17].ref))
+				.code,
+			"STALE_REF",
+		);
+		await cli("click", controls[17].ref);
+		assert.equal(
+			await cli("eval", "document.querySelector('#grid').dataset.clicked"),
+			"row-17",
+		);
+		await cli(
+			"eval",
+			"const button = document.querySelector('#row-17'); button.replaceWith(button.cloneNode(true))",
+		);
+		assert.equal((await fail("click", controls[17].ref)).code, "STALE_REF");
+		// A caller that modifies the driver's own isolated world can make
+		// several different nodes claim one ref. Never publish that mapping.
+		await cli(
+			"eval",
+			"for (const el of document.querySelectorAll('#grid button')) el._ariaRef = { ref: 'e1', role: 'button', name: 'Rename' }",
+		);
+		assert.equal((await fail("snapshot", "-s", "#grid")).code, "STALE_REF");
+		await cli("eval", "document.getElementById('grid').remove()");
 		for (const args of [
 			["--depth", "-1"],
 			["--depth", "1.5"],

@@ -95,6 +95,81 @@ test("annotation takes one structured snapshot and only resolves child or missin
 	clearRefs(refs);
 });
 
+test("matches repeated controls by driver ref after navigation despite reordering and replacement", async () => {
+	const refs = createRefState();
+	const buttons = Array.from({ length: 48 }, (_, index) => ({
+		role: "button",
+		name: "Edit",
+		ref: `f2e${index}`,
+	}));
+	const elements = buttons.toReversed().map((marker) => ({
+		_ariaRef: marker,
+		isConnected: true,
+		getAttribute: (attr: string) =>
+			attr === "id"
+				? `id-${marker.ref}`
+				: attr === "aria-expanded"
+					? "false"
+					: null,
+		querySelector: () => null,
+		closest: () => null,
+	}));
+	// The original has disappeared between the ARIA read and the metadata read.
+	elements[1] = { ...elements[1], _ariaRef: { ...buttons[0], ref: "f2e500" } };
+	const calls: string[] = [];
+	const doc = {
+		querySelectorAll: (selector: string) => {
+			calls.push(selector);
+			return elements;
+		},
+	};
+	const page = {
+		...(mockPage([]) as object),
+		evaluateHandle: async () => ({
+			dispose: async () => {},
+			evaluate: async (
+				fn: (arg: { doc: typeof doc }, fields: unknown) => unknown,
+				fields: unknown,
+				options?: { isolatedContext?: boolean },
+			) => {
+				expect(options?.isolatedContext).toBe(true);
+				return fn({ doc }, fields);
+			},
+		}),
+		locator: (selector: string) => ({
+			ariaSnapshotJSON: async () => buttons,
+			evaluateAll: async (
+				fn: (nodes: typeof elements, arg: unknown) => unknown,
+				arg: unknown,
+			) => {
+				if (selector.includes(":modal")) return -1;
+				calls.push(selector);
+				return fn(
+					elements.filter((el) => `aria-ref=${el._ariaRef.ref}` === selector),
+					arg,
+				);
+			},
+		}),
+	};
+	const result = await withRefState(refs, () =>
+		handleSnapshot(page as never, { json: true }),
+	);
+	expect(result.ok).toBe(true);
+	if (!result.ok) throw Error(result.error);
+	const nodes = (
+		result.data as {
+			nodes: { ref: string; hint?: string; expanded?: boolean }[];
+		}
+	).nodes;
+	for (const [index, node] of nodes.entries()) {
+		expect(refs.entries.get(node.ref)?.driverRef).toBe(buttons[index]?.ref);
+		expect(node.hint).toBe(index === 46 ? undefined : `id-f2e${index}`);
+		expect(node.expanded).toBe(index === 46 ? undefined : false);
+	}
+	expect(calls).toEqual(["*", "aria-ref=f2e46"]);
+	expect(refs.documents).toHaveLength(1);
+});
+
 test("plain buttons share a disclosure check and keep driver metadata private", async () => {
 	const locator = mock((_selector: string) => ({
 		count: async () => 0,
@@ -123,7 +198,11 @@ test("pins a child document before per-node enrichment and checks it again after
 		...(mockPage([]) as object),
 		locator: (selector: string) => ({
 			ariaSnapshotJSON: async () => [
-				{ role: "button", ref: "f1e19", name: "Save" },
+				{
+					role: "iframe",
+					ref: "f2e1",
+					children: [{ role: "button", ref: "f1e19", name: "Save" }],
+				},
 			],
 			elementHandle: async () => {
 				if (replaced) throw Error("first row has already been replaced");

@@ -87,6 +87,7 @@
 	"browser.refs.childFrameChangedDuringSnapshotRun": "Child frame changed during snapshot. Run snapshot again.",
 	"browser.refs.documentChangedDuringScreenshotAnnotation": "Document changed during screenshot annotation.",
 	"browser.refs.documentChangedDuringSnapshotRunSnapshot": "Document changed during snapshot. Run snapshot again.",
+	"browser.refs.duplicateDriverRef": "Multiple nodes share a driver reference. Run snapshot again.",
 	"browser.refs.matchedElementsUseUniqueSelectorOr": "Matched {{count}} elements. Use a unique selector or snapshot ref.",
 	"browser.refs.noElementMatchesSelector": "No element matches the selector: {{selector}}",
 	"browser.refs.originalNodeGoneDetachedOrReplaced": "The original node is gone (detached or replaced). Run snapshot again.",
