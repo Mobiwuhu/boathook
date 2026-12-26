@@ -216,6 +216,7 @@ export async function checkDisplay({
 			await failed("goto", "http://127.0.0.1:1/", "--preset", "tablet"),
 			/Display 768x1024 .* applied.*Navigation failed/,
 		);
+		await cli("--tab", "E", "wait", "--url", "chrome-error://*");
 		assert.equal((await report("E")).defaults.width, 768);
 		await cli("goto", url("resized"), "--viewport", "1000x600");
 		assert.deepEqual(await first("E"), [1000, 600, 1, 0, false, 1000, 600]);

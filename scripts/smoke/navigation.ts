@@ -68,6 +68,8 @@ export async function checkNavigation({ run, command, sessions }: Harness) {
 			(await fail("goto", "http://127.0.0.1:1/")).code,
 			"NAVIGATION_FAILED",
 		);
+		// Chrome can commit its error document after goto reports the failure.
+		await cli("wait", "--url", "chrome-error://*");
 		assert.equal((await data("goto", "about:blank")).status, null);
 		assert.deepEqual(await data("goto", url("/")), {
 			url: url("/"),
