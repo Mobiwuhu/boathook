@@ -2383,20 +2383,21 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		).data;
 	const expectTimeout = async (
 		code: "COMMAND_OUTCOME_UNKNOWN" | "WAIT_TIMEOUT",
+		ms: number,
 		...args: string[]
 	) => {
 		const result = await command([
 			"--json",
 			...scope,
 			"--timeout",
-			"500",
+			String(ms),
 			...args,
 		]);
 		assert.equal(result.code, 3, result.out);
 		assert.equal(JSON.parse(result.out).error.code, code, result.out);
 	};
 	const timeout = (...args: string[]) =>
-		expectTimeout("COMMAND_OUTCOME_UNKNOWN", ...args);
+		expectTimeout("COMMAND_OUTCOME_UNKNOWN", 500, ...args);
 	await run("session", "start", name, "--url", fixtureUrl);
 	await run(...scope, "tab", "rename", "healthy");
 	await run(...scope, "tab", "new", "about:blank", "--name", "stuck");
@@ -2644,7 +2645,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await timeout(...healthy, "storage", "local", "get", "missing");
 		// The driver now times out locator polls even while the renderer is
 		// blocked, so wait reports its condition deadline before the daemon's.
-		await expectTimeout("WAIT_TIMEOUT", ...healthy, "wait", "#run-check");
+		await expectTimeout("WAIT_TIMEOUT", 500, ...healthy, "wait", "#run-check");
 		// The renderer stays blocked through both the metrics write and rollback.
 		// Another tab must be able to read and commit a new default before release.
 		await timeout(...healthy, "viewport", "set", "1920x1200");
@@ -2676,18 +2677,50 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		assert.equal(JSON.parse(value.out).error.code, "INVALID_COMMAND_RESULT");
 	}
 	await assertAvailable();
-	const marker = join(scratch, "disconnect-worker");
-	const client = Bun.spawn(
-		[
-			binary,
-			...scope,
-			"--timeout",
-			"20000",
+	// Start both locators before a round trip, so the worker cannot exit
+	// before it has sent them. Only the next document has matching controls.
+	const marker = join(scratch, "script-actions");
+	const target = `data:text/html,${encodeURIComponent(
+		'<button id="save" onclick="this.textContent=1">0</button><input id="name">',
+	)}`;
+	const actionMs = 3000;
+	const pending = `const actions = Promise.all([
+		page.locator("#save").click({timeout: ${actionMs}}),
+		page.locator("#name").fill("Alice", {timeout: ${actionMs}})
+	]);
+	await page.title();`;
+	const waitForActions = `${pending} await Bun.write(${JSON.stringify(marker)}, "sent"); await actions;`;
+	const values =
+		'document.querySelector("#save").textContent + ":" + document.querySelector("#name").value';
+	const assertNoLateInput = async () => {
+		await run(...pendingTab, "goto", target);
+		// Observe through both locator deadlines. A failed navigation or a
+		// stalled renderer must not count as evidence that the page is clean.
+		await expectTimeout(
+			"WAIT_TIMEOUT",
+			actionMs + 500,
 			"--tab",
 			"stuck",
-			"run-code",
-			`await Bun.write(${JSON.stringify(marker)},"started");await new Promise(()=>{})`,
-		],
+			"wait",
+			"--fn",
+			`(${values}) !== "0:"`,
+		);
+		assert.equal(await run(...pendingTab, "eval", values), "0:");
+		await run(...pendingTab, "goto", "about:blank");
+	};
+	await expectTimeout(
+		"COMMAND_OUTCOME_UNKNOWN",
+		1200,
+		"--tab",
+		"stuck",
+		"run-code",
+		waitForActions,
+	);
+	assert.equal(await readFile(marker, "utf8"), "sent");
+	await rm(marker);
+	await assertNoLateInput();
+	const client = Bun.spawn(
+		[binary, ...pendingTab, "--timeout", "20000", "run-code", waitForActions],
 		{ env, stdout: "ignore", stderr: "ignore" },
 	);
 	try {
@@ -2696,11 +2729,27 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			assert(performance.now() < end, "client did not enter worker");
 			await Bun.sleep(20);
 		}
+		assert.equal(client.exitCode, null);
 	} finally {
 		client.kill("SIGKILL");
 		await client.exited;
 	}
+	await assertNoLateInput();
+	// A script can also return without awaiting its outstanding work.
+	await run(...pendingTab, "run-code", `${pending} return true;`);
+	await assertNoLateInput();
+	// A live script can deliberately wait for controls across a navigation.
+	await run(
+		...pendingTab,
+		"run-code",
+		`${pending} await page.goto(${JSON.stringify(target)}); await actions;`,
+	);
+	assert.equal(await run(...pendingTab, "eval", values), "1:Alice");
+	await run(...pendingTab, "goto", "about:blank");
 	await assertAvailable();
+	console.log(
+		"PASS: pending script clicks and fills cannot cross invocation boundaries",
+	);
 	// Kill only the client after Chrome has opened the dialog. The worker
 	// must never issue its second evaluate, even when the user answers later.
 	const stuck = [...scope, "--tab", "stuck"];
