@@ -17,6 +17,7 @@ import { documentFixture } from "./support/refs.ts";
 
 function mockPage(linked: unknown[]) {
 	return {
+		evaluate: async () => false,
 		evaluateHandle: async () => documentFixture(),
 		locator: mock((selector: string) => ({
 			ariaSnapshotJSON: mock(async () => linked),
@@ -60,6 +61,7 @@ test("annotation takes one structured snapshot and only resolves child or missin
 				return selector === "aria-ref=f2e8" ? nested : null;
 			},
 		}),
+		evaluate: async () => false,
 		evaluateHandle: async () => documentFixture(),
 		title: async () => "Fixture",
 	};
@@ -183,10 +185,20 @@ test("plain buttons share a disclosure check and keep driver metadata private", 
 				ref: `e${i + 1}`,
 			})),
 	}));
-	const page = { ...(mockPage([]) as object), locator };
+	const read = mock(
+		async (_fn: unknown, { batch }: { batch: Record<string, unknown> }) =>
+			Object.fromEntries(Object.keys(batch).map((key) => [key, {}])),
+	);
+	const page = {
+		...(mockPage([]) as object),
+		locator,
+		evaluateHandle: async () => ({ ...documentFixture(), evaluate: read }),
+	};
 	const result = await handleSnapshot(page as never, { json: true });
 	expect(result.ok).toBe(true);
 	expect(JSON.stringify(result)).not.toContain("driverRef");
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(Object.keys(read.mock.calls[0]?.[1].batch ?? {})).toHaveLength(60);
 	expect(
 		locator.mock.calls.filter(([selector]) => selector.startsWith("aria-ref=")),
 	).toHaveLength(0);
@@ -474,6 +486,7 @@ describe("handleSnapshot", () => {
 			] as const) {
 				const ariaSnapshotJSON = mock(async () => []);
 				const page = {
+					evaluate: async () => false,
 					evaluateHandle: async () => documentFixture(),
 					locator: () => ({
 						evaluateAll: async () => -1,
@@ -516,7 +529,7 @@ describe("handleSnapshot", () => {
 				...(mockPage([
 					{ role: "button", name: "Other", ref: "e16" },
 				]) as object),
-				evaluateHandle: async () => ({ dispose }),
+				evaluateHandle: async () => ({ ...documentFixture(), dispose }),
 				title: async () => {
 					throw Error("after driver");
 				},
@@ -543,6 +556,7 @@ describe("handleSnapshot", () => {
 	test("returns error when ariaSnapshotJSON fails", async () => {
 		clearRefs();
 		const page = {
+			evaluate: async () => false,
 			evaluateHandle: async () => documentFixture(),
 			locator: mock((_s: string) => ({
 				evaluateAll: async () => -1,
@@ -568,7 +582,7 @@ test("a cancelled capture cannot publish or leak handles", async () => {
 	const dispose = mock(async () => {});
 	const page = {
 		...(mockPage([{ role: "button", name: "Stale", ref: "e17" }]) as object),
-		evaluateHandle: async () => ({ dispose }),
+		evaluateHandle: async () => ({ ...documentFixture(), dispose }),
 		title: async () => {
 			stop.abort();
 			return "Cancelled";
@@ -801,4 +815,44 @@ test("compact replies require the immediately preceding JSON view, document and 
 	});
 	expect(refs.entries.size).toBe(1);
 	clearRefs(refs);
+});
+
+test("a narrow scope uses the captured document to read one expansion state, with no per-element lookup", async () => {
+	const lookups: string[] = [];
+	const button = {
+		_ariaRef: { ref: "f2e8" },
+		isConnected: true,
+		getAttribute: (key: string) => (key === "aria-expanded" ? "false" : null),
+	};
+	const doc = { querySelectorAll: () => [button], querySelector: () => null };
+	const page = {
+		evaluate: async () => false,
+		evaluateHandle: async () => ({
+			evaluate: async (
+				fn: (arg: { doc: typeof doc }, input: unknown) => unknown,
+				arg: unknown,
+			) => fn({ doc }, arg),
+			dispose: async () => {},
+		}),
+		title: async () => "Scoped",
+		locator: (selector: string) => {
+			lookups.push(selector);
+			return {
+				ariaSnapshotJSON: async () => [
+					{ name: "Edit", role: "button", ref: "f2e8" },
+				],
+				count: async () => 1,
+				evaluateAll: async () => -1,
+			};
+		},
+	};
+	const result = await handleSnapshot(page as never, {
+		selector: "#row",
+		json: true,
+	});
+	expect(result).toMatchObject({
+		ok: true,
+		data: { nodes: [{ name: "Edit", expanded: false }] },
+	});
+	expect(lookups).toEqual(["css=#row"]);
 });

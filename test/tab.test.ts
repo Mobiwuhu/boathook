@@ -458,6 +458,7 @@ describe("tab command", () => {
 			const socketPath = join(dir, "daemon.sock");
 			const snapshotPage = () =>
 				mockPage({
+					evaluate: async () => false,
 					evaluateHandle: async () => documentFixture(),
 					locator: () => ({
 						ariaSnapshotJSON: async () => [{ role: "button", name: "Fixture" }],

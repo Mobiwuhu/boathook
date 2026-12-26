@@ -352,6 +352,31 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--urls",
 			"--interactive",
 		);
+		// There is no light-DOM modal. The native preflight must still check
+		// the driver's shadow-piercing locator before allowing background refs.
+		await cli(
+			"eval",
+			`
+			const host=document.createElement('div');
+			host.id='shadow-dialog';
+			document.body.append(host);
+			host.attachShadow({mode:'open'}).innerHTML='<div role="dialog" aria-modal="true" aria-label="Shadow dialog"><button>Shadow action</button></div>';
+		`,
+		);
+		const shadowModal = await read();
+		assert.ok(byName(shadowModal.nodes, "Shadow action").ref);
+		assert.ok(
+			!shadowModal.nodes.some(
+				(node: Node) => node.name === "Background action",
+			),
+		);
+		const behindShadow = await read("-s", "#background");
+		assert.equal(behindShadow.blockedByModal, true);
+		assert.equal(
+			byName(behindShadow.nodes, "Background action").ref,
+			undefined,
+		);
+		await cli("eval", "document.getElementById('shadow-dialog').remove()");
 		// Force the metadata batch, including a shadow control. A marker in
 		// the page's own JS world must not be able to redirect the driver's ref.
 		await cli(

@@ -493,6 +493,7 @@ describe("daemon server", () => {
 			Promise.resolve([{ role: "button", name: "Save" }]),
 		);
 		const page = mockPage({
+			evaluate: async () => false,
 			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
 				evaluateAll: async () => -1,

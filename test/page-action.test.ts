@@ -61,6 +61,7 @@ async function fixture(throttled = false) {
 		// Real Playwright locators are objects with methods on their prototype.
 		// Plain records are serialized data and bypass the browser call boundary.
 		locator: () => new Locator(),
+		evaluate: async () => false,
 		evaluateHandle: async () => documentFixture(),
 		title: async () => {
 			events.push("title");
