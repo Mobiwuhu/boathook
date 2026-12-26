@@ -39,12 +39,14 @@ export const snapshotOptions = snapshotViewOptions.extend({
 		.regex(/^[1-9]\d*$/)
 		.refine((value) => Number.isSafeInteger(Number(value)))
 		.optional(),
+	since: z.string().trim().min(1).optional(),
 });
 
 export function snapshotInput({
 	text,
 	regex,
 	maxResults,
+	since,
 	...view
 }: z.infer<typeof snapshotOptions>) {
 	if (text && regex) throw new Error(t("commands.snapshot.chooseSearch"));
@@ -53,6 +55,7 @@ export function snapshotInput({
 	const query = regex ? compileSafePattern(regex) : text?.toLowerCase();
 	return {
 		...snapshotViewInput(view),
+		since,
 		search: query
 			? { query, limit: maxResults ? Number(maxResults) : undefined }
 			: undefined,

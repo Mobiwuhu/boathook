@@ -76,6 +76,7 @@ test("snapshot advertises the same inputs through long and short flags", () => {
 		"--text",
 		"--regex",
 		"--max-results",
+		"--since",
 	]);
 	expect(snapshot?.schema.options.properties).toMatchObject({
 		"-i": { type: "boolean" },
@@ -85,6 +86,7 @@ test("snapshot advertises the same inputs through long and short flags", () => {
 		"--text": { type: "string" },
 		"--regex": { type: "string" },
 		"--max-results": { type: "string" },
+		"--since": { type: "string" },
 	});
 });
 

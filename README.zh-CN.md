@@ -47,6 +47,8 @@ boathook --session qa snapshot --selector a
 
 `data.search` 返回命中总数 `total`、显示数 `shown` 和截断标记 `truncated`。命中项的 `matchPath` 是筛选前视图中从 0 开始的索引路径。只有命中项可能带引用。即使只显示一条，也要查看总数再选择操作目标。搜索成功后，旧引用失效，即使没有匹配项。
 
+只读轮询时，在相同的 `--json` 快照命令后加 `--since SNAPSHOT_ID`，传入此标签页上一份结果的 `data.snapshotId`。文档、视图与驱动节点均未变时，`kind: "unchanged"` 省略 `nodes`，返回 `baseSnapshotId`、`baseRevision`、新 ID 和修订号，以及 `refsInvalidated: true`。保留原内容，丢弃全部旧引用，下一次轮询使用新 ID。基线不符或过期时返回完整结果。需要操作元素时去掉 `--since` 重新获取引用。
+
 ### 比较两个网址
 
 ```bash

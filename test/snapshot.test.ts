@@ -744,3 +744,61 @@ describe("read-only snapshot search", () => {
 		}
 	});
 });
+
+test("compact replies require the immediately preceding JSON view, document and driver identity", async () => {
+	const refs = createRefState();
+	const identity = { id: "t", refs };
+	const take = (
+		since?: string,
+		token = "e1",
+		name = "Save",
+		interactive = false,
+	) => {
+		const page = mockPage([{ role: "button", name, ref: token }]);
+		return withRefState(refs, () =>
+			handleSnapshot(page, { identity, json: true, since, interactive }),
+		);
+	};
+	const first = await take();
+	expect(first).toMatchObject({
+		ok: true,
+		data: { kind: "full", nodes: [{ name: "Save" }] },
+	});
+	const base = refs.snapshotId;
+	expect(refs.entries.size).toBe(1);
+	const unchanged = await take(base);
+	expect(unchanged).toMatchObject({
+		ok: true,
+		data: {
+			kind: "unchanged",
+			tabId: "t",
+			snapshotId: refs.snapshotId,
+			baseSnapshotId: base,
+			baseRevision: 1,
+			revision: 2,
+			refsInvalidated: true,
+		},
+	});
+	expect(unchanged).not.toHaveProperty("data.nodes");
+	expect(refs.snapshotId).not.toBe(base);
+	expect(refs.entries.size).toBe(0);
+	expect(await take(refs.snapshotId)).toMatchObject({
+		data: { kind: "unchanged", baseRevision: 2 },
+	});
+	expect(await take(base)).toMatchObject({ data: { kind: "full" } });
+	expect(await take(refs.snapshotId, "e9")).toMatchObject({
+		data: { kind: "full", nodes: [{ name: "Save" }] },
+	});
+	expect(await take(refs.snapshotId, "e9", "Submit")).toMatchObject({
+		data: { kind: "full" },
+	});
+	expect(await take(refs.snapshotId, "e9", "Submit", true)).toMatchObject({
+		data: { kind: "full" },
+	});
+	refs.navigation++;
+	expect(await take(refs.snapshotId, "e9", "Submit", true)).toMatchObject({
+		data: { kind: "full" },
+	});
+	expect(refs.entries.size).toBe(1);
+	clearRefs(refs);
+});

@@ -47,6 +47,8 @@ Search the current view without clicking. `boathook --json --session qa snapshot
 
 `data.search` reports `total`, `shown` and `truncated`. Each hit has a zero-based `matchPath` in the view before filtering. Only hits can have refs. A limit of one still reports the full count. Check it before choosing a target. Search replaces previous refs even if it finds nothing.
 
+For read-only polling, add `--since SNAPSHOT_ID` to the same `--json` snapshot command. Pass the latest `data.snapshotId` from this tab. If the same document, view and driver nodes still match, `kind: "unchanged"` omits `nodes` and returns `baseSnapshotId`, `baseRevision`, the new ID and revision, and `refsInvalidated: true`. Keep the previous content, discard all refs and use the new ID for the next poll. A different or expired baseline returns a full result. Omit `--since` to get actionable refs.
+
 ### Compare two URLs
 
 ```bash

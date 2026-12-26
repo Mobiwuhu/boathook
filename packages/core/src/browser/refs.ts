@@ -84,7 +84,7 @@ export type RefState = {
 	entries: Map<string, RefEntry>;
 	documents: DocumentHandle[];
 	generation: number;
-	signature?: bigint;
+	signature?: bigint | string;
 	navigation: number;
 	verified: number;
 	stale: boolean;
@@ -309,6 +309,7 @@ export async function captureSnapshot<T>(
 		scope: unknown;
 		publish?: false;
 		snapshotId?: string;
+		jsonSnapshot?: boolean;
 		expectedNavigation?: number;
 		blocked: boolean;
 		project: (nodes: AccessibilityNode[]) => AccessibilityNode[];
@@ -404,17 +405,23 @@ export async function captureSnapshot<T>(
 				t("browser.refs.documentChangedDuringSnapshotRunSnapshot"),
 			);
 		signal?.throwIfAborted();
-		// The signature covers this view, without holding a copy of its contents.
-		const signature = Bun.hash.wyhash(
-			JSON.stringify([options.scope, title, raw, nodes], (key, value) =>
-				key === "ref" ||
-				key === "driverRef" ||
-				key === "active" ||
-				key === "box"
-					? undefined
-					: value,
-			),
-		);
+		// JSON polling may omit the tree. Include the document generation and
+		// projected driver identities so even identical replacement controls
+		// force a full reply. Observation compares content and always sends refs.
+		const signature = options.jsonSnapshot
+			? new Bun.CryptoHasher("sha256")
+					.update(JSON.stringify([revision, options.scope, title, nodes]))
+					.digest("hex")
+			: Bun.hash.wyhash(
+					JSON.stringify([options.scope, title, raw, nodes], (key, value) =>
+						key === "ref" ||
+						key === "driverRef" ||
+						key === "active" ||
+						key === "box"
+							? undefined
+							: value,
+					),
+				);
 		const verify = async () => {
 			const live = await Promise.all(documents.map(sameDocument));
 			signal?.throwIfAborted();

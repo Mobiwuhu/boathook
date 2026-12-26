@@ -146,6 +146,8 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			1,
 		);
 		for (const args of [
+			["--since"],
+			["--since", "s-a", "--since", "s-b"],
 			["--regex", "("],
 			["--regex", "(a+)+"],
 			["--text", "x", "--regex", "y"],
@@ -165,6 +167,42 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			),
 			"false",
 		);
+		const baseline = await read(
+			"-s",
+			"#region",
+			"-i",
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"1",
+		);
+		const poll = [
+			"-s",
+			"#region",
+			"-i",
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"1",
+			"--since",
+			baseline.snapshotId,
+		];
+		const withoutJson = await command([...scope, "snapshot", ...poll]);
+		assert.equal(withoutJson.code, 2);
+		assert.match(withoutJson.err, /INVALID_ARGUMENTS/);
+		const compactReply = await json("snapshot", ...poll);
+		assert.equal(compactReply.kind, "unchanged");
+		assert.equal(compactReply.baseSnapshotId, baseline.snapshotId);
+		assert.equal(compactReply.baseRevision, baseline.revision);
+		assert.equal(compactReply.refsInvalidated, true);
+		assert.ok(!("nodes" in compactReply));
+		assert.equal(
+			(await fail("text", byName(baseline.nodes, "Edit").ref as string)).code,
+			"STALE_REF",
+		);
+		const missed = await read(...poll);
+		assert.equal(missed.kind, "full");
+		assert.ok(byName(missed.nodes, "Edit").ref);
 		const matched = await read("-i", "--text", "oRDeR 83");
 		assert.equal(matched.search.total, 1);
 		assert.equal((await fail("text", hit.ref)).code, "STALE_REF");
@@ -409,6 +447,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--text",
 			"--regex",
 			"--max-results",
+			"--since",
 		]);
 		console.log(
 			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal",

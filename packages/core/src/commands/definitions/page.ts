@@ -43,6 +43,7 @@ import {
 	changePage,
 	commandGroup,
 	inputAction,
+	invalidArguments,
 	parsedContextCommand,
 	parsedPageCommand,
 	readPage,
@@ -127,7 +128,13 @@ export const pageCommands = {
 			const input = snapshotInput(options);
 			return {
 				run: ({ target, request, identity }) =>
-					handleSnapshot(target(), { ...input, json: request.json, identity }),
+					input.since && !request.json
+						? invalidArguments(t("commands.snapshot.sinceNeedsJson"))
+						: handleSnapshot(target(), {
+								...input,
+								json: request.json,
+								identity,
+							}),
 			};
 		},
 	}),

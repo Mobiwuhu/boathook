@@ -57,6 +57,7 @@ type SearchResult = { paths: Map<AccessibilityNode, number[]>; total: number };
 
 type SnapshotOptions = SnapshotView & {
 	search?: Search;
+	since?: string;
 	observation?: boolean;
 	values?: boolean;
 	json?: boolean;
@@ -527,7 +528,12 @@ export async function handleSnapshot(
 		};
 		return await captureSnapshot(
 			page,
-			{ ...prepared, expectedNavigation, snapshotId: snapshot?.snapshotId },
+			{
+				...prepared,
+				expectedNavigation,
+				snapshotId: snapshot?.snapshotId,
+				jsonSnapshot: !!options.json && !options.observation && !annotate,
+			},
 			async (
 				title,
 				nodes,
@@ -542,6 +548,21 @@ export async function handleSnapshot(
 						{ snapshotId: snapshot.snapshotId, revision: version.revision },
 						verify,
 					);
+				}
+				// Compare only with the exact revision the caller saw. A compact
+				// response publishes no refs, so unseen targets cannot be used.
+				if (
+					options.since &&
+					options.since === options.identity?.refs.snapshotId &&
+					version.kind === "unchanged"
+				) {
+					refs.clear();
+					return jsonResponse({
+						...snapshot,
+						...version,
+						baseSnapshotId: options.since,
+						refsInvalidated: true,
+					});
 				}
 				const search = options.search
 					? await searchTree(nodes, options.search, refs, nodeRefs)
