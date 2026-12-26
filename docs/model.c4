@@ -40,7 +40,8 @@ model {
       metadata {
         sources [
           'apps/cli/build.ts', 'packages/core/src/client.ts', 'apps/cli/src/boathook.ts', 'apps/cli/src/command.ts', 'apps/cli/src/cli/output.ts',
-          'apps/cli/src/cli/local.ts', 'apps/cli/src/cli/program.ts', 'apps/cli/src/cli/plugins.ts',
+          'apps/cli/src/cli/local.ts', 'apps/cli/src/cli/program.ts', 'apps/cli/src/cli/management.ts', 'apps/cli/src/cli/plugins.ts',
+          'apps/cli/src/cli/batch.ts', 'apps/cli/src/cli/browser.ts',
           'apps/cli/src/cli/discovery.ts', 'apps/cli/src/cli/config.ts', 'apps/cli/src/cli/completions.ts',
           'apps/cli/src/cli/options.ts', 'apps/cli/src/cli/parse.ts', 'apps/cli/src/cli/operands.ts',
           'packages/core/src/commands/call.ts', 'packages/core/src/commands/catalog.ts',
@@ -50,7 +51,7 @@ model {
           'packages/core/src/session/admission.ts',
           'packages/core/src/session/lock.ts',
           'packages/core/src/runtime/duration.ts',
-          'packages/core/src/session/recovery.ts',
+          'packages/core/src/session/recovery.ts', 'packages/core/src/session/stop-error.ts',
           'packages/core/src/session/template-workflow.ts', 'packages/core/src/session/template-source.ts',
           'packages/core/src/session/templates.ts',
           'packages/core/src/session/request.ts',
@@ -69,7 +70,7 @@ model {
       metadata {
         sources [
           'packages/core/src/config/local.ts',
-          'packages/core/src/config/fields.ts',
+          'packages/core/src/config/fields.ts', 'packages/core/src/config/record.ts',
           'packages/core/src/config/settings.ts',
           'packages/core/src/config/session.ts',
           'packages/core/src/session/queries.ts',

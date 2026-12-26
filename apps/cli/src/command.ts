@@ -71,7 +71,7 @@ export async function run(argv: string[]): Promise<void> {
 		}
 		if (!daemonCommand) {
 			const { createProgram } =
-				require("./cli/registry.ts") as typeof import("./cli/registry.ts");
+				require("./cli/program.ts") as typeof import("./cli/program.ts");
 			const words = [cmd === "--version" ? "version" : cmd, ...operands];
 			const local = indexCommands(createProgram(json, words[0]));
 			const match = matchCommand(local, words);
