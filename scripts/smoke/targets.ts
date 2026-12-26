@@ -75,15 +75,16 @@ export async function checkTargets({
 			`<iframe id="nested" name="list" srcdoc="<title>Nested</title><button>Nested only</button>"></iframe>`,
 	);
 	const childURL = new URL("/child", parent.url).href;
-	try {
-		await run("session", "start", name, "--url", parent.url.href);
-		const first = (await data("tab", "list"))[0].tabId;
-		// Starting a tab only guarantees the parent has navigated. Require the actual
-		// cross-origin subtree before querying the set of loaded frames.
-		await cli(
+	// Both session start and tab new can return before the nested document commits.
+	const waitForNestedButton = () =>
+		cli(
 			"run-code",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached',timeout:10000})`,
 		);
+	try {
+		await run("session", "start", name, "--url", parent.url.href);
+		const first = (await data("tab", "list"))[0].tabId;
+		await waitForNestedButton();
 		assert.equal(
 			await cli(
 				"eval",
@@ -219,6 +220,7 @@ export async function checkTargets({
 		await cli("frame", "switch", String(selected[0].index));
 		const source = await data("snapshot", "-i");
 		await cli("tab", "new", parent.url.href);
+		await waitForNestedButton();
 		const destination = await data("snapshot", "-i");
 		assert.notEqual(source.nodes[0].ref, destination.nodes[0].ref);
 		assert.match(await fail("click", source.nodes[0].ref), /Unknown ref/);

@@ -95,6 +95,15 @@ jobs:
         shell: bash
         run: |
           read -ra suites <<< "$SUITES"
+          # Keep concurrent script startup out of the Intel Mac cancellation probe's 800 ms budget.
+          # Run both suites even if one fails and preserve its failure for the gate.
+          if [[ "$GITHUB_JOB" == intel && "$SUITES" == "lifecycle config" ]]; then
+            status=0
+            for suite in "${suites[@]}"; do
+              bun run test:integration "$suite" || status=$?
+            done
+            exit "$status"
+          fi
           bun run test:integration "${suites[@]}"
 
       - name: Run HTTP and WebSocket smoke tests
