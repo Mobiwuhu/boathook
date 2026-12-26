@@ -604,7 +604,7 @@
 	"commands.responsive.responsiveScreenshotsBreakpointsCaptured": "响应式截图：{{length}} 个断点已捕获",
 	"commands.run.chooseInputOrInputJson": "请使用 --input 或 --input-json。",
 	"commands.run.chooseSource": "请传入内联代码或 --filename FILE，二选一。",
-	"commands.run.incompatibleDriver": "当前浏览器驱动没有提供脚本所需的进程内连接。",
+	"commands.run.incompatibleDriver": "当前浏览器驱动未提供此操作所需的进程内连接或协议。",
 	"commands.run.inlineCode": "JavaScript 表达式、语句或接收 page 的函数",
 	"commands.run.pageUnavailable": "脚本选定的标签页已不可用。",
 	"commands.run.passJsonDirectly": "直接传入 JSON",

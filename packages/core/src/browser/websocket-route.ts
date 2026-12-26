@@ -1,7 +1,11 @@
-import { t } from "@boathook/i18n";
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import type { SocketWrite } from "./handler.ts";
 import type { Rule } from "./interception.ts";
+import {
+	assertDriver,
+	dispatcherIndex,
+	localConnection,
+} from "./patchright.ts";
 import type {
 	Direction,
 	SocketHistory,
@@ -23,11 +27,10 @@ export async function registerSocketRoute(
 		_webSocketRoutes: { handler: SocketHandler }[];
 		_updateWebSocketInterceptionPatterns(): Promise<void>;
 	};
-	if (
-		!Array.isArray(driver._webSocketRoutes) ||
-		!driver._updateWebSocketInterceptionPatterns
-	)
-		throw new Error(t("commands.run.incompatibleDriver"));
+	assertDriver(
+		Array.isArray(driver._webSocketRoutes) &&
+			typeof driver._updateWebSocketInterceptionPatterns === "function",
+	);
 	const detach = async () => {
 		const at = driver._webSocketRoutes.findIndex(
 			(route) => route.handler === handler,
@@ -62,21 +65,20 @@ type Dispatcher = {
 	connect(params: unknown, progress: unknown): Promise<void>;
 	ensureOpened(params: unknown, progress: unknown): Promise<void>;
 };
-// The in-process transport exposes the same dispatcher table as script-channel.
+// Use the host connection, even when a script borrows this socket.
 // Mark the native connect call without changing the application URL or protocols.
 function socketDispatcher(ws: WebSocketRoute) {
-	const owner = ws as WebSocketRoute & {
-		_guid: string;
-		_connection: {
-			toImpl(input: unknown): { _dispatcherByGuid: Map<string, Dispatcher> };
-		};
-	};
-	const connection = owner._connection;
-	const dispatcher = connection
-		?.toImpl(connection)
-		?._dispatcherByGuid.get(owner._guid);
-	if (!dispatcher?._id || !dispatcher._frame?.evaluateExpression)
-		throw new Error(t("commands.run.incompatibleDriver"));
+	const connection = localConnection(ws);
+	const guid = (ws as WebSocketRoute & { _guid: string })._guid;
+	const dispatcher = dispatcherIndex(connection.toImpl(connection)).get(guid) as
+		| Dispatcher
+		| undefined;
+	assertDriver(
+		dispatcher?._id &&
+			typeof dispatcher._frame?.evaluateExpression === "function" &&
+			typeof dispatcher._dispose === "function" &&
+			typeof dispatcher._disposed === "boolean",
+	);
 	return dispatcher;
 }
 function prepareSocket(
@@ -86,10 +88,12 @@ function prepareSocket(
 	ready: (ok: boolean) => void,
 ) {
 	const dispatcher = socketDispatcher(ws);
+	const method = marker ? "connect" : "ensureOpened";
+	assertDriver(typeof dispatcher[method] === "function");
 	const args = JSON.stringify([dispatcher._id, !!marker, timeout]);
 	const expression = `(function ${marker ?? ""}(){return (${openSocket.toString()})(...${args})})()`;
 	// For a mock the driver calls ensureOpened after the route callback returns.
-	dispatcher[marker ? "connect" : "ensureOpened"] = async (_, progress) => {
+	dispatcher[method] = async (_, progress) => {
 		const opened = await dispatcher._frame
 			.evaluateExpression(progress, expression)
 			.catch(() => false);
@@ -117,10 +121,9 @@ function deliver(
 	)._channel;
 	const isBase64 = typeof payload !== "string";
 	const message = isBase64 ? Buffer.from(payload).toString("base64") : payload;
-	return channel[direction === "sent" ? "sendToServer" : "sendToPage"](
-		{ message, isBase64 },
-		{ timeout },
-	);
+	const send = channel?.[direction === "sent" ? "sendToServer" : "sendToPage"];
+	assertDriver(typeof send === "function");
+	return send.call(channel, { message, isBase64 }, { timeout });
 }
 // A short-lived run-code channel must never own the binding captured by the
 // document's WebSocket constructor. Only transfer its matching connections.
@@ -130,7 +133,12 @@ export async function borrowSocket(
 	until: Promise<void>,
 ) {
 	const host = socketDispatcher(ws);
+	const server = (ws as WebSocketRoute & { _server: WebSocketRoute })._server;
 	try {
+		assertDriver(
+			typeof server?.close === "function" &&
+				typeof host.constructor === "function",
+		);
 		// Patchright routes messages to the newest dispatcher for this socket id.
 		new host.constructor(
 			scope,
@@ -141,11 +149,11 @@ export async function borrowSocket(
 		);
 		await until;
 	} finally {
-		await Promise.all([
-			ws.close(),
-			(ws as WebSocketRoute & { _server: WebSocketRoute })._server.close(),
-		]);
-		if (!host._disposed) host._dispose();
+		try {
+			await Promise.all([ws.close(), server?.close?.()]);
+		} finally {
+			if (!host._disposed) host._dispose();
+		}
 	}
 }
 function same(a: SocketPayload, b: SocketPayload) {

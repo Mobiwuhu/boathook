@@ -604,7 +604,7 @@
 	"commands.responsive.responsiveScreenshotsBreakpointsCaptured": "Responsive Screenshots: {{length}} breakpoints captured",
 	"commands.run.chooseInputOrInputJson": "Choose --input or --input-json.",
 	"commands.run.chooseSource": "Provide either inline code or --filename FILE.",
-	"commands.run.incompatibleDriver": "The browser driver does not expose the in-process connection required by scripts.",
+	"commands.run.incompatibleDriver": "The browser driver lacks the in-process connection or protocol required for this operation.",
 	"commands.run.inlineCode": "JavaScript expression, statements or a function accepting page",
 	"commands.run.pageUnavailable": "The selected tab is no longer available to the script.",
 	"commands.run.passJsonDirectly": "Pass JSON directly",

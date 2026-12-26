@@ -6,6 +6,7 @@ import { resolveTimeout } from "../runtime/timeout.ts";
 import { Handler, type SocketWrite } from "./handler.ts";
 import { serveHttp } from "./http-route.ts";
 import type { InterceptionTrace, PageDiagnostics } from "./page-diagnostics.ts";
+import { assertDriver, coreBundle } from "./patchright.ts";
 import { registerSocketRoute, serveSocket } from "./websocket-route.ts";
 
 export type RuleOptions = {
@@ -47,8 +48,9 @@ export class Rule {
 		readonly options: RuleOptions,
 	) {
 		if (!options.types?.has("websocket")) {
-			const { resolveGlobToRegexPattern } =
-				require("playwright-core/lib/coreBundle").iso;
+			const resolveGlobToRegexPattern =
+				coreBundle().iso?.resolveGlobToRegexPattern;
+			assertDriver(typeof resolveGlobToRegexPattern === "function");
 			this.httpPattern = new RegExp(
 				resolveGlobToRegexPattern(undefined, pattern),
 			);

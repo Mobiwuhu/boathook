@@ -545,7 +545,7 @@ export async function checkTargets({
 }
 
 export async function checkPluginFrames(
-	run: Harness["run"],
+	{ run, command }: Pick<Harness, "run" | "command">,
 	left: string[],
 	right: string[],
 	plugin: string[],
@@ -557,7 +557,7 @@ export async function checkPluginFrames(
 			await run(
 				...tab,
 				"eval",
-				`document.body.insertAdjacentHTML('beforeend','<button id="probe" style="position:fixed;inset:0 auto auto 0;width:50px;height:50px" onclick="this.dataset.clicked=1">Top</button><iframe id="embedded"></iframe>'); document.querySelector('#embedded').srcdoc=${JSON.stringify(`<title>Frame${i}</title>${field}`)}`,
+				`document.body.insertAdjacentHTML('beforeend','<button id="probe" style="position:fixed;inset:0 auto auto 0;width:50px;height:50px" onclick="this.dataset.clicked=1" ondblclick="this.dataset.double=event.isTrusted">Top</button><iframe id="embedded"></iframe>'); document.querySelector('#embedded').srcdoc=${JSON.stringify(`<title>Frame${i}</title>${field}`)}`,
 			);
 			await run(
 				...tab,
@@ -590,6 +590,21 @@ export async function checkPluginFrames(
 	assert.equal(JSON.parse(await run(...right, ...plugin, "probe")), "1");
 	assert.equal(await run(...left, "element-count", "[data-clicked]"), "0");
 	await run(...right, "frame", "main");
+	// No other driver call may invalidate the snapshot before this check.
+	const { data } = JSON.parse(await run("--json", ...left, "snapshot", "-i"));
+	const top = requiredRef(data.nodes, "Top");
+	await run(...left, ...plugin, "double");
+	const stale = await command([
+		"--json",
+		...left,
+		"--snapshot-id",
+		data.snapshotId,
+		"attr",
+		top,
+		"data-double",
+	]);
+	assert.equal(JSON.parse(stale.out).error?.code, "STALE_REF", stale.out);
+	assert.equal(await run(...left, "attr", "#probe", "data-double"), "true");
 	for (const tab of sides)
 		await run(
 			...tab,

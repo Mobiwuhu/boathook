@@ -220,7 +220,7 @@ model {
       interception = component '按页拦截' {
         technology 'Patchright · Bun Worker'
         summary 'Tab 持有 HTTP 和 WebSocket 规则，动态规则各自使用独立 Worker。'
-        description '同一模式只允许相同方法和资源范围的规则互换。守护进程固定每次 HTTP 请求的规则版本和遍历顺序。fallback 将改写交给后续规则匹配，continue 交给浏览器发送，fetch 只允许一次受限的 GET。规则失效时中止尚未交付的请求。WebSocket 代理按真实建连结果结算。内置透传沿用同一收发队列，无需脚本 Worker。每条连接在页面按调用顺序转换二进制消息，宿主顺序处理回调和转发。正常关闭等待已接收的消息，撤销和关页释放处理器与关联连接。'
+        description '同一模式只允许相同方法和资源范围的规则互换。守护进程固定每次 HTTP 请求的规则版本和遍历顺序。fallback 将改写交给后续规则匹配，continue 交给浏览器发送，fetch 只允许一次受限的 GET。规则失效时中止尚未交付的请求。WebSocket 路由只查宿主连接的实时对象表，按处理器身份撤销。代理按真实建连结果结算。内置透传沿用同一收发队列，无需脚本 Worker。每条连接在页面按调用顺序转换二进制消息，宿主顺序处理回调和转发。正常关闭等待已接收的消息，撤销和关页释放处理器与关联连接。'
         metadata {
           sources ['packages/core/src/browser/interception.ts', 'packages/core/src/browser/http-route.ts', 'packages/core/src/browser/intercept-worker.ts', 'packages/core/src/browser/handler.ts', 'packages/core/src/browser/websocket-route.ts', 'packages/core/src/browser/socket-page.ts']
         }
@@ -229,7 +229,7 @@ model {
       scripts = component '脚本执行器' {
         technology 'Bun Worker · Patchright protocol'
         summary '每次 run-code 调用独享一个 Worker，复用当前会话的浏览器。'
-        description '守护进程按 Page 身份连接原页面。Worker 执行用户模块、内联代码与事件回调。脚本执行器在通道建立后再次检查取消状态。撤权后停止派发排队消息，释放执行权不等待 Worker 退出通知或浏览器回执。迟到结果只属于原通道。已交给脚本且未答复的 HTTP 路由随通道中止。已经提交的网页代码和外部请求仍可能生效。eval 和 wait --fn 仍在选定文档内求值。'
+        description '守护进程按 Page 身份连接原页面。每次脚本独立持有协议连接与对象表。普通关闭和带卸载提示的关闭都交给浏览器执行边界判断。Worker 执行用户模块、内联代码与事件回调。脚本执行器在通道建立后再次检查取消状态。撤权后停止派发排队消息，释放执行权不等待 Worker 退出通知或浏览器回执。迟到结果只属于原通道。关闭通道时先撤销临时 WebSocket 路由，在销毁对象表前停止驱动等待并中止未答复的 HTTP 路由。已经提交的网页代码和外部请求仍可能生效。eval 和 wait --fn 仍在选定文档内求值。'
         metadata {
           sources ['packages/core/src/commands/script.ts', 'packages/core/src/commands/script-worker.ts', 'packages/core/src/browser/script-channel.ts']
         }
@@ -239,13 +239,14 @@ model {
         technology 'TypeScript · Patchright'
         summary '按当前命令的剩余时限派发驱动调用，跟踪每页的等待和清理。'
         description '
+          Playwright 代理按对象缓存方法的调用方式，每次调用重新校验权限和嵌套参数。迟到的观察回调只允许已知的同步读取，清理监听器不触发页面派发。代理和脚本共用受管关页检查，拒绝带卸载提示的关闭。脚本和拦截器共用无状态的 Patchright 读取函数，各自维护连接和资源。
           内置命令的驱动参数由执行层在派发时生成。普通操作使用当前调用的取消信号和剩余时间，局部时限只能缩短等待。动作后的观察使用自己的时限。临时 CDP 会话用完后解绑，清理与回滚保持独立期限。插件和脚本保留自己的驱动参数。
           调用按执行范围绑定 Page，迟到结果不能释放其他调用的资源。具名 Tab 和临时诊断页通过同一个执行边界。长寿命监听器随 Page 存活，安装和卸载沿用当前命令的执行权。命令回调沿用注册者的调用权限。取消后停止等待普通驱动调用、插件命令和已开始的普通回调，保留页面。弹窗答复、驱动清理和临时页关闭共用本次调用的收尾期限。创建临时页、临时 CDP 连接或独占句柄时，执行层在交付前负责资源。取消或包装失败时回收迟到对象，集合按身份去重。交付后由调用者清理，借用的页面、缓存和持久路由仍由原持有者释放。迟到回调不得借用新命令的权限，监听器异常在回调边界处理。已发送的动作可能继续生效。正常完成仍追踪调用到结算。跨命令按压按实际 Page 和持有者校验。CLI 通过持有标识续用。命令声明会改变的输入，浏览器执行层校验冲突。显式抬起允许完成拖放。超时与取消先阻止后续派发，给在途输入最多 1.5 秒确认。确认后先取消拖放再抬起键鼠，失联时隔离该页输入，禁止盲目抬起和重放。动作结果与焦点恢复错误独立报告，未交付的按压由执行层收回。关页、导航和停机会触发回收。
         '
         metadata {
           sources [
             'packages/core/src/browser/operations.ts', 'packages/core/src/browser/driver.ts', 'packages/core/src/browser/input-holds.ts',
-            'packages/core/src/browser/playwright-views.ts',
+            'packages/core/src/browser/playwright-proxies.ts', 'packages/core/src/browser/patchright.ts',
             'packages/core/src/browser/listeners.ts'
           ]
         }

@@ -1210,3 +1210,175 @@ test("late listener failure cannot affect a new registration of the same callbac
 	}
 	expect(listener).toHaveBeenCalledTimes(2);
 });
+
+test("a wrapped mouse call waits for adoption and checks the dialog before dispatch", async () => {
+	const context = {} as BrowserContext;
+	const events: string[] = [];
+	class Mouse {
+		// Patchright's API decorator returns a non-async function.
+		dblclick() {
+			events.push("double");
+			return Promise.resolve();
+		}
+	}
+	const tab = browserPage(context, { mouse: new Mouse() });
+	const operations = new BrowserOperations(context, {
+		adoptPage() {
+			events.push("ready");
+		},
+	});
+	operations.attach(tab.page, tab.dialogs);
+	const { dblclick } = operations.expose(tab.page).mouse;
+	const double = () =>
+		operations.run(tab.page, {}, () =>
+			operations.withPageDispatch(
+				() => events.push("dispatch"),
+				() => dblclick(1, 2),
+			),
+		);
+	await double();
+	expect(events).toEqual(["ready", "dispatch", "double"]);
+	tab.events.emit("dialog", { type: () => "alert", message: () => "open" });
+	await expect(double()).rejects.toMatchObject({ code: "DIALOG_OPEN" });
+	expect(events).toHaveLength(3);
+	await tab.dialogs.pending?.answer();
+	await expect(dblclick(1, 2)).rejects.toMatchObject({
+		code: "BROWSER_OPERATION_ENDED",
+	});
+});
+
+test("late predicates can read dialog and console types but cannot type into any target", async () => {
+	const context = {} as BrowserContext;
+	let late!: () => Promise<boolean>;
+	const writes: string[] = [];
+	class Input {
+		async type(text: string) {
+			writes.push(text);
+		}
+	}
+	const { page } = browserPage(context, {
+		keyboard: new Input(),
+		async type(selector) {
+			writes.push(selector);
+		},
+		async waitForResponse(predicate) {
+			late = predicate as () => Promise<boolean>;
+			return {} as Response;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	const exposed = operations.expose(
+		Object.assign(page, {
+			frameTarget: new Input(),
+			locatorTarget: new Input(),
+			elementTarget: new Input(),
+			dialog: new (class {
+				page() {
+					return page;
+				}
+				dismiss() {}
+				accept() {}
+				type() {
+					return "prompt";
+				}
+			})(),
+			message: new (class {
+				args() {
+					return [];
+				}
+				location() {
+					return {};
+				}
+				text() {
+					return "hello";
+				}
+				type() {
+					return "log";
+				}
+			})(),
+			unknown: new (class {
+				type() {
+					writes.push("unknown");
+				}
+			})(),
+		}),
+	);
+	await operations.run(page, {}, () => {
+		const {
+			keyboard,
+			frameTarget,
+			locatorTarget,
+			elementTarget,
+			dialog,
+			message,
+			unknown,
+		} = exposed;
+		return exposed.waitForResponse(async () => {
+			expect(dialog.type()).toBe("prompt");
+			expect(message.type()).toBe("log");
+			const attempts = await Promise.allSettled([
+				keyboard.type("keyboard"),
+				exposed.type("page", "value"),
+				frameTarget.type("frame"),
+				locatorTarget.type("locator"),
+				elementTarget.type("element"),
+			]);
+			expect(writes).toEqual([]);
+			for (const attempt of attempts)
+				expect(attempt).toMatchObject({
+					status: "rejected",
+					reason: { code: "BROWSER_OPERATION_ENDED" },
+				});
+			expect(() => unknown.type()).toThrow();
+			return true;
+		});
+	});
+	expect(await late()).toBe(true);
+	expect(writes).toEqual([]);
+});
+
+test("listener removal selects the overload on every call without a page dispatch", async () => {
+	const context = {} as BrowserContext;
+	const { page } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const { removeAllListeners: clear } = view;
+	const dispatch = mock(() => {});
+	await operations.run(page, {}, () =>
+		operations.withPageDispatch(dispatch, async () => {
+			expect(clear("dialog")).toBe(view);
+			await expect(clear("dialog", {})).resolves.toBeUndefined();
+			await expect(
+				clear("dialog", { behavior: "wait" }),
+			).resolves.toBeUndefined();
+			expect(clear()).toBe(view);
+		}),
+	);
+	expect(dispatch).not.toHaveBeenCalled();
+	expect(() => clear()).toThrow();
+	await expect(clear("dialog", {})).rejects.toMatchObject({
+		code: "BROWSER_OPERATION_ENDED",
+	});
+});
+
+test("managed page close rejects beforeunload and forwards ordinary close once", async () => {
+	const context = {} as BrowserContext;
+	const raw = mock(async () => {});
+	const { page } = browserPage(context, {
+		async close() {
+			await raw();
+		},
+	});
+	const closePage = mock(async () => {});
+	const operations = new BrowserOperations(context, { closePage });
+	const view = operations.expose(page);
+	await operations.run(page, {}, async () => {
+		await expect(view.close({ runBeforeUnload: true })).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_SCOPE",
+		});
+		await view.close({ reason: "done" });
+	});
+	expect(closePage).toHaveBeenCalledTimes(1);
+	expect(closePage).toHaveBeenCalledWith(page, { reason: "done" });
+	expect(raw).not.toHaveBeenCalled();
+});

@@ -2365,6 +2365,15 @@ async function checkTabs() {
 	await run("session", "start", "qb");
 	const popupTarget = [...session, "--tab", popup.tabId];
 	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
+	const prompted = await command([
+		"--json",
+		...popupTarget,
+		"run-code",
+		"page.close({ runBeforeUnload: true })",
+	]);
+	assert.notEqual(prompted.code, 0, prompted.out);
+	assert.match(JSON.parse(prompted.out).error.message, /beforeunload/i);
+	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
 	await run(...popupTarget, "run-code", "page.close()");
 	const remaining = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
@@ -3068,6 +3077,10 @@ async function checkTabExecution() {
 							run: ({ page }) => page.title(),
 						}),
 						command.page({
+							name: "double", summary: "Double click without another page call",
+							run: ({ page }) => page.mouse.dblclick(20, 20),
+						}),
+						command.page({
 							name:"probe",summary:"Click in the original page coordinate system",
        async run({page}){await page.mouse.click(20,20);return page.evaluate(()=>document.getElementById("probe").dataset.clicked);},
       }),
@@ -3118,7 +3131,7 @@ async function checkTabExecution() {
 		const left = [...scope, "--tab", "codem"];
 		const right = [...scope, "--tab", "wbs"];
 		await run(...scope, "--tab", firstTab.tabId, "tab", "switch");
-		await checkPluginFrames(run, left, right, plugin);
+		await checkPluginFrames({ run, command }, left, right, plugin);
 		const first = hold(left, "first finished");
 		await first.started;
 		const { data: snapshot } = JSON.parse(

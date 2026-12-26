@@ -14,6 +14,7 @@ import {
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { namedId } from "../../packages/core/src/session/paths.ts";
+import { checkDriver } from "./driver.ts";
 import { buildFixtureSdk } from "./plugin-sdk.ts";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -250,6 +251,10 @@ export default async ({ page, context, input }) => {
 		);
 	}
 
+	await checkDriver(
+		env.BOATHOOK_CHROME_EXECUTABLE,
+		new URL("/page/driver", plain.url).href,
+	);
 	await start("plain");
 	assert.deepEqual(visits.get("/page/plain"), empty);
 	const configPath = join(scratch, "network-session.json");

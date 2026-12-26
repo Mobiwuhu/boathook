@@ -24,9 +24,9 @@ import type { BrowserListeners } from "./listeners.ts";
 import {
 	type BrowserMethod,
 	type Callback,
-	PlaywrightViews,
+	PlaywrightProxies,
 	type BrowserResource as Resource,
-} from "./playwright-views.ts";
+} from "./playwright-proxies.ts";
 import { openScriptChannel } from "./script-channel.ts";
 
 class BrowserOperation {
@@ -165,7 +165,6 @@ const handleCreators = new Set([
 	"elementHandle",
 	"elementHandles",
 	"evaluateHandle",
-	"waitForFunction",
 	"waitForSelector",
 	"frameElement",
 	"addScriptTag",
@@ -173,6 +172,16 @@ const handleCreators = new Set([
 	"getProperty",
 	"getProperties",
 ]);
+
+export function createsHandle(target: object, name: string): boolean {
+	// Locator.waitForFunction resolves to void. Only Page and Frame own a handle.
+	return (
+		handleCreators.has(name) ||
+		(name === "waitForFunction" &&
+			(("mainFrame" in target && typeof target.mainFrame === "function") ||
+				("parentFrame" in target && typeof target.parentFrame === "function")))
+	);
+}
 
 async function disposeHandles(value: unknown) {
 	if (!value) return;
@@ -218,7 +227,6 @@ const listenerMethods = new Set([
 	"prependListener",
 	"prependOnceListener",
 ]);
-const removalMethods = new Set(["off", "removeListener", "unroute"]);
 const handlerMethods = new Set([
 	"route",
 	"routeWebSocket",
@@ -226,7 +234,9 @@ const handlerMethods = new Set([
 	"exposeFunction",
 ]);
 const cleanupMethods = new Set([
-	...removalMethods,
+	"off",
+	"removeListener",
+	"unroute",
 	"up",
 	"accept",
 	"dismiss",
@@ -236,16 +246,6 @@ const cleanupMethods = new Set([
 	"removeAllListeners",
 	"isClosed",
 	"isConnected",
-]);
-const modalSafeMethods = new Set([
-	...cleanupMethods,
-	"bringToFront",
-	"close",
-	"url",
-	"type",
-	"message",
-	"defaultValue",
-	"page",
 ]);
 const observationMethods = new Set([
 	"url",
@@ -264,10 +264,24 @@ const observationMethods = new Set([
 	"name",
 	"parentFrame",
 	"isClosed",
-	"type",
 	"message",
 	"defaultValue",
 ]);
+
+function canObserve({ target, name, kind }: BrowserMethod) {
+	if (kind !== "sync") return false;
+	if (name !== "type") return observationMethods.has(name);
+	// Dialog and ConsoleMessage read a type. Keyboard and element APIs type text.
+	return (
+		dialogObject(target) ||
+		("args" in target &&
+			typeof target.args === "function" &&
+			"location" in target &&
+			typeof target.location === "function" &&
+			"text" in target &&
+			typeof target.text === "function")
+	);
+}
 
 type PageLifecycle = {
 	adoptPage?: (page: Page) => void | Promise<void>;
@@ -288,12 +302,12 @@ const current = new AsyncLocalStorage<BrowserExecution>();
 
 function requireExecution(
 	execution: BrowserExecution | undefined,
-	method?: string,
+	method?: BrowserMethod,
 ) {
 	if (
 		!execution ||
 		!(execution.observationOnly
-			? method !== undefined && observationMethods.has(method)
+			? method && canObserve(method)
 			: execution.operation.accepting)
 	)
 		throw new CommandError(
@@ -322,7 +336,7 @@ export class BrowserOperations {
 	private readonly dialogs = new Map<Page, PageDialogs>();
 	private readonly adopted = new WeakMap<Page, Promise<void>>();
 	private scratch?: Page;
-	private readonly views = new PlaywrightViews(
+	private readonly proxies = new PlaywrightProxies(
 		(value, fallback) => this.resourceFor(value, fallback),
 		(method, resource, args) => this.call(method, resource, args),
 	);
@@ -426,7 +440,22 @@ export class BrowserOperations {
 	}
 
 	expose<T extends Resource>(resource: T): T {
-		return this.views.wrap(resource, resource) as T;
+		return this.proxies.wrap(resource, resource) as T;
+	}
+
+	private closeManaged(
+		page: Page,
+		options: Parameters<Page["close"]>[0],
+		source: "proxy" | "script",
+	) {
+		if (options?.runBeforeUnload) {
+			const message = t(
+				"browser.operations.managedPagesCloseWithoutBeforeunloadPrompt",
+			);
+			if (source === "script") throw new Error(message);
+			throw new CommandError("BROWSER_OPERATION_SCOPE", message);
+		}
+		return this.pages.closePage?.(page, options) ?? page.close(options);
 	}
 
 	scriptChannel(page: Page, send: (message: unknown) => void) {
@@ -437,7 +466,7 @@ export class BrowserOperations {
 				await this.ready(target);
 				return target;
 			},
-			close: (target) => this.pages.closePage?.(target) ?? target.close(),
+			close: (target, options) => this.closeManaged(target, options, "script"),
 			answer: async (dialog, accept, text) => {
 				const owner = dialog.page();
 				if (owner)
@@ -464,7 +493,7 @@ export class BrowserOperations {
 	}
 
 	async withPageLifetime<T>(page: Page, run: () => T): Promise<Awaited<T>> {
-		const execution = this.authorize(page, "on");
+		const execution = this.authorize(page);
 		return execution.operation.track(() =>
 			Promise.resolve(current.run({ ...execution, persistentPage: page }, run)),
 		);
@@ -474,7 +503,7 @@ export class BrowserOperations {
 		run: (page: Page) => Promise<T>,
 		{ reuse = false }: { reuse?: boolean } = {},
 	): Promise<T> {
-		const { operation } = this.authorize(this.context, "newPage");
+		const { operation } = this.authorize(this.context);
 		const { newScratchPage, closePage } = this.pages;
 		if (!newScratchPage || !closePage)
 			throw new Error(
@@ -534,7 +563,10 @@ export class BrowserOperations {
 		return this.pageFor(value) ?? fallback;
 	}
 
-	private authorize(target?: Resource, method?: string): BrowserExecution {
+	private authorize(
+		target?: Resource,
+		method?: BrowserMethod,
+	): BrowserExecution {
 		const execution = requireExecution(this.execution, method);
 		const { operation } = execution;
 		const resource = target ?? operation.resource;
@@ -552,7 +584,7 @@ export class BrowserOperations {
 			);
 		if (
 			!execution.observationOnly &&
-			(method === undefined || !cleanupMethods.has(method))
+			(method === undefined || !cleanupMethods.has(method.name))
 		)
 			operation.signal?.throwIfAborted();
 		return execution;
@@ -588,8 +620,10 @@ export class BrowserOperations {
 		resource: Resource,
 		args: unknown[],
 	): unknown {
-		const { target, name, invoke } = method;
-		const asynchronous = invoke.constructor.name === "AsyncFunction";
+		const { target, name, kind } = method;
+		const returnsPromise =
+			kind === "clearListeners" ? Boolean(args[1]) : kind === "promise";
+		const cleanup = cleanupMethods.has(name);
 		try {
 			if (
 				"contexts" in target &&
@@ -608,16 +642,16 @@ export class BrowserOperations {
 					? args[0]
 					: undefined;
 			if (attachment && typeof attachment === "object")
-				resource = this.views.resource(attachment, resource);
-			const execution = this.authorize(resource, name);
+				resource = this.proxies.resource(attachment, resource);
+			const execution = this.authorize(resource, method);
 			const { operation } = execution;
-			const input = this.views.arguments(args, (argument) =>
-				this.authorize(argument, name),
+			const input = this.proxies.unwrapArguments(args, (argument) =>
+				this.authorize(argument, method),
 			);
 			const usesPage =
-				resource !== this.context && !operation.lifecycle && asynchronous;
+				kind === "promise" && resource !== this.context && !operation.lifecycle;
 			const dispatch = () => {
-				if (asynchronous && cleanupMethods.has(name))
+				if (kind === "promise" && cleanup)
 					operation.cleanup.signal.throwIfAborted();
 				if (
 					usesPage &&
@@ -626,12 +660,12 @@ export class BrowserOperations {
 				)
 					execution.beforePageDispatch?.();
 				const result = this.invoke(execution, method, resource, input);
-				if (!isPromise(result)) return this.views.wrap(result, resource);
-				if (attachment || handleCreators.has(name)) {
+				if (!isPromise(result)) return this.proxies.wrap(result, resource);
+				if (attachment || createsHandle(target, name)) {
 					return receiveOwned(
 						operation.signal,
 						result,
-						(value) => this.views.wrap(value, resource),
+						(value) => this.proxies.wrap(value, resource),
 						attachment
 							? (value) => (value as CDPSession).detach()
 							: disposeHandles,
@@ -642,18 +676,18 @@ export class BrowserOperations {
 						const page = this.pageFor(value);
 						if (page === value) await this.ready(page);
 					}
-					return this.views.wrap(value, resource);
+					return this.proxies.wrap(value, resource);
 				});
 				if (execution.orderedInput)
 					return waitForInput(operation.signal, reply);
-				if (cleanupMethods.has(name))
-					return waitForResult(operation.cleanup.signal, reply);
+				if (cleanup) return waitForResult(operation.cleanup.signal, reply);
 				return waitForResult(operation.signal, reply);
 			};
 			if (!usesPage) return operation.track(dispatch);
 			const page = resource as Page;
 			// Cleanup and replies must remain usable while a dialog is open.
-			if (modalSafeMethods.has(name)) return operation.track(dispatch);
+			if (cleanup || name === "bringToFront" || name === "close")
+				return operation.track(dispatch);
 			this.dialogs.get(page)?.assertUnblocked();
 			return this.usePage(page, operation, async () => {
 				const ready = this.ready(page);
@@ -663,7 +697,7 @@ export class BrowserOperations {
 				return dispatch();
 			});
 		} catch (error) {
-			if (!asynchronous) throw error;
+			if (!returnsPromise) throw error;
 			const rejected = Promise.reject(error);
 			void rejected.catch(() => {});
 			return rejected;
@@ -690,7 +724,7 @@ export class BrowserOperations {
 				"BROWSER_OPERATION_SCOPE",
 				t("browser.operations.onlyBrowserCanEmitItsEvents"),
 			);
-		if (name === "removeAllListeners")
+		if (method.kind === "clearListeners")
 			return listeners.clear(
 				target,
 				args[0],
@@ -726,13 +760,11 @@ export class BrowserOperations {
 				!operation.lifecycle &&
 				this.pages.closePage
 			) {
-				const options = args[0] as Parameters<Page["close"]>[0];
-				if (options?.runBeforeUnload)
-					throw new CommandError(
-						"BROWSER_OPERATION_SCOPE",
-						t("browser.operations.managedPagesCloseWithoutBeforeunloadPrompt"),
-					);
-				return this.pages.closePage(resource as Page, options);
+				return this.closeManaged(
+					resource as Page,
+					args[0] as Parameters<Page["close"]>[0],
+					"proxy",
+				);
 			}
 		}
 		this.bindCallbacks(execution, method, resource, args, persistent);
@@ -754,7 +786,9 @@ export class BrowserOperations {
 			): Callback =>
 			(...values) => {
 				const call = () => {
-					const input = values.map((value) => this.views.wrap(value, resource));
+					const input = values.map((value) =>
+						this.proxies.wrap(value, resource),
+					);
 					if (
 						method === "exposeBinding" &&
 						values[0] &&
@@ -763,13 +797,13 @@ export class BrowserOperations {
 						input[0] = Object.fromEntries(
 							Object.entries(values[0]).map(([key, value]) => [
 								key,
-								this.views.wrap(value, resource),
+								this.proxies.wrap(value, resource),
 							]),
 						);
 					}
 					return Reflect.apply(
 						callback,
-						this.views.wrap(target, resource),
+						this.proxies.wrap(target, resource),
 						input,
 					);
 				};
