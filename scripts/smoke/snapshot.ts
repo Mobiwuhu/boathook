@@ -28,11 +28,21 @@ function byName(nodes: Node[], name: string) {
 export async function checkSnapshot({ run, command, sessions }: Harness) {
 	const name = "snapshot-fixture";
 	sessions.add(name);
+	let saves = 0;
 	const fixture = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch(request) {
 			const { pathname } = new URL(request.url);
+			if (pathname === "/batch")
+				return new Response(
+					`<title>Batch</title><button id="save" onclick="fetch('/batch-save', {method:'POST'})">Save</button>`,
+					{ headers: { "content-type": "text/html" } },
+				);
+			if (pathname === "/batch-save" && request.method === "POST") {
+				saves++;
+				return new Response(null, { status: 204 });
+			}
 			const html =
 				pathname === "/frames/nested"
 					? '<title>Nested</title><div id="nested"><a href="next?token=hidden#secret">Nested destination</a><button onclick="this.dataset.clicked=1">Nested action</button><input aria-label="Nested field" value="in-frame"><input autocomplete="cc-number" aria-label="Nested card" value="frame-demo"></div>'
@@ -479,6 +489,62 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--max-results",
 			"--since",
 		]);
+		// A compact poll retires the previous refs even inside a batch. Never
+		// dispatch the queued write after the rejected click, or replay a write.
+		await cli("goto", new URL("/batch", fixture.url).href);
+		const batch = async (expectedExit: number, ...rows: string[][]) => {
+			const reply = await command(
+				["--json", ...scope, "batch"],
+				rows.map((row) => JSON.stringify(row)).join("\n"),
+			);
+			assert.equal(reply.code, expectedExit, JSON.stringify(reply));
+			return reply.out.split("\n").map((line) => JSON.parse(line));
+		};
+		const selection = ["--text", "Save"];
+		const old = await read(...selection);
+		const rejected = await batch(
+			2,
+			["snapshot", ...selection, "--since", old.snapshotId],
+			[
+				"--snapshot-id",
+				old.snapshotId,
+				"click",
+				byName(old.nodes, "Save").ref as string,
+			],
+			["click", "#save"],
+		);
+		assert.equal(rejected.length, 2);
+		assert.equal(rejected[0].data.kind, "unchanged");
+		assert.equal(rejected[0].data.refsInvalidated, true);
+		assert.equal(rejected[1].error.code, "STALE_REF");
+		assert.equal(rejected[1].data.action.status, "not-started");
+		assert.equal(saves, 0);
+		const current = await read(...selection);
+		const delivered = await batch(
+			0,
+			[
+				"--snapshot-id",
+				current.snapshotId,
+				"--observe",
+				"click",
+				byName(current.nodes, "Save").ref as string,
+			],
+			["network", "requests", "--filter", "/batch-save$", "--method", "POST"],
+		);
+		assert.deepEqual(
+			delivered.map((row) => row.command),
+			["click", "network requests"],
+		);
+		assert.equal(delivered[0].data.action.status, "completed");
+		assert.equal(delivered[0].data.observation.status, "completed");
+		assert.equal(delivered[1].data.length, 1);
+		const [sent] = delivered[1].data;
+		assert.equal(sent.status, 204);
+		assert(delivered[0].data.observation.network.requestIds.includes(sent.id));
+		assert.equal(saves, 1);
+		console.log(
+			"PASS: batch stops before a stale write and identifies the one successful POST",
+		);
 		console.log(
 			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal",
 		);
