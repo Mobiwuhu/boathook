@@ -97,11 +97,17 @@ export async function checkObservations({
 		);
 		assert.equal(timed.action.status, "completed");
 		assert.equal(timed.observation.status, "timeout");
+		assert.equal(timed.observation.network.requestIds.length, 1);
+		assert.equal(timed.observation.network.truncated, false);
 		assert.equal(await cli("title"), "Observe!!");
-		assert.match(
-			await cli("--timeout", "1100", "--observe", "click", "#slow"),
-			/Action completed.*timeout.*Do not repeat/,
-		);
+		const text = await cli("--timeout", "1100", "--observe", "click", "#slow");
+		assert.match(text, /Action completed.*timeout.*Do not repeat/);
+		const details = JSON.parse(text.trimEnd().split("\n").at(-1)!);
+		assert.equal(details.status, "timeout");
+		assert.equal(details.network.requestIds.length, 1);
+		assert.deepEqual(details.network.pending, [
+			{ method: "GET", url: "/slow" },
+		]);
 		assert.equal(await cli("title"), "Observe!!!");
 		const uploadFile = join(scratch, "observe.json");
 		await Bun.write(uploadFile, "{}");

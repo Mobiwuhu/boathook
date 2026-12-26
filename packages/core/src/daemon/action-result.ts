@@ -129,10 +129,10 @@ export function completedAction(
 			tabId2: observation.tabId,
 			status: observation.status,
 		});
-		if (observation.status === "completed" || observation.network)
-			data += `\n${JSON.stringify(observation)}`;
 		if (observation.status !== "completed")
 			data += t("daemon.actionResult.runSnapshotThatTabDoNot");
+		if (observation.status === "completed" || observation.network)
+			data += `\n${JSON.stringify(observation)}`;
 	}
 	return { ok: true, data, attachments };
 }
