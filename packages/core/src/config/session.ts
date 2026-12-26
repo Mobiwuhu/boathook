@@ -8,48 +8,33 @@ import {
 	importProductPlugin,
 	validateRuntimeOptions,
 } from "../plugins/modules.ts";
-import { idleDurationMs, milliseconds } from "../runtime/duration.ts";
+import { idleDurationMs } from "../runtime/duration.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { stateRoot } from "../storage/paths.ts";
-import {
-	configInputSchema,
-	fields,
-	type loginSchema,
-	pluginSchema,
-} from "./fields.ts";
+import { configInputSchema, fields, type loginSchema } from "./fields.ts";
 import {
 	globalSettings,
 	type LocalConfig,
 	readLocalConfig,
 	readLocalConfigSource,
 } from "./local.ts";
+import {
+	configSchema,
+	pluginFields,
+	type SessionConfig,
+	savedPluginSchema,
+	sessionConfigSchema,
+} from "./record.ts";
 import { mapSettings, resolveSettings, settingAt } from "./settings.ts";
 export { configInputSchema };
+export {
+	commandTimeoutMs,
+	type SessionConfig,
+	sessionConfigSchema,
+} from "./record.ts";
 export type LoginCheck = z.infer<typeof loginSchema>;
 
 const { plugins: _plugins, ...settingsFields } = fields;
-const pluginFields = pluginSchema.extend({ source: z.string().optional() });
-const savedPluginSchema = pluginFields.refine(
-	({ enabled, entry }) => !enabled || entry !== undefined,
-	{
-		path: ["entry"],
-		error: () => t("config.session.enabledPluginsRequireEntryFiles"),
-	},
-);
-
-const configSchema = configInputSchema.extend({
-	projectDir: z.string(),
-	defaulted: z.array(z.string()),
-	overrides: z.strictObject({
-		fields: z.array(z.string()),
-		plugins: z.union([z.literal("all"), z.array(pluginIdSchema)]),
-	}),
-	plugins: z.array(savedPluginSchema),
-});
-export const sessionConfigSchema = configSchema.extend({
-	revision: z.string(),
-});
-export type SessionConfig = z.infer<typeof sessionConfigSchema>;
 export type ConfigInput = z.infer<typeof configInputSchema>;
 export type PluginSpec = SessionConfig["plugins"][number];
 
@@ -191,11 +176,6 @@ export function launchSettings(config: SessionConfig) {
 		headed: config.browser?.headed,
 		idleTimeout: (idleDurationMs(config.session?.stopIfIdleFor) ?? 0) / 1000,
 	};
-}
-
-export function commandTimeoutMs(config: SessionConfig) {
-	const timeout = config.commands?.timeout;
-	return timeout ? milliseconds(timeout) : undefined;
 }
 
 export function templateConfig(

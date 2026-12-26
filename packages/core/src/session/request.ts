@@ -2,7 +2,7 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { profileBrowserProcess } from "../browser/close.ts";
 import { timingsForCommand } from "../commands/call.ts";
-import { commandTimeoutMs } from "../config/session.ts";
+import { commandTimeoutMs } from "../config/record.ts";
 import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";

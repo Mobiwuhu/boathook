@@ -21,5 +21,5 @@ export {
 export type { PluginManifest } from "./plugins/manifest.ts";
 export { MAX_TIMEOUT_MS } from "./runtime/timeout.ts";
 export { parseProfileName, profileNameSchema } from "./session/name.ts";
-export { SessionStopError } from "./session/recovery.ts";
 export { sessionRequest } from "./session/request.ts";
+export { SessionStopError } from "./session/stop-error.ts";

@@ -2,7 +2,7 @@ import { readdir, rename } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "zod";
-import { sessionConfigSchema } from "../config/session.ts";
+import { sessionConfigSchema } from "../config/record.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { profileNameSchema } from "./name.ts";
@@ -61,7 +61,9 @@ export type SessionRecord = z.infer<typeof sessionSchema>;
 export type ProcessRecord = z.infer<typeof processSchema>;
 
 export function readSession(path: string) {
-	return readJson(path, sessionSchema);
+	// A short-lived client parses this nested record once. Avoid generating
+	// validation code on the first read while retaining the full schema.
+	return readJson(path, sessionSchema, { jitless: true });
 }
 
 export function readProcess(path: string) {

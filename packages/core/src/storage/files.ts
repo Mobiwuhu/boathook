@@ -1,15 +1,15 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { t } from "@boathook/i18n";
-import writeFileAtomic from "write-file-atomic";
 import type { z } from "zod";
 
 export async function readJson<T>(
 	path: string,
 	schema: z.ZodType<T>,
+	options?: Pick<z.core.ParseContext, "jitless">,
 ): Promise<T | null> {
 	return Bun.file(path)
 		.text()
-		.then((content) => schema.parse(JSON.parse(content)))
+		.then((content) => schema.parse(JSON.parse(content), options))
 		.catch((error: unknown) => {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
 			throw error;
@@ -17,6 +17,8 @@ export async function readJson<T>(
 }
 
 export function writeRecord(path: string, data: object) {
+	const writeFileAtomic =
+		require("write-file-atomic") as typeof import("write-file-atomic");
 	return writeFileAtomic(path, `${JSON.stringify(data, null, 2)}\n`, {
 		mode: 0o600,
 	});
