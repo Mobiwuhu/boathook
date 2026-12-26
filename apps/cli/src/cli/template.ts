@@ -109,7 +109,7 @@ export function createTemplateProgram(json: boolean) {
 					.string()
 					.min(1)
 					.optional()
-					.describe(t("cli.template.copyChromeUserDataDirectoryDefault")),
+					.describe(t("cli.template.importSource")),
 				url: z
 					.string()
 					.url()

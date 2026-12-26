@@ -644,6 +644,15 @@ boathook session start regression --template work
 
 A new session copies the template once. Saving a new version leaves existing sessions alone. Treat saved profiles as credentials.
 
+If you already have a Playwright storage state file or a file from `auth-state save`, pass it directly to `--from`. The same option accepts a Chrome user data directory copy containing `Default/`.
+
+```bash
+boathook template save work --from ./auth.json --url https://staging.example.com/
+boathook session start regression --template work
+```
+
+The template stores its own private copy of cookies and localStorage. A new session applies them before its first navigation. You can remove the source file after saving. Reopening a session keeps its own changes. Use `--replace` to update a saved template. With a configured `login.check`, only a successful check publishes the new version (`ready`). Otherwise its state is `unchecked`. Invalid input or a failed check leaves the previous version intact.
+
 Use `boathook template login work` to resume a draft, or add `--url` to sign in to another site and save again. The first URL stays the default. Rename a saved template with `boathook template rename OLD NEW`.
 
 ## Combine page checks

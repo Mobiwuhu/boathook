@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { namedId } from "../../packages/core/src/session/paths.ts";
+import { restoreTemplateAuthState } from "../../packages/core/src/session/template-source.ts";
+import { saveTemplate } from "../../packages/core/src/session/template-workflow.ts";
 import {
 	deriveTemplate,
 	editTemplate,
@@ -129,4 +131,84 @@ test("serializes concurrent template publications and preserves the rejected dra
 	expect((await listTemplates()).map(({ name }) => name)).toEqual(
 		[name, other].sort(),
 	);
+});
+
+test("imports a private, standalone auth state and preserves the previous version on invalid replacement", async () => {
+	const from = join(directory, "export without extension");
+	const cookie = {
+		name: "sid",
+		value: "private-cookie",
+		domain: ".example.org",
+		path: "/",
+		expires: -1,
+		secure: true,
+		httpOnly: true,
+		sameSite: "None",
+	};
+	const origin = {
+		origin: "https://example.org",
+		localStorage: [{ name: "test", value: "private-token" }],
+	};
+	const auth = { cookies: [cookie], origins: [origin] };
+	await Bun.write(from, JSON.stringify(auth));
+	const saved = await saveTemplate(name, { from });
+	expect(saved.state).toBe("unchecked");
+	expect(JSON.stringify(saved)).not.toContain("private-");
+	await expect(saveTemplate(name, { from })).rejects.toMatchObject({
+		code: "TEMPLATE_EXISTS",
+	});
+	for (const invalid of [
+		'{"private-token":',
+		JSON.stringify({
+			...auth,
+			origins: [{ ...origin, origin: "https://example.org/path" }],
+		}),
+		JSON.stringify({ ...auth, cookies: [{ ...cookie, httpOnly: "yes" }] }),
+	]) {
+		await Bun.write(from, invalid);
+		const result = saveTemplate(name, { from, replace: true });
+		await expect(result).rejects.toMatchObject({
+			code: "INVALID_AUTH_STATE",
+			message: expect.not.stringContaining("private-"),
+		});
+	}
+	rmSync(from);
+	expect(readdirSync(versions)).toEqual([saved.version]);
+	const profile = join(directory, "derived");
+	expect((await deriveTemplate(name, profile)).version).toBe(saved.version);
+	const files = readdirSync(profile);
+	expect(files).toHaveLength(1);
+	const file = join(profile, files[0]);
+	expect(statSync(file).mode & 0o777).toBe(0o600);
+	expect(await Bun.file(file).json()).toEqual(auth);
+});
+
+test("failed restoration hides driver details and keeps the seed until startup commits", async () => {
+	const from = join(directory, "state.json");
+	await Bun.write(from, JSON.stringify({ cookies: [], origins: [] }));
+	await saveTemplate(name, { from });
+	const profile = join(directory, "reseeded");
+	await deriveTemplate(name, profile);
+	await expect(
+		restoreTemplateAuthState(profile, {
+			async setStorageState() {
+				throw new Error("rejected secret-value");
+			},
+		}),
+	).rejects.toMatchObject({
+		code: "AUTH_STATE_RESTORE_FAILED",
+		message: expect.not.stringContaining("secret-value"),
+	});
+	let loads = 0;
+	const context = {
+		async setStorageState() {
+			loads++;
+		},
+	};
+	// A failed launch does not commit. The next launch must still restore the data.
+	await restoreTemplateAuthState(profile, context);
+	const commit = await restoreTemplateAuthState(profile, context);
+	await commit?.();
+	await restoreTemplateAuthState(profile, context);
+	expect(loads).toBe(2);
 });

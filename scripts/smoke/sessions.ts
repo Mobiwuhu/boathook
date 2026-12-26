@@ -4118,7 +4118,16 @@ async function checkImportedTemplate(url: string) {
 		await run("--session", session, "eval", "document.cookie"),
 		/boathook_import=fixture/,
 	);
+	const authFile = join(scratch, "auth state");
+	await run(
+		"--session",
+		session,
+		"eval",
+		'document.cookie = "test_login=yes; Path=/"',
+	);
+	await run("--session", session, "auth-state", "save", authFile);
 	await run("session", "stop", session);
+	await checkAuthStateTemplate(authFile, new URL("/account", url).href);
 
 	const rejected = await command([
 		"--json",
@@ -4140,6 +4149,56 @@ async function checkImportedTemplate(url: string) {
 	assert.equal(noUrl.url, undefined);
 	console.log(
 		"PASS: Chrome profile import copies Default login files, restores login and the template URL, and keeps the previous template on verification failure",
+	);
+}
+
+async function checkAuthStateTemplate(file: string, url: string) {
+	const save = [
+		"--json",
+		"template",
+		"save",
+		"auth",
+		"--from",
+		file,
+		"--url",
+		url,
+		"--config",
+	];
+	const saved = JSON.parse(
+		await run(...save, await writeConfigFile(loginConfig())),
+	).data;
+	assert.equal(saved.state, "ready");
+	assert.equal(saved.url, url);
+	const rejected = await command([
+		...save,
+		await writeConfigFile(loginConfig("missing")),
+		"--replace",
+	]);
+	assert.equal(JSON.parse(rejected.out).error.code, "NEEDS_LOGIN");
+	await rm(file);
+	const current = JSON.parse(await run("--json", "template", "status", "auth"))
+		.data.saved;
+	assert.deepEqual(current, saved);
+	for (const name of ["auth-first", "auth-second"]) {
+		sessions.add(name);
+		await run("session", "start", name, "--template", "auth");
+		// The server checks the session cookie on the very first navigation.
+		assert.equal(await run("--session", name, "title"), "Signed in");
+		assert.equal(
+			await run("--session", name, "eval", "localStorage.clicked"),
+			"yes",
+		);
+		await run("--session", name, "eval", 'localStorage.clicked = "changed"');
+		await run("session", "stop", name);
+	}
+	await run("session", "start", "auth-first");
+	assert.equal(
+		await run("--session", "auth-first", "eval", "localStorage.clicked"),
+		"changed",
+	);
+	await run("session", "stop", "auth-first");
+	console.log(
+		"PASS: auth state templates apply session cookies and localStorage before navigation, isolate copies and preserve later changes",
 	);
 }
 

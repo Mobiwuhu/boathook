@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
-import { copyLoginProfile, copyProfile } from "../browser/profile.ts";
+import { copyProfile } from "../browser/profile.ts";
 import { globalSettings, readLocalConfig } from "../config/local.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
@@ -19,6 +19,7 @@ import {
 	renameRecordDirectory,
 	writeRecord,
 } from "./store.ts";
+import { importTemplateSource } from "./template-source.ts";
 
 const versionSchema = z.uuid();
 const templateSchema = z.object({
@@ -239,7 +240,7 @@ async function removeSupersededVersions(versions: string, current: Template) {
 export async function saveProfileTemplate(
 	dir: string,
 	name: string,
-	source: string | { directory: string },
+	source: string | { from: string },
 	url: string | undefined,
 	verify?: (profile: string) => Promise<void>,
 ): Promise<Template> {
@@ -257,7 +258,7 @@ export async function saveProfileTemplate(
 	try {
 		const snapshot = join(directory, "profile");
 		if (typeof source === "string") await copyProfile(source, snapshot);
-		else await copyLoginProfile(source.directory, snapshot);
+		else await importTemplateSource(source.from, snapshot);
 		await verify?.(snapshot);
 		await writeRecord(join(directory, "template.json"), record);
 		await withPathLock(lockPath(dir, "profiles"), () =>

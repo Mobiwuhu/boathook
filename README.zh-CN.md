@@ -644,6 +644,15 @@ boathook session start regression --template work
 
 新会话只在首次创建时复制模板。以后更新模板，已有会话仍使用各自的浏览器资料。请像保管凭据一样保管这些资料。
 
+已有 Playwright 的 `storageState` 文件或 `auth-state save` 导出的 JSON 时，可以直接传给 `--from`。这个参数也接受包含 `Default/` 的 Chrome 用户数据目录副本。
+
+```bash
+boathook template save work --from ./auth.json --url https://staging.example.com/
+boathook session start regression --template work
+```
+
+模板会私密保存 Cookie 和 localStorage，保存后即可删除源文件。新会话在首次导航前载入这些数据，重开时保留会话自己的修改。替换已有模板时加 `--replace`。配置了 `login.check` 时，只有通过校验才会保存新版本并标记为 `ready`。未配置校验时状态为 `unchecked`。输入无效或校验失败时保留原版本。
+
 用 `boathook template login work` 继续未完成的草稿，也可以加 `--url` 补登其他站点后再保存。默认入口仍是首次指定的网址。用 `boathook template rename OLD NEW` 为已保存的模板改名。
 
 ## 组合页面检查

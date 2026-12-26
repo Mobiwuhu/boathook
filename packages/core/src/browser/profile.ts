@@ -1,4 +1,4 @@
-import { cp, lstat, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { cp, lstat, mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -82,15 +82,9 @@ export async function copyProfile(
 }
 
 export async function copyLoginProfile(
-	directory: string,
+	source: string,
 	target: string,
 ): Promise<void> {
-	const source = await realpath(directory).catch(() => {
-		throw new CommandError(
-			"PROFILE_UNREADABLE",
-			t("browser.profile.unableReadDirectorySpecifiedByFrom"),
-		);
-	});
 	const profile = await lstat(join(source, defaultProfile)).catch((error) => {
 		if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
 		throw new CommandError(

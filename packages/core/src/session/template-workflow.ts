@@ -152,7 +152,7 @@ export async function saveTemplate(
 			return saveProfileTemplate(
 				dir,
 				name,
-				{ directory: from },
+				{ from },
 				entry,
 				check
 					? (profile) =>

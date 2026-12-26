@@ -34,6 +34,7 @@ import {
 	startupCleanupTimeoutMs,
 } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
+import { restoreTemplateAuthState } from "../session/template-source.ts";
 import { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
 import { startServer } from "./execute.ts";
@@ -256,6 +257,10 @@ async function startDaemon(
 			...browserSettings,
 		});
 		const { context, page, networkRules } = browser;
+		const consumeAuthState =
+			record.template || record.profileProbe
+				? await restoreTemplateAuthState(paths.profilePath, context)
+				: undefined;
 		const connection = context.browser();
 		if (connection) {
 			connection.once("disconnected", onDisconnect);
@@ -298,6 +303,7 @@ async function startDaemon(
 					usage.touch();
 					await writeRecord(paths.processPath, instance);
 					startup.signal.throwIfAborted();
+					await consumeAuthState?.();
 					watchDeadline(undefined);
 				},
 				statePath: paths.statePath,

@@ -56,7 +56,7 @@ views {
 
   view lifecycle of boathook.daemon {
     title 'boathook · 页面与插件生命周期'
-    description '先准备 Context，再登记并准备 Page。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'
+    description '从认证状态模板首次启动时，先恢复 Cookie 和 localStorage，再准备插件与页面。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'
     include
       boathook.daemon.lifecycle,
       boathook.daemon.diagnostics,
