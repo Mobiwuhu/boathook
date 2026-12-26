@@ -190,7 +190,7 @@ model {
           管理会话内的 Tab ID、可选名称、最近已知标题、当前页和 Page 生命周期。
         '
         description '
-          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。后台保存按当前 ID、有序的标签、名称和恢复 URL 去重。调度器独立复查目标。生命周期串行提交检查点，启动和关停显式确认落盘，恢复时才备份损坏的检查点。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。页面环境按顺序提交设备和网络变更，受管标签页沿用已经核验的设置。临时诊断页由驱动设置视口，页面环境只补充用户代理和网络等设置。取消后终止本次等待，回滚有独立时限，迟到的回复不能继续写入或更新默认值。每页在准备时绑定 CDP，保存本页设备、限速和截图几何，关闭即释放。标签页保持策略借用本页 CDP，施加焦点模拟或冻结，可恢复 Chrome 原生后台调度。页面环境仅在原生调度下的隐藏或失焦标签页临时模拟焦点，输入收尾时恢复原生调度。冻结页拒绝输入。后台策略与单次定向操作保留 CLI 当前页和 Chrome 前台。显式 tab switch 先恢复冻结页的原生调度，成功切到 Chrome 前台后再提交 CLI 当前页。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。开关页超时后由登记模块继续管理已登记页面。取消后才返回的未登记新页直接关闭，不占用名称或改变选页。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。默认在当前可见模态框内生成快照，显式查看受阻背景时不发布背景引用。快照验证完成后一次发布元素引用。驱动引用表可能已被替换时，采集失败同时作废引用和快照 ID，释放本次句柄。标注截图在图片像素上绘制，文件写入成功后才发布元素引用。按页登记诊断和拦截规则，关闭时释放。子帧被移除时保留失效状态，避免命中父页。登记模块管理显式关页、浏览器关闭事件和临时页清理，不因命令超时关闭共享页。后台策略仅在本次会话运行期间有效。整个会话退出时仅停止接管新页。
+          每个 Tab ID 在存活期间固定绑定实际 Page。名称在会话内唯一，关闭后新页取得新 ID。后台保存按当前 ID、有序的标签、名称和恢复 URL 去重。调度器独立复查目标。生命周期串行提交检查点，启动和关停显式确认落盘，恢复时才备份损坏的检查点。普通页、临时页和弹出的页面统一登记。会话持有新页的默认设备和断网开关。页面环境按顺序提交设备和网络变更，受管标签页沿用已经核验的设置。临时诊断页由驱动设置视口，页面环境只补充用户代理和网络等设置。取消后终止本次等待，回滚有独立时限，迟到的回复不能继续写入或更新默认值。每页在准备时绑定 CDP，保存本页设备、限速和截图几何，关闭即释放。标签页保持策略借用本页 CDP，施加焦点模拟或冻结，可恢复 Chrome 原生后台调度。页面环境仅在原生调度下的隐藏或失焦标签页临时模拟焦点，输入收尾时恢复原生调度。冻结页拒绝输入。后台策略与单次定向操作保留 CLI 当前页和 Chrome 前台。显式 tab switch 先恢复冻结页的原生调度，成功切到 Chrome 前台后再提交 CLI 当前页。触摸序列借用本页连接，取消时由持有连接的页面环境发送 touchCancel，再归还执行权。开关页超时后由登记模块继续管理已登记页面。取消后才返回的未登记新页直接关闭，不占用名称或改变选页。受控新页先应用环境再导航，弹窗只保证登记后的设置。视觉回归和响应式检查在独立临时页执行。按来源页核对输入时的开窗事件与实际新页。只有唯一且已准备的前台新页可更新当前选择，显式指定的目标和后续选页优先。Tab 持有所选 Frame、快照版本、文档句柄与原节点引用。每页从登记起收集下载，未领取的事件有数量上限。领取时移出队列，关闭时解除监听并结束等待。会话统一分配引用编号。默认在当前可见模态框内生成快照，显式查看受阻背景时不发布背景引用。主文档前缀从当前驱动树读取，按文档和驱动引用批量查询元数据。无法确认的节点仍由驱动逐个定位。快照验证完成后一次发布元素引用。搜索只发布匹配项的引用。显式指定上一份 JSON 快照且同一文档、视图和节点身份都未变时，可省略树并作废旧引用。驱动引用表可能已被替换时，采集失败同时作废引用和快照 ID，释放本次句柄。标注截图在图片像素上绘制，文件写入成功后才发布元素引用。按页登记诊断和拦截规则，关闭时释放。子帧被移除时保留失效状态，避免命中父页。登记模块管理显式关页、浏览器关闭事件和临时页清理，不因命令超时关闭共享页。后台策略仅在本次会话运行期间有效。整个会话退出时仅停止接管新页。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/browser/tabs.ts 'Page registry, restore and snapshots'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/tab.ts 'Tab command'
@@ -286,7 +286,8 @@ model {
             'packages/core/src/commands/definitions/dom.ts', 'packages/core/src/commands/definitions/find.ts',
             'packages/core/src/commands/wait.ts', 'packages/core/src/commands/download.ts',
             'packages/core/src/commands/diff.ts', 'packages/core/src/commands/snapshot-diff.ts', 'packages/core/src/commands/diff-screenshot.ts',
-            'packages/core/src/commands/snapshot.ts', 'packages/core/src/commands/dom-read.ts',
+            'packages/core/src/commands/snapshot.ts', 'packages/core/src/commands/definitions/snapshot-options.ts', 'packages/core/src/commands/dom-read.ts',
+            'packages/core/src/commands/pattern-filter.ts', 'packages/core/src/commands/pattern-filter-worker.ts',
             'packages/core/src/commands/run-code.ts',
             'packages/core/src/commands/definitions/diagnostics.ts',
             'packages/core/src/commands/vrt.ts', 'packages/core/src/commands/auth-state.ts',
