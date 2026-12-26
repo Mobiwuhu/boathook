@@ -851,6 +851,7 @@ export async function checkInterception({
 		assert.equal(events.dropped, 0);
 		const deniedStream = await stream("denied");
 		assert.equal(deniedStream.state, "failed");
+		assert.equal(deniedStream.failure, "HANDSHAKE_FAILED");
 		assert.equal(refused, 1);
 		const [streamStats] = await data("intercept", "list");
 		assert.equal(streamStats.matched, 4);

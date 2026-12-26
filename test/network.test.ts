@@ -372,6 +372,37 @@ test("an empty CDP binary send is ambiguous, unlike a known empty payload", () =
 	diagnostics.close();
 });
 
+test("late CDP metadata cannot reopen a failed proxy or change its failure code", () => {
+	const { client, diagnostics } = fixture();
+	const entry = diagnostics.sockets.open(
+		"wss://example.test/ws",
+		"handler",
+		"r1",
+	);
+	const proxy = diagnostics.sockets.proxy(entry, () => {});
+	const requestId = "wire";
+	client.emit("Network.webSocketCreated", {
+		requestId,
+		url: entry.url,
+		initiator: { stack: { callFrames: [{ functionName: proxy.token }] } },
+	});
+	diagnostics.sockets.finish(entry, "HANDSHAKE_FAILED", 1006);
+	proxy.dispose();
+	client.emit("Network.webSocketHandshakeResponseReceived", {
+		requestId,
+		response: { status: 101, headers: {} },
+	});
+	client.emit("Network.webSocketFrameError", { requestId });
+	client.emit("Network.webSocketClosed", { requestId });
+	expect(entry).toMatchObject({
+		status: 101,
+		state: "failed",
+		failure: "HANDSHAKE_FAILED",
+		socket: { state: "failed", closeCode: 1006 },
+	});
+	diagnostics.close();
+});
+
 test("a live proxy keeps one ordered feed across request eviction and history clear", () => {
 	const { client, diagnostics, send } = fixture();
 	const record = diagnostics.sockets.open(

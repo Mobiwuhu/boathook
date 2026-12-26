@@ -506,7 +506,7 @@
 	"commands.intercept.connectionsClosed": "已关闭连接 {{ids}}。",
 	"commands.network.notWebSocket": "该请求不是 WebSocket。请通过 network requests --type websocket 查找连接 ID。",
 	"help.diagnostics.networkFrames": "按顺序查看此 WebSocket 连接收发的消息",
-	"help.diagnostics.networkFramesUsage": "boathook [--json] --session NAME network frames ID [--direction sent|received] [--content none|text|all]\n方向以页面为准。默认 text 显示文本和二进制摘要，all 还显示已保留二进制的 Base64，none 只显示元数据。",
+	"help.diagnostics.networkFramesUsage": "boathook [--json] --session NAME network frames ID [--direction sent|received] [--content none|text|all]\n方向以页面为准。默认 text 显示文本和二进制摘要，all 还显示已保留二进制的 Base64，none 只显示元数据。判断二进制发送是否为空前，先检查 unavailable。",
 	"help.session.interceptMethod": "按单个 HTTP 方法匹配，例如 POST",
 	"help.session.interceptHandler": "默认导出函数的可信本地 JS 或 TS 文件。脚本拥有当前用户权限。",
 	"help.session.interceptAddUsage": "boathook [--json] --session NAME intercept add PATTERN [--method METHOD] [--resource-type TYPES] [--status N] [--body DATA] [--content-type TYPE] [--allow-origin ORIGIN]\nboathook [--json] --session NAME intercept add PATTERN [--method METHOD] [--resource-type TYPES] --abort\nboathook [--json] --session NAME intercept add PATTERN [--method METHOD] [--resource-type TYPES] --handler FILE [--allow-origin ORIGIN]\nboathook [--json] --session NAME intercept add PATTERN --resource-type websocket (--abort | --handler FILE)\nPATTERN 使用 Playwright URL glob。仅加载可信的本地 .js 或 .ts 文件，脚本拥有当前用户权限。HTTP 默认导出 (route, request)，WebSocket 默认导出 (ws)。移除规则或关页时释放。\nHTTP 的 route.continue(options) 跳过后续规则并真实发送请求。route.fallback(options) 把改动交给后续规则。两者均支持 url、method、headers 和 postData。",

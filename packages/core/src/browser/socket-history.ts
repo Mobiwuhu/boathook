@@ -19,6 +19,7 @@ export type SocketInfo = {
 	received: number;
 	evicted: number;
 	truncated: number;
+	unavailable: number;
 	observed: number;
 	dropped: number;
 	closeCode?: number;
@@ -30,7 +31,8 @@ type Frame = {
 	timestamp: number;
 	direction: Direction;
 	type: "text" | "binary";
-	bytes: number;
+	bytes: number | null;
+	unavailable?: boolean;
 	source: "page" | "server" | "handler";
 	action: SocketAction;
 	ruleId?: string;
@@ -97,6 +99,7 @@ export class SocketHistory {
 			received: 0,
 			evicted: 0,
 			truncated: 0,
+			unavailable: 0,
 			observed: 0,
 			dropped: 0,
 		});
@@ -113,7 +116,7 @@ export class SocketHistory {
 	append(
 		entry: SocketRecord,
 		direction: Direction,
-		payload: SocketPayload,
+		payload: SocketPayload | null,
 		action: SocketAction,
 		source: Frame["source"] = direction === "sent" ? "page" : "server",
 	) {
@@ -122,8 +125,10 @@ export class SocketHistory {
 		if (direction === "sent" || !["dropped", "failed"].includes(action))
 			info[direction]++;
 		const text = typeof payload === "string";
-		const bytes = text ? Buffer.byteLength(payload) : payload.byteLength;
-		const truncated = bytes > MAX_PAYLOAD;
+		const bytes = text
+			? Buffer.byteLength(payload)
+			: (payload?.byteLength ?? null);
+		const truncated = bytes !== null && bytes > MAX_PAYLOAD;
 		const row: Frame = {
 			id: entry.id,
 			seq: ++info.observed,
@@ -137,14 +142,17 @@ export class SocketHistory {
 			truncated,
 		};
 		if (!this.tracked.has(entry)) return row;
-		if (truncated) info.truncated++;
+		if (payload === null) {
+			row.unavailable = true;
+			info.unavailable++;
+		} else if (truncated) info.truncated++;
 		else if (text) row.content = payload;
 		else {
 			row.content = Buffer.from(payload).toString("base64");
 			row.encoding = "base64";
 		}
 		this.frames.set(row, entry);
-		this.bytes += truncated ? 0 : bytes;
+		this.bytes += truncated ? 0 : (bytes ?? 0);
 		while (this.frames.size > MAX_FRAMES || this.bytes > MAX_BYTES) {
 			const oldest = this.frames.entries().next().value;
 			if (!oldest) break;
@@ -174,7 +182,7 @@ export class SocketHistory {
 	}
 	private removeFrame(frame: Frame) {
 		this.frames.delete(frame);
-		if (!frame.truncated) this.bytes -= frame.bytes;
+		if (!frame.truncated) this.bytes -= frame.bytes ?? 0;
 	}
 	forget(entry: RequestDetail) {
 		if (!entry.socket) return;
@@ -226,6 +234,9 @@ export class SocketHistory {
 			if (!record) return;
 			record.responseHeaders = headers(response.headers);
 			record.status = response.status;
+			// Only the route knows whether the native socket opened. A delayed CDP
+			// event must not overwrite that decision or its failure code.
+			if (record.socket.source === "proxy") return;
 			if (response.status === 101 || response.status === 200)
 				record.socket.state = "open";
 			else this.finish(record, "HANDSHAKE_FAILED");
@@ -251,18 +262,27 @@ export class SocketHistory {
 				}
 				if (record.socket.source === "proxy" || (opcode !== 1 && opcode !== 2))
 					return;
-				this.append(
-					record,
-					direction,
-					opcode === 1 ? payloadData : Buffer.from(payloadData, "base64"),
-					"forwarded",
-				);
+				// Chrome reports an empty payloadData for outgoing Blobs of any size.
+				// Only the wire observer lacks this information. Routed bytes are known.
+				const payload =
+					opcode === 1
+						? payloadData
+						: direction === "sent" && !payloadData
+							? null
+							: Buffer.from(payloadData, "base64");
+				this.append(record, direction, payload, "forwarded");
 			};
 		const sent = frame("sent"),
 			received = frame("received");
 		const error = ({ requestId }: EventID) => {
 			const record = this.wire.get(requestId);
-			if (record) this.finish(record, "WEBSOCKET_ERROR");
+			if (record && record.socket.source !== "proxy")
+				this.finish(
+					record,
+					record.socket.state === "connecting"
+						? "HANDSHAKE_FAILED"
+						: "WEBSOCKET_ERROR",
+				);
 		};
 		const close = ({ requestId }: EventID) => {
 			const record = this.wire.get(requestId);

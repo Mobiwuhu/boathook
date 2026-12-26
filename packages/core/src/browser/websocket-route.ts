@@ -7,6 +7,7 @@ import type {
 	SocketHistory,
 	SocketPayload,
 } from "./socket-history.ts";
+import { openSocket } from "./socket-page.ts";
 
 type RouteTarget = Page | BrowserContext;
 type SocketHandler = (ws: WebSocketRoute) => Promise<void>;
@@ -56,12 +57,13 @@ type Dispatcher = {
 	_disposed: boolean;
 	_id: string;
 	_frame: {
-		evaluateExpression(progress: unknown, expression: string): Promise<void>;
+		evaluateExpression(progress: unknown, expression: string): Promise<unknown>;
 	};
 	connect(params: unknown, progress: unknown): Promise<void>;
+	ensureOpened(params: unknown, progress: unknown): Promise<void>;
 };
 // The in-process transport exposes the same dispatcher table as script-channel.
-// Only mark the connect call, without changing the application URL or protocols.
+// Mark the native connect call without changing the application URL or protocols.
 function socketDispatcher(ws: WebSocketRoute) {
 	const owner = ws as WebSocketRoute & {
 		_guid: string;
@@ -77,19 +79,48 @@ function socketDispatcher(ws: WebSocketRoute) {
 		throw new Error(t("commands.run.incompatibleDriver"));
 	return dispatcher;
 }
-function connect(ws: WebSocketRoute, marker: string) {
+function prepareSocket(
+	ws: WebSocketRoute,
+	marker: string | undefined,
+	timeout: number,
+	ready: (ok: boolean) => void,
+) {
 	const dispatcher = socketDispatcher(ws);
-	const command = JSON.stringify({ id: dispatcher._id, type: "connect" });
-	dispatcher.connect = (_, progress) =>
-		dispatcher._frame.evaluateExpression(
-			progress,
-			"(function " +
-				marker +
-				"(){globalThis.__pwWebSocketDispatch(" +
-				command +
-				")})()",
-		);
-	return ws.connectToServer();
+	const args = JSON.stringify([dispatcher._id, !!marker, timeout]);
+	const expression = `(function ${marker ?? ""}(){return (${openSocket.toString()})(...${args})})()`;
+	// For a mock the driver calls ensureOpened after the route callback returns.
+	dispatcher[marker ? "connect" : "ensureOpened"] = async (_, progress) => {
+		const opened = await dispatcher._frame
+			.evaluateExpression(progress, expression)
+			.catch(() => false);
+		ready(opened === true);
+	};
+}
+
+// Public WebSocketRoute.send() discards the delivery promise. Await the same
+// driver channel before issuing the next write or closing the native socket.
+function deliver(
+	ws: WebSocketRoute,
+	{ direction, payload }: SocketWrite,
+	timeout: number,
+) {
+	const channel = (
+		ws as WebSocketRoute & {
+			_channel: Record<
+				"sendToServer" | "sendToPage",
+				(
+					params: { message: string; isBase64: boolean },
+					options: { timeout: number },
+				) => Promise<void>
+			>;
+		}
+	)._channel;
+	const isBase64 = typeof payload !== "string";
+	const message = isBase64 ? Buffer.from(payload).toString("base64") : payload;
+	return channel[direction === "sent" ? "sendToServer" : "sendToPage"](
+		{ message, isBase64 },
+		{ timeout },
+	);
 }
 // A short-lived run-code channel must never own the binding captured by the
 // document's WebSocket constructor. Only transfer its matching connections.
@@ -140,118 +171,142 @@ export async function serveSocket(
 	let server: WebSocketRoute | undefined;
 	let upstream: ReturnType<SocketHistory["proxy"]> | undefined;
 	let closed = false;
-	let queue = Promise.resolve();
+	let draining = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const opening = Promise.withResolvers<void>();
+	let settled = false;
+	let queue = opening.promise;
 	let buffered = 0;
 	let pending = 0;
-	function close(error?: string, code?: number) {
+	function settle(
+		outcome: "aborted" | "failed" | "mocked" | "fetched",
+		error?: string,
+	) {
+		if (settled) return;
+		settled = true;
+		if (!draining) clearTimeout(timer);
+		rule.finish(outcome, key, error);
+		opening.resolve();
+	}
+	function close(error?: string, code?: number, reason?: string) {
 		if (closed) return;
 		closed = true;
+		clearTimeout(timer);
+		if (!settled) {
+			if (error === "ABORTED") settle("aborted");
+			else settle("failed", error ?? "CLOSED");
+		} else if (error) rule.fail(error, key);
 		upstream?.dispose();
 		rule.sockets.delete(key);
 		handler?.forget(key);
 		history.finish(entry, error, code ?? entry.socket.closeCode);
-		// Invalid wire close codes cannot be forwarded by a browser WebSocket.
 		const options =
-			code === 1000 || (code && code >= 3000 && code <= 4999) ? { code } : {};
+			code === 1000 || (code && code >= 3000 && code <= 4999)
+				? { code, reason }
+				: {};
 		void Promise.all([server?.close(options), ws.close(options)])
 			.then(() => {
-				// Patchright otherwise retains closed route dispatchers until the page closes.
 				const driver = socketDispatcher(ws);
 				if (!driver._disposed) driver._dispose();
 			})
 			.catch(() => {});
 	}
-	rule.sockets.set(key, {
-		close,
-		inject: (output) => {
-			try {
-				inject(output);
-			} catch {
-				rule.fail("DELIVERY_FAILED", key);
-				close("DELIVERY_FAILED");
-			}
-		},
-	});
-	ws.onClose((code) => close(undefined, code));
-	function write({ direction, payload }: SocketWrite) {
-		const destination = direction === "sent" ? server : ws;
-		if (!destination || closed) throw "CLOSED";
-		destination.send(
-			typeof payload === "string" ? payload : Buffer.from(payload),
-		);
+	function drain(code?: number, reason?: string) {
+		if (closed || draining) return;
+		if (code === 1006) {
+			close(settled ? "WEBSOCKET_ERROR" : "HANDSHAKE_FAILED", code);
+			return;
+		}
+		draining = true;
+		clearTimeout(timer);
+		timer = setTimeout(() => close("TIMEOUT"), timeout);
+		void queue.then(() => close(undefined, code, reason));
 	}
-	function inject(output: SocketWrite) {
-		write(output);
-		history.append(
-			entry,
-			output.direction,
-			output.payload,
-			"injected",
-			"handler",
-		);
-	}
-	const receive = (direction: Direction) => (payload: SocketPayload) => {
-		if (!handler || closed) return;
+	function enqueue(
+		direction: Direction,
+		payload: SocketPayload,
+		task: () => Promise<void>,
+	) {
+		if (closed || draining) return;
 		const bytes = Buffer.byteLength(payload);
 		buffered += bytes;
 		pending++;
 		if (pending > 1000 || buffered > 4 * 1024 * 1024) {
 			rule.messages.failed++;
-			rule.fail("SOCKET_BACKLOG", key);
 			history.append(entry, direction, payload, "failed");
 			close("SOCKET_BACKLOG");
 			return;
 		}
-		// Preserve message order within this connection, without blocking any other socket.
 		queue = queue.then(async () => {
 			buffered -= bytes;
 			pending--;
 			if (closed) return;
 			try {
-				const result = await handler.call(
-					{ kind: "message", key, direction, payload },
-					timeout,
-				);
-				if (closed) return;
-				if (result.kind !== "socket") throw "INVALID_RESPONSE";
-				if (result.handled) rule.messages.handled++;
-				const [out, ...rest] = result.writes;
-				if (out?.direction === direction) {
-					write(out);
-					const changed = !same(out.payload, payload);
-					history.append(
-						entry,
-						direction,
-						out.payload,
-						changed ? "modified" : "forwarded",
-						changed ? "handler" : undefined,
-					);
-				} else {
-					const handled = direction === "sent" && !server && result.handled;
-					history.append(
-						entry,
-						direction,
-						payload,
-						handled ? "handled" : "dropped",
-					);
-					if (!handled) rule.messages.dropped++;
-					if (out) inject(out);
-				}
-				for (const output of rest) inject(output);
+				await task();
 			} catch (error) {
-				const code = typeof error === "string" ? error : "DELIVERY_FAILED";
+				if (closed) return;
 				rule.messages.failed++;
-				rule.fail(code, key);
 				history.append(entry, direction, payload, "failed");
-				close(code);
+				close(typeof error === "string" ? error : "DELIVERY_FAILED");
 			}
+		});
+	}
+	async function write(output: SocketWrite, original?: SocketPayload) {
+		const { direction, payload } = output;
+		if (closed || (direction === "sent" && !server)) throw "CLOSED";
+		await deliver(ws, output, timeout);
+		if (closed) return;
+		const action =
+			original === undefined
+				? "injected"
+				: same(payload, original)
+					? "forwarded"
+					: "modified";
+		history.append(
+			entry,
+			direction,
+			payload,
+			action,
+			action === "forwarded" ? undefined : "handler",
+		);
+	}
+	function inject(output: SocketWrite) {
+		enqueue(output.direction, output.payload, () => write(output));
+	}
+	rule.sockets.set(key, { close, inject });
+	ws.onClose(drain);
+	const receive = (direction: Direction) => (payload: SocketPayload) => {
+		if (!handler) return;
+		enqueue(direction, payload, async () => {
+			const result = await handler.call(
+				{ kind: "message", key, direction, payload },
+				timeout,
+			);
+			if (closed) return;
+			if (result.kind !== "socket") throw "INVALID_RESPONSE";
+			if (result.handled) rule.messages.handled++;
+			// Replies in the opposite direction can precede the forwarded message.
+			const forwarded = result.writes.find(
+				(out) => out.direction === direction,
+			);
+			if (!forwarded) {
+				const handled = direction === "sent" && !server && result.handled;
+				history.append(
+					entry,
+					direction,
+					payload,
+					handled ? "handled" : "dropped",
+				);
+				if (!handled) rule.messages.dropped++;
+			}
+			for (const output of result.writes)
+				await write(output, output === forwarded ? payload : undefined);
 		});
 	};
 	try {
 		if (rule.removed) throw "REMOVED";
 		if (!handler) {
 			close("ABORTED");
-			rule.finish("aborted", key);
 			return;
 		}
 		const result = await handler.call(
@@ -261,21 +316,24 @@ export async function serveSocket(
 		if (closed || rule.removed) throw "CLOSED";
 		if (result.kind !== "socket") throw "INVALID_RESPONSE";
 		ws.onMessage(receive("sent"));
-		if (result.proxy) {
-			upstream = history.proxy(entry, receive("received"));
-			server = connect(ws, upstream.token);
+		if (result.proxy) upstream = history.proxy(entry, receive("received"));
+		timer = setTimeout(() => close("TIMEOUT"), timeout);
+		prepareSocket(ws, upstream?.token, timeout, (ok) => {
+			if (closed) return;
+			if (!ok) {
+				close("HANDSHAKE_FAILED");
+				return;
+			}
+			entry.socket.state = "open";
+			settle(result.proxy ? "fetched" : "mocked");
+		});
+		if (upstream) {
+			server = ws.connectToServer();
 			server.onMessage(upstream.fromDriver);
-			server.onClose((code) => {
-				void queue.then(() =>
-					close(code === 1006 ? "WEBSOCKET_ERROR" : undefined, code),
-				);
-			});
-		} else entry.socket.state = "open";
+			server.onClose(drain);
+		}
 		for (const output of result.writes) inject(output);
-		rule.finish(server ? "fetched" : "mocked", key);
 	} catch (error) {
-		const code = typeof error === "string" ? error : "HANDLER_THROWN";
-		close(code);
-		rule.finish("failed", key, code);
+		close(typeof error === "string" ? error : "HANDLER_THROWN");
 	}
 }
