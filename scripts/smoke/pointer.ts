@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { sendPayload } from "../../packages/core/src/ipc/client.ts";
 import { type Harness, requiredRef, snapshotRefs } from "./targets.ts";
 
 type Event = {
@@ -25,7 +26,10 @@ type Tab = {
 	url: string;
 };
 
-export async function checkPointer({ run, command, sessions }: Harness) {
+export async function checkPointer(
+	{ run, command, sessions }: Harness,
+	endpoint: (name: string) => Promise<{ socketPath: string; token: string }>,
+) {
 	const name = "pointer";
 	const scope = ["--session", name];
 	const cli = (...args: string[]) => run(...scope, ...args);
@@ -398,6 +402,12 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 			(await events()).some((e) => e.key === "Escape"),
 			false,
 		);
+		// A second cold CLI can take longer than the 1200 ms hold on Intel CI.
+		// Prepare its move before pressing. Keep the explicit cancel path entirely CLI.
+		const { commandCall } = await import("../../apps/cli/src/cli/operands.ts");
+		const move = ["mouse", "move", "360", "510", "--steps", "12"];
+		const request = commandCall(move);
+		const { socketPath, token } = await endpoint(name);
 		for (const cancel of [true, false]) {
 			await cli("mouse", "move", "70", "510");
 			const { inputHold } = await data(
@@ -407,18 +417,20 @@ export async function checkPointer({ run, command, sessions }: Harness) {
 				"--hold-for",
 				cancel ? "5000" : "1200",
 			);
-			await cli(
-				"--input-hold",
-				inputHold,
-				"mouse",
-				"move",
-				"360",
-				"510",
-				"--steps",
-				"12",
-			);
-			if (cancel) await cli("--input-hold", inputHold, "input", "cancel");
-			else await Bun.sleep(1350);
+			assert.ok(inputHold);
+			if (cancel) {
+				await cli("--input-hold", inputHold, ...move);
+				await cli("--input-hold", inputHold, "input", "cancel");
+			} else {
+				const moved = await sendPayload(
+					socketPath,
+					{ ...request, token, inputHold },
+					5000,
+				);
+				assert.ok(moved.ok && "data" in moved, JSON.stringify(moved));
+				assert.deepEqual(moved.data, { moved: true, x: 360, y: 510 });
+				await Bun.sleep(1350);
+			}
 			const aborted = await events();
 			for (const type of ["dragstart", "dragend"])
 				assert.ok(

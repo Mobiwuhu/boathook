@@ -247,6 +247,15 @@ function runtimeFiles(name: string) {
 	};
 }
 
+async function daemonEndpoint(name: string) {
+	const files = runtimeFiles(name);
+	const [{ socketPath }, token] = await Promise.all([
+		Bun.file(files.process).json(),
+		Bun.file(files.token).text(),
+	]);
+	return { socketPath, token };
+}
+
 async function assertRuntimeRemoved(
 	name: string,
 	socketPath: string,
@@ -899,11 +908,7 @@ async function checkIdleShutdown(url: string) {
 	assert.equal(restarted.idleTimeout, 2);
 	// The idle clock starts at daemon readiness. Inspecting the configuration
 	// and launching another CLI can consume the entire two-second interval.
-	const files = runtimeFiles("qa");
-	const [{ socketPath }, token] = await Promise.all([
-		Bun.file(files.process).json(),
-		Bun.file(files.token).text(),
-	]);
+	const { socketPath, token } = await daemonEndpoint("qa");
 	const receipt = await sendPayload(
 		socketPath,
 		{
@@ -5556,7 +5561,7 @@ const suites: Record<Suite, () => Promise<void>> = {
 		await checkDownload({ run, command, sessions, scratch });
 		await checkScroll({ run, command, sessions, scratch });
 		await checkKeyboard({ run, command, sessions, scratch });
-		await checkPointer({ run, command, sessions, scratch });
+		await checkPointer({ run, command, sessions, scratch }, daemonEndpoint);
 		await checkSnapshot({ run, command, sessions, scratch });
 		await checkDiffUrl({ run, command, sessions, scratch });
 		await checkImages({ run, command, sessions, scratch });
