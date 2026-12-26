@@ -119,7 +119,9 @@ boathook --session qa --tab home tab keep throttled
 
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。执行 `click` 或 `dblclick` 时，如果 CLI 断开，驱动会取消对元素可操作状态的等待。已经发给 Chrome 的输入仍可能生效。
 
-命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
+命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。每次脚本结束时，boathook 都会取消该脚本在驱动中尚未完成的操作，包括还在等待匹配元素的点击和填表。请在脚本返回前用 `await` 等待需要完成的操作。
+
+对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
 排队中的会话命令可能让所有标签页的后续命令等待。运行 `boathook --json session status qa`，在 `data.running` 中查找 `data.queued.barrier.waitingFor` 列出的标签页 ID，就能定位队列中第一条独占命令在等待哪些操作。`data.queued.count` 是当前排队的命令总数。
 

@@ -105,6 +105,6 @@ export async function runScript(
 					: "finished",
 		);
 		worker.terminate();
-		channel?.dispose();
+		await channel?.dispose();
 	}
 }

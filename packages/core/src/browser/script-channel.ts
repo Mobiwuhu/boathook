@@ -6,6 +6,7 @@ import {
 	type Dialog,
 	type Page,
 } from "playwright";
+import { rollbackSignal, waitForResult } from "../runtime/timeout.ts";
 import { borrowSocket, registerSocketRoute } from "./websocket-route.ts";
 
 // Patchright's in-process and shared-browser transports use these same
@@ -31,7 +32,10 @@ type ServerConnection = {
 	dispatch(message: WireMessage): Promise<void>;
 	_dispatcherByGuid: Map<string, Dispatcher>;
 };
-type Root = { _dispose(): void };
+type Root = {
+	stopPendingOperations(error: Error): Promise<void>;
+	_dispose(): void;
+};
 type DriverObjects = { getObjectWithKnownName(guid: string): unknown };
 type Client = DriverObjects & {
 	onmessage: (message: WireMessage) => void;
@@ -104,19 +108,32 @@ export function openScriptChannel(
 		temporaryRoutes.delete(guid);
 	}
 	connection.onmessage = send;
-	function dispose() {
+	async function dispose() {
 		if (!open) return;
 		open = false;
 		connection.onmessage = () => {};
 		for (const guid of temporaryRoutes.keys()) unroute(guid);
 		lifetime.resolve();
-		// Abort the underlying route before disposal can forward it to the next
-		// handler. The dispatcher now requires a live command progress controller.
-		for (const dispatcher of connection._dispatcherByGuid.values()) {
-			if (dispatcher._type === "Route" && !dispatcher._handled)
-				void dispatcher._object.abort("aborted").catch(() => {});
+		// As in Patchright's disconnect path, stop locator retries while the
+		// root still owns its dispatchers. Abort is synchronous for every call,
+		// but an operation already sent to Chrome may never finish settling.
+		const cleanup = rollbackSignal();
+		try {
+			await waitForResult(
+				cleanup,
+				root.stopPendingOperations(new Error("SCRIPT_CHANNEL_CLOSED")),
+			);
+		} catch (error) {
+			if (!cleanup.aborted) throw error;
+		} finally {
+			// Include routes that arrived during cleanup. Disposal alone would
+			// forward unanswered requests to the next handler.
+			for (const dispatcher of connection._dispatcherByGuid.values()) {
+				if (dispatcher._type === "Route" && !dispatcher._handled)
+					void dispatcher._object.abort("aborted").catch(() => {});
+			}
+			root._dispose();
 		}
-		root._dispose();
 	}
 	try {
 		new PlaywrightDispatcher(root, browser.attribution.playwright, {
@@ -125,7 +142,9 @@ export function openScriptChannel(
 			denyLaunch: true,
 		});
 	} catch (error) {
-		dispose();
+		// No worker calls can have reached a partially initialized channel.
+		connection.onmessage = () => {};
+		root._dispose();
 		throw error;
 	}
 	return {
