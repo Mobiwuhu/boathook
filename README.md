@@ -125,7 +125,9 @@ Pass `--timeout` in milliseconds before the command to override both limits for 
 
 Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically. If the CLI disconnects during a `click` or `dblclick`, the driver cancels any remaining wait for the element to become actionable. Input already dispatched to Chrome may still take effect.
 
-On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
+On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. Whenever a script ends, boathook cancels its pending driver operations, including clicks and fills still waiting for a matching element. Await every action you want the script to complete.
+
+For ordinary browser calls and plugin commands, boathook stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
 A queued session command can delay later work on every tab. In `boathook --json session status qa`, match the tab IDs in `data.queued.barrier.waitingFor` to `data.running` to see which commands the first queued session command is waiting for. `data.queued.count` counts all waiting commands.
 
