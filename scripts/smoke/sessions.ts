@@ -2086,30 +2086,28 @@ async function checkRunCode() {
 
 async function checkCancellation() {
 	const scoped = ["--json", "--session", "qa"];
-	const script = join(scratch, "cancel.ts");
 	const entered = join(scratch, "entered-worker");
 	const late = join(scratch, "late-worker");
-	await Bun.write(
-		script,
-		`export default async ({page})=>{
- await Bun.write(${JSON.stringify(entered)},"entered");
- page.on("console",msg=>msg.type());
- await Bun.sleep(1500);
- await Bun.write(${JSON.stringify(late)},"late");
- await page.evaluate(()=>document.title="late");
- }`,
-	);
+	// Test worker termination within the command budget. checkRunCode covers
+	// file imports separately. Record entry before yielding to any async I/O.
 	const result = await command([
 		...scoped,
 		"--timeout",
 		"800",
 		"run-code",
-		"--filename",
-		script,
+		`const { writeFileSync } = process.getBuiltinModule("node:fs");
+		writeFileSync(args[0], "entered");
+		page.on("console", msg => msg.type());
+		await Bun.sleep(1500);
+		writeFileSync(args[1], "late");
+		await page.evaluate(() => document.title = "late");`,
+		"--",
+		entered,
+		late,
 	]);
 	assert.equal(result.code, 3, result.out);
 	assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
-	assert(existsSync(entered));
+	assert(existsSync(entered), "script did not enter before the 800 ms timeout");
 	await run(
 		...scoped,
 		"--timeout",
