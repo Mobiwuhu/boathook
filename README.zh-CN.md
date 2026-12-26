@@ -729,6 +729,23 @@ boathook --json --session qa \
 
 每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
 
+## 在一个会话中连续执行命令
+
+用 `batch` 复用 CLI 进程。每行发送一个由参数字符串组成的 JSON 数组，省略可执行文件名。指定 `--json` 后，每行返回一份与单次调用相同的 JSON 回执。客户端可以先读取快照，再把其中的 ref 写入下一行。
+
+```bash
+boathook --json --session qa --timeout 5000 batch <<'END'
+["title"]
+["--timeout","10000","snapshot","-i"]
+END
+```
+
+在外层用 `--session NAME`、`BOATHOOK_SESSION` 或 `--draft NAME` 选择目标，并选定输出格式。`--tab`、`--snapshot-id`、`--input-hold` 和 `--observe` 写在对应行的命令前。外层 `--timeout` 对每条命令分别生效，行内可以覆盖。两处均省略时沿用命令原有时限。
+
+输入采用 UTF-8，每行最多 1 MiB。末行可直接以文件结束符收尾。空输入、空行或无效数组会报错。只接受浏览器命令和已启用的插件动作。本机管理命令、帮助、嵌套批次、`eval --stdin` 和 `run-code --input -` 均不可用。可以直接传入表达式或脚本输入，也可用 `--input FILE` 传入脚本数据。
+
+发送输入时同步读取标准输出。CLI 写完当前回执才提交下一条命令，首次失败即以非零状态退出。每条命令独立排队，其他客户端可在两条命令之间操作。已完成的修改会保留。断连或超时后，先核对页面或服务端状态再决定是否重做写操作。
+
 ## 读取 JSON 回执
 
 全局选项放在命令前。用 `boathook --json --llms-full` 获取命令目录，用 `boathook --json help intercept add` 查看具体动作，用 `boathook --json --session qa --llms-full` 列出包含当前会话插件的目录。全局选项记录在 `data.globals` 中，各动作的选项记录在各自的 `flags` 或参数定义里。插件也可以在完整动作名后声明自己的选项。

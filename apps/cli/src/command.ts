@@ -1,23 +1,18 @@
-import {
-	BUILTIN_COMMANDS,
-	readBuiltinCliInput,
-	sessionRequest,
-} from "@boathook/core/client";
+import { BUILTIN_COMMANDS } from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	indexCommands,
 	matchCommand,
 } from "@boathook/plugin-sdk";
-import { commandCall } from "./cli/operands.ts";
-import { completionFlag, globalFlags, selectSession } from "./cli/options.ts";
-import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
-import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
-
-async function requireTemplateLoginSession(name: string) {
-	const core = require("@boathook/core") as typeof import("@boathook/core");
-	return core.requireTemplateLoginSession(name);
-}
+import { executeBrowser } from "./cli/browser.ts";
+import {
+	completionFlag,
+	globalFlags,
+	requireTemplateLoginSession,
+} from "./cli/options.ts";
+import { writeError, writeResult } from "./cli/output.ts";
+import { jsonForInvalidGlobalArgs, parseCommandLine } from "./cli/parse.ts";
 
 export async function run(argv: string[]): Promise<void> {
 	if (argv[0] === completionFlag) {
@@ -26,31 +21,16 @@ export async function run(argv: string[]): Promise<void> {
 		await completeFromShell(argv);
 		return;
 	}
-	const separator = argv.indexOf("--");
-	const prefix = separator === -1 ? argv : argv.slice(0, separator);
-	const rawArgs = separator === -1 ? [] : argv.slice(separator + 1);
 	let command = "boathook";
 	let session: string | undefined;
 	let json: boolean | undefined;
 	try {
-		const parsed = parseArgs(prefix);
-		const {
-			cmd,
-			args,
-			session: selected,
-			tab,
-			snapshotId,
-			inputHold,
-			timeout,
-			observe,
-		} = parsed;
+		const { parsed, help, operands } = parseCommandLine(argv);
+		const { cmd, args, session: selected, timeout } = parsed;
 		json = parsed.json;
 		session = selected;
 		const daemonCommand = BUILTIN_COMMANDS.has(cmd);
 		const discovery = cmd === "--llms" || cmd === "--llms-full";
-		const help =
-			["help", "--help", "-h"].includes(cmd) ||
-			args.some((arg) => arg === "--help" || arg === "-h");
 		if (discovery || help) {
 			const { commandHelp, describeCommands, helpFor } =
 				require("./cli/discovery.ts") as typeof import("./cli/discovery.ts");
@@ -89,13 +69,11 @@ export async function run(argv: string[]): Promise<void> {
 			);
 			return;
 		}
-		const operands = separator === -1 ? args : [...args, "--", ...rawArgs];
-		if (daemonCommand) command = cmd;
 		if (!daemonCommand) {
 			const { createProgram } =
-				require("./cli/program.ts") as typeof import("./cli/program.ts");
-			const local = indexCommands(createProgram(json));
+				require("./cli/registry.ts") as typeof import("./cli/registry.ts");
 			const words = [cmd === "--version" ? "version" : cmd, ...operands];
+			const local = indexCommands(createProgram(json, words[0]));
 			const match = matchCommand(local, words);
 			if (match) {
 				command = match.command.name;
@@ -120,46 +98,8 @@ export async function run(argv: string[]): Promise<void> {
 					2,
 				);
 		}
-		// Resolve the public path before operand and session validation can fail.
-		const onCommand = (name: string) => {
-			command = name;
-		};
-		const call = daemonCommand
-			? commandCall([cmd, ...operands], undefined, onCommand)
-			: undefined;
-		session = parsed.draft
-			? await requireTemplateLoginSession(parsed.draft)
-			: selectSession(session);
-		if (!call) {
-			const { runPluginCommand } =
-				require("./cli/plugins.ts") as typeof import("./cli/plugins.ts");
-			await runPluginCommand({
-				...parsed,
-				session,
-				args: operands,
-				onCommand,
-			});
-			return;
-		}
-		const cwd = process.cwd();
-		await readBuiltinCliInput(call, Bun.stdin);
-		const response = await sessionRequest(session, {
-			...call,
-			cwd,
-			...(tab !== undefined && { tab }),
-			...(snapshotId !== undefined && { snapshotId }),
-			...(inputHold !== undefined && { inputHold }),
-			...(observe && { observe }),
-			...(timeout !== undefined && { timeout }),
-			json,
-		});
-		writeCommandResponse(command, response, { json, session });
+		await executeBrowser(parsed, operands, Bun.stdin);
 	} catch (error) {
-		writeError(
-			command,
-			error,
-			json ?? jsonForInvalidGlobalArgs(prefix),
-			session,
-		);
+		writeError(command, error, json ?? jsonForInvalidGlobalArgs(argv), session);
 	}
 }

@@ -43,7 +43,8 @@ export async function readLocalConfigSource(): Promise<LocalConfigSource> {
 }
 
 export async function withLocalConfig<T>(run: () => T, live = false) {
-	const source = await readLocalConfigSource();
+	// Each invocation (including a batch row) owns one fresh settings snapshot.
+	const source = await invocationConfig.exit(readLocalConfigSource);
 	const invoke = () => withLanguage(globalSettings(source).language, run);
 	return live ? invoke() : invocationConfig.run(source, invoke);
 }

@@ -35,7 +35,10 @@ export function builtinContracts() {
 			syntax,
 			schema,
 			defaultTimeoutMs: definition?.defaultTimeoutMs,
-			readsInput: !!definition?.readCliInput,
+			stdin: definition?.readCliInput && {
+				field: definition.readCliInput.field,
+				value: definition.readCliInput.value,
+			},
 		};
 	});
 }
@@ -119,12 +122,15 @@ export function matchCommandContract(words: string[], plugin?: PluginManifest) {
 // Only the CLI can consume a terminal stream. IPC always carries data.
 export async function readBuiltinCliInput(
 	call: CommandCall,
-	stdin: Bun.BunFile,
+	stdin: Bun.BunFile | undefined,
 ) {
-	if (!actions.get(call.command)?.readsInput) return;
+	const reader = actions.get(call.command)?.stdin;
+	if (!reader || !call.input || call.input[reader.field] !== reader.value)
+		return;
+	if (!stdin) return invalid(t("commands.call.stdinInUse"));
 	const [root, ...path] = call.command.split(" ");
 	const selected = catalog().selectBuiltinCommand(root as string, path);
-	if (call.input) await selected?.definition?.readCliInput?.(call.input, stdin);
+	await selected?.definition?.readCliInput?.read(call.input, stdin);
 }
 
 // Keep wire values named until their owning schema has parsed them. At this

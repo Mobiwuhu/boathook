@@ -13,7 +13,7 @@ import {
 import { readHelpPath } from "./operands.ts";
 import { jsonFlag, longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
-import { createProgram } from "./program.ts";
+import { createProgram } from "./registry.ts";
 
 type Properties = {
 	properties?: Record<

@@ -14,7 +14,6 @@ import { evaluationResult } from "./eval.ts";
 import type { Script } from "./script.ts";
 
 export const scriptStdin: ReadCliInput = async (input, stdin) => {
-	if (input.input !== "-") return;
 	if (input.inputJson !== undefined)
 		throw new CommandError(
 			"INVALID_INPUT",

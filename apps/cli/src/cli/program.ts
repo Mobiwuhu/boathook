@@ -20,12 +20,10 @@ import { ciOptions, initCI } from "./ci-init.ts";
 import { configOption, createConfigProgram, readConfig } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { local } from "./local.ts";
-import { completionFlag, completionShell, shells } from "./options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./output.ts";
 import { createPluginProgram } from "./plugins.ts";
 import { createTemplateProgram } from "./template.ts";
 import { upgrade, upgradeOptions } from "./upgrade.ts";
-import { formatVersion } from "./version.ts";
 
 async function launchOptions(options: {
 	url?: string;
@@ -53,7 +51,7 @@ async function launchOptions(options: {
 	};
 }
 
-export function createProgram(json: boolean) {
+export function managementCommands(json: boolean) {
 	const requiredName = z.object({
 		name: profileNameSchema.describe(t("cli.program.sessionName")),
 	});
@@ -176,29 +174,6 @@ export function createProgram(json: boolean) {
 			);
 	}
 	return [
-		local("version", {
-			description: t("cli.program.viewVersion"),
-			run() {
-				const version = formatVersion();
-				writeResult("version", { version }, { json, text: version });
-			},
-		}),
-		local("completions", {
-			description: t("cli.program.generateShellCompletionScript"),
-			usage: t("cli.program.completionsBashZshFish"),
-			args: z.object({ shell: completionShell.default("bash") }),
-			run({ args }) {
-				const script = shells[args.shell].generateScript("boathook", [
-					completionFlag,
-					args.shell,
-				]);
-				writeResult(
-					"completions",
-					{ script },
-					{ json, text: script.trimEnd() },
-				);
-			},
-		}),
 		local("devices list", {
 			description: t("cli.program.listAllDeviceProfiles"),
 			run: async () =>

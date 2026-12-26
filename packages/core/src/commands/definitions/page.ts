@@ -257,7 +257,7 @@ export const pageCommands = {
 		}),
 
 		syntax: "delimited",
-		readCliInput: evalStdin,
+		readCliInput: { field: "stdin", value: true, read: evalStdin },
 		plan: ({ args, options }) => {
 			const expression = evalArguments(args.expression ?? [], !!options.stdin);
 			return { run: ({ target }) => handleEval(target(), expression) };
@@ -269,7 +269,7 @@ export const pageCommands = {
 		args: scriptArguments,
 		options: scriptOptions,
 		syntax: "delimited",
-		readCliInput: scriptStdin,
+		readCliInput: { field: "input", value: "-", read: scriptStdin },
 		plan: ({ args, options }) => {
 			const prepare = prepareScript(args, options);
 			return {

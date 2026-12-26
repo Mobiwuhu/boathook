@@ -729,6 +729,23 @@ Modules can import project dependencies. Their exported function receives `{ pag
 
 Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
 
+## Send several commands to one session
+
+Use `batch` to keep the CLI process open between commands. Send one JSON array of argument strings per line, without the executable name. With `--json` each line returns the usual JSON result, so a client can read the snapshot and send a second line using one of its refs.
+
+```bash
+boathook --json --session qa --timeout 5000 batch <<'END'
+["title"]
+["--timeout","10000","snapshot","-i"]
+END
+```
+
+Choose `--session NAME`, `BOATHOOK_SESSION` or `--draft NAME` and the output format once. Put `--tab`, `--snapshot-id`, `--input-hold` and `--observe` before the command on the relevant line. The outer `--timeout` applies separately to each command unless the line overrides it. Without either value the standard command deadlines apply.
+
+Use UTF-8, up to 1 MiB per line. A final line can end at EOF. Empty input, blank lines and invalid arrays fail. Send browser commands and enabled plugin actions only. Local management, help, nested batches, `eval --stdin` and `run-code --input -` are unavailable. Pass inline values or use `--input FILE` for script data.
+
+Read stdout as you send input. The CLI finishes writing each result before submitting the next command. The first failure stops the batch with a nonzero exit code. Each command enters the normal queue separately. Other clients can act between commands. Earlier changes remain in effect. After a disconnect or timeout, check the page or server before repeating a write.
+
 ## Read JSON results
 
 Put global options before the command. Use `boathook --json --llms-full` to discover commands, `boathook --json help intercept add` to inspect a single action, and `boathook --json --session qa --llms-full` to include plugins enabled in that session. The catalog lists global options under `data.globals` and action options under each entry’s `flags` or schema. A plugin can define its own options after the action.
