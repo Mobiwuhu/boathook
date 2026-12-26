@@ -7,7 +7,7 @@ import {
 	schemaFields,
 	suppliedByOption,
 	unknownFlagsError,
-} from "@boathook/core";
+} from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { object } from "@optique/core/constructs";

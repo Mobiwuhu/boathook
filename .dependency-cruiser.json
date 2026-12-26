@@ -27,7 +27,7 @@
 			},
 			"to": {
 				"path": "^packages/core/",
-				"pathNot": "^packages/core/src/(?:(?:daemon/)?index|config/local)[.]ts$"
+				"pathNot": "^packages/core/src/(?:(?:daemon/)?index|client|config/local)[.]ts$"
 			}
 		},
 		{

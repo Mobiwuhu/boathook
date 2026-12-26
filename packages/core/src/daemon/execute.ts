@@ -4,7 +4,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
-import { timingsForCommand } from "../commands/catalog.ts";
+import { timingsForCommand } from "../commands/call.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	idleShutdownCommand,

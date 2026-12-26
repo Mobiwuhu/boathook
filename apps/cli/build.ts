@@ -1,4 +1,5 @@
 import { dirname, resolve } from "node:path";
+import { builtinContracts, flagsOf } from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 
 // Bun otherwise resolves require.resolve(package.json) to the build machine's
@@ -10,7 +11,10 @@ const manifest = Bun.resolveSync(
 const metafile = process.argv
 	.find((arg) => arg.startsWith("--metafile="))
 	?.slice(11);
+const commands = builtinContracts();
+for (const command of commands) flagsOf(command);
 const result = await Bun.build({
+	define: { BOATHOOK_COMMANDS: JSON.stringify(commands) },
 	entrypoints: [
 		"standalone.ts",
 		"../../packages/core/src/daemon/watchdog.ts",

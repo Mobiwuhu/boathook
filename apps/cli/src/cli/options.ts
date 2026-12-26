@@ -3,7 +3,7 @@ import {
 	MAX_TIMEOUT_MS,
 	parseProfileName,
 	profileNameSchema,
-} from "@boathook/core";
+} from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { bash, fish, zsh } from "@optique/core/completion";

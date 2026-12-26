@@ -3,7 +3,7 @@ import {
 	commandText,
 	type Response,
 	SessionStopError,
-} from "@boathook/core";
+} from "@boathook/core/client";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 
 function commandData(result: CommandSuccess): unknown {

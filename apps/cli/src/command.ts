@@ -1,26 +1,31 @@
 import {
 	BUILTIN_COMMANDS,
 	readBuiltinCliInput,
-	requireTemplateLoginSession,
 	sessionRequest,
-} from "@boathook/core";
+} from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import {
 	CommandError,
 	indexCommands,
 	matchCommand,
 } from "@boathook/plugin-sdk";
-import { completeFromShell } from "./cli/completions.ts";
-import { commandHelp, describeCommands, helpFor } from "./cli/discovery.ts";
 import { commandCall } from "./cli/operands.ts";
-import { globalFlags, selectSession } from "./cli/options.ts";
+import { completionFlag, globalFlags, selectSession } from "./cli/options.ts";
 import { writeCommandResponse, writeError, writeResult } from "./cli/output.ts";
 import { jsonForInvalidGlobalArgs, parseArgs } from "./cli/parse.ts";
-import { runPluginCommand } from "./cli/plugins.ts";
-import { createProgram } from "./cli/program.ts";
+
+async function requireTemplateLoginSession(name: string) {
+	const core = require("@boathook/core") as typeof import("@boathook/core");
+	return core.requireTemplateLoginSession(name);
+}
 
 export async function run(argv: string[]): Promise<void> {
-	if (await completeFromShell(argv)) return;
+	if (argv[0] === completionFlag) {
+		const { completeFromShell } =
+			require("./cli/completions.ts") as typeof import("./cli/completions.ts");
+		await completeFromShell(argv);
+		return;
+	}
 	const separator = argv.indexOf("--");
 	const prefix = separator === -1 ? argv : argv.slice(0, separator);
 	const rawArgs = separator === -1 ? [] : argv.slice(separator + 1);
@@ -47,6 +52,8 @@ export async function run(argv: string[]): Promise<void> {
 			["help", "--help", "-h"].includes(cmd) ||
 			args.some((arg) => arg === "--help" || arg === "-h");
 		if (discovery || help) {
+			const { commandHelp, describeCommands, helpFor } =
+				require("./cli/discovery.ts") as typeof import("./cli/discovery.ts");
 			command = discovery ? cmd : "help";
 			const pluginHelp = help && (cmd === "help" ? args[0] : cmd) === "plugin";
 			if ((discovery || pluginHelp) && parsed.draft)
@@ -85,6 +92,8 @@ export async function run(argv: string[]): Promise<void> {
 		const operands = separator === -1 ? args : [...args, "--", ...rawArgs];
 		if (daemonCommand) command = cmd;
 		if (!daemonCommand) {
+			const { createProgram } =
+				require("./cli/program.ts") as typeof import("./cli/program.ts");
 			const local = indexCommands(createProgram(json));
 			const words = [cmd === "--version" ? "version" : cmd, ...operands];
 			const match = matchCommand(local, words);
@@ -122,6 +131,8 @@ export async function run(argv: string[]): Promise<void> {
 			? await requireTemplateLoginSession(parsed.draft)
 			: selectSession(session);
 		if (!call) {
+			const { runPluginCommand } =
+				require("./cli/plugins.ts") as typeof import("./cli/plugins.ts");
 			await runPluginCommand({
 				...parsed,
 				session,
