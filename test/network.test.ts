@@ -320,6 +320,58 @@ test("WS history preserves one ID per handshake, respects the tab budget and det
 	expect(client.listenerCount("Network.webSocketCreated")).toBe(0);
 });
 
+test("an empty CDP binary send is ambiguous, unlike a known empty payload", () => {
+	const { client, diagnostics } = fixture();
+	client.emit("Network.webSocketCreated", {
+		requestId: "wire",
+		url: "wss://example.test/ws",
+	});
+	for (const [opcode, payloadData] of [
+		[2, ""],
+		[1, ""],
+		[2, "BwgJ"],
+	])
+		client.emit("Network.webSocketFrameSent", {
+			requestId: "wire",
+			response: { opcode, payloadData },
+		});
+	client.emit("Network.webSocketFrameReceived", {
+		requestId: "wire",
+		response: { opcode: 2, payloadData: "" },
+	});
+	const [record] = diagnostics.list();
+	const detail = diagnostics.detail(record.id);
+	if (!detail) throw new Error("missing socket record");
+	const result = diagnostics.sockets.read(detail, undefined, "all");
+	expect(result.unavailable).toBe(1);
+	expect(result.frames[0]).toMatchObject({
+		type: "binary",
+		bytes: null,
+		unavailable: true,
+		content: undefined,
+		encoding: undefined,
+	});
+	expect(result.frames[1]).toMatchObject({
+		type: "text",
+		bytes: 0,
+		content: "",
+	});
+	expect(result.frames[2]).toMatchObject({
+		type: "binary",
+		bytes: 3,
+		content: "BwgJ",
+	});
+	expect(result.frames[3]).toMatchObject({
+		type: "binary",
+		bytes: 0,
+		content: "",
+	});
+	expect(
+		diagnostics.sockets.read(detail, undefined, "none").frames[0]?.unavailable,
+	).toBe(true);
+	diagnostics.close();
+});
+
 test("a live proxy keeps one ordered feed across request eviction and history clear", () => {
 	const { client, diagnostics, send } = fixture();
 	const record = diagnostics.sockets.open(

@@ -14,9 +14,30 @@ export async function checkInterception({
 	const rewritten: unknown[] = [];
 	let opens = 0;
 	const sent: string[] = [];
+	const ordered: string[] = [];
+	const ended = new Set<string>();
+	let refused = 0;
 	const html = `<!doctype html><title>Plans</title><button id=save>Save</button><p id=detail></p><p id=notice></p><button id=go>Connect</button><p id=messages></p><p id=closed></p>
  <button id=pair>Pair</button><p id=replies></p>
+ <button id="stream">Stream</button>
  <script>
+ stream.onclick=()=>{
+  const mode=stream.dataset.mode;
+  messages.textContent='';
+  const socket=new WebSocket('ws://'+location.host+'/stream/'+mode);
+  const received=[];
+  socket.onopen=()=>{
+   if(mode==='echo'){socket.send('probe');return}
+   if(mode==='blob'){
+    socket.send(new Blob([new Uint8Array([7,8,9])]));
+    socket.send('tail');
+    const bytes=new Uint8Array([0,4,5,0]);socket.send(bytes.subarray(1,3));bytes.fill(0);
+   }
+   socket.send('last');socket.close(1000,'done');
+  };
+  socket.onmessage=e=>{received.push(e.data);if(e.data==='probe')socket.close(1000)};
+  socket.onclose=()=>messages.textContent='done:'+mode+':'+received.join('|');
+ };
  pair.onclick=()=>{
   for(const tag of ['left','right']){
    const socket=new WebSocket('ws://'+location.host+'/ws');
@@ -38,12 +59,20 @@ export async function checkInterception({
   socket.onclose=()=>document.querySelector('#closed').textContent='closed';
  };
  </script>`;
-	const site = Bun.serve({
+	const site = Bun.serve<string>({
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch(request, server) {
 			const { pathname } = new URL(request.url);
-			if (pathname === "/ws" && server.upgrade(request)) return;
+			if (pathname === "/stream/denied") {
+				refused++;
+				return new Response("denied", { status: 403 });
+			}
+			if (
+				(pathname === "/ws" || pathname.startsWith("/stream/")) &&
+				server.upgrade(request, { data: pathname })
+			)
+				return;
 			if (pathname.startsWith("/api/")) {
 				calls.push(`${request.method} ${pathname}`);
 				if (pathname.startsWith("/api/rewrite/")) {
@@ -89,7 +118,19 @@ export async function checkInterception({
 			open() {
 				opens++;
 			},
+			close(ws) {
+				ended.add(ws.data);
+			},
 			message(ws, message) {
+				if (ws.data !== "/ws") {
+					const value =
+						typeof message === "string"
+							? message
+							: Buffer.from(message).toString("hex");
+					ordered.push(value);
+					if (ws.data === "/stream/echo") ws.send(value);
+					return;
+				}
 				sent.push(String(message));
 				ws.send("fixture:miss-once");
 				ws.send("first");
@@ -741,6 +782,87 @@ export async function checkInterception({
 		await cli("intercept", "clear");
 		console.log(
 			"PASS: WebSocket 101, binary, blocked and mock without upstream, one dropped push, refresh, clear and reconnect",
+		);
+		const stream = async (mode: string) => {
+			const path = `/stream/${mode}`;
+			await cli(
+				"eval",
+				`document.querySelector('#stream').dataset.mode='${mode}'`,
+			);
+			await cli("click", "#stream");
+			await wait(`done:${mode}`);
+			if (mode !== "denied") {
+				const deadline = performance.now() + 5000;
+				while (!ended.has(path) && performance.now() < deadline)
+					await Bun.sleep(10);
+				assert(ended.has(path), mode);
+			}
+			const info = (await getSockets()).at(-1);
+			assert(info.url.endsWith(path));
+			assert.equal(info.socket.source, "proxy");
+			return info;
+		};
+		await file(
+			"ordered.ts",
+			`export default ws=>{
+   const server=ws.connectToServer();
+   ws.onMessage(async m=>{
+    if(m==='probe')ws.send('ack');
+    else await Bun.sleep(60);
+    server.send(m);
+   });
+  }`,
+		);
+		await data(
+			"intercept",
+			"add",
+			"**/stream/*",
+			"--resource-type",
+			"websocket",
+			"--handler",
+			"ordered.ts",
+		);
+		const last = await stream("close");
+		assert.deepEqual(ordered.splice(0), ["last"]);
+		assert.equal(last.socket.closeCode, 1000);
+		const blob = await stream("blob");
+		assert.deepEqual(ordered.splice(0), ["070809", "tail", "0405", "last"]);
+		const output = await data(
+			"network",
+			"frames",
+			blob.id,
+			"--direction",
+			"sent",
+			"--content",
+			"all",
+		);
+		assert.deepEqual(
+			output.frames.map((x: { content: string }) => x.content),
+			["BwgJ", "tail", "BAU=", "last"],
+		);
+		const echo = await stream("echo");
+		assert.deepEqual(ordered.splice(0), ["probe"]);
+		await wait("done:echo:ack|probe");
+		const events = await data("network", "frames", echo.id);
+		assert.deepEqual(
+			events.frames.map((x: { action: string }) => x.action),
+			["injected", "forwarded", "forwarded"],
+		);
+		assert.equal(events.dropped, 0);
+		const deniedStream = await stream("denied");
+		assert.equal(deniedStream.state, "failed");
+		assert.equal(refused, 1);
+		const [streamStats] = await data("intercept", "list");
+		assert.equal(streamStats.matched, 4);
+		assert.equal(streamStats.fetched, 3);
+		assert.equal(streamStats.pending, 0);
+		assert.equal(streamStats.failed, 1);
+		assert.equal(streamStats.lastError.requestId, deniedStream.id);
+		assert.equal(streamStats.lastError.code, deniedStream.failure);
+		assert.equal(streamStats.messages.dropped, 0);
+		await cli("intercept", "clear");
+		console.log(
+			"PASS: ordered Blob, view snapshot and text before close, async final send, acknowledgement and rejected handshake",
 		);
 		await addSocket("--handler", "echo.ts");
 		await connect("mock:ping");
