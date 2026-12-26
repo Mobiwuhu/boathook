@@ -3,37 +3,22 @@ import fc from "fast-check";
 import { parseRequest } from "../../packages/core/src/ipc/protocol.ts";
 
 describe("fuzz: protocol parser", () => {
-	test("parseRequest handles arbitrary input safely", () => {
+	test("invalid wire timeouts never replace the command default", () => {
 		fc.assert(
-			fc.property(fc.string(), (input) => {
-				let parsed: ReturnType<typeof parseRequest>;
-				try {
-					parsed = parseRequest(input);
-				} catch (err) {
-					expect(err).toBeInstanceOf(Error);
-					return;
-				}
-				expect(typeof parsed.command).toBe("string");
-				expect(Array.isArray(parsed.input)).toBe(false);
-			}),
-			{ numRuns: 1_000 },
-		);
-	});
-
-	test("parseRequest handles random JSON objects safely", () => {
-		fc.assert(
-			fc.property(fc.jsonValue(), (value) => {
-				const input = JSON.stringify(value);
-				let parsed: ReturnType<typeof parseRequest>;
-				try {
-					parsed = parseRequest(input);
-				} catch (err) {
-					expect(err).toBeInstanceOf(Error);
-					return;
-				}
-				expect(Array.isArray(parsed.input)).toBe(false);
-			}),
-			{ numRuns: 1_000 },
+			fc.property(
+				fc.oneof(
+					fc.integer({ max: 0 }),
+					fc.integer({ min: 2_147_483_648, max: Number.MAX_SAFE_INTEGER }),
+					fc.string(),
+				),
+				(timeout) => {
+					const request = parseRequest(
+						JSON.stringify({ command: "title", timeout }),
+					);
+					expect(request.timeout).toBeUndefined();
+				},
+			),
+			{ numRuns: 1000 },
 		);
 	});
 

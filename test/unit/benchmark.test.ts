@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
+import { withLanguage } from "@boathook/i18n";
 import {
 	type BenchmarkDeps,
 	computePercentiles,
@@ -61,7 +62,7 @@ describe("computePercentiles", () => {
 describe("formatBenchmarkResults", () => {
 	test("formats results with aligned columns", () => {
 		const results = [
-			{ name: "goto (local)", p50: 12, p95: 18, p99: 22 },
+			{ name: "goto", p50: 12, p95: 18, p99: 22 },
 			{ name: "snapshot", p50: 8, p95: 14, p99: 19 },
 		];
 
@@ -69,14 +70,16 @@ describe("formatBenchmarkResults", () => {
 		expect(output).toContain("Benchmark (10 iterations each)");
 		expect(output).toContain("goto (local)");
 		expect(output).toContain("snapshot");
+		expect(output).toContain("Target: p95 < 200ms");
 		expect(output).toContain("p50:");
 		expect(output).toContain("p95:");
 		expect(output).toContain("p99:");
-	});
-
-	test("includes target line", () => {
-		const output = formatBenchmarkResults([], 5);
-		expect(output).toContain("Target: p95 < 200ms");
+		const chinese = withLanguage("zh-CN", () =>
+			formatBenchmarkResults(results, 10),
+		);
+		expect(chinese).toContain("goto（本地）");
+		expect(chinese).toContain("目标：p95 < 200ms");
+		expect(results[0]?.name).toBe("goto");
 	});
 });
 
@@ -107,13 +110,6 @@ describe("handleBenchmark", () => {
 		};
 	}
 
-	test("completes without error", async () => {
-		const deps = makeDeps();
-		const result = await handleBenchmark(deps, { iterations: 2 });
-
-		expect(result.ok).toBe(true);
-	});
-
 	test("output contains all expected operations", async () => {
 		const deps = makeDeps();
 		const result = await handleBenchmark(deps, { iterations: 2 });
@@ -125,15 +121,6 @@ describe("handleBenchmark", () => {
 			expect(result.data).toContain("screenshot");
 			expect(result.data).toContain("click");
 			expect(result.data).toContain("fill");
-		}
-	});
-
-	test("output contains percentile values", async () => {
-		const deps = makeDeps();
-		const result = await handleBenchmark(deps, { iterations: 2 });
-
-		expect(result.ok).toBe(true);
-		if (result.ok) {
 			expect(result.data).toContain("p50:");
 			expect(result.data).toContain("p95:");
 			expect(result.data).toContain("p99:");
@@ -150,22 +137,32 @@ describe("handleBenchmark", () => {
 		}
 	});
 
-	test("returns structured JSON when requested", async () => {
-		const deps = makeDeps();
-		const result = await handleBenchmark(deps, { iterations: 2, json: true });
-
-		expect(result.ok).toBe(true);
+	test.each([
+		"en",
+		"zh-CN",
+	])("returns stable operation IDs and a numeric JSON target in %s", async (language) => {
+		const result = await withLanguage(language, () =>
+			handleBenchmark(makeDeps(), { iterations: 2, json: true }),
+		);
+		expect(result).toMatchObject({ ok: true, format: "json" });
 		if (result.ok) {
-			const parsed = result.data as {
-				iterations: number;
-				target: string;
-				results: Array<{ name: string; p50: number; p95: number; p99: number }>;
-			};
-			expect(parsed.iterations).toBe(2);
-			expect(parsed.target).toContain("p95 < 200ms");
-			expect(parsed.results.some((entry) => entry.name === "snapshot")).toBe(
-				true,
-			);
+			expect(result.data).toEqual({
+				iterations: 2,
+				target: {
+					metric: "p95",
+					operator: "<",
+					thresholdMs: 200,
+					exclude: ["screenshot"],
+				},
+				results: ["goto", "snapshot", "screenshot", "click", "fill"].map(
+					(name) => ({
+						name,
+						p50: expect.any(Number),
+						p95: expect.any(Number),
+						p99: expect.any(Number),
+					}),
+				),
+			});
 		}
 	});
 

@@ -60,30 +60,32 @@ export async function handleScreenshot(
 				annotations,
 				verify,
 			});
-			const lines = [path];
-			if (receipt.truncated)
-				lines.unshift(t("commands.screenshot.pageTooTallFullPageScreenshot"));
-			for (const info of receipt.annotations ?? [])
-				lines.push(
-					"[" +
-						info.number +
-						"] " +
-						info.ref +
-						" " +
-						info.role +
-						" " +
-						info.name,
-				);
-			const text = lines.join("\n");
-			const response = options.json
-				? jsonResponse({
-						text,
-						path,
-						tabId: options.identity.id,
-						...receipt,
-						...snapshot,
-					})
-				: { ok: true as const, data: text };
+			let response: Response;
+			if (options.json)
+				response = jsonResponse({
+					path,
+					tabId: options.identity.id,
+					...receipt,
+					...snapshot,
+				});
+			else {
+				const lines = [path];
+				if (receipt.truncated)
+					lines.unshift(t("commands.screenshot.pageTooTallFullPageScreenshot"));
+				for (const info of receipt.annotations ?? [])
+					lines.push(
+						"[" +
+							info.number +
+							"] " +
+							info.ref +
+							" " +
+							info.role +
+							" " +
+							info.name,
+					);
+				const text = lines.join("\n");
+				response = { ok: true, data: text };
+			}
 			const attachment: CommandAttachment = {
 				name: t("commands.screenshot.attachment.screenshot"),
 				path: resolve(path),

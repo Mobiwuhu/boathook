@@ -71,26 +71,6 @@ afterEach(() => {
 });
 
 describe("integration: benchmark", () => {
-	test("benchmark completes without error", async () => {
-		const config = testPaths();
-		const page = mockPage();
-		const { shutdown } = await startServer(
-			{ page, context: mockContext(), config: null },
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(config.socketPath, "benchmark", [
-				"--iterations",
-				"2",
-			]);
-			expect(response.ok).toBe(true);
-		} finally {
-			await shutdown();
-		}
-	});
-
 	test("benchmark output contains all expected operations", async () => {
 		const config = testPaths();
 		const page = mockPage();
@@ -112,31 +92,60 @@ describe("integration: benchmark", () => {
 				expect(response.data).toContain("screenshot");
 				expect(response.data).toContain("click");
 				expect(response.data).toContain("fill");
+				expect(response.data).toContain("p50:");
+				expect(response.data).toContain("p95:");
+				expect(response.data).toContain("p99:");
 			}
 		} finally {
 			await shutdown();
 		}
 	});
 
-	test("benchmark output contains p50, p95, p99", async () => {
+	test("switching request language on one session localizes only the text report", async () => {
 		const config = testPaths();
-		const page = mockPage();
 		const { shutdown } = await startServer(
-			{ page, context: mockContext(), config: null },
+			{ page: mockPage(), context: mockContext(), config: null },
 			config,
 			async () => {},
 		);
 
 		try {
-			const response = await sendCommand(config.socketPath, "benchmark", [
-				"--iterations",
-				"2",
-			]);
-			expect(response.ok).toBe(true);
-			if (response.ok) {
-				expect(response.data).toContain("p50:");
-				expect(response.data).toContain("p95:");
-				expect(response.data).toContain("p99:");
+			for (const [language, label] of [
+				["zh-CN", "goto（本地）"],
+				["en", "goto (local)"],
+			] as const) {
+				const request = {
+					cmd: "benchmark",
+					args: ["--iterations", "1"],
+					language,
+				};
+				expect(
+					await sendSocketRequest(config.socketPath, request),
+				).toMatchObject({
+					ok: true,
+					data: expect.stringContaining(label),
+				});
+				expect(
+					await sendSocketRequest(config.socketPath, {
+						...request,
+						json: true,
+					}),
+				).toMatchObject({
+					ok: true,
+					format: "json",
+					data: {
+						iterations: 1,
+						results: ["goto", "snapshot", "screenshot", "click", "fill"].map(
+							(name) => ({ name }),
+						),
+						target: {
+							metric: "p95",
+							operator: "<",
+							thresholdMs: 200,
+							exclude: ["screenshot"],
+						},
+					},
+				});
 			}
 		} finally {
 			await shutdown();
@@ -166,6 +175,7 @@ describe("integration: benchmark", () => {
 			newCDPSession: mock(() => Promise.resolve(cdpSession)),
 		});
 		const page = mockPage({
+			waitForLoadState: async () => {},
 			goto: mock((url: string) => {
 				// Trim history forward on new navigation (browser behaviour)
 				history.splice(currentIndex + 1);
@@ -194,12 +204,17 @@ describe("integration: benchmark", () => {
 
 		try {
 			// Navigate to two pages
-			await sendCommand(config.socketPath, "goto", [
+			for (const url of [
 				"https://page1.example.com",
-			]);
-			await sendCommand(config.socketPath, "goto", [
 				"https://page2.example.com",
-			]);
+			]) {
+				expect(
+					await sendCommand(config.socketPath, "goto", [url]),
+				).toMatchObject({
+					ok: true,
+					data: expect.stringContaining(url),
+				});
+			}
 
 			// Run benchmark — should NOT affect main page's history
 			const benchResult = await sendCommand(config.socketPath, "benchmark", [

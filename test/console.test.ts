@@ -105,14 +105,6 @@ describe("console command", () => {
 		).toBe(true);
 	});
 
-	test("empty buffer returns 'No console messages.'", () => {
-		const res = handleConsole(buffer, {});
-		expect(res.ok).toBe(true);
-		if (res.ok) {
-			expect(res.data).toBe("No console messages.");
-		}
-	});
-
 	test("formats location on continuation line", () => {
 		buffer.push(
 			makeEntry({

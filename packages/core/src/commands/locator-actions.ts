@@ -136,11 +136,12 @@ export const elementActions = {
 		behavior: clickBehavior(),
 		plan: clickBehavior,
 		run: (
-			{ page, locator, target }: ElementInvocation,
+			{ page, locator, target, json }: ElementInvocation,
 			input: ClickInput & { near?: string } = {},
 			double = false,
 		) =>
 			handleClick(page, locator, target, {
+				json,
 				near: input.near,
 				input,
 				double,
@@ -158,8 +159,8 @@ export const elementActions = {
 	uncheck: setChecked(false),
 	hover: {
 		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
-		run: ({ locator, target }: ElementInvocation, duration = 0) =>
-			handleHover(locator, target, duration),
+		run: ({ locator, target, json }: ElementInvocation, duration = 0) =>
+			handleHover(locator, target, duration, json),
 	},
 	text: {
 		behavior: readPage,

@@ -42,7 +42,7 @@ function fixture() {
 		}
 		return request;
 	};
-	return { page, diagnostics, send };
+	return { page, client, diagnostics, send };
 }
 
 describe("network request history", () => {
@@ -252,4 +252,260 @@ describe("network request history", () => {
 		await expect(read).rejects.toMatchObject({ name: "AbortError" });
 		pending.resolve(Buffer.from("late body"));
 	});
+});
+
+test("WS history preserves one ID per handshake, respects the tab budget and detaches on close", () => {
+	const client = new EventEmitter();
+	const page = new EventEmitter();
+	const diagnostics = new PageDiagnostics();
+	diagnostics.attach(
+		page as unknown as Page,
+		client as unknown as CDPSession,
+		true,
+	);
+	for (const requestId of ["one", "two"]) {
+		client.emit("Network.webSocketCreated", {
+			requestId,
+			url: "wss://example.test/ws?token=secret",
+		});
+		client.emit("Network.webSocketWillSendHandshakeRequest", {
+			requestId,
+			request: { headers: { "sec-websocket-version": "13" } },
+		});
+		client.emit("Network.webSocketHandshakeResponseReceived", {
+			requestId,
+			response: { status: 101, headers: { "x-tt-logid": requestId } },
+		});
+	}
+	const [one, two] = diagnostics.list();
+	expect(one.id).not.toBe(two.id);
+	expect(one.url).not.toContain("secret");
+	const record = diagnostics.detail(one.id);
+	if (!record) throw new Error("missing socket record");
+	expect(record.responseHeaders).toEqual([
+		{ name: "x-tt-logid", value: "one" },
+	]);
+	const frame = (payloadData: string) =>
+		client.emit("Network.webSocketFrameReceived", {
+			requestId: "one",
+			response: { opcode: 1, payloadData },
+		});
+	for (let i = 0; i <= 1000; i++) frame("x");
+	const list = diagnostics.sockets.read(record, undefined, "none");
+	expect(list.frames).toHaveLength(1000);
+	expect(list.frames[0]).toMatchObject({
+		seq: 2,
+		bytes: 1,
+		content: undefined,
+	});
+	expect(list.evicted).toEqual(1);
+	expect(two.socket?.received).toEqual(0);
+	const large = "x".repeat(1024 * 1024);
+	for (let i = 0; i < 5; i++) frame(large);
+	frame(`${large}!`);
+	const bytes = diagnostics.sockets.read(record, "received", "all");
+	expect(bytes.evicted).toEqual(1002);
+	expect(bytes.frames.at(-1)).toMatchObject({
+		truncated: true,
+		content: undefined,
+		bytes: large.length + 1,
+	});
+	client.emit("Network.webSocketClosed", { requestId: "one" });
+	expect(record.socket?.state).toBe("closed");
+	diagnostics.clearRequests();
+	expect(
+		diagnostics.sockets.read(record, undefined, "text").frames,
+	).toHaveLength(0);
+	diagnostics.close();
+	expect(client.listenerCount("Network.webSocketCreated")).toBe(0);
+});
+
+test("clearing history forgets old payloads but keeps open and connecting sockets observable", async () => {
+	const { client, diagnostics, send } = fixture();
+	send({}, 200);
+	for (const requestId of ["open", "connecting", "closed"])
+		client.emit("Network.webSocketCreated", {
+			requestId,
+			url: "wss://example.test/ws",
+		});
+	client.emit("Network.webSocketHandshakeResponseReceived", {
+		requestId: "open",
+		response: { status: 101, headers: { secret: "before" } },
+	});
+	client.emit("Network.webSocketClosed", { requestId: "closed" });
+	const frame = (requestId: string, payloadData: string) =>
+		client.emit("Network.webSocketFrameSent", {
+			requestId,
+			response: { opcode: 1, payloadData },
+		});
+	frame("open", "before");
+	const [, open, connecting] = diagnostics.list();
+	diagnostics.clearRequests();
+	expect(diagnostics.list().map((r) => r.id)).toEqual([open.id, connecting.id]);
+	expect(diagnostics.detail(open.id)?.responseHeaders).toEqual([]);
+	for (const [key, id] of [
+		["open", open.id],
+		["connecting", connecting.id],
+	]) {
+		frame(key, "after");
+		const record = diagnostics.detail(id);
+		if (!record) throw Error("missing record");
+		const result = diagnostics.sockets.read(record, undefined, "text");
+		expect(result.sent).toBe(1);
+		expect(result.frames.map((f) => f.content)).toEqual(["after"]);
+	}
+	diagnostics.close();
+	expect(diagnostics.list()).toEqual([]);
+});
+
+test("only a new main document retires direct sockets when Chrome omits the close event", () => {
+	const { client, diagnostics } = fixture();
+	const requestId = "before";
+	client.emit("Network.webSocketCreated", {
+		requestId,
+		url: "wss://example.test/ws",
+	});
+	client.emit("Network.webSocketHandshakeResponseReceived", {
+		requestId,
+		response: { status: 101, headers: {} },
+	});
+	const [original] = diagnostics.list();
+	client.emit("Page.navigatedWithinDocument", { frameId: "main" });
+	client.emit("Page.frameNavigated", {
+		frame: { id: "child", parentId: "main" },
+	});
+	expect(original.socket?.state).toBe("open");
+	client.emit("Page.frameNavigated", { frame: { id: "main" } });
+	expect(original.socket?.state).toBe("closed");
+	client.emit("Network.webSocketFrameSent", {
+		requestId,
+		response: { opcode: 1, payloadData: "late" },
+	});
+	expect(original.socket?.sent).toBe(0);
+	diagnostics.clearRequests();
+	expect(diagnostics.list()).toEqual([]);
+	diagnostics.close();
+	expect(client.listenerCount("Page.frameNavigated")).toBe(0);
+});
+
+test("an empty CDP binary send is ambiguous, unlike a known empty payload", () => {
+	const { client, diagnostics } = fixture();
+	client.emit("Network.webSocketCreated", {
+		requestId: "wire",
+		url: "wss://example.test/ws",
+	});
+	for (const [opcode, payloadData] of [
+		[2, ""],
+		[1, ""],
+		[2, "BwgJ"],
+	])
+		client.emit("Network.webSocketFrameSent", {
+			requestId: "wire",
+			response: { opcode, payloadData },
+		});
+	client.emit("Network.webSocketFrameReceived", {
+		requestId: "wire",
+		response: { opcode: 2, payloadData: "" },
+	});
+	const [record] = diagnostics.list();
+	const detail = diagnostics.detail(record.id);
+	if (!detail) throw new Error("missing socket record");
+	const result = diagnostics.sockets.read(detail, undefined, "all");
+	expect(result.unavailable).toBe(1);
+	expect(result.frames[0]).toMatchObject({
+		type: "binary",
+		bytes: null,
+		unavailable: true,
+		content: undefined,
+		encoding: undefined,
+	});
+	expect(result.frames[1]).toMatchObject({
+		type: "text",
+		bytes: 0,
+		content: "",
+	});
+	expect(result.frames[2]).toMatchObject({
+		type: "binary",
+		bytes: 3,
+		content: "BwgJ",
+	});
+	expect(result.frames[3]).toMatchObject({
+		type: "binary",
+		bytes: 0,
+		content: "",
+	});
+	expect(
+		diagnostics.sockets.read(detail, undefined, "none").frames[0]?.unavailable,
+	).toBe(true);
+	diagnostics.close();
+});
+
+test("late CDP metadata cannot reopen a failed proxy or change its failure code", () => {
+	const { client, diagnostics } = fixture();
+	const entry = diagnostics.sockets.open(
+		"wss://example.test/ws",
+		"handler",
+		"r1",
+	);
+	const proxy = diagnostics.sockets.proxy(entry, () => {});
+	const requestId = "wire";
+	client.emit("Network.webSocketCreated", {
+		requestId,
+		url: entry.url,
+		initiator: { stack: { callFrames: [{ functionName: proxy.token }] } },
+	});
+	diagnostics.sockets.finish(entry, "HANDSHAKE_FAILED", 1006);
+	proxy.dispose();
+	client.emit("Network.webSocketHandshakeResponseReceived", {
+		requestId,
+		response: { status: 101, headers: {} },
+	});
+	client.emit("Network.webSocketFrameError", { requestId });
+	client.emit("Network.webSocketClosed", { requestId });
+	expect(entry).toMatchObject({
+		status: 101,
+		state: "failed",
+		failure: "HANDSHAKE_FAILED",
+		socket: { state: "failed", closeCode: 1006 },
+	});
+	diagnostics.close();
+});
+
+test("a live proxy keeps one ordered feed across request eviction and history clear", () => {
+	const { client, diagnostics, send } = fixture();
+	const record = diagnostics.sockets.open(
+		"wss://example.test/push",
+		"handler",
+		"r1",
+	);
+	const messages: string[] = [];
+	const proxy = diagnostics.sockets.proxy(record, (data) =>
+		messages.push(String(data)),
+	);
+	client.emit("Network.webSocketCreated", {
+		requestId: "wire",
+		url: record.url,
+		initiator: { stack: { callFrames: [{ functionName: proxy.token }] } },
+	});
+	expect(diagnostics.list()).toHaveLength(1);
+	const receive = (payloadData: string) => {
+		client.emit("Network.webSocketFrameReceived", {
+			requestId: "wire",
+			response: { opcode: 1, payloadData },
+		});
+		proxy.fromDriver(payloadData);
+	};
+	receive("before");
+	for (let n = 0; n < 500; n++) send();
+	expect(diagnostics.list()).toHaveLength(500);
+	expect(diagnostics.detail(record.id)).toBeUndefined();
+	expect(diagnostics.wasRecorded(record.id)).toBe(true);
+	receive("evicted");
+	diagnostics.clearRequests();
+	receive("cleared");
+	proxy.dispose();
+	receive("late");
+	expect(messages).toEqual(["before", "evicted", "cleared"]);
+	expect(diagnostics.list()).toEqual([]);
+	diagnostics.close();
 });

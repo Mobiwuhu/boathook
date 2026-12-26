@@ -2,7 +2,9 @@ import { t } from "@boathook/i18n";
 import { CommandError, pluginError } from "@boathook/plugin-sdk";
 import type { ElementHandle, Locator } from "playwright";
 import { driverOptions } from "../browser/driver.ts";
-import type { Response } from "../ipc/result.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+
+import type { ElementInvocation } from "./locator-actions.ts";
 
 type By = "value" | "label";
 type Choice = {
@@ -94,7 +96,7 @@ async function customList(
 }
 
 export async function handleSelect(
-	locator: Locator,
+	{ locator, target, json }: ElementInvocation,
 	inputs: string[],
 	by?: By,
 ): Promise<Response> {
@@ -184,6 +186,12 @@ export async function handleSelect(
 				if (multiple && items[index]?.selected) continue;
 				await (options[index] as ElementRef).click(driverOptions());
 			}
+		if (json)
+			return jsonResponse({
+				target,
+				count: indices.length,
+				indices,
+			});
 		return {
 			ok: true,
 			data: t("commands.select.selectedOptionS", { length: indices.length }),

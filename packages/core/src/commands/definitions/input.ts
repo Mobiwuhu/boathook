@@ -275,13 +275,24 @@ export const inputCommands = {
 				options: motionOptions.extend({
 					to: targetArg.describe(t("help.input.dropTargetCssOrRef")),
 				}),
-				run: async ({ target, inputHolds, input: { args, options } }) => {
+				run: async ({
+					target,
+					inputHolds,
+					request,
+					input: { args, options },
+				}) => {
 					const root = target();
 					const source = await singleElement(root, args.source);
 					const destination = await singleElement(root, options.to);
 					await inputHolds.drag(() =>
 						dragPointer(source, destination, options),
 					);
+					if (request.json)
+						return jsonResponse({
+							source: args.source,
+							to: options.to,
+							dragged: true,
+						});
 					return {
 						ok: true,
 						data: t("help.input.dragged", {
@@ -430,7 +441,7 @@ export const inputCommands = {
 		options: locatorOptions.extend({
 			by: z.enum(["value", "label"]).optional(),
 		}),
-		run: ({ locator }, values, options) =>
-			handleSelect(locator, values.option, options.by),
+		run: (element, values, options) =>
+			handleSelect(element, values.option, options.by),
 	}),
 };

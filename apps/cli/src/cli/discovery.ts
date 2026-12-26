@@ -11,7 +11,7 @@ import {
 	pluginManifestSchema,
 } from "@boathook/plugin-sdk/manifest";
 import { readHelpPath } from "./operands.ts";
-import { longFlag } from "./options.ts";
+import { jsonFlag, longFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 import { createProgram } from "./program.ts";
 
@@ -132,9 +132,9 @@ export async function describeCommands({
 		helpCommand,
 		...pluginCommands,
 	]);
-	return [...product, ...pages, helpCommand, ...pluginCommands].sort((a, b) =>
-		a.name.localeCompare(b.name),
-	);
+	return [...product, ...pages, helpCommand, ...pluginCommands]
+		.map(withUsage)
+		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function helpFor(
@@ -176,7 +176,7 @@ export function commandFlags(command: CommandDescription): string[] {
 	);
 }
 
-export function commandHelp(command: CommandDescription): string {
+function usageFor(command: CommandDescription): string {
 	const fields = Object.entries(command.schema?.options?.properties ?? {});
 	const args = Object.keys(command.schema?.args?.properties ?? {});
 	const usage =
@@ -192,6 +192,44 @@ export function commandHelp(command: CommandDescription): string {
 			),
 			...(fields.length ? ["[options]"] : []),
 		].join(" ");
+	// Only annotate the synopsis. Examples below it must stay executable.
+	const [synopsis = "", ...details] = usage.split("\n\n");
+	const annotated = synopsis
+		.split("\n")
+		.map((line) => {
+			// A plugin can supply a shorthand usage and its own local --json.
+			const invocation = line.replace(
+				/^plugin /,
+				`boathook ${t("cli.discovery.sessionName")} plugin `,
+			);
+			return invocation.replace(
+				/^boathook(?: \[--observe\])?(?= )/,
+				(prefix) => {
+					const global = `${prefix} [${jsonFlag}]`;
+					return invocation.startsWith(global) ? prefix : global;
+				},
+			);
+		})
+		.join("\n");
+	return [annotated, ...details].join("\n\n");
+}
+
+function withUsage(command: CommandDescription): CommandDescription {
+	const { actions } = command;
+	return {
+		...command,
+		usage: usageFor(command),
+		...(actions && {
+			actions: Object.fromEntries(
+				Object.entries(actions).map(([key, child]) => [key, withUsage(child)]),
+			),
+		}),
+	};
+}
+
+export function commandHelp(command: CommandDescription): string {
+	const fields = Object.entries(command.schema?.options?.properties ?? {});
+	const usage = command.usage ?? usageFor(command);
 	const usageWords = new Set(usage.split(/[\s<>[\]]+/));
 	const documented = new Set(
 		usage.split("\n").map((line) => line.trimStart().split(/\s+/, 1)[0]),

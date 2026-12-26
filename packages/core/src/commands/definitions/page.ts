@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
 import { singleElement } from "../../browser/refs.ts";
+import { jsonResponse } from "../../ipc/result.ts";
 import { handleAttr } from "../attr.ts";
 import { downloadOptions, handleDownload } from "../download.ts";
 import { handleElementCount } from "../element-count.ts";
@@ -107,7 +108,7 @@ export const pageCommands = {
 		run: (context) => {
 			const { target } = context.input.args;
 			return target === undefined
-				? handleText(context.target())
+				? handleText(context.target(), context.request.json)
 				: runElementAction(
 						context,
 						target,
@@ -191,7 +192,8 @@ export const pageCommands = {
 				effect: "change",
 				inputUse: { releasedModifiers: releasedModifiers(keys) },
 			},
-			run: ({ page }) => handlePress(page.keyboard, keys),
+			run: ({ page, request }) =>
+				handlePress(page.keyboard, keys, request.json),
 		}),
 	}),
 	viewport: commandGroup(
@@ -225,8 +227,9 @@ export const pageCommands = {
 						throw new Error(t("help.page.specifySizeDeviceOrPreset"));
 					const display = resolveViewport({ ...args, ...options });
 					return {
-						run: async ({ environment }) => {
+						run: async ({ environment, request }) => {
 							await environment.setDisplay(display);
+							if (request.json) return jsonResponse({ applied: display });
 							return {
 								ok: true,
 								data: t("help.page.viewportSet", {
@@ -342,19 +345,19 @@ export const pageCommands = {
 	url: parsedPageCommand({
 		behavior: readPage,
 		description: t("help.page.printTopLevelTabUrlIndependent"),
-		run: ({ page }) => handleUrl(page),
+		run: ({ page, request }) => handleUrl(page, request.json),
 	}),
 	back: parsedPageCommand({
 		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
-		run: ({ page }) => navigateHistory(page, "back"),
+		run: ({ page, request }) => navigateHistory(page, "back", request.json),
 	}),
 	forward: parsedPageCommand({
 		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
-		run: ({ page }) => navigateHistory(page, "forward"),
+		run: ({ page, request }) => navigateHistory(page, "forward", request.json),
 	}),
 	reload: parsedPageCommand({
 		defaultTimeoutMs: 10_000,
@@ -364,7 +367,8 @@ export const pageCommands = {
 		options: z.object({ hard: z.boolean().optional() }),
 		plan: ({ options }) => ({ exclusive: options.hard }),
 
-		run: ({ page, input }) => handleReload(page, input.options.hard),
+		run: ({ page, input, request }) =>
+			handleReload(page, input.options.hard, request.json),
 	}),
 	attr: parsedPageCommand({
 		behavior: readPage,
@@ -391,7 +395,8 @@ export const pageCommands = {
 			files: z.array(callerPath().min(1).meta({ callerPath: true })).min(1),
 		}),
 
-		run: ({ target, input }) => handleUpload(target(), input.args),
+		run: ({ target, input, request }) =>
+			handleUpload(target(), input.args, request.json),
 	}),
 	html: parsedPageCommand({
 		behavior: readPage,
@@ -408,7 +413,7 @@ export const pageCommands = {
 	title: parsedPageCommand({
 		behavior: readPage,
 		description: t("help.page.getTopLevelTabTitleIndependent"),
-		run: ({ page }) => handleTitle(page),
+		run: ({ page, request }) => handleTitle(page, request.json),
 	}),
 	"element-count": parsedPageCommand({
 		behavior: readPage,

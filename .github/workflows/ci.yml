@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -38,20 +37,20 @@ jobs:
         run: bun .github/scripts/verify-merge.ts
 
   # PRs always run the full matrix. Only a positive match can skip it on main.
-  test:
+  linux:
     needs: source
-    if: >-
+    if: &full >-
       !cancelled() && (github.event_name == 'pull_request' || needs.source.outputs.tested != 'true')
-    strategy:
+    runs-on: ubuntu-24.04
+    strategy: &three
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
-    runs-on: ${{ matrix.os }}
-    steps:
+        suites: [lifecycle config, plugins pages, input network]
+    steps: &browser
       - name: Checkout ${{ github.ref }} at ${{ github.sha }}
         uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-24.04' && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.job == 'linux' && startsWith(matrix.suites, 'plugins ') && '0' || '1' }}
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -61,18 +60,85 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Preview release bump
-        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-24.04'
+        if: github.event_name == 'pull_request' && github.job == 'linux' && startsWith(matrix.suites, 'plugins ')
         run: bun scripts/plan-release.ts auto HEAD origin/main
 
       - name: Check repository
+        if: startsWith(matrix.suites, 'plugins ')
         run: bun run check
 
       - name: Run unit and fuzz tests
+        if: startsWith(matrix.suites, 'plugins ')
         run: bun test
 
+      - name: Build boathook
+        run: bun run build
+
+      - name: Install Chromium (Linux)
+        if: runner.os == 'Linux'
+        run: bun ./node_modules/playwright/cli.js install chromium --no-shell --with-deps
+
+      - name: Install Chromium (macOS)
+        if: runner.os == 'macOS'
+        run: bun ./node_modules/playwright/cli.js install chromium --no-shell
+
+      - name: Set browser executable
+        shell: bash
+        run: |
+          chrome_path=$(bun -e 'import { chromium } from "playwright"; console.log(chromium.executablePath())')
+          test -x "$chrome_path"
+          echo "BOATHOOK_CHROME_EXECUTABLE=$chrome_path" >> "$GITHUB_ENV"
+
+      - name: Run boathook session smoke tests
+        env:
+          SUITES: ${{ matrix.suites }}
+        shell: bash
+        run: |
+          read -ra suites <<< "$SUITES"
+          bun run test:integration "${suites[@]}"
+
+      - name: Run HTTP and WebSocket smoke tests
+        if: startsWith(matrix.suites, 'lifecycle ')
+        run: bun run test:network
+
+  linux-arm:
+    needs: source
+    if: *full
+    runs-on: ubuntu-24.04-arm
+    strategy: *three
+    steps: *browser
+
+  intel:
+    needs: source
+    if: *full
+    runs-on: macos-15-intel
+    strategy: *three
+    steps: *browser
+
+  # Keep the two macOS architectures within five concurrent hosted runners.
+  apple:
+    needs: source
+    if: *full
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        suites: [lifecycle config input, plugins pages network]
+    steps: *browser
+
+  models:
+    needs: source
+    if: *full
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [wait, except-wait]
+    steps:
+      - name: Checkout ${{ github.ref }} at ${{ github.sha }}
+        uses: actions/checkout@v4
       # Upstream replaces the v1.8.0 release asset. Build the revision of the verified JAR.
       - name: Check out TLC sources
-        if: matrix.os == 'ubuntu-24.04'
         uses: actions/checkout@v4
         with:
           repository: tlaplus/tlaplus
@@ -82,7 +148,6 @@ jobs:
           persist-credentials: false
 
       - name: Verify and build TLC
-        if: matrix.os == 'ubuntu-24.04'
         working-directory: .tlaplus
         shell: bash
         run: |
@@ -93,33 +158,32 @@ jobs:
             -Dgit.shortRevision="$(git rev-parse --short HEAD)" compile compile-test dist
           echo "BOATHOOK_TLC_JAR=$PWD/$tools/dist/tla2tools.jar" >> "$GITHUB_ENV"
 
-      - name: Check all TLA+ models and expected counterexamples
-        if: matrix.os == 'ubuntu-24.04'
-        run: sh test/model/check.sh
+      - name: Check TLA+ models and expected counterexamples
+        run: sh test/model/check.sh "${{ matrix.group }}"
 
-      - name: Build boathook
-        run: bun run build
-
-      - name: Install Chromium (Linux)
-        if: runner.os == 'Linux'
-        run: bun ./node_modules/playwright/cli.js install chromium --with-deps
-
-      - name: Install Chromium (macOS)
-        if: runner.os == 'macOS'
-        run: bun ./node_modules/playwright/cli.js install chromium
-
-      - name: Set browser executable
-        shell: bash
+  # Keep the four protected contexts. Reject skipped, failed and cancelled shards.
+  test:
+    name: test (${{ matrix.os }})
+    needs: [source, linux, linux-arm, intel, apple, models]
+    if: always() && (github.event_name == 'pull_request' || needs.source.outputs.tested != 'true')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, job: linux }
+          - { os: ubuntu-24.04-arm, job: linux-arm }
+          - { os: macos-15-intel, job: intel }
+          - { os: macos-15, job: apple }
+    steps:
+      - name: Require all platform shards
+        env:
+          RESULT: ${{ needs[matrix.job].result }}
+          MODELS: ${{ needs.models.result }}
+          PLATFORM: ${{ matrix.job }}
         run: |
-          chrome_path=$(bun -e 'import { chromium } from "playwright"; console.log(chromium.executablePath())')
-          test -x "$chrome_path"
-          echo "BOATHOOK_CHROME_EXECUTABLE=$chrome_path" >> "$GITHUB_ENV"
-
-      - name: Run boathook session smoke tests
-        run: bun run test:integration
-
-      - name: Run HTTP and WebSocket smoke tests
-        run: bun run test:network
+          test "$RESULT" = success
+          if [ "$PLATFORM" = linux ]; then test "$MODELS" = success; fi
 
   benchmark-fallback:
     needs: source

@@ -21,7 +21,7 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。
+        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。模板保存接受 Chrome 目录副本或认证状态 JSON。后者经校验后作为私有快照随模板版本保存，登录校验和新会话各自取得独立副本。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
@@ -51,7 +51,7 @@ model {
           'packages/core/src/session/lock.ts',
           'packages/core/src/runtime/duration.ts',
           'packages/core/src/session/recovery.ts',
-          'packages/core/src/session/template-workflow.ts',
+          'packages/core/src/session/template-workflow.ts', 'packages/core/src/session/template-source.ts',
           'packages/core/src/session/templates.ts',
           'packages/core/src/session/request.ts',
           'packages/core/src/plugins/install.ts', 'packages/core/src/runtime/package-manager.ts',
@@ -112,13 +112,13 @@ model {
           协调启动、保存标签页状态和关停。独立线程监督启动、执行和收尾的最晚期限。
         '
         description '
-          daemon 在准备插件前启动独立的超时监督。发布前启动 CLI 断开时，取消启动并限制清理时间。到达启动或清理截止时，监督线程核对本次实例后回收浏览器和 daemon。发布成功后，会话按原有方式在后台运行。每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。交出实例所有权前在 stopped-usage.json 原子保存正常停机前的最后活动时间，异常收尾时改用退出时间。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。显式停机时若资源未在期限内释放，保留原检查点。主线程失去响应时，监督线程核对实例后终止本会话，未完成收尾时由清理进程核实占用情况后重新计时。关闭回执反映标签页保存、插件清理和浏览器释放的结果。按实例和命令编号记录排队、执行、响应与超时收尾，记录可观测的停机原因，缺失退出记录时保留未知。
+          daemon 在准备插件前启动独立的超时监督。发布前启动 CLI 断开时，取消启动并限制清理时间。到达启动或清理截止时，监督线程核对本次实例后回收浏览器和 daemon。首次打开页面前将派生副本中的 Cookie 和 localStorage 恢复到新上下文，发布会话时移除该副本中的认证文件。普通重开沿用用户当前资料。发布成功后，会话按原有方式在后台运行。每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。交出实例所有权前在 stopped-usage.json 原子保存正常停机前的最后活动时间，异常收尾时改用退出时间。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。显式停机时若资源未在期限内释放，保留原检查点。主线程失去响应时，监督线程核对实例后终止本会话，未完成收尾时由清理进程核实占用情况后重新计时。关闭回执反映标签页保存、插件清理和浏览器释放的结果。按实例和命令编号记录排队、执行、响应与超时收尾，记录可观测的停机原因，缺失退出记录时保留未知。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
         metadata {
           sources [
-            'packages/core/src/daemon/main.ts',
+            'packages/core/src/daemon/main.ts', 'packages/core/src/session/template-source.ts',
             'packages/core/src/session/log.ts', 'packages/core/src/daemon/watchdog.ts', 'packages/core/src/daemon/execute.ts', 'packages/core/src/daemon/checkpoint.ts', 'packages/core/src/session/events.ts', 'packages/core/src/daemon/command-log.ts', 'packages/core/src/session/usage.ts', 'packages/core/src/session/process.ts'
           ]
         }
@@ -209,10 +209,19 @@ model {
 
       diagnostics = component '页面诊断' {
         technology 'Patchright · CDP'
-        summary '按页记录请求和未捕获异常。'
-        description '同一组页面事件推送到有界诊断历史和独立的动作观察窗口。请求标识在本页存活期间不变。普通控制台与未捕获异常分别读取和清空，动作观察独立收集。诊断记录隐藏敏感头和查询值。请求详情可显式读取限长正文。'
+        summary '按页记录 HTTP、WebSocket 消息和未捕获异常。'
+        description '页面事件写入有界历史。每次建连分配独立 ID，按方向读取帧内容和处理结果。直连二进制帧缺少可判定的正文时标明未采集。HTTP 请求通过驱动对象关联命中记录。展示 URL 隐藏查询值，详情可读原始头。动作观察独立收集，清空历史移除旧消息和握手头，保留活动连接的 ID 与采集通道。关页释放全部记录。'
         metadata {
-          sources ['packages/core/src/browser/page-diagnostics.ts', 'packages/core/src/browser/activity.ts', 'packages/core/src/browser/response-content.ts']
+          sources ['packages/core/src/browser/page-diagnostics.ts', 'packages/core/src/browser/socket-history.ts', 'packages/core/src/browser/activity.ts', 'packages/core/src/browser/response-content.ts']
+        }
+      }
+
+      interception = component '按页拦截' {
+        technology 'Patchright · Bun Worker'
+        summary 'Tab 持有 HTTP 和 WebSocket 规则，动态规则各自使用独立 Worker。'
+        description '同一模式只允许相同方法和资源范围的规则互换。守护进程固定每次 HTTP 请求的规则版本和遍历顺序。fallback 将改写交给后续规则匹配，continue 交给浏览器发送，fetch 只允许一次受限的 GET。规则失效时中止尚未交付的请求。WebSocket 代理按真实建连结果结算。内置透传沿用同一收发队列，无需脚本 Worker。每条连接在页面按调用顺序转换二进制消息，宿主顺序处理回调和转发。正常关闭等待已接收的消息，撤销和关页释放处理器与关联连接。'
+        metadata {
+          sources ['packages/core/src/browser/interception.ts', 'packages/core/src/browser/http-route.ts', 'packages/core/src/browser/intercept-worker.ts', 'packages/core/src/browser/handler.ts', 'packages/core/src/browser/websocket-route.ts', 'packages/core/src/browser/socket-page.ts']
         }
       }
 
@@ -533,6 +542,11 @@ model {
   }
 
   boathook.daemon.builtins -> boathook.daemon.scripts '交付文件或内联脚本'
+  boathook.daemon.builtins -> boathook.daemon.interception '注册、检查或撤销规则'
+  boathook.daemon.tabs -> boathook.daemon.interception '持有并释放本页的规则'
+  boathook.daemon.interception -> boathook.daemon.diagnostics '记录实际处理结果'
+  boathook.daemon.scripts -> boathook.daemon.interception '临时脚本借用会话的 WebSocket 路由绑定'
+  boathook.daemon.interception -> chrome '处理本页匹配的请求和连接'
   boathook.daemon.scripts -> boathook.daemon.operations '借用已绑定的页面与会话'
   boathook.daemon.operations -> chrome '派发并结算浏览器调用' {
     technology 'Patchright'

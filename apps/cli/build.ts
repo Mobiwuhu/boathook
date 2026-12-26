@@ -16,6 +16,7 @@ const result = await Bun.build({
 		"../../packages/core/src/daemon/watchdog.ts",
 		"../../packages/core/src/commands/network-filter-worker.ts",
 		"../../packages/core/src/commands/script-worker.ts",
+		"../../packages/core/src/browser/intercept-worker.ts",
 	],
 	target: "bun",
 	format: "esm",

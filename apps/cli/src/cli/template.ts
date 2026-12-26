@@ -48,7 +48,10 @@ export function createTemplateProgram(json: boolean) {
 	) {
 		try {
 			const data = await action();
-			writeResult(`template ${command}`, data, { json, text: format?.(data) });
+			writeResult(`template ${command}`, data, {
+				json,
+				...(!json && { text: format?.(data) }),
+			});
 		} catch (error) {
 			writeError(`template ${command}`, error, json);
 		}
@@ -106,7 +109,7 @@ export function createTemplateProgram(json: boolean) {
 					.string()
 					.min(1)
 					.optional()
-					.describe(t("cli.template.copyChromeUserDataDirectoryDefault")),
+					.describe(t("cli.template.importSource")),
 				url: z
 					.string()
 					.url()
@@ -137,7 +140,11 @@ export function createTemplateProgram(json: boolean) {
 								name: result.name,
 								version: result.version,
 							}),
-							...("warnings" in result ? result.warnings : []),
+							...("warnings" in result
+								? result.warnings.map(({ loginSession }) =>
+										t("cli.template.loginCleanupFailed", { loginSession }),
+									)
+								: []),
 						].join("\n"),
 				),
 		}),

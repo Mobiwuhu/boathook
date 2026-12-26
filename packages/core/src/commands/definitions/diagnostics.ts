@@ -19,6 +19,7 @@ import {
 	listNetwork,
 	type NetworkPart,
 	networkDetail,
+	networkFrames,
 	networkPart,
 	prepareRequestFilters,
 } from "../network.ts";
@@ -53,7 +54,15 @@ function networkPartCommand(part: NetworkPart, description: string) {
 		description,
 		usage: t("help.diagnostics.sessionNameNetworkPartId", { part }),
 		args: z.object({ id: z.string().min(1) }),
-		options: z.object({ filename: callerPath().min(1).optional() }),
+		options: z.object({
+			filename: callerPath()
+				.min(1)
+				.optional()
+				.meta({
+					callerPath: true,
+					description: t("help.diagnostics.networkFilename"),
+				}),
+		}),
 		plan: () => ({ inspection: true }),
 		run: ({ activeTabState, input, request, signal }) =>
 			networkPart(activeTabState.diagnostics, input.args.id, part, {
@@ -109,12 +118,24 @@ export const diagnosticsCommands = {
 				options: z.object({
 					filter: z
 						.string()
-						.describe(t("help.diagnostics.networkUrlRegularExpression"))
-						.optional(),
-					type: z.string().optional(),
-					method: z.string().optional(),
-					status: z.string().optional(),
-					clear: z.boolean().default(false),
+						.optional()
+						.describe(t("help.diagnostics.networkUrlRegularExpression")),
+					type: z
+						.string()
+						.optional()
+						.describe(t("help.diagnostics.networkType")),
+					method: z
+						.string()
+						.optional()
+						.describe(t("help.diagnostics.networkMethod")),
+					status: z
+						.string()
+						.optional()
+						.describe(t("help.diagnostics.networkStatus")),
+					clear: z
+						.boolean()
+						.default(false)
+						.describe(t("help.diagnostics.networkClear")),
 				}),
 				plan: ({ options }) => {
 					const filters = prepareRequestFilters(options);
@@ -136,13 +157,40 @@ export const diagnosticsCommands = {
 				usage: t("help.diagnostics.sessionNameNetworkRequestIdContent"),
 				args: z.object({ id: z.string().min(1) }),
 				options: z.object({
-					content: z.enum(["none", "text", "all"]).default("none"),
+					content: z
+						.enum(["none", "text", "all"])
+						.default("none")
+						.describe(t("help.diagnostics.networkContent")),
 				}),
 				plan: () => ({ inspection: true }),
 				run: ({ activeTabState, input }) =>
 					networkDetail(
 						activeTabState.diagnostics,
 						input.args.id,
+						input.options.content,
+					),
+			}),
+			frames: parsedPageCommand({
+				behavior: readPage,
+				description: t("help.diagnostics.networkFrames"),
+				usage: t("help.diagnostics.networkFramesUsage"),
+				args: z.object({ id: z.string().min(1) }),
+				options: z.object({
+					direction: z
+						.enum(["sent", "received"])
+						.optional()
+						.describe(t("help.diagnostics.networkDirection")),
+					content: z
+						.enum(["none", "text", "all"])
+						.default("text")
+						.describe(t("help.diagnostics.networkFrameContent")),
+				}),
+				plan: () => ({ inspection: true }),
+				run: ({ activeTabState, input }) =>
+					networkFrames(
+						activeTabState.diagnostics,
+						input.args.id,
+						input.options.direction,
 						input.options.content,
 					),
 			}),
@@ -345,11 +393,24 @@ export const diagnosticsCommands = {
 				.max(SUBSCRIBE_MAX_CAPTURE_SECONDS)
 				.default(SUBSCRIBE_DEFAULT_IDLE_SECONDS),
 		}),
-		run: ({ page, activeTabState, input, executionDeadline, signal }) =>
-			handleSubscribe(page, activeTabState.consoleBuffer, input.options, {
-				executionDeadline,
-				signal,
-			}),
+		run: ({
+			page,
+			activeTabState,
+			input,
+			executionDeadline,
+			signal,
+			request,
+		}) =>
+			handleSubscribe(
+				page,
+				activeTabState.consoleBuffer,
+				input.options,
+				{
+					executionDeadline,
+					signal,
+				},
+				request.json,
+			),
 	}),
 	"api-assert": parsedPageCommand({
 		behavior: readPage,

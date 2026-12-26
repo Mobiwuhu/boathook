@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, Page } from "playwright";
+import { withLanguage } from "@boathook/i18n";
+import { type BrowserContext, errors, type Page } from "playwright";
 import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import { commandOperands } from "../packages/core/src/commands/call.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
@@ -81,9 +82,16 @@ test("text and JSON preserve failed API assertions", async () => {
 	const json = await runApiAssert(wrongStatus, true);
 	expect(json.ok).toBe(false);
 	if (!json.ok)
-		expect(JSON.parse(json.error).assertions).toEqual([
-			{ name: "Status", passed: false, detail: "200 (expected 404)" },
-		]);
+		expect(json.report?.data).toMatchObject({
+			assertions: [
+				{
+					kind: "status",
+					expected: 404,
+					passed: false,
+					actual: 200,
+				},
+			],
+		});
 });
 
 test("api-assert reads its schema from the caller directory", async () => {
@@ -107,7 +115,16 @@ test("api-assert reads its schema from the caller directory", async () => {
 			ok: true,
 			data: {
 				assertions: [
-					{ name: "Schema", passed: true, detail: `Valid against ${path}` },
+					{
+						kind: "schema",
+						schemaPath: path,
+						expected: true,
+						actual: true,
+						passed: true,
+						issues: [],
+						issueCount: 0,
+						truncated: false,
+					},
 				],
 			},
 		});
@@ -161,18 +178,23 @@ test("fails negative body and size checks when the response body is unreadable",
 	);
 	expect(result.ok).toBe(false);
 	if (!result.ok)
-		expect(JSON.parse(result.error)).toMatchObject({
+		expect(result.report?.data).toMatchObject({
 			size: null,
 			assertions: [
 				{
-					name: "Body not contains",
+					kind: "bodyNotContains",
+					text: "secret",
+					expected: false,
 					passed: false,
-					detail: "Read response body: body unavailable",
+					reason: "BODY_UNAVAILABLE",
+					actual: null,
 				},
 				{
-					name: "Size",
+					kind: "maxSize",
+					expected: 10240,
 					passed: false,
-					detail: "Read response body: body unavailable",
+					reason: "BODY_UNAVAILABLE",
+					actual: null,
 				},
 			],
 		});
@@ -194,4 +216,191 @@ test("rejects unsupported schema assertions before waiting for a response", asyn
 	} finally {
 		await rm(cwd, { recursive: true });
 	}
+});
+
+test("API assertion values, failures and empty headers need no localized parsing", async () => {
+	const args = [
+		"/api/example",
+		"--status",
+		"200",
+		"--timing",
+		"7ms",
+		"--body-contains",
+		"found",
+		"--body-not-contains",
+		"missing",
+		"--max-size",
+		"1kb",
+		"--header",
+		"X-Result:one:two",
+		"--header",
+		"X-Present:*",
+		"--header",
+		"X-Other:*",
+		"--header",
+		"X-Result:missing",
+	];
+	for (const language of ["en", "zh-CN"]) {
+		const result = await withLanguage(language, () => runApiAssert(args, true));
+		expect(result.ok).toBe(false);
+		if (result.ok) throw Error("expected failures");
+		expect(result.details).toEqual({ failedAssertions: [1, 7, 8] });
+		expect(result.report?.data).toEqual({
+			url: "http://localhost/api/example",
+			method: "GET",
+			status: 200,
+			timing: 8,
+			size: 14,
+			assertions: [
+				{ kind: "status", expected: 200, actual: 200, passed: true },
+				{ kind: "timing", expected: 7, actual: 8, passed: false },
+				{
+					kind: "bodyContains",
+					text: "found",
+					expected: true,
+					actual: true,
+					passed: true,
+				},
+				{
+					kind: "bodyNotContains",
+					text: "missing",
+					expected: false,
+					actual: false,
+					passed: true,
+				},
+				{ kind: "maxSize", expected: 1024, actual: 14, passed: true },
+				{
+					kind: "header",
+					header: "x-result",
+					expected: "one:two",
+					actual: "one:two",
+					passed: true,
+				},
+				{
+					kind: "header",
+					header: "x-present",
+					expected: "*",
+					actual: "",
+					passed: true,
+				},
+				{
+					kind: "header",
+					header: "x-other",
+					expected: "*",
+					actual: null,
+					passed: false,
+				},
+				{
+					kind: "header",
+					header: "x-result",
+					expected: "missing",
+					actual: "one:two",
+					passed: false,
+				},
+			],
+		});
+	}
+});
+
+test("schema failures preserve the real path and cap the sample without copying response values", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "boathook-api-schema-"));
+	try {
+		const path = join(cwd, "schema.json");
+		await Bun.write(
+			path,
+			JSON.stringify({
+				type: "object",
+				required: ["ok"],
+				properties: { "a.b": { items: { type: "integer" } }, flag: false },
+			}),
+		);
+		const args = ["/api/example", "--schema", path];
+		const target = fixturePage(async () =>
+			Buffer.from('{"a.b":["private",false],"flag":1}'),
+		);
+		const result = await runApiAssert(args, true, target);
+		expect(result).toMatchObject({
+			ok: false,
+			report: {
+				data: {
+					assertions: [
+						{
+							kind: "schema",
+							expected: true,
+							actual: false,
+							passed: false,
+							issueCount: 4,
+							truncated: true,
+							issues: [
+								{ code: "REQUIRED", path: [], key: "ok" },
+								{
+									code: "TYPE",
+									path: ["a.b", 0],
+									expected: "integer",
+									actual: "string",
+								},
+								{
+									code: "TYPE",
+									path: ["a.b", 1],
+									expected: "integer",
+									actual: "boolean",
+								},
+							],
+						},
+					],
+				},
+			},
+		});
+		expect(JSON.stringify(result)).not.toContain("private");
+		expect(await runApiAssert(args, false, target)).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('missing required property "ok"'),
+		});
+		for (const [reason, page] of [
+			["INVALID_JSON", fixturePage(async () => Buffer.from("invalid-private"))],
+			[
+				"BODY_UNAVAILABLE",
+				fixturePage(async () => {
+					throw Error("private");
+				}),
+			],
+		] as const) {
+			const receipt = await runApiAssert(args, true, page);
+			expect(receipt).toMatchObject({
+				ok: false,
+				report: {
+					data: {
+						assertions: [
+							{ kind: "schema", passed: false, actual: null, reason },
+						],
+					},
+				},
+			});
+			expect(JSON.stringify(receipt)).not.toContain("private");
+		}
+	} finally {
+		await rm(cwd, { recursive: true });
+	}
+});
+
+test("a missing API response is a timeout, not a failed status comparison", async () => {
+	const target = fixturePage();
+	target.waitForResponse = async () => {
+		throw new errors.TimeoutError("timeout");
+	};
+	const result = await runApiAssert(
+		[...wrongStatus, "--method", "get"],
+		true,
+		target,
+	);
+	expect(result).toMatchObject({
+		ok: false,
+		details: {
+			reason: "RESPONSE_TIMEOUT",
+			method: "GET",
+			urlPattern: "/api/example",
+			timeoutMs: expect.any(Number),
+		},
+	});
+	expect(result).not.toHaveProperty("report");
 });

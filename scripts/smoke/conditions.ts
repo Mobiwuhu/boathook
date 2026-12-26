@@ -20,17 +20,93 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 	try {
 		sessions.add(name);
 		await run("session", "start", name, "--url", page);
-		for (const values of [
-			["visible", "#email"],
-			["not-visible", "#missing"],
-			["text-contains", "Welcome"],
-			["text-not-contains", "Goodbye"],
-			["url-contains", "/fixture"],
-			["url-pattern", "fixture$"],
-			["element-text", "h1", "Welcome"],
-			["element-count", "button", "1"],
-		])
-			assert.match(JSON.stringify(await data("assert", ...values)), /PASS/);
+		for (const [values, fields] of [
+			[
+				["visible", "#email"],
+				{ selector: "#email", expected: true, actual: true },
+			],
+			[
+				["not-visible", "#missing"],
+				{ selector: "#missing", expected: false, actual: false },
+			],
+			[
+				["text-contains", "Welcome"],
+				{ text: "Welcome", expected: true, actual: true },
+			],
+			[
+				["text-not-contains", "Goodbye"],
+				{ text: "Goodbye", expected: false, actual: false },
+			],
+			[["url-contains", "/fixture"], { expected: "/fixture", actual: page }],
+			[["url-pattern", "fixture$"], { expected: "fixture$", actual: page }],
+			[
+				["element-text", "h1", "Welcome"],
+				{ selector: "h1", expected: "Welcome", actual: "Welcome" },
+			],
+			[
+				["element-count", "button", "1"],
+				{ selector: "button", expected: 1, actual: 1 },
+			],
+		] as const) {
+			assert.deepEqual(await data("assert", ...values), {
+				passed: true,
+				...fields,
+			});
+			assert.match(await run("--session", name, "assert", ...values), /PASS/);
+		}
+		for (const [values, fields, reason = "MISMATCH"] of [
+			[
+				["visible", "#missing"],
+				{ selector: "#missing", expected: true, actual: false },
+			],
+			[
+				["not-visible", "#email"],
+				{ selector: "#email", expected: false, actual: true },
+			],
+			[
+				["text-contains", " Hello\n🙂 "],
+				{ text: " Hello\n🙂 ", expected: true, actual: false },
+			],
+			[
+				["text-not-contains", "Welcome"],
+				{ text: "Welcome", expected: false, actual: true },
+			],
+			[["url-contains", "/other"], { expected: "/other", actual: page }],
+			[["url-pattern", "other$"], { expected: "other$", actual: page }],
+			[
+				["element-text", "h1", "Goodbye"],
+				{ selector: "h1", expected: "Goodbye", actual: "Welcome" },
+			],
+			[
+				["element-count", "button", "2"],
+				{ selector: "button", expected: 2, actual: 1 },
+			],
+			[
+				["not-visible", "@e99"],
+				{ selector: "@e99", expected: false, actual: null },
+				"STALE_REF",
+			],
+		] as const) {
+			const failed = await command([...scope, "assert", ...values]);
+			assert.equal(failed.code, 1);
+			const failure = JSON.parse(failed.out);
+			assert.equal(failure.ok, false);
+			assert.equal(failure.command, `assert ${values[0]}`);
+			assert.equal(failure.error.code, "COMMAND_FAILED");
+			assert.equal(failure.error.details.reason, reason);
+			assert.deepEqual(failure.data, { passed: false, ...fields });
+		}
+		const plain = await command([
+			"--session",
+			name,
+			"assert",
+			"element-count",
+			"button",
+			"2",
+		]);
+		assert.equal(plain.code, 1);
+		assert.match(plain.err, /FAIL: element-count "button" 2/);
+		assert.match(plain.err, /count is 1, expected 2/);
 		await data("focus", "#email");
 		assert.equal((await data("a11y", "headings")).headings[0].text, "Welcome");
 		assert.equal((await data("a11y", "coverage")).interactive.total, 2);
@@ -45,6 +121,19 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 				(await data("a11y", "audit", "main", "--standard", "wcag2aa"))
 					.violations,
 			),
+		);
+		// Different preview sizes must preserve complete Unicode characters.
+		const prefix = "x".repeat(79);
+		await data(
+			"eval",
+			`document.querySelector("h1").innerText="x".repeat(79)+"🙂"+"y".repeat(18)+"🙂tail"; true`,
+		);
+		assert.deepEqual((await data("a11y", "headings")).headings, [
+			{ level: 1, text: prefix, truncated: true },
+		]);
+		assert.deepEqual(
+			(await data("seo", "--check", "headings")).checks[0].value,
+			{ count: 1, text: `${prefix}🙂${"y".repeat(18)}`, truncated: true },
 		);
 		for (const args of [
 			["a11y"],

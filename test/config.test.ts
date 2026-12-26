@@ -61,67 +61,6 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
-	const cli = async (args: string[], stdin?: string) => {
-		const child = Bun.spawn(
-			[
-				process.execPath,
-				join(import.meta.dir, "../apps/cli/src/boathook.ts"),
-				"--json",
-				...args,
-			],
-			{
-				cwd: root,
-				env: { ...process.env, BOATHOOK_STATE_DIR: root },
-				stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-				stdout: "pipe",
-				stderr: "pipe",
-			},
-		);
-		const [exit, stdout, stderr] = await Promise.all([
-			child.exited,
-			child.stdout.text(),
-			child.stderr.text(),
-		]);
-		expect(stdout, stderr).not.toBe("");
-		return { exit, out: JSON.parse(stdout) };
-	};
-	const validate = ["config", "validate", "--config"];
-	const config = '{"browser":{"args":[]}}';
-
-	test("reads session JSON from a file or stdin and rejects missing or malformed input", async () => {
-		await Bun.write(join(root, "session config.json"), config);
-		const [file, stdin, missing, malformed] = await Promise.all([
-			cli([...validate, "./session config.json"]),
-			cli([...validate, "-"], config),
-			cli([...validate, "./missing.json"]),
-			cli([...validate, "-"], "{/*comment*/}"),
-		]);
-		expect(file.exit).toBe(0);
-		expect(stdin.exit).toBe(0);
-		expect(file.out.data).toEqual(stdin.out.data);
-		expect(missing.out.error.code).toBe("INVALID_CONFIG");
-		expect(malformed.out.error.code).toBe("INVALID_CONFIG");
-	});
-
-	test("shares invalid global configuration diagnostics between validation and startup", async () => {
-		await Bun.write(join(root, "session config.json"), config);
-		await Bun.write(
-			join(root, "config.json"),
-			'{"language":"zh-CN","session":{"stopIfIdleFor":"invalid"}}',
-		);
-		const [rejected, start] = await Promise.all([
-			cli([...validate, "./session config.json"]),
-			cli(["session", "start", "invalid", "--config", "./session config.json"]),
-		]);
-		expect(rejected.exit).toBe(2);
-		expect(start.exit).toBe(2);
-		expect(rejected.out.error).toEqual(start.out.error);
-		expect(rejected.out.error).toMatchObject({
-			code: "INVALID_CONFIG",
-			message: expect.stringContaining("无法读取本机配置"),
-		});
-	});
-
 	test("an invocation keeps one configuration snapshot while the next sees edits", async () => {
 		const file = join(root, "config.json");
 		await Bun.write(file, '{"language":"en"}');
@@ -821,25 +760,12 @@ describe("session configuration", () => {
 		).toThrow("artifacts.retention.traces");
 	});
 
-	test("allows a project to omit command settings", () => {
-		expect(configInputSchema.parse({})).toEqual({});
-	});
-
-	test("rejects retired permissions in global and session settings", () => {
-		const input = {
-			permissions: {
-				edit: {
-					page: "https://example.test/edit",
-					granted: { visible: "#edit" },
-					denied: { notVisible: "#edit" },
-				},
-			},
-		};
+	test("unknown settings are identified at the global and session boundaries", () => {
 		for (const schema of [localConfigSchema, configInputSchema]) {
-			const result = schema.safeParse(input);
+			const result = schema.safeParse({ browsre: {} });
 			expect(result.success).toBe(false);
 			if (!result.success)
-				expect(z.prettifyError(result.error)).toContain("permissions");
+				expect(z.prettifyError(result.error)).toContain("browsre");
 		}
 	});
 

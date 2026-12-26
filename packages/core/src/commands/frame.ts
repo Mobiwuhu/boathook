@@ -75,6 +75,7 @@ export async function selectFrame(
 	page: Page,
 	tab: TabState,
 	selection?: ReturnType<typeof prepareFrameTarget>,
+	json = false,
 ): Promise<Response> {
 	try {
 		const main = page.mainFrame();
@@ -86,6 +87,14 @@ export async function selectFrame(
 			tab.selectedFrame = frame === main ? undefined : frame;
 			clearRefs(tab.identity.refs);
 		}
+		if (json)
+			return jsonResponse({
+				index,
+				name: frame.name(),
+				url: frame.url(),
+				main: frame === main,
+				selected: true,
+			});
 		return {
 			ok: true,
 			data:

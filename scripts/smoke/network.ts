@@ -297,6 +297,11 @@ export default async ({ page, context, input }) => {
 	assert.equal(await hover(), "已悬停在 #ok 上");
 	assert.match(await validation(), /请选择 --full 或 --selector/);
 	const chineseHelp = (await help()).commands[0];
+	assert.match((await command("help", "network", "frames")).stdout, /页面/);
+	assert.match(
+		(await command("--json", "help", "intercept", "add")).stdout,
+		/新连接/,
+	);
 	const chineseError = await missingOption();
 	const inspected = await session("qa", "config", "inspect");
 	const startup = (await Bun.file(inspected.path).json()).config;
@@ -415,6 +420,63 @@ export default async ({ page, context, input }) => {
 	);
 	await verifyTraffic("qa", "127.0.0.1", initial);
 	await verifyTraffic("plain", "127.0.0.1", empty);
+	const connections = await session(
+		"qa",
+		"network",
+		"requests",
+		"--type",
+		"websocket",
+	);
+	for (const protocol of ["ws:", "wss:"]) {
+		const socket = connections.find((item: { url: string }) =>
+			item.url.startsWith(protocol),
+		);
+		assert.equal(socket?.status, 101);
+		const events = await session(
+			"qa",
+			"network",
+			"frames",
+			socket.id,
+			"--direction",
+			"received",
+		);
+		assert.deepEqual(JSON.parse(events.frames[0].content), initial);
+	}
+	// An APIRequestContext would skip both the headers extension and peer rules.
+	const guarded = "**/page/guarded";
+	await Bun.write(
+		join(scratch, "upstream.ts"),
+		"export default async route => route.fulfill({ response: await route.fetch() });",
+	);
+	await session("qa", "intercept", "add", guarded, "--handler", "upstream.ts");
+	const guardedResult = await session(
+		"qa",
+		"eval",
+		"fetch('/page/guarded').then(()=>'sent', ()=>'blocked')",
+	);
+	assert.equal(guardedResult.text, "blocked");
+	assert.equal(
+		(await session("qa", "intercept", "list"))[0].lastError.code,
+		"FETCH_NOT_ALLOWED",
+	);
+	assert(!visits.has("/page/guarded"));
+	await Bun.write(
+		join(scratch, "forward.ts"),
+		"export default (route,req) => route.continue({url:new URL('/page/forwarded',req.url()).href,headers:{...req.headers(),'x-probe':'yes'}})",
+	);
+	await session("qa", "intercept", "add", guarded, "--handler", "forward.ts");
+	await session("qa", "eval", "fetch('/page/guarded').then(r=>r.status)");
+	assert.deepEqual(visits.get("/page/forwarded"), initial);
+	assert(!visits.has("/page/guarded"));
+	console.log(
+		"PASS: route.continue rewrites through the browser with both header plugins active",
+	);
+	await session("qa", "intercept", "remove", guarded);
+	await session("qa", "eval", "fetch('/page/guarded').then(r=>r.status)");
+	assert.deepEqual(visits.get("/page/guarded"), initial);
+	console.log(
+		"PASS: WS/WSS frames carry the expected handshake fixture, and route.fetch cannot bypass plugin headers",
+	);
 	const registrations = (name: string) =>
 		session(
 			name,

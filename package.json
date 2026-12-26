@@ -15,7 +15,7 @@
 		"test:coverage": "bun test --coverage",
 		"test:fuzz": "bun test test/fuzz",
 		"test:stress": "BOATHOOK_STRESS_ITERATIONS=500 bun test test/stress",
-		"test:integration": "bun scripts/smoke/sessions.ts",
+		"test:integration": "bun scripts/smoke/suites.ts",
 		"bench:regression": "bun run benchmarks/performance-regression.ts",
 		"bench:competitive": "bun run benchmarks/competitive.ts",
 		"bench:workloads": "bun run benchmarks/workloads.ts",

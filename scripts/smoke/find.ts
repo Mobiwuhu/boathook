@@ -82,7 +82,7 @@ export async function checkFind({ run, command, sessions }: Harness) {
 		assert.equal(await hit(), "flag-literal");
 		assert.deepEqual(
 			await data("find", "role", "button", "text", "--name=--help", "--exact"),
-			{ text: "--help" },
+			{ text: "--help", truncated: false },
 		);
 		await evaluate("document.body.dataset.hit='none'");
 		for (const args of [
@@ -120,7 +120,7 @@ export async function checkFind({ run, command, sessions }: Harness) {
 		assert.equal(await evaluate("document.body.dataset.trusted"), "true");
 		assert.deepEqual(
 			await data("find", "role", "button", "text", "--name", "Save", "--exact"),
-			{ text: "Other caption" },
+			{ text: "Other caption", truncated: false },
 		);
 		assert.deepEqual(
 			await data("text", "#save"),
@@ -270,7 +270,7 @@ export async function checkFind({ run, command, sessions }: Harness) {
 		);
 		assert.deepEqual(
 			await data("find", "role", "button", "text", "--name", "Save", "--exact"),
-			{ text: "Other caption" },
+			{ text: "Other caption", truncated: false },
 		);
 		console.log(
 			"PASS: find help and JSON discovery, malformed inputs and repeated reads",

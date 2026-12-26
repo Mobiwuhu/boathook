@@ -1,10 +1,11 @@
 import type { Page } from "playwright";
 import { driverOptions, withCDPSession } from "../browser/driver.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 
 export async function handleReload(
 	page: Page,
 	hard = false,
+	json = false,
 ): Promise<Response> {
 	try {
 		if (hard) {
@@ -14,6 +15,7 @@ export async function handleReload(
 		}
 		await page.reload({ ...driverOptions(), waitUntil: "domcontentloaded" });
 		const title = await page.title();
+		if (json) return jsonResponse({ title, url: page.url(), hard });
 		return { ok: true, data: title };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);

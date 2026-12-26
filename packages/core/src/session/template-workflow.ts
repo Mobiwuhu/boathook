@@ -152,7 +152,7 @@ export async function saveTemplate(
 			return saveProfileTemplate(
 				dir,
 				name,
-				{ directory: from },
+				{ from },
 				entry,
 				check
 					? (profile) =>
@@ -211,10 +211,7 @@ export async function saveTemplate(
 				return {
 					...saved,
 					warnings: [
-						t("session.templateWorkflow.templateSavedTemporarySessionHasNot", {
-							source,
-							source2: source,
-						}),
+						{ code: "LOGIN_CLEANUP_FAILED" as const, loginSession: source },
 					],
 				};
 			}

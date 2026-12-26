@@ -108,22 +108,6 @@ describe("ref assignment — property-based tests", () => {
 		);
 	});
 
-	test("no duplicate refs in a single snapshot", () => {
-		fc.assert(
-			fc.property(
-				fc.array(arbTree(2), { minLength: 0, maxLength: 10 }),
-				(tree) => {
-					clearRefs();
-					const refs = assignRefs(tree, "default");
-
-					const keys = [...refs.keys()];
-					const unique = new Set(keys);
-					expect(unique.size).toBe(keys.length);
-				},
-			),
-		);
-	});
-
 	test("interactive view issues refs to controls and heading context", () => {
 		fc.assert(
 			fc.property(

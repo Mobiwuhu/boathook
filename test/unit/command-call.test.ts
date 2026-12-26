@@ -212,6 +212,86 @@ test("one flag grammar covers declared aliases, boolean values and negation", ()
 	}
 });
 
+test("network messages and interception use named fields and resolve scripts at the caller", () => {
+	const frames = commandCall([
+		"network",
+		"frames",
+		"request",
+		"--direction",
+		"received",
+		"--content",
+		"all",
+	]);
+	expect(frames).toMatchObject({
+		command: "network frames",
+		input: { id: "request", direction: "received", content: "all" },
+	});
+	const rule = commandCall([
+		"intercept",
+		"add",
+		"list",
+		"--method",
+		"POST",
+		"--handler",
+		"./mock.ts",
+	]);
+	expect(rule).toMatchObject({
+		command: "intercept add",
+		input: { pattern: "list", method: "POST", handler: "./mock.ts" },
+	});
+	expect(
+		commandOperands(rule, undefined, "/fixture").fields.options.handler,
+	).toBe("/fixture/mock.ts");
+	expect(
+		commandCall([
+			"intercept",
+			"add",
+			"clear",
+			"--type",
+			"websocket",
+			"--passthrough",
+		]),
+	).toMatchObject({
+		command: "intercept add",
+		input: { pattern: "clear", type: "websocket", passthrough: true },
+	});
+	expect(() =>
+		commandCall([
+			"intercept",
+			"add",
+			"**/ws",
+			"--resource-type",
+			"websocket",
+			"--abort",
+		]),
+	).toThrow();
+	for (const flag of ["--method", "--handler", "--type"])
+		expect(() =>
+			commandCall(["intercept", "add", "**/*", flag, "A", flag, "B"]),
+		).toThrow(/Repeated/);
+	expect(() =>
+		commandCall([
+			"intercept",
+			"add",
+			"**/ws",
+			"--type",
+			"websocket",
+			"--passthrough",
+			"--passthrough",
+		]),
+	).toThrow(/Repeated/);
+	expect(() =>
+		commandCall([
+			"network",
+			"frames",
+			"id",
+			"--content",
+			"none",
+			"--content",
+			"all",
+		]),
+	).toThrow(/Repeated/);
+});
 test("every published browser path has a unique callable leaf", () => {
 	const names = commandLeaves(commandDescriptions).map(({ name }) => name);
 	expect(new Set(names).size).toBe(names.length);
@@ -307,42 +387,8 @@ test("terminal spelling and named input agree without smuggling options into pos
 	).toEqual({ download: "", expectMaxSize: "1024" });
 });
 
-test("one public path per operation in both the CLI and IPC", () => {
-	for (const [name, ...args] of [
-		["tap", "@e1"],
-		["errors", "--clear"],
-		["doc-capture", "--flow", "unused.json"],
-		["do", "click login"],
-		["compliance"],
-		["security"],
-		["security-scan"],
-		["design-audit", "--extract"],
-		["i18n"],
-		["report", "--out", "summary.html"],
-		["replay"],
-		["healthcheck"],
-		["wipe"],
-		["watch", "flow.json"],
-		["dev", "start"],
-		["monitor", "check"],
-	]) {
-		expect(() => commandCall([name, ...args])).toThrow();
-		expect(() => commandOperands({ command: name })).toThrow();
-	}
-	for (const command of [
-		"assert permission",
-		"replay list",
-		"replay create",
-		"i18n locales",
-		"i18n check-keys",
-		"i18n rtl-check",
-		"dev start",
-		"dev status",
-		"dev stop",
-		"monitor check",
-		"monitor history",
-		"monitor status",
-	]) {
+test("unknown paths and surplus operands fail at command boundaries", () => {
+	for (const command of ["unknown-command", "tab unknown-action"]) {
 		expect(() => commandCall(command.split(" "))).toThrow();
 		expect(() => commandOperands({ command })).toThrow();
 	}
@@ -457,21 +503,12 @@ test("invalid action inputs fail before a browser command runs", () => {
 		["goto", "--", "home"],
 	])
 		expect(() => prepareAction(commandCall(words))).toThrow();
-	for (const [command, input] of [
-		["click", { selector: "@e1", newTab: true }],
-		["mouse move", { x: 1, y: 2, inputMode: "smooth" }],
-		["gesture drag", { source: "#a", to: "#b", human: true }],
-		["eval", { base64: "MQ==" }],
-		["find testid", { testid: "save", exact: true }],
-		["snapshot", { delta: true }],
-		["snapshot", { full: true }],
-		["diff snapshot", {}],
-		["screenshot take", { ifChanged: true }],
-		["screenshot take", { threshold: 0.1 }],
-		["screenshot take", { screenshotFormat: "jpeg" }],
-		["screenshot take", { screenshotQuality: 85 }],
-	] as const)
-		expect(() => commandOperands({ command, input })).toThrow();
+	expect(() =>
+		commandOperands({
+			command: "click",
+			input: { selector: "@e1", extraOption: true },
+		}),
+	).toThrow(/Unknown input/);
 	for (const input of [
 		{ ref: "@e2", selector: "#x", value: "v" },
 		{ ref: "@e1", value: ["a", "b"] },
@@ -641,20 +678,6 @@ test("named options preserve data through the CLI, IPC and schema validation", (
 		commandOperands({ command: "snapshot", input: { interactive: false } })
 			.fields.options,
 	).toEqual({ interactive: false });
-});
-
-test("retired commands are unavailable to CLI and IPC", () => {
-	for (const command of [
-		"run",
-		"page-eval",
-		"flow run",
-		"record start",
-		"test-matrix",
-		"status",
-	]) {
-		expect(() => commandCall(command.split(" "))).toThrow();
-		expect(() => commandOperands({ command })).toThrow();
-	}
 });
 
 test("run-code keeps inline source literal and resolves only the module path", () => {

@@ -1,12 +1,6 @@
 import { t } from "@boathook/i18n";
 import { CommandError, type CommandFailure } from "@boathook/plugin-sdk";
-import type {
-	BrowserContext,
-	CDPSession,
-	Frame,
-	Page,
-	Route,
-} from "playwright";
+import type { BrowserContext, CDPSession, Frame, Page } from "playwright";
 import { isTabId, newTabId, parseTabName } from "../session/name.ts";
 import type { NavigationPlan } from "../session/navigation.ts";
 import type { SavedTab, TabSnapshot } from "../session/tab-state.ts";
@@ -14,18 +8,10 @@ import { ConsoleBuffer } from "./cdp-console.ts";
 import { PageDialogs } from "./dialogs.ts";
 import { requireLiveDocument } from "./document.ts";
 import { PageDownloads } from "./downloads.ts";
+import { Interception } from "./interception.ts";
 import { Openings } from "./openings.ts";
 import { PageDiagnostics } from "./page-diagnostics.ts";
 import { clearRefs, createRefState, type RefState } from "./refs.ts";
-
-type InterceptRule = {
-	abort?: true;
-	status?: number;
-	contentType?: string;
-	resourceTypes?: string[];
-	allowOrigin?: string;
-	handler: (route: Route) => Promise<void>;
-};
 
 export type TabState = {
 	readonly dialogs: PageDialogs;
@@ -34,7 +20,7 @@ export type TabState = {
 		readonly id: string;
 		refs: RefState;
 	};
-	readonly interceptState: Map<string, InterceptRule>;
+	readonly interceptState: Interception;
 	readonly consoleBuffer: ConsoleBuffer;
 	readonly diagnostics: PageDiagnostics;
 	name?: string;
@@ -55,6 +41,8 @@ export function documentRoot(page: Page, tab: TabState): DocumentRoot {
 }
 
 type TabEvents = {
+	timeout?: number;
+	canFetch?: () => boolean;
 	onPage?: (page: Page, dialogs: PageDialogs) => void;
 	prepare?: (page: Page, tab?: TabState) => Promise<void>;
 	beforeClose?: (page: Page) => Promise<void>;
@@ -312,14 +300,20 @@ export class ManagedTabs {
 			throw new Error(t("browser.tabs.cannotRegisterPagesFromOtherBrowser"));
 		if (page.isClosed()) throw tabGone();
 		const dialogs = new PageDialogs(page, saved?.id);
+		const diagnostics = new PageDiagnostics();
 		const tab: TabState | undefined = saved && {
 			downloads: new PageDownloads(page),
 			dialogs,
 			identity: { id: saved.id, refs: createRefState() },
 			name: saved.name,
-			interceptState: new Map(),
+			interceptState: new Interception(
+				page,
+				saved.id,
+				diagnostics,
+				this.events,
+			),
 			consoleBuffer: new ConsoleBuffer(),
-			diagnostics: new PageDiagnostics(),
+			diagnostics,
 		};
 		const ready = Promise.resolve().then(() =>
 			this.events.prepare?.(page, tab),
@@ -417,7 +411,7 @@ export class ManagedTabs {
 
 	private remove(tab: TabState): void {
 		tab.diagnostics.close();
-		tab.interceptState.clear();
+		tab.interceptState.dispose();
 		// The browser has released the document contexts. Drop local references
 		// without issuing further driver calls from the close event.
 		tab.downloads.dispose();

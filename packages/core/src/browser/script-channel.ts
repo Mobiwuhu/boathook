@@ -1,5 +1,12 @@
 import { t } from "@boathook/i18n";
-import { type Browser, chromium, type Dialog, type Page } from "playwright";
+import {
+	type Browser,
+	type BrowserContext,
+	chromium,
+	type Dialog,
+	type Page,
+} from "playwright";
+import { borrowSocket, registerSocketRoute } from "./websocket-route.ts";
 
 // Patchright's in-process and shared-browser transports use these same
 // dispatchers. Keep the version-specific interface here. Each invocation has
@@ -8,7 +15,11 @@ export type WireMessage = {
 	id?: number;
 	guid: string;
 	method: string;
-	params?: { runBeforeUnload?: boolean; promptText?: string };
+	params?: {
+		runBeforeUnload?: boolean;
+		promptText?: string;
+		patterns?: unknown[];
+	};
 };
 type Dispatcher = {
 	_type: string;
@@ -85,11 +96,20 @@ export function openScriptChannel(
 	const connection = new DispatcherConnection();
 	const root = new RootDispatcher(connection);
 	let open = true;
+	const lifetime = Promise.withResolvers<void>();
+	const temporaryRoutes = new Map<string, Array<() => Promise<void>>>();
+	function unroute(guid: string) {
+		for (const remove of temporaryRoutes.get(guid) ?? [])
+			void remove().catch(() => {});
+		temporaryRoutes.delete(guid);
+	}
 	connection.onmessage = send;
 	function dispose() {
 		if (!open) return;
 		open = false;
 		connection.onmessage = () => {};
+		for (const guid of temporaryRoutes.keys()) unroute(guid);
+		lifetime.resolve();
 		// Abort the underlying route before disposal can forward it to the next
 		// handler. The dispatcher now requires a live command progress controller.
 		for (const dispatcher of connection._dispatcherByGuid.values()) {
@@ -121,6 +141,44 @@ export function openScriptChannel(
 				(type === "BrowserContext" && method === "close")
 			)
 				throw new Error(t("browser.operations.useSessionStopCloseSessionS"));
+			if (
+				(type === "BrowserContext" || type === "Page") &&
+				method === "setWebSocketInterceptionPatterns"
+			) {
+				const scope = connection._dispatcherByGuid.get(guid);
+				const target = host.getObjectWithKnownName(guid) as
+					| Page
+					| BrowserContext
+					| undefined;
+				if (!scope || !target)
+					throw new Error(t("commands.run.pageUnavailable"));
+				const { deserializeURLMatch } =
+					require("playwright-core/lib/coreBundle").iso;
+				const routes: Array<() => Promise<void>> = [];
+				try {
+					for (const pattern of params?.patterns ?? []) {
+						const remove = await registerSocketRoute(
+							target,
+							deserializeURLMatch(pattern),
+							(ws) =>
+								open
+									? borrowSocket(ws, scope, lifetime.promise).catch(() =>
+											ws.close(),
+										)
+									: ws.close(),
+						);
+						routes.push(remove);
+						if (!open) return;
+					}
+					unroute(guid);
+					temporaryRoutes.set(guid, routes);
+					send({ id });
+				} finally {
+					if (temporaryRoutes.get(guid) !== routes)
+						for (const remove of routes) void remove().catch(() => {});
+				}
+				return;
+			}
 			if (type === "BrowserContext" && method === "newPage") {
 				// The existing Page event publishes the object to the client. Only
 				// resolve newPage() once tab registration and plugin preparation finish.

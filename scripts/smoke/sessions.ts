@@ -54,6 +54,7 @@ import { checkFind } from "./find.ts";
 import { checkHolds } from "./holds.ts";
 import { checkImagePoints } from "./image-points.ts";
 import { checkImages } from "./images.ts";
+import { checkInterception } from "./intercept.ts";
 import { checkKeyboard } from "./keyboard.ts";
 import { checkNavigation } from "./navigation.ts";
 import { checkNetworkCommands } from "./network-commands.ts";
@@ -65,6 +66,7 @@ import { checkPointer } from "./pointer.ts";
 import { checkScroll } from "./scroll.ts";
 import { checkSnapshot } from "./snapshot.ts";
 import { checkStorage } from "./storage.ts";
+import type { Suite } from "./suites.ts";
 import { checkTabPolicy } from "./tab-policy.ts";
 import { checkPluginFrames, checkTargets, snapshotRefs } from "./targets.ts";
 import { checkWait } from "./wait.ts";
@@ -85,7 +87,7 @@ async function writeConfigFile(json: string): Promise<string> {
 	return path;
 }
 
-const sessions = new Set(["qa", "qb"]);
+const sessions = new Set<string>();
 const state = join(
 	scratch,
 	"profiles",
@@ -123,7 +125,7 @@ const signInHtml = `<!doctype html>
 	<label>Password <input name="password" type="password" autocomplete="new-password"></label>
 	<button style="display:block;margin-top:150px">Sign in</button>
 </form>`;
-let delayFirstNavigation = true;
+let delayFirstNavigation = false;
 let heldWrites = 0;
 let drainResponse: (() => Promise<Response>) | undefined;
 const fixture = Bun.serve({
@@ -245,6 +247,15 @@ function runtimeFiles(name: string) {
 	};
 }
 
+async function daemonEndpoint(name: string) {
+	const files = runtimeFiles(name);
+	const [{ socketPath }, token] = await Promise.all([
+		Bun.file(files.process).json(),
+		Bun.file(files.token).text(),
+	]);
+	return { socketPath, token };
+}
+
 async function assertRuntimeRemoved(
 	name: string,
 	socketPath: string,
@@ -275,9 +286,14 @@ async function checkOfflineQueries(): Promise<void> {
 		await run("help", "snapshot"),
 		/boathook \[--json\] --session NAME snapshot/,
 	);
-	assert.ok((await run("help", "help")).includes("boathook help [COMMAND]"));
-	assert.match(await run("help", "version"), /boathook version/);
-	assert.match(await run("help", "plugin"), /boathook plugin install SOURCE/);
+	assert.ok(
+		(await run("help", "help")).includes("boathook [--json] help [COMMAND]"),
+	);
+	assert.match(await run("help", "version"), /boathook \[--json\] version/);
+	assert.match(
+		await run("help", "plugin"),
+		/boathook \[--json\] plugin install SOURCE/,
+	);
 	assert.equal(
 		await run("plugin", "install", "example", "--help"),
 		await run("help", "plugin", "install"),
@@ -310,6 +326,33 @@ async function checkOfflineQueries(): Promise<void> {
 		"response-body",
 	];
 	const networkHelp = await run("help", "network");
+	assert.match(networkHelp, /frames/);
+	const framesHelp = JSON.parse(
+		await run("--json", "help", "network", "frames"),
+	).data.commands[0];
+	assert.deepEqual(framesHelp.flags, ["--direction", "--content"]);
+	assert.deepEqual(framesHelp.schema.args.required, ["id"]);
+	const addHelp = await run("help", "intercept", "add");
+	assert.match(addHelp, /--method/);
+	assert.match(addHelp, /--handler/);
+	assert.match(addHelp, /websocket/);
+	assert.match(addHelp, /--passthrough/);
+	assert.doesNotMatch(addHelp, /--resource-type/);
+	for (const path of [
+		["intercept", "add"],
+		...["requests", "request", "frames", ...networkParts].map((part) => [
+			"network",
+			part,
+		]),
+	]) {
+		const info = JSON.parse(await run("--json", "help", ...path)).data
+			.commands[0];
+		assert.ok(info.usage.includes("[--json]"), info.name);
+		for (const flag of info.flags)
+			assert.ok(info.schema.options.properties[flag].description, flag);
+		if (info.name === "network requests")
+			assert.match(info.usage, /\nboathook .* network requests --clear\n/);
+	}
 	for (const part of networkParts) {
 		assert.ok(networkHelp.includes(part), part);
 		const help = JSON.parse(await run("--json", "help", "network", part)).data;
@@ -332,6 +375,19 @@ async function checkOfflineQueries(): Promise<void> {
 			assert.ok(consoleFlags.includes(flag));
 		const networkActions = await complete(shell, "network", "");
 		for (const part of networkParts) assert.ok(networkActions.includes(part));
+		assert.match(networkActions, /frames/);
+		assert.match(
+			await complete(shell, "network", "frames", "id", "--d"),
+			/--direction/,
+		);
+		assert.match(
+			await complete(shell, "intercept", "add", "list", "--h"),
+			/--handler/,
+		);
+		const flags = await complete(shell, "intercept", "add", "list", "--");
+		assert.match(flags, /--type/);
+		assert.match(flags, /--passthrough/);
+		assert.doesNotMatch(flags, /--resource-type/);
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,
@@ -466,7 +522,60 @@ async function checkOfflineQueries(): Promise<void> {
 			),
 		);
 	}
-	assert.deepEqual(JSON.parse(await run("--json", "session", "list")).data, []);
+	assert.deepEqual(JSON.parse(await run("--json", "session", "list")), {
+		ok: true,
+		command: "session list",
+		data: [],
+	});
+	for (const [expected, code, exit, args] of [
+		["boathook", "COMMAND_NOT_FOUND", 2, ["not-a-command", "secret"]],
+		[
+			"session logs",
+			"INVALID_ARGUMENTS",
+			2,
+			["session", "logs", "demo", "--out", "secret", "--out", "other"],
+		],
+		[
+			"storage local set",
+			"INVALID_ARGUMENTS",
+			2,
+			[
+				"--session",
+				"missing",
+				"storage",
+				"local",
+				"set",
+				"k",
+				"v",
+				"--unknown",
+			],
+		],
+		["network request", "SESSION_REQUIRED", 2, ["network", "request", "id"]],
+		[
+			"intercept add",
+			"SESSION_NOT_FOUND",
+			2,
+			["--session", "missing", "intercept", "add", "**/path", "--abort"],
+		],
+		[
+			"plugin",
+			"SESSION_NOT_FOUND",
+			2,
+			["--session", "missing", "plugin", "unknown", "secret"],
+		],
+	] as const) {
+		const result = await command(["--json", ...args], undefined, scratch, {
+			BOATHOOK_SESSION: "",
+		});
+		assert.equal(result.code, exit, result.out);
+		const receipt = JSON.parse(result.out);
+		assert.equal(receipt.ok, false);
+		assert.equal(receipt.command, expected);
+		assert.equal(receipt.error.code, code);
+	}
+	console.log(
+		"PASS: JSON paths are resolved before validation and never include arguments",
+	);
 	const lateFormat = await command(["session", "list", "--format", "json"]);
 	assert.equal(lateFormat.code, 2);
 	assert.match(lateFormat.err, /^INVALID_ARGUMENTS:/);
@@ -552,18 +661,25 @@ async function clickCheck(name: string, selector = "--session"): Promise<void> {
 }
 
 async function checkSessions(url: string) {
+	delayFirstNavigation = true;
 	const [one, two] = await Promise.all([
 		run("--json", "session", "start", "qa", "--url", url),
 		run("--json", "session", "start", "qa", "--url", url),
 	]);
 	const first = JSON.parse(one).data;
+	assert.equal(first.name, "qa");
 	assert.equal(first.state, "running");
+	assert(!Object.hasOwn(first, "text"));
 	assert.equal(first.idleTimeout, 0, "no local session policy means no timer");
 	assert.equal(new Date(first.lastUsedAt).toISOString(), first.lastUsedAt);
 	const inventory = async () =>
 		JSON.parse(await run("--json", "session", "list")).data.find(
 			(s: { name: string }) => s.name === "qa",
 		);
+	const listed = await inventory();
+	assert.equal(listed.pid, first.pid);
+	assert.equal(listed.state, first.state);
+	assert(!Object.hasOwn(listed, "text"));
 	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
 	assert.match(await run("session", "status", "qa"), /LAST USED/);
 	for (const cmd of [
@@ -740,9 +856,12 @@ async function checkSessions(url: string) {
 	assert.equal(await run("--session", "qa", "url"), url);
 
 	const target = ["--session", "qa"];
+	assert.deepEqual(JSON.parse(await run("--json", ...target, "url")).data, {
+		url,
+	});
 	await run(...target, "eval", 'document.title = "42"');
 	assert.deepEqual(JSON.parse(await run("--json", ...target, "title")).data, {
-		text: "42",
+		title: "42",
 	});
 	const extra = await command(["--json", ...target, "title", "extra"]);
 	assert.equal(JSON.parse(extra.out).error.code, "INVALID_ARGUMENTS");
@@ -789,11 +908,7 @@ async function checkIdleShutdown(url: string) {
 	assert.equal(restarted.idleTimeout, 2);
 	// The idle clock starts at daemon readiness. Inspecting the configuration
 	// and launching another CLI can consume the entire two-second interval.
-	const files = runtimeFiles("qa");
-	const [{ socketPath }, token] = await Promise.all([
-		Bun.file(files.process).json(),
-		Bun.file(files.token).text(),
-	]);
+	const { socketPath, token } = await daemonEndpoint("qa");
 	const receipt = await sendPayload(
 		socketPath,
 		{
@@ -827,6 +942,8 @@ async function checkIdleShutdown(url: string) {
 	const current = JSON.parse(
 		await run("--json", "session", "status", "qa"),
 	).data;
+	assert.equal(current.name, "qa");
+	assert(!Object.hasOwn(current, "text"));
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
 	assert.equal(
@@ -1480,6 +1597,7 @@ async function checkPaths() {
 		caller,
 	);
 	assert.equal(trace.code, 0, trace.out + trace.err);
+	assert.equal(JSON.parse(trace.out).data.path, join(caller, "trace.zip"));
 	assert.deepEqual(JSON.parse(trace.out).attachments, [
 		{
 			name: "Trace",
@@ -1491,10 +1609,12 @@ async function checkPaths() {
 	await checkTraceViewer(join(caller, "trace.zip"));
 	const ci = await command(["--json", "ci", "init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
-	assert.equal(
-		JSON.parse(ci.out).data.path,
-		join(caller, ".github/workflows/boathook-qa.yml"),
-	);
+	const workflow = join(caller, ".github/workflows/boathook-qa.yml");
+	assert.deepEqual(JSON.parse(ci.out).data, {
+		path: workflow,
+		requiredVariables: ["BOATHOOK_RELEASE_URL"],
+	});
+	assert.match(await readFile(workflow, "utf8"), /vars\.BOATHOOK_RELEASE_URL/);
 	assert(
 		!(await Bun.file(
 			join(scratch, ".github/workflows/boathook-qa.yml"),
@@ -1600,16 +1720,49 @@ async function checkCommandConfig(url: string): Promise<void> {
 			},
 		},
 	};
-	const validated = JSON.parse(
-		await run(
-			"--json",
-			"config",
-			"validate",
-			"--config",
-			await writeConfigFile(JSON.stringify(settings)),
-		),
-	).data;
+	// Exercise the file and stdin boundary with the same binary used for startup.
+	const input = JSON.stringify(settings);
+	const file = "./session config.json";
+	await writeFile(join(dir, file), input);
+	const validate = ["--json", "config", "validate", "--config"];
+	const [fromFile, fromStdin, missing, malformed] = await Promise.all([
+		command([...validate, file], undefined, dir),
+		command([...validate, "-"], input, dir),
+		command([...validate, "./missing.json"], undefined, dir),
+		command([...validate, "-"], "{/*comment*/}", dir),
+	]);
+	for (const result of [fromFile, fromStdin])
+		assert.equal(result.code, 0, result.out + result.err);
+	const validated = JSON.parse(fromFile.out).data;
 	assert.equal(validated.valid, true);
+	assert.deepEqual(JSON.parse(fromStdin.out).data, validated);
+	for (const result of [missing, malformed]) {
+		assert.notEqual(result.code, 0);
+		assert.equal(JSON.parse(result.out).error.code, "INVALID_CONFIG");
+	}
+	const invalid = { BOATHOOK_STATE_DIR: join(dir, "invalid-global") };
+	await Bun.write(
+		join(invalid.BOATHOOK_STATE_DIR, "config.json"),
+		'{"language":"zh-CN","session":{"stopIfIdleFor":"invalid"}}',
+	);
+	const [invalidFile, startup] = await Promise.all([
+		command([...validate, file], undefined, dir, invalid),
+		command(
+			["--json", "session", "start", "invalid", "--config", file],
+			undefined,
+			dir,
+			invalid,
+		),
+	]);
+	assert.equal(invalidFile.code, 2);
+	assert.equal(startup.code, 2);
+	const failure = JSON.parse(invalidFile.out).error;
+	assert.equal(failure.code, "INVALID_CONFIG");
+	assert.match(failure.message, /无法读取本机配置/);
+	assert.deepEqual(JSON.parse(startup.out).error, failure);
+	console.log(
+		"PASS: configuration input via file and stdin, malformed input and localized startup diagnostics",
+	);
 	sessions.add(name);
 	const started = await command(
 		["session", "start", name, "--config", "-"],
@@ -3528,17 +3681,22 @@ async function checkMultiSiteDraft(url: string) {
 	const status = ["template", "status", name];
 	const data = async (...args: string[]) =>
 		JSON.parse(await run("--json", ...args)).data;
+	const listed = async () =>
+		(await data("template", "list")).find(
+			(entry: { name: string }) => entry.name === name,
+		);
 
 	const created = await data(...login, "--url", first.href);
 	sessions.add(created.loginSession);
 	const pending = await data(...status);
 	assert.equal(pending.saved, null);
-	assert.equal(pending.draft.loginSession, created.loginSession);
-	assert(
-		(await data("template", "list")).some(
-			(entry: { name: string }) => entry.name === name,
-		),
-	);
+	const initialDraft = {
+		loginSession: created.loginSession,
+		url: first.href,
+		resume: ["boathook", ...login].join(" "),
+	};
+	assert.deepEqual(pending.draft, { ...initialDraft, state: "in_progress" });
+	assert.deepEqual(await listed(), { name, saved: null, draft: initialDraft });
 	const early = await command([
 		"--json",
 		"session",
@@ -3560,8 +3718,33 @@ async function checkMultiSiteDraft(url: string) {
 	await run(...draft, "tab", "new", first.href);
 	assert.equal(await run(...draft, "title"), "Signed in");
 	await run("session", "stop", next.loginSession);
-	const resumed = await data(...login);
-	assert.equal(resumed.loginSession, next.loginSession);
+	const local = join(state, "config.json");
+	await writeFile(local, '{"language":"zh-CN"}', { flag: "wx" });
+	try {
+		const config = await data(
+			"--session",
+			next.loginSession,
+			"config",
+			"inspect",
+		);
+		assert.equal(config.settings.language.value, "zh-CN");
+		const stopped = await data(...status);
+		const savedDraft = {
+			loginSession: next.loginSession,
+			url: second.href,
+			resume: initialDraft.resume,
+		};
+		assert.deepEqual(stopped.draft, { ...savedDraft, state: "stopped" });
+		assert.deepEqual(await listed(), {
+			name,
+			saved: original,
+			draft: savedDraft,
+		});
+		const resumed = await data(...stopped.draft.resume.split(" ").slice(1));
+		assert.equal(resumed.loginSession, next.loginSession);
+	} finally {
+		await rm(local);
+	}
 	assert.equal(await run(...draft, "url"), first.href);
 	assert.equal((await data(...draft, "tab", "list")).length, 2);
 	await data(...login, "--url", second.href);
@@ -3935,7 +4118,16 @@ async function checkImportedTemplate(url: string) {
 		await run("--session", session, "eval", "document.cookie"),
 		/boathook_import=fixture/,
 	);
+	const authFile = join(scratch, "auth state");
+	await run(
+		"--session",
+		session,
+		"eval",
+		'document.cookie = "test_login=yes; Path=/"',
+	);
+	await run("--session", session, "auth-state", "save", authFile);
 	await run("session", "stop", session);
+	await checkAuthStateTemplate(authFile, new URL("/account", url).href);
 
 	const rejected = await command([
 		"--json",
@@ -3960,6 +4152,56 @@ async function checkImportedTemplate(url: string) {
 	);
 }
 
+async function checkAuthStateTemplate(file: string, url: string) {
+	const save = [
+		"--json",
+		"template",
+		"save",
+		"auth",
+		"--from",
+		file,
+		"--url",
+		url,
+		"--config",
+	];
+	const saved = JSON.parse(
+		await run(...save, await writeConfigFile(loginConfig())),
+	).data;
+	assert.equal(saved.state, "ready");
+	assert.equal(saved.url, url);
+	const rejected = await command([
+		...save,
+		await writeConfigFile(loginConfig("missing")),
+		"--replace",
+	]);
+	assert.equal(JSON.parse(rejected.out).error.code, "NEEDS_LOGIN");
+	await rm(file);
+	const current = JSON.parse(await run("--json", "template", "status", "auth"))
+		.data.saved;
+	assert.deepEqual(current, saved);
+	for (const name of ["auth-first", "auth-second"]) {
+		sessions.add(name);
+		await run("session", "start", name, "--template", "auth");
+		// The server checks the session cookie on the very first navigation.
+		assert.equal(await run("--session", name, "title"), "Signed in");
+		assert.equal(
+			await run("--session", name, "eval", "localStorage.clicked"),
+			"yes",
+		);
+		await run("--session", name, "eval", 'localStorage.clicked = "changed"');
+		await run("session", "stop", name);
+	}
+	await run("session", "start", "auth-first");
+	assert.equal(
+		await run("--session", "auth-first", "eval", "localStorage.clicked"),
+		"changed",
+	);
+	await run("session", "stop", "auth-first");
+	console.log(
+		"PASS: auth state templates apply session cookies and localStorage before navigation, isolate copies and preserve later changes",
+	);
+}
+
 async function checkTimingExample(url: string) {
 	const bundle = await Bun.build({
 		entrypoints: [join(repo, "examples/plugin-example.ts")],
@@ -3978,9 +4220,23 @@ async function checkTimingExample(url: string) {
 		}),
 	);
 	assert.equal(started.code, 0, JSON.stringify(started));
-	const { data } = JSON.parse(
-		await run("--json", "--session", session, "plugin", "timing", "timing"),
-	);
+	const path = ["plugin", "timing", "timing"];
+	const scope = ["--json", "--session", session];
+	const help = JSON.parse(await run(...scope, "help", ...path));
+	assert.ok(help.data.commands[0].usage.includes("[--json]"));
+	for (const args of [
+		[...path, "--unknown"],
+		["--observe", ...path],
+	]) {
+		const invalid = await command([...scope, ...args]);
+		assert.equal(invalid.code, 2, invalid.out);
+		const result = JSON.parse(invalid.out);
+		assert.equal(result.command, path.join(" "));
+		assert.equal(result.error.code, "INVALID_ARGUMENTS");
+	}
+	const timing = JSON.parse(await run(...scope, ...path));
+	assert.equal(timing.command, path.join(" "));
+	const { data } = timing;
 	assert.equal(data.url, url);
 	for (const field of [
 		"ttfb",
@@ -4229,6 +4485,19 @@ async function checkPlugin(url: string) {
 			({ name }: { name: string }) => name === "plugin fixture show page",
 		),
 	);
+	const badOperand = await command([
+		"--json",
+		...scoped,
+		"plugin",
+		"fixture",
+		"show",
+		"page",
+		"--unknown",
+		"private-operand",
+	]);
+	assert.equal(badOperand.code, 2, badOperand.out);
+	assert.equal(JSON.parse(badOperand.out).command, "plugin fixture show page");
+	assert.equal(JSON.parse(badOperand.out).error.code, "INVALID_ARGUMENTS");
 	const stale = await command([
 		"--json",
 		...scoped,
@@ -5039,6 +5308,10 @@ async function checkInstalledPlugin(url: string) {
 		help.commands.map(({ name }: { name: string }) => name),
 		[`plugin ${installed.id} title`],
 	);
+	assert.equal(
+		help.commands[0].usage,
+		"boathook [--json] --session NAME plugin installed-fixture title",
+	);
 	assert.equal(help.commands[0].plugin.apiVersion, PLUGIN_API_VERSION);
 	assert.equal(
 		help.commands[0].plugin.optionsSchema.properties.label.default,
@@ -5284,70 +5557,95 @@ async function checkCanvasPlugin(
 	);
 }
 
+// Each CI process owns its fixture, state directory, sockets and cleanup.
+// Keep checks that share a session or template in the same suite.
+const suites: Record<Suite, () => Promise<void>> = {
+	async lifecycle() {
+		sessions.add("qa");
+		sessions.add("qb");
+		await checkAbandonedStarts();
+		await checkInstanceLimits();
+		await checkSessions(fixture.url.href);
+		await checkIdleShutdown(fixture.url.href);
+		await checkDispatch();
+		await checkPaths();
+		await checkRunCode();
+		await checkCancellation();
+		await checkForcedStop(fixture.url.href);
+		await run("session", "stop", "qa");
+		await checkTabs();
+		await run("session", "stop", "qb");
+	},
+	async config() {
+		await checkRetention();
+		await checkColdStart(fixture.url.href);
+		await checkChromeArgs();
+		await checkCommandConfig(fixture.url.href);
+		await checkEventCapture();
+		await checkNamedTabs(fixture.url.href);
+		await checkPageResources(fixture.url.href);
+		await checkTabExecution();
+		await checkTabRestoreAfterOutage();
+		await checkCommandRecovery(fixture.url.href);
+	},
+	async plugins() {
+		sessions.add("qb");
+		await run("session", "start", "qb", "--url", fixture.url.href);
+		await checkTemplate(fixture.url.href);
+		await checkVerifiedTemplate(fixture.url.href);
+		await checkImportedTemplate(fixture.url.href);
+		await checkMultiSiteDraft(fixture.url.href);
+		await checkPlugin(fixture.url.href);
+		await run("session", "stop", "qb");
+		await checkDisposalFailures(fixture.url.href);
+		await checkRollback(fixture.url.href);
+		await checkScopedRegistryPlugin();
+		await checkInstalledPlugin(fixture.url.href);
+		await checkTimingExample(fixture.url.href);
+	},
+	async pages() {
+		await checkTargets({ run, command, sessions, scratch });
+		await checkOpenings({ run, command, sessions, scratch });
+		await checkDialogs({ run, command, sessions, scratch });
+		await checkObservations({ run, command, sessions, scratch });
+		await checkEnvironment({ run, command, sessions, scratch });
+		await checkDisplay({ run, command, sessions, scratch });
+		await checkImagePoints(scratch);
+		await checkDom({ run, command, sessions, scratch });
+		await checkTabPolicy({ run, command, sessions, scratch });
+	},
+	async input() {
+		await checkFind({ run, command, sessions, scratch });
+		await checkWait({ run, command, sessions, scratch });
+		await checkDownload({ run, command, sessions, scratch });
+		await checkScroll({ run, command, sessions, scratch });
+		await checkKeyboard({ run, command, sessions, scratch });
+		await checkPointer({ run, command, sessions, scratch }, daemonEndpoint);
+		await checkSnapshot({ run, command, sessions, scratch });
+		await checkDiffUrl({ run, command, sessions, scratch });
+		await checkImages({ run, command, sessions, scratch });
+	},
+	async network() {
+		await checkNetworkCommands({ run, command, sessions, scratch });
+		await checkInterception({ run, command, sessions, scratch });
+		await checkStorage({ run, command, sessions, scratch });
+		await checkClipboard({ run, command, sessions, scratch });
+		await checkHolds({ run, command, sessions, scratch });
+		await checkNavigation({ run, command, sessions, scratch });
+		await checkPinAndDialogs({ command, scratch });
+		await checkConditions({ run, command, sessions, scratch });
+	},
+};
+
 try {
-	await checkOfflineQueries();
+	const name = Bun.argv[2] as Suite;
+	assert(Object.hasOwn(suites, name), `Unknown smoke suite: ${name}`);
+	// Offline checks require an empty workspace before the SDK is built.
+	if (name === "lifecycle") await checkOfflineQueries();
 	await buildFixtureSdk(fixtureSdk, repo);
-	await checkAbandonedStarts();
-	// Exercise simultaneous browser startups before opening qa and qb.
-	await checkInstanceLimits();
-	await checkSessions(fixture.url.href);
-	await checkIdleShutdown(fixture.url.href);
-	await checkRetention();
-	await checkColdStart(fixture.url.href);
-	await checkDispatch();
-	await checkPaths();
-	await checkChromeArgs();
-	await checkCommandConfig(fixture.url.href);
-	await checkEventCapture();
-	await checkRunCode();
-	await checkCancellation();
-	await checkForcedStop(fixture.url.href);
-	await checkTemplate(fixture.url.href);
-	await checkVerifiedTemplate(fixture.url.href);
-	await checkImportedTemplate(fixture.url.href);
-	await run("session", "stop", "qa");
-	await checkMultiSiteDraft(fixture.url.href);
-	await checkPlugin(fixture.url.href);
-	await checkDisposalFailures(fixture.url.href);
-	await checkRollback(fixture.url.href);
-	await checkScopedRegistryPlugin();
-	await checkInstalledPlugin(fixture.url.href);
-	await checkTabs();
-	await run("session", "stop", "qb");
-	await checkTimingExample(fixture.url.href);
-	await checkTargets({ run, command, sessions, scratch });
-	await checkOpenings({ run, command, sessions, scratch });
-	await checkDialogs({ run, command, sessions, scratch });
-	await checkObservations({ run, command, sessions, scratch });
-	await checkEnvironment({ run, command, sessions, scratch });
-	await checkDisplay({ run, command, sessions, scratch });
-	await checkImagePoints(scratch);
-	await checkDom({ run, command, sessions, scratch });
-	await checkTabPolicy({ run, command, sessions, scratch });
-	await checkFind({ run, command, sessions, scratch });
-	await checkWait({ run, command, sessions, scratch });
-	await checkDownload({ run, command, sessions, scratch });
-	await checkScroll({ run, command, sessions, scratch });
-	await checkKeyboard({ run, command, sessions, scratch });
-	await checkPointer({ run, command, sessions, scratch });
-	await checkSnapshot({ run, command, sessions, scratch });
-	await checkDiffUrl({ run, command, sessions, scratch });
-	await checkImages({ run, command, sessions, scratch });
-	await checkNetworkCommands({ run, command, sessions, scratch });
-	await checkStorage({ run, command, sessions, scratch });
-	await checkClipboard({ run, command, sessions, scratch });
-	await checkHolds({ run, command, sessions, scratch });
-	await checkNavigation({ run, command, sessions, scratch });
-	await checkPinAndDialogs({ command, scratch });
-	await checkConditions({ run, command, sessions, scratch });
-	await checkCommandRecovery(fixture.url.href);
-	await checkNamedTabs(fixture.url.href);
-	await checkPageResources(fixture.url.href);
-	await checkTabExecution();
-	await checkTabRestoreAfterOutage();
-	console.log(
-		"PASS: offline queries, sessions, idle shutdown, deadlines, tabs, templates, scripts, config rollback, plugin scopes and discovery",
-	);
+	console.log(`Running smoke suite: ${name}`);
+	await suites[name]();
+	console.log(`PASS: smoke suite ${name}`);
 } catch (error) {
 	await reportSessionLogs(state);
 	throw error;

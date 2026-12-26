@@ -1,10 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
 import type { ContextInvocation } from "./definitions/definition.ts";
 import { httpOrigin } from "./web-origin.ts";
@@ -20,6 +21,7 @@ function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 export async function saveAuthState(
 	context: BrowserContext,
 	path: string,
+	json = false,
 ): Promise<Response> {
 	try {
 		mkdirSync(dirname(path), { recursive: true });
@@ -29,6 +31,8 @@ export async function saveAuthState(
 
 		const cookieCount = state.cookies.length;
 		const lsCount = countLocalStorage(state.origins);
+		if (json)
+			return jsonResponse({ path, cookieCount, localStorageCount: lsCount });
 
 		return {
 			ok: true,
@@ -49,9 +53,19 @@ export async function saveAuthState(
 const item = z.object({ name: z.string(), value: z.string() });
 const authState = z.object({
 	cookies: z.array(
-		item
-			.extend({ domain: z.string().min(1), path: z.string().min(1) })
-			.passthrough(),
+		item.extend({
+			domain: z.string().min(1),
+			path: z.string().startsWith("/"),
+			// Patchright accepts a session cookie (-1) or a Unix timestamp through 9999.
+			expires: z
+				.union([z.literal(-1), z.number().min(0).max(253402300799)])
+				.optional(),
+			httpOnly: z.boolean().optional(),
+			secure: z.boolean().optional(),
+			sameSite: z.enum(["Strict", "Lax", "None"]).optional(),
+			partitionKey: z.string().optional(),
+			_crHasCrossSiteAncestor: z.boolean().optional(),
+		}),
 	),
 	origins: z.array(
 		z.object({
@@ -61,6 +75,28 @@ const authState = z.object({
 	),
 });
 
+export async function readAuthState(path: string) {
+	const state = await readJson(path, authState).catch((err) => {
+		// Parser errors can contain raw credentials. Only report the error category.
+		throw new CommandError(
+			"INVALID_AUTH_STATE",
+			t("commands.authState.invalidAuthStateFile", {
+				path,
+				suffix:
+					err instanceof SyntaxError
+						? t("commands.authState.malformedJson")
+						: t("commands.authState.invalidState"),
+			}),
+		);
+	});
+	if (!state)
+		throw new CommandError(
+			"FILE_NOT_FOUND",
+			t("commands.authState.fileNotFound", { path }),
+		);
+	return state;
+}
+
 export async function loadAuthState(
 	{
 		sessionContext,
@@ -68,25 +104,10 @@ export async function loadAuthState(
 	}: Pick<ContextInvocation, "sessionContext" | "withScratchPage">,
 	page: Page,
 	path: string,
+	json = false,
 ): Promise<Response> {
-	let state: z.output<typeof authState> | null;
 	try {
-		state = await readJson(path, authState);
-	} catch (err) {
-		return {
-			ok: false,
-			error: t("commands.authState.invalidAuthStateFile", {
-				path,
-				suffix:
-					err instanceof SyntaxError
-						? t("commands.authState.malformedJson")
-						: t("commands.authState.invalidState"),
-			}),
-		};
-	}
-	if (!state)
-		return { ok: false, error: t("commands.authState.fileNotFound", { path }) };
-	try {
+		const state = await readAuthState(path);
 		const origins = state.origins.filter(
 			({ localStorage }) => localStorage.length > 0,
 		);
@@ -134,6 +155,8 @@ export async function loadAuthState(
 		});
 		const cookieCount = state.cookies.length;
 		const lsCount = countLocalStorage(state.origins);
+		if (json)
+			return jsonResponse({ path, cookieCount, localStorageCount: lsCount });
 
 		return {
 			ok: true,

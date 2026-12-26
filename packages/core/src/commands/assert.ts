@@ -1,4 +1,5 @@
 import { t } from "@boathook/i18n";
+import { isCommandError } from "@boathook/plugin-sdk";
 import { compileSafePattern } from "@boathook/plugin-sdk/utilities";
 import { requireLiveDocument } from "../browser/document.ts";
 import { driverOptions } from "../browser/driver.ts";
@@ -9,9 +10,13 @@ import {
 	validateMatches,
 } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
+
+import { limitContent } from "./text.ts";
 
 type AssertResult = {
+	actual: string | boolean | number | null;
+	errorCode?: string;
 	passed: boolean;
 	reason: string;
 };
@@ -46,94 +51,116 @@ export async function evaluateAssertCondition(
 	page: DocumentRoot,
 	condition: AssertCondition,
 ): Promise<AssertResult> {
-	const fail = (reason: string) => ({ passed: false, reason });
-	const pass = { passed: true, reason: "" };
+	const compare = (
+		actual: string | boolean | number,
+		passed: boolean,
+		reason: () => string,
+	): AssertResult => ({ actual, passed, reason: passed ? "" : reason() });
 	try {
-		if ("visible" in condition)
-			return (await elementVisible(page, condition.visible))
-				? pass
-				: fail(t("commands.assert.elementNotFoundOrNotVisible"));
-
-		if ("notVisible" in condition)
-			return (await elementVisible(page, condition.notVisible))
-				? fail(t("commands.assert.elementVisibleExpectedNotVisible"))
-				: pass;
-
-		if ("textContains" in condition)
-			return (await bodyContains(page, condition.textContains))
-				? pass
-				: fail(
-						t("commands.assert.pageTextDoesNotContain", {
-							textContains: condition.textContains,
-						}),
-					);
-
-		if ("textNotContains" in condition)
-			return (await bodyContains(page, condition.textNotContains))
-				? fail(
-						t("commands.assert.pageTextContainsExpectedItNot", {
-							textNotContains: condition.textNotContains,
-						}),
-					)
-				: pass;
-
+		if ("visible" in condition || "notVisible" in condition) {
+			const positive = "visible" in condition;
+			const actual = await elementVisible(
+				page,
+				positive ? condition.visible : condition.notVisible,
+			);
+			return compare(actual, actual === positive, () =>
+				positive
+					? t("commands.assert.elementNotFoundOrNotVisible")
+					: t("commands.assert.elementVisibleExpectedNotVisible"),
+			);
+		}
+		if ("textContains" in condition || "textNotContains" in condition) {
+			const positive = "textContains" in condition;
+			const actual = await bodyContains(
+				page,
+				positive ? condition.textContains : condition.textNotContains,
+			);
+			return compare(actual, actual === positive, () =>
+				positive
+					? t("commands.assert.pageTextDoesNotContain", condition)
+					: t("commands.assert.pageTextContainsExpectedItNot", condition),
+			);
+		}
 		if ("urlContains" in condition) {
 			const url = page.url();
-			return url.includes(condition.urlContains)
-				? pass
-				: fail(
-						t("commands.assert.urlDoesNotContainCurrentUrl", {
-							urlContains: condition.urlContains,
-							url,
-						}),
-					);
+			return compare(url, url.includes(condition.urlContains), () =>
+				t("commands.assert.urlDoesNotContainCurrentUrl", {
+					urlContains: condition.urlContains,
+					url,
+				}),
+			);
 		}
-
 		if ("urlPattern" in condition) {
 			const url = page.url();
-			return compileSafePattern(condition.urlPattern).test(url)
-				? pass
-				: fail(
-						t("commands.assert.urlDoesNotMatchPatternCurrent", {
-							urlPattern: condition.urlPattern,
-							url,
-						}),
-					);
+			return compare(
+				url,
+				compileSafePattern(condition.urlPattern).test(url),
+				() =>
+					t("commands.assert.urlDoesNotMatchPatternCurrent", {
+						urlPattern: condition.urlPattern,
+						url,
+					}),
+			);
 		}
-
 		if ("elementText" in condition) {
 			const { selector, contains } = condition.elementText;
 			const locator = await attachedTarget(page, selector);
 			const text = await locator.innerText(driverOptions());
-			return text.includes(contains)
-				? pass
-				: fail(
-						t("commands.assert.elementTextDoesNotContainGot", {
-							selector,
-							contains,
-							text,
-						}),
-					);
+			return compare(text, text.includes(contains), () =>
+				t("commands.assert.elementTextDoesNotContainGot", {
+					selector,
+					contains,
+					text,
+				}),
+			);
 		}
-
 		if ("elementCount" in condition) {
 			const { selector, count: expected } = condition.elementCount;
 			const { count } = await targetMatches(page, selector);
-			return count === expected
-				? pass
-				: fail(
-						t("commands.assert.elementCountExpected", {
-							selector,
-							count,
-							expected,
-						}),
-					);
+			return compare(count, count === expected, () =>
+				t("commands.assert.elementCountExpected", {
+					selector,
+					count,
+					expected,
+				}),
+			);
 		}
 	} catch (error) {
-		return fail(error instanceof Error ? error.message : String(error));
+		return {
+			passed: false,
+			actual: null,
+			reason: error instanceof Error ? error.message : String(error),
+			errorCode: isCommandError(error) ? error.code : "EVALUATION_FAILED",
+		};
 	}
+	return {
+		passed: false,
+		actual: null,
+		reason: t("commands.assert.unknownAssertCondition"),
+		errorCode: "INVALID_ARGUMENTS",
+	};
+}
 
-	return fail(t("commands.assert.unknownAssertCondition"));
+function expectation(condition: AssertCondition) {
+	if ("visible" in condition)
+		return { selector: condition.visible, expected: true };
+	if ("notVisible" in condition)
+		return { selector: condition.notVisible, expected: false };
+	if ("textContains" in condition)
+		return { text: condition.textContains, expected: true };
+	if ("textNotContains" in condition)
+		return { text: condition.textNotContains, expected: false };
+	if ("urlContains" in condition) return { expected: condition.urlContains };
+	if ("urlPattern" in condition) return { expected: condition.urlPattern };
+	if ("elementText" in condition)
+		return {
+			selector: condition.elementText.selector,
+			expected: condition.elementText.contains,
+		};
+	return {
+		selector: condition.elementCount.selector,
+		expected: condition.elementCount.count,
+	};
 }
 
 function formatConditionLabel(condition: AssertCondition): string {
@@ -156,16 +183,34 @@ function formatConditionLabel(condition: AssertCondition): string {
 export async function handleAssert(
 	page: DocumentRoot,
 	condition: AssertCondition,
+	json = false,
 ): Promise<Response> {
-	const label = formatConditionLabel(condition);
-	const result = await evaluateAssertCondition(page, condition);
-
-	if (result.passed) {
-		return { ok: true, data: t("commands.assert.passed", { label }) };
+	const { actual, passed, reason, errorCode } = await evaluateAssertCondition(
+		page,
+		condition,
+	);
+	if (json) {
+		const limited =
+			"elementText" in condition && typeof actual === "string"
+				? limitContent(actual)
+				: undefined;
+		const report = jsonResponse({
+			passed,
+			...expectation(condition),
+			actual: limited?.content ?? actual,
+			...(limited?.truncated && { truncated: true }),
+		});
+		return passed
+			? report
+			: {
+					ok: false,
+					report,
+					error: errorCode ? reason : t("commands.assert.mismatch"),
+					details: { reason: errorCode ?? "MISMATCH" },
+				};
 	}
-
-	return {
-		ok: false,
-		error: t("commands.assert.fail", { label, reason: result.reason }),
-	};
+	const label = formatConditionLabel(condition);
+	return passed
+		? { ok: true, data: t("commands.assert.passed", { label }) }
+		: { ok: false, error: t("commands.assert.fail", { label, reason }) };
 }

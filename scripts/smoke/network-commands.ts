@@ -278,10 +278,16 @@ export async function checkNetworkCommands({
 			compressedBody,
 		);
 		assert.equal(await data("network", "request-body", big.id), null);
-		assert.equal(
-			(await data("network", "request", big.id, "--content", "all"))
-				.responseBody,
-			null,
+		const preview = await data(
+			"network",
+			"request",
+			big.id,
+			"--content",
+			"all",
+		);
+		assert.equal(preview.responseBody, null);
+		assert.ok(
+			preview.responseBodyHint.includes(`network response-body ${big.id}`),
 		);
 		await cli(
 			"eval",
@@ -366,14 +372,7 @@ export async function checkNetworkCommands({
 		);
 		const shared = "**/shared";
 		await fail("intercept", "add", shared, "--abort", "--body", "invalid");
-		await cli(
-			"intercept",
-			"add",
-			shared,
-			"--abort",
-			"--resource-type",
-			"xhr,fetch",
-		);
+		await cli("intercept", "add", shared, "--abort", "--type", "xhr,fetch");
 		const [rule] = await data("intercept", "list");
 		assert.equal(rule.abort, true);
 		assert.deepEqual(rule.resourceTypes, ["xhr", "fetch"]);
@@ -405,7 +404,15 @@ export async function checkNetworkCommands({
 			'await page.context().grantPermissions(["local-network-access"], { origin: new URL(page.url()).origin })',
 		);
 		const pattern = `${target.url.href}cors`;
-		await fail("intercept", "add", pattern, "--allow-origin", "*");
+		await fail(
+			"intercept",
+			"add",
+			pattern,
+			"--status",
+			"200",
+			"--allow-origin",
+			"*",
+		);
 		await cli(
 			"intercept",
 			"add",

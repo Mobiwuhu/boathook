@@ -71,6 +71,7 @@ async function attachPageDiagnostics(
 	);
 	if (page.isClosed()) return;
 	diagnostics.attach(page, client, runtime);
+	await client.send("Network.enable");
 	// Unsupported targets remain listed by opener, without changing selection.
 	await watchActivation(client, tab).catch(() => {});
 }
@@ -121,6 +122,9 @@ export function createSessionCommands(
 		(run) => browser.withOrderedInput(run),
 	);
 	const tabs = new ManagedTabs(context, {
+		timeout: config?.timeout,
+		// APIRequestContext does not run browser extension or plugin routes.
+		canFetch: () => !plugins?.manifests.length,
 		onPage: (page, dialogs) => browser.attach(page, dialogs),
 		async prepare(page, tab) {
 			const client = await context.newCDPSession(page);
@@ -421,6 +425,7 @@ export function createSessionCommands(
 				response: prepared.ok
 					? prepared.run({
 							listTabs: () => listTabs(tabs, !!request.json),
+							json: request.json,
 							traceStartedAt: trace.startedAt,
 							videoStatus: videos.status,
 						})
@@ -497,7 +502,7 @@ export function createSessionCommands(
 				// Reply to this exact dialog. It may outlive the command that opened it.
 				return {
 					response: replies.answer(pending, !!pinned.json, () =>
-						answerDialog(pending, dialog),
+						answerDialog(pending, dialog, pinned.json),
 					),
 				};
 			}

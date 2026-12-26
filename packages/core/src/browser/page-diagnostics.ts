@@ -9,6 +9,7 @@ import {
 	readResponseBody,
 	responseContent,
 } from "./response-content.ts";
+import { SocketHistory, type SocketInfo } from "./socket-history.ts";
 
 const HISTORY_LIMIT = 500;
 const MAX_URL = 2048;
@@ -21,21 +22,39 @@ export type NetworkRequest = {
 	state: "pending" | "complete" | "failed";
 	status?: number;
 	failure?: string;
+	socket?: SocketInfo;
+};
+export type InterceptionTrace = {
+	ruleId: string;
+	outcome:
+		| "pending"
+		| "mocked"
+		| "fetched"
+		| "continued"
+		| "fallback"
+		| "aborted"
+		| "failed";
+	upstream: "not_sent" | "delegated" | "sent" | "unknown";
+	overrides?: string[];
+	error?: string;
 };
 export type RequestDetail = NetworkRequest & {
+	interceptions?: InterceptionTrace[];
 	requestHeaders: Header[];
 	responseHeaders: Header[];
 	durationMs?: number;
 };
 type RecordedRequest = {
 	detail: RequestDetail;
-	request: Request;
+	request?: Request;
+	originalBody?: string | null;
 	response?: Response;
 };
 
 function visibleUrl(value: string) {
 	const url = URL.parse(value);
-	if (!url || !["http:", "https:"].includes(url.protocol)) return "(other)";
+	if (!url || !["http:", "https:", "ws:", "wss:"].includes(url.protocol))
+		return "(other)";
 	url.username = "";
 	url.password = "";
 	url.hash = "";
@@ -62,11 +81,53 @@ export class PageDiagnostics {
 	private detach?: () => void;
 
 	activity?: PageActivity;
+	readonly sockets = new SocketHistory((url, socket) => {
+		const detail = {
+			id: this.nextId(),
+			url: visibleUrl(url),
+			method: "GET",
+			resourceType: "websocket",
+			timestamp: Date.now(),
+			state: "pending" as const,
+			requestHeaders: [],
+			responseHeaders: [],
+			socket,
+		};
+		this.record({ detail });
+		return detail;
+	});
+	private nextId() {
+		return `${this.prefix}-${++this.sequence}`;
+	}
+	private record(record: RecordedRequest) {
+		this.records.set(record.detail.id, record);
+		if (this.records.size > HISTORY_LIMIT) {
+			const first = this.records.values().next().value;
+			if (first) {
+				this.sockets.forget(first.detail);
+				this.records.delete(first.detail.id);
+			}
+		}
+	}
+	recordInterception(request: Request, trace: InterceptionTrace) {
+		const record = this.find(request);
+		if (!record) return;
+		record.detail.interceptions ??= [];
+		record.detail.interceptions.push(trace);
+		return record.detail.id;
+	}
+	// Playwright mutates its Request on continue/fallback. Keep the page's
+	// original body consistent with the URL, method and headers in history.
+	preserveRequestBody(request: Request) {
+		const record = this.find(request);
+		if (record && record.originalBody === undefined)
+			record.originalBody = request.postData();
+	}
 
 	attach(page: Page, client: CDPSession, useRuntime: boolean) {
 		const onRequest = (request: Request) => {
 			this.activity?.start(request);
-			const id = `${this.prefix}-${++this.sequence}`;
+			const id = this.nextId();
 			const detail: RequestDetail = {
 				id,
 				url: visibleUrl(request.url()),
@@ -78,11 +139,7 @@ export class PageDiagnostics {
 				responseHeaders: [],
 			};
 			this.ids.set(request, id);
-			this.records.set(id, { detail, request });
-			if (this.records.size > HISTORY_LIMIT) {
-				const first = this.records.keys().next();
-				if (!first.done) this.records.delete(first.value);
-			}
+			this.record({ detail, request });
 		};
 		const onResponse = (response: Response) => {
 			const request = response.request();
@@ -131,7 +188,9 @@ export class PageDiagnostics {
 		page.on("requestfailed", onFailed);
 		if (useRuntime) client.on("Runtime.exceptionThrown", onException);
 		else page.on("pageerror", onPageError);
+		const detachSockets = this.sockets.attach(client);
 		this.detach = () => {
+			detachSockets();
 			page.off("request", onRequest);
 			page.off("response", onResponse);
 			page.off("requestfinished", onFinished);
@@ -158,6 +217,7 @@ export class PageDiagnostics {
 					state,
 					status,
 					failure,
+					socket,
 				},
 			}) => ({
 				id,
@@ -168,6 +228,7 @@ export class PageDiagnostics {
 				state,
 				status,
 				failure,
+				...(socket && { socket }),
 			}),
 		);
 	}
@@ -177,7 +238,12 @@ export class PageDiagnostics {
 	}
 
 	readRequestBody(id: string) {
-		return this.records.get(id)?.request.postData() ?? undefined;
+		const record = this.records.get(id);
+		return (
+			(record?.originalBody !== undefined
+				? record.originalBody
+				: record?.request?.postData()) ?? undefined
+		);
 	}
 
 	response(id: string) {
@@ -202,11 +268,22 @@ export class PageDiagnostics {
 	}
 
 	clearRequests() {
-		this.records.clear();
+		this.sockets.clearMessages();
+		for (const [id, { detail }] of this.records) {
+			const state = detail.socket?.state;
+			if (state === "connecting" || state === "open") {
+				detail.requestHeaders = [];
+				detail.responseHeaders = [];
+				continue;
+			}
+			this.sockets.forget(detail);
+			this.records.delete(id);
+		}
 	}
 
 	clear() {
-		this.clearRequests();
+		this.sockets.clear();
+		this.records.clear();
 		this.errors.clear();
 	}
 

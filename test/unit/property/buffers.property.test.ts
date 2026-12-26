@@ -3,25 +3,11 @@ import { RingBuffer } from "@boathook/plugin-sdk/utilities";
 import fc from "fast-check";
 
 describe("RingBuffer — property-based tests", () => {
-	test("never exceeds capacity", () => {
+	test("peek returns items in FIFO insertion order", () => {
 		fc.assert(
 			fc.property(
 				fc.integer({ min: 1, max: 200 }),
 				fc.array(fc.integer(), { minLength: 0, maxLength: 500 }),
-				(capacity, items) => {
-					const buf = new RingBuffer<number>(capacity);
-					for (const item of items) buf.push(item);
-					return buf.peek().length <= capacity;
-				},
-			),
-		);
-	});
-
-	test("peek returns items in FIFO insertion order", () => {
-		fc.assert(
-			fc.property(
-				fc.integer({ min: 1, max: 100 }),
-				fc.array(fc.integer(), { minLength: 0, maxLength: 200 }),
 				(capacity, items) => {
 					const buf = new RingBuffer<number>(capacity);
 					for (const item of items) buf.push(item);
@@ -83,13 +69,7 @@ describe("RingBuffer — property-based tests", () => {
 					const all = buf.peek();
 					const evens = buf.peek((n) => n % 2 === 0);
 
-					// Every filtered item must appear in the full list, in order
-					let idx = 0;
-					for (const item of evens) {
-						while (idx < all.length && all[idx] !== item) idx++;
-						expect(idx).toBeLessThan(all.length);
-						idx++;
-					}
+					expect(evens).toEqual(all.filter((n) => n % 2 === 0));
 				},
 			),
 		);

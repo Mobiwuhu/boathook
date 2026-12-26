@@ -1,5 +1,6 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
+import { jsonResponse } from "../../ipc/result.ts";
 import { loadAuthState, saveAuthState } from "../auth-state.ts";
 import {
 	clearCookies,
@@ -13,7 +14,6 @@ import { configureDialogs } from "../dialog.ts";
 import { listFrames, prepareFrameTarget, selectFrame } from "../frame.ts";
 import {
 	addInterceptRule,
-	clearInterceptRules,
 	listInterceptRules,
 	prepareInterceptRule,
 	removeInterceptRule,
@@ -31,6 +31,7 @@ import {
 import { httpOrigin } from "../web-origin.ts";
 import { clipboardCommands } from "./clipboard.ts";
 import {
+	callerPath,
 	commandGroup,
 	dialogControl,
 	parsedContextCommand,
@@ -154,8 +155,9 @@ function offlineMode(offline: boolean) {
 			? t("help.session.disconnectThisSession")
 			: t("help.session.restoreConnectivityInThisSession"),
 		keepsSnapshot: true,
-		run: async ({ setOffline }) => {
+		run: async ({ setOffline, request }) => {
 			await setOffline(offline);
+			if (request.json) return jsonResponse({ offline });
 			return {
 				ok: true,
 				data: offline
@@ -176,15 +178,20 @@ export const sessionCommands = {
 			save: parsedContextCommand({
 				description: t("help.session.saveCookiesAndLocalstorageFile"),
 				args: authPath,
-				run: ({ sessionContext, input }) =>
-					saveAuthState(sessionContext, input.args.path),
+				run: ({ sessionContext, input, request }) =>
+					saveAuthState(sessionContext, input.args.path, request.json),
 			}),
 			load: parsedContextCommand({
 				description: t("help.session.loadCookiesAndLocalstorageFromFile"),
 				args: authPath,
 				run: (context) =>
 					context.withPage(({ page }) =>
-						loadAuthState(context, page, context.input.args.path),
+						loadAuthState(
+							context,
+							page,
+							context.input.args.path,
+							context.request.json,
+						),
 					),
 			}),
 		},
@@ -200,8 +207,14 @@ export const sessionCommands = {
 				.min(1, { error: () => t("help.session.provideEnv") }),
 		}),
 
-		run: ({ page, input, config, environment }) =>
-			handleLogin(config, page, input.options.env, environment.saveImage),
+		run: ({ page, input, config, environment, request }) =>
+			handleLogin(
+				config,
+				page,
+				input.options.env,
+				environment.saveImage,
+				request.json,
+			),
 	}),
 	tab: tabCommands,
 
@@ -266,45 +279,78 @@ export const sessionCommands = {
 				plan: ({ args, options }) => {
 					const selection = prepareFrameTarget(args.target, options.selector);
 					return {
-						run: ({ page, activeTabState }) =>
-							selectFrame(page, activeTabState, selection),
+						run: ({ page, activeTabState, request }) =>
+							selectFrame(page, activeTabState, selection, request.json),
 					};
 				},
 			}),
 			main: parsedPageCommand({
 				behavior: readPage,
 				description: t("help.session.returnMainDocument"),
-				run: ({ page, activeTabState }) => selectFrame(page, activeTabState),
+				run: ({ page, activeTabState, request }) =>
+					selectFrame(page, activeTabState, undefined, request.json),
 			}),
 		},
 	),
 	intercept: commandGroup(
 		{
 			description: t("help.session.mockOrBlockNetworkRequests"),
-			usage: t("help.session.sessionNameInterceptAddPatternStatus"),
+			usage: t("help.session.interceptManagementUsage"),
 		},
 		{
 			add: parsedPageCommand({
 				behavior: { effect: "invalidate" },
 				description: t("help.session.mockOrBlockRequestsMatchingUrl"),
-				args: z.object({ pattern: interceptPattern }),
+				usage: t("help.session.interceptAddUsage"),
+				args: z.object({
+					pattern: interceptPattern.describe(t("help.session.interceptGlob")),
+				}),
 				options: z.object({
-					status: z.string().optional(),
-					abort: z.boolean().optional(),
-					resourceType: z.string().optional(),
-					allowOrigin: z.string().optional(),
-					body: z.string().optional(),
-					contentType: z.string().optional(),
+					method: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptMethod")),
+					type: z.string().optional().describe(t("help.session.interceptType")),
+					status: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptStatus")),
+					body: z.string().optional().describe(t("help.session.interceptBody")),
+					contentType: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptContentType")),
+					allowOrigin: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptAllowOrigin")),
+					abort: z
+						.boolean()
+						.optional()
+						.describe(t("help.session.interceptAbort")),
+					handler: callerPath()
+						.min(1)
+						.optional()
+						.meta({
+							callerPath: true,
+							description: t("help.session.interceptHandler"),
+						}),
+					passthrough: z
+						.boolean()
+						.optional()
+						.describe(t("help.session.interceptPassthrough")),
 				}),
 				plan: ({ args, options }) => {
-					const rule = prepareInterceptRule(options);
+					const rule = prepareInterceptRule(args.pattern, options);
 					return {
-						run: ({ page, activeTabState, withPageLifetime }) =>
+						run: ({ activeTabState, withPageLifetime, request, signal }) =>
 							withPageLifetime(() =>
 								addInterceptRule(
-									{ page, interceptState: activeTabState.interceptState },
+									activeTabState.interceptState,
 									args.pattern,
 									rule,
+									request.json,
+									signal,
 								),
 							),
 					};
@@ -314,11 +360,12 @@ export const sessionCommands = {
 				behavior: { effect: "invalidate" },
 				description: t("help.session.removeRuleUrlPattern"),
 				args: z.object({ pattern: interceptPattern }),
-				run: ({ page, activeTabState, withPageLifetime, input: { args } }) =>
+				run: ({ activeTabState, withPageLifetime, request, input: { args } }) =>
 					withPageLifetime(() =>
 						removeInterceptRule(
-							{ page, interceptState: activeTabState.interceptState },
+							activeTabState.interceptState,
 							args.pattern,
+							request.json,
 						),
 					),
 			}),
@@ -332,12 +379,13 @@ export const sessionCommands = {
 			clear: parsedPageCommand({
 				behavior: { effect: "invalidate" },
 				description: t("help.session.removeAllInterceptionRulesInThis"),
-				run: ({ page, activeTabState, withPageLifetime }) =>
+				run: ({ activeTabState, withPageLifetime, request }) =>
 					withPageLifetime(() =>
-						clearInterceptRules({
-							page,
-							interceptState: activeTabState.interceptState,
-						}),
+						removeInterceptRule(
+							activeTabState.interceptState,
+							undefined,
+							request.json,
+						),
 					),
 			}),
 		},

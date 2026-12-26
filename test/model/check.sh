@@ -200,7 +200,7 @@ run_model() {
 
   printf '\n%s\n' "$name"
   if [ -n "$violation" ] && [ "$status" -ne 0 ] && grep -Fq -e "Invariant $violation is violated." -e "Action property $violation is violated." -e "Temporal property $violation was violated" "$log"; then
-    if [ "$requested" = all ] || [ "$requested" = config ]; then
+    if [ "$requested" = all ] || [ "$requested" = except-wait ] || [ "$requested" = config ]; then
       printf 'Expected trace found for %s\n' "$violation"
     else
       cat "$log"
@@ -265,22 +265,37 @@ EOF
 }
 
 requested=${1:-all}
-if [ "$requested" = all ] || [ "$requested" = config ]; then
+if [ "$requested" = all ] || [ "$requested" = except-wait ] || [ "$requested" = config ]; then
   for scenario_name in config-read config-split config-restart config-stale config-merge config-resample; do
     check "$scenario_name"
   done
   if [ "$requested" = config ]; then exit 0; fi
 fi
-if [ "$requested" = all ]; then
+check_remaining() {
   for scenario_name in transaction transaction-queue transaction-late transaction-release viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session; do
     check "$scenario_name"
   done
-  for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
+  for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
     check "$scenario_name"
   done
   for scenario_name in holds holds-stall unsafe-holds reuse-fenced other-tab action action-stall late owner stale early drop lost mask overlap returned unsafe-resume; do
     check_action "$scenario_name"
   done
+}
+
+if [ "$requested" = except-wait ]; then
+  check_remaining
+elif [ "$requested" = all ]; then
+  # The wait graph takes about as long as the other scenarios combined.
+  # Run it in a separate TLC workspace and propagate either failure.
+  sh "$model_dir/check.sh" wait &
+  wait_graph=$!
+  check_remaining &
+  remaining=$!
+  failed=0
+  wait "$wait_graph" || failed=1
+  wait "$remaining" || failed=1
+  exit "$failed"
 else
   case "$requested" in
     holds|holds-stall|unsafe-holds|reuse-fenced|other-tab|action|action-stall|late|owner|stale|early|drop|lost|mask|overlap|returned|unsafe-resume) check_action "$requested" ;;

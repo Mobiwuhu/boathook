@@ -121,7 +121,12 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		);
 		assert.equal(result.action.id, first.actionId);
 		assert.equal(result.action.status, "completed");
-		assert.equal(result.result, "Clicked #go");
+		assert.deepEqual(result.result, {
+			clicked: true,
+			target: "#go",
+			button: "left",
+			clickCount: 1,
+		});
 		assert.equal(await cli(...side, "title"), "1:click");
 		const status = await data(
 			"dialog",

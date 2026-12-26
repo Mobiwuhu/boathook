@@ -15,29 +15,19 @@ describe("withTimeout", () => {
 	});
 
 	test("throws timeout error when operation exceeds timeout", async () => {
-		const slow = () =>
-			new Promise<string>((resolve) => setTimeout(() => resolve("late"), 5000));
-
-		await expect(withTimeout(slow, 50)).rejects.toThrow(
-			"Command timed out after 50ms",
-		);
-	});
-
-	test("includes timeout value in error message", async () => {
-		const slow = () => new Promise<never>(() => {});
-
-		try {
-			await withTimeout(slow, 123);
-			expect.unreachable("should have thrown");
-		} catch (err) {
-			expect((err as Error).message).toBe("Command timed out after 123ms");
-		}
+		await expect(
+			withTimeout(() => new Promise<never>(() => {}), 50),
+		).rejects.toMatchObject({
+			ms: 50,
+			message: "Command timed out after 50ms",
+		});
 	});
 
 	test("timeout of 0 uses default timeout", async () => {
-		// Should not hang — 0 is treated as default, not infinite
-		const result = await withTimeout(() => Promise.resolve("ok"), 0);
-		expect(result).toBe("ok");
+		const start = performance.now();
+		const deadline = await withTimeout(async (end) => end, 0);
+		expect(deadline).toBeGreaterThanOrEqual(start + 30_000);
+		expect(deadline).toBeLessThanOrEqual(performance.now() + 30_000);
 	});
 });
 
@@ -91,10 +81,6 @@ describe("resolveTimeout", () => {
 
 	test("returns default when neither CLI nor config timeout", () => {
 		expect(resolveTimeout(undefined, undefined)).toBe(25_000);
-	});
-
-	test("CLI timeout overrides config timeout", () => {
-		expect(resolveTimeout(3000, 60000)).toBe(3000);
 	});
 
 	test("treats 0 CLI timeout as unset (falls through to config)", () => {

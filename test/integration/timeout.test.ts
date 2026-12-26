@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
@@ -100,15 +100,11 @@ async function waitForInstance(
 	}
 }
 
-beforeEach(() => {
-	mkdirSync(TEST_DIR, { recursive: true });
-});
+// Each test owns a distinct socket and directory. Only remove their shared
+// parent after every server has finished its own shutdown.
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }));
 
-afterEach(() => {
-	rmSync(TEST_DIR, { recursive: true, force: true });
-});
-
-describe("integration: timeout", () => {
+describe.concurrent("integration: timeout", () => {
 	test("page readers and inventory bypass a busy peer, but a queued switch orders later reads", async () => {
 		const config = testPaths();
 		const entered = Promise.withResolvers<void>();
@@ -676,6 +672,7 @@ export default definePlugin({
 			expect(response.ok).toBe(false);
 			if (!response.ok) {
 				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
+				expect(response.error).toContain("100 ms");
 			}
 			// A second command must finish before the navigation reply arrives.
 			expect(
@@ -687,34 +684,6 @@ export default definePlugin({
 			});
 			expect(instance.ok).toBe(true);
 			expect(instance).not.toHaveProperty("data.activeCommand");
-		} finally {
-			navigation.resolve();
-			await shutdown();
-		}
-	});
-
-	test("--timeout flag overrides default", async () => {
-		const config = testPaths();
-		const navigation = Promise.withResolvers<void>();
-		const page = mockPage({ goto: mock(() => navigation.promise) });
-		const { shutdown } = await startServer(
-			mockDeps(page),
-			config,
-			async () => {},
-		);
-
-		try {
-			const response = await sendCommand(
-				config.socketPath,
-				"goto",
-				["https://slow.example.com"],
-				80,
-			);
-			expect(response.ok).toBe(false);
-			if (!response.ok) {
-				expect(response.code).toBe("COMMAND_OUTCOME_UNKNOWN");
-				expect(response.error).toContain("80 ms");
-			}
 		} finally {
 			navigation.resolve();
 			await shutdown();

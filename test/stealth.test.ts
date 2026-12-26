@@ -6,11 +6,6 @@ import {
 } from "../packages/core/src/browser/stealth.ts";
 
 describe("stealthArgs", () => {
-	test("returns an array of launch args", () => {
-		const args = stealthArgs();
-		expect(Array.isArray(args)).toBe(true);
-	});
-
 	test("includes --disable-blink-features=AutomationControlled", () => {
 		const args = stealthArgs();
 		expect(args).toContain("--disable-blink-features=AutomationControlled");

@@ -41,11 +41,18 @@ export function dialogStatus(
 export async function answerDialog(
 	pending: PendingDialog | undefined,
 	answer: DialogAnswer,
+	json = false,
 ): Promise<Response> {
 	const result = pending?.answer(answer);
 	if (!pending || !result)
 		return { ok: false, error: t("commands.dialog.noPendingDialog") };
 	await result;
+	if (json)
+		return jsonResponse({
+			dialogId: pending.id,
+			type: pending.type,
+			action: answer.action,
+		});
 	const { message } = pending;
 	return {
 		ok: true,

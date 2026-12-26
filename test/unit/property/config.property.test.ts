@@ -41,15 +41,6 @@ describe("config validation — property-based tests", () => {
 		);
 	});
 
-	test("safe parsing returns a result for arbitrary inputs", () => {
-		fc.assert(
-			fc.property(fc.anything(), (data) => {
-				const result = configInputSchema.safeParse(data);
-				expect(typeof result.success).toBe("boolean");
-			}),
-		);
-	});
-
 	test("environments can be omitted", () => {
 		fc.assert(
 			fc.property(

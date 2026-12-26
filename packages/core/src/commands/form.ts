@@ -2,7 +2,7 @@ import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
 import { driverOptions } from "../browser/driver.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/result.ts";
+import { jsonResponse, type Response } from "../ipc/result.ts";
 import type { PageInvocation } from "./definitions/definition.ts";
 import {
 	type ElementInvocation,
@@ -62,7 +62,7 @@ async function prepareField(
 			key,
 			locator,
 			checked: value,
-			run: (element) => action.run({ ...element, json: false }),
+			run: action.run,
 		};
 	}
 	const menu = await locator.evaluate(
@@ -77,33 +77,43 @@ async function prepareField(
 		locator,
 		run: (element) =>
 			menu
-				? handleSelect(element.locator, [value])
-				: elementActions.fill.run({ ...element, json: false }, value),
+				? handleSelect(element, [value])
+				: elementActions.fill.run(element, value),
 	};
 }
 
-function report(filled: string[], errors: string[]): Response {
+type CompletedField = { key: string; result: unknown };
+type FieldFailure = { key: string; message: string };
+
+function report(
+	filled: CompletedField[],
+	errors: FieldFailure[],
+	json: boolean,
+): Response {
+	if (json && !errors.length) return jsonResponse({ filled });
 	const lines: string[] = [];
-	if (filled.length > 0) {
+	if (filled.length && !json) {
 		lines.push(
 			t("commands.form.filledField", {
 				length: filled.length,
 				suffix: filled.length === 1 ? "" : "s",
 			}),
-			...filled,
+			...filled.map(({ key, result }) => `  ✓ ${key}: ${result}`),
 		);
 	}
-	if (errors.length > 0) {
-		lines.push(
-			t("commands.form.failedField", {
-				length: errors.length,
-				suffix: errors.length === 1 ? "" : "s",
-			}),
-			...errors,
-		);
-		return { ok: false, error: lines.join("\n") };
-	}
-	return { ok: true, data: lines.join("\n") };
+	if (!errors.length) return { ok: true, data: lines.join("\n") };
+	lines.push(
+		t("commands.form.failedField", {
+			length: errors.length,
+			suffix: errors.length === 1 ? "" : "s",
+		}),
+		...errors.map(({ key, message }) => `  ✗ ${key}: ${message}`),
+	);
+	return {
+		ok: false,
+		error: lines.join("\n"),
+		...(json && { report: jsonResponse({ filled, errors }) }),
+	};
 }
 
 export async function handleForm(
@@ -111,20 +121,22 @@ export async function handleForm(
 	fields: Field[],
 ): Promise<Response> {
 	const root = context.target();
+	const json = !!context.request.json;
 	const prepared: PreparedField[] = [];
-	const errors: string[] = [];
+	const errors: FieldFailure[] = [];
 	for (const field of fields) {
 		context.signal?.throwIfAborted();
 		try {
 			prepared.push(await prepareField(root, field));
 		} catch (error) {
-			errors.push(
-				`  ✗ ${field.key}: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			errors.push({
+				key: field.key,
+				message: error instanceof Error ? error.message : String(error),
+			});
 		}
 	}
-	if (errors.length) return report([], errors);
-	const filled: string[] = [];
+	if (errors.length) return report([], errors, json);
+	const filled: CompletedField[] = [];
 	for (const field of prepared) {
 		context.signal?.throwIfAborted();
 		const result = await runElementAction(
@@ -134,8 +146,11 @@ export async function handleForm(
 			field.run,
 		);
 		if (!result.ok)
-			return report(filled, [`  ✗ ${field.key}: ${result.error}`]);
-		filled.push(`  ✓ ${field.key}: ${field.checked ?? result.data}`);
+			return report(filled, [{ key: field.key, message: result.error }], json);
+		filled.push({
+			key: field.key,
+			result: json ? result.data : (field.checked ?? result.data),
+		});
 	}
-	return report(filled, []);
+	return report(filled, [], json);
 }

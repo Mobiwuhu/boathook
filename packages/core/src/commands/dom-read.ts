@@ -2,11 +2,10 @@ import { t } from "@boathook/i18n";
 import type { Locator, Page } from "playwright";
 import { driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
-import { limitText } from "./text.ts";
+import { textResult } from "./text.ts";
 
 const properties = {
-	text: async (locator: Locator) =>
-		limitText(await locator.innerText(driverOptions())),
+	text: async (locator: Locator) => locator.innerText(driverOptions()),
 	visible: (locator: Locator) => locator.isVisible(),
 	enabled: (locator: Locator) => locator.isEnabled(driverOptions()),
 	checked: (locator: Locator) => locator.isChecked(driverOptions()),
@@ -19,6 +18,7 @@ export async function readProperty(
 	json: boolean,
 ): Promise<Response> {
 	const value = await properties[key](locator);
+	if (typeof value === "string") return textResult(value, json);
 	return json
 		? jsonResponse({ [key]: value })
 		: { ok: true, data: String(value) };
@@ -78,11 +78,14 @@ export function readFields(locator: Locator, field: Field) {
 				}
 				if (field.kind === "attributes") {
 					return {
-						value: Array.from(
+						attributes: Array.from(
 							el.attributes,
 							({ name, value }) =>
-								`${name}=${sensitive && name.toLowerCase() === "value" ? "[redacted]" : value}`,
-						).join("\n"),
+								[
+									name,
+									sensitive && name.toLowerCase() === "value" ? null : value,
+								] as const,
+						),
 					};
 				}
 				if (field.kind === "attribute") {

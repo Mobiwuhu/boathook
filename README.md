@@ -187,7 +187,9 @@ JS
 
 ### Inspect requests and page errors
 
-`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. `--filter` matches a regular expression against the displayed URL, with query values redacted. Combine it with the resource type, HTTP method, or status filters. Status can be an exact code, class or range. Escape regex metacharacters to match them literally, as in `--filter 'api\.example\.com'`. Use the returned ID with `network request` to inspect details, including the header names and values provided by the browser. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history.
+`network requests` lists the selected tab’s latest 500 requests and connections, including pending and failed requests. `--filter` matches a regular expression against the displayed URL, with query values redacted. Combine it with the resource type, HTTP method, or status filters. Status can be an exact code, class or range. Escape regex metacharacters to match them literally, as in `--filter 'api\.example\.com'`.
+
+Use the returned ID with `network request` to inspect details, including the header names and values provided by the browser. The default `--content none` skips the body. Use `text` for a text preview or `all` to include binary in Base64. Previews require a response that Chrome still retains, with a known uncompressed size up to 64 KiB and no compression. Larger responses return `responseBody: null` and a `responseBodyHint` pointing to `network response-body ID` for the full body.
 
 Use `network request-headers`, `network response-headers`, `network request-body` or `network response-body` with the same ID to read one part. The body commands read what Chrome can supply. Text goes to stdout, and binary response bodies are saved as files. Add `--filename` to save a part to a caller-selected file. With `--json`, a saved file returns its path and an unavailable body returns `null`. An open event stream must finish before its response body can be read.
 
@@ -201,13 +203,73 @@ boathook --session qa network response-headers REQUEST_ID
 boathook --session qa network request-body REQUEST_ID
 boathook --session qa network response-body REQUEST_ID
 boathook --session qa network response-body REQUEST_ID --filename response.bin
-boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
+boathook --session qa intercept add '**/analytics/**' --abort --type fetch
 boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
 boathook --session qa console --level error
 boathook --session qa console --exceptions --clear
 ```
 
-`intercept add` matches a URL pattern and optionally a comma-separated list of resource types. `--abort` fails the matched request. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
+Search history with a regular expression such as `network requests --filter '/api/save$'`. Change future traffic with a Playwright glob such as `intercept add '**/api/save' --method POST --status 503`. Fixed responses require `--status` or `--body`. A body alone defaults to 200. A status alone sends an empty body. `--content-type` sets the response MIME type and defaults to `application/json`. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
+
+**Upgrading from 9.5.0** requires replacing `--resource-type` with `--type` on `intercept add`. Add `--status 200` to scripts relying on an implicit empty response. Changing a rule’s method or types for the same glob returns `INTERCEPT_CONFLICT` and keeps the original rule. To cover both types in one rule, use `--type fetch,xhr`.
+
+### Read WebSocket messages
+
+```bash
+boathook --json --session qa --tab edit network requests --type websocket
+boathook --json --session qa --tab edit network request CONNECTION_ID
+boathook --json --session qa --tab edit network frames CONNECTION_ID --direction received --content all
+```
+
+Reading an existing connection requires no rule. Every connection has its own ID. Check `socket.state` and the handshake in the request detail. Directions are relative to the page. Omit `--direction` to see both. The default `--content text` includes text and binary metadata. Use `none` for metadata only or `all` for retained Base64 binary payloads too. Each tab retains up to 1,000 messages and 4 MiB of payload. Individual messages over 1 MiB have metadata only. Check `evicted`, `truncated` and `unavailable` before decoding. Headers and messages may contain secrets.
+
+Chrome can omit the payload of an outgoing Blob on a direct connection. An ambiguous binary send has `unavailable: true`, `bytes: null` and no content. To capture future Blob sends, register the rule below before the page connects, then reconnect. `--passthrough` forwards matching new connections unchanged in both directions to the **real server** and records messages within those limits without a handler script. It cannot recover earlier messages. Removing or replacing the rule closes its connections.
+
+```bash
+boathook --session qa --tab edit intercept add '**/ws' --type websocket --passthrough
+# After the page reconnects and sends a message, use the new connection ID
+boathook --json --session qa --tab edit network requests --type websocket
+boathook --json --session qa --tab edit network frames CONNECTION_ID --direction sent --content all
+boathook --session qa --tab edit intercept remove '**/ws'
+```
+
+Run `network requests --clear` without filters to erase HTTP records, finished connections, messages and handshake headers, and reset message counts. Open and connecting sockets keep their IDs and record new messages. Rules and their cumulative counts stay in place.
+
+### Mock one tab across commands
+
+Use a dedicated test tab and trusted local JS or TS files. Handlers have your OS permissions. File paths resolve from the caller’s directory. These examples assume an edit page that posts a title for plan 42 and reads its details, or connects to `/ws`. Trigger the page actions after registering each rule and before removing it.
+
+```bash
+pattern='**/api/plan/{save,detail}{,?*}'
+boathook --json --session qa --tab edit intercept add "$pattern" --handler ./examples/plan.js
+boathook --json --session qa --tab edit intercept list
+boathook --json --session qa --tab edit network requests --method POST
+boathook --json --session qa --tab edit network request REQUEST_ID
+boathook --session qa --tab edit intercept remove "$pattern"
+
+boathook --session qa --tab edit intercept add '**/ws' --type websocket --handler ./examples/events.ts
+boathook --session qa --tab edit intercept remove '**/ws'
+```
+
+[plan.js](examples/plan.js) exports `(route, request)`. It replies 503 once, then 200, and changes only the title on the next detail GET. Check the page’s error before retrying. Match the request’s `interceptions` to the rule ID. A local `mocked` response with `upstream: not_sent` does not establish persistence. Service Workers and the first request of a popup can escape page routes.
+
+- HTTP rules use a Playwright URL glob. Add `--method POST` or `--type xhr,fetch` to narrow the match. Choose a fixed response, `--abort`, or `--handler FILE`. The newest match runs first. Use `route.fulfill()` for a local response or `route.abort()` to cancel. Only `--allow-origin` can grant cross-origin reads of mock responses.
+- To transform a response, use `route.fetch({ maxRedirects: 0 })` once, then fulfill or abort. This is restricted to same-origin GET requests in sessions without plugins, excluding navigations and event streams. The API client bypasses browser plugin rules. Dynamic bodies are limited to 4 MiB after decoding. The original request cannot be forwarded again.
+- WebSocket rules require `--type websocket` with exactly one of `--abort`, `--passthrough` or `--handler FILE` and only apply to new connections. For local echo, export `ws => ws.onMessage(m => ws.send(m))` as the default. [events.ts](examples/events.ts) calls `ws.connectToServer()` and drops the first matching server push. A listener owns forwarding in its direction. A dropped push stays visible with `action: dropped` and does not count as received.
+- `intercept list` counts a proxy as `pending` until the browser opens the upstream connection. A successful handshake counts as `fetched`. A rejected handshake increments `failed` and records the connection ID in `lastError`. Each connection preserves the send order of Blob, text and buffer messages. A normal close waits up to the session command timeout for accepted messages to finish. Explicit rule removal cancels pending work.
+- Each rule keeps its own module state through reloads. Same-pattern registration replaces the handler after loading. Remove it first to change the method or resource scope. Removal, replacement and `intercept clear` close the affected routed sockets. Closing the tab releases its rules. Each request or message uses the session’s `commands.timeout`. A thrown error or missing HTTP decision fails the operation. A timeout or worker exit leaves the rule `faulted` and blocks matches until replacement or removal.
+
+### Rewrite an outgoing HTTP request
+
+**This sends a real request.** [rewrite.js](examples/rewrite.js) changes plan 42’s priority to `P0` before sending a POST. Use a local test server. Register the rule before submitting the form in the same tab.
+
+```bash
+boathook --session qa --tab edit intercept add 'http://127.0.0.1:3000/api/plan/save' --method POST --handler ./examples/rewrite.js
+```
+
+- `route.continue(options)` sends through the browser and skips later matching rules. `route.fallback(options)` passes edits to the remaining rules, then to the browser if none handles it. As in Playwright 1.66, later rules see the updated URL and method. If an in-flight request reaches a rule that was replaced or removed, it fails with `REMOVED`.
+- Both accept `url` (absolute, same HTTP or HTTPS scheme), `method`, `headers` and `postData` (string, Buffer or JSON value). Supply the full header set, for example `{ ...request.headers(), 'x-test': '1', 'x-old': undefined }`. The browser controls restricted headers such as `Cookie` and `Host`. Set the content type explicitly for JSON. After `route.fetch()` only fulfill or abort.
+- `network request ID` shows the original page request and each decision’s `overrides` field names. `continued` means the browser was instructed to send the request. Check the response and read back the result before assuming a write succeeded.
 
 ### Inspect and reset browser state
 
@@ -296,7 +358,7 @@ boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
 ```
 
-`text [target]` reads rendered text. `html` returns the document, `html TARGET` includes the element itself, and `html TARGET --inner` reads its contents. Raw HTML can include private data. `attr TARGET` lists attributes. `attr TARGET NAME` distinguishes an empty string from a missing attribute (`null` in JSON). `get value` reads the live control value. Value and value-attribute reads mask passwords, hidden and file inputs, one-time codes and payment fields.
+`text [target]` reads rendered text. `html` returns the document, `html TARGET` includes the element itself, and `html TARGET --inner` reads its contents. Raw HTML can include private data. `attr TARGET` returns `data.attributes` keyed by name. A newline or `=` stays inside the value. Masked attributes have a `null` value and their names appear in `data.redacted`. `attr TARGET NAME` returns `data.value` and distinguishes an empty string from a missing attribute (`null`) or a masked value (`null` with `redacted: true`). `get value` reads the live control value. Value and value-attribute reads mask passwords, hidden and file inputs, one-time codes and payment fields.
 
 `get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error.
 
@@ -419,7 +481,7 @@ boathook --session qa find nth -1 '.result' click
 
 Role names are case-insensitive. The accessible name supplied with `--name` matches a case-insensitive substring by default. Visible `text` and associated `label` use case-sensitive substring matching. Add `--exact` to match a complete name, text or label. `find testid` always matches the full, case-sensitive ID.
 
-`find nth` selects a CSS match in the current document by position. Indexes start at 0. Negative indexes count from the end, with -1 selecting the last element. The `text` action returns `data.text` in JSON.
+`find nth` selects a CSS match in the current document by position. Indexes start at 0. Negative indexes count from the end, with -1 selecting the last element. The `text` action returns `data.text` and `data.truncated` in JSON.
 
 ### Scroll a page or container
 
@@ -495,7 +557,7 @@ boathook --json session list --idle 7d
 
 `LAST USED` is an ISO 8601 UTC timestamp with milliseconds. Starting a browser and running commands advance the timestamp. Listing sessions or tabs, checking status, and stopping leave it intact. Parallel tabs share one clock. The latest start or finish wins even if the wall clock moves backwards. Commands that fail validation or leave the queue before admission do not count. Plugin inspections such as `plugin headers list` leave the timestamp intact.
 
-Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests` and `network request` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
+Inspections such as `viewport get`, `throttle status`, `frame list`, `intercept list`, `console`, `network requests`, `network request` and `network frames` leave the timestamp unchanged. Clearing records with `--clear` counts as activity.
 
 Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--older-than`. A day is always 24 elapsed hours, even across daylight saving changes.
 
@@ -582,6 +644,15 @@ boathook session start regression --template work
 
 A new session copies the template once. Saving a new version leaves existing sessions alone. Treat saved profiles as credentials.
 
+If you already have a Playwright storage state file or a file from `auth-state save`, pass it directly to `--from`. The same option accepts a Chrome user data directory copy containing `Default/`.
+
+```bash
+boathook template save work --from ./auth.json --url https://staging.example.com/
+boathook session start regression --template work
+```
+
+The template stores its own private copy of cookies and localStorage. A new session applies them before its first navigation. You can remove the source file after saving. Reopening a session keeps its own changes. Use `--replace` to update a saved template. With a configured `login.check`, only a successful check publishes the new version (`ready`). Otherwise its state is `unchecked`. Invalid input or a failed check leaves the previous version intact.
+
 Use `boathook template login work` to resume a draft, or add `--url` to sign in to another site and save again. The first URL stays the default. Rename a saved template with `boathook template rename OLD NEW`.
 
 ## Combine page checks
@@ -654,7 +725,28 @@ Modules can import project dependencies. Their exported function receives `{ pag
 
 Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
 
-For agents, `boathook --json --llms-full` lists available commands. Put global flags like `--json` before the command. Screenshots, videos, traces, and plugin files appear in `attachments` with `name`, `path`, and `contentType`, including on failure if files were created.
+## Read JSON results
+
+Put global options before the command. Use `boathook --json --llms-full` to discover commands, `boathook --json help intercept add` to inspect a single action, and `boathook --json --session qa --llms-full` to include plugins enabled in that session. The catalog lists global options under `data.globals` and action options under each entry’s `flags` or schema. A plugin can define its own options after the action.
+
+```bash
+boathook --json --session qa click '#save'
+```
+
+```json
+{"ok":true,"command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
+```
+
+This confirms that the click ran. Check the relevant request or the saved state separately. With `--observe`, read the action status in `data.action.status`, its result in `data.result` and the page inspection in `data.observation`. Screenshots, videos, traces and plugin files appear in `attachments` with `name`, `path` and `contentType`, including on failure when available.
+
+When updating scripts from v9.5.0, check the following fields.
+
+- Match the entire `command` on success and failure, such as `intercept add`, `network request` or `plugin timing timing`. It excludes operands. Help returns `command: "help"` and lists the requested paths in `data.commands`. If only a group is known, the error names that group. An unknown root or an invalid global invocation uses `boathook`.
+- Replace checks against translated `data.text` confirmations with result fields. For example, read `data.action`, `data.pattern` and `data.status` for a fixed HTTP response, `data.filled` for a form, `data.recording` for recording status and `data.path` for a saved PDF or trace. Use `data.path` and `attachments` for screenshots and videos. `ci init` reports `path` and `requiredVariables`. These three commands omit duplicate display text.
+- Read `title`, `url`, `html` and `text` from the matching keys in `data`. Both HTML modes use `data.html`. HTML and rendered text, including the `find` text action, set `data.truncated` when the content exceeds 50,000 UTF-16 code units. A cut never splits a surrogate pair. Scripts and plugins can return their own values.
+- On `ok: false`, branch on `error.code` and the process exit status. A failed assertion can also return `data`. Read `data.failCount` for `vrt check`. For `assert`, read `passed`, `expected` and `actual`. A mismatch has `error.details.reason = "MISMATCH"`. If the read failed, `actual` is `null` and the reason identifies the error. Page text checks report the search string in `text` and compare booleans. Element text checks compare all the text and only truncate the reported `actual`.
+- For `api-assert`, read `kind`, `passed`, `expected` and `actual` in `data.assertions[]`. `error.details.failedAssertions` lists zero-based indexes. Timing uses milliseconds and size uses bytes. A missing header gives `null`, an empty one gives `""`. Body substring tests compare booleans. An unreadable body gives `actual: null` and `reason: "BODY_UNAVAILABLE"`. Schema checks include up to three issues with codes and path segments, plus `issueCount` and `truncated` for a parsed body.
+- Use `seo` check IDs (`category` and `name`), `a11y headings` issue codes and the `benchmark` target fields (`metric`, `operator`, `thresholdMs`, `exclude`) in either language. Heading previews indicate clipping with `truncated`. For a pending template, `draft.resume` uses the same command syntax in both languages. If `template save` succeeds but cleanup fails, `data.warnings[]` identifies the `loginSession` and the code `LOGIN_CLEANUP_FAILED`. Inspect that session before taking further action.
 
 Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
 
@@ -806,6 +898,8 @@ bun run build
 bun run test:integration
 bun run test:network
 ```
+
+`bun run test:integration` runs all suites in isolated processes, with at most two running at once. Pass suite names to run just those suites with the same limit, for example `bun run test:integration lifecycle config`. See the [suite list](scripts/smoke/suites.ts) and [CI matrix](.github/workflows/ci.yml) to reproduce a shard.
 
 The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 

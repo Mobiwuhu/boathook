@@ -143,16 +143,36 @@ export function createVideoState({
 		start,
 		finish,
 		interrupt,
-		status() {
-			if (recording?.confirmed) {
-				const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
-				return t("commands.video.videoRecordingInProgressSElapsed", {
-					elapsed,
+		status(json = false): Response {
+			if (json) {
+				const startedAt = recording?.confirmed
+					? recording.startedAt
+					: undefined;
+				return jsonResponse({
+					recording: startedAt !== undefined,
+					interrupted,
+					startedAt,
+					elapsedSeconds:
+						startedAt === undefined
+							? undefined
+							: Math.floor((Date.now() - startedAt) / 1000),
 				});
 			}
-			return interrupted
-				? t("commands.video.videoRecordingInterruptedBecauseItsTab")
-				: t("commands.video.noVideoRecordingActive");
+			if (recording?.confirmed) {
+				const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
+				return {
+					ok: true,
+					data: t("commands.video.videoRecordingInProgressSElapsed", {
+						elapsed,
+					}),
+				};
+			}
+			return {
+				ok: true,
+				data: interrupted
+					? t("commands.video.videoRecordingInterruptedBecauseItsTab")
+					: t("commands.video.noVideoRecordingActive"),
+			};
 		},
 	};
 }
@@ -193,10 +213,12 @@ export async function startVideo(
 	page: Page,
 	parsedSize?: Size,
 	shared = false,
+	json = false,
 ): Promise<Response> {
 	try {
 		if (shared) {
 			await video.start(page);
+			if (json) return jsonResponse({ recording: true, shared: true });
 			return {
 				ok: true,
 				data: t("commands.video.videoRecordingStartedAtActiveTrace"),
@@ -205,6 +227,7 @@ export async function startVideo(
 		const { width, height } = parsedSize ?? (await measure(page)).visual;
 		const size = { width: Math.round(width), height: Math.round(height) };
 		await video.start(page, size);
+		if (json) return jsonResponse({ recording: true, shared: false, size });
 		return {
 			ok: true,
 			data: t("commands.video.videoRecordingStartedXUseSession", {
@@ -234,15 +257,22 @@ export async function stopVideo(
 				error: t("commands.video.noVideoRecordingInProgressStart"),
 			};
 		const path = resolve(file.path);
-		const text = t("commands.video.videoSavedS", {
-			path: file.path,
-			suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
-			elapsed: file.elapsed,
-			value: formatArtifactBytes(file.sizeBytes),
-		});
 		const response = json
-			? jsonResponse({ text, path })
-			: { ok: true as const, data: text };
+			? jsonResponse({
+					path,
+					size: file.size,
+					sizeBytes: file.sizeBytes,
+					elapsedSeconds: file.elapsed,
+				})
+			: {
+					ok: true as const,
+					data: t("commands.video.videoSavedS", {
+						path: file.path,
+						suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
+						elapsed: file.elapsed,
+						value: formatArtifactBytes(file.sizeBytes),
+					}),
+				};
 		return {
 			...response,
 			attachments: [

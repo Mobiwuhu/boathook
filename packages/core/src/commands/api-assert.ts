@@ -9,14 +9,39 @@ import { driverOptions } from "../browser/driver.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 
-type ApiAssertResult = {
-	url: string;
-	method: string;
-	status: number;
-	timing: number | null;
-	size: number | null;
-	assertions: { name: string; passed: boolean; detail: string }[];
-};
+type SchemaIssue = { path: (string | number)[] } & (
+	| { code: "REJECTED" | "ENUM" }
+	| { code: "TYPE"; expected: string; actual: string }
+	| { code: "PATTERN"; pattern: string }
+	| { code: "REQUIRED"; key: string }
+);
+
+type ApiAssertion = { passed: boolean } & (
+	| {
+			kind: "status" | "timing" | "maxSize";
+			expected: number;
+			actual: number | null;
+			reason?: "BODY_UNAVAILABLE" | "TIMING_UNAVAILABLE";
+	  }
+	| {
+			kind: "bodyContains" | "bodyNotContains";
+			text: string;
+			expected: boolean;
+			actual: boolean | null;
+			reason?: "BODY_UNAVAILABLE";
+	  }
+	| { kind: "header"; header: string; expected: string; actual: string | null }
+	| {
+			kind: "schema";
+			schemaPath: string;
+			expected: true;
+			actual: boolean | null;
+			reason?: "BODY_UNAVAILABLE" | "INVALID_JSON";
+			issues?: SchemaIssue[];
+			issueCount?: number;
+			truncated?: boolean;
+	  }
+);
 
 const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const sizeUnits = { kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 };
@@ -205,145 +230,183 @@ export async function handleApiAssert(
 		});
 		const body = bytes?.toString("utf8");
 		const size = bytes?.byteLength ?? null;
-		const assertions: { name: string; passed: boolean; detail: string }[] = [];
-
-		// Status assertion
-		if (expectedStatus !== undefined) {
-			assertions.push({
-				name: t("commands.apiAssert.label.status"),
-				passed: status === expectedStatus,
-				detail: t("commands.apiAssert.expectedStatus", {
-					status,
-					expectedStatus,
-				}),
-			});
+		const assertions: ApiAssertion[] = [];
+		const lines: string[] = [];
+		function record(assertion: ApiAssertion, display: () => [string, string]) {
+			assertions.push(assertion);
+			if (!json) {
+				const [label, detail] = display();
+				lines.push(
+					`  ${assertion.passed ? "[PASS]" : "[FAIL]"} ${label}: ${detail}`,
+				);
+			}
 		}
-
-		// Timing assertion
-		if (timingBudget !== undefined) {
-			assertions.push({
-				name: t("commands.apiAssert.label.timing"),
-				passed: timing !== null && timing <= timingBudget,
-				detail:
+		if (expectedStatus !== undefined)
+			record(
+				{
+					kind: "status",
+					expected: expectedStatus,
+					actual: status,
+					passed: status === expectedStatus,
+				},
+				() => [
+					t("commands.apiAssert.label.status"),
+					t("commands.apiAssert.expectedStatus", { status, expectedStatus }),
+				],
+			);
+		if (timingBudget !== undefined)
+			record(
+				{
+					kind: "timing",
+					expected: timingBudget,
+					actual: timing,
+					passed: timing !== null && timing <= timingBudget,
+					...(timing === null && { reason: "TIMING_UNAVAILABLE" as const }),
+				},
+				() => [
+					t("commands.apiAssert.label.timing"),
 					timing === null
 						? t("commands.apiAssert.responseTimingUnavailable")
 						: t("commands.apiAssert.msBudgetMsMax", { timing, timingBudget }),
-			});
+				],
+			);
+		const unavailable =
+			body === undefined ? { reason: "BODY_UNAVAILABLE" as const } : {};
+		for (const [kind, text, expected] of [
+			["bodyContains", bodyContains, true],
+			["bodyNotContains", bodyNotContains, false],
+		] as const) {
+			if (!text) continue;
+			const actual = body?.includes(text) ?? null;
+			record(
+				{
+					kind,
+					text,
+					expected,
+					actual,
+					passed: actual === expected,
+					...unavailable,
+				},
+				() => [
+					expected
+						? t("commands.apiAssert.bodyContains")
+						: t("commands.apiAssert.bodyNotContains"),
+					bodyFailure ?? text,
+				],
+			);
 		}
-
-		// Body contains
-		if (bodyContains) {
-			assertions.push({
-				name: t("commands.apiAssert.bodyContains"),
-				passed: body?.includes(bodyContains) === true,
-				detail: bodyFailure ?? bodyContains,
-			});
-		}
-
-		// Body not contains
-		if (bodyNotContains) {
-			assertions.push({
-				name: t("commands.apiAssert.bodyNotContains"),
-				passed: body?.includes(bodyNotContains) === false,
-				detail: bodyFailure ?? bodyNotContains,
-			});
-		}
-
-		// Max size
-		if (maxSize !== undefined) {
-			assertions.push({
-				name: t("commands.apiAssert.label.size"),
-				passed: size !== null && size <= maxSize,
-				detail:
+		if (maxSize !== undefined)
+			record(
+				{
+					kind: "maxSize",
+					expected: maxSize,
+					actual: size,
+					passed: size !== null && size <= maxSize,
+					...unavailable,
+				},
+				() => [
+					t("commands.apiAssert.label.size"),
 					size === null
 						? (bodyFailure ?? t("commands.apiAssert.responseBodyUnavailable"))
 						: t("commands.apiAssert.sizeLimit", {
 								size: formatBytes(size),
 								limit: formatBytes(maxSize),
 							}),
-			});
-		}
-
-		// Header assertion
+				],
+			);
 		const headers = expectedHeaders.length ? response.headers() : {};
-		for (const { name: headerName, value: expectedValue } of expectedHeaders) {
-			const key = headerName.toLowerCase();
-			const actualValue = Object.hasOwn(headers, key)
-				? (headers[key] ?? null)
+		for (const { name: headerName, value: expected } of expectedHeaders) {
+			const header = headerName.toLowerCase();
+			const actual = Object.hasOwn(headers, header)
+				? (headers[header] ?? null)
 				: null;
-
-			if (expectedValue === "*") {
-				assertions.push({
-					name: t("commands.apiAssert.headerLabel", {
-						headerName: headerName.trim(),
-					}),
-					passed: actualValue !== null,
-					detail: actualValue ?? t("commands.apiAssert.notPresent"),
-				});
-			} else {
-				assertions.push({
-					name: t("commands.apiAssert.headerLabel", {
-						headerName: headerName.trim(),
-					}),
-					passed: actualValue === expectedValue,
-					detail: t("commands.apiAssert.expectedHeaderValue", {
-						actualValue,
-						expectedValue,
-					}),
-				});
-			}
+			record(
+				{
+					kind: "header",
+					header,
+					expected,
+					actual,
+					passed: expected === "*" ? actual !== null : actual === expected,
+				},
+				() => [
+					t("commands.apiAssert.headerLabel", { headerName }),
+					expected === "*"
+						? (actual ?? t("commands.apiAssert.notPresent"))
+						: t("commands.apiAssert.expectedHeaderValue", {
+								actualValue: actual,
+								expectedValue: expected,
+							}),
+				],
+			);
 		}
-
-		// Schema validation
 		if (schema) {
-			try {
-				if (body === undefined)
-					throw new Error(
-						bodyFailure ?? t("commands.apiAssert.responseBodyUnavailable"),
-					);
-				const issues = validateSchema(JSON.parse(body), schema.rules);
-				assertions.push({
-					name: t("commands.apiAssert.label.schema"),
-					passed: issues.length === 0,
-					detail: issues.length
-						? issues.slice(0, 3).join("; ")
-						: t("commands.apiAssert.validAgainst", { path: schema.path }),
-				});
-			} catch (error) {
-				assertions.push({
-					name: t("commands.apiAssert.label.schema"),
-					passed: false,
-					detail:
+			const base = {
+				kind: "schema",
+				schemaPath: schema.path,
+				expected: true,
+			} as const;
+			const label = () => t("commands.apiAssert.label.schema");
+			let parsed: unknown;
+			let parseFailure: string | undefined;
+			if (body !== undefined) {
+				try {
+					parsed = JSON.parse(body);
+				} catch (error) {
+					parseFailure = error instanceof Error ? error.message : String(error);
+				}
+			}
+			if (body === undefined || parseFailure !== undefined) {
+				record(
+					{
+						...base,
+						passed: false,
+						actual: null,
+						reason: body === undefined ? "BODY_UNAVAILABLE" : "INVALID_JSON",
+					},
+					() => [
+						label(),
 						t("commands.apiAssert.validationError") +
-						(error instanceof Error ? error.message : String(error)),
-				});
+							(parseFailure ??
+								bodyFailure ??
+								t("commands.apiAssert.responseBodyUnavailable")),
+					],
+				);
+			} else {
+				const result = validateSchema(parsed, schema.rules);
+				const passed = result.issueCount === 0;
+				record({ ...base, passed, actual: passed, ...result }, () => [
+					label(),
+					passed
+						? t("commands.apiAssert.validAgainst", { path: schema.path })
+						: result.issues.map(formatIssue).join("; "),
+				]);
 			}
 		}
-
-		const result: ApiAssertResult = {
-			url,
-			method,
-			status,
-			timing,
-			size,
-			assertions,
-		};
-
+		const result = { url, method, status, timing, size, assertions };
 		const passed = assertions.filter((a) => a.passed).length;
 		const allPassed = passed === assertions.length;
 		if (json) {
 			return allPassed
 				? jsonResponse(result)
-				: { ok: false, error: JSON.stringify(result) };
+				: {
+						ok: false,
+						error: t("commands.apiAssert.resultAssertionsPassed", {
+							passed,
+							length: assertions.length,
+						}),
+						report: jsonResponse(result),
+						details: {
+							failedAssertions: assertions.flatMap((a, index) =>
+								a.passed ? [] : [index],
+							),
+						},
+					};
 		}
 
 		const duration = timing === null ? "" : ` (${timing.toFixed(1)}ms)`;
-		const lines = [
+		lines.unshift(
 			t("commands.apiAssert.apiAssert", { method, url, status, duration }),
-		];
-		for (const a of assertions) {
-			lines.push(`  ${a.passed ? "[PASS]" : "[FAIL]"} ${a.name}: ${a.detail}`);
-		}
+		);
 		lines.push("");
 		lines.push(
 			t("commands.apiAssert.resultAssertionsPassed", {
@@ -361,6 +424,12 @@ export async function handleApiAssert(
 		if (err instanceof errors.TimeoutError) {
 			return {
 				ok: false,
+				details: {
+					reason: "RESPONSE_TIMEOUT",
+					urlPattern,
+					timeoutMs: wait.timeout,
+					...(expectedMethod && { method: expectedMethod }),
+				},
 				error: t("commands.apiAssert.noMatchingRequestWithinMs", {
 					urlPattern,
 					timeout: wait.timeout,
@@ -369,6 +438,7 @@ export async function handleApiAssert(
 		}
 		return {
 			ok: false,
+			details: { reason: "EVALUATION_FAILED", urlPattern },
 			error: t("commands.apiAssert.apiAssertionFailed", { message }),
 		};
 	}
@@ -383,63 +453,84 @@ function formatBytes(bytes: number): string {
 /**
  * Minimal JSON Schema validator supporting type, required, properties, items, enum, pattern.
  */
-function validateSchema(
-	data: unknown,
-	schema: JsonSchema,
-	path = "$",
-): string[] {
-	if (typeof schema === "boolean")
-		return schema ? [] : [t("commands.apiAssert.schemaRejectsValue", { path })];
-	const actualType = Array.isArray(data)
-		? "array"
-		: data === null
-			? "null"
-			: typeof data;
-	if (
-		schema.type &&
-		schema.type !== actualType &&
-		!(schema.type === "integer" && Number.isInteger(data))
-	)
-		return [
-			t("commands.apiAssert.expectedTypeGot", {
-				path,
-				type: schema.type,
-				actualType,
-			}),
-		];
-	const issues: string[] = [];
-	if (
-		schema.enum &&
-		!schema.enum.some((value) => isDeepStrictEqual(value, data))
-	)
-		issues.push(t("commands.apiAssert.valueNotInEnum", { path }));
-	if (
-		schema.pattern !== undefined &&
-		typeof data === "string" &&
-		!compileSafePattern(schema.pattern).test(data)
-	)
-		issues.push(
-			t("commands.apiAssert.doesNotMatchPattern", {
-				path,
-				pattern: schema.pattern,
-			}),
-		);
-	if (Array.isArray(data) && schema.items !== undefined) {
-		const items = schema.items;
-		for (const [index, item] of data.entries())
-			issues.push(...validateSchema(item, items, `${path}[${index}]`));
-	} else if (actualType === "object" && data !== null) {
-		const object = data as Record<string, unknown>;
-		for (const key of schema.required ?? []) {
-			if (!Object.hasOwn(object, key))
-				issues.push(
-					t("commands.apiAssert.missingRequiredProperty", { path, key }),
-				);
+function validateSchema(data: unknown, schema: JsonSchema) {
+	// Keep only a bounded sample. Paths preserve arbitrary property names without including response values.
+	const issues: SchemaIssue[] = [];
+	let issueCount = 0;
+	function report(issue: SchemaIssue) {
+		issueCount++;
+		if (issues.length < 3) issues.push(issue);
+	}
+	function visit(data: unknown, schema: JsonSchema, path: SchemaIssue["path"]) {
+		if (typeof schema === "boolean") {
+			if (!schema) report({ code: "REJECTED", path });
+			return;
 		}
-		for (const [key, rules] of Object.entries(schema.properties ?? {})) {
-			if (Object.hasOwn(object, key))
-				issues.push(...validateSchema(object[key], rules, `${path}.${key}`));
+		const actual = Array.isArray(data)
+			? "array"
+			: data === null
+				? "null"
+				: typeof data;
+		if (
+			schema.type &&
+			schema.type !== actual &&
+			!(schema.type === "integer" && Number.isInteger(data))
+		) {
+			report({ code: "TYPE", path, expected: schema.type, actual });
+			return;
+		}
+		if (
+			schema.enum &&
+			!schema.enum.some((value) => isDeepStrictEqual(value, data))
+		)
+			report({ code: "ENUM", path });
+		if (
+			schema.pattern !== undefined &&
+			typeof data === "string" &&
+			!compileSafePattern(schema.pattern).test(data)
+		)
+			report({ code: "PATTERN", path, pattern: schema.pattern });
+		if (Array.isArray(data) && schema.items !== undefined) {
+			for (const [i, item] of data.entries())
+				visit(item, schema.items, [...path, i]);
+		} else if (actual === "object" && data !== null) {
+			const object = data as Record<string, unknown>;
+			for (const key of schema.required ?? []) {
+				if (!Object.hasOwn(object, key))
+					report({ code: "REQUIRED", path, key });
+			}
+			for (const [key, rules] of Object.entries(schema.properties ?? {})) {
+				if (Object.hasOwn(object, key))
+					visit(object[key], rules, [...path, key]);
+			}
 		}
 	}
-	return issues;
+	visit(data, schema, []);
+	return { issues, issueCount, truncated: issueCount > issues.length };
+}
+
+function formatIssue(issue: SchemaIssue) {
+	const path = `${issue.path.map((part) => (typeof part === "number" ? `[${part}]` : `.${part}`)).join("")}`;
+	switch (issue.code) {
+		case "REJECTED":
+			return t("commands.apiAssert.schemaRejectsValue", { path });
+		case "TYPE":
+			return t("commands.apiAssert.expectedTypeGot", {
+				path,
+				type: issue.expected,
+				actualType: issue.actual,
+			});
+		case "ENUM":
+			return t("commands.apiAssert.valueNotInEnum", { path });
+		case "PATTERN":
+			return t("commands.apiAssert.doesNotMatchPattern", {
+				path,
+				pattern: issue.pattern,
+			});
+		case "REQUIRED":
+			return t("commands.apiAssert.missingRequiredProperty", {
+				path,
+				key: issue.key,
+			});
+	}
 }

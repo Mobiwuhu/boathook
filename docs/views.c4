@@ -20,6 +20,7 @@ views {
       boathook.daemon.execution,
       boathook.daemon.builtins,
       boathook.daemon.scripts,
+      boathook.daemon.interception,
       boathook.daemon.observations,
       boathook.daemon.scheduler,
       boathook.daemon.lifecycle,
@@ -55,7 +56,7 @@ views {
 
   view lifecycle of boathook.daemon {
     title 'boathook · 页面与插件生命周期'
-    description '先准备 Context，再登记并准备 Page。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'
+    description '从认证状态模板首次启动时，先恢复 Cookie 和 localStorage，再准备插件与页面。正常退出先释放页面和上下文的插件资源，再关闭浏览器。'
     include
       boathook.daemon.lifecycle,
       boathook.daemon.diagnostics,
@@ -70,8 +71,9 @@ views {
 
   view browserState of boathook.daemon {
     title 'boathook · 浏览器状态命令'
-    description 'Cookie 修改独占会话并定位到精确主机和路径。网页存储在绑定页的顶层文档核对来源。'
+    description 'Cookie 修改独占会话。网页存储在绑定页按来源隔离。网络拦截和消息历史由各标签页独立管理。'
     include boathook.daemon.scheduler, boathook.daemon.execution,
+      boathook.daemon.interception, boathook.daemon.diagnostics, boathook.daemon.tabs,
       boathook.daemon.builtins, boathook.daemon.operations, chrome
     autoLayout TopBottom 44 44
   }
