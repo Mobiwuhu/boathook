@@ -68,6 +68,8 @@ describe("screenshot command", () => {
 			"Page.captureScreenshot",
 			"Page.captureScreenshot",
 		]);
+		for (const [, params] of send.mock.calls)
+			expect(params).toMatchObject({ format: "png", optimizeForSpeed: true });
 	});
 	test("does not loop, repeat transport failures or retry after cancellation", async () => {
 		for (const error of [unavailable, new Error("Target closed")]) {
@@ -225,6 +227,7 @@ describe("screenshot command", () => {
 			"Page.captureScreenshot",
 			{
 				format: "png",
+				optimizeForSpeed: true,
 				clip: { ...page.element, scale: 1 },
 				captureBeyondViewport: true,
 			},
@@ -332,8 +335,17 @@ describe("screenshot command", () => {
 			images.point(page, shot.screenshotId, { x: 0, y: 0 }),
 		).rejects.toMatchObject({ code: "STALE_SCREENSHOT" });
 	});
+	test("JPEG screenshots keep the default encoder", async () => {
+		const { capture, send } = mockPage();
+		await capture({ path: join(TEST_DIR, "image.jpg"), viewport: true });
+		expect(send).toHaveBeenCalledWith(
+			"Page.captureScreenshot",
+			{ format: "jpeg", captureBeyondViewport: false, clip: undefined },
+			expect.any(Object),
+		);
+	});
 	test("a diagnostic image does not displace a measured screenshot", async () => {
-		const { images, capture, page } = mockPage();
+		const { images, capture, page, send } = mockPage();
 		const shot = await capture({
 			path: join(TEST_DIR, "source.png"),
 			viewport: false,
@@ -343,6 +355,11 @@ describe("screenshot command", () => {
 			path: join(TEST_DIR, "diagnostic.png"),
 			viewport: true,
 		});
+		expect(send).toHaveBeenLastCalledWith(
+			"Page.captureScreenshot",
+			{ format: "png", captureBeyondViewport: false, clip: undefined },
+			expect.any(Object),
+		);
 		expect(
 			await images.point(page, shot.screenshotId, { x: 0.5, y: 0.5 }),
 		).toEqual({ x: 50, y: 45 });
