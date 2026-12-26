@@ -40,7 +40,7 @@ export async function checkTabPolicy(
 					"function frame(){out.dataset.frames=String(++frames); requestAnimationFrame(frame)} requestAnimationFrame(frame);",
 					'document.addEventListener("freeze",()=>out.dataset.frozen="yes");',
 					'document.addEventListener("resume",()=>out.dataset.frozen="no");',
-					'setInterval(()=>{const start=performance.now(); while(performance.now()-start<2) work+=Math.sqrt(work+2); out.dataset.ticks=String(++ticks); void fetch("/beat?tag="+location.pathname);},60);',
+					'document.addEventListener("measure",()=>setInterval(()=>{const start=performance.now(); while(performance.now()-start<2) work+=Math.sqrt(work+2); out.dataset.ticks=String(++ticks); void fetch("/beat?tag="+location.pathname);},60),{once:true});',
 					"</script>",
 				].join(""),
 				{ headers: { "content-type": "text/html" } },
@@ -115,12 +115,20 @@ export async function checkTabPolicy(
 			"typed",
 		);
 		assert.equal(await cli("--tab", "front", "get", "value", "#field"), "");
-		await cli(
-			"--tab",
-			"background",
-			"form",
-			"--data",
-			JSON.stringify({ Field: "checked", Enable: true }),
+		assert.deepEqual(
+			await data(
+				"--tab",
+				"background",
+				"form",
+				"--data",
+				JSON.stringify({ Field: "checked", Enable: true }),
+			),
+			{
+				filled: [
+					{ key: "Field", result: { requestedLength: 7, actualLength: 7 } },
+					{ key: "Enable", result: { checked: true, changed: true } },
+				],
+			},
 		);
 		assert.equal(
 			await cli("--tab", "background", "element-count", "input:checked"),
@@ -137,6 +145,14 @@ export async function checkTabPolicy(
 		assert.equal(await focus("front"), "true");
 		const live = await keep("background", "live");
 		assert.equal(live.focusEmulated, true);
+		// Only the scheduling checks need continuous CPU work and network traffic.
+		for (const tab of ["background", "front"])
+			await cli(
+				"--tab",
+				tab,
+				"eval",
+				'document.dispatchEvent(new Event("measure"))',
+			);
 		const countBefore = beats.get("/background") ?? 0;
 		await Bun.sleep(950);
 		const liveMetrics = await metrics("background");

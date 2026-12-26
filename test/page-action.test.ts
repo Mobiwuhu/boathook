@@ -1,6 +1,7 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { type BrowserContext, errors, type Page } from "playwright";
+import { writeCommandResponse } from "../apps/cli/src/cli/output.ts";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
 import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
 import { Operation } from "../packages/core/src/runtime/operation.ts";
@@ -139,8 +140,9 @@ test.each([
 		});
 		if (fails)
 			await expect(attempt).rejects.toThrow(/down failed[\s\S]*restore failed/);
-		else
-			expect(await attempt).toMatchObject({
+		else {
+			const response = await attempt;
+			expect(response).toMatchObject({
 				ok: false,
 				code: "TAB_KEEP_ROLLBACK_FAILED",
 				error: expect.stringContaining("Do not repeat"),
@@ -154,6 +156,24 @@ test.each([
 					},
 				},
 			});
+			const exitCode = process.exitCode ?? 0;
+			const out = spyOn(process.stdout, "write").mockReturnValue(true);
+			const err = spyOn(process.stderr, "write").mockReturnValue(true);
+			try {
+				expect(await writeCommandResponse("keydown", response, {})).toBe(false);
+				expect(process.exitCode).toBe(1);
+				expect(JSON.parse(String(out.mock.calls[0]?.[0])).action.status).toBe(
+					"completed",
+				);
+				expect(err).toHaveBeenCalledWith(
+					expect.stringMatching(/TAB_KEEP_ROLLBACK_FAILED: .*Do not repeat/),
+				);
+			} finally {
+				out.mockRestore();
+				err.mockRestore();
+				process.exitCode = exitCode;
+			}
+		}
 		expect(events).toEqual(["focus", "down", "restore", "up"]);
 		expect(await run({ command: "title" })).toMatchObject({ ok: true });
 		await expect(

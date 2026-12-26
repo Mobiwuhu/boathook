@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { withLanguage } from "@boathook/i18n";
 import { workflowsCommands } from "../packages/core/src/commands/definitions/workflows.ts";
 import { prepareCli } from "./support/commands.ts";
 
@@ -145,6 +146,16 @@ test("form resolves accessible names, labels and placeholders using the element 
 		"",
 	]);
 	expect(setChecked.mock.calls.map(([value]) => value)).toEqual([true, false]);
+	await withLanguage("zh-CN", async () => {
+		expect(await action.run(context)).toMatchObject({
+			ok: true,
+			data: expect.stringMatching(/^已填写 5 个字段：\n/),
+		});
+		expect(await action.run(formContext().context)).toMatchObject({
+			ok: false,
+			error: expect.stringMatching(/^5 个字段填写失败：\n/),
+		});
+	});
 });
 
 test.each([

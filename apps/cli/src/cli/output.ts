@@ -43,11 +43,15 @@ export async function writeCommandResponse(
 		response.exitCode ?? 1,
 	);
 	if (response.report && !target.json) {
-		process.exitCode = error.exitCode;
 		process.stdout.write(
 			/* i18n-technical: Emit already formatted report */ `${commandText(response.report)}\n`,
 		);
-		return false;
+		// A structured receipt can describe a completed action without explaining
+		// a subsequent cleanup failure. Only text reports stand on their own.
+		if (response.report.format !== "json") {
+			process.exitCode = error.exitCode;
+			return false;
+		}
 	}
 	writeError(command, error, target.json, target.session, {
 		data: response.report && commandData(response.report),

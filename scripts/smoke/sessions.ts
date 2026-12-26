@@ -42,6 +42,7 @@ import {
 	browserStartTimeoutMs,
 	daemonPrepareTimeoutMs,
 } from "../../packages/core/src/session/startup.ts";
+import { instanceSchema } from "../../packages/core/src/session/store.ts";
 import { checkClipboard } from "./clipboard.ts";
 import { checkConditions } from "./conditions.ts";
 import { checkDialogs } from "./dialogs.ts";
@@ -1902,6 +1903,7 @@ async function checkEventCapture() {
 			})`,
 		);
 		await withTimeout(() => requested.promise, 5_000);
+		const { socketPath, token } = await daemonEndpoint(name);
 		const subscription = command([
 			...scoped,
 			"--timeout",
@@ -1912,13 +1914,19 @@ async function checkEventCapture() {
 			"--idle-timeout",
 			"3",
 		]);
-		// Release the browser's log after the daemon has started the subscription.
+		// Probe the same daemon directly. Starting a status CLI can outlast the
+		// subscription's idle window on a loaded runner.
 		const admissionDeadline = performance.now() + 5_000;
-		while (
-			JSON.parse(await run("--json", "session", "status", name)).data
-				.activeCommand?.command !== "subscribe"
-		) {
+		for (;;) {
+			const live = await sendPayload(
+				socketPath,
+				{ token, command: instanceCommand },
+				probeTimeoutMs,
+			);
+			assert(live.ok && "data" in live, "Could not inspect subscription");
+			const active = instanceSchema.parse(live.data).activeCommand;
 			assert(performance.now() < admissionDeadline, "subscribe did not start");
+			if (active?.command === "subscribe" && active.phase === "running") break;
 			await Bun.sleep(25);
 		}
 		release.resolve();
@@ -5466,8 +5474,24 @@ async function checkInstalledPlugin(url: string) {
 		JSON.parse(await run("--json", ...scoped, "plugin", "list")).data.map(
 			({ id }: { id: string }) => id,
 		);
-	const tabs = async () =>
-		JSON.parse(await run("--json", ...scoped, "tab", "list")).data;
+	const retainedUrl = new URL("/retained-tab", url).href;
+	const tabs = async () => {
+		// tab list reads cached titles. Wait for both load notifications before
+		// comparing the complete records across plugin restarts.
+		const deadline = performance.now() + 5_000;
+		for (;;) {
+			const rows: { url: string; title: string | null }[] = JSON.parse(
+				await run("--json", ...scoped, "tab", "list"),
+			).data;
+			assert.deepEqual(
+				rows.map((tab) => tab.url),
+				[url, retainedUrl],
+			);
+			if (rows.every((tab) => tab.title === "Smoke ready")) return rows;
+			assert(performance.now() < deadline, JSON.stringify(rows));
+			await Bun.sleep(50);
+		}
+	};
 	const titleCommand = [...scoped, "plugin", installed.id, "title"];
 	assert.deepEqual(await listedIds(), [installed.id, other]);
 	assert.equal(
@@ -5486,7 +5510,7 @@ async function checkInstalledPlugin(url: string) {
 		"Bundled dependency: preview: Named plugin page",
 	);
 	await run(...pluginTab, "tab", "close");
-	await run(...scoped, "tab", "new", new URL("/retained-tab", url).href);
+	await run(...scoped, "tab", "new", retainedUrl);
 	const savedTabs = await tabs();
 	const failed = await command([
 		"--json",
@@ -5632,9 +5656,11 @@ const suites: Record<Suite, () => Promise<void>> = {
 		await checkSessions(fixture.url.href);
 		await checkIdleShutdown(fixture.url.href);
 		await checkDispatch();
+		// Exercise the next script on the same tab immediately after cancellation,
+		// before the unrelated burst of CLI argument-error cases in checkRunCode.
+		await checkCancellation();
 		await checkPaths();
 		await checkRunCode();
-		await checkCancellation();
 		await checkForcedStop(fixture.url.href);
 		await run("session", "stop", "qa");
 		await checkTabs();
