@@ -18,7 +18,7 @@ export async function checkInterception({
 	const ended = new Set<string>();
 	let refused = 0;
 	const html = `<!doctype html><title>Plans</title><button id=save>Save</button><p id=detail></p><p id=notice></p><button id=go>Connect</button><p id=messages></p><p id=closed></p>
- <button id=pair>Pair</button><p id=replies></p>
+ <button id=pair>Pair</button><p id=replies></p><button id=again>Send again</button>
  <button id="stream">Stream</button>
  <script>
  stream.onclick=()=>{
@@ -54,6 +54,7 @@ export async function checkInterception({
  go.onclick=()=>{
   messages.textContent='';document.querySelector('#closed').textContent='';
   const socket=new WebSocket('ws://'+location.host+'/ws');socket.binaryType='arraybuffer';
+  again.onclick=()=>socket.send('next');
   socket.onopen=()=>socket.send('ping');
   socket.onmessage=e=>messages.textContent+=(typeof e.data==='string'?e.data:new Uint8Array(e.data).join(','))+'|';
   socket.onclose=()=>document.querySelector('#closed').textContent='closed';
@@ -173,14 +174,7 @@ export async function checkInterception({
 		return (await getSockets()).at(-1);
 	};
 	const addSocket = (...options: string[]) =>
-		data(
-			"intercept",
-			"add",
-			"**/ws",
-			"--resource-type",
-			"websocket",
-			...options,
-		);
+		data("intercept", "add", "**/ws", "--type", "websocket", ...options);
 	try {
 		await file(
 			"interception-config.json",
@@ -430,7 +424,7 @@ export async function checkInterception({
 			scoped,
 			"--method",
 			"POST",
-			"--resource-type",
+			"--type",
 			"fetch",
 			"--status",
 			"423",
@@ -462,6 +456,33 @@ export async function checkInterception({
 				"POST /api/guard/scoped",
 			],
 		);
+		await cli("intercept", "remove", scoped);
+		assert.equal(
+			await fail("intercept", "add", scoped, "--method", "POST"),
+			"INVALID_ARGUMENTS",
+		);
+		assert.equal(
+			await fail("intercept", "add", `ws://${site.url.host}/ws`, "--abort"),
+			"INVALID_ARGUMENTS",
+		);
+		const blockedRule = await data(
+			"intercept",
+			"add",
+			scoped,
+			"--type",
+			"fetch",
+			"--abort",
+		);
+		assert.equal(
+			await fail("intercept", "add", scoped, "--type", "xhr", "--abort"),
+			"INTERCEPT_CONFLICT",
+		);
+		assert.equal(await probe("scoped"), "blocked");
+		assert.equal(
+			(await data("intercept", "list"))[0].ruleId,
+			blockedRule.ruleId,
+		);
+		assert.equal(calls.filter((c) => c === "POST /api/guard/scoped").length, 2);
 		await cli("intercept", "remove", scoped);
 		console.log(
 			"PASS: same-URL concurrency, chained fallback, single GET dispatch, guarded writes, replacement and timeout",
@@ -708,6 +729,7 @@ export async function checkInterception({
 			"first|fixture:miss-once|255,0,1|echo:ping|",
 		);
 		await cli("reload");
+		assert.equal((await data("network", "frames", wire.id)).state, "closed");
 		const second = await connect("echo:ping");
 		assert.notEqual(second.id, routed.id);
 		assert.equal(second.socket.dropped, 1);
@@ -739,8 +761,29 @@ export async function checkInterception({
 			pair[0].id,
 			pair[1].id,
 		]);
-		assert.equal((await connect("echo:ping")).socket.source, "wire");
-		await cli("network", "requests", "--clear");
+		const clearAndSend = async (source: string) => {
+			const active = await connect("echo:ping");
+			assert.equal(active.socket.source, source);
+			assert.deepEqual(await data("network", "requests", "--clear"), []);
+			assert.deepEqual((await data("network", "frames", active.id)).frames, []);
+			await cli("click", "#again");
+			await wait("echo:next");
+			const fresh = await data(
+				"network",
+				"frames",
+				active.id,
+				"--direction",
+				"sent",
+			);
+			assert.deepEqual(
+				fresh.frames.map((f: { content: string }) => f.content),
+				["next"],
+			);
+			assert.equal(fresh.sent, 1);
+			assert.equal(sent.at(-1), "next");
+			return active.id;
+		};
+		await clearAndSend("wire");
 		assert.equal(await fail("network", "frames", wire.id), "REQUEST_EVICTED");
 		await cli(
 			"run-code",
@@ -817,7 +860,7 @@ export async function checkInterception({
 			"intercept",
 			"add",
 			"**/stream/*",
-			"--resource-type",
+			"--type",
 			"websocket",
 			"--handler",
 			"ordered.ts",
@@ -864,6 +907,48 @@ export async function checkInterception({
 		await cli("intercept", "clear");
 		console.log(
 			"PASS: ordered Blob, view snapshot and text before close, async final send, acknowledgement and rejected handshake",
+		);
+		ended.delete("/stream/blob");
+		const forwarding = await data(
+			"intercept",
+			"add",
+			"**/stream/*",
+			"--type",
+			"websocket",
+			"--passthrough",
+		);
+		assert.equal(forwarding.passthrough, true);
+		assert.equal(forwarding.handler, undefined);
+		const forwarded = await stream("blob");
+		assert.deepEqual(ordered.splice(0), ["070809", "tail", "0405", "last"]);
+		const snapshot = await data(
+			"network",
+			"frames",
+			forwarded.id,
+			"--content",
+			"all",
+		);
+		assert.deepEqual(
+			snapshot.frames.map((f: { content: string }) => f.content),
+			["BwgJ", "tail", "BAU=", "last"],
+		);
+		assert(
+			snapshot.frames.every(
+				(f: { action: string }) => f.action === "forwarded",
+			),
+		);
+		await cli("intercept", "remove", "**/stream/*");
+		await addSocket("--passthrough");
+		const kept = await clearAndSend("proxy");
+		assert.equal((await data("intercept", "list"))[0].passthrough, true);
+		assert.deepEqual(
+			(await data("intercept", "remove", "**/ws")).closedConnectionIds,
+			[kept],
+		);
+		await wait("closed");
+		assert.equal((await connect("echo:ping")).socket.source, "wire");
+		console.log(
+			"PASS: explicit WebSocket passthrough, Blob order, live history reset, removal and direct reconnect",
 		);
 		await addSocket("--handler", "echo.ts");
 		await connect("mock:ping");

@@ -13,6 +13,7 @@ export type RuleOptions = {
 	types?: Set<string>;
 	handler?: string;
 	abort?: boolean;
+	passthrough?: boolean;
 	status: number;
 	body: string;
 	contentType: string;
@@ -67,8 +68,16 @@ export class Rule {
 		if (error) this.fail(error, id);
 	}
 	describe(history: PageDiagnostics) {
-		const { abort, handler, types, status, contentType, method, allowOrigin } =
-			this.options;
+		const {
+			abort,
+			passthrough,
+			handler,
+			types,
+			status,
+			contentType,
+			method,
+			allowOrigin,
+		} = this.options;
 		const retained = (id?: string) => (id && history.detail(id) ? id : null);
 		return {
 			pattern: this.pattern,
@@ -79,9 +88,11 @@ export class Rule {
 			resourceTypes: types && [...types],
 			...(abort
 				? { abort: true }
-				: handler
-					? { handler: basename(handler) }
-					: { status, contentType }),
+				: passthrough
+					? { passthrough: true }
+					: handler
+						? { handler: basename(handler) }
+						: { status, contentType }),
 			...this.counts,
 			...(types?.has("websocket") && {
 				messages: { ...this.messages },
@@ -173,16 +184,7 @@ export class Interception {
 			: this.lifetime.signal;
 		signal.throwIfAborted();
 		const old = this.rules.get(pattern);
-		if (
-			old &&
-			(old.options.handler ||
-				options.handler ||
-				old.options.method ||
-				options.method ||
-				options.types?.has("websocket") ||
-				old.options.types?.has("websocket")) &&
-			!sameScope(old.options, options)
-		)
+		if (old && !sameScope(old.options, options))
 			throw new CommandError(
 				"INTERCEPT_CONFLICT",
 				t("commands.intercept.conflict", { pattern }),

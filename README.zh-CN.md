@@ -187,7 +187,9 @@ JS
 
 ### 查看请求和页面异常
 
-`network requests` 显示所选标签页最近 500 条请求，包含进行中和失败的请求。`--filter` 按正则匹配列表里展示的 URL，查询参数值会被隐藏。它可与资源类型、HTTP 方法和状态过滤组合，状态支持单个状态码、区间或类别。按字面匹配正则特殊字符时需要转义，例如 `--filter 'api\.example\.com'`。用列表返回的 ID 执行 `network request` 查看详情，包括浏览器提供的请求头和响应头的原值。加 `--content text` 或 `--content all` 可读取 Chrome 仍保留且符合限额的响应正文。`network requests --clear` 清空请求历史。
+`network requests` 显示所选标签页最近 500 条请求和连接，包括进行中和失败的请求。`--filter` 按正则匹配列表里展示的 URL，查询参数值会被隐藏。它可与资源类型、HTTP 方法和状态过滤组合，状态支持单个状态码、区间或类别。按字面匹配正则特殊字符时需要转义，例如 `--filter 'api\.example\.com'`。
+
+用列表返回的 ID 执行 `network request` 查看详情，包括浏览器提供的请求头和响应头的原值。默认 `--content none` 不读正文，`text` 预览文本，`all` 还包含二进制的 Base64。仅预览 Chrome 仍保留、长度已知且不超过 64 KiB 的未压缩响应。超限时 `responseBody` 为 `null`，`responseBodyHint` 提示用 `network response-body ID` 读取完整正文。
 
 通过同一个 ID 可以单独读取一项，命令分别是 `network request-headers`、`network response-headers`、`network request-body` 和 `network response-body`。独立正文命令读取 Chrome 能返回的内容，文本直接输出，二进制响应保存为文件。用 `--filename` 指定保存路径。使用 `--json` 时，保存成功返回路径，正文不可读取时返回 `null`。事件流关闭后才能读取它的响应正文。
 
@@ -201,13 +203,15 @@ boathook --session qa network response-headers REQUEST_ID
 boathook --session qa network request-body REQUEST_ID
 boathook --session qa network response-body REQUEST_ID
 boathook --session qa network response-body REQUEST_ID --filename response.bin
-boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
+boathook --session qa intercept add '**/analytics/**' --abort --type fetch
 boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
 boathook --session qa console --level error
 boathook --session qa console --exceptions --clear
 ```
 
-`intercept add` 按 URL 模式匹配请求，也可限定逗号分隔的资源类型。`--abort` 中断匹配的请求。模拟响应可用 `--allow-origin` 允许一个精确的 HTTP(S) 来源读取。
+查询历史时用正则 `network requests --filter '/api/save$'`。改变后续请求时用 Playwright 通配模式，例如 `intercept add '**/api/save' --method POST --status 503`。固定响应至少指定 `--status` 或 `--body`，只传正文时状态码为 200，只传状态码时正文为空。`--content-type` 指定响应的 MIME 类型，默认 `application/json`。用 `--allow-origin` 允许一个精确的 HTTP(S) 来源读取模拟响应。
+
+**从 9.5.0 升级**时，将 `intercept add` 的 `--resource-type` 改为 `--type`。依赖默认空响应的脚本须加 `--status 200`。同一通配模式下，改变方法或资源类型会返回 `INTERCEPT_CONFLICT` 并保留原规则。需要同时拦截两种类型时，一次指定 `--type fetch,xhr`。
 
 ### 查看 WebSocket 消息
 
@@ -217,7 +221,19 @@ boathook --json --session qa --tab edit network request CONNECTION_ID
 boathook --json --session qa --tab edit network frames CONNECTION_ID --direction received --content all
 ```
 
-每次重连都会得到新的 ID。通过请求详情查看握手和 `socket.state`。收发方向以页面为准，省略 `--direction` 可查看双向消息。默认 `--content text` 返回文本和二进制摘要，`none` 仅返回元数据，`all` 还返回二进制的 Base64。每页共保留最近 500 条请求和连接，消息最多 1,000 条、正文合计最多 4 MiB。单条超过 1 MiB 时仅记录元数据。解码前检查 `evicted`、`truncated` 和 `unavailable`。直连时 Chrome 可能把非空 Blob 的发送内容报告为空。无法判断长度的二进制消息标记为 `unavailable: true` 和 `bytes: null`，省略正文。消息和请求头可能包含敏感信息。清空网络历史会保留规则和累计计数。
+查看已有连接无需登记规则。每次重连都会得到新的 ID。通过请求详情查看握手和 `socket.state`。方向以页面为准，省略 `--direction` 可查看双向消息。默认 `--content text` 返回文本和二进制摘要，`none` 仅返回元数据，`all` 还返回已保留二进制的 Base64。每页最多保留 1,000 条消息、正文合计最多 4 MiB。单条超过 1 MiB 时仅记录元数据。解码前检查 `evicted`、`truncated` 和 `unavailable`。消息和请求头可能包含敏感信息。
+
+直连时 Chrome 可能省略页面发送的 Blob 正文。无法判断长度时会标记 `unavailable: true` 和 `bytes: null`。若需采集后续发送的 Blob，在建连前运行以下命令，再让页面重新连接。`--passthrough` 将匹配的新连接与**真实服务**双向原样转发并按上述限额记录消息，无需脚本。它无法补录旧消息。替换或撤销规则会关闭接管的连接。
+
+```bash
+boathook --session qa --tab edit intercept add '**/ws' --type websocket --passthrough
+# 页面重连并发送消息后，用新连接的 ID 读取正文
+boathook --json --session qa --tab edit network requests --type websocket
+boathook --json --session qa --tab edit network frames CONNECTION_ID --direction sent --content all
+boathook --session qa --tab edit intercept remove '**/ws'
+```
+
+单独执行 `network requests --clear` 会清除 HTTP 记录、已结束的连接、旧消息和握手头，并重置消息计数。活跃和建连中的连接沿用原 ID 记录新消息。拦截规则及其累计计数保留。
 
 ### 在同一页跨命令模拟请求
 
@@ -231,15 +247,15 @@ boathook --json --session qa --tab edit network requests --method POST
 boathook --json --session qa --tab edit network request REQUEST_ID
 boathook --session qa --tab edit intercept remove "$pattern"
 
-boathook --session qa --tab edit intercept add '**/ws' --resource-type websocket --handler ./examples/events.ts
+boathook --session qa --tab edit intercept add '**/ws' --type websocket --handler ./examples/events.ts
 boathook --session qa --tab edit intercept remove '**/ws'
 ```
 
 [plan.js](examples/plan.js) 默认导出 `(route, request)`。第一次保存返回 503，第二次返回 200，随后查询详情时只改写标题。先确认页面显示本次错误，再重试。将请求详情里 `interceptions` 的规则 ID 与登记回执对照。`mocked` 且 `upstream: not_sent` 表示该规则在本地应答，不能据此确认后端已保存。Service Worker 接管的请求和弹窗首个请求可能绕过页面路由。
 
-- HTTP 规则按 Playwright URL glob 匹配，可叠加 `--method POST` 和 `--resource-type xhr,fetch`。固定应答、`--abort`、`--handler FILE` 三选一。后登记的规则优先，脚本用 `route.fulfill()` 本地应答或 `route.abort()` 中止请求。跨域读取模拟响应需要显式指定 `--allow-origin`。
+- HTTP 规则按 Playwright URL glob 匹配，可叠加 `--method POST` 和 `--type xhr,fetch`。固定应答、`--abort`、`--handler FILE` 三选一。后登记的规则优先，脚本用 `route.fulfill()` 本地应答或 `route.abort()` 中止请求。跨域读取模拟响应需要显式指定 `--allow-origin`。
 - 加工上游响应时只能调用一次 `route.fetch({ maxRedirects: 0 })`，之后只能应答或中止。API 客户端会绕过浏览器插件规则，因此首版只允许无插件会话中的同源 GET，排除导航和事件流。动态正文解码后上限为 4 MiB。禁止加工后再次放行原请求。
-- WebSocket 必须用 `--resource-type websocket` 搭配 `--abort` 或 `--handler`，只影响后续新连接。纯本地回显可写 `export default ws => ws.onMessage(m => ws.send(m))`。[events.ts](examples/events.ts) 用 `ws.connectToServer()` 连接真实服务，丢弃第一次匹配的推送。在某一方向注册监听后，脚本负责该方向的转发。丢弃的推送标为 `action: dropped`，不计入页面已接收数。
+- WebSocket 必须用 `--type websocket` 搭配 `--abort`、`--passthrough` 或 `--handler FILE` 三者之一，只影响后续新连接。纯本地回显可写 `export default ws => ws.onMessage(m => ws.send(m))`。[events.ts](examples/events.ts) 用 `ws.connectToServer()` 连接真实服务，丢弃第一次匹配的推送。在某一方向注册监听后，脚本负责该方向的转发。丢弃的推送标为 `action: dropped`，不计入页面已接收数。
 - `intercept list` 在代理建连期间显示 `pending`。浏览器确认上游连接打开后计入 `fetched`，握手失败计入 `failed` 并在 `lastError` 记录连接 ID。每条连接按调用顺序发送 Blob、文本和缓冲区。正常关闭时等待已接收的消息处理完成，等待上限为会话命令时限。显式移除规则会取消未完成的处理。
 - 刷新保留每条规则独立的模块状态。同一模式重新登记时加载成功后才替换。改变方法或资源范围前先移除旧规则。移除、替换和 `intercept clear` 会关闭对应规则接管的连接，关页时释放规则。每次请求或消息处理沿用会话的 `commands.timeout`。抛错或 HTTP 漏答时中止本次操作。超时或 Worker 退出后规则标为 `faulted`，继续阻止匹配流量，直到替换或移除。
 

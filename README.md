@@ -187,7 +187,9 @@ JS
 
 ### Inspect requests and page errors
 
-`network requests` lists the selected tab’s latest 500 requests, including pending and failed requests. `--filter` matches a regular expression against the displayed URL, with query values redacted. Combine it with the resource type, HTTP method, or status filters. Status can be an exact code, class or range. Escape regex metacharacters to match them literally, as in `--filter 'api\.example\.com'`. Use the returned ID with `network request` to inspect details, including the header names and values provided by the browser. Add `--content text` or `--content all` to request an eligible response body while Chrome still retains it. `network requests --clear` clears the request history.
+`network requests` lists the selected tab’s latest 500 requests and connections, including pending and failed requests. `--filter` matches a regular expression against the displayed URL, with query values redacted. Combine it with the resource type, HTTP method, or status filters. Status can be an exact code, class or range. Escape regex metacharacters to match them literally, as in `--filter 'api\.example\.com'`.
+
+Use the returned ID with `network request` to inspect details, including the header names and values provided by the browser. The default `--content none` skips the body. Use `text` for a text preview or `all` to include binary in Base64. Previews require a response that Chrome still retains, with a known uncompressed size up to 64 KiB and no compression. Larger responses return `responseBody: null` and a `responseBodyHint` pointing to `network response-body ID` for the full body.
 
 Use `network request-headers`, `network response-headers`, `network request-body` or `network response-body` with the same ID to read one part. The body commands read what Chrome can supply. Text goes to stdout, and binary response bodies are saved as files. Add `--filename` to save a part to a caller-selected file. With `--json`, a saved file returns its path and an unavailable body returns `null`. An open event stream must finish before its response body can be read.
 
@@ -201,13 +203,15 @@ boathook --session qa network response-headers REQUEST_ID
 boathook --session qa network request-body REQUEST_ID
 boathook --session qa network response-body REQUEST_ID
 boathook --session qa network response-body REQUEST_ID --filename response.bin
-boathook --session qa intercept add '**/analytics/**' --abort --resource-type fetch
+boathook --session qa intercept add '**/analytics/**' --abort --type fetch
 boathook --session qa intercept add '**/api/demo' --body '{}' --allow-origin https://app.example.com
 boathook --session qa console --level error
 boathook --session qa console --exceptions --clear
 ```
 
-`intercept add` matches a URL pattern and optionally a comma-separated list of resource types. `--abort` fails the matched request. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
+Search history with a regular expression such as `network requests --filter '/api/save$'`. Change future traffic with a Playwright glob such as `intercept add '**/api/save' --method POST --status 503`. Fixed responses require `--status` or `--body`. A body alone defaults to 200. A status alone sends an empty body. `--content-type` sets the response MIME type and defaults to `application/json`. Mock responses can expose their body to exactly one HTTP(S) origin using `--allow-origin`.
+
+**Upgrading from 9.5.0** requires replacing `--resource-type` with `--type` on `intercept add`. Add `--status 200` to scripts relying on an implicit empty response. Changing a rule’s method or types for the same glob returns `INTERCEPT_CONFLICT` and keeps the original rule. To cover both types in one rule, use `--type fetch,xhr`.
 
 ### Read WebSocket messages
 
@@ -217,7 +221,19 @@ boathook --json --session qa --tab edit network request CONNECTION_ID
 boathook --json --session qa --tab edit network frames CONNECTION_ID --direction received --content all
 ```
 
-Every connection has its own ID. Check `socket.state` and the handshake in the request detail. Read messages in either direction from the page’s perspective. The default `--content text` includes text and binary metadata. Use `none` for metadata only or `all` for Base64 binary payloads too. The page shares a history of 500 requests and connections, up to 1,000 messages and 4 MiB of payload. Individual messages over 1 MiB have metadata only. Check `evicted`, `truncated` and `unavailable` before decoding. Chrome can report an empty payload for a nonempty Blob on a direct connection. An ambiguous binary send has `unavailable: true`, `bytes: null` and no content. Headers and messages may contain secrets. Clearing history leaves rules and counters in place.
+Reading an existing connection requires no rule. Every connection has its own ID. Check `socket.state` and the handshake in the request detail. Directions are relative to the page. Omit `--direction` to see both. The default `--content text` includes text and binary metadata. Use `none` for metadata only or `all` for retained Base64 binary payloads too. Each tab retains up to 1,000 messages and 4 MiB of payload. Individual messages over 1 MiB have metadata only. Check `evicted`, `truncated` and `unavailable` before decoding. Headers and messages may contain secrets.
+
+Chrome can omit the payload of an outgoing Blob on a direct connection. An ambiguous binary send has `unavailable: true`, `bytes: null` and no content. To capture future Blob sends, register the rule below before the page connects, then reconnect. `--passthrough` forwards matching new connections unchanged in both directions to the **real server** and records messages within those limits without a handler script. It cannot recover earlier messages. Removing or replacing the rule closes its connections.
+
+```bash
+boathook --session qa --tab edit intercept add '**/ws' --type websocket --passthrough
+# After the page reconnects and sends a message, use the new connection ID
+boathook --json --session qa --tab edit network requests --type websocket
+boathook --json --session qa --tab edit network frames CONNECTION_ID --direction sent --content all
+boathook --session qa --tab edit intercept remove '**/ws'
+```
+
+Run `network requests --clear` without filters to erase HTTP records, finished connections, messages and handshake headers, and reset message counts. Open and connecting sockets keep their IDs and record new messages. Rules and their cumulative counts stay in place.
 
 ### Mock one tab across commands
 
@@ -231,15 +247,15 @@ boathook --json --session qa --tab edit network requests --method POST
 boathook --json --session qa --tab edit network request REQUEST_ID
 boathook --session qa --tab edit intercept remove "$pattern"
 
-boathook --session qa --tab edit intercept add '**/ws' --resource-type websocket --handler ./examples/events.ts
+boathook --session qa --tab edit intercept add '**/ws' --type websocket --handler ./examples/events.ts
 boathook --session qa --tab edit intercept remove '**/ws'
 ```
 
 [plan.js](examples/plan.js) exports `(route, request)`. It replies 503 once, then 200, and changes only the title on the next detail GET. Check the page’s error before retrying. Match the request’s `interceptions` to the rule ID. A local `mocked` response with `upstream: not_sent` does not establish persistence. Service Workers and the first request of a popup can escape page routes.
 
-- HTTP rules use a Playwright URL glob. Add `--method POST` or `--resource-type xhr,fetch` to narrow the match. Choose a fixed response, `--abort`, or `--handler FILE`. The newest match runs first. Use `route.fulfill()` for a local response or `route.abort()` to cancel. Only `--allow-origin` can grant cross-origin reads of mock responses.
+- HTTP rules use a Playwright URL glob. Add `--method POST` or `--type xhr,fetch` to narrow the match. Choose a fixed response, `--abort`, or `--handler FILE`. The newest match runs first. Use `route.fulfill()` for a local response or `route.abort()` to cancel. Only `--allow-origin` can grant cross-origin reads of mock responses.
 - To transform a response, use `route.fetch({ maxRedirects: 0 })` once, then fulfill or abort. This is restricted to same-origin GET requests in sessions without plugins, excluding navigations and event streams. The API client bypasses browser plugin rules. Dynamic bodies are limited to 4 MiB after decoding. The original request cannot be forwarded again.
-- WebSocket rules require `--resource-type websocket` with `--abort` or `--handler` and only apply to new connections. For local echo, export `ws => ws.onMessage(m => ws.send(m))` as the default. [events.ts](examples/events.ts) calls `ws.connectToServer()` and drops the first matching server push. A listener owns forwarding in its direction. A dropped push stays visible with `action: dropped` and does not count as received.
+- WebSocket rules require `--type websocket` with exactly one of `--abort`, `--passthrough` or `--handler FILE` and only apply to new connections. For local echo, export `ws => ws.onMessage(m => ws.send(m))` as the default. [events.ts](examples/events.ts) calls `ws.connectToServer()` and drops the first matching server push. A listener owns forwarding in its direction. A dropped push stays visible with `action: dropped` and does not count as received.
 - `intercept list` counts a proxy as `pending` until the browser opens the upstream connection. A successful handshake counts as `fetched`. A rejected handshake increments `failed` and records the connection ID in `lastError`. Each connection preserves the send order of Blob, text and buffer messages. A normal close waits up to the session command timeout for accepted messages to finish. Explicit rule removal cancels pending work.
 - Each rule keeps its own module state through reloads. Same-pattern registration replaces the handler after loading. Remove it first to change the method or resource scope. Removal, replacement and `intercept clear` close the affected routed sockets. Closing the tab releases its rules. Each request or message uses the session’s `commands.timeout`. A thrown error or missing HTTP decision fails the operation. A timeout or worker exit leaves the rule `faulted` and blocks matches until replacement or removal.
 

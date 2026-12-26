@@ -163,7 +163,7 @@ export async function serveSocket(
 	const { handler } = rule;
 	const entry = history.open(
 		ws.url(),
-		handler ? "handler" : "blocked",
+		rule.options.passthrough ? "proxy" : handler ? "handler" : "blocked",
 		rule.id,
 	);
 	const key = entry.id;
@@ -276,8 +276,8 @@ export async function serveSocket(
 	rule.sockets.set(key, { close, inject });
 	ws.onClose(drain);
 	const receive = (direction: Direction) => (payload: SocketPayload) => {
-		if (!handler) return;
 		enqueue(direction, payload, async () => {
+			if (!handler) return write({ direction, payload }, payload);
 			const result = await handler.call(
 				{ kind: "message", key, direction, payload },
 				timeout,
@@ -305,14 +305,16 @@ export async function serveSocket(
 	};
 	try {
 		if (rule.removed) throw "REMOVED";
-		if (!handler) {
+		if (!handler && !rule.options.passthrough) {
 			close("ABORTED");
 			return;
 		}
-		const result = await handler.call(
-			{ kind: "open", key, url: ws.url(), protocols: ws.protocols() },
-			timeout,
-		);
+		const result = handler
+			? await handler.call(
+					{ kind: "open", key, url: ws.url(), protocols: ws.protocols() },
+					timeout,
+				)
+			: { kind: "socket" as const, proxy: true, writes: [] };
 		if (closed || rule.removed) throw "CLOSED";
 		if (result.kind !== "socket") throw "INVALID_RESPONSE";
 		ws.onMessage(receive("sent"));

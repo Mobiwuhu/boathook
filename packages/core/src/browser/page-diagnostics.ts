@@ -268,12 +268,22 @@ export class PageDiagnostics {
 	}
 
 	clearRequests() {
-		this.sockets.clear();
-		this.records.clear();
+		this.sockets.clearMessages();
+		for (const [id, { detail }] of this.records) {
+			const state = detail.socket?.state;
+			if (state === "connecting" || state === "open") {
+				detail.requestHeaders = [];
+				detail.responseHeaders = [];
+				continue;
+			}
+			this.sockets.forget(detail);
+			this.records.delete(id);
+		}
 	}
 
 	clear() {
-		this.clearRequests();
+		this.sockets.clear();
+		this.records.clear();
 		this.errors.clear();
 	}
 

@@ -242,10 +242,44 @@ test("network messages and interception use named fields and resolve scripts at 
 	expect(
 		commandOperands(rule, undefined, "/fixture").fields.options.handler,
 	).toBe("/fixture/mock.ts");
-	for (const flag of ["--method", "--handler"])
+	expect(
+		commandCall([
+			"intercept",
+			"add",
+			"clear",
+			"--type",
+			"websocket",
+			"--passthrough",
+		]),
+	).toMatchObject({
+		command: "intercept add",
+		input: { pattern: "clear", type: "websocket", passthrough: true },
+	});
+	expect(() =>
+		commandCall([
+			"intercept",
+			"add",
+			"**/ws",
+			"--resource-type",
+			"websocket",
+			"--abort",
+		]),
+	).toThrow();
+	for (const flag of ["--method", "--handler", "--type"])
 		expect(() =>
 			commandCall(["intercept", "add", "**/*", flag, "A", flag, "B"]),
 		).toThrow(/Repeated/);
+	expect(() =>
+		commandCall([
+			"intercept",
+			"add",
+			"**/ws",
+			"--type",
+			"websocket",
+			"--passthrough",
+			"--passthrough",
+		]),
+	).toThrow(/Repeated/);
 	expect(() =>
 		commandCall([
 			"network",

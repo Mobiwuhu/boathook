@@ -321,6 +321,23 @@ async function checkOfflineQueries(): Promise<void> {
 	assert.match(addHelp, /--method/);
 	assert.match(addHelp, /--handler/);
 	assert.match(addHelp, /websocket/);
+	assert.match(addHelp, /--passthrough/);
+	assert.doesNotMatch(addHelp, /--resource-type/);
+	for (const path of [
+		["intercept", "add"],
+		...["requests", "request", "frames", ...networkParts].map((part) => [
+			"network",
+			part,
+		]),
+	]) {
+		const info = JSON.parse(await run("--json", "help", ...path)).data
+			.commands[0];
+		assert.ok(info.usage.includes("[--json]"), info.name);
+		for (const flag of info.flags)
+			assert.ok(info.schema.options.properties[flag].description, flag);
+		if (info.name === "network requests")
+			assert.match(info.usage, /\nboathook .* network requests --clear\n/);
+	}
 	for (const part of networkParts) {
 		assert.ok(networkHelp.includes(part), part);
 		const help = JSON.parse(await run("--json", "help", "network", part)).data;
@@ -352,6 +369,10 @@ async function checkOfflineQueries(): Promise<void> {
 			await complete(shell, "intercept", "add", "list", "--h"),
 			/--handler/,
 		);
+		const flags = await complete(shell, "intercept", "add", "list", "--");
+		assert.match(flags, /--type/);
+		assert.match(flags, /--passthrough/);
+		assert.doesNotMatch(flags, /--resource-type/);
 		assert.match(
 			await complete(shell, "session", "re"),
 			/(?:^|[\t\v])rename(?:[:\t\v]|$)/m,

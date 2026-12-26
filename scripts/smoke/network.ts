@@ -297,6 +297,11 @@ export default async ({ page, context, input }) => {
 	assert.equal(await hover(), "已悬停在 #ok 上");
 	assert.match(await validation(), /请选择 --full 或 --selector/);
 	const chineseHelp = (await help()).commands[0];
+	assert.match((await command("help", "network", "frames")).stdout, /页面/);
+	assert.match(
+		(await command("--json", "help", "intercept", "add")).stdout,
+		/新连接/,
+	);
 	const chineseError = await missingOption();
 	const inspected = await session("qa", "config", "inspect");
 	const startup = (await Bun.file(inspected.path).json()).config;

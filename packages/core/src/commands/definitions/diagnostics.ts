@@ -54,7 +54,15 @@ function networkPartCommand(part: NetworkPart, description: string) {
 		description,
 		usage: t("help.diagnostics.sessionNameNetworkPartId", { part }),
 		args: z.object({ id: z.string().min(1) }),
-		options: z.object({ filename: callerPath().min(1).optional() }),
+		options: z.object({
+			filename: callerPath()
+				.min(1)
+				.optional()
+				.meta({
+					callerPath: true,
+					description: t("help.diagnostics.networkFilename"),
+				}),
+		}),
 		plan: () => ({ inspection: true }),
 		run: ({ activeTabState, input, request, signal }) =>
 			networkPart(activeTabState.diagnostics, input.args.id, part, {
@@ -110,12 +118,24 @@ export const diagnosticsCommands = {
 				options: z.object({
 					filter: z
 						.string()
-						.describe(t("help.diagnostics.networkUrlRegularExpression"))
-						.optional(),
-					type: z.string().optional(),
-					method: z.string().optional(),
-					status: z.string().optional(),
-					clear: z.boolean().default(false),
+						.optional()
+						.describe(t("help.diagnostics.networkUrlRegularExpression")),
+					type: z
+						.string()
+						.optional()
+						.describe(t("help.diagnostics.networkType")),
+					method: z
+						.string()
+						.optional()
+						.describe(t("help.diagnostics.networkMethod")),
+					status: z
+						.string()
+						.optional()
+						.describe(t("help.diagnostics.networkStatus")),
+					clear: z
+						.boolean()
+						.default(false)
+						.describe(t("help.diagnostics.networkClear")),
 				}),
 				plan: ({ options }) => {
 					const filters = prepareRequestFilters(options);
@@ -137,7 +157,10 @@ export const diagnosticsCommands = {
 				usage: t("help.diagnostics.sessionNameNetworkRequestIdContent"),
 				args: z.object({ id: z.string().min(1) }),
 				options: z.object({
-					content: z.enum(["none", "text", "all"]).default("none"),
+					content: z
+						.enum(["none", "text", "all"])
+						.default("none")
+						.describe(t("help.diagnostics.networkContent")),
 				}),
 				plan: () => ({ inspection: true }),
 				run: ({ activeTabState, input }) =>
@@ -153,8 +176,14 @@ export const diagnosticsCommands = {
 				usage: t("help.diagnostics.networkFramesUsage"),
 				args: z.object({ id: z.string().min(1) }),
 				options: z.object({
-					direction: z.enum(["sent", "received"]).optional(),
-					content: z.enum(["none", "text", "all"]).default("text"),
+					direction: z
+						.enum(["sent", "received"])
+						.optional()
+						.describe(t("help.diagnostics.networkDirection")),
+					content: z
+						.enum(["none", "text", "all"])
+						.default("text")
+						.describe(t("help.diagnostics.networkFrameContent")),
 				}),
 				plan: () => ({ inspection: true }),
 				run: ({ activeTabState, input }) =>

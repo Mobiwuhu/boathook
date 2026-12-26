@@ -281,22 +281,39 @@ export const sessionCommands = {
 	intercept: commandGroup(
 		{
 			description: t("help.session.mockOrBlockNetworkRequests"),
-			usage: [
-				t("help.session.interceptAddUsage"),
-				t("help.session.interceptManagementUsage"),
-			].join("\n"),
+			usage: t("help.session.interceptManagementUsage"),
 		},
 		{
 			add: parsedPageCommand({
 				behavior: { effect: "invalidate" },
 				description: t("help.session.mockOrBlockRequestsMatchingUrl"),
 				usage: t("help.session.interceptAddUsage"),
-				args: z.object({ pattern: interceptPattern }),
+				args: z.object({
+					pattern: interceptPattern.describe(t("help.session.interceptGlob")),
+				}),
 				options: z.object({
 					method: z
 						.string()
 						.optional()
 						.describe(t("help.session.interceptMethod")),
+					type: z.string().optional().describe(t("help.session.interceptType")),
+					status: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptStatus")),
+					body: z.string().optional().describe(t("help.session.interceptBody")),
+					contentType: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptContentType")),
+					allowOrigin: z
+						.string()
+						.optional()
+						.describe(t("help.session.interceptAllowOrigin")),
+					abort: z
+						.boolean()
+						.optional()
+						.describe(t("help.session.interceptAbort")),
 					handler: callerPath()
 						.min(1)
 						.optional()
@@ -304,15 +321,13 @@ export const sessionCommands = {
 							callerPath: true,
 							description: t("help.session.interceptHandler"),
 						}),
-					status: z.string().optional(),
-					abort: z.boolean().optional(),
-					resourceType: z.string().optional(),
-					allowOrigin: z.string().optional(),
-					body: z.string().optional(),
-					contentType: z.string().optional(),
+					passthrough: z
+						.boolean()
+						.optional()
+						.describe(t("help.session.interceptPassthrough")),
 				}),
 				plan: ({ args, options }) => {
-					const rule = prepareInterceptRule(options);
+					const rule = prepareInterceptRule(args.pattern, options);
 					return {
 						run: ({ activeTabState, withPageLifetime, request, signal }) =>
 							withPageLifetime(() =>

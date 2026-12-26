@@ -37,7 +37,9 @@ async function dispatch(argv: string[]): Promise<void> {
 		await runSessionDaemon(pkg.version);
 		return;
 	}
-	const cli = await import("./command.ts");
+	// Build the catalog in withLocalConfig's language context. Bun initializes
+	// async ESM imports outside the caller's AsyncLocalStorage scope.
+	const cli = require("./command.ts") as typeof import("./command.ts");
 	await cli.run(argv);
 }
 

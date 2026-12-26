@@ -44,6 +44,15 @@ type Frame = {
 const MAX_FRAMES = 1000;
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_PAYLOAD = 1024 * 1024;
+const emptyCounts = {
+	sent: 0,
+	received: 0,
+	evicted: 0,
+	truncated: 0,
+	unavailable: 0,
+	observed: 0,
+	dropped: 0,
+};
 
 type EventID = { requestId: string };
 type DataEvent = EventID & {
@@ -95,13 +104,7 @@ export class SocketHistory {
 			source,
 			ruleId,
 			state: "connecting",
-			sent: 0,
-			received: 0,
-			evicted: 0,
-			truncated: 0,
-			unavailable: 0,
-			observed: 0,
-			dropped: 0,
+			...emptyCounts,
 		});
 		this.tracked.add(entry);
 		return entry;
@@ -192,11 +195,15 @@ export class SocketHistory {
 			if (record === entry) this.removeFrame(frame);
 		this.tracked.delete(entry as SocketRecord);
 	}
+	clearMessages() {
+		this.frames.clear();
+		this.bytes = 0;
+		for (const entry of this.tracked) Object.assign(entry.socket, emptyCounts);
+	}
 	clear() {
 		this.wire.clear();
-		this.frames.clear();
 		this.tracked.clear();
-		this.bytes = 0;
+		this.clearMessages();
 	}
 	attach(client: CDPSession) {
 		const created = ({
@@ -295,6 +302,18 @@ export class SocketHistory {
 				);
 			this.wire.delete(requestId);
 		};
+		// A document replacement can omit webSocketClosed. Same-document changes
+		// use a separate CDP event. Routed sockets are closed by their owner.
+		const navigated = ({ frame }: { frame: { parentId?: string } }) => {
+			if (frame.parentId) return;
+			for (const [id, record] of this.wire) {
+				if (record.socket.source !== "wire") continue;
+				if (record.state === "pending")
+					this.finish(record, undefined, record.socket.closeCode);
+				this.wire.delete(id);
+			}
+		};
+		client.on("Page.frameNavigated", navigated);
 		client.on("Network.webSocketCreated", created);
 		client.on("Network.webSocketWillSendHandshakeRequest", request);
 		client.on("Network.webSocketHandshakeResponseReceived", handshake);
@@ -305,6 +324,7 @@ export class SocketHistory {
 		return () => {
 			this.proxies.clear();
 			this.feeds.clear();
+			client.off("Page.frameNavigated", navigated);
 			client.off("Network.webSocketCreated", created);
 			client.off("Network.webSocketWillSendHandshakeRequest", request);
 			client.off("Network.webSocketHandshakeResponseReceived", handshake);

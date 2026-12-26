@@ -320,6 +320,74 @@ test("WS history preserves one ID per handshake, respects the tab budget and det
 	expect(client.listenerCount("Network.webSocketCreated")).toBe(0);
 });
 
+test("clearing history forgets old payloads but keeps open and connecting sockets observable", async () => {
+	const { client, diagnostics, send } = fixture();
+	send({}, 200);
+	for (const requestId of ["open", "connecting", "closed"])
+		client.emit("Network.webSocketCreated", {
+			requestId,
+			url: "wss://example.test/ws",
+		});
+	client.emit("Network.webSocketHandshakeResponseReceived", {
+		requestId: "open",
+		response: { status: 101, headers: { secret: "before" } },
+	});
+	client.emit("Network.webSocketClosed", { requestId: "closed" });
+	const frame = (requestId: string, payloadData: string) =>
+		client.emit("Network.webSocketFrameSent", {
+			requestId,
+			response: { opcode: 1, payloadData },
+		});
+	frame("open", "before");
+	const [, open, connecting] = diagnostics.list();
+	diagnostics.clearRequests();
+	expect(diagnostics.list().map((r) => r.id)).toEqual([open.id, connecting.id]);
+	expect(diagnostics.detail(open.id)?.responseHeaders).toEqual([]);
+	for (const [key, id] of [
+		["open", open.id],
+		["connecting", connecting.id],
+	]) {
+		frame(key, "after");
+		const record = diagnostics.detail(id);
+		if (!record) throw Error("missing record");
+		const result = diagnostics.sockets.read(record, undefined, "text");
+		expect(result.sent).toBe(1);
+		expect(result.frames.map((f) => f.content)).toEqual(["after"]);
+	}
+	diagnostics.close();
+	expect(diagnostics.list()).toEqual([]);
+});
+
+test("only a new main document retires direct sockets when Chrome omits the close event", () => {
+	const { client, diagnostics } = fixture();
+	const requestId = "before";
+	client.emit("Network.webSocketCreated", {
+		requestId,
+		url: "wss://example.test/ws",
+	});
+	client.emit("Network.webSocketHandshakeResponseReceived", {
+		requestId,
+		response: { status: 101, headers: {} },
+	});
+	const [original] = diagnostics.list();
+	client.emit("Page.navigatedWithinDocument", { frameId: "main" });
+	client.emit("Page.frameNavigated", {
+		frame: { id: "child", parentId: "main" },
+	});
+	expect(original.socket?.state).toBe("open");
+	client.emit("Page.frameNavigated", { frame: { id: "main" } });
+	expect(original.socket?.state).toBe("closed");
+	client.emit("Network.webSocketFrameSent", {
+		requestId,
+		response: { opcode: 1, payloadData: "late" },
+	});
+	expect(original.socket?.sent).toBe(0);
+	diagnostics.clearRequests();
+	expect(diagnostics.list()).toEqual([]);
+	diagnostics.close();
+	expect(client.listenerCount("Page.frameNavigated")).toBe(0);
+});
+
 test("an empty CDP binary send is ambiguous, unlike a known empty payload", () => {
 	const { client, diagnostics } = fixture();
 	client.emit("Network.webSocketCreated", {

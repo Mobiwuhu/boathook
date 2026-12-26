@@ -24,21 +24,43 @@ type RuleOptions = {
 	status?: string;
 	body?: string;
 	contentType?: string;
-	resourceType?: string;
+	type?: string;
+	passthrough?: boolean;
 	allowOrigin?: string;
 };
 
-export function prepareInterceptRule(options: RuleOptions) {
+export function prepareInterceptRule(pattern: string, options: RuleOptions) {
 	const {
 		abort,
 		status,
 		body,
 		contentType,
-		resourceType,
+		type: resourceType,
+		passthrough,
 		allowOrigin,
 		handler,
 	} = options;
 	const method = httpMethod(options.method);
+	const types =
+		resourceType === undefined ? undefined : resourceTypes(resourceType);
+	if (resourceType !== undefined && !types)
+		throw new Error(t("commands.intercept.invalidResourceTypeList"));
+	const socket = types?.has("websocket");
+	if (!socket && (passthrough || /^wss?:\/\//i.test(pattern.trimStart())))
+		throw new Error(t("commands.intercept.socketOptions"));
+	const fixed = status !== undefined || body !== undefined;
+	if (
+		socket &&
+		(types?.size !== 1 ||
+			method ||
+			allowOrigin !== undefined ||
+			fixed ||
+			contentType !== undefined ||
+			[abort, handler, passthrough].filter(Boolean).length !== 1)
+	)
+		throw new Error(t("commands.intercept.socketOptions"));
+	if (!socket && !fixed && !abort && !handler)
+		throw new Error(t("commands.intercept.missingAction"));
 	if (
 		handler !== undefined &&
 		(!/\.(js|ts)$/i.test(handler) ||
@@ -57,18 +79,6 @@ export function prepareInterceptRule(options: RuleOptions) {
 	const type = contentType ?? "application/json";
 	if (!/^[1-5][0-9]{2}$/.test(code))
 		throw new Error(t("commands.intercept.expectedAnHttpStatusFrom"));
-	const types =
-		resourceType === undefined ? undefined : resourceTypes(resourceType);
-	if (
-		types?.has("websocket") &&
-		(types.size !== 1 ||
-			method ||
-			allowOrigin !== undefined ||
-			(!handler && !abort))
-	)
-		throw new Error(t("commands.intercept.socketOptions"));
-	if (resourceType !== undefined && !types)
-		throw new Error(t("commands.intercept.invalidResourceTypeList"));
 	if (
 		allowOrigin !== undefined &&
 		httpOrigin(allowOrigin)?.origin !== allowOrigin
@@ -89,8 +99,24 @@ export function prepareInterceptRule(options: RuleOptions) {
 		body: body ?? "",
 		contentType: type,
 		types,
+		passthrough,
 		allowOrigin,
 	};
+}
+
+type ListedRule = ReturnType<Interception["list"]>[number];
+
+function ruleAction(rule: ListedRule) {
+	if ("handler" in rule) return rule.handler;
+	if ("passthrough" in rule) return "passthrough";
+	if ("abort" in rule) return "abort";
+	return `${rule.status} (${rule.contentType})`;
+}
+
+function ruleScope(rule: ListedRule) {
+	return [rule.method, rule.resourceTypes?.join(",") ?? "HTTP"]
+		.filter(Boolean)
+		.join(" ");
 }
 
 export async function addInterceptRule(
@@ -102,16 +128,14 @@ export async function addInterceptRule(
 ): Promise<Response> {
 	const result = await rules.add(pattern, options, signal);
 	if (json) return jsonResponse(result);
-	const behavior =
-		options.handler ??
-		(options.abort ? "abort" : `${options.status} (${options.contentType})`);
 	return {
 		ok: true,
 		data:
-			t("commands.intercept.interceptAdded", { pattern, behavior }) +
-			" [" +
-			result.ruleId +
-			"]" +
+			t("commands.intercept.interceptAdded", {
+				pattern,
+				behavior: ruleAction(result),
+			}) +
+			` [${ruleScope(result)}] [${result.ruleId}]` +
 			(result.replacedRuleId
 				? ` ${t("commands.intercept.replaced", { id: result.replacedRuleId })}`
 				: "") +
@@ -150,15 +174,10 @@ export function listInterceptRules(
 		[
 			rule.ruleId,
 			rule.state,
-			rule.method,
 			rule.pattern,
 			"->",
-			"handler" in rule
-				? rule.handler
-				: "abort" in rule
-					? "abort"
-					: `${rule.status} (${rule.contentType})`,
-			rule.resourceTypes && `[${rule.resourceTypes.join(",")}]`,
+			ruleAction(rule),
+			`[${ruleScope(rule)}]`,
 			rule.allowOrigin && `origin=${rule.allowOrigin}`,
 			...(
 				[
