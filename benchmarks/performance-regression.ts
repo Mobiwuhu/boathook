@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import {
 	assertSuccess,
 	fixtureUrl,
@@ -26,11 +27,14 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	]);
 	assertSuccess(benchmarkRun, "benchmark");
 
-	const benchmark = JSON.parse(benchmarkRun.stdout).data as {
-		iterations: number;
-		results: Array<{ name: string; p50: number; p95: number; p99: number }>;
-		target: string;
-	};
+	const benchmark = JSON.parse(benchmarkRun.stdout).data;
+	assert.equal(benchmark.iterations, iterations);
+	assert.deepEqual(benchmark.target, {
+		metric: "p95",
+		operator: "<",
+		thresholdMs: 200,
+		exclude: ["screenshot"],
+	});
 
 	const navigateWarm = await run(["goto", testPageUrl]);
 	assertSuccess(navigateWarm, "warm goto");
@@ -41,11 +45,24 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 	const snapshotCached = await run(["--json", "snapshot"]);
 	assertSuccess(snapshotCached, "cached snapshot");
 
-	const inspection = await measureCommands(run, [
-		["goto", registerUrl],
-		["snapshot"],
-		["text"],
-	]);
+	const commands = [["goto", registerUrl], ["snapshot"], ["text"]];
+	const inspection = await measureCommands(run, commands);
+	const batch = await run(
+		["--json", "batch"],
+		commands.map((args) => JSON.stringify(args)).join("\n"),
+	);
+	assertSuccess(batch, "batch inspection");
+	const receipts = batch.stdout
+		.trimEnd()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	assert.deepEqual(
+		receipts.map((r) => [r.command, r.ok]),
+		commands.map(([command]) => [command, true]),
+	);
+	assert.equal(receipts[0].data.url, registerUrl);
+	assert.equal(receipts[1].data.title, "Register");
+	assert.match(receipts[2].data.text, /Submit/);
 
 	const report = {
 		timestamp: new Date().toISOString(),
@@ -57,6 +74,7 @@ await withBenchmarkSession(welcomeUrl, async ({ run, startupMs }) => {
 			cached: snapshotCached.durationMs,
 		},
 		inspection,
+		batchInspectionMs: batch.durationMs,
 		benchmark,
 	};
 
