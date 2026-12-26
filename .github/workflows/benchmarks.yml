@@ -26,7 +26,16 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install browser binaries
-        run: bun ./node_modules/playwright/cli.js install chrome --with-deps
+        # Ubuntu's hosted image already has Chrome's runtime libraries. Use the
+        # same stable package as Playwright without modifying system packages.
+        run: |
+          dir=$(mktemp -d "$RUNNER_TEMP/chrome.XXXXXXXX")
+          curl --fail --silent --show-error --location --retry 3 \
+            https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o "$dir/chrome.deb"
+          dpkg-deb --extract "$dir/chrome.deb" "$dir"
+          chrome="$dir/opt/google/chrome/chrome"
+          "$chrome" --version
+          echo "BOATHOOK_CHROME_EXECUTABLE=$chrome" >> "$GITHUB_ENV"
 
       - name: Build boathook
         run: bun run build
