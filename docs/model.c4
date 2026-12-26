@@ -287,7 +287,7 @@ model {
             'packages/core/src/commands/definitions/dom.ts', 'packages/core/src/commands/definitions/find.ts',
             'packages/core/src/commands/wait.ts', 'packages/core/src/commands/download.ts',
             'packages/core/src/commands/diff.ts', 'packages/core/src/commands/snapshot-diff.ts', 'packages/core/src/commands/diff-screenshot.ts',
-            'packages/core/src/commands/snapshot.ts', 'packages/core/src/commands/definitions/snapshot-options.ts', 'packages/core/src/commands/dom-read.ts',
+            'packages/core/src/commands/snapshot.ts', 'packages/core/src/commands/snapshot-details.ts', 'packages/core/src/commands/definitions/snapshot-options.ts', 'packages/core/src/commands/dom-read.ts',
             'packages/core/src/commands/pattern-filter.ts', 'packages/core/src/commands/pattern-filter-worker.ts',
             'packages/core/src/commands/run-code.ts',
             'packages/core/src/commands/definitions/diagnostics.ts',
