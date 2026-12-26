@@ -2,6 +2,7 @@ import { t } from "@boathook/i18n";
 import { singleElement } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
+import { jsonResponse } from "../ipc/result.ts";
 import { readField, readFields } from "./dom-read.ts";
 
 export async function handleAttr(
@@ -18,9 +19,21 @@ export async function handleAttr(
 			ok: false,
 			error: t("commands.attr.targetChangedWhileReadingAttributes"),
 		};
-	const text = attributes[0]?.value ?? "";
+	const entries = attributes[0]?.attributes ?? [];
+	if (json) {
+		const redacted = entries
+			.filter(([, value]) => value === null)
+			.map(([name]) => name);
+		return jsonResponse({
+			attributes: Object.fromEntries(entries),
+			...(redacted.length && { redacted }),
+		});
+	}
+	const text = entries
+		.map(([name, value]) => `${name}=${value ?? "[redacted]"}`)
+		.join("\n");
 	return {
 		ok: true,
-		data: json || text ? text : t("commands.attr.noAttributes", { target }),
+		data: text || t("commands.attr.noAttributes", { target }),
 	};
 }

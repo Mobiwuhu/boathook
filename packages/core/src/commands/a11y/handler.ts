@@ -6,6 +6,7 @@ import { driverOptions } from "../../browser/driver.ts";
 import { refLocator, resolveRef } from "../../browser/refs.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
+import { limitContent } from "../text.ts";
 
 export const a11yStandards = [
 	"wcag2a",
@@ -444,42 +445,46 @@ export async function auditHeadings(
 	page: Page,
 	json: boolean,
 ): Promise<Response> {
-	const headings = await page.evaluate(() => {
+	const previews = await page.evaluate(() => {
 		const result: { level: number; text: string }[] = [];
 		// querySelectorAll returns elements in document order, which the
 		// heading-skip check below depends on
 		for (const el of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
 			result.push({
 				level: Number.parseInt(el.tagName.slice(1), 10),
-				text: (el as HTMLElement).innerText?.trim().slice(0, 80) ?? "",
+				text: (el as HTMLElement).innerText?.trim().slice(0, 81) ?? "",
 			});
 		}
 		return result;
 	});
 
+	// One extra code unit distinguishes a full preview from a longer heading.
+	const headings = previews.map(({ level, text }) => {
+		const { content, truncated } = limitContent(text, 80);
+		return { level, text: content, truncated };
+	});
 	// Check for issues
 	const h1Count = headings.filter((h) => h.level === 1).length;
-	const issues: string[] = [];
-
-	if (h1Count === 0) issues.push("No H1 found");
-	else if (h1Count > 1) issues.push(`Multiple H1 tags (${h1Count})`);
-
+	const issues: (
+		| { code: "MISSING_H1" | "MULTIPLE_H1"; count: number }
+		| { code: "HEADING_LEVEL_SKIPPED"; index: number; from: number; to: number }
+	)[] = [];
+	if (h1Count !== 1)
+		issues.push({
+			code: h1Count === 0 ? "MISSING_H1" : "MULTIPLE_H1",
+			count: h1Count,
+		});
 	for (const [index, heading] of headings.entries()) {
-		const prev = headings[index - 1];
-		if (prev && heading.level > prev.level + 1) {
-			issues.push(
-				t("commands.handler.headingSkipHHAt", {
-					level: prev.level,
-					level2: heading.level,
-					text: heading.text.slice(0, 30),
-				}),
-			);
-		}
+		const previous = headings[index - 1];
+		if (previous && heading.level > previous.level + 1)
+			issues.push({
+				code: "HEADING_LEVEL_SKIPPED",
+				index,
+				from: previous.level,
+				to: heading.level,
+			});
 	}
-
-	if (json) {
-		return jsonResponse({ headings, issues });
-	}
+	if (json) return jsonResponse({ headings, issues });
 
 	const lines = [t("commands.handler.headingHierarchy")];
 	for (const h of headings) {
@@ -489,7 +494,17 @@ export async function auditHeadings(
 	lines.push("");
 	if (issues.length > 0) {
 		for (const issue of issues) {
-			lines.push(`[WARN] ${issue}`);
+			const message =
+				issue.code === "HEADING_LEVEL_SKIPPED"
+					? t("commands.handler.headingSkipHHAt", {
+							level: issue.from,
+							level2: issue.to,
+							text: limitContent(headings[issue.index]?.text ?? "", 30).content,
+						})
+					: issue.code === "MISSING_H1"
+						? t("commands.handler.missingH1")
+						: t("commands.handler.multipleH1", { count: issue.count });
+			lines.push(`[WARN] ${message}`);
 		}
 	} else {
 		lines.push(t("commands.handler.passHeadingHierarchyCorrect"));

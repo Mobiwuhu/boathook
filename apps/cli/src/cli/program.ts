@@ -262,7 +262,11 @@ export function createProgram(json: boolean) {
 			async run({ options }) {
 				try {
 					const result = await initCI(options);
-					writeResult("ci init", result, { json, text: result.text });
+					writeResult(
+						"ci init",
+						{ path: result.path, requiredVariables: ["BOATHOOK_RELEASE_URL"] },
+						{ json, text: result.text },
+					);
 				} catch (error) {
 					writeError("ci init", error, json);
 				}

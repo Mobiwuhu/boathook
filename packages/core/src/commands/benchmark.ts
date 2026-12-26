@@ -57,9 +57,13 @@ export function formatBenchmarkResults(
 		"",
 	];
 
-	const maxName = Math.max(...results.map((r) => r.name.length), 0);
+	const rows = results.map((r) => ({
+		...r,
+		name: r.name === "goto" ? t("commands.benchmark.gotoLocal") : r.name,
+	}));
+	const maxName = Math.max(...rows.map((r) => r.name.length), 0);
 
-	for (const r of results) {
+	for (const r of rows) {
 		const pad = r.name.padEnd(maxName);
 		lines.push(
 			`  ${pad}  p50: ${String(r.p50).padStart(4)}ms   p95: ${String(r.p95).padStart(4)}ms   p99: ${String(r.p99).padStart(4)}ms`,
@@ -110,7 +114,7 @@ export async function handleBenchmark(
 			iterations,
 		);
 		results.push({
-			name: t("commands.benchmark.gotoLocal"),
+			name: "goto",
 			...computePercentiles(gotoLocal),
 		});
 
@@ -157,7 +161,12 @@ export async function handleBenchmark(
 					{
 						iterations,
 						results,
-						target: t("commands.benchmark.p95MsNonScreenshotCommands"),
+						target: {
+							metric: "p95",
+							operator: "<",
+							thresholdMs: 200,
+							exclude: ["screenshot"],
+						},
 					},
 					2,
 				)

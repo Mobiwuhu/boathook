@@ -656,13 +656,19 @@ async function checkSessions(url: string) {
 		run("--json", "session", "start", "qa", "--url", url),
 	]);
 	const first = JSON.parse(one).data;
+	assert.equal(first.name, "qa");
 	assert.equal(first.state, "running");
+	assert(!Object.hasOwn(first, "text"));
 	assert.equal(first.idleTimeout, 0, "no local session policy means no timer");
 	assert.equal(new Date(first.lastUsedAt).toISOString(), first.lastUsedAt);
 	const inventory = async () =>
 		JSON.parse(await run("--json", "session", "list")).data.find(
 			(s: { name: string }) => s.name === "qa",
 		);
+	const listed = await inventory();
+	assert.equal(listed.pid, first.pid);
+	assert.equal(listed.state, first.state);
+	assert(!Object.hasOwn(listed, "text"));
 	assert.match(await run("session", "list"), /NAME\tSTATE\tLAST USED/);
 	assert.match(await run("session", "status", "qa"), /LAST USED/);
 	for (const cmd of [
@@ -839,9 +845,12 @@ async function checkSessions(url: string) {
 	assert.equal(await run("--session", "qa", "url"), url);
 
 	const target = ["--session", "qa"];
+	assert.deepEqual(JSON.parse(await run("--json", ...target, "url")).data, {
+		url,
+	});
 	await run(...target, "eval", 'document.title = "42"');
 	assert.deepEqual(JSON.parse(await run("--json", ...target, "title")).data, {
-		text: "42",
+		title: "42",
 	});
 	const extra = await command(["--json", ...target, "title", "extra"]);
 	assert.equal(JSON.parse(extra.out).error.code, "INVALID_ARGUMENTS");
@@ -926,6 +935,8 @@ async function checkIdleShutdown(url: string) {
 	const current = JSON.parse(
 		await run("--json", "session", "status", "qa"),
 	).data;
+	assert.equal(current.name, "qa");
+	assert(!Object.hasOwn(current, "text"));
 	assert.equal(current.state, "stopped");
 	assert.equal(current.activeUrl, url);
 	assert.equal(
@@ -1591,10 +1602,12 @@ async function checkPaths() {
 	await checkTraceViewer(join(caller, "trace.zip"));
 	const ci = await command(["--json", "ci", "init"], undefined, caller);
 	assert.equal(ci.code, 0, ci.out);
-	assert.equal(
-		JSON.parse(ci.out).data.path,
-		join(caller, ".github/workflows/boathook-qa.yml"),
-	);
+	const workflow = join(caller, ".github/workflows/boathook-qa.yml");
+	assert.deepEqual(JSON.parse(ci.out).data, {
+		path: workflow,
+		requiredVariables: ["BOATHOOK_RELEASE_URL"],
+	});
+	assert.match(await readFile(workflow, "utf8"), /vars\.BOATHOOK_RELEASE_URL/);
 	assert(
 		!(await Bun.file(
 			join(scratch, ".github/workflows/boathook-qa.yml"),
@@ -3628,17 +3641,22 @@ async function checkMultiSiteDraft(url: string) {
 	const status = ["template", "status", name];
 	const data = async (...args: string[]) =>
 		JSON.parse(await run("--json", ...args)).data;
+	const listed = async () =>
+		(await data("template", "list")).find(
+			(entry: { name: string }) => entry.name === name,
+		);
 
 	const created = await data(...login, "--url", first.href);
 	sessions.add(created.loginSession);
 	const pending = await data(...status);
 	assert.equal(pending.saved, null);
-	assert.equal(pending.draft.loginSession, created.loginSession);
-	assert(
-		(await data("template", "list")).some(
-			(entry: { name: string }) => entry.name === name,
-		),
-	);
+	const initialDraft = {
+		loginSession: created.loginSession,
+		url: first.href,
+		resume: ["boathook", ...login].join(" "),
+	};
+	assert.deepEqual(pending.draft, { ...initialDraft, state: "in_progress" });
+	assert.deepEqual(await listed(), { name, saved: null, draft: initialDraft });
 	const early = await command([
 		"--json",
 		"session",
@@ -3660,8 +3678,33 @@ async function checkMultiSiteDraft(url: string) {
 	await run(...draft, "tab", "new", first.href);
 	assert.equal(await run(...draft, "title"), "Signed in");
 	await run("session", "stop", next.loginSession);
-	const resumed = await data(...login);
-	assert.equal(resumed.loginSession, next.loginSession);
+	const local = join(state, "config.json");
+	await writeFile(local, '{"language":"zh-CN"}', { flag: "wx" });
+	try {
+		const config = await data(
+			"--session",
+			next.loginSession,
+			"config",
+			"inspect",
+		);
+		assert.equal(config.settings.language.value, "zh-CN");
+		const stopped = await data(...status);
+		const savedDraft = {
+			loginSession: next.loginSession,
+			url: second.href,
+			resume: initialDraft.resume,
+		};
+		assert.deepEqual(stopped.draft, { ...savedDraft, state: "stopped" });
+		assert.deepEqual(await listed(), {
+			name,
+			saved: original,
+			draft: savedDraft,
+		});
+		const resumed = await data(...stopped.draft.resume.split(" ").slice(1));
+		assert.equal(resumed.loginSession, next.loginSession);
+	} finally {
+		await rm(local);
+	}
 	assert.equal(await run(...draft, "url"), first.href);
 	assert.equal((await data(...draft, "tab", "list")).length, 2);
 	await data(...login, "--url", second.href);

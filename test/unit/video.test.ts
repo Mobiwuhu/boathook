@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	mock,
+	setSystemTime,
+	test,
+} from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
@@ -26,12 +34,16 @@ afterEach(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-function mockPage({ failStart = false, noOutput = false } = {}) {
+function mockPage({
+	failStart = false,
+	noOutput = false,
+	bytes = Buffer.from("fake-video-data"),
+} = {}) {
 	let output: string;
 	const finish = mock(async () => {
 		if (noOutput) return;
 		mkdirSync(dirname(output), { recursive: true });
-		writeFileSync(output, "fake-video-data");
+		writeFileSync(output, bytes);
 	});
 	const screencast = {
 		start: mock(async ({ path }: { path: string }) => {
@@ -92,6 +104,33 @@ describe("WebM recording dimensions", () => {
 		"1a45dfa3874282847765626d1853806701ffffffffffffff1549a966872ad7b1830f42401654ae6b4020ae9ed7810173c581018381018685565f565039e08b";
 	const fields = "ba8201f454b080b0820320";
 	const file = (hex: string) => new Blob([Buffer.from(hex, "hex")]);
+	test("video stop reports measured dimensions, bytes and elapsed seconds without a duplicate message", async () => {
+		const bytes = Buffer.from(prefix + fields, "hex");
+		const { run } = setup(undefined, true);
+		const path = join(directory, "measured.webm");
+		const start = Date.now();
+		setSystemTime(start);
+		try {
+			expect(
+				(await run(["start", "--size", "640x480"], mockPage({ bytes }).page))
+					.ok,
+			).toBe(true);
+			setSystemTime(start + 3500);
+			expect(await run(["stop", "--out", path])).toEqual({
+				ok: true,
+				format: "json",
+				data: {
+					path,
+					size: { width: 800, height: 500 },
+					sizeBytes: bytes.length,
+					elapsedSeconds: 3,
+				},
+				attachments: [{ name: "Video", path, contentType: "video/webm" }],
+			});
+		} finally {
+			setSystemTime();
+		}
+	});
 	test("reads VP9 track dimensions in either field order without decoding frames", async () => {
 		for (const data of [fields, "b082032054b080ba8201f4"]) {
 			expect(await webmDimensions(file(prefix + data))).toEqual({
@@ -256,10 +295,15 @@ describe("video commands", () => {
 			const path = args.length
 				? out
 				: join(directory, readdirSync(directory)[0] ?? "");
-			expect(result).toMatchObject({
+			expect(result).toEqual({
 				ok: true,
 				format: "json",
-				data: { path, text: expect.stringContaining(path) },
+				data: {
+					path,
+					size: undefined,
+					sizeBytes: Bun.file(path).size,
+					elapsedSeconds: expect.any(Number),
+				},
 				attachments: [{ name: "Video", path, contentType: "video/webm" }],
 			});
 			expect(await Bun.file(path).text()).toBe("fake-video-data");

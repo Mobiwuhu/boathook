@@ -96,7 +96,7 @@ async function readTemplate(dir: string) {
 			? {
 					loginSession: draft.loginSession,
 					url: draft.url,
-					resume: t("session.templates.templateLogin", { name }),
+					resume: /* i18n-technical: Executable CLI syntax */ `boathook template login ${name}`,
 				}
 			: null,
 	};

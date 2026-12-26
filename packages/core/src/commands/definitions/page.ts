@@ -108,7 +108,7 @@ export const pageCommands = {
 		run: (context) => {
 			const { target } = context.input.args;
 			return target === undefined
-				? handleText(context.target())
+				? handleText(context.target(), context.request.json)
 				: runElementAction(
 						context,
 						target,
@@ -345,7 +345,7 @@ export const pageCommands = {
 	url: parsedPageCommand({
 		behavior: readPage,
 		description: t("help.page.printTopLevelTabUrlIndependent"),
-		run: ({ page }) => handleUrl(page),
+		run: ({ page, request }) => handleUrl(page, request.json),
 	}),
 	back: parsedPageCommand({
 		defaultTimeoutMs: 10_000,
@@ -413,7 +413,7 @@ export const pageCommands = {
 	title: parsedPageCommand({
 		behavior: readPage,
 		description: t("help.page.getTopLevelTabTitleIndependent"),
-		run: ({ page }) => handleTitle(page),
+		run: ({ page, request }) => handleTitle(page, request.json),
 	}),
 	"element-count": parsedPageCommand({
 		behavior: readPage,

@@ -257,21 +257,22 @@ export async function stopVideo(
 				error: t("commands.video.noVideoRecordingInProgressStart"),
 			};
 		const path = resolve(file.path);
-		const text = t("commands.video.videoSavedS", {
-			path: file.path,
-			suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
-			elapsed: file.elapsed,
-			value: formatArtifactBytes(file.sizeBytes),
-		});
 		const response = json
 			? jsonResponse({
-					text,
 					path,
 					size: file.size,
 					sizeBytes: file.sizeBytes,
 					elapsedSeconds: file.elapsed,
 				})
-			: { ok: true as const, data: text };
+			: {
+					ok: true as const,
+					data: t("commands.video.videoSavedS", {
+						path: file.path,
+						suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
+						elapsed: file.elapsed,
+						value: formatArtifactBytes(file.sizeBytes),
+					}),
+				};
 		return {
 			...response,
 			attachments: [

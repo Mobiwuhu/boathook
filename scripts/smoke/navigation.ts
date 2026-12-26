@@ -82,14 +82,48 @@ export async function checkNavigation({ run, command, sessions }: Harness) {
 		assert.match(await cli("text"), /Site menu/);
 		await cli("frame", "switch", "child");
 		assert.match(await cli("text"), /Child paragraph/);
+		assert.deepEqual(await data("title"), { title: "Guide" });
+		assert.deepEqual(await data("url"), { url: url("/") });
 		await cli("frame", "main");
 		await cli("goto", url("/long"));
-		assert.equal((await cli("text")).length, 50_000);
-		assert.equal((await data("text", "main")).text.length, 50_000);
+		const prefix = "长".repeat(50_000);
+		assert.equal(await cli("text"), prefix);
+		assert.deepEqual(await data("text"), { text: prefix, truncated: true });
+		assert.deepEqual(await data("text", "main"), {
+			text: prefix,
+			truncated: true,
+		});
+		assert.deepEqual(await data("html", "main", "--inner"), {
+			html: prefix,
+			truncated: true,
+		});
+		assert.deepEqual(await data("html", "main"), {
+			html: `<main>${prefix}`.slice(0, 50_000),
+			truncated: true,
+		});
 		assert.match(
-			(await data("html", "main", "--inner")).html,
+			await cli("html", "main", "--inner"),
 			/truncated at 50000 chars/,
 		);
+		await cli(
+			"eval",
+			"document.querySelector('main').textContent = '长'.repeat(49999) + '🙂tail'; void 0",
+		);
+		const safePrefix = prefix.slice(0, -1);
+		for (const args of [
+			["text"],
+			["text", "main"],
+			["find", "role", "main", "text"],
+		]) {
+			assert.deepEqual(await data(...args), {
+				text: safePrefix,
+				truncated: true,
+			});
+		}
+		assert.deepEqual(await data("html", "main", "--inner"), {
+			html: safePrefix,
+			truncated: true,
+		});
 		await cli("back");
 		assert.equal(await cli("url"), url("/"));
 		await cli("forward");
@@ -128,7 +162,10 @@ export async function checkNavigation({ run, command, sessions }: Harness) {
 			"INVALID_ARGUMENTS",
 		);
 		assert.equal((await data("goto", url("/start"))).status, 404);
-		assert.equal((await data("text")).text, "HTTP error document");
+		assert.deepEqual(await data("text"), {
+			text: "HTTP error document",
+			truncated: false,
+		});
 		assert.equal((await data("eval", "document.title")).text, "Missing");
 		console.log("PASS: CLI navigation, text, eval and stdin conflicts");
 	} finally {

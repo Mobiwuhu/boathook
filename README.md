@@ -358,7 +358,7 @@ boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
 ```
 
-`text [target]` reads rendered text. `html` returns the document, `html TARGET` includes the element itself, and `html TARGET --inner` reads its contents. Raw HTML can include private data. `attr TARGET` lists attributes. `attr TARGET NAME` distinguishes an empty string from a missing attribute (`null` in JSON). `get value` reads the live control value. Value and value-attribute reads mask passwords, hidden and file inputs, one-time codes and payment fields.
+`text [target]` reads rendered text. `html` returns the document, `html TARGET` includes the element itself, and `html TARGET --inner` reads its contents. Raw HTML can include private data. `attr TARGET` returns `data.attributes` keyed by name. A newline or `=` stays inside the value. Masked attributes have a `null` value and their names appear in `data.redacted`. `attr TARGET NAME` returns `data.value` and distinguishes an empty string from a missing attribute (`null`) or a masked value (`null` with `redacted: true`). `get value` reads the live control value. Value and value-attribute reads mask passwords, hidden and file inputs, one-time codes and payment fields.
 
 `get box` reports CSS pixels relative to the main viewport, including frame offsets, plus the frame index and device pixel ratio. Omit the property from `get styles` to list all computed styles. `is visible`, `is enabled` and `is checked` return booleans. A hidden element returns `false` for visibility. A missing target is an error.
 
@@ -481,7 +481,7 @@ boathook --session qa find nth -1 '.result' click
 
 Role names are case-insensitive. The accessible name supplied with `--name` matches a case-insensitive substring by default. Visible `text` and associated `label` use case-sensitive substring matching. Add `--exact` to match a complete name, text or label. `find testid` always matches the full, case-sensitive ID.
 
-`find nth` selects a CSS match in the current document by position. Indexes start at 0. Negative indexes count from the end, with -1 selecting the last element. The `text` action returns `data.text` in JSON.
+`find nth` selects a CSS match in the current document by position. Indexes start at 0. Negative indexes count from the end, with -1 selecting the last element. The `text` action returns `data.text` and `data.truncated` in JSON.
 
 ### Scroll a page or container
 
@@ -733,8 +733,11 @@ This confirms that the click ran. Check the relevant request or the saved state 
 When updating scripts from v9.5.0, check the following fields.
 
 - Match the entire `command` on success and failure, such as `intercept add`, `network request` or `plugin timing timing`. It excludes operands. Help returns `command: "help"` and lists the requested paths in `data.commands`. If only a group is known, the error names that group. An unknown root or an invalid global invocation uses `boathook`.
-- Replace checks against translated `data.text` confirmations with result fields. For example, read `data.action`, `data.pattern` and `data.status` for a fixed HTTP response, `data.filled` for a form, `data.recording` for recording status and `data.path` for a saved PDF or trace. Direct text reads such as `title` keep `data.text`. Scripts and plugins can return their own values.
-- On `ok: false`, branch on `error.code` and the process exit status. A failed assertion can also return `data`. Read `data.passed` for `assert`, `data.assertions[].kind` and `passed` for `api-assert`, or `data.failCount` for `vrt check`. The last two now place the report in `data` so the caller can read it without parsing `error.message`.
+- Replace checks against translated `data.text` confirmations with result fields. For example, read `data.action`, `data.pattern` and `data.status` for a fixed HTTP response, `data.filled` for a form, `data.recording` for recording status and `data.path` for a saved PDF or trace. Use `data.path` and `attachments` for screenshots and videos. `ci init` reports `path` and `requiredVariables`. These three commands omit duplicate display text.
+- Read `title`, `url`, `html` and `text` from the matching keys in `data`. Both HTML modes use `data.html`. HTML and rendered text, including the `find` text action, set `data.truncated` when the content exceeds 50,000 UTF-16 code units. A cut never splits a surrogate pair. Scripts and plugins can return their own values.
+- On `ok: false`, branch on `error.code` and the process exit status. A failed assertion can also return `data`. Read `data.failCount` for `vrt check`. For `assert`, read `passed`, `expected` and `actual`. A mismatch has `error.details.reason = "MISMATCH"`. If the read failed, `actual` is `null` and the reason identifies the error. Page text checks report the search string in `text` and compare booleans. Element text checks compare all the text and only truncate the reported `actual`.
+- For `api-assert`, read `kind`, `passed`, `expected` and `actual` in `data.assertions[]`. `error.details.failedAssertions` lists zero-based indexes. Timing uses milliseconds and size uses bytes. A missing header gives `null`, an empty one gives `""`. Body substring tests compare booleans. An unreadable body gives `actual: null` and `reason: "BODY_UNAVAILABLE"`. Schema checks include up to three issues with codes and path segments, plus `issueCount` and `truncated` for a parsed body.
+- Use `seo` check IDs (`category` and `name`), `a11y headings` issue codes and the `benchmark` target fields (`metric`, `operator`, `thresholdMs`, `exclude`) in either language. Heading previews indicate clipping with `truncated`. For a pending template, `draft.resume` uses the same command syntax in both languages. If `template save` succeeds but cleanup fails, `data.warnings[]` identifies the `loginSession` and the code `LOGIN_CLEANUP_FAILED`. Inspect that session before taking further action.
 
 Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
 

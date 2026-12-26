@@ -1,10 +1,10 @@
 import { t } from "@boathook/i18n";
 import { driverOptions } from "../browser/driver.ts";
-import { singleElement } from "./../browser/refs.ts";
+import { singleElement } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 
-const MAX_HTML_LENGTH = 50_000;
+import { limitContent } from "./text.ts";
 
 export async function handleHtml(
 	page: DocumentRoot,
@@ -13,7 +13,7 @@ export async function handleHtml(
 ): Promise<Response> {
 	const root = target === undefined ? null : await singleElement(page, target);
 
-	let html = root
+	const raw = root
 		? await root.evaluate(
 				(el, inside) => (inside ? el.innerHTML : el.outerHTML),
 				!!inner,
@@ -26,11 +26,12 @@ export async function handleHtml(
 						: document.documentElement.outerHTML,
 				!!inner,
 			);
-	if (html.length > MAX_HTML_LENGTH) {
-		html = t("commands.html.truncated", {
-			html: html.slice(0, MAX_HTML_LENGTH),
-			limit: MAX_HTML_LENGTH,
-		});
-	}
-	return inner && json ? jsonResponse({ html }) : { ok: true, data: html };
+	const { content: html, truncated } = limitContent(raw);
+	if (json) return jsonResponse({ html, truncated });
+	return {
+		ok: true,
+		data: truncated
+			? t("commands.html.truncated", { html, limit: html.length })
+			: html,
+	};
 }

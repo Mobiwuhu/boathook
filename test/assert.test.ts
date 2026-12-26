@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { withLanguage } from "@boathook/i18n";
 import { clearRefs } from "../packages/core/src/browser/refs.ts";
 import { evaluateAssertCondition } from "../packages/core/src/commands/assert.ts";
 import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
@@ -278,9 +279,25 @@ describe("evaluateAssertCondition", () => {
 			{ elementCount: { selector: ".invalid", count: 0 } },
 		])
 			expect(await evaluateAssertCondition(page, condition)).toEqual({
+				actual: null,
+				errorCode: "EVALUATION_FAILED",
 				passed: false,
 				reason: "strict mode violation: locator resolved to 2 elements",
 			});
+		expect(
+			await runAssert(page, ["not-visible", ".ambiguous"], true),
+		).toMatchObject({
+			ok: false,
+			details: { reason: "EVALUATION_FAILED" },
+			report: {
+				data: {
+					selector: ".ambiguous",
+					passed: false,
+					expected: false,
+					actual: null,
+				},
+			},
+		});
 	});
 
 	test("missing CSS matches a negative condition, but a gone ref does not", async () => {
@@ -308,6 +325,8 @@ describe("evaluateAssertCondition", () => {
 			await evaluateAssertCondition(frame, { notVisible: "#node" }),
 		).toMatchObject({
 			passed: false,
+			actual: null,
+			errorCode: "FRAME_DETACHED",
 			reason: expect.stringContaining("Selected frame is detached"),
 		});
 	});
@@ -326,27 +345,125 @@ function prepare(...args: string[]) {
 	);
 }
 
-test.each([
-	["visible", ".btn"],
-	["not-visible", ".absent"],
-	["text-contains", "Welcome back"],
-	["text-not-contains", "Error"],
-	["url-contains", "/dashboard"],
-	["url-pattern", "^https://"],
-	["element-text", "h1", "Welcome"],
-	["element-count", "li", "5"],
-])("runs the declared %s condition against the document", async (...args) => {
+describe("assert command results", () => {
+	const url = "https://example.com/dashboard";
+	const otherUrl = "http://example.com/login";
 	const page = createMockPage({
+		url,
 		visibleSelectors: new Set([".btn"]),
 		bodyText: "Welcome back",
 		elementTexts: { h1: "Welcome" },
 		elementCounts: { li: 5 },
 	});
-	expect((await runAssert(page, args)).ok).toBe(true);
-	expect(await runAssert(page, args, true)).toMatchObject({
-		ok: true,
-		format: "json",
-		data: { passed: true, condition: expect.any(Object) },
+	const other = createMockPage({
+		url: otherUrl,
+		visibleSelectors: new Set([".absent"]),
+		bodyText: "Error",
+		elementTexts: { h1: " Login\n🙂 " },
+		elementCounts: { li: 3 },
+	});
+	for (const [args, fields, match, mismatch] of [
+		[["visible", ".btn"], { selector: ".btn", expected: true }, true, false],
+		[
+			["not-visible", ".absent"],
+			{ selector: ".absent", expected: false },
+			false,
+			true,
+		],
+		[
+			["text-contains", "Welcome back"],
+			{ text: "Welcome back", expected: true },
+			true,
+			false,
+		],
+		[
+			["text-not-contains", "Error"],
+			{ text: "Error", expected: false },
+			false,
+			true,
+		],
+		[["url-contains", "/dashboard"], { expected: "/dashboard" }, url, otherUrl],
+		[["url-pattern", "^https://"], { expected: "^https://" }, url, otherUrl],
+		[
+			["element-text", "h1", "Welcome"],
+			{ selector: "h1", expected: "Welcome" },
+			"Welcome",
+			" Login\n🙂 ",
+		],
+		[["element-count", "li", "5"], { selector: "li", expected: 5 }, 5, 3],
+	] as const) {
+		test(`${args[0]} reports expected and actual values in both languages`, async () => {
+			expect((await runAssert(page, args)).ok).toBe(true);
+			for (const language of ["en", "zh-CN"]) {
+				await withLanguage(language, async () => {
+					expect(await runAssert(page, args, true)).toEqual({
+						ok: true,
+						format: "json",
+						data: { passed: true, ...fields, actual: match },
+					});
+					expect(await runAssert(other, args, true)).toEqual({
+						ok: false,
+						error: expect.any(String),
+						details: { reason: "MISMATCH" },
+						report: {
+							ok: true,
+							format: "json",
+							data: { passed: false, ...fields, actual: mismatch },
+						},
+					});
+				});
+			}
+		});
+	}
+
+	test("preserves the requested text without trimming or parsing", async () => {
+		const text = " Hello\n🙂 ";
+		expect(await runAssert(page, ["text-contains", text], true)).toMatchObject({
+			ok: false,
+			details: { reason: "MISMATCH" },
+			report: { data: { text, passed: false, expected: true, actual: false } },
+		});
+	});
+
+	test("a stale ref has no observed value even for a negative condition", async () => {
+		clearRefs();
+		expect(await runAssert(page, ["not-visible", "@e99"], true)).toMatchObject({
+			ok: false,
+			details: { reason: "STALE_REF" },
+			report: {
+				data: {
+					passed: false,
+					selector: "@e99",
+					expected: false,
+					actual: null,
+				},
+			},
+		});
+	});
+
+	test("element-text compares the whole text and limits only the reported value", async () => {
+		const prefix = "长".repeat(49_999);
+		const longPage = createMockPage({
+			elementTexts: { h1: `${prefix}🙂tail` },
+		});
+		const fields = { selector: "h1", actual: prefix, truncated: true };
+		expect(
+			await runAssert(longPage, ["element-text", "h1", "tail"], true),
+		).toMatchObject({
+			ok: true,
+			data: { passed: true, expected: "tail", ...fields },
+		});
+		const failure = await runAssert(
+			longPage,
+			["element-text", "h1", "absent"],
+			true,
+		);
+		expect(failure).toMatchObject({
+			ok: false,
+			details: { reason: "MISMATCH" },
+			report: { data: { passed: false, expected: "absent", ...fields } },
+		});
+		if (!failure.ok) expect(failure.error).not.toContain("tail");
 	});
 });
 
@@ -373,7 +490,7 @@ test.each([
 
 function runAssert(
 	page: ReturnType<typeof createMockPage>,
-	args: string[],
+	args: readonly string[],
 	json = false,
 ) {
 	const prepared = prepare(...args);

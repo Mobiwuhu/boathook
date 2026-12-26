@@ -358,7 +358,7 @@ boathook --session qa get box '#submit'
 boathook --session qa is enabled '#submit'
 ```
 
-`text [target]` 读取渲染文字。`html` 返回文档，`html TARGET` 包含元素本身，`html TARGET --inner` 只读内部 HTML。原始 HTML 可能包含隐私数据。`attr TARGET` 列出全部属性，`attr TARGET NAME` 读取单个属性，JSON 区分空字符串和缺失属性（`null`）。`get value` 读取控件当前值。读取控件值和 `value` 属性时会遮蔽密码、隐藏和文件输入框，以及标记为验证码或支付信息的字段。
+`text [target]` 读取渲染文字。`html` 返回文档，`html TARGET` 包含元素本身，`html TARGET --inner` 只读内部 HTML。原始 HTML 可能包含隐私数据。`attr TARGET` 在 `data.attributes` 中按属性名返回值，保留值里的换行和等号。已遮蔽的值为 `null`，属性名列在 `data.redacted` 中。`attr TARGET NAME` 返回 `data.value`，能区分空字符串、属性缺失（`null`）和已遮蔽（`null` 且 `redacted: true`）。`get value` 读取控件当前值。读取控件值和 `value` 属性时会遮蔽密码、隐藏和文件输入框，以及标记为验证码或支付信息的字段。
 
 `get box` 返回相对主视口的 CSS 像素坐标，已计入子帧偏移，另附帧序号和设备像素比。`get styles` 省略属性名时返回全部计算样式。`is visible`、`is enabled` 和 `is checked` 返回布尔值。隐藏元素的可见性为 `false`，找不到元素则报错。
 
@@ -481,7 +481,7 @@ boathook --session qa find nth -1 '.result' click
 
 角色名不区分大小写。通过 `--name` 指定的无障碍名称默认按子串匹配，不区分大小写。可见正文 `text` 和关联标签 `label` 默认按区分大小写的子串匹配。加 `--exact` 可匹配完全相同的名称、正文或标签。`find testid` 始终按完整标识匹配，区分大小写。
 
-`find nth` 从当前文档的 CSS 匹配结果中按序号选取元素。序号从 0 开始，负数从末尾倒数，-1 表示最后一项。启用 JSON 输出时，`text` 动作返回 `data.text`。
+`find nth` 从当前文档的 CSS 匹配结果中按序号选取元素。序号从 0 开始，负数从末尾倒数，-1 表示最后一项。启用 JSON 输出时，`text` 动作返回 `data.text` 和 `data.truncated`。
 
 ### 滚动页面或容器
 
@@ -733,8 +733,11 @@ boathook --json --session qa click '#save'
 从 v9.5.0 更新脚本时，重点检查以下字段。
 
 - 成功和失败都按完整 `command` 匹配，例如 `intercept add`、`network request` 和 `plugin timing timing`。参数值不进入命令名。帮助返回 `command: "help"`，查询的路径见 `data.commands`。只能识别命令组时，错误回执保留组名。根命令未知或解析全局参数失败时用 `boathook`。
-- 原来从 `data.text` 解析操作提示的脚本，改为直接读取结果字段。固定 HTTP 响应看 `data.action`、`data.pattern` 和 `data.status`，表单看 `data.filled`，录制状态看 `data.recording`，保存 PDF 和 trace 后看 `data.path`。`title` 等文本读取仍提供 `data.text`，脚本和插件可自行定义返回值。
-- 遇到 `ok: false` 时，按 `error.code` 和进程退出码处理。断言失败时还可以读取 `data`。`assert` 看 `data.passed`，`api-assert` 看 `data.assertions[]` 各项的 `kind` 和 `passed`，`vrt check` 看 `data.failCount`。后两者的失败报告已移到 `data`，无需再解析 `error.message`。
+- 原来从 `data.text` 解析操作提示的脚本，改为直接读取结果字段。固定 HTTP 响应看 `data.action`、`data.pattern` 和 `data.status`，表单看 `data.filled`，录制状态看 `data.recording`，保存 PDF 和 trace 后看 `data.path`。截图和录屏读取 `data.path` 和 `attachments`。`ci init` 返回 `path` 和 `requiredVariables`。这三条命令已去掉重复的展示文本。
+- `title`、`url`、`html` 和 `text` 读取 `data` 里的同名字段。两种 HTML 模式都用 `data.html`。HTML 和渲染文字（含 `find` 的 `text` 动作）超过 50,000 个 UTF-16 码元时，`data.truncated` 为 `true`。截断时保留完整代理对。脚本和插件可自行定义返回值。
+- 遇到 `ok: false` 时，按 `error.code` 和进程退出码处理。断言失败时还可以读取 `data`。`vrt check` 读取 `data.failCount`。`assert` 读取 `passed`、`expected` 和 `actual`。值不匹配时 `error.details.reason` 为 `MISMATCH`。读取失败时 `actual` 为 `null`，原因由 `reason` 标明。页面文字断言用 `text` 保留查找内容，比较结果为布尔值。元素文字断言比较完整文本，只截断回执里的 `actual`。
+- `api-assert` 读取 `data.assertions[]` 中的 `kind`、`passed`、`expected` 和 `actual`。`error.details.failedAssertions` 列出从 0 开始的失败项下标。耗时用毫秒，大小用字节。响应头缺失返回 `null`，空值返回 `""`。正文包含检查比较布尔值，读不到正文时返回 `actual: null` 和 `reason: "BODY_UNAVAILABLE"`。成功解析正文后，Schema 检查最多列出三条问题的代码和分段路径，用 `issueCount` 表示问题总数、`truncated` 表示是否截断。
+- 中英文共用 `seo` 的检查标识 `category` 和 `name`、`a11y headings` 的问题代码，以及 `benchmark` 的目标字段 `metric`、`operator`、`thresholdMs` 和 `exclude`。标题预览用 `truncated` 标明是否截断。模板草稿的 `draft.resume` 保留可执行的命令语法。若 `template save` 保存成功但清理失败，`data.warnings[]` 会列出 `loginSession` 和 `LOGIN_CLEANUP_FAILED`，可先检查对应会话。
 
 本机、浏览器和插件命令共用一套选项写法。长选项可用帮助中的 `--http-only` 或对应字段名 `--httpOnly`。布尔选项支持 `--interactive`、`--interactive=true`、`--interactive=false` 和 `--no-interactive`。命令显式声明的 `--no-` 开头的选项优先。只有列表选项可重复传入，混用别名也算重复。命令支持 `--` 时，分隔符之后的内容按原文传入。
 

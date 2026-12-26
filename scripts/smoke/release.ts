@@ -294,8 +294,16 @@ try {
 			const saved = JSON.parse(
 				await run([...scope, "--json", "video", "stop", "--out", solo]),
 			);
-			assert.match(saved.data.text, /\(640x480,/);
-			assert.equal(saved.data.path, solo);
+			const { elapsedSeconds } = saved.data;
+			assert(Number.isInteger(elapsedSeconds) && elapsedSeconds >= 0);
+			const sizeBytes = (await stat(solo)).size;
+			assert(sizeBytes > 0);
+			assert.deepEqual(saved.data, {
+				path: solo,
+				size: { width: 640, height: 480 },
+				sizeBytes,
+				elapsedSeconds,
+			});
 			assert.deepEqual(saved.attachments, [
 				{ name: "Video", path: solo, contentType: "video/webm" },
 			]);

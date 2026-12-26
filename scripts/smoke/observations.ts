@@ -86,7 +86,7 @@ export async function checkObservations({
 		assert.equal(slow.network.settled, false);
 		assert.deepEqual(slow.network.pending, [{ method: "GET", url: "/slow" }]);
 		assert.deepEqual(slow.network.pageErrors, []);
-		assert.equal((await data("--observe", "title")).observation, undefined);
+		assert.deepEqual(await data("--observe", "title"), { title: "Observe!" });
 		assert.equal(await cli("title"), "Observe!");
 		const timed = await data(
 			"--timeout",
