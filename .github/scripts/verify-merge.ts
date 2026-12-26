@@ -36,35 +36,51 @@ type Run = {
 	updated_at: string;
 };
 
+// Reuse requires the real native jobs, independently of the four status gates.
+const three = ["lifecycle config", "plugins pages", "input network"];
 const platforms = [
-	"ubuntu-24.04",
-	"ubuntu-24.04-arm",
-	"macos-15",
-	"macos-15-intel",
+	["linux", "ubuntu-24.04", three],
+	["linux-arm", "ubuntu-24.04-arm", three],
+	["intel", "macos-15-intel", three],
+	["apple", "macos-15", ["lifecycle config input", "plugins pages network"]],
+] as const;
+const ciJobs = [
+	...platforms.flatMap(([job, os, shards]) =>
+		shards.map((shard) => ({
+			name: `${job} (${shard})`,
+			os,
+			steps: [
+				"Install Bun",
+				"Install dependencies",
+				"Build boathook",
+				os.startsWith("macos")
+					? "Install Chromium (macOS)"
+					: "Install Chromium (Linux)",
+				"Set browser executable",
+				"Run boathook session smoke tests",
+				...(shard.startsWith("plugins ")
+					? [
+							"Check repository",
+							"Run unit and fuzz tests",
+							...(job === "linux" ? ["Preview release bump"] : []),
+						]
+					: []),
+				...(shard.startsWith("lifecycle ")
+					? ["Run HTTP and WebSocket smoke tests"]
+					: []),
+			],
+		})),
+	),
+	...["wait", "except-wait"].map((group) => ({
+		name: `models (${group})`,
+		os: "ubuntu-24.04",
+		steps: [
+			"Check out TLC sources",
+			"Verify and build TLC",
+			"Check TLA+ models and expected counterexamples",
+		],
+	})),
 ];
-function requiredSteps(os: string) {
-	return [
-		"Install Bun",
-		"Install dependencies",
-		"Check repository",
-		"Run unit and fuzz tests",
-		"Build boathook",
-		os.startsWith("macos")
-			? "Install Chromium (macOS)"
-			: "Install Chromium (Linux)",
-		"Set browser executable",
-		"Run boathook session smoke tests",
-		"Run HTTP and WebSocket smoke tests",
-		...(os === "ubuntu-24.04"
-			? [
-					"Preview release bump",
-					"Check out TLC sources",
-					"Verify and build TLC",
-					"Check all TLA+ models and expected counterexamples",
-				]
-			: []),
-	];
-}
 
 export async function evidence(
 	push: Push,
@@ -116,11 +132,7 @@ export async function evidence(
 	if (jobs.length !== total_count) return;
 	const expected =
 		workflow === "ci"
-			? platforms.map((os) => ({
-					name: `test (${os})`,
-					os,
-					steps: requiredSteps(os),
-				}))
+			? ciJobs
 			: [
 					{
 						name: "benchmarks",

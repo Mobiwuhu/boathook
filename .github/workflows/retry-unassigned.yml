@@ -42,11 +42,15 @@ jobs:
 
           run="$repo/actions/runs/$RUN_ID"
           jobs=$(gh api "$run/jobs?per_page=100")
+          # A rejected shard also fails its status gate. A retry still requires an
+          # unassigned job with the exact hosted-runner annotation below.
           jq -e --arg event "$EVENT" '
             .total_count == (.jobs | length) and
             any(.jobs[]; .conclusion == "cancelled") and
             all(.jobs[]; .run_attempt == 1 and
               (.conclusion == "success" or
+               (.conclusion == "failure" and (.name | startswith("test (")) and
+                any(.steps[]; .name == "Require all platform shards" and .conclusion == "failure")) or
                (.conclusion == "skipped" and
                  (.name == "benchmark-fallback" or ($event == "pull_request" and .name == "source"))) or
                (.conclusion == "cancelled" and (.runner_id // 0) == 0 and

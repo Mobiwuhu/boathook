@@ -890,6 +890,8 @@ bun run test:integration
 bun run test:network
 ```
 
+Without arguments, `bun run test:integration` runs every suite in sequence. Pass suite names to run them in parallel in isolated processes, for example `bun run test:integration lifecycle config`. See the [suite list](scripts/smoke/suites.ts) and [CI matrix](.github/workflows/ci.yml) to reproduce a shard.
+
 The last two commands use Chrome, isolated profiles, and local servers. The network suite also needs OpenSSL.
 
 With Java and TLC, run the [bounded model](test/model/SessionControl.tla) for tab selection, ordering, and cleanup. To reproduce the [CI build](.github/workflows/ci.yml), use the pinned TLA+ Tools revision and Apache Ant. The upstream v1.8.0 download changes over time. The `parallel` scenario shows concurrent browser calls on two tabs. The `observe` scenario checks that a follow-up read uses an idle tab. The `unsafe-read` fault demonstrates the conflict when that check is removed.

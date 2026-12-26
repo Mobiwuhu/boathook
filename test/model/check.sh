@@ -265,6 +265,12 @@ EOF
 }
 
 requested=${1:-all}
+# CI runs the largest state space separately. Keep the default scenario list authoritative.
+exclude=''
+if [ "$requested" = except-wait ]; then
+  requested=all
+  exclude=wait
+fi
 if [ "$requested" = all ] || [ "$requested" = config ]; then
   for scenario_name in config-read config-split config-restart config-stale config-merge config-resample; do
     check "$scenario_name"
@@ -276,7 +282,7 @@ if [ "$requested" = all ]; then
     check "$scenario_name"
   done
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects wait observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do
-    check "$scenario_name"
+    if [ "$scenario_name" != "$exclude" ]; then check "$scenario_name"; fi
   done
   for scenario_name in holds holds-stall unsafe-holds reuse-fenced other-tab action action-stall late owner stale early drop lost mask overlap returned unsafe-resume; do
     check_action "$scenario_name"
