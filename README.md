@@ -237,10 +237,22 @@ boathook --session qa --tab edit intercept remove '**/ws'
 
 [plan.js](examples/plan.js) exports `(route, request)`. It replies 503 once, then 200, and changes only the title on the next detail GET. Check the page’s error before retrying. Match the request’s `interceptions` to the rule ID. A local `mocked` response with `upstream: not_sent` does not establish persistence. Service Workers and the first request of a popup can escape page routes.
 
-- HTTP rules use a Playwright URL glob. Add `--method POST` or `--resource-type xhr,fetch` to narrow the match. Choose a fixed response, `--abort`, or `--handler FILE`. The newest match runs first. Use `route.fulfill()`, `route.abort()` or `route.fallback()` to decide. Only `--allow-origin` can grant cross-origin reads of mock responses.
+- HTTP rules use a Playwright URL glob. Add `--method POST` or `--resource-type xhr,fetch` to narrow the match. Choose a fixed response, `--abort`, or `--handler FILE`. The newest match runs first. Use `route.fulfill()` for a local response or `route.abort()` to cancel. Only `--allow-origin` can grant cross-origin reads of mock responses.
 - To transform a response, use `route.fetch({ maxRedirects: 0 })` once, then fulfill or abort. This is restricted to same-origin GET requests in sessions without plugins, excluding navigations and event streams. The API client bypasses browser plugin rules. Dynamic bodies are limited to 4 MiB after decoding. The original request cannot be forwarded again.
 - WebSocket rules require `--resource-type websocket` with `--abort` or `--handler` and only apply to new connections. For local echo, export `ws => ws.onMessage(m => ws.send(m))` as the default. [events.ts](examples/events.ts) calls `ws.connectToServer()` and drops the first matching server push. A listener owns forwarding in its direction. A dropped push stays visible with `action: dropped` and does not count as received.
 - Each rule keeps its own module state through reloads. Same-pattern registration replaces the handler after loading. Remove it first to change the method or resource scope. Removal, replacement and `intercept clear` close the affected routed sockets. Closing the tab releases its rules. Each request or message uses the session’s `commands.timeout`. A thrown error or missing HTTP decision fails the operation. A timeout or worker exit leaves the rule `faulted` and blocks matches until replacement or removal.
+
+### Rewrite an outgoing HTTP request
+
+**This sends a real request.** [rewrite.js](examples/rewrite.js) changes plan 42’s priority to `P0` before sending a POST. Use a local test server. Register the rule before submitting the form in the same tab.
+
+```bash
+boathook --session qa --tab edit intercept add 'http://127.0.0.1:3000/api/plan/save' --method POST --handler ./examples/rewrite.js
+```
+
+- `route.continue(options)` sends through the browser and skips later matching rules. `route.fallback(options)` passes edits to the remaining rules, then to the browser if none handles it. As in Playwright 1.66, later rules see the updated URL and method. If an in-flight request reaches a rule that was replaced or removed, it fails with `REMOVED`.
+- Both accept `url` (absolute, same HTTP or HTTPS scheme), `method`, `headers` and `postData` (string, Buffer or JSON value). Supply the full header set, for example `{ ...request.headers(), 'x-test': '1', 'x-old': undefined }`. The browser controls restricted headers such as `Cookie` and `Host`. Set the content type explicitly for JSON. After `route.fetch()` only fulfill or abort.
+- `network request ID` shows the original page request and each decision’s `overrides` field names. `continued` means the browser was instructed to send the request. Check the response and read back the result before assuming a write succeeded.
 
 ### Inspect and reset browser state
 

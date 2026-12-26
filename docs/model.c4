@@ -219,7 +219,7 @@ model {
       interception = component '按页拦截' {
         technology 'Patchright · Bun Worker'
         summary 'Tab 持有 HTTP 和 WebSocket 规则，动态规则各自使用独立 Worker。'
-        description '守护进程持有路由和发送权限。回调直接处理请求与消息，无需重新排队。只在加载成功后替换规则。脚本超时或失效时中止已接管的操作。撤销和关页释放处理器与关联连接。'
+        description '守护进程固定每次 HTTP 请求的规则版本和遍历顺序。fallback 将改写交给后续规则匹配，continue 交给浏览器发送，fetch 只允许一次受限的 GET。规则失效时中止尚未交付的请求。回调直接处理请求与消息，无需重新排队。撤销和关页释放处理器与关联连接。'
         metadata {
           sources ['packages/core/src/browser/interception.ts', 'packages/core/src/browser/http-route.ts', 'packages/core/src/browser/intercept-worker.ts', 'packages/core/src/browser/handler.ts', 'packages/core/src/browser/websocket-route.ts']
         }

@@ -455,6 +455,17 @@ export default async ({ page, context, input }) => {
 		"FETCH_NOT_ALLOWED",
 	);
 	assert(!visits.has("/page/guarded"));
+	await Bun.write(
+		join(scratch, "forward.ts"),
+		"export default (route,req) => route.continue({url:new URL('/page/forwarded',req.url()).href,headers:{...req.headers(),'x-probe':'yes'}})",
+	);
+	await session("qa", "intercept", "add", guarded, "--handler", "forward.ts");
+	await session("qa", "eval", "fetch('/page/guarded').then(r=>r.status)");
+	assert.deepEqual(visits.get("/page/forwarded"), initial);
+	assert(!visits.has("/page/guarded"));
+	console.log(
+		"PASS: route.continue rewrites through the browser with both header plugins active",
+	);
 	await session("qa", "intercept", "remove", guarded);
 	await session("qa", "eval", "fetch('/page/guarded').then(r=>r.status)");
 	assert.deepEqual(visits.get("/page/guarded"), initial);

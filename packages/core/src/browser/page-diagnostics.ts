@@ -26,8 +26,16 @@ export type NetworkRequest = {
 };
 export type InterceptionTrace = {
 	ruleId: string;
-	outcome: "pending" | "mocked" | "fetched" | "fallback" | "aborted" | "failed";
+	outcome:
+		| "pending"
+		| "mocked"
+		| "fetched"
+		| "continued"
+		| "fallback"
+		| "aborted"
+		| "failed";
 	upstream: "not_sent" | "delegated" | "sent" | "unknown";
+	overrides?: string[];
 	error?: string;
 };
 export type RequestDetail = NetworkRequest & {
@@ -39,6 +47,7 @@ export type RequestDetail = NetworkRequest & {
 type RecordedRequest = {
 	detail: RequestDetail;
 	request?: Request;
+	originalBody?: string | null;
 	response?: Response;
 };
 
@@ -106,6 +115,13 @@ export class PageDiagnostics {
 		record.detail.interceptions ??= [];
 		record.detail.interceptions.push(trace);
 		return record.detail.id;
+	}
+	// Playwright mutates its Request on continue/fallback. Keep the page's
+	// original body consistent with the URL, method and headers in history.
+	preserveRequestBody(request: Request) {
+		const record = this.find(request);
+		if (record && record.originalBody === undefined)
+			record.originalBody = request.postData();
 	}
 
 	attach(page: Page, client: CDPSession, useRuntime: boolean) {
@@ -222,7 +238,12 @@ export class PageDiagnostics {
 	}
 
 	readRequestBody(id: string) {
-		return this.records.get(id)?.request?.postData() ?? undefined;
+		const record = this.records.get(id);
+		return (
+			(record?.originalBody !== undefined
+				? record.originalBody
+				: record?.request?.postData()) ?? undefined
+		);
 	}
 
 	response(id: string) {

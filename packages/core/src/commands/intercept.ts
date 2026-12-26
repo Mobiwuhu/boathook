@@ -166,6 +166,7 @@ export function listInterceptRules(
 					"pending",
 					"mocked",
 					"fetched",
+					"continued",
 					"fallback",
 					"aborted",
 					"failed",

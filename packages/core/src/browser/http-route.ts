@@ -1,7 +1,7 @@
 import { MIMEType } from "node:util";
 import type { Request, Route } from "playwright";
 import { remainingMs, stepTimeout } from "../runtime/timeout.ts";
-import type { Decision, Fetched, Reply } from "./handler.ts";
+import type { Decision, Fetched, Reply, RequestOverrides } from "./handler.ts";
 import type { Rule } from "./interception.ts";
 import type { InterceptionTrace, PageDiagnostics } from "./page-diagnostics.ts";
 
@@ -116,18 +116,27 @@ function responseOptions(
 	};
 }
 
-async function fetchOriginal(
+type Overrides = Omit<RequestOverrides, "postData"> & {
+	postData?: string | Buffer;
+};
+
+async function fetchUpstream(
 	route: Route,
+	overrides: Overrides,
 	deadline: number,
 	trace: InterceptionTrace,
 	allowed: boolean,
 ): Promise<Fetched> {
 	const request = route.request();
-	const target = URL.parse(request.url());
+	const original = URL.parse(request.url());
+	const target = overrides.url ? URL.parse(overrides.url) : original;
 	if (
 		!allowed ||
 		request.method() !== "GET" ||
+		(overrides.method ?? "GET") !== "GET" ||
+		overrides.postData !== undefined ||
 		!target ||
+		target.origin !== original?.origin ||
 		!["http:", "https:"].includes(target.protocol) ||
 		target.username ||
 		target.password ||
@@ -139,7 +148,12 @@ async function fetchOriginal(
 		throw "FETCH_NOT_ALLOWED";
 	const timeout = stepTimeout(deadline);
 	trace.upstream = "unknown";
-	const res = await route.fetch({ timeout, maxRedirects: 0, maxRetries: 0 });
+	const res = await route.fetch({
+		...overrides,
+		timeout,
+		maxRedirects: 0,
+		maxRetries: 0,
+	});
 	trace.upstream = "sent";
 	try {
 		const headers = res.headers();
@@ -153,95 +167,123 @@ async function fetchOriginal(
 	}
 }
 
-const deadlines = new WeakMap<Request, number>();
 export async function serveHttp(
 	route: Route,
-	rule: Rule,
+	rules: Rule[],
 	history: PageDiagnostics,
 	timeout: number,
 	canFetch: () => boolean,
 ) {
 	const request = route.request();
-	const options = rule.options;
-	if (
-		(options.types && !options.types.has(request.resourceType())) ||
-		(options.method && options.method !== request.method().toUpperCase())
-	) {
-		await route.fallback().catch(() => {});
+	const deadline = performance.now() + timeout;
+	const overrides: Overrides = {};
+	for (const rule of rules) {
+		const options = rule.options;
+		const url = overrides.url ?? request.url();
+		const method = overrides.method ?? request.method();
+		if (
+			!rule.httpPattern?.test(url) ||
+			(options.types && !options.types.has(request.resourceType())) ||
+			(options.method && options.method !== method.toUpperCase())
+		)
+			continue;
+		const trace: InterceptionTrace = {
+			ruleId: rule.id,
+			outcome: "pending",
+			upstream: "not_sent",
+		};
+		const requestId = history.recordInterception(request, trace);
+		rule.begin(requestId);
+		let upstream: Fetched | undefined;
+		try {
+			if (rule.removed) throw "REMOVED";
+			let action: Decision;
+			if (rule.handler) {
+				const result = await rule.handler.call(
+					{
+						kind: "http",
+						request: {
+							method,
+							url,
+							resourceType: request.resourceType(),
+							headers: overrides.headers ?? request.headers(),
+							postData: overrides.postData?.toString() ?? request.postData(),
+						},
+					},
+					remainingMs(deadline),
+					async () => {
+						upstream = await fetchUpstream(
+							route,
+							overrides,
+							deadline,
+							trace,
+							canFetch(),
+						);
+						return upstream;
+					},
+				);
+				if (result.kind === "ready" || result.kind === "socket")
+					throw "NO_DECISION";
+				action = result;
+			} else
+				action = options.abort
+					? { kind: "abort" }
+					: {
+							kind: "fulfill",
+							reply: {
+								status: options.status,
+								body: options.body,
+								contentType: options.contentType,
+							},
+						};
+			if (rule.removed) throw "REMOVED";
+			if (!remainingMs(deadline)) throw "TIMEOUT";
+			switch (action.kind) {
+				case "abort":
+					if (action.code !== undefined && !abortCodes.has(action.code))
+						throw "INVALID_ABORT";
+					await route.abort(action.code);
+					trace.outcome = "aborted";
+					break;
+				case "continue":
+				case "fallback": {
+					if (trace.upstream !== "not_sent") throw "ALREADY_SENT";
+					const fields = Object.keys(action.overrides);
+					if (fields.length) trace.overrides = fields;
+					Object.assign(overrides, action.overrides);
+					const body = action.overrides.postData;
+					if (body !== undefined) {
+						history.preserveRequestBody(request);
+						if (typeof body !== "string")
+							overrides.postData = Buffer.from(body);
+					}
+					if (action.kind === "fallback") {
+						trace.upstream = "delegated";
+						trace.outcome = "fallback";
+						continue;
+					}
+					trace.upstream = "unknown";
+					await route.continue(overrides);
+					trace.upstream = "sent";
+					trace.outcome = "continued";
+					break;
+				}
+				case "fulfill":
+					await route.fulfill(
+						responseOptions(request, rule, action.reply, upstream),
+					);
+					trace.outcome = upstream ? "fetched" : "mocked";
+					break;
+			}
+		} catch (error) {
+			trace.outcome = "failed";
+			trace.error = typeof error === "string" ? error : "DELIVERY_FAILED";
+			await route.abort("failed").catch(() => {});
+		} finally {
+			rule.finish(trace.outcome, requestId, trace.error);
+		}
 		return;
 	}
-	const deadline = deadlines.get(request) ?? performance.now() + timeout;
-	deadlines.set(request, deadline);
-	const trace: InterceptionTrace = {
-		ruleId: rule.id,
-		outcome: "pending",
-		upstream: "not_sent",
-	};
-	const requestId = history.recordInterception(request, trace);
-	rule.begin(requestId);
-	let upstream: Fetched | undefined;
-	try {
-		if (rule.removed) throw "REMOVED";
-		let action: Decision;
-		if (rule.handler) {
-			const result = await rule.handler.call(
-				{
-					kind: "http",
-					request: {
-						method: request.method(),
-						url: request.url(),
-						resourceType: request.resourceType(),
-						headers: request.headers(),
-						postData: request.postData(),
-					},
-				},
-				remainingMs(deadline),
-				async () => {
-					upstream = await fetchOriginal(route, deadline, trace, canFetch());
-					return upstream;
-				},
-			);
-			if (result.kind === "ready" || result.kind === "socket")
-				throw "NO_DECISION";
-			action = result;
-		} else
-			action = options.abort
-				? { kind: "abort" }
-				: {
-						kind: "fulfill",
-						reply: {
-							status: options.status,
-							body: options.body,
-							contentType: options.contentType,
-						},
-					};
-		if (rule.removed) throw "REMOVED";
-		if (!remainingMs(deadline)) throw "TIMEOUT";
-		switch (action.kind) {
-			case "abort":
-				if (action.code !== undefined && !abortCodes.has(action.code))
-					throw "INVALID_ABORT";
-				await route.abort(action.code);
-				trace.outcome = "aborted";
-				break;
-			case "fallback":
-				if (trace.upstream !== "not_sent") throw "ALREADY_SENT";
-				await route.fallback();
-				trace.upstream = "delegated";
-				trace.outcome = "fallback";
-				break;
-			case "fulfill":
-				await route.fulfill(
-					responseOptions(request, rule, action.reply, upstream),
-				);
-				trace.outcome = upstream ? "fetched" : "mocked";
-				break;
-		}
-	} catch (error) {
-		trace.outcome = "failed";
-		trace.error = typeof error === "string" ? error : "DELIVERY_FAILED";
-		await route.abort("failed").catch(() => {});
-	} finally {
-		rule.finish(trace.outcome, requestId, trace.error);
-	}
+	// Preserve page/context routes outside the managed rules.
+	await route.fallback(overrides).catch(() => {});
 }

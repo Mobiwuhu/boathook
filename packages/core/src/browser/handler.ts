@@ -8,6 +8,12 @@ export type RequestData = {
 	headers: Record<string, string>;
 	postData: string | null;
 };
+export type RequestOverrides = {
+	url?: string;
+	method?: string;
+	headers?: Record<string, string>;
+	postData?: string | Uint8Array;
+};
 export type Fetched = {
 	status: number;
 	body: Uint8Array;
@@ -24,7 +30,7 @@ export type Reply = {
 export type Decision =
 	| { kind: "fulfill"; reply: Reply }
 	| { kind: "abort"; code?: string }
-	| { kind: "fallback" };
+	| { kind: "continue" | "fallback"; overrides: RequestOverrides };
 export type SocketWrite = { direction: Direction; payload: SocketPayload };
 export type Task =
 	| { kind: "load"; file: string }

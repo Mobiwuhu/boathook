@@ -20,6 +20,7 @@ export type RuleOptions = {
 };
 export class Rule {
 	readonly id = crypto.randomUUID();
+	readonly httpPattern?: RegExp;
 	readonly sockets = new Map<
 		string,
 		{ close: (code?: string) => void; inject: (message: SocketWrite) => void }
@@ -32,6 +33,7 @@ export class Rule {
 		pending: 0,
 		mocked: 0,
 		fetched: 0,
+		continued: 0,
 		aborted: 0,
 		failed: 0,
 		fallback: 0,
@@ -42,7 +44,15 @@ export class Rule {
 	constructor(
 		readonly pattern: string,
 		readonly options: RuleOptions,
-	) {}
+	) {
+		if (!options.types?.has("websocket")) {
+			const { resolveGlobToRegexPattern } =
+				require("playwright-core/lib/coreBundle").iso;
+			this.httpPattern = new RegExp(
+				resolveGlobToRegexPattern(undefined, pattern),
+			);
+		}
+	}
 	begin(id?: string) {
 		this.lastRequestId = id;
 		this.counts.matched++;
@@ -124,6 +134,33 @@ export class Interception {
 		this.canFetch = options.canFetch ?? (() => true);
 	}
 	private readonly canFetch: () => boolean;
+	private readonly inFlight = new Set<Promise<void>>();
+	private hasHttp() {
+		return Array.from(this.rules.values()).some((rule) => rule.httpPattern);
+	}
+	// One driver route per tab. A native fallback between independently removed
+	// routes could skip both versions of a replaced rule and release a POST.
+	private readonly dispatch = async (route: Route) => {
+		const rules = Array.from(this.rules.values()).reverse();
+		const done = serveHttp(
+			route,
+			rules,
+			this.history,
+			this.timeout,
+			this.canFetch,
+		);
+		this.inFlight.add(done);
+		try {
+			await done;
+		} finally {
+			this.inFlight.delete(done);
+		}
+	};
+	private async detachHttp() {
+		// Fetch.disable can resume a paused POST. Wait for its abort first.
+		await Promise.all(this.inFlight);
+		await this.page.unroute("**/*", this.dispatch);
+	}
 	list() {
 		return Array.from(this.rules.values(), (r) => ({
 			tabId: this.tabId,
@@ -153,6 +190,7 @@ export class Interception {
 			);
 		const rule = new Rule(pattern, options);
 		let closedConnectionIds: string[] = [];
+		let installingHttp = false;
 		try {
 			if (options.handler) {
 				rule.handler = new Handler(
@@ -188,35 +226,15 @@ export class Interception {
 				rule.detach = await registerSocketRoute(this.page, pattern, (ws) =>
 					serveSocket(ws, rule, this.history.sockets, this.timeout),
 				);
-			} else {
-				const inFlight = new Set<Promise<void>>();
-				const route = async (request: Route) => {
-					const done = serveHttp(
-						request,
-						rule,
-						this.history,
-						this.timeout,
-						this.canFetch,
-					);
-					inFlight.add(done);
-					try {
-						await done;
-					} finally {
-						inFlight.delete(done);
-					}
-				};
-				rule.detach = async () => {
-					// Removing the last route sends Fetch.disable, which Chrome treats
-					// as permission to send paused requests. Wait for abort acknowledgements.
-					while (inFlight.size) await Promise.all(inFlight);
-					await this.page.unroute(pattern, route);
-				};
-				await this.page.route(pattern, route);
+			} else if (!this.hasHttp()) {
+				installingHttp = true;
+				await this.page.route("**/*", this.dispatch);
 			}
 			signal?.throwIfAborted();
 			if (old) closedConnectionIds = await old.retire();
 		} catch (error) {
 			await rule.retire().catch(() => {});
+			if (installingHttp) await this.detachHttp().catch(() => {});
 			throw error;
 		}
 		this.rules.delete(pattern);
@@ -241,6 +259,7 @@ export class Interception {
 			if (pattern !== undefined && key !== pattern) continue;
 			closedConnectionIds.push(...(await rule.retire()));
 			this.rules.delete(key);
+			if (rule.httpPattern && !this.hasHttp()) await this.detachHttp();
 			ruleIds.push(rule.id);
 		}
 		return { tabId: this.tabId, pattern, ruleIds, closedConnectionIds };

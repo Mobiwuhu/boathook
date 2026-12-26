@@ -237,10 +237,22 @@ boathook --session qa --tab edit intercept remove '**/ws'
 
 [plan.js](examples/plan.js) 默认导出 `(route, request)`。第一次保存返回 503，第二次返回 200，随后查询详情时只改写标题。先确认页面显示本次错误，再重试。将请求详情里 `interceptions` 的规则 ID 与登记回执对照。`mocked` 且 `upstream: not_sent` 表示该规则在本地应答，不能据此确认后端已保存。Service Worker 接管的请求和弹窗首个请求可能绕过页面路由。
 
-- HTTP 规则按 Playwright URL glob 匹配，可叠加 `--method POST` 和 `--resource-type xhr,fetch`。固定应答、`--abort`、`--handler FILE` 三选一。后登记的规则优先，脚本可调用 `route.fulfill()`、`route.abort()` 或 `route.fallback()` 交给下一条规则。跨域读取模拟响应需要显式指定 `--allow-origin`。
+- HTTP 规则按 Playwright URL glob 匹配，可叠加 `--method POST` 和 `--resource-type xhr,fetch`。固定应答、`--abort`、`--handler FILE` 三选一。后登记的规则优先，脚本用 `route.fulfill()` 本地应答或 `route.abort()` 中止请求。跨域读取模拟响应需要显式指定 `--allow-origin`。
 - 加工上游响应时只能调用一次 `route.fetch({ maxRedirects: 0 })`，之后只能应答或中止。API 客户端会绕过浏览器插件规则，因此首版只允许无插件会话中的同源 GET，排除导航和事件流。动态正文解码后上限为 4 MiB。禁止加工后再次放行原请求。
 - WebSocket 必须用 `--resource-type websocket` 搭配 `--abort` 或 `--handler`，只影响后续新连接。纯本地回显可写 `export default ws => ws.onMessage(m => ws.send(m))`。[events.ts](examples/events.ts) 用 `ws.connectToServer()` 连接真实服务，丢弃第一次匹配的推送。在某一方向注册监听后，脚本负责该方向的转发。丢弃的推送标为 `action: dropped`，不计入页面已接收数。
 - 刷新保留每条规则独立的模块状态。同一模式重新登记时加载成功后才替换。改变方法或资源范围前先移除旧规则。移除、替换和 `intercept clear` 会关闭对应规则接管的连接，关页时释放规则。每次请求或消息处理沿用会话的 `commands.timeout`。抛错或 HTTP 漏答时中止本次操作。超时或 Worker 退出后规则标为 `faulted`，继续阻止匹配流量，直到替换或移除。
+
+### 改写发给后端的 HTTP 请求
+
+**这会真实发送请求。** [rewrite.js](examples/rewrite.js) 把计划 42 的优先级改成 `P0` 再提交 POST。示例使用本地测试服务。先注册规则，再在同一页提交表单。
+
+```bash
+boathook --session qa --tab edit intercept add 'http://127.0.0.1:3000/api/plan/save' --method POST --handler ./examples/rewrite.js
+```
+
+- `route.continue(options)` 直接交给浏览器发送，跳过后续规则。`route.fallback(options)` 把改动传给后续规则，若无人处理，最终也会发给后端。与 Playwright 1.66 实测一致，后续规则按改过的 URL 和方法匹配。请求处理期间若遇到已被替换或移除的匹配规则，本次请求以 `REMOVED` 中止。
+- 两者都支持 `url`（协议不变的 HTTP 或 HTTPS 绝对地址）、`method`、`headers` 和 `postData`（字符串、Buffer 或 JSON 值）。请求头传完整集合，例如 `{ ...request.headers(), 'x-test': '1', 'x-old': undefined }`。`Cookie`、`Host` 等受限头由浏览器控制。发送 JSON 时显式设置内容类型。调用 `route.fetch()` 后只允许应答或中止。
+- `network request ID` 保留页面原始请求，逐条显示 `overrides` 改写字段名。`continued` 表示已交给浏览器发送。确认写入成功仍需核对响应和实际回读结果。
 
 ### 查看和重置浏览器状态
 

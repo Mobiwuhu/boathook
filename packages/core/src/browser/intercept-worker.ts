@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 import type {
 	Decision,
 	Fetched,
 	FromHandler,
 	Reply,
 	RequestData,
+	RequestOverrides,
 	Result,
 	SocketWrite,
 	Task,
@@ -111,6 +111,65 @@ async function socketTask(
 	});
 }
 
+// Snapshot the decision before crossing the Worker boundary. A Buffer arrives
+// as Uint8Array, while serializable objects use Playwright's JSON encoding.
+function requestOverrides(options: RequestOverrides, original: string) {
+	if (
+		!options ||
+		typeof options !== "object" ||
+		Array.isArray(options) ||
+		Object.keys(options).some(
+			(k) => !["url", "method", "headers", "postData"].includes(k),
+		)
+	)
+		throw new Error("INVALID_OPTIONS");
+	const { url, method, headers, postData } = options;
+	const result: RequestOverrides = {};
+	if (url !== undefined) {
+		const target = typeof url === "string" && URL.parse(url);
+		if (
+			!target ||
+			!["http:", "https:"].includes(target.protocol) ||
+			target.protocol !== URL.parse(original)?.protocol ||
+			target.username ||
+			target.password
+		)
+			throw new Error("INVALID_OPTIONS");
+		result.url = target.href;
+	}
+	if (method !== undefined) {
+		if (
+			typeof method !== "string" ||
+			!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method)
+		)
+			throw new Error("INVALID_OPTIONS");
+		result.method = method;
+	}
+	if (headers !== undefined) {
+		if (!headers || typeof headers !== "object" || Array.isArray(headers))
+			throw new Error("INVALID_OPTIONS");
+		const next: Record<string, string> = Object.create(null);
+		for (const [key, value] of Object.entries(headers)) {
+			if (value === undefined) continue;
+			const text = String(value);
+			if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || /[\r\n\0]/.test(text))
+				throw new Error("INVALID_OPTIONS");
+			next[key.toLowerCase()] = text;
+		}
+		result.headers = next;
+	}
+	if (postData !== undefined) {
+		result.postData =
+			typeof postData === "string"
+				? postData
+				: postData instanceof Uint8Array
+					? new Uint8Array(postData)
+					: JSON.stringify(postData);
+		if (result.postData === undefined) throw new Error("INVALID_OPTIONS");
+	}
+	return result;
+}
+
 async function requestTask(
 	id: number,
 	data: RequestData,
@@ -125,9 +184,22 @@ async function requestTask(
 		throw new Error(code);
 	};
 	const decide = async (action: Decision) => {
-		if (decision || (started && action.kind === "fallback"))
+		if (
+			decision ||
+			(started && (action.kind === "fallback" || action.kind === "continue"))
+		)
 			return invalid("ALREADY_SENT");
 		decision = action;
+	};
+	const forward = (
+		kind: "continue" | "fallback",
+		options: RequestOverrides = {},
+	) => {
+		try {
+			return decide({ kind, overrides: requestOverrides(options, data.url) });
+		} catch {
+			return invalid("INVALID_OPTIONS");
+		}
 	};
 	const request = {
 		url: () => data.url,
@@ -141,8 +213,8 @@ async function requestTask(
 	const route = {
 		request: () => request,
 		abort: (code?: string) => decide({ kind: "abort", code }),
-		fallback: (...args: unknown[]) =>
-			args.length ? invalid("INVALID_OPTIONS") : decide({ kind: "fallback" }),
+		continue: (options?: RequestOverrides) => forward("continue", options),
+		fallback: (options?: RequestOverrides) => forward("fallback", options),
 		fulfill: ({
 			response,
 			...reply
@@ -210,7 +282,19 @@ self.onmessage = ({ data: port }: MessageEvent<MessagePort>) => {
 			let result: Result;
 			if (task.kind === "load") {
 				if (!(await stat(task.file)).isFile()) throw new Error("LOAD_FAILED");
-				handle = (await import(pathToFileURL(task.file).href)).default;
+				// Bun can resolve a newly created .js file to a same-name .ts file
+				// cached by a prior worker. Pin only the entry, preserving local imports.
+				const file = task.file;
+				Bun.plugin({
+					name: "intercept-entry",
+					setup(build) {
+						build.module(file, async () => ({
+							contents: await Bun.file(file).text(),
+							loader: file.endsWith(".ts") ? "ts" : "js",
+						}));
+					},
+				});
+				handle = (await import(file)).default;
 				if (typeof handle !== "function") throw new Error("INVALID_EXPORT");
 				result = { kind: "ready" };
 			} else if (task.kind === "http")

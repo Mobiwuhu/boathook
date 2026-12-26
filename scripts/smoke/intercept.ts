@@ -11,6 +11,7 @@ export async function checkInterception({
 	const name = "interception";
 	sessions.add(name);
 	const calls: string[] = [];
+	const rewritten: unknown[] = [];
 	let opens = 0;
 	const sent: string[] = [];
 	const html = `<!doctype html><title>Plans</title><button id=save>Save</button><p id=detail></p><p id=notice></p><button id=go>Connect</button><p id=messages></p><p id=closed></p>
@@ -45,6 +46,18 @@ export async function checkInterception({
 			if (pathname === "/ws" && server.upgrade(request)) return;
 			if (pathname.startsWith("/api/")) {
 				calls.push(`${request.method} ${pathname}`);
+				if (pathname.startsWith("/api/rewrite/")) {
+					return request.arrayBuffer().then((bytes) => {
+						rewritten.push([
+							pathname,
+							request.method,
+							request.headers.get("x-test"),
+							request.headers.get("x-remove"),
+							Buffer.from(bytes).toString("hex"),
+						]);
+						return new Response("ok", { status: 202 });
+					});
+				}
 				if (pathname === "/api/guard/redirect")
 					return new Response(null, {
 						status: 302,
@@ -412,6 +425,191 @@ export async function checkInterception({
 		console.log(
 			"PASS: same-URL concurrency, chained fallback, single GET dispatch, guarded writes, replacement and timeout",
 		);
+		const example = "**/api/rewrite/save";
+		await data(
+			"intercept",
+			"add",
+			example,
+			"--method",
+			"POST",
+			"--handler",
+			resolve(import.meta.dir, "../../examples/rewrite.js"),
+		);
+		const savePriority = (id: number) =>
+			cli(
+				"eval",
+				`fetch('/api/rewrite/save',{method:'POST',body:JSON.stringify({id:${id},priority:'P1'})}).then(r=>r.status,()=> 'blocked')`,
+			);
+		assert.equal(await savePriority(43), "blocked");
+		assert.equal(await savePriority(42), "202");
+		assert.deepEqual(rewritten.splice(0), [
+			[
+				"/api/rewrite/save",
+				"POST",
+				null,
+				null,
+				Buffer.from(JSON.stringify({ id: 42, priority: "P0" })).toString("hex"),
+			],
+		]);
+		await cli("intercept", "remove", example);
+		const pattern = "**/api/rewrite/*";
+		const original = JSON.stringify({ priority: "P1" });
+		const changed = JSON.stringify({ priority: "P0" });
+		const post = (path: string) =>
+			cli(
+				"eval",
+				`fetch('/api/rewrite/${path}',{method:'POST',headers:{'x-remove':'delete','content-type':'application/json'},body:${JSON.stringify(original)}}).then(r=>r.status,()=> 'blocked')`,
+			);
+		await file(
+			"target.js",
+			`export default (route,req)=>route.fulfill({status:
+ req.method()==='PATCH' && req.headers()['x-test']==='rewritten' && !req.headers()['x-remove'] && req.postDataJSON().priority==='P0' ? 410 : 400})`,
+		);
+		await file(
+			"rewrite.ts",
+			`export default async (route,req)=>{
+ const path=new URL(req.url()).pathname.split('/').pop();
+ if(path==='binary')return route.fallback({postData:Buffer.from([255,0,1])});
+ if(path==='protocol')return route.continue({url:req.url().replace('http:', 'https:')});
+ if(path==='bad')return route.fallback({headers:{'x-test':'bad\\nheader'}});
+ if(path==='typo')return route.continue({body:'not postData'});
+ if(path==='twice'){await route.fetch();return route.continue()}
+ if(path==='duplicate'){await route.continue({postData:'first'});return route.continue({postData:'second'})}
+ if(path==='hold'){
+   while (!await Bun.file(${JSON.stringify(join(scratch, "gate"))}).exists()) await Bun.sleep(5);
+   return route.fallback();
+ }
+ return route[path]({url:new URL('/api/rewrite/changed',req.url()).href,method:'PATCH',
+   headers:{...req.headers(),'x-test':'rewritten','x-remove':undefined},postData:{...req.postDataJSON(),priority:'P0'}})
+}`,
+		);
+		const target = await data(
+			"intercept",
+			"add",
+			"**/api/rewrite/changed",
+			"--method",
+			"PATCH",
+			"--handler",
+			"target.js",
+		);
+		const hold = "**/rewrite/hold";
+		const stale = await data(
+			"intercept",
+			"add",
+			hold,
+			"--method",
+			"POST",
+			"--status",
+			"409",
+		);
+		const rewrite = await data(
+			"intercept",
+			"add",
+			pattern,
+			"--handler",
+			"rewrite.ts",
+		);
+		assert.equal(await post("continue"), "202");
+		assert.deepEqual(rewritten, [
+			[
+				"/api/rewrite/changed",
+				"PATCH",
+				"rewritten",
+				null,
+				Buffer.from(changed).toString("hex"),
+			],
+		]);
+		const current = (await data("intercept", "list")).at(-1);
+		assert.equal(current.continued, 1);
+		assert.match(await cli("intercept", "list"), /continued=1/);
+		const continued = await data("network", "request", current.lastRequestId);
+		assert.equal(continued.method, "POST");
+		assert(continued.url.endsWith("/api/rewrite/continue"));
+		assert.equal(
+			await data("network", "request-body", current.lastRequestId),
+			original,
+		);
+		assert.deepEqual(continued.interceptions, [
+			{
+				ruleId: rewrite.ruleId,
+				outcome: "continued",
+				upstream: "sent",
+				overrides: ["url", "method", "headers", "postData"],
+			},
+		]);
+		assert.equal(await post("fallback"), "410");
+		const via = await data(
+			"network",
+			"request",
+			(await data("intercept", "list"))[0].lastRequestId,
+		);
+		assert.deepEqual(
+			via.interceptions.map((t: { ruleId: string }) => t.ruleId),
+			[rewrite.ruleId, target.ruleId],
+		);
+		for (const name of ["protocol", "bad", "typo"]) {
+			assert.equal(await post(name), "blocked");
+			assert.equal(
+				(await data("intercept", "list")).at(-1).lastError.code,
+				"INVALID_OPTIONS",
+			);
+		}
+		assert.equal(rewritten.length, 1);
+		assert.equal(await post("binary"), "202");
+		assert.deepEqual(rewritten.at(-1), [
+			"/api/rewrite/binary",
+			"POST",
+			null,
+			"delete",
+			"ff0001",
+		]);
+		assert.equal(await post("duplicate"), "202");
+		assert.deepEqual(rewritten.at(-1), [
+			"/api/rewrite/duplicate",
+			"POST",
+			null,
+			"delete",
+			Buffer.from("first").toString("hex"),
+		]);
+		assert.equal(
+			await cli(
+				"eval",
+				"fetch('/api/rewrite/twice').then(r=>r.status,()=> 'blocked')",
+			),
+			"blocked",
+		);
+		assert.equal(
+			(await data("intercept", "list")).at(-1).lastError.code,
+			"ALREADY_SENT",
+		);
+		assert.equal(rewritten.length, 4);
+		console.log(
+			"PASS: browser rewrites URL, method, deleted/added headers and JSON or binary body once, fallback passes edits, fetch cannot dispatch again",
+		);
+		// Pause in a newer rule, replace an older rule before fallback. Neither
+		// version should allow that POST to reach the server.
+		await cli(
+			"eval",
+			"void fetch('/api/rewrite/hold',{method:'POST'}).catch(()=>document.querySelector('#notice').textContent='swap blocked')",
+		);
+		const pending = (await data("intercept", "list")).at(-1);
+		assert.equal(pending.pending, 1);
+		await data("intercept", "add", hold, "--method", "POST", "--status", "410");
+		await file("gate", "resume");
+		await wait("swap blocked");
+		const cancelled = await data("network", "request", pending.lastRequestId);
+		assert.deepEqual(cancelled.interceptions.at(-1), {
+			ruleId: stale.ruleId,
+			outcome: "failed",
+			upstream: "not_sent",
+			error: "REMOVED",
+		});
+		assert.equal(await post("hold"), "410");
+		assert.equal(rewritten.length, 4);
+		await data("intercept", "clear");
+		console.log(
+			"PASS: replacing a fallback target aborts the paused POST, next request sees 410, zero origin writes",
+		);
 		const wire = await connect("echo:ping");
 		assert.equal(wire.status, 101);
 		assert.equal(wire.socket.source, "wire");
@@ -508,6 +706,7 @@ export async function checkInterception({
 			`async page=>{await page.routeWebSocket('**/ws',ws=>ws.onMessage(m=>ws.send('temporary:'+m)));await page.reload();await page.locator('#go').click();await page.getByText('temporary:ping').waitFor({timeout:5000});return true}`,
 		);
 		assert.equal((await connect("echo:ping")).socket.source, "wire");
+		// The earlier rewrite.ts must not be loaded when a same-stem JS entry appears.
 		await file(
 			"rewrite.js",
 			`export default ws=>{const server=ws.connectToServer();ws.onMessage(m=>server.send('edited'));server.onMessage(m=>{if(m==='echo:edited')ws.send('rewritten')})}`,
