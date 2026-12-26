@@ -131,7 +131,11 @@ test.each([
 	try {
 		driver.restore = true;
 		driver.input = fails;
-		const attempt = run({ command: "keydown", input: { key: "Shift" } });
+		const attempt = run({
+			command: "keydown",
+			input: { key: "Shift" },
+			observe: true,
+		});
 		if (fails)
 			await expect(attempt).rejects.toThrow(/down failed[\s\S]*restore failed/);
 		else
@@ -139,7 +143,15 @@ test.each([
 				ok: false,
 				code: "TAB_KEEP_ROLLBACK_FAILED",
 				error: expect.stringContaining("Do not repeat"),
-				report: { data: { action: { status: "completed" } } },
+				report: {
+					data: {
+						action: { status: "completed" },
+						observation: {
+							status: "skipped",
+							network: { requestIds: [], waitedMs: 0 },
+						},
+					},
+				},
 			});
 		expect(events).toEqual(["focus", "down", "restore", "up"]);
 		expect(await run({ command: "title" })).toMatchObject({ ok: true });

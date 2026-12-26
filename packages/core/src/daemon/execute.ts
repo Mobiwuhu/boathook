@@ -449,6 +449,8 @@ export async function startServer(
 				deps.config?.timeout,
 			);
 			const trace = traceCommand(request.cmd);
+			const receipt = (response: Response) =>
+				plan.action?.receipt(response) ?? response;
 			const serve = (run: RunCommand) => async (execute: ExecuteCommand) => {
 				if (!connection.isOpen()) return trace.notStarted();
 				const client = new AbortController();
@@ -476,7 +478,7 @@ export async function startServer(
 										signal: AbortSignal.any([execution.signal, client.signal]),
 									}),
 								execute,
-							),
+							).then(receipt),
 					);
 				} finally {
 					connection.closed.removeEventListener("abort", disconnected);
@@ -506,7 +508,7 @@ export async function startServer(
 			if (!started) {
 				trace.notStarted();
 				options?.plugins?.requireHealthyConfiguration();
-				await connection.send(serialiseResponse(notStarted()));
+				await connection.send(serialiseResponse(receipt(notStarted())));
 			}
 		} catch (error) {
 			await connection.send(serialiseResponse(errorResponse(error)));

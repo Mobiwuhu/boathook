@@ -30,7 +30,7 @@ async function snapshot({ target, identity }: PageInvocation) {
 
 export type Observation = {
 	tabId: string;
-	status: "completed" | "failed" | "busy" | "timeout";
+	status: "completed" | "failed" | "busy" | "timeout" | "skipped";
 	network?: ReturnType<PageActivity["summary"]>;
 } & Partial<Awaited<ReturnType<typeof snapshot>>>;
 

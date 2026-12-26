@@ -32,7 +32,7 @@ import {
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { remainingMs, waitForResult } from "../runtime/timeout.ts";
-import { completedAction } from "./action-result.ts";
+import { ActionProgress, completedAction } from "./action-result.ts";
 import { type DialogNotice, DialogReplies } from "./dialog-replies.ts";
 import type { ServerDeps, ServerOptions } from "./execute.ts";
 import { observe } from "./observe.ts";
@@ -44,8 +44,10 @@ type CommandExecution = Budget & {
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
-	| (Scheduled<RunCommand> &
-			Pick<ExecutionPlan, "inspection" | "allowHeldInput">)
+	| (Scheduled<RunCommand> & { action?: ActionProgress } & Pick<
+				ExecutionPlan,
+				"inspection" | "allowHeldInput"
+			>)
 	| { response: Response | Promise<Response> };
 
 async function attachPageDiagnostics(
@@ -196,6 +198,7 @@ export function createSessionCommands(
 		execution: CommandExecution,
 		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
+		action?: ActionProgress,
 	): Promise<Response> {
 		const page = tabs.page(tab);
 		holds.assertCompatible(page, definition.inputUse);
@@ -203,6 +206,7 @@ export function createSessionCommands(
 			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
 				: undefined;
+		action?.bind(tab.identity.id, activity);
 		try {
 			let recovery: CommandError | undefined;
 			const invoke = () =>
@@ -216,6 +220,7 @@ export function createSessionCommands(
 							{ ...execution, signal },
 							definition.effect === "read",
 							async (invocation) => {
+								action?.start();
 								const use = definition.inputUse;
 								if (!use) return run(invocation);
 								const modifiers =
@@ -261,6 +266,11 @@ export function createSessionCommands(
 						recovery.message,
 					report: completedAction(value, true, {
 						tabId: tab.identity.id,
+						observation: activity && {
+							tabId: tab.identity.id,
+							status: "skipped",
+							network: activity.summary(0),
+						},
 						openedTabIds: opened?.openedTabIds,
 						activeTabId: tabs.find()?.identity.id,
 					}),
@@ -268,24 +278,24 @@ export function createSessionCommands(
 			}
 			if (!value.ok || (!opened && !activity)) return value;
 			const target = followed ?? tab;
+			const observed =
+				activity &&
+				(target === tab || holds.owns(tabs.page(target), request.inputHold))
+					? activity.forPage(target.diagnostics)
+					: undefined;
+			if (activity) action?.observing(value, target.identity.id, observed);
 			const observation =
 				activity &&
-				(await observe(
-					target,
-					target === tab || holds.owns(tabs.page(target), request.inputHold)
-						? activity.forPage(target.diagnostics)
-						: undefined,
-					execution,
-					(observation, read) =>
-						browser.run(tabs.page(target), observation, (current) =>
-							usePage(
-								target,
-								{ ...request, snapshotId: undefined },
-								{ ...observation, signal: current },
-								true,
-								read,
-							),
+				(await observe(target, observed, execution, (observation, read) =>
+					browser.run(tabs.page(target), observation, (current) =>
+						usePage(
+							target,
+							{ ...request, snapshotId: undefined },
+							{ ...observation, signal: current },
+							true,
+							read,
 						),
+					),
 				));
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
@@ -294,6 +304,7 @@ export function createSessionCommands(
 				observation,
 			});
 		} finally {
+			action?.finish();
 			activity?.dispose();
 		}
 	}
@@ -506,15 +517,27 @@ export function createSessionCommands(
 					),
 				};
 			}
+			const action =
+				request.json && observable(prepared.behavior)
+					? new ActionProgress()
+					: undefined;
 			const bind =
 				(tab: TabState): RunCommand =>
 				(execution) =>
-					runPage(tab, pinned, execution, prepared.behavior, prepared.run);
+					runPage(
+						tab,
+						pinned,
+						execution,
+						prepared.behavior,
+						prepared.run,
+						action,
+					);
 			const scheduled: Scheduled<RunCommand> = prepared.exclusive
 				? { run: (execution) => bind(resolveTab(pinned))(execution) }
 				: onTab(pinned, bind);
 			return {
 				...scheduled,
+				action,
 				inspection: prepared.inspection,
 				allowHeldInput: prepared.allowHeldInput,
 			};
