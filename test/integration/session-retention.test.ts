@@ -394,6 +394,8 @@ test("first verified absence starts one full interval across scans, restarts and
 		await sweepSessions(removeExpiredSession);
 		expect(existsSync(paths.dir)).toBe(false);
 		expect(existsSync(corrupt.dir)).toBe(false);
+		expect(existsSync(paths.run)).toBe(false);
+		expect(existsSync(corrupt.run)).toBe(false);
 		expect(await Bun.file(log).text()).toBe("global");
 	} finally {
 		setSystemTime();
@@ -420,7 +422,7 @@ test("dead local locks and verified stale registrations can be cleared without s
 		socketPath: paths.socketPath,
 	};
 	await writeRecord(paths.processPath, instance);
-	const starting = join(paths.dir, "starting.json");
+	const starting = join(paths.run, "starting.json");
 	await writeRecord(starting, {
 		name: "abandoned",
 		ownerPid: exited.pid,
@@ -446,7 +448,7 @@ test("a live instance marker, startup, listener or uncertain profile keeps missi
 	await configure(policy);
 	const paths = await seed("uncertain");
 	claimClock(paths);
-	const starting = join(paths.dir, "starting.json");
+	const starting = join(paths.run, "starting.json");
 	const lock = join(paths.profilePath, "SingletonLock");
 	const id = crypto.randomUUID();
 	const proc = Bun.spawn([

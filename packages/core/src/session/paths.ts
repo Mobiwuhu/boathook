@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { parseProfileName } from "./name.ts";
 
-// A first start computes the socket address before the session directory exists.
+// The first launch computes the address before the runtime directory exists.
 function physicalPath(path: string): string {
 	try {
 		return realpathSync.native(path);
@@ -15,22 +17,26 @@ function physicalPath(path: string): string {
 	}
 }
 
-function sessionRuntimePaths(dir: string) {
-	const physicalDir = physicalPath(dir);
-	const preferredSocket = join(physicalDir, "daemon.sock");
+function sessionSocket(run: string) {
+	// Resolve aliases above the state root, but never let a runtime directory
+	// redirect both a session's token and its socket to another daemon.
+	for (const path of [dirname(run), run]) {
+		const entry = lstatSync(path, { throwIfNoEntry: false });
+		if (entry && (!entry.isDirectory() || entry.uid !== process.getuid?.()))
+			throw new CommandError(
+				"SESSION_BUSY",
+				t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+				3,
+			);
+	}
+	const physicalRun = physicalPath(run);
+	const preferredSocket = join(physicalRun, "daemon.sock");
+	if (Buffer.byteLength(preferredSocket) <= 100) return preferredSocket;
 	const socketId = createHash("sha256")
-		.update(physicalDir)
+		.update(physicalRun)
 		.digest("hex")
 		.slice(0, 24);
-	const socketPath =
-		Buffer.byteLength(preferredSocket) <= 100
-			? preferredSocket
-			: join("/tmp", `boathook-${process.getuid?.()}`, `${socketId}.sock`);
-	return {
-		socketPath,
-		tokenPath: join(dir, "daemon.token"),
-		processPath: join(dir, "process.json"),
-	};
+	return join("/tmp", `boathook-${process.getuid?.()}`, `${socketId}.sock`);
 }
 
 export function sessionPaths(name: string) {
@@ -41,18 +47,30 @@ export function reseedStage(directory: string): string {
 	return join(directory, ".reseed");
 }
 
-export function sessionPathsById(id: string) {
+// Offline log export must work even if the runtime directory is damaged.
+export function sessionFilesById(id: string) {
 	const root = stateRoot();
 	const dir = join(root, "sessions", id);
 	return {
 		root,
 		dir,
-		...sessionRuntimePaths(dir),
-		// A lock must outlive deletion or renaming of the profile directory.
-		lockPath: join(root, "run", "session-locks", id),
 		logPath: join(dir, "daemon.log"),
 		profilePath: join(dir, "profile"),
 		artifactsPath: join(dir, "artifacts"),
+	};
+}
+
+export function sessionPathsById(id: string) {
+	const files = sessionFilesById(id);
+	const run = join(files.root, "run", id);
+	return {
+		...files,
+		run,
+		socketPath: sessionSocket(run),
+		tokenPath: join(run, "daemon.token"),
+		processPath: join(run, "process.json"),
+		// Waiters must keep the same inode when either directory is removed.
+		lockPath: join(files.root, "run", "session-locks", id),
 	};
 }
 
@@ -73,7 +91,7 @@ export function prepareSessionLock(paths: SessionPaths): string {
 	for (const directory of [
 		paths.root,
 		dirname(paths.dir),
-		join(paths.root, "run"),
+		dirname(paths.run),
 		dirname(paths.lockPath),
 	]) {
 		ensurePrivateDirectory(directory);
@@ -84,6 +102,7 @@ export function prepareSessionLock(paths: SessionPaths): string {
 export function prepareSessionDirectories(paths: SessionPaths): void {
 	prepareSessionLock(paths);
 	for (const directory of [
+		paths.run,
 		paths.dir,
 		dirname(paths.socketPath),
 		paths.artifactsPath,

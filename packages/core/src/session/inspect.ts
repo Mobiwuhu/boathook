@@ -1,21 +1,15 @@
-import { basename } from "node:path";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { configSummary, launchSettings } from "../config/session.ts";
 import { sessionStore } from "../storage/index.ts";
-import { readStartingSession } from "./admission.ts";
+import { readStartingSession, sessionIds } from "./admission.ts";
 import {
-	isSessionId,
 	namedId,
 	type SessionPaths,
 	sessionPaths,
 	sessionPathsById,
 } from "./paths.ts";
 import { requireStoredSession, sessionActivity } from "./request.ts";
-import {
-	readStoredSession,
-	type SessionState,
-	sessionDirectories,
-} from "./store.ts";
+import { readStoredSession, type SessionState } from "./store.ts";
 import { activeTabUrl, parseTabSnapshot } from "./tab-state.ts";
 import { isIdle } from "./usage.ts";
 
@@ -100,13 +94,9 @@ async function inspectDirectory(id: string, includeActiveCommand: boolean) {
 
 export async function listSessions(onlyRunning: boolean, idleMs?: number) {
 	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
-	const ids = new Set<string>();
-	for (const directory of await sessionDirectories()) {
-		const id = basename(directory);
-		if (isSessionId(id)) ids.add(id);
-	}
+	const ids = await sessionIds();
 	const sessions = await Promise.all(
-		Array.from(ids, (id) => inspectDirectory(id, cutoff !== undefined)),
+		ids.map((id) => inspectDirectory(id, cutoff !== undefined)),
 	);
 	return sessions
 		.filter((s) => s !== null)

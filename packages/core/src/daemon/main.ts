@@ -270,7 +270,7 @@ async function startDaemon(
 			profilePath: paths.profilePath,
 			headless: !headed,
 			executablePath: chromeExecutable(),
-			extensionDirectory: join(paths.dir, "network-extension"),
+			extensionDirectory: join(paths.run, "network-extension"),
 			...browserSettings,
 		});
 		const { context, page, networkRules } = browser;

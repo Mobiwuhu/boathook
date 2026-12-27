@@ -350,7 +350,7 @@ export default async ({ page, context, input }) => {
 	assert.equal(inspected.settings.session.deleteIfIdleFor.value, null);
 	assert.equal(inspected.settings.session.deleteIfIdleFor.scope, "global");
 	const token = readToken(
-		join(env.BOATHOOK_STATE_DIR, "sessions", namedId("qa"), "daemon.token"),
+		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
 	);
 	assert(token);
 	const missingTab = (language: "en" | "zh-CN") =>
@@ -704,12 +704,14 @@ export default async ({ page, context, input }) => {
 		"inspect",
 	);
 	assert.equal(qbConfig, localConfig);
-	const qbStore = storage().session(env.BOATHOOK_STATE_DIR, namedId("qb"));
-	const runtime = join(env.BOATHOOK_STATE_DIR, "sessions", namedId("qb"));
+	const qbKey = namedId("qb");
+	const qbStore = storage().session(env.BOATHOOK_STATE_DIR, qbKey);
+	const runtime = join(env.BOATHOOK_STATE_DIR, "run", qbKey);
+	const profile = join(env.BOATHOOK_STATE_DIR, "sessions", qbKey, "profile");
 	const tabsBeforeDisconnect = qbStore.read()?.tabs;
 	assert(tabsBeforeDisconnect);
 	const instance = await Bun.file(join(runtime, "process.json")).json();
-	const lock = await readlink(join(runtime, "profile", "SingletonLock"));
+	const lock = await readlink(join(profile, "SingletonLock"));
 	const chromePid = Number(lock.match(/-(\d+)$/)?.[1]);
 	assert(
 		inspectProcess(chromePid)?.hasArgument(

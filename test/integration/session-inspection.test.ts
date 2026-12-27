@@ -8,7 +8,7 @@ import {
 	symlink,
 	writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
 import {
 	parseConfigJson,
@@ -26,7 +26,10 @@ import {
 } from "../../packages/core/src/ipc/protocol.ts";
 import { jsonResponse } from "../../packages/core/src/ipc/result.ts";
 import { instanceArgument } from "../../packages/core/src/runtime/process-identity.ts";
-import { startupPath } from "../../packages/core/src/session/admission.ts";
+import {
+	startupPath,
+	withSessionSlot,
+} from "../../packages/core/src/session/admission.ts";
 import { exportSessionLogs } from "../../packages/core/src/session/diagnostics.ts";
 import {
 	listSessions,
@@ -35,6 +38,7 @@ import {
 import { withPathLock } from "../../packages/core/src/session/lock.ts";
 import {
 	prepareSessionDirectories,
+	prepareSessionLock,
 	reseedStage,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
@@ -134,14 +138,18 @@ test.each([
 	const instance = await listen("active");
 	process.env.BOATHOOK_STATE_DIR = join(directory, leaf, "state");
 	expect(initial.socketPath).toBe(sessionPaths("active").socketPath);
-	const dir = await realpath(initial.dir);
+	const run = join(initial.root, "run", basename(initial.dir));
+	const dir = await realpath(run);
 	if (leaf === "s") expect(initial.socketPath).toBe(join(dir, "daemon.sock"));
 	else
 		expect(
 			initial.socketPath.startsWith(`/tmp/boathook-${process.getuid?.()}/`),
 		).toBe(true);
-	expect(initial.tokenPath).toBe(join(initial.dir, "daemon.token"));
-	expect(initial.processPath).toBe(join(initial.dir, "process.json"));
+	expect(initial.tokenPath).toBe(join(run, "daemon.token"));
+	expect(initial.processPath).toBe(join(run, "process.json"));
+	expect(startupPath(initial)).toBe(join(run, "starting.json"));
+	expect((await stat(run)).mode & 0o777).toBe(0o700);
+	expect(await readdir(initial.dir)).toEqual(["artifacts"]);
 	expect(
 		initial.lockPath.startsWith(
 			`${join(initial.root, "run", "session-locks")}/`,
@@ -158,6 +166,59 @@ test.each([
 	await expect(removeSession("active")).rejects.toMatchObject({
 		code: "SESSION_BUSY",
 	});
+});
+
+test("a reservation is visible before a session directory or record exists", async () => {
+	const paths = sessionPaths("pending");
+	await withPathLock(prepareSessionLock(paths), () =>
+		withSessionSlot(paths, "pending", false, async () => {
+			await expect(stat(paths.dir)).rejects.toMatchObject({ code: "ENOENT" });
+			expect(await listSessions(false)).toEqual([
+				{ name: "pending", state: "starting", lastUsedAt: null },
+			]);
+			setSettings(directory, { session: { maxConcurrentInstances: 1 } });
+			const next = sessionPaths("next");
+			await expect(
+				withPathLock(prepareSessionLock(next), () =>
+					withSessionSlot(next, "next", false, async () => {}),
+				),
+			).rejects.toMatchObject({ code: "SESSION_LIMIT_REACHED" });
+		}),
+	);
+	expect(await listSessions(false)).toEqual([]);
+});
+
+test("rename and removal clear runtime files without replacing the name locks", async () => {
+	const old = sessionPaths("old");
+	prepareSessionDirectories(old);
+	seedSession(old.dir, { name: "old", config: await resolveConfig({}) });
+	const lock = await withPathLock(old.lockPath, () => stat(old.lockPath));
+	await renameSession("old", "new");
+	expect((await stat(old.lockPath)).ino).toBe(lock.ino);
+	await expect(stat(old.run)).rejects.toMatchObject({ code: "ENOENT" });
+	const next = sessionPaths("new");
+	prepareSessionDirectories(next);
+	const nextLock = await stat(next.lockPath);
+	await removeSession("new");
+	await expect(stat(next.dir)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(stat(next.run)).rejects.toMatchObject({ code: "ENOENT" });
+	expect((await stat(next.lockPath)).ino).toBe(nextLock.ino);
+});
+
+test("a linked runtime directory cannot redirect a command to another session", async () => {
+	const live = await listen("live");
+	const stopped = sessionPaths("stopped");
+	seedSession(stopped.dir, {
+		name: "stopped",
+		config: await resolveConfig({}),
+	});
+	await symlink(sessionPaths("live").run, stopped.run, "dir");
+	await expect(
+		sessionRequest("stopped", { command: "title" }),
+	).rejects.toMatchObject({
+		code: "SESSION_BUSY",
+	});
+	expect(live.requests).toEqual([]);
 });
 
 test("an unresponsive session is listed as unknown alongside confirmed sessions", async () => {
@@ -277,7 +338,7 @@ test("a malformed startup reservation does not hide other sessions", async () =>
 	await listen("healthy");
 	const broken = sessionPaths("broken");
 	prepareSessionDirectories(broken);
-	await Bun.write(join(broken.dir, "starting.json"), "{");
+	await Bun.write(startupPath(broken), "{");
 	const sessions = await listSessions(false);
 	expect(sessions.map((s) => s.state).sort()).toEqual(["running", "unknown"]);
 });
@@ -285,6 +346,8 @@ test("a malformed startup reservation does not hide other sessions", async () =>
 test("offline diagnostics isolate rotations, redact free text and preserve corrupt session records", async () => {
 	const paths = sessionPaths("logs");
 	prepareSessionDirectories(paths);
+	await rm(paths.run, { recursive: true });
+	await symlink(paths.dir, paths.run, "dir");
 	const output = join(directory, "events.zip");
 	const commands = new Set(["run-code"]);
 	const identity = {

@@ -245,7 +245,7 @@ function storageId(name: string): string {
 }
 
 function runtimeFiles(name: string) {
-	const dir = join(state, "sessions", storageId(name));
+	const dir = join(state, "run", storageId(name));
 	return {
 		token: join(dir, "daemon.token"),
 		process: join(dir, "process.json"),
@@ -1230,8 +1230,7 @@ async function checkAbandonedStarts() {
 	const isolated = { ...env, BOATHOOK_STATE_DIR: root };
 	const invoke = (...args: string[]) =>
 		command(["--json", "session", ...args], undefined, scratch, isolated);
-	const runDirectory = (name: string) =>
-		join(root, "sessions", storageId(name));
+	const runDirectory = (name: string) => join(root, "run", storageId(name));
 
 	async function abandon(name: string) {
 		await rm(entered, { force: true });
@@ -1314,6 +1313,7 @@ async function checkAbandonedStarts() {
 		const removed = await invoke("remove", "spare", "--yes");
 		assert.equal(removed.code, 0, removed.out);
 		assert(!existsSync(runDirectory("spare")));
+		assert(!existsSync(join(root, "sessions", storageId("spare"))));
 		assert(
 			(
 				await lstat(join(root, "run", "session-locks", storageId("spare")))

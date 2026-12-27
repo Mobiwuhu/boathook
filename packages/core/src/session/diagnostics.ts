@@ -5,7 +5,7 @@ import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { sessionEvent } from "./events.ts";
 import { logHistory, logLimit, privateFile } from "./log.ts";
-import { sessionPaths } from "./paths.ts";
+import { namedId, sessionFilesById } from "./paths.ts";
 
 // A log can grow while it is being read, or exceed the rotation limit in a burst.
 async function readLog(path: string) {
@@ -50,7 +50,7 @@ export async function exportSessionLogs(
 	out: string,
 	commands: ReadonlySet<string>,
 ) {
-	const { dir, logPath } = sessionPaths(name);
+	const { dir, logPath } = sessionFilesById(namedId(name));
 	const missing = () =>
 		new CommandError("NO_SESSION_LOGS", t("session.diagnostics.noEvents"));
 	for (const directory of [dirname(dir), dir]) {

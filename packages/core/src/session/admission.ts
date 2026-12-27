@@ -20,6 +20,7 @@ import {
 	processSchema,
 	readJson,
 	readProcess,
+	sessionDirectories,
 	writeRecord,
 } from "./store.ts";
 
@@ -33,7 +34,7 @@ type StartupReservation = z.infer<typeof startupSchema>;
 export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
 export function startupPath(paths: SessionPaths) {
-	return join(paths.dir, "starting.json");
+	return join(paths.run, "starting.json");
 }
 
 export function readStartup(paths: SessionPaths) {
@@ -86,26 +87,35 @@ export async function readStartingSession(paths: SessionPaths) {
 	return occupied ? startup : null;
 }
 
-async function sessionDirectoryIds() {
-	return (await listDirectories(join(stateRoot(), "sessions")))
-		.map((directory) => basename(directory))
-		.filter(isSessionId);
+// A reservation may precede its profile and database row. Conversely, a
+// missing runtime directory does not prove that Chrome released the profile.
+export async function sessionIds() {
+	const directories = await sessionDirectories();
+	const runtime = await listDirectories(join(stateRoot(), "run"));
+	const ids = new Set<string>();
+	for (const directory of [...directories, ...runtime]) {
+		const id = basename(directory);
+		if (isSessionId(id)) ids.add(id);
+	}
+	return [...ids];
+}
+
+async function slotInUse(id: string) {
+	try {
+		return await occupiesSessionSlot(sessionPathsById(id));
+	} catch {
+		// Keep uncertain owners in the count until they can be identified.
+		return true;
+	}
 }
 
 async function checkCapacity(paths: SessionPaths, limit: number) {
-	const ownId = basename(paths.dir);
-	const ids = (await sessionDirectoryIds()).filter((id) => id !== ownId);
+	const ownId = basename(paths.run);
+	const ids = (await sessionIds()).filter((id) => id !== ownId);
 	const batchSize = 16;
 	let occupied = 0;
 	for (let i = 0; i < ids.length; i += batchSize) {
-		// Keep uncertain owners in the count until they can be identified.
-		const inUse = await Promise.all(
-			ids
-				.slice(i, i + batchSize)
-				.map(async (id) =>
-					occupiesSessionSlot(sessionPathsById(id)).catch(() => true),
-				),
-		);
+		const inUse = await Promise.all(ids.slice(i, i + batchSize).map(slotInUse));
 		occupied += inUse.filter(Boolean).length;
 		if (occupied >= limit)
 			throw new CommandError(
@@ -150,7 +160,7 @@ export async function withSessionSlot<T>(
 				!(replacing && (await profileInUse(paths)))
 			)
 				await checkCapacity(paths, limit);
-			ensurePrivateDirectory(paths.dir);
+			ensurePrivateDirectory(paths.run);
 			await writeRecord(pending, { name, ownerPid });
 		},
 	);

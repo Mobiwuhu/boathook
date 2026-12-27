@@ -588,7 +588,7 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 - 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
 - `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
 - 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 指向另一个本机私有目录。每个状态目录只使用一个 `state.sqlite`。`settings` 保存全局 JSONC 原文，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 登记本次启动的进程，`templates` 保存模板版本和登录草稿信息。配置导出只备份全局设置。
-- `sessions/<id>/` 中保留 Chrome 资料、产物、日志，以及该会话的 `daemon.sock`、`daemon.token` 和 `process.json`。套接字物理路径超过 100 字节时会改用 `/tmp/boathook-<uid>/` 下的私有短路径。`templates/` 保留登录资料。`run/` 保存锁和自动清理进程的文件，改名和删除会话时锁仍然有效。
+- `sessions/<id>/` 保存 Chrome 资料、产物和日志，`templates/` 保存登录模板资料。每个会话的 `daemon.sock`、`daemon.token`、`process.json` 和启动时临时使用的 `starting.json` 都放在 `run/<id>/`。套接字物理路径超过 100 字节时，仅套接字改用 `/tmp/boathook-<uid>/` 下的私有短路径。会话改名或删除后，`run/session-locks/` 下按名称创建的锁文件仍然保留。
 - 会话各自核对写入修订，共享数据库的短写事务。在持锁超时后，写入会返回 `STORAGE_BUSY`。确认当前会话和配置状态后再重试。数据库损坏时，`session stop` 仍可通过本机进程和通信凭据核实身份，保留上次保存的标签。
 - **磁盘格式变更。** 用旧版本停掉原有会话并保留原目录。新版本使用全新的状态目录和独立的命令入口目录（`BOATHOOK_BIN_DIR`）。按导出回执的修订号显式应用检查过的全局设置并重新创建会话。旧目录不会被自动转换。安装或切换前发现旧记录会拒绝使用它们。
 - 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
