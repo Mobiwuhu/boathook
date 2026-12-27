@@ -89,6 +89,9 @@ const ffmpeg = {
 };
 const executables = ["bin/boathook", "install.sh"];
 const installerShell = "scripts/install-entry.sh";
+// Only the extracted release needs the importer. It shares the CLI's Bun runtime
+// and dependencies, but is never copied into the installed release.
+const importer = "install-json.mjs";
 type PackagedPlugin = { id: string; version: string; file: string };
 
 async function run(args: string[], cwd = repo): Promise<void> {
@@ -206,6 +209,7 @@ async function writeArchive(
 ): Promise<void> {
 	const files = [
 		...coreFiles,
+		importer,
 		"core-checksums.txt",
 		...plugins.map(({ file }) => file),
 	];
@@ -258,6 +262,18 @@ try {
 	if (process.platform === "darwin")
 		await run(["codesign", "-s", "-", "-f", binary]);
 	const directory = join(scratch, releaseDirectoryName);
+	const migration = await Bun.build({
+		entrypoints: [join(repo, "scripts/installer/migrate.ts")],
+		target: "bun",
+		minify: true,
+	});
+	if (
+		!migration.success ||
+		migration.outputs.length !== 1 ||
+		!migration.outputs[0]
+	)
+		throw new AggregateError(migration.logs, t("cli.build.cliBuildFailed"));
+	await Bun.write(join(directory, importer), migration.outputs[0]);
 	const licenses = join(directory, "licenses");
 	await mkdir(join(directory, "bin"), { recursive: true });
 	await mkdir(join(directory, "scripts"));

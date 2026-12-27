@@ -8,6 +8,7 @@
 		"apps/cli/build.ts",
 		"apps/cli/standalone.ts",
 		"packages/core/src",
+		"scripts/installer",
 		"scripts/smoke/sessions.ts",
 		"scripts/smoke/network.ts"
 	]

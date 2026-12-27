@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readdir,
+	realpath,
+	rm,
+	stat,
+	symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
 import {
@@ -120,6 +129,46 @@ try {
 				name,
 			);
 		}
+		// The AOT binary must be able to load the verified installer-only module
+		// without a separate Bun installation or touching real user state.
+		assert.match(
+			await Bun.file(join(release, "checksums.txt")).text(),
+			/^[a-f0-9]{64} {2}install-json[.]mjs$/m,
+		);
+		if (!plugins.length && Bun.semver.order(version, "9.7.0") > 0) {
+			const fixture = join(storage, "legacy");
+			const old = join(fixture, "releases/9.7.0/bin/boathook");
+			await mkdir(dirname(old), { recursive: true, mode: 0o700 });
+			await mkdir(join(fixture, "run"));
+			await Bun.write(join(fixture, "config.json"), "{}");
+			await Bun.write(
+				old,
+				`#!/bin/sh
+case "$2" in
+version) echo '{"ok":true,"data":{"version":"boathook 9.7.0 (test)"}}' ;;
+session) test "$3" = list || exit 1; echo '{"ok":true,"data":[]}' ;;
+*) exit 1 ;;
+esac
+`,
+			);
+			await chmod(old, 0o700);
+			await symlink(old, join(fixture, "boathook"));
+			const preview = await run(
+				[
+					"env",
+					`BOATHOOK_STATE_DIR=${fixture}`,
+					`BOATHOOK_BIN_DIR=${fixture}`,
+					"bash",
+					"install.sh",
+					"--dry-run",
+				],
+				release,
+			);
+			assert.match(preview, /Import 9.7.0 JSON/);
+			await assert.rejects(stat(join(fixture, "boathook.db")), {
+				code: "ENOENT",
+			});
+		}
 		await run(["bash", "install.sh", "--dry-run"], release);
 		if (index === 0)
 			await assert.rejects(stat(env.BOATHOOK_STATE_DIR), { code: "ENOENT" });
@@ -170,6 +219,9 @@ try {
 		assert.deepEqual(await readdir(join(installedRelease, "bin")), [
 			"boathook",
 		]);
+		await assert.rejects(stat(join(installedRelease, "install-json.mjs")), {
+			code: "ENOENT",
+		});
 		const runtimeFiles = ["bin/boathook", "chrome/chrome"];
 		const runtimeInodes = await Promise.all(
 			runtimeFiles.map(

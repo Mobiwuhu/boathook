@@ -1,7 +1,7 @@
-import { lstatSync, writeFileSync } from "node:fs";
-import { rename } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { lstatSync, readSync, writeFileSync } from "node:fs";
+import { rename, symlink } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { isatty } from "node:tty";
 import {
 	activateRetention,
 	applyLocalConfig,
@@ -16,7 +16,9 @@ import { withLocalConfig } from "@boathook/core/config";
 import { getLanguage, t } from "@boathook/i18n";
 
 type RunningSession = { name: string; state: "running"; pid: number };
-type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
+type Session =
+	| RunningSession
+	| { name: string; state: "stopped" | "unknown"; lastUsedAt?: string | null };
 
 const env: NodeJS.ProcessEnv = { ...process.env, BOATHOOK_SESSION: "" };
 delete env.BUN_BE_BUN;
@@ -75,7 +77,7 @@ async function previousCommand(
 	return result.data;
 }
 
-async function runningSessions(entry: string): Promise<RunningSession[]> {
+async function sessionInventory(entry: string): Promise<Session[]> {
 	const sessions = await previousCommand(entry, "session", "list");
 	if (!Array.isArray(sessions) || !sessions.every(isSession))
 		throw new Error(
@@ -88,25 +90,32 @@ async function runningSessions(entry: string): Promise<RunningSession[]> {
 				unknown.map(({ name }) => name).join("、") +
 				t("release.installUpgrade.pleaseConfirmTheseSessionsHaveStopped"),
 		);
+	return sessions;
+}
+
+function runningSessions(sessions: Session[]) {
 	return sessions.filter(
 		(session): session is RunningSession => session.state === "running",
 	);
 }
 
-async function confirm(names: string): Promise<boolean> {
+function confirm(names: string, notice?: string): boolean {
 	writeFileSync(
 		"/dev/tty",
-		t("release.installUpgrade.closingRunningSessionsBrowserProfilesAnd", {
-			names,
-		}),
+		notice
+			? t("release.migration.prompt", {
+					notice,
+					names: names || t("release.installUpgrade.none"),
+				})
+			: t("release.installUpgrade.closingRunningSessionsBrowserProfilesAnd", {
+					names,
+				}),
 	);
-	const lines = createInterface({ input: process.stdin });
-	try {
-		for await (const line of lines) return /^y(es)?$/i.test(line.trim());
-		return false;
-	} finally {
-		lines.close();
-	}
+	// A piped install reopens /dev/tty as stdin. On macOS kqueue cannot
+	// watch that device, so read a single bounded terminal line directly.
+	const line = Buffer.alloc(128);
+	const size = readSync(0, line, 0, line.length, null);
+	return /^[ \t]*y(es)?[ \t]*\r?\n$/i.test(line.toString("utf8", 0, size));
 }
 
 // The installed executable owns its daemons. Resolve its management paths
@@ -128,33 +137,42 @@ async function shutdownCommands(entry: string) {
 	return { status: resolve("status"), stop: resolve("stop") };
 }
 
-async function stopForUpgrade(entry: string, mode: string) {
-	const running = await runningSessions(entry);
-	if (!running.length) return;
+async function stopForUpgrade(
+	entry: string,
+	mode: string,
+	migration?: { notice: string; sessions: Session[] },
+) {
+	const running = runningSessions(
+		migration?.sessions ?? (await sessionInventory(entry)),
+	);
+	if (!running.length && !migration) return;
 	const names = running.map(({ name }) => name).join("、");
 	if (mode === "--check-stopped")
 		throw new Error(
 			t("release.installUpgrade.sessionsAreStillRunningOldVersion", { names }),
 		);
 	if (mode !== "--yes") {
-		if (!process.stdin.isTTY)
+		if (!isatty(0))
 			throw new Error(
-				t("release.installUpgrade.upgradeRequiresClosingSessions") +
-					names +
-					t("release.installUpgrade.pleasePassYesConfirmOrStop"),
+				migration
+					? t("release.migration.noninteractive", { notice: migration.notice })
+					: t("release.installUpgrade.upgradeRequiresClosingSessions") +
+							names +
+							t("release.installUpgrade.pleasePassYesConfirmOrStop"),
 			);
-		if (!(await confirm(names)))
+		if (!confirm(names, migration?.notice))
 			throw new Error(
 				t("release.installUpgrade.upgradeCancelledContinuingCurrentVersion"),
 			);
 	}
 
 	const approved = new Map(running.map(({ name, pid }) => [name, pid]));
-	const current = await runningSessions(entry);
+	const current = runningSessions(await sessionInventory(entry));
 	if (current.some(({ name, pid }) => approved.get(name) !== pid))
 		throw new Error(
 			t("release.installUpgrade.runningSessionsHaveChangedPleaseRerun"),
 		);
+	if (!current.length) return;
 	const commands = await shutdownCommands(entry);
 	const stopped: string[] = [];
 	for (const { name, pid } of current) {
@@ -312,6 +330,43 @@ async function installBundledPlugins() {
 	}
 }
 
+export type MigrationHost = {
+	manifest: Pick<PackageManifest, "version" | "plugins">;
+	entry: string;
+	target: string;
+	mode: string;
+	previousCommand: typeof previousCommand;
+	sessionInventory: typeof sessionInventory;
+	stopForUpgrade: typeof stopForUpgrade;
+	activate: () => Promise<void>;
+};
+
+// Fixed path inside the checksummed, unpacked archive. A normal installation
+// contains neither the module nor an option to supply an arbitrary script.
+async function migrate(entry: string, target: string, mode: string) {
+	const path = join(dirname(process.execPath), "..", "install-json.mjs");
+	const module: { migrate(host: MigrationHost): Promise<void> } = await import(
+		path
+	);
+	await module.migrate({
+		manifest: await packageManifest(),
+		entry,
+		target,
+		mode,
+		previousCommand,
+		sessionInventory,
+		stopForUpgrade,
+		async activate() {
+			// The importer has taken the old link offline. Do not replace a new owner.
+			await withLocalConfig(async () => {
+				await readLocalConfig();
+				await assertUpgradeCompatibility();
+				await activateRetention(entry, target, () => symlink(target, entry));
+			}, true);
+		},
+	});
+}
+
 export async function runReleaseInstaller([
 	operation,
 	first = "",
@@ -320,6 +375,8 @@ export async function runReleaseInstaller([
 ]: string[]) {
 	try {
 		if (operation === "manifest") return await printManifest(first);
+		if (operation === "migrate")
+			return await migrate(first, second, source ?? "");
 		if (operation === "rename") return await rename(first, second);
 		await withLocalConfig(async () => {
 			// Verify the candidate can read the settings before stopping sessions,

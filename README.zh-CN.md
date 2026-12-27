@@ -589,12 +589,13 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 - `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
 - 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 另选本机私有目录。每个状态目录使用一个 `boathook.db`，共四张表。`settings` 分列保存全局 JSONC 和自动回收登记，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 保存启动预留、进程身份、套接字路径和通信令牌，`templates` 管理模板版本和登录草稿。配置导出只包含全局 JSONC。
 - 会话各自核对写入修订，共享数据库的短写事务。持锁超时后，写入返回 `STORAGE_BUSY`。核对当前会话和配置状态后再重试。
-- **磁盘格式变更。** 安装或切换版本时会拒绝旧版 JSON 记录。请先阅读[升级已安装的版本](#升级已安装的版本)。转换完成后可以沿用 `~/.boathook`。
+- **旧版 JSON 数据**由[发行包安装器](#升级已安装的版本)在原目录一次性迁入 SQLite。日常命令只读写当前格式。
 - 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
 
 ```text
 ~/.boathook/                # 默认状态目录
 ├── boathook.db             # 本机私有数据库，四张表
+├── backup-<version>.tar    # 仅首次从 JSON 升级时生成的私有备份
 ├── sessions/               # 所有会话
 │   └── <key>/              # 由会话名得到的目录键
 │       ├── profile/        # Chrome 用户资料和登录态
@@ -935,18 +936,26 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 
 在 macOS（Apple Silicon 或 Intel）和 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。CLI 自动选择对应平台的发行包，沿用原状态目录。版本检查不会校验已有数据的兼容性。
 
-**从使用 JSON 文件的旧版升级时**，先用旧版停止会话，备份状态目录和命令入口。安装器不会自动转换全局配置、登录模板、会话和标签。要保留这些数据，需先离线转换，再切换版本。转换后可沿用原来的 `~/.boathook` 路径。若想另装一套空环境，可将 `BOATHOOK_STATE_DIR` 和 `BOATHOOK_BIN_DIR` 指向新目录。若旧版 Mac CLI 报 `UPGRADE_UNSUPPORTED_PLATFORM`，首次安装请使用新版发行包的 `install.sh`。
+**首次从 9.5.0、9.6.0 或 9.7.0 升级到 SQLite**
 
-请在原路径保留完整的 `plugins/` 目录。安装清单和会话配置用绝对路径引用插件包，同一插件可能仍有会话在使用旧版本。升级后用 `boathook plugin list` 核对已安装的插件，重开会话后用 `boathook --session NAME plugin list` 核对实际启用的插件。
+- Linux x86-64 直接运行 `boathook upgrade`。旧版 Mac 命令会返回 `UPGRADE_UNSUPPORTED_PLATFORM`，请重跑一次[快速上手](#快速上手)中的安装命令。之后两端都用 `boathook upgrade`。
+- 保留原来的命令入口和状态目录，使用同一台机器和系统账号。使用不带预装插件的标准发行包。转换程序随发行包校验，只在安装时加载，无需另装 Bun 或执行迁移命令。
+- 先保存网页里未提交的内容，完成或取消模板登录，暂停其他调用。安装器显示会话、已保存标签、模板和插件数量。确认后，旧版保存并停止运行中的会话。安装器在原目录内准备数据库和备份，回读核对后再替换旧记录、切换命令入口。取消确认会保留运行中的会话。
+- `~/.boathook/` 继续使用原路径。全局 JSONC 原文、会话配置与覆盖项、标签 ID、名称、顺序、网址和当前页均保留。会话的 Chrome 资料和 `plugins/` 中的所有包留在原处，已保存模板的资料按版本整理。用 `boathook session start NAME` 重开会话，核对 `boathook --session NAME tab list`、`boathook template list`、`boathook plugin list` 和 `boathook --session NAME plugin list`。
+- 旧版 `session reseed` 后尚未重开的会话可能没有标签记录。安装器会列出这类模板会话，重开时会打开配置的入口页或 `about:blank`。主动关闭全部标签后保存的空列表仍为空。
 
-安装器先检查兼容性，再询问是否停止运行中的会话。旧版 CLI 保存并停止会话后，安装器才会切换版本。校验或关停失败时，旧版继续生效。用 `boathook session start NAME` 逐个重开会话。
+**备份与恢复**
+
+请为配置、会话、登录资料和插件的备份预留空间。`~/.boathook/backup-9.7.0.tar` 中的版本号取自旧版。归档权限为 `0600`，内含未加密的登录资料和配置。它记录升级时的状态，独立于会话清理策略。核对迁移结果后请妥善保管或安全删除。
+
+已有同名备份、格式混杂或无法确认旧会话状态时，安装器会停止。普通切换失败会尝试还原旧入口和数据，已停会话需手动重开。多文件切换不保证断电原子性。若提示 `.json-upgrade` 残留，请暂停调用并保留该目录、备份及旧版 `releases/`，先核对命令入口与数据是否匹配。
 
 <details>
 <summary>本地发行包、兼容性预检和无人值守升级</summary>
 
-- 在解压后的发行包中用 `bash install.sh --dry-run` 检查 Chrome、标签页文件和插件入口。用 `bash install.sh` 安装。重装同一版本会复用已有文件。
+- 在解压后的发行包中运行 `bash install.sh --dry-run`，可提前检查发行包、已保存的标签和插件入口。用 `bash install.sh` 安装。重装同一版本会复用已有文件。
 - 使用 `boathook --json upgrade --check` 查询已安装和可用版本。用 `--repo OWNER/REPO` 指定发行仓库，或用 `--archive PATH` 指定与当前平台匹配的本地发行包。
-- 确认可停止所有运行中的会话时，才给安装器或 `boathook upgrade` 传入 `--yes`。
+- 确认可备份、迁移并停止所有运行中的会话时，才给安装器或 `boathook upgrade` 传入 `--yes`。
 
 </details>
 

@@ -589,12 +589,13 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 - `apply` validates and replaces the entire document. Use `--config -` for stdin. If another writer saved first, `STORAGE_CONFLICT` means you need to export to a new file, reconcile your edits and use the new revision. For `STORAGE_BUSY`, check the current state before retrying. Receipts omit the contents.
 - The state directory defaults to `~/.boathook`. Set `BOATHOOK_STATE_DIR` to choose another private local directory. A single `boathook.db` contains four tables. `settings` stores global JSONC and a separate cleanup registration. `sessions` stores effective settings, tabs and last activity. `session_runtime` stores launch reservations, process identity, socket paths and private connection tokens. `templates` tracks saved versions and login drafts. Export covers only the global JSONC.
 - Each session checks its own write revision. All sessions share short database writes. If the lock wait expires, the write returns `STORAGE_BUSY`. Check session and configuration state before retrying.
-- **Storage format change.** Installation and activation reject old JSON records. See [Upgrade an installation](#upgrade-an-installation) before changing versions. You can reuse `~/.boathook` after converting its contents.
+- The [release installer](#upgrade-an-installation) imports supported JSON installations into SQLite in place. Regular commands use only the current format.
 - If a database is unreadable, keep the directory intact and collect diagnostics with `session logs`. An explicit `session stop` can still stop a verified instance. A `checkpoint: retained` receipt means that the latest tabs were not saved.
 
 ```text
 ~/.boathook/                # Default state directory
 ├── boathook.db             # Private database with four tables
+├── backup-<version>.tar    # Private backup from the first JSON upgrade only
 ├── sessions/               # Named sessions
 │   └── <key>/              # Directory key derived from the session name
 │       ├── profile/        # Chrome profile and sign-in data
@@ -935,18 +936,26 @@ Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Pa
 
 On macOS (Apple Silicon or Intel) and Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. The CLI selects the release for the current platform and keeps your state directory. A version check alone does not validate your saved data.
 
-**Coming from a JSON-based release?** Stop sessions with the old CLI and back up the state directory and command entry. The installer cannot convert global settings, login templates, sessions or tabs. To keep these, complete an offline conversion before switching versions. The converted state can use the original `~/.boathook` path. For a separate clean installation, set `BOATHOOK_STATE_DIR` and `BOATHOOK_BIN_DIR` to fresh directories. On Macs where the old CLI reports `UPGRADE_UNSUPPORTED_PLATFORM`, use the new release's `install.sh` for the first installation.
+**First SQLite upgrade from 9.5.0, 9.6.0 or 9.7.0**
 
-Keep the entire `plugins/` directory at its original path. The catalog and saved sessions reference installed packages by absolute path. A session may still use an older version of a plugin. After upgrading, check `boathook plugin list` and, after reopening a session, `boathook --session NAME plugin list`.
+- On Linux x86-64, run `boathook upgrade`. The old Mac binaries report `UPGRADE_UNSUPPORTED_PLATFORM`. Rerun the [Quick start](#quick-start) installation command once on macOS. Subsequent upgrades use `boathook upgrade` on both platforms.
+- Keep the original command entry and state directory on the same machine under the same OS account. Use the standard archive without bundled plugins. The verified archive includes the installer-only importer. No separate Bun installation or migration command is needed.
+- Save unfinished page edits, finish or cancel pending template logins, and pause other callers. Review the counts of sessions, saved tabs, templates and installed plugins. After confirmation, the previous CLI saves and stops running sessions. The installer checks the staged database and the private backup before replacing any data or switching the entry. Declining leaves running sessions alone.
+- Your existing `~/.boathook/` keeps its path. The import preserves the global JSONC source, session settings and overrides, tab IDs, names, order, URLs and active selection. Chrome profiles and all package slots in `plugins/` stay in place. Saved template profiles move under their version IDs. Reopen with `boathook session start NAME` and check `boathook --session NAME tab list`, `boathook template list`, `boathook plugin list` and `boathook --session NAME plugin list`.
+- If the installer lists a template session without a saved tab checkpoint, for example after `session reseed`, it will open its configured start page or `about:blank`. A saved empty tab list stays empty.
 
-The installer checks compatibility before asking to stop running sessions. It switches versions after the old CLI saves and stops them. If validation or shutdown fails, the previous version stays active. Reopen each session with `boathook session start NAME`.
+**Backup and recovery**
+
+Allow room for a copy of your settings, profiles, sessions, templates and plugins. The backup filename includes the old version, for example `~/.boathook/backup-9.7.0.tar`. This private archive (`0600`) includes unencrypted credentials and settings. It is independent of idle session cleanup. Store it securely or remove it after checking the import.
+
+A conflicting backup, mixed formats or unknown sessions block the switch. On ordinary activation errors the installer attempts to restore the original data and link. Reopen stopped sessions manually. The file moves cannot guarantee atomic recovery after power loss. If the installer reports a leftover `.json-upgrade`, pause other callers, preserve that directory, the backup and the old release, and check which version and state the command entry points to before retrying.
 
 <details>
 <summary>Archives, preflight checks, and unattended upgrades</summary>
 
-- In an extracted release, run `bash install.sh --dry-run` to check Chrome, saved tabs, and plugin entries. Use `bash install.sh` to install. Reinstalling the same version reuses existing files.
+- In an extracted release, run `bash install.sh --dry-run` to check the archive, saved tabs and plugin entries before installing Chrome. Use `bash install.sh` to install. Reinstalling the same version reuses existing files.
 - `boathook --json upgrade --check` reports installed and available versions. Use `--repo OWNER/REPO` to change the release source or `--archive PATH` for a local release matching your platform.
-- Pass `--yes` to the installer or `boathook upgrade` only when it is safe to stop all running sessions.
+- Pass `--yes` to the installer or `boathook upgrade` only when you approve stopping all sessions and any required backup and import.
 
 </details>
 

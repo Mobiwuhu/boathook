@@ -85,6 +85,7 @@ async function declineInTerminal(args: string[]) {
 		assert.notEqual(await child.exited, 0, output);
 		assert(prompted, output);
 		assert.match(output, /qa.*浏览器资料/);
+		assert.match(output, /已取消升级/);
 	} finally {
 		child.terminal?.close();
 	}
@@ -292,6 +293,16 @@ try {
 		"PASS: retry rechecks the prepared Chrome before stopping sessions",
 	);
 	await declineInTerminal([binary, "upgrade", "--archive", next]);
+	await declineInTerminal([
+		"bash",
+		"-c",
+		'exec "$@" </dev/tty',
+		"test",
+		binary,
+		"upgrade",
+		"--archive",
+		next,
+	]);
 	assert.equal(await readlink(binary), previous);
 	assert.equal((await status("qa")).pid, pid);
 	console.log(
