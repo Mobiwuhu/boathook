@@ -45,8 +45,8 @@ export function createSessionWriter(
 		replace(record: SessionRecord) {
 			revision = store.replace(published(), record);
 		},
-		checkpoint(tabs: TabSnapshot) {
-			store.checkpoint(published(), tabs);
+		checkpoint(tabs: TabSnapshot, reason?: "stop") {
+			store.checkpoint(published(), tabs, reason);
 		},
 		usage: createUsageClock(
 			previous?.lastUsedAt ?? null,
@@ -64,20 +64,22 @@ export function createSessionWriter(
 	};
 }
 
+export type PersistTabs = (tabs: TabSnapshot, reason?: "stop") => void;
+
 /** One writer per daemon. Only a completed write can suppress a later snapshot. */
 export function createTabCheckpoint(
-	persist: (snapshot: TabSnapshot) => void,
+	persist: PersistTabs,
 	snapshot: () => TabSnapshot,
 	failed: (error: unknown) => void,
 	saved?: TabSnapshot,
 ) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let pending = Promise.resolve();
-	function write(force: boolean) {
+	function write(reason?: "stop") {
 		const writing = pending.then(() => {
 			const current = snapshot();
-			if (!force && isDeepStrictEqual(current, saved)) return;
-			persist(current);
+			if (!reason && isDeepStrictEqual(current, saved)) return;
+			persist(current, reason);
 			saved = current;
 		});
 		pending = writing.catch(failed);
@@ -87,7 +89,7 @@ export function createTabCheckpoint(
 		schedule() {
 			timer ??= setTimeout(() => {
 				timer = undefined;
-				void write(false);
+				void write();
 			}, 125);
 		},
 		cancel() {
@@ -95,7 +97,7 @@ export function createTabCheckpoint(
 			timer = undefined;
 		},
 		// Stop must verify that a checkpoint can actually be written.
-		save: () => write(true),
+		save: () => write("stop"),
 		drain: () => pending,
 	};
 }

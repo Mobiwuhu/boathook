@@ -176,12 +176,11 @@ const readWrite =
 
 type OpenMode = "read" | "recover" | "write" | "create";
 
-function configure(db: Database, mode: OpenMode | "probe") {
-	// A command reader may arrive during the exclusive part of a checkpoint
-	// flush. Let SQLite wait for that commit before any browser dispatch.
-	// Keep the daemon's write path (including its mode probe) short.
+function configure(db: Database, mode: OpenMode | "probe", reason?: "stop") {
+	// Readers and final saves can wait for another session's flush. Keep
+	// background writes and their probes short while commands are admitted.
 	db.run(
-		mode === "read" || mode === "recover"
+		mode === "read" || mode === "recover" || reason === "stop"
 			? sql`PRAGMA busy_timeout=500`
 			: sql`PRAGMA busy_timeout=50`,
 	);
@@ -210,9 +209,10 @@ function connect<T>(
 	schema: readonly string[],
 	mode: OpenMode,
 	run: (db: Database) => T,
+	reason?: "stop",
 ): T {
 	using db = new Database(path, mode === "read" ? readOnly : readWrite);
-	configure(db, mode);
+	configure(db, mode, reason);
 	const work = db.transaction(() => {
 		if (mode === "create") {
 			for (const statement of schema) db.run(statement);
@@ -291,7 +291,11 @@ export function database(
 				return mode ? connect(path, schema, mode, read) : null;
 			});
 		},
-		write<T>(allowCreate: boolean, apply: (db: Database) => T): T {
+		write<T>(
+			allowCreate: boolean,
+			apply: (db: Database) => T,
+			reason?: "stop",
+		): T {
 			return protect(() => {
 				const path = checkedPath(location);
 				let mode = inspect(path, legacy);
@@ -304,9 +308,9 @@ export function database(
 				}
 				if (mode === "read") {
 					using probe = new Database(path, readOnly);
-					configure(probe, "probe");
+					configure(probe, "probe", reason);
 				}
-				return connect(path, schema, "write", apply);
+				return connect(path, schema, "write", apply, reason);
 			});
 		},
 	};

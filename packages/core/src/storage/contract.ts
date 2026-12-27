@@ -66,7 +66,7 @@ export interface SessionStore {
 	// Plugin changes preserve the latest tabs and idle clock.
 	replace(expected: string, record: SessionRecord): string;
 	reset(expected: string, record: SessionRecord, lastUsedAt: string): string;
-	checkpoint(expected: string, tabs: TabSnapshot): void;
+	checkpoint(expected: string, tabs: TabSnapshot, reason?: "stop"): void;
 	saveUsage(expected: string, lastUsedAt: string): void;
 }
 

@@ -318,6 +318,63 @@ test("a client reading during checkpoint sync sees the committed tabs", async ()
 	}
 });
 
+test("shutdown saves the final tabs and retires only its instance across short lock holds", async () => {
+	const session = storage.session(root, "one");
+	const instance = {
+		id: crypto.randomUUID(),
+		pid: process.pid,
+		socketPath: "test.sock",
+	};
+	session.beginStart(null, instance, "a".repeat(64));
+	const revision = session.publish(null, record("one"), tabs, instance.id);
+	// An unrelated writer can block BEGIN IMMEDIATE or the initial mode probe.
+	// The holder runs in another process so it can release during a synchronous save.
+	async function duringLock(mode: "IMMEDIATE" | "EXCLUSIVE", save: () => void) {
+		const locked = Promise.withResolvers<void>();
+		const holder = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`import { Database } from 'bun:sqlite';
+			using db = new Database(process.argv[1]);
+			db.run('BEGIN ' + process.argv[2]);
+			await new Promise(resolve => {
+				process.once('message', resolve);
+				process.send('locked');
+			});
+			await Bun.sleep(150);
+			db.run('COMMIT');
+			process.disconnect();`,
+				session.location,
+				mode,
+			],
+			{ ipc: () => locked.resolve(), stderr: "inherit" },
+		);
+		try {
+			await Promise.race([locked.promise, holder.exited]);
+			expect(holder.exitCode).toBeNull();
+			holder.send("saving");
+			save();
+		} finally {
+			expect(await holder.exited).toBe(0);
+		}
+	}
+	await duringLock("IMMEDIATE", () =>
+		session.checkpoint(revision, empty, "stop"),
+	);
+	expect(session.read()?.tabs).toEqual(empty);
+	expect(session.endpoint()?.id).toBe(instance.id);
+	await duringLock("EXCLUSIVE", () =>
+		session.finishStop(instance.id, { revision, lastUsedAt: when }),
+	);
+	expect(session.endpoint()).toBeNull();
+	expect(session.read()).toMatchObject({
+		revision,
+		tabs: empty,
+		lastUsedAt: when,
+	});
+});
+
 test("a blocked commit rolls back, shared writes fail together and recover after unlock", () => {
 	const s = storage.session(root, "one");
 	const revision = s.publish(null, record("one"), tabs);

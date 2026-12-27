@@ -307,30 +307,34 @@ export const sqliteStorage: Storage = {
 				});
 			},
 			finishStop(instanceId, activity) {
-				store.write(false, (db) => {
-					// Retire only this instance. A replacement may already hold the slot.
-					const removed = db.run(
-						sql`DELETE FROM session_runtime WHERE key=? AND instance_id=? AND reservation IS NULL`,
-						[key, instanceId],
-					);
-					const retired = removed.changes
-						? removed
-						: db.run(
-								sql`UPDATE session_runtime SET status='reserved',instance_id=NULL,daemon_pid=NULL,
+				store.write(
+					false,
+					(db) => {
+						// Retire only this instance. A replacement may already hold the slot.
+						const removed = db.run(
+							sql`DELETE FROM session_runtime WHERE key=? AND instance_id=? AND reservation IS NULL`,
+							[key, instanceId],
+						);
+						const retired = removed.changes
+							? removed
+							: db.run(
+									sql`UPDATE session_runtime SET status='reserved',instance_id=NULL,daemon_pid=NULL,
 									    socket_path=NULL,auth_token=NULL,started_at=NULL
 									WHERE key=? AND instance_id=?`,
-								[key, instanceId],
+									[key, instanceId],
+								);
+						if (activity) {
+							exactlyOne(retired);
+							exactlyOne(
+								db.run(
+									sql`UPDATE sessions SET last_used_at=? WHERE key=? AND revision=?`,
+									[activity.lastUsedAt, key, activity.revision],
+								),
 							);
-					if (activity) {
-						exactlyOne(retired);
-						exactlyOne(
-							db.run(
-								sql`UPDATE sessions SET last_used_at=? WHERE key=? AND revision=?`,
-								[activity.lastUsedAt, key, activity.revision],
-							),
-						);
-					}
-				});
+						}
+					},
+					"stop",
+				);
 			},
 			publish(expected, record, tabs, instanceId) {
 				const revision = randomUUID();
@@ -429,16 +433,18 @@ export const sqliteStorage: Storage = {
 				);
 				return revision;
 			},
-			checkpoint(expected, tabs) {
+			checkpoint(expected, tabs, reason) {
 				const json = encode(tabs);
-				store.write(false, (db) =>
-					exactlyOne(
-						db.run(sql`UPDATE sessions SET tabs=? WHERE key=? AND revision=?`, [
-							json,
-							key,
-							expected,
-						]),
-					),
+				store.write(
+					false,
+					(db) =>
+						exactlyOne(
+							db.run(
+								sql`UPDATE sessions SET tabs=? WHERE key=? AND revision=?`,
+								[json, key, expected],
+							),
+						),
+					reason,
 				);
 			},
 			saveUsage(expected, time) {

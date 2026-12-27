@@ -195,14 +195,16 @@ test("only completed background changes advance the tab checkpoint, stop remains
 	let fail = false;
 	const failures: unknown[] = [];
 	const writes: TabSnapshot[] = [];
+	const reasons: ("stop" | undefined)[] = [];
 	const snapshot = (): TabSnapshot => ({
 		version: 2,
 		activeTabId: "t-a",
 		tabs: [{ id: "t-a", url }],
 	});
 	const writer = createTabCheckpoint(
-		(current) => {
+		(current, reason) => {
 			if (fail) throw Error("write failed");
+			reasons.push(reason);
 			writes.push(current);
 		},
 		snapshot,
@@ -233,4 +235,5 @@ test("only completed background changes advance the tab checkpoint, stop remains
 	fail = false;
 	await writer.save();
 	expect(writes).toEqual([snapshot(), snapshot()]);
+	expect(reasons).toEqual([undefined, "stop"]);
 });

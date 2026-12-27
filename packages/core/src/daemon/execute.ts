@@ -35,7 +35,7 @@ import type { ProcessRecord } from "../session/store.ts";
 import type { TabSnapshot } from "../session/tab-state.ts";
 import type { createUsageClock } from "../session/usage.ts";
 import type { ActionProgress } from "./action-result.ts";
-import { createTabCheckpoint } from "./checkpoint.ts";
+import { createTabCheckpoint, type PersistTabs } from "./checkpoint.ts";
 import { commandLogger } from "./command-log.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import { CommandScheduler } from "./scheduler.ts";
@@ -67,7 +67,7 @@ export type ServerOptions = {
 	watchDeadline?: (deadline: number | undefined) => void;
 	startupSignal?: AbortSignal;
 	publish?: (tabs: TabSnapshot) => Promise<void>;
-	checkpoint?: (tabs: TabSnapshot) => void;
+	checkpoint?: PersistTabs;
 	usage?: ReturnType<typeof createUsageClock>;
 	navigation?: NavigationPlan;
 	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
