@@ -64,14 +64,16 @@ model {
     }
 
     config = component 'Core 配置' {
-      technology 'TypeScript · Bun · Zod'
+      technology 'TypeScript · Bun · Zod · jsonc-parser'
       summary '每个字段声明一种策略。global 仅全局，follow 重开跟随，snapshot 保留启动值。'
       description '
+        全局查询只展示已保存的设置，隐藏敏感值。单项编辑按字段树定位 JSONC 原文，保留其他字段和注释，校验整份配置后按读取时的修订号提交。
         字段树生成全局和会话校验规则。语言按调用读取，删除期限在清理时复核。会话实例和模板上限只在全局声明，在实例准入和模板保存时读取，默认分别为 20 和 unlimited。数量和闲置期限均可用 unlimited 显式取消限制。--config 替换全部会话覆盖。重开保留显式值和已解析的快照，包括留空的字段，刷新未覆盖的停机时间和插件。旧会话首次遇到新增快照字段时取当前全局值或内置默认值。插件按 ID 覆盖，空列表关闭全部继承。Core 在计算版本前补齐会话默认值和各类产物保留期。daemon 启动成功时将生效配置和来源标记写入会话存储。执行、状态和查询使用同一份生效配置，查询隐藏敏感值并核对版本。
       '
       metadata {
         sources [
           'packages/core/src/config/local.ts',
+          'packages/core/src/config/global.ts',
           'packages/core/src/config/fields.ts', 'packages/core/src/config/record.ts',
           'packages/core/src/config/settings.ts',
           'packages/core/src/config/session.ts',
@@ -471,7 +473,7 @@ model {
     }
   }
 
-  boathook.cli -> boathook.config '校验、计算和查询启动设置' {
+  boathook.cli -> boathook.config '读写全局配置，校验、计算和查询启动设置' {
     technology 'Core 调用'
   }
 

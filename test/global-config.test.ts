@@ -64,6 +64,130 @@ const apply = (revision: number, input: string | Uint8Array) =>
 		input,
 	);
 
+test("reads only explicit settings, distinguishes false from missing and never echoes secrets", () => {
+	expect(config(["show", "--global"]).data).toEqual({
+		revision: 0,
+		settings: {},
+	});
+	expect(config(["get", "--global", "browser.headed"]).data).toEqual({
+		revision: 0,
+		key: "browser.headed",
+		configured: false,
+	});
+	expect(storage().settings(root).read()).toBeNull();
+	const secret = "private-test-value";
+	setSettings(root, {
+		browser: {
+			headed: false,
+			proxy: { server: "http://test", password: secret },
+		},
+		session: { startUrl: `https://test/?key=${secret}` },
+		login: { check: secret },
+		plugins: [{ id: "headers", options: { key: secret } }],
+	});
+	const hidden = { configured: true };
+	expect(config(["show", "--global"]).data).toEqual({
+		revision: 1,
+		settings: {
+			browser: { headed: false, proxy: hidden },
+			session: { startUrl: hidden },
+			login: hidden,
+			plugins: hidden,
+		},
+	});
+	expect(config(["get", "--global", "browser.headed"]).data).toEqual({
+		revision: 1,
+		key: "browser.headed",
+		configured: true,
+		value: false,
+	});
+	expect(config(["get", "--global", "browser.proxy"]).data).toEqual({
+		revision: 1,
+		key: "browser.proxy",
+		configured: true,
+	});
+	expect(run(["config", "get", "--global", "browser.headed"]).stdout).toBe(
+		"false\n",
+	);
+}, 15000);
+
+test("edits one setting at a time and keeps export/apply revision checks", () => {
+	const key = "commands.timeout";
+	const set = ["set", "--global", `${key}=45s`];
+	const unset = ["unset", "--global", key];
+	expect(config(unset).data).toEqual({ revision: 0, key, changed: false });
+	expect(config(set).data).toEqual({ revision: 1, key, changed: true });
+	expect(run(["config", "get", "--global", key]).stdout).toBe("45s\n");
+	expect(config(set).data).toEqual({ revision: 1, key, changed: false });
+	expect(
+		config(["set", "--global", "session.maxConcurrentInstances=3"]).data
+			.revision,
+	).toBe(2);
+	expect(
+		config(["set", "--global", "browser.headed=false"]).data.revision,
+	).toBe(3);
+	expect(config(unset).data).toEqual({ revision: 4, key, changed: true });
+	expect(config(unset).data).toEqual({ revision: 4, key, changed: false });
+	expect(apply(1, "{}").error.code).toBe("STORAGE_CONFLICT");
+	expect(config(["show", "--global"]).data).toEqual({
+		revision: 4,
+		settings: {
+			session: { maxConcurrentInstances: 3 },
+			browser: { headed: false },
+		},
+	});
+}, 20000);
+
+test("sets structured fields as a unit and accepts private values from stdin", () => {
+	const plugins = [{ id: "demo", options: { secret: "private-test-value" } }];
+	const url = "https://example.org/?q=private-test-value&x=y";
+	expect(
+		config(["set", "--global", "plugins=-"], `${JSON.stringify(plugins)}\n`)
+			.data.revision,
+	).toBe(1);
+	expect(
+		config(["set", "--global", `session.startUrl=${url}`]).data.revision,
+	).toBe(2);
+	expect(
+		config(["set", "--global", 'browser.args=["--lang=en"]']).data.revision,
+	).toBe(3);
+	expect(
+		Bun.JSONC.parse(storage().settings(root).read()?.source ?? ""),
+	).toEqual({
+		plugins,
+		session: { startUrl: url },
+		browser: { args: ["--lang=en"] },
+	});
+	expect(config(["get", "--global", "plugins"]).data).toEqual({
+		key: "plugins",
+		revision: 3,
+		configured: true,
+	});
+}, 15000);
+
+test("rejects unknown keys, subfields, malformed assignments and invalid values without saving", () => {
+	setSettings(root, { language: "zh-CN" });
+	for (const [action, input] of [
+		["set", "commands.timeout"],
+		["set", "language="],
+		["set", "commands.timeout=private-test-value"],
+		["get", "plugins.0.options"],
+		["unset", "browser"],
+		["set", "__proto__.language=en"],
+		["get", "show"],
+		["set", "browser.headed=1"],
+		["set", 'plugins=[{"id":"private-test-value"},'],
+	]) {
+		const result = config([action, "--global", input]);
+		expect(result.ok).toBe(false);
+		expect(result.error.message).toMatch(/[\u4e00-\u9fff]/);
+	}
+	expect(storage().settings(root).read()).toEqual({
+		source: '{"language":"zh-CN"}',
+		revision: 1,
+	});
+}, 20000);
+
 test("exports a private full source with an edit revision and refuses stale writers", async () => {
 	const path = join(directory, "apply");
 	expect(exportTo("apply").data).toEqual({ path, revision: 0 });
@@ -184,7 +308,39 @@ test("requires a positive --global selection, a unique output and an explicit sa
 		});
 });
 
-test("publishes both commands in localized help, JSON discovery and completion", () => {
+test("single-setting commands require --global once and exactly their declared operands", async () => {
+	for (const action of ["show", "get", "set", "unset"]) {
+		const command = createConfigProgram(true).find(
+			(item) => item.name === `config ${action}`,
+		);
+		const operands =
+			action === "show" ? [] : [action === "set" ? "language=en" : "language"];
+		for (const args of [
+			operands,
+			["--global", "--global", ...operands],
+			["--global", ...operands, "extra"],
+			...(operands.length ? [["--global"]] : []),
+		])
+			await expect(command?.execute(args)).rejects.toMatchObject({
+				code: "INVALID_ARGUMENTS",
+			});
+	}
+});
+
+test("explains single settings in both languages and keeps --json independent of language", () => {
+	expect(run(["help", "config", "set"]).stdout).toContain("KEY=-");
+	expect(config(["set", "--global", "language=zh-CN"]).data.changed).toBe(true);
+	const help = run(["help", "config"]).stdout;
+	for (const action of ["set", "get", "show", "unset"])
+		expect(help).toContain(`config ${action} --global`);
+	expect(help).toContain("标准输入");
+	expect(run(["config", "get", "--global", "browser.headed"]).stdout).toContain(
+		"未设置",
+	);
+	expect(config(["get", "--global", "language"]).data.value).toBe("zh-CN");
+}, 15000);
+
+test("publishes global commands in localized help, JSON discovery and completion", () => {
 	expect(run(["help", "config", "export"]).stdout).toContain(
 		"including secrets",
 	);
@@ -194,6 +350,10 @@ test("publishes both commands in localized help, JSON discovery and completion",
 	expect(help).toContain("--if-revision");
 	const discovery = JSON.parse(run(["--json", "--llms-full"]).stdout);
 	for (const [action, flags] of [
+		["show", ["--global"]],
+		["get", ["--global"]],
+		["set", ["--global"]],
+		["unset", ["--global"]],
 		["export", ["--global", "--out"]],
 		["apply", ["--global", "--config", "--if-revision"]],
 	] as const) {
@@ -218,7 +378,7 @@ test("publishes both commands in localized help, JSON discovery and completion",
 	expect(
 		run(["config", "export", "--global", "--out", "private.jsonc"]).stdout,
 	).toContain("revision 2");
-}, 15000);
+}, 20000);
 
 function activate(version = "new") {
 	return run([

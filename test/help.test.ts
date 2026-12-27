@@ -182,6 +182,10 @@ test("every public executable is unique and never a parent of another command", 
 	}
 	expect(paths.get("config inspect")?.scope).toBe("session");
 	for (const [name, required] of [
+		["config show", ["global"]],
+		["config get", ["global"]],
+		["config set", ["global"]],
+		["config unset", ["global"]],
 		["config export", ["global", "out"]],
 		["config apply", ["global", "config", "ifRevision"]],
 	] as const) {

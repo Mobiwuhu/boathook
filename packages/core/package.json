@@ -15,6 +15,7 @@
 		"@boathook/plugin-sdk": "workspace:*",
 		"@npmcli/arborist": "catalog:",
 		"@npmcli/config": "catalog:",
+		"jsonc-parser": "catalog:",
 		"libnpmpack": "catalog:",
 		"mediabunny": "catalog:",
 		"ms": "catalog:",

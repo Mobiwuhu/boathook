@@ -4,6 +4,11 @@ export { commandDescriptions } from "./commands/catalog.ts";
 export { describeDevice, listDevices } from "./commands/devices.ts";
 export { scriptArguments, scriptOptions } from "./commands/run-code.ts";
 export {
+	getGlobalSetting,
+	showGlobalConfig,
+	updateGlobalSetting,
+} from "./config/global.ts";
+export {
 	applyLocalConfig,
 	exportLocalConfig,
 	readLocalConfig,

@@ -112,8 +112,15 @@ export async function readLocalConfig(
 	return checkedSettings(source ?? (await readLocalConfigSource())).config;
 }
 
+export async function readGlobalDocument() {
+	const source = await readLocalConfigSource();
+	const { document } = checkedSettings(source);
+	return { ...document, raw: source.raw };
+}
+
 export async function exportLocalConfig() {
-	return checkedSettings(await readLocalConfigSource()).document;
+	const { source, revision } = await readGlobalDocument();
+	return { source, revision };
 }
 
 export function applyLocalConfig(source: string, expected: number): number {

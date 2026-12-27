@@ -63,6 +63,15 @@ function isField(node: Group | Field): node is Field {
 	return typeof node.policy === "string";
 }
 
+export function fieldAt(group: Group, path: string) {
+	let node: Group | Field | undefined = group;
+	for (const key of path.split(".")) {
+		if (!node || isField(node) || !Object.hasOwn(node, key)) return;
+		node = node[key];
+	}
+	return node && isField(node) ? node : undefined;
+}
+
 function settingsShape<G extends Group, S extends Scope>(
 	group: G,
 	scope: S,

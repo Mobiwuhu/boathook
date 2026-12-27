@@ -10,6 +10,10 @@ import {
 	localConfigSchema,
 } from "../packages/core/src/config/fields.ts";
 import {
+	showGlobalConfig,
+	updateGlobalSetting,
+} from "../packages/core/src/config/global.ts";
+import {
 	applyLocalConfig,
 	exportLocalConfig,
 	readConcurrentSessionLimit,
@@ -65,6 +69,71 @@ afterEach(async () => {
 	if (originalState === undefined) delete process.env.BOATHOOK_STATE_DIR;
 	else process.env.BOATHOOK_STATE_DIR = originalState;
 	await rm(root, { recursive: true, force: true });
+});
+
+describe("single global setting changes", () => {
+	test("keeps BOM, line endings, comments and unrelated values byte for byte", async () => {
+		const source =
+			'\uFEFF// keep\r\n{\r\n  "browser": {"headed":false, /* arg */ "args":[],},\r\n  "commands": {"timeout": /* units */ "20s",}, // keep\r\n  "plugins": [{"id":"demo","options":{"v":"a=b//c"}}],\r\n}\r\n';
+		applyLocalConfig(source, 0);
+		await updateGlobalSetting("commands.timeout", "45s");
+		const changed = source.replace('"20s"', '"45s"');
+		expect((await exportLocalConfig()).source).toBe(changed);
+		await updateGlobalSetting("browser.headed");
+		const withoutHeaded = changed.replace('"headed":false,', "");
+		expect((await exportLocalConfig()).source).toBe(withoutHeaded);
+		await updateGlobalSetting("commands.timeout");
+		const withoutTimeout = withoutHeaded.replace(
+			'"timeout": /* units */ "45s",',
+			"",
+		);
+		expect((await exportLocalConfig()).source).toBe(withoutTimeout);
+		await updateGlobalSetting("artifacts.retention.traces", "2d");
+		expect((await exportLocalConfig()).source).toBe(
+			withoutTimeout.replace(
+				"{\r\n",
+				'{\r\n  "artifacts": {"retention":{"traces":"2d"}},\r\n',
+			),
+		);
+	});
+
+	test("removes a last key without deleting comments before or after the separating comma", async () => {
+		const source = '{"language":"en" /* , */, // ,\n"plugins":[] /*,*/}';
+		applyLocalConfig(source, 0);
+		await updateGlobalSetting("plugins");
+		expect((await exportLocalConfig()).source).toBe(
+			'{"language":"en" /* , */ // ,\n /*,*/}',
+		);
+	});
+
+	test("preserves comments inside unchanged objects and rejects ambiguous paths", async () => {
+		const source =
+			'{"plugins":[{"id":"demo",/* keep */"options":{}}],"browser":{},"browser":{"headed":false}}';
+		applyLocalConfig(source, 0);
+		expect(
+			await updateGlobalSetting("plugins", '[{"options":{},"id":"demo"}]'),
+		).toMatchObject({ changed: false });
+		for (const value of [undefined, "true"])
+			await expect(
+				updateGlobalSetting("browser.headed", value),
+			).rejects.toMatchObject({ code: "INVALID_CONFIG" });
+		expect(await exportLocalConfig()).toEqual({ source, revision: 1 });
+	});
+
+	test("a stale set or unset never overwrites another writer", async () => {
+		setSettings(root, { language: "en" });
+		await withLocalConfig(async () => {
+			setSettings(root, { language: "zh-CN" });
+			for (const value of [undefined, "zh-CN"])
+				await expect(
+					updateGlobalSetting("language", value),
+				).rejects.toMatchObject({ code: "STORAGE_CONFLICT" });
+		});
+		expect(await showGlobalConfig()).toEqual({
+			revision: 2,
+			settings: { language: "zh-CN" },
+		});
+	});
 });
 
 describe("session configuration", () => {
