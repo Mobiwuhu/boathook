@@ -575,13 +575,29 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 
 `--idle 7d` lists sessions idle for at least 168 hours. Use `--running` to limit the results to running sessions. Active commands, uncertain states and unknown history are excluded. Unknown history shows as `-` in the terminal and `lastUsedAt: null` in JSON. The query only lists candidates. Recheck before removing a stopped session with `boathook session remove NAME --yes`.
 
+### Edit global settings
+
+Export the document, edit it, then apply it with the `data.revision` returned by the export. This example runs outside the state directory and assumes revision `7`.
+
+```sh
+boathook --json config export --global --out ./settings.jsonc
+# Edit settings.jsonc and replace 7 with the revision from the export
+boathook --json config apply --global --config ./settings.jsonc --if-revision 7
+```
+
+- Export preserves the JSONC source and comments. It may contain proxy or plugin credentials. Choose a new file outside the state directory. Keep this private file (`0600`) safe and remove unused copies. An unconfigured store exports `{}` at revision `0`.
+- `apply` validates and replaces the entire document. Use `--config -` for stdin. If another writer saved first, `STORAGE_CONFLICT` means you need to export to a new file, reconcile your edits and use the new revision. For `STORAGE_BUSY`, check the current state before retrying. Receipts omit the contents.
+- The state directory defaults to `~/.boathook`. Set `BOATHOOK_STATE_DIR` to choose another private local directory. `settings.sqlite` stores the global settings. Each `sessions/<id>/state.sqlite` stores the effective session configuration, saved tabs and stopped activity time. Chrome profiles, templates, logs and runtime registration remain separate. Export covers global settings only.
+- **Storage format change.** Stop existing sessions with the previous version and keep its directory intact. Install into a fresh state directory and a separate command directory (`BOATHOOK_BIN_DIR`). Apply reviewed settings with the revision from the new export and recreate sessions. Installation and activation reject old records. There is no automatic conversion.
+- If a database is unreadable, keep the directory intact and collect diagnostics with `session logs`. An explicit `session stop` can still stop a verified instance. A `checkpoint: retained` receipt means that the latest tabs were not saved.
+
 ### Output language
 
-English is the default. Set top-level `"language": "zh-CN"` in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`) for Simplified Chinese. Set `"language": "en"` to switch back. The setting controls boathook messages and help. Scripts can continue to use the same flags, JSON fields and error codes.
+English is the default. Set top-level `"language": "zh-CN"` in the exported global settings and apply the change for Simplified Chinese. Set `"language": "en"` to switch back. The setting controls boathook messages and help. Scripts can continue to use the same flags, JSON fields and error codes.
 
 ### Session and template limits
 
-Set limits in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). Each state directory has its own limits. The following example shows the built-in defaults.
+Set limits in the global settings. Each state directory has its own limits. The following example shows the built-in defaults.
 
 ```json
 {
@@ -598,7 +614,7 @@ Set limits in `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). 
 
 On first install, boathook stops Chrome after **one idle day** and permanently deletes the session after **seven idle days in total**. Both intervals start at `LAST USED`. If your last action finishes at 9 a.m. Monday, Chrome stops at 9 a.m. Tuesday. The session becomes eligible for deletion at 9 a.m. the following Monday. Stopping and checking status leave `LAST USED` unchanged. Starting the browser again resets it.
 
-The release installer and `setup.sh` write these settings to `~/.boathook/config.json` (or `$BOATHOOK_STATE_DIR/config.json`). All bots sharing this directory use the same file. It accepts JSON with comments and trailing commas. Reinstalling or upgrading preserves the file. See [Chrome launch arguments](#chrome-launch-arguments) for browser settings.
+The release installer and `setup.sh` save the following global settings on a fresh installation. All bots sharing this state directory use the same settings. Reinstalling or upgrading preserves them. If an existing command entry or sessions directory has no global settings, the installer warns and leaves automatic deletion disabled. See [Chrome launch arguments](#chrome-launch-arguments) for browser settings.
 
 ```jsonc
 {
@@ -618,22 +634,22 @@ The release installer and `setup.sh` write these settings to `~/.boathook/config
 }
 ```
 
-- Set either rule to `"unlimited"` to disable it explicitly. Omitting either rule from the global file also disables that rule. A session can override an inherited stop interval with `"unlimited"`.
+- Set either rule to `"unlimited"` to disable it explicitly. Omitting either rule from the global configuration also disables that rule. A session can override an inherited stop interval with `"unlimited"`.
 - Use a positive integer followed by `m`, `h` or `d`. The stop interval also accepts seconds, such as `"90s"`. The rules can expire in any order. With a `7d` stop interval and a `1d` deletion interval, boathook closes Chrome and deletes the session after one idle day. If both expire together, the session is also deleted.
-- Regular sessions read `session.stopIfIdleFor` at startup and restart. You can set it in the [session configuration](#session-configuration-and-plugins). In-flight work finishes before an idle stop. Only the global file can enable deletion.
+- Regular sessions read `session.stopIfIdleFor` at startup and restart. You can set it in the [session configuration](#session-configuration-and-plugins). In-flight work finishes before an idle stop. Only the global configuration can enable deletion.
 - Preview idle sessions with `boathook session list --idle 7d`. Deletion permanently removes the session profile, tab records and session artifacts. Login templates and drafts are preserved.
 
-A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `stopped-usage.json` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
+A running session tracks activity in memory. At a clean stop, boathook closes Chrome, writes the last activity time to `state.sqlite` in the session directory and releases the session. Reopening the browser invalidates the previous record before Chrome starts. Replacing the profile with `session reseed` starts a new idle interval. Renaming the session preserves its timestamp.
 
-**Interrupted sessions.** If the daemon can finish cleanup after an error, it records the exit time. After a forced termination, power loss or failed write, activity can show as unknown. With automatic deletion enabled, the cleanup worker starts a full idle interval the first time it confirms that the daemon and Chrome have exited and no restart is in progress. It saves this time once in `stopped-usage.json`. The worker ignores log timestamps and older `usage.json` files. With a 7-day rule, the session is eligible for deletion seven days after that first confirmation.
+**Interrupted sessions.** If the daemon can finish cleanup after an error, it records the exit time. After a forced termination, power loss or failed write, activity can show as unknown. With automatic deletion enabled, the cleanup worker starts a full idle interval the first time it confirms that the daemon and Chrome have exited and no restart is in progress. It saves this time once in `state.sqlite`. The worker ignores log timestamps. With a 7-day rule, the session is eligible for deletion seven days after that first confirmation.
 
 With automatic removal enabled, starting, restarting or reseeding a regular session starts one shared cleanup process per state directory. After a reboot, use `session start` or `session restart` to resume checks. An upgrade waits for the current scan to finish before handing cleanup to the new version. The worker sleeps for up to a minute between scans. At expiry, it requests a clean stop from an idle browser and rechecks the policy, saved activity time and profile ownership before deletion. Active operations, cleanup in progress and uncertain ownership prevent removal.
 
-If configuration parsing or reading fails, the worker pauses deletion and retries every minute. It resumes after the file is fixed, and exits when removal is disabled or there is no work left. See `run/retention.log` in the state directory.
+If configuration parsing or reading fails, the worker pauses deletion and retries every minute. It resumes after the configuration is readable again, and exits when removal is disabled or there is no work left. See `run/retention.log` in the state directory.
 
 **Logs.** Each session's `daemon.log` and the shared `run/retention.log` rotate at 10 MiB and retain three previous files (`.1` to `.3`, newest first). A burst of writes can exceed the threshold between checks. Reopening a log counts existing bytes. Removing a session deletes its log history and leaves the shared cleanup log intact. Screenshot, trace and video retention settings are independent.
 
-**Offline diagnostics.** Run `boathook session logs qa --out diagnosis.zip` to export retained events by the original session name, even if the daemon has exited or `session.json` is damaged. Choose a new file. Only the current user can read and write it.
+**Offline diagnostics.** Run `boathook session logs qa --out diagnosis.zip` to export retained events by the original session name, even if the daemon has exited or `state.sqlite` is damaged. Choose a new file. Only the current user can read and write it.
 
 - In `events.jsonl`, group events by `instanceId` for each start and by `traceId` for queueing, execution, response and timeout cleanup. Look for versions at startup, Chrome disconnects, stop reasons and watchdog timeouts. A missing exit record leaves the cause of a crash unknown.
 - `summary.json` counts exported events, omitted lines, skipped files and truncated files. The export reads up to the last 10 MiB per log file. Rotation, log levels or a power failure can leave gaps. If no recognized events remain, the command returns `NO_SESSION_LOGS`.
@@ -823,7 +839,7 @@ The command returns the page URL, navigation timings in milliseconds, and transf
 
 ### Inheritance and replacement
 
-Set defaults for all sessions in `~/.boathook/config.json`. `language`, `session.maxConcurrentInstances`, `session.deleteIfIdleFor`, and `template.maxSavedCount` are global only. Language takes effect on the next command, deletion on the next cleanup pass, and limits on the next start or template save. Sessions can override the other settings.
+Set defaults for all sessions in the [global settings](#edit-global-settings). `language`, `session.maxConcurrentInstances`, `session.deleteIfIdleFor`, and `template.maxSavedCount` are global only. Language takes effect on the next command, deletion on the next cleanup pass, and limits on the next start or template save. Sessions can override the other settings.
 
 ```bash
 # Stop after 90 idle seconds and inherit all other settings
@@ -833,7 +849,7 @@ printf '%s\n' '{}' | boathook session restart qa --config -  # Clear all overrid
 boathook --json --session qa config inspect
 ```
 
-A session file uses the same nested keys as the global file. For example, save this as `qa.json` and run `boathook session start qa --config qa.json`.
+A session file uses the same nested keys as the global configuration. For example, save this as `qa.json` and run `boathook session start qa --config qa.json`.
 
 ```json
 {
@@ -848,11 +864,11 @@ A session file uses the same nested keys as the global file. For example, save t
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot, including unset values. On the first reopen after a snapshot field is introduced, it takes the current global value or its built-in default and saves the result for subsequent starts.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
-Relative plugin entries and login scripts resolve from the global file's directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The fallback command timeout is 25 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
+Relative plugin entries and login scripts resolve from the state directory for global settings and from the working directory for session input. `--url` and `--headed` or `--headless` take precedence over `session.startUrl` and `browser.headed`. The fallback command timeout is 25 seconds. Use a positive integer with `ms`, `s`, `m`, `h` or `d` in `commands.timeout`. The CLI's `--timeout` still takes milliseconds for one invocation.
 
 Each key under `artifacts.retention` inherits independently. If a category has no interval, both cleanup and `config inspect` use `artifacts.retention.default`. The example changes screenshot retention to one day and keeps global `videos`, `traces` and `default` settings. Arrays, `browser.proxy`, `login` and `environments` each replace a whole value.
 
-On successful startup, boathook saves the effective session settings in `session.json`, including built-in defaults and the resolved retention interval for each artifact type. The daemon, `session status` and `config inspect` use this same snapshot. A stopped session keeps its values until it reopens. Global-only settings stay in `config.json`.
+On successful startup, boathook saves the effective session settings in `state.sqlite`, including built-in defaults and the resolved retention interval for each artifact type. The daemon, `session status` and `config inspect` use this same snapshot. A stopped session keeps its values until it reopens. Global-only settings stay in `settings.sqlite`.
 
 `config inspect` mirrors the setting paths under `settings`. Check `policy` for `global` (global only), `follow` (refresh on reopen unless overridden) or `snapshot` (reuse on reopen). For example, `settings.session.stopIfIdleFor.overridden` tells you whether the session pins the interval. Sensitive settings show only whether they are configured. Use `--plugin ID` to inspect one plugin's options. The overview checks that session settings and the running plugin list share one revision. If they still differ after one reread, retry the command (`SESSION_BUSY`).
 

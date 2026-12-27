@@ -6,7 +6,3 @@ export function stateRoot(): string {
 		process.env.BOATHOOK_STATE_DIR ?? join(homedir(), ".boathook"),
 	);
 }
-
-export function localConfigPath(): string {
-	return join(stateRoot(), "config.json");
-}

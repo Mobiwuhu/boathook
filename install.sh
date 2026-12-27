@@ -1,44 +1,5 @@
 #!/usr/bin/env bash
 # The bootstrap installer also runs through bash before Bun is available.
-installer_locale() {
-  local config="${BOATHOOK_STATE_DIR:-$HOME/.boathook}/config.json"
-  [[ -r $config ]] || return 0
-  awk '
-    {
-      line = $0
-      while (length(line)) {
-        if (comment) {
-          end = index(line, "*/")
-          if (!end) break
-          line = substr(line, end + 2)
-          comment = 0
-        } else if (sub(/^[[:space:]]+/, "", line)) continue
-        else if (line ~ /^\/\//) break
-        else if (sub(/^\/\*/, "", line)) comment = 1
-        else {
-          if (match(line, /^"([^"\\]|\\.)*"/)) token = substr(line, 1, RLENGTH)
-          else token = substr(line, 1, 1)
-          line = substr(line, length(token) + 1)
-          if (depth == 1 && top == "{") {
-            if (field == 2) {
-              if (token == "\"zh-CN\"") language = "zh-CN"
-              else language = "en"
-              field = 0
-            } else if (field == 1 && token == ":") field = 2
-            else if ((previous == "{" || previous == ",") && token == "\"language\"") field = 1
-          }
-          if (token == "{" || token == "[") {
-            if (depth == 0) top = token
-            depth++
-          } else if (token == "}" || token == "]") depth--
-          previous = token
-        }
-      }
-    }
-    END { if (depth == 0 && !comment) print language }
-  ' "$config"
-}
-
 installer_text() {
   case "${installer_language:-en}:$1" in
     # BEGIN GENERATED I18N
@@ -54,7 +15,7 @@ SHA-256 %s' ;;
     en:chromeSha) printf '%s' 'Chrome ZIP verification failed. Download it again.' ;;
     en:commandEntry) printf '%s' 'Command entry %s' ;;
     en:complete) printf '%s' 'Installation complete. Run %s --version to check the command entry.' ;;
-    en:configCreated) printf '%s' 'Created %s. Regular sessions stop after one idle day and their data is permanently deleted after seven. Comment out deleteIfIdleFor to keep session data.' ;;
+    en:configCreated) printf '%s' 'Created global settings. Regular sessions stop after one idle day and their data is permanently deleted after seven. To keep the data, export the settings, remove deleteIfIdleFor and apply the edited file.' ;;
     en:coreVerification) printf '%s' 'Core file verification failed. Get the release archive again.' ;;
     en:entryChanged) printf '%s' 'The boathook command entry changed during the upgrade. Check the version and try again.' ;;
     en:entryOccupied) printf '%s' 'Another command already uses %s. Choose a different BOATHOOK_BIN_DIR.' ;;
@@ -101,7 +62,7 @@ SHA-256 %s' ;;
     zh-CN:chromeSha) printf '%s' 'Chrome ZIP 校验失败，请重新下载。' ;;
     zh-CN:commandEntry) printf '%s' '命令入口 %s' ;;
     zh-CN:complete) printf '%s' '安装完成。运行 %s --version 检查命令入口。' ;;
-    zh-CN:configCreated) printf '%s' '已创建 %s。普通会话闲置 1 天后停机，闲置满 7 天后永久删除会话资料。注释掉 deleteIfIdleFor 可保留资料。' ;;
+    zh-CN:configCreated) printf '%s' '已初始化全局配置。普通会话闲置 1 天后停机，闲置满 7 天后永久删除会话资料。如要保留资料，请导出配置，删除 deleteIfIdleFor 后重新应用。' ;;
     zh-CN:coreVerification) printf '%s' '核心文件校验失败，请重新获取发行包。' ;;
     zh-CN:entryChanged) printf '%s' 'boathook 命令入口在升级期间已更改，请重新检查版本后重试。' ;;
     zh-CN:entryOccupied) printf '%s' '已有其他命令占用 %s，请指定其他 BOATHOOK_BIN_DIR。' ;;
@@ -149,7 +110,6 @@ installer_print() {
 }
 
 installer_fail() { installer_print "$@" >&2; exit 1; }
-installer_language=$(installer_locale)
 
 if [[ ${BASH_SOURCE[0]-$0} != "$0" ]]; then return 0; fi
 set -euo pipefail
@@ -234,6 +194,8 @@ done
 "${checksum_command[@]}" --check --quiet checksums.txt || installer_fail releaseVerification
 "${checksum_command[@]}" --check --quiet core-checksums.txt || installer_fail coreVerification
 
+resolve_install_paths
+installer_language=$(BOATHOOK_STATE_DIR="$store" run_installer language)
 manifest_text=$(run_installer manifest "$(installer_text noPlugins)") || installer_fail readManifest
 manifest=()
 while IFS= read -r line; do manifest+=("$line"); done <<< "$manifest_text"
@@ -247,7 +209,6 @@ while IFS= read -r line; do manifest+=("$line"); done <<< "$manifest_text"
 version=${manifest[0]}
 ffmpeg_dir=${manifest[10]}
 ffmpeg_exe=${manifest[11]}
-resolve_install_paths
 release="$store/releases/$version"
 installer_print releasePath "$version" "$release"
 installer_print commandEntry "$entry"

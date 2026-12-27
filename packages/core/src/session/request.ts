@@ -7,8 +7,7 @@ import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
-import { instanceSchema, readProcess, readSession } from "./store.ts";
-import { readLastUsed } from "./usage.ts";
+import { instanceSchema, readProcess, readStoredSession } from "./store.ts";
 
 export async function readSessionProcess(paths: SessionPaths) {
 	const record = await readProcess(paths.processPath);
@@ -51,27 +50,37 @@ export async function running(paths: SessionPaths) {
 	);
 	if (!instance.success || instance.data.socketPath !== paths.socketPath)
 		throw busy();
-	if (record?.id !== instance.data.id) throw busy();
+	if (
+		record?.id !== instance.data.id ||
+		record.pid !== instance.data.pid ||
+		record.socketPath !== paths.socketPath
+	)
+		throw busy();
 	return instance.data;
 }
 
-export async function sessionActivity(paths: SessionPaths) {
+export async function sessionActivity(
+	paths: SessionPaths,
+	stoppedAt: string | null,
+) {
 	const instance = await running(paths);
-	const lastUsedAt = instance
-		? (instance.lastUsedAt ?? null)
-		: await readLastUsed(paths.usagePath);
+	const lastUsedAt = instance ? (instance.lastUsedAt ?? null) : stoppedAt;
 	return { instance, lastUsedAt };
 }
 
-export async function requireSession(paths: SessionPaths, name: string) {
-	const record = await readSession(paths.sessionPath);
-	if (record?.name !== name) {
+export function requireStoredSession(paths: SessionPaths, name: string) {
+	const saved = readStoredSession(paths.dir);
+	if (saved?.record.name !== name) {
 		throw new CommandError(
 			"SESSION_NOT_FOUND",
 			t("session.notFound", { name }),
 		);
 	}
-	return record;
+	return saved;
+}
+
+export function requireSession(paths: SessionPaths, name: string) {
+	return requireStoredSession(paths, name).record;
 }
 
 export async function sessionRequest(
@@ -82,7 +91,7 @@ export async function sessionRequest(
 	},
 ) {
 	const paths = sessionPaths(name);
-	const { config } = await requireSession(paths, name);
+	const { config } = requireSession(paths, name);
 	const { responseMs } = timingsForCommand(payload, commandTimeoutMs(config));
 	const stopped = async (): Promise<never> => {
 		await readSessionProcess(paths);

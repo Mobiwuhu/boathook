@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { getLanguage } from "@boathook/i18n";
 import { z } from "zod";
 import { selectBuiltinCommand } from "../packages/core/src/commands/catalog.ts";
@@ -10,6 +10,8 @@ import {
 	localConfigSchema,
 } from "../packages/core/src/config/fields.ts";
 import {
+	applyLocalConfig,
+	exportLocalConfig,
 	readConcurrentSessionLimit,
 	readIdleDeletionMs,
 	readLocalConfig,
@@ -41,7 +43,11 @@ import {
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
 import * as requests from "../packages/core/src/session/request.ts";
-import { writeRecord } from "../packages/core/src/session/store.ts";
+import { storage } from "../packages/core/src/storage/index.ts";
+import { seedSession, setSettings } from "./support/records.ts";
+
+const sessionLocation = (name = "qa") =>
+	storage().session(sessionPaths(name).dir).location;
 
 const reopenConfig = (
 	config: Awaited<ReturnType<typeof resolveConfig>>,
@@ -62,89 +68,70 @@ afterEach(async () => {
 
 describe("session configuration", () => {
 	test("an invocation keeps one configuration snapshot while the next sees edits", async () => {
-		const file = join(root, "config.json");
-		await Bun.write(file, '{"language":"en"}');
+		setSettings(root, { language: "en" });
 		await withLocalConfig(async () => {
-			await Bun.write(file, '{"language":"zh-CN"}');
+			setSettings(root, { language: "zh-CN" });
 			expect(getLanguage()).toBe("en");
 			expect(await readLocalConfig()).toEqual({ language: "en" });
+			expect(await exportLocalConfig()).toEqual({
+				source: '{"language":"en"}',
+				revision: 1,
+			});
 		});
 		await withLocalConfig(async () => {
 			expect(getLanguage()).toBe("zh-CN");
 			expect(await readLocalConfig()).toEqual({ language: "zh-CN" });
+			expect((await exportLocalConfig()).revision).toBe(2);
 		});
 	});
 
-	test("the standalone installer uses the global language from JSONC", async () => {
-		const unsupported = process.platform === "linux" && process.arch !== "x64";
-		const bootstrap = async () => {
-			const result = Bun.spawnSync(["bash", "-s", "--", "--latest", "--bad"], {
-				stdin: Bun.file(join(import.meta.dir, "../install.sh")),
-				env: { ...process.env, LANG: "zh_CN.UTF-8" },
-			});
-			expect(result.exitCode).toBe(1);
-			return result.stderr.toString();
-		};
-		expect(await bootstrap()).toContain(
-			unsupported ? "boathook releases support" : "Usage: bash install.sh",
-		);
-		await Bun.write(
-			join(root, "config.json"),
-			'{"nested":{"language":"en"}, /* comment */ "language":\n "zh-CN",}',
-		);
-		expect(await bootstrap()).toContain(
-			unsupported ? "boathook 发行包适用于" : "用法为 bash install.sh",
-		);
+	test("global settings require a complete JSONC object and valid fields before replacement", async () => {
+		const source =
+			'{"plugins": [], /* keep me */ "login":{"check":"./check.ts","input":null,},}';
+		expect(applyLocalConfig(source, 0)).toBe(1);
+		for (const invalid of [
+			"",
+			"// empty",
+			"null",
+			"[]",
+			"{,}",
+			'{"plugins":[,]}',
+			"{} {}",
+			"{} garbage",
+			"{}\0",
+			"/*",
+			"{} /*",
+			"{},",
+			'{"language":"\\x65n"}',
+			'{"session":{"maxConcurrentInstances":01}}',
+			'{"plugins":[{"id":"demo"},{"id":"demo"}]}',
+			'{"browser":{"args":["--user-data-dir=bad"]}}',
+			'{"session":{"deleteIfIdleFor":"0s"}}',
+			'{"unknown":"secret"}',
+		]) {
+			expect(() => applyLocalConfig(invalid, 1), invalid).toThrow(
+				expect.objectContaining({ code: "INVALID_CONFIG" }),
+			);
+		}
+		expect(await exportLocalConfig()).toEqual({ source, revision: 1 });
+		expect(() =>
+			applyLocalConfig('{"session":{"deleteIfIdleFor":"0s"}}', 1),
+		).toThrow("session.deleteIfIdleFor");
+		expect((await resolveConfig({}, join(root, "project"))).login).toEqual({
+			check: join(root, "check.ts"),
+			input: null,
+		});
+		expect(applyLocalConfig(`${source}\n// edited`, 1)).toBe(2);
+		expect(applyLocalConfig("{}", 2)).toBe(3);
+		expect(await readLocalConfig()).toEqual({});
 	});
 
-	test("installation enables retention only for a fresh state directory", async () => {
-		const config = join(root, "config.json");
-		const initialize = () => {
-			const result = Bun.spawnSync([
-				"bash",
-				"-euc",
-				'source "$1"; store="$2"; initialize_local_config',
-				"install-test",
-				join(import.meta.dir, "../scripts/install-entry.sh"),
-				root,
-			]);
-			expect(result.exitCode).toBe(0);
-		};
-		initialize();
-		const installed = await Bun.file(config).text();
-		expect(installed).toContain("//");
-		expect(await readLocalConfig()).toEqual({
-			language: "en",
-			browser: {
-				args: ["--disable-features=LocalNetworkAccessChecks"],
-			},
-			session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
-		});
-		// Comment out just the delete rule, leaving a trailing comma.
-		const custom = installed.replace(
-			'"deleteIfIdleFor"',
-			'// "deleteIfIdleFor"',
-		);
-		await Bun.write(config, custom);
-		initialize();
-		expect(await Bun.file(config).text()).toBe(custom);
-		expect((await readLocalConfig()).session).toEqual({
-			stopIfIdleFor: "1d",
-		});
-		await rm(config);
-		await mkdir(join(root, "sessions"));
-		initialize();
-		expect(await Bun.file(config).exists()).toBe(false);
-	});
 	test("only explicit local rules enable idle stop and deletion independently", async () => {
 		const session = { stopIfIdleFor: "10m", deleteIfIdleFor: "14d" };
 		expect((await readLocalConfig()).session).toBeUndefined();
 		expect(configInputSchema.safeParse({ session }).success).toBe(false);
 		const read = async (value: object) => {
-			await Bun.write(
-				join(root, "config.json"),
-				JSON.stringify({ session: value }),
-			);
+			setSettings(root, { session: value });
 			return (await readLocalConfig()).session;
 		};
 		expect(await read({})).toEqual({});
@@ -247,8 +234,7 @@ describe("session configuration", () => {
 
 	test("quantity limits have global-only defaults and an explicit unlimited value", async () => {
 		const config = await resolveConfig({});
-		const inspect = () =>
-			inspectSettings(sessionPaths("qa").sessionPath, config);
+		const inspect = () => inspectSettings(sessionLocation(), config);
 		expect(await readConcurrentSessionLimit()).toBe(20);
 		expect(await inspect()).toMatchObject({
 			session: {
@@ -285,14 +271,11 @@ describe("session configuration", () => {
 			configInputSchema.safeParse({ template: { maxSavedCount: 5 } }).success,
 		).toBe(false);
 		expect(configInputSchema.safeParse({ template: {} }).success).toBe(false);
-		const source = join(root, "config.json");
-		await Bun.write(
-			source,
-			JSON.stringify({
-				session: { maxConcurrentInstances: "unlimited" },
-				template: { maxSavedCount: 4 },
-			}),
-		);
+		const source = storage().settings(root).location;
+		setSettings(root, {
+			session: { maxConcurrentInstances: "unlimited" },
+			template: { maxSavedCount: 4 },
+		});
 		expect(await readConcurrentSessionLimit()).toBe("unlimited");
 		expect(await inspect()).toMatchObject({
 			session: { maxConcurrentInstances: { source, value: "unlimited" } },
@@ -301,11 +284,9 @@ describe("session configuration", () => {
 	});
 
 	test("unlimited idle deletion and pinned idle stop disable their timers", async () => {
-		const localPath = join(root, "config.json");
-		await Bun.write(
-			localPath,
-			'{"session":{"deleteIfIdleFor":"7d","stopIfIdleFor":"10m"}}',
-		);
+		setSettings(root, {
+			session: { deleteIfIdleFor: "7d", stopIfIdleFor: "10m" },
+		});
 		expect(await readIdleDeletionMs()).toBe(7 * 24 * 60 * 60 * 1000);
 		const config = await resolveConfig({
 			session: { stopIfIdleFor: "unlimited" },
@@ -313,12 +294,12 @@ describe("session configuration", () => {
 		const reopened = await reopenConfig(config, await readLocalConfig());
 		expect(reopened.session?.stopIfIdleFor).toBe("unlimited");
 		expect(launchSettings(reopened).idleTimeout).toBe(0);
-		await Bun.write(localPath, '{"session":{"deleteIfIdleFor":"unlimited"}}');
+		setSettings(root, { session: { deleteIfIdleFor: "unlimited" } });
 		expect(await readIdleDeletionMs()).toBeUndefined();
 	});
 
 	test("inspects each declared path and distinguishes empty values, snapshots and live settings", async () => {
-		const path = join(root, "session.json");
+		const path = sessionLocation();
 		const empty = await resolveConfig({});
 		expect(empty).toMatchObject({
 			browser: { args: [], headed: false },
@@ -367,10 +348,10 @@ describe("session configuration", () => {
 			const saved = await reopenConfig(config, { browser: { headed: true } });
 			expect(saved).toEqual(config);
 			expect(saved.browser).toEqual(input.browser);
-			expect(await inspectSettings("session.json", saved)).toMatchObject({
+			expect(await inspectSettings(sessionLocation(), saved)).toMatchObject({
 				browser: {
 					args: {
-						source: config === defaults ? "default" : "session.json",
+						source: config === defaults ? "default" : sessionLocation(),
 						overridden: config === explicit,
 					},
 				},
@@ -381,15 +362,14 @@ describe("session configuration", () => {
 	test("only startup resolves session defaults, including the ones used for status and inspection", async () => {
 		const name = "defaults";
 		const paths = sessionPaths(name);
-		const { sessionPath } = paths;
+		const sessionPath = storage().session(paths.dir).location;
 		const { stopIfIdleFor } = fields.session;
 		const { timeout } = fields.commands;
 		try {
 			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "10m" };
 			fields.commands.timeout = { ...timeout, fallback: "30s" };
 			const config = await resolveConfig({});
-			await mkdir(dirname(sessionPath), { recursive: true });
-			await writeRecord(sessionPath, { name, config });
+			seedSession(paths.dir, { name, config });
 			fields.session.stopIfIdleFor = { ...stopIfIdleFor, fallback: "20m" };
 			fields.commands.timeout = timeout;
 			const { config: saved } = await requests.requireSession(paths, name);
@@ -417,21 +397,20 @@ describe("session configuration", () => {
 
 	test("browser requests validate the entire saved session before opening the socket", async () => {
 		const name = "invalid-record";
-		const { sessionPath } = sessionPaths(name);
-		await mkdir(dirname(sessionPath), { recursive: true });
+		const { dir } = sessionPaths(name);
 		const config = await resolveConfig({});
 		for (const invalid of [
 			{ commands: { timeout: "0s" } },
 			{ plugins: [{ id: "broken", enabled: true }] },
 			{ browser: { unknown: false } },
 		]) {
-			await writeRecord(sessionPath, {
+			seedSession(dir, {
 				name,
-				config: { ...config, ...invalid },
+				config: { ...config, ...invalid } as typeof config,
 			});
 			await expect(
 				requests.sessionRequest(name, { command: "title" }),
-			).rejects.toBeInstanceOf(z.ZodError);
+			).rejects.toMatchObject({ code: "SESSION_RECORD_UNREADABLE" });
 		}
 	});
 
@@ -443,7 +422,7 @@ describe("session configuration", () => {
 				const config = await resolveConfig({});
 				expect(config).not.toHaveProperty("language");
 				expect(getLanguage()).toBe("zh-CN");
-				expect(await inspectSettings("session.json", config)).toMatchObject({
+				expect(await inspectSettings(sessionLocation(), config)).toMatchObject({
 					language: { value: "zh-CN", source: "default" },
 				});
 			});
@@ -454,12 +433,11 @@ describe("session configuration", () => {
 
 	test("inspection never combines a daemon revision with another snapshot's overrides", async () => {
 		const name = "reading";
-		const { sessionPath, socketPath } = sessionPaths(name);
+		const { dir, socketPath } = sessionPaths(name);
 		const before = await resolveConfig({});
 		const applied = overridePlugin(before, { id: "headers", enabled: false });
 		const later = overridePlugin(applied, { id: "other", enabled: false });
-		const save = (config: typeof before) =>
-			Bun.write(sessionPath, JSON.stringify({ name, config }));
+		const save = (config: typeof before) => seedSession(dir, { name, config });
 		const active = spyOn(requests, "running").mockResolvedValue({
 			id: name,
 			pid: process.pid,
@@ -468,9 +446,9 @@ describe("session configuration", () => {
 		const command = spyOn(requests, "sessionCommand");
 		try {
 			for (const next of [applied, later]) {
-				await save(before);
+				save(before);
 				command.mockImplementationOnce(async () => {
-					await save(next);
+					save(next);
 					return jsonResponse(inspectConfig(applied));
 				});
 				const inspection = inspectSessionConfig(name);
@@ -527,7 +505,7 @@ describe("session configuration", () => {
 			"inherited-sensitive-test-value",
 		);
 		expect(await reopenConfig(config, {})).toEqual(config);
-		const inspected = await inspectSettings("session.json", config);
+		const inspected = await inspectSettings(sessionLocation(), config);
 		expect(inspected).toMatchObject({
 			artifacts: {
 				retention: {
@@ -563,14 +541,14 @@ describe("session configuration", () => {
 	});
 
 	test("inspection follows the live global policy and retains valid language on errors", async () => {
-		const file = join(root, "config.json");
+		const file = storage().settings(root).location;
 		const config = await resolveConfig({});
-		await Bun.write(
-			file,
-			'{"language":"zh-CN","session":{"deleteIfIdleFor":"invalid"}}',
-		);
+		setSettings(root, {
+			language: "zh-CN",
+			session: { deleteIfIdleFor: "invalid" },
+		});
 		const invalid = await withLocalConfig(() =>
-			inspectSettings("session.json", config),
+			inspectSettings(sessionLocation(), config),
 		);
 		expect(invalid).toMatchObject({
 			language: { value: "zh-CN" },
@@ -578,8 +556,8 @@ describe("session configuration", () => {
 				deleteIfIdleFor: { error: expect.stringContaining("无法读取本机配置") },
 			},
 		});
-		await Bun.write(file, '{"session":{"deleteIfIdleFor":"7d"}}');
-		expect(await inspectSettings("session.json", config)).toMatchObject({
+		setSettings(root, { session: { deleteIfIdleFor: "7d" } });
+		expect(await inspectSettings(sessionLocation(), config)).toMatchObject({
 			session: {
 				deleteIfIdleFor: {
 					value: "7d",
@@ -661,17 +639,13 @@ describe("session configuration", () => {
 			{ stopAfter: "1d" },
 			{ removeAfter: "7d" },
 		]) {
-			await Bun.write(
-				join(root, "config.json"),
-				JSON.stringify({ session: value }),
-			);
+			setSettings(root, { session: value });
 			await expect(readLocalConfig()).rejects.toMatchObject({
 				code: "INVALID_CONFIG",
 			});
 		}
 	});
 	test("resolves Chrome args once, independently of plugin and proxy settings", async () => {
-		const local = join(root, "config.json");
 		const resolve = (browser: object = {}) =>
 			resolveConfig(parseConfigJson(JSON.stringify({ browser })), root);
 		const empty = await resolve();
@@ -681,7 +655,7 @@ describe("session configuration", () => {
 			serviceWorkers: "allow",
 		});
 		const args = ["--disable-features=First,Second", "--window-size=800,600"];
-		await Bun.write(local, JSON.stringify({ browser: { args } }));
+		setSettings(root, { browser: { args } });
 		const inherited = await resolve({
 			proxy: { server: "http://127.0.0.1:8123" },
 		});
@@ -716,7 +690,7 @@ describe("session configuration", () => {
 		const config = parseConfigJson('{"browser":{"serviceWorkers":"allow"}}');
 		const overridden = await resolveStartConfig(global, { config }, inherited);
 		expect(overridden.browser?.serviceWorkers).toBe("allow");
-		expect(await inspectSettings("session.json", overridden)).toMatchObject({
+		expect(await inspectSettings(sessionLocation(), overridden)).toMatchObject({
 			browser: {
 				serviceWorkers: {
 					value: "allow",
@@ -737,10 +711,10 @@ describe("session configuration", () => {
 			'{"browser":{"proxy":{"server":"invalid"}}}',
 			'{"browser":{"args":["--user-data-dir=bad"]}}',
 		]) {
-			await Bun.write(join(root, "config.json"), raw);
+			setSettings(root, raw);
 			await expect(resolveConfig({ plugins: [] }, root)).rejects.toMatchObject({
 				code: "INVALID_CONFIG",
-				message: expect.stringContaining("config.json"),
+				message: expect.stringContaining(storage().settings(root).location),
 			});
 		}
 	});
@@ -852,12 +826,12 @@ describe("session configuration", () => {
 				deleteIfIdleFor: "1d",
 			},
 		};
-		await Bun.write(join(root, "config.json"), JSON.stringify(defaults));
+		setSettings(root, defaults);
 		const local = await readLocalConfig();
 		const initial = await resolveConfig({}, project, local);
 		expect(initial.commands).toEqual({ timeout: "2500ms" });
 		expect(initial.login?.check).toBe(join(root, "verify.ts"));
-		expect(initial.plugins[0].entry).toBe(join(root, "plugin.ts"));
+		expect(initial.plugins[0]?.entry).toBe(join(root, "plugin.ts"));
 		expect(launchSettings(initial)).toEqual({
 			url: defaults.session.startUrl,
 			headed: true,
@@ -893,7 +867,7 @@ describe("session configuration", () => {
 		});
 		const pinned = await changePluginState(disabled, "demo", false);
 		const enabled = await changePluginState(pinned, "demo", true);
-		expect(enabled.plugins[0].entry).toBe(join(root, "plugin.ts"));
+		expect(enabled.plugins[0]?.entry).toBe(join(root, "plugin.ts"));
 	});
 
 	test("follows global plugins by ID until a session selects, edits or disables that ID", async () => {
@@ -907,10 +881,12 @@ describe("session configuration", () => {
 		const global = { plugins: [item, peer] };
 		await Bun.write(join(root, "demo.ts"), "export default {};");
 		const initial = await resolveConfig({}, root, global);
+		const [inherited] = initial.plugins;
+		if (!inherited) throw new Error("Missing inherited plugin");
 		const changed = { plugins: [{ ...item, options: { a: 3 } }] };
 		const follow = await reopenConfig(initial, changed);
 		expect(follow.plugins).toHaveLength(1);
-		expect(follow.plugins[0].options).toEqual({ a: 3 });
+		expect(follow.plugins[0]?.options).toEqual({ a: 3 });
 		expect((await reopenConfig(follow, global)).plugins).toEqual(
 			initial.plugins,
 		);
@@ -919,11 +895,11 @@ describe("session configuration", () => {
 		for (const config of [explicit, enabled]) {
 			expect(config.revision).not.toBe(initial.revision);
 			expect((await reopenConfig(config, changed)).plugins).toEqual([
-				initial.plugins[0],
+				inherited,
 			]);
 		}
 		const edited = overridePlugin(initial, {
-			...initial.plugins[0],
+			...inherited,
 			options: { local: true },
 		});
 		expect(

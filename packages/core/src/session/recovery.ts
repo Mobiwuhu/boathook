@@ -35,7 +35,7 @@ import {
 	isSessionDaemonProcess,
 	stopDrainMs,
 } from "./process.ts";
-import { readSessionProcess } from "./request.ts";
+import { readSessionProcess, running } from "./request.ts";
 import { SessionStopError } from "./stop-error.ts";
 import { readProcess } from "./store.ts";
 
@@ -158,6 +158,7 @@ async function sessionOwners(paths: SessionPaths) {
 			};
 	}
 	return {
+		id: instance?.id,
 		starting: starting !== undefined,
 		unpublished: starting !== undefined && starting.id !== published?.id,
 		daemon,
@@ -245,17 +246,48 @@ export async function stopIfStillIdle(
 
 export async function stopRunning(
 	paths: SessionPaths,
+	mode: "normal" | "unreadable" = "normal",
 ): Promise<ShutdownReceipt | undefined> {
 	const owners = await sessionOwners(paths);
 	const hadOwner = Boolean(owners.daemon() || owners.chrome());
-	const token = owners.unpublished ? undefined : readToken(paths.tokenPath);
+	let token = owners.unpublished ? undefined : readToken(paths.tokenPath);
+	let retainFor: string | undefined;
+	if (mode === "unreadable") {
+		// Authenticate the socket before requesting a stop without writes. If
+		// it cannot respond, only the existing process markers can authorize it.
+		const active =
+			token &&
+			(await running(paths).catch((error: unknown) => {
+				if (!owners.daemon()) throw error;
+				return null;
+			}));
+		if (active) {
+			if (!active.id || active.id !== owners.id) throw shutdownBusy();
+			retainFor = active.id;
+		} else {
+			if (!owners.daemon() && !owners.chrome()?.owned) return;
+			token = undefined;
+		}
+	}
 	const response = token
 		? await sendPayload(
 				paths.socketPath,
-				{ command: shutdownCommand, token },
+				{
+					command: shutdownCommand,
+					token,
+					...(retainFor && {
+						input: { id: retainFor, retainCheckpoint: true },
+					}),
+				},
 				stopReplyMs,
 			).catch(() => undefined)
 		: undefined;
+	if (response && !response.ok) {
+		if (retainFor && response.code === "COMMAND_NOT_STARTED")
+			throw shutdownBusy();
+		if (response.code === "STORAGE_BUSY")
+			throw new CommandError(response.code, response.error, 3);
+	}
 	// A failed checkpoint keeps the daemon alive for a retry. A disposal
 	// report means teardown ran, so verify profile release before reporting it.
 	const failure =

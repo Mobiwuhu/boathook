@@ -20,7 +20,6 @@ env.BOATHOOK_STATE_DIR = join(storage, "state");
 env.BOATHOOK_BIN_DIR = join(storage, "bin");
 env.PLAYWRIGHT_BROWSERS_PATH = join(storage, "empty-browser-cache");
 const binary = join(env.BOATHOOK_BIN_DIR, "boathook");
-const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
 const npmDirectory = process.env.BOATHOOK_SMOKE_NPM_DIR;
 const releaseDirectoryName = `boathook-${process.platform}-${process.arch}`;
 
@@ -122,17 +121,36 @@ try {
 			);
 		}
 		await run(["bash", "install.sh", "--dry-run"], release);
-		if (index === 0) assert.equal(await Bun.file(localConfig).exists(), false);
+		if (index === 0)
+			await assert.rejects(stat(env.BOATHOOK_STATE_DIR), { code: "ENOENT" });
 		await run(["bash", "install.sh"], release);
+		const exportSettings = async (name: string) => {
+			const path = join(directory, name);
+			const { data } = JSON.parse(
+				await run([
+					binary,
+					"--json",
+					"config",
+					"export",
+					"--global",
+					"--out",
+					path,
+				]),
+			);
+			assert.equal(data.path, path);
+			assert.equal((await stat(path)).mode & 0o777, 0o600);
+			return { source: await Bun.file(path).text(), revision: data.revision };
+		};
+		const initial = await exportSettings("installed.jsonc");
 		if (index === 0) {
-			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
+			assert.equal(initial.revision, 1);
+			assert.deepEqual(Bun.JSONC.parse(initial.source), {
 				language: "en",
 				browser: {
 					args: ["--disable-features=LocalNetworkAccessChecks"],
 				},
 				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 			});
-			assert.equal((await stat(localConfig)).mode & 0o777, 0o600);
 		}
 		const installedRelease = join(env.BOATHOOK_STATE_DIR, "releases", version);
 		assert.deepEqual(await readdir(join(installedRelease, "bin")), [
@@ -144,8 +162,23 @@ try {
 				async (file) => (await stat(join(installedRelease, file))).ino,
 			),
 		);
-		const custom = '{"browser":{"args":[]}}';
-		await Bun.write(localConfig, custom);
+		const custom = '// Preserve this comment\n{"browser":{"args":[]}}';
+		const input = join(directory, "custom.jsonc");
+		await Bun.write(input, custom);
+		const { data: saved } = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				"config",
+				"apply",
+				"--global",
+				"--config",
+				input,
+				"--if-revision",
+				String(initial.revision),
+			]),
+		);
+		assert.equal(saved.revision, initial.revision + 1);
 		const listPlugins = async () =>
 			JSON.parse(await run([binary, "--json", "plugin", "list"])).data;
 		const installed = await listPlugins();
@@ -155,7 +188,10 @@ try {
 			installed,
 			"Reinstalling the same version must reuse installed plugin entries",
 		);
-		assert.equal(await Bun.file(localConfig).text(), custom);
+		assert.deepEqual(await exportSettings("reinstalled.jsonc"), {
+			source: custom,
+			revision: saved.revision,
+		});
 		assert.deepEqual(
 			await Promise.all(
 				runtimeFiles.map(

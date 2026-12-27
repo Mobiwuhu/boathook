@@ -31,6 +31,7 @@ import {
 	stopSession,
 } from "../packages/core/src/session/supervisor.ts";
 import { writeRecord } from "../packages/core/src/storage/files.ts";
+import { seedSession } from "./support/records.ts";
 
 test("an installed plugin ID can only be updated from its package source", async () => {
 	const root = await mkdtemp(join(tmpdir(), "boathook-plugin-install-"));
@@ -148,7 +149,7 @@ async function publishFixture(source: string) {
 async function saveStoppedSession(name: string, config?: SessionConfig) {
 	const paths = sessionPaths(name);
 	prepareSessionDirectories(paths);
-	await writeRecord(paths.sessionPath, {
+	seedSession(paths.dir, {
 		name,
 		config: config ?? (await resolveConfig({ plugins: [] })),
 	});

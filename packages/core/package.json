@@ -4,6 +4,7 @@
 	"private": true,
 	"exports": {
 		".": "./src/index.ts",
+		"./storage": "./src/storage/bootstrap.ts",
 		"./client": "./src/client.ts",
 		"./daemon": "./src/daemon/index.ts",
 		"./config": "./src/config/local.ts"

@@ -1,15 +1,19 @@
-import { writeFileSync } from "node:fs";
+import { lstatSync, writeFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import {
 	activateRetention,
+	applyLocalConfig,
 	assertUpgradeCompatibility,
+	exportLocalConfig,
 	installedPlugins,
 	installPlugin,
+	readLocalConfig,
+	stateRoot,
 } from "@boathook/core";
 import { withLocalConfig } from "@boathook/core/config";
-import { t } from "@boathook/i18n";
+import { getLanguage, t } from "@boathook/i18n";
 
 type RunningSession = { name: string; state: "running"; pid: number };
 type Session = RunningSession | { name: string; state: "stopped" | "unknown" };
@@ -203,10 +207,42 @@ async function stopForUpgrade(entry: string, mode: string) {
 	}
 }
 
+async function initializeSettings(entry: string) {
+	if ((await exportLocalConfig()).revision !== 0) return;
+	// A missing source is valid for a source checkout. Reinstalling must
+	// never opt an existing session into automatic removal.
+	if (
+		[entry, join(stateRoot(), "sessions")].some((path) =>
+			lstatSync(path, { throwIfNoEntry: false }),
+		)
+	) {
+		console.warn(t("release.installUpgrade.keptUnconfigured"));
+		return;
+	}
+	const source = `{
+  "language": "en",
+  "browser": {
+    // ${t("release.installUpgrade.networkChecks")}
+    "args": ["--disable-features=LocalNetworkAccessChecks"]
+  },
+  "session": {
+    // ${t("release.installUpgrade.stopRule")}
+    "stopIfIdleFor": "1d",
+    // ${t("release.installUpgrade.deletionRule")}
+    "deleteIfIdleFor": "7d"
+  }
+}
+`;
+	applyLocalConfig(source, 0);
+	console.log(t("installer.configCreated"));
+	console.log(t("installer.newSessionNetworkChecks"));
+}
+
 async function activate(entry: string, target: string, source?: string) {
 	if (!entry || !target)
 		throw new Error(t("release.installUpgrade.missingEntrySwitch"));
 	await activateRetention(entry, source ?? target, async () => {
+		await initializeSettings(entry);
 		const link = Bun.spawn(
 			[
 				"bash",
@@ -215,7 +251,7 @@ async function activate(entry: string, target: string, source?: string) {
 				...(source ? [source] : []),
 			],
 			{
-				env,
+				env: { ...env, installer_language: getLanguage() },
 				stdout: "inherit",
 				stderr: "inherit",
 			},
@@ -286,7 +322,12 @@ export async function runReleaseInstaller([
 		if (operation === "manifest") return await printManifest(first);
 		if (operation === "rename") return await rename(first, second);
 		await withLocalConfig(async () => {
+			// Verify the candidate can read the settings before stopping sessions,
+			// installing plugins or changing the entry point.
+			await readLocalConfig();
 			switch (operation) {
+				case "language":
+					return console.log(getLanguage());
 				case "activate":
 					return activate(first, second, source);
 				case "plugins":

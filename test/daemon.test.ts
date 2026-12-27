@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { pluginError } from "@boathook/plugin-sdk";
+import { resolveConfig } from "../packages/core/src/config/session.ts";
+import { createSessionWriter } from "../packages/core/src/daemon/checkpoint.ts";
 import type { ServerDeps } from "../packages/core/src/daemon/execute.ts";
 import { MAX_SOCKET_REQUEST_BYTES } from "../packages/core/src/daemon/server.ts";
 import { socketListening } from "../packages/core/src/ipc/client.ts";
@@ -14,6 +16,7 @@ import {
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
 import { createUsageClock } from "../packages/core/src/session/usage.ts";
+import { storage } from "../packages/core/src/storage/index.ts";
 import { displayFixture } from "./support/display.ts";
 import { documentFixture } from "./support/refs.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
@@ -36,18 +39,21 @@ function testPaths() {
 const mainFrameSentinel = {};
 
 function mockPage(overrides: Record<string, unknown> = {}) {
-	return {
+	const page = {
 		goto: mock((_url: string, _options: { timeout: number }) =>
 			Promise.resolve(),
 		),
-		waitForLoadState: mock(async () => {}),
+		waitForLoadState: mock(
+			async (_state: string, _options: { timeout: number }) => {},
+		),
 		title: mock(() => Promise.resolve("Mock Title")),
 		innerText: mock(() => Promise.resolve("Mock body text")),
 		on: mock(() => {}),
 		mainFrame: mock(() => mainFrameSentinel),
 		url: mock(() => "https://example.com"),
 		...overrides,
-	} as never;
+	};
+	return page as typeof page & ServerDeps["page"];
 }
 
 function mockContext(overrides: Record<string, unknown> = {}) {
@@ -651,23 +657,25 @@ describe("daemon server", () => {
 			expect(await sendRawRequest(config.socketPath, request)).toMatchObject({
 				ok: true,
 			});
-			expect(page.goto.mock.calls[0][1].timeout).toBe(60_000);
-			expect(page.waitForLoadState.mock.calls[0][1].timeout).toBe(5_000);
+			expect(page.goto.mock.calls[0]?.[1].timeout).toBe(60_000);
+			expect(page.waitForLoadState.mock.calls[0]?.[1].timeout).toBe(5_000);
 			expect(
 				await sendRawRequest(config.socketPath, {
 					...request,
 					timeout: 90_000,
 				}),
 			).toMatchObject({ ok: true });
-			expect(page.goto.mock.calls[1][1].timeout).toBeGreaterThan(60_000);
-			expect(page.waitForLoadState.mock.calls[1][1].timeout).toBe(5_000);
+			expect(page.goto.mock.calls[1]?.[1].timeout).toBeGreaterThan(60_000);
+			expect(page.waitForLoadState.mock.calls[1]?.[1].timeout).toBe(5_000);
 			expect(
 				await sendRawRequest(config.socketPath, { ...request, timeout: 1_500 }),
 			).toMatchObject({ ok: true });
-			expect(page.goto.mock.calls[2][1].timeout).toBeLessThan(1_500);
+			const timeout = page.goto.mock.calls[2]?.[1].timeout;
+			if (timeout === undefined) throw Error("missing goto timeout");
+			expect(timeout).toBeLessThan(1_500);
 			expect(
-				page.waitForLoadState.mock.calls[2][1].timeout,
-			).toBeLessThanOrEqual(page.goto.mock.calls[2][1].timeout);
+				page.waitForLoadState.mock.calls[2]?.[1].timeout,
+			).toBeLessThanOrEqual(timeout);
 		} finally {
 			await shutdown();
 		}
@@ -749,8 +757,9 @@ describe("daemon server", () => {
 			},
 		});
 		let now = Date.now();
-		const usage = await createUsageClock(
-			join(config.dir, "stopped-usage.json"),
+		const usage = createUsageClock(
+			null,
+			() => {},
 			() => now,
 		);
 		usage.touch();
@@ -799,16 +808,22 @@ describe("daemon server", () => {
 		"write",
 	])("activity is committed after browser cleanup and before socket release: %s", async (scenario) => {
 		const config = testPaths();
-		const path = join(config.dir, "stopped-usage.json");
+		let saved: string | undefined;
 		let now = 1000;
-		const clock = await createUsageClock(path, () => now);
+		const clock = createUsageClock(
+			null,
+			(time) => {
+				saved = time;
+			},
+			() => now,
+		);
 		clock.touch();
 		let cleaned = false;
 		const save = mock(async () => {
 			expect(cleaned).toBe(true);
 			expect(existsSync(config.socketPath)).toBe(true);
 			if (scenario === "write") throw new Error("disk full");
-			await clock.save();
+			clock.save();
 		});
 		const exit = mock((_code: number) => {});
 		const { shutdown } = await startServer(
@@ -834,11 +849,11 @@ describe("daemon server", () => {
 		await waitUntilCalled(exit);
 		expect(exit).toHaveBeenCalledWith(scenario === "normal" ? 0 : 1);
 		expect(save).toHaveBeenCalledTimes(1);
-		if (scenario === "write") expect(existsSync(path)).toBe(false);
+		if (scenario === "write") expect(saved).toBeUndefined();
 		else
-			expect(await Bun.file(path).json()).toEqual({
-				lastUsedAt: new Date(scenario === "normal" ? 1000 : 2000).toISOString(),
-			});
+			expect(saved).toBe(
+				new Date(scenario === "normal" ? 1000 : 2000).toISOString(),
+			);
 		expect(existsSync(config.socketPath)).toBe(false);
 	});
 
@@ -847,10 +862,24 @@ describe("daemon server", () => {
 		const page = mockPage();
 		const shutdownCb = mock(() => Promise.resolve());
 		const exitCb = mock(() => {});
-		const statePath = join(config.dir, "tabs.json");
+		const record = {
+			name: "qa",
+			config: await resolveConfig({}, config.dir, {}),
+		};
+		const writer = createSessionWriter(config.dir, null);
+		const store = storage().session(config.dir);
+		const checkpoint = mock(writer.checkpoint);
 		await startServer(mockDeps(page), config, shutdownCb, {
 			onExit: exitCb,
-			statePath,
+			async publish(tabs) {
+				writer.publish(record, tabs);
+			},
+			checkpoint,
+		});
+		expect(checkpoint).not.toHaveBeenCalled();
+		expect(store.read()).toMatchObject({
+			record: { name: "qa" },
+			tabs: { tabs: [{ url: "https://example.com" }] },
 		});
 
 		const response = await sendCommand(config.socketPath, shutdownCommand);
@@ -860,7 +889,8 @@ describe("daemon server", () => {
 			data: { checkpoint: "saved" },
 		});
 		expect(shutdownCb).toHaveBeenCalled();
-		expect(await Bun.file(statePath).json()).toMatchObject({
+		expect(checkpoint).toHaveBeenCalledTimes(1);
+		expect(store.read()?.tabs).toMatchObject({
 			tabs: [{ url: "https://example.com" }],
 		});
 

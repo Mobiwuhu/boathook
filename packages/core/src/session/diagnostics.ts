@@ -44,7 +44,7 @@ function parseLine(line: string, commands: ReadonlySet<string>) {
 	}
 }
 
-// Export is offline. Never load session.json, query a daemon or include another session's logs.
+// Export is offline. Never load saved state, query a daemon or include another session's logs.
 export async function exportSessionLogs(
 	name: string,
 	out: string,

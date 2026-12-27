@@ -22,10 +22,7 @@ import { createLogger } from "../runtime/logger.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { recordFinalEvent, sessionEventData } from "../session/events.ts";
 import { rotateProcessLog, useProcessLogStreams } from "../session/log.ts";
-import {
-	type NavigationPlan,
-	navigationSchema,
-} from "../session/navigation.ts";
+import { type LaunchPlan, launchPlanSchema } from "../session/navigation.ts";
 import { prepareSessionDirectories, sessionPaths } from "../session/paths.ts";
 import {
 	browserStartTimeoutMs,
@@ -35,8 +32,8 @@ import {
 } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { restoreTemplateAuthState } from "../session/template-source.ts";
-import { createUsageClock } from "../session/usage.ts";
 import { writeRecord } from "../storage/files.ts";
+import { createSessionWriter } from "./checkpoint.ts";
 import { startServer } from "./execute.ts";
 import { openSessionSocket } from "./server.ts";
 
@@ -52,24 +49,29 @@ function signalStartup(result: StartupResult): void {
 	process.send(result);
 }
 
-function signalStartupFailure(error: unknown, code: string): void {
+function signalStartupFailure(
+	error: unknown,
+	code: string,
+	revision?: string,
+): void {
 	if (!process.connected) return;
 	const failure = isCommandError(error) ? error : undefined;
 	signalStartup({
 		ok: false,
 		code: failure?.code ?? code,
+		revision,
 		exitCode: failure?.exitCode ?? 1,
 		error: error instanceof Error ? error.message : String(error),
 	});
 	process.disconnect?.();
 }
 
-async function awaitNavigation(signal: AbortSignal): Promise<NavigationPlan> {
+async function awaitNavigation(signal: AbortSignal): Promise<LaunchPlan> {
 	signal.throwIfAborted();
-	const { promise, resolve, reject } = Promise.withResolvers<NavigationPlan>();
+	const { promise, resolve, reject } = Promise.withResolvers<LaunchPlan>();
 	const cancel = () => reject(signal.reason);
 	function receive(message: unknown) {
-		const result = navigationSchema.safeParse(message);
+		const result = launchPlanSchema.safeParse(message);
 		if (result.success) resolve(result.data);
 		else reject(new Error(t("daemon.main.invalidSessionNavigationParameters")));
 	}
@@ -222,17 +224,18 @@ async function startDaemon(
 	}
 
 	let failureCode = "INVALID_PLUGIN";
+	let startupRevision: string | undefined;
 	try {
 		if (!process.connected) onLauncherExit();
 		watchStartup(daemonPrepareTimeoutMs, "prepare-plugins");
 		await requireLoginCheckFile(settings.login);
-		const plugins = await createSessionPlugins(settings, (config) =>
-			writeRecord(paths.sessionPath, { ...record, config }),
-		);
+		const plugins = await createSessionPlugins(settings, async (config) => {
+			writer.replace({ ...record, config });
+		});
 		resources.defer(plugins.cleanup);
 		failureCode = "START_FAILED";
 		watchStartup(browserStartTimeoutMs, "wait-for-navigation");
-		const navigation = await awaitNavigation(startup.signal);
+		const { navigation, previous } = await awaitNavigation(startup.signal);
 		watchStartup(browserStartTimeoutMs, "open-session-socket");
 		const socket = await openSessionSocket(paths.socketPath);
 		owner.defer(socket.close);
@@ -244,7 +247,8 @@ async function startDaemon(
 				await rm(paths.processPath, { force: true });
 		});
 		startup.signal.throwIfAborted();
-		const usage = await createUsageClock(paths.usagePath);
+		const writer = createSessionWriter(paths.dir, previous);
+		startupRevision = writer.revision;
 		logger.debug(t("daemon.main.sessionStartupPhase"), {
 			phase: "launch-chrome",
 		});
@@ -291,22 +295,23 @@ async function startDaemon(
 				startupSignal: startup.signal,
 				watchDeadline,
 				onExit: (exitCode) => process.exit(exitCode),
-				usage,
-				async publish() {
+				usage: writer.usage,
+				checkpoint: writer.checkpoint,
+				async publish(tabs) {
 					logger.debug(t("daemon.main.sessionStartupPhase"), {
 						phase: "publish-session",
 					});
 					// Once publishing begins the daemon owns the outcome.
 					process.off("disconnect", onLauncherExit);
-					await writeRecord(paths.sessionPath, record);
+					writer.publish(record, tabs);
+					startupRevision = writer.revision;
 					startup.signal.throwIfAborted();
-					usage.touch();
+					writer.usage.touch();
 					await writeRecord(paths.processPath, instance);
 					startup.signal.throwIfAborted();
 					await consumeAuthState?.();
 					watchDeadline(undefined);
 				},
-				statePath: paths.statePath,
 				navigation,
 				networkRules,
 				plugins,
@@ -322,7 +327,7 @@ async function startDaemon(
 		);
 		watchDeadline(undefined);
 		recordFinalEvent(id, { event: "startup-failed" });
-		signalStartupFailure(error, failureCode);
+		signalStartupFailure(error, failureCode, startupRevision);
 		throw error;
 	}
 	if (pendingShutdown) await daemon.shutdown({ reason: pendingShutdown });

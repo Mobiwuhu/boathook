@@ -93,7 +93,7 @@ export async function withPendingPluginReferences<T>(
 	}
 }
 
-/** Read pending entries first under the catalog lock. A finished reservation hands off to session.json. */
+/** Read pending entries first under the catalog lock. A finished reservation hands off to the saved session. */
 export async function readSessionPluginEntries(): Promise<string[]> {
 	const directory = pendingDirectory();
 	const files = await readdir(directory).catch((error: unknown) => {

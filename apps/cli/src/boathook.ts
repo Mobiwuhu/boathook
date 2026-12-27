@@ -1,3 +1,4 @@
+import "@boathook/core/storage";
 import { withLocalConfig } from "@boathook/core/config";
 import { getLanguage } from "@boathook/i18n";
 

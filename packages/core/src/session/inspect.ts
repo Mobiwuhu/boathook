@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { configSummary, launchSettings } from "../config/session.ts";
+import { storage } from "../storage/index.ts";
 import { readStartingSession, sessionRunIds } from "./admission.ts";
 import {
 	isSessionId,
@@ -9,42 +10,46 @@ import {
 	sessionPaths,
 	sessionPathsById,
 } from "./paths.ts";
-import { requireSession, sessionActivity } from "./request.ts";
+import { requireStoredSession, sessionActivity } from "./request.ts";
 import {
-	readSession,
 	readStoredSession,
-	type SessionRecord,
+	type SessionState,
 	sessionDirectories,
 } from "./store.ts";
-import { readActiveTabUrl } from "./tab-state.ts";
+import { activeTabUrl, parseTabSnapshot } from "./tab-state.ts";
 import { isIdle } from "./usage.ts";
 
 export async function inspect(
 	paths: SessionPaths,
-	record: SessionRecord,
+	saved: SessionState,
 	{ allowUnknown = false, includeActiveCommand = false, starting = false } = {},
 ) {
-	const activity = await sessionActivity(paths).catch((error: unknown) => {
-		if (
-			(allowUnknown || starting) &&
-			isCommandError(error) &&
-			error.code === "SESSION_BUSY"
-		)
-			return undefined;
-		throw error;
-	});
+	const activity = await sessionActivity(paths, saved.lastUsedAt).catch(
+		(error: unknown) => {
+			if (
+				(allowUnknown || starting) &&
+				isCommandError(error) &&
+				error.code === "SESSION_BUSY"
+			)
+				return undefined;
+			throw error;
+		},
+	);
 	const active = activity?.instance;
 	let state: "running" | "starting" | "stopped" | "unknown" = "stopped";
 	if (active) state = "running";
 	else if (starting) state = "starting";
 	else if (!activity) state = "unknown";
-	const { config, ...session } = record;
+	const { config, ...session } = saved.record;
 	return {
 		...session,
 		...launchSettings(config),
 		lastUsedAt: state === "starting" ? null : (activity?.lastUsedAt ?? null),
-		activeUrl: readActiveTabUrl(paths.statePath),
-		config: { path: paths.sessionPath, ...configSummary(config) },
+		activeUrl: activeTabUrl(parseTabSnapshot(saved.tabs)),
+		config: {
+			path: storage().session(paths.dir).location,
+			...configSummary(config),
+		},
 		state,
 		pid: active?.pid,
 		...(active?.restartRequired && { restartRequired: true }),
@@ -70,21 +75,25 @@ async function inspectDirectory(id: string, includeActiveCommand: boolean) {
 		const startup = await readStartingSession(paths);
 		if (startup && namedId(startup.name) !== id) throw new Error();
 		name = startup?.name;
-		const record = await readStoredSession(paths.dir);
-		if (!record) return name ? startingStatus(name) : null;
-		name = record.name;
-		return await inspect(paths, record, {
+		const saved = readStoredSession(paths.dir, !!startup);
+		if (!saved) return name ? startingStatus(name) : null;
+		name = saved.record.name;
+		return await inspect(paths, saved, {
 			allowUnknown: true,
 			includeActiveCommand,
 			starting: !!startup,
 		});
-	} catch {
+	} catch (error) {
 		// Never expose parser errors or invent a usable session name for a damaged directory.
 		return {
 			name: name ?? `@${id}`,
 			state: "unknown",
 			lastUsedAt: null,
-			issue: "SESSION_RECORD_UNREADABLE",
+			issue:
+				isCommandError(error) &&
+				(error.code === "STORAGE_BUSY" || error.code === "SESSION_BUSY")
+					? error.code
+					: "SESSION_RECORD_UNREADABLE",
 		} as const;
 	}
 }
@@ -113,11 +122,11 @@ export async function sessionStatus(name: string) {
 	const paths = sessionPaths(name);
 	const starting = (await readStartingSession(paths))?.name === name;
 	if (starting) {
-		const record = await readSession(paths.sessionPath);
-		if (record?.name !== name) return startingStatus(name);
-		return inspect(paths, record, { includeActiveCommand: true, starting });
+		const saved = readStoredSession(paths.dir, true);
+		if (saved?.record.name !== name) return startingStatus(name);
+		return inspect(paths, saved, { includeActiveCommand: true, starting });
 	}
-	return inspect(paths, await requireSession(paths, name), {
+	return inspect(paths, requireStoredSession(paths, name), {
 		includeActiveCommand: true,
 	});
 }

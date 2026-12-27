@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync } from "node:fs";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { getLanguage, t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
@@ -23,6 +23,7 @@ import {
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
+import { storage } from "../storage/index.ts";
 import {
 	occupiesSessionSlot,
 	readStartingInstance,
@@ -37,10 +38,11 @@ import {
 	useProcessLogStreams,
 } from "./log.ts";
 import { requireLogin } from "./login-check.ts";
-import { type NavigationPlan, planNavigation } from "./navigation.ts";
+import { type LaunchPlan, planNavigation } from "./navigation.ts";
 import {
 	prepareSessionDirectories,
 	prepareSessionLock,
+	reseedStage,
 	type SessionPaths,
 	sessionPaths,
 } from "./paths.ts";
@@ -55,7 +57,7 @@ import {
 	stopRunning,
 	waitForBrowserShutdown,
 } from "./recovery.ts";
-import { requireSession, running } from "./request.ts";
+import { requireSession, requireStoredSession, running } from "./request.ts";
 import {
 	type Nomination,
 	removalCandidate,
@@ -69,13 +71,13 @@ import {
 	startupCleanupTimeoutMs,
 } from "./startup.ts";
 import {
-	readSession,
+	readStoredSession,
 	renameRecordDirectory,
 	type SessionRecord,
-	writeRecord,
+	type SessionState,
 } from "./store.ts";
+import { parseTabSnapshot } from "./tab-state.ts";
 import { deriveTemplate, isPendingLoginSession } from "./templates.ts";
-import { saveLastUsed } from "./usage.ts";
 
 export const startLockWaitMs =
 	daemonPrepareTimeoutMs + browserStartTimeoutMs + startupCleanupTimeoutMs;
@@ -119,7 +121,25 @@ async function finishStart(
 		if (record.template && record.config.login)
 			await requireLogin(record.name, record.config.login);
 	}
-	return inspect(paths, record);
+	return inspect(paths, requireStoredSession(paths, record.name));
+}
+
+function launchPlan(
+	saved: SessionState | null,
+	entry: string | undefined,
+	useEntry: boolean,
+): LaunchPlan {
+	return {
+		previous: saved && {
+			revision: saved.revision,
+			lastUsedAt: saved.lastUsedAt,
+		},
+		navigation: planNavigation(
+			saved && parseTabSnapshot(saved.tabs),
+			entry,
+			useEntry,
+		),
+	};
 }
 
 async function launch(
@@ -127,7 +147,8 @@ async function launch(
 	record: SessionRecord,
 	references: PendingPluginReferences,
 	trackLaunch: TrackSessionLaunch,
-	navigation: () => NavigationPlan | Promise<NavigationPlan>,
+	navigation: () => LaunchPlan | Promise<LaunchPlan>,
+	onFailureRevision?: (revision: string) => void,
 ): Promise<void> {
 	const id = randomUUID();
 	const args = compiledExecutable ? [] : [Bun.main];
@@ -185,8 +206,10 @@ async function launch(
 				}),
 				1,
 			);
-		if (!result.ok)
+		if (!result.ok) {
+			if (result.revision) onFailureRevision?.(result.revision);
 			throw new CommandError(result.code, result.error, result.exitCode);
+		}
 	}
 	try {
 		await references.trackLaunch({ id, pid: child.pid });
@@ -214,54 +237,63 @@ async function restartSession(
 	record: SessionRecord,
 	references: PendingPluginReferences,
 	trackLaunch: TrackSessionLaunch,
-	navigate: () => NavigationPlan,
+	navigate: (saved: SessionState) => LaunchPlan,
 	refreshConfig?: (saved: SessionConfig) => Promise<SessionConfig>,
 ): Promise<void> {
 	const retry = Symbol("session config updated while restarting");
-	let previous:
-		| { record: SessionRecord; navigation: NavigationPlan }
-		| undefined;
+	let previous: SessionState | undefined;
+	let stoppedState: SessionState;
 
-	async function stopAndPlan(): Promise<NavigationPlan> {
+	async function stopAndPlan(): Promise<LaunchPlan> {
 		const stopped = await stopRunning(paths);
-		if (!stopped && !refreshConfig) return navigate();
-		const saved = await requireSession(paths, record.name);
-		if (stopped) {
-			previous = {
-				record: saved,
-				navigation: planNavigation(
-					paths.statePath,
-					saved.config.session?.startUrl,
-					false,
-				),
-			};
-		}
+		// A live daemon may have saved a plugin change or a newer tab snapshot
+		// while its replacement was preparing. Read them together after stop.
+		stoppedState = requireStoredSession(paths, record.name);
+		if (stopped) previous = stoppedState;
 		if (refreshConfig) {
-			const config = await refreshConfig(saved.config);
+			const config = await refreshConfig(stoppedState.record.config);
 			if (config.revision !== record.config.revision) {
 				record.config = config;
 				throw retry;
 			}
 		}
-		return navigate();
+		return navigate(stoppedState);
 	}
 
+	// Rollback can only take over the revision held by this failed launch.
+	// If a child vanished before reporting it, a changed revision blocks recovery.
+	function onFailureRevision(revision: string) {
+		if (previous) previous = { ...previous, revision };
+	}
 	try {
-		await launch(paths, record, references, trackLaunch, stopAndPlan).catch(
-			(error: unknown) => {
-				if (error !== retry) throw error;
-				return launch(paths, record, references, trackLaunch, navigate);
-			},
-		);
-	} catch (error) {
-		if (!previous) throw error;
-		const { record: saved, navigation } = previous;
-		const recoveryMessage = await launch(
+		await launch(
 			paths,
-			saved,
+			record,
 			references,
 			trackLaunch,
-			() => navigation,
+			stopAndPlan,
+			onFailureRevision,
+		).catch((error: unknown) => {
+			if (error !== retry) throw error;
+			return launch(
+				paths,
+				record,
+				references,
+				trackLaunch,
+				() => navigate(stoppedState),
+				onFailureRevision,
+			);
+		});
+	} catch (error) {
+		if (!previous) throw error;
+		const original = previous;
+		const recoveryMessage = await launch(
+			paths,
+			original.record,
+			references,
+			trackLaunch,
+			() =>
+				launchPlan(original, original.record.config.session?.startUrl, false),
 		).then(
 			() => t("session.supervisor.restoredSessionUsingOriginalConfiguration"),
 			() =>
@@ -298,9 +330,15 @@ export async function startSession(
 	}
 
 	async function startLocked(references: PendingPluginReferences) {
-		const previous = restart
-			? await requireSession(paths, name)
-			: await readSession(paths.sessionPath);
+		// A closing daemon can save tabs and usage without advancing its
+		// revision. Observe the stopped aggregate only after profile release.
+		const active = !restart && (await running(paths));
+		if (!restart && !active) await waitForBrowserShutdown(paths);
+		const saved =
+			restart || active
+				? requireStoredSession(paths, name)
+				: readStoredSession(paths.dir);
+		const previous = saved?.record ?? null;
 		if (
 			previous &&
 			options.template &&
@@ -325,7 +363,7 @@ export async function startSession(
 			templateVersion: previous?.templateVersion,
 			config,
 		};
-		if (!restart && previous && (await running(paths))) {
+		if (previous && active) {
 			if (record.config.revision !== previous.config.revision) {
 				throw new CommandError(
 					"RESTART_REQUIRED",
@@ -334,25 +372,20 @@ export async function startSession(
 					}),
 				);
 			}
-			return finishStart(
-				paths,
-				await requireSession(paths, name),
-				options.editingTemplate,
-			);
+			return finishStart(paths, previous, options.editingTemplate);
 		}
-		if (!restart) await waitForBrowserShutdown(paths);
 		let pendingTemplateDraft: string | undefined;
 		let cleanupNewProfile = false;
 		try {
 			await withSessionSlot(paths, name, restart, startInstance);
 		} catch (error) {
 			if (
-				!(await readSession(paths.sessionPath)) &&
+				!saved &&
+				!storage().session(paths.dir).read() &&
 				!(await occupiesSessionSlot(paths).catch(() => true))
 			) {
 				if (cleanupNewProfile) {
 					await rm(paths.profilePath, { recursive: true, force: true });
-					await rm(paths.statePath, { force: true });
 				}
 				await rm(paths.run, { recursive: true, force: true });
 			}
@@ -384,7 +417,8 @@ export async function startSession(
 					options.config !== undefined &&
 					entry !== undefined &&
 					entry !== previous.config.session?.startUrl);
-			const navigate = () => planNavigation(paths.statePath, entry, useEntry);
+			const navigate = (state: SessionState | null) =>
+				launchPlan(state, record.config.session?.startUrl, useEntry);
 			if (restart) {
 				await restartSession(
 					paths,
@@ -402,7 +436,8 @@ export async function startSession(
 				return;
 			}
 			cleanupNewProfile = newProfile;
-			await launch(paths, record, references, trackLaunch, navigate);
+			const plan = navigate(saved);
+			await launch(paths, record, references, trackLaunch, () => plan);
 		}
 	}
 }
@@ -416,7 +451,8 @@ export function setSessionPluginEnabled(
 	return withSessionPluginReferences(paths, async (references) => {
 		const active = await running(paths);
 		if (!active) await waitForBrowserShutdown(paths);
-		const previous = await requireSession(paths, name);
+		const saved = requireStoredSession(paths, name);
+		const previous = saved.record;
 		const update = (config: SessionConfig) =>
 			references.resolve(async () => {
 				const next = await changePluginState(config, id, enabled);
@@ -434,18 +470,14 @@ export function setSessionPluginEnabled(
 						record,
 						references,
 						trackLaunch,
-						() =>
-							planNavigation(
-								paths.statePath,
-								record.config.session?.startUrl,
-								false,
-							),
+						(state) =>
+							launchPlan(state, record.config.session?.startUrl, false),
 						update,
 					),
 				);
 			} else {
 				if (enabled) await validateConfigPlugins(config);
-				await writeRecord(paths.sessionPath, record);
+				storage().session(paths.dir).replace(saved.revision, record);
 			}
 		}
 		return {
@@ -461,13 +493,30 @@ export function setSessionPluginEnabled(
 export async function stopSession(name: string) {
 	const paths = sessionPaths(name);
 	return withSessionLock(paths, async () => {
-		if (!(await readStartingInstance(paths))) await requireSession(paths, name);
+		const starting = await readStartingInstance(paths);
+		const stopped = { name, state: "stopped" as const, lastUsedAt: null };
+		try {
+			const saved = starting
+				? readStoredSession(paths.dir, true)
+				: requireStoredSession(paths, name);
+			if (saved) parseTabSnapshot(saved.tabs);
+		} catch (error) {
+			if (!isCommandError(error)) throw error;
+			const missing =
+				error.code === "SESSION_NOT_FOUND" && existsSync(paths.processPath);
+			if (
+				!missing &&
+				error.code !== "STORAGE_UNAVAILABLE" &&
+				error.code !== "SESSION_RECORD_UNREADABLE"
+			)
+				throw error;
+			const receipt = await stopRunning(paths, "unreadable");
+			if (!receipt) throw error;
+			return { ...stopped, ...receipt, issue: error.code };
+		}
 		const receipt = await stopRunning(paths);
-		const record = await readSession(paths.sessionPath);
-		const status = record
-			? await inspect(paths, record)
-			: { name, state: "stopped" as const, lastUsedAt: null };
-		return { ...status, ...receipt };
+		const saved = readStoredSession(paths.dir, !!starting);
+		return { ...(saved ? await inspect(paths, saved) : stopped), ...receipt };
 	});
 }
 
@@ -480,10 +529,10 @@ export async function withStoppedSession<T>(
 	) => Promise<T>,
 ): Promise<T> {
 	const paths = sessionPaths(name);
-	await requireSession(paths, name);
+	requireSession(paths, name);
 	return withSessionLock(paths, async () => {
 		const receipt = await stopRunning(paths);
-		return action(paths, await requireSession(paths, name), receipt);
+		return action(paths, requireSession(paths, name), receipt);
 	});
 }
 
@@ -507,7 +556,7 @@ export async function withProfileProbe<T>(
 					prepareSessionDirectories(paths);
 					await copyProfile(profile, paths.profilePath);
 					await launch(paths, record, references, trackLaunch, () =>
-						planNavigation(paths.statePath, url, true),
+						launchPlan(null, url, true),
 					);
 				});
 				return await probe(record.name);
@@ -525,7 +574,7 @@ export async function withProfileProbe<T>(
 }
 
 async function requireStoppedSession(paths: SessionPaths, name: string) {
-	const record = await requireSession(paths, name);
+	const saved = requireStoredSession(paths, name);
 	if (await occupiesSessionSlot(paths)) {
 		throw new CommandError(
 			"SESSION_BUSY",
@@ -533,12 +582,12 @@ async function requireStoppedSession(paths: SessionPaths, name: string) {
 			3,
 		);
 	}
-	return record;
+	return saved;
 }
 
 function updateStoppedSession<T>(
 	name: string,
-	update: (paths: SessionPaths, record: SessionRecord) => Promise<T>,
+	update: (paths: SessionPaths, saved: SessionState) => Promise<T>,
 ): Promise<T> {
 	const paths = sessionPaths(name);
 	return withSessionLock(paths, async () =>
@@ -553,8 +602,9 @@ export async function renameSession(name: string, newName: string) {
 		prepareSessionLock(paths),
 		prepareSessionLock(target),
 		async () => {
-			const record = await requireStoppedSession(paths, name);
-			if (name === newName) return inspect(paths, record);
+			const saved = await requireStoppedSession(paths, name);
+			if (name === newName) return inspect(paths, saved);
+			parseTabSnapshot(saved.tabs);
 			ensurePrivateDirectory(paths.dir);
 			await requireOrdinarySession(name);
 			const conflict = new CommandError(
@@ -563,17 +613,16 @@ export async function renameSession(name: string, newName: string) {
 			);
 			if (paths.dir === target.dir || (await occupiesSessionSlot(target)))
 				throw conflict;
-			const next = { ...record, name: newName };
-			await withPluginCatalogLock(() =>
+			const next = { ...saved.record, name: newName };
+			const revision = await withPluginCatalogLock(() =>
 				renameRecordDirectory(
 					paths.dir,
 					target.dir,
-					target.sessionPath,
-					next,
+					() => storage().session(target.dir).replace(saved.revision, next),
 					conflict,
 				),
 			);
-			return inspect(target, next);
+			return inspect(target, { ...saved, record: next, revision });
 		},
 	);
 	if (name !== newName) await scheduleRemoval();
@@ -594,10 +643,10 @@ export async function removeSession(name: string): Promise<void> {
 }
 
 async function expiredSession(paths: SessionPaths, name: string) {
-	const record = await requireSession(paths, name);
+	const saved = requireStoredSession(paths, name);
 	const candidate = await removalCandidate(
 		paths,
-		record,
+		saved,
 		await readIdleDeletionMs(),
 	);
 	if (candidate?.due) return candidate;
@@ -635,7 +684,9 @@ export function removeExpiredSession(name: string, expected?: Nomination) {
 				return false;
 			if (!lastUsedAt) {
 				// First verified absence starts a full interval, even for an old profile.
-				await saveLastUsed(paths.usagePath, new Date().toISOString());
+				storage()
+					.session(paths.dir)
+					.saveUsage(revision, new Date().toISOString());
 				return false;
 			}
 			await removeStoppedSession(paths, name);
@@ -678,39 +729,43 @@ async function requireOrdinarySession(name: string) {
 export async function reseedSession(name: string, templateName: string) {
 	const reseeded = await updateStoppedSession(name, async (paths, previous) => {
 		await requireOrdinarySession(name);
-		const stage = await mkdtemp(join(paths.dir, ".reseed-"));
+		const stage = reseedStage(paths.dir);
+		await mkdir(stage, { mode: 0o700 });
 		const nextProfile = join(stage, "next-profile");
 		const undo: (() => Promise<void>)[] = [];
 		async function move(from: string, to: string) {
 			await rename(from, to);
 			undo.push(() => rename(to, from));
 		}
-		let next: SessionRecord;
+		const store = storage().session(paths.dir);
+		let claimed: string | undefined;
+		let saved: SessionState;
 		try {
 			const template = await deriveTemplate(templateName, nextProfile);
 			// Revoke the old profile's expiry before replacing any of its data.
-			if (existsSync(paths.usagePath))
-				await move(paths.usagePath, join(stage, "previous-usage.json"));
+			claimed = store.claim(previous.revision);
 			if (existsSync(paths.profilePath))
 				await move(paths.profilePath, join(stage, "previous-profile"));
-			if (existsSync(paths.statePath))
-				await move(paths.statePath, join(stage, "previous-tabs.json"));
 			await move(nextProfile, paths.profilePath);
-			next = {
-				...previous,
+			const record = {
+				...previous.record,
 				template: template.name,
 				templateVersion: template.version,
 			};
-			await saveLastUsed(paths.usagePath, new Date().toISOString());
-			undo.push(() => rm(paths.usagePath, { force: true }));
-			await writeRecord(paths.sessionPath, next);
+			const lastUsedAt = new Date().toISOString();
+			const revision = store.reset(claimed, record, lastUsedAt);
+			saved = { revision, record, tabs: null, lastUsedAt };
 		} catch (error) {
+			// Keep the stage intact if a move cannot be reversed. Never discard
+			// the previous profile until it is back in place or reset has committed.
 			for (const restore of undo.reverse()) await restore();
 			await rm(stage, { recursive: true, force: true });
+			if (claimed && previous.lastUsedAt)
+				store.saveUsage(claimed, previous.lastUsedAt);
 			throw error;
 		}
 		await rm(stage, { recursive: true, force: true });
-		return inspect(paths, next);
+		return inspect(paths, saved);
 	});
 	await scheduleRemoval();
 	return reseeded;

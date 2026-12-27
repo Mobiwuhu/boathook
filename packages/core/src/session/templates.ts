@@ -334,8 +334,11 @@ export function renameTemplate(
 						renameRecordDirectory(
 							dir,
 							target,
-							join(target, "versions", next.version, "template.json"),
-							next,
+							() =>
+								writeRecord(
+									join(target, "versions", next.version, "template.json"),
+									next,
+								),
 							conflict,
 						),
 					),

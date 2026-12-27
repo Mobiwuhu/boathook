@@ -1,12 +1,16 @@
+import { lstatSync } from "node:fs";
 import { readdir, rename } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
 import { sessionConfigSchema } from "../config/record.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
+import { storage } from "../storage/index.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { profileNameSchema } from "./name.ts";
-import { namedId } from "./paths.ts";
+import { namedId, reseedStage } from "./paths.ts";
+import { validLastUsed } from "./usage.ts";
 
 export { readJson, writeRecord };
 
@@ -60,23 +64,67 @@ export const instanceSchema = processSchema.extend({
 export type SessionRecord = z.infer<typeof sessionSchema>;
 export type ProcessRecord = z.infer<typeof processSchema>;
 
-export function readSession(path: string) {
+export function readStoredSession(directory: string, starting = false) {
+	const saved = storage().session(directory).read();
+	// The session lock serializes profile swaps. A surviving stage after a
+	// crash means neither the active login nor eligibility for expiry is known.
+	if (lstatSync(reseedStage(directory), { throwIfNoEntry: false }))
+		throw new CommandError(
+			"SESSION_BUSY",
+			t("session.store.unfinishedReseed"),
+			3,
+		);
+	if (!saved) {
+		// Only an unpublished launch may have a profile without a saved record.
+		if (
+			!starting &&
+			lstatSync(join(directory, "profile"), { throwIfNoEntry: false })
+		)
+			throw new CommandError(
+				"SESSION_RECORD_UNREADABLE",
+				t("session.store.missingRecord"),
+				1,
+			);
+		return null;
+	}
 	// A short-lived client parses this nested record once. Avoid generating
 	// validation code on the first read while retaining the full schema.
-	return readJson(path, sessionSchema, { jitless: true });
+	const record = sessionSchema.safeParse(saved.record, { jitless: true });
+	if (!record.success)
+		throw new CommandError(
+			"SESSION_RECORD_UNREADABLE",
+			t("session.store.unreadableRecord"),
+			1,
+		);
+	if (namedId(record.data.name) !== basename(directory))
+		throw new CommandError(
+			"SESSION_RECORD_UNREADABLE",
+			t("session.store.directoryMismatch"),
+			1,
+		);
+	return {
+		...saved,
+		record: record.data,
+		lastUsedAt: validLastUsed(saved.lastUsedAt),
+	};
+}
+
+export type SessionState = NonNullable<ReturnType<typeof readStoredSession>>;
+
+export function readSession(directory: string) {
+	return readStoredSession(directory)?.record ?? null;
 }
 
 export function readProcess(path: string) {
 	return readJson(path, processSchema);
 }
 
-export async function renameRecordDirectory(
+export async function renameRecordDirectory<T>(
 	from: string,
 	to: string,
-	recordPath: string,
-	record: object,
+	update: () => T | Promise<T>,
 	conflict: Error,
-): Promise<void> {
+): Promise<T> {
 	try {
 		await rename(from, to);
 	} catch (error) {
@@ -87,7 +135,7 @@ export async function renameRecordDirectory(
 		throw error;
 	}
 	try {
-		await writeRecord(recordPath, record);
+		return await update();
 	} catch (error) {
 		await rename(to, from);
 		throw error;
@@ -110,17 +158,8 @@ export function sessionDirectories() {
 	return listDirectories(join(stateRoot(), "sessions"));
 }
 
-export async function readStoredSession(directory: string) {
-	const record = await readSession(join(directory, "session.json"));
-	if (record && namedId(record.name) !== basename(directory))
-		throw new Error(t("session.store.directoryMismatch"));
-	return record;
-}
-
 // Resource collection needs every reference, even when the CLI can show a partial list.
 export async function listSessionRecords(): Promise<SessionRecord[]> {
-	const records = await Promise.all(
-		(await sessionDirectories()).map(readStoredSession),
-	);
+	const records = (await sessionDirectories()).map(readSession);
 	return records.filter((record) => record !== null);
 }

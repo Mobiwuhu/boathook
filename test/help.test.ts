@@ -54,7 +54,7 @@ test("each daemon command advertises its input and help", () => {
 		if (actions) {
 			expect(scope).toBeUndefined();
 			remaining.push(...Object.values(actions));
-		} else expect(["page", "session", "inspect"]).toContain(scope);
+		} else expect(["page", "session", "inspect"]).toContain(scope ?? "");
 		expect(schema.args.type).toBe("object");
 		expect(schema.options.type).toBe("object");
 	}
@@ -148,8 +148,10 @@ test("DOM reader and find help advertise the streamlined commands", async () => 
 	for (const [name, args, flags, usage] of topLevel) {
 		const command = lookup.get(name);
 		expect(command?.usage).toContain(usage);
-		expect(Object.keys(command?.schema.args.properties ?? {})).toEqual(args);
-		expect(command?.flags).toEqual(flags);
+		expect(Object.keys(command?.schema?.args?.properties ?? {})).toEqual([
+			...args,
+		]);
+		expect(command?.flags).toEqual([...flags]);
 	}
 	expect(lookup.has("highlight")).toBe(false);
 	expect(lookup.get("get")?.subcommands).toEqual(["value", "box", "styles"]);
@@ -179,6 +181,15 @@ test("every public executable is unique and never a parent of another command", 
 		expect(paths.get(key)?.scope).toBe("session");
 	}
 	expect(paths.get("config inspect")?.scope).toBe("session");
+	for (const [name, required] of [
+		["config export", ["global", "out"]],
+		["config apply", ["global", "config", "ifRevision"]],
+	] as const) {
+		const command = paths.get(name);
+		expect(command?.scope).toBeUndefined();
+		expect(command?.schema?.options?.required).toEqual([...required]);
+		expect(command?.usage).toContain(`${name} --global`);
+	}
 	for (const name of ["tab list", "trace status"])
 		expect(paths.get(name)?.scope).toBe("inspect");
 });

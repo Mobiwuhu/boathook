@@ -1,50 +1,50 @@
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { t } from "@boathook/i18n";
-import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import { isCommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { enabledPluginSpecs } from "../config/session.ts";
 import { importProductPlugin } from "../plugins/modules.ts";
-import { stateRoot } from "../storage/paths.ts";
-import { listDirectories, readSession } from "./store.ts";
+import { storage } from "../storage/index.ts";
+import { readStoredSession, sessionDirectories } from "./store.ts";
 import { tabSnapshotSchema } from "./tab-state.ts";
 
 const checkpointVersion = tabSnapshotSchema.shape.version.value;
 
-async function tabIssue(path: string): Promise<string | undefined> {
-	try {
-		const snapshot: unknown = await Bun.file(path).json();
-		if (tabSnapshotSchema.safeParse(snapshot).success) return;
-		const version =
-			typeof snapshot === "object" &&
-			snapshot !== null &&
-			"version" in snapshot &&
-			typeof snapshot.version === "number"
-				? snapshot.version
-				: undefined;
-		if (version !== undefined && version !== checkpointVersion)
-			return t("session.upgradeCompatibility.tabCheckpointFormatShouldBeBut", {
-				version,
-				checkpointVersion,
-				path,
-			});
-		return t("session.upgradeCompatibility.tabCheckpointDoesNotMatchFormat", {
+function tabIssue(path: string, snapshot: unknown): string | undefined {
+	if (snapshot === null) return;
+	if (tabSnapshotSchema.safeParse(snapshot).success) return;
+	const version =
+		typeof snapshot === "object" &&
+		snapshot !== null &&
+		"version" in snapshot &&
+		typeof snapshot.version === "number"
+			? snapshot.version
+			: undefined;
+	if (version !== undefined && version !== checkpointVersion)
+		return t("session.upgradeCompatibility.tabCheckpointFormatShouldBeBut", {
+			version,
 			checkpointVersion,
 			path,
 		});
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-			return t("session.upgradeCompatibility.cannotReadTabCheckpoint", {
-				path,
-			});
-	}
+	return t("session.upgradeCompatibility.tabCheckpointDoesNotMatchFormat", {
+		checkpointVersion,
+		path,
+	});
 }
 
 export async function assertUpgradeCompatibility(): Promise<void> {
 	const issues: string[] = [];
-	const directories = await listDirectories(join(stateRoot(), "sessions"));
+	const directories = await sessionDirectories();
 	for (const directory of directories.sort()) {
-		const path = join(directory, "session.json");
-		const session = await readSession(path).catch(() => undefined);
-		if (session === undefined) {
+		const path = storage().session(directory).location;
+		let saved: ReturnType<typeof readStoredSession>;
+		try {
+			saved = readStoredSession(directory);
+		} catch (error) {
+			if (
+				isCommandError(error) &&
+				(error.code === "STORAGE_BUSY" || error.code === "SESSION_BUSY")
+			)
+				throw error;
 			issues.push(
 				t("session.upgradeCompatibility.sessionRecordCannotBeReadBy", {
 					value: basename(directory),
@@ -53,8 +53,9 @@ export async function assertUpgradeCompatibility(): Promise<void> {
 			);
 			continue;
 		}
-		if (!session) continue;
-		const tab = await tabIssue(join(directory, "tabs.json"));
+		if (!saved) continue;
+		const { record: session, tabs } = saved;
+		const tab = tabIssue(path, tabs);
 		if (tab) issues.push(`- ${session.name} ${tab}`);
 		for (const { id, entry } of enabledPluginSpecs(session.config)) {
 			try {

@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+	mkdir,
+	mkdtemp,
+	readlink,
+	realpath,
+	rm,
+	stat,
+	symlink,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createConfigProgram } from "../apps/cli/src/cli/config.ts";
+import { storage } from "../packages/core/src/storage/index.ts";
+import { setSettings } from "./support/records.ts";
+
+const repo = join(import.meta.dir, "..");
+const cli = join(repo, "apps/cli/src/boathook.ts");
+let directory: string;
+let root: string;
+let bin: string;
+beforeEach(async () => {
+	directory = await realpath(
+		await mkdtemp(join(tmpdir(), "boathook-global-config-")),
+	);
+	root = join(directory, "state");
+	bin = join(directory, "bin");
+});
+afterEach(() => rm(directory, { recursive: true, force: true }));
+
+function run(args: string[], input?: string | Uint8Array) {
+	const result = Bun.spawnSync([process.execPath, cli, ...args], {
+		cwd: args[0] === "--boathook-install" ? repo : directory,
+		env: {
+			...process.env,
+			HOME: directory,
+			BOATHOOK_SESSION: "",
+			BOATHOOK_STATE_DIR: root,
+			BOATHOOK_BIN_DIR: bin,
+			BOATHOOK_EXPECTED_ENTRY: "",
+		},
+		stdin: input === undefined ? "ignore" : Buffer.from(input),
+	});
+	const stdout = result.stdout.toString();
+	const stderr = result.stderr.toString();
+	expect(stdout + stderr).not.toContain("private-test-value");
+	return { code: result.exitCode, stdout, stderr };
+}
+
+function config(args: string[], input?: string | Uint8Array) {
+	const result = run(["--json", "config", ...args], input);
+	expect(result.stderr).toBe("");
+	const receipt = JSON.parse(result.stdout);
+	expect(receipt.command).toBe(`config ${args[0]}`);
+	expect(receipt.ok).toBe(result.code === 0);
+	return receipt;
+}
+
+const exportTo = (path: string) =>
+	config(["export", "--global", "--out", path]);
+const apply = (revision: number, input: string | Uint8Array) =>
+	config(
+		["apply", "--global", "--config", "-", "--if-revision", String(revision)],
+		input,
+	);
+
+test("exports a private full source with an edit revision and refuses stale writers", async () => {
+	const path = join(directory, "apply");
+	expect(exportTo("apply").data).toEqual({ path, revision: 0 });
+	expect(await Bun.file(path).text()).toBe("{}");
+	expect((await stat(path)).mode & 0o777).toBe(0o600);
+	expect(storage().settings(root).read()).toBeNull();
+	const source =
+		'\uFEFF// private-test-value\r\n{\n"language":"zh-CN", "plugins": [], "browser":{"args":[]}, "login":{"check":"./check.ts","input":{"key":"private-test-value //,} /*x*/", "other":null}}, /* edited */ }\n';
+	await Bun.write(path, source);
+	expect(
+		config(["apply", "--global", "--config", "apply", "--if-revision", "0"])
+			.data,
+	).toEqual({ revision: 1 });
+	expect(apply(0, "{}").error.code).toBe("STORAGE_CONFLICT");
+	const second = join(directory, "out.jsonc");
+	expect(exportTo(second).data).toEqual({ path: second, revision: 1 });
+	expect(await Bun.file(second).bytes()).toEqual(
+		new TextEncoder().encode(source),
+	);
+	expect((await stat(second)).mode & 0o777).toBe(0o600);
+	expect(apply(1, "{}\n// remove all settings").data).toEqual({ revision: 2 });
+	expect(storage().settings(root).read()).toEqual({
+		source: "{}\n// remove all settings",
+		revision: 2,
+	});
+}, 15000);
+
+test("invalid global input discloses no values and never commits partial data", () => {
+	setSettings(root, { language: "zh-CN" });
+	for (const input of [
+		'{"private-test-value":1}',
+		'{"language":"private-test-value"}',
+		"{} private-test-value",
+		new Uint8Array([123, 125, 47, 47, 255]),
+	]) {
+		const { error } = apply(1, input);
+		expect(error.code).toBe("INVALID_CONFIG");
+		expect(error.message).toMatch(/[\u4e00-\u9fff]/);
+	}
+	expect(storage().settings(root).read()).toEqual({
+		source: '{"language":"zh-CN"}',
+		revision: 1,
+	});
+}, 15000);
+
+test("session configuration keeps the JSON-only file and standard input contract", async () => {
+	const source = '{"browser":{"args":[]},"plugins":[]}';
+	const path = join(directory, "session-input.json");
+	await Bun.write(path, source);
+	const options = ["validate", "--config", "-"];
+	const file = config(["validate", "--config", path]);
+	expect(file.data.valid).toBe(true);
+	expect(config(options, source).data).toEqual(file.data);
+	for (const input of ["{} // comment", '{"language":"zh-CN"}'])
+		expect(config(options, input).error.code).toBe("INVALID_CONFIG");
+	expect(storage().settings(root).read()).toBeNull();
+}, 15000);
+
+test("does not overwrite files, follow symlinks or create managed files through aliases", async () => {
+	const existing = join(directory, "existing");
+	await Bun.write(existing, "keep");
+	const missing = join(directory, "missing");
+	const link = join(directory, "link");
+	await symlink(missing, link);
+	for (const out of [existing, link])
+		expect(exportTo(out).error.code).toBe("OUTPUT_EXISTS");
+	expect(await Bun.file(existing).text()).toBe("keep");
+	expect(await Bun.file(missing).exists()).toBe(false);
+	await mkdir(root, { mode: 0o700 });
+	const alias = join(directory, "alias");
+	await symlink(root, alias);
+	const store = storage().settings(root);
+	for (const out of [
+		store.location,
+		...["-journal", "-wal", "-shm"].map(
+			(suffix) => storage().settings(alias).location + suffix,
+		),
+	]) {
+		expect(exportTo(out).error.code).toBe("INVALID_ARGUMENTS");
+		expect(await Bun.file(out).exists()).toBe(false);
+	}
+	expect(store.read()).toBeNull();
+}, 15000);
+
+test("requires a positive --global selection, a unique output and an explicit safe revision", async () => {
+	const [backup, replace] = ["config export", "config apply"].map((name) =>
+		createConfigProgram(true).find((item) => item.name === name),
+	);
+	const output = ["--out", join(directory, "file")];
+	const input = ["--global", "--config", "export"];
+	for (const args of [
+		output,
+		["--global"],
+		["--global", "--out", "-"],
+		["--no-global", ...output],
+		["--global=false", ...output],
+		["--global", "--global", ...output],
+		["--global", ...output, ...output],
+		["--global", ...output, "extra"],
+	])
+		await expect(backup?.execute(args)).rejects.toMatchObject({
+			code: "INVALID_ARGUMENTS",
+		});
+	for (const args of [
+		input,
+		["--config", "-", "--if-revision", "0"],
+		["--global", "--if-revision", "1"],
+		[...input, "--if-revision", "0", "--ifRevision", "1"],
+		[...input, "--if-revision", "0", "extra"],
+		...["-1", "1.5", "1e2", "9007199254740992"].map((n) => [
+			...input,
+			"--if-revision",
+			n,
+		]),
+	])
+		await expect(replace?.execute(args)).rejects.toMatchObject({
+			code: "INVALID_ARGUMENTS",
+		});
+});
+
+test("publishes both commands in localized help, JSON discovery and completion", () => {
+	expect(run(["help", "config", "export"]).stdout).toContain(
+		"including secrets",
+	);
+	setSettings(root, { language: "zh-CN" });
+	const help = run(["help", "config", "apply"]).stdout;
+	expect(help).toContain("替换全部全局配置");
+	expect(help).toContain("--if-revision");
+	const discovery = JSON.parse(run(["--json", "--llms-full"]).stdout);
+	for (const [action, flags] of [
+		["export", ["--global", "--out"]],
+		["apply", ["--global", "--config", "--if-revision"]],
+	] as const) {
+		expect(discovery.data.commands).toContainEqual(
+			expect.objectContaining({ name: `config ${action}`, flags: [...flags] }),
+		);
+		const suggestions = run([
+			"--boathook-complete",
+			"bash",
+			"config",
+			action,
+			"--",
+		]).stdout;
+		for (const flag of flags) expect(suggestions).toContain(flag);
+	}
+	expect(
+		run(
+			["config", "apply", "--global", "--config", "-", "--if-revision", "1"],
+			"{}",
+		).stdout,
+	).toContain("修订号为 2");
+	expect(
+		run(["config", "export", "--global", "--out", "private.jsonc"]).stdout,
+	).toContain("revision 2");
+}, 15000);
+
+function activate(version = "new") {
+	return run([
+		"--boathook-install",
+		"activate",
+		join(bin, "boathook"),
+		join(root, "releases", version, "bin", "boathook"),
+	]);
+}
+
+test("only a fresh activation initializes settings, and relinking preserves the exact edited document", async () => {
+	const store = storage().settings(root);
+	expect(run(["--boathook-install", "inspect"]).code).toBe(0);
+	expect(store.read()).toBeNull();
+	const fresh = activate();
+	expect(fresh.code, fresh.stderr).toBe(0);
+	const initial = store.read();
+	if (!initial) throw new Error("Missing initial settings");
+	expect(initial.revision).toBe(1);
+	expect(initial.source).toContain("//");
+	expect(Bun.JSONC.parse(initial.source)).toEqual({
+		language: "en",
+		browser: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+		session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
+	});
+	const source = initial.source
+		.replace('"en"', '"zh-CN"')
+		.replace('"deleteIfIdleFor"', '// "deleteIfIdleFor"');
+	setSettings(root, source);
+	expect(run(["--boathook-install", "language"]).stdout.trim()).toBe("zh-CN");
+	expect(activate("next").code).toBe(0);
+	expect(store.read()).toEqual({ source, revision: 2 });
+	expect(await readlink(join(bin, "boathook"))).toBe(
+		join(root, "releases", "next", "bin", "boathook"),
+	);
+}, 15000);
+
+test("an existing session directory or command entry never opts into automatic deletion", async () => {
+	const sessions = join(root, "sessions");
+	await mkdir(sessions, { recursive: true });
+	expect(activate().code).toBe(0);
+	expect(storage().settings(root).read()).toBeNull();
+	await rm(sessions, { recursive: true });
+	expect(activate("next").code).toBe(0);
+	expect(storage().settings(root).read()).toBeNull();
+}, 10000);
+
+test.each([
+	"legacy",
+	"damaged",
+	"invalid",
+])("%s settings block installation before switching the entry", async (kind) => {
+	await mkdir(bin);
+	const entry = join(bin, "boathook");
+	const previous = join(root, "releases", "previous", "bin", "boathook");
+	await symlink(previous, entry);
+	const store = storage().settings(root);
+	const path = kind === "legacy" ? join(root, "config.json") : store.location;
+	if (kind === "invalid")
+		setSettings(root, '{"language":"private-test-value"}');
+	else {
+		await mkdir(root, { mode: 0o700 });
+		await Bun.write(path, "private-test-value", { mode: 0o600 });
+	}
+	const before = await Bun.file(path).bytes();
+	expect(activate().code).toBe(1);
+	expect(await readlink(entry)).toBe(previous);
+	expect(await Bun.file(path).bytes()).toEqual(before);
+	if (kind === "legacy")
+		expect(await Bun.file(store.location).exists()).toBe(false);
+});

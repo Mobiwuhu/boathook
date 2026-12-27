@@ -2,4 +2,5 @@
 ignoreScripts = true
 
 [test]
+preload = ["./packages/core/src/storage/bootstrap.ts"]
 root = "./test"

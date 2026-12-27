@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { rm, stat, symlink } from "node:fs/promises";
+import { readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { CommandError } from "@boathook/plugin-sdk";
 import {
 	parseConfigJson,
 	resolveConfig,
@@ -10,28 +11,54 @@ import {
 	type SessionSocket,
 } from "../../packages/core/src/daemon/server.ts";
 import { generateToken } from "../../packages/core/src/ipc/auth.ts";
-import { serialiseResponse } from "../../packages/core/src/ipc/protocol.ts";
+import {
+	instanceCommand,
+	serialiseResponse,
+	shutdownCommand,
+} from "../../packages/core/src/ipc/protocol.ts";
 import { jsonResponse } from "../../packages/core/src/ipc/result.ts";
+import { instanceArgument } from "../../packages/core/src/runtime/process-identity.ts";
+import { startupPath } from "../../packages/core/src/session/admission.ts";
 import { exportSessionLogs } from "../../packages/core/src/session/diagnostics.ts";
 import {
 	listSessions,
 	sessionStatus,
 } from "../../packages/core/src/session/inspect.ts";
+import { withPathLock } from "../../packages/core/src/session/lock.ts";
 import {
 	prepareSessionDirectories,
+	reseedStage,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
 import { readSessionPluginEntries } from "../../packages/core/src/session/plugin-references.ts";
-import { sessionRequest } from "../../packages/core/src/session/request.ts";
-import { writeRecord } from "../../packages/core/src/session/store.ts";
 import {
+	running,
+	sessionRequest,
+} from "../../packages/core/src/session/request.ts";
+import { sweepSessions } from "../../packages/core/src/session/retention.ts";
+import {
+	readSession,
+	writeRecord,
+} from "../../packages/core/src/session/store.ts";
+import {
+	removeExpiredSession,
 	removeSession,
 	renameSession,
 	reseedSession,
 	startSession,
 	stopSession,
 } from "../../packages/core/src/session/supervisor.ts";
-import { socketTestDirectory } from "../support/socket-command.ts";
+import {
+	editTemplate,
+	saveProfileTemplate,
+} from "../../packages/core/src/session/templates.ts";
+import { storage, withStorage } from "../../packages/core/src/storage/index.ts";
+import { seedSession, setSettings } from "../support/records.ts";
+import { startTestServer } from "../support/session-server.ts";
+import {
+	sendSocketRequest,
+	socketTestDirectory,
+} from "../support/socket-command.ts";
 
 let directory: string;
 let previousRoot: string | undefined;
@@ -55,7 +82,7 @@ async function listen(name: string, responsive = true, address?: string) {
 	const paths = sessionPaths(name);
 	prepareSessionDirectories(paths);
 	const config = await resolveConfig(parseConfigJson("{}"));
-	await writeRecord(paths.sessionPath, {
+	seedSession(paths.dir, {
 		name,
 		config,
 	});
@@ -91,8 +118,11 @@ test.each([
 	const alias = join(directory, "long-alias-".repeat(8));
 	await symlink(directory, alias, "dir");
 	process.env.BOATHOOK_STATE_DIR = join(alias, leaf, "state");
+	const initial = sessionPaths("active");
 	const instance = await listen("active");
 	process.env.BOATHOOK_STATE_DIR = join(directory, leaf, "state");
+	expect(initial.socketPath).toBe(sessionPaths("active").socketPath);
+	expect(await running(initial)).toMatchObject({ pid: instance.pid });
 	expect(await sessionStatus("active")).toMatchObject({
 		state: "running",
 		pid: instance.pid,
@@ -128,8 +158,10 @@ test("a symlink used as the state root cannot modify a running profile", async (
 	const instance = await listen("active");
 	await symlink(root, alias, "dir");
 	process.env.BOATHOOK_STATE_DIR = alias;
-	expect(await sessionStatus("active")).toMatchObject({
-		state: "running",
+	await expect(sessionStatus("active")).rejects.toMatchObject({
+		code: "STORAGE_UNAVAILABLE",
+	});
+	expect(await running(sessionPaths("active"))).toMatchObject({
 		pid: instance.pid,
 	});
 	await expect(removeSession("active")).rejects.toThrow(
@@ -163,14 +195,16 @@ test("a live recorded address retains ownership until its listener exits", async
 test("idle inventory uses the daemon snapshot while running and follows stopped sessions through rename", async () => {
 	const paths = sessionPaths("clock");
 	prepareSessionDirectories(paths);
-	await writeRecord(paths.sessionPath, {
+	const store = seedSession(paths.dir, {
 		name: "clock",
 		config: await resolveConfig(parseConfigJson("{}")),
 	});
 	expect((await sessionStatus("clock")).lastUsedAt).toBeNull();
 	expect(await listSessions(false, 60000)).toEqual([]);
 	const lastUsedAt = "2019-12-31T23:59:59.999Z";
-	await writeRecord(paths.usagePath, { lastUsedAt });
+	const saved = store.read();
+	if (!saved) throw Error("missing seed");
+	store.saveUsage(saved.revision, lastUsedAt);
 	expect((await listSessions(false, 60000)).map((s) => s.name)).toEqual([
 		"clock",
 	]);
@@ -186,7 +220,8 @@ test("inventory isolates corrupt records while plugin collection requires a comp
 	await listen("healthy");
 	const broken = sessionPaths("broken");
 	prepareSessionDirectories(broken);
-	await Bun.write(broken.sessionPath, "{");
+	const path = storage().session(broken.dir).location;
+	await writeFile(path, "broken", { mode: 0o600 });
 	const sessions = await listSessions(false);
 	expect(sessions).toHaveLength(2);
 	expect(sessions).toContainEqual(
@@ -201,10 +236,10 @@ test("inventory isolates corrupt records while plugin collection requires a comp
 	);
 	expect((await listSessions(true)).map((s) => s.name)).toEqual(["healthy"]);
 	await expect(readSessionPluginEntries()).rejects.toThrow();
-	await Bun.write(
-		broken.sessionPath,
-		await Bun.file(sessionPaths("healthy").sessionPath).text(),
-	);
+	await rm(path);
+	const healthy = readSession(sessionPaths("healthy").dir);
+	if (!healthy) throw Error("missing seed");
+	seedSession(broken.dir, healthy);
 	expect(
 		(await listSessions(false)).filter((s) => s.state === "running"),
 	).toHaveLength(1);
@@ -232,7 +267,8 @@ test("offline diagnostics isolate rotations, redact free text and preserve corru
 	const trace = { ...identity, traceId: crypto.randomUUID(), cmd: "run-code" };
 	const start = { ...trace, event: "executing" };
 	const last = { ...trace, event: "response", durationMs: 32, ok: false };
-	await Bun.write(paths.sessionPath, "broken-private");
+	const path = storage().session(paths.dir).location;
+	await writeFile(path, "broken-private", { mode: 0o600 });
 	await Bun.write(
 		`${paths.logPath}.3`,
 		`[INFO] private ${JSON.stringify({ ...start, message: "private", url: "https://private", args: ["private"] })}`,
@@ -273,7 +309,7 @@ test("offline diagnostics isolate rotations, redact free text and preserve corru
 	await expect(
 		exportSessionLogs("logs", output, commands),
 	).rejects.toMatchObject({ code: "OUTPUT_EXISTS" });
-	expect(await Bun.file(paths.sessionPath).text()).toBe("broken-private");
+	expect(await Bun.file(path).text()).toBe("broken-private");
 });
 
 test("missing sessions, non-events and symlinked directories cannot produce a report", async () => {
@@ -301,4 +337,288 @@ test("missing sessions, non-events and symlinked directories cannot produce a re
 	await symlink(other.dir, paths.dir);
 	await check();
 	expect(await Bun.file(out).exists()).toBe(false);
+});
+
+test("an existing profile without its saved record cannot be started as a new session", async () => {
+	const paths = sessionPaths("orphan");
+	prepareSessionDirectories(paths);
+	const marker = join(paths.profilePath, "marker");
+	await Bun.write(marker, "keep");
+	await withPathLock(paths.lockPath, async () => {
+		await writeRecord(startupPath(paths), {
+			name: "orphan",
+			ownerPid: process.pid,
+		});
+		expect(await sessionStatus("orphan")).toMatchObject({
+			state: "starting",
+			lastUsedAt: null,
+		});
+	});
+	await rm(startupPath(paths));
+	await expect(startSession("orphan", {})).rejects.toMatchObject({
+		code: "SESSION_RECORD_UNREADABLE",
+	});
+	await expect(sessionStatus("orphan")).rejects.toMatchObject({
+		code: "SESSION_RECORD_UNREADABLE",
+	});
+	expect(await listSessions(false)).toMatchObject([
+		{ state: "unknown", issue: "SESSION_RECORD_UNREADABLE" },
+	]);
+	expect(storage().session(paths.dir).read()).toBeNull();
+	expect(await Bun.file(marker).text()).toBe("keep");
+});
+
+test("a temporarily busy store does not trigger recovery or stop the daemon", async () => {
+	const active = await listen("busy");
+	const current = storage();
+	await withStorage(
+		{
+			...current,
+			session(dir) {
+				return {
+					...current.session(dir),
+					read() {
+						throw new CommandError("STORAGE_BUSY", "busy", 3);
+					},
+				};
+			},
+		},
+		async () => {
+			await expect(stopSession("busy")).rejects.toMatchObject({
+				code: "STORAGE_BUSY",
+				exitCode: 3,
+			});
+			expect(await listSessions(false)).toMatchObject([
+				{ state: "unknown", issue: "STORAGE_BUSY" },
+			]);
+		},
+	);
+	expect(active.requests).toHaveLength(0);
+	expect(await sessionStatus("busy")).toMatchObject({ state: "running" });
+});
+
+test("an explicit stop of a damaged session verifies its live socket and skips checkpoint writes", async () => {
+	const paths = sessionPaths("damaged");
+	prepareSessionDirectories(paths);
+	const token = generateToken(paths.tokenPath);
+	const store = seedSession(paths.dir, {
+		name: "damaged",
+		config: await resolveConfig({}),
+	});
+	await Bun.write(store.location, "unreadable");
+	const previous = join(paths.profilePath, "marker");
+	await Bun.write(previous, "keep");
+	let closed = false;
+	let writes = 0;
+	const { shutdown } = await startTestServer(
+		{
+			page: {
+				on() {},
+				mainFrame: () => ({}),
+				url: () => "about:blank",
+			} as never,
+			context: {} as never,
+			config: null,
+			token,
+		},
+		{ socketPath: paths.socketPath, idleTimeoutMs: 0 },
+		async () => {
+			closed = true;
+		},
+		{
+			checkpoint() {
+				writes++;
+			},
+			usage: {
+				lastUsedAt: null,
+				touch() {},
+				save() {
+					writes++;
+				},
+			},
+		},
+	);
+	try {
+		const request = (cmd: string, input?: object) =>
+			sendSocketRequest<{
+				data: { id: string; socketPath: string; pid: number };
+			}>(paths.socketPath, { cmd, token, input });
+		const { data } = await request(instanceCommand);
+		const staleId = crypto.randomUUID();
+		await writeRecord(paths.processPath, { ...data, id: staleId });
+		await expect(stopSession("damaged")).rejects.toMatchObject({
+			code: "SESSION_BUSY",
+		});
+		expect(
+			await request(shutdownCommand, { id: staleId, retainCheckpoint: true }),
+		).toMatchObject({ code: "COMMAND_NOT_STARTED" });
+		expect(closed).toBe(false);
+		await writeRecord(paths.processPath, data);
+		expect(await stopSession("damaged")).toMatchObject({
+			state: "stopped",
+			checkpoint: "retained",
+			issue: "STORAGE_UNAVAILABLE",
+		});
+		expect(closed).toBe(true);
+		expect(writes).toBe(0);
+		expect(await Bun.file(paths.tokenPath).exists()).toBe(false);
+		expect(await Bun.file(paths.processPath).exists()).toBe(false);
+		expect(await Bun.file(previous).text()).toBe("keep");
+		expect(await Bun.file(store.location).text()).toBe("unreadable");
+	} finally {
+		await shutdown();
+	}
+});
+
+test("failed rename and reseed compensate profile changes while preserving tabs and expiry", async () => {
+	const paths = sessionPaths("original");
+	prepareSessionDirectories(paths);
+	const marker = join(paths.profilePath, "marker");
+	await Bun.write(marker, "old");
+	const store = seedSession(
+		paths.dir,
+		{ name: "original", config: await resolveConfig({}) },
+		{
+			version: 2,
+			tabs: [{ id: "t-start", url: "https://example.com/" }],
+			activeTabId: "t-start",
+		},
+	);
+	const seeded = store.read();
+	if (!seeded) throw Error("missing seed");
+	store.saveUsage(seeded.revision, "2025-01-01T00:00:00.000Z");
+	const before = store.read();
+	const source = join(directory, "source");
+	await Bun.write(join(source, "marker"), "new");
+	await editTemplate("saved", (dir) =>
+		saveProfileTemplate(dir, "saved", source, "about:blank"),
+	);
+	const current = storage();
+	await withStorage(
+		{
+			...current,
+			session(dir) {
+				return {
+					...current.session(dir),
+					replace() {
+						throw Error("rename rejected");
+					},
+					reset() {
+						throw Error("reset rejected");
+					},
+				};
+			},
+		},
+		async () => {
+			await expect(renameSession("original", "moved")).rejects.toThrow(
+				"rename rejected",
+			);
+			expect(store.read()).toEqual(before);
+			expect(current.session(sessionPaths("moved").dir).read()).toBeNull();
+			await expect(reseedSession("original", "saved")).rejects.toThrow(
+				"reset rejected",
+			);
+		},
+	);
+	const restored = store.read();
+	if (!before || !restored) throw Error("missing session after rollback");
+	expect(restored.revision).not.toBe(before.revision);
+	expect(restored).toEqual({ ...before, revision: restored.revision });
+	expect(await Bun.file(marker).text()).toBe("old");
+	expect(await readdir(paths.dir)).not.toContain(".reseed");
+	const updated = await reseedSession("original", "saved");
+	expect(updated.activeUrl).toBeUndefined();
+	expect(store.read()).toMatchObject({
+		tabs: null,
+		lastUsedAt: updated.lastUsedAt,
+		record: { template: "saved" },
+	});
+	expect(await Bun.file(marker).text()).toBe("new");
+});
+
+test("without a socket a damaged session can stop only the daemon carrying its marker", async () => {
+	const paths = sessionPaths("marked");
+	prepareSessionDirectories(paths);
+	await writeFile(storage().session(paths.dir).location, "damaged", {
+		mode: 0o600,
+	});
+	const id = crypto.randomUUID();
+	const child = Bun.spawn([
+		process.execPath,
+		"-e",
+		"await Bun.sleep(30000)",
+		"--",
+		"--boathook-daemon",
+		instanceArgument(paths.socketPath, id),
+	]);
+	try {
+		const marker = { pid: child.pid, id, socketPath: paths.socketPath };
+		await writeRecord(paths.processPath, {
+			...marker,
+			id: crypto.randomUUID(),
+		});
+		await expect(stopSession("marked")).rejects.toMatchObject({
+			code: "STORAGE_UNAVAILABLE",
+		});
+		expect(child.exitCode).toBeNull();
+		await writeRecord(paths.processPath, marker);
+		expect(await stopSession("marked")).toMatchObject({
+			state: "stopped",
+			checkpoint: "retained",
+		});
+		await child.exited;
+		expect(child.signalCode).toBe("SIGTERM");
+	} finally {
+		if (child.exitCode === null && !child.signalCode) child.kill();
+		await child.exited;
+	}
+});
+
+test("an interrupted profile swap preserves both profiles and blocks launch and expiry", async () => {
+	const paths = sessionPaths("interrupted");
+	prepareSessionDirectories(paths);
+	const store = seedSession(paths.dir, {
+		name: "interrupted",
+		config: await resolveConfig({}),
+	});
+	const before = store.read();
+	if (!before) throw Error("missing seed");
+	store.saveUsage(before.revision, "2024-01-01T00:00:00.000Z");
+	const previous = join(reseedStage(paths.dir), "previous-profile", "marker");
+	const active = join(paths.profilePath, "marker");
+	await Bun.write(previous, "old");
+	await Bun.write(active, "new");
+	setSettings(directory, { session: { deleteIfIdleFor: "1d" } });
+	await expect(startSession("interrupted", {})).rejects.toMatchObject({
+		code: "SESSION_BUSY",
+	});
+	expect(await listSessions(false)).toMatchObject([
+		{ state: "unknown", issue: "SESSION_BUSY" },
+	]);
+	expect(await sweepSessions(removeExpiredSession)).toBeGreaterThan(0);
+	expect(await Bun.file(previous).text()).toBe("old");
+	expect(await Bun.file(active).text()).toBe("new");
+});
+
+test("an invalid tab checkpoint cannot be overwritten by a fresh launch or rename", async () => {
+	const paths = sessionPaths("broken-tabs");
+	prepareSessionDirectories(paths);
+	const store = seedSession(
+		paths.dir,
+		{ name: "broken-tabs", config: await resolveConfig({}) },
+		{
+			version: 2,
+			tabs: [],
+			activeTabId: "t-missing",
+		},
+	);
+	const saved = store.read();
+	await expect(startSession("broken-tabs", {})).rejects.toMatchObject({
+		code: "SESSION_RECORD_UNREADABLE",
+	});
+	await expect(renameSession("broken-tabs", "moved")).rejects.toMatchObject({
+		code: "SESSION_RECORD_UNREADABLE",
+	});
+	expect(store.read()).toEqual(saved);
+	expect(storage().session(sessionPaths("moved").dir).read()).toBeNull();
 });

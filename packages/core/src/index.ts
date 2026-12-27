@@ -3,7 +3,11 @@ export * from "./client.ts";
 export { commandDescriptions } from "./commands/catalog.ts";
 export { describeDevice, listDevices } from "./commands/devices.ts";
 export { scriptArguments, scriptOptions } from "./commands/run-code.ts";
-export { readLocalConfig } from "./config/local.ts";
+export {
+	applyLocalConfig,
+	exportLocalConfig,
+	readLocalConfig,
+} from "./config/local.ts";
 export {
 	type ConfigInput,
 	parseConfigJson,

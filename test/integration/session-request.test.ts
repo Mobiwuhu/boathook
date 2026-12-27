@@ -11,6 +11,7 @@ import {
 } from "../../packages/core/src/session/paths.ts";
 import { sessionRequest } from "../../packages/core/src/session/request.ts";
 import { writeRecord } from "../../packages/core/src/session/store.ts";
+import { seedSession } from "../support/records.ts";
 import { socketTestDirectory } from "../support/socket-command.ts";
 
 test("a lost daemon reply reports a disconnect without replaying the command", async () => {
@@ -21,7 +22,7 @@ test("a lost daemon reply reports a disconnect without replaying the command", a
 		const paths = sessionPaths("qa");
 		prepareSessionDirectories(paths);
 		const config = await resolveConfig(parseConfigJson("{}"));
-		await writeRecord(paths.sessionPath, {
+		seedSession(paths.dir, {
 			name: "qa",
 			config,
 		});

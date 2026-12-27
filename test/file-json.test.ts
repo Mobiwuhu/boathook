@@ -19,6 +19,7 @@ import {
 } from "../packages/core/src/session/template-workflow.ts";
 import { writeLoginDraft } from "../packages/core/src/session/templates.ts";
 import { displayFixture } from "./support/display.ts";
+import { seedSession, setSettings } from "./support/records.ts";
 
 let root: string;
 
@@ -107,7 +108,7 @@ function data(...args: string[]) {
 }
 
 test("ci init reports the workflow path and only required variables in Chinese", async () => {
-	await Bun.write(join(root, "state", "config.json"), '{"language":"zh-CN"}');
+	setSettings(join(root, "state"), '{"language":"zh-CN"}');
 	const path = join(root, ".github/workflows/boathook-qa.yml");
 	expect(data("ci", "init")).toEqual({
 		path,
@@ -126,7 +127,7 @@ test("Chinese template list and status expose the same valid login command", asy
 		undefined,
 		url,
 	);
-	await Bun.write(join(state, "config.json"), '{"language":"zh-CN"}');
+	setSettings(state, '{"language":"zh-CN"}');
 	const draft = { loginSession, url, resume: "boathook template login demo" };
 	expect(data("template", "list")).toEqual([{ name, saved: null, draft }]);
 	const status = data("template", "status", name);
@@ -160,10 +161,10 @@ test.each([
 			"about:blank",
 		);
 		const paths = sessionPaths(loginSession);
-		await Bun.write(
-			paths.sessionPath,
-			JSON.stringify({ name: loginSession, config: await resolveConfig({}) }),
-		);
+		seedSession(paths.dir, {
+			name: loginSession,
+			config: await resolveConfig({}),
+		});
 		await Bun.write(join(paths.profilePath, "Default", "Preferences"), "{}");
 		const result = await withLanguage(language, () => saveTemplate(name, {}));
 		const current = await templateStatus(name);

@@ -6,11 +6,12 @@ import {
 	resolveConfig,
 	resolveLogin,
 } from "../config/session.ts";
+import { readStartingSession } from "./admission.ts";
 import { sessionStatus } from "./inspect.ts";
 import { checkLogin, requireLogin } from "./login-check.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession } from "./request.ts";
-import { readSession } from "./store.ts";
+import { readSession, readStoredSession } from "./store.ts";
 import {
 	discardLoginSession,
 	startLockWaitMs,
@@ -65,7 +66,7 @@ export function loginToTemplate(
 			const { loginSession } = draft;
 			const paths = sessionPaths(loginSession);
 			// A stopped draft has its own profile and tab snapshot, including any SSO redirect.
-			const previous = await readSession(paths.sessionPath);
+			const previous = readSession(paths.dir);
 			try {
 				await startSession(loginSession, {
 					template: current?.saved?.name,
@@ -74,11 +75,11 @@ export function loginToTemplate(
 					editingTemplate: true,
 				});
 			} catch (error) {
-				if (!current?.draft && !(await readSession(paths.sessionPath)))
+				if (!current?.draft && !readSession(paths.dir))
 					await clearLoginDraft(dir, current?.saved?.version);
 				throw error;
 			}
-			const session = await requireSession(paths, loginSession);
+			const session = requireSession(paths, loginSession);
 			return {
 				name,
 				loginSession,
@@ -101,7 +102,10 @@ export async function templateStatus(name: string) {
 	if (!current.draft) return { ...current, draft: null };
 	const { loginSession } = current.draft;
 	const paths = sessionPaths(loginSession);
-	const record = await readSession(paths.sessionPath);
+	const record = readStoredSession(
+		paths.dir,
+		!!(await readStartingSession(paths)),
+	)?.record;
 	let state = "starting";
 	if (record) {
 		state = (await sessionStatus(loginSession)).state;
@@ -167,7 +171,7 @@ export async function saveTemplate(
 		}
 		const source = fromSession ?? draft?.loginSession;
 		if (!source) throw loginNotFound(name);
-		const { config: sessionConfig } = await requireSession(
+		const { config: sessionConfig } = requireSession(
 			sessionPaths(source),
 			source,
 		);
@@ -181,8 +185,7 @@ export async function saveTemplate(
 				if (draft) entry = current.saved ? current.saved.url : draft.url;
 				else
 					entry =
-						readActiveTabUrl(paths.statePath) ??
-						record.config.session?.startUrl;
+						readActiveTabUrl(paths.dir) ?? record.config.session?.startUrl;
 			}
 			const probeUrl = entry ?? "about:blank";
 			return saveProfileTemplate(

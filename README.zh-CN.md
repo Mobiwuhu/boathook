@@ -575,13 +575,29 @@ boathook --json session list --idle 7d
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
+### 编辑全局配置
+
+先导出，编辑文件，再用导出回执里的 `data.revision` 应用。以下命令假设当前目录在状态目录外，导出的修订号为 `7`。
+
+```sh
+boathook --json config export --global --out ./settings.jsonc
+# 编辑 settings.jsonc，将 7 替换为刚才导出的修订号
+boathook --json config apply --global --config ./settings.jsonc --if-revision 7
+```
+
+- 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
+- `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
+- 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 指向另一个本机私有目录。`settings.sqlite` 保存全局配置，每个 `sessions/<id>/state.sqlite` 保存该会话的生效配置、标签和停机时间。Chrome 资料、登录模板、日志和运行登记仍使用独立文件。导出只备份全局设置。
+- **磁盘格式变更。** 用旧版本停掉原有会话并保留原目录。新版本使用全新的状态目录和独立的命令入口目录（`BOATHOOK_BIN_DIR`）。按导出回执的修订号显式应用检查过的全局设置并重新创建会话。旧目录不会被自动转换。安装或切换前发现旧记录会拒绝使用它们。
+- 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
+
 ### 输出语言
 
-boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）顶层的 `language` 设置为 `"zh-CN"`，即可使用简体中文帮助和提示。设置为 `"en"` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
+boathook 默认使用英文。在导出的全局配置里将顶层的 `language` 设置为 `"zh-CN"` 并应用，即可使用简体中文帮助和提示。设置为 `"en"` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
 
 ### 会话实例和模板上限
 
-在 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）中设置上限。每个状态目录单独计数。以下是内置默认值。
+通过全局配置设置上限。每个状态目录单独计数。以下是内置默认值。
 
 ```json
 {
@@ -598,7 +614,7 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 
 全新安装后，普通会话**闲置 1 天自动停机，累计闲置满 7 天后永久删除**。两项都从 `LAST USED` 起算。假设周一上午 9 点完成最后一次操作，周二上午 9 点关闭 Chrome，下周一上午 9 点达到删除条件。自动停机和查看状态都不会刷新时间。中途重新启动浏览器会重新计时。
 
-发行包安装器和 `setup.sh` 首次安装时会写入 `~/.boathook/config.json`。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。同一目录的所有 Bot 共用一份配置。文件支持 JSONC 注释和末尾逗号，重装和升级会保留原文件。浏览器部分见 [Chrome 启动参数](#chrome-启动参数)。
+发行包安装器和 `setup.sh` 在全新安装时写入以下全局设置。同一状态目录中的所有调用者共用这些设置。重装和升级保留原值。若已有会话目录或命令入口但没有全局配置，安装器会提示并保持未配置，不会替已有会话启用自动删除。浏览器部分见 [Chrome 启动参数](#chrome-启动参数)。
 
 ```jsonc
 {
@@ -618,14 +634,14 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 }
 ```
 
-- 任一规则可设为 `"unlimited"` 显式关闭。在全局文件中省略该规则也会关闭它。会话可设 `"unlimited"` 覆盖继承的停机期限。
+- 任一规则可设为 `"unlimited"` 显式关闭。在全局配置中省略该规则也会关闭它。会话可设 `"unlimited"` 覆盖继承的停机期限。
 - 期限填正整数加 `m`、`h` 或 `d`，停机还支持秒数，如 `"90s"`。期限先后不限。例如停机设为 `7d`、删除设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
-- 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局文件能启用自动删除。
+- 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局配置能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
 
-运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `stopped-usage.json`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
+运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `state.sqlite`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
 
-**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `stopped-usage.json`，此后扫描不会刷新它。清理进程忽略日志时间和旧版 `usage.json`。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
+**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `state.sqlite`，此后扫描不会刷新它。清理进程忽略日志时间。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
 
 开启自动删除后，启动、重启普通会话或更换资料时，同一状态目录共用一个清理进程。重启机器后，首次 `session start` 或 `session restart` 可恢复检查。升级时安装器等当前检查结束，再将清理交给新版。清理进程每次最多等待一分钟。到期后会先请求仍在运行的空闲会话正常关停，复查规则、停机时间记录和资料占用情况后再删除。状态不明或操作仍在收尾时会跳过。
 
@@ -633,7 +649,7 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 
 **日志轮转。** 每个会话的 `daemon.log` 和共用的 `run/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
 
-**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`session.json` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
+**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`state.sqlite` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
 
 - `events.jsonl` 用 `instanceId` 区分每次启动，用 `traceId` 关联同一命令的排队、执行、响应和超时收尾。可以查看就绪时的版本、Chrome 断连、停机原因和监督线程超时。缺少退出记录时，无法仅凭最后一条命令推断崩溃原因。
 - `summary.json` 统计导出的事件、忽略的行、跳过及截断的文件。每个日志文件最多读取末尾 10 MiB。轮转、日志级别或突然掉电都可能让记录不完整。没有可识别事件时返回 `NO_SESSION_LOGS`。
@@ -823,7 +839,7 @@ printf '%s\n' '{"plugins":[{"id":"timing","entry":"./dist/timing-plugin.mjs"}]}'
 
 ### 继承与替换
 
-`~/.boathook/config.json` 可以为所有会话设置默认值。`language`、`session.maxConcurrentInstances`、`session.deleteIfIdleFor` 和 `template.maxSavedCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
+[全局配置](#编辑全局配置) 可以为所有会话设置默认值。`language`、`session.maxConcurrentInstances`、`session.deleteIfIdleFor` 和 `template.maxSavedCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
 
 ```bash
 # 新会话闲置 90 秒后停机，其余设置继承全局
@@ -833,7 +849,7 @@ printf '%s\n' '{}' | boathook session restart qa --config -  # 清除所有会�
 boathook --json --session qa config inspect
 ```
 
-会话文件和全局文件使用相同的嵌套字段。可以将以下配置保存为 `qa.json`，执行 `boathook session start qa --config qa.json`。
+会话文件和全局配置使用相同的嵌套字段。可以将以下配置保存为 `qa.json`，执行 `boathook session start qa --config qa.json`。
 
 ```json
 {
@@ -848,11 +864,11 @@ boathook --json --session qa config inspect
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照，包括留空的项。旧会话第一次重开遇到新增的快照字段时，取当前全局值或内置默认值，保存后供后续重开使用。
 - **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
 
-全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 25 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
+全局配置里的插件入口和登录脚本相对状态目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 25 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 
-启动成功后，boathook 把会话生效值写入 `session.json`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `config.json`。
+启动成功后，boathook 把会话生效值写入 `state.sqlite`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `settings.sqlite`。
 
 `config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 

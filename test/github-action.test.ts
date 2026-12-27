@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setSettings } from "./support/records.ts";
 
 const action = await Bun.file(".github/actions/boathook/action.yml").text();
 
@@ -42,7 +43,7 @@ describe("boathook GitHub Action", () => {
 			expect(malformed.stderr.toString()).toContain(
 				"non-empty JSON array of strings",
 			);
-			await Bun.write(join(state, "config.json"), '{"language":"zh-CN"}');
+			setSettings(state, { language: "zh-CN" });
 			for (const input of ["[]", "[1]"]) {
 				const invalid = run(input);
 				expect(invalid.exitCode).toBe(1);

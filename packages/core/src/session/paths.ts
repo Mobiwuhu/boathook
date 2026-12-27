@@ -39,6 +39,10 @@ export function sessionPaths(name: string) {
 	return sessionPathsById(namedId(name));
 }
 
+export function reseedStage(directory: string): string {
+	return join(directory, ".reseed");
+}
+
 export function sessionPathsById(id: string) {
 	const root = stateRoot();
 	const dir = join(root, "sessions", id);
@@ -46,9 +50,6 @@ export function sessionPathsById(id: string) {
 		root,
 		dir,
 		...sessionRuntimePaths(join(root, "run", id)),
-		usagePath: join(dir, "stopped-usage.json"),
-		sessionPath: join(dir, "session.json"),
-		statePath: join(dir, "tabs.json"),
 		logPath: join(dir, "daemon.log"),
 		profilePath: join(dir, "profile"),
 		artifactsPath: join(dir, "artifacts"),

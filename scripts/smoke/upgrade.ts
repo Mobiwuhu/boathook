@@ -112,9 +112,42 @@ try {
 	assert(Bun.semver.order(to, from) > 0);
 
 	await run(["bash", join(before, "install.sh")]);
-	const config = join(state, "config.json");
-	const custom = '{"language":"zh-CN","browser":{"args":[]}}';
-	await Bun.write(config, custom);
+	const exportSettings = async (name: string) => {
+		const path = join(scratch, name);
+		const { data } = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				"config",
+				"export",
+				"--global",
+				"--out",
+				path,
+			]),
+		);
+		return { source: await Bun.file(path).text(), revision: data.revision };
+	};
+	const initial = await exportSettings("installed.jsonc");
+	assert.equal(initial.revision, 1);
+	const custom =
+		'// Preserve this comment\n{"language":"zh-CN","browser":{"args":[]}}';
+	const { data: saved } = JSON.parse(
+		await run(
+			[
+				binary,
+				"--json",
+				"config",
+				"apply",
+				"--global",
+				"--config",
+				"-",
+				"--if-revision",
+				String(initial.revision),
+			],
+			{ input: custom },
+		),
+	);
+	assert.equal(saved.revision, initial.revision + 1);
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));
 	await run([binary, "session", "start", "qa", "--url", page.url.href]);
@@ -250,7 +283,10 @@ try {
 	assert.equal(updated.data.state, "upgraded");
 	assert.equal(updated.data.fromVersion, from);
 	assert.equal(updated.data.toVersion, to);
-	assert.equal(await Bun.file(config).text(), custom);
+	assert.deepEqual(await exportSettings("upgraded.jsonc"), {
+		source: custom,
+		revision: saved.revision,
+	});
 	const release = join(state, "releases", to);
 	assert.equal(await readlink(binary), join(release, "bin/boathook"));
 	const doctor = JSON.parse(await run([binary, "--json", "doctor"])).data;
