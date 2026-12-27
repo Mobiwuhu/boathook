@@ -3721,6 +3721,7 @@ async function checkTemplate(url: string) {
 			join(state, "sessions", storageId("derived"), "profile", "Local State"),
 		).exists()),
 	);
+	const chosenUrl = new URL("/chosen", url).href;
 	const derived = JSON.parse(
 		await run(
 			"--json",
@@ -3730,7 +3731,7 @@ async function checkTemplate(url: string) {
 			"--template",
 			"saved",
 			"--url",
-			new URL("/chosen", url).href,
+			chosenUrl,
 			"--config",
 			await writeConfigFile(
 				JSON.stringify({
@@ -3751,11 +3752,8 @@ async function checkTemplate(url: string) {
 	assert.ok(Date.parse(reseeded.lastUsedAt) >= beforeReseed);
 	await run("session", "start", "derived");
 	assert.equal(await run("--session", "derived", "title"), "Smoke restored");
-	assert.equal(
-		await run("--session", "derived", "url"),
-		new URL("/chosen", url).href,
-	);
-	await checkRenames(url, saved.version);
+	assert.equal(await run("--session", "derived", "url"), chosenUrl);
+	await checkRenames(url, saved.version, chosenUrl);
 }
 
 async function checkMultiSiteDraft(url: string) {
@@ -3892,7 +3890,33 @@ async function checkMultiSiteDraft(url: string) {
 	);
 }
 
-async function checkRenames(url: string, oldVersion: string) {
+// tab list reads cached titles. Check the URLs immediately, then wait for
+// the load notifications before comparing complete records across restarts.
+async function waitForTabTitles(
+	session: string,
+	urls: string[],
+	title: string,
+) {
+	const deadline = performance.now() + 5_000;
+	for (;;) {
+		const rows: { url: string; title: string | null }[] = JSON.parse(
+			await run("--json", "--session", session, "tab", "list"),
+		).data;
+		assert.deepEqual(
+			rows.map((tab) => tab.url),
+			urls,
+		);
+		if (rows.every((tab) => tab.title === title)) return rows;
+		assert(performance.now() < deadline, JSON.stringify(rows));
+		await Bun.sleep(50);
+	}
+}
+
+async function checkRenames(
+	url: string,
+	oldVersion: string,
+	chosenUrl: string,
+) {
 	const from = "derived";
 	const to = "renamed-session".padEnd(64, "s");
 	sessions.add(to);
@@ -3900,10 +3924,9 @@ async function checkRenames(url: string, oldVersion: string) {
 	const newScope = ["--session", to];
 	const tabUrl = new URL("/second", url).href;
 	await run(...scoped, "tab", "new", tabUrl);
-	const originalTabs = JSON.parse(
-		await run("--json", ...scoped, "tab", "list"),
-	).data;
-	assert.equal(originalTabs.length, 2);
+	const tabs = (session: string) =>
+		waitForTabTitles(session, [chosenUrl, tabUrl], "Smoke restored");
+	const originalTabs = await tabs(from);
 	const screenshot = await run(...scoped, "screenshot", "take");
 	const image = await readFile(screenshot);
 	const busy = await command(["--json", "session", "rename", from, to]);
@@ -3944,8 +3967,7 @@ async function checkRenames(url: string, oldVersion: string) {
 		await run(...newScope, "eval", "document.cookie"),
 		/boathook_import=fixture/,
 	);
-	const tabs = JSON.parse(await run("--json", ...newScope, "tab", "list")).data;
-	assert.deepEqual(tabs, originalTabs);
+	assert.deepEqual(await tabs(to), originalTabs);
 
 	const current = JSON.parse(
 		await run(
@@ -4879,10 +4901,10 @@ async function checkRollback(url: string) {
 	await run("session", "restart", name);
 	assert.equal(await value(), "saved");
 
-	await run(...scoped, "tab", "new", new URL("/saved-tab", url).href);
+	const savedTabUrl = new URL("/saved-tab", url).href;
+	await run(...scoped, "tab", "new", savedTabUrl);
 	await run(...scoped, "eval", 'localStorage.setItem("restart-test", "kept")');
-	const tabs = async () =>
-		JSON.parse(await run("--json", ...scoped, "tab", "list")).data;
+	const tabs = () => waitForTabTitles(name, [url, savedTabUrl], "Smoke ready");
 	const savedTabs = await tabs();
 
 	const socketPath = (await inspect()).socketPath;
@@ -5487,23 +5509,7 @@ async function checkInstalledPlugin(url: string) {
 			({ id }: { id: string }) => id,
 		);
 	const retainedUrl = new URL("/retained-tab", url).href;
-	const tabs = async () => {
-		// tab list reads cached titles. Wait for both load notifications before
-		// comparing the complete records across plugin restarts.
-		const deadline = performance.now() + 5_000;
-		for (;;) {
-			const rows: { url: string; title: string | null }[] = JSON.parse(
-				await run("--json", ...scoped, "tab", "list"),
-			).data;
-			assert.deepEqual(
-				rows.map((tab) => tab.url),
-				[url, retainedUrl],
-			);
-			if (rows.every((tab) => tab.title === "Smoke ready")) return rows;
-			assert(performance.now() < deadline, JSON.stringify(rows));
-			await Bun.sleep(50);
-		}
-	};
+	const tabs = () => waitForTabTitles(name, [url, retainedUrl], "Smoke ready");
 	const titleCommand = [...scoped, "plugin", installed.id, "title"];
 	assert.deepEqual(await listedIds(), [installed.id, other]);
 	assert.equal(
