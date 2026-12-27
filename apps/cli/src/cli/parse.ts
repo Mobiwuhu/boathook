@@ -71,8 +71,32 @@ export function parseInvocation(argv: string[]) {
 		);
 	return { options, words };
 }
-export function parseArgs(argv: string[]): ParsedArgs {
+export type BatchTarget = { json: boolean; session: string; timeout?: number };
+export function parseArgs(argv: string[], batch?: BatchTarget): ParsedArgs {
 	const { options, words } = parseInvocation(argv);
 	const [cmd = "help", ...args] = words;
-	return { cmd, args, ...options };
+	if (batch && (options.session || options.draft || options.json !== undefined))
+		throw new CommandError("INVALID_ARGUMENTS", t("cli.batch.unsupported"), 2);
+	return {
+		cmd,
+		args,
+		...options,
+		json: options.json ?? batch?.json ?? false,
+		session: options.session ?? batch?.session,
+		timeout: options.timeout ?? batch?.timeout,
+	};
+}
+
+export function parseCommandLine(argv: string[], batch?: BatchTarget) {
+	const separator = argv.indexOf("--");
+	const parsed = parseArgs(
+		separator < 0 ? argv : argv.slice(0, separator),
+		batch,
+	);
+	const { cmd, args } = parsed;
+	const help =
+		["help", "--help", "-h"].includes(cmd) ||
+		args.some((arg) => arg === "--help" || arg === "-h");
+	const operands = separator < 0 ? args : [...args, ...argv.slice(separator)];
+	return { parsed, help, operands };
 }

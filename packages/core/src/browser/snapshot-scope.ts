@@ -7,10 +7,20 @@ import type { DocumentRoot } from "./tabs.ts";
 const MODALS =
 	/* i18n-technical: CSS selector */ 'dialog:modal, [aria-modal="true"]:is(dialog, [role="dialog"], [role="alertdialog"])';
 
-export async function snapshotScope(
-	root: DocumentRoot,
-	selector: string | undefined,
-): Promise<{ source: Locator; blocked: boolean; modal: boolean }> {
+async function modalDialog(root: DocumentRoot) {
+	// Locator queries cross open shadow roots. Rule out a modal using the
+	// native selector only if we can also rule out any shadow subtrees.
+	const needsLocator = await root.evaluate(
+		(selector) => {
+			if (document.querySelector(selector)) return true;
+			for (const element of document.querySelectorAll("*"))
+				if (element.shadowRoot) return true;
+			return false;
+		},
+		MODALS,
+		{ isolatedContext: true },
+	);
+	if (!needsLocator) return;
 	const modals = root.locator(MODALS);
 	const top = await modals.evaluateAll((elements) => {
 		const visible = elements.flatMap((element, index) => {
@@ -79,16 +89,25 @@ export async function snapshotScope(
 		});
 		return visible[0]?.index ?? -1;
 	});
-	const dialog = top < 0 ? undefined : modals.nth(top);
-	if (!selector)
+	return top < 0 ? undefined : modals.nth(top);
+}
+
+export async function snapshotScope(
+	root: DocumentRoot,
+	selector: string | undefined,
+): Promise<{ source: Locator; blocked: boolean; modal: boolean }> {
+	// Resolve both independent reads before the driver can replace any refs.
+	const [dialog, source] = await Promise.all([
+		modalDialog(root),
+		selector ? singleElement(root, `css=${selector}`) : undefined,
+	]);
+	if (!source)
 		return {
 			source: dialog ?? root.locator("body"),
 			blocked: false,
 			modal: !!dialog,
 		};
 
-	// Reject an invalid scope before an AI snapshot can replace driver refs.
-	const source = await singleElement(root, `css=${selector}`);
 	if (!dialog) return { source, blocked: false, modal: false };
 	const handle = await dialog.elementHandle(driverOptions());
 	if (!handle)

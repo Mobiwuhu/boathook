@@ -1,39 +1,23 @@
 import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
 import type { Annotation } from "../artifacts/annotation.ts";
-import { checkDriverDeadline, driverOptions } from "../browser/driver.ts";
+import { driverOptions } from "../browser/driver.ts";
 import {
 	type AccessibilityNode,
 	captureSnapshot,
-	isInteractive,
-	isValueRole,
 	type RefEntry,
+	type SnapshotDocument,
 	shouldIncludeNode,
 } from "../browser/refs.ts";
 import { snapshotScope } from "../browser/snapshot-scope.ts";
 import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
-import { readFields } from "./dom-read.ts";
+import { filterPattern } from "./pattern-filter.ts";
+import { describeNodes } from "./snapshot-details.ts";
 import { snapshotFields } from "./snapshot-diff.ts";
 
 const MAX_OUTPUT_LENGTH = 10_000;
-const CHECKABLE = new Set([
-	"checkbox",
-	"radio",
-	"switch",
-	"menuitemcheckbox",
-	"menuitemradio",
-]);
-const SELECTABLE = new Set(["option", "tab", "treeitem"]);
-const EXPANDABLE = new Set([
-	"button",
-	"link",
-	"combobox",
-	"menuitem",
-	"treeitem",
-]);
-const DESCRIBE_BATCH = 12;
 const COMPACT_ROLES = new Set([
 	"generic",
 	"group",
@@ -50,7 +34,12 @@ export type SnapshotView = {
 	urls?: boolean;
 };
 
+type Search = { query: string | RegExp; limit?: number };
+type SearchResult = { paths: Map<AccessibilityNode, number[]>; total: number };
+
 type SnapshotOptions = SnapshotView & {
+	search?: Search;
+	since?: string;
 	observation?: boolean;
 	values?: boolean;
 	json?: boolean;
@@ -111,138 +100,73 @@ function flatten(nodes: AccessibilityNode[]) {
 	return result;
 }
 
-async function describeNodes(
-	page: DocumentRoot,
+// Search the public projection, never the raw ARIA data or form values.
+// Keep driver identity and duplicate ordinals from the full view. Paths are
+// coordinates for readers, never selectors or keys for binding a ref.
+async function searchTree(
 	nodes: AccessibilityNode[],
-	{ urls, values = true }: SnapshotOptions,
+	{ query, limit }: Search,
+	refs: Map<string, RefEntry>,
+	nodeRefs: WeakMap<AccessibilityNode, string>,
 ) {
-	const counts = new Map<string, number>();
-	const key = (node: AccessibilityNode) =>
-		JSON.stringify([node.role, node.name]);
-	for (const node of nodes)
-		if (isInteractive(node.role))
-			counts.set(key(node), (counts.get(key(node)) ?? 0) + 1);
-	let jobs = nodes.flatMap((node) => {
-		if (CHECKABLE.has(node.role)) node.checked ??= false;
-		if (SELECTABLE.has(node.role)) node.selected ??= false;
-		const ref = node.driverRef;
-		if (!ref) return [];
-		const hint =
-			isInteractive(node.role) &&
-			(!node.name || (counts.get(key(node)) ?? 0) > 1);
-		const expanded = EXPANDABLE.has(node.role) && node.expanded === undefined;
-		const url = !!urls && node.role === "link";
-		const value = values && isValueRole(node.role);
-		return hint || expanded || url || value
-			? [{ node, ref, hint, expanded, url, value }]
-			: [];
-	});
-
-	// JSON omits expanded=false. One shadow-piercing selector lets pages
-	// without disclosure controls skip a driver round trip per button/link.
-	// Only do the extra query if it saves at least one full batch. A child
-	// frame has its own DOM and still needs its original refs.
-	const expansionOnly = (job: (typeof jobs)[number]) =>
-		job.ref.startsWith("e") &&
-		job.expanded &&
-		!job.hint &&
-		!job.url &&
-		!job.value;
-	if (
-		jobs.length > DESCRIBE_BATCH &&
-		jobs.filter(expansionOnly).length > DESCRIBE_BATCH &&
-		(await page.locator("[aria-expanded], details > summary").count()) === 0
-	) {
-		jobs = jobs.filter((job) => !expansionOnly(job));
+	const fields = ({ name, hint, url }: AccessibilityNode) => [
+		name,
+		...(hint ? [hint] : []),
+		...(url ? [url] : []),
+	];
+	const all = flatten(nodes);
+	const hits =
+		typeof query === "string"
+			? all.filter((node) =>
+					fields(node).some((value) => value.toLowerCase().includes(query)),
+				)
+			: await filterPattern(all, query, fields, driverOptions().signal);
+	const shown = new Set(hits.slice(0, limit));
+	const hidden = new Set(hits.slice(shown.size));
+	const paths = new Map<AccessibilityNode, number[]>();
+	function select(
+		branch: AccessibilityNode[],
+		path: number[],
+	): AccessibilityNode[] {
+		return branch.filter((node, index) => {
+			const here = [...path, index];
+			if (shown.has(node)) paths.set(node, here);
+			else {
+				const ref = nodeRefs.get(node);
+				if (ref) {
+					refs.delete(ref);
+					nodeRefs.delete(node);
+				}
+			}
+			if (node.children) {
+				const children = select(node.children, here);
+				node.children = children.length ? children : undefined;
+			}
+			const prev = branch[index - 1],
+				next = branch[index + 1];
+			return (
+				shown.has(node) ||
+				!!node.children ||
+				(!hidden.has(node) &&
+					((prev && shown.has(prev)) || (next && shown.has(next))))
+			);
+		});
 	}
-
-	// The driver selectors address original nodes, including ones in nested
-	// frames. Bound concurrency so repeated table controls cannot flood Chrome.
-	for (let start = 0; start < jobs.length; start += DESCRIBE_BATCH) {
-		checkDriverDeadline();
-		await Promise.all(
-			jobs
-				.slice(start, start + DESCRIBE_BATCH)
-				.map(async ({ node, ref, ...fields }) => {
-					const locator = page.locator(`aria-ref=${ref}`);
-					if (fields.value) {
-						const [item] = await readFields(locator, {
-							kind: "preview",
-							limit: 300,
-						});
-						if (item?.value != null) node.value = item.value;
-					}
-					if (!fields.hint && !fields.expanded && !fields.url) return;
-					const data = await locator.evaluateAll(([element], fields) => {
-						if (!element) return;
-						const data: {
-							hint?: string;
-							expanded?: boolean;
-							url?: string;
-						} = {};
-						if (fields.hint) {
-							const attr = (names: string[]) =>
-								names
-									.map((name) => element.getAttribute(name)?.trim())
-									.find(Boolean);
-							const image = element.querySelector("img");
-							const icon =
-								image?.getAttribute("alt") ??
-								element.querySelector(
-									/* i18n-technical: CSS selector */ "svg title",
-								)?.textContent;
-							const row = element
-								.closest("tr,[role=row]")
-								?.querySelector("th,td,[role=cell],[role=rowheader]")
-								?.textContent?.trim();
-							const hint = [
-								attr(["data-testid", "data-test", "data-qa", "name", "id"]),
-								icon,
-								row,
-							]
-								.map((part) => part?.trim().replace(/\s+/g, " ").slice(0, 100))
-								.filter(Boolean);
-							if (hint.length) data.hint = [...new Set(hint)].join(" · ");
-						}
-						if (fields.expanded) {
-							const expanded = element.getAttribute("aria-expanded");
-							if (expanded === "true" || expanded === "false")
-								data.expanded = expanded === "true";
-							else if (
-								element.tagName === "SUMMARY" &&
-								element.parentElement?.tagName === "DETAILS"
-							)
-								data.expanded = element.parentElement.hasAttribute("open");
-						}
-						if (fields.url && element.hasAttribute("href")) {
-							const href = URL.parse(
-								element.getAttribute("href") ?? "",
-								element.baseURI,
-							);
-							if (
-								href &&
-								(href.protocol === "https:" || href.protocol === "http:")
-							)
-								data.url = href.origin + href.pathname;
-						}
-						return data;
-					}, fields);
-					Object.assign(node, data);
-				}),
-		);
-	}
+	return { nodes: select(nodes, []), paths, total: hits.length };
 }
 
 function snapshotNodes(
 	nodes: AccessibilityNode[],
 	refs: WeakMap<AccessibilityNode, string>,
+	search?: SearchResult,
 ) {
 	return nodes.map((node): Record<string, unknown> => {
 		const { children } = node;
 		return {
 			...snapshotFields(node),
 			ref: refs.get(node),
-			...(children ? { children: snapshotNodes(children, refs) } : {}),
+			...(search?.paths.has(node) ? { matchPath: search.paths.get(node) } : {}),
+			...(children ? { children: snapshotNodes(children, refs, search) } : {}),
 		};
 	});
 }
@@ -252,8 +176,15 @@ function formatTree(
 	refs: Map<string, RefEntry>,
 	nodeRefs: WeakMap<AccessibilityNode, string>,
 	header: string,
+	search?: SearchResult,
 ): string {
-	let text = header;
+	const summary = (shown: number) =>
+		search
+			? t("commands.snapshot.matchCount", { shown, total: search.total })
+			: "";
+	const headerLength = header.length + summary(search?.paths.size ?? 0).length;
+	let shown = 0;
+	let text = "";
 	let truncated = false;
 	const walk = (branch: AccessibilityNode[], depth: number) => {
 		for (const node of branch) {
@@ -279,16 +210,25 @@ function formatTree(
 					: [`${field}=${JSON.stringify(node[field])}`],
 			);
 			const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
-			const line = `${"  ".repeat(depth)}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}${suffix.length ? ` ${suffix.join(" ")}` : ""}${node.truncated ? t("commands.snapshot.moreChildren") : ""}\n`;
-			if (truncated || text.length + line.length > MAX_OUTPUT_LENGTH) {
+			const matched = search?.paths.has(node);
+			const line = `${"  ".repeat(depth)}${matched ? "> " : ""}${ref ? `${ref} ` : ""}[${role}]${name}${duplicate}${suffix.length ? ` ${suffix.join(" ")}` : ""}${node.truncated ? t("commands.snapshot.moreChildren") : ""}\n`;
+			if (
+				truncated ||
+				headerLength + text.length + line.length > MAX_OUTPUT_LENGTH
+			) {
 				truncated = true;
 				if (ref) refs.delete(ref);
-			} else text += line;
+			} else {
+				text += line;
+				if (matched) shown++;
+			}
 			if (node.children) walk(node.children, depth + 1);
 		}
 	};
 	walk(nodes, 0);
 	return (
+		header +
+		summary(shown) +
 		text +
 		(truncated ? t("commands.snapshot.moreElementsNarrowSelectorDepthOr") : "")
 	).trimEnd();
@@ -317,6 +257,11 @@ async function prepareView(
 		scope: {
 			...view,
 			values: options.values,
+			search: options.search && {
+				query: options.search.query.toString(),
+				regex: options.search.query instanceof RegExp,
+				limit: options.search.limit,
+			},
 			modal: scope.modal,
 			blocked: scope.blocked,
 		},
@@ -325,8 +270,13 @@ async function prepareView(
 		// Annotations only show role, name and ref. Never fetch hints or field values here.
 		describe: boxes
 			? undefined
-			: (nodes: AccessibilityNode[]) =>
-					describeNodes(page, flatten(nodes), { ...options, urls: view.urls }),
+			: (nodes: AccessibilityNode[], document: SnapshotDocument) =>
+					describeNodes(
+						page,
+						flatten(nodes),
+						{ values: options.values, urls: view.urls },
+						document,
+					),
 	};
 }
 
@@ -389,7 +339,12 @@ export async function handleSnapshot(
 		};
 		return await captureSnapshot(
 			page,
-			{ ...prepared, expectedNavigation, snapshotId: snapshot?.snapshotId },
+			{
+				...prepared,
+				expectedNavigation,
+				snapshotId: snapshot?.snapshotId,
+				jsonSnapshot: !!options.json && !options.observation && !annotate,
+			},
 			async (
 				title,
 				nodes,
@@ -405,6 +360,25 @@ export async function handleSnapshot(
 						verify,
 					);
 				}
+				// Compare only with the exact revision the caller saw. A compact
+				// response publishes no refs, so unseen targets cannot be used.
+				if (
+					options.since &&
+					options.since === options.identity?.refs.snapshotId &&
+					version.kind === "unchanged"
+				) {
+					refs.clear();
+					return jsonResponse({
+						...snapshot,
+						...version,
+						baseSnapshotId: options.since,
+						refsInvalidated: true,
+					});
+				}
+				const search = options.search
+					? await searchTree(nodes, options.search, refs, nodeRefs)
+					: undefined;
+				const visible = search?.nodes ?? nodes;
 				const blocked = prepared.blocked
 					? t("commands.snapshot.blockedByModalBackgroundElementsHave")
 					: "";
@@ -421,11 +395,20 @@ export async function handleSnapshot(
 						...(options.observation
 							? version
 							: { kind: "full", revision: version.revision }),
-						nodes: snapshotNodes(nodes, nodeRefs),
+						...(search
+							? {
+									search: {
+										total: search.total,
+										shown: search.paths.size,
+										truncated: search.paths.size < search.total,
+									},
+								}
+							: {}),
+						nodes: snapshotNodes(visible, nodeRefs, search),
 					});
 				return {
 					ok: true,
-					data: formatTree(nodes, refs, nodeRefs, header),
+					data: formatTree(visible, refs, nodeRefs, header, search),
 				};
 			},
 		);

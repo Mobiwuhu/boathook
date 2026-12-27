@@ -88,7 +88,7 @@ export async function runPluginCommand({
 	args: string[];
 	json: boolean;
 	onCommand: (command: string) => void;
-}): Promise<void> {
+}): Promise<boolean> {
 	const [id, ...path] = args;
 	if (!id)
 		throw new CommandError(
@@ -118,7 +118,7 @@ export async function runPluginCommand({
 		snapshotId,
 		json: true,
 	});
-	writeCommandResponse(
+	return writeCommandResponse(
 		call.command,
 		result,
 		{ json, session },

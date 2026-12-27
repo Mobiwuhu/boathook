@@ -1,11 +1,69 @@
 import { t } from "@boathook/i18n";
+import type { PageActivity } from "../browser/activity.ts";
 import {
 	type CommandSuccess,
 	commandText,
 	jsonResponse,
+	type Response,
 } from "../ipc/result.ts";
-
 import type { Observation } from "./observe.ts";
+
+// One plan belongs to one request. The supervisor may send a timeout while
+// the handler is still waiting for Chrome, so read the evidence at reply time.
+export class ActionProgress {
+	private tabId?: string;
+	private started = false;
+	private result?: CommandSuccess;
+	private observedTab?: string;
+	private activity?: PageActivity;
+	private network?: Observation["network"];
+
+	bind(tabId: string, activity?: PageActivity) {
+		this.tabId = tabId;
+		this.activity = activity;
+		if (activity) this.observedTab = tabId;
+	}
+
+	start() {
+		// Input setup and the handler can both cause side effects. A driver error
+		// cannot establish whether the page or server applied a write.
+		this.started = true;
+	}
+
+	observing(result: CommandSuccess, tabId: string, activity?: PageActivity) {
+		this.result = result;
+		this.observedTab = tabId;
+		this.activity = activity;
+	}
+
+	finish() {
+		// A driver error reaches the socket after disposal, a hard deadline can
+		// reach it earlier. Keep pending request descriptions across disposal.
+		if (!this.result) this.network = this.activity?.summary(0);
+		this.activity = undefined;
+	}
+
+	receipt(response: Response): Response {
+		if (response.ok || response.report) return response;
+		const tabId = this.tabId;
+		const result = this.result;
+		const observation: Observation | undefined = this.observedTab
+			? {
+					tabId: this.observedTab,
+					status: result ? "timeout" : "skipped",
+					network: this.network ?? this.activity?.summary(0),
+				}
+			: undefined;
+		const report =
+			result && tabId
+				? completedAction(result, true, { tabId, observation })
+				: jsonResponse({
+						action: { tabId, status: this.started ? "unknown" : "not-started" },
+						observation,
+					});
+		return { ...response, report };
+	}
+}
 
 type Details = {
 	observation?: Observation;
@@ -71,9 +129,10 @@ export function completedAction(
 			tabId2: observation.tabId,
 			status: observation.status,
 		});
-		if (observation.status === "completed")
+		if (observation.status !== "completed")
+			data += t("daemon.actionResult.runSnapshotThatTabDoNot");
+		if (observation.status === "completed" || observation.network)
 			data += `\n${JSON.stringify(observation)}`;
-		else data += t("daemon.actionResult.runSnapshotThatTabDoNot");
 	}
 	return { ok: true, data, attachments };
 }

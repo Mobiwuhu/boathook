@@ -415,6 +415,26 @@ describe("session configuration", () => {
 		}
 	});
 
+	test("browser requests validate the entire saved session before opening the socket", async () => {
+		const name = "invalid-record";
+		const { sessionPath } = sessionPaths(name);
+		await mkdir(dirname(sessionPath), { recursive: true });
+		const config = await resolveConfig({});
+		for (const invalid of [
+			{ commands: { timeout: "0s" } },
+			{ plugins: [{ id: "broken", enabled: true }] },
+			{ browser: { unknown: false } },
+		]) {
+			await writeRecord(sessionPath, {
+				name,
+				config: { ...config, ...invalid },
+			});
+			await expect(
+				requests.sessionRequest(name, { command: "title" }),
+			).rejects.toBeInstanceOf(z.ZodError);
+		}
+	});
+
 	test("the declared language default is shared by requests and inspection and stays global", async () => {
 		const { language } = fields;
 		try {

@@ -94,19 +94,17 @@ function report(
 	const lines: string[] = [];
 	if (filled.length && !json) {
 		lines.push(
-			t("commands.form.filledField", {
-				length: filled.length,
-				suffix: filled.length === 1 ? "" : "s",
-			}),
+			filled.length === 1
+				? t("commands.form.filledOneField")
+				: t("commands.form.filledFields", { length: filled.length }),
 			...filled.map(({ key, result }) => `  ✓ ${key}: ${result}`),
 		);
 	}
 	if (!errors.length) return { ok: true, data: lines.join("\n") };
 	lines.push(
-		t("commands.form.failedField", {
-			length: errors.length,
-			suffix: errors.length === 1 ? "" : "s",
-		}),
+		errors.length === 1
+			? t("commands.form.failedOneField")
+			: t("commands.form.failedFields", { length: errors.length }),
 		...errors.map(({ key, message }) => `  ✗ ${key}: ${message}`),
 	);
 	return {

@@ -43,6 +43,12 @@ boathook --session qa snapshot --selector a
 
 默认显示无障碍树。`-i` 或 `--interactive` 保留控件、标题、状态和对话框。`--selector CSS` 将范围限定为当前帧内唯一匹配的元素。`--depth N` 限制显示深度，根节点从 0 算起。`--compact` 隐去无名分组并保留其中的内容。`--urls` 显示解析后的 HTTP(S) 链接目标，省去凭据、查询参数和锚点。可见模态框打开时，默认范围跟随模态框。显式选择背景范围时，只能查看内容，结果不含引用。
 
+运行 `boathook --json --session qa snapshot --regex '^Save' --max-results 2`，在当前视图中只读搜索，显示前两处命中及其祖先与相邻节点。`--text save` 按字面查找子串，忽略大小写。`--regex` 区分大小写。两者都检索名称、提示与 `--urls` 显示的链接网址，排除表单值。
+
+`data.search` 返回命中总数 `total`、显示数 `shown` 和截断标记 `truncated`。命中项的 `matchPath` 是筛选前视图中从 0 开始的索引路径。只有命中项可能带引用。即使只显示一条，也要查看总数再选择操作目标。搜索成功后，旧引用失效，即使没有匹配项。
+
+只读轮询时，在相同的 `--json` 快照命令后加 `--since SNAPSHOT_ID`，传入此标签页上一份结果的 `data.snapshotId`。文档、视图与驱动节点均未变时，`kind: "unchanged"` 省略 `nodes`，返回 `baseSnapshotId`、`baseRevision`、新 ID 和修订号，以及 `refsInvalidated: true`。保留原内容，丢弃全部旧引用，下一次轮询使用新 ID。基线不符或过期时返回完整结果。需要操作元素时去掉 `--since` 重新获取引用。
+
 ### 比较两个网址
 
 ```bash
@@ -119,7 +125,9 @@ boathook --session qa --tab home tab keep throttled
 
 用 `boathook --json session status qa` 查看 `activeCommand.phase`。执行中为 `running`，超时后仍在收尾时为 `draining`。排队超时的命令没有执行。执行超时通常返回 `COMMAND_OUTCOME_UNKNOWN`。重试写操作前先核对结果。boathook 不会自动重放命令。执行 `click` 或 `dblclick` 时，如果 CLI 断开，驱动会取消对元素可操作状态的等待。已经发给 Chrome 的输入仍可能生效。
 
-命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
+命令超时或 CLI 意外断开时，boathook 会终止 `run-code` 的脚本 Worker。每次脚本结束时，boathook 都会取消该脚本在驱动中尚未完成的操作，包括还在等待匹配元素的点击和填表。请在脚本返回前用 `await` 等待需要完成的操作。
+
+对于普通浏览器调用和插件命令，boathook 会停止等待，撤销旧命令发起新浏览器操作的权限，保留标签页和会话。同一页的下一条命令可以在旧调用返回前开始。已经交给 Chrome 的点击、导航、网页脚本和网络请求仍可能生效。网页内部的同步死循环仍可能让该页失去响应。
 
 排队中的会话命令可能让所有标签页的后续命令等待。运行 `boathook --json session status qa`，在 `data.running` 中查找 `data.queued.barrier.waitingFor` 列出的标签页 ID，就能定位队列中第一条独占命令在等待哪些操作。`data.queued.count` 是当前排队的命令总数。
 
@@ -507,7 +515,11 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。
 
-先看 `data.action.status`。动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
+内置页面动作即使返回 JSON 错误，也应检查 `data.action.status`。`not-started` 表示尚未进入输入准备和动作处理，`unknown` 表示动作可能已经生效，请先核对目标再决定是否重试。原错误和退出码保持不变。使用 `--observe` 时，`skipped` 表示没有进行后续页面读取，网络摘要仍可能包含请求。规划前报错或客户端断连时，可能拿不到动作回执。
+
+动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
+
+`data.observation.network.requestIds` 列出观察窗口内该页发起的前 20 个 HTTP 请求 ID。`requests` 是总数，`truncated` 表示是否省略了 ID。观察超时时也会保留已收集到的摘要。历史淘汰前，在同一页用 `network request-body ID` 和 `network response-body ID` 核对详情。窗口内可能混入后台请求，延迟请求可能落在窗口外。即使 `settled` 为真，也应核对目标对象和保存后的值。
 
 如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，只需在观察页重新运行 `snapshot`。重复操作可能导致二次提交。遇到弹窗时先答复，即可取得原动作的结果。
 
@@ -724,6 +736,23 @@ boathook --json --session qa \
 项目模块可以导入依赖，默认导出的函数接收 `{ page, context, input, args, signal }`。内联代码也可直接使用这五个变量。内联代码与 `--filename` 二选一。相对路径按调用目录解析。通过 `--input-json JSON`、`--input FILE` 或标准输入 `--input -` 传入 JSON。`--` 后的参数原样传给 `args`。把 `signal` 交给支持取消的操作，便于显式停止会话时协作收尾。
 
 每次执行 `run-code` 都会新建一个 Bun Worker。请在返回前等待需要的回调。脚本中的全局变量、事件监听器和路由处理器只在本次调用内有效。Worker 退出时，boathook 会中止仍在等待脚本路由处理器应答的 HTTP 请求。已经放行的请求仍可能完成。命令超时可能让脚本来不及执行 `finally`。如需在脚本里捕获 `TimeoutError`，请给具体的 Playwright 操作设置更短的超时。
+
+## 在一个会话中连续执行命令
+
+用 `batch` 复用 CLI 进程。每行发送一个由参数字符串组成的 JSON 数组，省略可执行文件名。指定 `--json` 后，每行返回一份与单次调用相同的 JSON 回执。客户端可以先读取快照，再把其中的 ref 写入下一行。
+
+```bash
+boathook --json --session qa --timeout 5000 batch <<'END'
+["title"]
+["--timeout","10000","snapshot","-i"]
+END
+```
+
+在外层用 `--session NAME`、`BOATHOOK_SESSION` 或 `--draft NAME` 选择目标，并选定输出格式。`--tab`、`--snapshot-id`、`--input-hold` 和 `--observe` 写在对应行的命令前。外层 `--timeout` 对每条命令分别生效，行内可以覆盖。两处均省略时沿用命令原有时限。
+
+输入采用 UTF-8，每行最多 1 MiB。末行可直接以文件结束符收尾。空输入、空行或无效数组会报错。只接受浏览器命令和已启用的插件动作。本机管理命令、帮助、嵌套批次、`eval --stdin` 和 `run-code --input -` 均不可用。可以直接传入表达式或脚本输入，也可用 `--input FILE` 传入脚本数据。
+
+发送输入时同步读取标准输出。CLI 写完当前回执才提交下一条命令，首次失败即以非零状态退出。每条命令独立排队，其他客户端可在两条命令之间操作。已完成的修改会保留。断连或超时后，先核对页面或服务端状态再决定是否重做写操作。
 
 ## 读取 JSON 回执
 

@@ -12,7 +12,6 @@ import type { ReadCliInput } from "./definitions/definition.ts";
 const EVAL_SOURCE_LIMIT = 128 * 1024;
 
 export const evalStdin: ReadCliInput = async (input, stdin) => {
-	if (input.stdin !== true) return;
 	if (input.expression !== undefined)
 		throw invalidSource(t("commands.eval.chooseAnExpressionOrStdin"));
 	const decoder = new TextDecoder("utf-8", { fatal: true });

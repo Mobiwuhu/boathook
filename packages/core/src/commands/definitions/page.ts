@@ -43,6 +43,7 @@ import {
 	changePage,
 	commandGroup,
 	inputAction,
+	invalidArguments,
 	parsedContextCommand,
 	parsedPageCommand,
 	readPage,
@@ -51,9 +52,9 @@ import { domCommands } from "./dom.ts";
 import { findCommands } from "./find.ts";
 import { inputCommands } from "./input.ts";
 import {
+	snapshotInput,
+	snapshotOptions,
 	snapshotViewAliases,
-	snapshotViewInput,
-	snapshotViewOptions,
 } from "./snapshot-options.ts";
 
 export const pageCommands = {
@@ -121,14 +122,21 @@ export const pageCommands = {
 		behavior: readPage,
 		description: t("help.page.showSelectedDocumentSAccessibilityTree"),
 		usage: t("help.page.jsonSessionNameSnapshotInteractiveSelector"),
-		options: snapshotViewOptions,
+		options: snapshotOptions,
 		alias: snapshotViewAliases,
-		run: ({ target, request, identity, input: { options } }) =>
-			handleSnapshot(target(), {
-				...snapshotViewInput(options),
-				json: request.json,
-				identity,
-			}),
+		plan: ({ options }) => {
+			const input = snapshotInput(options);
+			return {
+				run: ({ target, request, identity }) =>
+					input.since && !request.json
+						? invalidArguments(t("commands.snapshot.sinceNeedsJson"))
+						: handleSnapshot(target(), {
+								...input,
+								json: request.json,
+								identity,
+							}),
+			};
+		},
 	}),
 	...inputCommands,
 	find: findCommands,
@@ -257,7 +265,7 @@ export const pageCommands = {
 		}),
 
 		syntax: "delimited",
-		readCliInput: evalStdin,
+		readCliInput: { field: "stdin", value: true, read: evalStdin },
 		plan: ({ args, options }) => {
 			const expression = evalArguments(args.expression ?? [], !!options.stdin);
 			return { run: ({ target }) => handleEval(target(), expression) };
@@ -269,7 +277,7 @@ export const pageCommands = {
 		args: scriptArguments,
 		options: scriptOptions,
 		syntax: "delimited",
-		readCliInput: scriptStdin,
+		readCliInput: { field: "input", value: "-", read: scriptStdin },
 		plan: ({ args, options }) => {
 			const prepare = prepareScript(args, options);
 			return {

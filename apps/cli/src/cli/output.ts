@@ -3,7 +3,7 @@ import {
 	commandText,
 	type Response,
 	SessionStopError,
-} from "@boathook/core";
+} from "@boathook/core/client";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 
 function commandData(result: CommandSuccess): unknown {
@@ -14,19 +14,28 @@ type OutputTarget = { json?: boolean; session?: string };
 
 type OutputDetails = Pick<Response, "attachments"> & { text?: string };
 
-export function writeCommandResponse(
+export async function writeCommandResponse(
 	command: string,
 	response: Response,
 	target: OutputTarget,
 	failureCode = "COMMAND_FAILED",
-): void {
+): Promise<boolean> {
 	if (response.ok) {
-		writeResult(command, commandData(response), {
+		const line = formatResult(command, commandData(response), {
 			...target,
 			attachments: response.attachments,
 			...(!target.json && { text: commandText(response) }),
 		});
-		return;
+		// Wait for the actual receipt, including a large pipe write, before handing
+		// control back to a caller that can dispatch another command.
+		try {
+			await Bun.write(Bun.stdout, line);
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+			process.exitCode = 1;
+			return false;
+		}
 	}
 	const error = new CommandError(
 		response.code ?? failureCode,
@@ -34,24 +43,29 @@ export function writeCommandResponse(
 		response.exitCode ?? 1,
 	);
 	if (response.report && !target.json) {
-		process.exitCode = error.exitCode;
 		process.stdout.write(
 			/* i18n-technical: Emit already formatted report */ `${commandText(response.report)}\n`,
 		);
-		return;
+		// A structured receipt can describe a completed action without explaining
+		// a subsequent cleanup failure. Only text reports stand on their own.
+		if (response.report.format !== "json") {
+			process.exitCode = error.exitCode;
+			return false;
+		}
 	}
 	writeError(command, error, target.json, target.session, {
 		data: response.report && commandData(response.report),
 		details: response.details,
 		attachments: response.attachments,
 	});
+	return false;
 }
 
-export function writeResult(
+function formatResult(
 	command: string,
 	data: unknown,
 	options: OutputTarget & OutputDetails,
-): void {
+) {
 	const output = options.json
 		? JSON.stringify({
 				ok: true,
@@ -61,9 +75,15 @@ export function writeResult(
 				attachments: options.attachments,
 			})
 		: (options.text ?? JSON.stringify(data));
-	process.stdout.write(
-		/* i18n-technical: Emit already formatted command response */ `${output}\n`,
-	);
+	return `${output}\n`;
+}
+
+export function writeResult(
+	command: string,
+	data: unknown,
+	options: OutputTarget & OutputDetails,
+): void {
+	process.stdout.write(formatResult(command, data, options));
 }
 
 export function writeError(

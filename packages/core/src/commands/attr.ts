@@ -3,7 +3,8 @@ import { singleElement } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { readField, readFields } from "./dom-read.ts";
+import { readFields } from "./dom-fields.ts";
+import { readField } from "./dom-read.ts";
 
 export async function handleAttr(
 	page: DocumentRoot,

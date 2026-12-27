@@ -7,14 +7,17 @@ import {
 	verifyDocuments,
 	withRefState,
 } from "../packages/core/src/browser/refs.ts";
+import { pageCommands } from "../packages/core/src/commands/definitions/page.ts";
 import {
 	handleSnapshot,
 	readSnapshotTree,
 } from "../packages/core/src/commands/snapshot.ts";
+import { prepareCli } from "./support/commands.ts";
 import { documentFixture } from "./support/refs.ts";
 
 function mockPage(linked: unknown[]) {
 	return {
+		evaluate: async () => false,
 		evaluateHandle: async () => documentFixture(),
 		locator: mock((selector: string) => ({
 			ariaSnapshotJSON: mock(async () => linked),
@@ -58,6 +61,7 @@ test("annotation takes one structured snapshot and only resolves child or missin
 				return selector === "aria-ref=f2e8" ? nested : null;
 			},
 		}),
+		evaluate: async () => false,
 		evaluateHandle: async () => documentFixture(),
 		title: async () => "Fixture",
 	};
@@ -95,6 +99,140 @@ test("annotation takes one structured snapshot and only resolves child or missin
 	clearRefs(refs);
 });
 
+test("matches repeated controls by driver ref after navigation despite reordering and replacement", async () => {
+	const refs = createRefState();
+	const buttons = Array.from({ length: 48 }, (_, index) => ({
+		role: "button",
+		name: "Edit",
+		ref: `f2e${index}`,
+	}));
+	const elements = buttons.toReversed().map((marker) => ({
+		_ariaRef: marker,
+		isConnected: true,
+		getAttribute: (attr: string) =>
+			attr === "id"
+				? `id-${marker.ref}`
+				: attr === "aria-expanded"
+					? "false"
+					: null,
+		querySelector: () => null,
+		closest: () => null,
+	}));
+	// The original has disappeared between the ARIA read and the metadata read.
+	elements[1] = { ...elements[1], _ariaRef: { ...buttons[0], ref: "f2e500" } };
+	const calls: string[] = [];
+	const doc = {
+		querySelectorAll: (selector: string) => {
+			calls.push(selector);
+			return elements;
+		},
+	};
+	const page = {
+		...(mockPage([]) as object),
+		evaluateHandle: async () => ({
+			dispose: async () => {},
+			evaluate: async (
+				fn: (arg: { doc: typeof doc }, fields: unknown) => unknown,
+				fields: unknown,
+				options?: { isolatedContext?: boolean },
+			) => {
+				expect(options?.isolatedContext).toBe(true);
+				return fn({ doc }, fields);
+			},
+		}),
+		locator: (selector: string) => ({
+			ariaSnapshotJSON: async () => buttons,
+			evaluateAll: async (
+				fn: (nodes: typeof elements, arg: unknown) => unknown,
+				arg: unknown,
+			) => {
+				if (selector.includes(":modal")) return -1;
+				calls.push(selector);
+				return fn(
+					elements.filter((el) => `aria-ref=${el._ariaRef.ref}` === selector),
+					arg,
+				);
+			},
+		}),
+	};
+	const result = await withRefState(refs, () =>
+		handleSnapshot(page as never, { json: true }),
+	);
+	expect(result.ok).toBe(true);
+	if (!result.ok) throw Error(result.error);
+	const nodes = (
+		result.data as {
+			nodes: { ref: string; hint?: string; expanded?: boolean }[];
+		}
+	).nodes;
+	for (const [index, node] of nodes.entries()) {
+		expect(refs.entries.get(node.ref)?.driverRef).toBe(buttons[index]?.ref);
+		expect(node.hint).toBe(index === 46 ? undefined : `id-f2e${index}`);
+		expect(node.expanded).toBe(index === 46 ? undefined : false);
+	}
+	expect(calls).toEqual(["*", "aria-ref=f2e46"]);
+	expect(refs.documents).toHaveLength(1);
+});
+
+test("one document read covers field previews and keeps unavailable or private values absent", async () => {
+	const fields = Array.from({ length: 48 }, (_, i) => ({
+		role: "textbox",
+		name: "Field " + i,
+		ref: "f3e" + i,
+	}));
+	const read = mock(
+		async (
+			_fn: unknown,
+			{ batch }: { batch: Record<string, { value: boolean }> },
+		) =>
+			Object.fromEntries(
+				Object.entries(batch)
+					.toReversed()
+					.flatMap(([ref, options]) => {
+						expect(options.value).toBe(true);
+						if (ref === "f3e2") return [];
+						return [
+							[ref, ref === "f3e1" ? {} : { value: ref === "f3e0" ? "" : ref }],
+						];
+					}),
+			),
+	);
+	const exact: string[] = [];
+	const page = {
+		...(mockPage([]) as object),
+		evaluateHandle: async () => ({ ...documentFixture(), evaluate: read }),
+		locator: (selector: string) => ({
+			ariaSnapshotJSON: async () => fields,
+			evaluateAll: async () => {
+				if (selector.includes(":modal")) return -1;
+				exact.push(selector);
+				return { single: { value: "recovered" } };
+			},
+		}),
+	};
+	const result = await handleSnapshot(page as never, { json: true });
+	if (!result.ok) throw Error(result.error);
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(exact).toEqual(["aria-ref=f3e2"]);
+	const nodes = (result.data as { nodes: { value?: string }[] }).nodes;
+	expect(nodes.map((n) => n.value)).toEqual([
+		"",
+		undefined,
+		"recovered",
+		...fields.slice(3).map((f) => f.ref),
+	]);
+	read.mockClear();
+	exact.length = 0;
+	const observation = await handleSnapshot(page as never, {
+		json: true,
+		values: false,
+		observation: true,
+	});
+	expect(observation.ok).toBe(true);
+	expect(read).not.toHaveBeenCalled();
+	expect(exact).toEqual([]);
+});
+
 test("plain buttons share a disclosure check and keep driver metadata private", async () => {
 	const locator = mock((_selector: string) => ({
 		count: async () => 0,
@@ -106,10 +244,20 @@ test("plain buttons share a disclosure check and keep driver metadata private", 
 				ref: `e${i + 1}`,
 			})),
 	}));
-	const page = { ...(mockPage([]) as object), locator };
+	const read = mock(
+		async (_fn: unknown, { batch }: { batch: Record<string, unknown> }) =>
+			Object.fromEntries(Object.keys(batch).map((key) => [key, {}])),
+	);
+	const page = {
+		...(mockPage([]) as object),
+		locator,
+		evaluateHandle: async () => ({ ...documentFixture(), evaluate: read }),
+	};
 	const result = await handleSnapshot(page as never, { json: true });
 	expect(result.ok).toBe(true);
 	expect(JSON.stringify(result)).not.toContain("driverRef");
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(Object.keys(read.mock.calls[0]?.[1].batch ?? {})).toHaveLength(60);
 	expect(
 		locator.mock.calls.filter(([selector]) => selector.startsWith("aria-ref=")),
 	).toHaveLength(0);
@@ -123,7 +271,11 @@ test("pins a child document before per-node enrichment and checks it again after
 		...(mockPage([]) as object),
 		locator: (selector: string) => ({
 			ariaSnapshotJSON: async () => [
-				{ role: "button", ref: "f1e19", name: "Save" },
+				{
+					role: "iframe",
+					ref: "f2e1",
+					children: [{ role: "button", ref: "f1e19", name: "Save" }],
+				},
 			],
 			elementHandle: async () => {
 				if (replaced) throw Error("first row has already been replaced");
@@ -393,6 +545,7 @@ describe("handleSnapshot", () => {
 			] as const) {
 				const ariaSnapshotJSON = mock(async () => []);
 				const page = {
+					evaluate: async () => false,
 					evaluateHandle: async () => documentFixture(),
 					locator: () => ({
 						evaluateAll: async () => -1,
@@ -435,7 +588,7 @@ describe("handleSnapshot", () => {
 				...(mockPage([
 					{ role: "button", name: "Other", ref: "e16" },
 				]) as object),
-				evaluateHandle: async () => ({ dispose }),
+				evaluateHandle: async () => ({ ...documentFixture(), dispose }),
 				title: async () => {
 					throw Error("after driver");
 				},
@@ -462,6 +615,7 @@ describe("handleSnapshot", () => {
 	test("returns error when ariaSnapshotJSON fails", async () => {
 		clearRefs();
 		const page = {
+			evaluate: async () => false,
 			evaluateHandle: async () => documentFixture(),
 			locator: mock((_s: string) => ({
 				evaluateAll: async () => -1,
@@ -487,7 +641,7 @@ test("a cancelled capture cannot publish or leak handles", async () => {
 	const dispose = mock(async () => {});
 	const page = {
 		...(mockPage([{ role: "button", name: "Stale", ref: "e17" }]) as object),
-		evaluateHandle: async () => ({ dispose }),
+		evaluateHandle: async () => ({ ...documentFixture(), dispose }),
 		title: async () => {
 			stop.abort();
 			return "Cancelled";
@@ -542,4 +696,222 @@ test("fragment navigation keeps a document alive and replacement releases it onc
 	expect(await verifyDocuments(state)).toBe(false);
 	expect(state.entries.size).toBe(0);
 	expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+describe("read-only snapshot search", () => {
+	const prepare = (...args: string[]) =>
+		prepareCli(pageCommands.snapshot, "snapshot", args);
+	const rows = [
+		{ role: "button", name: "Edit", ref: "e1" },
+		{ role: "button", name: "Notes", ref: "e2" },
+		{ role: "button", name: "Edit", ref: "e3" },
+		{ role: "button", name: "Edit", ref: "e4" },
+	];
+	async function run(json: boolean, ...args: string[]) {
+		const action = prepare(...args);
+		if (!action.ok) throw new Error(action.error);
+		const state = createRefState();
+		const page = mockPage([
+			{ role: "group", name: "Orders", ref: "e8", children: rows },
+		]);
+		const result = await withRefState(state, () =>
+			action.run({
+				target: () => page,
+				request: { json },
+				identity: { id: "tab", refs: state },
+			} as never),
+		);
+		if (!result.ok) throw new Error(result.error);
+		const entries = [...state.entries.values()];
+		clearRefs(state);
+		return { entries, data: result.data };
+	}
+	test("reports every match, preserves original paths and publishes only displayed hits", async () => {
+		const { data, entries } = await run(
+			true,
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"2",
+		);
+		expect(
+			entries.map((e) => [e.driverRef, e.nthMatch, e.totalMatches]),
+		).toEqual([
+			["e1", 0, 3],
+			["e3", 1, 3],
+		]);
+		expect(JSON.parse(JSON.stringify(data))).toMatchObject({
+			search: { total: 3, shown: 2, truncated: true },
+			nodes: [
+				{
+					name: "Orders",
+					children: [
+						{ name: "Edit", matchPath: [0, 0], ref: entries[0]?.ref },
+						{ name: "Notes" },
+						{ name: "Edit", matchPath: [0, 2], ref: entries[1]?.ref },
+					],
+				},
+			],
+		});
+		expect(JSON.stringify(data).match(/"ref":/g)).toHaveLength(2);
+	});
+	test("literal matching ignores case, respects view and distinguishes an empty result", async () => {
+		const { data, entries } = await run(
+			true,
+			"-i",
+			"--text",
+			"eDiT",
+			"--max-results",
+			"1",
+		);
+		expect(data).toMatchObject({
+			search: { total: 3, shown: 1, truncated: true },
+			nodes: [{ matchPath: [0], ref: entries[0]?.ref }, { name: "Notes" }],
+		});
+		for (const args of [
+			["--text", ".*"],
+			["--regex", "^edit$"],
+			["--depth", "0", "--text", "Edit"],
+		]) {
+			const noMatch = await run(true, ...args);
+			expect(noMatch.data).toMatchObject({
+				search: { total: 0, shown: 0, truncated: false },
+				nodes: [],
+			});
+			expect(noMatch.entries).toEqual([]);
+		}
+	});
+	test("plain text marks hits and keeps the full duplicate count", async () => {
+		const { data, entries } = await run(
+			false,
+			"--text",
+			"edit",
+			"--max-results",
+			"1",
+		);
+		expect(data).toContain(`> ${entries[0]?.ref} [button] "Edit" (1 of 3)`);
+		expect(data).toContain('[group] "Orders"');
+		expect(data).toContain('[button] "Notes"');
+		expect(entries).toHaveLength(1);
+	});
+	test("rejects invalid input before a snapshot can replace any refs", () => {
+		for (const args of [
+			["--text"],
+			["--regex", ""],
+			["--regex", "("],
+			["--regex", "(a+)+"],
+			["--text", "a", "--regex", "b"],
+			["--text", "a", "--text", "b"],
+			["--max-results", "1"],
+			...["0", "-1", "1.5", "9007199254740992"].map((value) => [
+				"--text",
+				"x",
+				"--max-results",
+				value,
+			]),
+		]) {
+			expect(prepare(...args)).toMatchObject({
+				ok: false,
+				code: "INVALID_ARGUMENTS",
+			});
+		}
+	});
+});
+
+test("compact replies require the immediately preceding JSON view, document and driver identity", async () => {
+	const refs = createRefState();
+	const identity = { id: "t", refs };
+	const take = (
+		since?: string,
+		token = "e1",
+		name = "Save",
+		interactive = false,
+	) => {
+		const page = mockPage([{ role: "button", name, ref: token }]);
+		return withRefState(refs, () =>
+			handleSnapshot(page, { identity, json: true, since, interactive }),
+		);
+	};
+	const first = await take();
+	expect(first).toMatchObject({
+		ok: true,
+		data: { kind: "full", nodes: [{ name: "Save" }] },
+	});
+	const base = refs.snapshotId;
+	expect(refs.entries.size).toBe(1);
+	const unchanged = await take(base);
+	expect(unchanged).toMatchObject({
+		ok: true,
+		data: {
+			kind: "unchanged",
+			tabId: "t",
+			snapshotId: refs.snapshotId,
+			baseSnapshotId: base,
+			baseRevision: 1,
+			revision: 2,
+			refsInvalidated: true,
+		},
+	});
+	expect(unchanged).not.toHaveProperty("data.nodes");
+	expect(refs.snapshotId).not.toBe(base);
+	expect(refs.entries.size).toBe(0);
+	expect(await take(refs.snapshotId)).toMatchObject({
+		data: { kind: "unchanged", baseRevision: 2 },
+	});
+	expect(await take(base)).toMatchObject({ data: { kind: "full" } });
+	expect(await take(refs.snapshotId, "e9")).toMatchObject({
+		data: { kind: "full", nodes: [{ name: "Save" }] },
+	});
+	expect(await take(refs.snapshotId, "e9", "Submit")).toMatchObject({
+		data: { kind: "full" },
+	});
+	expect(await take(refs.snapshotId, "e9", "Submit", true)).toMatchObject({
+		data: { kind: "full" },
+	});
+	refs.navigation++;
+	expect(await take(refs.snapshotId, "e9", "Submit", true)).toMatchObject({
+		data: { kind: "full" },
+	});
+	expect(refs.entries.size).toBe(1);
+	clearRefs(refs);
+});
+
+test("a narrow scope uses the captured document to read one expansion state, with no per-element lookup", async () => {
+	const lookups: string[] = [];
+	const button = {
+		_ariaRef: { ref: "f2e8" },
+		isConnected: true,
+		getAttribute: (key: string) => (key === "aria-expanded" ? "false" : null),
+	};
+	const doc = { querySelectorAll: () => [button], querySelector: () => null };
+	const page = {
+		evaluate: async () => false,
+		evaluateHandle: async () => ({
+			evaluate: async (
+				fn: (arg: { doc: typeof doc }, input: unknown) => unknown,
+				arg: unknown,
+			) => fn({ doc }, arg),
+			dispose: async () => {},
+		}),
+		title: async () => "Scoped",
+		locator: (selector: string) => {
+			lookups.push(selector);
+			return {
+				ariaSnapshotJSON: async () => [
+					{ name: "Edit", role: "button", ref: "f2e8" },
+				],
+				count: async () => 1,
+				evaluateAll: async () => -1,
+			};
+		},
+	};
+	const result = await handleSnapshot(page as never, {
+		selector: "#row",
+		json: true,
+	});
+	expect(result).toMatchObject({
+		ok: true,
+		data: { nodes: [{ name: "Edit", expanded: false }] },
+	});
+	expect(lookups).toEqual(["css=#row"]);
 });

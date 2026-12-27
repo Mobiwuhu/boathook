@@ -16,7 +16,7 @@ import { driverOptions } from "./driver.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;
-type ImageFormat = "png" | "jpeg";
+type Encoding = { format: "png" | "jpeg"; optimizeForSpeed?: boolean };
 type CaptureScope = { viewport: boolean; locator?: Locator };
 export type CaptureOptions = CaptureScope & {
 	path: string;
@@ -24,6 +24,8 @@ export type CaptureOptions = CaptureScope & {
 	verify?: () => Promise<void>;
 };
 const maxHeight = 16_384;
+// Faster lossless encoding produces larger files. Keep diagnostic uploads compact.
+const fastPng = { format: "png", optimizeForSpeed: true } as const;
 // The pinned Bun runtime has Image.metadata, ahead of the workspace typings.
 const { Image } = Bun as typeof Bun & {
 	Image: new (
@@ -88,7 +90,7 @@ export class PageImages {
 	};
 
 	private async read(
-		format: ImageFormat,
+		encoding: Encoding,
 		before: Measurement,
 		{ kind, css }: Capture,
 		signal?: AbortSignal,
@@ -105,7 +107,7 @@ export class PageImages {
 					this.display.client.send(
 						"Page.captureScreenshot",
 						{
-							format,
+							...encoding,
 							captureBeyondViewport: clipped,
 							clip: clipped ? { ...css, scale: 1 } : undefined,
 						},
@@ -139,7 +141,7 @@ export class PageImages {
 		const before = await measure(page);
 		const geometry = bounds(before, viewport);
 		const bytes = await this.read(
-			/\.jpe?g$/i.test(path) ? "jpeg" : "png",
+			{ format: /\.jpe?g$/i.test(path) ? "jpeg" : "png" },
 			before,
 			geometry,
 			signal,
@@ -176,7 +178,7 @@ export class PageImages {
 
 	async sample(page: Page, options: CaptureScope, signal?: AbortSignal) {
 		return this.source(page, options, async (source, geometry) => {
-			const bytes = await this.read("png", source.before, geometry, signal);
+			const bytes = await this.read(fastPng, source.before, geometry, signal);
 			signal?.throwIfAborted();
 			if (!(await unchanged(page, source)))
 				throw new Error(
@@ -194,7 +196,7 @@ export class PageImages {
 			const { css } = geometry;
 			const url = page.url();
 			const bytes = await this.read(
-				annotations ? "png" : format,
+				annotations || format === "png" ? fastPng : { format },
 				before,
 				geometry,
 				signal,

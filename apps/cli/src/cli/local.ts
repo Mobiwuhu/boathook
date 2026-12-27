@@ -1,8 +1,4 @@
-import {
-	bindFields,
-	type CommandContract,
-	requireTemplateLoginSession,
-} from "@boathook/core";
+import { bindFields, type CommandContract } from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import {
 	CommandError,
@@ -11,7 +7,7 @@ import {
 } from "@boathook/plugin-sdk";
 import { z } from "zod";
 import { readOperands } from "./operands.ts";
-import { selectSession } from "./options.ts";
+import { requireTemplateLoginSession, selectSession } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 
 type Runner<Input> =

@@ -43,6 +43,12 @@ Use the ref printed in your snapshot. For example, `boathook --session qa assert
 
 The default view shows the accessibility tree. Use `-i` or `--interactive` for controls, headings, status and dialogs. `--selector CSS` scopes the tree to a unique element in the selected frame. `--depth N` limits the displayed depth starting at 0. `--compact` removes unnamed grouping containers while keeping their contents. `--urls` adds resolved HTTP(S) link destinations without credentials, queries or fragments. The default scope follows a visible modal. Explicit background scopes are read-only and have no refs.
 
+Search the current view without clicking. `boathook --json --session qa snapshot --regex '^Save' --max-results 2` shows the first two matches with their ancestors and neighboring siblings. Use `--text save` for a case-insensitive substring. Regular expressions are case-sensitive. Both check names, hints and link destinations shown by `--urls`. Form values are excluded from matching.
+
+`data.search` reports `total`, `shown` and `truncated`. Each hit has a zero-based `matchPath` in the view before filtering. Only hits can have refs. A limit of one still reports the full count. Check it before choosing a target. Search replaces previous refs even if it finds nothing.
+
+For read-only polling, add `--since SNAPSHOT_ID` to the same `--json` snapshot command. Pass the latest `data.snapshotId` from this tab. If the same document, view and driver nodes still match, `kind: "unchanged"` omits `nodes` and returns `baseSnapshotId`, `baseRevision`, the new ID and revision, and `refsInvalidated: true`. Keep the previous content, discard all refs and use the new ID for the next poll. A different or expired baseline returns a full result. Omit `--since` to get actionable refs.
+
 ### Compare two URLs
 
 ```bash
@@ -119,7 +125,9 @@ Pass `--timeout` in milliseconds before the command to override both limits for 
 
 Check `activeCommand.phase` with `boathook --json session status qa`. The command is `running` during execution and `draining` while finishing cleanup after a timeout. A command that times out in the queue never runs. An execution timeout normally returns `COMMAND_OUTCOME_UNKNOWN`. Check the result before retrying a write. boathook never replays a command automatically. If the CLI disconnects during a `click` or `dblclick`, the driver cancels any remaining wait for the element to become actionable. Input already dispatched to Chrome may still take effect.
 
-On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. For ordinary browser calls and plugin commands, it stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
+On timeout or unexpected CLI disconnect, boathook terminates the worker for `run-code`. Whenever a script ends, boathook cancels its pending driver operations, including clicks and fills still waiting for a matching element. Await every action you want the script to complete.
+
+For ordinary browser calls and plugin commands, boathook stops waiting and revokes permission to issue new browser actions. The tab and session stay open. A later command can start before the old reply arrives, even on the same tab. A click, navigation, script in Chrome or network request already dispatched may still take effect. A synchronous loop inside the document can still block that page.
 
 A queued session command can delay later work on every tab. In `boathook --json session status qa`, match the tab IDs in `data.queued.barrier.waitingFor` to `data.running` to see which commands the first queued session command is waiting for. `data.queued.count` counts all waiting commands.
 
@@ -507,7 +515,11 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output.
 
-Check `data.action.status` first. After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
+For built-in page actions, check `data.action.status` even on JSON errors. `not-started` means the action did not enter input setup or its handler. `unknown` means the action may already have taken effect. Check the target before trying again. The original error and exit status still apply. If observation was requested, `skipped` means no follow-up read ran. The network summary can still contain requests. An error before planning or a disconnected client can leave no action report.
+
+After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
+
+`data.observation.network.requestIds` lists the first 20 HTTP requests that started on the observed tab during this window. `requests` counts them all and `truncated` flags omitted IDs. An observation timeout can still include the partial summary. Use `network request-body ID` and `network response-body ID` on that tab before history expires. Background traffic can overlap an action and delayed requests can start after the window. Check the target and the saved value even when `settled` is true.
 
 If the action completed and observation reports `busy`, `failed` or `timeout`, run `snapshot` on the observation tab. Repeating the action could submit the form twice. If a dialog intervenes, answer it to receive the result.
 
@@ -724,6 +736,23 @@ boathook --json --session qa \
 Modules can import project dependencies. Their exported function receives `{ page, context, input, args, signal }`. Inline code has the same five variables in scope. Choose either inline code or `--filename`. File paths resolve from the caller’s working directory. Pass JSON with `--input-json JSON`, `--input FILE` or `--input -` for stdin. Words after `--` reach `args` unchanged. Forward `signal` to cancellable operations for graceful session shutdown.
 
 Each `run-code` invocation uses a fresh Bun worker. Await any callbacks you need before returning. Globals, listeners and route handlers in the worker end with the invocation. When the worker exits, boathook aborts HTTP requests still waiting for a decision from its route handlers. Requests already released to the network can still complete. A command deadline may interrupt the worker before `finally` runs. Set a shorter Playwright timeout on individual actions if you want to catch `TimeoutError` in your script.
+
+## Send several commands to one session
+
+Use `batch` to keep the CLI process open between commands. Send one JSON array of argument strings per line, without the executable name. With `--json` each line returns the usual JSON result, so a client can read the snapshot and send a second line using one of its refs.
+
+```bash
+boathook --json --session qa --timeout 5000 batch <<'END'
+["title"]
+["--timeout","10000","snapshot","-i"]
+END
+```
+
+Choose `--session NAME`, `BOATHOOK_SESSION` or `--draft NAME` and the output format once. Put `--tab`, `--snapshot-id`, `--input-hold` and `--observe` before the command on the relevant line. The outer `--timeout` applies separately to each command unless the line overrides it. Without either value the standard command deadlines apply.
+
+Use UTF-8, up to 1 MiB per line. A final line can end at EOF. Empty input, blank lines and invalid arrays fail. Send browser commands and enabled plugin actions only. Local management, help, nested batches, `eval --stdin` and `run-code --input -` are unavailable. Pass inline values or use `--input FILE` for script data.
+
+Read stdout as you send input. The CLI finishes writing each result before submitting the next command. The first failure stops the batch with a nonzero exit code. Each command enters the normal queue separately. Other clients can act between commands. Earlier changes remain in effect. After a disconnect or timeout, check the page or server before repeating a write.
 
 ## Read JSON results
 

@@ -16,7 +16,7 @@ import {
 } from "../browser/response-content.ts";
 import type { Response } from "../ipc/result.ts";
 import { jsonResponse } from "../ipc/result.ts";
-import { compiledExecutable } from "../runtime/executables.ts";
+import { filterPattern } from "./pattern-filter.ts";
 
 const RESOURCE_TYPES = new Set([
 	"document",
@@ -113,40 +113,6 @@ export function httpMethod(value?: string) {
 	return value?.toUpperCase();
 }
 
-async function filterRequestUrls(
-	requests: NetworkRequest[],
-	pattern: RegExp,
-	signal?: AbortSignal,
-): Promise<NetworkRequest[]> {
-	signal?.throwIfAborted();
-	const worker = new Worker(
-		compiledExecutable
-			? "/$bunfs/root/network-filter-worker.js"
-			: new URL("./network-filter-worker.ts", import.meta.url),
-		{ smol: true },
-	);
-	const { promise, resolve, reject } = Promise.withResolvers<boolean[]>();
-	const cancel = () => reject(signal?.reason);
-	const fail = () => reject(new Error(t("commands.network.urlFilterFailed")));
-	try {
-		worker.onmessage = ({ data }: MessageEvent<boolean[]>) => resolve(data);
-		worker.onerror = (event) => {
-			event.preventDefault();
-			fail();
-		};
-		worker.onmessageerror = fail;
-		worker.addEventListener("close", fail, { once: true });
-		signal?.addEventListener("abort", cancel, { once: true });
-		worker.postMessage({ pattern, urls: requests.map(({ url }) => url) });
-		const matches = await promise;
-		signal?.throwIfAborted();
-		return requests.filter((_, index) => matches[index]);
-	} finally {
-		signal?.removeEventListener("abort", cancel);
-		worker.terminate();
-	}
-}
-
 export async function listNetwork(
 	diagnostics: PageDiagnostics,
 	{
@@ -178,7 +144,7 @@ export async function listNetwork(
 		);
 	const matches =
 		urlPattern && candidates.length
-			? await filterRequestUrls(candidates, urlPattern, signal)
+			? await filterPattern(candidates, urlPattern, ({ url }) => [url], signal)
 			: candidates;
 	return json
 		? jsonResponse(matches)

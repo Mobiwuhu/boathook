@@ -75,15 +75,16 @@ export async function checkTargets({
 			`<iframe id="nested" name="list" srcdoc="<title>Nested</title><button>Nested only</button>"></iframe>`,
 	);
 	const childURL = new URL("/child", parent.url).href;
-	try {
-		await run("session", "start", name, "--url", parent.url.href);
-		const first = (await data("tab", "list"))[0].tabId;
-		// Starting a tab only guarantees the parent has navigated. Require the actual
-		// cross-origin subtree before querying the set of loaded frames.
-		await cli(
+	// Both session start and tab new can return before the nested document commits.
+	const waitForNestedButton = () =>
+		cli(
 			"run-code",
 			`page.frameLocator('#child').frameLocator('#nested').locator('button').waitFor({state:'attached',timeout:10000})`,
 		);
+	try {
+		await run("session", "start", name, "--url", parent.url.href);
+		const first = (await data("tab", "list"))[0].tabId;
+		await waitForNestedButton();
 		assert.equal(
 			await cli(
 				"eval",
@@ -219,6 +220,7 @@ export async function checkTargets({
 		await cli("frame", "switch", String(selected[0].index));
 		const source = await data("snapshot", "-i");
 		await cli("tab", "new", parent.url.href);
+		await waitForNestedButton();
 		const destination = await data("snapshot", "-i");
 		assert.notEqual(source.nodes[0].ref, destination.nodes[0].ref);
 		assert.match(await fail("click", source.nodes[0].ref), /Unknown ref/);
@@ -543,7 +545,7 @@ export async function checkTargets({
 }
 
 export async function checkPluginFrames(
-	run: Harness["run"],
+	{ run, command }: Pick<Harness, "run" | "command">,
 	left: string[],
 	right: string[],
 	plugin: string[],
@@ -555,7 +557,7 @@ export async function checkPluginFrames(
 			await run(
 				...tab,
 				"eval",
-				`document.body.insertAdjacentHTML('beforeend','<button id="probe" style="position:fixed;inset:0 auto auto 0;width:50px;height:50px" onclick="this.dataset.clicked=1">Top</button><iframe id="embedded"></iframe>'); document.querySelector('#embedded').srcdoc=${JSON.stringify(`<title>Frame${i}</title>${field}`)}`,
+				`document.body.insertAdjacentHTML('beforeend','<button id="probe" style="position:fixed;inset:0 auto auto 0;width:50px;height:50px" onclick="this.dataset.clicked=1" ondblclick="this.dataset.double=event.isTrusted">Top</button><iframe id="embedded"></iframe>'); document.querySelector('#embedded').srcdoc=${JSON.stringify(`<title>Frame${i}</title>${field}`)}`,
 			);
 			await run(
 				...tab,
@@ -588,6 +590,21 @@ export async function checkPluginFrames(
 	assert.equal(JSON.parse(await run(...right, ...plugin, "probe")), "1");
 	assert.equal(await run(...left, "element-count", "[data-clicked]"), "0");
 	await run(...right, "frame", "main");
+	// No other driver call may invalidate the snapshot before this check.
+	const { data } = JSON.parse(await run("--json", ...left, "snapshot", "-i"));
+	const top = requiredRef(data.nodes, "Top");
+	await run(...left, ...plugin, "double");
+	const stale = await command([
+		"--json",
+		...left,
+		"--snapshot-id",
+		data.snapshotId,
+		"attr",
+		top,
+		"data-double",
+	]);
+	assert.equal(JSON.parse(stale.out).error?.code, "STALE_REF", stale.out);
+	assert.equal(await run(...left, "attr", "#probe", "data-double"), "true");
 	for (const tab of sides)
 		await run(
 			...tab,

@@ -6,6 +6,7 @@ type Node = {
 	name: string;
 	ref?: string;
 	hint?: string;
+	matchPath?: number[];
 	checked?: boolean;
 	selected?: boolean;
 	expanded?: boolean;
@@ -27,14 +28,24 @@ function byName(nodes: Node[], name: string) {
 export async function checkSnapshot({ run, command, sessions }: Harness) {
 	const name = "snapshot-fixture";
 	sessions.add(name);
+	let saves = 0;
 	const fixture = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch(request) {
 			const { pathname } = new URL(request.url);
+			if (pathname === "/batch")
+				return new Response(
+					`<title>Batch</title><button id="save" onclick="fetch('/batch-save', {method:'POST'})">Save</button>`,
+					{ headers: { "content-type": "text/html" } },
+				);
+			if (pathname === "/batch-save" && request.method === "POST") {
+				saves++;
+				return new Response(null, { status: 204 });
+			}
 			const html =
 				pathname === "/frames/nested"
-					? '<title>Nested</title><div id="nested"><a href="next?token=hidden#secret">Nested destination</a><button onclick="this.dataset.clicked=1">Nested action</button></div>'
+					? '<title>Nested</title><div id="nested"><a href="next?token=hidden#secret">Nested destination</a><button onclick="this.dataset.clicked=1">Nested action</button><input aria-label="Nested field" value="in-frame"><input autocomplete="cc-number" aria-label="Nested card" value="frame-demo"></div>'
 					: pathname === "/child"
 						? '<title>Child</title><main id="child"><p>Child only text</p><iframe sandbox="allow-scripts" src="/frames/nested"></iframe></main>'
 						: `<!doctype html><title>Snapshot fixture</title>
@@ -83,6 +94,8 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		assert.equal(byName(initial.nodes, "Ordinary").value, "before");
 		assert.equal(byName(initial.nodes, "Secret control").value, undefined);
 		assert.equal(byName(initial.nodes, "Card").value, undefined);
+		assert.equal(byName(initial.nodes, "Nested field").value, "in-frame");
+		assert.equal(byName(initial.nodes, "Nested card").value, undefined);
 		assert.equal(byName(initial.nodes, "Disabled button").disabled, true);
 		assert.equal(byName(initial.nodes, "Expand button").expanded, false);
 		assert.equal(byName(initial.nodes, "Checked setting").checked, false);
@@ -91,7 +104,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		assert.equal(byName(initial.nodes, "Destination").url, undefined);
 		assert.doesNotMatch(
 			JSON.stringify(initial),
-			/password-demo|credit-card-demo|otp-demo/,
+			/password-demo|credit-card-demo|otp-demo|frame-demo/,
 		);
 		const anonymous = initial.nodes.find(
 			(node: Node) =>
@@ -126,6 +139,107 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"false",
 		);
 
+		const limited = await read(
+			"-s",
+			"#region",
+			"-i",
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"1",
+		);
+		assert.deepEqual(limited.search, { total: 2, shown: 1, truncated: true });
+		const hit = byName(limited.nodes, "Edit");
+		assert.ok(hit.ref && hit.matchPath?.length);
+		assert.match(hit.hint ?? "", /Order 83/);
+		assert.equal(limited.nodes.filter((node: Node) => node.ref).length, 1);
+		assert.equal(
+			limited.nodes.filter((node: Node) => node.name === "Edit").length,
+			1,
+		);
+		for (const args of [
+			["--since"],
+			["--since", "s-a", "--since", "s-b"],
+			["--regex", "("],
+			["--regex", "(a+)+"],
+			["--text", "x", "--regex", "y"],
+			["--max-results", "3"],
+			["--text", "x", "--max-results", "0"],
+			["--text", "x", "--text", "y"],
+			["--regex", "x", "--regex", "y"],
+			["--text", "x", "--max-results", "2", "--max-results", "1"],
+		]) {
+			assert.equal((await fail("snapshot", ...args)).code, "INVALID_ARGUMENTS");
+		}
+		await cli("--snapshot-id", limited.snapshotId, "title");
+		assert.equal(
+			await cli(
+				"eval",
+				"Boolean(document.querySelector('#edit83').dataset.clicked)",
+			),
+			"false",
+		);
+		const baseline = await read(
+			"-s",
+			"#region",
+			"-i",
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"1",
+		);
+		const poll = [
+			"-s",
+			"#region",
+			"-i",
+			"--regex",
+			"^Edit$",
+			"--max-results",
+			"1",
+			"--since",
+			baseline.snapshotId,
+		];
+		const withoutJson = await command([...scope, "snapshot", ...poll]);
+		assert.equal(withoutJson.code, 2);
+		assert.match(withoutJson.err, /INVALID_ARGUMENTS/);
+		const compactReply = await json("snapshot", ...poll);
+		assert.equal(compactReply.kind, "unchanged");
+		assert.equal(compactReply.baseSnapshotId, baseline.snapshotId);
+		assert.equal(compactReply.baseRevision, baseline.revision);
+		assert.equal(compactReply.refsInvalidated, true);
+		assert.ok(!("nodes" in compactReply));
+		assert.equal(
+			(await fail("text", byName(baseline.nodes, "Edit").ref as string)).code,
+			"STALE_REF",
+		);
+		const missed = await read(...poll);
+		assert.equal(missed.kind, "full");
+		assert.ok(byName(missed.nodes, "Edit").ref);
+		const matched = await read("-i", "--text", "oRDeR 83");
+		assert.equal(matched.search.total, 1);
+		assert.equal((await fail("text", hit.ref)).code, "STALE_REF");
+		await cli(
+			"--snapshot-id",
+			matched.snapshotId,
+			"click",
+			byName(matched.nodes, "Edit").ref as string,
+		);
+		assert.equal(
+			await cli("eval", "document.querySelector('#edit83').dataset.clicked"),
+			"1",
+		);
+		const noMatch = await read(
+			"-u",
+			"--regex",
+			"password-demo|credit-card-demo|otp-demo|^before$|sensitive-url|token=hidden|sample:password|#secret",
+		);
+		assert.deepEqual(noMatch.search, { total: 0, shown: 0, truncated: false });
+		assert.deepEqual(noMatch.nodes, []);
+		assert.equal((await read("--text", "/frames/next")).search.total, 0);
+		const destination = await read("-u", "--text", "/frames/next");
+		assert.equal(destination.search.total, 1);
+		assert.ok(byName(destination.nodes, "Nested destination").ref);
+		assert.doesNotMatch(JSON.stringify(destination), /token=hidden|#secret/);
 		const interactive = await read("-i");
 		byName(interactive.nodes, "Fixture heading");
 		assert.ok(
@@ -206,6 +320,18 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		assert.ok(
 			!modal.nodes.some((node: Node) => node.name === "Background action"),
 		);
+		assert.equal((await read("--text", "Background action")).search.total, 0);
+		const backgroundHit = await read(
+			"-s",
+			"#background",
+			"--text",
+			"Background action",
+		);
+		assert.equal(backgroundHit.blockedByModal, true);
+		assert.equal(
+			byName(backgroundHit.nodes, "Background action").ref,
+			undefined,
+		);
 		const background = await read("--selector", "#background");
 		assert.equal(background.blockedByModal, true);
 		assert.equal(byName(background.nodes, "Background action").ref, undefined);
@@ -238,6 +364,101 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--urls",
 			"--interactive",
 		);
+		// There is no light-DOM modal. The native preflight must still check
+		// the driver's shadow-piercing locator before allowing background refs.
+		await cli(
+			"eval",
+			`
+			const host=document.createElement('div');
+			host.id='shadow-dialog';
+			document.body.append(host);
+			host.attachShadow({mode:'open'}).innerHTML='<div role="dialog" aria-modal="true" aria-label="Shadow dialog"><button>Shadow action</button></div>';
+		`,
+		);
+		const shadowModal = await read();
+		assert.ok(byName(shadowModal.nodes, "Shadow action").ref);
+		assert.ok(
+			!shadowModal.nodes.some(
+				(node: Node) => node.name === "Background action",
+			),
+		);
+		const behindShadow = await read("-s", "#background");
+		assert.equal(behindShadow.blockedByModal, true);
+		assert.equal(
+			byName(behindShadow.nodes, "Background action").ref,
+			undefined,
+		);
+		await cli("eval", "document.getElementById('shadow-dialog').remove()");
+		// Force the metadata batch, including a shadow control. A marker in
+		// the page's own JS world must not be able to redirect the driver's ref.
+		await cli(
+			"eval",
+			`
+			const host = document.querySelector('#region');
+			const grid = document.createElement('section');
+			grid.id = 'grid';
+			host.prepend(grid);
+			for (let i = 0; i < 25; ++i) {
+				const button = document.createElement('button');
+				button.id = 'row-' + i;
+				button.textContent = 'Rename';
+				button.setAttribute('aria-expanded', 'false');
+				button.onclick = () => grid.dataset.clicked = button.id;
+				grid.append(button);
+			}
+			const script = document.createElement('script');
+			script.textContent = "for(const el of document.querySelectorAll('#grid button')) el._ariaRef = { ref: 'e1', role: 'button', name: 'Rename' }";
+			grid.append(script);
+			const child = document.createElement('div');
+			grid.append(child);
+			child.attachShadow({mode: 'open'}).innerHTML = '<button id="shadow-edit" aria-expanded="false">Rename</button><input aria-label="Shadow field" value="in-shadow"><input autocomplete="one-time-code" aria-label="Shadow code" value="shadow-demo">';
+		`,
+		);
+		const shadow = await read("-s", "#grid", "--regex", "^shadow-edit$");
+		assert.equal(shadow.search.total, 1);
+		assert.ok(
+			shadow.nodes.find(
+				(node: Node) => node.hint === "shadow-edit" && node.ref,
+			),
+		);
+		const grid = await read("--selector", "#grid");
+		assert.equal(byName(grid.nodes, "Shadow field").value, "in-shadow");
+		assert.equal(byName(grid.nodes, "Shadow code").value, undefined);
+		assert.doesNotMatch(JSON.stringify(grid), /shadow-demo/);
+		const controls = grid.nodes.filter((node: Node) => node.name === "Rename");
+		assert.equal(controls.length, 26);
+		for (const [i, node] of controls.entries()) {
+			assert.equal(node.hint, i === 25 ? "shadow-edit" : `row-${i}`);
+			assert.equal(node.expanded, false);
+		}
+		await cli(
+			"eval",
+			"document.querySelector('#grid').prepend(document.querySelector('#row-17'))",
+		);
+		// Eval retires the snapshot ID, but a moved node keeps its original ref.
+		assert.equal(
+			(await fail("--snapshot-id", grid.snapshotId, "click", controls[17].ref))
+				.code,
+			"STALE_REF",
+		);
+		await cli("click", controls[17].ref);
+		assert.equal(
+			await cli("eval", "document.querySelector('#grid').dataset.clicked"),
+			"row-17",
+		);
+		await cli(
+			"eval",
+			"const button = document.querySelector('#row-17'); button.replaceWith(button.cloneNode(true))",
+		);
+		assert.equal((await fail("click", controls[17].ref)).code, "STALE_REF");
+		// A caller that modifies the driver's own isolated world can make
+		// several different nodes claim one ref. Never publish that mapping.
+		await cli(
+			"eval",
+			"for (const el of document.querySelectorAll('#grid button')) el._ariaRef = { ref: 'e1', role: 'button', name: 'Rename' }",
+		);
+		assert.equal((await fail("snapshot", "-s", "#grid")).code, "STALE_REF");
+		await cli("eval", "document.getElementById('grid').remove()");
 		for (const args of [
 			["--depth", "-1"],
 			["--depth", "1.5"],
@@ -263,7 +484,67 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--compact",
 			"-u",
 			"--urls",
+			"--text",
+			"--regex",
+			"--max-results",
+			"--since",
 		]);
+		// A compact poll retires the previous refs even inside a batch. Never
+		// dispatch the queued write after the rejected click, or replay a write.
+		await cli("goto", new URL("/batch", fixture.url).href);
+		const batch = async (expectedExit: number, ...rows: string[][]) => {
+			const reply = await command(
+				["--json", ...scope, "batch"],
+				rows.map((row) => JSON.stringify(row)).join("\n"),
+			);
+			assert.equal(reply.code, expectedExit, JSON.stringify(reply));
+			return reply.out.split("\n").map((line) => JSON.parse(line));
+		};
+		const selection = ["--text", "Save"];
+		const old = await read(...selection);
+		const rejected = await batch(
+			2,
+			["snapshot", ...selection, "--since", old.snapshotId],
+			[
+				"--snapshot-id",
+				old.snapshotId,
+				"click",
+				byName(old.nodes, "Save").ref as string,
+			],
+			["click", "#save"],
+		);
+		assert.equal(rejected.length, 2);
+		assert.equal(rejected[0].data.kind, "unchanged");
+		assert.equal(rejected[0].data.refsInvalidated, true);
+		assert.equal(rejected[1].error.code, "STALE_REF");
+		assert.equal(rejected[1].data.action.status, "not-started");
+		assert.equal(saves, 0);
+		const current = await read(...selection);
+		const delivered = await batch(
+			0,
+			[
+				"--snapshot-id",
+				current.snapshotId,
+				"--observe",
+				"click",
+				byName(current.nodes, "Save").ref as string,
+			],
+			["network", "requests", "--filter", "/batch-save$", "--method", "POST"],
+		);
+		assert.deepEqual(
+			delivered.map((row) => row.command),
+			["click", "network requests"],
+		);
+		assert.equal(delivered[0].data.action.status, "completed");
+		assert.equal(delivered[0].data.observation.status, "completed");
+		assert.equal(delivered[1].data.length, 1);
+		const [sent] = delivered[1].data;
+		assert.equal(sent.status, 204);
+		assert(delivered[0].data.observation.network.requestIds.includes(sent.id));
+		assert.equal(saves, 1);
+		console.log(
+			"PASS: batch stops before a stale write and identifies the one successful POST",
+		);
 		console.log(
 			"PASS: snapshot projection, node states, original refs, nested opaque frame, modal",
 		);

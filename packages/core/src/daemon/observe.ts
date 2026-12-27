@@ -30,7 +30,7 @@ async function snapshot({ target, identity }: PageInvocation) {
 
 export type Observation = {
 	tabId: string;
-	status: "completed" | "failed" | "busy" | "timeout";
+	status: "completed" | "failed" | "busy" | "timeout" | "skipped";
 	network?: ReturnType<PageActivity["summary"]>;
 } & Partial<Awaited<ReturnType<typeof snapshot>>>;
 
@@ -50,14 +50,18 @@ export async function observe(
 		execution.executionDeadline,
 		OBSERVE_TIMEOUT_MS,
 	);
-	if (budget <= 0) return { tabId, status: "timeout" };
+	if (budget <= 0)
+		return { tabId, status: "timeout", network: activity?.summary(0) };
 	if (!activity) return { tabId, status: "busy" };
+	let settlingAt: number | undefined;
+	let waited: number | undefined;
 	const start = () =>
 		childOperation(
 			execution.signal,
 			budget,
 			async (signal, executionDeadline): Promise<Observation> => {
-				const waited = await activity.settle(signal);
+				settlingAt = performance.now();
+				waited = await activity.settle(signal);
 				signal.throwIfAborted();
 				const result = await usePage({ signal, executionDeadline }, snapshot);
 				return {
@@ -72,10 +76,18 @@ export async function observe(
 		const result = execution.tryRead
 			? execution.tryRead(tabId, start)
 			: start().result;
-		return result ? await result : { tabId, status: "busy" };
+		return result
+			? await result
+			: { tabId, status: "busy", network: activity.summary(0) };
 	} catch (error) {
 		return {
 			tabId,
+			network: activity.summary(
+				waited ??
+					(settlingAt === undefined
+						? 0
+						: Math.round(performance.now() - settlingAt)),
+			),
 			status:
 				error instanceof CommandTimeout ||
 				error instanceof errors.TimeoutError ||

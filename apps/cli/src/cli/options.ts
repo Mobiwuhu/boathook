@@ -3,7 +3,7 @@ import {
 	MAX_TIMEOUT_MS,
 	parseProfileName,
 	profileNameSchema,
-} from "@boathook/core";
+} from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { bash, fish, zsh } from "@optique/core/completion";
@@ -76,7 +76,7 @@ const globals = {
 				map(flag("--no-json", "--json=false"), () => false),
 			),
 		),
-		(values) => values.at(-1) ?? false,
+		(values) => values.at(-1),
 	),
 };
 export const globalOptions = object(globals);
@@ -92,4 +92,9 @@ export function selectSession(explicit?: string): string {
 	if (!name)
 		throw new CommandError("SESSION_REQUIRED", t("cli.sessionRequired"));
 	return parseProfileName(name);
+}
+
+export async function requireTemplateLoginSession(name: string) {
+	const core = require("@boathook/core") as typeof import("@boathook/core");
+	return core.requireTemplateLoginSession(name);
 }

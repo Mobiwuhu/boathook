@@ -13,7 +13,6 @@ import { readToken } from "../ipc/auth.ts";
 import { sendPayload, socketListening } from "../ipc/client.ts";
 import {
 	idleShutdownCommand,
-	type ShutdownFailure,
 	type ShutdownReceipt,
 	shutdownCommand,
 	shutdownFailureSchema,
@@ -26,6 +25,7 @@ import {
 } from "../runtime/process-identity.ts";
 import {
 	clearStartingInstance,
+	profileInUse,
 	readStartingInstance,
 	readStartup,
 } from "./admission.ts";
@@ -35,7 +35,8 @@ import {
 	isSessionDaemonProcess,
 	stopDrainMs,
 } from "./process.ts";
-import { profileInUse, readSessionProcess } from "./request.ts";
+import { readSessionProcess } from "./request.ts";
+import { SessionStopError } from "./stop-error.ts";
 import { readProcess } from "./store.ts";
 
 const cleanupGraceMs = 5_000;
@@ -218,22 +219,6 @@ async function stopOwnedProcesses(
 	}
 	if (!(await waitUntil(released, terminationMs))) throw shutdownBusy();
 	return interrupted;
-}
-
-export class SessionStopError extends CommandError {
-	constructor(
-		message: string,
-		readonly data: ShutdownFailure & { state: "stopped" },
-	) {
-		super(
-			"STOP_FAILED",
-			t("session.recovery.sessionStopped", {
-				checkpoint: data.checkpoint,
-				message,
-			}),
-			1,
-		);
-	}
 }
 
 // Automatic expiry must never fall back to signaling processes or an

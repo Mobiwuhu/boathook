@@ -1,6 +1,7 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { type BrowserContext, errors, type Page } from "playwright";
+import { writeCommandResponse } from "../apps/cli/src/cli/output.ts";
 import { createSessionCommands } from "../packages/core/src/daemon/commands.ts";
 import type { WireRequest } from "../packages/core/src/ipc/protocol.ts";
 import { Operation } from "../packages/core/src/runtime/operation.ts";
@@ -61,6 +62,7 @@ async function fixture(throttled = false) {
 		// Real Playwright locators are objects with methods on their prototype.
 		// Plain records are serialized data and bypass the browser call boundary.
 		locator: () => new Locator(),
+		evaluate: async () => false,
 		evaluateHandle: async () => documentFixture(),
 		title: async () => {
 			events.push("title");
@@ -131,16 +133,47 @@ test.each([
 	try {
 		driver.restore = true;
 		driver.input = fails;
-		const attempt = run({ command: "keydown", input: { key: "Shift" } });
+		const attempt = run({
+			command: "keydown",
+			input: { key: "Shift" },
+			observe: true,
+		});
 		if (fails)
 			await expect(attempt).rejects.toThrow(/down failed[\s\S]*restore failed/);
-		else
-			expect(await attempt).toMatchObject({
+		else {
+			const response = await attempt;
+			expect(response).toMatchObject({
 				ok: false,
 				code: "TAB_KEEP_ROLLBACK_FAILED",
 				error: expect.stringContaining("Do not repeat"),
-				report: { data: { action: { status: "completed" } } },
+				report: {
+					data: {
+						action: { status: "completed" },
+						observation: {
+							status: "skipped",
+							network: { requestIds: [], waitedMs: 0 },
+						},
+					},
+				},
 			});
+			const exitCode = process.exitCode ?? 0;
+			const out = spyOn(process.stdout, "write").mockReturnValue(true);
+			const err = spyOn(process.stderr, "write").mockReturnValue(true);
+			try {
+				expect(await writeCommandResponse("keydown", response, {})).toBe(false);
+				expect(process.exitCode).toBe(1);
+				expect(JSON.parse(String(out.mock.calls[0]?.[0])).action.status).toBe(
+					"completed",
+				);
+				expect(err).toHaveBeenCalledWith(
+					expect.stringMatching(/TAB_KEEP_ROLLBACK_FAILED: .*Do not repeat/),
+				);
+			} finally {
+				out.mockRestore();
+				err.mockRestore();
+				process.exitCode = exitCode;
+			}
+		}
 		expect(events).toEqual(["focus", "down", "restore", "up"]);
 		expect(await run({ command: "title" })).toMatchObject({ ok: true });
 		await expect(
@@ -205,7 +238,15 @@ test("an expired observation keeps the completed action and releases its driver 
 			ok: true,
 			data: {
 				action: { status: "completed" },
-				observation: { status: "timeout" },
+				observation: {
+					status: "timeout",
+					network: {
+						requests: 0,
+						requestIds: [],
+						truncated: false,
+						settled: true,
+					},
+				},
 			},
 		});
 		expect(events.filter((event) => event === "click")).toHaveLength(1);
@@ -236,7 +277,15 @@ test("a native snapshot timeout uses the observation budget and never replays th
 			ok: true,
 			data: {
 				action: { status: "completed" },
-				observation: { status: "timeout" },
+				observation: {
+					status: "timeout",
+					network: {
+						requests: 0,
+						requestIds: [],
+						truncated: false,
+						settled: true,
+					},
+				},
 			},
 		});
 		expect(events.filter((event) => event === "click")).toHaveLength(1);

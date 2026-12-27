@@ -126,8 +126,8 @@ export class PageDiagnostics {
 
 	attach(page: Page, client: CDPSession, useRuntime: boolean) {
 		const onRequest = (request: Request) => {
-			this.activity?.start(request);
 			const id = this.nextId();
+			this.activity?.start(request, id);
 			const detail: RequestDetail = {
 				id,
 				url: visibleUrl(request.url()),

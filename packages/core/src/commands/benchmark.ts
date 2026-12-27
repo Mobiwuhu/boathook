@@ -5,9 +5,10 @@ import { t } from "@boathook/i18n";
 import type { BrowserContext, Page } from "playwright";
 import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
-import { fromAriaSnapshot, indexRefs } from "../browser/refs.ts";
+import { clearRefs, createRefState, withRefState } from "../browser/refs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import { handleSnapshot } from "./snapshot.ts";
 
 export type BenchmarkDeps = {
 	context: BrowserContext;
@@ -89,6 +90,25 @@ async function measureOp(
 	return durations.sort((a, b) => a - b);
 }
 
+// Run the same projection, field reads and JSON rendering as a normal snapshot.
+// The scratch page must never publish references into the selected tab.
+async function measureSnapshots(page: Page, iterations: number) {
+	const refs = createRefState();
+	try {
+		return await withRefState(
+			refs,
+			() =>
+				measureOp(async () => {
+					const result = await handleSnapshot(page, { json: true });
+					if (!result.ok) throw new Error(result.error);
+				}, iterations),
+			driverOptions().signal,
+		);
+	} finally {
+		clearRefs(refs);
+	}
+}
+
 export async function handleBenchmark(
 	deps: BenchmarkDeps,
 	{ iterations = 10, json }: { iterations?: number; json?: boolean } = {},
@@ -118,14 +138,7 @@ export async function handleBenchmark(
 			...computePercentiles(gotoLocal),
 		});
 
-		// snapshot
-		const snapshotDurations = await measureOp(async () => {
-			const snapshot = await page
-				.locator("body")
-				.ariaSnapshotJSON({ mode: "ai", ...driverOptions() });
-			const tree = fromAriaSnapshot(snapshot);
-			indexRefs(tree, "default");
-		}, iterations);
+		const snapshotDurations = await measureSnapshots(page, iterations);
 		results.push({
 			name: "snapshot",
 			...computePercentiles(snapshotDurations),

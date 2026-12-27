@@ -3,7 +3,9 @@ import { basename, dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
+import { profileBrowserProcess } from "../browser/close.ts";
 import { readConcurrentSessionLimit } from "../config/local.ts";
+import { socketListening } from "../ipc/client.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
@@ -11,7 +13,7 @@ import { isPathLocked, withPathLock } from "./lock.ts";
 import { profileNameSchema } from "./name.ts";
 import { isSessionId, type SessionPaths, sessionPathsById } from "./paths.ts";
 import { isProcessAlive, isSessionDaemonProcess } from "./process.ts";
-import { profileInUse } from "./request.ts";
+import { readSessionProcess } from "./request.ts";
 import {
 	listDirectories,
 	type ProcessRecord,
@@ -65,6 +67,12 @@ async function hasInstanceOwner(
 		return true;
 	if (liveLaunch(startup?.instance)) return true;
 	return profileInUse(paths);
+}
+
+export async function profileInUse(paths: SessionPaths): Promise<boolean> {
+	if (await socketListening(paths.socketPath)) return true;
+	await readSessionProcess(paths);
+	return Boolean(await profileBrowserProcess(paths.profilePath));
 }
 
 export async function occupiesSessionSlot(paths: SessionPaths) {

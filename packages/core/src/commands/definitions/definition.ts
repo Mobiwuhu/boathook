@@ -82,7 +82,7 @@ export type ReadCliInput = (
 ) => Promise<void>;
 type CommandMetadata = {
 	syntax?: OperandSyntax;
-	readCliInput?: ReadCliInput;
+	readCliInput?: { field: string; value: true | "-"; read: ReadCliInput };
 	requiresTab?: boolean;
 
 	description: string;

@@ -7,11 +7,7 @@ import {
 } from "@boathook/plugin-sdk";
 import type { CommandFields, WireRequest } from "../ipc/protocol.ts";
 import type { PluginManifest } from "../plugins/manifest.ts";
-import {
-	commandDescriptions,
-	commandLeaves,
-	selectBuiltinCommand,
-} from "./catalog.ts";
+import { commandTimings } from "../runtime/timeout.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
 import { type Schema, schemaFields } from "./prepare.ts";
 
@@ -23,9 +19,52 @@ export type CommandContract = {
 	schema: { args?: Schema; options?: Schema };
 };
 export type CommandInput = NonNullable<CommandCall["input"]>;
-const actions = indexCommands<CommandContract>(
-	commandLeaves(commandDescriptions),
+// Only discovery, usage errors and terminal readers need executable definitions.
+function catalog(): typeof import("./catalog.ts") {
+	return require("./catalog.ts");
+}
+
+export function builtinContracts() {
+	const { commandLeaves, commandDescriptions, selectBuiltinCommand } =
+		catalog();
+	return commandLeaves(commandDescriptions).map(({ name, syntax, schema }) => {
+		const [root = "", ...actions] = name.split(" ");
+		const definition = selectBuiltinCommand(root, actions)?.definition;
+		return {
+			name,
+			syntax,
+			schema,
+			defaultTimeoutMs: definition?.defaultTimeoutMs,
+			stdin: definition?.readCliInput && {
+				field: definition.readCliInput.field,
+				value: definition.readCliInput.value,
+			},
+		};
+	});
+}
+
+// Bun embeds this projection of the same catalog when building the executable.
+declare const BOATHOOK_COMMANDS: ReturnType<typeof builtinContracts>;
+const actions = indexCommands(
+	typeof BOATHOOK_COMMANDS === "undefined"
+		? builtinContracts()
+		: BOATHOOK_COMMANDS,
 );
+export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(
+	Array.from(actions.keys(), (name) => name.split(" ", 1)[0] as string),
+);
+
+export function timingsForCommand(
+	{ command, timeout }: { command: string; timeout?: number },
+	configMs?: number,
+) {
+	return commandTimings({
+		cliMs: timeout,
+		configMs,
+		defaultTimeoutMs: actions.get(command)?.defaultTimeoutMs,
+	});
+}
+
 const invalid = (reason: string): never => {
 	throw new CommandError("INVALID_ARGUMENTS", reason, 2);
 };
@@ -68,11 +107,11 @@ export function flagsOf({ schema }: CommandContract) {
 		};
 	});
 }
-for (const command of actions.values()) flagsOf(command);
+
 export function matchCommandContract(words: string[], plugin?: PluginManifest) {
 	const hit = matchCommand(plugin ? pluginActions(plugin) : actions, words);
 	if (hit) return hit;
-	const group = commandDescriptions.find((c) => c.name === words[0]);
+	const group = catalog().commandDescriptions.find((c) => c.name === words[0]);
 	return invalid(
 		group
 			? t("commands.call.groupUsage", { usage: group.usage })
@@ -83,11 +122,15 @@ export function matchCommandContract(words: string[], plugin?: PluginManifest) {
 // Only the CLI can consume a terminal stream. IPC always carries data.
 export async function readBuiltinCliInput(
 	call: CommandCall,
-	stdin: Bun.BunFile,
+	stdin: Bun.BunFile | undefined,
 ) {
-	const [root, ...actions] = call.command.split(" ");
-	const selected = selectBuiltinCommand(root as string, actions);
-	if (call.input) await selected?.definition?.readCliInput?.(call.input, stdin);
+	const reader = actions.get(call.command)?.stdin;
+	if (!reader || !call.input || call.input[reader.field] !== reader.value)
+		return;
+	if (!stdin) return invalid(t("commands.call.stdinInUse"));
+	const [root, ...path] = call.command.split(" ");
+	const selected = catalog().selectBuiltinCommand(root as string, path);
+	await selected?.definition?.readCliInput?.read(call.input, stdin);
 }
 
 // Keep wire values named until their owning schema has parsed them. At this
@@ -176,7 +219,7 @@ export function commandOperands(
 	const contract = (plugin ? pluginActions(plugin) : actions).get(command);
 	const [cmd, ...prefix] = command.split(" ");
 	if (!contract) {
-		const failure = cmd && selectBuiltinCommand(cmd, prefix)?.failure;
+		const failure = cmd && catalog().selectBuiltinCommand(cmd, prefix)?.failure;
 		if (failure) return invalid(failure.error);
 		throw new CommandError(
 			"COMMAND_NOT_FOUND",

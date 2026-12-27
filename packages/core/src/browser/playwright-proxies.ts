@@ -4,7 +4,60 @@ import { BrowserListeners } from "./listeners.ts";
 
 export type BrowserResource = BrowserContext | Page;
 export type Callback = (...args: unknown[]) => unknown;
+type CallKind = "sync" | "promise" | "clearListeners";
+
+// Patchright wraps these async methods in ordinary functions. We need their
+// return shape before dispatch, without probing a method that can mutate a page.
+const wrappedPromises = new Set([
+	"allHeaders",
+	"body",
+	"boundingBox",
+	"clear",
+	"connect",
+	"dblclick",
+	"evaluate",
+	"evaluateHandle",
+	"fetch",
+	"headerValue",
+	"launch",
+	"launchPersistentContext",
+	"newPage",
+	"removeLocatorHandler",
+	"route",
+	"routeWebSocket",
+	"screenshot",
+	"scrollIntoViewIfNeeded",
+	"selectText",
+	"start",
+	"startChunk",
+	"startHar",
+	"stop",
+	"stopChunk",
+	"stopHar",
+	"unroute",
+	"unrouteAll",
+	"waitForEvent",
+	"waitForLoadState",
+	"waitForNavigation",
+	"waitForRequest",
+	"waitForResponse",
+]);
+
+export function callKind(
+	target: object,
+	name: string,
+	invoke: Callback,
+): CallKind {
+	if (name === "removeAllListeners") return "clearListeners";
+	if (invoke.constructor.name === "AsyncFunction" || wrappedPromises.has(name))
+		return "promise";
+	// Request wraps headersArray. APIResponse reads a local array synchronously.
+	if (name === "headersArray" && "allHeaders" in target) return "promise";
+	return "sync";
+}
+
 export type BrowserMethod = {
+	kind: CallKind;
 	target: object;
 	name: string;
 	invoke: Callback;
@@ -31,8 +84,8 @@ function isData(value: object): boolean {
 }
 
 /** Keeps Playwright object identities stable at the command and hook boundaries. */
-export class PlaywrightViews {
-	private readonly views = new WeakMap<object, object>();
+export class PlaywrightProxies {
+	private readonly proxies = new WeakMap<object, object>();
 	private readonly originals = new WeakMap<
 		object,
 		{ value: object; resource: BrowserResource }
@@ -56,7 +109,7 @@ export class PlaywrightViews {
 		);
 	}
 
-	arguments(
+	unwrapArguments(
 		values: unknown[],
 		check: (resource: BrowserResource) => void,
 	): unknown[] {
@@ -96,7 +149,7 @@ export class PlaywrightViews {
 			return new Map(
 				Array.from(value, ([key, item]) => [key, this.wrap(item, fallback)]),
 			);
-		const existing = this.views.get(value);
+		const existing = this.proxies.get(value);
 		if (existing) return existing;
 		if (this.originals.has(value)) return value;
 		const resource = this.identify(value, fallback);
@@ -114,10 +167,12 @@ export class PlaywrightViews {
 				if (property === "constructor") return member;
 				let call = methods.get(property);
 				if (!call) {
+					const invoke = member as Callback;
 					const method = {
 						target,
 						name: property,
-						invoke: member as Callback,
+						kind: callKind(target, property, invoke),
+						invoke,
 						listeners,
 						handlers,
 					};
@@ -127,7 +182,7 @@ export class PlaywrightViews {
 				return call;
 			},
 		});
-		this.views.set(value, proxy);
+		this.proxies.set(value, proxy);
 		this.originals.set(proxy, { value, resource });
 		return proxy;
 	}

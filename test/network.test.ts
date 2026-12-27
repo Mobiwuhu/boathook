@@ -62,6 +62,37 @@ describe("network request history", () => {
 		});
 	});
 
+	test("observation keeps only the first twenty history IDs without retaining request bodies or aliasing later events", () => {
+		const { diagnostics, send } = fixture();
+		const activity = new PageActivity(diagnostics);
+		send({ postData: () => "sensitive" }, 200);
+		const first = activity.summary(0);
+		for (let i = 1; i < 20; i++) send({}, 200);
+		const ids = diagnostics.list().map((entry) => entry.id);
+		expect(activity.summary(0)).toMatchObject({
+			requests: 20,
+			requestIds: ids,
+			truncated: false,
+		});
+		send({}, 503);
+		expect(activity.summary(0)).toMatchObject({
+			requests: 21,
+			requestIds: ids,
+			truncated: true,
+			failed: [{ status: 503 }],
+		});
+		expect(first).toMatchObject({
+			requests: 1,
+			requestIds: [ids[0]],
+			truncated: false,
+			failed: [],
+		});
+		expect(JSON.stringify(first)).not.toMatch(
+			/sensitive|test-secret|test-url-secret/,
+		);
+		activity.dispose();
+	});
+
 	test("the initial quiet interval respects the observation deadline", async () => {
 		const activity = new PageActivity(fixture().diagnostics);
 		const controller = new AbortController();
@@ -76,11 +107,14 @@ describe("network request history", () => {
 		const observation = new PageActivity(opener.diagnostics);
 		observation.watchPopup(popup.diagnostics);
 		const request = popup.send();
+		const id = popup.diagnostics.list()[0].id;
 		popup.diagnostics.clearRequests();
 		popup.page.emit("requestfailed", request);
 		expect(popup.diagnostics.list()).toEqual([]);
 		expect(observation.forPage(popup.diagnostics)?.summary(0)).toMatchObject({
 			requests: 1,
+			requestIds: [id],
+			truncated: false,
 			pending: [],
 			failed: [{ method: "GET", url: "/api" }],
 		});

@@ -4,7 +4,7 @@ import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
-import { timingsForCommand } from "../commands/catalog.ts";
+import { timingsForCommand } from "../commands/call.ts";
 import type { CommandConfig } from "../config/schema.ts";
 import {
 	idleShutdownCommand,
@@ -33,6 +33,7 @@ import {
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
 import type { createUsageClock } from "../session/usage.ts";
+import type { ActionProgress } from "./action-result.ts";
 import { createTabCheckpoint } from "./checkpoint.ts";
 import { commandLogger } from "./command-log.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
@@ -383,6 +384,9 @@ export async function startServer(
 	});
 
 	async function runRequest(wire: WireRequest, connection: Connection) {
+		let action: ActionProgress | undefined;
+		const receipt = (response: Response) =>
+			action?.receipt(response) ?? response;
 		try {
 			const receivedAt = performance.now();
 			if (wire.session !== undefined)
@@ -441,6 +445,7 @@ export async function startServer(
 				await connection.send(serialiseResponse(await plan.response));
 				return;
 			}
+			action = plan.action;
 			// A stalled configuration writer retains the session reservation.
 			// Check before queueing as well as on admission after a queued write.
 			options?.plugins?.requireHealthyConfiguration();
@@ -476,7 +481,7 @@ export async function startServer(
 										signal: AbortSignal.any([execution.signal, client.signal]),
 									}),
 								execute,
-							),
+							).then(receipt),
 					);
 				} finally {
 					connection.closed.removeEventListener("abort", disconnected);
@@ -506,10 +511,10 @@ export async function startServer(
 			if (!started) {
 				trace.notStarted();
 				options?.plugins?.requireHealthyConfiguration();
-				await connection.send(serialiseResponse(notStarted()));
+				await connection.send(serialiseResponse(receipt(notStarted())));
 			}
 		} catch (error) {
-			await connection.send(serialiseResponse(errorResponse(error)));
+			await connection.send(serialiseResponse(receipt(errorResponse(error))));
 		}
 	}
 	if (canAcceptCommands())

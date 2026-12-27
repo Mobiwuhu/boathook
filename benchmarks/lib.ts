@@ -38,11 +38,12 @@ export function fixtureUrl(name: string): string {
 
 async function runCommand(
 	command: string[],
-	options?: { cwd?: string; env?: Record<string, string> },
+	options?: { cwd?: string; env?: Record<string, string>; input?: string },
 ): Promise<CommandRun> {
 	const start = performance.now();
 	const proc = Bun.spawn(command, {
 		cwd: options?.cwd ?? REPO_ROOT,
+		stdin: options?.input === undefined ? "ignore" : Buffer.from(options.input),
 		stdout: "pipe",
 		stderr: "pipe",
 		env: {
@@ -78,7 +79,7 @@ export function runShell(
 
 type BenchmarkSession = {
 	startupMs: number;
-	run: (args: string[]) => Promise<CommandRun>;
+	run: (args: string[], input?: string) => Promise<CommandRun>;
 };
 
 export async function withBenchmarkSession<T>(
@@ -88,8 +89,11 @@ export async function withBenchmarkSession<T>(
 	const state = createTempDir("boathook-bench-");
 	const binary = join(REPO_ROOT, "dist/boathook");
 	const name = "benchmark";
-	const command = (args: string[]) =>
-		runCommand([binary, ...args], { env: { BOATHOOK_STATE_DIR: state } });
+	const command = (args: string[], input?: string) =>
+		runCommand([binary, ...args], {
+			input,
+			env: { BOATHOOK_STATE_DIR: state },
+		});
 	let started = false;
 	try {
 		const start = await command(["session", "start", name, "--url", url]);
@@ -97,7 +101,7 @@ export async function withBenchmarkSession<T>(
 		started = true;
 		return await benchmark({
 			startupMs: start.durationMs,
-			run: (args) => command(["--session", name, ...args]),
+			run: (args, input) => command(["--session", name, ...args], input),
 		});
 	} finally {
 		if (started)

@@ -290,6 +290,120 @@ function sendOversizedRequest(socketPath: string): Promise<void> {
 }
 
 describe("daemon server", () => {
+	test.each([
+		[{ snapshotId: "s-outdated" }, "STALE_REF"],
+		[{ tab: "t-missing" }, "TAB_GONE"],
+		[{ tab: "missing" }, "TAB_NOT_FOUND"],
+	] as const)("a rejected target %j never enters the page action", async (selector, code) => {
+		const config = testPaths();
+		const click = mock(async () => {});
+		const page = mockPage({ locator: () => ({ click }) });
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+		);
+		try {
+			const result = await sendRawRequest(config.socketPath, {
+				cmd: "click",
+				args: ["#save"],
+				...selector,
+				json: true,
+			});
+			expect(result).toMatchObject({
+				ok: false,
+				code,
+				exitCode: 2,
+				report: { data: { action: { status: "not-started" } } },
+			});
+			const read = await sendRawRequest(config.socketPath, {
+				cmd: "title",
+				args: [],
+				...selector,
+				json: true,
+			});
+			expect(read).toMatchObject({ ok: false, code, exitCode: 2 });
+			expect(read).not.toHaveProperty("report");
+			expect(click).not.toHaveBeenCalled();
+		} finally {
+			await shutdown();
+		}
+	});
+
+	test.each([
+		"driver",
+		"deadline",
+	])("%s failure keeps observed requests and never repeats a click", async (failure) => {
+		const config = testPaths();
+		const events = new EventEmitter();
+		const wait = Promise.withResolvers<void>();
+		const clicked = mock(() =>
+			events.emit("request", {
+				method: () => "POST",
+				url: () => "https://fixture.test/save?token=private",
+				resourceType: () => "fetch",
+				headers: () => ({}),
+			}),
+		);
+		class Locator {
+			async click() {
+				clicked();
+				if (failure === "deadline") await wait.promise;
+				throw new Error("not started");
+			}
+		}
+		const page = mockPage({
+			locator: () => new Locator(),
+			on: events.on.bind(events),
+			off: events.off.bind(events),
+		});
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+		);
+		try {
+			const result = await sendRawRequest(config.socketPath, {
+				cmd: "click",
+				args: ["#save"],
+				observe: true,
+				json: true,
+				timeout: 300,
+			});
+			expect(result).toMatchObject({
+				ok: false,
+				...(failure === "driver"
+					? { error: "not started" }
+					: { code: "COMMAND_OUTCOME_UNKNOWN", exitCode: 3 }),
+				report: {
+					data: {
+						action: { status: "unknown" },
+						observation: {
+							status: "skipped",
+							network: {
+								requests: 1,
+								requestIds: [expect.any(String)],
+								truncated: false,
+								waitedMs: 0,
+								settled: false,
+								pending: [{ method: "POST", url: "/save" }],
+							},
+						},
+					},
+				},
+			});
+			expect(JSON.stringify(result)).not.toContain("private");
+			expect(clicked).toHaveBeenCalledTimes(1);
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: true,
+				data: "Mock Title",
+			});
+		} finally {
+			wait.resolve();
+			await shutdown();
+		}
+	});
+
 	test("inspection traffic cannot keep an otherwise idle session alive", async () => {
 		const config = { ...testPaths(), idleTimeoutMs: 300 };
 		const stopped = mock(async () => {});
@@ -391,6 +505,7 @@ describe("daemon server", () => {
 			Promise.resolve([{ role: "button", name: "Save" }]),
 		);
 		const page = mockPage({
+			evaluate: async () => false,
 			evaluateHandle: async () => documentFixture(),
 			locator: mock(() => ({
 				evaluateAll: async () => -1,
@@ -433,7 +548,8 @@ describe("daemon server", () => {
 					Promise.resolve([{ role: "button", name: "Bench" }]),
 				),
 			})),
-			evaluate: mock(() => Promise.resolve(600)),
+			evaluate: async () => false,
+			evaluateHandle: async () => documentFixture(),
 			close: mock(() => Promise.resolve()),
 		});
 		const openScratchPage = mock(() => Promise.resolve(scratchPage));

@@ -42,6 +42,7 @@ import {
 	browserStartTimeoutMs,
 	daemonPrepareTimeoutMs,
 } from "../../packages/core/src/session/startup.ts";
+import { instanceSchema } from "../../packages/core/src/session/store.ts";
 import { checkClipboard } from "./clipboard.ts";
 import { checkConditions } from "./conditions.ts";
 import { checkDialogs } from "./dialogs.ts";
@@ -403,6 +404,8 @@ async function checkOfflineQueries(): Promise<void> {
 		const snapshot = await complete(shell, "--session", "qa", "snapshot", "-");
 		assert.match(snapshot, /^-i$/m);
 		assert.match(snapshot, /^--interactive$/m);
+		for (const flag of ["--text", "--regex", "--max-results", "--since"])
+			assert.ok(snapshot.split("\n").includes(flag), flag);
 		assert.doesNotMatch(snapshot, /--delta|--full/);
 		const diff = await complete(shell, "diff", "");
 		assert.match(diff, /screenshot/);
@@ -486,6 +489,8 @@ async function checkOfflineQueries(): Promise<void> {
 		"boolean",
 	);
 	assert.equal(snapshot.schema.options.properties["--selector"].type, "string");
+	for (const flag of ["--text", "--regex", "--max-results", "--since"])
+		assert.equal(snapshot.schema.options.properties[flag].type, "string");
 	assert.equal(snapshot.schema.options.properties["-f"], undefined);
 	for (const flag of ["--full", "--delta"])
 		assert.equal(snapshot.schema.options.properties[flag], undefined);
@@ -1898,6 +1903,7 @@ async function checkEventCapture() {
 			})`,
 		);
 		await withTimeout(() => requested.promise, 5_000);
+		const { socketPath, token } = await daemonEndpoint(name);
 		const subscription = command([
 			...scoped,
 			"--timeout",
@@ -1908,13 +1914,19 @@ async function checkEventCapture() {
 			"--idle-timeout",
 			"3",
 		]);
-		// Release the browser's log after the daemon has started the subscription.
+		// Probe the same daemon directly. Starting a status CLI can outlast the
+		// subscription's idle window on a loaded runner.
 		const admissionDeadline = performance.now() + 5_000;
-		while (
-			JSON.parse(await run("--json", "session", "status", name)).data
-				.activeCommand?.command !== "subscribe"
-		) {
+		for (;;) {
+			const live = await sendPayload(
+				socketPath,
+				{ token, command: instanceCommand },
+				probeTimeoutMs,
+			);
+			assert(live.ok && "data" in live, "Could not inspect subscription");
+			const active = instanceSchema.parse(live.data).activeCommand;
 			assert(performance.now() < admissionDeadline, "subscribe did not start");
+			if (active?.command === "subscribe" && active.phase === "running") break;
 			await Bun.sleep(25);
 		}
 		release.resolve();
@@ -2082,30 +2094,28 @@ async function checkRunCode() {
 
 async function checkCancellation() {
 	const scoped = ["--json", "--session", "qa"];
-	const script = join(scratch, "cancel.ts");
 	const entered = join(scratch, "entered-worker");
 	const late = join(scratch, "late-worker");
-	await Bun.write(
-		script,
-		`export default async ({page})=>{
- await Bun.write(${JSON.stringify(entered)},"entered");
- page.on("console",msg=>msg.type());
- await Bun.sleep(1500);
- await Bun.write(${JSON.stringify(late)},"late");
- await page.evaluate(()=>document.title="late");
- }`,
-	);
+	// Test worker termination within the command budget. checkRunCode covers
+	// file imports separately. Record entry before yielding to any async I/O.
 	const result = await command([
 		...scoped,
 		"--timeout",
 		"800",
 		"run-code",
-		"--filename",
-		script,
+		`const { writeFileSync } = process.getBuiltinModule("node:fs");
+		writeFileSync(args[0], "entered");
+		page.on("console", msg => msg.type());
+		await Bun.sleep(1500);
+		writeFileSync(args[1], "late");
+		await page.evaluate(() => document.title = "late");`,
+		"--",
+		entered,
+		late,
 	]);
 	assert.equal(result.code, 3, result.out);
 	assert.equal(JSON.parse(result.out).error.code, "COMMAND_OUTCOME_UNKNOWN");
-	assert(existsSync(entered));
+	assert(existsSync(entered), "script did not enter before the 800 ms timeout");
 	await run(
 		...scoped,
 		"--timeout",
@@ -2361,6 +2371,15 @@ async function checkTabs() {
 	await run("session", "start", "qb");
 	const popupTarget = [...session, "--tab", popup.tabId];
 	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
+	const prompted = await command([
+		"--json",
+		...popupTarget,
+		"run-code",
+		"page.close({ runBeforeUnload: true })",
+	]);
+	assert.notEqual(prompted.code, 0, prompted.out);
+	assert.match(JSON.parse(prompted.out).error.message, /beforeunload/i);
+	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
 	await run(...popupTarget, "run-code", "page.close()");
 	const remaining = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
@@ -2383,20 +2402,21 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		).data;
 	const expectTimeout = async (
 		code: "COMMAND_OUTCOME_UNKNOWN" | "WAIT_TIMEOUT",
+		ms: number,
 		...args: string[]
 	) => {
 		const result = await command([
 			"--json",
 			...scope,
 			"--timeout",
-			"500",
+			String(ms),
 			...args,
 		]);
 		assert.equal(result.code, 3, result.out);
 		assert.equal(JSON.parse(result.out).error.code, code, result.out);
 	};
 	const timeout = (...args: string[]) =>
-		expectTimeout("COMMAND_OUTCOME_UNKNOWN", ...args);
+		expectTimeout("COMMAND_OUTCOME_UNKNOWN", 500, ...args);
 	await run("session", "start", name, "--url", fixtureUrl);
 	await run(...scope, "tab", "rename", "healthy");
 	await run(...scope, "tab", "new", "about:blank", "--name", "stuck");
@@ -2644,7 +2664,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		await timeout(...healthy, "storage", "local", "get", "missing");
 		// The driver now times out locator polls even while the renderer is
 		// blocked, so wait reports its condition deadline before the daemon's.
-		await expectTimeout("WAIT_TIMEOUT", ...healthy, "wait", "#run-check");
+		await expectTimeout("WAIT_TIMEOUT", 500, ...healthy, "wait", "#run-check");
 		// The renderer stays blocked through both the metrics write and rollback.
 		// Another tab must be able to read and commit a new default before release.
 		await timeout(...healthy, "viewport", "set", "1920x1200");
@@ -2676,18 +2696,50 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		assert.equal(JSON.parse(value.out).error.code, "INVALID_COMMAND_RESULT");
 	}
 	await assertAvailable();
-	const marker = join(scratch, "disconnect-worker");
-	const client = Bun.spawn(
-		[
-			binary,
-			...scope,
-			"--timeout",
-			"20000",
+	// Start both locators before a round trip, so the worker cannot exit
+	// before it has sent them. Only the next document has matching controls.
+	const marker = join(scratch, "script-actions");
+	const target = `data:text/html,${encodeURIComponent(
+		'<button id="save" onclick="this.textContent=1">0</button><input id="name">',
+	)}`;
+	const actionMs = 3000;
+	const pending = `const actions = Promise.all([
+		page.locator("#save").click({timeout: ${actionMs}}),
+		page.locator("#name").fill("Alice", {timeout: ${actionMs}})
+	]);
+	await page.title();`;
+	const waitForActions = `${pending} await Bun.write(${JSON.stringify(marker)}, "sent"); await actions;`;
+	const values =
+		'document.querySelector("#save").textContent + ":" + document.querySelector("#name").value';
+	const assertNoLateInput = async () => {
+		await run(...pendingTab, "goto", target);
+		// Observe through both locator deadlines. A failed navigation or a
+		// stalled renderer must not count as evidence that the page is clean.
+		await expectTimeout(
+			"WAIT_TIMEOUT",
+			actionMs + 500,
 			"--tab",
 			"stuck",
-			"run-code",
-			`await Bun.write(${JSON.stringify(marker)},"started");await new Promise(()=>{})`,
-		],
+			"wait",
+			"--fn",
+			`(${values}) !== "0:"`,
+		);
+		assert.equal(await run(...pendingTab, "eval", values), "0:");
+		await run(...pendingTab, "goto", "about:blank");
+	};
+	await expectTimeout(
+		"COMMAND_OUTCOME_UNKNOWN",
+		1200,
+		"--tab",
+		"stuck",
+		"run-code",
+		waitForActions,
+	);
+	assert.equal(await readFile(marker, "utf8"), "sent");
+	await rm(marker);
+	await assertNoLateInput();
+	const client = Bun.spawn(
+		[binary, ...pendingTab, "--timeout", "20000", "run-code", waitForActions],
 		{ env, stdout: "ignore", stderr: "ignore" },
 	);
 	try {
@@ -2696,11 +2748,27 @@ async function checkCommandRecovery(fixtureUrl: string) {
 			assert(performance.now() < end, "client did not enter worker");
 			await Bun.sleep(20);
 		}
+		assert.equal(client.exitCode, null);
 	} finally {
 		client.kill("SIGKILL");
 		await client.exited;
 	}
+	await assertNoLateInput();
+	// A script can also return without awaiting its outstanding work.
+	await run(...pendingTab, "run-code", `${pending} return true;`);
+	await assertNoLateInput();
+	// A live script can deliberately wait for controls across a navigation.
+	await run(
+		...pendingTab,
+		"run-code",
+		`${pending} await page.goto(${JSON.stringify(target)}); await actions;`,
+	);
+	assert.equal(await run(...pendingTab, "eval", values), "1:Alice");
+	await run(...pendingTab, "goto", "about:blank");
 	await assertAvailable();
+	console.log(
+		"PASS: pending script clicks and fills cannot cross invocation boundaries",
+	);
 	// Kill only the client after Chrome has opened the dialog. The worker
 	// must never issue its second evaluate, even when the user answers later.
 	const stuck = [...scope, "--tab", "stuck"];
@@ -3015,6 +3083,10 @@ async function checkTabExecution() {
 							run: ({ page }) => page.title(),
 						}),
 						command.page({
+							name: "double", summary: "Double click without another page call",
+							run: ({ page }) => page.mouse.dblclick(20, 20),
+						}),
+						command.page({
 							name:"probe",summary:"Click in the original page coordinate system",
        async run({page}){await page.mouse.click(20,20);return page.evaluate(()=>document.getElementById("probe").dataset.clicked);},
       }),
@@ -3065,7 +3137,7 @@ async function checkTabExecution() {
 		const left = [...scope, "--tab", "codem"];
 		const right = [...scope, "--tab", "wbs"];
 		await run(...scope, "--tab", firstTab.tabId, "tab", "switch");
-		await checkPluginFrames(run, left, right, plugin);
+		await checkPluginFrames({ run, command }, left, right, plugin);
 		const first = hold(left, "first finished");
 		await first.started;
 		const { data: snapshot } = JSON.parse(
@@ -5402,8 +5474,24 @@ async function checkInstalledPlugin(url: string) {
 		JSON.parse(await run("--json", ...scoped, "plugin", "list")).data.map(
 			({ id }: { id: string }) => id,
 		);
-	const tabs = async () =>
-		JSON.parse(await run("--json", ...scoped, "tab", "list")).data;
+	const retainedUrl = new URL("/retained-tab", url).href;
+	const tabs = async () => {
+		// tab list reads cached titles. Wait for both load notifications before
+		// comparing the complete records across plugin restarts.
+		const deadline = performance.now() + 5_000;
+		for (;;) {
+			const rows: { url: string; title: string | null }[] = JSON.parse(
+				await run("--json", ...scoped, "tab", "list"),
+			).data;
+			assert.deepEqual(
+				rows.map((tab) => tab.url),
+				[url, retainedUrl],
+			);
+			if (rows.every((tab) => tab.title === "Smoke ready")) return rows;
+			assert(performance.now() < deadline, JSON.stringify(rows));
+			await Bun.sleep(50);
+		}
+	};
 	const titleCommand = [...scoped, "plugin", installed.id, "title"];
 	assert.deepEqual(await listedIds(), [installed.id, other]);
 	assert.equal(
@@ -5422,7 +5510,7 @@ async function checkInstalledPlugin(url: string) {
 		"Bundled dependency: preview: Named plugin page",
 	);
 	await run(...pluginTab, "tab", "close");
-	await run(...scoped, "tab", "new", new URL("/retained-tab", url).href);
+	await run(...scoped, "tab", "new", retainedUrl);
 	const savedTabs = await tabs();
 	const failed = await command([
 		"--json",
@@ -5568,9 +5656,11 @@ const suites: Record<Suite, () => Promise<void>> = {
 		await checkSessions(fixture.url.href);
 		await checkIdleShutdown(fixture.url.href);
 		await checkDispatch();
+		// Exercise the next script on the same tab immediately after cancellation,
+		// before the unrelated burst of CLI argument-error cases in checkRunCode.
+		await checkCancellation();
 		await checkPaths();
 		await checkRunCode();
-		await checkCancellation();
 		await checkForcedStop(fixture.url.href);
 		await run("session", "stop", "qa");
 		await checkTabs();

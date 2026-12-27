@@ -714,7 +714,17 @@ export default definePlugin({
 			const blocked = await Promise.all([
 				sendCommand(config.socketPath, "title"),
 				sendCommand(config.socketPath, "title", [], 70),
+				sendSocketRequest<Response>(config.socketPath, {
+					cmd: "click",
+					args: ["#save"],
+					json: true,
+					timeout: 70,
+				}),
 			]);
+			expect(blocked[2]).toMatchObject({
+				exitCode: 3,
+				report: { data: { action: { status: "not-started" } } },
+			});
 			for (const result of blocked)
 				expect(result).toMatchObject({ code: "COMMAND_NOT_STARTED" });
 			expect(title).not.toHaveBeenCalled();

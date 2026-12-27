@@ -465,6 +465,191 @@ test("a late document result cannot release the next command on the same tab", a
 	).resolves.toBe("available");
 });
 
+test.each([
+	"cancel",
+	"stop",
+	"delivered",
+])("CDP attachment on %s has exactly one owner", async (mode) => {
+	const reply = Promise.withResolvers<void>();
+	const detach = mock(async () => {});
+	const context = {
+		async newCDPSession() {
+			await reply.promise;
+			return { detach };
+		},
+	} as unknown as BrowserContext;
+	const { page } = browserPage(context);
+	const ops = new BrowserOperations(context);
+	const stop = new AbortController();
+	const run = mock(async () => {
+		if (mode === "delivered") stop.abort();
+		return "received";
+	});
+	const running = ops.run(page, { signal: stop.signal }, () =>
+		withCDPSession(ops.expose(page), run),
+	);
+	if (mode === "cancel") {
+		stop.abort(new Error("expired"));
+		await expect(running).rejects.toThrow("expired");
+		expect(run).not.toHaveBeenCalled();
+		reply.resolve();
+		await Bun.sleep(0);
+	} else {
+		if (mode === "stop") stop.abort(new SessionStop());
+		reply.resolve();
+		expect(await running).toBe("received");
+		expect(run).toHaveBeenCalledTimes(1);
+	}
+	expect(detach).toHaveBeenCalledTimes(1);
+});
+
+test("cancelled collection releases distinct handles independently even with modifiers and broken cleanup", async () => {
+	const context = {} as BrowserContext;
+	const delayed = Promise.withResolvers<void>();
+	const stalled = Promise.withResolvers<void>();
+	const bad = {
+		dispose: mock(() => {
+			throw new Error("closed");
+		}),
+	};
+	const slow = { dispose: mock(() => stalled.promise) };
+	const last = { dispose: mock(async () => {}) };
+	const { page } = browserPage(context);
+	Object.assign(page, {
+		async $$() {
+			await delayed.promise;
+			return [slow, bad, last, last];
+		},
+	});
+	const ops = new BrowserOperations(context);
+	const stop = new AbortController();
+	const running = ops.run(page, { signal: stop.signal }, () =>
+		ops.withOrderedInput(() => ops.expose(page).$$("option")),
+	);
+	stop.abort(new Error("expired"));
+	delayed.resolve();
+	try {
+		await expect(running).rejects.toThrow("expired");
+		await ops.run(page, {}, () => {});
+		await Bun.sleep(0);
+		for (const entry of [bad, slow, last])
+			expect(entry.dispose).toHaveBeenCalledTimes(1);
+	} finally {
+		stalled.resolve();
+	}
+});
+
+test("a failed handle wrap preserves the error and releases the entire batch", async () => {
+	const context = {} as BrowserContext;
+	const first = { dispose: mock(async () => {}) };
+	const broken = {
+		get cookies(): never {
+			throw new Error("broken wrapper");
+		},
+		pages() {},
+		dispose: mock(async () => {
+			throw new Error("cleanup failed");
+		}),
+	};
+	const { page } = browserPage(context);
+	Object.assign(page, {
+		async $$() {
+			return [first, broken];
+		},
+	});
+	const ops = new BrowserOperations(context);
+	await expect(
+		ops.run(page, {}, () => ops.expose(page).$$("div")),
+	).rejects.toThrow("broken wrapper");
+	expect(first.dispose).toHaveBeenCalledTimes(1);
+	expect(broken.dispose).toHaveBeenCalledTimes(1);
+});
+
+test("a cancelled lookup does not dispose a borrowed response", async () => {
+	const context = {} as BrowserContext;
+	const { page } = browserPage(context);
+	const reply = Promise.withResolvers<void>();
+	const dispose = mock(async () => {});
+	Object.assign(page, {
+		async waitForResponse() {
+			await reply.promise;
+			return { dispose };
+		},
+	});
+	const ops = new BrowserOperations(context);
+	const stop = new AbortController();
+	const running = ops.run(page, { signal: stop.signal }, () =>
+		ops.expose(page).waitForResponse("**"),
+	);
+	stop.abort(new Error("expired"));
+	await expect(running).rejects.toThrow("expired");
+	reply.resolve();
+	await Bun.sleep(0);
+	expect(dispose).not.toHaveBeenCalled();
+});
+
+test("one owner disposes a handle when cancellation races the resolved driver reply", async () => {
+	const context = {} as BrowserContext;
+	const runtime = new BrowserOperations(context);
+	// Exercise both sides of the handoff without prescribing which turn must win.
+	for (let depth = 0; depth <= 5; depth++) {
+		const { page } = browserPage(context);
+		const stop = new AbortController();
+		const cancel = (left: number): void =>
+			left
+				? queueMicrotask(() => cancel(left - 1))
+				: stop.abort(new Error("expired"));
+		const dispose = mock(async () => {});
+		Object.assign(page, {
+			async evaluateHandle() {
+				await Promise.resolve();
+				cancel(depth);
+				return { dispose };
+			},
+		});
+		await runtime
+			.run(page, { signal: stop.signal }, async () => {
+				const handle = await runtime
+					.expose(page)
+					.evaluateHandle(() => document);
+				await handle.dispose();
+			})
+			.catch((error) => expect(error).toBe(stop.signal.reason));
+		await Bun.sleep(0);
+		expect(dispose).toHaveBeenCalledTimes(1);
+	}
+});
+
+test("a late scratch page closes without replacing the next cached page", async () => {
+	const context = {} as BrowserContext;
+	const late = browserPage(context).page;
+	const current = browserPage(context).page;
+	const opening = Promise.withResolvers<Page>();
+	const create = mock(async () => current).mockImplementationOnce(
+		() => opening.promise,
+	);
+	const close = mock(async (_page: Page) => {});
+	const runtime = new BrowserOperations(context, {
+		newScratchPage: create,
+		closePage: close,
+	});
+	const read = mock(async (page: Page) => page);
+	const scratch = () => runtime.withScratchPage(read, { reuse: true });
+	const stop = new AbortController();
+	const cancelled = runtime.run(context, { signal: stop.signal }, scratch);
+	stop.abort(new Error("expired"));
+	await expect(cancelled).rejects.toThrow("expired");
+	expect(read).not.toHaveBeenCalled();
+	const cached = await runtime.run(context, {}, scratch);
+	opening.resolve(late);
+	await Bun.sleep(0);
+	expect(await runtime.run(context, {}, scratch)).toBe(cached);
+	expect(cached).toBe(runtime.expose(current));
+	expect(create).toHaveBeenCalledTimes(2);
+	expect(close).toHaveBeenCalledTimes(1);
+	expect(close.mock.calls[0]?.[0]).toBe(late);
+});
+
 test("a late snapshot handle is released after its reader has left", async () => {
 	const context = {} as BrowserContext;
 	const { page, dialogs } = browserPage(context);
@@ -1024,4 +1209,176 @@ test("late listener failure cannot affect a new registration of the same callbac
 		first.resolve();
 	}
 	expect(listener).toHaveBeenCalledTimes(2);
+});
+
+test("a wrapped mouse call waits for adoption and checks the dialog before dispatch", async () => {
+	const context = {} as BrowserContext;
+	const events: string[] = [];
+	class Mouse {
+		// Patchright's API decorator returns a non-async function.
+		dblclick() {
+			events.push("double");
+			return Promise.resolve();
+		}
+	}
+	const tab = browserPage(context, { mouse: new Mouse() });
+	const operations = new BrowserOperations(context, {
+		adoptPage() {
+			events.push("ready");
+		},
+	});
+	operations.attach(tab.page, tab.dialogs);
+	const { dblclick } = operations.expose(tab.page).mouse;
+	const double = () =>
+		operations.run(tab.page, {}, () =>
+			operations.withPageDispatch(
+				() => events.push("dispatch"),
+				() => dblclick(1, 2),
+			),
+		);
+	await double();
+	expect(events).toEqual(["ready", "dispatch", "double"]);
+	tab.events.emit("dialog", { type: () => "alert", message: () => "open" });
+	await expect(double()).rejects.toMatchObject({ code: "DIALOG_OPEN" });
+	expect(events).toHaveLength(3);
+	await tab.dialogs.pending?.answer();
+	await expect(dblclick(1, 2)).rejects.toMatchObject({
+		code: "BROWSER_OPERATION_ENDED",
+	});
+});
+
+test("late predicates can read dialog and console types but cannot type into any target", async () => {
+	const context = {} as BrowserContext;
+	let late!: () => Promise<boolean>;
+	const writes: string[] = [];
+	class Input {
+		async type(text: string) {
+			writes.push(text);
+		}
+	}
+	const { page } = browserPage(context, {
+		keyboard: new Input(),
+		async type(selector) {
+			writes.push(selector);
+		},
+		async waitForResponse(predicate) {
+			late = predicate as () => Promise<boolean>;
+			return {} as Response;
+		},
+	});
+	const operations = new BrowserOperations(context);
+	const exposed = operations.expose(
+		Object.assign(page, {
+			frameTarget: new Input(),
+			locatorTarget: new Input(),
+			elementTarget: new Input(),
+			dialog: new (class {
+				page() {
+					return page;
+				}
+				dismiss() {}
+				accept() {}
+				type() {
+					return "prompt";
+				}
+			})(),
+			message: new (class {
+				args() {
+					return [];
+				}
+				location() {
+					return {};
+				}
+				text() {
+					return "hello";
+				}
+				type() {
+					return "log";
+				}
+			})(),
+			unknown: new (class {
+				type() {
+					writes.push("unknown");
+				}
+			})(),
+		}),
+	);
+	await operations.run(page, {}, () => {
+		const {
+			keyboard,
+			frameTarget,
+			locatorTarget,
+			elementTarget,
+			dialog,
+			message,
+			unknown,
+		} = exposed;
+		return exposed.waitForResponse(async () => {
+			expect(dialog.type()).toBe("prompt");
+			expect(message.type()).toBe("log");
+			const attempts = await Promise.allSettled([
+				keyboard.type("keyboard"),
+				exposed.type("page", "value"),
+				frameTarget.type("frame"),
+				locatorTarget.type("locator"),
+				elementTarget.type("element"),
+			]);
+			expect(writes).toEqual([]);
+			for (const attempt of attempts)
+				expect(attempt).toMatchObject({
+					status: "rejected",
+					reason: { code: "BROWSER_OPERATION_ENDED" },
+				});
+			expect(() => unknown.type()).toThrow();
+			return true;
+		});
+	});
+	expect(await late()).toBe(true);
+	expect(writes).toEqual([]);
+});
+
+test("listener removal selects the overload on every call without a page dispatch", async () => {
+	const context = {} as BrowserContext;
+	const { page } = browserPage(context);
+	const operations = new BrowserOperations(context);
+	const view = operations.expose(page);
+	const { removeAllListeners: clear } = view;
+	const dispatch = mock(() => {});
+	await operations.run(page, {}, () =>
+		operations.withPageDispatch(dispatch, async () => {
+			expect(clear("dialog")).toBe(view);
+			await expect(clear("dialog", {})).resolves.toBeUndefined();
+			await expect(
+				clear("dialog", { behavior: "wait" }),
+			).resolves.toBeUndefined();
+			expect(clear()).toBe(view);
+		}),
+	);
+	expect(dispatch).not.toHaveBeenCalled();
+	expect(() => clear()).toThrow();
+	await expect(clear("dialog", {})).rejects.toMatchObject({
+		code: "BROWSER_OPERATION_ENDED",
+	});
+});
+
+test("managed page close rejects beforeunload and forwards ordinary close once", async () => {
+	const context = {} as BrowserContext;
+	const raw = mock(async () => {});
+	const { page } = browserPage(context, {
+		async close() {
+			await raw();
+		},
+	});
+	const closePage = mock(async () => {});
+	const operations = new BrowserOperations(context, { closePage });
+	const view = operations.expose(page);
+	await operations.run(page, {}, async () => {
+		await expect(view.close({ runBeforeUnload: true })).rejects.toMatchObject({
+			code: "BROWSER_OPERATION_SCOPE",
+		});
+		await view.close({ reason: "done" });
+	});
+	expect(closePage).toHaveBeenCalledTimes(1);
+	expect(closePage).toHaveBeenCalledWith(page, { reason: "done" });
+	expect(raw).not.toHaveBeenCalled();
 });

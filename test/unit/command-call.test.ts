@@ -7,12 +7,14 @@ import {
 import { z } from "zod";
 import { local } from "../../apps/cli/src/cli/local.ts";
 import { commandCall } from "../../apps/cli/src/cli/operands.ts";
-import { commandOperands } from "../../packages/core/src/commands/call.ts";
+import {
+	commandOperands,
+	timingsForCommand,
+} from "../../packages/core/src/commands/call.ts";
 import {
 	commandDescriptions,
 	commandLeaves,
 	selectBuiltinCommand,
-	timingsForCommand,
 } from "../../packages/core/src/commands/catalog.ts";
 
 test("new groups use complete paths and stop matching at a leaf", async () => {
