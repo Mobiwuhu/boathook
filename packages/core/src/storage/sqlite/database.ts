@@ -139,13 +139,22 @@ const readWrite =
 
 type OpenMode = "read" | "recover" | "write" | "create";
 
-function configure(db: Database, mode: OpenMode) {
+function configure(db: Database, mode: OpenMode | "probe") {
+	// A command reader may arrive during the exclusive part of a checkpoint
+	// flush. Let SQLite wait for that commit before any browser dispatch.
+	// Keep the daemon's write path (including its mode probe) short.
+	db.run(
+		mode === "read" || mode === "recover"
+			? sql`PRAGMA busy_timeout=500`
+			: sql`PRAGMA busy_timeout=50`,
+	);
 	// A read-only WAL connection can create -shm and -wal on Linux. Use
 	// SQLite's private WAL index mode before any schema access. In DELETE
 	// mode a reader still takes a shared lock, released when we close it.
-	if (mode === "read") db.run(sql`PRAGMA locking_mode=EXCLUSIVE`);
+	if (mode === "read" || mode === "probe")
+		db.run(sql`PRAGMA locking_mode=EXCLUSIVE`);
 	db.run(
-		sql`PRAGMA busy_timeout=50; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL`,
+		sql`PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL`,
 	);
 	if (
 		db
@@ -252,7 +261,7 @@ export function singleton<Row extends { revision: number | string }>(
 			// WAL database can create -shm and -wal. Probe it read-only first.
 			if (mode === "read") {
 				using probe = new Database(path, readOnly);
-				configure(probe, "read");
+				configure(probe, "probe");
 			}
 			// BEGIN IMMEDIATE protects the revision check and mutation together.
 			connect(path, schema, "write", (db) => {

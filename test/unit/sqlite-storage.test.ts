@@ -270,6 +270,56 @@ test("concurrent processes publish one complete first row and fence stale update
 	expect(readdirSync(join(state, "session"))).toEqual(["state.sqlite"]);
 });
 
+test("a client reading during checkpoint sync sees the committed tabs", async () => {
+	const session = storage.session(root);
+	const revision = session.publish(null, record("one"), tabs);
+	const adapter = new URL(
+		"../../packages/core/src/storage/sqlite.ts",
+		import.meta.url,
+	);
+	// Model a slow disk flush after SQLite has taken the exclusive lock.
+	// The reader must observe a complete new snapshot without replaying a CLI action.
+	using writer = new Database(session.location);
+	writer.run("BEGIN EXCLUSIVE");
+	writer.run("UPDATE session SET tabs = ?", [JSON.stringify(empty)]);
+	const entering = Promise.withResolvers<void>();
+	const reader = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`const {sqliteStorage} = await import(process.argv[1]);
+			const s = sqliteStorage.session(process.argv[2]);
+			process.send('reading');
+			try { console.log(JSON.stringify(s.read())); }
+			catch (error) { console.log(JSON.stringify({code: error.code})); }
+			finally { process.disconnect(); }`,
+			adapter.href,
+			root,
+		],
+		{
+			env: { ...process.env, HOME: root, BOATHOOK_STATE_DIR: root },
+			ipc: () => entering.resolve(),
+			stdout: "pipe",
+			stderr: "inherit",
+		},
+	);
+	try {
+		await Promise.race([entering.promise, reader.exited]);
+		await Bun.sleep(90);
+		writer.run("COMMIT");
+		expect(await reader.exited).toBe(0);
+		expect(await new Response(reader.stdout).json()).toEqual({
+			revision,
+			record: record("one"),
+			tabs: empty,
+			lastUsedAt: null,
+		});
+	} finally {
+		if (reader.exitCode === null) reader.kill();
+		await reader.exited;
+	}
+});
+
 test("a blocked commit rolls back and never blocks another session or the global settings", () => {
 	const s = storage.session(join(root, "one"));
 	const revision = s.publish(null, record("one"), tabs);
