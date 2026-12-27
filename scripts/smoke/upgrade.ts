@@ -10,6 +10,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import { pluginManifestFile } from "@boathook/plugin-sdk/manifest";
 import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
 
 const [base, next] = process.argv.slice(2).map((arg) => resolve(arg));
@@ -102,6 +104,53 @@ const tabs = async (name: string) =>
 	JSON.parse(await run([binary, "--json", "--session", name, "tab", "list"]))
 		.data;
 
+// The source archive goes away before the upgrade. Reopening must use the
+// installed package, including its original entry in the session configuration.
+async function installFixture() {
+	const id = "upgrade-fixture";
+	const version = "1.0.0";
+	const apiVersion = PLUGIN_API_VERSION;
+	const file = join(scratch, "fixture.tgz");
+	const archive = new Bun.Archive(
+		{
+			"package/package.json": JSON.stringify({
+				name: id,
+				version,
+				type: "module",
+				exports: "./index.js",
+			}),
+			"package/index.js": `export default {name:"${id}",version:"${version}",apiVersion:${apiVersion},create(){return {}}}`,
+			[`package/${pluginManifestFile}`]: JSON.stringify({
+				id,
+				version,
+				apiVersion,
+				commands: [],
+			}),
+		},
+		{ compress: "gzip" },
+	);
+	await Bun.write(file, await archive.bytes());
+	const installed = JSON.parse(
+		await run([binary, "--json", "plugin", "install", file]),
+	).data;
+	await rm(file);
+	return async (session?: string) => {
+		const { data } = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				...(session ? ["--session", session] : []),
+				"plugin",
+				"list",
+			]),
+		);
+		const plugin = data.find((item: { id: string }) => item.id === id);
+		assert.equal(plugin?.version, version);
+		assert.equal(plugin.entry, installed.entry);
+		return id;
+	};
+}
+
 try {
 	const before = await unpack(base, "base");
 	const damaged = await unpack(next, "candidate");
@@ -150,8 +199,19 @@ try {
 	assert.equal(saved.revision, initial.revision + 1);
 	const previous = await readlink(binary);
 	assert.equal(previous, join(state, "releases", from, "bin/boathook"));
-	await run([binary, "session", "start", "qa", "--url", page.url.href]);
+	const checkPlugin = await installFixture();
+	await run([
+		binary,
+		"session",
+		"start",
+		"qa",
+		"--url",
+		page.url.href,
+		"--plugin",
+		await checkPlugin(),
+	]);
 	started.add("qa");
+	await checkPlugin("qa");
 	await run([
 		binary,
 		"--session",
@@ -291,10 +351,15 @@ try {
 	assert.equal(await readlink(binary), join(release, "bin/boathook"));
 	const doctor = JSON.parse(await run([binary, "--json", "doctor"])).data;
 	assert.equal(doctor.packageManager, await realpath(binary));
-	assert.equal(doctor.chrome, join(release, "chrome/chrome"));
+	assert.equal(doctor.chrome, join(await realpath(release), "chrome/chrome"));
 	assert.equal((await status("qa")).state, "stopped");
 	assert.equal((await status("qa-busy")).state, "stopped");
+	await checkPlugin();
 	await run([binary, "session", "start", "qa"]);
+	await checkPlugin("qa");
+	console.log(
+		"PASS: the installed plugin and the session retain the same package entry",
+	);
 	assert.deepEqual(await tabs("qa"), savedTabs);
 	const actual = await run([
 		binary,

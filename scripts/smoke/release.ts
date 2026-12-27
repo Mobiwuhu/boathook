@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
 import {
 	checkNpmArchive,
 	npmArchiveName,
@@ -21,7 +22,6 @@ env.BOATHOOK_BIN_DIR = join(storage, "bin");
 env.PLAYWRIGHT_BROWSERS_PATH = join(storage, "empty-browser-cache");
 const binary = join(env.BOATHOOK_BIN_DIR, "boathook");
 const npmDirectory = process.env.BOATHOOK_SMOKE_NPM_DIR;
-const releaseDirectoryName = `boathook-${process.platform}-${process.arch}`;
 
 async function run(args: string[], cwd = storage): Promise<string> {
 	const child = Bun.spawn(args, {
@@ -124,6 +124,20 @@ try {
 		if (index === 0)
 			await assert.rejects(stat(env.BOATHOOK_STATE_DIR), { code: "ENOENT" });
 		await run(["bash", "install.sh"], release);
+		// Check the packaged CLI on each release runner, including both Macs.
+		const check = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				"upgrade",
+				"--archive",
+				resolve(archive),
+				"--check",
+			]),
+		);
+		assert.equal(check.data.state, "current");
+		assert.equal(check.data.fromVersion, version);
+		assert.equal(check.data.toVersion, version);
 		const exportSettings = async (name: string) => {
 			const path = join(directory, name);
 			const { data } = JSON.parse(

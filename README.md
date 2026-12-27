@@ -589,7 +589,7 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 - `apply` validates and replaces the entire document. Use `--config -` for stdin. If another writer saved first, `STORAGE_CONFLICT` means you need to export to a new file, reconcile your edits and use the new revision. For `STORAGE_BUSY`, check the current state before retrying. Receipts omit the contents.
 - The state directory defaults to `~/.boathook`. Set `BOATHOOK_STATE_DIR` to choose another private local directory. A single `boathook.db` contains four tables. `settings` stores global JSONC and a separate cleanup registration. `sessions` stores effective settings, tabs and last activity. `session_runtime` stores launch reservations, process identity, socket paths and private connection tokens. `templates` tracks saved versions and login drafts. Export covers only the global JSONC.
 - Each session checks its own write revision. All sessions share short database writes. If the lock wait expires, the write returns `STORAGE_BUSY`. Check session and configuration state before retrying.
-- **Storage format change.** Stop existing sessions with the previous version and keep its directory intact. Install into a fresh state directory and a separate command directory (`BOATHOOK_BIN_DIR`). Apply reviewed settings with the revision from the new export and recreate sessions. Installation and activation reject old records. There is no automatic conversion.
+- **Storage format change.** Installation and activation reject old JSON records. See [Upgrade an installation](#upgrade-an-installation) before changing versions. You can reuse `~/.boathook` after converting its contents.
 - If a database is unreadable, keep the directory intact and collect diagnostics with `session logs`. An explicit `session stop` can still stop a verified instance. A `checkpoint: retained` receipt means that the latest tabs were not saved.
 
 ```text
@@ -933,7 +933,11 @@ Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Pa
 
 ## Upgrade an installation
 
-On Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. On macOS, download [install.sh](https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh) and run `bash install.sh --latest` in a terminal.
+On macOS (Apple Silicon or Intel) and Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. The CLI selects the release for the current platform and keeps your state directory. A version check alone does not validate your saved data.
+
+**Coming from a JSON-based release?** Stop sessions with the old CLI and back up the state directory and command entry. The installer cannot convert global settings, login templates, sessions or tabs. To keep these, complete an offline conversion before switching versions. The converted state can use the original `~/.boathook` path. For a separate clean installation, set `BOATHOOK_STATE_DIR` and `BOATHOOK_BIN_DIR` to fresh directories. On Macs where the old CLI reports `UPGRADE_UNSUPPORTED_PLATFORM`, use the new release's `install.sh` for the first installation.
+
+Keep the entire `plugins/` directory at its original path. The catalog and saved sessions reference installed packages by absolute path. A session may still use an older version of a plugin. After upgrading, check `boathook plugin list` and, after reopening a session, `boathook --session NAME plugin list`.
 
 The installer checks compatibility before asking to stop running sessions. It switches versions after the old CLI saves and stops them. If validation or shutdown fails, the previous version stays active. Reopen each session with `boathook session start NAME`.
 
@@ -941,7 +945,7 @@ The installer checks compatibility before asking to stop running sessions. It sw
 <summary>Archives, preflight checks, and unattended upgrades</summary>
 
 - In an extracted release, run `bash install.sh --dry-run` to check Chrome, saved tabs, and plugin entries. Use `bash install.sh` to install. Reinstalling the same version reuses existing files.
-- On Linux, `boathook --json upgrade --check` reports installed and available versions. Use `--repo OWNER/REPO` to change the release source or `--archive PATH` for a local release.
+- `boathook --json upgrade --check` reports installed and available versions. Use `--repo OWNER/REPO` to change the release source or `--archive PATH` for a local release matching your platform.
 - Pass `--yes` to the installer or `boathook upgrade` only when it is safe to stop all running sessions.
 
 </details>

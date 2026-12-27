@@ -589,7 +589,7 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 - `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
 - 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 另选本机私有目录。每个状态目录使用一个 `boathook.db`，共四张表。`settings` 分列保存全局 JSONC 和自动回收登记，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 保存启动预留、进程身份、套接字路径和通信令牌，`templates` 管理模板版本和登录草稿。配置导出只包含全局 JSONC。
 - 会话各自核对写入修订，共享数据库的短写事务。持锁超时后，写入返回 `STORAGE_BUSY`。核对当前会话和配置状态后再重试。
-- **磁盘格式变更。** 用旧版本停掉原有会话并保留原目录。新版本使用全新的状态目录和独立的命令入口目录（`BOATHOOK_BIN_DIR`）。按导出回执的修订号显式应用检查过的全局设置并重新创建会话。旧目录不会被自动转换。安装或切换前发现旧记录会拒绝使用它们。
+- **磁盘格式变更。** 安装或切换版本时会拒绝旧版 JSON 记录。请先阅读[升级已安装的版本](#升级已安装的版本)。转换完成后可以沿用 `~/.boathook`。
 - 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
 
 ```text
@@ -933,7 +933,11 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 
 ## 升级已安装的版本
 
-在 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。在 macOS 上下载 [install.sh](https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh)，然后在终端运行 `bash install.sh --latest`。
+在 macOS（Apple Silicon 或 Intel）和 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。CLI 自动选择对应平台的发行包，沿用原状态目录。版本检查不会校验已有数据的兼容性。
+
+**从使用 JSON 文件的旧版升级时**，先用旧版停止会话，备份状态目录和命令入口。安装器不会自动转换全局配置、登录模板、会话和标签。要保留这些数据，需先离线转换，再切换版本。转换后可沿用原来的 `~/.boathook` 路径。若想另装一套空环境，可将 `BOATHOOK_STATE_DIR` 和 `BOATHOOK_BIN_DIR` 指向新目录。若旧版 Mac CLI 报 `UPGRADE_UNSUPPORTED_PLATFORM`，首次安装请使用新版发行包的 `install.sh`。
+
+请在原路径保留完整的 `plugins/` 目录。安装清单和会话配置用绝对路径引用插件包，同一插件可能仍有会话在使用旧版本。升级后用 `boathook plugin list` 核对已安装的插件，重开会话后用 `boathook --session NAME plugin list` 核对实际启用的插件。
 
 安装器先检查兼容性，再询问是否停止运行中的会话。旧版 CLI 保存并停止会话后，安装器才会切换版本。校验或关停失败时，旧版继续生效。用 `boathook session start NAME` 逐个重开会话。
 
@@ -941,7 +945,7 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 <summary>本地发行包、兼容性预检和无人值守升级</summary>
 
 - 在解压后的发行包中用 `bash install.sh --dry-run` 检查 Chrome、标签页文件和插件入口。用 `bash install.sh` 安装。重装同一版本会复用已有文件。
-- 在 Linux 上使用 `boathook --json upgrade --check` 查询已安装和可用版本。用 `--repo OWNER/REPO` 指定发行仓库，或用 `--archive PATH` 指定本地发行包。
+- 使用 `boathook --json upgrade --check` 查询已安装和可用版本。用 `--repo OWNER/REPO` 指定发行仓库，或用 `--archive PATH` 指定与当前平台匹配的本地发行包。
 - 确认可停止所有运行中的会话时，才给安装器或 `boathook upgrade` 传入 `--yes`。
 
 </details>

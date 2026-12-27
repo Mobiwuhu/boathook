@@ -248,7 +248,6 @@
 	"cli.upgrade.pleaseSpecifyGithubReleaseRepositoryUsing": "Please specify a GitHub release repository using --repo OWNER/REPO, or use --archive to select a local release package.",
 	"cli.upgrade.processingFailed": "Failed to process the release archive.",
 	"cli.upgrade.releaseMissingOrItsShaChecksum": "Release {{tag}} is missing {{name}} or its SHA-256 checksum.",
-	"cli.upgrade.releasePackageCurrentlySupportsLinuxX86": "The boathook release package currently supports Linux x86_64.",
 	"cli.upgrade.shaVerificationReleasePackageFailedPlease": "SHA-256 verification of the release package failed. Please re-download the package.",
 	"cli.upgrade.unableQueryLatestReleasePleaseCheck": "Unable to query the latest release of {{repo}}{{status}}; please check the repository and network connection.",
 	"cli.upgrade.useLocalReleasePackage": "Use a local release package",

@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { githubRelease, remoteArchive } from "../apps/cli/src/cli/upgrade.ts";
+import {
+	githubRelease,
+	remoteArchive,
+	upgrade,
+} from "../apps/cli/src/cli/upgrade.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { namedId } from "../packages/core/src/session/paths.ts";
 
@@ -31,27 +35,74 @@ function prepareUpgrade(previous: string, scratch: string) {
 	);
 }
 
-test("uses the Linux archive and SHA-256 from the configured GitHub Release", async () => {
-	const checksum = "a".repeat(64);
+const host = `${process.platform}-${process.arch}`;
+const checksums = new Map([
+	["linux-x64", "a".repeat(64)],
+	["darwin-arm64", "b".repeat(64)],
+	["darwin-x64", "c".repeat(64)],
+]);
+
+test("selects the host archive and its own digest from a multi-platform release", async () => {
+	if (!checksums.has(host)) {
+		await expect(upgrade({ check: true })).rejects.toHaveProperty(
+			"code",
+			"UPGRADE_UNSUPPORTED_PLATFORM",
+		);
+		return;
+	}
 	const release = await githubRelease("example/boathook", async (url) => {
 		expect(url).toBe(
 			"https://api.github.com/repos/example/boathook/releases/latest",
 		);
 		return Response.json({
 			tag_name: "v0.12.0",
-			assets: [
-				{ name: "boathook-linux-x64-0.12.0-with-plugins.tar.gz" },
+			assets: Array.from(checksums, ([platform, digest]) => [
+				{ name: `boathook-${platform}-0.12.0-with-plugins.tar.gz` },
 				{
-					name: "boathook-linux-x64-0.12.0.tar.gz",
-					digest: `sha256:${checksum}`,
+					name: `boathook-${platform}-0.12.0.tar.gz`,
+					digest: `sha256:${digest}`,
 				},
-			],
+			]).flat(),
 		});
 	});
 	expect(remoteArchive(release)).toEqual({
-		checksum,
-		url: "https://github.com/example/boathook/releases/download/v0.12.0/boathook-linux-x64-0.12.0.tar.gz",
+		checksum: checksums.get(host),
+		url: `https://github.com/example/boathook/releases/download/v0.12.0/boathook-${host}-0.12.0.tar.gz`,
 	});
+});
+
+test("checks a local archive against both the host directory and manifest platform", async () => {
+	if (!checksums.has(host)) return;
+	const scratch = await mkdtemp(join(tmpdir(), "boathook-archive-"));
+	const other = host === "darwin-arm64" ? "darwin-x64" : "darwin-arm64";
+	async function check(directory: string, platform: string) {
+		const root = `boathook-${directory}`;
+		await mkdir(join(scratch, root), { recursive: true });
+		await Bun.write(
+			join(scratch, root, "manifest.json"),
+			JSON.stringify({ platform, version: "999.0.0" }),
+		);
+		const archive = join(scratch, "local.tar.gz");
+		const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", scratch, root]);
+		expect(tar.exitCode).toBe(0);
+		return upgrade({ check: true, archive });
+	}
+	try {
+		await expect(check(host, host)).resolves.toMatchObject({
+			state: "available",
+			toVersion: "999.0.0",
+		});
+		await expect(check(host, other)).rejects.toHaveProperty(
+			"code",
+			"RELEASE_INVALID",
+		);
+		await expect(check(other, host)).rejects.toHaveProperty(
+			"code",
+			"RELEASE_INVALID",
+		);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
 });
 
 test("rejects preview tags and assets without their digest", async () => {
@@ -63,7 +114,7 @@ test("rejects preview tags and assets without their digest", async () => {
 	const release = await githubRelease("example/boathook", async () =>
 		Response.json({
 			tag_name: "v0.12.0",
-			assets: [{ name: "boathook-linux-x64-0.12.0.tar.gz" }],
+			assets: [{ name: `boathook-${host}-0.12.0.tar.gz` }],
 		}),
 	);
 	expect(() => remoteArchive(release)).toThrow("SHA-256");

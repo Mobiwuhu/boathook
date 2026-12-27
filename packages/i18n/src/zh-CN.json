@@ -248,7 +248,6 @@
 	"cli.upgrade.pleaseSpecifyGithubReleaseRepositoryUsing": "请用 --repo OWNER/REPO 指定 GitHub 发布仓库，或用 --archive 选择本地发行包。",
 	"cli.upgrade.processingFailed": "发行包处理失败。",
 	"cli.upgrade.releaseMissingOrItsShaChecksum": "发行版 {{tag}} 缺少 {{name}} 或其 SHA-256 校验值。",
-	"cli.upgrade.releasePackageCurrentlySupportsLinuxX86": "boathook 发行包目前适用于 Linux x86_64。",
 	"cli.upgrade.shaVerificationReleasePackageFailedPlease": "发行包的 SHA-256 校验失败，请重新下载。",
 	"cli.upgrade.unableQueryLatestReleasePleaseCheck": "无法查询 {{repo}} 的最新发行版{{status}}，请检查仓库和网络。",
 	"cli.upgrade.useLocalReleasePackage": "使用本地发行包",

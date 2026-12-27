@@ -6,7 +6,14 @@ import {
 	type PluginManifest,
 	pluginManifestFile,
 } from "@boathook/plugin-sdk/manifest";
-import { githubRepository } from "../apps/cli/src/cli/release.ts";
+import {
+	githubRepository,
+	isReleasePlatform,
+	type ReleasePlatform,
+	releaseArchiveName,
+	releaseDirectoryName,
+	releasePlatform,
+} from "../apps/cli/src/cli/release.ts";
 import { assertPluginManifest } from "../packages/core/src/plugins/manifest.ts";
 import { writeBundleLicenses } from "./release-licenses.ts";
 import {
@@ -56,17 +63,15 @@ const chromeBuilds = {
 				"ffdf08ab13def2b63e81ed9782e39debc5bd498220e8e134f9a36e984db6d9db",
 		},
 	},
-};
-const releasePlatform = `${process.platform}-${process.arch}`;
-const releaseDirectoryName = `boathook-${releasePlatform}`;
-const chromeBuild = chromeBuilds[releasePlatform as keyof typeof chromeBuilds];
-if (!chromeBuild) {
+} satisfies Record<ReleasePlatform, unknown>;
+if (!isReleasePlatform(releasePlatform)) {
 	throw new Error(
 		t("release.buildRelease.thisPlatformDoesNotCurrentlySupport", {
 			releasePlatform,
 		}),
 	);
 }
+const chromeBuild = chromeBuilds[releasePlatform];
 const chromeDirectory = `chrome-${chromeBuild.platform}`;
 const chrome = {
 	version: chromeVersion,
@@ -228,11 +233,7 @@ async function writeArchive(
 		join(directory, "checksums.txt"),
 		[...checksums, ""].join("\n"),
 	);
-	const suffix = plugins.length > 0 ? "-with-plugins" : "";
-	const archive = join(
-		output,
-		`${releaseDirectoryName}-${version}${suffix}.tar.gz`,
-	);
+	const archive = join(output, releaseArchiveName(version, plugins.length > 0));
 	await run(["tar", "-czf", archive, "-C", scratch, releaseDirectoryName]);
 	console.log(archive);
 }
