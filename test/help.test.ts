@@ -182,17 +182,18 @@ test("every public executable is unique and never a parent of another command", 
 	}
 	expect(paths.get("config inspect")?.scope).toBe("session");
 	for (const [name, required] of [
-		["config show", ["global"]],
-		["config get", ["global"]],
-		["config set", ["global"]],
-		["config unset", ["global"]],
-		["config export", ["global", "out"]],
-		["config apply", ["global", "config", "ifRevision"]],
+		["config global show", []],
+		["config global get", []],
+		["config global set", []],
+		["config global unset", []],
+		["config global export", ["out"]],
+		["config global apply", ["config", "ifRevision"]],
 	] as const) {
 		const command = paths.get(name);
 		expect(command?.scope).toBeUndefined();
-		expect(command?.schema?.options?.required).toEqual([...required]);
-		expect(command?.usage).toContain(`${name} --global`);
+		expect(command?.schema?.options?.required ?? []).toEqual([...required]);
+		expect(command?.usage).toContain(name);
+		expect(command?.usage).not.toContain("--global");
 	}
 	for (const name of ["tab list", "trace status"])
 		expect(paths.get(name)?.scope).toBe("inspect");

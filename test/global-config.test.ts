@@ -51,25 +51,25 @@ function config(args: string[], input?: string | Uint8Array) {
 	const result = run(["--json", "config", ...args], input);
 	expect(result.stderr).toBe("");
 	const receipt = JSON.parse(result.stdout);
-	expect(receipt.command).toBe(`config ${args[0]}`);
+	const path = args[0] === "global" ? args.slice(0, 2) : args.slice(0, 1);
+	expect(receipt.command).toBe(`config ${path.join(" ")}`);
 	expect(receipt.ok).toBe(result.code === 0);
 	return receipt;
 }
 
-const exportTo = (path: string) =>
-	config(["export", "--global", "--out", path]);
+const exportTo = (path: string) => config(["global", "export", "--out", path]);
 const apply = (revision: number, input: string | Uint8Array) =>
 	config(
-		["apply", "--global", "--config", "-", "--if-revision", String(revision)],
+		["global", "apply", "--config", "-", "--if-revision", String(revision)],
 		input,
 	);
 
 test("reads only explicit settings, distinguishes false from missing and never echoes secrets", () => {
-	expect(config(["show", "--global"]).data).toEqual({
+	expect(config(["global", "show"]).data).toEqual({
 		revision: 0,
 		settings: {},
 	});
-	expect(config(["get", "--global", "browser.headed"]).data).toEqual({
+	expect(config(["global", "get", "browser.headed"]).data).toEqual({
 		revision: 0,
 		key: "browser.headed",
 		configured: false,
@@ -86,7 +86,7 @@ test("reads only explicit settings, distinguishes false from missing and never e
 		plugins: [{ id: "headers", options: { key: secret } }],
 	});
 	const hidden = { configured: true };
-	expect(config(["show", "--global"]).data).toEqual({
+	expect(config(["global", "show"]).data).toEqual({
 		revision: 1,
 		settings: {
 			browser: { headed: false, proxy: hidden },
@@ -95,41 +95,40 @@ test("reads only explicit settings, distinguishes false from missing and never e
 			plugins: hidden,
 		},
 	});
-	expect(config(["get", "--global", "browser.headed"]).data).toEqual({
+	expect(config(["global", "get", "browser.headed"]).data).toEqual({
 		revision: 1,
 		key: "browser.headed",
 		configured: true,
 		value: false,
 	});
-	expect(config(["get", "--global", "browser.proxy"]).data).toEqual({
+	expect(config(["global", "get", "browser.proxy"]).data).toEqual({
 		revision: 1,
 		key: "browser.proxy",
 		configured: true,
 	});
-	expect(run(["config", "get", "--global", "browser.headed"]).stdout).toBe(
+	expect(run(["config", "global", "get", "browser.headed"]).stdout).toBe(
 		"false\n",
 	);
 }, 15000);
 
 test("edits one setting at a time and keeps export/apply revision checks", () => {
 	const key = "commands.timeout";
-	const set = ["set", "--global", `${key}=45s`];
-	const unset = ["unset", "--global", key];
+	const set = ["global", "set", `${key}=45s`];
+	const unset = ["global", "unset", key];
 	expect(config(unset).data).toEqual({ revision: 0, key, changed: false });
 	expect(config(set).data).toEqual({ revision: 1, key, changed: true });
-	expect(run(["config", "get", "--global", key]).stdout).toBe("45s\n");
+	expect(run(["config", "global", "get", key]).stdout).toBe("45s\n");
 	expect(config(set).data).toEqual({ revision: 1, key, changed: false });
 	expect(
-		config(["set", "--global", "session.maxConcurrentInstances=3"]).data
-			.revision,
+		config(["global", "set", "session.maxConcurrentInstances=3"]).data.revision,
 	).toBe(2);
-	expect(
-		config(["set", "--global", "browser.headed=false"]).data.revision,
-	).toBe(3);
+	expect(config(["global", "set", "browser.headed=false"]).data.revision).toBe(
+		3,
+	);
 	expect(config(unset).data).toEqual({ revision: 4, key, changed: true });
 	expect(config(unset).data).toEqual({ revision: 4, key, changed: false });
 	expect(apply(1, "{}").error.code).toBe("STORAGE_CONFLICT");
-	expect(config(["show", "--global"]).data).toEqual({
+	expect(config(["global", "show"]).data).toEqual({
 		revision: 4,
 		settings: {
 			session: { maxConcurrentInstances: 3 },
@@ -142,14 +141,14 @@ test("sets structured fields as a unit and accepts private values from stdin", (
 	const plugins = [{ id: "demo", options: { secret: "private-test-value" } }];
 	const url = "https://example.org/?q=private-test-value&x=y";
 	expect(
-		config(["set", "--global", "plugins=-"], `${JSON.stringify(plugins)}\n`)
-			.data.revision,
+		config(["global", "set", "plugins=-"], `${JSON.stringify(plugins)}\n`).data
+			.revision,
 	).toBe(1);
 	expect(
-		config(["set", "--global", `session.startUrl=${url}`]).data.revision,
+		config(["global", "set", `session.startUrl=${url}`]).data.revision,
 	).toBe(2);
 	expect(
-		config(["set", "--global", 'browser.args=["--lang=en"]']).data.revision,
+		config(["global", "set", 'browser.args=["--lang=en"]']).data.revision,
 	).toBe(3);
 	expect(
 		Bun.JSONC.parse(storage().settings(root).read()?.source ?? ""),
@@ -158,7 +157,7 @@ test("sets structured fields as a unit and accepts private values from stdin", (
 		session: { startUrl: url },
 		browser: { args: ["--lang=en"] },
 	});
-	expect(config(["get", "--global", "plugins"]).data).toEqual({
+	expect(config(["global", "get", "plugins"]).data).toEqual({
 		key: "plugins",
 		revision: 3,
 		configured: true,
@@ -178,7 +177,7 @@ test("rejects unknown keys, subfields, malformed assignments and invalid values 
 		["set", "browser.headed=1"],
 		["set", 'plugins=[{"id":"private-test-value"},'],
 	]) {
-		const result = config([action, "--global", input]);
+		const result = config(["global", action, input]);
 		expect(result.ok).toBe(false);
 		expect(result.error.message).toMatch(/[\u4e00-\u9fff]/);
 	}
@@ -198,8 +197,7 @@ test("exports a private full source with an edit revision and refuses stale writ
 		'\uFEFF// private-test-value\r\n{\n"language":"zh-CN", "plugins": [], "browser":{"args":[]}, "login":{"check":"./check.ts","input":{"key":"private-test-value //,} /*x*/", "other":null}}, /* edited */ }\n';
 	await Bun.write(path, source);
 	expect(
-		config(["apply", "--global", "--config", "apply", "--if-revision", "0"])
-			.data,
+		config(["global", "apply", "--config", "apply", "--if-revision", "0"]).data,
 	).toEqual({ revision: 1 });
 	expect(apply(0, "{}").error.code).toBe("STORAGE_CONFLICT");
 	const second = join(directory, "out.jsonc");
@@ -272,29 +270,29 @@ test("does not overwrite files, follow symlinks or create managed files through 
 	expect(store.read()).toBeNull();
 }, 15000);
 
-test("requires a positive --global selection, a unique output and an explicit safe revision", async () => {
-	const [backup, replace] = ["config export", "config apply"].map((name) =>
-		createConfigProgram(true).find((item) => item.name === name),
+test("global export and apply require a unique output and an explicit safe revision", async () => {
+	const [backup, replace] = ["config global export", "config global apply"].map(
+		(name) => createConfigProgram(true).find((item) => item.name === name),
 	);
 	const output = ["--out", join(directory, "file")];
-	const input = ["--global", "--config", "export"];
+	const input = ["--config", "export"];
 	for (const args of [
-		output,
-		["--global"],
-		["--global", "--out", "-"],
+		[],
+		["--out", "-"],
+		["--global", ...output],
 		["--no-global", ...output],
 		["--global=false", ...output],
-		["--global", "--global", ...output],
-		["--global", ...output, ...output],
-		["--global", ...output, "extra"],
+		[...output, ...output],
+		[...output, "extra"],
 	])
 		await expect(backup?.execute(args)).rejects.toMatchObject({
 			code: "INVALID_ARGUMENTS",
 		});
 	for (const args of [
 		input,
-		["--config", "-", "--if-revision", "0"],
-		["--global", "--if-revision", "1"],
+		["--if-revision", "1"],
+		[...input, "--if-revision", "0", "--global"],
+		[...input, ...input, "--if-revision", "0"],
 		[...input, "--if-revision", "0", "--ifRevision", "1"],
 		[...input, "--if-revision", "0", "extra"],
 		...["-1", "1.5", "1e2", "9007199254740992"].map((n) => [
@@ -308,62 +306,111 @@ test("requires a positive --global selection, a unique output and an explicit sa
 		});
 });
 
-test("single-setting commands require --global once and exactly their declared operands", async () => {
+test("global actions accept only their declared operands and cannot target a session", async () => {
 	for (const action of ["show", "get", "set", "unset"]) {
 		const command = createConfigProgram(true).find(
-			(item) => item.name === `config ${action}`,
+			(item) => item.name === `config global ${action}`,
 		);
 		const operands =
 			action === "show" ? [] : [action === "set" ? "language=en" : "language"];
 		for (const args of [
-			operands,
-			["--global", "--global", ...operands],
-			["--global", ...operands, "extra"],
-			...(operands.length ? [["--global"]] : []),
+			["--global", ...operands],
+			[...operands, "extra"],
+			...(operands.length ? [[]] : []),
 		])
 			await expect(command?.execute(args)).rejects.toMatchObject({
 				code: "INVALID_ARGUMENTS",
 			});
+		await expect(
+			command?.execute(operands, { session: "qa" }),
+		).rejects.toMatchObject({ code: "INVALID_ARGUMENTS" });
 	}
 });
 
+test("config global is a group and only accepts the scoped path", () => {
+	const bare = run(["--json", "config", "global"]);
+	expect(bare.code).toBe(2);
+	expect(JSON.parse(bare.stdout)).toMatchObject({
+		command: "config global",
+		error: {
+			code: "INVALID_ARGUMENTS",
+			message: expect.stringContaining("boathook help config global"),
+		},
+	});
+	const typo = run([
+		"--json",
+		"config",
+		"global",
+		"sset",
+		"login=private-test-value",
+	]);
+	expect(JSON.parse(typo.stdout)).toMatchObject({
+		command: "config global",
+		error: {
+			code: "COMMAND_NOT_FOUND",
+			message: expect.stringContaining("boathook help config global"),
+		},
+	});
+	const old = run(["--json", "config", "set", "--global", "language=zh-CN"]);
+	expect(old.code).toBe(2);
+	expect(JSON.parse(old.stdout).error.code).toBe("COMMAND_NOT_FOUND");
+	expect(storage().settings(root).read()).toBeNull();
+}, 15000);
+
 test("explains single settings in both languages and keeps --json independent of language", () => {
-	expect(run(["help", "config", "set"]).stdout).toContain("KEY=-");
-	expect(config(["set", "--global", "language=zh-CN"]).data.changed).toBe(true);
-	const help = run(["help", "config"]).stdout;
+	expect(run(["help", "config", "global", "set"]).stdout).toContain("KEY=-");
+	expect(config(["global", "set", "language=zh-CN"]).data.changed).toBe(true);
+	const help = run(["help", "config", "global"]).stdout;
 	for (const action of ["set", "get", "show", "unset"])
-		expect(help).toContain(`config ${action} --global`);
+		expect(help).toContain(`config global ${action}`);
 	expect(help).toContain("标准输入");
-	expect(run(["config", "get", "--global", "browser.headed"]).stdout).toContain(
+	expect(help).not.toContain("--global");
+	expect(help).not.toContain("config inspect");
+	expect(run(["config", "global", "get", "browser.headed"]).stdout).toContain(
 		"未设置",
 	);
-	expect(config(["get", "--global", "language"]).data.value).toBe("zh-CN");
+	expect(config(["global", "get", "language"]).data.value).toBe("zh-CN");
 }, 15000);
 
 test("publishes global commands in localized help, JSON discovery and completion", () => {
-	expect(run(["help", "config", "export"]).stdout).toContain(
+	expect(run(["help", "config", "global", "export"]).stdout).toContain(
 		"including secrets",
 	);
 	setSettings(root, { language: "zh-CN" });
-	const help = run(["help", "config", "apply"]).stdout;
+	const help = run(["help", "config", "global", "apply"]).stdout;
 	expect(help).toContain("替换全部全局配置");
 	expect(help).toContain("--if-revision");
 	const discovery = JSON.parse(run(["--json", "--llms-full"]).stdout);
+	const groups = run(["--boathook-complete", "bash", "config", ""])
+		.stdout.trim()
+		.split("\n")
+		.sort();
+	expect(groups).toEqual(["global", "inspect", "validate"]);
+	const actions = run(["--boathook-complete", "bash", "config", "global", ""])
+		.stdout.trim()
+		.split("\n")
+		.sort();
+	expect(actions).toEqual(["apply", "export", "get", "set", "show", "unset"]);
 	for (const [action, flags] of [
-		["show", ["--global"]],
-		["get", ["--global"]],
-		["set", ["--global"]],
-		["unset", ["--global"]],
-		["export", ["--global", "--out"]],
-		["apply", ["--global", "--config", "--if-revision"]],
+		["show", []],
+		["get", []],
+		["set", []],
+		["unset", []],
+		["export", ["--out"]],
+		["apply", ["--config", "--if-revision"]],
 	] as const) {
 		expect(discovery.data.commands).toContainEqual(
-			expect.objectContaining({ name: `config ${action}`, flags: [...flags] }),
+			expect.objectContaining({
+				name: `config global ${action}`,
+				flags: [...flags],
+			}),
 		);
+		if (!flags.length) continue;
 		const suggestions = run([
 			"--boathook-complete",
 			"bash",
 			"config",
+			"global",
 			action,
 			"--",
 		]).stdout;
@@ -371,12 +418,12 @@ test("publishes global commands in localized help, JSON discovery and completion
 	}
 	expect(
 		run(
-			["config", "apply", "--global", "--config", "-", "--if-revision", "1"],
+			["config", "global", "apply", "--config", "-", "--if-revision", "1"],
 			"{}",
 		).stdout,
 	).toContain("修订号为 2");
 	expect(
-		run(["config", "export", "--global", "--out", "private.jsonc"]).stdout,
+		run(["config", "global", "export", "--out", "private.jsonc"]).stdout,
 	).toContain("revision 2");
 }, 20000);
 

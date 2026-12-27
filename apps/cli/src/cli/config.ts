@@ -95,13 +95,9 @@ async function exportSettings(out: string) {
 }
 
 export function createConfigProgram(json: boolean) {
-	const global = z
-		.literal(true, { error: () => t("cli.config.globalRequired") })
-		.describe(t("cli.config.globalOption"));
 	const key = z.string().min(1).describe(t("cli.config.key"));
-	const options = z.object({ global });
 	async function update(
-		command: "config set" | "config unset",
+		command: "config global set" | "config global unset",
 		key: string,
 		value?: string,
 	) {
@@ -114,23 +110,21 @@ export function createConfigProgram(json: boolean) {
 		});
 	}
 	return [
-		local("config show", {
+		local("config global show", {
 			description: t("cli.config.showGlobal"),
 			usage: t("cli.config.showUsage"),
-			options,
 			async run() {
 				const result = await showGlobalConfig();
-				writeResult("config show", result, {
+				writeResult("config global show", result, {
 					json,
 					text: JSON.stringify(result.settings, null, 2),
 				});
 			},
 		}),
-		local("config get", {
+		local("config global get", {
 			description: t("cli.config.getGlobal"),
 			usage: t("cli.config.getUsage"),
 			args: z.object({ key }),
-			options,
 			async run({ args }) {
 				const result = await getGlobalSetting(args.key);
 				const { value, configured } = result;
@@ -142,16 +136,15 @@ export function createConfigProgram(json: boolean) {
 						: typeof value === "string"
 							? value
 							: JSON.stringify(value);
-				writeResult("config get", result, { json, text });
+				writeResult("config global get", result, { json, text });
 			},
 		}),
-		local("config set", {
+		local("config global set", {
 			description: t("cli.config.setGlobal"),
 			usage: t("cli.config.setUsage"),
 			args: z.object({
 				assignment: z.string().describe(t("cli.config.assignment")),
 			}),
-			options,
 			async run({ args: { assignment } }) {
 				const separator = assignment.indexOf("=");
 				if (separator < 1 || separator === assignment.length - 1)
@@ -162,29 +155,27 @@ export function createConfigProgram(json: boolean) {
 					);
 				const input = assignment.slice(separator + 1);
 				await update(
-					/* i18n-technical: Command name */ "config set",
+					/* i18n-technical: Command name */ "config global set",
 					assignment.slice(0, separator),
 					input === "-" ? (await readGlobalInput("-")).trim() : input,
 				);
 			},
 		}),
-		local("config unset", {
+		local("config global unset", {
 			description: t("cli.config.unsetGlobal"),
 			usage: t("cli.config.unsetUsage"),
 			args: z.object({ key }),
-			options,
 			async run({ args }) {
 				await update(
-					/* i18n-technical: Command name */ "config unset",
+					/* i18n-technical: Command name */ "config global unset",
 					args.key,
 				);
 			},
 		}),
-		local("config export", {
+		local("config global export", {
 			description: t("cli.config.exportGlobal"),
 			usage: t("cli.config.exportUsage"),
 			options: z.object({
-				global,
 				out: z
 					.string()
 					.min(1)
@@ -195,17 +186,16 @@ export function createConfigProgram(json: boolean) {
 			}),
 			async run({ options }) {
 				const receipt = await exportSettings(options.out);
-				writeResult("config export", receipt, {
+				writeResult("config global export", receipt, {
 					json,
 					text: t("cli.config.exported", receipt),
 				});
 			},
 		}),
-		local("config apply", {
+		local("config global apply", {
 			description: t("cli.config.applyGlobal"),
 			usage: t("cli.config.applyUsage"),
 			options: z.object({
-				global,
 				config: z.string().min(1).describe(t("cli.config.globalInput")),
 				ifRevision: z
 					.string()
@@ -218,7 +208,7 @@ export function createConfigProgram(json: boolean) {
 				const source = await readGlobalInput(options.config);
 				const revision = applyLocalConfig(source, options.ifRevision);
 				writeResult(
-					"config apply",
+					"config global apply",
 					{ revision },
 					{ json, text: t("cli.config.applied", { revision }) },
 				);

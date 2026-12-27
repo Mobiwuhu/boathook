@@ -580,22 +580,22 @@ boathook --json session list --idle 7d
 单项配置可以直接改。下面把新会话的命令超时设为 45 秒，读回确认，再移除这项设置。
 
 ```sh
-boathook config show --global
-boathook config set --global commands.timeout=45s
-boathook config get --global commands.timeout  # 45s
-boathook config unset --global commands.timeout
+boathook config global show
+boathook config global set commands.timeout=45s
+boathook config global get commands.timeout  # 45s
+boathook config global unset commands.timeout
 ```
 
 - `show` 列出已保存的设置，`get` 读取单项。给 `get` 加全局参数 `--json` 后，可用 `data.configured` 区分未设置和显式设置为 `false`。对于 `browser.proxy`、`session.startUrl`、`login`、`environments` 和 `plugins`，两条命令只显示是否配置。查看会话实际生效的值用 `boathook --session qa config inspect`。
-- 字符串可直接写，例如 `language=zh-CN`。其他类型使用 JSON，例如 `browser.headed=false` 或 `session.maxConcurrentInstances=5`。数组和对象整项替换。敏感值建议从标准输入读取，避免写进命令历史。例如 `boathook config set --global browser.proxy=- < proxy.json`，文件里只放代理对象。
+- 字符串可直接写，例如 `language=zh-CN`。其他类型使用 JSON，例如 `browser.headed=false` 或 `session.maxConcurrentInstances=5`。数组和对象整项替换。敏感值建议从标准输入读取，避免写进命令历史。例如 `boathook config global set browser.proxy=- < proxy.json`，文件里只放代理对象。
 - `set` 和 `unset` 保留其他字段和无关的注释，校验整份文档，自动核对修订号。内容没变就不增加修订号。遇到 `STORAGE_CONFLICT` 时先读取最新值，再决定是否重新修改。已有会话保留启动时的快照，包括 `commands.timeout`。
 
 备份或批量修改时，先导出完整文档，编辑文件，再用导出回执里的 `data.revision` 应用。以下命令假设当前目录在状态目录外，导出的修订号为 `7`。
 
 ```sh
-boathook --json config export --global --out ./settings.jsonc
+boathook --json config global export --out ./settings.jsonc
 # 编辑 settings.jsonc，将 7 替换为刚才导出的修订号
-boathook --json config apply --global --config ./settings.jsonc --if-revision 7
+boathook --json config global apply --config ./settings.jsonc --if-revision 7
 ```
 
 - 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
@@ -628,7 +628,7 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 
 ### 输出语言
 
-boathook 默认使用英文。执行 `boathook config set --global language=zh-CN` 即可使用简体中文帮助和提示。执行 `boathook config unset --global language` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
+boathook 默认使用英文。执行 `boathook config global set language=zh-CN` 即可使用简体中文帮助和提示。执行 `boathook config global unset language` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
 
 ### 会话实例和模板上限
 

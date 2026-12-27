@@ -67,7 +67,7 @@ export function settings(root: string) {
 }
 
 // Use a private destination even for preflight. This runs the same JSONC parser
-// and field checks as config apply, including strict end-of-input validation.
+// and field checks as config global apply, including strict end-of-input validation.
 export async function prepareSettings(
 	root: string,
 	stage: string,

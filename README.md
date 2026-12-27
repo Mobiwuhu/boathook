@@ -580,22 +580,22 @@ Use whole minutes (`30m`), hours (`24h`) or days (`7d`) for `--idle` and `--olde
 Change a single setting directly. For example, try a 45-second command timeout for new sessions and then remove it.
 
 ```sh
-boathook config show --global
-boathook config set --global commands.timeout=45s
-boathook config get --global commands.timeout  # 45s
-boathook config unset --global commands.timeout
+boathook config global show
+boathook config global set commands.timeout=45s
+boathook config global get commands.timeout  # 45s
+boathook config global unset commands.timeout
 ```
 
 - `show` lists saved settings. `get` reads one. With `--json`, `data.configured` distinguishes an absent setting from an explicit `false`. For `browser.proxy`, `session.startUrl`, `login`, `environments` and `plugins`, both commands show only whether the setting exists. Use `boathook --session qa config inspect` to check a session's effective settings.
-- Use a plain string such as `language=zh-CN`, or JSON such as `browser.headed=false` or `session.maxConcurrentInstances=5`. Replace arrays and objects as a whole. For private values, use stdin to keep them out of shell history, for example `boathook config set --global browser.proxy=- < proxy.json`. The file contains only the proxy object.
+- Use a plain string such as `language=zh-CN`, or JSON such as `browser.headed=false` or `session.maxConcurrentInstances=5`. Replace arrays and objects as a whole. For private values, use stdin to keep them out of shell history, for example `boathook config global set browser.proxy=- < proxy.json`. The file contains only the proxy object.
 - `set` and `unset` keep unrelated fields and comments, validate the full document and check the revision automatically. A no-op keeps the revision. On `STORAGE_CONFLICT`, read the latest setting before deciding whether to retry. Existing sessions keep their startup snapshots, including `commands.timeout`.
 
 For a backup or a batch change, export the full document and apply the edited file with the `data.revision` returned by the export. This example runs outside the state directory and assumes revision `7`.
 
 ```sh
-boathook --json config export --global --out ./settings.jsonc
+boathook --json config global export --out ./settings.jsonc
 # Edit settings.jsonc and replace 7 with the revision from the export
-boathook --json config apply --global --config ./settings.jsonc --if-revision 7
+boathook --json config global apply --config ./settings.jsonc --if-revision 7
 ```
 
 - Export preserves the JSONC source and comments. It may contain proxy or plugin credentials. Choose a new file outside the state directory. Keep this private file (`0600`) safe and remove unused copies. An unconfigured store exports `{}` at revision `0`.
@@ -628,7 +628,7 @@ Optional directories appear as needed. If the physical socket path exceeds 100 b
 
 ### Output language
 
-English is the default. Run `boathook config set --global language=zh-CN` for Simplified Chinese messages and help, or `boathook config unset --global language` to switch back. Scripts can continue to use the same flags, JSON fields and error codes.
+English is the default. Run `boathook config global set language=zh-CN` for Simplified Chinese messages and help, or `boathook config global unset language` to switch back. Scripts can continue to use the same flags, JSON fields and error codes.
 
 ### Session and template limits
 
