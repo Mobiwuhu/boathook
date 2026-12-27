@@ -36,7 +36,7 @@ export function unavailable(): never {
 	);
 }
 
-function protect<T>(operation: () => T): T {
+export function protect<T>(operation: () => T): T {
 	try {
 		return operation();
 	} catch (error) {
@@ -129,7 +129,19 @@ function hasOldRecords(directory: string) {
 	return false;
 }
 
-function inspect(path: string, legacy?: string) {
+export function checkSessionFormat(directory: string) {
+	if (
+		entry(join(directory, "session.json")) ||
+		entry(join(directory, "state.sqlite"))
+	)
+		throw new StorageError(
+			"STORAGE_UNAVAILABLE",
+			t("storage.sqlite.legacy"),
+			1,
+		);
+}
+
+function inspect(path: string, sessionDirectory?: string) {
 	const directory = dirname(path);
 	const dir = entry(directory);
 	if (!dir) return;
@@ -138,9 +150,6 @@ function inspect(path: string, legacy?: string) {
 		entry(join(directory, "config.json")) ||
 		entry(join(directory, "settings.sqlite")) ||
 		entry(join(directory, "state.sqlite")) ||
-		(legacy &&
-			(entry(join(directory, legacy)) ||
-				entry(join(directory, dirname(legacy), "state.sqlite")))) ||
 		(!entry(path) && hasOldRecords(directory))
 	)
 		throw new StorageError(
@@ -148,6 +157,7 @@ function inspect(path: string, legacy?: string) {
 			t("storage.sqlite.legacy"),
 			1,
 		);
+	if (sessionDirectory) checkSessionFormat(join(directory, sessionDirectory));
 	let file = entry(path);
 	// A concurrent first publication briefly has both the staging and final
 	// names. Never open a file that is still linked elsewhere.
@@ -156,7 +166,14 @@ function inspect(path: string, legacy?: string) {
 		file = entry(path);
 	}
 	if (entry(`${path}-wal`) || entry(`${path}-shm`)) unavailable();
-	const journal = entry(`${path}-journal`);
+	const journalPath = `${path}-journal`;
+	let journal = entry(journalPath);
+	// On Linux lstat can observe the unlinked inode as SQLite commits in DELETE
+	// mode. Recheck the name and validate any replacement before opening the DB.
+	if (journal?.nlink === 0 && journal.isFile()) {
+		Bun.sleepSync(1);
+		journal = entry(journalPath);
+	}
 	if (journal) {
 		if (!file) unavailable();
 		checkFile(journal);
@@ -242,7 +259,7 @@ function connect<T>(
 // link() publishes without replacement, even when several processes race.
 function create<T>(
 	path: string,
-	legacy: string | undefined,
+	sessionDirectory: string | undefined,
 	schema: readonly string[],
 	run: (db: Database) => T,
 ) {
@@ -253,7 +270,7 @@ function create<T>(
 	try {
 		result = connect(temp, schema, "create", run);
 		checkFile(lstatSync(temp));
-		if (inspect(path, legacy)) return { published: false } as const;
+		if (inspect(path, sessionDirectory)) return { published: false } as const;
 		try {
 			linkSync(temp, path);
 		} catch (error) {
@@ -279,7 +296,7 @@ function create<T>(
 export function database(
 	root: string,
 	schema: readonly string[],
-	legacy?: string,
+	sessionDirectory?: string,
 ) {
 	const location = join(root, "boathook.db");
 	return {
@@ -287,7 +304,7 @@ export function database(
 		read<T>(read: (db: Database) => T): T | null {
 			return protect(() => {
 				const path = checkedPath(location);
-				const mode = inspect(path, legacy);
+				const mode = inspect(path, sessionDirectory);
 				return mode ? connect(path, schema, mode, read) : null;
 			});
 		},
@@ -298,12 +315,12 @@ export function database(
 		): T {
 			return protect(() => {
 				const path = checkedPath(location);
-				let mode = inspect(path, legacy);
+				let mode = inspect(path, sessionDirectory);
 				if (!mode) {
 					if (!allowCreate) conflict();
-					const staged = create(path, legacy, schema, apply);
+					const staged = create(path, sessionDirectory, schema, apply);
 					if (staged.published) return staged.result;
-					mode = inspect(path, legacy);
+					mode = inspect(path, sessionDirectory);
 					if (!mode) conflict();
 				}
 				if (mode === "read") {

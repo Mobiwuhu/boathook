@@ -64,8 +64,22 @@ export const instanceSchema = processSchema.extend({
 export type SessionRecord = z.infer<typeof sessionSchema>;
 export type ProcessRecord = z.infer<typeof processSchema>;
 
-export function readStoredSession(directory: string, starting = false) {
-	const saved = sessionStore(directory).read();
+// A reseeded profile can contain just the pending authentication state.
+export function requireSessionProfile(path: string) {
+	const info = lstatSync(path, { throwIfNoEntry: false });
+	if (!info?.isDirectory() || info.uid !== process.getuid?.())
+		throw new CommandError(
+			"SESSION_RECORD_UNREADABLE",
+			t("session.store.missingProfile"),
+			1,
+		);
+}
+
+export function readStoredSession(
+	directory: string,
+	starting = false,
+	saved = sessionStore(directory).read(),
+) {
 	// A crash during rename can leave a row without its directory. Refuse
 	// recovery, mutation and automatic deletion until they agree again.
 	for (const path of [dirname(directory), directory]) {
@@ -194,13 +208,13 @@ export async function listDirectories(directory: string): Promise<string[]> {
 		.map((entry) => join(directory, entry.name));
 }
 
-export async function sessionDirectories() {
+export async function sessionDirectories(keys?: Iterable<string>) {
 	const root = stateRoot();
 	const base = join(root, "sessions");
 	// Include interrupted launches and orphan profiles in the inventory. Never
 	// use a database value as a filesystem path without validating the key.
 	const dirs = new Set(await listDirectories(base));
-	for (const key of storage().sessionKeys(root)) {
+	for (const key of keys ?? storage().sessionKeys(root)) {
 		if (!isSessionId(key))
 			throw new CommandError(
 				"SESSION_RECORD_UNREADABLE",

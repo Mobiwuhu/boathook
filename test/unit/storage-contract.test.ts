@@ -75,6 +75,26 @@ function memory(): Storage {
 				.filter((k) => k.startsWith(`${root}/`))
 				.map((k) => k.slice(root.length + 1));
 		},
+		sessionInventory(root) {
+			const rows = new Map(
+				this.sessionKeys(root).map((key) => {
+					const store = this.session(root, key);
+					return [
+						key,
+						structuredClone({
+							saved: store.read(),
+							reservation: store.reservation(),
+							endpoint: store.endpoint(),
+						}),
+					];
+				}),
+			);
+			return {
+				keys: rows.keys(),
+				get: (key) =>
+					rows.get(key) ?? { saved: null, reservation: null, endpoint: null },
+			};
+		},
 		templates(root) {
 			const catalog =
 				catalogs.get(root) ??
@@ -287,6 +307,7 @@ for (const backend of ["local", "memory"]) {
 					);
 					expect(storage().sessionKeys(root)).toEqual([namedId(name)]);
 					writer.publish(record, tabs);
+					const inventory = storage().sessionInventory(root);
 					writer.usage.touch();
 					writer.usage.save();
 					const saved = readStoredSession(directory);
@@ -298,6 +319,8 @@ for (const backend of ["local", "memory"]) {
 					writer.release();
 					expect(readStoredSession(directory)?.lastUsedAt).toBeNull();
 					next.publish(record, tabs);
+					expect(inventory.get(namedId(name)).endpoint?.id).toBe(instance.id);
+					expect(inventory.get(namedId(name)).saved?.tabs).toEqual(tabs);
 					next.replace({ ...record, template: "new" });
 					for (const stale of [
 						() => writer.replace(record),

@@ -186,6 +186,7 @@ export function templateConfig(
 	const { revision: _revision, ...saved } = config;
 	return revisionConfig({
 		...saved,
+		defaulted: saved.defaulted.filter((path) => path !== "session.startUrl"),
 		session: {
 			...saved.session,
 			startUrl,

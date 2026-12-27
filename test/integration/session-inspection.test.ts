@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
 	readdir,
 	realpath,
@@ -434,6 +435,51 @@ test("missing sessions, non-events and symlinked directories cannot produce a re
 	expect(await Bun.file(out).exists()).toBe(false);
 });
 
+test("reopening a saved session with a missing profile cannot claim it or create a blank profile", async () => {
+	const paths = sessionPaths("lost-profile");
+	const store = seedSession(paths.dir, {
+		name: "lost-profile",
+		config: await resolveConfig({}),
+	});
+	const before = store.read();
+	await expect(startSession("lost-profile", {})).rejects.toMatchObject({
+		code: "SESSION_RECORD_UNREADABLE",
+	});
+	expect(store.read()).toEqual(before);
+	expect(store.reservation()).toBeNull();
+	expect(store.endpoint()).toBeNull();
+	await expect(stat(paths.profilePath)).rejects.toMatchObject({
+		code: "ENOENT",
+	});
+});
+
+test("a list checks the shared database once and isolates invalid persisted JSON", async () => {
+	const config = await resolveConfig({});
+	for (const name of ["one", "two", "bad"])
+		seedSession(sessionPaths(name).dir, { name, config });
+	{
+		using db = new Database(sessionStore(sessionPaths("bad").dir).location);
+		db.run("UPDATE sessions SET config='{' WHERE name='bad'");
+	}
+	const query = spyOn(Database.prototype, "query");
+	try {
+		const result = await listSessions(false);
+		expect(result.map((s) => s.state).sort()).toEqual([
+			"stopped",
+			"stopped",
+			"unknown",
+		]);
+		expect(result.find((s) => s.state === "unknown")).toMatchObject({
+			issue: "SESSION_RECORD_UNREADABLE",
+		});
+		expect(
+			query.mock.calls.filter(([sql]) => sql.includes("quick_check")),
+		).toHaveLength(1);
+	} finally {
+		query.mockRestore();
+	}
+});
+
 test("an existing profile without its saved record cannot be started as a new session", async () => {
 	const paths = sessionPaths("orphan");
 	prepareSessionDirectories(paths);
@@ -469,6 +515,14 @@ test("a temporarily busy store does not trigger recovery or stop the daemon", as
 	await withStorage(
 		{
 			...current,
+			sessionInventory(root) {
+				return {
+					...current.sessionInventory(root),
+					get() {
+						throw new CommandError("STORAGE_BUSY", "busy", 3);
+					},
+				};
+			},
 			session(root, key) {
 				return {
 					...current.session(root, key),
@@ -701,6 +755,7 @@ test("an interrupted profile swap preserves both profiles and blocks launch and 
 test("an invalid tab checkpoint cannot be overwritten by a fresh launch or rename", async () => {
 	const paths = sessionPaths("broken-tabs");
 	prepareSessionDirectories(paths);
+	await Bun.write(join(paths.profilePath, "fixture"), "keep");
 	const store = seedSession(
 		paths.dir,
 		{ name: "broken-tabs", config: await resolveConfig({}) },

@@ -73,6 +73,7 @@ import {
 import {
 	readStoredSession,
 	renameRecordDirectory,
+	requireSessionProfile,
 	type SessionRecord,
 	type SessionState,
 } from "./store.ts";
@@ -339,6 +340,7 @@ export async function startSession(
 				? requireStoredSession(paths, name)
 				: readStoredSession(paths.dir);
 		const previous = saved?.record ?? null;
+		if (previous && !active) requireSessionProfile(paths.profilePath);
 		if (
 			previous &&
 			options.template &&

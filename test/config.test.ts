@@ -30,6 +30,7 @@ import {
 	resolveConfig,
 	resolveStartConfig,
 	sessionConfigSchema,
+	templateConfig,
 } from "../packages/core/src/config/session.ts";
 import {
 	resolveSettings,
@@ -67,6 +68,30 @@ afterEach(async () => {
 });
 
 describe("session configuration", () => {
+	test("a template URL is a configured snapshot, never an explicit override or a public value", async () => {
+		const url = "https://example.test/private-entry";
+		const path = sessionLocation();
+		const initial = await resolveConfig({});
+		const derived = templateConfig(initial, url);
+		expect(initial.defaulted).toContain("session.startUrl");
+		for (const current of [
+			derived,
+			await reopenConfig(derived, {
+				session: { startUrl: "https://other.test/" },
+			}),
+		]) {
+			expect(current.session?.startUrl).toBe(url);
+			expect(current.defaulted).not.toContain("session.startUrl");
+			const view = await inspectSettings(path, current);
+			expect(view).toMatchObject({
+				session: {
+					startUrl: { source: path, configured: true, overridden: false },
+				},
+			});
+			expect(JSON.stringify(view)).not.toContain(url);
+		}
+	});
+
 	test("an invocation keeps one configuration snapshot while the next sees edits", async () => {
 		setSettings(root, { language: "en" });
 		await withLocalConfig(async () => {

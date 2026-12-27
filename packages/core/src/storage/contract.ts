@@ -31,6 +31,18 @@ export type StartReservation = {
 };
 export type Endpoint = ProcessRecord & { token: string };
 
+// Read-only materialized rows. No connection may survive the inventory read.
+export type SessionSnapshot = {
+	saved: StoredSession | null;
+	reservation: unknown;
+	endpoint: Endpoint | null;
+};
+export interface SessionInventory {
+	keys: Iterable<string>;
+	// Decode each row independently so a damaged session cannot hide its peers.
+	get(key: string): SessionSnapshot;
+}
+
 // Revisions identify one published record, even across removal and reuse
 // of a name. A new publication or record change fences older writers.
 export interface SessionStore {
@@ -81,7 +93,8 @@ export type LoginDraft = { name: string; loginSession: string; url: string };
 export interface TemplateStore {
 	read(key: string): { saved: unknown; draft: unknown } | null;
 	keys(): string[];
-	versions(): string[];
+	// An absent catalog is not evidence that old profiles can be removed.
+	versions(): string[] | null;
 	countSaved(): number;
 	hasLoginSession(name: string): boolean;
 	saveDraft(key: string, draft: LoginDraft, expected?: string): void;
@@ -95,5 +108,6 @@ export interface Storage {
 	settings(root: string): SettingsStore;
 	session(root: string, key: string): SessionStore;
 	sessionKeys(root: string): string[];
+	sessionInventory(root: string): SessionInventory;
 	templates(root: string): TemplateStore;
 }

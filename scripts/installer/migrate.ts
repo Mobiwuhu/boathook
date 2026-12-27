@@ -1,5 +1,7 @@
 import {
+	accessSync,
 	chmodSync,
+	constants,
 	mkdirSync,
 	mkdtempSync,
 	readlinkSync,
@@ -154,6 +156,7 @@ async function publish(
 	ensurePrivateDirectory(root);
 	mkdirSync(work, { mode: 0o700 });
 	let recover = false;
+	let linkStage: string | undefined;
 	try {
 		mkdirSync(stage, { mode: 0o700 });
 		await prepareSettings(root, stage, source);
@@ -169,8 +172,18 @@ async function publish(
 			isDeepStrictEqual(records(root, current, true), data) &&
 				isDeepStrictEqual(stopped(root), worker),
 		);
-		move(host.entry, join(work, "saved-entry"));
-		check(readlinkSync(join(work, "saved-entry")) === previous);
+		// The command directory may be a separate mount. Keep the original
+		// symlink on its own filesystem so rollback can rename the same inode.
+		let savedEntry = join(work, "saved-entry");
+		try {
+			move(host.entry, savedEntry);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+			linkStage = mkdtempSync(join(dirname(host.entry), ".boathook-link-"));
+			savedEntry = join(linkStage, "saved-entry");
+			move(host.entry, savedEntry);
+		}
+		check(readlinkSync(savedEntry) === previous);
 		move(tar, archive);
 		if (stat(join(root, "config.json")))
 			move(join(root, "config.json"), join(work, "config.json"));
@@ -202,17 +215,23 @@ async function publish(
 			} catch {
 				recover = true;
 				throw new Refusal(
-					t("installer.interruptedMigration").replace("%s", work),
+					t("installer.interruptedMigration").replace(
+						"%s",
+						linkStage ? [work, linkStage].join(", ") : work,
+					),
 				);
 			}
 		}
 		throw error;
 	} finally {
 		if (!recover) {
-			try {
-				rmSync(work, { recursive: true });
-			} catch {
-				console.warn(t("release.migration.cleanup", { work }));
+			for (const directory of [work, linkStage]) {
+				if (!directory) continue;
+				try {
+					rmSync(directory, { recursive: true });
+				} catch {
+					console.warn(t("release.migration.cleanup", { work: directory }));
+				}
 			}
 		}
 	}
@@ -280,6 +299,9 @@ async function upgrade(host: MigrationHost) {
 		const inventory = await host.sessionInventory(previous);
 		const before = records(root, inventory, false);
 		const identity = stat(host.entry);
+		check(identity);
+		check(identity.isSymbolicLink() && readlinkSync(host.entry) === previous);
+		accessSync(dirname(host.entry), constants.W_OK | constants.X_OK);
 		const installed = await plugins(root);
 		await validatePlugins(config, before, installed);
 		const noCheckpoint = before.sessions
@@ -302,8 +324,10 @@ async function upgrade(host: MigrationHost) {
 				t("release.migration.noCheckpoint", { names: noCheckpoint.join("、") });
 		if (host.mode === "--dry-run") return console.log(notice);
 		owned(host.target);
-		check(identity);
-		check(identity.isSymbolicLink() && readlinkSync(host.entry) === previous);
+		check(
+			identity.ino === stat(host.entry)?.ino &&
+				readlinkSync(host.entry) === previous,
+		);
 		await host
 			.stopForUpgrade(previous, host.mode, {
 				notice,

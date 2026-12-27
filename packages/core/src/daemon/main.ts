@@ -29,7 +29,7 @@ import {
 	type StartupResult,
 	startupCleanupTimeoutMs,
 } from "../session/startup.ts";
-import { sessionSchema } from "../session/store.ts";
+import { requireSessionProfile, sessionSchema } from "../session/store.ts";
 import { restoreTemplateAuthState } from "../session/template-source.ts";
 import { createSessionWriter } from "./checkpoint.ts";
 import { startServer } from "./execute.ts";
@@ -241,6 +241,8 @@ async function startDaemon(
 		failureCode = "START_FAILED";
 		watchStartup(browserStartTimeoutMs, "wait-for-navigation");
 		const { navigation, previous } = await awaitNavigation(startup.signal);
+		// A restart can stop the previous browser during preparation. Recheck before claiming its revision.
+		if (previous) requireSessionProfile(paths.profilePath);
 		watchStartup(browserStartTimeoutMs, "open-session-socket");
 		const socket = await openSessionSocket(paths.socketPath);
 		owner.defer(socket.close);

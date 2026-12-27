@@ -1,6 +1,8 @@
 import { isCommandError } from "@boathook/plugin-sdk";
 import { configSummary, launchSettings } from "../config/session.ts";
-import { sessionStore } from "../storage/index.ts";
+import type { Endpoint, SessionInventory } from "../storage/contract.ts";
+import { sessionStore, storage } from "../storage/index.ts";
+import { stateRoot } from "../storage/paths.ts";
 import { readStartingSession, sessionIds } from "./admission.ts";
 import {
 	namedId,
@@ -17,18 +19,21 @@ export async function inspect(
 	paths: SessionPaths,
 	saved: SessionState,
 	{ allowUnknown = false, includeActiveCommand = false, starting = false } = {},
+	endpoint?: Endpoint | null,
 ) {
-	const activity = await sessionActivity(paths, saved.lastUsedAt).catch(
-		(error: unknown) => {
-			if (
-				(allowUnknown || starting) &&
-				isCommandError(error) &&
-				error.code === "SESSION_BUSY"
-			)
-				return undefined;
-			throw error;
-		},
-	);
+	const activity = await sessionActivity(
+		paths,
+		saved.lastUsedAt,
+		endpoint,
+	).catch((error: unknown) => {
+		if (
+			(allowUnknown || starting) &&
+			isCommandError(error) &&
+			error.code === "SESSION_BUSY"
+		)
+			return undefined;
+		throw error;
+	});
 	const active = activity?.instance;
 	let state: "running" | "starting" | "stopped" | "unknown" = "stopped";
 	if (active) state = "running";
@@ -61,22 +66,31 @@ function startingStatus(name: string) {
 	return { name, state: "starting", lastUsedAt: null } as const;
 }
 
-async function inspectDirectory(id: string, includeActiveCommand: boolean) {
+async function inspectDirectory(
+	id: string,
+	includeActiveCommand: boolean,
+	inventory: SessionInventory,
+) {
 	let name: string | undefined;
 	try {
 		const paths = sessionPathsById(id);
-		// A reservation can become a published record while the inventory is read.
-		const startup = await readStartingSession(paths);
+		const snapshot = inventory.get(id);
+		const startup = await readStartingSession(paths, snapshot);
 		if (startup && namedId(startup.name) !== id) throw new Error();
 		name = startup?.name;
-		const saved = readStoredSession(paths.dir, !!startup);
+		const saved = readStoredSession(paths.dir, !!startup, snapshot.saved);
 		if (!saved) return name ? startingStatus(name) : null;
 		name = saved.record.name;
-		return await inspect(paths, saved, {
-			allowUnknown: true,
-			includeActiveCommand,
-			starting: !!startup,
-		});
+		return await inspect(
+			paths,
+			saved,
+			{
+				allowUnknown: true,
+				includeActiveCommand,
+				starting: !!startup,
+			},
+			snapshot.endpoint,
+		);
 	} catch (error) {
 		// Never expose parser errors or invent a usable session name for a damaged directory.
 		return {
@@ -94,9 +108,10 @@ async function inspectDirectory(id: string, includeActiveCommand: boolean) {
 
 export async function listSessions(onlyRunning: boolean, idleMs?: number) {
 	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
-	const ids = await sessionIds();
+	const inventory = storage().sessionInventory(stateRoot());
+	const ids = await sessionIds(inventory.keys);
 	const sessions = await Promise.all(
-		ids.map((id) => inspectDirectory(id, cutoff !== undefined)),
+		ids.map((id) => inspectDirectory(id, cutoff !== undefined, inventory)),
 	);
 	return sessions
 		.filter((s) => s !== null)

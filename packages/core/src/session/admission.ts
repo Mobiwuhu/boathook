@@ -7,6 +7,7 @@ import { profileBrowserProcess } from "../browser/close.ts";
 import { readConcurrentSessionLimit } from "../config/local.ts";
 import { socketListening } from "../ipc/client.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
+import type { Endpoint, SessionSnapshot } from "../storage/contract.ts";
 import { sessionStore } from "../storage/index.ts";
 import { lockDirectory } from "../storage/paths.ts";
 import { isPathLocked, withPathLock } from "./lock.ts";
@@ -31,8 +32,10 @@ const startupSchema = z.object({
 type StartupReservation = z.infer<typeof startupSchema>;
 export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
-export async function readStartup(paths: SessionPaths) {
-	const value = sessionStore(paths.dir).reservation();
+export async function readStartup(
+	paths: SessionPaths,
+	value = sessionStore(paths.dir).reservation(),
+) {
 	return value === null ? null : startupSchema.parse(value);
 }
 
@@ -57,17 +60,21 @@ function liveLaunch(instance: ProcessRecord | undefined) {
 async function hasInstanceOwner(
 	paths: SessionPaths,
 	startup: StartupReservation | null,
+	endpoint?: Endpoint | null,
 ) {
 	const owner = startup?.ownerPid;
 	if (owner && isProcessAlive(owner) && (await isPathLocked(paths.lockPath)))
 		return true;
 	if (liveLaunch(startup?.instance)) return true;
-	return profileInUse(paths);
+	return profileInUse(paths, endpoint);
 }
 
-export async function profileInUse(paths: SessionPaths): Promise<boolean> {
+export async function profileInUse(
+	paths: SessionPaths,
+	endpoint?: Endpoint | null,
+): Promise<boolean> {
 	if (await socketListening(paths.socketPath)) return true;
-	await readSessionProcess(paths);
+	await readSessionProcess(paths, endpoint);
 	return Boolean(await profileBrowserProcess(paths.profilePath));
 }
 
@@ -75,16 +82,23 @@ export async function occupiesSessionSlot(paths: SessionPaths) {
 	return hasInstanceOwner(paths, await readStartup(paths));
 }
 
-export async function readStartingSession(paths: SessionPaths) {
-	const startup = await readStartup(paths);
+export async function readStartingSession(
+	paths: SessionPaths,
+	snapshot?: SessionSnapshot,
+) {
+	const startup = await readStartup(paths, snapshot?.reservation);
 	if (!startup) return null;
-	const occupied = await hasInstanceOwner(paths, startup).catch(() => true);
+	const occupied = await hasInstanceOwner(
+		paths,
+		startup,
+		snapshot?.endpoint,
+	).catch(() => true);
 	return occupied ? startup : null;
 }
 
 // Include pending launches from SQLite and unpublished profiles on disk.
-export async function sessionIds() {
-	return (await sessionDirectories())
+export async function sessionIds(keys?: Iterable<string>) {
+	return (await sessionDirectories(keys))
 		.map((dir) => basename(dir))
 		.filter(isSessionId);
 }

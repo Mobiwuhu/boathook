@@ -6,12 +6,15 @@ import { commandTimeoutMs } from "../config/record.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
+import type { Endpoint } from "../storage/contract.ts";
 import { sessionStore } from "../storage/index.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { instanceSchema, readStoredSession } from "./store.ts";
 
-export async function readSessionProcess(paths: SessionPaths) {
-	const record = sessionStore(paths.dir).endpoint();
+export async function readSessionProcess(
+	paths: SessionPaths,
+	record = sessionStore(paths.dir).endpoint(),
+) {
 	if (
 		record &&
 		record.socketPath !== paths.socketPath &&
@@ -33,8 +36,8 @@ export async function readSessionProcess(paths: SessionPaths) {
 	return record;
 }
 
-export async function running(paths: SessionPaths) {
-	const record = await readSessionProcess(paths);
+export async function running(paths: SessionPaths, endpoint?: Endpoint | null) {
+	const record = await readSessionProcess(paths, endpoint);
 	if (!record) return null;
 	const { token } = record;
 	const busy = () =>
@@ -71,8 +74,9 @@ export async function running(paths: SessionPaths) {
 export async function sessionActivity(
 	paths: SessionPaths,
 	stoppedAt: string | null,
+	endpoint?: Endpoint | null,
 ) {
-	const instance = await running(paths);
+	const instance = await running(paths, endpoint);
 	const lastUsedAt = instance ? (instance.lastUsedAt ?? null) : stoppedAt;
 	return { instance, lastUsedAt };
 }

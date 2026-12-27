@@ -13,6 +13,7 @@ import {
 	applyLocalConfig,
 	readLocalConfig,
 } from "../../packages/core/src/config/local.ts";
+import { templateConfig } from "../../packages/core/src/config/session.ts";
 import {
 	installedPackageDirectory,
 	installedPackageName,
@@ -175,6 +176,14 @@ export function records(root: string, inventory: Inventory, offline: boolean) {
 		const dir = owned(join(base, key), true);
 		const profile = owned(join(dir, "profile"), true);
 		const record = sessionSchema.parse(json(join(dir, "session.json")));
+		// A 9.x template could supply an entry URL after defaults were recorded.
+		const entry = record.config.session?.startUrl;
+		if (
+			record.template &&
+			entry &&
+			record.config.defaulted.includes("session.startUrl")
+		)
+			record.config = templateConfig(record.config, entry);
 		check(
 			record.name === row.name &&
 				!record.profileProbe &&

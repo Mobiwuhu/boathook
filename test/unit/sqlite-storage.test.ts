@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
 	chmodSync,
 	existsSync,
@@ -714,6 +715,34 @@ test.each([
 	failure(() => s.read());
 	failure(() => s.replace("{}", suffix ? 1 : 0));
 	expect(readFileSync(target, "utf8")).toBe("private");
+});
+
+test("a disappearing rollback journal is rechecked without trusting its replacement", () => {
+	const settings = storage.settings(root);
+	settings.replace("{}", 0);
+	const journal = `${fs.realpathSync.native(settings.location)}-journal`;
+	// Linux can return the last stat of an inode racing with unlink(2).
+	const removed = statSync(settings.location);
+	removed.nlink = 0;
+	const original = fs.lstatSync;
+	let journalReads = 0;
+	const stat = spyOn(fs, "lstatSync").mockImplementation((path, options) => {
+		if (path === journal && ++journalReads === 1) return removed;
+		return original(path, options);
+	});
+	try {
+		expect(settings.read()).toEqual({ source: "{}", revision: 1 });
+		expect(journalReads).toBe(2);
+		journalReads = 0;
+		const target = join(root, "private");
+		writeFileSync(target, "keep", { mode: 0o600 });
+		symlinkSync(target, journal);
+		failure(() => settings.replace("new", 1));
+		expect(journalReads).toBe(2);
+		expect(readFileSync(target, "utf8")).toBe("keep");
+	} finally {
+		stat.mockRestore();
+	}
 });
 
 test("rejects hard links, writable-by-others state and redirected directories", () => {

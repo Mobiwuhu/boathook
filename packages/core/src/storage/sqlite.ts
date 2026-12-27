@@ -3,7 +3,14 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SessionRecord } from "../session/store.ts";
 import type { Endpoint, Storage, StoredSession } from "./contract.ts";
-import { conflict, database, sql, unavailable } from "./sqlite/database.ts";
+import {
+	checkSessionFormat,
+	conflict,
+	database,
+	protect,
+	sql,
+	unavailable,
+} from "./sqlite/database.ts";
 
 // The session UUID survives a rename. The lookup key also locates the local
 // profile and recovery files by name when the database cannot be opened.
@@ -64,6 +71,7 @@ const uuid =
 	/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 type Settings = { source: string; revision: number };
 type SessionRow = {
+	key: string;
 	id: string;
 	revision: string;
 	name: string;
@@ -74,6 +82,10 @@ type SessionRow = {
 	tabs: string | null;
 	last_used_at: string | null;
 };
+type RuntimeRow = { key: string; reservation: string | null } & (
+	| { status: "reserved" | "starting" }
+	| ({ status: "running" } & Endpoint)
+);
 type TemplateRow = {
 	name: string;
 	version: string | null;
@@ -112,6 +124,10 @@ function readSession(db: Database, key: string): StoredSession | null {
 	const row = db
 		.query<SessionRow, [string]>(sql`SELECT * FROM sessions WHERE key=?`)
 		.get(key);
+	return decodeSession(row);
+}
+
+function decodeSession(row: SessionRow | null): StoredSession | null {
 	if (!row) return null;
 	if (!uuid.test(row.id) || !uuid.test(row.revision)) unavailable();
 	return {
@@ -128,6 +144,17 @@ function readSession(db: Database, key: string): StoredSession | null {
 		tabs: row.tabs === null ? null : JSON.parse(row.tabs),
 		lastUsedAt: row.last_used_at,
 	};
+}
+
+function decodeEndpoint(row: Endpoint | null): Endpoint | null {
+	if (
+		row &&
+		(!uuid.test(row.id) ||
+			!Number.isSafeInteger(row.pid) ||
+			!/^[a-f0-9]{64}$/.test(row.token))
+	)
+		unavailable();
+	return row;
 }
 
 function checkRevision(db: Database, key: string, expected: string | null) {
@@ -210,8 +237,46 @@ export const sqliteStorage: Storage = {
 			) ?? []
 		);
 	},
+	sessionInventory(root) {
+		// Both reads see the same revision. Copy rows and release the read lock
+		// before checking any directory, process or socket.
+		const rows = database(root, schema).read((db) => ({
+			sessions: db.query<SessionRow, []>(sql`SELECT * FROM sessions`).all(),
+			runtime: db
+				.query<
+					RuntimeRow,
+					[]
+				>(sql`SELECT key, reservation, status, instance_id AS id, daemon_pid AS pid,
+					socket_path AS socketPath, auth_token AS token FROM session_runtime`)
+				.all(),
+		}));
+		const sessions = new Map(rows?.sessions.map((row) => [row.key, row]));
+		const runtime = new Map(rows?.runtime.map((row) => [row.key, row]));
+		return {
+			keys: new Set([...sessions.keys(), ...runtime.keys()]),
+			get(key) {
+				return protect(() => {
+					checkSessionFormat(join(root, "sessions", key));
+					const active = runtime.get(key);
+					let endpoint: Endpoint | null = null;
+					if (active?.status === "running") {
+						const { id, pid, socketPath, token } = active;
+						endpoint = decodeEndpoint({ id, pid, socketPath, token });
+					}
+					return {
+						saved: decodeSession(sessions.get(key) ?? null),
+						reservation:
+							active?.reservation == null
+								? null
+								: JSON.parse(active.reservation),
+						endpoint,
+					};
+				});
+			},
+		};
+	},
 	session(root, key) {
-		const store = database(root, schema, join("sessions", key, "session.json"));
+		const store = database(root, schema, join("sessions", key));
 		function claim(db: Database, expected: string) {
 			const revision = randomUUID();
 			exactlyOne(
@@ -269,14 +334,7 @@ export const sqliteStorage: Storage = {
 						>(sql`SELECT instance_id AS id, daemon_pid AS pid, socket_path AS socketPath, auth_token AS token
 							FROM session_runtime WHERE key=? AND status='running'`)
 						.get(key);
-					if (
-						row &&
-						(!uuid.test(row.id) ||
-							!Number.isSafeInteger(row.pid) ||
-							!/^[a-f0-9]{64}$/.test(row.token))
-					)
-						unavailable();
-					return row;
+					return decodeEndpoint(row);
 				});
 			},
 			beginStart(expected, instance, token) {
@@ -507,7 +565,7 @@ export const sqliteStorage: Storage = {
 						)
 						.all()
 						.map((row) => row.version),
-				) ?? [],
+				),
 			countSaved: () => store.read(countSaved) ?? 0,
 			hasLoginSession(name) {
 				return (

@@ -677,7 +677,7 @@ If configuration parsing or reading fails, the worker pauses deletion and retrie
 - `summary.json` counts exported events, omitted lines, skipped files and truncated files. The export reads up to the last 10 MiB per log file. Rotation, log levels or a power failure can leave gaps. If no recognized events remain, the command returns `NO_SESSION_LOGS`.
 - The archive includes only predefined fields. It omits raw text, arguments, scripts, URLs, settings, profiles and the shared cleanup log. Plugin commands appear as `plugin`. Review command names, timestamps and versions before sharing.
 
-`session list` keeps other sessions visible when a record cannot be verified. Such entries show `unknown` with `SESSION_RECORD_UNREADABLE` in JSON. If the name is unavailable, the directory ID following `@` is for identification only. Queries leave damaged tab files untouched. Startup recovery backs them up.
+`session list` keeps other sessions visible when a record cannot be verified. Such entries show `unknown` with `SESSION_RECORD_UNREADABLE` in JSON. If the name is unavailable, the directory ID following `@` is for identification only. Tab checkpoints live in `boathook.db`. An invalid checkpoint blocks startup and stays intact. No automatic backup or reset occurs. Preserve the current state and restore from a trusted backup.
 
 ## Reuse a login
 
@@ -692,7 +692,9 @@ boathook template save work
 boathook session start regression --template work
 ```
 
-A new session copies the template once. Saving a new version leaves existing sessions alone. Treat saved profiles as credentials.
+A new session copies the template once. Saving a new version leaves existing sessions alone. Treat saved profiles as credentials. If the profile directory is missing, boathook refuses to reopen the session. Restore the original directory or explicitly reseed the session from a trusted template.
+
+If removing a template reports `TEMPLATE_CLEANUP_PENDING`, login data may remain on disk. Fix directory permissions and retry `boathook template remove NAME --yes` to finish cleanup. The name stays reserved until cleanup completes. You can still save templates under other names.
 
 If you already have a Playwright storage state file or a file from `auth-state save`, pass it directly to `--from`. The same option accepts a Chrome user data directory copy containing `Default/`.
 

@@ -677,7 +677,7 @@ boathook 默认使用英文。在导出的全局配置里将顶层的 `language`
 - `summary.json` 统计导出的事件、忽略的行、跳过及截断的文件。每个日志文件最多读取末尾 10 MiB。轮转、日志级别或突然掉电都可能让记录不完整。没有可识别事件时返回 `NO_SESSION_LOGS`。
 - 归档仅保留预定义字段，省略原始文本、参数、脚本、网址、配置、浏览器资料和共用的清理日志。插件命令统一记为 `plugin`。分享前请检查命令名、时间和版本信息。
 
-`session list` 遇到无法核验的记录时仍显示其他会话。故障行显示 `unknown`，JSON 中标记 `SESSION_RECORD_UNREADABLE`。无法确认名称时，`@` 后的目录 ID 仅供定位。查询不会备份损坏的标签文件，启动恢复时才会备份。
+`session list` 遇到无法核验的记录时仍显示其他会话。故障行显示 `unknown`，JSON 中标记 `SESSION_RECORD_UNREADABLE`。无法确认名称时，`@` 后的目录 ID 仅供定位。标签检查点保存在 `boathook.db` 中。检查点损坏时，启动会拒绝恢复并保留原记录，不会自动备份或重置。请先保留现场，从可信备份恢复数据。
 
 ## 复用登录态
 
@@ -692,7 +692,9 @@ boathook template save work
 boathook session start regression --template work
 ```
 
-新会话只在首次创建时复制模板。以后更新模板，已有会话仍使用各自的浏览器资料。请像保管凭据一样保管这些资料。
+新会话只在首次创建时复制模板。以后更新模板，已有会话仍使用各自的浏览器资料。请像保管凭据一样保管这些资料。重开时若资料目录缺失，boathook 会拒绝启动。请恢复原目录，或使用可信模板显式重置会话。
+
+删除模板时若收到 `TEMPLATE_CLEANUP_PENDING`，原登录资料可能仍在磁盘上。请修复目录权限，再执行 `boathook template remove NAME --yes` 继续清理。清理完成前保留原名称，仍可保存其他名称的模板。
 
 已有 Playwright 的 `storageState` 文件或 `auth-state save` 导出的 JSON 时，可以直接传给 `--from`。这个参数也接受包含 `Default/` 的 Chrome 用户数据目录副本。
 

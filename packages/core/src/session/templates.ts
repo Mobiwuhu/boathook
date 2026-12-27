@@ -41,6 +41,49 @@ function lockPath(key: string, kind: "edit" | "profiles") {
 function catalog() {
 	return storage().templates(stateRoot());
 }
+function publishedVersions() {
+	const versions = catalog().versions();
+	if (!versions) inconsistentTemplate();
+	return new Set(versions.map((value) => versionSchema.parse(value)));
+}
+
+function withCatalogLock<T>(run: () => Promise<T>) {
+	return withPathLock(join(lockDirectory(), "template-catalog.lock"), run);
+}
+
+function cleanupPending(name: string) {
+	return new CommandError(
+		"TEMPLATE_CLEANUP_PENDING",
+		t("session.templates.cleanupPending", { name }),
+		1,
+	);
+}
+
+// A staged directory belongs to one removal, even if the name is later reused.
+// The edit lock excludes a second publisher or a rename into this name.
+async function pendingRemoval(key: string) {
+	const base = versionsPath();
+	const parent = lstatSync(base, { throwIfNoEntry: false });
+	if (!parent) return;
+	if (!parent.isDirectory() || parent.uid !== process.getuid?.())
+		inconsistentTemplate();
+	const prefix = `.removing-${key}-`;
+	const paths = (await listDirectories(base)).filter((path) =>
+		basename(path).startsWith(prefix),
+	);
+	const [path] = paths;
+	if (!path) return;
+	const version = basename(path).slice(prefix.length);
+	const info = lstatSync(path);
+	if (
+		paths.length !== 1 ||
+		!versionSchema.safeParse(version).success ||
+		!info.isDirectory() ||
+		info.uid !== process.getuid?.()
+	)
+		inconsistentTemplate();
+	return { path, version };
+}
 function limitReached(limit: number) {
 	return new CommandError(
 		"TEMPLATE_LIMIT_REACHED",
@@ -130,7 +173,10 @@ export function editTemplate<T>(
 	const key = namedId(name);
 	return withPathLock(
 		lockPath(key, "edit"),
-		async () => action(key, await readTemplate(key)),
+		async () => {
+			if (await pendingRemoval(key)) throw cleanupPending(name);
+			return action(key, await readTemplate(key));
+		},
 		waitMs,
 	);
 }
@@ -245,40 +291,33 @@ export async function saveProfileTemplate(
 		await withPathLock(lockPath(key, "profiles"), async () => {
 			const limit = await capacity();
 			// Only publication and the orphan scan share a lock. Profile copies and verification run concurrently.
-			await withPathLock(
-				join(lockDirectory(), "template-catalog.lock"),
-				async () => {
-					const candidates = await existingVersions(versions);
-					await rename(stage, directory);
+			await withCatalogLock(async () => {
+				const candidates = await existingVersions(versions);
+				await rename(stage, directory);
+				try {
+					if (!catalog().publish(key, record, limit) && limit !== undefined)
+						throw limitReached(limit);
+				} catch (error) {
+					// First publication can fail after linking the committed database.
+					// Keep the profile if publication succeeded or cannot be confirmed.
 					try {
-						if (!catalog().publish(key, record, limit) && limit !== undefined)
-							throw limitReached(limit);
-					} catch (error) {
-						// First publication can fail after linking the committed database.
-						// Keep the profile if publication succeeded or cannot be confirmed.
-						try {
-							if (!catalog().versions().includes(version))
-								await rm(directory, { recursive: true, force: true });
-						} catch (cleanupError) {
-							warnCleanup(record, cleanupError);
-						}
-						throw error;
+						if (!catalog().versions()?.includes(version))
+							await rm(directory, { recursive: true, force: true });
+					} catch (cleanupError) {
+						warnCleanup(record, cleanupError);
 					}
-					try {
-						const referenced = new Set(
-							catalog()
-								.versions()
-								.map((value) => versionSchema.parse(value)),
+					throw error;
+				}
+				try {
+					const referenced = publishedVersions();
+					if (referenced.has(version))
+						cleanup = candidates.filter(
+							(path) => !referenced.has(basename(path)),
 						);
-						if (referenced.has(version))
-							cleanup = candidates.filter(
-								(path) => !referenced.has(basename(path)),
-							);
-					} catch (error) {
-						warnCleanup(record, error);
-					}
-				},
-			);
+				} catch (error) {
+					warnCleanup(record, error);
+				}
+			});
 		});
 	} finally {
 		await rm(stage, { recursive: true, force: true });
@@ -301,19 +340,66 @@ export function draftInProgress(name: string) {
 	);
 }
 
+// Hold the same catalog lock as publication only for the directory switch and
+// conditional removal. Recursive cleanup cannot expose a partial live version.
+async function stageRemoval(key: string, name: string) {
+	const pending = await pendingRemoval(key);
+	if (pending) {
+		const entry = catalog().read(key);
+		if (!entry) {
+			// A retry after commit must never collect another template's profile.
+			if (publishedVersions().has(pending.version)) inconsistentTemplate();
+			return pending.path;
+		}
+		// Interrupted between rename and commit. Only restore the exact live version.
+		const live = join(versionsPath(), pending.version);
+		const saved = templateSchema.parse(entry.saved);
+		if (
+			saved.name !== name ||
+			saved.version !== pending.version ||
+			entry.draft ||
+			lstatSync(live, { throwIfNoEntry: false })
+		)
+			inconsistentTemplate();
+		await rename(pending.path, live);
+	}
+	const current = await readTemplate(key);
+	if (current?.draft) throw draftInProgress(name);
+	if (!current?.saved)
+		throw new CommandError(
+			"TEMPLATE_NOT_FOUND",
+			t("session.templates.templateDeleteNotFoundPleaseCheck"),
+		);
+	const { version } = current.saved;
+	const live = join(versionsPath(), version);
+	const staged = join(versionsPath(), `.removing-${key}-${version}`);
+	if (lstatSync(staged, { throwIfNoEntry: false })) inconsistentTemplate();
+	await rename(live, staged);
+	try {
+		catalog().remove(key, version);
+	} catch (error) {
+		// A lost reply may also mean the removal already committed.
+		try {
+			if (publishedVersions().has(version)) await rename(staged, live);
+		} catch {
+			// Keep the stage for an explicit retry if the catalog or rename is unavailable.
+		}
+		throw error;
+	}
+	return staged;
+}
+
 export function removeTemplate(name: string) {
-	return editTemplate(name, async (key, current) => {
-		if (current?.draft) throw draftInProgress(name);
-		if (!current?.saved)
-			throw new CommandError(
-				"TEMPLATE_NOT_FOUND",
-				t("session.templates.templateDeleteNotFoundPleaseCheck"),
-			);
-		const { version } = current.saved;
-		await withPathLock(lockPath(key, "profiles"), async () => {
-			catalog().remove(key, version);
-			await rm(join(versionsPath(), version), { recursive: true, force: true });
-		});
+	const key = namedId(name);
+	return withPathLock(lockPath(key, "edit"), async () => {
+		const staged = await withPathLock(lockPath(key, "profiles"), () =>
+			withCatalogLock(() => stageRemoval(key, name)),
+		);
+		try {
+			await rm(staged, { recursive: true, force: true });
+		} catch {
+			throw cleanupPending(name);
+		}
 	});
 }
 
@@ -341,6 +427,7 @@ export function renameTemplate(
 				t("session.templates.templateNameAlreadyInUsePlease", { newName }),
 			);
 			if (key === target) throw conflict;
+			if (await pendingRemoval(target)) throw cleanupPending(newName);
 			const next = { ...current.saved, name: newName };
 			await withOrderedLocks(
 				lockPath(key, "profiles"),

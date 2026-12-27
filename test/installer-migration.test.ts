@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
@@ -205,6 +207,63 @@ test("a competing activation is never overwritten and the recovery copy survives
 	expect(existsSync(backup)).toBe(true);
 	expect(existsSync(join(root, ".json-upgrade/saved-entry"))).toBe(true);
 });
+test.skipIf(process.platform !== "linux" || !existsSync("/dev/shm"))(
+	"a separate entry filesystem supports rollback and activation",
+	async () => {
+		const bin = mkdtempSync("/dev/shm/boathook-entry-");
+		try {
+			rmSync(entry);
+			entry = join(bin, "boathook");
+			symlinkSync(old, entry);
+			host.entry = entry;
+			const inode = lstatSync(entry).ino;
+			await migrate({ ...host, mode: "--dry-run" });
+			expect(stops).toBe(0);
+			let reached = false;
+			await expect(
+				migrate({
+					...host,
+					activate: async () => {
+						reached = true;
+						throw Error("switch failed");
+					},
+				}),
+			).rejects.toThrow();
+			expect(reached).toBe(true);
+			original();
+			expect(lstatSync(entry).ino).toBe(inode);
+			expect(readdirSync(bin)).toEqual(["boathook"]);
+			await migrate(host);
+			expect(readlinkSync(entry)).toBe(host.target);
+			expect(readdirSync(bin)).toEqual(["boathook"]);
+			expect(storage().session(root, key).read()?.tabs).toEqual(tabs);
+			expect(existsSync(backup)).toBe(true);
+		} finally {
+			rmSync(bin, { recursive: true, force: true });
+		}
+	},
+);
+
+test("importing a 9.x template URL repairs its default marker without pinning it", async () => {
+	const file = join(session, "session.json");
+	const record = JSON.parse(readFileSync(file, "utf8"));
+	const url = "https://example.test/private-entry";
+	record.config.session = { ...record.config.session, startUrl: url };
+	expect(record.config.defaulted).toContain("session.startUrl");
+	put(file, record);
+	await migrate(host);
+	const migrated = storage().session(root, key).read()?.record;
+	expect(migrated).toMatchObject({
+		config: {
+			session: { startUrl: url },
+			overrides: { fields: ["browser.headed"] },
+			defaulted: expect.not.arrayContaining(["session.startUrl"]),
+			revision: expect.any(String),
+		},
+	});
+	expect(migrated?.config.revision).not.toBe(record.config.revision);
+});
+
 test("missing settings preserve the absence of an automatic deletion policy", async () => {
 	rmSync(source);
 	await migrate(host);
