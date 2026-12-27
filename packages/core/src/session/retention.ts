@@ -4,7 +4,6 @@ import { isCommandError } from "@boathook/plugin-sdk";
 import { readIdleDeletionMs } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { startupPath } from "./admission.ts";
 import { isPathLocked } from "./lock.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { sessionActivity } from "./request.ts";
@@ -27,19 +26,20 @@ type RemoveExpired = (name: string, expected: Nomination) => Promise<boolean>;
 // Storage checks its own data. Runtime files and the profile must also
 // belong to the same user and must not be links to a different session.
 function safeSessionPaths(paths: SessionPaths) {
-	for (const path of [paths.dir, paths.run, paths.profilePath]) {
+	for (const path of [paths.dir, paths.profilePath]) {
 		const entry = lstatSync(path, { throwIfNoEntry: false });
 		if (entry && (!entry.isDirectory() || entry.uid !== process.getuid?.()))
 			return;
 	}
-	for (const path of [paths.processPath, paths.tokenPath, startupPath(paths)]) {
-		const entry = lstatSync(path, { throwIfNoEntry: false });
-		if (
-			entry &&
-			(!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.())
-		)
-			return;
-	}
+	const owner = lstatSync(paths.ownerPath, { throwIfNoEntry: false });
+	if (
+		owner &&
+		(!owner.isFile() ||
+			owner.nlink !== 1 ||
+			owner.uid !== process.getuid?.() ||
+			(owner.mode & 0o077) !== 0)
+	)
+		return;
 	return true;
 }
 

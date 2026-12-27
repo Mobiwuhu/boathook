@@ -1,4 +1,6 @@
-import { realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import type { NetworkRule, NetworkRules } from "@boathook/plugin-sdk";
@@ -8,16 +10,54 @@ import { ensurePrivateDirectory } from "../storage/files.ts";
 import manifest from "./network-extension/manifest.json";
 import workerSource from "./network-extension/worker.js" with { type: "text" };
 
-export async function stageNetworkExtension(directory: string): Promise<void> {
-	if (typeof workerSource !== "string")
+// Each Chrome instance owns its rules. Only the immutable extension code is shared.
+export async function stageNetworkExtension(cache: string) {
+	function invalid(): never {
 		throw new Error(
 			t("browser.networkRules.failedReadChromeExtensionResourcesPlease"),
 		);
+	}
+	if (typeof workerSource !== "string") invalid();
+	const manifestSource = JSON.stringify(manifest);
+	const hash = createHash("sha256")
+		.update(manifestSource)
+		.update("\0")
+		.update(workerSource)
+		.digest("hex");
+	const directory = join(ensurePrivateDirectory(cache), `network-${hash}`);
+	const files = [
+		["manifest.json", manifestSource],
+		["worker.js", workerSource],
+	] as const;
+	if (!lstatSync(directory, { throwIfNoEntry: false })) {
+		const stage = await mkdtemp(join(cache, ".network-"));
+		try {
+			for (const [name, source] of files)
+				await Bun.write(join(stage, name), source);
+			try {
+				await rename(stage, directory);
+			} catch (error) {
+				const { code } = error as NodeJS.ErrnoException;
+				if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+			}
+		} finally {
+			await rm(stage, { force: true, recursive: true });
+		}
+	}
 	ensurePrivateDirectory(directory);
-	await Promise.all([
-		Bun.write(join(directory, "manifest.json"), JSON.stringify(manifest)),
-		Bun.write(join(directory, "worker.js"), workerSource),
-	]);
+	for (const [name, source] of files) {
+		const path = join(directory, name);
+		const info = lstatSync(path, { throwIfNoEntry: false });
+		if (
+			!info?.isFile() ||
+			info.uid !== process.getuid?.() ||
+			info.nlink !== 1 ||
+			info.size !== Buffer.byteLength(source) ||
+			(await Bun.file(path).text()) !== source
+		)
+			invalid();
+	}
+	return directory;
 }
 
 export async function loadNetworkExtension(

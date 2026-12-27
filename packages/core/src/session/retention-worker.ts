@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { closeSync } from "node:fs";
-import { realpath, rm } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { z } from "zod";
@@ -8,12 +8,9 @@ import { readIdleDeletionMs } from "../config/local.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { inspectProcess, signalProcess } from "../runtime/process-identity.ts";
-import {
-	ensurePrivateDirectory,
-	readJson,
-	writeRecord,
-} from "../storage/files.ts";
-import { stateRoot } from "../storage/paths.ts";
+import { ensurePrivateDirectory } from "../storage/files.ts";
+import { storage } from "../storage/index.ts";
+import { lockDirectory, stateRoot } from "../storage/paths.ts";
 import { withPathLock } from "./lock.ts";
 import { openProcessLog } from "./log.ts";
 import { listDirectories } from "./store.ts";
@@ -23,22 +20,24 @@ const registration = z.object({
 	id: z.uuid(),
 	revision: z.uuid(),
 });
-const installation = z.object({ entry: z.string().min(1) });
+const cleanupSchema = z.object({
+	entry: z.string().min(1).optional(),
+	worker: registration.optional(),
+});
 const workerFlag = "--boathook-retention";
 
 function registry() {
-	const dir = join(stateRoot(), "run");
-	const file = join(dir, "retention.json");
-	const installed = join(dir, "retention-entry.json");
+	const dir = join(stateRoot(), "cache");
+	const locks = lockDirectory();
+	const settings = storage().settings(stateRoot());
+	const read = () => cleanupSchema.parse(settings.readCleanup() ?? {});
 	return {
 		dir,
 		log: join(dir, "retention.log"),
-		file,
-		installed,
-		lock: join(dir, "retention.lock"),
-		sweepLock: join(dir, "retention-sweep.lock"),
-		read: () => readJson(file, registration),
-		installation: () => readJson(installed, installation),
+		lock: join(locks, "retention.lock"),
+		sweepLock: join(locks, "retention-sweep.lock"),
+		read,
+		save: settings.saveCleanup,
 	};
 }
 
@@ -48,11 +47,9 @@ function isWorker(record: z.infer<typeof registration>) {
 }
 
 // The child waits for the registration lock before reading its identity.
-async function launchWorker(
-	owner: ReturnType<typeof registry>,
-	command: string[],
-) {
+function launchWorker(owner: ReturnType<typeof registry>, command: string[]) {
 	const id = randomUUID();
+	ensurePrivateDirectory(owner.dir);
 	const log = openProcessLog(owner.log);
 	try {
 		const child = Bun.spawn([...command, workerFlag, id], {
@@ -68,21 +65,19 @@ async function launchWorker(
 			stderr: log,
 		});
 		child.unref();
-		await writeRecord(owner.file, {
+		return {
 			pid: child.pid,
 			id,
 			revision: randomUUID(),
-		});
+		};
 	} finally {
 		closeSync(log);
 	}
 }
 
-async function ownsEntry(owner: ReturnType<typeof registry>) {
-	const installed = await owner.installation();
+async function ownsEntry(entry?: string) {
 	return (
-		!installed ||
-		(await realpath(installed.entry)) === (await realpath(process.execPath))
+		!entry || (await realpath(entry)) === (await realpath(process.execPath))
 	);
 }
 
@@ -93,16 +88,20 @@ export async function scheduleRemoval() {
 		if (!(await readIdleDeletionMs())) return;
 		const owner = registry();
 		await withPathLock(owner.lock, async () => {
-			if (!(await ownsEntry(owner))) return;
-			const current = await owner.read();
-			if (current && isWorker(current)) {
-				await writeRecord(owner.file, { ...current, revision: randomUUID() });
-				return;
-			}
-			await launchWorker(
-				owner,
-				compiledExecutable ? [process.execPath] : [process.execPath, Bun.main],
-			);
+			const { entry, worker } = owner.read();
+			if (!(await ownsEntry(entry))) return;
+			owner.save({
+				entry,
+				worker:
+					worker && isWorker(worker)
+						? { ...worker, revision: randomUUID() }
+						: launchWorker(
+								owner,
+								compiledExecutable
+									? [process.execPath]
+									: [process.execPath, Bun.main],
+							),
+			});
 		});
 	} catch (error) {
 		createLogger().warn(
@@ -120,24 +119,24 @@ export async function activateRetention(
 	link: () => Promise<void>,
 ) {
 	const owner = registry();
-	ensurePrivateDirectory(stateRoot());
-	ensurePrivateDirectory(owner.dir);
+
 	await withPathLock(owner.sweepLock, () =>
 		withPathLock(owner.lock, async () => {
-			const previous = await owner.read();
-			const installed = await owner.installation();
+			const installed = owner.read();
+			const previous = installed.worker;
 			const sessions = await listDirectories(join(stateRoot(), "sessions"));
 			const enabled = await readIdleDeletionMs().catch(() => !!previous);
+			owner.save({
+				entry,
+				worker:
+					enabled && sessions.length
+						? launchWorker(owner, [binary])
+						: undefined,
+			});
 			try {
-				await writeRecord(owner.installed, { entry });
-				if (enabled && sessions.length) await launchWorker(owner, [binary]);
-				else if (previous) await rm(owner.file);
 				await link();
 			} catch (error) {
-				if (installed) await writeRecord(owner.installed, installed);
-				else await rm(owner.installed, { force: true });
-				if (previous) await writeRecord(owner.file, previous);
-				else await rm(owner.file, { force: true });
+				owner.save(installed);
 				throw error;
 			}
 			// Its registration is revoked. Wake only an identified, idle worker.
@@ -164,8 +163,10 @@ export async function runRetentionWorker(
 ) {
 	const owner = registry();
 	const current = async () => {
-		const record = await owner.read();
-		return record?.id === id && record.pid === process.pid ? record : undefined;
+		const { entry, worker } = owner.read();
+		return worker?.id === id && worker.pid === process.pid
+			? { entry, ...worker }
+			: undefined;
 	};
 	if (!(await withPathLock(owner.lock, current))) return;
 	let warned = false;
@@ -175,7 +176,7 @@ export async function runRetentionWorker(
 			ensurePrivateDirectory(owner.dir);
 			const scanned = await withPathLock(owner.sweepLock, async () => {
 				const active = await current();
-				if (!active || !(await ownsEntry(owner))) return;
+				if (!active || !(await ownsEntry(active.entry))) return;
 				return { revision: active.revision, wait: await sweep(owner.log) };
 			});
 			if (!scanned) return;
@@ -184,7 +185,7 @@ export async function runRetentionWorker(
 					const latest = await current();
 					if (!latest) return true;
 					if (latest.revision !== scanned.revision) return false;
-					await rm(owner.file);
+					owner.save({ entry: latest.entry });
 					return true;
 				});
 				if (done) return;

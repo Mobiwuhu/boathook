@@ -4,14 +4,12 @@ import {
 	parseConfigJson,
 	resolveConfig,
 } from "../../packages/core/src/config/session.ts";
-import { generateToken } from "../../packages/core/src/ipc/auth.ts";
 import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
 import { sessionRequest } from "../../packages/core/src/session/request.ts";
-import { writeRecord } from "../../packages/core/src/session/store.ts";
-import { seedSession } from "../support/records.ts";
+import { seedEndpoint, seedSession } from "../support/records.ts";
 import { socketTestDirectory } from "../support/socket-command.ts";
 
 test("a lost daemon reply reports a disconnect without replaying the command", async () => {
@@ -26,12 +24,7 @@ test("a lost daemon reply reports a disconnect without replaying the command", a
 			name: "qa",
 			config,
 		});
-		await writeRecord(paths.processPath, {
-			id: "test-daemon",
-			pid: process.pid,
-			socketPath: paths.socketPath,
-		});
-		generateToken(paths.tokenPath);
+		await seedEndpoint(paths);
 		let calls = 0;
 		const server = Bun.listen({
 			unix: paths.socketPath,

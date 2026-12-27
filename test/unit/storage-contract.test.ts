@@ -14,8 +14,11 @@ import { createSessionWriter } from "../../packages/core/src/daemon/checkpoint.t
 import { namedId } from "../../packages/core/src/session/paths.ts";
 import { readStoredSession } from "../../packages/core/src/session/store.ts";
 import type {
+	CleanupState,
+	Endpoint,
 	LoginDraft,
 	SettingsStore,
+	StartReservation,
 	Storage,
 	StoredSession,
 	TemplateSnapshot,
@@ -34,7 +37,10 @@ function memory(): Storage {
 		NonNullable<ReturnType<SettingsStore["read"]>>
 	>();
 	const sessions = new Map<string, StoredSession>();
-	const instances = new Map<string, string>();
+	const instances = new Map<string, Endpoint>();
+	const ready = new Set<string>();
+	const reservations = new Map<string, StartReservation>();
+	const cleanup = new Map<string, CleanupState>();
 	const catalogs = new Map<
 		string,
 		Map<string, { saved: TemplateSnapshot | null; draft: LoginDraft | null }>
@@ -46,6 +52,10 @@ function memory(): Storage {
 		settings(location) {
 			return {
 				location,
+				readCleanup: () => structuredClone(cleanup.get(location) ?? null),
+				saveCleanup(state) {
+					cleanup.set(location, structuredClone(state));
+				},
 				read: () => documents.get(location) ?? null,
 				replace(source, expected) {
 					if ((documents.get(location)?.revision ?? 0) !== expected) conflict();
@@ -55,7 +65,13 @@ function memory(): Storage {
 			};
 		},
 		sessionKeys(root) {
-			return [...new Set([...sessions.keys(), ...instances.keys()])]
+			return [
+				...new Set([
+					...sessions.keys(),
+					...instances.keys(),
+					...reservations.keys(),
+				]),
+			]
 				.filter((k) => k.startsWith(`${root}/`))
 				.map((k) => k.slice(root.length + 1));
 		},
@@ -77,6 +93,10 @@ function memory(): Storage {
 			}
 			return {
 				keys: () => [...catalog.keys()],
+				versions: () =>
+					Array.from(catalog.values()).flatMap((t) =>
+						t.saved ? [t.saved.version] : [],
+					),
 				hasLoginSession: (name) =>
 					[...catalog.values()].some((t) => t.draft?.loginSession === name),
 				read: (key) => structuredClone(catalog.get(key) ?? null),
@@ -135,27 +155,48 @@ function memory(): Storage {
 				claim(expected) {
 					return save({ ...current(expected), lastUsedAt: null });
 				},
-				beginStart(expected, instance) {
+				reserve(value) {
+					reservations.set(location, structuredClone(value));
+				},
+				reservation() {
+					return structuredClone(reservations.get(location) ?? null);
+				},
+				clearReservation() {
+					if (!ready.has(location)) instances.delete(location);
+					reservations.delete(location);
+				},
+				endpoint() {
+					return ready.has(location)
+						? structuredClone(instances.get(location) ?? null)
+						: null;
+				},
+				beginStart(expected, instance, token) {
 					if ((sessions.get(location)?.revision ?? null) !== expected)
 						conflict();
-					instances.set(location, instance.id);
+					ready.delete(location);
+					instances.set(location, { ...instance, token });
 					return expected === null
 						? null
 						: save({ ...current(expected), lastUsedAt: null });
 				},
 				finishStop(id, activity) {
 					if (activity) {
-						if (instances.get(location) !== id) conflict();
+						if (instances.get(location)?.id !== id) conflict();
 						sessions.set(location, {
 							...current(activity.revision),
 							lastUsedAt: activity.lastUsedAt,
 						});
 					}
-					if (instances.get(location) === id) instances.delete(location);
+					if (instances.get(location)?.id === id) {
+						instances.delete(location);
+						ready.delete(location);
+					}
 				},
 				remove(expected) {
 					current(expected);
 					sessions.delete(location);
+					reservations.delete(location);
+					ready.delete(location);
 					instances.delete(location);
 				},
 				rename(expected, nextKey, name) {
@@ -169,17 +210,23 @@ function memory(): Storage {
 						record: { ...(saved.record as object), name },
 					});
 					sessions.delete(location);
+					reservations.delete(location);
+					ready.delete(location);
 					instances.delete(location);
 					return revision;
 				},
 				publish(expected, record, tabs, instanceId) {
 					if (
 						instanceId !== undefined &&
-						instances.get(location) !== instanceId
+						instances.get(location)?.id !== instanceId
 					)
 						conflict();
 					if ((sessions.get(location)?.revision ?? null) !== expected)
 						conflict();
+					if (instanceId) {
+						ready.add(location);
+						reservations.delete(location);
+					}
 					return save({ record, tabs, lastUsedAt: null });
 				},
 				replace(expected, record) {

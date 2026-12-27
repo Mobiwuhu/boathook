@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { namedId } from "../../packages/core/src/session/paths.ts";
 import { restoreTemplateAuthState } from "../../packages/core/src/session/template-source.ts";
 import { saveTemplate } from "../../packages/core/src/session/template-workflow.ts";
 import {
@@ -23,6 +22,7 @@ import {
 	saveProfileTemplate,
 	writeLoginDraft,
 } from "../../packages/core/src/session/templates.ts";
+import { storage, withStorage } from "../../packages/core/src/storage/index.ts";
 import { setSettings } from "../support/records.ts";
 
 const name = "saved";
@@ -37,7 +37,7 @@ beforeEach(() => {
 	process.env.BOATHOOK_STATE_DIR = join(directory, "state");
 	source = join(directory, "source");
 	mkdirSync(source);
-	versions = join(directory, "state", "templates", namedId(name), "versions");
+	versions = join(directory, "state", "templates");
 });
 
 afterEach(() => {
@@ -53,21 +53,27 @@ async function save(label: string, verify?: () => Promise<void>) {
 	);
 }
 
-test("an interrupted rename cannot overwrite a template under either name", async () => {
-	const previous = await save("kept");
-	const moved = join(directory, "state", "templates", namedId("moved"));
-	renameSync(join(versions, ".."), moved);
-	for (const candidate of [name, "moved"])
-		await expect(
-			editTemplate(candidate, (dir) =>
-				saveProfileTemplate(dir, candidate, source, "about:blank"),
-			),
-		).rejects.toMatchObject({ code: "TEMPLATE_RECORD_UNREADABLE" });
-	expect(
-		await Bun.file(
-			join(moved, "versions", previous.version, "profile", "fixture.txt"),
-		).text(),
-	).toBe("kept");
+test("a rename changes only the database and publishing another template preserves both profiles", async () => {
+	const original = await save("kept");
+	const profile = join(versions, original.version);
+	const inode = statSync(profile).ino;
+	const renamed = await renameTemplate(name, "moved");
+	expect(renamed.version).toBe(original.version);
+	expect(statSync(profile).ino).toBe(inode);
+	const another = await save("other");
+	await expect(renameTemplate("moved", name)).rejects.toMatchObject({
+		code: "TEMPLATE_EXISTS",
+	});
+	expect(readdirSync(versions).sort()).toEqual(
+		[original.version, another.version].sort(),
+	);
+	expect(await Bun.file(join(profile, "fixture.txt")).text()).toBe("kept");
+	await removeTemplate(name);
+	expect(readdirSync(versions)).toEqual([original.version]);
+	renameSync(profile, join(directory, "missing"));
+	await expect(getTemplate("moved")).rejects.toMatchObject({
+		code: "TEMPLATE_RECORD_UNREADABLE",
+	});
 });
 
 test("reclaims replaced and interrupted template versions without affecting derived profiles", async () => {
@@ -236,4 +242,43 @@ test("failed restoration hides driver details and keeps the seed until startup c
 	await commit?.();
 	await restoreTemplateAuthState(profile, context);
 	expect(loads).toBe(2);
+});
+
+test("a missing catalog cannot turn existing template profiles into garbage", async () => {
+	const previous = await save("preserve");
+	renameSync(
+		join(directory, "state", "boathook.db"),
+		join(directory, "backup.db"),
+	);
+	await expect(save("different")).rejects.toMatchObject({
+		code: "TEMPLATE_RECORD_UNREADABLE",
+	});
+	expect(readdirSync(versions)).toEqual([previous.version]);
+	expect(
+		await Bun.file(join(versions, previous.version, "fixture.txt")).text(),
+	).toBe("preserve");
+});
+
+test("a lost reply after publication keeps the profile referenced by the catalog", async () => {
+	const original = storage();
+	const publication = withStorage(
+		{
+			...original,
+			templates(root) {
+				const store = original.templates(root);
+				return {
+					...store,
+					publish(...args) {
+						store.publish(...args);
+						throw new Error("lost reply");
+					},
+				};
+			},
+		},
+		() => save("kept"),
+	);
+	await expect(publication).rejects.toThrow("lost reply");
+	const target = join(directory, "restored");
+	await deriveTemplate(name, target);
+	expect(await Bun.file(join(target, "fixture.txt")).text()).toBe("kept");
 });

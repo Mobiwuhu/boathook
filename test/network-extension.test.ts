@@ -1,9 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { realpathSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	unlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Browser, BrowserContext, CDPSession, Worker } from "playwright";
 import manifest from "../packages/core/src/browser/network-extension/manifest.json";
-import { loadNetworkExtension } from "../packages/core/src/browser/network-rules.ts";
+import {
+	loadNetworkExtension,
+	stageNetworkExtension,
+} from "../packages/core/src/browser/network-rules.ts";
 
 const directory = join(
 	import.meta.dir,
@@ -91,4 +102,22 @@ describe("network extension startup", () => {
 			"new",
 		]);
 	});
+});
+
+test("concurrent launches share a complete, verified extension cache", async () => {
+	const root = mkdtempSync(join(tmpdir(), "boathook-network-cache-"));
+	try {
+		const paths = await Promise.all(
+			Array.from({ length: 8 }, () => stageNetworkExtension(root)),
+		);
+		expect(new Set(paths).size).toBe(1);
+		expect(readdirSync(root)).toHaveLength(1);
+		const worker = join(paths[0], "worker.js");
+		expect(await Bun.file(worker).text()).toContain("chrome");
+		unlinkSync(worker);
+		symlinkSync(join(directory, "worker.js"), worker);
+		await expect(stageNetworkExtension(root)).rejects.toThrow();
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

@@ -60,7 +60,7 @@ export function inspectProcess(pid: number) {
 
 export function signalProcess(
 	pid: number,
-	signal: "SIGTERM" | "SIGKILL",
+	signal: "SIGTERM" | "SIGKILL" | "SIGUSR2",
 ): boolean {
 	try {
 		return process.kill(pid, signal);

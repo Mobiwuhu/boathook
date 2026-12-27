@@ -22,12 +22,16 @@ import { displayFixture } from "./support/display.ts";
 import { seedSession, setSettings } from "./support/records.ts";
 
 let root: string;
+const previousRoot = process.env.BOATHOOK_STATE_DIR;
 
 beforeEach(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), "boathook-file-json-")));
+	process.env.BOATHOOK_STATE_DIR = join(root, "state");
 });
 
 afterEach(async () => {
+	if (previousRoot === undefined) delete process.env.BOATHOOK_STATE_DIR;
+	else process.env.BOATHOOK_STATE_DIR = previousRoot;
 	await rm(root, { recursive: true, force: true });
 });
 
@@ -122,7 +126,7 @@ test("Chinese template list and status expose the same valid login command", asy
 	const name = "demo";
 	const url = "about:blank";
 	const { loginSession } = await writeLoginDraft(
-		join(state, "templates", namedId(name)),
+		namedId(name),
 		name,
 		undefined,
 		url,
@@ -155,7 +159,7 @@ test.each([
 	try {
 		const name = "cleanup";
 		const { loginSession } = await writeLoginDraft(
-			join(state, "templates", namedId(name)),
+			namedId(name),
 			name,
 			undefined,
 			"about:blank",

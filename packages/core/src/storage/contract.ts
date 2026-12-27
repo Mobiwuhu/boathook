@@ -1,9 +1,16 @@
 import type { ProcessRecord, SessionRecord } from "../session/store.ts";
 import type { TabSnapshot } from "../session/tab-state.ts";
 
+export type CleanupState = {
+	entry?: string;
+	worker?: { id: string; pid: number; revision: string };
+};
+
 // A source revision covers the editor's exact input, including comments.
 // Revision zero means that no settings have been saved yet.
 export interface SettingsStore {
+	readCleanup(): unknown;
+	saveCleanup(state: CleanupState): void;
 	readonly location: string;
 	read(): { source: string; revision: number } | null;
 	replace(source: string, expected: number): number;
@@ -17,15 +24,31 @@ export interface StoredSession {
 	readonly lastUsedAt: string | null;
 }
 
+export type StartReservation = {
+	name: string;
+	ownerPid?: number;
+	instance?: ProcessRecord;
+};
+export type Endpoint = ProcessRecord & { token: string };
+
 // Revisions identify one published record, even across removal and reuse
 // of a name. A new publication or record change fences older writers.
 export interface SessionStore {
+	// A pending launch may overlap a predecessor until the old browser exits.
+	reserve(value: StartReservation): void;
+	reservation(): unknown;
+	clearReservation(): void;
+	endpoint(): Endpoint | null;
 	readonly location: string;
 	read(): StoredSession | null;
 	// Revoke the previous idle clock before changing a live profile.
 	claim(expected: string): string;
 	// Register a starting instance and fence any previous daemon together.
-	beginStart(expected: string | null, instance: ProcessRecord): string | null;
+	beginStart(
+		expected: string | null,
+		instance: ProcessRecord,
+		token: string,
+	): string | null;
 	// A clean shutdown commits the idle clock with the matching unregister.
 	finishStop(
 		instanceId: string,
@@ -58,6 +81,7 @@ export type LoginDraft = { name: string; loginSession: string; url: string };
 export interface TemplateStore {
 	read(key: string): { saved: unknown; draft: unknown } | null;
 	keys(): string[];
+	versions(): string[];
 	countSaved(): number;
 	hasLoginSession(name: string): boolean;
 	saveDraft(key: string, draft: LoginDraft, expected?: string): void;

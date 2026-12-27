@@ -12,7 +12,6 @@ import {
 	launchSettings,
 	requireLoginCheckFile,
 } from "../config/session.ts";
-import { cleanupToken, generateToken } from "../ipc/auth.ts";
 import { createSessionPlugins } from "../plugins/host.ts";
 import {
 	chromeExecutable,
@@ -32,7 +31,6 @@ import {
 } from "../session/startup.ts";
 import { sessionSchema } from "../session/store.ts";
 import { restoreTemplateAuthState } from "../session/template-source.ts";
-import { writeRecord } from "../storage/files.ts";
 import { createSessionWriter } from "./checkpoint.ts";
 import { startServer } from "./execute.ts";
 import { openSessionSocket } from "./server.ts";
@@ -173,6 +171,12 @@ async function startDaemon(
 		terminate("signal", t("daemon.main.sessionStartupWasCancelled"));
 	const onLauncherExit = () =>
 		cancelStartup(t("daemon.main.sessionStartupWasCancelled"));
+	// A verified emergency stop cannot depend on reading or writing SQLite.
+	const preserveCheckpoint = () =>
+		daemon
+			? void daemon.shutdown({ reason: "signal", retainCheckpoint: true })
+			: onSignal();
+	process.on("SIGUSR2", preserveCheckpoint);
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 	for (const signal of signals) process.on(signal, onSignal);
 	process.once("disconnect", onLauncherExit);
@@ -181,6 +185,7 @@ async function startDaemon(
 	// have settled. A new daemon can take over as soon as the socket closes.
 	const owner = new AsyncDisposableStack();
 	owner.defer(() => {
+		process.off("SIGUSR2", preserveCheckpoint);
 		for (const signal of signals) process.off(signal, onSignal);
 		process.off("disconnect", onLauncherExit);
 	});
@@ -240,11 +245,10 @@ async function startDaemon(
 		const socket = await openSessionSocket(paths.socketPath);
 		owner.defer(socket.close);
 		owner.defer(await rotateProcessLog(paths.logPath, [1, 2]));
-		owner.defer(() => cleanupToken(paths.tokenPath));
+
 		owner.defer(async () => {
 			// Recovery needs the instance marker while the profile's Chrome may still exist.
-			if (!browser || browserClosed)
-				await rm(paths.processPath, { force: true });
+			if (!browser || browserClosed) await rm(paths.ownerPath, { force: true });
 		});
 		startup.signal.throwIfAborted();
 		const writer = createSessionWriter(paths.dir, previous, Date.now, instance);
@@ -270,7 +274,7 @@ async function startDaemon(
 			profilePath: paths.profilePath,
 			headless: !headed,
 			executablePath: chromeExecutable(),
-			extensionDirectory: join(paths.run, "network-extension"),
+			cacheDirectory: join(paths.root, "cache"),
 			...browserSettings,
 		});
 		const { context, page, networkRules } = browser;
@@ -294,7 +298,7 @@ async function startDaemon(
 				page,
 				context,
 				config,
-				token: generateToken(paths.tokenPath),
+				token: writer.token,
 			},
 			{ socket, instance, release, idleTimeoutMs: idleTimeout * 1000 },
 			async (drained) => {
@@ -320,8 +324,7 @@ async function startDaemon(
 					startupRevision = writer.revision;
 					startup.signal.throwIfAborted();
 					writer.usage.touch();
-					await writeRecord(paths.processPath, instance);
-					startup.signal.throwIfAborted();
+
 					await consumeAuthState?.();
 					watchDeadline(undefined);
 				},

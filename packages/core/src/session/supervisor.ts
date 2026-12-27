@@ -89,7 +89,6 @@ async function withSessionLock<T>(
 ) {
 	function runWithPrivateDirectory() {
 		if (existsSync(paths.dir)) ensurePrivateDirectory(paths.dir);
-		if (existsSync(paths.run)) ensurePrivateDirectory(paths.run);
 		return run();
 	}
 	return withPathLock(
@@ -382,13 +381,11 @@ export async function startSession(
 		} catch (error) {
 			if (
 				!saved &&
-				existsSync(paths.run) &&
+				cleanupNewProfile &&
 				!sessionStore(paths.dir).read() &&
 				!(await occupiesSessionSlot(paths).catch(() => true))
 			) {
-				if (cleanupNewProfile)
-					await rm(paths.profilePath, { recursive: true, force: true });
-				await removeRuntime(paths);
+				await rm(paths.profilePath, { recursive: true, force: true });
 			}
 			throw error;
 		}
@@ -494,9 +491,10 @@ export function setSessionPluginEnabled(
 export async function stopSession(name: string) {
 	const paths = sessionPaths(name);
 	return withSessionLock(paths, async () => {
-		const starting = await readStartingInstance(paths);
+		let starting = false;
 		const stopped = { name, state: "stopped" as const, lastUsedAt: null };
 		try {
+			starting = !!(await readStartingInstance(paths));
 			const saved = starting
 				? readStoredSession(paths.dir, true)
 				: requireStoredSession(paths, name);
@@ -504,7 +502,7 @@ export async function stopSession(name: string) {
 		} catch (error) {
 			if (!isCommandError(error)) throw error;
 			const missing =
-				error.code === "SESSION_NOT_FOUND" && existsSync(paths.processPath);
+				error.code === "SESSION_NOT_FOUND" && existsSync(paths.ownerPath);
 			if (
 				!missing &&
 				error.code !== "STORAGE_UNAVAILABLE" &&
@@ -568,7 +566,6 @@ export async function withProfileProbe<T>(
 					const saved = store.read();
 					if (saved) store.remove(saved.revision);
 
-					await removeRuntime(paths);
 					await rm(paths.dir, { recursive: true, force: true });
 				}
 			}
@@ -576,12 +573,6 @@ export async function withProfileProbe<T>(
 	} finally {
 		await collectUnusedPluginPackages();
 	}
-}
-
-// Only under the name lock after verifying the session has released its slot.
-// The lock itself lives outside both directories and is never unlinked.
-function removeRuntime(paths: SessionPaths) {
-	return rm(paths.run, { recursive: true, force: true });
 }
 
 async function requireStoppedSession(paths: SessionPaths, name: string) {
@@ -624,7 +615,8 @@ export async function renameSession(name: string, newName: string) {
 			);
 			if (paths.dir === target.dir || (await occupiesSessionSlot(target)))
 				throw conflict;
-			await removeRuntime(paths);
+			await clearAbandonedSocket(paths.socketPath);
+			await rm(paths.ownerPath, { force: true });
 			const next = { ...saved.record, name: newName };
 			const revision = await withPluginCatalogLock(() =>
 				renameRecordDirectory(
@@ -649,7 +641,7 @@ export async function renameSession(name: string, newName: string) {
 async function removeStoppedSession(paths: SessionPaths, name: string) {
 	await requireOrdinarySession(name);
 	const saved = requireStoredSession(paths, name);
-	await removeRuntime(paths);
+
 	sessionStore(paths.dir).remove(saved.revision);
 
 	await rm(paths.dir, { recursive: true });
@@ -734,7 +726,6 @@ export async function discardLoginSession(name: string) {
 		const saved = store.read();
 		if (saved) store.remove(saved.revision);
 
-		await removeRuntime(paths);
 		await rm(paths.dir, { recursive: true, force: true });
 	});
 	await collectUnusedPluginPackages();

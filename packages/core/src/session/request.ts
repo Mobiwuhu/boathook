@@ -1,16 +1,17 @@
+import { lstatSync } from "node:fs";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { timingsForCommand } from "../commands/call.ts";
 import { commandTimeoutMs } from "../config/record.ts";
-import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
+import { sessionStore } from "../storage/index.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
-import { instanceSchema, readProcess, readStoredSession } from "./store.ts";
+import { instanceSchema, readStoredSession } from "./store.ts";
 
 export async function readSessionProcess(paths: SessionPaths) {
-	const record = await readProcess(paths.processPath);
+	const record = sessionStore(paths.dir).endpoint();
 	if (
 		record &&
 		record.socketPath !== paths.socketPath &&
@@ -21,13 +22,21 @@ export async function readSessionProcess(paths: SessionPaths) {
 			t("session.request.couldNotConfirmSessionSOriginal"),
 			3,
 		);
+	if (!record || record.socketPath !== paths.socketPath) return null;
+	const socket = lstatSync(paths.socketPath, { throwIfNoEntry: false });
+	if (socket && (!socket.isSocket() || socket.uid !== process.getuid?.()))
+		throw new CommandError(
+			"SESSION_BUSY",
+			t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+			3,
+		);
 	return record;
 }
 
 export async function running(paths: SessionPaths) {
 	const record = await readSessionProcess(paths);
-	const token = readToken(paths.tokenPath);
-	if (!token) return null;
+	if (!record) return null;
+	const { token } = record;
 	const busy = () =>
 		new CommandError(
 			"SESSION_BUSY",
@@ -51,7 +60,7 @@ export async function running(paths: SessionPaths) {
 	if (!instance.success || instance.data.socketPath !== paths.socketPath)
 		throw busy();
 	if (
-		record?.id !== instance.data.id ||
+		record.id !== instance.data.id ||
 		record.pid !== instance.data.pid ||
 		record.socketPath !== paths.socketPath
 	)
@@ -93,8 +102,7 @@ export async function sessionRequest(
 	const paths = sessionPaths(name);
 	const { config } = requireSession(paths, name);
 	const { responseMs } = timingsForCommand(payload, commandTimeoutMs(config));
-	const stopped = async (): Promise<never> => {
-		await readSessionProcess(paths);
+	const stopped = (): never => {
 		throw new CommandError(
 			"SESSION_STOPPED",
 			t("session.request.sessionHasStoppedPleaseRestartIt", {
@@ -103,7 +111,7 @@ export async function sessionRequest(
 			}),
 		);
 	};
-	const token = readToken(paths.tokenPath);
+	const token = (await readSessionProcess(paths))?.token;
 	if (!token) return stopped();
 	try {
 		return await sendPayload(

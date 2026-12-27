@@ -137,6 +137,7 @@ function inspect(path: string, legacy?: string) {
 	if (
 		entry(join(directory, "config.json")) ||
 		entry(join(directory, "settings.sqlite")) ||
+		entry(join(directory, "state.sqlite")) ||
 		(legacy &&
 			(entry(join(directory, legacy)) ||
 				entry(join(directory, dirname(legacy), "state.sqlite")))) ||
@@ -190,7 +191,7 @@ function configure(db: Database, mode: OpenMode | "probe") {
 	if (mode === "read" || mode === "probe")
 		db.run(sql`PRAGMA locking_mode=EXCLUSIVE`);
 	db.run(
-		sql`PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL`,
+		sql`PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL`,
 	);
 	if (
 		db
@@ -280,7 +281,7 @@ export function database(
 	schema: readonly string[],
 	legacy?: string,
 ) {
-	const location = join(root, "state.sqlite");
+	const location = join(root, "boathook.db");
 	return {
 		location,
 		read<T>(read: (db: Database) => T): T | null {

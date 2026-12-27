@@ -587,11 +587,30 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 
 - 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
 - `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
-- 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 指向另一个本机私有目录。每个状态目录只使用一个 `state.sqlite`。`settings` 保存全局 JSONC 原文，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 登记本次启动的进程，`templates` 保存模板版本和登录草稿信息。配置导出只备份全局设置。
-- `sessions/<id>/` 保存 Chrome 资料、产物和日志，`templates/` 保存登录模板资料。每个会话的 `daemon.sock`、`daemon.token`、`process.json` 和启动时临时使用的 `starting.json` 都放在 `run/<id>/`。套接字物理路径超过 100 字节时，仅套接字改用 `/tmp/boathook-<uid>/` 下的私有短路径。会话改名或删除后，`run/session-locks/` 下按名称创建的锁文件仍然保留。
-- 会话各自核对写入修订，共享数据库的短写事务。在持锁超时后，写入会返回 `STORAGE_BUSY`。确认当前会话和配置状态后再重试。数据库损坏时，`session stop` 仍可通过本机进程和通信凭据核实身份，保留上次保存的标签。
+- 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 另选本机私有目录。每个状态目录使用一个 `boathook.db`，共四张表。`settings` 分列保存全局 JSONC 和自动回收登记，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 保存启动预留、进程身份、套接字路径和通信令牌，`templates` 管理模板版本和登录草稿。配置导出只包含全局 JSONC。
+- 会话各自核对写入修订，共享数据库的短写事务。持锁超时后，写入返回 `STORAGE_BUSY`。核对当前会话和配置状态后再重试。
 - **磁盘格式变更。** 用旧版本停掉原有会话并保留原目录。新版本使用全新的状态目录和独立的命令入口目录（`BOATHOOK_BIN_DIR`）。按导出回执的修订号显式应用检查过的全局设置并重新创建会话。旧目录不会被自动转换。安装或切换前发现旧记录会拒绝使用它们。
 - 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
+
+```text
+~/.boathook/                # 默认状态目录
+├── boathook.db             # 本机私有数据库，四张表
+├── sessions/               # 所有会话
+│   └── <key>/              # 由会话名得到的目录键
+│       ├── profile/        # Chrome 用户资料和登录态
+│       ├── artifacts/      # 首次保存截图等产物时创建
+│       ├── daemon.log      # 会话诊断日志
+│       ├── daemon.sock     # 本机通信套接字
+│       └── owner           # 应急停机用的实例 ID 和 PID
+├── templates/              # 登录模板
+│   └── <version>/          # 该版本的 Chrome 用户资料
+├── locks/                  # 跨进程文件锁，改名和删除会话后保留
+├── plugins/                # 按需创建的用户插件目录
+├── cache/                  # 共享扩展代码、包缓存和回收日志
+└── releases/               # 安装的发行版本
+```
+
+可选目录按需创建。套接字物理路径超过 100 字节时，只有套接字改用 `/tmp/boathook-<uid>/` 下的私有短路径。正常停机清除套接字、`owner` 和对应的运行登记。数据库不可读时，`session stop` 根据 `owner` 和会话地址核对本机进程身份后才能发出停机信号。`owner` 不含通信令牌。模板改名只更新数据库记录。
 
 ### 输出语言
 
@@ -641,17 +660,17 @@ boathook 默认使用英文。在导出的全局配置里将顶层的 `language`
 - 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局配置能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
 
-运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入状态目录下 `state.sqlite` 的对应会话记录，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
+运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入状态目录下 `boathook.db` 的对应会话记录，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
 
-**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `state.sqlite`，此后扫描不会刷新它。清理进程忽略日志时间。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
+**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `boathook.db`，此后扫描不会刷新它。清理进程忽略日志时间。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
 
 开启自动删除后，启动、重启普通会话或更换资料时，同一状态目录共用一个清理进程。重启机器后，首次 `session start` 或 `session restart` 可恢复检查。升级时安装器等当前检查结束，再将清理交给新版。清理进程每次最多等待一分钟。到期后会先请求仍在运行的空闲会话正常关停，复查规则、停机时间记录和资料占用情况后再删除。状态不明或操作仍在收尾时会跳过。
 
-配置格式错误或读取失败时，清理进程暂停删除，每分钟重试，修复后自动恢复。关闭删除规则或没有待回收会话时，进程退出。日志位于状态目录的 `run/retention.log`。
+配置格式错误或读取失败时，清理进程暂停删除，每分钟重试，修复后自动恢复。关闭删除规则或没有待回收会话时，进程退出。日志位于状态目录的 `cache/retention.log`。
 
-**日志轮转。** 每个会话的 `daemon.log` 和共用的 `run/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
+**日志轮转。** 每个会话的 `daemon.log` 和共用的 `cache/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
 
-**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`state.sqlite` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
+**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`boathook.db` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
 
 - `events.jsonl` 用 `instanceId` 区分每次启动，用 `traceId` 关联同一命令的排队、执行、响应和超时收尾。可以查看就绪时的版本、Chrome 断连、停机原因和监督线程超时。缺少退出记录时，无法仅凭最后一条命令推断崩溃原因。
 - `summary.json` 统计导出的事件、忽略的行、跳过及截断的文件。每个日志文件最多读取末尾 10 MiB。轮转、日志级别或突然掉电都可能让记录不完整。没有可识别事件时返回 `NO_SESSION_LOGS`。
@@ -870,7 +889,7 @@ boathook --json --session qa config inspect
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 
-启动成功后，boathook 把会话生效值写入 `state.sqlite`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置从 `settings` 表读取。会话配置以 JSON 存在 `sessions.config` 中。`overrides.fields` 列出显式覆盖的字段，`overrides.plugins` 记录单独覆盖的插件 ID 或 `"all"`，具体值保存在对应配置项中。
+启动成功后，boathook 把会话生效值写入 `boathook.db`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置从 `settings` 表读取。会话配置以 JSON 存在 `sessions.config` 中。`overrides.fields` 列出显式覆盖的字段，`overrides.plugins` 记录单独覆盖的插件 ID 或 `"all"`，具体值保存在对应配置项中。
 
 `config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 

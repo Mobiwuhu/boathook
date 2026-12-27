@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SessionRecord } from "../session/store.ts";
-import type { Storage, StoredSession } from "./contract.ts";
+import type { Endpoint, Storage, StoredSession } from "./contract.ts";
 import { conflict, database, sql, unavailable } from "./sqlite/database.ts";
 
 // The session UUID survives a rename. The lookup key also locates the local
@@ -10,8 +10,9 @@ import { conflict, database, sql, unavailable } from "./sqlite/database.ts";
 const schema = [
 	sql`CREATE TABLE settings (
 		id INTEGER PRIMARY KEY CHECK(id = 1),
-		revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
-		source TEXT NOT NULL
+		revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
+		source TEXT NOT NULL,
+		cleanup TEXT
 	) STRICT`,
 	sql`CREATE TABLE sessions (
 		id TEXT PRIMARY KEY,
@@ -29,12 +30,20 @@ const schema = [
 	sql`CREATE TABLE session_runtime (
 		key TEXT PRIMARY KEY,
 		session_id TEXT UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
-		instance_id TEXT NOT NULL UNIQUE,
-		daemon_pid INTEGER NOT NULL CHECK(daemon_pid > 0),
-		socket_path TEXT NOT NULL,
-		status TEXT NOT NULL CHECK(status IN ('starting','running')),
-		started_at TEXT NOT NULL,
-		CHECK(status='starting' OR session_id IS NOT NULL)
+		reservation TEXT,
+		instance_id TEXT UNIQUE,
+		daemon_pid INTEGER CHECK(daemon_pid > 0),
+		socket_path TEXT,
+		auth_token TEXT CHECK(length(auth_token)=64),
+		status TEXT NOT NULL CHECK(status IN ('reserved','starting','running')),
+		started_at TEXT,
+		CHECK(status!='reserved' OR reservation IS NOT NULL),
+		CHECK((status='reserved') = (instance_id IS NULL)),
+		CHECK((status='reserved') = (daemon_pid IS NULL)),
+		CHECK((status='reserved') = (socket_path IS NULL)),
+		CHECK((status='reserved') = (auth_token IS NULL)),
+		CHECK((status='reserved') = (started_at IS NULL)),
+		CHECK(status!='running' OR session_id IS NOT NULL)
 	) STRICT`,
 	sql`CREATE TABLE templates (
 		key TEXT PRIMARY KEY,
@@ -143,16 +152,37 @@ export const sqliteStorage: Storage = {
 				store.read((db) =>
 					db
 						.query<Settings, []>(
-							sql`SELECT source, revision FROM settings WHERE id=1`,
+							sql`SELECT source, revision FROM settings WHERE id=1 AND revision>0`,
 						)
 						.get(),
 				),
+			readCleanup() {
+				return store.read((db) => {
+					const value = db
+						.query<{ cleanup: string | null }, []>(
+							sql`SELECT cleanup FROM settings WHERE id=1`,
+						)
+						.get()?.cleanup;
+					return value == null ? null : JSON.parse(value);
+				});
+			},
+			saveCleanup(state) {
+				store.write(true, (db) => {
+					db.run(
+						sql`INSERT INTO settings(id,revision,source,cleanup) VALUES (1,0,'{}',?)
+							ON CONFLICT(id) DO UPDATE SET cleanup=excluded.cleanup`,
+						[encode(state)],
+					);
+				});
+			},
 			replace(source, expected) {
 				return store.write(expected === 0, (db) => {
 					if (expected === 0)
 						exactlyOne(
 							db.run(
-								sql`INSERT INTO settings(id,revision,source) VALUES (1,1,?) ON CONFLICT(id) DO NOTHING`,
+								sql`INSERT INTO settings(id,revision,source) VALUES (1,1,?)
+									ON CONFLICT(id) DO UPDATE SET revision=1, source=excluded.source
+									WHERE settings.revision=0`,
 								[source],
 							),
 						);
@@ -198,7 +228,58 @@ export const sqliteStorage: Storage = {
 			claim(expected) {
 				return store.write(false, (db) => claim(db, expected));
 			},
-			beginStart(expected, instance) {
+			reserve(value) {
+				store.write(true, (db) => {
+					db.run(
+						sql`INSERT INTO session_runtime(key,session_id,status,reservation)
+							VALUES (?,(SELECT id FROM sessions WHERE key=?),'reserved',?)
+							ON CONFLICT(key) DO UPDATE SET reservation=excluded.reservation`,
+						[key, key, encode(value)],
+					);
+				});
+			},
+			reservation() {
+				return store.read((db) => {
+					const raw = db
+						.query<{ reservation: string | null }, [string]>(
+							sql`SELECT reservation FROM session_runtime WHERE key=?`,
+						)
+						.get(key)?.reservation;
+					return raw == null ? null : JSON.parse(raw);
+				});
+			},
+			clearReservation() {
+				store.write(false, (db) => {
+					db.run(
+						sql`DELETE FROM session_runtime WHERE key=? AND status!='running'`,
+						[key],
+					);
+					db.run(
+						sql`UPDATE session_runtime SET reservation=NULL WHERE key=? AND reservation IS NOT NULL`,
+						[key],
+					);
+				});
+			},
+			endpoint() {
+				return store.read((db) => {
+					const row = db
+						.query<
+							Endpoint,
+							[string]
+						>(sql`SELECT instance_id AS id, daemon_pid AS pid, socket_path AS socketPath, auth_token AS token
+							FROM session_runtime WHERE key=? AND status='running'`)
+						.get(key);
+					if (
+						row &&
+						(!uuid.test(row.id) ||
+							!Number.isSafeInteger(row.pid) ||
+							!/^[a-f0-9]{64}$/.test(row.token))
+					)
+						unavailable();
+					return row;
+				});
+			},
+			beginStart(expected, instance, token) {
 				return store.write(expected === null, (db) => {
 					checkRevision(db, key, expected);
 					const revision = expected === null ? null : claim(db, expected);
@@ -206,18 +287,19 @@ export const sqliteStorage: Storage = {
 					// daemon may have been killed before it could release its registration.
 					db.run(
 						sql`INSERT INTO session_runtime(key, session_id, instance_id, daemon_pid,
-							    socket_path, status, started_at)
-							VALUES (?, (SELECT id FROM sessions WHERE key=?), ?, ?, ?, 'starting', ?)
+							    socket_path, auth_token, status, started_at)
+							VALUES (?, (SELECT id FROM sessions WHERE key=?), ?, ?, ?, ?, 'starting', ?)
 							ON CONFLICT(key) DO UPDATE
 							SET session_id=excluded.session_id, instance_id=excluded.instance_id,
 							    daemon_pid=excluded.daemon_pid, socket_path=excluded.socket_path,
-							    status='starting', started_at=excluded.started_at`,
+							    auth_token=excluded.auth_token, status='starting', started_at=excluded.started_at`,
 						[
 							key,
 							key,
 							instance.id,
 							instance.pid,
 							instance.socketPath,
+							token,
 							new Date().toISOString(),
 						],
 					);
@@ -226,12 +308,21 @@ export const sqliteStorage: Storage = {
 			},
 			finishStop(instanceId, activity) {
 				store.write(false, (db) => {
+					// Retire only this instance. A replacement may already hold the slot.
 					const removed = db.run(
-						sql`DELETE FROM session_runtime WHERE key=? AND instance_id=?`,
+						sql`DELETE FROM session_runtime WHERE key=? AND instance_id=? AND reservation IS NULL`,
 						[key, instanceId],
 					);
+					const retired = removed.changes
+						? removed
+						: db.run(
+								sql`UPDATE session_runtime SET status='reserved',instance_id=NULL,daemon_pid=NULL,
+									    socket_path=NULL,auth_token=NULL,started_at=NULL
+									WHERE key=? AND instance_id=?`,
+								[key, instanceId],
+							);
 					if (activity) {
-						exactlyOne(removed);
+						exactlyOne(retired);
 						exactlyOne(
 							db.run(
 								sql`UPDATE sessions SET last_used_at=? WHERE key=? AND revision=?`,
@@ -272,7 +363,7 @@ export const sqliteStorage: Storage = {
 							db.run(
 								sql`UPDATE session_runtime
 									SET session_id=(SELECT id FROM sessions WHERE key=?),
-									    status='running'
+									    status='running',reservation=NULL
 									WHERE key=? AND instance_id=? AND status='starting'`,
 								[key, key, instanceId],
 							),
@@ -401,6 +492,15 @@ export const sqliteStorage: Storage = {
 						.query<{ key: string }, []>(sql`SELECT key FROM templates`)
 						.all()
 						.map((r) => r.key),
+				) ?? [],
+			versions: () =>
+				store.read((db) =>
+					db
+						.query<{ version: string }, []>(
+							sql`SELECT version FROM templates WHERE version IS NOT NULL`,
+						)
+						.all()
+						.map((row) => row.version),
 				) ?? [],
 			countSaved: () => store.read(countSaved) ?? 0,
 			hasLoginSession(name) {

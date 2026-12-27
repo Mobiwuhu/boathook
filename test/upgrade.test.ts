@@ -158,7 +158,7 @@ esac
 		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(store.read()?.tabs).toEqual(checkpoint);
-		expect(store.location).toBe(join(state, "state.sqlite"));
+		expect(store.location).toBe(join(state, "boathook.db"));
 
 		const incompatible = sessionSchema.parse(saved.record);
 		Reflect.deleteProperty(incompatible.config, "overrides");

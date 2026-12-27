@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -16,8 +17,9 @@ export function createSessionWriter(
 	instance?: ProcessRecord,
 ) {
 	const store = sessionStore(directory);
+	const token = randomBytes(32).toString("hex");
 	const claimed = instance
-		? store.beginStart(previous?.revision ?? null, instance)
+		? store.beginStart(previous?.revision ?? null, instance, token)
 		: previous && store.claim(previous.revision);
 	let revision: string | undefined;
 	function published() {
@@ -30,6 +32,7 @@ export function createSessionWriter(
 		return revision;
 	}
 	return {
+		token,
 		release() {
 			if (instance) store.finishStop(instance.id);
 		},

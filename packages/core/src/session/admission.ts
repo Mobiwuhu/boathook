@@ -7,19 +7,17 @@ import { profileBrowserProcess } from "../browser/close.ts";
 import { readConcurrentSessionLimit } from "../config/local.ts";
 import { socketListening } from "../ipc/client.ts";
 import { instanceArgument } from "../runtime/process-identity.ts";
-import { ensurePrivateDirectory } from "../storage/files.ts";
-import { stateRoot } from "../storage/paths.ts";
+import { sessionStore } from "../storage/index.ts";
+import { lockDirectory } from "../storage/paths.ts";
 import { isPathLocked, withPathLock } from "./lock.ts";
 import { profileNameSchema } from "./name.ts";
 import { isSessionId, type SessionPaths, sessionPathsById } from "./paths.ts";
 import { isProcessAlive, isSessionDaemonProcess } from "./process.ts";
 import { readSessionProcess } from "./request.ts";
 import {
-	listDirectories,
 	type ProcessRecord,
 	processSchema,
-	readJson,
-	readProcess,
+	readOwner,
 	sessionDirectories,
 	writeRecord,
 } from "./store.ts";
@@ -33,12 +31,9 @@ const startupSchema = z.object({
 type StartupReservation = z.infer<typeof startupSchema>;
 export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
-export function startupPath(paths: SessionPaths) {
-	return join(paths.run, "starting.json");
-}
-
-export function readStartup(paths: SessionPaths) {
-	return readJson(startupPath(paths), startupSchema);
+export async function readStartup(paths: SessionPaths) {
+	const value = sessionStore(paths.dir).reservation();
+	return value === null ? null : startupSchema.parse(value);
 }
 
 export async function readStartingInstance(paths: SessionPaths) {
@@ -46,7 +41,7 @@ export async function readStartingInstance(paths: SessionPaths) {
 }
 
 export function clearStartingInstance(paths: SessionPaths) {
-	return rm(startupPath(paths), { force: true });
+	return sessionStore(paths.dir).clearReservation();
 }
 
 function liveLaunch(instance: ProcessRecord | undefined) {
@@ -87,17 +82,11 @@ export async function readStartingSession(paths: SessionPaths) {
 	return occupied ? startup : null;
 }
 
-// A reservation may precede its profile and database row. Conversely, a
-// missing runtime directory does not prove that Chrome released the profile.
+// Include pending launches from SQLite and unpublished profiles on disk.
 export async function sessionIds() {
-	const directories = await sessionDirectories();
-	const runtime = await listDirectories(join(stateRoot(), "run"));
-	const ids = new Set<string>();
-	for (const directory of [...directories, ...runtime]) {
-		const id = basename(directory);
-		if (isSessionId(id)) ids.add(id);
-	}
-	return [...ids];
+	return (await sessionDirectories())
+		.map((dir) => basename(dir))
+		.filter(isSessionId);
 }
 
 async function slotInUse(id: string) {
@@ -110,7 +99,7 @@ async function slotInUse(id: string) {
 }
 
 async function checkCapacity(paths: SessionPaths, limit: number) {
-	const ownId = basename(paths.run);
+	const ownId = basename(paths.dir);
 	const ids = (await sessionIds()).filter((id) => id !== ownId);
 	const batchSize = 16;
 	let occupied = 0;
@@ -142,16 +131,16 @@ export async function withSessionSlot<T>(
 	replacing: boolean,
 	run: (trackLaunch: TrackSessionLaunch) => Promise<T>,
 ): Promise<T> {
-	const pending = startupPath(paths);
+	const store = sessionStore(paths.dir);
 	const ownerPid = process.pid;
 	await withPathLock(
-		join(paths.root, "run", "session-admission.lock"),
+		join(lockDirectory(), "session-admission.lock"),
 		async () => {
 			const previous = await readStartingInstance(paths);
 			if (
 				previous &&
 				liveLaunch(previous) &&
-				(await readProcess(paths.processPath))?.id !== previous.id
+				store.endpoint()?.id !== previous.id
 			)
 				throw startupBusy();
 			const limit = await readConcurrentSessionLimit();
@@ -160,25 +149,34 @@ export async function withSessionSlot<T>(
 				!(replacing && (await profileInUse(paths)))
 			)
 				await checkCapacity(paths, limit);
-			ensurePrivateDirectory(paths.run);
-			await writeRecord(pending, { name, ownerPid });
+			store.reserve({ name, ownerPid });
 		},
 	);
 	let instance: ProcessRecord | undefined;
+	let published = false;
 	try {
-		return await run(async (launch) => {
+		const result = await run(async (launch) => {
 			if (liveLaunch(instance)) throw startupBusy();
-			await writeRecord(pending, { name, ownerPid, instance: launch });
+			store.reserve({ name, ownerPid, instance: launch });
+			await writeRecord(paths.ownerPath, { id: launch.id, pid: launch.pid });
 			instance = launch;
 		});
+		published = instance !== undefined;
+		return result;
 	} finally {
-		// Keep the marker for stop if an unpublished daemon or Chrome survived.
-		if (
-			instance &&
-			(await readProcess(paths.processPath))?.id !== instance.id &&
-			(liveLaunch(instance) || (await profileInUse(paths).catch(() => true)))
-		)
-			await writeRecord(pending, { name, instance });
-		else await clearStartingInstance(paths);
+		// A published daemon consumed its reservation atomically. Leave an unpublished
+		// survivor visible to stop; never remove another instance's emergency identity.
+		if (!published && store.reservation()) {
+			if (
+				instance &&
+				(liveLaunch(instance) || (await profileInUse(paths).catch(() => true)))
+			)
+				store.reserve({ name, instance });
+			else {
+				if (instance && (await readOwner(paths))?.id === instance.id)
+					await rm(paths.ownerPath, { force: true });
+				store.clearReservation();
+			}
+		}
 	}
 }

@@ -130,8 +130,33 @@ export function readSession(directory: string) {
 	return readStoredSession(directory)?.record ?? null;
 }
 
-export function readProcess(path: string) {
-	return readJson(path, processSchema);
+// This file can identify a process for recovery but can never authorize IPC.
+const ownerSchema = z.strictObject({ id: z.uuid(), pid: z.int().positive() });
+export async function readOwner(paths: {
+	ownerPath: string;
+	socketPath: string;
+}): Promise<ProcessRecord | null> {
+	const info = lstatSync(paths.ownerPath, { throwIfNoEntry: false });
+	if (!info) return null;
+	if (
+		!info.isFile() ||
+		info.uid !== process.getuid?.() ||
+		info.nlink !== 1 ||
+		(info.mode & 0o077) !== 0
+	)
+		throw new CommandError(
+			"SESSION_BUSY",
+			t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+			3,
+		);
+	const record = await readJson(paths.ownerPath, ownerSchema).catch(() => {
+		throw new CommandError(
+			"SESSION_BUSY",
+			t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+			3,
+		);
+	});
+	return record && { ...record, socketPath: paths.socketPath };
 }
 
 export async function renameRecordDirectory<T>(

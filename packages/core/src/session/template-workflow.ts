@@ -38,7 +38,7 @@ export function loginToTemplate(
 ) {
 	return editTemplate(
 		name,
-		async (dir, current) => {
+		async (key, current) => {
 			const entry =
 				url ??
 				current?.draft?.url ??
@@ -62,7 +62,7 @@ export function loginToTemplate(
 				);
 			const draft =
 				current?.draft ??
-				(await writeLoginDraft(dir, name, current?.saved?.version, entry));
+				(await writeLoginDraft(key, name, current?.saved?.version, entry));
 			const { loginSession } = draft;
 			const paths = sessionPaths(loginSession);
 			// A stopped draft has its own profile and tab snapshot, including any SSO redirect.
@@ -76,7 +76,7 @@ export function loginToTemplate(
 				});
 			} catch (error) {
 				if (!current?.draft && !readSession(paths.dir))
-					await clearLoginDraft(dir, current?.saved?.version);
+					await clearLoginDraft(key, current?.saved?.version);
 				throw error;
 			}
 			const session = requireSession(paths, loginSession);
@@ -134,7 +134,7 @@ export async function saveTemplate(
 			"INVALID_OPTIONS",
 			t("session.templateWorkflow.pleaseSelectOnlyOneImportSource"),
 		);
-	return editTemplate(name, async (dir, current) => {
+	return editTemplate(name, async (key, current) => {
 		const external = !!(from || fromSession);
 		const draft = current?.draft;
 		if (external && draft) throw draftInProgress(name);
@@ -151,10 +151,10 @@ export async function saveTemplate(
 			config?.login ? process.cwd() : undefined,
 		);
 		if (from) {
-			await assertTemplateCapacity(dir);
+			await assertTemplateCapacity(key);
 			const entry = url ?? config?.session?.startUrl ?? local.session?.startUrl;
 			return saveProfileTemplate(
-				dir,
+				key,
 				name,
 				{ from },
 				entry,
@@ -175,7 +175,7 @@ export async function saveTemplate(
 			sessionPaths(source),
 			source,
 		);
-		await assertTemplateCapacity(dir);
+		await assertTemplateCapacity(key);
 		const verify = check ?? sessionConfig.login;
 		if (!draft && verify && (await sessionStatus(source)).state === "running")
 			await requireLogin(source, verify);
@@ -189,7 +189,7 @@ export async function saveTemplate(
 			}
 			const probeUrl = entry ?? "about:blank";
 			return saveProfileTemplate(
-				dir,
+				key,
 				name,
 				paths.profilePath,
 				entry,
@@ -224,10 +224,10 @@ export async function saveTemplate(
 }
 
 export function cancelTemplateLogin(name: string) {
-	return editTemplate(name, async (dir, current) => {
+	return editTemplate(name, async (key, current) => {
 		if (!current?.draft) throw loginNotFound(name);
 		await discardLoginSession(current.draft.loginSession);
-		await clearLoginDraft(dir, current.saved?.version);
+		await clearLoginDraft(key, current.saved?.version);
 		return { name, state: "cancelled" };
 	});
 }

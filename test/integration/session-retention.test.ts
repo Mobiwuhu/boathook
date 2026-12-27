@@ -6,7 +6,6 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import { openSessionSocket } from "../../packages/core/src/daemon/server.ts";
-import { generateToken } from "../../packages/core/src/ipc/auth.ts";
 import { instanceCommand } from "../../packages/core/src/ipc/protocol.ts";
 import { instanceArgument } from "../../packages/core/src/runtime/process-identity.ts";
 import { withPathLock } from "../../packages/core/src/session/lock.ts";
@@ -42,7 +41,7 @@ import {
 	sessionStore,
 	storage,
 } from "../../packages/core/src/storage/index.ts";
-import { seedSession, setSettings } from "../support/records.ts";
+import { seedEndpoint, seedSession, setSettings } from "../support/records.ts";
 import { startTestServer } from "../support/session-server.ts";
 import { sendSocketRequest } from "../support/socket-command.ts";
 
@@ -167,7 +166,7 @@ test("a session without an idle timer follows the current global removal policy"
 test("login drafts and profile probes alone do not keep a worker running", async () => {
 	await configure(policy);
 	const draft = await writeLoginDraft(
-		join(root, "templates", namedId("source")),
+		namedId("source"),
 		"source",
 		undefined,
 		"about:blank",
@@ -195,8 +194,10 @@ test.each([
 	const stopIfIdleFor =
 		scenario === "earlier" ? "8d" : scenario === "equal" ? "7d" : undefined;
 	await configure({ session: { stopIfIdleFor, deleteIfIdleFor: "7d" } });
-	const token = generateToken(paths.tokenPath);
-	const usage = claimClock(paths);
+	const token = "a".repeat(64);
+	const lastUsedAt = readLastUsed(paths.dir);
+	const usage = createUsageClock(lastUsedAt, (time) => saveTime(paths, time));
+	claimClock(paths);
 	expect(readLastUsed(paths.dir)).toBeNull();
 	let closed = false;
 	const { shutdown } = await startTestServer(
@@ -215,18 +216,16 @@ test.each([
 			expect(existsSync(paths.dir)).toBe(true);
 			if (scenario === "disable-during-close") await configure({});
 			if (scenario === "reuse-during-close") usage.touch();
-			await rm(paths.tokenPath);
-			await rm(paths.processPath);
+			await rm(paths.ownerPath);
 			closed = true;
 		},
 		{ usage },
 	);
 	try {
-		const { data } = await sendSocketRequest<{ data: object }>(
-			paths.socketPath,
-			{ cmd: instanceCommand, token },
-		);
-		await writeRecord(paths.processPath, data);
+		const { data } = await sendSocketRequest<{
+			data: { id: string; pid: number; socketPath: string };
+		}>(paths.socketPath, { cmd: instanceCommand, token });
+		await seedEndpoint(paths, data, token);
 		await sweepSessions(removeExpiredSession);
 		expect(closed).toBe(true);
 		expect(existsSync(paths.dir)).toBe(scenario.endsWith("during-close"));
@@ -243,14 +242,14 @@ test("removal skips protected sessions and uncertain ownership or usage", async 
 	const corrupt = await seed("corrupt");
 	saveTime(corrupt, "invalid-time");
 	const draft = await writeLoginDraft(
-		join(root, "templates", namedId("source")),
+		namedId("source"),
 		"source",
 		undefined,
 		"about:blank",
 	);
 	const login = await seed(draft.loginSession);
 	const uncertain = await seed("uncertain");
-	await Bun.write(uncertain.tokenPath, "incomplete");
+	await Bun.write(uncertain.ownerPath, "incomplete");
 	const unknownOwner = await seed("unknown-owner");
 	await symlink("unknown", join(unknownOwner.profilePath, "SingletonLock"));
 	const held = await seed("held");
@@ -309,19 +308,19 @@ test("removal rechecks both last use and local consent under the session lock", 
 });
 
 async function registerWorker() {
-	const file = join(root, "run", "retention.json");
+	const settings = storage().settings(root);
 	const current = {
 		pid: process.pid,
 		id: crypto.randomUUID(),
 		revision: crypto.randomUUID(),
 	};
-	await writeRecord(file, current);
-	return { file, current };
+	settings.saveCleanup({ worker: current });
+	return { settings, current };
 }
 
 test("a malformed policy pauses removal until repaired without restarting the worker", async () => {
 	const paths = await seed("repair");
-	const { file, current } = await registerWorker();
+	const { settings, current } = await registerWorker();
 	await configure({ session: { deleteIfIdleFor: "bad" } });
 	const pauses: number[] = [];
 	await runRetentionWorker(
@@ -336,7 +335,7 @@ test("a malformed policy pauses removal until repaired without restarting the wo
 	);
 	expect(pauses).toEqual([60000]);
 	expect(existsSync(paths.dir)).toBe(false);
-	expect(existsSync(file)).toBe(false);
+	expect(settings.readCleanup()).not.toHaveProperty("worker");
 });
 
 test("a restart between revocation and daemon readiness keeps a single worker alive", async () => {
@@ -370,7 +369,7 @@ test("first verified absence starts one full interval across scans, restarts and
 	assert(old);
 	saved.checkpoint(old.revision, checkpoint);
 	await Bun.write(`${paths.logPath}.1`, "history");
-	const log = join(root, "run", "retention.log");
+	const log = join(root, "cache", "retention.log");
 	await Bun.write(log, "global");
 	await configure({ session: { deleteIfIdleFor: "unlimited" } });
 	await sweepSessions(removeExpiredSession);
@@ -421,25 +420,20 @@ test("dead local locks and verified stale registrations can be cleared without s
 		id: crypto.randomUUID(),
 		socketPath: paths.socketPath,
 	};
-	await writeRecord(paths.processPath, instance);
-	const starting = join(paths.run, "starting.json");
-	await writeRecord(starting, {
+	await seedEndpoint(paths, instance);
+	const store = sessionStore(paths.dir);
+	store.reserve({
 		name: "abandoned",
 		ownerPid: exited.pid,
 		instance,
 	});
-	generateToken(paths.tokenPath);
+
 	await sweepSessions(removeExpiredSession);
 	expect(readLastUsed(paths.dir)).not.toBeNull();
-	for (const path of [
-		lock,
-		socket,
-		cookie,
-		paths.processPath,
-		paths.tokenPath,
-		starting,
-	])
+	for (const path of [lock, socket, cookie, paths.ownerPath])
 		expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
+	expect(store.endpoint()).toBeNull();
+	expect(store.reservation()).toBeNull();
 	expect(await Bun.file(sentinel).text()).toBe("untouched");
 	expect(existsSync(paths.profilePath)).toBe(true);
 });
@@ -448,7 +442,7 @@ test("a live instance marker, startup, listener or uncertain profile keeps missi
 	await configure(policy);
 	const paths = await seed("uncertain");
 	claimClock(paths);
-	const starting = join(paths.run, "starting.json");
+	const store = sessionStore(paths.dir);
 	const lock = join(paths.profilePath, "SingletonLock");
 	const id = crypto.randomUUID();
 	const proc = Bun.spawn([
@@ -466,16 +460,15 @@ test("a live instance marker, startup, listener or uncertain profile keeps missi
 		expect(proc.exitCode).toBeNull();
 	};
 	try {
-		await writeRecord(paths.processPath, {
+		await writeRecord(paths.ownerPath, {
 			pid: proc.pid,
 			id,
-			socketPath: paths.socketPath,
 		});
 		await verify();
-		await rm(paths.processPath);
-		await writeRecord(starting, { name: "uncertain", ownerPid: process.pid });
+		await rm(paths.ownerPath);
+		store.reserve({ name: "uncertain", ownerPid: process.pid });
 		await verify();
-		await rm(starting);
+		store.clearReservation();
 		const socket = join(paths.profilePath, "SingletonSocket");
 		const other = sessionPaths("browser");
 		prepareSessionDirectories(other);
@@ -503,13 +496,14 @@ test("a live instance marker, startup, listener or uncertain profile keeps missi
 			prepareSessionDirectories(sessionPaths("old"));
 			const listener = await openSessionSocket(socketPath);
 			try {
-				await writeRecord(paths.processPath, {
+				await seedEndpoint(paths, {
 					pid: process.pid,
 					id,
 					socketPath,
 				});
 				await verify();
-				await rm(paths.processPath);
+				store.finishStop(id);
+				await rm(paths.ownerPath);
 			} finally {
 				listener.close();
 			}
@@ -539,31 +533,31 @@ test("a scan cannot reclaim a new session with the same name and timestamp", asy
 
 test("a newly registered session invalidates an empty scan before the worker exits", async () => {
 	await seed("revision");
-	const { file, current } = await registerWorker();
+	const { settings, current } = await registerWorker();
 	let scans = 0;
 	await runRetentionWorker(current.id, async () => {
 		if (++scans === 1)
-			await writeRecord(file, { ...current, revision: crypto.randomUUID() });
+			settings.saveCleanup({
+				worker: { ...current, revision: crypto.randomUUID() },
+			});
 		return undefined;
 	});
 	expect(scans).toBe(2);
-	expect(existsSync(file)).toBe(false);
+	expect(settings.readCleanup()).not.toHaveProperty("worker");
 });
 
 test("activation drains cleanup, restores the previous owner on failure and rejects stale registrations", async () => {
 	await seed("handoff");
-	const { file, current } = await registerWorker();
+	const { settings, current } = await registerWorker();
 	const previous = { entry: process.execPath };
-	const binding = join(root, "run", "retention-entry.json");
-	await writeRecord(binding, previous);
+	settings.saveCleanup({ ...previous, worker: current });
 	const next = import.meta.path;
 	await expect(
 		activateRetention(next, next, async () => {
 			throw new Error("link failed");
 		}),
 	).rejects.toThrow("link failed");
-	expect(await Bun.file(binding).json()).toEqual(previous);
-	expect(await Bun.file(file).json()).toEqual(current);
+	expect(settings.readCleanup()).toEqual({ ...previous, worker: current });
 	const entered = Promise.withResolvers<void>();
 	const finish = Promise.withResolvers<void>();
 	const switched = Promise.withResolvers<void>();
@@ -589,7 +583,7 @@ test("activation drains cleanup, restores the previous owner on failure and reje
 	expect(steps).toEqual(["drained", "activate"]);
 	await configure(policy);
 	await scheduleRemoval();
-	expect(existsSync(file)).toBe(false);
+	expect(settings.readCleanup()).not.toHaveProperty("worker");
 });
 
 test("missing policy, invalid policy and foreign directories never authorize deletion", async () => {

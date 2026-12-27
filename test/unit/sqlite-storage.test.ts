@@ -72,7 +72,7 @@ test("a location is inert, raw JSONC survives a round trip and revision zero onl
 	const dir = join(root, "new");
 	const first = storage.settings(dir);
 	const second = storage.settings(dir);
-	expect(first.location).toBe(join(dir, "state.sqlite"));
+	expect(first.location).toBe(join(dir, "boathook.db"));
 	expect(first.read()).toBeNull();
 	failure(() => first.replace("{}", 1), "STORAGE_CONFLICT");
 	expect(existsSync(dir)).toBe(false);
@@ -86,7 +86,7 @@ test("a location is inert, raw JSONC survives a round trip and revision zero onl
 	expect(second.read()).toEqual({ revision: 2, source: changed });
 	expect(statSync(dir).mode & 0o777).toBe(0o700);
 	expect(statSync(first.location).mode & 0o777).toBe(0o600);
-	expect(readdirSync(dir)).toEqual(["state.sqlite"]);
+	expect(readdirSync(dir)).toEqual(["boathook.db"]);
 	expect(readFileSync(first.location).subarray(0, 15).toString()).toBe(
 		"SQLite format 3",
 	);
@@ -95,7 +95,7 @@ test("a location is inert, raw JSONC survives a round trip and revision zero onl
 test("claims, configuration changes, checkpoints, resets and publications fence the right writers", () => {
 	const dir = root;
 	const s = storage.session(dir, "one");
-	expect(s.location).toBe(join(dir, "state.sqlite"));
+	expect(s.location).toBe(join(dir, "boathook.db"));
 	expect(s.read()).toBeNull();
 	const first = s.publish(null, record("one"), tabs);
 	failure(() => s.publish(null, record("other"), empty), "STORAGE_CONFLICT");
@@ -142,7 +142,7 @@ test("claims, configuration changes, checkpoints, resets and publications fence 
 	});
 	expect(statSync(dir).mode & 0o777).toBe(0o700);
 	expect(statSync(s.location).mode & 0o777).toBe(0o600);
-	expect(readdirSync(dir)).toEqual(["state.sqlite"]);
+	expect(readdirSync(dir)).toEqual(["boathook.db"]);
 });
 
 test("an old instance cannot recreate a missing database or touch a re-created namesake", () => {
@@ -265,7 +265,7 @@ test("concurrent processes publish one complete first row and fence stale update
 			await Promise.all(writers.map((w) => w.child.exited));
 		}
 	}
-	expect(readdirSync(state).sort()).toEqual(["state.sqlite"]);
+	expect(readdirSync(state).sort()).toEqual(["boathook.db"]);
 });
 
 test("a client reading during checkpoint sync sees the committed tabs", async () => {
@@ -508,7 +508,7 @@ test("one file owns the four tables, and failed activation cannot publish a part
 				.flat(),
 		).toEqual(["session_runtime", "sessions", "settings", "templates"]);
 	}
-	expect(session.beginStart(null, instance)).toBeNull();
+	expect(session.beginStart(null, instance, "a".repeat(64))).toBeNull();
 	expect(rows()).toEqual([
 		{
 			key: "first",
@@ -537,7 +537,7 @@ test("one file owns the four tables, and failed activation cannot publish a part
 			session_id: stable,
 		},
 	]);
-	const claim = session.beginStart(first, second);
+	const claim = session.beginStart(first, second, "b".repeat(64));
 	expect(claim).toBeString();
 	session.finishStop(instance.id);
 	expect(rows()).toEqual([
@@ -568,7 +568,7 @@ test("one file owns the four tables, and failed activation cannot publish a part
 	moved.remove(renamed);
 	expect(moved.read()).toBeNull();
 	expect(settings.read()).toEqual({ source: "{}", revision: 1 });
-	expect(readdirSync(root)).toEqual(["state.sqlite"]);
+	expect(readdirSync(root)).toEqual(["boathook.db"]);
 });
 
 test("a session can be removed and re-created by name without recycling its write access", () => {
@@ -685,6 +685,7 @@ test("rejects hard links, writable-by-others state and redirected directories", 
 test.each([
 	"sessions/one/session.json",
 	"sessions/one/state.sqlite",
+	"state.sqlite",
 	"templates/one/current.json",
 	"settings.sqlite",
 ])("a root with %s cannot be initialized as an empty catalog", (file) => {
@@ -694,7 +695,7 @@ test.each([
 	failure(() => storage.settings(root).replace("{}", 0));
 	failure(() => storage.templates(root).keys());
 	expect(readFileSync(path, "utf8")).toBe("preserved");
-	expect(existsSync(join(root, "state.sqlite"))).toBe(false);
+	expect(existsSync(join(root, "boathook.db"))).toBe(false);
 });
 
 test("concurrent first writes for different aggregates survive a publication race", async () => {
@@ -742,9 +743,71 @@ test("concurrent first writes for different aggregates survive a publication rac
 				record: record(name),
 				tabs,
 			});
-		expect(readdirSync(state)).toEqual(["state.sqlite"]);
+		expect(readdirSync(state)).toEqual(["boathook.db"]);
 	} finally {
 		for (const { child } of workers) if (child.exitCode === null) child.kill();
 		await Promise.all(workers.map((w) => w.child.exited));
 	}
+});
+
+test("a pending restart survives the previous daemon leaving and tokens stay private", () => {
+	const session = storage.session(root, "one");
+	const instance = {
+		id: crypto.randomUUID(),
+		pid: process.pid,
+		socketPath: "test.sock",
+	};
+	const token = "d".repeat(64);
+	const reservation = { name: "one", ownerPid: process.pid };
+	session.reserve(reservation);
+	expect(session.reservation()).toEqual(reservation);
+	expect(session.endpoint()).toBeNull();
+	session.beginStart(null, instance, token);
+	expect(session.endpoint()).toBeNull();
+	const first = session.publish(null, record("one"), tabs, instance.id);
+	expect(session.reservation()).toBeNull();
+	expect(session.endpoint()).toEqual({ ...instance, token });
+	expect(JSON.stringify(session.read())).not.toContain(token);
+	session.reserve(reservation);
+	session.finishStop(instance.id, { revision: first, lastUsedAt: when });
+	expect(session.reservation()).toEqual(reservation);
+	expect(session.endpoint()).toBeNull();
+	session.clearReservation();
+	expect(session.reservation()).toBeNull();
+});
+
+test("cleanup registration never edits settings or exposes itself in a configuration export", () => {
+	const settings = storage.settings(root);
+	const entry = "/installed/boathook";
+	settings.saveCleanup({ entry });
+	expect(settings.read()).toBeNull();
+	const source = "{ /* editable */ }";
+	expect(settings.replace(source, 0)).toBe(1);
+	expect(settings.readCleanup()).toEqual({ entry });
+	const worker = {
+		id: crypto.randomUUID(),
+		revision: crypto.randomUUID(),
+		pid: process.pid,
+	};
+	settings.saveCleanup({ entry, worker });
+	expect(settings.read()).toEqual({ source, revision: 1 });
+	expect(settings.replace("{}", 1)).toBe(2);
+	expect(settings.readCleanup()).toEqual({ entry, worker });
+});
+
+test("failed launches release an unpublished slot and removal clears pending reservations", () => {
+	const store = storage.session(root, "one");
+	const instance = {
+		id: crypto.randomUUID(),
+		pid: process.pid,
+		socketPath: "test.sock",
+	};
+	store.reserve({ name: "one", instance });
+	store.beginStart(null, instance, "c".repeat(64));
+	store.clearReservation();
+	expect(storage.sessionKeys(root)).toEqual([]);
+	const revision = store.publish(null, record("one"), tabs);
+	store.reserve({ name: "one", ownerPid: process.pid });
+	store.remove(revision);
+	expect(storage.sessionKeys(root)).toEqual([]);
 });

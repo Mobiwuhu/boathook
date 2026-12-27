@@ -46,7 +46,7 @@ import {
 import { instanceSchema } from "../../packages/core/src/session/store.ts";
 import { storage } from "../../packages/core/src/storage/index.ts";
 import { holdWriter } from "../../test/support/hold-writer.ts";
-import { setSettings } from "../../test/support/records.ts";
+import { seedEndpoint, setSettings } from "../../test/support/records.ts";
 import { checkClipboard } from "./clipboard.ts";
 import { checkConditions } from "./conditions.ts";
 import { checkDialogs } from "./dialogs.ts";
@@ -244,28 +244,24 @@ function storageId(name: string): string {
 	return createHash("sha256").update(name).digest("hex").slice(0, 20);
 }
 
-function runtimeFiles(name: string) {
-	const dir = join(state, "run", storageId(name));
-	return {
-		token: join(dir, "daemon.token"),
-		process: join(dir, "process.json"),
-	};
+function ownerPath(name: string, root = state) {
+	return join(root, "sessions", storageId(name), "owner");
 }
-
 async function daemonEndpoint(name: string) {
-	const files = runtimeFiles(name);
-	const [{ socketPath }, token] = await Promise.all([
-		Bun.file(files.process).json(),
-		Bun.file(files.token).text(),
-	]);
-	return { socketPath, token };
+	const endpoint = storage().session(state, storageId(name)).endpoint();
+	assert(endpoint);
+	assert.deepEqual(await Bun.file(ownerPath(name)).json(), {
+		id: endpoint.id,
+		pid: endpoint.pid,
+	});
+	return endpoint;
 }
 
 async function assertRuntimeRemoved(
 	name: string,
 	socketPath: string,
 ): Promise<void> {
-	for (const path of [...Object.values(runtimeFiles(name)), socketPath]) {
+	for (const path of [ownerPath(name), socketPath]) {
 		await assert.rejects(lstat(path), { code: "ENOENT" }, path);
 	}
 }
@@ -969,7 +965,12 @@ async function checkIdleShutdown(url: string) {
 async function checkRetention() {
 	const root = await mkdtemp(join(scratch, "retention-"));
 
-	const owner = join(root, "run", "retention.json");
+	const readWorker = () =>
+		(
+			storage().settings(root).readCleanup() as {
+				worker?: { id: string; pid: number };
+			} | null
+		)?.worker;
 	const expired = join(root, "sessions", storageId("expired"));
 	const invoke = (...args: string[]) =>
 		command(["--json", ...args], undefined, scratch, {
@@ -983,14 +984,14 @@ async function checkRetention() {
 	try {
 		setSettings(root, JSON.stringify({ browser: { args: [] } }));
 		assert.equal((await runSession("start", "expired")).idleTimeout, 0);
-		assert.equal(existsSync(owner), false);
+		assert.equal(!!readWorker(), false);
 		setSettings(
 			root,
 			'{"session": {"stopIfIdleFor": "10m", // "deleteIfIdleFor": "7d"\n}}',
 		);
 		assert.equal((await runSession("restart", "expired")).idleTimeout, 600);
 		await runSession("stop", "expired");
-		assert.equal(existsSync(owner), false);
+		assert.equal(!!readWorker(), false);
 		const saved = await invoke(
 			"template",
 			"save",
@@ -1026,11 +1027,9 @@ async function checkRetention() {
 		const pending = await runSession("status", "needs-login");
 		assert.equal(pending.state, "running");
 		assert.equal(pending.idleTimeout, 0);
-		assert.ok(
-			existsSync(owner),
-			"a failed login check must not bypass retention",
-		);
-		const first = await Bun.file(owner).json();
+		assert.ok(!!readWorker(), "a failed login check must not bypass retention");
+		const first = readWorker();
+		assert(first);
 		console.log(
 			"PASS: a template session awaiting login still registers for idle deletion",
 		);
@@ -1059,7 +1058,7 @@ async function checkRetention() {
 			120,
 		);
 		assert.equal((await runSession("start", "active")).idleTimeout, 120);
-		assert.equal((await Bun.file(owner).json()).id, first.id);
+		assert.equal(readWorker()?.id, first.id);
 		const until = performance.now() + 10_000;
 		while (existsSync(expired)) {
 			assert(
@@ -1078,9 +1077,7 @@ async function checkRetention() {
 			await command(["session", "stop", name], undefined, scratch, {
 				BOATHOOK_STATE_DIR: root,
 			});
-		const worker = await Bun.file(owner)
-			.json()
-			.catch(() => undefined);
+		const worker = readWorker();
 		if (worker && inspectProcess(worker.pid)?.hasArgument(worker.id))
 			process.kill(worker.pid, "SIGTERM");
 	}
@@ -1230,7 +1227,8 @@ async function checkAbandonedStarts() {
 	const isolated = { ...env, BOATHOOK_STATE_DIR: root };
 	const invoke = (...args: string[]) =>
 		command(["--json", "session", ...args], undefined, scratch, isolated);
-	const runDirectory = (name: string) => join(root, "run", storageId(name));
+	const reservation = (name: string) =>
+		storage().session(root, storageId(name)).reservation();
 
 	async function abandon(name: string) {
 		await rm(entered, { force: true });
@@ -1258,9 +1256,13 @@ async function checkAbandonedStarts() {
 				);
 				await Bun.sleep(25);
 			}
-			const { instance } = await Bun.file(
-				join(runDirectory(name), "starting.json"),
-			).json();
+			const { instance } = reservation(name) as {
+				instance: { id: string; pid: number; socketPath: string };
+			};
+			assert.deepEqual(await Bun.file(ownerPath(name, root)).json(), {
+				id: instance.id,
+				pid: instance.pid,
+			});
 			assert(!storage().session(root, storageId(name)).read());
 			const full = await invoke("start", "spare");
 			assert.equal(JSON.parse(full.out).error.code, "SESSION_LIMIT_REACHED");
@@ -1294,9 +1296,8 @@ async function checkAbandonedStarts() {
 
 		const second = await abandon("cancelled");
 		await Bun.write(
-			join(runDirectory("cancelled"), "process.json"),
+			ownerPath("cancelled", root),
 			JSON.stringify({
-				...second,
 				id: crypto.randomUUID(),
 				pid: process.pid,
 			}),
@@ -1309,14 +1310,14 @@ async function checkAbandonedStarts() {
 				instanceArgument(second.socketPath, second.id),
 			),
 		);
-		assert(!existsSync(join(runDirectory("cancelled"), "starting.json")));
+		assert.equal(reservation("cancelled"), null);
 		const removed = await invoke("remove", "spare", "--yes");
 		assert.equal(removed.code, 0, removed.out);
-		assert(!existsSync(runDirectory("spare")));
+		assert.equal(reservation("spare"), null);
 		assert(!existsSync(join(root, "sessions", storageId("spare"))));
 		assert(
 			(
-				await lstat(join(root, "run", "session-locks", storageId("spare")))
+				await lstat(join(root, "locks", `session-${storageId("spare")}.lock`))
 			).isFile(),
 		);
 		console.log(
@@ -1347,9 +1348,8 @@ async function checkColdStart(url: string) {
 			JSON.stringify({ session: { stopIfIdleFor: "123s" } }),
 		),
 	);
-	const runtime = runtimeFiles(name);
-	const previous = await Bun.file(runtime.process).json();
-	const token = await Bun.file(runtime.token).text();
+	const previous = await daemonEndpoint(name);
+	const { token } = previous;
 	await run(...scoped, "eval", 'localStorage.setItem("cold-start", "kept")');
 	await run("session", "stop", name);
 	const report = join(scratch, "cold-start.zip");
@@ -1381,11 +1381,14 @@ async function checkColdStart(url: string) {
 
 	const unrelated = Bun.spawn(["sleep", "120"]);
 	try {
-		await writeFile(runtime.token, token, { mode: 0o600 });
-		await writeFile(
-			runtime.process,
-			JSON.stringify({ ...previous, pid: unrelated.pid }),
-			{ mode: 0o600 },
+		await seedEndpoint(
+			{
+				dir: dirname(ownerPath(name)),
+				ownerPath: ownerPath(name),
+				socketPath: previous.socketPath,
+			},
+			{ id: previous.id, socketPath: previous.socketPath, pid: unrelated.pid },
+			token,
 		);
 		const listener = Bun.spawn(
 			[
@@ -1430,7 +1433,7 @@ async function checkColdStart(url: string) {
 			await run("--json", "devices", ...action);
 		assert.equal(first.pid, JSON.parse(two).data.pid);
 		assert.notEqual(first.pid, unrelated.pid);
-		assert.notEqual((await Bun.file(runtime.process).json()).id, previous.id);
+		assert.notEqual((await daemonEndpoint(name)).id, previous.id);
 		assert.match(await run(...scoped, "snapshot", "-i"), /Run check/);
 		const script = join(scratch, "cold-start.ts");
 		await writeFile(
@@ -2126,7 +2129,7 @@ async function checkForcedStop(url: string) {
 	const scope = ["--session", name];
 	const directory = join(state, "sessions", storageId(name));
 	const store = storage().session(state, storageId(name));
-	const runtime = runtimeFiles(name);
+
 	const secondUrl = new URL("/recovery-tab", url).href;
 	await run("session", "start", name, "--url", url);
 	await run(...scope, "eval", 'localStorage.setItem("recovery", "saved")');
@@ -2137,8 +2140,8 @@ async function checkForcedStop(url: string) {
 	);
 	await run("session", "start", name);
 
-	const published = await readFile(runtime.process, "utf8");
-	const token = await readFile(runtime.token, "utf8");
+	const published = await readFile(ownerPath(name), "utf8");
+	const token = (await daemonEndpoint(name)).token;
 	const beforeBusy = store.read();
 	assert(beforeBusy);
 	const releaseWriter = holdWriter(store.location);
@@ -2155,8 +2158,8 @@ async function checkForcedStop(url: string) {
 				attempt.out,
 			);
 		}
-		assert.equal(await readFile(runtime.process, "utf8"), published);
-		assert.equal(await readFile(runtime.token, "utf8"), token);
+		assert.equal(await readFile(ownerPath(name), "utf8"), published);
+		assert.ok((await daemonEndpoint(name)).token === token);
 		assert.equal(await run(...scope, "url"), secondUrl);
 	} finally {
 		releaseWriter();
@@ -2219,7 +2222,7 @@ async function checkForcedStop(url: string) {
 	await run("session", "start", name);
 	assert.equal(await run(...scope, "url"), secondUrl);
 
-	const instance = await Bun.file(runtime.process).json();
+	const instance = await daemonEndpoint(name);
 	const chromeLock = await readlink(
 		join(directory, "profile", "SingletonLock"),
 	);
@@ -3555,9 +3558,8 @@ async function checkTabExecution() {
 			"Mocked in second tab",
 		]);
 
-		const runtime = runtimeFiles(name);
-		const instance = await Bun.file(runtime.process).json();
-		const auth = await readFile(runtime.token, "utf8");
+		const instance = await daemonEndpoint(name);
+		const auth = instance.token;
 		const leftOnStop = hold(left, "stopped codem");
 		const rightOnStop = hold(right, "stopped wbs");
 		await Promise.all([leftOnStop.started, rightOnStop.started]);
@@ -3987,9 +3989,7 @@ async function checkRenames(url: string, oldVersion: string) {
 	assert.deepEqual(JSON.parse(await run("--json", "template", "list")).data, [
 		{ name: renamedTemplate, saved: template, draft: null },
 	]);
-	const versions = await readdir(
-		join(state, "templates", storageId(renamedTemplate), "versions"),
-	);
+	const versions = await readdir(join(state, "templates"));
 	assert.deepEqual(versions, [current.version]);
 	// Existing sessions keep their cloned profile and their original template provenance.
 	await run("session", "stop", to);
@@ -4116,20 +4116,13 @@ async function checkVerifiedTemplate(url: string) {
 }
 
 async function checkImportedTemplate(url: string) {
-	function profilePath(name: string, version: string) {
-		return join(
-			state,
-			"templates",
-			storageId(name),
-			"versions",
-			version,
-			"profile",
-		);
+	function profilePath(version: string) {
+		return join(state, "templates", version);
 	}
 	const { saved } = JSON.parse(
 		await run("--json", "template", "status", renamedTemplate),
 	).data;
-	const seed = profilePath(renamedTemplate, saved.version);
+	const seed = profilePath(saved.version);
 	const directory = "chrome profile copy";
 	const source = join(scratch, directory);
 	const named = "Profile 2";
@@ -4186,7 +4179,7 @@ async function checkImportedTemplate(url: string) {
 			.saved,
 		saved,
 	);
-	const snapshot = profilePath("imported", imported.version);
+	const snapshot = profilePath(imported.version);
 	assert.deepEqual((await readdir(snapshot)).sort(), [
 		"Default",
 		"Local State",
@@ -4891,11 +4884,11 @@ async function checkRollback(url: string) {
 	const tabs = async () =>
 		JSON.parse(await run("--json", ...scoped, "tab", "list")).data;
 	const savedTabs = await tabs();
-	const runtime = runtimeFiles(name);
+
 	const socketPath = (await inspect()).socketPath;
 	const { ino } = await lstat(socketPath);
-	const savedProcess = await readFile(runtime.process, "utf8");
-	const savedToken = await readFile(runtime.token, "utf8");
+	const savedProcess = await readFile(ownerPath(name), "utf8");
+	const savedToken = (await daemonEndpoint(name)).token;
 	const wrongEntry = join(scratch, "unsupported-api.ts");
 	await writeFile(
 		wrongEntry,
@@ -4914,8 +4907,8 @@ async function checkRollback(url: string) {
 		),
 	]);
 	assert.equal(JSON.parse(preflight.out).error.code, "PLUGIN_API_UNSUPPORTED");
-	assert.equal(await readFile(runtime.process, "utf8"), savedProcess);
-	assert.ok((await readFile(runtime.token, "utf8")) === savedToken);
+	assert.equal(await readFile(ownerPath(name), "utf8"), savedProcess);
+	assert.ok((await daemonEndpoint(name)).token === savedToken);
 	assert.equal((await lstat(socketPath)).ino, ino);
 	assert.equal(await value(), "saved");
 	console.log(
@@ -5046,8 +5039,8 @@ async function checkRollback(url: string) {
 		"PASS: SIGTERM drains the script reply, awaits plugin cleanup and removes runtime files",
 	);
 
-	// Simulate a process record left behind by a previous daemon that exited abruptly.
-	await writeFile(runtime.process, savedProcess, { mode: 0o600 });
+	// Simulate a private owner record left behind by a previous daemon that exited abruptly.
+	await writeFile(ownerPath(name), savedProcess, { mode: 0o600 });
 	const failedStart = await command([
 		"--json",
 		"session",

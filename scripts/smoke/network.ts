@@ -8,7 +8,6 @@ import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { withLanguage } from "@boathook/i18n";
-import { readToken } from "../../packages/core/src/ipc/auth.ts";
 import { sendPayload } from "../../packages/core/src/ipc/client.ts";
 import {
 	inspectProcess,
@@ -349,10 +348,11 @@ export default async ({ page, context, input }) => {
 	assert.equal(inspected.settings.session.stopIfIdleFor.scope, "session");
 	assert.equal(inspected.settings.session.deleteIfIdleFor.value, null);
 	assert.equal(inspected.settings.session.deleteIfIdleFor.scope, "global");
-	const token = readToken(
-		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
-	);
+	const token = storage()
+		.session(env.BOATHOOK_STATE_DIR, namedId("qa"))
+		.endpoint()?.token;
 	assert(token);
+	assert(!JSON.stringify(inspected).includes(token));
 	const missingTab = (language: "en" | "zh-CN") =>
 		withLanguage(language, () =>
 			sendPayload(
@@ -706,11 +706,16 @@ export default async ({ page, context, input }) => {
 	assert.equal(qbConfig, localConfig);
 	const qbKey = namedId("qb");
 	const qbStore = storage().session(env.BOATHOOK_STATE_DIR, qbKey);
-	const runtime = join(env.BOATHOOK_STATE_DIR, "run", qbKey);
+	const owner = join(env.BOATHOOK_STATE_DIR, "sessions", qbKey, "owner");
 	const profile = join(env.BOATHOOK_STATE_DIR, "sessions", qbKey, "profile");
 	const tabsBeforeDisconnect = qbStore.read()?.tabs;
 	assert(tabsBeforeDisconnect);
-	const instance = await Bun.file(join(runtime, "process.json")).json();
+	const instance = qbStore.endpoint();
+	assert(instance);
+	assert.deepEqual(await Bun.file(owner).json(), {
+		id: instance.id,
+		pid: instance.pid,
+	});
 	const lock = await readlink(join(profile, "SingletonLock"));
 	const chromePid = Number(lock.match(/-(\d+)$/)?.[1]);
 	assert(
@@ -733,11 +738,8 @@ export default async ({ page, context, input }) => {
 	assert(Date.parse(disconnected.lastUsedAt) >= disconnectedAt);
 	assert(Date.parse(disconnected.lastUsedAt) <= Date.now());
 	assert.equal(qbStore.read()?.lastUsedAt, disconnected.lastUsedAt);
-	for (const path of [
-		join(runtime, "process.json"),
-		join(runtime, "daemon.token"),
-		socketPath,
-	])
+	assert.equal(qbStore.endpoint(), null);
+	for (const path of [owner, socketPath])
 		await assert.rejects(lstat(path), { code: "ENOENT" });
 	assert.equal(await Bun.file(cleanupMarker).text(), "/page/qb");
 	assert.deepEqual(qbStore.read()?.tabs, tabsBeforeDisconnect);

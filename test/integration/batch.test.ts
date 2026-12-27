@@ -7,12 +7,11 @@ import {
 	parseConfigJson,
 	resolveConfig,
 } from "../../packages/core/src/config/session.ts";
-import { generateToken } from "../../packages/core/src/ipc/auth.ts";
 import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
-import { seedSession, setSettings } from "../support/records.ts";
+import { seedEndpoint, seedSession, setSettings } from "../support/records.ts";
 import { socketTestDirectory } from "../support/socket-command.ts";
 
 function batch(directory: string, input: string, options: string[] = []) {
@@ -61,7 +60,7 @@ test("batch sends one named request per line with fresh language, stops at the f
 			name: "qa",
 			config: await resolveConfig(parseConfigJson("{}")),
 		});
-		generateToken(paths.tokenPath);
+		await seedEndpoint(paths);
 		const calls: unknown[] = [];
 		const server = Bun.listen({
 			unix: paths.socketPath,

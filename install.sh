@@ -221,8 +221,10 @@ if [[ ${1-} == --dry-run ]]; then
   exit 0
 fi
 
-mkdir -p -- "$store/releases"
-exec 9>"$store/releases/.install.lock"
+mkdir -p -- "$store/releases" "$store/locks"
+[[ ! -L "$store/locks" && -O "$store/locks" && ! -L "$store/locks/install.lock" ]] || installer_fail releaseVerification
+chmod 700 "$store/locks"
+exec 9>>"$store/locks/install.lock"
 "${lock_command[@]}" 9
 check_command_entry
 if [[ -d $release ]]; then
