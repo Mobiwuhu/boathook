@@ -6,13 +6,14 @@ import { resolveConfig } from "../../packages/core/src/config/session.ts";
 import { createSessionWriter } from "../../packages/core/src/daemon/checkpoint.ts";
 import { positiveDurationMs } from "../../packages/core/src/runtime/duration.ts";
 import { isIdle, readLastUsed } from "../../packages/core/src/session/usage.ts";
-import { storage } from "../../packages/core/src/storage/index.ts";
+import { sessionStore } from "../../packages/core/src/storage/index.ts";
 
 const dirs: string[] = [];
 async function session() {
-	const dir = await mkdtemp(join(tmpdir(), "boathook-clock-"));
-	dirs.push(dir);
-	const store = storage().session(dir);
+	const root = await mkdtemp(join(tmpdir(), "boathook-clock-"));
+	dirs.push(root);
+	const dir = join(root, "sessions", "clock");
+	const store = sessionStore(dir);
 	const record = { name: "clock", config: await resolveConfig({}, dir, {}) };
 	function start(now?: () => number) {
 		const writer = createSessionWriter(dir, store.read(), now);
@@ -68,7 +69,7 @@ test("a crash or failed shutdown write cannot expose the previous run's timestam
 	first.save();
 	const next = start();
 	expect(readLastUsed(dir)).toBeNull();
-	await rm(dir, { recursive: true });
+	await rm(sessionStore(dir).location);
 	next.touch();
 	expect(() => next.save()).toThrow();
 	expect(readLastUsed(dir)).toBeNull();

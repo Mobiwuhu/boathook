@@ -7,6 +7,7 @@ import {
 	linkSync,
 	lstatSync,
 	openSync,
+	readdirSync,
 	realpathSync,
 	type Stats,
 	unlinkSync,
@@ -23,7 +24,7 @@ export const sql: (parts: TemplateStringsArray) => string = String.raw;
 
 class StorageError extends CommandError {}
 
-function conflict(): never {
+export function conflict(): never {
 	throw new StorageError("STORAGE_CONFLICT", t("storage.sqlite.conflict"));
 }
 
@@ -41,6 +42,11 @@ function protect<T>(operation: () => T): T {
 	} catch (error) {
 		if (error instanceof StorageError) throw error;
 		const code = (error as NodeJS.ErrnoException)?.code ?? "";
+		if (
+			code === "SQLITE_CONSTRAINT_UNIQUE" ||
+			code === "SQLITE_CONSTRAINT_PRIMARYKEY"
+		)
+			conflict();
 		if (/^SQLITE_(BUSY|LOCKED)(_|$)/.test(code))
 			throw new CommandError("STORAGE_BUSY", t("storage.sqlite.busy"), 3);
 		// Native errors may contain paths, SQL or part of a saved value.
@@ -100,12 +106,42 @@ function checkFile(file: Stats) {
 		unavailable();
 }
 
-function inspect(path: string, legacy: string) {
+// Refuse to initialize over an incompatible root, even if it had no global
+// settings. Never open old state or remove a template's existing profiles.
+function hasOldRecords(directory: string) {
+	for (const category of ["sessions", "templates"]) {
+		const base = join(directory, category);
+		const info = entry(base);
+		if (!info) continue;
+		if (!info.isDirectory() || info.uid !== process.getuid?.()) unavailable();
+		const markers =
+			category === "sessions"
+				? ["session.json", "state.sqlite"]
+				: ["current.json"];
+		for (const item of readdirSync(base, { withFileTypes: true })) {
+			if (
+				item.isDirectory() &&
+				markers.some((file) => entry(join(base, item.name, file)))
+			)
+				return true;
+		}
+	}
+	return false;
+}
+
+function inspect(path: string, legacy?: string) {
 	const directory = dirname(path);
 	const dir = entry(directory);
 	if (!dir) return;
 	if (!dir.isDirectory() || dir.uid !== process.getuid?.()) unavailable();
-	if (entry(join(directory, legacy)))
+	if (
+		entry(join(directory, "config.json")) ||
+		entry(join(directory, "settings.sqlite")) ||
+		(legacy &&
+			(entry(join(directory, legacy)) ||
+				entry(join(directory, dirname(legacy), "state.sqlite")))) ||
+		(!entry(path) && hasOldRecords(directory))
+	)
 		throw new StorageError(
 			"STORAGE_UNAVAILABLE",
 			t("storage.sqlite.legacy"),
@@ -170,7 +206,7 @@ function configure(db: Database, mode: OpenMode | "probe") {
 
 function connect<T>(
 	path: string,
-	schema: string,
+	schema: readonly string[],
 	mode: OpenMode,
 	run: (db: Database) => T,
 ): T {
@@ -178,15 +214,17 @@ function connect<T>(
 	configure(db, mode);
 	const work = db.transaction(() => {
 		if (mode === "create") {
-			db.run(schema);
+			for (const statement of schema) db.run(statement);
 			db.run(sql`PRAGMA user_version=1`);
 		} else {
 			const objects = db
-				.query(sql`SELECT sql FROM sqlite_schema LIMIT 2`)
+				.query(
+					sql`SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid`,
+				)
 				.values();
 			if (
-				objects.length !== 1 ||
-				objects[0]?.[0] !== schema ||
+				objects.length !== schema.length ||
+				objects.some(([definition], i) => definition !== schema[i]) ||
 				db.query(sql`PRAGMA user_version`).values()[0]?.[0] !== 1 ||
 				db.query(sql`PRAGMA quick_check(1)`).values()[0]?.[0] !== "ok"
 			)
@@ -201,23 +239,25 @@ function connect<T>(
 
 // Only a closed database containing its first committed row becomes visible.
 // link() publishes without replacement, even when several processes race.
-function create(
+function create<T>(
 	path: string,
-	legacy: string,
-	schema: string,
-	run: (db: Database) => void,
+	legacy: string | undefined,
+	schema: readonly string[],
+	run: (db: Database) => T,
 ) {
 	const directory = ensurePrivateDirectory(dirname(path));
 	const temp = `${path}.${randomUUID()}`;
 	writeFileSync(temp, "", { mode: 0o600, flag: "wx" });
+	let result: T;
 	try {
-		connect(temp, schema, "create", run);
+		result = connect(temp, schema, "create", run);
 		checkFile(lstatSync(temp));
-		if (inspect(path, legacy)) conflict();
+		if (inspect(path, legacy)) return { published: false } as const;
 		try {
 			linkSync(temp, path);
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EEXIST") conflict();
+			if ((error as NodeJS.ErrnoException).code === "EEXIST")
+				return { published: false } as const;
 			throw error;
 		}
 	} finally {
@@ -230,62 +270,43 @@ function create(
 	} finally {
 		closeSync(fd);
 	}
+	return { published: true, result } as const;
 }
 
-export function singleton<Row extends { revision: number | string }>(
-	location: string,
-	legacy: string,
-	schema: string,
-	read: (db: Database) => Row,
+// Concurrent first writers stage separate private files. A losing writer applies
+// its database-only operation to the winner, with all preconditions checked again.
+export function database(
+	root: string,
+	schema: readonly string[],
+	legacy?: string,
 ) {
-	function write(
-		expected: Row["revision"] | null,
-		statement: string,
-		values: string[],
-	) {
-		function apply(db: Database) {
-			if (db.run(statement, values).changes !== 1) unavailable();
-		}
-		protect(() => {
-			const path = checkedPath(location);
-			const mode = inspect(path, legacy);
-			if (!mode) {
-				if (expected !== null) conflict();
-				return create(path, legacy, schema, apply);
-			}
-			if (expected === null) {
-				connect(path, schema, mode, read);
-				conflict();
-			}
-			// Merely asking a writable connection for the mode of a foreign
-			// WAL database can create -shm and -wal. Probe it read-only first.
-			if (mode === "read") {
-				using probe = new Database(path, readOnly);
-				configure(probe, "probe");
-			}
-			// BEGIN IMMEDIATE protects the revision check and mutation together.
-			connect(path, schema, "write", (db) => {
-				if (read(db).revision !== expected) conflict();
-				apply(db);
-			});
-		});
-	}
-
+	const location = join(root, "state.sqlite");
 	return {
 		location,
-		read() {
+		read<T>(read: (db: Database) => T): T | null {
 			return protect(() => {
 				const path = checkedPath(location);
 				const mode = inspect(path, legacy);
 				return mode ? connect(path, schema, mode, read) : null;
 			});
 		},
-		insert(statement: string, ...values: string[]) {
-			write(null, statement, values);
-		},
-		update(expected: Row["revision"], statement: string, ...values: string[]) {
-			if (expected == null) conflict();
-			write(expected, statement, values);
+		write<T>(allowCreate: boolean, apply: (db: Database) => T): T {
+			return protect(() => {
+				const path = checkedPath(location);
+				let mode = inspect(path, legacy);
+				if (!mode) {
+					if (!allowCreate) conflict();
+					const staged = create(path, legacy, schema, apply);
+					if (staged.published) return staged.result;
+					mode = inspect(path, legacy);
+					if (!mode) conflict();
+				}
+				if (mode === "read") {
+					using probe = new Database(path, readOnly);
+					configure(probe, "probe");
+				}
+				return connect(path, schema, "write", apply);
+			});
 		},
 	};
 }

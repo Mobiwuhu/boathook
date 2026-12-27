@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -14,11 +14,17 @@ import { createSessionWriter } from "../../packages/core/src/daemon/checkpoint.t
 import { namedId } from "../../packages/core/src/session/paths.ts";
 import { readStoredSession } from "../../packages/core/src/session/store.ts";
 import type {
+	LoginDraft,
 	SettingsStore,
 	Storage,
 	StoredSession,
+	TemplateSnapshot,
 } from "../../packages/core/src/storage/contract.ts";
-import { storage, withStorage } from "../../packages/core/src/storage/index.ts";
+import {
+	sessionStore,
+	storage,
+	withStorage,
+} from "../../packages/core/src/storage/index.ts";
 
 // Keep the second implementation entirely in memory, including its locations.
 // The same application services below must work with either implementation.
@@ -28,6 +34,11 @@ function memory(): Storage {
 		NonNullable<ReturnType<SettingsStore["read"]>>
 	>();
 	const sessions = new Map<string, StoredSession>();
+	const instances = new Map<string, string>();
+	const catalogs = new Map<
+		string,
+		Map<string, { saved: TemplateSnapshot | null; draft: LoginDraft | null }>
+	>();
 	function conflict(): never {
 		throw new CommandError("STORAGE_CONFLICT", "conflict");
 	}
@@ -43,7 +54,71 @@ function memory(): Storage {
 				},
 			};
 		},
-		session(location) {
+		sessionKeys(root) {
+			return [...new Set([...sessions.keys(), ...instances.keys()])]
+				.filter((k) => k.startsWith(`${root}/`))
+				.map((k) => k.slice(root.length + 1));
+		},
+		templates(root) {
+			const catalog =
+				catalogs.get(root) ??
+				new Map<
+					string,
+					{ saved: TemplateSnapshot | null; draft: LoginDraft | null }
+				>();
+			catalogs.set(root, catalog);
+			const countSaved = () =>
+				[...catalog.values()].filter((t) => t.saved).length;
+			function current(key: string, version: string) {
+				const item = catalog.get(key);
+				if (!item?.saved || item.saved.version !== version || item.draft)
+					conflict();
+				return item.saved;
+			}
+			return {
+				keys: () => [...catalog.keys()],
+				hasLoginSession: (name) =>
+					[...catalog.values()].some((t) => t.draft?.loginSession === name),
+				read: (key) => structuredClone(catalog.get(key) ?? null),
+				countSaved,
+				saveDraft(key, draft, version) {
+					const item = catalog.get(key);
+					if (item?.draft || item?.saved?.version !== version) conflict();
+					catalog.set(key, {
+						saved: item?.saved ?? null,
+						draft: structuredClone(draft),
+					});
+				},
+				clearDraft(key, version) {
+					const item = catalog.get(key);
+					if (!item?.draft || item.saved?.version !== version) conflict();
+					if (item.saved) item.draft = null;
+					else catalog.delete(key);
+				},
+				publish(key, saved, limit) {
+					if (
+						limit !== undefined &&
+						!catalog.get(key)?.saved &&
+						countSaved() >= limit
+					)
+						return false;
+					catalog.set(key, { saved: structuredClone(saved), draft: null });
+					return true;
+				},
+				remove(key, version) {
+					current(key, version);
+					catalog.delete(key);
+				},
+				rename(key, version, target, name) {
+					const saved = current(key, version);
+					if (catalog.has(target)) conflict();
+					catalog.set(target, { saved: { ...saved, name }, draft: null });
+					catalog.delete(key);
+				},
+			};
+		},
+		session(root, key) {
+			const location = join(root, key);
 			function current(expected: string) {
 				const old = sessions.get(location);
 				if (!old || old.revision !== expected) conflict();
@@ -60,7 +135,49 @@ function memory(): Storage {
 				claim(expected) {
 					return save({ ...current(expected), lastUsedAt: null });
 				},
-				publish(expected, record, tabs) {
+				beginStart(expected, instance) {
+					if ((sessions.get(location)?.revision ?? null) !== expected)
+						conflict();
+					instances.set(location, instance.id);
+					return expected === null
+						? null
+						: save({ ...current(expected), lastUsedAt: null });
+				},
+				finishStop(id, activity) {
+					if (activity) {
+						if (instances.get(location) !== id) conflict();
+						sessions.set(location, {
+							...current(activity.revision),
+							lastUsedAt: activity.lastUsedAt,
+						});
+					}
+					if (instances.get(location) === id) instances.delete(location);
+				},
+				remove(expected) {
+					current(expected);
+					sessions.delete(location);
+					instances.delete(location);
+				},
+				rename(expected, nextKey, name) {
+					const saved = current(expected);
+					const next = join(root, nextKey);
+					if (sessions.has(next)) conflict();
+					const revision = crypto.randomUUID();
+					sessions.set(next, {
+						...saved,
+						revision,
+						record: { ...(saved.record as object), name },
+					});
+					sessions.delete(location);
+					instances.delete(location);
+					return revision;
+				},
+				publish(expected, record, tabs, instanceId) {
+					if (
+						instanceId !== undefined &&
+						instances.get(location) !== instanceId
+					)
+						conflict();
 					if ((sessions.get(location)?.revision ?? null) !== expected)
 						conflict();
 					return save({ record, tabs, lastUsedAt: null });
@@ -98,6 +215,7 @@ for (const backend of ["local", "memory"]) {
 				async () => {
 					const name = "contract";
 					const directory = join(root, "sessions", namedId(name));
+					await mkdir(directory, { recursive: true, mode: 0o700 });
 					const source = '// test\n{"session":{"stopIfIdleFor":"45m"}}';
 					expect(applyLocalConfig(source, 0)).toBe(1);
 					expect(() => applyLocalConfig("{}", 0)).toThrow(CommandError);
@@ -109,13 +227,28 @@ for (const backend of ["local", "memory"]) {
 						tabs: [{ id: "t-1", url: "about:blank" }],
 						activeTabId: "t-1",
 					};
-					const writer = createSessionWriter(directory, null);
+					const instance = {
+						id: crypto.randomUUID(),
+						pid: process.pid,
+						socketPath: "example.sock",
+					};
+					const writer = createSessionWriter(
+						directory,
+						null,
+						Date.now,
+						instance,
+					);
+					expect(storage().sessionKeys(root)).toEqual([namedId(name)]);
 					writer.publish(record, tabs);
 					writer.usage.touch();
 					writer.usage.save();
 					const saved = readStoredSession(directory);
 					assert(saved);
-					const next = createSessionWriter(directory, saved);
+					const next = createSessionWriter(directory, saved, Date.now, {
+						...instance,
+						id: crypto.randomUUID(),
+					});
+					writer.release();
 					expect(readStoredSession(directory)?.lastUsedAt).toBeNull();
 					next.publish(record, tabs);
 					next.replace({ ...record, template: "new" });
@@ -131,16 +264,42 @@ for (const backend of ["local", "memory"]) {
 						tabs,
 						lastUsedAt: null,
 					});
-					const state = storage().session(directory);
+					const state = sessionStore(directory);
 					const latest = state.read();
 					assert(latest);
 					const when = "2026-12-01T09:00:00.000Z";
-					state.reset(latest.revision, record, when);
+					next.release();
+					const reset = state.reset(latest.revision, record, when);
 					expect(readStoredSession(directory)).toMatchObject({
 						tabs: null,
 						lastUsedAt: when,
 					});
 					expect(() => next.checkpoint(tabs)).toThrow(CommandError);
+					const updated = state.rename(reset, namedId("renamed"), "renamed");
+					expect(state.read()).toBeNull();
+					storage().session(root, namedId("renamed")).remove(updated);
+					expect(storage().sessionKeys(root)).toEqual([]);
+					const templates = storage().templates(root);
+					const key = namedId("example");
+					const draft = {
+						name: "example",
+						loginSession: "login-example",
+						url: "https://example.test",
+					};
+					const snapshot = {
+						name: "example",
+						version: crypto.randomUUID(),
+						savedAt: when,
+						state: "ready" as const,
+					};
+					templates.saveDraft(key, draft);
+					expect(templates.hasLoginSession(draft.loginSession)).toBe(true);
+					expect(templates.read(key)).toEqual({ saved: null, draft });
+					expect(templates.publish(key, snapshot, 1)).toBe(true);
+					expect(templates.read(key)).toEqual({ saved: snapshot, draft: null });
+					expect(templates.hasLoginSession(draft.loginSession)).toBe(false);
+					templates.remove(key, snapshot.version);
+					expect(templates.countSaved()).toBe(0);
 				},
 			);
 		} finally {

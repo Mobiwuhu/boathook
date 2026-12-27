@@ -2,9 +2,9 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
 	chmodSync,
-	copyFileSync,
 	existsSync,
 	linkSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -72,7 +72,7 @@ test("a location is inert, raw JSONC survives a round trip and revision zero onl
 	const dir = join(root, "new");
 	const first = storage.settings(dir);
 	const second = storage.settings(dir);
-	expect(first.location).toBe(join(dir, "settings.sqlite"));
+	expect(first.location).toBe(join(dir, "state.sqlite"));
 	expect(first.read()).toBeNull();
 	failure(() => first.replace("{}", 1), "STORAGE_CONFLICT");
 	expect(existsSync(dir)).toBe(false);
@@ -86,15 +86,15 @@ test("a location is inert, raw JSONC survives a round trip and revision zero onl
 	expect(second.read()).toEqual({ revision: 2, source: changed });
 	expect(statSync(dir).mode & 0o777).toBe(0o700);
 	expect(statSync(first.location).mode & 0o777).toBe(0o600);
-	expect(readdirSync(dir)).toEqual(["settings.sqlite"]);
+	expect(readdirSync(dir)).toEqual(["state.sqlite"]);
 	expect(readFileSync(first.location).subarray(0, 15).toString()).toBe(
 		"SQLite format 3",
 	);
 });
 
 test("claims, configuration changes, checkpoints, resets and publications fence the right writers", () => {
-	const dir = join(root, "sessions", "one");
-	const s = storage.session(dir);
+	const dir = root;
+	const s = storage.session(dir, "one");
 	expect(s.location).toBe(join(dir, "state.sqlite"));
 	expect(s.read()).toBeNull();
 	const first = s.publish(null, record("one"), tabs);
@@ -134,7 +134,7 @@ test("claims, configuration changes, checkpoints, resets and publications fence 
 		failure(() => s.reset(stale, record("bad"), when), "STORAGE_CONFLICT");
 		failure(() => s.publish(stale, record("bad"), empty), "STORAGE_CONFLICT");
 	}
-	expect(storage.session(dir).read()).toEqual({
+	expect(storage.session(dir, "one").read()).toEqual({
 		revision: published,
 		record: record("four"),
 		tabs,
@@ -147,7 +147,7 @@ test("claims, configuration changes, checkpoints, resets and publications fence 
 
 test("an old instance cannot recreate a missing database or touch a re-created namesake", () => {
 	const dir = join(root, "session");
-	const old = storage.session(dir);
+	const old = storage.session(dir, "one");
 	const revision = old.publish(null, record("old"), tabs);
 	rmSync(old.location);
 	for (const run of [
@@ -162,7 +162,7 @@ test("an old instance cannot recreate a missing database or touch a re-created n
 		expect(existsSync(old.location)).toBe(false);
 	}
 	rmSync(dir, { recursive: true });
-	const fresh = storage.session(dir);
+	const fresh = storage.session(dir, "one");
 	const current = fresh.publish(null, record("new"), empty);
 	expect(current).not.toBe(revision);
 	failure(() => old.checkpoint(revision, tabs), "STORAGE_CONFLICT");
@@ -184,7 +184,7 @@ test("concurrent processes publish one complete first row and fence stale update
 		const {sqliteStorage} = await import(process.argv[1]);
 		const {root, record, tabs, expected} = JSON.parse(process.argv[2]);
 		const settings = sqliteStorage.settings(root);
-		const session = sqliteStorage.session(root + "/session");
+		const session = sqliteStorage.session(root,"one");
 		function attempt(run) {
 			try { return run(); } catch (error) { return error.code; }
 		}
@@ -199,7 +199,7 @@ test("concurrent processes publish one complete first row and fence stale update
 	`;
 	const state = join(root, "state");
 	const settings = storage.settings(state);
-	const session = storage.session(join(state, "session"));
+	const session = storage.session(state, "one");
 	for (const next of [1, 2]) {
 		const expected = session.read()?.revision ?? null;
 		const writers = ["one", "two", "three"].map((name) => {
@@ -245,10 +245,9 @@ test("concurrent processes publish one complete first row and fence stale update
 			);
 			expect(globalWinner).toBeDefined();
 			expect(sessionWinner).toBeDefined();
-			// Only the second round contends on a live SQLite writer lock.
+
 			const refused = (value: string | number) =>
-				value === "STORAGE_CONFLICT" ||
-				(next === 2 && value === "STORAGE_BUSY");
+				value === "STORAGE_CONFLICT" || value === "STORAGE_BUSY";
 			expect(results.filter((r) => refused(r.revision))).toHaveLength(2);
 			expect(results.filter((r) => refused(r.published))).toHaveLength(2);
 			expect(settings.read()).toEqual({
@@ -266,12 +265,11 @@ test("concurrent processes publish one complete first row and fence stale update
 			await Promise.all(writers.map((w) => w.child.exited));
 		}
 	}
-	expect(readdirSync(state).sort()).toEqual(["session", "settings.sqlite"]);
-	expect(readdirSync(join(state, "session"))).toEqual(["state.sqlite"]);
+	expect(readdirSync(state).sort()).toEqual(["state.sqlite"]);
 });
 
 test("a client reading during checkpoint sync sees the committed tabs", async () => {
-	const session = storage.session(root);
+	const session = storage.session(root, "one");
 	const revision = session.publish(null, record("one"), tabs);
 	const adapter = new URL(
 		"../../packages/core/src/storage/sqlite.ts",
@@ -281,14 +279,14 @@ test("a client reading during checkpoint sync sees the committed tabs", async ()
 	// The reader must observe a complete new snapshot without replaying a CLI action.
 	using writer = new Database(session.location);
 	writer.run("BEGIN EXCLUSIVE");
-	writer.run("UPDATE session SET tabs = ?", [JSON.stringify(empty)]);
+	writer.run("UPDATE sessions SET tabs = ?", [JSON.stringify(empty)]);
 	const entering = Promise.withResolvers<void>();
 	const reader = Bun.spawn(
 		[
 			process.execPath,
 			"-e",
 			`const {sqliteStorage} = await import(process.argv[1]);
-			const s = sqliteStorage.session(process.argv[2]);
+			const s = sqliteStorage.session(process.argv[2],"one");
 			process.send('reading');
 			try { console.log(JSON.stringify(s.read())); }
 			catch (error) { console.log(JSON.stringify({code: error.code})); }
@@ -320,15 +318,15 @@ test("a client reading during checkpoint sync sees the committed tabs", async ()
 	}
 });
 
-test("a blocked commit rolls back and never blocks another session or the global settings", () => {
-	const s = storage.session(join(root, "one"));
+test("a blocked commit rolls back, shared writes fail together and recover after unlock", () => {
+	const s = storage.session(root, "one");
 	const revision = s.publish(null, record("one"), tabs);
 	s.saveUsage(revision, when);
 	const before = s.read();
 	if (!before) throw new Error("Expected a published session");
 	const reader = new Database(s.location);
 	try {
-		reader.run("BEGIN; SELECT * FROM session");
+		reader.run("BEGIN; SELECT * FROM sessions");
 		failure(
 			() => s.publish(revision, record("changed"), empty),
 			"STORAGE_BUSY",
@@ -336,22 +334,27 @@ test("a blocked commit rolls back and never blocks another session or the global
 		expect(s.read()).toEqual(before);
 		reader.run("ROLLBACK; BEGIN IMMEDIATE");
 		failure(() => s.saveUsage(revision, when), "STORAGE_BUSY");
-		expect(storage.settings(root).replace("{}", 0)).toBe(1);
-		const other = storage.session(join(root, "two"));
-		other.publish(null, record("two"), empty);
-		expect(other.read()?.record).toEqual(record("two"));
+		failure(() => storage.settings(root).replace("{}", 0), "STORAGE_BUSY");
+		const other = storage.session(root, "two");
+		failure(() => other.publish(null, record("two"), empty), "STORAGE_BUSY");
+		expect(other.read()).toBeNull();
+		expect(storage.settings(root).read()).toBeNull();
 		reader.run("ROLLBACK; BEGIN EXCLUSIVE");
 		failure(() => s.read(), "STORAGE_BUSY");
 	} finally {
 		reader.close();
 	}
 	expect(s.read()).toEqual(before);
+	expect(storage.settings(root).replace("{}", 0)).toBe(1);
+	const other = storage.session(root, "two");
+	other.publish(null, record("two"), empty);
+	expect(other.read()?.record).toEqual(record("two"));
 	s.checkpoint(revision, empty);
 	expect(s.read()).toEqual({ ...before, tabs: empty });
 });
 
 test("a process killed after spilling pages recovers the last complete publication", async () => {
-	const s = storage.session(join(root, "session"));
+	const s = storage.session(root, "one");
 	const revision = s.publish(null, record("safe"), tabs);
 	s.saveUsage(revision, when);
 	const before = s.read();
@@ -360,7 +363,7 @@ test("a process killed after spilling pages recovers the last complete publicati
 		import { Database } from "bun:sqlite";
 		const db = new Database(process.argv[1], {readwrite: true, create: false});
 		db.run("PRAGMA cache_size=2; PRAGMA cache_spill=1; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
-		db.run("UPDATE session SET record=hex(zeroblob(262144)), tabs=NULL, lastUsedAt=NULL");
+		db.run("UPDATE sessions SET config=hex(zeroblob(262144)), tabs=NULL, last_used_at=NULL");
 		process.kill(process.pid, "SIGKILL");
 	`;
 	const child = Bun.spawn([process.execPath, "-e", script, s.location], {
@@ -383,12 +386,15 @@ test("a failed first publication leaves no placeholder, and errors never print t
 	expect(readdirSync(root)).toEqual([]);
 	expect(settings.read()).toBeNull();
 	const dir = join(root, "s");
-	const s = storage.session(dir);
+	const s = storage.session(dir, "one");
 	const secret = "hidden-marker-123";
 	const bad = {
 		...record("s"),
-		toJSON() {
-			throw new CommandError("PRIVATE", secret);
+		config: {
+			...record("s").config,
+			toJSON() {
+				throw new CommandError("PRIVATE", secret);
+			},
 		},
 	};
 	const message = failure(() => s.publish(null, bad, empty));
@@ -410,9 +416,13 @@ test.each([
 	"config.json",
 	"session.json",
 ])("legacy %s is never ignored or overwritten", (file) => {
-	const old = join(root, file);
+	const folder = file === "config.json" ? root : join(root, "sessions", "one");
+	mkdirSync(folder, { recursive: true });
+	const old = join(folder, file);
 	const s =
-		file === "config.json" ? storage.settings(root) : storage.session(root);
+		file === "config.json"
+			? storage.settings(root)
+			: storage.session(root, "one");
 	const write = () =>
 		"publish" in s ? s.publish(null, record("s"), empty) : s.replace("{}", 0);
 	writeFileSync(old, '{"secret":1}');
@@ -450,15 +460,14 @@ test("settings revision overflow fails without replacing the last good source", 
 
 test.each([
 	"PRAGMA user_version=2",
-	"UPDATE session SET revision='00000000-0000-0000-0000-000000000000'",
-	"DROP TABLE session",
-	"DELETE FROM session",
+	"UPDATE sessions SET revision='00000000-0000-0000-0000-000000000000'",
+	"DROP TABLE sessions",
 	"CREATE TABLE unknown (note TEXT)",
-	"CREATE TRIGGER bad AFTER UPDATE ON session BEGIN SELECT 1; END",
-	"UPDATE session SET record = 'private-not-JSON'",
-	"UPDATE session SET tabs = 'private-not-JSON'",
+	"CREATE TRIGGER bad AFTER UPDATE ON sessions BEGIN SELECT 1; END",
+	"UPDATE sessions SET config = 'private-not-JSON'",
+	"UPDATE sessions SET tabs = 'private-not-JSON'",
 ])("unknown or malformed session stays untouched after %s", (sql) => {
-	const s = storage.session(root);
+	const s = storage.session(root, "one");
 	const revision = s.publish(null, record("one"), tabs);
 	corrupt(s.location, sql);
 	const before = readFileSync(s.location);
@@ -471,14 +480,143 @@ test.each([
 	expect(readFileSync(s.location)).toEqual(before);
 });
 
-test("a valid database for the other aggregate is refused", () => {
-	const s = storage.settings(root);
-	const session = storage.session(root);
-	s.replace("{}", 0);
-	copyFileSync(s.location, session.location);
-	failure(() => session.read());
-	failure(() => session.publish(null, record("bad"), empty));
-	expect(s.read()).toEqual({ source: "{}", revision: 1 });
+test("one file owns the four tables, and failed activation cannot publish a partial session", () => {
+	const settings = storage.settings(root);
+	settings.replace("{}", 0);
+	const session = storage.session(root, "first");
+	expect(session.location).toBe(settings.location);
+	const instance = {
+		pid: process.pid,
+		id: crypto.randomUUID(),
+		socketPath: "test.sock",
+	};
+	const second = { ...instance, id: crypto.randomUUID() };
+	const rows = () => {
+		using db = new Database(settings.location, { readonly: true });
+		return db
+			.query("SELECT key, status, instance_id, session_id FROM session_runtime")
+			.all();
+	};
+	{
+		using db = new Database(settings.location, { readonly: true });
+		expect(
+			db
+				.query(
+					"SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name",
+				)
+				.values()
+				.flat(),
+		).toEqual(["session_runtime", "sessions", "settings", "templates"]);
+	}
+	expect(session.beginStart(null, instance)).toBeNull();
+	expect(rows()).toEqual([
+		{
+			key: "first",
+			status: "starting",
+			instance_id: instance.id,
+			session_id: null,
+		},
+	]);
+	failure(
+		() => session.publish(null, record("first"), tabs, second.id),
+		"STORAGE_CONFLICT",
+	);
+	expect(session.read()).toBeNull();
+	const first = session.publish(null, record("first"), tabs, instance.id);
+	function id() {
+		using db = new Database(settings.location, { readonly: true });
+		return db.query("SELECT id FROM sessions").values()[0]?.[0];
+	}
+	const stable = id();
+	expect(stable).toBeString();
+	expect(rows()).toEqual([
+		{
+			key: "first",
+			status: "running",
+			instance_id: instance.id,
+			session_id: stable,
+		},
+	]);
+	const claim = session.beginStart(first, second);
+	expect(claim).toBeString();
+	session.finishStop(instance.id);
+	expect(rows()).toEqual([
+		{
+			key: "first",
+			status: "starting",
+			instance_id: second.id,
+			session_id: stable,
+		},
+	]);
+	const next = session.publish(claim, record("first"), empty, second.id);
+	const running = rows();
+	failure(
+		() => session.finishStop(second.id, { revision: first, lastUsedAt: when }),
+		"STORAGE_CONFLICT",
+	);
+	expect(rows()).toEqual(running);
+	expect(session.read()?.lastUsedAt).toBeNull();
+	session.finishStop(second.id, { revision: next, lastUsedAt: when });
+	expect(session.read()?.lastUsedAt).toBe(when);
+	expect(rows()).toEqual([]);
+	const renamed = session.rename(next, "new", "new");
+	expect(id()).toBe(stable);
+	expect(storage.sessionKeys(root)).toEqual(["new"]);
+	failure(() => session.checkpoint(next, tabs), "STORAGE_CONFLICT");
+	const moved = storage.session(root, "new");
+	expect(moved.read()?.record).toEqual(record("new"));
+	moved.remove(renamed);
+	expect(moved.read()).toBeNull();
+	expect(settings.read()).toEqual({ source: "{}", revision: 1 });
+	expect(readdirSync(root)).toEqual(["state.sqlite"]);
+});
+
+test("a session can be removed and re-created by name without recycling its write access", () => {
+	const session = storage.session(root, "one");
+	const old = session.publish(null, record("one"), tabs);
+	session.remove(old);
+	failure(() => session.checkpoint(old, empty), "STORAGE_CONFLICT");
+	const fresh = session.publish(null, record("one"), empty);
+	failure(() => session.remove(old), "STORAGE_CONFLICT");
+	expect(session.read()?.revision).toBe(fresh);
+});
+
+test("a template can keep a draft beside the published snapshot without bypassing capacity", () => {
+	const templates = storage.templates(root);
+	const draft = {
+		name: "dev",
+		loginSession: "login-dev",
+		url: "https://example.test",
+	};
+	const saved = {
+		name: "dev",
+		version: crypto.randomUUID(),
+		state: "ready" as const,
+		savedAt: when,
+	};
+	templates.saveDraft("d", draft);
+	expect(templates.countSaved()).toBe(0);
+	expect(templates.read("d")).toEqual({ saved: null, draft });
+	expect(templates.publish("d", saved, 1)).toBe(true);
+	templates.saveDraft("d", draft, saved.version);
+	failure(() => templates.remove("d", saved.version), "STORAGE_CONFLICT");
+	expect(templates.read("d")).toEqual({ saved, draft });
+	failure(
+		() => templates.clearDraft("d", crypto.randomUUID()),
+		"STORAGE_CONFLICT",
+	);
+	templates.clearDraft("d", saved.version);
+	const other = { ...saved, name: "other", version: crypto.randomUUID() };
+	expect(templates.publish("other", other, 1)).toBe(false);
+	const updated = { ...saved, version: crypto.randomUUID() };
+	expect(templates.publish("d", updated, 1)).toBe(true);
+	templates.rename("d", updated.version, "r", "renamed");
+	expect(templates.read("r")).toEqual({
+		saved: { ...updated, name: "renamed" },
+		draft: null,
+	});
+	templates.remove("r", updated.version);
+	expect(templates.keys()).toEqual([]);
 });
 
 test("a foreign WAL database is refused without changing its journal mode", () => {
@@ -494,12 +632,12 @@ test("a foreign WAL database is refused without changing its journal mode", () =
 });
 
 test("well-formed JSON is handed to the domain for validation", () => {
-	const s = storage.session(root);
+	const s = storage.session(root, "one");
 	const revision = s.publish(null, record("one"), tabs);
-	corrupt(s.location, "UPDATE session SET record = '[1]', tabs = '{}'");
+	corrupt(s.location, "UPDATE sessions SET config = '[1]', tabs = '{}'");
 	expect(s.read()).toEqual({
 		revision,
-		record: [1],
+		record: { name: "one", config: [1] },
 		tabs: {},
 		lastUsedAt: null,
 	});
@@ -539,11 +677,74 @@ test("rejects hard links, writable-by-others state and redirected directories", 
 	symlinkSync(dir, link);
 	failure(() => storage.settings(link).read());
 	failure(() => storage.settings(link).replace("new", 1));
-	failure(() =>
-		storage
-			.session(join(link, "sessions", "s"))
-			.publish(null, record("bad"), tabs),
-	);
+	failure(() => storage.session(link, "s").publish(null, record("bad"), tabs));
 	expect(existsSync(join(dir, "sessions"))).toBe(false);
 	expect(s.read()).toEqual({ source: "{}", revision: 1 });
+});
+
+test.each([
+	"sessions/one/session.json",
+	"sessions/one/state.sqlite",
+	"templates/one/current.json",
+	"settings.sqlite",
+])("a root with %s cannot be initialized as an empty catalog", (file) => {
+	const path = join(root, file);
+	mkdirSync(join(path, ".."), { recursive: true });
+	writeFileSync(path, "preserved");
+	failure(() => storage.settings(root).replace("{}", 0));
+	failure(() => storage.templates(root).keys());
+	expect(readFileSync(path, "utf8")).toBe("preserved");
+	expect(existsSync(join(root, "state.sqlite"))).toBe(false);
+});
+
+test("concurrent first writes for different aggregates survive a publication race", async () => {
+	const state = join(root, "state");
+	const adapter = new URL(
+		"../../packages/core/src/storage/sqlite.ts",
+		import.meta.url,
+	);
+	const task = `const {sqliteStorage:storage}=await import(process.argv[1]);
+ const {root,record,tabs}=JSON.parse(process.argv[2]);
+ await new Promise(resolve=>{process.once('message',resolve);process.send('ready');});
+ process.disconnect();
+ if(record.name==='global')storage.settings(root).replace('{}',0);
+ else storage.session(root,record.name).publish(null,record,tabs);`;
+	const workers = ["global", "a", "b"].map((name) => {
+		const ready = Promise.withResolvers<void>();
+		const child = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				task,
+				adapter.href,
+				JSON.stringify({ root: state, record: record(name), tabs }),
+			],
+			{
+				env: { ...process.env, HOME: root, BOATHOOK_STATE_DIR: state },
+				ipc: () => ready.resolve(),
+				stderr: "inherit",
+			},
+		);
+		return { child, ready: Promise.race([ready.promise, child.exited]) };
+	});
+	try {
+		await Promise.all(workers.map((w) => w.ready));
+		for (const { child } of workers) child.send("go");
+		expect(await Promise.all(workers.map((w) => w.child.exited))).toEqual([
+			0, 0, 0,
+		]);
+		expect(storage.settings(state).read()).toEqual({
+			source: "{}",
+			revision: 1,
+		});
+		for (const name of ["a", "b"])
+			expect(storage.session(state, name).read()).toMatchObject({
+				record: record(name),
+				tabs,
+			});
+		expect(readdirSync(state)).toEqual(["state.sqlite"]);
+	} finally {
+		for (const { child } of workers) if (child.exitCode === null) child.kill();
+		await Promise.all(workers.map((w) => w.child.exited));
+	}
 });

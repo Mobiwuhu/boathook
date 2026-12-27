@@ -1,15 +1,15 @@
 import { lstatSync } from "node:fs";
 import { readdir, rename } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
 import { sessionConfigSchema } from "../config/record.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
-import { storage } from "../storage/index.ts";
+import { sessionStore, storage } from "../storage/index.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { profileNameSchema } from "./name.ts";
-import { namedId, reseedStage } from "./paths.ts";
+import { isSessionId, namedId, reseedStage } from "./paths.ts";
 import { validLastUsed } from "./usage.ts";
 
 export { readJson, writeRecord };
@@ -65,7 +65,22 @@ export type SessionRecord = z.infer<typeof sessionSchema>;
 export type ProcessRecord = z.infer<typeof processSchema>;
 
 export function readStoredSession(directory: string, starting = false) {
-	const saved = storage().session(directory).read();
+	const saved = sessionStore(directory).read();
+	// A crash during rename can leave a row without its directory. Refuse
+	// recovery, mutation and automatic deletion until they agree again.
+	for (const path of [dirname(directory), directory]) {
+		const info = lstatSync(path, { throwIfNoEntry: false });
+		if (
+			info
+				? !info.isDirectory() || info.uid !== process.getuid?.()
+				: saved !== null
+		)
+			throw new CommandError(
+				"SESSION_RECORD_UNREADABLE",
+				t("session.store.directoryMismatch"),
+				1,
+			);
+	}
 	// The session lock serializes profile swaps. A surviving stage after a
 	// crash means neither the active login nor eligibility for expiry is known.
 	if (lstatSync(reseedStage(directory), { throwIfNoEntry: false }))
@@ -154,8 +169,22 @@ export async function listDirectories(directory: string): Promise<string[]> {
 		.map((entry) => join(directory, entry.name));
 }
 
-export function sessionDirectories() {
-	return listDirectories(join(stateRoot(), "sessions"));
+export async function sessionDirectories() {
+	const root = stateRoot();
+	const base = join(root, "sessions");
+	// Include interrupted launches and orphan profiles in the inventory. Never
+	// use a database value as a filesystem path without validating the key.
+	const dirs = new Set(await listDirectories(base));
+	for (const key of storage().sessionKeys(root)) {
+		if (!isSessionId(key))
+			throw new CommandError(
+				"SESSION_RECORD_UNREADABLE",
+				t("session.store.unreadableRecord"),
+				1,
+			);
+		dirs.add(join(base, key));
+	}
+	return [...dirs];
 }
 
 // Resource collection needs every reference, even when the CLI can show a partial list.

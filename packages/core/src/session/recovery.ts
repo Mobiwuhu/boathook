@@ -23,6 +23,7 @@ import {
 	instanceArgument,
 	signalProcess,
 } from "../runtime/process-identity.ts";
+import { sessionStore } from "../storage/index.ts";
 import {
 	clearStartingInstance,
 	profileInUse,
@@ -129,6 +130,9 @@ export async function clearAbandonedInstance(
 		await rm(join(paths.profilePath, "SingletonLock"));
 	}
 	if (token) await rm(paths.tokenPath);
+	for (const instance of [published, startup?.instance]) {
+		if (instance) sessionStore(paths.dir).finishStop(instance.id);
+	}
 	if (published) await rm(paths.processPath);
 	if (startup) await clearStartingInstance(paths);
 	return true;
@@ -310,6 +314,10 @@ export async function stopRunning(
 		: undefined;
 	const interrupted = await stopOwnedProcesses(owners, !!(receipt || failure));
 	await clearAbandonedSocket(paths.socketPath);
+	// A killed daemon cannot run its own cleanup. Keep its recovery marker
+	// until the same instance is removed. Emergency stops never need a store.
+	if (mode === "normal" && owners.id && !receipt)
+		sessionStore(paths.dir).finishStop(owners.id);
 	await rm(paths.processPath, { force: true });
 	await rm(paths.tokenPath, { force: true });
 	if (owners.starting) await clearStartingInstance(paths);

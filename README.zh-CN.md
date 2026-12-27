@@ -587,7 +587,9 @@ boathook --json config apply --global --config ./settings.jsonc --if-revision 7
 
 - 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
 - `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
-- 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 指向另一个本机私有目录。`settings.sqlite` 保存全局配置，每个 `sessions/<id>/state.sqlite` 保存该会话的生效配置、标签和停机时间。Chrome 资料、登录模板、日志和运行登记仍使用独立文件。导出只备份全局设置。
+- 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 指向另一个本机私有目录。每个状态目录只使用一个 `state.sqlite`。`settings` 保存全局 JSONC 原文，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 登记本次启动的进程，`templates` 保存模板版本和登录草稿信息。配置导出只备份全局设置。
+- `sessions/<id>/` 中保留 Chrome 资料、产物、日志，以及该会话的 `daemon.sock`、`daemon.token` 和 `process.json`。套接字物理路径超过 100 字节时会改用 `/tmp/boathook-<uid>/` 下的私有短路径。`templates/` 保留登录资料。`run/` 保存锁和自动清理进程的文件，改名和删除会话时锁仍然有效。
+- 会话各自核对写入修订，共享数据库的短写事务。在持锁超时后，写入会返回 `STORAGE_BUSY`。确认当前会话和配置状态后再重试。数据库损坏时，`session stop` 仍可通过本机进程和通信凭据核实身份，保留上次保存的标签。
 - **磁盘格式变更。** 用旧版本停掉原有会话并保留原目录。新版本使用全新的状态目录和独立的命令入口目录（`BOATHOOK_BIN_DIR`）。按导出回执的修订号显式应用检查过的全局设置并重新创建会话。旧目录不会被自动转换。安装或切换前发现旧记录会拒绝使用它们。
 - 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
 
@@ -639,7 +641,7 @@ boathook 默认使用英文。在导出的全局配置里将顶层的 `language`
 - 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局配置能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
 
-运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `state.sqlite`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
+运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入状态目录下 `state.sqlite` 的对应会话记录，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
 
 **异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `state.sqlite`，此后扫描不会刷新它。清理进程忽略日志时间。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
 
@@ -868,7 +870,7 @@ boathook --json --session qa config inspect
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 
-启动成功后，boathook 把会话生效值写入 `state.sqlite`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `settings.sqlite`。
+启动成功后，boathook 把会话生效值写入 `state.sqlite`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置从 `settings` 表读取。会话配置以 JSON 存在 `sessions.config` 中。`overrides.fields` 列出显式覆盖的字段，`overrides.plugins` 记录单独覆盖的插件 ID 或 `"all"`，具体值保存在对应配置项中。
 
 `config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 

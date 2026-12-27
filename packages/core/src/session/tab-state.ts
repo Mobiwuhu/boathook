@@ -1,7 +1,7 @@
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
-import { storage } from "../storage/index.ts";
+import { sessionStore } from "../storage/index.ts";
 import { tabNameSchema } from "./name.ts";
 
 const savedTabSchema = z.object({
@@ -50,6 +50,6 @@ export function activeTabUrl(snapshot: TabSnapshot | null): string | undefined {
 }
 
 export function readActiveTabUrl(directory: string): string | undefined {
-	const saved = storage().session(directory).read();
+	const saved = sessionStore(directory).read();
 	return saved ? activeTabUrl(parseTabSnapshot(saved.tabs)) : undefined;
 }

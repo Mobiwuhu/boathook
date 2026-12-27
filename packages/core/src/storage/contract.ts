@@ -1,4 +1,4 @@
-import type { SessionRecord } from "../session/store.ts";
+import type { ProcessRecord, SessionRecord } from "../session/store.ts";
 import type { TabSnapshot } from "../session/tab-state.ts";
 
 // A source revision covers the editor's exact input, including comments.
@@ -24,19 +24,52 @@ export interface SessionStore {
 	read(): StoredSession | null;
 	// Revoke the previous idle clock before changing a live profile.
 	claim(expected: string): string;
+	// Register a starting instance and fence any previous daemon together.
+	beginStart(expected: string | null, instance: ProcessRecord): string | null;
+	// A clean shutdown commits the idle clock with the matching unregister.
+	finishStop(
+		instanceId: string,
+		activity?: { revision: string; lastUsedAt: string },
+	): void;
+	rename(expected: string, nextKey: string, name: string): string;
+	remove(expected: string): void;
+	// Publish the first tabs, effective settings and activation as one change.
 	publish(
 		expected: string | null,
 		record: SessionRecord,
 		tabs: TabSnapshot,
+		instanceId?: string,
 	): string;
-	// Rename and plugin changes preserve the latest tabs and idle clock.
+	// Plugin changes preserve the latest tabs and idle clock.
 	replace(expected: string, record: SessionRecord): string;
 	reset(expected: string, record: SessionRecord, lastUsedAt: string): string;
 	checkpoint(expected: string, tabs: TabSnapshot): void;
 	saveUsage(expected: string, lastUsedAt: string): void;
 }
 
+export type TemplateSnapshot = {
+	name: string;
+	version: string;
+	url?: string;
+	state: "unchecked" | "ready";
+	savedAt: string;
+};
+export type LoginDraft = { name: string; loginSession: string; url: string };
+export interface TemplateStore {
+	read(key: string): { saved: unknown; draft: unknown } | null;
+	keys(): string[];
+	countSaved(): number;
+	hasLoginSession(name: string): boolean;
+	saveDraft(key: string, draft: LoginDraft, expected?: string): void;
+	clearDraft(key: string, expected?: string): void;
+	publish(key: string, snapshot: TemplateSnapshot, limit?: number): boolean;
+	remove(key: string, version: string): void;
+	rename(key: string, version: string, nextKey: string, name: string): void;
+}
+
 export interface Storage {
 	settings(root: string): SettingsStore;
-	session(directory: string): SessionStore;
+	session(root: string, key: string): SessionStore;
+	sessionKeys(root: string): string[];
+	templates(root: string): TemplateStore;
 }

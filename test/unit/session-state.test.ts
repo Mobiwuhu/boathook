@@ -20,7 +20,11 @@ import {
 	type TabSnapshot,
 } from "../../packages/core/src/session/tab-state.ts";
 import { writeRecord } from "../../packages/core/src/storage/files.ts";
-import { storage, withStorage } from "../../packages/core/src/storage/index.ts";
+import {
+	sessionStore,
+	storage,
+	withStorage,
+} from "../../packages/core/src/storage/index.ts";
 import { seedSession } from "../support/records.ts";
 
 let directory: string;
@@ -38,7 +42,7 @@ const empty: TabSnapshot = { version: 2, tabs: [] };
 
 beforeEach(async () => {
 	directory = mkdtempSync(join(tmpdir(), "boathook-tabs-"));
-	dir = join(directory, namedId("qa"));
+	dir = join(directory, "sessions", namedId("qa"));
 	record = { name: "qa", config: await resolveConfig({}, directory, {}) };
 });
 
@@ -89,7 +93,7 @@ test("keeps an empty session empty on restart unless an entry URL is requested",
 });
 
 test("a daemon uses only its own successful revisions for tabs, usage and config", () => {
-	const store = storage().session(dir);
+	const store = sessionStore(dir);
 	const first = createSessionWriter(dir, null);
 	expect(store.read()).toBeNull();
 	expect(() => first.checkpoint(initial)).toThrow();
@@ -133,7 +137,8 @@ test("a daemon uses only its own successful revisions for tabs, usage and config
 	expect(() => first.publish(record, empty)).toThrow();
 	expect(() => createSessionWriter(dir, previous)).toThrow();
 	expect(store.read()).toEqual(current);
-	rmSync(dir, { recursive: true });
+	if (!current) throw Error("missing session");
+	store.remove(current.revision);
 	expect(() => first.publish(record, initial)).toThrow();
 	expect(store.read()).toBeNull();
 });

@@ -43,11 +43,11 @@ import {
 import { sessionPaths } from "../packages/core/src/session/paths.ts";
 import { inspectSessionConfig } from "../packages/core/src/session/queries.ts";
 import * as requests from "../packages/core/src/session/request.ts";
-import { storage } from "../packages/core/src/storage/index.ts";
+import { sessionStore, storage } from "../packages/core/src/storage/index.ts";
 import { seedSession, setSettings } from "./support/records.ts";
 
 const sessionLocation = (name = "qa") =>
-	storage().session(sessionPaths(name).dir).location;
+	sessionStore(sessionPaths(name).dir).location;
 
 const reopenConfig = (
 	config: Awaited<ReturnType<typeof resolveConfig>>,
@@ -362,7 +362,7 @@ describe("session configuration", () => {
 	test("only startup resolves session defaults, including the ones used for status and inspection", async () => {
 		const name = "defaults";
 		const paths = sessionPaths(name);
-		const sessionPath = storage().session(paths.dir).location;
+		const sessionPath = sessionStore(paths.dir).location;
 		const { stopIfIdleFor } = fields.session;
 		const { timeout } = fields.commands;
 		try {

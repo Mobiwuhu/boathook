@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { namedId } from "../../packages/core/src/session/paths.ts";
@@ -45,6 +52,23 @@ async function save(label: string, verify?: () => Promise<void>) {
 		saveProfileTemplate(dir, name, source, "about:blank", verify),
 	);
 }
+
+test("an interrupted rename cannot overwrite a template under either name", async () => {
+	const previous = await save("kept");
+	const moved = join(directory, "state", "templates", namedId("moved"));
+	renameSync(join(versions, ".."), moved);
+	for (const candidate of [name, "moved"])
+		await expect(
+			editTemplate(candidate, (dir) =>
+				saveProfileTemplate(dir, candidate, source, "about:blank"),
+			),
+		).rejects.toMatchObject({ code: "TEMPLATE_RECORD_UNREADABLE" });
+	expect(
+		await Bun.file(
+			join(moved, "versions", previous.version, "profile", "fixture.txt"),
+		).text(),
+	).toBe("kept");
+});
 
 test("reclaims replaced and interrupted template versions without affecting derived profiles", async () => {
 	const first = await save("first");

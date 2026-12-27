@@ -27,7 +27,7 @@ type RemoveExpired = (name: string, expected: Nomination) => Promise<boolean>;
 // Storage checks its own data. Runtime files and the profile must also
 // belong to the same user and must not be links to a different session.
 function safeSessionPaths(paths: SessionPaths) {
-	for (const path of [paths.dir, paths.run, paths.profilePath]) {
+	for (const path of [paths.dir, paths.profilePath]) {
 		const entry = lstatSync(path, { throwIfNoEntry: false });
 		if (entry && (!entry.isDirectory() || entry.uid !== process.getuid?.()))
 			return;

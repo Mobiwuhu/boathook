@@ -1,8 +1,8 @@
 import { basename } from "node:path";
 import { isCommandError } from "@boathook/plugin-sdk";
 import { configSummary, launchSettings } from "../config/session.ts";
-import { storage } from "../storage/index.ts";
-import { readStartingSession, sessionRunIds } from "./admission.ts";
+import { sessionStore } from "../storage/index.ts";
+import { readStartingSession } from "./admission.ts";
 import {
 	isSessionId,
 	namedId,
@@ -47,7 +47,7 @@ export async function inspect(
 		lastUsedAt: state === "starting" ? null : (activity?.lastUsedAt ?? null),
 		activeUrl: activeTabUrl(parseTabSnapshot(saved.tabs)),
 		config: {
-			path: storage().session(paths.dir).location,
+			path: sessionStore(paths.dir).location,
 			...configSummary(config),
 		},
 		state,
@@ -100,7 +100,7 @@ async function inspectDirectory(id: string, includeActiveCommand: boolean) {
 
 export async function listSessions(onlyRunning: boolean, idleMs?: number) {
 	const cutoff = idleMs === undefined ? undefined : Date.now() - idleMs;
-	const ids = new Set(await sessionRunIds());
+	const ids = new Set<string>();
 	for (const directory of await sessionDirectories()) {
 		const id = basename(directory);
 		if (isSessionId(id)) ids.add(id);

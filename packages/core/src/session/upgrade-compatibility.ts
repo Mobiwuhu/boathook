@@ -3,7 +3,7 @@ import { t } from "@boathook/i18n";
 import { isCommandError, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { enabledPluginSpecs } from "../config/session.ts";
 import { importProductPlugin } from "../plugins/modules.ts";
-import { storage } from "../storage/index.ts";
+import { sessionStore } from "../storage/index.ts";
 import { readStoredSession, sessionDirectories } from "./store.ts";
 import { tabSnapshotSchema } from "./tab-state.ts";
 
@@ -35,7 +35,7 @@ export async function assertUpgradeCompatibility(): Promise<void> {
 	const issues: string[] = [];
 	const directories = await sessionDirectories();
 	for (const directory of directories.sort()) {
-		const path = storage().session(directory).location;
+		const path = sessionStore(directory).location;
 		let saved: ReturnType<typeof readStoredSession>;
 		try {
 			saved = readStoredSession(directory);

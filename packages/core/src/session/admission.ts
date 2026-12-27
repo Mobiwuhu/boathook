@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
@@ -33,7 +33,7 @@ type StartupReservation = z.infer<typeof startupSchema>;
 export type TrackSessionLaunch = (instance: ProcessRecord) => Promise<void>;
 
 export function startupPath(paths: SessionPaths) {
-	return join(paths.run, "starting.json");
+	return join(paths.dir, "starting.json");
 }
 
 export function readStartup(paths: SessionPaths) {
@@ -86,15 +86,15 @@ export async function readStartingSession(paths: SessionPaths) {
 	return occupied ? startup : null;
 }
 
-export async function sessionRunIds() {
-	return (await listDirectories(join(stateRoot(), "run")))
+async function sessionDirectoryIds() {
+	return (await listDirectories(join(stateRoot(), "sessions")))
 		.map((directory) => basename(directory))
 		.filter(isSessionId);
 }
 
 async function checkCapacity(paths: SessionPaths, limit: number) {
-	const ownId = basename(paths.run);
-	const ids = (await sessionRunIds()).filter((id) => id !== ownId);
+	const ownId = basename(paths.dir);
+	const ids = (await sessionDirectoryIds()).filter((id) => id !== ownId);
 	const batchSize = 16;
 	let occupied = 0;
 	for (let i = 0; i < ids.length; i += batchSize) {
@@ -135,7 +135,7 @@ export async function withSessionSlot<T>(
 	const pending = startupPath(paths);
 	const ownerPid = process.pid;
 	await withPathLock(
-		join(dirname(paths.run), "session-admission.lock"),
+		join(paths.root, "run", "session-admission.lock"),
 		async () => {
 			const previous = await readStartingInstance(paths);
 			if (
@@ -150,7 +150,7 @@ export async function withSessionSlot<T>(
 				!(replacing && (await profileInUse(paths)))
 			)
 				await checkCapacity(paths, limit);
-			ensurePrivateDirectory(paths.run);
+			ensurePrivateDirectory(paths.dir);
 			await writeRecord(pending, { name, ownerPid });
 		},
 	);

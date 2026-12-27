@@ -5,7 +5,7 @@ import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { parseProfileName } from "./name.ts";
 
-// A first start computes the socket address before the runtime directory exists.
+// A first start computes the socket address before the session directory exists.
 function physicalPath(path: string): string {
 	try {
 		return realpathSync.native(path);
@@ -15,11 +15,11 @@ function physicalPath(path: string): string {
 	}
 }
 
-export function sessionRuntimePaths(run: string) {
-	const physicalRun = physicalPath(run);
-	const preferredSocket = join(physicalRun, "daemon.sock");
+function sessionRuntimePaths(dir: string) {
+	const physicalDir = physicalPath(dir);
+	const preferredSocket = join(physicalDir, "daemon.sock");
 	const socketId = createHash("sha256")
-		.update(physicalRun)
+		.update(physicalDir)
 		.digest("hex")
 		.slice(0, 24);
 	const socketPath =
@@ -27,11 +27,9 @@ export function sessionRuntimePaths(run: string) {
 			? preferredSocket
 			: join("/tmp", `boathook-${process.getuid?.()}`, `${socketId}.sock`);
 	return {
-		run,
 		socketPath,
-		tokenPath: join(run, "daemon.token"),
-		lockPath: join(dirname(run), "session-locks", basename(run)),
-		processPath: join(run, "process.json"),
+		tokenPath: join(dir, "daemon.token"),
+		processPath: join(dir, "process.json"),
 	};
 }
 
@@ -49,7 +47,9 @@ export function sessionPathsById(id: string) {
 	return {
 		root,
 		dir,
-		...sessionRuntimePaths(join(root, "run", id)),
+		...sessionRuntimePaths(dir),
+		// A lock must outlive deletion or renaming of the profile directory.
+		lockPath: join(root, "run", "session-locks", id),
 		logPath: join(dir, "daemon.log"),
 		profilePath: join(dir, "profile"),
 		artifactsPath: join(dir, "artifacts"),
@@ -73,7 +73,7 @@ export function prepareSessionLock(paths: SessionPaths): string {
 	for (const directory of [
 		paths.root,
 		dirname(paths.dir),
-		dirname(paths.run),
+		join(paths.root, "run"),
 		dirname(paths.lockPath),
 	]) {
 		ensurePrivateDirectory(directory);
@@ -84,7 +84,6 @@ export function prepareSessionLock(paths: SessionPaths): string {
 export function prepareSessionDirectories(paths: SessionPaths): void {
 	prepareSessionLock(paths);
 	for (const directory of [
-		paths.run,
 		paths.dir,
 		dirname(paths.socketPath),
 		paths.artifactsPath,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { getLanguage, t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import { copyProfile } from "../browser/profile.ts";
@@ -23,7 +23,7 @@ import {
 import { instanceArgument } from "../runtime/process-identity.ts";
 import { withTimeout } from "../runtime/timeout.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
-import { storage } from "../storage/index.ts";
+import { sessionStore } from "../storage/index.ts";
 import {
 	occupiesSessionSlot,
 	readStartingInstance,
@@ -380,14 +380,12 @@ export async function startSession(
 			await withSessionSlot(paths, name, restart, startInstance);
 		} catch (error) {
 			if (
+				cleanupNewProfile &&
 				!saved &&
-				!storage().session(paths.dir).read() &&
+				!sessionStore(paths.dir).read() &&
 				!(await occupiesSessionSlot(paths).catch(() => true))
 			) {
-				if (cleanupNewProfile) {
-					await rm(paths.profilePath, { recursive: true, force: true });
-				}
-				await rm(paths.run, { recursive: true, force: true });
+				await rm(paths.profilePath, { recursive: true, force: true });
 			}
 			throw error;
 		}
@@ -477,7 +475,7 @@ export function setSessionPluginEnabled(
 				);
 			} else {
 				if (enabled) await validateConfigPlugins(config);
-				storage().session(paths.dir).replace(saved.revision, record);
+				sessionStore(paths.dir).replace(saved.revision, record);
 			}
 		}
 		return {
@@ -563,7 +561,10 @@ export async function withProfileProbe<T>(
 			} finally {
 				await stopRunning(paths);
 				if (!(await occupiesSessionSlot(paths).catch(() => true))) {
-					await rm(paths.run, { recursive: true, force: true });
+					const store = sessionStore(paths.dir);
+					const saved = store.read();
+					if (saved) store.remove(saved.revision);
+
 					await rm(paths.dir, { recursive: true, force: true });
 				}
 			}
@@ -618,7 +619,12 @@ export async function renameSession(name: string, newName: string) {
 				renameRecordDirectory(
 					paths.dir,
 					target.dir,
-					() => storage().session(target.dir).replace(saved.revision, next),
+					() =>
+						sessionStore(paths.dir).rename(
+							saved.revision,
+							basename(target.dir),
+							newName,
+						),
 					conflict,
 				),
 			);
@@ -631,7 +637,9 @@ export async function renameSession(name: string, newName: string) {
 
 async function removeStoppedSession(paths: SessionPaths, name: string) {
 	await requireOrdinarySession(name);
-	await rm(paths.run, { recursive: true, force: true });
+	const saved = requireStoredSession(paths, name);
+	sessionStore(paths.dir).remove(saved.revision);
+
 	await rm(paths.dir, { recursive: true });
 }
 
@@ -684,9 +692,7 @@ export function removeExpiredSession(name: string, expected?: Nomination) {
 				return false;
 			if (!lastUsedAt) {
 				// First verified absence starts a full interval, even for an old profile.
-				storage()
-					.session(paths.dir)
-					.saveUsage(revision, new Date().toISOString());
+				sessionStore(paths.dir).saveUsage(revision, new Date().toISOString());
 				return false;
 			}
 			await removeStoppedSession(paths, name);
@@ -712,7 +718,10 @@ export async function discardLoginSession(name: string) {
 	const paths = sessionPaths(name);
 	await withSessionLock(paths, async () => {
 		await stopRunning(paths);
-		await rm(paths.run, { recursive: true, force: true });
+		const store = sessionStore(paths.dir);
+		const saved = store.read();
+		if (saved) store.remove(saved.revision);
+
 		await rm(paths.dir, { recursive: true, force: true });
 	});
 	await collectUnusedPluginPackages();
@@ -737,7 +746,7 @@ export async function reseedSession(name: string, templateName: string) {
 			await rename(from, to);
 			undo.push(() => rename(to, from));
 		}
-		const store = storage().session(paths.dir);
+		const store = sessionStore(paths.dir);
 		let claimed: string | undefined;
 		let saved: SessionState;
 		try {

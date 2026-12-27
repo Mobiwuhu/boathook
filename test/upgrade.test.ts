@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { githubRelease, remoteArchive } from "../apps/cli/src/cli/upgrade.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { namedId } from "../packages/core/src/session/paths.ts";
 
 import { sessionSchema } from "../packages/core/src/session/store.ts";
 import type { TabSnapshot } from "../packages/core/src/session/tab-state.ts";
-import { storage } from "../packages/core/src/storage/index.ts";
+import { sessionStore } from "../packages/core/src/storage/index.ts";
 import { seedSession } from "./support/records.ts";
 
 function prepareUpgrade(previous: string, scratch: string) {
@@ -146,7 +146,7 @@ esac
 			activeTabIndex: 0,
 			tabs: [{ url: "about:blank" }, { url: "https://example.com/" }],
 		};
-		const store = storage().session(tabs);
+		const store = sessionStore(tabs);
 		const saved = store.read();
 		if (!saved) throw Error("missing seed");
 		store.checkpoint(saved.revision, checkpoint as unknown as TabSnapshot);
@@ -158,7 +158,7 @@ esac
 		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 		expect(store.read()?.tabs).toEqual(checkpoint);
-		expect(await readdir(tabs)).toEqual([basename(store.location)]);
+		expect(store.location).toBe(join(state, "state.sqlite"));
 
 		const incompatible = sessionSchema.parse(saved.record);
 		Reflect.deleteProperty(incompatible.config, "overrides");

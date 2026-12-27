@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { withLanguage } from "@boathook/i18n";
 import { readToken } from "../../packages/core/src/ipc/auth.ts";
 import { sendPayload } from "../../packages/core/src/ipc/client.ts";
@@ -269,8 +269,10 @@ export default async ({ page, context, input }) => {
 	const localConfig = storage().settings(env.BOATHOOK_STATE_DIR).location;
 	const updateSettings = (source: string | object) =>
 		setSettings(env.BOATHOOK_STATE_DIR, source);
-	function stored(path: string) {
-		const saved = readSession(dirname(path));
+	function stored(name: string) {
+		const saved = readSession(
+			join(env.BOATHOOK_STATE_DIR, "sessions", namedId(name)),
+		);
 		assert(saved);
 		return saved;
 	}
@@ -321,7 +323,7 @@ export default async ({ page, context, input }) => {
 	);
 	const chineseError = await missingOption();
 	const inspected = await session("qa", "config", "inspect");
-	const startup = stored(inspected.path).config;
+	const startup = stored("qa").config;
 	assert.equal(startup.revision, inspected.revision);
 	assert.deepEqual(startup.browser, {
 		headed: false,
@@ -348,7 +350,7 @@ export default async ({ page, context, input }) => {
 	assert.equal(inspected.settings.session.deleteIfIdleFor.value, null);
 	assert.equal(inspected.settings.session.deleteIfIdleFor.scope, "global");
 	const token = readToken(
-		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
+		join(env.BOATHOOK_STATE_DIR, "sessions", namedId("qa"), "daemon.token"),
 	);
 	assert(token);
 	const missingTab = (language: "en" | "zh-CN") =>
@@ -532,7 +534,7 @@ export default async ({ page, context, input }) => {
 	const savedBefore = await session("qa", "config", "inspect");
 	// A valid rule reaches Chrome before persistence. Block only the commit
 	// and verify both the saved record and actual traffic after compensation.
-	const sessionStore = storage().session(dirname(savedBefore.path));
+	const sessionStore = storage().session(env.BOATHOOK_STATE_DIR, namedId("qa"));
 	const prior = sessionStore.read();
 	assert(prior);
 	const releaseWriter = holdWriter(sessionStore.location);
@@ -600,7 +602,7 @@ export default async ({ page, context, input }) => {
 		"headers",
 	);
 	const { path } = current;
-	const saved = stored(path);
+	const saved = stored("qa");
 	assert.deepEqual(saved.config.defaulted, startup.defaulted);
 	assert.deepEqual(saved.config.browser, startup.browser);
 	assert.deepEqual(saved.config.commands, startup.commands);
@@ -674,7 +676,7 @@ export default async ({ page, context, input }) => {
 	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
 	await verifyTraffic("plain", "127.0.0.1", ["refreshed", null, null]);
 	const refreshed = await session("plain", "config", "inspect");
-	const persisted = stored(refreshed.path).config;
+	const persisted = stored("plain").config;
 	assert.equal(persisted.revision, refreshed.revision);
 	assert.equal(persisted.session?.stopIfIdleFor, "10m");
 	assert.equal(
@@ -701,18 +703,13 @@ export default async ({ page, context, input }) => {
 		"config",
 		"inspect",
 	);
-	const qbStore = storage().session(dirname(qbConfig));
-	const runtime = join(
-		env.BOATHOOK_STATE_DIR,
-		"run",
-		basename(dirname(qbConfig)),
-	);
+	assert.equal(qbConfig, localConfig);
+	const qbStore = storage().session(env.BOATHOOK_STATE_DIR, namedId("qb"));
+	const runtime = join(env.BOATHOOK_STATE_DIR, "sessions", namedId("qb"));
 	const tabsBeforeDisconnect = qbStore.read()?.tabs;
 	assert(tabsBeforeDisconnect);
 	const instance = await Bun.file(join(runtime, "process.json")).json();
-	const lock = await readlink(
-		join(dirname(qbConfig), "profile", "SingletonLock"),
-	);
+	const lock = await readlink(join(runtime, "profile", "SingletonLock"));
 	const chromePid = Number(lock.match(/-(\d+)$/)?.[1]);
 	assert(
 		inspectProcess(chromePid)?.hasArgument(

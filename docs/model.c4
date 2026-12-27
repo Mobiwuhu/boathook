@@ -384,10 +384,10 @@ model {
       }
     }
 
-    records = component '配置与会话存储接口' {
+    records = component '设置、会话与模板存储接口' {
       technology 'TypeScript'
-      summary '声明读取、替换全局设置、发布会话、保存标签和重置等业务操作。'
-      description '调用者提交业务数据和预期修订。接口不接受事务回调、驱动或连接。启动时一起发布配置和初始标签，重置时一起替换配置、标签和活动时间。'
+      summary '按业务操作管理全局设置、会话、实例及模板。'
+      description '调用者提交业务数据和预期修订。接口不接受事务回调、驱动或连接。启动时一起发布配置、初始标签和运行实例，重置时一起替换配置、标签和活动时间。'
       metadata { sources ['packages/core/src/storage/contract.ts', 'packages/core/src/storage/index.ts'] }
     }
 
@@ -400,16 +400,16 @@ model {
 
     data = database '本地数据库' {
       technology 'SQLite · DELETE · FULL'
-      summary '全局 settings.sqlite 保存 JSONC 原文和修订。每个会话的 state.sqlite 保存生效值、来源、标签和停机时间。'
-      description '全局设置按修订整份替换。会话独立提交，重开按字段策略从全局值刷新。不同库之间没有联合事务。'
+      summary '每个状态根只有一个 state.sqlite。settings 保存全局输入，sessions 保存配置快照及标签，session_runtime 登记实例，templates 管理模板和登录草稿。'
+      description '配置和实例在同一事务中发布。各会话独立核对修订，共享写锁。模板只在资料准备完成后发布。操作系统和通信通道用于核实实例存活。'
     }
 
     storage = database '文件与运行登记' {
       technology 'Chrome profiles · JSON · artifacts'
-      summary '进程身份、令牌、锁、日志和浏览器资料独立于配置库。'
+      summary '停机凭据、套接字、锁、日志和浏览器资料独立于数据库，坏库时仍可核实实例。'
       description '
         默认目录为 ~/.boathook。Chrome 维护运行中会话的 profile。日志按大小轮转，进程切换输出描述符，每个日志保留三份历史。会话日志记录带时间和实例 ID 的生命周期与命令事件，供离线诊断按字段筛选。
-        同一状态目录内的启动准入在 Chrome 启动前占用名额，停机并释放资源后归还。模板以已发布的名称计数，由模板保存流程在发布前核对上限。文件锁由操作系统随文件描述符持有，进程暂停时仍保持互斥，进程退出时自动释放。会话锁文件放在会话运行目录之外，运行目录可随会话清理。
+        同一状态目录内的启动准入在 Chrome 启动前占用名额，停机并释放资源后归还。模板以已发布的名称计数，由模板保存流程在发布前核对上限。文件锁由操作系统随文件描述符持有，进程暂停时仍保持互斥，进程退出时自动释放。会话套接字、令牌与进程标识随会话资料放在 sessions/<id>/ 下，套接字路径过长时改用私有短路径。run/ 保存共享锁和回收进程文件，会话改名或删除不会移除锁。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/install-release.ts 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
@@ -477,9 +477,9 @@ model {
   }
 
   boathook.config -> boathook.records '读取和替换全局配置'
-  boathook.cli -> boathook.records '查询、重置和管理会话'
+  boathook.cli -> boathook.records '管理会话与模板'
   boathook.retention -> boathook.records '核对会话身份与活动时间'
-  boathook.daemon.lifecycle -> boathook.records '发布会话和保存检查点'
+  boathook.daemon.lifecycle -> boathook.records '发布会话、登记实例和保存检查点'
   boathook.sqlite -> boathook.records '实现接口' { style { line dashed } }
   boathook.sqlite -> boathook.data '执行短事务'
   boathook.cli -> boathook.storage '读取运行登记、导出诊断、管理模板' {

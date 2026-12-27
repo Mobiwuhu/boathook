@@ -247,7 +247,20 @@ async function startDaemon(
 				await rm(paths.processPath, { force: true });
 		});
 		startup.signal.throwIfAborted();
-		const writer = createSessionWriter(paths.dir, previous);
+		const writer = createSessionWriter(paths.dir, previous, Date.now, instance);
+		owner.defer(() => {
+			// A failed launch has no activity clock to finalize its registration.
+			// Emergency shutdown of a published session skips all store writes.
+			if (!daemon && (!browser || browserClosed)) {
+				try {
+					writer.release();
+				} catch (error) {
+					logger.warn(t("daemon.execute.failedPersistSessionState"), {
+						error: String(error),
+					});
+				}
+			}
+		});
 		startupRevision = writer.revision;
 		logger.debug(t("daemon.main.sessionStartupPhase"), {
 			phase: "launch-chrome",
@@ -257,7 +270,7 @@ async function startDaemon(
 			profilePath: paths.profilePath,
 			headless: !headed,
 			executablePath: chromeExecutable(),
-			extensionDirectory: join(paths.run, "network-extension"),
+			extensionDirectory: join(paths.dir, "network-extension"),
 			...browserSettings,
 		});
 		const { context, page, networkRules } = browser;

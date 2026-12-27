@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { LaunchPlan } from "../session/navigation.ts";
-import type { SessionRecord } from "../session/store.ts";
+import type { ProcessRecord, SessionRecord } from "../session/store.ts";
 import type { TabSnapshot } from "../session/tab-state.ts";
 import { createUsageClock } from "../session/usage.ts";
-import { storage } from "../storage/index.ts";
+import { sessionStore } from "../storage/index.ts";
 
 // Claim the launcher's observed revision before Chrome can touch the profile.
 // Only this daemon's own successful publications can advance its write access.
@@ -13,9 +13,12 @@ export function createSessionWriter(
 	directory: string,
 	previous: LaunchPlan["previous"],
 	now: () => number = Date.now,
+	instance?: ProcessRecord,
 ) {
-	const store = storage().session(directory);
-	const claimed = previous && store.claim(previous.revision);
+	const store = sessionStore(directory);
+	const claimed = instance
+		? store.beginStart(previous?.revision ?? null, instance)
+		: previous && store.claim(previous.revision);
 	let revision: string | undefined;
 	function published() {
 		if (!revision)
@@ -27,11 +30,14 @@ export function createSessionWriter(
 		return revision;
 	}
 	return {
+		release() {
+			if (instance) store.finishStop(instance.id);
+		},
 		get revision() {
 			return revision ?? claimed ?? undefined;
 		},
 		publish(record: SessionRecord, tabs: TabSnapshot) {
-			revision = store.publish(revision ?? claimed, record, tabs);
+			revision = store.publish(revision ?? claimed, record, tabs, instance?.id);
 		},
 		replace(record: SessionRecord) {
 			revision = store.replace(published(), record);
@@ -41,7 +47,15 @@ export function createSessionWriter(
 		},
 		usage: createUsageClock(
 			previous?.lastUsedAt ?? null,
-			(time) => store.saveUsage(published(), time),
+			(time) => {
+				const current = published();
+				if (instance)
+					store.finishStop(instance.id, {
+						revision: current,
+						lastUsedAt: time,
+					});
+				else store.saveUsage(current, time);
+			},
 			now,
 		),
 	};

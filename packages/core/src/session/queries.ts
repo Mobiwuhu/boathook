@@ -13,7 +13,7 @@ import {
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { sessionPluginManifestSchema } from "../plugins/manifest.ts";
-import { storage } from "../storage/index.ts";
+import { sessionStore } from "../storage/index.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession, running, sessionCommand } from "./request.ts";
 
@@ -57,7 +57,7 @@ export async function inspectSessionConfig(
 				3,
 			);
 	}
-	const path = storage().session(paths.dir).location;
+	const path = sessionStore(paths.dir).location;
 	const proxy = record.config.browser?.proxy;
 	const url = proxy && new URL(proxy.server);
 	return {

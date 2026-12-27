@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { storage } from "../storage/index.ts";
+import { sessionStore } from "../storage/index.ts";
 
 const usageSchema = z.iso.datetime({ precision: 3 });
 
@@ -8,7 +8,7 @@ export function validLastUsed(value: unknown): string | null {
 }
 
 export function readLastUsed(directory: string): string | null {
-	return validLastUsed(storage().session(directory).read()?.lastUsedAt);
+	return validLastUsed(sessionStore(directory).read()?.lastUsedAt);
 }
 
 // The daemon owns the clock until the browser has released its profile.

@@ -42,7 +42,7 @@ views {
 
   view configuration of boathook {
     title 'boathook · 配置读取、快照与生效范围'
-    description 'CLI 和 daemon 只调用存储接口。虚线表示实现关系，适配器持有事务。全局输入和会话生效快照独立，重开刷新没有显式覆盖的 follow 项。'
+    description 'CLI 和 daemon 只调用存储接口。虚线表示实现关系，适配器在同一个本地库内管理设置、会话、运行实例及模板的事务。全局输入和会话生效快照独立，重开刷新没有显式覆盖的 follow 项。'
     include boathook.cli, boathook.config, boathook.records, boathook.sqlite, boathook.data,
       boathook.daemon.lifecycle, boathook.daemon.plugins
     exclude boathook.cli -> boathook.daemon.lifecycle, boathook.daemon.lifecycle -> boathook.daemon.plugins

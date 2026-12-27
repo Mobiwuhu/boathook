@@ -245,7 +245,7 @@ function storageId(name: string): string {
 }
 
 function runtimeFiles(name: string) {
-	const dir = join(state, "run", storageId(name));
+	const dir = join(state, "sessions", storageId(name));
 	return {
 		token: join(dir, "daemon.token"),
 		process: join(dir, "process.json"),
@@ -929,9 +929,7 @@ async function checkIdleShutdown(url: string) {
 	);
 	assert.ok(receipt.ok && "data" in receipt, JSON.stringify(receipt));
 	assert.equal(receipt.data, "Smoke restored");
-	const sessionStore = storage().session(
-		join(state, "sessions", storageId("qa")),
-	);
+	const sessionStore = storage().session(state, storageId("qa"));
 	const live = await sendPayload(
 		socketPath,
 		{ token, command: instanceCommand },
@@ -1001,7 +999,7 @@ async function checkRetention() {
 			"expired",
 		);
 		assert.equal(saved.code, 0, saved.out);
-		const store = storage().session(expired);
+		const store = storage().session(root, storageId("expired"));
 		const savedSession = store.read();
 		assert(savedSession);
 		store.saveUsage(
@@ -1232,7 +1230,8 @@ async function checkAbandonedStarts() {
 	const isolated = { ...env, BOATHOOK_STATE_DIR: root };
 	const invoke = (...args: string[]) =>
 		command(["--json", "session", ...args], undefined, scratch, isolated);
-	const runDirectory = (name: string) => join(root, "run", storageId(name));
+	const runDirectory = (name: string) =>
+		join(root, "sessions", storageId(name));
 
 	async function abandon(name: string) {
 		await rm(entered, { force: true });
@@ -1263,11 +1262,7 @@ async function checkAbandonedStarts() {
 			const { instance } = await Bun.file(
 				join(runDirectory(name), "starting.json"),
 			).json();
-			assert(
-				!storage()
-					.session(join(root, "sessions", storageId(name)))
-					.read(),
-			);
+			assert(!storage().session(root, storageId(name)).read());
 			const full = await invoke("start", "spare");
 			assert.equal(JSON.parse(full.out).error.code, "SESSION_LIMIT_REACHED");
 			return instance;
@@ -2130,7 +2125,7 @@ async function checkForcedStop(url: string) {
 	sessions.add(name);
 	const scope = ["--session", name];
 	const directory = join(state, "sessions", storageId(name));
-	const store = storage().session(directory);
+	const store = storage().session(state, storageId(name));
 	const runtime = runtimeFiles(name);
 	const secondUrl = new URL("/recovery-tab", url).href;
 	await run("session", "start", name, "--url", url);
@@ -4845,7 +4840,7 @@ async function checkRollback(url: string) {
 	const saved = await inspect();
 	assert.notEqual(saved.revision, original.revision);
 	const persistedConfig = () =>
-		storage().session(dirname(saved.path)).read()?.record;
+		storage().session(state, storageId(name)).read()?.record;
 	const persisted = persistedConfig();
 	assert(persisted);
 	const failed = await command(["--json", ...plugin, "set", "reject"]);

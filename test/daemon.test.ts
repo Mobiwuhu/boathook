@@ -16,7 +16,7 @@ import {
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
 import { createUsageClock } from "../packages/core/src/session/usage.ts";
-import { storage } from "../packages/core/src/storage/index.ts";
+import { sessionStore } from "../packages/core/src/storage/index.ts";
 import { displayFixture } from "./support/display.ts";
 import { documentFixture } from "./support/refs.ts";
 import { startTestServer as startServer } from "./support/session-server.ts";
@@ -866,8 +866,9 @@ describe("daemon server", () => {
 			name: "qa",
 			config: await resolveConfig({}, config.dir, {}),
 		};
-		const writer = createSessionWriter(config.dir, null);
-		const store = storage().session(config.dir);
+		const directory = join(config.dir, "sessions", "qa");
+		const writer = createSessionWriter(directory, null);
+		const store = sessionStore(directory);
 		const checkpoint = mock(writer.checkpoint);
 		await startServer(mockDeps(page), config, shutdownCb, {
 			onExit: exitCb,
