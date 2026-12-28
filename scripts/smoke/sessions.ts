@@ -2284,7 +2284,8 @@ async function checkForcedStop(url: string) {
 }
 
 async function checkTabs() {
-	const session = ["--session", "qb"];
+	const name = "qb";
+	const session = ["--session", name];
 	const [first] = JSON.parse(
 		await run("--json", ...session, "tab", "list"),
 	).data;
@@ -2333,8 +2334,8 @@ async function checkTabs() {
 		button.ref,
 	]);
 	assert.equal(JSON.parse(stale.out).error.code, "STALE_REF");
-	await run("session", "stop", "qb");
-	await run("session", "start", "qb");
+	await run("session", "stop", name);
+	await run("session", "start", name);
 	assert.equal(await run(...two, "title"), "Second tab");
 	await run(...one, "tab", "switch");
 	const switched = JSON.parse(await run("--json", ...session, "tab", "list"))
@@ -2357,37 +2358,30 @@ async function checkTabs() {
 	);
 	assert(popup?.tabId);
 	const script = join(scratch, "new-tab.ts");
+	const scriptUrl = "data:text/html,<title>Script tab</title>";
 	await writeFile(
 		script,
 		`export default async ({ context }) => {
 		const page = await context.newPage();
-		await page.goto("data:text/html,<title>Script tab</title>");
+		await page.goto(${JSON.stringify(scriptUrl)});
 	};`,
 	);
 	await run(...session, "run-code", "--filename", script);
 	await run(...session, "benchmark", "--iterations", "1");
-	const stillManaged = JSON.parse(
-		await run("--json", ...session, "tab", "list"),
-	).data;
-	assert.equal(stillManaged.length, 3);
-	assert(
-		stillManaged.some(({ title }: { title: string }) => title === "Script tab"),
-	);
-	await run(
-		...session,
-		"tab",
-		"new",
-		"data:text/html,<title>Managed tab</title>",
-	);
-	const opened = JSON.parse(
-		await run("--json", ...session, "tab", "list"),
-	).data;
-	assert.equal(opened.length, 4);
-	assert(
-		opened.some(({ title }: { title: string }) => title === "Managed tab"),
-	);
-	await run("session", "stop", "qb");
-	await run("session", "start", "qb");
+	const expected = [
+		{ url: first.url },
+		{ url: popup.url },
+		{ url: scriptUrl, title: "Script tab" },
+	];
+	await waitForTabTitles(name, expected);
+	const managed = {
+		url: "data:text/html,<title>Managed tab</title>",
+		title: "Managed tab",
+	};
+	await run(...session, "tab", "new", managed.url);
+	await waitForTabTitles(name, [...expected, managed]);
+	await run("session", "stop", name);
+	await run("session", "start", name);
 	const popupTarget = [...session, "--tab", popup.tabId];
 	assert.equal(new URL(await run(...popupTarget, "url")).pathname, "/popup");
 	const prompted = await command([
@@ -3890,13 +3884,12 @@ async function checkMultiSiteDraft(url: string) {
 	);
 }
 
-// tab list reads cached titles. Check the URLs immediately, then wait for
-// the load notifications before comparing complete records across restarts.
+// Count, order and URLs are immediate. Only cached titles can arrive later.
 async function waitForTabTitles(
 	session: string,
-	urls: string[],
-	title: string,
+	expected: { url: string; title?: string }[],
 ) {
+	const urls = expected.map((tab) => tab.url);
 	const deadline = performance.now() + 5_000;
 	for (;;) {
 		const rows: { url: string; title: string | null }[] = JSON.parse(
@@ -3906,10 +3899,22 @@ async function waitForTabTitles(
 			rows.map((tab) => tab.url),
 			urls,
 		);
-		if (rows.every((tab) => tab.title === title)) return rows;
+		if (
+			expected.every(
+				({ title }, i) => title === undefined || rows[i]?.title === title,
+			)
+		)
+			return rows;
 		assert(performance.now() < deadline, JSON.stringify(rows));
 		await Bun.sleep(50);
 	}
+}
+
+function waitForFixtureTabs(session: string, urls: string[], title: string) {
+	return waitForTabTitles(
+		session,
+		urls.map((url) => ({ url, title })),
+	);
 }
 
 async function checkRenames(
@@ -3925,7 +3930,7 @@ async function checkRenames(
 	const tabUrl = new URL("/second", url).href;
 	await run(...scoped, "tab", "new", tabUrl);
 	const tabs = (session: string) =>
-		waitForTabTitles(session, [chosenUrl, tabUrl], "Smoke restored");
+		waitForFixtureTabs(session, [chosenUrl, tabUrl], "Smoke restored");
 	const originalTabs = await tabs(from);
 	const screenshot = await run(...scoped, "screenshot", "take");
 	const image = await readFile(screenshot);
@@ -4904,7 +4909,8 @@ async function checkRollback(url: string) {
 	const savedTabUrl = new URL("/saved-tab", url).href;
 	await run(...scoped, "tab", "new", savedTabUrl);
 	await run(...scoped, "eval", 'localStorage.setItem("restart-test", "kept")');
-	const tabs = () => waitForTabTitles(name, [url, savedTabUrl], "Smoke ready");
+	const tabs = () =>
+		waitForFixtureTabs(name, [url, savedTabUrl], "Smoke ready");
 	const savedTabs = await tabs();
 
 	const socketPath = (await inspect()).socketPath;
@@ -5509,7 +5515,8 @@ async function checkInstalledPlugin(url: string) {
 			({ id }: { id: string }) => id,
 		);
 	const retainedUrl = new URL("/retained-tab", url).href;
-	const tabs = () => waitForTabTitles(name, [url, retainedUrl], "Smoke ready");
+	const tabs = () =>
+		waitForFixtureTabs(name, [url, retainedUrl], "Smoke ready");
 	const titleCommand = [...scoped, "plugin", installed.id, "title"];
 	assert.deepEqual(await listedIds(), [installed.id, other]);
 	assert.equal(
