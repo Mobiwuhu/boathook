@@ -1,5 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { builtinContracts, flagsOf } from "@boathook/core/client";
+import { storageSchema } from "@boathook/core/storage";
 import { t } from "@boathook/i18n";
 
 // Bun otherwise resolves require.resolve(package.json) to the build machine's
@@ -14,7 +15,10 @@ const metafile = process.argv
 const commands = builtinContracts();
 for (const command of commands) flagsOf(command);
 const result = await Bun.build({
-	define: { BOATHOOK_COMMANDS: JSON.stringify(commands) },
+	define: {
+		"import.meta.boathookSchema": JSON.stringify(storageSchema),
+		BOATHOOK_COMMANDS: JSON.stringify(commands),
+	},
 	entrypoints: [
 		"standalone.ts",
 		"../../packages/core/src/daemon/watchdog.ts",

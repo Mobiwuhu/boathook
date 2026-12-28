@@ -609,6 +609,7 @@ boathook --json config global apply ./settings.jsonc --if-revision 7
 ~/.boathook/                        # Default state directory
 ├── boathook.db                     # Private database with four tables
 ├── backup-<version>.tar            # Private backup from the first JSON upgrade only
+├── backup-v<N>-<time>.db           # Private SQLite copy before a schema change
 ├── sessions/                       # Named sessions
 │   └── <key>/                      # Directory key derived from the session name
 │       ├── profile/                # Chrome profile and sign-in data
@@ -952,6 +953,14 @@ Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Pa
 
 On macOS (Apple Silicon or Intel) and Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. The CLI selects the release for the current platform and keeps your state directory. A version check alone does not validate your saved data.
 
+**Upgrading an existing SQLite database**
+
+Keep using `boathook upgrade` with the standard release. The schema version in `boathook.db` is independent of the CLI version. Releases with the same schema skip migration and backup. If you skip releases, the installer rehearses every pending step on a private copy before asking to stop sessions. `bash install.sh --dry-run` performs the preflight only.
+
+After shutdown, the installer checks the latest saved state, writes a private `backup-v<N>-<time>.db` in the same directory and applies all steps in one SQLite transaction. It checks the resulting schema, integrity and foreign keys before switching commands. The backup contains the previous database, including sensitive settings. Profiles and plugin files stay in place. Keep the backup secure and reopen stopped sessions with `boathook session start NAME`.
+
+A failed step rolls back the database. The installer refuses unknown schemas and downgrades. If interrupted during the command switch, preserve both releases, the backup and any `.boathook-<version>.previous` link next to the command. Rerun the same release’s installer to resume. SQLite and filesystem changes cannot commit atomically across a power loss.
+
 **First SQLite upgrade from 9.5.0, 9.6.0 or 9.7.0**
 
 - On Linux x86-64, run `boathook upgrade`. The old Mac binaries report `UPGRADE_UNSUPPORTED_PLATFORM`. Rerun the [Quick start](#quick-start) installation command once on macOS. Subsequent upgrades use `boathook upgrade` on both platforms.
@@ -960,7 +969,7 @@ On macOS (Apple Silicon or Intel) and Linux x86-64, run `boathook upgrade --chec
 - Your existing `~/.boathook/` keeps its path. The import preserves the global JSONC source, session settings and overrides, tab IDs, names, order, URLs and active selection. Chrome profiles and all package slots in `plugins/` stay in place. Saved template profiles move under their version IDs. Reopen with `boathook session start NAME` and check `boathook --session NAME tab list`, `boathook template list`, `boathook plugin list` and `boathook --session NAME plugin list`.
 - If the installer lists a template session without a saved tab checkpoint, for example after `session reseed`, it will open its configured start page or `about:blank`. A saved empty tab list stays empty.
 
-**Backup and recovery**
+**JSON import backup and recovery**
 
 Allow room for a copy of your settings, profiles, sessions, templates and plugins. The backup filename includes the old version, for example `~/.boathook/backup-9.7.0.tar`. This private archive (`0600`) includes unencrypted credentials and settings. It is independent of idle session cleanup. Store it securely or remove it after checking the import.
 
@@ -971,7 +980,7 @@ A conflicting backup, mixed formats or unknown sessions block the switch. On ord
 
 - In an extracted release, run `bash install.sh --dry-run` to check the archive, saved tabs and plugin entries before installing Chrome. Use `bash install.sh` to install. Reinstalling the same version reuses existing files.
 - `boathook --json upgrade --check` reports installed and available versions. Use `--repo OWNER/REPO` to change the release source or `--archive PATH` for a local release matching your platform.
-- Pass `--yes` to the installer or `boathook upgrade` only when you approve stopping all sessions and any required backup and import.
+- Pass `--yes` to the installer or `boathook upgrade` only when you approve stopping all sessions and any required backup and migration.
 
 </details>
 

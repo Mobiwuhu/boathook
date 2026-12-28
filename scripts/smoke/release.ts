@@ -133,7 +133,7 @@ try {
 		// without a separate Bun installation or touching real user state.
 		assert.match(
 			await Bun.file(join(release, "checksums.txt")).text(),
-			/^[a-f0-9]{64} {2}install-json[.]mjs$/m,
+			/^[a-f0-9]{64} {2}install-state[.]mjs$/m,
 		);
 		if (!plugins.length && Bun.semver.order(version, "9.7.0") > 0) {
 			const fixture = join(storage, "legacy");
@@ -219,7 +219,7 @@ esac
 		assert.deepEqual(await readdir(join(installedRelease, "bin")), [
 			"boathook",
 		]);
-		await assert.rejects(stat(join(installedRelease, "install-json.mjs")), {
+		await assert.rejects(stat(join(installedRelease, "install-state.mjs")), {
 			code: "ENOENT",
 		});
 		const runtimeFiles = ["bin/boathook", "chrome/chrome"];

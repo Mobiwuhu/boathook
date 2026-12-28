@@ -2,70 +2,28 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SessionRecord } from "../session/store.ts";
-import type { Endpoint, Storage, StoredSession } from "./contract.ts";
+import type {
+	CleanupState,
+	Endpoint,
+	Storage,
+	StoredSession,
+} from "./contract.ts";
 import {
 	checkSessionFormat,
 	conflict,
 	database,
 	protect,
+	type Schema,
 	sql,
 	unavailable,
 } from "./sqlite/database.ts";
 
-// The session UUID survives a rename. The lookup key also locates the local
-// profile and recovery files by name when the database cannot be opened.
-const schema = [
-	sql`CREATE TABLE settings (
-		id INTEGER PRIMARY KEY CHECK(id = 1),
-		revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
-		source TEXT NOT NULL,
-		cleanup TEXT
-	) STRICT`,
-	sql`CREATE TABLE sessions (
-		id TEXT PRIMARY KEY,
-		key TEXT NOT NULL UNIQUE,
-		name TEXT NOT NULL UNIQUE,
-		revision TEXT NOT NULL CHECK(length(revision) = 36),
-		config TEXT NOT NULL,
-		template TEXT,
-		template_version TEXT,
-		profile_probe INTEGER CHECK(profile_probe = 1),
-		tabs TEXT,
-		last_used_at TEXT,
-		created_at TEXT NOT NULL
-	) STRICT`,
-	sql`CREATE TABLE session_runtime (
-		key TEXT PRIMARY KEY,
-		session_id TEXT UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
-		reservation TEXT,
-		instance_id TEXT UNIQUE,
-		daemon_pid INTEGER CHECK(daemon_pid > 0),
-		socket_path TEXT,
-		auth_token TEXT CHECK(length(auth_token)=64),
-		status TEXT NOT NULL CHECK(status IN ('reserved','starting','running')),
-		started_at TEXT,
-		CHECK(status!='reserved' OR reservation IS NOT NULL),
-		CHECK((status='reserved') = (instance_id IS NULL)),
-		CHECK((status='reserved') = (daemon_pid IS NULL)),
-		CHECK((status='reserved') = (socket_path IS NULL)),
-		CHECK((status='reserved') = (auth_token IS NULL)),
-		CHECK((status='reserved') = (started_at IS NULL)),
-		CHECK(status!='running' OR session_id IS NOT NULL)
-	) STRICT`,
-	sql`CREATE TABLE templates (
-		key TEXT PRIMARY KEY,
-		name TEXT NOT NULL UNIQUE,
-		version TEXT UNIQUE,
-		url TEXT,
-		state TEXT CHECK(state IN ('unchecked','ready')),
-		saved_at TEXT,
-		login_session TEXT UNIQUE,
-		login_url TEXT,
-		CHECK(version IS NOT NULL OR login_session IS NOT NULL),
-		CHECK((login_session IS NULL) = (login_url IS NULL)),
-		CHECK((version IS NULL) = (saved_at IS NULL) AND (version IS NULL) = (state IS NULL))
-	) STRICT`,
-];
+// Bun embeds only the current schema. The upgrade history stays in the archive.
+export const schema =
+	(import.meta as ImportMeta & { boathookSchema?: Schema }).boathookSchema ??
+	(
+		require("./sqlite/migrations.ts") as typeof import("./sqlite/migrations.ts")
+	).latestSchema();
 
 const uuid =
 	/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -170,6 +128,14 @@ function countSaved(db: Database) {
 	);
 }
 
+export function saveCleanup(db: Database, state: CleanupState) {
+	db.run(
+		sql`INSERT INTO settings(id,revision,source,cleanup) VALUES (1,0,'{}',?)
+			ON CONFLICT(id) DO UPDATE SET cleanup=excluded.cleanup`,
+		[encode(state)],
+	);
+}
+
 export const sqliteStorage: Storage = {
 	settings(root) {
 		const store = database(root, schema);
@@ -194,13 +160,7 @@ export const sqliteStorage: Storage = {
 				});
 			},
 			saveCleanup(state) {
-				store.write(true, (db) => {
-					db.run(
-						sql`INSERT INTO settings(id,revision,source,cleanup) VALUES (1,0,'{}',?)
-							ON CONFLICT(id) DO UPDATE SET cleanup=excluded.cleanup`,
-						[encode(state)],
-					);
-				});
+				store.write(true, (db) => saveCleanup(db, state));
 			},
 			replace(source, expected) {
 				return store.write(expected === 0, (db) => {

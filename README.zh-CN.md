@@ -609,6 +609,7 @@ boathook --json config global apply ./settings.jsonc --if-revision 7
 ~/.boathook/                        # 默认状态目录
 ├── boathook.db                     # 本机私有数据库，四张表
 ├── backup-<version>.tar            # 仅首次从 JSON 升级时生成的私有备份
+├── backup-v<N>-<time>.db           # 仅结构升级时保留的 SQLite 私有备份
 ├── sessions/                       # 所有会话
 │   └── <key>/                      # 由会话名得到的目录键
 │       ├── profile/                # Chrome 用户资料和登录态
@@ -952,6 +953,14 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 
 在 macOS（Apple Silicon 或 Intel）和 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。CLI 自动选择对应平台的发行包，沿用原状态目录。版本检查不会校验已有数据的兼容性。
 
+**已有 SQLite 数据库时升级**
+
+继续用标准发行包运行 `boathook upgrade`。`boathook.db` 的结构版本独立于 CLI 版本。结构版本相同时跳过迁移和备份。跨多个版本升级时，安装器先在私有副本上依次演练所有缺少的步骤，再请你确认停机。只想预检时，在解压的发行包里运行 `bash install.sh --dry-run`。
+
+停机后，安装器核对最新保存的状态，在原目录内写入私有备份 `backup-v<N>-<time>.db`，再用一个 SQLite 事务完成全部步骤。表结构、完整性和外键检查通过后才切换命令入口。备份只含旧数据库，可能包含敏感设置，请妥善保管。浏览器资料和插件文件留在原处。用 `boathook session start NAME` 重开已停止的会话。
+
+任何一步失败都会回滚数据库。安装器拒绝未知结构和数据库降级。切换命令入口时若进程意外中断，请保留两版程序、备份和命令旁可能留下的 `.boathook-<version>.previous` 链接，重新运行同一发行包的安装器以恢复升级。数据库和文件系统无法保证断电时同时提交。
+
 **首次从 9.5.0、9.6.0 或 9.7.0 升级到 SQLite**
 
 - Linux x86-64 直接运行 `boathook upgrade`。旧版 Mac 命令会返回 `UPGRADE_UNSUPPORTED_PLATFORM`，请重跑一次[快速上手](#快速上手)中的安装命令。之后两端都用 `boathook upgrade`。
@@ -960,7 +969,7 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 - `~/.boathook/` 继续使用原路径。全局 JSONC 原文、会话配置与覆盖项、标签 ID、名称、顺序、网址和当前页均保留。会话的 Chrome 资料和 `plugins/` 中的所有包留在原处，已保存模板的资料按版本整理。用 `boathook session start NAME` 重开会话，核对 `boathook --session NAME tab list`、`boathook template list`、`boathook plugin list` 和 `boathook --session NAME plugin list`。
 - 旧版 `session reseed` 后尚未重开的会话可能没有标签记录。安装器会列出这类模板会话，重开时会打开配置的入口页或 `about:blank`。主动关闭全部标签后保存的空列表仍为空。
 
-**备份与恢复**
+**首次导入 JSON 的备份与恢复**
 
 请为配置、会话、登录资料和插件的备份预留空间。`~/.boathook/backup-9.7.0.tar` 中的版本号取自旧版。归档权限为 `0600`，内含未加密的登录资料和配置。它记录升级时的状态，独立于会话清理策略。核对迁移结果后请妥善保管或安全删除。
 

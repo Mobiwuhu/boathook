@@ -40,6 +40,8 @@ import {
 	verify,
 } from "./records.ts";
 
+export { probeDatabase, upgradeDatabase } from "./upgrade-db.ts";
+
 // The release installer holds locks/install.lock. Also fence the 9.x installer,
 // cleanup worker, pending launches and updates to the old catalogs and profiles.
 function locked<T>(paths: string[], run: () => Promise<T>): Promise<T> {

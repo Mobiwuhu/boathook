@@ -20,7 +20,10 @@ import { withLanguage } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { SessionRecord } from "../../packages/core/src/session/store.ts";
 import type { TabSnapshot } from "../../packages/core/src/session/tab-state.ts";
-import { sqliteStorage as storage } from "../../packages/core/src/storage/sqlite.ts";
+import {
+	schema,
+	sqliteStorage as storage,
+} from "../../packages/core/src/storage/sqlite.ts";
 
 let root: string;
 beforeEach(() => {
@@ -517,7 +520,7 @@ test("settings revision overflow fails without replacing the last good source", 
 });
 
 test.each([
-	"PRAGMA user_version=2",
+	`PRAGMA user_version=${schema.version + 1}`,
 	"UPDATE sessions SET revision='00000000-0000-0000-0000-000000000000'",
 	"DROP TABLE sessions",
 	"CREATE TABLE unknown (note TEXT)",
@@ -726,10 +729,11 @@ test("a disappearing rollback journal is rechecked without trusting its replacem
 	removed.nlink = 0;
 	const original = fs.lstatSync;
 	let journalReads = 0;
-	const stat = spyOn(fs, "lstatSync").mockImplementation((path, options) => {
-		if (path === journal && ++journalReads === 1) return removed;
+	const stat = spyOn(fs, "lstatSync").mockImplementation(((path, options) => {
+		if (path === journal && !options?.bigint && ++journalReads === 1)
+			return removed;
 		return original(path, options);
-	});
+	}) as typeof original);
 	try {
 		expect(settings.read()).toEqual({ source: "{}", revision: 1 });
 		expect(journalReads).toBe(2);

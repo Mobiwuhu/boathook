@@ -8,6 +8,7 @@ import { readIdleDeletionMs } from "../config/local.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { inspectProcess, signalProcess } from "../runtime/process-identity.ts";
+import type { CleanupState } from "../storage/contract.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { storage } from "../storage/index.ts";
 import { lockDirectory, stateRoot } from "../storage/paths.ts";
@@ -116,7 +117,7 @@ export async function scheduleRemoval() {
 export async function activateRetention(
 	entry: string,
 	binary: string,
-	link: () => Promise<void>,
+	link: (cleanup: CleanupState) => Promise<void>,
 ) {
 	const owner = registry();
 
@@ -126,15 +127,16 @@ export async function activateRetention(
 			const previous = installed.worker;
 			const sessions = await listDirectories(join(stateRoot(), "sessions"));
 			const enabled = await readIdleDeletionMs().catch(() => !!previous);
-			owner.save({
+			const next = {
 				entry,
 				worker:
 					enabled && sessions.length
 						? launchWorker(owner, [binary])
 						: undefined,
-			});
+			};
+			owner.save(next);
 			try {
-				await link();
+				await link(next);
 			} catch (error) {
 				owner.save(installed);
 				throw error;

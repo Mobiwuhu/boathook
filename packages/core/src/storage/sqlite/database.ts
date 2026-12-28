@@ -193,11 +193,15 @@ const readWrite =
 
 type OpenMode = "read" | "recover" | "write" | "create";
 
-function configure(db: Database, mode: OpenMode | "probe", reason?: "stop") {
+function configure(
+	db: Database,
+	mode: OpenMode | "probe",
+	reason?: "stop" | "upgrade",
+) {
 	// Readers and final saves can wait for another session's flush. Keep
 	// background writes and their probes short while commands are admitted.
 	db.run(
-		mode === "read" || mode === "recover" || reason === "stop"
+		mode === "read" || mode === "recover" || reason !== undefined
 			? sql`PRAGMA busy_timeout=500`
 			: sql`PRAGMA busy_timeout=50`,
 	);
@@ -221,38 +225,74 @@ function configure(db: Database, mode: OpenMode | "probe", reason?: "stop") {
 		unavailable();
 }
 
+// Installer discovery must not run ordinary settings queries on an old schema.
+export function installedVersion(root: string) {
+	return protect(() => {
+		const path = checkedPath(join(root, "boathook.db"));
+		const mode = inspect(path);
+		if (!mode) return;
+		using db = new Database(path, mode === "read" ? readOnly : readWrite);
+		configure(db, mode);
+		return versionOf(db);
+	});
+}
+
+export type Schema = { version: number; definitions: string[] };
+
+function versionOf(db: Database) {
+	return (
+		db.query<{ user_version: number }, []>(sql`PRAGMA user_version`).get()
+			?.user_version ?? unavailable()
+	);
+}
+
+export function setVersion(db: Database, version: number) {
+	if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647)
+		unavailable();
+	// PRAGMA assignments do not accept bound parameters. Only validated integers enter the SQL.
+	db.run(sql`PRAGMA user_version=` + version);
+}
+
+export function definitions(db: Database) {
+	return db
+		.query<{ sql: string }, []>(
+			sql`SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid`,
+		)
+		.all()
+		.map((row) => row.sql);
+}
+
+export function validateSchema(db: Database, schema: Schema) {
+	const objects = definitions(db);
+	if (
+		versionOf(db) !== schema.version ||
+		objects.length !== schema.definitions.length ||
+		objects.some((definition, i) => definition !== schema.definitions[i]) ||
+		db.query(sql`PRAGMA quick_check(1)`).values()[0]?.[0] !== "ok"
+	)
+		unavailable();
+}
+
 function connect<T>(
 	path: string,
-	schema: readonly string[],
+	schema: Schema,
 	mode: OpenMode,
 	run: (db: Database) => T,
-	reason?: "stop",
+	reason?: "stop" | "upgrade",
 ): T {
 	using db = new Database(path, mode === "read" ? readOnly : readWrite);
 	configure(db, mode, reason);
 	const work = db.transaction(() => {
 		if (mode === "create") {
-			for (const statement of schema) db.run(statement);
-			db.run(sql`PRAGMA user_version=1`);
-		} else {
-			const objects = db
-				.query(
-					sql`SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid`,
-				)
-				.values();
-			if (
-				objects.length !== schema.length ||
-				objects.some(([definition], i) => definition !== schema[i]) ||
-				db.query(sql`PRAGMA user_version`).values()[0]?.[0] !== 1 ||
-				db.query(sql`PRAGMA quick_check(1)`).values()[0]?.[0] !== "ok"
-			)
-				unavailable();
-		}
+			for (const statement of schema.definitions) db.run(statement);
+			setVersion(db, schema.version);
+		} else validateSchema(db, schema);
 		return run(db);
 	});
-	return mode === "read" || mode === "recover"
-		? work.deferred()
-		: work.immediate();
+	if (mode === "read" || mode === "recover") return work.deferred();
+	// Take the exclusive lock before switching the executable. An outstanding
+	// reader must block the upgrade before the rename, never at COMMIT.
+	return reason === "upgrade" ? work.exclusive() : work.immediate();
 }
 
 // Only a closed database containing its first committed row becomes visible.
@@ -260,7 +300,7 @@ function connect<T>(
 function create<T>(
 	path: string,
 	sessionDirectory: string | undefined,
-	schema: readonly string[],
+	schema: Schema,
 	run: (db: Database) => T,
 ) {
 	const directory = ensurePrivateDirectory(dirname(path));
@@ -295,7 +335,7 @@ function create<T>(
 // its database-only operation to the winner, with all preconditions checked again.
 export function database(
 	root: string,
-	schema: readonly string[],
+	schema: Schema,
 	sessionDirectory?: string,
 ) {
 	const location = join(root, "boathook.db");
@@ -311,7 +351,7 @@ export function database(
 		write<T>(
 			allowCreate: boolean,
 			apply: (db: Database) => T,
-			reason?: "stop",
+			reason?: "stop" | "upgrade",
 		): T {
 			return protect(() => {
 				const path = checkedPath(location);

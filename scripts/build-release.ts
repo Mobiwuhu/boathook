@@ -89,9 +89,9 @@ const ffmpeg = {
 };
 const executables = ["bin/boathook", "install.sh"];
 const installerShell = "scripts/install-entry.sh";
-// Only the extracted release needs the importer. It shares the CLI's Bun runtime
+// Only the extracted release needs the migration module. It shares the CLI's Bun runtime
 // and dependencies, but is never copied into the installed release.
-const importer = "install-json.mjs";
+const importer = "install-state.mjs";
 type PackagedPlugin = { id: string; version: string; file: string };
 
 async function run(args: string[], cwd = repo): Promise<void> {

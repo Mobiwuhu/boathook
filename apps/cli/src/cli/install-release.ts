@@ -155,7 +155,10 @@ async function stopForUpgrade(
 		if (!isatty(0))
 			throw new Error(
 				migration
-					? t("release.migration.noninteractive", { notice: migration.notice })
+					? t("release.migration.noninteractive", {
+							notice: migration.notice,
+							names: names || t("release.installUpgrade.none"),
+						})
 					: t("release.installUpgrade.upgradeRequiresClosingSessions") +
 							names +
 							t("release.installUpgrade.pleasePassYesConfirmOrStop"),
@@ -343,12 +346,23 @@ export type MigrationHost = {
 
 // Fixed path inside the checksummed, unpacked archive. A normal installation
 // contains neither the module nor an option to supply an arbitrary script.
-async function migrate(entry: string, target: string, mode: string) {
-	const path = join(dirname(process.execPath), "..", "install-json.mjs");
-	const module: { migrate(host: MigrationHost): Promise<void> } = await import(
-		path
-	);
-	await module.migrate({
+async function migrate(
+	operation: string,
+	entry: string,
+	target: string,
+	mode: string,
+) {
+	const path = join(dirname(process.execPath), "..", "install-state.mjs");
+	const module: {
+		probeDatabase(): Promise<string | undefined>;
+		upgradeDatabase(host: MigrationHost): Promise<void>;
+		migrate(host: MigrationHost): Promise<void>;
+	} = await import(path);
+	if (operation === "probe")
+		return console.log((await module.probeDatabase()) ?? "");
+	const run =
+		operation === "upgrade-db" ? module.upgradeDatabase : module.migrate;
+	await run({
 		manifest: await packageManifest(),
 		entry,
 		target,
@@ -375,8 +389,12 @@ export async function runReleaseInstaller([
 ]: string[]) {
 	try {
 		if (operation === "manifest") return await printManifest(first);
-		if (operation === "migrate")
-			return await migrate(first, second, source ?? "");
+		if (
+			operation === "migrate" ||
+			operation === "upgrade-db" ||
+			operation === "probe"
+		)
+			return await migrate(operation, first, second, source ?? "");
 		if (operation === "rename") return await rename(first, second);
 		await withLocalConfig(async () => {
 			// Verify the candidate can read the settings before stopping sessions,
