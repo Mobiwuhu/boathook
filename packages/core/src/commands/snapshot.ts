@@ -42,6 +42,7 @@ type SearchResult = { paths: Map<AccessibilityNode, number[]>; total: number };
 type SnapshotOptions = SnapshotView & {
 	search?: Search;
 	since?: string;
+	delta?: boolean;
 	observation?: { baseId?: string };
 	json?: boolean;
 	identity?: TabState["identity"];
@@ -257,8 +258,8 @@ async function prepareView(
 	boxes?: Map<string, Annotation["box"]>,
 ) {
 	const scope = await snapshotScope(page, view.selector);
-	// An observed view must never request or retain form previews.
-	const values = !options.observation;
+	// An incremental view must never request or retain form previews.
+	const values = !options.delta && !options.observation;
 	return {
 		source: scope.source,
 		boxes,
@@ -343,7 +344,10 @@ export async function handleSnapshot(
 		const prepared = await prepareView(page, view, options, boxes);
 		const state = options.identity?.refs;
 		const previous = state?.baseline;
-		const observation = options.observation;
+		// A direct read uses the latest view. An action is tied to its admitted base.
+		const delta =
+			options.observation ??
+			(options.delta ? { baseId: previous?.id } : undefined);
 		let baseline: SnapshotBaseline | undefined;
 		const snapshot = options.identity && {
 			tabId: options.identity.id,
@@ -355,7 +359,7 @@ export async function handleSnapshot(
 				...prepared,
 				expectedNavigation,
 				snapshotId: snapshot?.snapshotId,
-				jsonSnapshot: !!options.json && !observation && !annotate,
+				jsonSnapshot: !!options.json && !delta && !annotate,
 			},
 			async (
 				title,
@@ -412,8 +416,7 @@ export async function handleSnapshot(
 					!options.since &&
 					!prepared.blocked &&
 					!formatted?.truncated &&
-					(observation ||
-						!flatten(visible).some((node) => node.value !== undefined))
+					(delta || !flatten(visible).some((node) => node.value !== undefined))
 				) {
 					baseline = snapshotBaseline(
 						snapshot.snapshotId,
@@ -427,7 +430,7 @@ export async function handleSnapshot(
 						]),
 						body,
 					);
-					if (baseline && previous && previous.id === observation?.baseId) {
+					if (baseline && previous && previous.id === delta?.baseId) {
 						const reply = deltaReply(
 							previous,
 							baseline,
@@ -439,7 +442,7 @@ export async function handleSnapshot(
 				}
 				if (typeof body === "string") {
 					const data =
-						observation && snapshot
+						delta && snapshot
 							? /* i18n-technical: snapshot wire header */ `full r${version.revision} ${snapshot.snapshotId}\n${body}`
 							: body;
 					return { ok: true, data };

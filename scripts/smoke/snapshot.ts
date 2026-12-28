@@ -160,6 +160,11 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		for (const args of [
 			["--since"],
 			["--since", "s-a", "--since", "s-b"],
+			["--delta", "--delta"],
+			["--delta", "--since", "s"],
+			["--delta", "--text", "one"],
+			["--delta", "--regex", "one"],
+			["--delta", "extra"],
 			["--regex", "("],
 			["--regex", "(a+)+"],
 			["--text", "x", "--regex", "y"],
@@ -459,6 +464,15 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			await cli("eval", "document.querySelector('#grid').dataset.clicked"),
 			"row-17",
 		);
+		const repeated = await json("snapshot", "--delta");
+		assert.equal(repeated.kind, "unchanged");
+		assert.equal(repeated.baseSnapshotId, changed.snapshotId);
+		assert.equal(repeated.nodes, undefined);
+		await cli("--snapshot-id", repeated.snapshotId, "click", "#check");
+		const edited = await json("snapshot", "--delta");
+		assert.equal(edited.kind, "delta");
+		assert.equal(edited.baseSnapshotId, repeated.snapshotId);
+		assert.equal(edited.nodes, undefined);
 		const grid = await read("--selector", "#grid");
 		assert.equal(byName(grid.nodes, "Shadow field").value, "in-shadow");
 		assert.equal(byName(grid.nodes, "Shadow code").value, undefined);
@@ -511,11 +525,15 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			["--depth", "2", "-d", "3"],
 			["extra"],
 			["-f"],
-			["--delta"],
 			["--full"],
 		])
 			await fail("snapshot", ...args);
-		const schema = JSON.parse(await run("--json", "help", "snapshot")).data
+		assert(
+			(await run("--boathook-complete", "bash", "snapshot", "--d"))
+				.split("\n")
+				.includes("--delta"),
+		);
+		const schema = JSON.parse(await run("--json", "snapshot", "--help")).data
 			.commands[0];
 		assert.deepEqual(schema.flags, [
 			"-i",
@@ -532,6 +550,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--regex",
 			"--max-results",
 			"--since",
+			"--delta",
 		]);
 		// A compact poll retires the previous refs even inside a batch. Never
 		// dispatch the queued write after the rejected click, or replay a write.
