@@ -13,6 +13,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -58,6 +59,37 @@ function entry(path: string) {
 	return lstatSync(path, { throwIfNoEntry: false });
 }
 
+function trustedOwner(info: Stats) {
+	return info.uid === 0 || info.uid === process.getuid?.();
+}
+
+// A managed home can be a system link or live on a separately owned volume.
+// Limit that exception to the path to the user's home, above the selected root.
+function onHomePath(component: string, path: string) {
+	const root = stateRoot();
+	if (!path.startsWith(`${root}/`)) return false;
+	const home = resolve(homedir());
+	const physical = realpathSync.native(home);
+	const owner = entry(physical);
+	if (!owner?.isDirectory() || owner.uid !== process.getuid?.()) return false;
+	// realpath skips the mount ancestors when opening via the system alias.
+	if (physical !== home) {
+		for (let dir = dirname(physical); dir !== "/"; dir = dirname(dir)) {
+			const parent = entry(dir);
+			if (
+				!parent?.isDirectory() ||
+				(!trustedOwner(parent) && (parent.mode & 0o022) !== 0)
+			)
+				return false;
+		}
+	}
+	return [home, physical].some(
+		(base) =>
+			(component === base || base.startsWith(`${component}/`)) &&
+			root.startsWith(`${base}/`),
+	);
+}
+
 // Check the full path even before recursively creating a missing session.
 // A caller can select the same root via a parent alias (like the socket).
 // Never follow links at the selected root or anywhere below it.
@@ -72,7 +104,8 @@ function checkedPath(location: string) {
 		const info = entry(next);
 		if (info?.isSymbolicLink()) {
 			const root = stateRoot();
-			const systemAlias = directory === "/" && info.uid === 0;
+			const systemAlias =
+				info.uid === 0 && (directory === "/" || onHomePath(logical, path));
 			if (
 				!systemAlias &&
 				!(
@@ -88,7 +121,8 @@ function checkedPath(location: string) {
 		if (
 			info &&
 			(!info.isDirectory() ||
-				(info.uid !== 0 && info.uid !== process.getuid?.()))
+				(!trustedOwner(info) &&
+					((info.mode & 0o022) !== 0 || !onHomePath(logical, path))))
 		)
 			unavailable();
 		directory = next;

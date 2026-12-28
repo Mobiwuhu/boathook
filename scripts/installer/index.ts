@@ -12,10 +12,12 @@ import { getLanguage, t } from "@boathook/i18n";
 import { installedPlugins } from "../../packages/core/src/plugins/catalog.ts";
 import { installPlugin } from "../../packages/core/src/plugins/install.ts";
 import { profileNameSchema } from "../../packages/core/src/session/name.ts";
+import { isSessionId } from "../../packages/core/src/session/paths.ts";
+import { storage } from "../../packages/core/src/storage/index.ts";
 import { stateRoot } from "../../packages/core/src/storage/paths.ts";
 import { assertUpgradeCompatibility } from "./compatibility.ts";
 import { migrate } from "./migrate.ts";
-import { Refusal } from "./records.ts";
+import { Refusal, stat, unknownKeys } from "./records.ts";
 import { activateRetention } from "./retention.ts";
 import { probeDatabase, upgradeDatabase } from "./upgrade-db.ts";
 
@@ -34,6 +36,9 @@ delete env.BUN_BE_BUN;
 function isSession(value: unknown): value is Session {
 	if (!value || typeof value !== "object") return false;
 	const { name, state, pid } = value as Record<string, unknown>;
+	// Unreadable records are identified by the directory key, never a CLI name.
+	if (state === "unknown" && typeof name === "string" && name.startsWith("@"))
+		return isSessionId(name.slice(1));
 	return (
 		profileNameSchema.safeParse(name).success &&
 		(state === "stopped" ||
@@ -45,6 +50,8 @@ function isSession(value: unknown): value is Session {
 				pid > 0))
 	);
 }
+
+class InventoryUnavailable extends Error {}
 
 async function previousCommand(
 	entry: string,
@@ -68,7 +75,7 @@ async function previousCommand(
 	let result: {
 		ok?: boolean;
 		data?: unknown;
-		error?: { message?: string };
+		error?: { code?: string; message?: string };
 	} | null;
 	try {
 		result = JSON.parse(output);
@@ -77,11 +84,19 @@ async function previousCommand(
 			errors.trim() || t("release.installUpgrade.previousInvalidReply"),
 		);
 	}
-	if (code !== 0 || result?.ok !== true)
-		throw new Error(
+	if (code !== 0 || result?.ok !== true) {
+		const message =
 			result?.error?.message ??
-				(errors.trim() || t("release.installUpgrade.previousCommandFailed")),
-		);
+			(errors.trim() || t("release.installUpgrade.previousCommandFailed"));
+		if (
+			args[0] === "session" &&
+			args[1] === "list" &&
+			result?.ok === false &&
+			result.error?.code === "STORAGE_UNAVAILABLE"
+		)
+			throw new InventoryUnavailable(message);
+		throw new Error(message);
+	}
 	return result.data;
 }
 
@@ -94,13 +109,6 @@ async function sessionInventory(entry: string): Promise<Session[]> {
 	const starting = sessions.find(({ state }) => state === "starting");
 	if (starting)
 		throw new Refusal(t("release.database.pending", { name: starting.name }));
-	const unknown = sessions.filter(({ state }) => state === "unknown");
-	if (unknown.length)
-		throw new Error(
-			t("release.installUpgrade.unableConfirmSessionStatus") +
-				unknown.map(({ name }) => name).join("、") +
-				t("release.installUpgrade.pleaseConfirmTheseSessionsHaveStopped"),
-		);
 	return sessions;
 }
 
@@ -151,12 +159,13 @@ async function shutdownCommands(entry: string) {
 async function stopForUpgrade(
 	entry: string,
 	mode: string,
-	migration?: { notice: string; sessions: Session[] },
+	preview?: { notice?: string; sessions: Session[] },
 ) {
 	const running = runningSessions(
-		migration?.sessions ?? (await sessionInventory(entry)),
+		preview?.sessions ?? (await sessionInventory(entry)),
 	);
-	if (!running.length && !migration) return;
+	const notice = preview?.notice;
+	if (!running.length && !notice) return;
 	const names = running.map(({ name }) => name).join("、");
 	if (mode === "--check-stopped")
 		throw new Error(
@@ -165,16 +174,16 @@ async function stopForUpgrade(
 	if (mode !== "--yes") {
 		if (!isatty(0))
 			throw new Error(
-				migration
+				notice
 					? t("release.migration.noninteractive", {
-							notice: migration.notice,
+							notice,
 							names: names || t("release.installUpgrade.none"),
 						})
 					: t("release.installUpgrade.upgradeRequiresClosingSessions") +
 							names +
 							t("release.installUpgrade.pleasePassYesConfirmOrStop"),
 			);
-		if (!confirm(names, migration?.notice))
+		if (!confirm(names, notice))
 			throw new Error(
 				t("release.installUpgrade.upgradeCancelledContinuingCurrentVersion"),
 			);
@@ -195,12 +204,12 @@ async function stopForUpgrade(
 			if (
 				!isSession(session) ||
 				session.name !== name ||
-				session.state === "unknown" ||
 				session.state === "starting"
 			)
 				throw new Error(
 					t("release.installUpgrade.unableConfirmCurrentSessionStatus"),
 				);
+			if (session.state === "unknown") continue;
 			let receipt: unknown;
 			if (session.state === "running") {
 				if (session.pid !== pid)
@@ -238,6 +247,27 @@ async function stopForUpgrade(
 			);
 		}
 	}
+}
+
+// Same-schema upgrades can use the verified candidate to manage sessions if
+// the installed CLI cannot open a managed home. Never assume the list is empty.
+async function stopCurrent(entry: string, mode: string, candidate?: string) {
+	let sessions: Session[];
+	try {
+		sessions = await sessionInventory(entry);
+	} catch (error) {
+		if (
+			!(error instanceof InventoryUnavailable) ||
+			!candidate ||
+			candidate === entry ||
+			!stat(storage().settings(stateRoot()).location)?.isFile()
+		)
+			throw error;
+		entry = candidate;
+		sessions = await sessionInventory(entry);
+	}
+	await assertUpgradeCompatibility(undefined, unknownKeys(sessions));
+	return stopForUpgrade(entry, mode, { sessions });
 }
 
 async function initializeSettings(entry: string) {
@@ -408,8 +438,7 @@ export async function runReleaseInstaller([
 				case "inspect":
 					return assertUpgradeCompatibility();
 				case "stop":
-					await assertUpgradeCompatibility();
-					return stopForUpgrade(first, second);
+					return stopCurrent(first, second, source);
 				default:
 					throw new Error(t("installer.usage"));
 			}

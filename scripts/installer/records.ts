@@ -149,15 +149,34 @@ function templates(root: string) {
 }
 
 export type Inventory = Awaited<ReturnType<MigrationHost["sessionInventory"]>>;
+export function unknownKeys(inventory: Inventory) {
+	const ignored = new Set<string>();
+	for (const { name, state } of inventory) {
+		if (state !== "unknown") continue;
+		const key = name.startsWith("@") ? name.slice(1) : namedId(name);
+		check(isSessionId(key));
+		ignored.add(key);
+	}
+	return ignored;
+}
+
 export function records(root: string, inventory: Inventory, offline: boolean) {
 	const base = join(root, "sessions");
-	const keys = inventory.map((row) => namedId(row.name)).sort();
-	check(
-		isDeepStrictEqual(keys, entries(base)) &&
-			new Set(keys).size === keys.length,
-	);
-	const sessions = inventory.map((row) => {
+	const ignored = unknownKeys(inventory);
+	const known = inventory.filter((row) => row.state !== "unknown");
+	const keys = new Set(known.map((row) => namedId(row.name)));
+	check(keys.size === known.length);
+	for (const key of entries(base)) {
+		if (keys.has(key)) continue;
+		// 9.x omits directories with no session.json from its list entirely.
+		check(isSessionId(key));
+		const dir = owned(join(base, key), true);
+		check(ignored.has(key) || !stat(join(dir, "session.json")));
+		ignored.add(key);
+	}
+	const sessions = known.map((row) => {
 		const key = namedId(row.name);
+		check(!ignored.has(key));
 		const dir = owned(join(base, key), true);
 		const profile = owned(join(dir, "profile"), true);
 		const record = sessionSchema.parse(json(join(dir, "session.json")));
@@ -212,7 +231,7 @@ export function records(root: string, inventory: Inventory, offline: boolean) {
 		}
 		return { key, dir, record, tabs, usage };
 	});
-	return { sessions, templates: templates(root) };
+	return { sessions, templates: templates(root), ignored };
 }
 export type Records = ReturnType<typeof records>;
 export async function validatePlugins(

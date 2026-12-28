@@ -16,7 +16,7 @@ import { readTemplate } from "../../packages/core/src/session/template-record.ts
 import { storage } from "../../packages/core/src/storage/index.ts";
 import { stateRoot } from "../../packages/core/src/storage/paths.ts";
 import type { Session } from "./index.ts";
-import { Refusal } from "./records.ts";
+import { Refusal, unknownKeys } from "./records.ts";
 
 const identity = z.object({ name: profileNameSchema });
 function pending(name: string): never {
@@ -49,6 +49,7 @@ function tabIssue(path: string, snapshot: unknown): string | undefined {
 
 export async function assertUpgradeCompatibility(
 	sessions?: Session[],
+	ignored = unknownKeys(sessions ?? []),
 ): Promise<void> {
 	const issues: string[] = [];
 	const running = new Map<string, number>();
@@ -57,11 +58,15 @@ export async function assertUpgradeCompatibility(
 	}
 	const root = stateRoot();
 	const inventory = storage().sessionInventory(root);
-	const directories = await sessionDirectories(inventory.keys);
+	const keys = new Set(inventory.keys);
+	const directories = await sessionDirectories(keys);
 	const path = storage().settings(root).location;
 	for (const key of storage().templates(root).keys()) await readTemplate(key);
 	for (const directory of directories.sort()) {
 		const key = basename(directory);
+		// A directory alone does not identify a session. Runtime-only keys
+		// still participate in the launch and daemon checks below.
+		if (!keys.has(key) || ignored.has(key)) continue;
 		const snapshot = inventory.get(key);
 		// A failed launch may have no published session for the old CLI to list.
 		// Only the owner of the profile lock can clear its reservation.
