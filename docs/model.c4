@@ -63,8 +63,8 @@ model {
     installer = container '发行包安装器' {
       technology 'Bash · Bun'
       summary '仅在安装时执行预检、确认、停机、升级和恢复。'
-      description '旧 JSON 在私有目录导入固定的 V1，再与已有 SQLite 库共用增量 SQL。升级前核对运行登记、会话资料、模板、标签和插件。由旧版本确认并停止会话。重新检查最终快照，保留私有备份后切换命令入口，并在提交后核实新版回收进程的身份与就绪回执。'
-      metadata { sources ['install.sh', 'scripts/installer/index.ts', 'scripts/installer/migrate.ts', 'scripts/installer/records.ts', 'scripts/installer/upgrade-db.ts', 'scripts/installer/compatibility.ts', 'scripts/installer/retention.ts'] }
+      description '旧 JSON 在私有目录导入固定的 V1，再与已有 SQLite 库共用增量 SQL。升级前核对运行登记、会话资料、模板、标签和插件，由旧版确认并停止会话。安装器在 backups/ 独立保存首次迁移归档和结构升级前的快照。切换入口、提交并回读成功后才替换上一次快照。提交后核实新版回收进程的身份与就绪回执。'
+      metadata { sources ['install.sh', 'scripts/installer/index.ts', 'scripts/installer/backups.ts', 'scripts/installer/migrate.ts', 'scripts/installer/records.ts', 'scripts/installer/upgrade-db.ts', 'scripts/installer/compatibility.ts', 'scripts/installer/retention.ts'] }
     }
 
     config = component 'Core 配置' {

@@ -96,7 +96,7 @@ function checkedPath(location: string) {
 	return join(directory, basename(path));
 }
 
-function checkFile(file: Stats) {
+export function checkFile(file: Stats) {
 	if (
 		!file.isFile() ||
 		file.uid !== process.getuid?.() ||
@@ -232,7 +232,7 @@ export function installedVersion(root: string) {
 
 export type Schema = { version: number; definitions: string[]; image: string };
 
-function versionOf(db: Database) {
+export function versionOf(db: Database) {
 	return (
 		db.query<{ user_version: number }, []>(sql`PRAGMA user_version`).get()
 			?.user_version ?? unavailable()

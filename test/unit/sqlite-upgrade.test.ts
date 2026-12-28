@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	readlinkSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -262,6 +263,7 @@ test("refuse holes, reordered steps and unsafe backups", () => {
 	expect(() => schemaAt([...history, history[1]])).toThrow();
 	const change = databaseUpgrade(root, history);
 	assert(change);
+	expect(() => change.commit(change.snapshot(), file, {}, () => {})).toThrow();
 	symlinkSync(file, backup);
 	expect(() =>
 		change.commit(change.snapshot(), backup, {}, () => {}),
@@ -286,7 +288,7 @@ for (const statement of [
 
 // Use a separate process so its synthetic future schema never becomes the test
 // runner's storage contract. Stop at the actual rename, before SQLite COMMIT.
-test("the installer resumes an interrupted entry switch with the original CLI", () => {
+function installer(from = 1) {
 	const entry = join(root, "boathook");
 	const previous = join(root, "releases/10.0.0/bin/boathook");
 	const target = join(root, "releases/10.1.0/bin/boathook");
@@ -295,7 +297,7 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
 		writeFileSync(path, "fixture");
 	}
 	symlinkSync(previous, entry);
-	database(root, schemaAt(history, 1)).write(false, (db) =>
+	database(root, schemaAt(history, from)).write(false, (db) =>
 		db.run("DELETE FROM sessions"),
 	);
 	function install(mode: string) {
@@ -312,6 +314,7 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
    const {entry,target,previous,mode}=process.env;
    const rename=fs.renameSync;
    spyOn(fs,'renameSync').mockImplementation((src,dest)=>{
+    if(mode==='after-commit' && dest.endsWith('/previous.db'))process.kill(process.pid,'SIGKILL');
     rename(src,dest);
     if(dest===entry && mode==='kill')process.kill(process.pid,'SIGKILL');
    });
@@ -344,8 +347,13 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
 		const result = install(mode);
 		assert(result.success, result.stderr.toString());
 	}
-	const backups = () =>
-		readdirSync(root).filter((name) => name.startsWith("backup-v1-"));
+	return { entry, previous, target, install, success };
+}
+
+test("the installer resumes an interrupted entry switch with the original CLI", () => {
+	const { entry, previous, target, install, success } = installer();
+	const dir = join(root, "backups");
+	const pending = join(dir, ".pending-v3.db");
 	// The old CLI cannot list an interrupted launch without a saved session.
 	// Refuse before any stop, even when the user has supplied --yes.
 	{
@@ -360,14 +368,14 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
 			expect(result.stderr.toString()).toContain("pending");
 			expect(existsSync(`${entry}.stop`)).toBe(false);
 			expect(readlinkSync(entry)).toBe(previous);
-			expect(backups()).toHaveLength(0);
+			expect(existsSync(dir)).toBe(false);
 		}
 		expect(db.run("DELETE FROM session_runtime").changes).toBe(1);
 	}
 	const before = readFileSync(file);
 	success("--dry-run");
 	expect(readFileSync(file)).toEqual(before);
-	expect(backups()).toHaveLength(0);
+	expect(existsSync(dir)).toBe(false);
 	expect(readlinkSync(entry)).toBe(previous);
 	const interrupted = install("kill");
 	assert.equal(
@@ -376,13 +384,81 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
 		interrupted.stderr.toString(),
 	);
 	expect(readlinkSync(entry)).toBe(target);
-	expect(backups()).toHaveLength(1);
+	expect(readdirSync(dir)).toEqual([".pending-v3.db"]);
+	expect(readFileSync(pending)).toEqual(before);
+	const inode = statSync(pending).ino;
 	success("--yes");
 	expect(version()).toBe(3);
 	expect(readlinkSync(entry)).toBe(target);
 	expect(existsSync(join(root, ".boathook-10.1.0.previous"))).toBe(false);
 	success("current");
-	expect(backups()).toHaveLength(2);
-	for (const name of backups())
-		expect(readFileSync(join(root, name))).toEqual(before);
+	expect(readdirSync(dir)).toEqual(["previous.db"]);
+	const previousDB = join(dir, "previous.db");
+	expect(statSync(previousDB).ino).toBe(inode);
+	expect(readFileSync(previousDB)).toEqual(before);
+	expect(statSync(dir).mode & 0o777).toBe(0o700);
+	expect(statSync(previousDB).mode & 0o777).toBe(0o600);
 }, 15000);
+
+test("only a verified commit replaces the last backup and interrupted rotation resumes without another stop", () => {
+	const dir = join(root, "backups");
+	mkdirSync(dir, { mode: 0o700 });
+	const last = join(dir, "previous.db");
+	const archive = join(dir, "legacy.tar");
+	writeFileSync(archive, "legacy", { mode: 0o600 });
+	renameSync(file, last);
+	seed(2);
+	const { entry, target, install, success } = installer(2);
+	const old = readFileSync(last);
+	const before = readFileSync(file);
+	expect(install("kill").signalCode).toBe("SIGKILL");
+	expect(readFileSync(last)).toEqual(old);
+	expect(install("after-commit").signalCode).toBe("SIGKILL");
+	expect(version()).toBe(3);
+	expect(readlinkSync(entry)).toBe(target);
+	expect(readFileSync(last)).toEqual(old);
+	rmSync(`${entry}.stop`);
+	success("--dry-run");
+	expect(readFileSync(last)).toEqual(old);
+	success("--yes");
+	success("current");
+	expect(existsSync(`${entry}.stop`)).toBe(false);
+	expect(readFileSync(last)).toEqual(before);
+	expect(readFileSync(archive, "utf8")).toBe("legacy");
+	expect(readdirSync(dir).sort()).toEqual(["legacy.tar", "previous.db"]);
+	expect(existsSync(join(root, ".boathook-10.1.0.previous"))).toBe(false);
+}, 15000);
+
+test("unsafe or unrelated backups block the installer before shutdown", () => {
+	const { install, entry } = installer();
+	const dir = join(root, "backups");
+	const before = readFileSync(file);
+	function refused() {
+		expect(install("--yes").success).toBe(false);
+		expect(existsSync(`${entry}.stop`)).toBe(false);
+		expect(readFileSync(file)).toEqual(before);
+	}
+	symlinkSync(root, dir);
+	refused();
+	rmSync(dir);
+	mkdirSync(dir, { mode: 0o700 });
+	const last = join(dir, "previous.db");
+	symlinkSync(file, last);
+	refused();
+	rmSync(last);
+	for (const path of [last, join(dir, ".pending-v3.db")]) {
+		writeFileSync(path, "foreign", { mode: 0o600 });
+		refused();
+		expect(readFileSync(path, "utf8")).toBe("foreign");
+		rmSync(path);
+	}
+	const pending = join(dir, ".pending-v3.db");
+	writeFileSync(pending, before, { mode: 0o600 });
+	{
+		using stale = new Database(pending);
+		stale.run("INSERT INTO settings(id,revision,source) VALUES (1,1,'{}')");
+	}
+	const staleImage = readFileSync(pending);
+	refused();
+	expect(readFileSync(pending)).toEqual(staleImage);
+});

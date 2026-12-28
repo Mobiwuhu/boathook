@@ -608,8 +608,9 @@ boathook --json config global apply ./settings.jsonc --if-revision 7
 ```text
 ~/.boathook/                        # Default state directory
 ├── boathook.db                     # Private database with four tables
-├── backup-<version>.tar            # Private backup from the first JSON upgrade only
-├── backup-v<N>-<time>.db           # Private SQLite copy before a schema change
+├── backups/                        # Private, created on the first backup
+│   ├── legacy.tar                  # Original state before the first JSON import
+│   └── previous.db                 # Database before the last successful schema upgrade
 ├── sessions/                       # Named sessions
 │   └── <key>/                      # Directory key derived from the session name
 │       ├── profile/                # Chrome profile and sign-in data
@@ -959,11 +960,13 @@ Keep using `boathook upgrade` with the standard release. The schema version in `
 
 If the installer reports an unfinished launch, check the named session with the old release. Let an active launch finish. After an interrupted launch, start and stop that session normally before retrying. Restore any missing session profile or saved template before upgrading. The installer leaves running sessions alone when these checks fail.
 
-After shutdown, the installer checks the latest saved state, writes a private `backup-v<N>-<time>.db` in the same directory and applies all steps in one SQLite transaction. It checks the resulting schema, integrity and foreign keys before switching commands. The backup contains the previous database, including sensitive settings. Profiles and plugin files stay in place. Keep the backup secure and reopen stopped sessions with `boathook session start NAME`.
+After shutdown, the installer checks the final state, saves a private snapshot and applies all missing steps in one SQLite transaction. It checks the schema, integrity and foreign keys before switching commands. Only after the commit and a successful read from the upgraded database does it replace `backups/previous.db`. A jump across multiple versions saves just the starting database. Save a separate copy before upgrading if you need to keep an older snapshot.
+
+The `backups/` directory has mode `0700` and its files have mode `0600`. The database can contain unencrypted secrets. Chrome profiles and plugin files stay in place. Reopen stopped sessions with `boathook session start NAME`.
 
 When idle deletion is enabled and sessions exist, the installer confirms the new cleanup process after the switch. If it cannot confirm startup after one retry, the upgrade stays in place. Check `cache/retention.log` and start a session to retry cleanup.
 
-A failed step rolls back the database. The installer refuses unknown schemas and downgrades. If interrupted during the command switch, preserve both releases, the backup and any `.boathook-<version>.previous` link next to the command. Rerun the same release’s installer to resume. SQLite and filesystem changes cannot commit atomically across a power loss.
+The installer refuses unknown schemas and downgrades. Failed migrations roll back before commit. If interrupted, keep both releases, everything under `backups/` (including any `.pending-v<N>.db`) and the `.boathook-<version>.previous` link next to the command. Rerun the same release’s installer. It verifies a pending snapshot before reusing it. If the database already committed, it finishes the backup without stopping sessions again. A power loss can interrupt the database and filesystem changes at different points.
 
 **First SQLite upgrade from 9.5.0, 9.6.0 or 9.7.0**
 
@@ -975,7 +978,7 @@ A failed step rolls back the database. The installer refuses unknown schemas and
 
 **JSON import backup and recovery**
 
-Allow room for a copy of your settings, profiles, sessions, templates and plugins. The backup filename includes the old version, for example `~/.boathook/backup-9.7.0.tar`. This private archive (`0600`) includes unencrypted credentials and settings. It is independent of idle session cleanup. Store it securely or remove it after checking the import.
+Allow room for a copy of your settings, profiles, sessions, templates and plugins. The installer archives the original data and the old command link in `~/.boathook/backups/legacy.tar`. This archive contains unencrypted credentials. Later database upgrades and idle cleanup leave it untouched. Store it securely or remove it after checking the import.
 
 A conflicting backup, mixed formats or unknown sessions block the switch. On ordinary activation errors the installer attempts to restore the original data and link. Reopen stopped sessions manually. The file moves cannot guarantee atomic recovery after power loss. If the installer reports a leftover `.json-upgrade`, pause other callers, preserve that directory, the backup and the old release, and check which version and state the command entry points to before retrying.
 

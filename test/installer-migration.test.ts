@@ -68,7 +68,7 @@ beforeEach(async () => {
 	put(target, "target");
 	symlinkSync(old, entry);
 	db = join(root, "boathook.db");
-	backup = join(root, "backup-9.7.0.tar");
+	backup = join(root, "backups/legacy.tar");
 	source = join(root, "config.json");
 	put(source, config);
 	session = join(root, "sessions", key);
@@ -127,6 +127,7 @@ function original() {
 	expect(existsSync(join(root, ".json-upgrade"))).toBe(false);
 	expect(existsSync(db)).toBe(false);
 	expect(existsSync(backup)).toBe(false);
+	expect(existsSync(dirname(backup))).toBe(false);
 }
 test("preflight then upgrade uses the last acknowledged tabs, retains the profile and archives the input", async () => {
 	const inode = statSync(profile).ino;
@@ -140,6 +141,8 @@ test("preflight then upgrade uses the last acknowledged tabs, retains the profil
 	await migrate(host);
 	expect(readlinkSync(entry)).toBe(host.target);
 	expect(statSync(backup).mode & 0o777).toBe(0o600);
+	expect(statSync(dirname(backup)).mode & 0o777).toBe(0o700);
+	expect(readdirSync(dirname(backup))).toEqual(["legacy.tar"]);
 	const contents = Bun.spawnSync(["tar", "-tf", backup]).stdout.toString();
 	for (const file of [
 		"config.json",
@@ -316,6 +319,7 @@ test("fails closed when the session lock is held, a launch is pending or shutdow
 for (const [scenario, corrupt] of Object.entries({
 	"mixed storage": () => put(db, "unrelated"),
 	"existing backup": () => put(backup, "keep"),
+	"linked backup directory": () => symlinkSync(scratch, dirname(backup)),
 	"bad JSONC": () => put(source, '{} {"password":"private-error"}'),
 	"bad active tab": () =>
 		put(join(session, "tabs.json"), { ...tabs, activeTabId: "missing" }),

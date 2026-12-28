@@ -1,6 +1,6 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -10,6 +10,7 @@ import type { CleanupState, TemplateSnapshot } from "../contract.ts";
 import { ensurePrivateDirectory } from "../files.ts";
 import { saveCleanup } from "../sqlite.ts";
 import {
+	checkFile,
 	conflict,
 	database,
 	installedVersion,
@@ -17,6 +18,7 @@ import {
 	sql,
 	unavailable,
 	validateSchema,
+	versionOf,
 } from "./database.ts";
 import { advance, type Migration, migrations, schemaAt } from "./migrations.ts";
 
@@ -90,6 +92,24 @@ export function importLegacyDatabase(
 	});
 }
 
+function readBackup(path: string) {
+	checkFile(lstatSync(path));
+	return readFileSync(path);
+}
+
+// Verify a private copy in memory. Opening the backup path with SQLite could
+// create journal files or perform recovery on the only remaining old copy.
+export function inspectBackup(path: string) {
+	return protect(() => {
+		const image = readBackup(path);
+		using db = Database.deserialize(image);
+		db.run(sql`PRAGMA trusted_schema=OFF`);
+		const version = versionOf(db);
+		validateSchema(db, schemaAt(migrations, version));
+		return { version, image };
+	});
+}
+
 // Release-only. The source remains the same inode throughout the upgrade.
 export function databaseUpgrade(
 	root: string,
@@ -134,12 +154,16 @@ export function databaseUpgrade(
 						db.query(sql`SELECT 1 FROM session_runtime LIMIT 1`).get()
 					)
 						conflict();
-					writeFileSync(backup, image, {
-						flag: "wx",
-						mode: 0o600,
-						flush: true,
-					});
-					if (!readFileSync(backup).equals(image)) unavailable();
+					// A retry may reuse only the exact image verified under this lock.
+					const prior = lstatSync(backup, { throwIfNoEntry: false });
+					if (prior?.ino === lstatSync(store.location).ino) unavailable();
+					if (!prior)
+						writeFileSync(backup, image, {
+							flag: "wx",
+							mode: 0o600,
+							flush: true,
+						});
+					if (!readBackup(backup).equals(image)) unavailable();
 					apply(db);
 					saveCleanup(db, cleanup);
 					switchEntry();

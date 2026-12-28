@@ -6,6 +6,7 @@ import {
 	mkdtempSync,
 	readlinkSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	symlinkSync,
 } from "node:fs";
@@ -21,6 +22,7 @@ import { isSessionId } from "../../packages/core/src/session/paths.ts";
 import { ensurePrivateDirectory } from "../../packages/core/src/storage/files.ts";
 import { stateRoot } from "../../packages/core/src/storage/paths.ts";
 import { importLegacyDatabase } from "../../packages/core/src/storage/sqlite/upgrade.ts";
+import { backupDirectory } from "./backups.ts";
 import type { MigrationHost } from "./index.ts";
 import {
 	check,
@@ -155,12 +157,15 @@ async function publish(
 	ensurePrivateDirectory(root);
 	mkdirSync(work, { mode: 0o700 });
 	let recover = false;
+	let createdBackups = false;
 	let linkStage: string | undefined;
 	try {
 		mkdirSync(stage, { mode: 0o700 });
 		importLegacyDatabase(stage, source, data);
 		verify(stage, source, data);
 		const tar = backup(root, work, previous);
+		createdBackups = !stat(dirname(archive));
+		backupDirectory(root, true);
 		cleanSource(root, archive);
 		check(readlinkSync(host.entry) === previous && settings(root) === source);
 		check(isDeepStrictEqual(await plugins(root), installed));
@@ -223,6 +228,13 @@ async function publish(
 		throw error;
 	} finally {
 		if (!recover) {
+			if (createdBackups && !stat(archive)) {
+				try {
+					rmdirSync(dirname(archive));
+				} catch {
+					// Never remove unrelated files created during rollback.
+				}
+			}
 			for (const directory of [work, linkStage]) {
 				if (!directory) continue;
 				try {
@@ -268,7 +280,7 @@ async function upgrade(host: MigrationHost) {
 	);
 	owned(dirname(expected), true);
 	owned(expected);
-	const archive = join(root, `backup-${version}.tar`);
+	const archive = join(backupDirectory(root), "legacy.tar");
 	cleanSource(root, archive);
 	const { manifest } = host;
 	check(

@@ -27,6 +27,7 @@ import {
 import { installedVersion } from "../../packages/core/src/storage/sqlite/database.ts";
 import { databaseUpgrade } from "../../packages/core/src/storage/sqlite/upgrade.ts";
 import { schema } from "../../packages/core/src/storage/sqlite.ts";
+import { backupDirectory, backupPaths, planBackup } from "./backups.ts";
 import { assertUpgradeCompatibility } from "./compatibility.ts";
 import type { MigrationHost } from "./index.ts";
 import { check, owned, Refusal, stat } from "./records.ts";
@@ -65,19 +66,22 @@ async function rehearse<T>(change: Change, run: (image: Buffer) => Promise<T>) {
 	}
 }
 
-// Discovery only reads the schema version. Read settings on the private
-// rehearsal database, never with a newer schema against the original file.
+// A crash after COMMIT can leave the old image waiting for publication.
+// Discovery never mutates the backups, including during --dry-run.
 export function probeDatabase() {
-	const version = installedVersion(stateRoot());
-	return version === undefined || version === schema.version
-		? "current"
-		: "upgrade-db";
+	const root = stateRoot();
+	const version = installedVersion(root);
+	if (version === undefined) return "current";
+	const { directory, pending } = backupPaths(root, schema.version);
+	return version !== schema.version ||
+		(stat(directory)?.isDirectory() && stat(pending))
+		? "upgrade-db"
+		: "current";
 }
 
 async function upgrade(host: MigrationHost) {
 	const root = stateRoot();
 	const change = databaseUpgrade(root);
-	check(change, t("release.database.entry"));
 	const { entry, target, mode, manifest } = host;
 	const active = readlinkSync(entry);
 	// SQLite rolls an interrupted transaction back on open. If the process died
@@ -115,8 +119,16 @@ async function upgrade(host: MigrationHost) {
 				readlinkSync(rollback) === previous,
 			t("installer.entryChanged"),
 		);
-	const backup = join(root, `backup-v${change.from}-${Date.now()}.db`);
-	await rehearse(change, async () => {
+	const snapshot = planBackup(root, schema.version, change?.from);
+	const { backup, directory } = snapshot;
+	if (!change) {
+		check(active === target, t("release.database.entry"));
+		if (mode === "--dry-run")
+			return console.log(t("release.database.resume", { backup }));
+		return finish();
+	}
+	await rehearse(change, async (image) => {
+		snapshot.verify(image);
 		const sessions = await host.sessionInventory(previous);
 		await assertUpgradeCompatibility(sessions);
 		const notice = t("release.database.summary", {
@@ -148,21 +160,40 @@ async function upgrade(host: MigrationHost) {
 				live,
 			),
 		);
-		console.log(t("release.database.done", { backup, version: change.to }));
 	});
+	finish();
+
+	// The database is already committed. Keep both images and the old entry
+	// link on failure so another installer run can finish without stopping again.
+	function finish() {
+		try {
+			check(
+				readlinkSync(entry) === target &&
+					retentionRegistry().read().entry === entry,
+			);
+			snapshot.publish();
+		} catch {
+			throw new Refusal(t("release.database.backupPending", { directory }));
+		}
+		clearRollback();
+		console.log(
+			t("release.database.done", { backup, version: schema.version }),
+		);
+	}
 
 	function publish(plan: Change, image: Buffer, cleanup: CleanupState) {
 		verifyEntry();
+		backupDirectory(root, true);
 		if (!stat(rollback)) symlinkSync(previous, rollback);
 		const link = join(dirname(entry), `.boathook-link-${randomUUID()}`);
 		let switched = active === target;
-		let pending = false;
+		let linkCreated = false;
 		try {
 			if (!switched) {
 				symlinkSync(target, link);
-				pending = true;
+				linkCreated = true;
 			}
-			plan.commit(image, backup, cleanup, () => {
+			plan.commit(image, snapshot.pending, cleanup, () => {
 				verifyEntry();
 				if (!switched) {
 					renameSync(link, entry);
@@ -177,12 +208,11 @@ async function upgrade(host: MigrationHost) {
 				);
 				renameSync(rollback, entry);
 			} else {
-				if (pending) rmSync(link, { force: true });
+				if (linkCreated) rmSync(link, { force: true });
 				clearRollback();
 			}
 			throw error;
 		}
-		clearRollback();
 	}
 	function clearRollback() {
 		// A committed database and link must survive a cleanup failure.
