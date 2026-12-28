@@ -40,6 +40,7 @@ export const snapshotOptions = snapshotViewOptions.extend({
 		.refine((value) => Number.isSafeInteger(Number(value)))
 		.optional(),
 	since: z.string().trim().min(1).optional(),
+	delta: z.boolean().optional(),
 });
 
 export function snapshotInput({
@@ -47,8 +48,11 @@ export function snapshotInput({
 	regex,
 	maxResults,
 	since,
+	delta,
 	...view
 }: z.infer<typeof snapshotOptions>) {
+	if (delta && (since || text || regex))
+		throw new Error(t("commands.snapshot.deltaConflict"));
 	if (text && regex) throw new Error(t("commands.snapshot.chooseSearch"));
 	if (maxResults && !text && !regex)
 		throw new Error(t("commands.snapshot.limitNeedsSearch"));
@@ -56,6 +60,7 @@ export function snapshotInput({
 	return {
 		...snapshotViewInput(view),
 		since,
+		delta,
 		search: query
 			? { query, limit: maxResults ? Number(maxResults) : undefined }
 			: undefined,

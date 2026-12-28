@@ -39,7 +39,7 @@ boathook --session qa snapshot --selector a
 @e1 [link] "Learn more"
 ```
 
-请使用实际快照返回的引用。以上面的结果为例，运行 `boathook --session qa assert visible @e1` 可以检查链接是否可见。元素换序或仅改变网址锚点后，引用仍指向原节点。刷新、节点被替换或切帧后，需要重新获取快照。每次成功获取快照都会替换该标签页的旧引用。
+请使用实际快照返回的引用。以上面的结果为例，运行 `boathook --session qa assert visible @e1` 可以检查链接是否可见。元素换序或仅改变网址锚点后，引用仍指向原节点。刷新、节点被替换或切帧后，需要重新获取快照。只有最新视图中的引用可用。同一节点的角色和名称不变时可以沿用引用。虚拟列表可能复用节点，写入前请核对行的业务标识。
 
 默认显示无障碍树。`-i` 或 `--interactive` 保留控件、标题、状态和对话框。`--selector CSS` 将范围限定为当前帧内唯一匹配的元素。`--depth N` 限制显示深度，根节点从 0 算起。`--compact` 隐去无名分组并保留其中的内容。`--urls` 显示解析后的 HTTP(S) 链接目标，省去凭据、查询参数和锚点。可见模态框打开时，默认范围跟随模态框。显式选择背景范围时，只能查看内容，结果不含引用。
 
@@ -48,6 +48,8 @@ boathook --session qa snapshot --selector a
 `data.search` 返回命中总数 `total`、显示数 `shown` 和截断标记 `truncated`。命中项的 `matchPath` 是筛选前视图中从 0 开始的索引路径。只有命中项可能带引用。即使只显示一条，也要查看总数再选择操作目标。搜索成功后，旧引用失效，即使没有匹配项。
 
 只读轮询时，在相同的 `--json` 快照命令后加 `--since SNAPSHOT_ID`，传入此标签页上一份结果的 `data.snapshotId`。文档、视图与驱动节点均未变时，`kind: "unchanged"` 省略 `nodes`，返回 `baseSnapshotId`、`baseRevision`、新 ID 和修订号，以及 `refsInvalidated: true`。保留原内容，丢弃全部旧引用，下一次轮询使用新 ID。基线不符或过期时返回完整结果。需要操作元素时去掉 `--since` 重新获取引用。
+
+要继续使用引用，可用 `snapshot --delta`。它与 `--observe` 共用该标签页最近一份视图。两者都省略表单值预览，只改输入框内容时可能仍显示未变化。核对字段请用 `get value`。`--delta` 不能与搜索或 `--since` 同用。
 
 ### 比较两个网址
 
@@ -513,11 +515,19 @@ boathook --json --session qa --observe click '#save'
 boathook --session qa --tab "$TAB_ID" snapshot
 ```
 
-在导航、点击、表单编辑、上传、按键、滚动或手势命令前加 `--observe`。读取命令保留原输出。
+在导航、点击、表单编辑、上传、按键、滚动、手势或条件等待命令前加 `--observe`。下载等待和读取命令保留原输出。
 
 内置页面动作即使返回 JSON 错误，也应检查 `data.action.status`。`not-started` 表示尚未进入输入准备和动作处理，`unknown` 表示动作可能已经生效，请先核对目标再决定是否重试。原错误和退出码保持不变。使用 `--observe` 时，`skipped` 表示没有进行后续页面读取，网络摘要仍可能包含请求。规划前报错或客户端断连时，可能拿不到动作回执。
 
-动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。快照包含最新引用、`snapshotId` 和按页递增的 `revision`。即使内容标为 `unchanged`，也要用本次返回的新引用。观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
+动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。`data.observation.snapshot` 与 `snapshot --delta` 的 `data` 读法相同。文本用 `-` 和 `+` 标出变更行。JSON 先看 `kind` 再读节点。
+
+- `full` 返回 `nodes`，替换原视图。首次采集、导航、切换视图、树或补丁过大时都会返回完整结果。
+- `delta` 返回 `patch`，按顺序应用到上一份 `nodes` 数组。每项包含操作 `op`（`add`、`remove` 或 `replace`）、由从零开始的下标和属性名组成的 `path` 数组。新增和替换还会提供 `value`。
+- `unchanged` 省略 `nodes` 和 `patch`，沿用上次的树和引用。
+
+收到后两种结果时，先用 `tabId`、`baseSnapshotId` 和 `baseRevision` 核对手中的视图，再保存新的 `snapshotId` 和 `revision`。其他客户端也可能更新本页。版本不符时只运行普通 `snapshot` 重新取全量，避免重复执行动作。下一次操作可传入最新 ID，例如 `boathook --json --session qa --snapshot-id "$ID" --observe click '#save'`，让过期请求在执行前被拒绝。
+
+观察阶段最多使用剩余执行时间中的 5 秒，其中网络摘要最多等待 1.5 秒，列出未结束的请求、失败请求和页面异常。控制台和网络历史仍可单独查询。
 
 `data.observation.network.requestIds` 列出观察窗口内该页发起的前 20 个 HTTP 请求 ID。`requests` 是总数，`truncated` 表示是否省略了 ID。观察超时时也会保留已收集到的摘要。历史淘汰前，在同一页用 `network request-body ID` 和 `network response-body ID` 核对详情。窗口内可能混入后台请求，延迟请求可能落在窗口外。即使 `settled` 为真，也应核对目标对象和保存后的值。
 

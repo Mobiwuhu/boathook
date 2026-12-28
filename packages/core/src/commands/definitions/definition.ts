@@ -99,7 +99,7 @@ type CommandMetadata = {
 // One page action selects one complete policy. A reader cannot request input
 // focus, and following a popup always requires pointer admission.
 export type PageBehavior =
-	| { effect: "read"; inputUse?: never }
+	| { effect: "read" | "wait"; inputUse?: never }
 	| { effect: "activate"; inputUse: "pointer" | ModifiedPointer }
 	| { effect: "change"; inputUse?: InputUse }
 	| { effect: "invalidate"; inputUse?: "unheld" };
@@ -111,7 +111,11 @@ export const inputAction = (inputUse: InputUse): PageBehavior => ({
 	inputUse,
 });
 export function observable(behavior?: PageBehavior) {
-	return behavior?.effect === "activate" || behavior?.effect === "change";
+	return (
+		behavior?.effect === "wait" ||
+		behavior?.effect === "activate" ||
+		behavior?.effect === "change"
+	);
 }
 
 type Run<Context> = (context: Context) => Response | Promise<Response>;

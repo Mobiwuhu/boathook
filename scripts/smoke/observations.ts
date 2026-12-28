@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { diffApply } from "just-diff-apply";
 import { type Harness, snapshotRefs } from "./targets.ts";
 
 export async function checkObservations({
@@ -14,6 +15,8 @@ export async function checkObservations({
 	const cli = (...args: string[]) => run(...scope, ...args);
 	const data = async (...args: string[]) =>
 		JSON.parse(await run("--json", ...scope, ...args)).data;
+	let nodes: Parameters<typeof snapshotRefs>[0] = [];
+	let revision = 0;
 	const observed = async (...args: string[]) => {
 		const result = await data("--observe", ...args);
 		assert.equal(result.action.status, "completed");
@@ -29,6 +32,15 @@ export async function checkObservations({
 		assert.equal(observation.tabId, result.activeTabId);
 		assert.equal(observation.snapshot.tabId, result.activeTabId);
 		assert(observation.snapshot.snapshotId);
+		const snapshot = observation.snapshot;
+		if (snapshot.kind === "full") nodes = snapshot.nodes;
+		else {
+			assert.equal(snapshot.baseRevision, revision);
+			assert.equal(snapshot.nodes, undefined);
+			if (snapshot.kind === "delta") diffApply(nodes, snapshot.patch);
+			else assert.equal(snapshot.kind, "unchanged");
+		}
+		revision = snapshot.revision;
 		return observation;
 	};
 	const server = Bun.serve({
@@ -61,7 +73,7 @@ export async function checkObservations({
 		assert.match(JSON.stringify(saved.snapshot), /Saved/);
 		const filled = await observed("fill", "#secret", "private");
 		assert.doesNotMatch(JSON.stringify(filled), /private/);
-		assert.equal(filled.snapshot.kind, "full");
+		assert.equal(filled.snapshot.kind, "unchanged");
 		const errors = await observed("click", "#bad");
 		assert.equal(errors.snapshot.kind, "unchanged");
 		assert.equal(errors.snapshot.baseRevision, filled.snapshot.revision);
@@ -82,6 +94,9 @@ export async function checkObservations({
 			retainedErrors,
 		);
 		assert.deepEqual(await data("console", "--exceptions"), []);
+		const waited = await observed("wait", "--text", "Saved");
+		assert.equal(waited.snapshot.kind, "unchanged");
+		assert.ok(snapshotRefs(nodes).some((node) => node.name === "Saved"));
 		const slow = await observed("click", "#slow");
 		assert.equal(slow.network.settled, false);
 		assert.deepEqual(slow.network.pending, [{ method: "GET", url: "/slow" }]);
@@ -116,6 +131,7 @@ export async function checkObservations({
 		assert.equal((await data("fill", "#field", "test")).observation, undefined);
 		await cli("frame", "switch", "--selector", "iframe");
 		const child = await observed("click", "button");
+		assert.equal(child.snapshot.kind, "full");
 		const done = snapshotRefs(child.snapshot.nodes).find(
 			(node) => node.name === "Done",
 		);
@@ -126,21 +142,15 @@ export async function checkObservations({
 		console.log(
 			"PASS: observation isolates requests, errors and frame refs, with independent CLI, JSON timeouts and no action replay",
 		);
-		const form = await observed(
-			"form",
-			"--data",
-			JSON.stringify({ Name: "example" }),
-		);
-		const field = snapshotRefs(form.snapshot.nodes).find(
-			(node) => node.name === "Name",
-		);
+		await observed("form", "--data", JSON.stringify({ Name: "example" }));
+		const field = snapshotRefs(nodes).find((node) => node.name === "Name");
 		assert(field?.ref);
 		await observed("hover", field.ref);
 		await observed("select", "#channel", "Two");
 		await observed("press", "Tab");
 		await observed("scroll", "top");
 		await observed("gesture", "swipe", "down", "--distance", "20");
-		const found = await observed(
+		await observed(
 			"find",
 			"role",
 			"button",
@@ -149,10 +159,8 @@ export async function checkObservations({
 			"Saved",
 			"--exact",
 		);
-		const upload = snapshotRefs(found.snapshot.nodes).find(
-			(node) => node.name === "Upload",
-		);
-		assert(upload?.ref, JSON.stringify(found.snapshot));
+		const upload = snapshotRefs(nodes).find((node) => node.name === "Upload");
+		assert(upload?.ref);
 		await observed("upload", upload.ref, uploadFile);
 		assert.equal(
 			await cli(
