@@ -28,9 +28,10 @@ beforeEach(async () => {
 });
 afterEach(() => rm(directory, { recursive: true, force: true }));
 
-function run(args: string[], input?: string | Uint8Array) {
-	const result = Bun.spawnSync([process.execPath, cli, ...args], {
-		cwd: args[0] === "--boathook-install" ? repo : directory,
+const installer = join(repo, "scripts/installer/index.ts");
+function run(args: string[], input?: string | Uint8Array, program = cli) {
+	const result = Bun.spawnSync([process.execPath, program, ...args], {
+		cwd: program === installer ? repo : directory,
 		env: {
 			...process.env,
 			HOME: directory,
@@ -434,18 +435,21 @@ test("publishes global commands in localized help, JSON discovery and completion
 	).toContain("revision 2");
 }, 20000);
 
+function install(...args: string[]) {
+	return run(args, undefined, installer);
+}
+
 function activate(version = "new") {
-	return run([
-		"--boathook-install",
+	return install(
 		"activate",
 		join(bin, "boathook"),
 		join(root, "releases", version, "bin", "boathook"),
-	]);
+	);
 }
 
 test("only a fresh activation initializes settings, and relinking preserves the exact edited document", async () => {
 	const store = storage().settings(root);
-	expect(run(["--boathook-install", "inspect"]).code).toBe(0);
+	expect(install("inspect").code).toBe(0);
 	expect(store.read()).toBeNull();
 	const fresh = activate();
 	expect(fresh.code, fresh.stderr).toBe(0);
@@ -462,7 +466,7 @@ test("only a fresh activation initializes settings, and relinking preserves the 
 		.replace('"en"', '"zh-CN"')
 		.replace('"deleteIfIdleFor"', '// "deleteIfIdleFor"');
 	setSettings(root, source);
-	expect(run(["--boathook-install", "language"]).stdout.trim()).toBe("zh-CN");
+	expect(install("language").stdout.trim()).toBe("zh-CN");
 	expect(activate("next").code).toBe(0);
 	expect(store.read()).toEqual({ source, revision: 2 });
 	expect(await readlink(join(bin, "boathook"))).toBe(

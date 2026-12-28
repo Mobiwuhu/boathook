@@ -1,7 +1,14 @@
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	expect,
+	setSystemTime,
+	spyOn,
+	test,
+} from "bun:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync } from "node:fs";
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { chmod, mkdtemp, rm, symlink } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig } from "../../packages/core/src/config/session.ts";
@@ -16,7 +23,6 @@ import {
 } from "../../packages/core/src/session/paths.ts";
 import { sweepSessions } from "../../packages/core/src/session/retention.ts";
 import {
-	activateRetention,
 	runRetentionWorker,
 	scheduleRemoval,
 } from "../../packages/core/src/session/retention-worker.ts";
@@ -41,6 +47,7 @@ import {
 	sessionStore,
 	storage,
 } from "../../packages/core/src/storage/index.ts";
+import { activateRetention } from "../../scripts/installer/retention.ts";
 import { seedEndpoint, seedSession, setSettings } from "../support/records.ts";
 import { startTestServer } from "../support/session-server.ts";
 import { sendSocketRequest } from "../support/socket-command.ts";
@@ -584,6 +591,44 @@ test("activation drains cleanup, restores the previous owner on failure and reje
 	await configure(policy);
 	await scheduleRemoval();
 	expect(settings.readCleanup()).not.toHaveProperty("worker");
+});
+
+test("failed cleanup startup gets one replacement without replaying the entry switch", async () => {
+	await seed("restart");
+	await configure(policy);
+	const binary = join(root, "worker");
+	const attempts = Bun.file(join(root, "attempts"));
+	// Wait for the installer to publish the owner, then exit before readiness.
+	await Bun.write(
+		binary,
+		`#!/bin/sh
+cat >/dev/null
+echo "$2" >> attempts
+exit 1
+`,
+	);
+	await chmod(binary, 0o700);
+	const warning = spyOn(console, "warn").mockImplementation(() => {});
+	const published: string[] = [];
+	try {
+		await activateRetention(binary, binary, async ({ worker }) => {
+			assert(worker);
+			published.push(worker.id);
+		});
+		expect(published).toHaveLength(1);
+		const ids = (await attempts.text()).trim().split("\n");
+		expect(ids).toHaveLength(2);
+		expect(ids[0]).toBe(published[0]);
+		expect(ids[1]).not.toBe(ids[0]);
+		expect(storage().settings(root).readCleanup()).toMatchObject({
+			entry: binary,
+			worker: { id: ids[1] },
+		});
+		expect(warning).toHaveBeenCalledTimes(1);
+		expect(warning.mock.calls[0]?.[0]).toContain("retention.log");
+	} finally {
+		warning.mockRestore();
+	}
 });
 
 test("missing policy, invalid policy and foreign directories never authorize deletion", async () => {

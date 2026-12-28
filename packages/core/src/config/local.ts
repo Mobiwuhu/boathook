@@ -123,7 +123,7 @@ export async function exportLocalConfig() {
 	return { source, revision };
 }
 
-export function applyLocalConfig(source: string, expected: number): number {
+export function validateLocalConfig(source: string): LocalConfig {
 	let raw: unknown;
 	try {
 		raw = parseSettings(source);
@@ -136,6 +136,11 @@ export function applyLocalConfig(source: string, expected: number): number {
 	const result = localConfigSchema.safeParse(raw);
 	if (!result.success)
 		throw new CommandError("INVALID_CONFIG", invalidSettings(result.error));
+	return result.data;
+}
+
+export function applyLocalConfig(source: string, expected: number): number {
+	validateLocalConfig(source);
 	return storage().settings(stateRoot()).replace(source, expected);
 }
 

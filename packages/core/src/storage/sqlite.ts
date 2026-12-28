@@ -224,6 +224,7 @@ export const sqliteStorage: Storage = {
 						endpoint = decodeEndpoint({ id, pid, socketPath, token });
 					}
 					return {
+						starting: active?.status === "starting",
 						saved: decodeSession(sessions.get(key) ?? null),
 						reservation:
 							active?.reservation == null

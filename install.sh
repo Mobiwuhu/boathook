@@ -218,8 +218,12 @@ done
 [[ ! -e $store/.json-upgrade && ! -L $store/.json-upgrade ]] || installer_fail interruptedMigration "$store/.json-upgrade"
 [[ -f install-state.mjs && ! -L install-state.mjs ]] || installer_fail releaseVerification
 if [[ -z $migration && -f $store/boathook.db ]]; then
-  installer_language=$(BOATHOOK_STATE_DIR="$store" run_installer probe)
-  if [[ -n $installer_language ]]; then migration=upgrade-db; fi
+  operation=$(BOATHOOK_STATE_DIR="$store" run_installer probe)
+  case "$operation" in
+    upgrade-db) migration=upgrade-db ;;
+    current) ;;
+    *) installer_fail releaseVerification ;;
+  esac
 fi
 if [[ -n $migration ]]; then
   check_command_entry

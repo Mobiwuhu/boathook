@@ -16,12 +16,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveConfig } from "../../packages/core/src/config/session.ts";
+import { namedId } from "../../packages/core/src/session/paths.ts";
 import { database } from "../../packages/core/src/storage/sqlite/database.ts";
 import {
 	migrations,
 	schemaAt,
 } from "../../packages/core/src/storage/sqlite/migrations.ts";
-import { databaseUpgrade } from "../../packages/core/src/storage/sqlite/upgrade.ts";
+import {
+	databaseUpgrade,
+	importLegacyDatabase,
+} from "../../packages/core/src/storage/sqlite/upgrade.ts";
 
 // Future versions exist only in this test. Preserve the first released format.
 const first = migrations[0];
@@ -47,6 +52,13 @@ const history = [
 let root: string, file: string, backup: string;
 function seed(version = 1) {
 	const store = database(root, schemaAt(history, version));
+	if (version === 1) {
+		using db = new Database(store.location, { create: true });
+		chmodSync(store.location, 0o600);
+		db.exec(
+			readFileSync(join(import.meta.dir, "../fixtures/sqlite-v1.sql"), "utf8"),
+		);
+	}
 	store.write(true, (db) =>
 		db.run(
 			"INSERT INTO sessions(id,key,name,revision,config,created_at) VALUES('a','a','qa',?,'{}','now')",
@@ -94,6 +106,67 @@ test("a rehearsal and direct upgrade have the same schema as a fresh install", (
 			db.query("SELECT count(*) FROM notes").values(),
 		),
 	).toEqual([[0]]);
+});
+
+test("direct legacy import backfills the same data as upgrading a populated V1", async () => {
+	const stage = join(root, "imported");
+	const record = { name: "qa", config: await resolveConfig({}, root, {}) };
+	importLegacyDatabase(
+		stage,
+		"{}",
+		{
+			sessions: [
+				{ key: "a", record, tabs: null, usage: new Date().toISOString() },
+			],
+			templates: [],
+		},
+		history,
+	);
+	const change = databaseUpgrade(root, history);
+	assert(change);
+	change.commit(change.snapshot(), backup, {}, () => {});
+	for (const dir of [root, stage]) {
+		expect(
+			database(dir, schemaAt(history)).read((db) =>
+				db
+					.query(
+						"SELECT sessions.note,notes.value FROM sessions JOIN notes USING(name)",
+					)
+					.values(),
+			),
+		).toEqual([["qa", "qa"]]);
+	}
+});
+
+test("new databases include seed rows and SQLite-managed sequences", () => {
+	const steps = [
+		first,
+		{
+			version: 2,
+			sql: [
+				"CREATE TABLE policies(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT) STRICT",
+				"INSERT INTO policies(name) VALUES ('default')",
+			],
+		},
+	];
+	const target = schemaAt(steps);
+	const change = databaseUpgrade(root, steps);
+	assert(change);
+	change.commit(change.snapshot(), backup, {}, () => {});
+	for (const dir of [root, join(root, "empty")]) {
+		const store = database(dir, target);
+		store.write(true, (db) =>
+			db.run("INSERT INTO policies(name) VALUES ('custom')"),
+		);
+		expect(
+			store.read((db) =>
+				db.query("SELECT * FROM policies ORDER BY id").values(),
+			),
+		).toEqual([
+			[1, "default"],
+			[2, "custom"],
+		]);
+	}
 });
 
 test("only missing steps run and a failed entry switch rolls the whole upgrade back", () => {
@@ -225,7 +298,6 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
 	database(root, schemaAt(history, 1)).write(false, (db) =>
 		db.run("DELETE FROM sessions"),
 	);
-	const before = readFileSync(file);
 	function install(mode: string) {
 		return Bun.spawnSync(
 			[
@@ -243,13 +315,13 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
     rename(src,dest);
     if(dest===entry && mode==='kill')process.kill(process.pid,'SIGKILL');
    });
-   const {probeDatabase,upgradeDatabase}=await import('./scripts/installer/migrate.ts');
+   const {probeDatabase,upgradeDatabase}=await import('./scripts/installer/upgrade-db.ts');
    const pending=await probeDatabase();
-   if(mode==='current'){assert.equal(pending,undefined);process.exit(0);}
-   assert.equal(pending,'en');
+   if(mode==='current'){assert.equal(pending,'current');process.exit(0);}
+   assert.equal(pending,'upgrade-db');
    await upgradeDatabase({entry,target,mode,manifest:{version:'10.1.0',plugins:[]},
     sessionInventory:async old=>{assert.equal(old,previous);return [];},
-    stopForUpgrade:async old=>{assert.notEqual(mode,'--dry-run');assert.equal(old,previous);}
+    stopForUpgrade:async old=>{fs.writeFileSync(''+entry+'.stop','');assert.notEqual(mode,'--dry-run');assert.equal(old,previous);}
    });
   `,
 			],
@@ -274,6 +346,25 @@ test("the installer resumes an interrupted entry switch with the original CLI", 
 	}
 	const backups = () =>
 		readdirSync(root).filter((name) => name.startsWith("backup-v1-"));
+	// The old CLI cannot list an interrupted launch without a saved session.
+	// Refuse before any stop, even when the user has supplied --yes.
+	{
+		using db = new Database(file);
+		db.run(
+			"INSERT INTO session_runtime(key,status,reservation) VALUES(?,'reserved',?)",
+			[namedId("pending"), JSON.stringify({ name: "pending" })],
+		);
+		for (const mode of ["--dry-run", "--yes"]) {
+			const result = install(mode);
+			expect(result.success).toBe(false);
+			expect(result.stderr.toString()).toContain("pending");
+			expect(existsSync(`${entry}.stop`)).toBe(false);
+			expect(readlinkSync(entry)).toBe(previous);
+			expect(backups()).toHaveLength(0);
+		}
+		expect(db.run("DELETE FROM session_runtime").changes).toBe(1);
+	}
+	const before = readFileSync(file);
 	success("--dry-run");
 	expect(readFileSync(file)).toEqual(before);
 	expect(backups()).toHaveLength(0);

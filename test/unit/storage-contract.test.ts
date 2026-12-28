@@ -82,6 +82,8 @@ function memory(): Storage {
 					return [
 						key,
 						structuredClone({
+							starting:
+								instances.has(join(root, key)) && !ready.has(join(root, key)),
 							saved: store.read(),
 							reservation: store.reservation(),
 							endpoint: store.endpoint(),
@@ -92,7 +94,12 @@ function memory(): Storage {
 			return {
 				keys: rows.keys(),
 				get: (key) =>
-					rows.get(key) ?? { saved: null, reservation: null, endpoint: null },
+					rows.get(key) ?? {
+						starting: false,
+						saved: null,
+						reservation: null,
+						endpoint: null,
+					},
 			};
 		},
 		templates(root) {
@@ -306,8 +313,12 @@ for (const backend of ["local", "memory"]) {
 						instance,
 					);
 					expect(storage().sessionKeys(root)).toEqual([namedId(name)]);
+					expect(
+						storage().sessionInventory(root).get(namedId(name)).starting,
+					).toBe(true);
 					writer.publish(record, tabs);
 					const inventory = storage().sessionInventory(root);
+					expect(inventory.get(namedId(name)).starting).toBe(false);
 					writer.usage.touch();
 					writer.usage.save();
 					const saved = readStoredSession(directory);

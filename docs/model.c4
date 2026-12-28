@@ -6,7 +6,7 @@ model {
       在命名会话中自动化操作浏览器。
     '
     description '
-      Bun AOT 生成一个 boathook 可执行文件，运行 CLI、发行安装器、会话 daemon 和按需启动的清理进程。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
+      Bun AOT 生成一个 boathook 可执行文件，运行 CLI、会话 daemon 和按需启动的清理进程。安装器模块仅随发行包提供。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
     '
     link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry point'
     metadata {
@@ -21,7 +21,7 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。构建时从这些声明提取内置命令的具名输入和执行时限，普通 CLI 解析时无需初始化浏览器驱动或动作实现。提交请求前按保存配置的完整结构校验会话，读取时限不触发插件安装、目录锁或停机清理模块初始化。准入模块统一确认会话和浏览器资料是否仍在使用，启动与恢复复用同一检查。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。batch 在同一 CLI 进程内按行读取参数，逐条复用浏览器和插件命令的解析与提交，写完上条回执才提交下一条。会话和输出格式由外层选择，Tab 与时限仍按请求传递，调度器逐条准入。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。发行包安装器在读取设置前识别旧目录。仅安装时加载包内校验过的迁移模块。JSON 首次导入和 SQLite 结构升级共用旧版停机与确认流程。SQLite 版本独立于发行版本，先在私有副本演练，停机后再核对最新检查点，保留私有备份并切换入口。确认后由旧版保存并停止会话，状态根内备份和暂存数据，使用存储接口写入单库并回读，保留插件安装位置。旧命令链接在入口所在文件系统暂存，切换失败时按原路径恢复。常规 CLI 与 daemon 只读写当前格式。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。模板保存接受 Chrome 目录副本或认证状态 JSON。后者经校验后作为私有快照随模板版本保存，登录校验和新会话各自取得独立副本。
+        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。构建时从这些声明提取内置命令的具名输入和执行时限，普通 CLI 解析时无需初始化浏览器驱动或动作实现。提交请求前按保存配置的完整结构校验会话，读取时限不触发插件安装、目录锁或停机清理模块初始化。准入模块统一确认会话和浏览器资料是否仍在使用，启动与恢复复用同一检查。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。batch 在同一 CLI 进程内按行读取参数，逐条复用浏览器和插件命令的解析与提交，写完上条回执才提交下一条。会话和输出格式由外层选择，Tab 与时限仍按请求传递，调度器逐条准入。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级命令检查版本、下载和校验发行包后调用安装器。常规 CLI 与 daemon 只读写当前格式。确认 profile 释放后，下次启动从已写入的标签状态恢复。模板保存接受 Chrome 目录副本或认证状态 JSON。后者经校验后作为私有快照随模板版本保存，登录校验和新会话各自取得独立副本。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
@@ -36,8 +36,6 @@ model {
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/install.ts 'Plugin installation'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/runtime/package-manager.ts 'Embedded npm package management'
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/upgrade.ts 'CLI upgrade'
-      link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/install-release.ts 'Release installer entry point'
-      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/installer/migrate.ts 'Release-only JSON import'
       metadata {
         sources [
           'apps/cli/build.ts', 'packages/core/src/client.ts', 'apps/cli/src/boathook.ts', 'apps/cli/src/command.ts', 'apps/cli/src/cli/output.ts',
@@ -57,10 +55,16 @@ model {
           'packages/core/src/session/templates.ts',
           'packages/core/src/session/request.ts',
           'packages/core/src/plugins/install.ts', 'packages/core/src/runtime/package-manager.ts',
-          'apps/cli/src/cli/upgrade.ts', 'apps/cli/src/cli/install-release.ts',
-          'install.sh', 'scripts/installer/migrate.ts', 'scripts/installer/records.ts', 'scripts/installer/upgrade-db.ts'
+          'apps/cli/src/cli/upgrade.ts'
         ]
       }
+    }
+
+    installer = container '发行包安装器' {
+      technology 'Bash · Bun'
+      summary '仅在安装时执行预检、确认、停机、升级和恢复。'
+      description '旧 JSON 在私有目录导入固定的 V1，再与已有 SQLite 库共用增量 SQL。升级前核对运行登记、会话资料、模板、标签和插件。由旧版本确认并停止会话。重新检查最终快照，保留私有备份后切换命令入口，并在提交后核实新版回收进程的身份与就绪回执。'
+      metadata { sources ['install.sh', 'scripts/installer/index.ts', 'scripts/installer/migrate.ts', 'scripts/installer/records.ts', 'scripts/installer/upgrade-db.ts', 'scripts/installer/compatibility.ts', 'scripts/installer/retention.ts'] }
     }
 
     config = component 'Core 配置' {
@@ -399,7 +403,7 @@ model {
     sqlite = component '本机存储适配器' {
       technology 'Bun · SQLite'
       summary '实现存储接口，独占表结构、连接、事务、条件更新和错误映射。'
-      description '构建时由 SQLite 在内存中按版本生成当前结构。运行时严格检查 user_version 和结构。只有安装器可在同一事务内依次迁移旧库并检查完整性。每次写入在短事务内核对身份。事务内不等待 Chrome、插件或网络。安装器独占写入前先完成停机和兼容性检查，提交前原子替换命令链接，异常中断后用暂存的原入口重试。装配入口负责选择实现。'
+      description '构建时由 SQLite 按版本生成当前初始库镜像，包含默认数据和索引。运行时严格检查 user_version 和结构。只有安装器可在同一事务内依次迁移旧库并检查完整性。每次写入在短事务内核对身份。事务内不等待 Chrome、插件或网络。安装器独占写入前先完成停机和兼容性检查，提交前原子替换命令链接，异常中断后用暂存的原入口重试。装配入口负责选择实现。'
       metadata { sources ['packages/core/src/storage/sqlite.ts', 'packages/core/src/storage/sqlite/database.ts', 'packages/core/src/storage/sqlite/migrations.ts', 'packages/core/src/storage/sqlite/upgrade.ts', 'packages/core/src/storage/bootstrap.ts'] }
     }
 
@@ -416,13 +420,13 @@ model {
         默认目录为 ~/.boathook。Chrome 维护运行中会话的 profile。日志按大小轮转，进程切换输出描述符，每个日志保留三份历史。会话日志记录带时间和实例 ID 的生命周期与命令事件，供离线诊断按字段筛选。
         同一状态目录内的启动准入在 Chrome 启动前占用名额，停机并释放资源后归还。模板以已发布的名称计数，由模板保存流程在发布前核对上限。文件锁由操作系统随文件描述符持有，进程暂停时仍保持互斥，进程退出时自动释放。sessions/<key>/ 按需生成产物，套接字路径过长时改用私有短路径。独立的 locks/ 保存按名锁，改名或删除不替换锁文件。templates/<version>/ 直接保存版本资料，改名仅修改数据库。删除时按名称和版本暂存资料，提交后只清理该版本。cache/ 按内容共享只读扩展程序，网络规则仍由每个浏览器独立管理。
       '
-      link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/install-release.ts 'Initial browser and session settings'
+      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/installer/index.ts 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/paths.ts 'Session paths'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/files.ts 'Private and atomic file operations'
       metadata {
         sources [
-          'apps/cli/src/cli/install-release.ts', 'scripts/install-entry.sh',
+          'scripts/installer/index.ts', 'scripts/install-entry.sh',
           'packages/core/src/storage/paths.ts',
           'packages/core/src/session/paths.ts',
           'packages/core/src/storage/files.ts'
@@ -454,7 +458,10 @@ model {
     }
   }
 
-  boathook.cli -> boathook.retention '启动清理进程，升级时交接' {
+  boathook.cli -> boathook.installer '调用校验过的发行包'
+  boathook.installer -> boathook.sqlite '演练、备份和迁移'
+  boathook.installer -> boathook.retention '交接清理进程'
+  boathook.cli -> boathook.retention '启动清理进程' {
     technology 'Bun.spawn'
   }
 

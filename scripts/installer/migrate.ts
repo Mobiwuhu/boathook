@@ -9,11 +9,9 @@ import {
 	rmSync,
 	symlinkSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { t, withLanguage } from "@boathook/i18n";
-import type { MigrationHost } from "../../apps/cli/src/cli/install-release.ts";
 import {
 	inspectProcess,
 	signalProcess,
@@ -22,6 +20,8 @@ import { withPathLock } from "../../packages/core/src/session/lock.ts";
 import { isSessionId } from "../../packages/core/src/session/paths.ts";
 import { ensurePrivateDirectory } from "../../packages/core/src/storage/files.ts";
 import { stateRoot } from "../../packages/core/src/storage/paths.ts";
+import { importLegacyDatabase } from "../../packages/core/src/storage/sqlite/upgrade.ts";
+import type { MigrationHost } from "./index.ts";
 import {
 	check,
 	entries,
@@ -34,13 +34,10 @@ import {
 	Refusal,
 	records,
 	settings,
-	stageRecords,
 	stat,
 	validatePlugins,
 	verify,
 } from "./records.ts";
-
-export { probeDatabase, upgradeDatabase } from "./upgrade-db.ts";
 
 // The release installer holds locks/install.lock. Also fence the 9.x installer,
 // cleanup worker, pending launches and updates to the old catalogs and profiles.
@@ -161,8 +158,7 @@ async function publish(
 	let linkStage: string | undefined;
 	try {
 		mkdirSync(stage, { mode: 0o700 });
-		await prepareSettings(root, stage, source);
-		stageRecords(stage, data);
+		importLegacyDatabase(stage, source, data);
 		verify(stage, source, data);
 		const tar = backup(root, work, previous);
 		cleanSource(root, archive);
@@ -293,10 +289,7 @@ async function upgrade(host: MigrationHost) {
 		t("installer.jsonEntry"),
 	);
 	const source = settings(root);
-	const preview = mkdtempSync(join(tmpdir(), "boathook-preflight-"));
-	const config = await prepareSettings(root, preview, source).finally(() =>
-		rmSync(preview, { recursive: true, force: true }),
-	);
+	const config = prepareSettings(source);
 	await withLanguage(config.language, async () => {
 		const inventory = await host.sessionInventory(previous);
 		const before = records(root, inventory, false);

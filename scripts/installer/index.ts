@@ -1,24 +1,32 @@
 import { lstatSync, readSync, writeFileSync } from "node:fs";
 import { rename, symlink } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { isatty } from "node:tty";
 import {
-	activateRetention,
 	applyLocalConfig,
-	assertUpgradeCompatibility,
 	exportLocalConfig,
-	installedPlugins,
-	installPlugin,
 	readLocalConfig,
-	stateRoot,
-} from "@boathook/core";
-import { withLocalConfig } from "@boathook/core/config";
+	withLocalConfig,
+} from "@boathook/core/config";
 import { getLanguage, t } from "@boathook/i18n";
+import { installedPlugins } from "../../packages/core/src/plugins/catalog.ts";
+import { installPlugin } from "../../packages/core/src/plugins/install.ts";
+import { profileNameSchema } from "../../packages/core/src/session/name.ts";
+import { stateRoot } from "../../packages/core/src/storage/paths.ts";
+import { assertUpgradeCompatibility } from "./compatibility.ts";
+import { migrate } from "./migrate.ts";
+import { Refusal } from "./records.ts";
+import { activateRetention } from "./retention.ts";
+import { probeDatabase, upgradeDatabase } from "./upgrade-db.ts";
 
 type RunningSession = { name: string; state: "running"; pid: number };
-type Session =
+export type Session =
 	| RunningSession
-	| { name: string; state: "stopped" | "unknown"; lastUsedAt?: string | null };
+	| {
+			name: string;
+			state: "stopped" | "starting" | "unknown";
+			lastUsedAt?: string | null;
+	  };
 
 const env: NodeJS.ProcessEnv = { ...process.env, BOATHOOK_SESSION: "" };
 delete env.BUN_BE_BUN;
@@ -27,9 +35,9 @@ function isSession(value: unknown): value is Session {
 	if (!value || typeof value !== "object") return false;
 	const { name, state, pid } = value as Record<string, unknown>;
 	return (
-		typeof name === "string" &&
-		/^[a-z0-9][a-z0-9_.-]*$/i.test(name) &&
+		profileNameSchema.safeParse(name).success &&
 		(state === "stopped" ||
+			state === "starting" ||
 			state === "unknown" ||
 			(state === "running" &&
 				typeof pid === "number" &&
@@ -83,6 +91,9 @@ async function sessionInventory(entry: string): Promise<Session[]> {
 		throw new Error(
 			t("release.installUpgrade.oldReturnedAnInvalidSessionList"),
 		);
+	const starting = sessions.find(({ state }) => state === "starting");
+	if (starting)
+		throw new Refusal(t("release.database.pending", { name: starting.name }));
 	const unknown = sessions.filter(({ state }) => state === "unknown");
 	if (unknown.length)
 		throw new Error(
@@ -184,7 +195,8 @@ async function stopForUpgrade(
 			if (
 				!isSession(session) ||
 				session.name !== name ||
-				session.state === "unknown"
+				session.state === "unknown" ||
+				session.state === "starting"
 			)
 				throw new Error(
 					t("release.installUpgrade.unableConfirmCurrentSessionStatus"),
@@ -344,24 +356,13 @@ export type MigrationHost = {
 	activate: () => Promise<void>;
 };
 
-// Fixed path inside the checksummed, unpacked archive. A normal installation
-// contains neither the module nor an option to supply an arbitrary script.
-async function migrate(
+async function migrateState(
 	operation: string,
 	entry: string,
 	target: string,
 	mode: string,
 ) {
-	const path = join(dirname(process.execPath), "..", "install-state.mjs");
-	const module: {
-		probeDatabase(): Promise<string | undefined>;
-		upgradeDatabase(host: MigrationHost): Promise<void>;
-		migrate(host: MigrationHost): Promise<void>;
-	} = await import(path);
-	if (operation === "probe")
-		return console.log((await module.probeDatabase()) ?? "");
-	const run =
-		operation === "upgrade-db" ? module.upgradeDatabase : module.migrate;
+	const run = operation === "upgrade-db" ? upgradeDatabase : migrate;
 	await run({
 		manifest: await packageManifest(),
 		entry,
@@ -389,12 +390,9 @@ export async function runReleaseInstaller([
 ]: string[]) {
 	try {
 		if (operation === "manifest") return await printManifest(first);
-		if (
-			operation === "migrate" ||
-			operation === "upgrade-db" ||
-			operation === "probe"
-		)
-			return await migrate(operation, first, second, source ?? "");
+		if (operation === "probe") return console.log(probeDatabase());
+		if (operation === "migrate" || operation === "upgrade-db")
+			return await migrateState(operation, first, second, source ?? "");
 		if (operation === "rename") return await rename(first, second);
 		await withLocalConfig(async () => {
 			// Verify the candidate can read the settings before stopping sessions,
@@ -421,3 +419,5 @@ export async function runReleaseInstaller([
 		process.exitCode = 1;
 	}
 }
+
+if (import.meta.main) await runReleaseInstaller(Bun.argv.slice(2));

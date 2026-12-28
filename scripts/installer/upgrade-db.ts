@@ -10,24 +10,27 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { getLanguage, t } from "@boathook/i18n";
+import { t } from "@boathook/i18n";
 import { isCommandError } from "@boathook/plugin-sdk";
-import type { MigrationHost } from "../../apps/cli/src/cli/install-release.ts";
 import {
 	readLocalConfig,
 	withLocalConfig,
 } from "../../packages/core/src/config/local.ts";
 import { withPathLock } from "../../packages/core/src/session/lock.ts";
-import { activateRetention } from "../../packages/core/src/session/retention-worker.ts";
-import { assertUpgradeCompatibility } from "../../packages/core/src/session/upgrade-compatibility.ts";
+import { retentionRegistry } from "../../packages/core/src/session/retention-worker.ts";
 import type { CleanupState } from "../../packages/core/src/storage/contract.ts";
 import { storage, withStorage } from "../../packages/core/src/storage/index.ts";
 import {
 	lockDirectory,
 	stateRoot,
 } from "../../packages/core/src/storage/paths.ts";
+import { installedVersion } from "../../packages/core/src/storage/sqlite/database.ts";
 import { databaseUpgrade } from "../../packages/core/src/storage/sqlite/upgrade.ts";
+import { schema } from "../../packages/core/src/storage/sqlite.ts";
+import { assertUpgradeCompatibility } from "./compatibility.ts";
+import type { MigrationHost } from "./index.ts";
 import { check, owned, Refusal, stat } from "./records.ts";
+import { activateRetention } from "./retention.ts";
 
 type Change = NonNullable<ReturnType<typeof databaseUpgrade>>;
 
@@ -62,11 +65,13 @@ async function rehearse<T>(change: Change, run: (image: Buffer) => Promise<T>) {
 	}
 }
 
-// The shell cannot read the current language with a newer CLI until the
-// settings have been upgraded. Return a language only for a pending migration.
-export async function probeDatabase() {
-	const change = databaseUpgrade(stateRoot());
-	if (change) return rehearse(change, async () => getLanguage());
+// Discovery only reads the schema version. Read settings on the private
+// rehearsal database, never with a newer schema against the original file.
+export function probeDatabase() {
+	const version = installedVersion(stateRoot());
+	return version === undefined || version === schema.version
+		? "current"
+		: "upgrade-db";
 }
 
 async function upgrade(host: MigrationHost) {
@@ -112,8 +117,8 @@ async function upgrade(host: MigrationHost) {
 		);
 	const backup = join(root, `backup-v${change.from}-${Date.now()}.db`);
 	await rehearse(change, async () => {
-		await assertUpgradeCompatibility();
 		const sessions = await host.sessionInventory(previous);
+		await assertUpgradeCompatibility(sessions);
 		const notice = t("release.database.summary", {
 			from: change.from,
 			to: change.to,
@@ -131,12 +136,16 @@ async function upgrade(host: MigrationHost) {
 		}
 	});
 	if (mode === "--dry-run") return;
+	const live = retentionRegistry();
 	await rehearse(change, async (image) => {
-		await assertUpgradeCompatibility();
+		await assertUpgradeCompatibility([]);
 		// Prepare the next worker on the copy under the normal handoff locks.
 		await withPathLock(join(lockDirectory(), "session-admission.lock"), () =>
-			activateRetention(entry, target, async (cleanup) =>
-				publish(change, image, cleanup),
+			activateRetention(
+				entry,
+				target,
+				async (cleanup) => publish(change, image, cleanup),
+				live,
 			),
 		);
 		console.log(t("release.database.done", { backup, version: change.to }));

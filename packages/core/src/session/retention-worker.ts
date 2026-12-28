@@ -7,14 +7,12 @@ import { z } from "zod";
 import { readIdleDeletionMs } from "../config/local.ts";
 import { compiledExecutable } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { inspectProcess, signalProcess } from "../runtime/process-identity.ts";
-import type { CleanupState } from "../storage/contract.ts";
+import { inspectProcess } from "../runtime/process-identity.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { storage } from "../storage/index.ts";
 import { lockDirectory, stateRoot } from "../storage/paths.ts";
 import { withPathLock } from "./lock.ts";
 import { openProcessLog } from "./log.ts";
-import { listDirectories } from "./store.ts";
 
 const registration = z.object({
 	pid: z.int().positive(),
@@ -27,7 +25,7 @@ const cleanupSchema = z.object({
 });
 const workerFlag = "--boathook-retention";
 
-function registry() {
+export function retentionRegistry() {
 	const dir = join(stateRoot(), "cache");
 	const locks = lockDirectory();
 	const settings = storage().settings(stateRoot());
@@ -42,13 +40,17 @@ function registry() {
 	};
 }
 
-function isWorker(record: z.infer<typeof registration>) {
+export function isWorker(record: z.infer<typeof registration>) {
 	const identity = inspectProcess(record.pid);
 	return identity?.hasArgument(workerFlag) && identity.hasArgument(record.id);
 }
 
 // The child waits for the registration lock before reading its identity.
-function launchWorker(owner: ReturnType<typeof registry>, command: string[]) {
+export function launchWorker(
+	owner: ReturnType<typeof retentionRegistry>,
+	command: string[],
+	ipc?: (id: string) => void,
+) {
 	const id = randomUUID();
 	ensurePrivateDirectory(owner.dir);
 	const log = openProcessLog(owner.log);
@@ -61,15 +63,15 @@ function launchWorker(owner: ReturnType<typeof registry>, command: string[]) {
 				HOME: process.env.HOME,
 				PATH: process.env.PATH,
 			},
-			stdin: "ignore",
+			stdin: ipc ? "pipe" : "ignore",
+			ipc,
 			stdout: "ignore",
 			stderr: log,
 		});
 		child.unref();
 		return {
-			pid: child.pid,
-			id,
-			revision: randomUUID(),
+			child,
+			worker: { pid: child.pid, id, revision: randomUUID() },
 		};
 	} finally {
 		closeSync(log);
@@ -87,7 +89,7 @@ async function ownsEntry(entry?: string) {
 export async function scheduleRemoval() {
 	try {
 		if (!(await readIdleDeletionMs())) return;
-		const owner = registry();
+		const owner = retentionRegistry();
 		await withPathLock(owner.lock, async () => {
 			const { entry, worker } = owner.read();
 			if (!(await ownsEntry(entry))) return;
@@ -101,7 +103,7 @@ export async function scheduleRemoval() {
 								compiledExecutable
 									? [process.execPath]
 									: [process.execPath, Bun.main],
-							),
+							).worker,
 			});
 		});
 	} catch (error) {
@@ -112,65 +114,24 @@ export async function scheduleRemoval() {
 	}
 }
 
-// Drain before switching. The old worker cannot start another scan, and the
-// replacement cannot see its registration until the entry switch commits.
-export async function activateRetention(
-	entry: string,
-	binary: string,
-	link: (cleanup: CleanupState) => Promise<void>,
-) {
-	const owner = registry();
-
-	await withPathLock(owner.sweepLock, () =>
-		withPathLock(owner.lock, async () => {
-			const installed = owner.read();
-			const previous = installed.worker;
-			const sessions = await listDirectories(join(stateRoot(), "sessions"));
-			const enabled = await readIdleDeletionMs().catch(() => !!previous);
-			const next = {
-				entry,
-				worker:
-					enabled && sessions.length
-						? launchWorker(owner, [binary])
-						: undefined,
-			};
-			owner.save(next);
-			try {
-				await link(next);
-			} catch (error) {
-				owner.save(installed);
-				throw error;
-			}
-			// Its registration is revoked. Wake only an identified, idle worker.
-			try {
-				if (previous && isWorker(previous))
-					signalProcess(previous.pid, "SIGTERM");
-			} catch (error) {
-				// Activation is committed. A sleeping worker will see the revoked ID on wake.
-				createLogger().warn(
-					t("session.retentionWorker.oldCleanupProcessWillExitNext"),
-					{
-						error: String(error),
-					},
-				);
-			}
-		}),
-	);
-}
-
 export async function runRetentionWorker(
 	id: string,
 	sweep: (log: string) => Promise<number | undefined>,
 	pause: (delay: number) => Promise<void> = Bun.sleep,
 ) {
-	const owner = registry();
+	const owner = retentionRegistry();
 	const current = async () => {
 		const { entry, worker } = owner.read();
 		return worker?.id === id && worker.pid === process.pid
 			? { entry, ...worker }
 			: undefined;
 	};
-	if (!(await withPathLock(owner.lock, current))) return;
+	const registered = await withPathLock(owner.lock, current);
+	if (!registered) return;
+	if (process.connected) {
+		if (!(await ownsEntry(registered.entry))) return;
+		process.send?.(id);
+	}
 	let warned = false;
 	while (true) {
 		try {

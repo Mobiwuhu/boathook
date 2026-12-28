@@ -957,7 +957,11 @@ On macOS (Apple Silicon or Intel) and Linux x86-64, run `boathook upgrade --chec
 
 Keep using `boathook upgrade` with the standard release. The schema version in `boathook.db` is independent of the CLI version. Releases with the same schema skip migration and backup. If you skip releases, the installer rehearses every pending step on a private copy before asking to stop sessions. `bash install.sh --dry-run` performs the preflight only.
 
+If the installer reports an unfinished launch, check the named session with the old release. Let an active launch finish. After an interrupted launch, start and stop that session normally before retrying. Restore any missing session profile or saved template before upgrading. The installer leaves running sessions alone when these checks fail.
+
 After shutdown, the installer checks the latest saved state, writes a private `backup-v<N>-<time>.db` in the same directory and applies all steps in one SQLite transaction. It checks the resulting schema, integrity and foreign keys before switching commands. The backup contains the previous database, including sensitive settings. Profiles and plugin files stay in place. Keep the backup secure and reopen stopped sessions with `boathook session start NAME`.
+
+When idle deletion is enabled and sessions exist, the installer confirms the new cleanup process after the switch. If it cannot confirm startup after one retry, the upgrade stays in place. Check `cache/retention.log` and start a session to retry cleanup.
 
 A failed step rolls back the database. The installer refuses unknown schemas and downgrades. If interrupted during the command switch, preserve both releases, the backup and any `.boathook-<version>.previous` link next to the command. Rerun the same release’s installer to resume. SQLite and filesystem changes cannot commit atomically across a power loss.
 

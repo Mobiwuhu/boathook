@@ -33,6 +33,7 @@ export type Endpoint = ProcessRecord & { token: string };
 
 // Read-only materialized rows. No connection may survive the inventory read.
 export type SessionSnapshot = {
+	starting: boolean;
 	saved: StoredSession | null;
 	reservation: unknown;
 	endpoint: Endpoint | null;

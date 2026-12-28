@@ -1,9 +1,12 @@
 import type { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import type { CleanupState } from "../contract.ts";
+import type { SessionRecord } from "../../session/store.ts";
+import type { TabSnapshot } from "../../session/tab-state.ts";
+import type { CleanupState, TemplateSnapshot } from "../contract.ts";
 import { ensurePrivateDirectory } from "../files.ts";
 import { saveCleanup } from "../sqlite.ts";
 import {
@@ -16,6 +19,76 @@ import {
 	validateSchema,
 } from "./database.ts";
 import { advance, type Migration, migrations, schemaAt } from "./migrations.ts";
+
+function upgradeSteps(steps: readonly Migration[], from: number) {
+	const target = schemaAt(steps);
+	return function apply(db: Database) {
+		advance(db, steps, from);
+		validateSchema(db, target);
+		if (
+			db.query(sql`PRAGMA integrity_check(1)`).values()[0]?.[0] !== "ok" ||
+			db.query(sql`PRAGMA foreign_key_check`).get()
+		)
+			unavailable();
+	};
+}
+
+// The JSON importer owns one frozen write format. New columns and backfills
+// belong to the same numbered SQL steps as every other upgrade from V1.
+export function importLegacyDatabase(
+	stage: string,
+	source: string,
+	data: {
+		sessions: {
+			key: string;
+			record: SessionRecord;
+			tabs: TabSnapshot | null;
+			usage: string | null;
+		}[];
+		templates: { key: string; saved: TemplateSnapshot }[];
+	},
+	steps: readonly Migration[] = migrations,
+) {
+	const apply = upgradeSteps(steps, 1);
+	database(stage, schemaAt(steps, 1)).write(true, (db) => {
+		db.run(sql`INSERT INTO settings(id,revision,source) VALUES(1,1,?)`, [
+			source,
+		]);
+		for (const { key, saved } of data.templates) {
+			db.run(
+				sql`INSERT INTO templates(key,name,version,url,state,saved_at) VALUES(?,?,?,?,?,?)`,
+				[
+					key,
+					saved.name,
+					saved.version,
+					saved.url ?? null,
+					saved.state,
+					saved.savedAt,
+				],
+			);
+		}
+		for (const { key, record, tabs, usage } of data.sessions) {
+			if (!usage) unavailable();
+			db.run(
+				sql`INSERT INTO sessions(id,key,name,revision,config,template,template_version,tabs,last_used_at,created_at)
+				VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				[
+					randomUUID(),
+					key,
+					record.name,
+					randomUUID(),
+					JSON.stringify(record.config),
+					record.template ?? null,
+					record.templateVersion ?? null,
+					tabs === null ? null : JSON.stringify(tabs),
+					usage,
+					new Date().toISOString(),
+				],
+			);
+		}
+		apply(db);
+	});
+}
 
 // Release-only. The source remains the same inode throughout the upgrade.
 export function databaseUpgrade(
@@ -36,16 +109,7 @@ export function databaseUpgrade(
 	const snapshot = () => store.read((db) => db.serialize()) ?? unavailable();
 	store.read(() => true) ?? unavailable();
 
-	const target = schemaAt(steps);
-	function apply(db: Database) {
-		advance(db, steps, source.version);
-		validateSchema(db, target);
-		if (
-			db.query(sql`PRAGMA integrity_check(1)`).values()[0]?.[0] !== "ok" ||
-			db.query(sql`PRAGMA foreign_key_check`).get()
-		)
-			unavailable();
-	}
+	const apply = upgradeSteps(steps, from);
 	return {
 		from,
 		to,

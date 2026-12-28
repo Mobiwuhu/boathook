@@ -191,7 +191,7 @@ const readOnly =
 const readWrite =
 	constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_NOFOLLOW;
 
-type OpenMode = "read" | "recover" | "write" | "create";
+type OpenMode = "read" | "recover" | "write";
 
 function configure(
 	db: Database,
@@ -213,15 +213,7 @@ function configure(
 	db.run(
 		sql`PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL`,
 	);
-	if (
-		db
-			.query(
-				mode === "create"
-					? sql`PRAGMA journal_mode=DELETE`
-					: sql`PRAGMA journal_mode`,
-			)
-			.values()[0]?.[0] !== "delete"
-	)
+	if (db.query(sql`PRAGMA journal_mode`).values()[0]?.[0] !== "delete")
 		unavailable();
 }
 
@@ -237,20 +229,13 @@ export function installedVersion(root: string) {
 	});
 }
 
-export type Schema = { version: number; definitions: string[] };
+export type Schema = { version: number; definitions: string[]; image: string };
 
 function versionOf(db: Database) {
 	return (
 		db.query<{ user_version: number }, []>(sql`PRAGMA user_version`).get()
 			?.user_version ?? unavailable()
 	);
-}
-
-export function setVersion(db: Database, version: number) {
-	if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647)
-		unavailable();
-	// PRAGMA assignments do not accept bound parameters. Only validated integers enter the SQL.
-	db.run(sql`PRAGMA user_version=` + version);
 }
 
 export function definitions(db: Database) {
@@ -283,10 +268,7 @@ function connect<T>(
 	using db = new Database(path, mode === "read" ? readOnly : readWrite);
 	configure(db, mode, reason);
 	const work = db.transaction(() => {
-		if (mode === "create") {
-			for (const statement of schema.definitions) db.run(statement);
-			setVersion(db, schema.version);
-		} else validateSchema(db, schema);
+		validateSchema(db, schema);
 		return run(db);
 	});
 	if (mode === "read" || mode === "recover") return work.deferred();
@@ -305,10 +287,15 @@ function create<T>(
 ) {
 	const directory = ensurePrivateDirectory(dirname(path));
 	const temp = `${path}.${randomUUID()}`;
-	writeFileSync(temp, "", { mode: 0o600, flag: "wx" });
+	// Start from the clean SQLite image built with the release. Replaying
+	// sqlite_schema would lose seed data and duplicate SQLite's own tables.
+	writeFileSync(temp, Bun.inflateSync(Buffer.from(schema.image, "base64")), {
+		mode: 0o600,
+		flag: "wx",
+	});
 	let result: T;
 	try {
-		result = connect(temp, schema, "create", run);
+		result = connect(temp, schema, "write", run);
 		checkFile(lstatSync(temp));
 		if (inspect(path, sessionDirectory)) return { published: false } as const;
 		try {

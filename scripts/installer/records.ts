@@ -6,13 +6,10 @@ import { isDeepStrictEqual } from "node:util";
 import { t } from "@boathook/i18n";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { z } from "zod";
-import type { MigrationHost } from "../../apps/cli/src/cli/install-release.ts";
+import type { MigrationHost } from "./index.ts";
 import "../../packages/core/src/storage/bootstrap.ts";
 import { authState } from "../../packages/core/src/commands/auth-state-schema.ts";
-import {
-	applyLocalConfig,
-	readLocalConfig,
-} from "../../packages/core/src/config/local.ts";
+import { validateLocalConfig } from "../../packages/core/src/config/local.ts";
 import { templateConfig } from "../../packages/core/src/config/session.ts";
 import {
 	installedPackageDirectory,
@@ -21,7 +18,6 @@ import {
 	readPackagedPluginManifest,
 } from "../../packages/core/src/plugins/catalog.ts";
 import { importProductPlugin } from "../../packages/core/src/plugins/modules.ts";
-import { profileNameSchema } from "../../packages/core/src/session/name.ts";
 import {
 	daemonInstancePath,
 	isSessionId,
@@ -29,6 +25,7 @@ import {
 } from "../../packages/core/src/session/paths.ts";
 import { sessionSchema } from "../../packages/core/src/session/store.ts";
 import { tabSnapshotSchema } from "../../packages/core/src/session/tab-state.ts";
+import { templateSchema } from "../../packages/core/src/session/template-record.ts";
 import { validLastUsed } from "../../packages/core/src/session/usage.ts";
 import { storage } from "../../packages/core/src/storage/index.ts";
 import { stateRoot } from "../../packages/core/src/storage/paths.ts";
@@ -70,21 +67,11 @@ export function settings(root: string) {
 	return source;
 }
 
-// Use a private destination even for preflight. This runs the same JSONC parser
-// and field checks as config global apply, including strict end-of-input validation.
-export async function prepareSettings(
-	root: string,
-	stage: string,
-	source: string,
-) {
-	process.env.BOATHOOK_STATE_DIR = stage;
+export function prepareSettings(source: string) {
 	try {
-		applyLocalConfig(source, 0);
-		return await readLocalConfig();
+		return validateLocalConfig(source);
 	} catch {
 		throw new Refusal(t("release.migration.config"));
-	} finally {
-		process.env.BOATHOOK_STATE_DIR = root;
 	}
 }
 
@@ -129,13 +116,7 @@ export async function plugins(root: string) {
 	return installed;
 }
 
-const savedTemplate = z.strictObject({
-	name: profileNameSchema,
-	version: z.uuid(),
-	state: z.enum(["ready", "unchecked"]),
-	savedAt: z.string(),
-	url: z.string().optional(),
-});
+const savedTemplate = templateSchema.strict();
 function validateTemplateProfile(profile: string) {
 	const pending = join(profile, ".boathook-auth-state.json");
 	if (stat(pending)) check(authState.safeParse(json(pending)).success);
@@ -235,7 +216,7 @@ export function records(root: string, inventory: Inventory, offline: boolean) {
 }
 export type Records = ReturnType<typeof records>;
 export async function validatePlugins(
-	config: Awaited<ReturnType<typeof prepareSettings>>,
+	config: ReturnType<typeof prepareSettings>,
 	data: Records,
 	installed: Awaited<ReturnType<typeof plugins>>,
 ) {
@@ -258,24 +239,6 @@ export async function validatePlugins(
 		}
 	} catch {
 		throw new Refusal(t("release.migration.plugin"));
-	}
-}
-export function stageRecords(stage: string, data: Records) {
-	const catalog = storage().templates(stage);
-	for (const { key, saved } of data.templates)
-		check(catalog.publish(key, saved));
-	for (const { key, record, tabs, usage } of data.sessions) {
-		check(usage);
-		const store = storage().session(stage, key);
-		const revision = store.publish(
-			null,
-			record,
-			tabs ?? { version: 2, tabs: [] },
-		);
-		// Preserve the distinction between a fresh start (NULL) and an explicitly
-		// empty window. Only the final state of this private database is published.
-		if (tabs) store.saveUsage(revision, usage);
-		else store.reset(revision, record, usage);
 	}
 }
 export function verify(root: string, source: string, data: Records) {

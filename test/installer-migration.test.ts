@@ -14,11 +14,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { MigrationHost } from "../apps/cli/src/cli/install-release.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { withPathLock } from "../packages/core/src/session/lock.ts";
 import { namedId } from "../packages/core/src/session/paths.ts";
 import { storage } from "../packages/core/src/storage/index.ts";
+import type { MigrationHost } from "../scripts/installer/index.ts";
 import { migrate } from "../scripts/installer/migrate.ts";
 
 const name = "dev";

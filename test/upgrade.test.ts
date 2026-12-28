@@ -12,15 +12,14 @@ import { namedId } from "../packages/core/src/session/paths.ts";
 
 import { sessionSchema } from "../packages/core/src/session/store.ts";
 import type { TabSnapshot } from "../packages/core/src/session/tab-state.ts";
-import { sessionStore } from "../packages/core/src/storage/index.ts";
+import { sessionStore, storage } from "../packages/core/src/storage/index.ts";
 import { seedSession } from "./support/records.ts";
 
 function prepareUpgrade(previous: string, scratch: string) {
 	return Bun.spawnSync(
 		[
 			process.execPath,
-			join(import.meta.dir, "../apps/cli/src/boathook.ts"),
-			"--boathook-install",
+			join(import.meta.dir, "../scripts/installer/index.ts"),
 			"stop",
 			previous,
 			"--yes",
@@ -219,6 +218,64 @@ esac
 		expect(refused.stderr.toString()).toContain(
 			"cannot be read by target version",
 		);
+		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("preflight checks the session profile and every saved template before shutdown", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-profiles-"));
+	try {
+		const root = join(scratch, "state");
+		const directory = join(root, "sessions", namedId("qa"));
+		seedSession(directory, {
+			name: "qa",
+			config: await resolveConfig({}, scratch, {}),
+		});
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			'#!/bin/sh\necho called >> called\necho \'{"ok":true,"data":[]}\'\n',
+		);
+		await chmod(previous, 0o700);
+		const missing = prepareUpgrade(previous, scratch);
+		expect(missing.exitCode).toBe(1);
+		expect(missing.stderr.toString()).toContain("qa");
+		await mkdir(join(directory, "profile"));
+		const version = crypto.randomUUID();
+		storage().templates(root).publish(namedId("saved"), {
+			name: "saved",
+			version,
+			state: "ready",
+			savedAt: new Date().toISOString(),
+		});
+		const broken = prepareUpgrade(previous, scratch);
+		expect(broken.exitCode).toBe(1);
+		expect(broken.stderr.toString()).toContain("saved");
+		expect(await Bun.file(join(scratch, "called")).exists()).toBe(false);
+		await mkdir(join(root, "templates", version), { recursive: true });
+		expect(prepareUpgrade(previous, scratch).exitCode).toBe(0);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("an active launch reported by the previous CLI prevents any stops", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-launch-"));
+	try {
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			`#!/bin/sh
+[ "$3" = list ] || { touch stopped; exit 1; }
+echo '{"ok":true,"data":[{"name":"qa","state":"running","pid":1234},{"name":"launching","state":"starting"}]}'
+`,
+		);
+		await chmod(previous, 0o700);
+		const result = prepareUpgrade(previous, scratch);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr.toString()).toContain("launching");
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 	} finally {
 		await rm(scratch, { recursive: true, force: true });

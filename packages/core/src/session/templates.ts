@@ -4,7 +4,6 @@ import { rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "zod";
 import { copyProfile } from "../browser/profile.ts";
 import { globalSettings, readLocalConfig } from "../config/local.ts";
 import { createLogger } from "../runtime/logger.ts";
@@ -12,29 +11,18 @@ import { ensurePrivateDirectory } from "../storage/files.ts";
 import { storage } from "../storage/index.ts";
 import { lockDirectory, stateRoot } from "../storage/paths.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
-import { profileNameSchema } from "./name.ts";
 import { isSessionId, namedId } from "./paths.ts";
 import { listDirectories } from "./store.ts";
+import {
+	inconsistentTemplate,
+	readTemplate,
+	type Template,
+	templateSchema,
+	versionSchema,
+	versionsPath,
+} from "./template-record.ts";
 import { importTemplateSource } from "./template-source.ts";
 
-const versionSchema = z.uuid();
-const templateSchema = z.object({
-	name: profileNameSchema,
-	version: versionSchema,
-	url: z.string().optional(),
-	state: z.enum(["unchecked", "ready"]),
-	savedAt: z.string(),
-});
-const draftSchema = z.object({
-	name: profileNameSchema,
-	loginSession: profileNameSchema,
-	url: z.string(),
-});
-type Template = z.infer<typeof templateSchema>;
-
-function versionsPath() {
-	return join(stateRoot(), "templates");
-}
 function lockPath(key: string, kind: "edit" | "profiles") {
 	return join(lockDirectory(), `template-${key}.${kind}.lock`);
 }
@@ -105,42 +93,6 @@ export async function assertTemplateCapacity(key: string) {
 		catalog().countSaved() >= limit
 	)
 		throw limitReached(limit);
-}
-
-function inconsistentTemplate(): never {
-	throw new CommandError(
-		"TEMPLATE_RECORD_UNREADABLE",
-		t("session.templates.directoryMismatch"),
-		1,
-	);
-}
-
-async function readTemplate(key: string) {
-	const current = catalog().read(key);
-	const saved = templateSchema.nullish().parse(current?.saved) ?? null;
-	const draft = draftSchema.nullish().parse(current?.draft);
-	const name = draft?.name ?? saved?.name;
-	if (!name) return null;
-	if (namedId(name) !== key || (saved && saved.name !== name))
-		inconsistentTemplate();
-	if (saved) {
-		for (const path of [versionsPath(), join(versionsPath(), saved.version)]) {
-			const info = lstatSync(path, { throwIfNoEntry: false });
-			if (!info?.isDirectory() || info.uid !== process.getuid?.())
-				inconsistentTemplate();
-		}
-	}
-	return {
-		name,
-		saved,
-		draft: draft
-			? {
-					loginSession: draft.loginSession,
-					url: draft.url,
-					resume: /* i18n-technical: Executable CLI syntax */ `boathook template login ${name}`,
-				}
-			: null,
-	};
 }
 
 function inspectTemplate(key: string) {

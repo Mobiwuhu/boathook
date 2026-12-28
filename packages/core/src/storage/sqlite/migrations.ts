@@ -1,11 +1,5 @@
 import { Database } from "bun:sqlite";
-import {
-	definitions,
-	type Schema,
-	setVersion,
-	sql,
-	unavailable,
-} from "./database.ts";
+import { definitions, type Schema, sql, unavailable } from "./database.ts";
 
 // The session UUID survives a rename. The lookup key also locates the local
 // profile and recovery files by name when the database cannot be opened.
@@ -67,6 +61,13 @@ export type Migration = { version: number; sql: readonly string[] };
 // SQLite owns the exact CREATE text, including rewrites made by ALTER TABLE.
 export const migrations: readonly Migration[] = [{ version: 1, sql: v1 }];
 
+function setVersion(db: Database, version: number) {
+	if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647)
+		unavailable();
+	// PRAGMA assignments do not accept bound parameters. Only validated integers enter the SQL.
+	db.run(sql`PRAGMA user_version=` + version);
+}
+
 export function advance(
 	db: Database,
 	steps: readonly Migration[],
@@ -88,7 +89,13 @@ export function schemaAt(
 	using db = new Database(":memory:");
 	db.run(sql`PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON`);
 	db.transaction(() => advance(db, steps.slice(0, version), 0))();
-	return { version, definitions: definitions(db) };
+	return {
+		version,
+		definitions: definitions(db),
+		image: Buffer.from(
+			Bun.deflateSync(new Uint8Array(db.serialize())),
+		).toString("base64"),
+	};
 }
 
 export function latestSchema() {
