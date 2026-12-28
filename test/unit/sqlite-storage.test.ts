@@ -846,6 +846,9 @@ test("a system home alias and its managed volume open the same private database"
 		expect(storage.settings(physical).replace("{}", 1)).toBe(2);
 		chmodSync(volume, 0o777);
 		failure(() => storage.settings(physical).read());
+		userHome.mockReturnValue(alias);
+		failure(() => logical.read());
+		userHome.mockReturnValue(home);
 		chmodSync(volume, 0o755);
 		const sibling = join(`${home}-other`, ".boathook");
 		process.env.BOATHOOK_STATE_DIR = sibling;

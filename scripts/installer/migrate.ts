@@ -72,9 +72,10 @@ function oldLocks(root: string, data: Records) {
 	}
 	return locks.reverse();
 }
-function stopped(root: string) {
+function stopped(root: string, ignored: Set<string>) {
 	const run = join(root, "run");
 	for (const key of entries(run).filter(isSessionId)) {
+		if (ignored.has(key)) continue;
 		const dir = owned(join(run, key), true);
 		check(
 			!["process.json", "starting.json", "daemon.sock", "daemon.token"].some(
@@ -153,7 +154,7 @@ async function publish(
 		renameSync(from, to);
 		changes.push([from, to]);
 	}
-	const worker = stopped(root);
+	const worker = stopped(root, data.ignored);
 	ensurePrivateDirectory(root);
 	mkdirSync(work, { mode: 0o700 });
 	let recover = false;
@@ -173,7 +174,7 @@ async function publish(
 		// every legacy lock, immediately before taking the old entry offline.
 		check(
 			isDeepStrictEqual(records(root, current, true), data) &&
-				isDeepStrictEqual(stopped(root), worker),
+				isDeepStrictEqual(stopped(root, data.ignored), worker),
 		);
 		// The command directory may be a separate mount. Keep the original
 		// symlink on its own filesystem so rollback can rename the same inode.
@@ -203,7 +204,16 @@ async function publish(
 			move(profile, join(root, "templates", saved.version));
 			move(join(root, "templates", key), join(work, key));
 		}
-		move(join(root, "run"), join(work, "run"));
+		const run = join(root, "run");
+		const files = entries(run);
+		if (files.some((key) => data.ignored.has(key))) {
+			// Keep unrecognized sessions' runtime files at their original paths.
+			mkdirSync(join(work, "run"), { mode: 0o700 });
+			for (const file of files) {
+				if (!data.ignored.has(file))
+					move(join(run, file), join(work, "run", file));
+			}
+		} else move(run, join(work, "run"));
 		move(join(stage, "boathook.db"), join(root, "boathook.db"));
 		verify(root, source, data);
 		await host.activate();
@@ -317,7 +327,7 @@ async function upgrade(host: MigrationHost) {
 		let notice = t("release.migration.summary", {
 			version,
 			archive,
-			sessions: inventory.length,
+			sessions: before.sessions.length,
 			templates: before.templates.length,
 			plugins: installed.size,
 			tabs: before.sessions.reduce(
@@ -354,7 +364,9 @@ async function upgrade(host: MigrationHost) {
 				isDeepStrictEqual(data.templates, before.templates) &&
 					isDeepStrictEqual(
 						data.sessions.map((s) => [s.record, !!s.tabs]),
-						before.sessions.map((s) => [s.record, !!s.tabs]),
+						before.sessions
+							.filter((s) => !data.ignored.has(s.key))
+							.map((s) => [s.record, !!s.tabs]),
 					) &&
 					settings(root) === source,
 			);

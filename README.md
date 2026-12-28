@@ -954,6 +954,8 @@ Use one trusted `--flag` or `--flag=value` per entry. boathook passes them to Pa
 
 On macOS (Apple Silicon or Intel) and Linux x86-64, run `boathook upgrade --check`, then `boathook upgrade`. The CLI selects the release for the current platform and keeps your state directory. A version check alone does not validate your saved data.
 
+After confirmation, the installer stops all sessions it identifies as running. It skips sessions listed as `unknown` and leaves their files in place. A system-managed home directory symlink can use the default `~/.boathook/` without a separate launcher.
+
 **Upgrading an existing SQLite database**
 
 Keep using `boathook upgrade` with the standard release. The schema version in `boathook.db` is independent of the CLI version. Releases with the same schema skip migration and backup. If you skip releases, the installer rehearses every pending step on a private copy before asking to stop sessions. `bash install.sh --dry-run` performs the preflight only.
@@ -980,7 +982,7 @@ The installer refuses unknown schemas and downgrades. Failed migrations roll bac
 
 Allow room for a copy of your settings, profiles, sessions, templates and plugins. The installer archives the original data and the old command link in `~/.boathook/backups/legacy.tar`. This archive contains unencrypted credentials. Later database upgrades and idle cleanup leave it untouched. Store it securely or remove it after checking the import.
 
-A conflicting backup, mixed formats or unknown sessions block the switch. On ordinary activation errors the installer attempts to restore the original data and link. Reopen stopped sessions manually. The file moves cannot guarantee atomic recovery after power loss. If the installer reports a leftover `.json-upgrade`, pause other callers, preserve that directory, the backup and the old release, and check which version and state the command entry points to before retrying.
+The importer skips unknown sessions and directories without a session record. Their original files remain on disk and in `backups/legacy.tar`. A conflicting backup or mixed storage formats block the switch. On ordinary activation errors the installer attempts to restore the original data and link. Reopen stopped sessions manually. The file moves cannot guarantee atomic recovery after power loss. If the installer reports a leftover `.json-upgrade`, pause other callers, preserve that directory, the backup and the old release, and check which version and state the command entry points to before retrying.
 
 <details>
 <summary>Archives, preflight checks, and unattended upgrades</summary>

@@ -59,6 +59,10 @@ function entry(path: string) {
 	return lstatSync(path, { throwIfNoEntry: false });
 }
 
+function trustedOwner(info: Stats) {
+	return info.uid === 0 || info.uid === process.getuid?.();
+}
+
 // A managed home can be a system link or live on a separately owned volume.
 // Limit that exception to the path to the user's home, above the selected root.
 function onHomePath(component: string, path: string) {
@@ -67,14 +71,22 @@ function onHomePath(component: string, path: string) {
 	const home = resolve(homedir());
 	const physical = realpathSync.native(home);
 	const owner = entry(physical);
-	return (
-		owner?.isDirectory() &&
-		owner.uid === process.getuid?.() &&
-		[home, physical].some(
-			(base) =>
-				(component === base || base.startsWith(`${component}/`)) &&
-				root.startsWith(`${base}/`),
-		)
+	if (!owner?.isDirectory() || owner.uid !== process.getuid?.()) return false;
+	// realpath skips the mount ancestors when opening via the system alias.
+	if (physical !== home) {
+		for (let dir = dirname(physical); dir !== "/"; dir = dirname(dir)) {
+			const parent = entry(dir);
+			if (
+				!parent?.isDirectory() ||
+				(!trustedOwner(parent) && (parent.mode & 0o022) !== 0)
+			)
+				return false;
+		}
+	}
+	return [home, physical].some(
+		(base) =>
+			(component === base || base.startsWith(`${component}/`)) &&
+			root.startsWith(`${base}/`),
 	);
 }
 
@@ -109,8 +121,7 @@ function checkedPath(location: string) {
 		if (
 			info &&
 			(!info.isDirectory() ||
-				(info.uid !== 0 &&
-					info.uid !== process.getuid?.() &&
+				(!trustedOwner(info) &&
 					((info.mode & 0o022) !== 0 || !onHomePath(logical, path))))
 		)
 			unavailable();
