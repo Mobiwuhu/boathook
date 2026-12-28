@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { diffApply } from "just-diff-apply";
 import { BrowserOperations } from "../packages/core/src/browser/operations.ts";
 import {
 	clearRefs,
@@ -177,8 +178,8 @@ test("matches repeated controls by driver ref after navigation despite reorderin
 test("one document read covers field previews and keeps unavailable or private values absent", async () => {
 	const fields = Array.from({ length: 48 }, (_, i) => ({
 		role: "textbox",
-		name: "Field " + i,
-		ref: "f3e" + i,
+		name: `Field ${i}`,
+		ref: `f3e${i}`,
 	}));
 	const read = mock(
 		async (
@@ -225,8 +226,7 @@ test("one document read covers field previews and keeps unavailable or private v
 	exact.length = 0;
 	const observation = await handleSnapshot(page as never, {
 		json: true,
-		values: false,
-		observation: true,
+		observation: {},
 	});
 	expect(observation.ok).toBe(true);
 	expect(read).not.toHaveBeenCalled();
@@ -658,7 +658,7 @@ test("a cancelled capture cannot publish or leak handles", async () => {
 	expect(dispose).toHaveBeenCalledTimes(1);
 });
 
-test("equal driver tokens have distinct public refs on each tab and snapshot", async () => {
+test("equal driver tokens are stable only within one tab and document generation", async () => {
 	const first = createRefState();
 	const second = createRefState();
 	const page = mockPage([{ role: "button", name: "Save", ref: "e24" }]);
@@ -674,6 +674,8 @@ test("equal driver tokens have distinct public refs on each tab and snapshot", a
 			return ref;
 		});
 	const names = await Promise.all([read(first), read(second)]);
+	expect(await read(first)).toBe(names[0]);
+	first.navigation++;
 	names.push(await read(first));
 	expect(new Set(names).size).toBe(3);
 	expect(first.entries.size).toBe(1);
@@ -914,4 +916,115 @@ test("a narrow scope uses the captured document to read one expansion state, wit
 		data: { nodes: [{ name: "Edit", expanded: false }] },
 	});
 	expect(lookups).toEqual(["css=#row"]);
+});
+
+describe("observed snapshot changes", () => {
+	function fixture() {
+		const refs = createRefState();
+		const rows = Array.from({ length: 40 }, (_, i) => ({
+			role: "button",
+			ref: `e${i + 1}`,
+			name: `Task ${i}`,
+		}));
+		const page = mockPage([{ role: "main", children: rows }]);
+		const take = async (
+			json = true,
+			interactive = false,
+			observation = true,
+		) => {
+			const reply = await withRefState(refs, () =>
+				handleSnapshot(page, {
+					identity: { id: "t", refs },
+					json,
+					interactive,
+					observation: observation ? { baseId: refs.snapshotId } : undefined,
+				}),
+			);
+			if (!reply.ok) throw new Error(reply.error);
+			return JSON.parse(JSON.stringify(reply.data));
+		};
+		return { refs, rows, take };
+	}
+	test("patches reconstruct nested nodes and refs, including edits at both ends", async () => {
+		const { refs, rows, take } = fixture();
+		const first = await take(true, false, false);
+		const id = first.snapshotId;
+		rows[0].name = "New";
+		rows.pop();
+		const next = await take();
+		expect(next).toMatchObject({
+			kind: "delta",
+			baseSnapshotId: id,
+			baseRevision: 1,
+			revision: 2,
+		});
+		expect(next).not.toHaveProperty("nodes");
+		diffApply(first.nodes, next.patch);
+		rows.push({ role: "button", ref: "e234", name: "New task" });
+		const third = await take();
+		expect(third.kind).toBe("delta");
+		diffApply(first.nodes, third.patch);
+		const same = await take();
+		expect(same).toMatchObject({
+			kind: "unchanged",
+			baseSnapshotId: third.snapshotId,
+			baseRevision: 3,
+			revision: 4,
+		});
+		expect(same).not.toHaveProperty("nodes");
+		expect(same).not.toHaveProperty("patch");
+		expect(refs.entries.size).toBe(rows.length);
+		expect((await take(true, false, false)).nodes).toEqual(first.nodes);
+		clearRefs(refs);
+	});
+	test("plain snapshots always return the tree and a mismatched action base cannot yield a patch", async () => {
+		const { refs, rows, take } = fixture();
+		const first = await take();
+		const second = await take(true, false, false);
+		expect(second.kind).toBe("full");
+		expect(second.nodes).toEqual(first.nodes);
+		const result = await withRefState(refs, () =>
+			handleSnapshot(mockPage([{ role: "main", children: rows }]), {
+				identity: { id: "t", refs },
+				json: true,
+				observation: { baseId: first.snapshotId },
+			}),
+		);
+		expect(result).toMatchObject({
+			ok: true,
+			data: { kind: "full", nodes: first.nodes },
+		});
+		clearRefs(refs);
+	});
+	test("uses full trees when filters, formats, documents or most rows change", async () => {
+		const { refs, rows, take } = fixture();
+		expect((await take()).kind).toBe("full");
+		expect((await take(true, true)).kind).toBe("full");
+		expect((await take(false)).startsWith("full ")).toBeTrue();
+		rows[3].name = "Ready";
+		const text = await take(false);
+		expect(text).toStartWith("delta ");
+		expect(text).toMatch(/- .*Task 3/);
+		expect(text).toMatch(/\+ .*Ready/);
+		expect(await take(false)).toStartWith("unchanged ");
+		const before = await take();
+		expect(before.kind).toBe("full");
+		refs.navigation++;
+		const after = await take();
+		expect(after.kind).toBe("full");
+		expect(after.nodes).not.toEqual(before.nodes);
+		for (const row of rows) row.name += " edited";
+		expect((await take()).kind).toBe("full");
+		clearRefs(refs);
+	});
+	test("does not retain truncated text or oversized JSON", async () => {
+		const { refs, rows, take } = fixture();
+		rows[0].name = "x".repeat(270000);
+		const text = await take(false);
+		expect(text).toStartWith(`full r1 ${refs.snapshotId}\n`);
+		expect(refs.baseline).toBeUndefined();
+		expect((await take()).kind).toBe("full");
+		expect(refs.baseline).toBeUndefined();
+		clearRefs(refs);
+	});
 });

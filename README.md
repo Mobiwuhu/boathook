@@ -39,7 +39,7 @@ boathook --session qa snapshot --selector a
 @e1 [link] "Learn more"
 ```
 
-Use the ref printed in your snapshot. For example, `boathook --session qa assert visible @e1` checks the link above. A ref follows the original node if the page reorders elements or changes only the URL fragment. Get a new snapshot after a reload, node replacement or frame switch. Each new snapshot replaces the previous refs for that tab.
+Use the ref printed in your snapshot. For example, `boathook --session qa assert visible @e1` checks the link above. A ref follows the original node if the page reorders elements or changes only the URL fragment. Get a new snapshot after a reload, node replacement or frame switch. Only refs in the latest view are valid. A surviving node can keep its ref when its role and name stay the same. In a virtualized list, verify the row key before writing because one DOM node can represent different records.
 
 The default view shows the accessibility tree. Use `-i` or `--interactive` for controls, headings, status and dialogs. `--selector CSS` scopes the tree to a unique element in the selected frame. `--depth N` limits the displayed depth starting at 0. `--compact` removes unnamed grouping containers while keeping their contents. `--urls` adds resolved HTTP(S) link destinations without credentials, queries or fragments. The default scope follows a visible modal. Explicit background scopes are read-only and have no refs.
 
@@ -48,6 +48,8 @@ Search the current view without clicking. `boathook --json --session qa snapshot
 `data.search` reports `total`, `shown` and `truncated`. Each hit has a zero-based `matchPath` in the view before filtering. Only hits can have refs. A limit of one still reports the full count. Check it before choosing a target. Search replaces previous refs even if it finds nothing.
 
 For read-only polling, add `--since SNAPSHOT_ID` to the same `--json` snapshot command. Pass the latest `data.snapshotId` from this tab. If the same document, view and driver nodes still match, `kind: "unchanged"` omits `nodes` and returns `baseSnapshotId`, `baseRevision`, the new ID and revision, and `refsInvalidated: true`. Keep the previous content, discard all refs and use the new ID for the next poll. A different or expired baseline returns a full result. Omit `--since` to get actionable refs.
+
+Use `snapshot --delta` when you need to keep working with the refs. It shares the latest view on this tab with `--observe`. Both omit form value previews, so a field edit alone can leave the view unchanged. Use `get value` to check a field. Use search and `--since` separately from `--delta`.
 
 ### Compare two URLs
 
@@ -513,11 +515,19 @@ boathook --json --session qa --observe click '#save'
 boathook --session qa --tab "$TAB_ID" snapshot
 ```
 
-Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling or gestures. Read commands keep their normal output.
+Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling, gestures or a condition wait (except downloads). Read commands keep their normal output.
 
 For built-in page actions, check `data.action.status` even on JSON errors. `not-started` means the action did not enter input setup or its handler. `unknown` means the action may already have taken effect. Check the target before trying again. The original error and exit status still apply. If observation was requested, `skipped` means no follow-up read ran. The network summary can still contain requests. An error before planning or a disconnected client can leave no action report.
 
-After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The snapshot includes the latest refs, `snapshotId` and a per-tab `revision`. Even an `unchanged` tree has fresh refs. Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
+After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. Read `data.observation.snapshot` the same way as `data` from `snapshot --delta`. Text output shows changed lines with `-` and `+`. In JSON, check `kind` before reading the tree.
+
+- `full` supplies `nodes`. Replace the previous view. Expect this on the first capture, after navigation or a view change, and when the tree or patch is too large.
+- `delta` supplies `patch`. Apply the operations in order to the previous `nodes` array. Each operation has `op` (`add`, `remove` or `replace`), a `path` array of zero-based indices and property names, and a `value` unless removing.
+- `unchanged` omits both `nodes` and `patch`. Keep the previous tree and its refs.
+
+For either short reply, match `tabId`, `baseSnapshotId` and `baseRevision` against the view you have, then save the new `snapshotId` and `revision`. Another client can advance this tab. On a mismatch, fetch a plain `snapshot` without repeating the action. Pass the latest ID before the next action, for example `boathook --json --session qa --snapshot-id "$ID" --observe click '#save'`, to reject a stale view before dispatch.
+
+Observation uses up to 5 seconds of the remaining execution time. The network summary waits up to 1.5 seconds and reports pending requests, failures and page errors. It leaves console and network history intact.
 
 `data.observation.network.requestIds` lists the first 20 HTTP requests that started on the observed tab during this window. `requests` counts them all and `truncated` flags omitted IDs. An observation timeout can still include the partial summary. Use `network request-body ID` and `network response-body ID` on that tab before history expires. Background traffic can overlap an action and delayed requests can start after the window. Check the target and the saved value even when `settled` is true.
 

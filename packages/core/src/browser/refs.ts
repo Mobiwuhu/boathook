@@ -79,12 +79,22 @@ const INTERACTIVE_CONTEXT = new Set([
 	"status",
 ]);
 
+// One bounded public projection per tab, never persisted.
+export type SnapshotBaseline = {
+	id: string;
+	revision: number;
+	scope: string;
+	body: string;
+};
+
 export type RefState = {
+	publishedNavigation?: number;
 	snapshotId?: string;
 	entries: Map<string, RefEntry>;
 	documents: DocumentHandle[];
 	generation: number;
-	signature?: bigint | string;
+	signature?: string;
+	baseline?: SnapshotBaseline;
 	navigation: number;
 	verified: number;
 	stale: boolean;
@@ -263,13 +273,27 @@ export function indexRefs(
 	// Assign refs with duplicate tracking
 	const seen = new Map<string, number>();
 	const scoped = scopedRefs.getStore();
-
+	// Driver numbers can repeat in other tabs and child documents. Only carry
+	// bindings from the preceding index in this document generation.
+	const prior = new Map<string, RefEntry>();
+	if (
+		scoped &&
+		!scoped.state.stale &&
+		scoped.state.publishedNavigation === scoped.state.navigation
+	) {
+		for (const entry of scoped.state.entries.values())
+			prior.set(entry.driverRef, entry);
+	}
 	for (const entry of entries) {
 		const key = `${entry.role}::${entry.name}`;
 		const nthMatch = seen.get(key) ?? 0;
 		seen.set(key, nthMatch + 1);
 
-		const ref = `@e${scoped ? ++nextRef : newRefs.size + 1}`;
+		const old = prior.get(entry.driverRef as string);
+		const ref =
+			old && old.role === entry.role && old.name === entry.name
+				? old.ref
+				: `@e${scoped ? ++nextRef : newRefs.size + 1}`;
 		nodeRefs?.set(entry, ref);
 		newRefs.set(ref, {
 			ref,
@@ -293,6 +317,8 @@ export function publishRefs(
 	state.snapshotId = snapshotId;
 	releaseDocuments(state.documents);
 	state.entries = entries;
+	state.baseline = undefined;
+	state.publishedNavigation = state.navigation;
 	state.documents = documents;
 	state.generation++;
 	state.verified = state.navigation;
@@ -407,21 +433,12 @@ export async function captureSnapshot<T>(
 		signal?.throwIfAborted();
 		// JSON polling may omit the tree. Include the document generation and
 		// projected driver identities so even identical replacement controls
-		// force a full reply. Observation compares content and always sends refs.
+		// force a full reply. Actionable deltas compare the public projection.
 		const signature = options.jsonSnapshot
 			? new Bun.CryptoHasher("sha256")
 					.update(JSON.stringify([revision, options.scope, title, nodes]))
 					.digest("hex")
-			: Bun.hash.wyhash(
-					JSON.stringify([options.scope, title, raw, nodes], (key, value) =>
-						key === "ref" ||
-						key === "driverRef" ||
-						key === "active" ||
-						key === "box"
-							? undefined
-							: value,
-					),
-				);
+			: undefined;
 		const verify = async () => {
 			const live = await Promise.all(documents.map(sameDocument));
 			signal?.throwIfAborted();
@@ -437,7 +454,7 @@ export async function captureSnapshot<T>(
 			nodeRefs,
 			{
 				revision: state.generation + 1,
-				...(signature === state.signature
+				...(signature && signature === state.signature
 					? { kind: "unchanged", baseRevision: state.generation }
 					: { kind: "full" }),
 			},
@@ -497,6 +514,7 @@ export function isStale(): boolean {
 export function markStale(state = refState()): void {
 	state.snapshotId = undefined;
 	state.stale = true;
+	state.baseline = undefined;
 }
 
 export function refLocator(page: DocumentRoot, resolved: RefEntry) {
@@ -550,6 +568,8 @@ export function clearRefs(state = refState()): void {
 	state.snapshotId = undefined;
 	state.documents = [];
 	state.signature = undefined;
+	state.baseline = undefined;
+	state.publishedNavigation = undefined;
 	state.entries = new Map();
 	state.stale = false;
 }

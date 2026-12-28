@@ -160,6 +160,11 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 		for (const args of [
 			["--since"],
 			["--since", "s-a", "--since", "s-b"],
+			["--delta", "--delta"],
+			["--delta", "--since", "s"],
+			["--delta", "--text", "one"],
+			["--delta", "--regex", "one"],
+			["--delta", "extra"],
 			["--regex", "("],
 			["--regex", "(a+)+"],
 			["--text", "x", "--regex", "y"],
@@ -421,6 +426,53 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 				(node: Node) => node.hint === "shadow-edit" && node.ref,
 			),
 		);
+		// Observe without a prior full view, then keep using the returned ref.
+		const first = (await json("--observe", "wait", "#row-17")).observation
+			.snapshot;
+		assert.equal(first.kind, "full");
+		assert.doesNotMatch(
+			JSON.stringify(first),
+			/in-shadow|shadow-demo|"value":/,
+		);
+		const row = flatten(first.nodes).find(
+			(node) => node.hint === "row-17",
+		)?.ref;
+		assert(row);
+		const same = (
+			await json("--snapshot-id", first.snapshotId, "--observe", "click", row)
+		).observation.snapshot;
+		assert.equal(same.kind, "unchanged");
+		assert.equal(same.baseSnapshotId, first.snapshotId);
+		assert.equal(same.nodes, undefined);
+		assert.equal(
+			(await fail("--snapshot-id", first.snapshotId, "click", "#row-16")).code,
+			"STALE_REF",
+		);
+		const changed = (
+			await json(
+				"--snapshot-id",
+				same.snapshotId,
+				"--observe",
+				"click",
+				"#check",
+			)
+		).observation.snapshot;
+		assert.equal(changed.baseSnapshotId, same.snapshotId);
+		assert.equal(changed.kind, "delta");
+		assert.equal(changed.nodes, undefined);
+		assert.equal(
+			await cli("eval", "document.querySelector('#grid').dataset.clicked"),
+			"row-17",
+		);
+		const repeated = await json("snapshot", "--delta");
+		assert.equal(repeated.kind, "unchanged");
+		assert.equal(repeated.baseSnapshotId, changed.snapshotId);
+		assert.equal(repeated.nodes, undefined);
+		await cli("--snapshot-id", repeated.snapshotId, "click", "#check");
+		const edited = await json("snapshot", "--delta");
+		assert.equal(edited.kind, "delta");
+		assert.equal(edited.baseSnapshotId, repeated.snapshotId);
+		assert.equal(edited.nodes, undefined);
 		const grid = await read("--selector", "#grid");
 		assert.equal(byName(grid.nodes, "Shadow field").value, "in-shadow");
 		assert.equal(byName(grid.nodes, "Shadow code").value, undefined);
@@ -451,6 +503,12 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"const button = document.querySelector('#row-17'); button.replaceWith(button.cloneNode(true))",
 		);
 		assert.equal((await fail("click", controls[17].ref)).code, "STALE_REF");
+		const replacement = await read();
+		const replacementRef = replacement.nodes.find(
+			(node: Node) => node.hint === "row-17",
+		)?.ref;
+		assert(replacementRef && replacementRef !== row);
+		assert.equal((await fail("click", row)).code, "STALE_REF");
 		// A caller that modifies the driver's own isolated world can make
 		// several different nodes claim one ref. Never publish that mapping.
 		await cli(
@@ -467,11 +525,15 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			["--depth", "2", "-d", "3"],
 			["extra"],
 			["-f"],
-			["--delta"],
 			["--full"],
 		])
 			await fail("snapshot", ...args);
-		const schema = JSON.parse(await run("--json", "help", "snapshot")).data
+		assert(
+			(await run("--boathook-complete", "bash", "snapshot", "--d"))
+				.split("\n")
+				.includes("--delta"),
+		);
+		const schema = JSON.parse(await run("--json", "snapshot", "--help")).data
 			.commands[0];
 		assert.deepEqual(schema.flags, [
 			"-i",
@@ -488,6 +550,7 @@ export async function checkSnapshot({ run, command, sessions }: Harness) {
 			"--regex",
 			"--max-results",
 			"--since",
+			"--delta",
 		]);
 		// A compact poll retires the previous refs even inside a batch. Never
 		// dispatch the queued write after the rejected click, or replay a write.

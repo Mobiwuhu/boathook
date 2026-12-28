@@ -305,7 +305,7 @@ export const pageCommands = {
 			),
 	}),
 	wait: parsedPageCommand({
-		behavior: { effect: "invalidate" },
+		behavior: { effect: "wait" },
 		description: t("help.page.waitConditionInSelectedDocumentOr"),
 		usage: t("help.page.sessionNameWaitSelectorRefState"),
 		args: waitArguments,
@@ -324,7 +324,10 @@ export const pageCommands = {
 					Object.values(conditions).some((v) => v !== undefined)
 				)
 					throw new Error(t("help.page.downloadCannotBeCombinedAnotherWait"));
-				return { run: (ctx) => handleDownload(ctx, options, download) };
+				return {
+					behavior: { effect: "invalidate" },
+					run: (ctx) => handleDownload(ctx, options, download),
+				};
 			}
 			if (
 				expectType !== undefined ||
@@ -335,9 +338,6 @@ export const pageCommands = {
 			const condition = parseWaitCondition(args.target, options);
 			if ("error" in condition) throw new Error(condition.error);
 			return {
-				behavior: {
-					effect: "invalidate",
-				},
 				run: ({ target, request, executionDeadline, signal }) =>
 					handleWait(
 						target,

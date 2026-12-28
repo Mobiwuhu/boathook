@@ -6,6 +6,7 @@ import {
 	type AccessibilityNode,
 	captureSnapshot,
 	type RefEntry,
+	type SnapshotBaseline,
 	type SnapshotDocument,
 	shouldIncludeNode,
 } from "../browser/refs.ts";
@@ -14,6 +15,7 @@ import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
 import { filterPattern } from "./pattern-filter.ts";
+import { deltaReply, snapshotBaseline } from "./snapshot-delta.ts";
 import { describeNodes } from "./snapshot-details.ts";
 import { snapshotFields } from "./snapshot-diff.ts";
 
@@ -40,8 +42,8 @@ type SearchResult = { paths: Map<AccessibilityNode, number[]>; total: number };
 type SnapshotOptions = SnapshotView & {
 	search?: Search;
 	since?: string;
-	observation?: boolean;
-	values?: boolean;
+	delta?: boolean;
+	observation?: { baseId?: string };
 	json?: boolean;
 	identity?: TabState["identity"];
 };
@@ -177,7 +179,7 @@ function formatTree(
 	nodeRefs: WeakMap<AccessibilityNode, string>,
 	header: string,
 	search?: SearchResult,
-): string {
+) {
 	const summary = (shown: number) =>
 		search
 			? t("commands.snapshot.matchCount", { shown, total: search.total })
@@ -226,12 +228,17 @@ function formatTree(
 		}
 	};
 	walk(nodes, 0);
-	return (
-		header +
-		summary(shown) +
-		text +
-		(truncated ? t("commands.snapshot.moreElementsNarrowSelectorDepthOr") : "")
-	).trimEnd();
+	return {
+		truncated,
+		text: (
+			header +
+			summary(shown) +
+			text +
+			(truncated
+				? t("commands.snapshot.moreElementsNarrowSelectorDepthOr")
+				: "")
+		).trimEnd(),
+	};
 }
 
 function snapshotView({
@@ -251,12 +258,14 @@ async function prepareView(
 	boxes?: Map<string, Annotation["box"]>,
 ) {
 	const scope = await snapshotScope(page, view.selector);
+	// An incremental view must never request or retain form previews.
+	const values = !options.delta && !options.observation;
 	return {
 		source: scope.source,
 		boxes,
 		scope: {
 			...view,
-			values: options.values,
+			values,
 			search: options.search && {
 				query: options.search.query.toString(),
 				regex: options.search.query instanceof RegExp,
@@ -274,7 +283,7 @@ async function prepareView(
 					describeNodes(
 						page,
 						flatten(nodes),
-						{ values: options.values, urls: view.urls },
+						{ values, urls: view.urls },
 						document,
 					),
 	};
@@ -333,17 +342,24 @@ export async function handleSnapshot(
 		const view = snapshotView(options);
 		const boxes = annotate ? new Map<string, Annotation["box"]>() : undefined;
 		const prepared = await prepareView(page, view, options, boxes);
+		const state = options.identity?.refs;
+		const previous = state?.baseline;
+		// A direct read uses the latest view. An action is tied to its admitted base.
+		const delta =
+			options.observation ??
+			(options.delta ? { baseId: previous?.id } : undefined);
+		let baseline: SnapshotBaseline | undefined;
 		const snapshot = options.identity && {
 			tabId: options.identity.id,
 			snapshotId: `s-${crypto.randomUUID()}`,
 		};
-		return await captureSnapshot(
+		const result = await captureSnapshot(
 			page,
 			{
 				...prepared,
 				expectedNavigation,
 				snapshotId: snapshot?.snapshotId,
-				jsonSnapshot: !!options.json && !options.observation && !annotate,
+				jsonSnapshot: !!options.json && !delta && !annotate,
 			},
 			async (
 				title,
@@ -389,29 +405,69 @@ export async function handleSnapshot(
 					...(prepared.blocked ? { blockedByModal: true } : {}),
 				};
 				const header = `[page] ${JSON.stringify(title)}\n\n${blocked}`;
-				if (options.json)
-					return jsonResponse({
-						...metadata,
-						...(options.observation
-							? version
-							: { kind: "full", revision: version.revision }),
-						...(search
-							? {
-									search: {
-										total: search.total,
-										shown: search.paths.size,
-										truncated: search.paths.size < search.total,
-									},
-								}
-							: {}),
-						nodes: snapshotNodes(visible, nodeRefs, search),
-					});
-				return {
-					ok: true,
-					data: formatTree(visible, refs, nodeRefs, header, search),
-				};
+				const formatted = options.json
+					? undefined
+					: formatTree(visible, refs, nodeRefs, header, search);
+				const body =
+					formatted?.text ?? snapshotNodes(visible, nodeRefs, search);
+				if (
+					snapshot &&
+					!search &&
+					!options.since &&
+					!prepared.blocked &&
+					!formatted?.truncated &&
+					(delta || !flatten(visible).some((node) => node.value !== undefined))
+				) {
+					baseline = snapshotBaseline(
+						snapshot.snapshotId,
+						version.revision,
+						JSON.stringify([
+							expectedNavigation,
+							view,
+							prepared.scope.modal,
+							title,
+							!!options.json,
+						]),
+						body,
+					);
+					if (baseline && previous && previous.id === delta?.baseId) {
+						const reply = deltaReply(
+							previous,
+							baseline,
+							snapshot.tabId,
+							!!options.json,
+						);
+						if (reply) return reply;
+					}
+				}
+				if (typeof body === "string") {
+					const data =
+						delta && snapshot
+							? /* i18n-technical: snapshot wire header */ `full r${version.revision} ${snapshot.snapshotId}\n${body}`
+							: body;
+					return { ok: true, data };
+				}
+				return jsonResponse({
+					...metadata,
+					kind: "full",
+					revision: version.revision,
+					...(search
+						? {
+								search: {
+									total: search.total,
+									shown: search.paths.size,
+									truncated: search.paths.size < search.total,
+								},
+							}
+						: {}),
+					nodes: body,
+				});
 			},
 		);
+		// Publish only after captureSnapshot verified the document and committed refs.
+		if (state && baseline && state.snapshotId === baseline.id)
+			state.baseline = baseline;
+		return result;
 	} catch (error) {
 		if (options.observation || isCommandError(error)) throw error;
 		return {

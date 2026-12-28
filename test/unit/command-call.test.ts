@@ -309,7 +309,9 @@ test("every published browser path has a unique callable leaf", () => {
 			expect(behavior).toBeDefined();
 			expect(selected?.definition?.keepsSnapshot).toBeUndefined();
 			expect(leaf.usage.includes("--observe")).toBe(
-				behavior?.effect === "change" || behavior?.effect === "activate",
+				behavior?.effect === "change" ||
+					behavior?.effect === "activate" ||
+					behavior?.effect === "wait",
 			);
 		}
 		expect(scope === "query" ? "inspect" : scope).toBe(leaf.scope);

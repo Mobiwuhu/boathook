@@ -206,6 +206,9 @@ export function createSessionCommands(
 			request.observe && observable(definition)
 				? new PageActivity(tab.diagnostics)
 				: undefined;
+		// A write retires its guard before observation. Keep the admitted base ID
+		// for this page only, never for a followed popup.
+		const baseId = tab.identity.refs.snapshotId;
 		action?.bind(tab.identity.id, activity);
 		try {
 			let recovery: CommandError | undefined;
@@ -293,7 +296,8 @@ export function createSessionCommands(
 							{ ...request, snapshotId: undefined },
 							{ ...observation, signal: current },
 							true,
-							read,
+							(invocation) =>
+								read(invocation, target === tab ? baseId : undefined),
 						),
 					),
 				));
@@ -440,7 +444,8 @@ export function createSessionCommands(
 			request.json &&
 			pagePlan &&
 			!("dialog" in pagePlan) &&
-			observable(pagePlan.behavior)
+			observable(pagePlan.behavior) &&
+			(pagePlan.behavior?.effect !== "wait" || request.observe)
 				? new ActionProgress()
 				: undefined;
 		let pinned: Request;
