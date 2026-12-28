@@ -193,19 +193,45 @@ const readWrite =
 
 type OpenMode = "read" | "recover" | "write";
 type WriteReason = "start" | "stop" | "upgrade";
+type Transaction<T> = (db: Database) => T;
 
-function configure(
-	db: Database,
-	mode: OpenMode | "probe",
-	reason?: WriteReason,
-) {
-	// Concurrent starts and stops can overlap another session's flush. Keep
-	// ordinary writes and their probes short while commands are admitted.
-	db.run(
-		mode === "read" || mode === "recover" || reason !== undefined
-			? sql`PRAGMA busy_timeout=500`
-			: sql`PRAGMA busy_timeout=50`,
-	);
+// SQLite's increasing backoff can miss every gap between short commits.
+// Reopen in short intervals, rechecking the files until the transaction owns
+// its snapshot. Once the callback starts, even a busy COMMIT must propagate.
+function access<T>(
+	kind: "read" | "write" | WriteReason,
+	run: Transaction<T>,
+	open: (locked: Transaction<T>) => T,
+): T {
+	return protect(() => {
+		// Ordinary writes run on the command path. Keep their wait short.
+		const waitMs = kind === "write" ? 50 : 500;
+		const deadline = performance.now() + waitMs;
+		let started = false;
+		const locked = (db: Database) => {
+			// COMMIT may have to wait for a reader. Let SQLite handle that wait.
+			db.run(sql`PRAGMA busy_timeout=` + waitMs);
+			started = true;
+			return run(db);
+		};
+		for (;;) {
+			try {
+				return open(locked);
+			} catch (error) {
+				if (
+					started ||
+					(error as NodeJS.ErrnoException)?.code !== "SQLITE_BUSY" ||
+					performance.now() >= deadline
+				)
+					throw error;
+				Bun.sleepSync(1);
+			}
+		}
+	});
+}
+
+function configure(db: Database, mode: OpenMode | "probe") {
+	db.run(sql`PRAGMA busy_timeout=5`);
 	// A read-only WAL connection can create -shm and -wal on Linux. Use
 	// SQLite's private WAL index mode before any schema access. In DELETE
 	// mode a reader still takes a shared lock, released when we close it.
@@ -220,13 +246,13 @@ function configure(
 
 // Installer discovery must not run ordinary settings queries on an old schema.
 export function installedVersion(root: string) {
-	return protect(() => {
+	return access<number | undefined>("read", versionOf, (read) => {
 		const path = checkedPath(join(root, "boathook.db"));
 		const mode = inspect(path);
 		if (!mode) return;
 		using db = new Database(path, mode === "read" ? readOnly : readWrite);
 		configure(db, mode);
-		return versionOf(db);
+		return read(db);
 	});
 }
 
@@ -263,11 +289,11 @@ function connect<T>(
 	path: string,
 	schema: Schema,
 	mode: OpenMode,
-	run: (db: Database) => T,
+	run: Transaction<T>,
 	reason?: WriteReason,
 ): T {
 	using db = new Database(path, mode === "read" ? readOnly : readWrite);
-	configure(db, mode, reason);
+	configure(db, mode);
 	const work = db.transaction(() => {
 		validateSchema(db, schema);
 		return run(db);
@@ -284,7 +310,7 @@ function create<T>(
 	path: string,
 	sessionDirectory: string | undefined,
 	schema: Schema,
-	run: (db: Database) => T,
+	run: Transaction<T>,
 ) {
 	const directory = ensurePrivateDirectory(dirname(path));
 	const temp = `${path}.${randomUUID()}`;
@@ -329,33 +355,36 @@ export function database(
 	const location = join(root, "boathook.db");
 	return {
 		location,
-		read<T>(read: (db: Database) => T): T | null {
-			return protect(() => {
+		read<T>(read: Transaction<T>): T | null {
+			return access<T | null>("read", read, (locked) => {
 				const path = checkedPath(location);
 				const mode = inspect(path, sessionDirectory);
-				return mode ? connect(path, schema, mode, read) : null;
+				return mode ? connect(path, schema, mode, locked) : null;
 			});
 		},
 		write<T>(
 			allowCreate: boolean,
-			apply: (db: Database) => T,
+			apply: Transaction<T>,
 			reason?: WriteReason,
 		): T {
-			return protect(() => {
+			// A discarded private image must not consume the live lock budget.
+			if (allowCreate) {
+				const staged = protect(() => {
+					const path = checkedPath(location);
+					if (!inspect(path, sessionDirectory))
+						return create(path, sessionDirectory, schema, apply);
+				});
+				if (staged?.published) return staged.result;
+			}
+			return access(reason ?? "write", apply, (locked) => {
 				const path = checkedPath(location);
-				let mode = inspect(path, sessionDirectory);
-				if (!mode) {
-					if (!allowCreate) conflict();
-					const staged = create(path, sessionDirectory, schema, apply);
-					if (staged.published) return staged.result;
-					mode = inspect(path, sessionDirectory);
-					if (!mode) conflict();
-				}
+				const mode = inspect(path, sessionDirectory);
+				if (!mode) conflict();
 				if (mode === "read") {
 					using probe = new Database(path, readOnly);
-					configure(probe, "probe", reason);
+					configure(probe, "probe");
 				}
-				return connect(path, schema, "write", apply, reason);
+				return connect(path, schema, "write", locked, reason);
 			});
 		},
 	};

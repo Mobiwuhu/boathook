@@ -20,6 +20,7 @@ import { withLanguage } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { SessionRecord } from "../../packages/core/src/session/store.ts";
 import type { TabSnapshot } from "../../packages/core/src/session/tab-state.ts";
+import { database } from "../../packages/core/src/storage/sqlite/database.ts";
 import {
 	schema,
 	sqliteStorage as storage,
@@ -393,6 +394,42 @@ test("session startup and shutdown preserve reservations, tabs and ownership acr
 		tabs: empty,
 		lastUsedAt: when,
 	});
+});
+
+test("a busy lock before admission can clear without replaying the transaction body", () => {
+	const settings = storage.settings(root);
+	settings.replace("{}", 0);
+	const store = database(root, schema);
+	const busy = Object.assign(new Error("busy"), { code: "SQLITE_BUSY" });
+	// SQLite may return BUSY without invoking its busy handler.
+	const run = spyOn(Database.prototype, "run");
+	let calls = 0;
+	try {
+		run.mockImplementationOnce(() => {
+			throw busy;
+		});
+		expect(settings.read()).toEqual({ source: "{}", revision: 1 });
+		run.mockImplementationOnce(() => {
+			throw busy;
+		});
+		failure(
+			() =>
+				store.write(
+					false,
+					(db) => {
+						calls++;
+						db.run("UPDATE settings SET revision=revision+1");
+						throw busy;
+					},
+					"start",
+				),
+			"STORAGE_BUSY",
+		);
+		expect(calls).toBe(1);
+		expect(settings.read()).toEqual({ source: "{}", revision: 1 });
+	} finally {
+		run.mockRestore();
+	}
 });
 
 test("a blocked commit rolls back, shared writes fail together and recover after unlock", () => {
