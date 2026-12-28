@@ -30,7 +30,7 @@ import { schema } from "../../packages/core/src/storage/sqlite.ts";
 import { backupDirectory, backupPaths, planBackup } from "./backups.ts";
 import { assertUpgradeCompatibility } from "./compatibility.ts";
 import type { MigrationHost } from "./index.ts";
-import { check, owned, Refusal, stat } from "./records.ts";
+import { check, owned, Refusal, stat, unknownKeys } from "./records.ts";
 import { activateRetention } from "./retention.ts";
 
 type Change = NonNullable<ReturnType<typeof databaseUpgrade>>;
@@ -148,9 +148,10 @@ async function upgrade(host: MigrationHost) {
 		}
 	});
 	if (mode === "--dry-run") return;
+	const ignored = unknownKeys(await host.sessionInventory(previous));
 	const live = retentionRegistry();
 	await rehearse(change, async (image) => {
-		await assertUpgradeCompatibility([]);
+		await assertUpgradeCompatibility([], ignored);
 		// Prepare the next worker on the copy under the normal handoff locks.
 		await withPathLock(join(lockDirectory(), "session-admission.lock"), () =>
 			activateRetention(

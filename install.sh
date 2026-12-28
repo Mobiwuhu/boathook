@@ -211,8 +211,10 @@ resolve_install_paths
 # Probe before even reading the language from SQLite. The plugin catalog is
 # shared by both layouts. A backup archive is never a migration trigger.
 migration=""
-for marker in "$store/config.json" "$store/run/retention-entry.json" \
-  "$store/sessions/"*/{session,tabs}.json "$store/templates/"*/current.json; do
+# Unknown legacy sessions stay in place. Their files do not request a second import.
+markers=("$store/config.json" "$store/run/retention-entry.json" "$store/templates/"*/current.json)
+if [[ ! -f $store/boathook.db ]]; then markers+=("$store/sessions/"*/{session,tabs}.json); fi
+for marker in "${markers[@]}"; do
   if [[ -e $marker || -L $marker ]]; then migration=migrate; break; fi
 done
 [[ ! -e $store/.json-upgrade && ! -L $store/.json-upgrade ]] || installer_fail interruptedMigration "$store/.json-upgrade"
@@ -323,7 +325,7 @@ if [[ -L $entry ]]; then
       previous="$release/bin/boathook"
       upgrade_mode=--check-stopped
     fi
-    BOATHOOK_STATE_DIR="$store" run_installer stop "$previous" "$upgrade_mode"
+    BOATHOOK_STATE_DIR="$store" run_installer stop "$previous" "$upgrade_mode" "$release/bin/boathook"
   fi
 fi
 if [[ -z $previous ]]; then
@@ -331,7 +333,7 @@ if [[ -z $previous ]]; then
 fi
 BOATHOOK_STATE_DIR="$store" run_installer plugins
 if [[ -n $previous ]]; then
-  BOATHOOK_STATE_DIR="$store" run_installer stop "$previous" --check-stopped
+  BOATHOOK_STATE_DIR="$store" run_installer stop "$previous" --check-stopped "$release/bin/boathook"
 fi
 BOATHOOK_STATE_DIR="$store" run_installer activate "$entry" "$release/bin/boathook"
 installer_print complete "$entry"

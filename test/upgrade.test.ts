@@ -13,16 +13,22 @@ import { namedId } from "../packages/core/src/session/paths.ts";
 import { sessionSchema } from "../packages/core/src/session/store.ts";
 import type { TabSnapshot } from "../packages/core/src/session/tab-state.ts";
 import { sessionStore, storage } from "../packages/core/src/storage/index.ts";
-import { seedSession } from "./support/records.ts";
+import { seedEndpoint, seedSession } from "./support/records.ts";
 
-function prepareUpgrade(previous: string, scratch: string) {
+function prepareUpgrade(
+	previous: string,
+	scratch: string,
+	mode = "--yes",
+	candidate?: string,
+) {
 	return Bun.spawnSync(
 		[
 			process.execPath,
 			join(import.meta.dir, "../scripts/installer/index.ts"),
 			"stop",
 			previous,
-			"--yes",
+			mode,
+			...(candidate ? [candidate] : []),
 		],
 		{
 			cwd: scratch,
@@ -236,7 +242,7 @@ test("preflight checks the session profile and every saved template before shutd
 		const previous = join(scratch, "boathook");
 		await Bun.write(
 			previous,
-			'#!/bin/sh\necho called >> called\necho \'{"ok":true,"data":[]}\'\n',
+			'#!/bin/sh\n[ "$2:$3" = session:list ] || echo called >> called\necho \'{"ok":true,"data":[]}\'\n',
 		);
 		await chmod(previous, 0o700);
 		const missing = prepareUpgrade(previous, scratch);
@@ -256,6 +262,109 @@ test("preflight checks the session profile and every saved template before shutd
 		expect(await Bun.file(join(scratch, "called")).exists()).toBe(false);
 		await mkdir(join(root, "templates", version), { recursive: true });
 		expect(prepareUpgrade(previous, scratch).exitCode).toBe(0);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("a blocked home path requires a fresh inventory from the verified candidate", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-managed-home-"));
+	try {
+		const previous = join(scratch, "boathook");
+		const root = join(scratch, "state");
+		const dir = join(root, "sessions", namedId("saved"));
+		const candidate = join(scratch, "candidate");
+		await Bun.write(
+			candidate,
+			`#!/bin/sh
+[ "$2:$3" = session:list ] || { touch unexpected; exit 2; }
+if [ -f live ]; then
+  echo '{"ok":true,"data":[{"name":"saved","state":"running","pid":42}]}'
+else
+  echo '{"ok":true,"data":[{"name":"saved","state":"stopped"}]}'
+fi
+`,
+		);
+		await chmod(candidate, 0o700);
+		const attempt = (mode = "--yes") =>
+			prepareUpgrade(previous, scratch, mode, candidate);
+		async function refuseList(code: string) {
+			await Bun.write(
+				previous,
+				`#!/bin/sh
+[ "$2:$3" = session:list ] || { touch unexpected; exit 2; }
+echo '{"ok":false,"error":{"code":"${code}","message":"old storage error"}}'
+exit 1
+`,
+			);
+			await chmod(previous, 0o700);
+		}
+		await refuseList("STORAGE_UNAVAILABLE");
+		expect(attempt().exitCode).toBe(1);
+		const store = seedSession(dir, {
+			name: "saved",
+			config: await resolveConfig({}, scratch, {}),
+		});
+		await mkdir(join(dir, "profile"));
+		const saved = store.read();
+		for (const mode of ["--yes", "--check-stopped"]) {
+			expect(attempt(mode).exitCode).toBe(0);
+		}
+		expect(store.read()).toEqual(saved);
+		await refuseList("STORAGE_BUSY");
+		expect(attempt().exitCode).toBe(1);
+		await refuseList("STORAGE_UNAVAILABLE");
+		store.reserve({ name: "saved" });
+		expect(attempt().exitCode).toBe(1);
+		store.clearReservation();
+		await seedEndpoint({
+			dir,
+			ownerPath: join(dir, "daemon-instance.json"),
+			socketPath: join(dir, "daemon.sock"),
+		});
+		await Bun.write(join(scratch, "live"), "");
+		expect(attempt("--check-stopped").exitCode).toBe(1);
+		expect(store.endpoint()?.pid).toBe(process.pid);
+		expect(await Bun.file(join(scratch, "unexpected")).exists()).toBe(false);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("stop all confirmed sessions and leave unknown sessions alone, including a late unknown status", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-unknown-"));
+	try {
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			`#!/bin/sh
+case "$2:$3" in
+  --llms-full:) echo '{"ok":true,"data":{"commands":[{"name":"session status"},{"name":"session stop"}]}}' ;;
+  session:list)
+    if [ -f finished ]; then
+      echo '{"ok":true,"data":[{"name":"unknown","state":"unknown"},{"name":"@01234567890123456789","state":"unknown"}]}'
+    else
+      echo '{"ok":true,"data":[{"name":"one","state":"running","pid":11},{"name":"unknown","state":"unknown"},{"name":"@01234567890123456789","state":"unknown"},{"name":"late","state":"running","pid":22},{"name":"two","state":"running","pid":33},{"name":"already","state":"stopped"}]}'
+    fi ;;
+  session:status)
+    case "$4" in
+      one) echo '{"ok":true,"data":{"name":"one","state":"running","pid":11}}' ;;
+      late) echo '{"ok":true,"data":{"name":"late","state":"unknown"}}' ;;
+      two) echo '{"ok":true,"data":{"name":"two","state":"running","pid":33}}' ;;
+      *) exit 2 ;;
+    esac ;;
+  session:stop) echo "$4" >> stopped; echo '{"ok":true}' ;;
+  *) exit 2 ;;
+esac
+`,
+		);
+		await chmod(previous, 0o700);
+		expect(prepareUpgrade(previous, scratch).exitCode).toBe(0);
+		await Bun.write(join(scratch, "finished"), "");
+		expect(prepareUpgrade(previous, scratch, "--check-stopped").exitCode).toBe(
+			0,
+		);
+		expect(await Bun.file(join(scratch, "stopped")).text()).toBe("one\ntwo\n");
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

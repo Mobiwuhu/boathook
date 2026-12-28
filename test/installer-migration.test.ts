@@ -181,6 +181,46 @@ test("preflight then upgrade uses the last acknowledged tabs, retains the profil
 	expect(existsSync(join(root, "run"))).toBe(false);
 	expect(existsSync(join(root, ".json-upgrade"))).toBe(false);
 });
+test("legacy import leaves unknown sessions and unlisted profile remnants in place", async () => {
+	const unknown = namedId("lost");
+	const missing = namedId("unlisted");
+	const data = join(root, "sessions", unknown, "session.json");
+	const run = join(root, "run", unknown, "process.json");
+	const leftover = join(root, "sessions", missing, "profile/Default/Cookies");
+	put(data, "unreadable");
+	put(run, "unknown");
+	put(leftover, "keep");
+	const files = [data, run, leftover];
+	const originalFiles = () =>
+		files.map((file) => [statSync(file).ino, readFileSync(file, "utf8")]);
+	const before = originalFiles();
+	host.sessionInventory = async () => [
+		{ name, state: "stopped", lastUsedAt },
+		{ name: `@${unknown}`, state: "unknown" },
+		{ name: "no-dir", state: "unknown" },
+	];
+	await migrate({ ...host, mode: "--dry-run" });
+	expect(stops).toBe(0);
+	expect(originalFiles()).toEqual(before);
+	await expect(
+		migrate({
+			...host,
+			activate: async () => {
+				throw Error("rollback");
+			},
+		}),
+	).rejects.toThrow();
+	original();
+	expect(originalFiles()).toEqual(before);
+	await migrate(host);
+	expect(readlinkSync(entry)).toBe(host.target);
+	expect(originalFiles()).toEqual(before);
+	expect(storage().sessionKeys(root)).toEqual([key]);
+	const paths = Bun.spawnSync(["tar", "-tf", backup]).stdout.toString();
+	for (const file of files)
+		expect(paths).toContain(file.slice(root.length + 1));
+});
+
 test("a failed activation restores the complete old installation and permits a retry", async () => {
 	await expect(
 		migrate({
