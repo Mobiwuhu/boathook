@@ -49,8 +49,6 @@ boathook --session qa snapshot --selector a
 
 只读轮询时，在相同的 `--json` 快照命令后加 `--since SNAPSHOT_ID`，传入此标签页上一份结果的 `data.snapshotId`。文档、视图与驱动节点均未变时，`kind: "unchanged"` 省略 `nodes`，返回 `baseSnapshotId`、`baseRevision`、新 ID 和修订号，以及 `refsInvalidated: true`。保留原内容，丢弃全部旧引用，下一次轮询使用新 ID。基线不符或过期时返回完整结果。需要操作元素时去掉 `--since` 重新获取引用。
 
-要继续使用引用，可用 `snapshot --delta`。它与 `--observe` 共用该标签页最近一份视图。两者都省略表单值预览，只改输入框内容时可能仍显示未变化。核对字段请用 `get value`。`--delta` 不能与搜索或 `--since` 同用。
-
 ### 比较两个网址
 
 ```bash
@@ -519,7 +517,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 内置页面动作即使返回 JSON 错误，也应检查 `data.action.status`。`not-started` 表示尚未进入输入准备和动作处理，`unknown` 表示动作可能已经生效，请先核对目标再决定是否重试。原错误和退出码保持不变。使用 `--observe` 时，`skipped` 表示没有进行后续页面读取，网络摘要仍可能包含请求。规划前报错或客户端断连时，可能拿不到动作回执。
 
-动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。`data.observation.snapshot` 与 `snapshot --delta` 的 `data` 读法相同。文本用 `-` 和 `+` 标出变更行。JSON 先看 `kind` 再读节点。
+动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。观察时自动与本页上一份兼容的快照比较，省略表单值预览。只改输入框内容时可能仍显示未变化，可用 `get value` 核对字段。文本用 `-` 和 `+` 标出变更行。JSON 先看 `data.observation.snapshot.kind` 再读节点。
 
 - `full` 返回 `nodes`，替换原视图。首次采集、导航、切换视图、树或补丁过大时都会返回完整结果。
 - `delta` 返回 `patch`，按顺序应用到上一份 `nodes` 数组。每项包含操作 `op`（`add`、`remove` 或 `replace`）、由从零开始的下标和属性名组成的 `path` 数组。新增和替换还会提供 `value`。

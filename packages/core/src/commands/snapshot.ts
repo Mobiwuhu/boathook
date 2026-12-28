@@ -43,7 +43,6 @@ type SnapshotOptions = SnapshotView & {
 	search?: Search;
 	since?: string;
 	observation?: boolean;
-	delta?: boolean;
 	observationBase?: string;
 	values?: boolean;
 	json?: boolean;
@@ -341,17 +340,9 @@ export async function handleSnapshot(
 		const expectedNavigation = options.identity?.refs.navigation;
 		const view = snapshotView(options);
 		const boxes = annotate ? new Map<string, Annotation["box"]>() : undefined;
-		const incremental = options.delta || options.observation;
-		// Never retain form previews in a delta baseline.
-		const prepared = await prepareView(
-			page,
-			view,
-			incremental ? { ...options, values: false } : options,
-			boxes,
-		);
+		const prepared = await prepareView(page, view, options, boxes);
 		const state = options.identity?.refs;
 		const previous = state?.baseline;
-		const baseId = options.observation ? options.observationBase : previous?.id;
 		let baseline: SnapshotBaseline | undefined;
 		const snapshot = options.identity && {
 			tabId: options.identity.id,
@@ -363,7 +354,7 @@ export async function handleSnapshot(
 				...prepared,
 				expectedNavigation,
 				snapshotId: snapshot?.snapshotId,
-				jsonSnapshot: !!options.json && !incremental && !annotate,
+				jsonSnapshot: !!options.json && !options.observation && !annotate,
 			},
 			async (
 				title,
@@ -420,11 +411,13 @@ export async function handleSnapshot(
 					!options.since &&
 					!prepared.blocked &&
 					!formatted?.truncated &&
-					(incremental ||
+					(options.observation ||
 						!flatten(visible).some((node) => node.value !== undefined))
 				) {
 					const projection = projectDelta(
-						incremental && previous?.id === baseId ? previous : undefined,
+						options.observation && previous?.id === options.observationBase
+							? previous
+							: undefined,
 						{
 							...snapshot,
 							revision: version.revision,
@@ -439,7 +432,7 @@ export async function handleSnapshot(
 						},
 					);
 					baseline = projection.baseline;
-					if (incremental && projection.reply) return projection.reply;
+					if (options.observation && projection.reply) return projection.reply;
 				}
 				if (typeof body === "string") return { ok: true, data: body };
 				return jsonResponse({

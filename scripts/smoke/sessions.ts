@@ -404,15 +404,9 @@ async function checkOfflineQueries(): Promise<void> {
 		const snapshot = await complete(shell, "--session", "qa", "snapshot", "-");
 		assert.match(snapshot, /^-i$/m);
 		assert.match(snapshot, /^--interactive$/m);
-		for (const flag of [
-			"--text",
-			"--regex",
-			"--max-results",
-			"--since",
-			"--delta",
-		])
+		for (const flag of ["--text", "--regex", "--max-results", "--since"])
 			assert.ok(snapshot.split("\n").includes(flag), flag);
-		assert.doesNotMatch(snapshot, /--full/);
+		assert.doesNotMatch(snapshot, /--delta|--full/);
 		const diff = await complete(shell, "diff", "");
 		assert.match(diff, /screenshot/);
 		assert.match(diff, /url/);
@@ -498,8 +492,8 @@ async function checkOfflineQueries(): Promise<void> {
 	for (const flag of ["--text", "--regex", "--max-results", "--since"])
 		assert.equal(snapshot.schema.options.properties[flag].type, "string");
 	assert.equal(snapshot.schema.options.properties["-f"], undefined);
-	assert.equal(snapshot.schema.options.properties["--full"], undefined);
-	assert.equal(snapshot.schema.options.properties["--delta"].type, "boolean");
+	for (const flag of ["--full", "--delta"])
+		assert.equal(snapshot.schema.options.properties[flag], undefined);
 	for (const name of ["flow", "record", "test-matrix", "run", "page-eval"])
 		assert(
 			!discovered.commands.some(

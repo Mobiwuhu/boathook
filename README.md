@@ -49,8 +49,6 @@ Search the current view without clicking. `boathook --json --session qa snapshot
 
 For read-only polling, add `--since SNAPSHOT_ID` to the same `--json` snapshot command. Pass the latest `data.snapshotId` from this tab. If the same document, view and driver nodes still match, `kind: "unchanged"` omits `nodes` and returns `baseSnapshotId`, `baseRevision`, the new ID and revision, and `refsInvalidated: true`. Keep the previous content, discard all refs and use the new ID for the next poll. A different or expired baseline returns a full result. Omit `--since` to get actionable refs.
 
-Use `snapshot --delta` when you need to keep working with the refs. It shares the latest view on this tab with `--observe`. Both omit form value previews, so a field edit alone can leave the view unchanged. Use `get value` to check a field. Use search and `--since` separately from `--delta`.
-
 ### Compare two URLs
 
 ```bash
@@ -519,7 +517,7 @@ Place `--observe` before navigation, clicks, field edits, uploads, keyboard inpu
 
 For built-in page actions, check `data.action.status` even on JSON errors. `not-started` means the action did not enter input setup or its handler. `unknown` means the action may already have taken effect. Check the target before trying again. The original error and exit status still apply. If observation was requested, `skipped` means no follow-up read ran. The network summary can still contain requests. An error before planning or a disconnected client can leave no action report.
 
-After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. Read `data.observation.snapshot` the same way as `data` from `snapshot --delta`. Text output shows changed lines with `-` and `+`. In JSON, check `kind` before reading the tree.
+After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. The observation compares the page with the latest compatible snapshot on this tab. It omits form value previews, so a field edit alone may leave the view unchanged. Use `get value` to check the field. Text output shows changed lines with `-` and `+`. In JSON, check `data.observation.snapshot.kind` before reading the tree.
 
 - `full` supplies `nodes`. Replace the previous view. Expect this on the first capture, after navigation or a view change, and when the tree or patch is too large.
 - `delta` supplies `patch`. Apply the operations in order to the previous `nodes` array. Each operation has `op` (`add`, `remove` or `replace`), a `path` array of zero-based indices and property names, and a `value` unless removing.

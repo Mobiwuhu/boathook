@@ -919,7 +919,7 @@ test("a narrow scope uses the captured document to read one expansion state, wit
 	expect(lookups).toEqual(["css=#row"]);
 });
 
-describe("actionable snapshot deltas", () => {
+describe("observed snapshot changes", () => {
 	function fixture() {
 		const refs = createRefState();
 		const rows = Array.from({ length: 40 }, (_, i) => ({
@@ -928,13 +928,19 @@ describe("actionable snapshot deltas", () => {
 			name: `Task ${i}`,
 		}));
 		const page = mockPage([{ role: "main", children: rows }]);
-		const take = async (json = true, interactive = false, delta = true) => {
+		const take = async (
+			json = true,
+			interactive = false,
+			observation = true,
+		) => {
 			const reply = await withRefState(refs, () =>
 				handleSnapshot(page, {
 					identity: { id: "t", refs },
 					json,
 					interactive,
-					delta,
+					observation,
+					observationBase: observation ? refs.snapshotId : undefined,
+					values: !observation,
 				}),
 			);
 			if (!reply.ok) throw new Error(reply.error);
