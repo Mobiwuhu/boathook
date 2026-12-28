@@ -11,20 +11,13 @@ import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
+import { cli } from "../support/cli.ts";
 import { seedEndpoint, seedSession, setSettings } from "../support/records.ts";
 import { socketTestDirectory } from "../support/socket-command.ts";
 
 function batch(directory: string, input: string, options: string[] = []) {
 	const child = Bun.spawn(
-		[
-			process.execPath,
-			"apps/cli/src/boathook.ts",
-			"--json",
-			"--session",
-			"qa",
-			...options,
-			"batch",
-		],
+		[...cli, "--json", "--session", "qa", ...options, "batch"],
 		{
 			env: { ...process.env, HOME: directory, BOATHOOK_STATE_DIR: directory },
 			stdin: Buffer.from(input),

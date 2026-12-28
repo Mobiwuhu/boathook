@@ -18,6 +18,7 @@ import {
 	templateStatus,
 } from "../packages/core/src/session/template-workflow.ts";
 import { writeLoginDraft } from "../packages/core/src/session/templates.ts";
+import { cli } from "./support/cli.ts";
 import { displayFixture } from "./support/display.ts";
 import { seedSession, setSettings } from "./support/records.ts";
 
@@ -97,8 +98,7 @@ test("annotated screenshot JSON keeps the measured viewport, refs and attachment
 });
 
 function data(...args: string[]) {
-	const cli = join(import.meta.dir, "../apps/cli/src/boathook.ts");
-	const result = Bun.spawnSync([process.execPath, cli, "--json", ...args], {
+	const result = Bun.spawnSync([...cli, "--json", ...args], {
 		cwd: root,
 		env: {
 			...process.env,

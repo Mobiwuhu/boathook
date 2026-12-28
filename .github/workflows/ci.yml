@@ -67,12 +67,14 @@ jobs:
         if: startsWith(matrix.suites, 'plugins ')
         run: bun run check
 
-      - name: Run unit and fuzz tests
-        if: startsWith(matrix.suites, 'plugins ')
-        run: bun test
-
       - name: Build boathook
         run: bun run build
+
+      - name: Run unit and fuzz tests
+        if: startsWith(matrix.suites, 'plugins ')
+        env:
+          BOATHOOK_SMOKE_BINARY: ${{ github.workspace }}/dist/boathook
+        run: bun test
 
       - name: Install Chromium (Linux)
         if: runner.os == 'Linux'

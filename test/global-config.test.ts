@@ -12,10 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConfigProgram } from "../apps/cli/src/cli/config.ts";
 import { storage } from "../packages/core/src/storage/index.ts";
+import { cli } from "./support/cli.ts";
 import { setSettings } from "./support/records.ts";
 
 const repo = join(import.meta.dir, "..");
-const cli = join(repo, "apps/cli/src/boathook.ts");
 let directory: string;
 let root: string;
 let bin: string;
@@ -28,9 +28,9 @@ beforeEach(async () => {
 });
 afterEach(() => rm(directory, { recursive: true, force: true }));
 
-const installer = join(repo, "scripts/installer/index.ts");
+const installer = [process.execPath, join(repo, "scripts/installer/index.ts")];
 function run(args: string[], input?: string | Uint8Array, program = cli) {
-	const result = Bun.spawnSync([process.execPath, program, ...args], {
+	const result = Bun.spawnSync([...program, ...args], {
 		cwd: program === installer ? repo : directory,
 		env: {
 			...process.env,
