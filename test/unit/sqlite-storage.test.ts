@@ -348,7 +348,8 @@ test("session startup and shutdown preserve reservations, tabs and ownership acr
 				process.send('locked');
 			});
 			await Bun.sleep(150);
-			db.run('COMMIT');
+			// No data changed. COMMIT could require an exclusive lock while the probe is reading.
+			db.run('ROLLBACK');
 			process.disconnect();`,
 				session.location,
 				mode,
