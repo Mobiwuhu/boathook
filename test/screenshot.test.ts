@@ -15,11 +15,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { errors } from "playwright";
 import {
 	type CaptureOptions,
 	PageImages,
 } from "../packages/core/src/browser/capture.ts";
 import { desktop, PageDisplay } from "../packages/core/src/browser/display.ts";
+import { createRefState } from "../packages/core/src/browser/refs.ts";
 import { handlePdf } from "../packages/core/src/commands/pdf.ts";
 import {
 	handleScreenshot,
@@ -30,11 +32,21 @@ import { displayFixture } from "./support/display.ts";
 const TEST_DIR = join(import.meta.dir, ".tmp-screenshot");
 function mockPage() {
 	const fixture = displayFixture();
+	const frame = { dispose: mock(async () => {}) };
+	const waitForFunction = mock(async () => frame);
+	Object.assign(fixture.page, { waitForFunction });
 	const images = new PageImages(new PageDisplay(fixture.client, desktop()));
 	const capture = mock((options: CaptureOptions) =>
 		images.take(fixture.page, options),
 	);
-	return { ...fixture, capture, images, target: () => fixture.page };
+	return {
+		...fixture,
+		capture,
+		images,
+		frame,
+		waitForFunction,
+		target: () => fixture.page,
+	};
 }
 
 function takeScreenshot(
@@ -43,7 +55,7 @@ function takeScreenshot(
 	options: { defaultDir?: string; retention?: string } = {},
 ) {
 	return handleScreenshot(page, input, {
-		identity: { id: "fixture-tab" },
+		identity: { id: "fixture-tab", refs: createRefState() },
 		...options,
 	});
 }
@@ -61,9 +73,14 @@ describe("screenshot command", () => {
 		"send: Protocol error (Page.captureScreenshot): Unable to capture screenshot",
 	);
 	test("retries a missing Chrome frame once without replaying the page action", async () => {
-		const { send, page, images } = mockPage();
+		const { send, page, images, waitForFunction, frame } = mockPage();
 		send.mockRejectedValueOnce(unavailable);
+		waitForFunction.mockImplementationOnce(async () => {
+			expect(send).toHaveBeenCalledTimes(1);
+			return frame;
+		});
 		await images.sample(page, { viewport: true });
+		expect(frame.dispose).toHaveBeenCalledTimes(1);
 		expect(send.mock.calls.map(([name]) => name)).toEqual([
 			"Page.captureScreenshot",
 			"Page.captureScreenshot",
@@ -71,14 +88,39 @@ describe("screenshot command", () => {
 		for (const [, params] of send.mock.calls)
 			expect(params).toMatchObject({ format: "png", optimizeForSpeed: true });
 	});
+	test("a throttled tab can still capture after the optional paint wait expires", async () => {
+		const { send, page, images, waitForFunction } = mockPage();
+		send.mockRejectedValueOnce(unavailable);
+		waitForFunction.mockRejectedValueOnce(new errors.TimeoutError("hidden"));
+		await images.sample(page, { viewport: true });
+		expect(waitForFunction).toHaveBeenCalledTimes(1);
+		expect(send).toHaveBeenCalledTimes(2);
+	});
+	test("cancellation during the paint wait prevents the second capture", async () => {
+		const { send, page, images, waitForFunction, frame } = mockPage();
+		const controller = new AbortController();
+		send.mockRejectedValueOnce(unavailable);
+		waitForFunction.mockImplementationOnce(async () => {
+			controller.abort(new Error("cancelled during paint"));
+			return frame;
+		});
+		await expect(
+			images.sample(page, { viewport: true }, controller.signal),
+		).rejects.toThrow("cancelled during paint");
+		expect(frame.dispose).toHaveBeenCalledTimes(1);
+		expect(send).toHaveBeenCalledTimes(1);
+	});
 	test("does not loop, repeat transport failures or retry after cancellation", async () => {
 		for (const error of [unavailable, new Error("Target closed")]) {
-			const { send, page, images } = mockPage();
+			const { send, page, images, waitForFunction } = mockPage();
 			send.mockRejectedValue(error);
 			await expect(images.sample(page, { viewport: true })).rejects.toThrow(
 				error.message,
 			);
 			expect(send).toHaveBeenCalledTimes(error === unavailable ? 2 : 1);
+			expect(waitForFunction).toHaveBeenCalledTimes(
+				error === unavailable ? 1 : 0,
+			);
 		}
 		const { send, page, images } = mockPage();
 		const controller = new AbortController();
@@ -97,6 +139,7 @@ describe("screenshot command", () => {
 		const res = await takeScreenshot(page, { out: outPath, full: true });
 
 		expect(res.ok).toBe(true);
+		expect(page.waitForFunction).not.toHaveBeenCalled();
 		if (res.ok) {
 			expect(res.data).toBe(outPath);
 		}

@@ -12,7 +12,7 @@ import {
 	type Size,
 } from "./display.ts";
 import { type DocumentHandle, sameDocument } from "./document.ts";
-import { driverOptions } from "./driver.ts";
+import { driverOptions, optionalDriverWait } from "./driver.ts";
 
 type Point = { x: number; y: number };
 type Bounds = Size & Point;
@@ -24,6 +24,7 @@ export type CaptureOptions = CaptureScope & {
 	verify?: () => Promise<void>;
 };
 const maxHeight = 16_384;
+const paintWaitMs = 250;
 // Faster lossless encoding produces larger files. Keep diagnostic uploads compact.
 const fastPng = { format: "png", optimizeForSpeed: true } as const;
 // The pinned Bun runtime has Image.metadata, ahead of the workspace typings.
@@ -62,6 +63,22 @@ function bounds(m: Measurement, viewport: boolean, element?: Bounds | null) {
 
 type Capture = ReturnType<typeof bounds>;
 
+// The first callback runs before paint. A second one leaves a rendering
+// opportunity between reads. A throttled page may not run either callback.
+function waitForPaint(page: Page, signal?: AbortSignal) {
+	return optionalDriverWait(paintWaitMs, async (options) => {
+		const frame = await page.waitForFunction(
+			() =>
+				new Promise<boolean>((ready) => {
+					requestAnimationFrame(() => requestAnimationFrame(() => ready(true)));
+				}),
+			undefined,
+			{ ...options, signal: signal ?? options.signal },
+		);
+		await frame.dispose();
+	});
+}
+
 type Source = {
 	handle: DocumentHandle | ElementHandle<HTMLElement | SVGElement>;
 	before: Measurement;
@@ -90,6 +107,7 @@ export class PageImages {
 	};
 
 	private async read(
+		page: Page,
 		encoding: Encoding,
 		before: Measurement,
 		{ kind, css }: Capture,
@@ -116,7 +134,7 @@ export class PageImages {
 				);
 			// Chromium may have no surface for a frame during a resize. Only repeat
 			// this read on an explicit refusal, within the original command budget.
-			const { data } = await capture().catch((error: unknown) => {
+			const { data } = await capture().catch(async (error: unknown) => {
 				if (
 					!(error instanceof Error) ||
 					!error.message.endsWith(
@@ -125,6 +143,7 @@ export class PageImages {
 				)
 					throw error;
 				signal?.throwIfAborted();
+				await waitForPaint(page, signal);
 				return capture();
 			});
 			return Buffer.from(data, "base64");
@@ -141,6 +160,7 @@ export class PageImages {
 		const before = await measure(page);
 		const geometry = bounds(before, viewport);
 		const bytes = await this.read(
+			page,
 			{ format: /\.jpe?g$/i.test(path) ? "jpeg" : "png" },
 			before,
 			geometry,
@@ -178,7 +198,13 @@ export class PageImages {
 
 	async sample(page: Page, options: CaptureScope, signal?: AbortSignal) {
 		return this.source(page, options, async (source, geometry) => {
-			const bytes = await this.read(fastPng, source.before, geometry, signal);
+			const bytes = await this.read(
+				page,
+				fastPng,
+				source.before,
+				geometry,
+				signal,
+			);
 			signal?.throwIfAborted();
 			if (!(await unchanged(page, source)))
 				throw new Error(
@@ -196,6 +222,7 @@ export class PageImages {
 			const { css } = geometry;
 			const url = page.url();
 			const bytes = await this.read(
+				page,
 				annotations || format === "png" ? fastPng : { format },
 				before,
 				geometry,
