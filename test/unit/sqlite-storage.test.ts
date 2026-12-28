@@ -818,13 +818,15 @@ test("a system home alias and its managed volume open the same private database"
 	const previous = process.env.BOATHOOK_STATE_DIR;
 	const userHome = spyOn(os, "homedir").mockReturnValue(alias);
 	const original = fs.lstatSync;
-	const other = process.getuid?.() === 1000 ? 1001 : 1000;
+	const other = (process.getuid?.() ?? 0) + 1;
 	let linkOwner = 0;
+	let homeOwner = process.getuid?.();
 	const stat = spyOn(fs, "lstatSync").mockImplementation(((path, options) => {
 		const info = original(path, options);
 		if (info && !options?.bigint) {
 			if (path === alias) info.uid = linkOwner;
 			if (path === volume) info.uid = other;
+			if (path === home && homeOwner !== undefined) info.uid = homeOwner;
 		}
 		return info;
 	}) as typeof original);
@@ -845,12 +847,15 @@ test("a system home alias and its managed volume open the same private database"
 		chmodSync(volume, 0o777);
 		failure(() => storage.settings(physical).read());
 		chmodSync(volume, 0o755);
-		const sibling = join(home + "-other", ".boathook");
+		const sibling = join(`${home}-other`, ".boathook");
 		process.env.BOATHOOK_STATE_DIR = sibling;
 		failure(() => storage.settings(sibling).replace("{}", 0));
 		expect(existsSync(sibling)).toBe(false);
 		userHome.mockReturnValue(alias);
 		delete process.env.BOATHOOK_STATE_DIR;
+		homeOwner = other;
+		failure(() => logical.read());
+		homeOwner = process.getuid?.();
 		linkOwner = other;
 		failure(() => logical.read());
 	} finally {
