@@ -1,5 +1,36 @@
-import { expect, test } from "bun:test";
-import { linuxProcessArguments } from "../../packages/core/src/runtime/process-identity.ts";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import {
+	inspectProcess,
+	linuxProcessArguments,
+} from "../../packages/core/src/runtime/process-identity.ts";
+
+test.skipIf(process.platform !== "linux")(
+	"procfs reads distinguish a vanished process from an access failure",
+	() => {
+		const original = fs.readFileSync;
+		const read = spyOn(fs, "readFileSync");
+		function failNextRead(code: string) {
+			read.mockImplementationOnce(() => {
+				throw Object.assign(new Error(code), { code });
+			});
+		}
+		try {
+			failNextRead("ESRCH");
+			expect(inspectProcess(process.pid)).toBeUndefined();
+
+			// The process can also exit after stat but before reading cmdline.
+			read.mockImplementationOnce(original);
+			failNextRead("ESRCH");
+			expect(inspectProcess(process.pid)).toBeUndefined();
+
+			failNextRead("EACCES");
+			expect(() => inspectProcess(process.pid)).toThrow("EACCES");
+		} finally {
+			read.mockRestore();
+		}
+	},
+);
 
 test("Chrome's rewritten process title preserves whole flags and paths with spaces", () => {
 	const marker = "--boathook-instance=abcde";

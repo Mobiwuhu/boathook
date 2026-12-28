@@ -30,8 +30,10 @@ export function inspectProcess(pid: number) {
 				hasArgument: (arg: string) => args.includes(arg),
 			};
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			return undefined;
+			// procfs returns ENOENT before open or ESRCH if the process exits before read.
+			const { code } = error as NodeJS.ErrnoException;
+			if (code === "ENOENT" || code === "ESRCH") return undefined;
+			throw error;
 		}
 	}
 	const ps = Bun.spawnSync(
