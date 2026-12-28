@@ -136,23 +136,36 @@ test("each protected platform covers every smoke suite exactly once", () => {
 	}
 });
 
-test("Intel Mac isolates timing-sensitive suites and keeps either failure", () => {
-	const step = ci.intel.steps.find(
-		(s) => s.name === "Run boathook session smoke tests",
-	);
-	if (!step?.run) throw Error("missing smoke step");
-	// Trace the workflow's Bun invocations without launching browsers in this test.
-	const script = `
+test("macOS isolates timing-sensitive suites and keeps every failure", () => {
+	for (const { id, os, shard, steps } of platforms.flatMap(({ job }) =>
+		expand(ci, job),
+	)) {
+		const step = steps.find(
+			(s) => s.name === "Run boathook session smoke tests",
+		);
+		if (!step?.run) throw Error("missing smoke step");
+		// Trace the workflow's Bun invocations without launching browsers in this test.
+		const script = `
 		bun() {
 			printf '%s\\n' "$*"
 			[[ "$*" != "run test:integration $FAIL" ]]
 		}
 		${step.run}`;
-	for (const pair of ["input network", "lifecycle config"]) {
-		const names = pair.split(" ");
+		const serial = [
+			"intel:lifecycle config",
+			"intel:input network",
+			"apple:lifecycle config input",
+		].includes(`${id}:${shard}`);
+		const names = serial ? shard.split(" ") : [shard];
 		for (const fail of ["", ...names]) {
 			const result = Bun.spawnSync(["bash", "-e", "-c", script], {
-				env: { ...process.env, GITHUB_JOB: "intel", SUITES: pair, FAIL: fail },
+				env: {
+					...process.env,
+					GITHUB_JOB: id,
+					RUNNER_OS: os.startsWith("macos") ? "macOS" : "Linux",
+					SUITES: shard,
+					FAIL: fail,
+				},
 			});
 			expect(result.stdout.toString().trim().split("\n")).toEqual(
 				names.map((name) => `run test:integration ${name}`),
