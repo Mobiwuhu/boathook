@@ -280,6 +280,41 @@ describe("wait", () => {
 		expect(target).not.toHaveBeenCalled();
 	});
 
+	test("a stalled locator cannot outrun the condition deadline or restart after it", async () => {
+		const { target, waitFor } = fixture();
+		const late = Promise.withResolvers<void>();
+		waitFor.mockImplementationOnce(() => late.promise);
+		const outer = new AbortController();
+		const guard = setTimeout(() => {
+			outer.abort();
+			late.resolve();
+		}, 400);
+		try {
+			expect(
+				await handleWait(target, "#busy", {}, within(80, outer.signal)),
+			).toMatchObject({ code: "WAIT_TIMEOUT", exitCode: 3 });
+			expect(outer.signal.aborted).toBe(false);
+			late.reject(new Error("late driver rejection"));
+			await Bun.sleep(0);
+			expect(waitFor).toHaveBeenCalledTimes(1);
+		} finally {
+			clearTimeout(guard);
+			late.resolve();
+		}
+	});
+
+	test("caller cancellation wins while a locator is stalled", async () => {
+		const { target, waitFor } = fixture();
+		const late = Promise.withResolvers<void>();
+		waitFor.mockImplementationOnce(() => late.promise);
+		const caller = new AbortController();
+		const result = handleWait(target, "#busy", {}, within(500, caller.signal));
+		caller.abort();
+		late.resolve();
+		expect(await result).toMatchObject({ code: "WAIT_CANCELLED" });
+		expect(waitFor).toHaveBeenCalledTimes(1);
+	});
+
 	test("returns the condition timeout when a false probe uses the remaining wait time", async () => {
 		const { target, evaluate } = fixture();
 		const cancellation = new AbortController();

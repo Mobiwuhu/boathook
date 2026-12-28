@@ -17,7 +17,9 @@ import {
 	type ExecutionScope,
 	MAX_TIMEOUT_MS,
 	remainingMs,
+	stepSignal,
 	stepTimeout,
+	waitForResult,
 } from "../runtime/timeout.ts";
 import { downloadOptions } from "./download.ts";
 
@@ -171,6 +173,9 @@ export async function handleWait(
 			});
 		}
 		if (operand !== undefined) {
+			// A blocked renderer can deliver the last locator timeout after the
+			// command deadline. Bound the whole read locally, never replay a probe.
+			const limit = stepSignal({ executionDeadline, signal });
 			const selector = operand;
 			const expected = state ?? "visible";
 			const isRef = selector.startsWith("@");
@@ -192,10 +197,19 @@ export async function handleWait(
 				signal?.throwIfAborted();
 				const left = Math.floor(deadline - performance.now());
 				if (left <= 0) return timedOut(description);
-				await locator.waitFor({
-					state: expected,
-					...driverOptions(Math.min(timeout, left)),
-				});
+				try {
+					await waitForResult(
+						limit,
+						locator.waitFor({
+							state: expected,
+							...driverOptions(Math.min(timeout, left)),
+						}),
+					);
+				} catch (error) {
+					signal?.throwIfAborted();
+					if (limit.aborted) return timedOut(description);
+					throw error;
+				}
 				requireLiveDocument(root);
 				if (isRef) await requireCurrentRefs();
 				return success(
