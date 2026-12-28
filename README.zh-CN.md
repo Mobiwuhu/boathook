@@ -606,25 +606,25 @@ boathook --json config global apply ./settings.jsonc --if-revision 7
 - 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
 
 ```text
-~/.boathook/                # 默认状态目录
-├── boathook.db             # 本机私有数据库，四张表
-├── backup-<version>.tar    # 仅首次从 JSON 升级时生成的私有备份
-├── sessions/               # 所有会话
-│   └── <key>/              # 由会话名得到的目录键
-│       ├── profile/        # Chrome 用户资料和登录态
-│       ├── artifacts/      # 首次保存截图等产物时创建
-│       ├── daemon.log      # 会话诊断日志
-│       ├── daemon.sock     # 本机通信套接字
-│       └── owner           # 应急停机用的实例 ID 和 PID
-├── templates/              # 登录模板
-│   └── <version>/          # 该版本的 Chrome 用户资料
-├── locks/                  # 跨进程文件锁，改名和删除会话后保留
-├── plugins/                # 按需创建的用户插件目录
-├── cache/                  # 共享扩展代码、包缓存和回收日志
-└── releases/               # 安装的发行版本
+~/.boathook/                        # 默认状态目录
+├── boathook.db                     # 本机私有数据库，四张表
+├── backup-<version>.tar            # 仅首次从 JSON 升级时生成的私有备份
+├── sessions/                       # 所有会话
+│   └── <key>/                      # 由会话名得到的目录键
+│       ├── profile/                # Chrome 用户资料和登录态
+│       ├── artifacts/              # 首次保存截图等产物时创建
+│       ├── daemon.log              # 会话诊断日志
+│       ├── daemon.sock             # 本机通信套接字
+│       └── daemon-instance.json    # 应急停机用的实例 ID 和 PID
+├── templates/                      # 登录模板
+│   └── <version>/                  # 该版本的 Chrome 用户资料
+├── locks/                          # 跨进程文件锁，改名和删除会话后保留
+├── plugins/                        # 按需创建的用户插件目录
+├── cache/                          # 共享扩展代码、包缓存和回收日志
+└── releases/                       # 安装的发行版本
 ```
 
-可选目录按需创建。套接字物理路径超过 100 字节时，只有套接字改用 `/tmp/boathook-<uid>/` 下的私有短路径。正常停机清除套接字、`owner` 和对应的运行登记。数据库不可读时，`session stop` 根据 `owner` 和会话地址核对本机进程身份后才能发出停机信号。`owner` 不含通信令牌。模板改名只更新数据库记录。
+可选目录按需创建。套接字物理路径超过 100 字节时，只有套接字改用 `/tmp/boathook-<uid>/` 下的私有短路径。正常停机清除套接字、`daemon-instance.json` 和对应的运行登记。数据库不可读时，`session stop` 用该文件中的实例 ID、进程号和会话地址核实本机进程身份，确认后才发出停机信号。该文件不含通信令牌。模板改名只更新数据库记录。
 
 ### 输出语言
 

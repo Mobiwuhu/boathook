@@ -245,7 +245,7 @@ function storageId(name: string): string {
 }
 
 function ownerPath(name: string, root = state) {
-	return join(root, "sessions", storageId(name), "owner");
+	return join(root, "sessions", storageId(name), "daemon-instance.json");
 }
 async function daemonEndpoint(name: string) {
 	const endpoint = storage().session(state, storageId(name)).endpoint();

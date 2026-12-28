@@ -47,6 +47,10 @@ export function reseedStage(directory: string): string {
 	return join(directory, ".reseed");
 }
 
+export function daemonInstancePath(directory: string): string {
+	return join(directory, "daemon-instance.json");
+}
+
 // Offline log export must work even if IPC is unavailable.
 export function sessionFilesById(id: string) {
 	const root = stateRoot();
@@ -65,7 +69,7 @@ export function sessionPathsById(id: string) {
 	return {
 		...files,
 		socketPath: sessionSocket(files.dir),
-		ownerPath: join(files.dir, "owner"),
+		ownerPath: daemonInstancePath(files.dir),
 		// Waiters must keep the same inode across rename and removal.
 		lockPath: join(files.root, "locks", `session-${id}.lock`),
 	};

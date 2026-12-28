@@ -22,7 +22,11 @@ import {
 } from "../../packages/core/src/plugins/catalog.ts";
 import { importProductPlugin } from "../../packages/core/src/plugins/modules.ts";
 import { profileNameSchema } from "../../packages/core/src/session/name.ts";
-import { isSessionId, namedId } from "../../packages/core/src/session/paths.ts";
+import {
+	daemonInstancePath,
+	isSessionId,
+	namedId,
+} from "../../packages/core/src/session/paths.ts";
 import { sessionSchema } from "../../packages/core/src/session/store.ts";
 import { tabSnapshotSchema } from "../../packages/core/src/session/tab-state.ts";
 import { validLastUsed } from "../../packages/core/src/session/usage.ts";
@@ -191,7 +195,7 @@ export function records(root: string, inventory: Inventory, offline: boolean) {
 					(name) => name === ".reseed" || name.startsWith(".reseed-"),
 				) &&
 				!stat(join(dir, "state.sqlite")) &&
-				!stat(join(dir, "owner")) &&
+				!stat(daemonInstancePath(dir)) &&
 				!stat(join(dir, "daemon.sock")),
 		);
 		// 9.x reseed deliberately removes the old checkpoint. A stopped session

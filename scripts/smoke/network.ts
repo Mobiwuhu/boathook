@@ -706,7 +706,12 @@ export default async ({ page, context, input }) => {
 	assert.equal(qbConfig, localConfig);
 	const qbKey = namedId("qb");
 	const qbStore = storage().session(env.BOATHOOK_STATE_DIR, qbKey);
-	const owner = join(env.BOATHOOK_STATE_DIR, "sessions", qbKey, "owner");
+	const owner = join(
+		env.BOATHOOK_STATE_DIR,
+		"sessions",
+		qbKey,
+		"daemon-instance.json",
+	);
 	const profile = join(env.BOATHOOK_STATE_DIR, "sessions", qbKey, "profile");
 	const tabsBeforeDisconnect = qbStore.read()?.tabs;
 	assert(tabsBeforeDisconnect);

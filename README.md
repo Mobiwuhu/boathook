@@ -606,25 +606,25 @@ boathook --json config global apply ./settings.jsonc --if-revision 7
 - If a database is unreadable, keep the directory intact and collect diagnostics with `session logs`. An explicit `session stop` can still stop a verified instance. A `checkpoint: retained` receipt means that the latest tabs were not saved.
 
 ```text
-~/.boathook/                # Default state directory
-├── boathook.db             # Private database with four tables
-├── backup-<version>.tar    # Private backup from the first JSON upgrade only
-├── sessions/               # Named sessions
-│   └── <key>/              # Directory key derived from the session name
-│       ├── profile/        # Chrome profile and sign-in data
-│       ├── artifacts/      # Created on the first managed capture or export
-│       ├── daemon.log      # Session diagnostics
-│       ├── daemon.sock     # Local socket
-│       └── owner           # Instance ID and PID for emergency shutdown
-├── templates/              # Login templates
-│   └── <version>/          # Chrome profile for this version
-├── locks/                  # Cross-process locks that survive renames and removal
-├── plugins/                # User plugins, created on demand
-├── cache/                  # Shared extension code, package cache and cleanup log
-└── releases/               # Installed releases
+~/.boathook/                        # Default state directory
+├── boathook.db                     # Private database with four tables
+├── backup-<version>.tar            # Private backup from the first JSON upgrade only
+├── sessions/                       # Named sessions
+│   └── <key>/                      # Directory key derived from the session name
+│       ├── profile/                # Chrome profile and sign-in data
+│       ├── artifacts/              # Created on the first managed capture or export
+│       ├── daemon.log              # Session diagnostics
+│       ├── daemon.sock             # Local socket
+│       └── daemon-instance.json    # Instance ID and PID for emergency shutdown
+├── templates/                      # Login templates
+│   └── <version>/                  # Chrome profile for this version
+├── locks/                          # Cross-process locks that survive renames and removal
+├── plugins/                        # User plugins, created on demand
+├── cache/                          # Shared extension code, package cache and cleanup log
+└── releases/                       # Installed releases
 ```
 
-Optional directories appear as needed. If the physical socket path exceeds 100 bytes, only the socket moves to a private `/tmp/boathook-<uid>/` directory. A normal stop removes the socket, `owner` and the matching runtime registration. If the database is unreadable, `session stop` verifies the local process against `owner` and the session address before signaling it. The file contains no connection token. Renaming a template only updates its database record.
+Optional directories appear as needed. If the physical socket path exceeds 100 bytes, only the socket moves to a private `/tmp/boathook-<uid>/` directory. A normal stop removes the socket, `daemon-instance.json` and the matching runtime registration. If the database is unreadable, `session stop` verifies the local process against the instance ID and PID in this file and the session address before signaling it. The file contains no connection token. Renaming a template only updates its database record.
 
 ### Output language
 

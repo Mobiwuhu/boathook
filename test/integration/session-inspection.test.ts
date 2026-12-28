@@ -144,11 +144,13 @@ test.each([
 		expect(
 			initial.socketPath.startsWith(`/tmp/boathook-${process.getuid?.()}/`),
 		).toBe(true);
-	expect(initial.ownerPath).toBe(join(initial.dir, "owner"));
+	expect(initial.ownerPath).toBe(join(initial.dir, "daemon-instance.json"));
 	expect((await stat(initial.ownerPath)).mode & 0o777).toBe(0o600);
 	expect((await stat(initial.dir)).mode & 0o777).toBe(0o700);
 	expect((await readdir(initial.dir)).sort()).toEqual(
-		leaf === "s" ? ["daemon.sock", "owner"] : ["owner"],
+		leaf === "s"
+			? ["daemon-instance.json", "daemon.sock"]
+			: ["daemon-instance.json"],
 	);
 	expect(initial.lockPath).toBe(
 		join(initial.root, "locks", `session-${basename(initial.dir)}.lock`),
