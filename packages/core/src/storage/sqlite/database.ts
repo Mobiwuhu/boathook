@@ -192,14 +192,15 @@ const readWrite =
 	constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_NOFOLLOW;
 
 type OpenMode = "read" | "recover" | "write";
+type WriteReason = "start" | "stop" | "upgrade";
 
 function configure(
 	db: Database,
 	mode: OpenMode | "probe",
-	reason?: "stop" | "upgrade",
+	reason?: WriteReason,
 ) {
-	// Readers and final saves can wait for another session's flush. Keep
-	// background writes and their probes short while commands are admitted.
+	// Concurrent starts and stops can overlap another session's flush. Keep
+	// ordinary writes and their probes short while commands are admitted.
 	db.run(
 		mode === "read" || mode === "recover" || reason !== undefined
 			? sql`PRAGMA busy_timeout=500`
@@ -263,7 +264,7 @@ function connect<T>(
 	schema: Schema,
 	mode: OpenMode,
 	run: (db: Database) => T,
-	reason?: "stop" | "upgrade",
+	reason?: WriteReason,
 ): T {
 	using db = new Database(path, mode === "read" ? readOnly : readWrite);
 	configure(db, mode, reason);
@@ -338,7 +339,7 @@ export function database(
 		write<T>(
 			allowCreate: boolean,
 			apply: (db: Database) => T,
-			reason?: "stop" | "upgrade",
+			reason?: WriteReason,
 		): T {
 			return protect(() => {
 				const path = checkedPath(location);

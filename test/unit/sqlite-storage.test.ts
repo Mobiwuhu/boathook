@@ -322,18 +322,19 @@ test("a client reading during checkpoint sync sees the committed tabs", async ()
 	}
 });
 
-test("shutdown saves the final tabs and retires only its instance across short lock holds", async () => {
+test("session startup and shutdown preserve reservations, tabs and ownership across short lock holds", async () => {
 	const session = storage.session(root, "one");
 	const instance = {
 		id: crypto.randomUUID(),
 		pid: process.pid,
 		socketPath: "test.sock",
 	};
-	session.beginStart(null, instance, "a".repeat(64));
-	const revision = session.publish(null, record("one"), tabs, instance.id);
+	const pending = { name: "one", ownerPid: process.pid };
+	const launch = { ...pending, instance };
+	session.reserve(pending);
 	// An unrelated writer can block BEGIN IMMEDIATE or the initial mode probe.
 	// The holder runs in another process so it can release during a synchronous save.
-	async function duringLock(mode: "IMMEDIATE" | "EXCLUSIVE", save: () => void) {
+	async function duringLock<T>(mode: "IMMEDIATE" | "EXCLUSIVE", save: () => T) {
 		const locked = Promise.withResolvers<void>();
 		const holder = Bun.spawn(
 			[
@@ -358,11 +359,25 @@ test("shutdown saves the final tabs and retires only its instance across short l
 			await Promise.race([locked.promise, holder.exited]);
 			expect(holder.exitCode).toBeNull();
 			holder.send("saving");
-			save();
+			return save();
 		} finally {
 			expect(await holder.exited).toBe(0);
 		}
 	}
+	await duringLock("IMMEDIATE", () => session.reserve(launch));
+	expect(session.reservation()).toEqual(launch);
+	await duringLock("EXCLUSIVE", () => session.clearReservation());
+	expect(session.reservation()).toBeNull();
+	await duringLock("EXCLUSIVE", () => session.reserve(launch));
+	await duringLock("IMMEDIATE", () =>
+		session.beginStart(null, instance, "a".repeat(64)),
+	);
+	expect(session.endpoint()).toBeNull();
+	const revision = await duringLock("EXCLUSIVE", () =>
+		session.publish(null, record("one"), tabs, instance.id),
+	);
+	expect(session.reservation()).toBeNull();
+	expect(session.read()?.tabs).toEqual(tabs);
 	await duringLock("IMMEDIATE", () =>
 		session.checkpoint(revision, empty, "stop"),
 	);
@@ -397,6 +412,11 @@ test("a blocked commit rolls back, shared writes fail together and recover after
 		failure(() => s.saveUsage(revision, when), "STORAGE_BUSY");
 		failure(() => storage.settings(root).replace("{}", 0), "STORAGE_BUSY");
 		const other = storage.session(root, "two");
+		failure(
+			() => other.reserve({ name: "two", ownerPid: process.pid }),
+			"STORAGE_BUSY",
+		);
+		expect(other.reservation()).toBeNull();
 		failure(() => other.publish(null, record("two"), empty), "STORAGE_BUSY");
 		expect(other.read()).toBeNull();
 		expect(storage.settings(root).read()).toBeNull();

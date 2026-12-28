@@ -255,14 +255,18 @@ export const sqliteStorage: Storage = {
 				return store.write(false, (db) => claim(db, expected));
 			},
 			reserve(value) {
-				store.write(true, (db) => {
-					db.run(
-						sql`INSERT INTO session_runtime(key,session_id,status,reservation)
+				store.write(
+					true,
+					(db) => {
+						db.run(
+							sql`INSERT INTO session_runtime(key,session_id,status,reservation)
 							VALUES (?,(SELECT id FROM sessions WHERE key=?),'reserved',?)
 							ON CONFLICT(key) DO UPDATE SET reservation=excluded.reservation`,
-						[key, key, encode(value)],
-					);
-				});
+							[key, key, encode(value)],
+						);
+					},
+					"start",
+				);
 			},
 			reservation() {
 				return store.read((db) => {
@@ -275,16 +279,20 @@ export const sqliteStorage: Storage = {
 				});
 			},
 			clearReservation() {
-				store.write(false, (db) => {
-					db.run(
-						sql`DELETE FROM session_runtime WHERE key=? AND status!='running'`,
-						[key],
-					);
-					db.run(
-						sql`UPDATE session_runtime SET reservation=NULL WHERE key=? AND reservation IS NOT NULL`,
-						[key],
-					);
-				});
+				store.write(
+					false,
+					(db) => {
+						db.run(
+							sql`DELETE FROM session_runtime WHERE key=? AND status!='running'`,
+							[key],
+						);
+						db.run(
+							sql`UPDATE session_runtime SET reservation=NULL WHERE key=? AND reservation IS NOT NULL`,
+							[key],
+						);
+					},
+					"start",
+				);
 			},
 			endpoint() {
 				return store.read((db) => {
@@ -299,31 +307,35 @@ export const sqliteStorage: Storage = {
 				});
 			},
 			beginStart(expected, instance, token) {
-				return store.write(expected === null, (db) => {
-					checkRevision(db, key, expected);
-					const revision = expected === null ? null : claim(db, expected);
-					// Only the owner of the profile lock can transfer a slot. The previous
-					// daemon may have been killed before it could release its registration.
-					db.run(
-						sql`INSERT INTO session_runtime(key, session_id, instance_id, daemon_pid,
+				return store.write(
+					expected === null,
+					(db) => {
+						checkRevision(db, key, expected);
+						const revision = expected === null ? null : claim(db, expected);
+						// Only the owner of the profile lock can transfer a slot. The previous
+						// daemon may have been killed before it could release its registration.
+						db.run(
+							sql`INSERT INTO session_runtime(key, session_id, instance_id, daemon_pid,
 							    socket_path, auth_token, status, started_at)
 							VALUES (?, (SELECT id FROM sessions WHERE key=?), ?, ?, ?, ?, 'starting', ?)
 							ON CONFLICT(key) DO UPDATE
 							SET session_id=excluded.session_id, instance_id=excluded.instance_id,
 							    daemon_pid=excluded.daemon_pid, socket_path=excluded.socket_path,
 							    auth_token=excluded.auth_token, status='starting', started_at=excluded.started_at`,
-						[
-							key,
-							key,
-							instance.id,
-							instance.pid,
-							instance.socketPath,
-							token,
-							new Date().toISOString(),
-						],
-					);
-					return revision;
-				});
+							[
+								key,
+								key,
+								instance.id,
+								instance.pid,
+								instance.socketPath,
+								token,
+								new Date().toISOString(),
+							],
+						);
+						return revision;
+					},
+					"start",
+				);
 			},
 			finishStop(instanceId, activity) {
 				store.write(
@@ -358,41 +370,45 @@ export const sqliteStorage: Storage = {
 			publish(expected, record, tabs, instanceId) {
 				const revision = randomUUID();
 				const values = [...fields(record), encode(tabs), revision];
-				return store.write(expected === null && !instanceId, (db) => {
-					checkRevision(db, key, expected);
-					if (expected === null)
-						exactlyOne(
-							db.run(
-								sql`INSERT INTO sessions(name, config, template, template_version,
+				return store.write(
+					expected === null && !instanceId,
+					(db) => {
+						checkRevision(db, key, expected);
+						if (expected === null)
+							exactlyOne(
+								db.run(
+									sql`INSERT INTO sessions(name, config, template, template_version,
 									    profile_probe, tabs, revision, key, id, created_at)
 									VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-								[...values, key, randomUUID(), new Date().toISOString()],
-							),
-						);
-					else
-						exactlyOne(
-							db.run(
-								sql`UPDATE sessions
+									[...values, key, randomUUID(), new Date().toISOString()],
+								),
+							);
+						else
+							exactlyOne(
+								db.run(
+									sql`UPDATE sessions
 									SET name=?, config=?, template=?, template_version=?,
 									    profile_probe=?, tabs=?,
 									    revision=?,
 									    last_used_at=NULL
 									WHERE key=? AND revision=?`,
-								[...values, key, expected],
-							),
-						);
-					if (instanceId !== undefined)
-						exactlyOne(
-							db.run(
-								sql`UPDATE session_runtime
+									[...values, key, expected],
+								),
+							);
+						if (instanceId !== undefined)
+							exactlyOne(
+								db.run(
+									sql`UPDATE session_runtime
 									SET session_id=(SELECT id FROM sessions WHERE key=?),
 									    status='running',reservation=NULL
 									WHERE key=? AND instance_id=? AND status='starting'`,
-								[key, key, instanceId],
-							),
-						);
-					return revision;
-				});
+									[key, key, instanceId],
+								),
+							);
+						return revision;
+					},
+					instanceId === undefined ? undefined : "start",
+				);
 			},
 			rename(expected, nextKey, name) {
 				const revision = randomUUID();
