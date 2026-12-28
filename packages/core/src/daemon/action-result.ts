@@ -133,7 +133,7 @@ export function completedAction(
 			data += t("daemon.actionResult.runSnapshotThatTabDoNot");
 		if (typeof observation.snapshot === "string") {
 			const { snapshot, ...details } = observation;
-			data += "\n" + snapshot + "\n" + JSON.stringify(details);
+			data += `\n${snapshot}\n${JSON.stringify(details)}`;
 		} else if (observation.status === "completed" || observation.network)
 			data += `\n${JSON.stringify(observation)}`;
 	}

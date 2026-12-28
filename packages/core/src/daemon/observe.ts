@@ -11,14 +11,12 @@ const OBSERVE_TIMEOUT_MS = 5_000;
 
 async function snapshot(
 	{ target, identity, request }: PageInvocation,
-	observationBase?: string,
+	baseId?: string,
 ) {
 	const root = target();
 	const response = await handleSnapshot(root, {
-		values: false,
-		observation: true,
+		observation: { baseId },
 		json: request.json,
-		observationBase,
 		identity,
 	});
 	if (!response.ok) throw new Error(response.error);

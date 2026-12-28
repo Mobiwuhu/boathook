@@ -15,7 +15,7 @@ import type { DocumentRoot, TabState } from "../browser/tabs.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { type CommandSuccess, jsonResponse } from "../ipc/result.ts";
 import { filterPattern } from "./pattern-filter.ts";
-import { projectDelta } from "./snapshot-delta.ts";
+import { deltaReply, snapshotBaseline } from "./snapshot-delta.ts";
 import { describeNodes } from "./snapshot-details.ts";
 import { snapshotFields } from "./snapshot-diff.ts";
 
@@ -42,9 +42,7 @@ type SearchResult = { paths: Map<AccessibilityNode, number[]>; total: number };
 type SnapshotOptions = SnapshotView & {
 	search?: Search;
 	since?: string;
-	observation?: boolean;
-	observationBase?: string;
-	values?: boolean;
+	observation?: { baseId?: string };
 	json?: boolean;
 	identity?: TabState["identity"];
 };
@@ -259,12 +257,14 @@ async function prepareView(
 	boxes?: Map<string, Annotation["box"]>,
 ) {
 	const scope = await snapshotScope(page, view.selector);
+	// An observed view must never request or retain form previews.
+	const values = !options.observation;
 	return {
 		source: scope.source,
 		boxes,
 		scope: {
 			...view,
-			values: options.values,
+			values,
 			search: options.search && {
 				query: options.search.query.toString(),
 				regex: options.search.query instanceof RegExp,
@@ -282,7 +282,7 @@ async function prepareView(
 					describeNodes(
 						page,
 						flatten(nodes),
-						{ values: options.values, urls: view.urls },
+						{ values, urls: view.urls },
 						document,
 					),
 	};
@@ -343,6 +343,7 @@ export async function handleSnapshot(
 		const prepared = await prepareView(page, view, options, boxes);
 		const state = options.identity?.refs;
 		const previous = state?.baseline;
+		const observation = options.observation;
 		let baseline: SnapshotBaseline | undefined;
 		const snapshot = options.identity && {
 			tabId: options.identity.id,
@@ -354,7 +355,7 @@ export async function handleSnapshot(
 				...prepared,
 				expectedNavigation,
 				snapshotId: snapshot?.snapshotId,
-				jsonSnapshot: !!options.json && !options.observation && !annotate,
+				jsonSnapshot: !!options.json && !observation && !annotate,
 			},
 			async (
 				title,
@@ -411,30 +412,38 @@ export async function handleSnapshot(
 					!options.since &&
 					!prepared.blocked &&
 					!formatted?.truncated &&
-					(options.observation ||
+					(observation ||
 						!flatten(visible).some((node) => node.value !== undefined))
 				) {
-					const projection = projectDelta(
-						options.observation && previous?.id === options.observationBase
-							? previous
-							: undefined,
-						{
-							...snapshot,
-							revision: version.revision,
-							body,
-							scope: JSON.stringify([
-								expectedNavigation,
-								view,
-								prepared.scope.modal,
-								title,
-								!!options.json,
-							]),
-						},
+					baseline = snapshotBaseline(
+						snapshot.snapshotId,
+						version.revision,
+						JSON.stringify([
+							expectedNavigation,
+							view,
+							prepared.scope.modal,
+							title,
+							!!options.json,
+						]),
+						body,
 					);
-					baseline = projection.baseline;
-					if (options.observation && projection.reply) return projection.reply;
+					if (baseline && previous && previous.id === observation?.baseId) {
+						const reply = deltaReply(
+							previous,
+							baseline,
+							snapshot.tabId,
+							!!options.json,
+						);
+						if (reply) return reply;
+					}
 				}
-				if (typeof body === "string") return { ok: true, data: body };
+				if (typeof body === "string") {
+					const data =
+						observation && snapshot
+							? /* i18n-technical: snapshot wire header */ `full r${version.revision} ${snapshot.snapshotId}\n${body}`
+							: body;
+					return { ok: true, data };
+				}
 				return jsonResponse({
 					...metadata,
 					kind: "full",
