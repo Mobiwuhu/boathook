@@ -14,6 +14,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLanguage } from "@boathook/i18n";
@@ -804,6 +805,59 @@ test("a disappearing rollback journal is rechecked without trusting its replacem
 		expect(readFileSync(target, "utf8")).toBe("keep");
 	} finally {
 		stat.mockRestore();
+	}
+});
+
+test("a system home alias and its managed volume open the same private database", () => {
+	const base = fs.realpathSync.native(root);
+	const volume = join(base, "volume");
+	const home = join(volume, "users", "qa");
+	const alias = join(base, "home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	symlinkSync(home, alias);
+	const previous = process.env.BOATHOOK_STATE_DIR;
+	const userHome = spyOn(os, "homedir").mockReturnValue(alias);
+	const original = fs.lstatSync;
+	const other = process.getuid?.() === 1000 ? 1001 : 1000;
+	let linkOwner = 0;
+	const stat = spyOn(fs, "lstatSync").mockImplementation(((path, options) => {
+		const info = original(path, options);
+		if (info && !options?.bigint) {
+			if (path === alias) info.uid = linkOwner;
+			if (path === volume) info.uid = other;
+		}
+		return info;
+	}) as typeof original);
+	try {
+		delete process.env.BOATHOOK_STATE_DIR;
+		const logical = storage.settings(join(alias, ".boathook"));
+		expect(logical.read()).toBeNull();
+		expect(logical.replace("{}", 0)).toBe(1);
+		const physical = join(home, ".boathook");
+		process.env.BOATHOOK_STATE_DIR = physical;
+		expect(storage.settings(physical).read()).toEqual({
+			revision: 1,
+			source: "{}",
+		});
+		userHome.mockReturnValue(home);
+		delete process.env.BOATHOOK_STATE_DIR;
+		expect(storage.settings(physical).replace("{}", 1)).toBe(2);
+		chmodSync(volume, 0o777);
+		failure(() => storage.settings(physical).read());
+		chmodSync(volume, 0o755);
+		const sibling = join(home + "-other", ".boathook");
+		process.env.BOATHOOK_STATE_DIR = sibling;
+		failure(() => storage.settings(sibling).replace("{}", 0));
+		expect(existsSync(sibling)).toBe(false);
+		userHome.mockReturnValue(alias);
+		delete process.env.BOATHOOK_STATE_DIR;
+		linkOwner = other;
+		failure(() => logical.read());
+	} finally {
+		stat.mockRestore();
+		userHome.mockRestore();
+		if (previous === undefined) delete process.env.BOATHOOK_STATE_DIR;
+		else process.env.BOATHOOK_STATE_DIR = previous;
 	}
 });
 
