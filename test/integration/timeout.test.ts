@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { CommandError } from "@boathook/plugin-sdk";
 import { ConsoleBuffer } from "../../packages/core/src/browser/cdp-console.ts";
 import {
 	handleAssertAi,
@@ -18,6 +19,7 @@ import {
 } from "../../packages/core/src/ipc/protocol.ts";
 import { createSessionPlugins } from "../../packages/core/src/plugins/host.ts";
 import { instanceSchema } from "../../packages/core/src/session/store.ts";
+import type { TabSnapshot } from "../../packages/core/src/session/tab-state.ts";
 import { startTestServer as startServer } from "../support/session-server.ts";
 import {
 	sendSocketRequest,
@@ -769,7 +771,7 @@ export default definePlugin({
 			mockDeps(page, { config: { environments: {}, timeout: 1 } }),
 			config,
 			async () => {},
-			{ statePath: join(config.dir, "tabs.json") },
+			{ checkpoint: () => {} },
 		);
 
 		try {
@@ -789,17 +791,33 @@ export default definePlugin({
 
 	test("a failed tab checkpoint leaves the daemon available for a stop retry", async () => {
 		const config = testPaths();
-		const statePath = join(config.dir, "tabs.json");
+		let failure: Error | undefined = new CommandError(
+			"STORAGE_BUSY",
+			"busy",
+			3,
+		);
+		let saved: TabSnapshot | undefined;
 		const { shutdown } = await startServer(
 			mockDeps(mockPage()),
 			config,
 			async () => {},
-			{ statePath },
+			{
+				checkpoint(tabs) {
+					if (failure) throw failure;
+					saved = tabs;
+				},
+			},
 		);
 
 		try {
-			rmSync(statePath);
-			mkdirSync(statePath);
+			expect(
+				await sendCommand(config.socketPath, shutdownCommand),
+			).toMatchObject({
+				ok: false,
+				code: "STORAGE_BUSY",
+				exitCode: 3,
+			});
+			failure = new Error("disk full");
 			expect(
 				await sendCommand(config.socketPath, shutdownCommand),
 			).toMatchObject({
@@ -811,13 +829,14 @@ export default definePlugin({
 				data: "Mock Title",
 			});
 
-			rmSync(statePath, { recursive: true });
+			expect(saved).toBeUndefined();
+			failure = undefined;
 			expect(await sendCommand(config.socketPath, shutdownCommand)).toEqual({
 				ok: true,
 				format: "json",
 				data: { checkpoint: "saved" },
 			});
-			expect(await Bun.file(statePath).json()).toMatchObject({
+			expect(saved).toMatchObject({
 				tabs: [{ url: "https://example.com" }],
 			});
 		} finally {

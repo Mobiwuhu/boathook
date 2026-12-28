@@ -19,21 +19,21 @@ type BrowserOptions = {
 	profilePath: string;
 	executablePath?: string;
 	headless: boolean;
-	extensionDirectory: string;
+	cacheDirectory: string;
 };
 
 export async function launchChrome(options: BrowserOptions) {
 	const {
 		instanceArgument,
 		profilePath,
-		extensionDirectory,
+		cacheDirectory,
 		executablePath,
 		proxy,
 		serviceWorkers,
 		headless,
 	} = options;
 	const profile = await realpath(ensurePrivateDirectory(profilePath));
-	await stageNetworkExtension(extensionDirectory);
+	const extensionDirectory = await stageNetworkExtension(cacheDirectory);
 	const stealth = await buildStealthUA(executablePath ?? "chrome");
 	// Own focus emulation in our page CDP session so tab keep can change it.
 	const patchrightOptions = { focusControl: true };

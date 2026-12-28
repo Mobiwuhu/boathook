@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import { readBuiltinCliInput } from "@boathook/core/client";
 import { parseBatchLine } from "../../apps/cli/src/cli/batch.ts";
 import { commandCall } from "../../apps/cli/src/cli/operands.ts";
@@ -8,25 +7,17 @@ import {
 	parseConfigJson,
 	resolveConfig,
 } from "../../packages/core/src/config/session.ts";
-import { generateToken } from "../../packages/core/src/ipc/auth.ts";
 import {
 	prepareSessionDirectories,
 	sessionPaths,
 } from "../../packages/core/src/session/paths.ts";
-import { writeRecord } from "../../packages/core/src/session/store.ts";
+import { cli } from "../support/cli.ts";
+import { seedEndpoint, seedSession, setSettings } from "../support/records.ts";
 import { socketTestDirectory } from "../support/socket-command.ts";
 
 function batch(directory: string, input: string, options: string[] = []) {
 	const child = Bun.spawn(
-		[
-			process.execPath,
-			"apps/cli/src/boathook.ts",
-			"--json",
-			"--session",
-			"qa",
-			...options,
-			"batch",
-		],
+		[...cli, "--json", "--session", "qa", ...options, "batch"],
 		{
 			env: { ...process.env, HOME: directory, BOATHOOK_STATE_DIR: directory },
 			stdin: Buffer.from(input),
@@ -58,11 +49,11 @@ test("batch sends one named request per line with fresh language, stops at the f
 	try {
 		const paths = sessionPaths("qa");
 		prepareSessionDirectories(paths);
-		await writeRecord(paths.sessionPath, {
+		seedSession(paths.dir, {
 			name: "qa",
 			config: await resolveConfig(parseConfigJson("{}")),
 		});
-		generateToken(paths.tokenPath);
+		await seedEndpoint(paths);
 		const calls: unknown[] = [];
 		const server = Bun.listen({
 			unix: paths.socketPath,
@@ -70,10 +61,7 @@ test("batch sends one named request per line with fresh language, stops at the f
 				async data(socket, chunk) {
 					const request = JSON.parse(chunk.toString());
 					calls.push(request);
-					await Bun.write(
-						join(directory, "config.json"),
-						JSON.stringify({ language: "zh-CN" }),
-					);
+					setSettings(directory, { language: "zh-CN" });
 					const response =
 						calls.length === 1
 							? { ok: true, format: "json", data: { ref: "@e1" } }

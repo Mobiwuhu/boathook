@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { stateRoot } from "../storage/paths.ts";
 import { parseProfileName } from "./name.ts";
 
-// A first start computes the socket address before the runtime directory exists.
+// The first launch computes the address before the session directory exists.
 function physicalPath(path: string): string {
 	try {
 		return realpathSync.native(path);
@@ -15,43 +17,61 @@ function physicalPath(path: string): string {
 	}
 }
 
-export function sessionRuntimePaths(run: string) {
-	const physicalRun = physicalPath(run);
-	const preferredSocket = join(physicalRun, "daemon.sock");
+function sessionSocket(dir: string) {
+	// Resolve aliases above the state root, but never let a linked session directory
+	// redirect the socket to another daemon.
+	for (const path of [dirname(dir), dir]) {
+		const entry = lstatSync(path, { throwIfNoEntry: false });
+		if (entry && (!entry.isDirectory() || entry.uid !== process.getuid?.()))
+			throw new CommandError(
+				"SESSION_BUSY",
+				t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+				3,
+			);
+	}
+	const physicalDir = physicalPath(dir);
+	const preferredSocket = join(physicalDir, "daemon.sock");
+	if (Buffer.byteLength(preferredSocket) <= 100) return preferredSocket;
 	const socketId = createHash("sha256")
-		.update(physicalRun)
+		.update(physicalDir)
 		.digest("hex")
 		.slice(0, 24);
-	const socketPath =
-		Buffer.byteLength(preferredSocket) <= 100
-			? preferredSocket
-			: join("/tmp", `boathook-${process.getuid?.()}`, `${socketId}.sock`);
-	return {
-		run,
-		socketPath,
-		tokenPath: join(run, "daemon.token"),
-		lockPath: join(dirname(run), "session-locks", basename(run)),
-		processPath: join(run, "process.json"),
-	};
+	return join("/tmp", `boathook-${process.getuid?.()}`, `${socketId}.sock`);
 }
 
 export function sessionPaths(name: string) {
 	return sessionPathsById(namedId(name));
 }
 
-export function sessionPathsById(id: string) {
+export function reseedStage(directory: string): string {
+	return join(directory, ".reseed");
+}
+
+export function daemonInstancePath(directory: string): string {
+	return join(directory, "daemon-instance.json");
+}
+
+// Offline log export must work even if IPC is unavailable.
+export function sessionFilesById(id: string) {
 	const root = stateRoot();
 	const dir = join(root, "sessions", id);
 	return {
 		root,
 		dir,
-		...sessionRuntimePaths(join(root, "run", id)),
-		usagePath: join(dir, "stopped-usage.json"),
-		sessionPath: join(dir, "session.json"),
-		statePath: join(dir, "tabs.json"),
 		logPath: join(dir, "daemon.log"),
 		profilePath: join(dir, "profile"),
 		artifactsPath: join(dir, "artifacts"),
+	};
+}
+
+export function sessionPathsById(id: string) {
+	const files = sessionFilesById(id);
+	return {
+		...files,
+		socketPath: sessionSocket(files.dir),
+		ownerPath: daemonInstancePath(files.dir),
+		// Waiters must keep the same inode across rename and removal.
+		lockPath: join(files.root, "locks", `session-${id}.lock`),
 	};
 }
 
@@ -72,7 +92,6 @@ export function prepareSessionLock(paths: SessionPaths): string {
 	for (const directory of [
 		paths.root,
 		dirname(paths.dir),
-		dirname(paths.run),
 		dirname(paths.lockPath),
 	]) {
 		ensurePrivateDirectory(directory);
@@ -82,12 +101,10 @@ export function prepareSessionLock(paths: SessionPaths): string {
 
 export function prepareSessionDirectories(paths: SessionPaths): void {
 	prepareSessionLock(paths);
-	for (const directory of [
-		paths.run,
-		paths.dir,
-		dirname(paths.socketPath),
-		paths.artifactsPath,
-	]) {
+	for (const directory of [paths.dir, dirname(paths.socketPath)]) {
 		ensurePrivateDirectory(directory);
 	}
+	// Preserve the link and ownership checks without creating an empty folder.
+	if (lstatSync(paths.artifactsPath, { throwIfNoEntry: false }))
+		ensurePrivateDirectory(paths.artifactsPath);
 }

@@ -1,17 +1,25 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { githubRelease, remoteArchive } from "../apps/cli/src/cli/upgrade.ts";
+import {
+	githubRelease,
+	remoteArchive,
+	upgrade,
+} from "../apps/cli/src/cli/upgrade.ts";
 import { resolveConfig } from "../packages/core/src/config/session.ts";
 import { namedId } from "../packages/core/src/session/paths.ts";
+
+import { sessionSchema } from "../packages/core/src/session/store.ts";
+import type { TabSnapshot } from "../packages/core/src/session/tab-state.ts";
+import { sessionStore, storage } from "../packages/core/src/storage/index.ts";
+import { seedSession } from "./support/records.ts";
 
 function prepareUpgrade(previous: string, scratch: string) {
 	return Bun.spawnSync(
 		[
 			process.execPath,
-			join(import.meta.dir, "../apps/cli/src/boathook.ts"),
-			"--boathook-install",
+			join(import.meta.dir, "../scripts/installer/index.ts"),
 			"stop",
 			previous,
 			"--yes",
@@ -26,27 +34,74 @@ function prepareUpgrade(previous: string, scratch: string) {
 	);
 }
 
-test("uses the Linux archive and SHA-256 from the configured GitHub Release", async () => {
-	const checksum = "a".repeat(64);
+const host = `${process.platform}-${process.arch}`;
+const checksums = new Map([
+	["linux-x64", "a".repeat(64)],
+	["darwin-arm64", "b".repeat(64)],
+	["darwin-x64", "c".repeat(64)],
+]);
+
+test("selects the host archive and its own digest from a multi-platform release", async () => {
+	if (!checksums.has(host)) {
+		await expect(upgrade({ check: true })).rejects.toHaveProperty(
+			"code",
+			"UPGRADE_UNSUPPORTED_PLATFORM",
+		);
+		return;
+	}
 	const release = await githubRelease("example/boathook", async (url) => {
 		expect(url).toBe(
 			"https://api.github.com/repos/example/boathook/releases/latest",
 		);
 		return Response.json({
 			tag_name: "v0.12.0",
-			assets: [
-				{ name: "boathook-linux-x64-0.12.0-with-plugins.tar.gz" },
+			assets: Array.from(checksums, ([platform, digest]) => [
+				{ name: `boathook-${platform}-0.12.0-with-plugins.tar.gz` },
 				{
-					name: "boathook-linux-x64-0.12.0.tar.gz",
-					digest: `sha256:${checksum}`,
+					name: `boathook-${platform}-0.12.0.tar.gz`,
+					digest: `sha256:${digest}`,
 				},
-			],
+			]).flat(),
 		});
 	});
 	expect(remoteArchive(release)).toEqual({
-		checksum,
-		url: "https://github.com/example/boathook/releases/download/v0.12.0/boathook-linux-x64-0.12.0.tar.gz",
+		checksum: checksums.get(host),
+		url: `https://github.com/example/boathook/releases/download/v0.12.0/boathook-${host}-0.12.0.tar.gz`,
 	});
+});
+
+test("checks a local archive against both the host directory and manifest platform", async () => {
+	if (!checksums.has(host)) return;
+	const scratch = await mkdtemp(join(tmpdir(), "boathook-archive-"));
+	const other = host === "darwin-arm64" ? "darwin-x64" : "darwin-arm64";
+	async function check(directory: string, platform: string) {
+		const root = `boathook-${directory}`;
+		await mkdir(join(scratch, root), { recursive: true });
+		await Bun.write(
+			join(scratch, root, "manifest.json"),
+			JSON.stringify({ platform, version: "999.0.0" }),
+		);
+		const archive = join(scratch, "local.tar.gz");
+		const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", scratch, root]);
+		expect(tar.exitCode).toBe(0);
+		return upgrade({ check: true, archive });
+	}
+	try {
+		await expect(check(host, host)).resolves.toMatchObject({
+			state: "available",
+			toVersion: "999.0.0",
+		});
+		await expect(check(host, other)).rejects.toHaveProperty(
+			"code",
+			"RELEASE_INVALID",
+		);
+		await expect(check(other, host)).rejects.toHaveProperty(
+			"code",
+			"RELEASE_INVALID",
+		);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
 });
 
 test("rejects preview tags and assets without their digest", async () => {
@@ -58,7 +113,7 @@ test("rejects preview tags and assets without their digest", async () => {
 	const release = await githubRelease("example/boathook", async () =>
 		Response.json({
 			tag_name: "v0.12.0",
-			assets: [{ name: "boathook-linux-x64-0.12.0.tar.gz" }],
+			assets: [{ name: `boathook-${host}-0.12.0.tar.gz` }],
 		}),
 	);
 	expect(() => remoteArchive(release)).toThrow("SHA-256");
@@ -131,20 +186,20 @@ esac
 			[tabs, "qa-tabs", []],
 			[plugins, "qa-plugin", [{ id: "pinned", entry: plugin, enabled: true }]],
 		] as const) {
-			await Bun.write(
-				join(directory, "session.json"),
-				JSON.stringify({
-					name,
-					config: await resolveConfig({ plugins: [...entries] }, scratch, {}),
-				}),
-			);
+			seedSession(directory, {
+				name,
+				config: await resolveConfig({ plugins: [...entries] }, scratch, {}),
+			});
 		}
-		const checkpoint = JSON.stringify({
+		const checkpoint = {
 			version: 1,
 			activeTabIndex: 0,
 			tabs: [{ url: "about:blank" }, { url: "https://example.com/" }],
-		});
-		await Bun.write(join(tabs, "tabs.json"), checkpoint);
+		};
+		const store = sessionStore(tabs);
+		const saved = store.read();
+		if (!saved) throw Error("missing seed");
+		store.checkpoint(saved.revision, checkpoint as unknown as TabSnapshot);
 
 		const receipt = prepareUpgrade(previous, scratch);
 		const error = receipt.stderr.toString();
@@ -152,18 +207,75 @@ esac
 		expect(error).toMatch(/qa-tabs.*tab checkpoint.*1.*2/i);
 		expect(error).toMatch(/qa-plugin.*pinned.*API 3.*API 6/);
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
-		expect(await Bun.file(join(tabs, "tabs.json")).text()).toBe(checkpoint);
-		expect((await readdir(tabs)).sort()).toEqual(["session.json", "tabs.json"]);
+		expect(store.read()?.tabs).toEqual(checkpoint);
+		expect(store.location).toBe(join(state, "boathook.db"));
 
-		const path = join(tabs, "session.json");
-		const incompatible = await Bun.file(path).json();
-		delete incompatible.config.overrides;
-		await Bun.write(path, JSON.stringify(incompatible));
+		const incompatible = sessionSchema.parse(saved.record);
+		Reflect.deleteProperty(incompatible.config, "overrides");
+		store.replace(saved.revision, incompatible);
 		const refused = prepareUpgrade(previous, scratch);
 		expect(refused.exitCode).toBe(1);
 		expect(refused.stderr.toString()).toContain(
 			"cannot be read by target version",
 		);
+		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("preflight checks the session profile and every saved template before shutdown", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-profiles-"));
+	try {
+		const root = join(scratch, "state");
+		const directory = join(root, "sessions", namedId("qa"));
+		seedSession(directory, {
+			name: "qa",
+			config: await resolveConfig({}, scratch, {}),
+		});
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			'#!/bin/sh\necho called >> called\necho \'{"ok":true,"data":[]}\'\n',
+		);
+		await chmod(previous, 0o700);
+		const missing = prepareUpgrade(previous, scratch);
+		expect(missing.exitCode).toBe(1);
+		expect(missing.stderr.toString()).toContain("qa");
+		await mkdir(join(directory, "profile"));
+		const version = crypto.randomUUID();
+		storage().templates(root).publish(namedId("saved"), {
+			name: "saved",
+			version,
+			state: "ready",
+			savedAt: new Date().toISOString(),
+		});
+		const broken = prepareUpgrade(previous, scratch);
+		expect(broken.exitCode).toBe(1);
+		expect(broken.stderr.toString()).toContain("saved");
+		expect(await Bun.file(join(scratch, "called")).exists()).toBe(false);
+		await mkdir(join(root, "templates", version), { recursive: true });
+		expect(prepareUpgrade(previous, scratch).exitCode).toBe(0);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+test("an active launch reported by the previous CLI prevents any stops", async () => {
+	const scratch = await mkdtemp(join(tmpdir(), "bc-upgrade-launch-"));
+	try {
+		const previous = join(scratch, "boathook");
+		await Bun.write(
+			previous,
+			`#!/bin/sh
+[ "$3" = list ] || { touch stopped; exit 1; }
+echo '{"ok":true,"data":[{"name":"qa","state":"running","pid":1234},{"name":"launching","state":"starting"}]}'
+`,
+		);
+		await chmod(previous, 0o700);
+		const result = prepareUpgrade(previous, scratch);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr.toString()).toContain("launching");
 		expect(await Bun.file(join(scratch, "stopped")).exists()).toBe(false);
 	} finally {
 		await rm(scratch, { recursive: true, force: true });

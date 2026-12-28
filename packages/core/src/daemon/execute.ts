@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t, withLanguage } from "@boathook/i18n";
-import { CommandError } from "@boathook/plugin-sdk";
+import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkRuleStore } from "../browser/network-rules.ts";
 import type { StealthOpts } from "../browser/stealth.ts";
@@ -32,9 +32,10 @@ import {
 	stopDrainMs,
 } from "../session/process.ts";
 import type { ProcessRecord } from "../session/store.ts";
+import type { TabSnapshot } from "../session/tab-state.ts";
 import type { createUsageClock } from "../session/usage.ts";
 import type { ActionProgress } from "./action-result.ts";
-import { createTabCheckpoint } from "./checkpoint.ts";
+import { createTabCheckpoint, type PersistTabs } from "./checkpoint.ts";
 import { commandLogger } from "./command-log.ts";
 import { createSessionCommands, type RunCommand } from "./commands.ts";
 import { CommandScheduler } from "./scheduler.ts";
@@ -65,10 +66,9 @@ export type ServerOptions = {
 	onExit?: (exitCode: number) => void;
 	watchDeadline?: (deadline: number | undefined) => void;
 	startupSignal?: AbortSignal;
-	publish?: () => Promise<void>;
-	usage?: Awaited<ReturnType<typeof createUsageClock>>;
-	/** Enable persisted session-state restore/save for long-lived daemon runs. */
-	statePath?: string;
+	publish?: (tabs: TabSnapshot) => Promise<void>;
+	checkpoint?: PersistTabs;
+	usage?: ReturnType<typeof createUsageClock>;
 	navigation?: NavigationPlan;
 	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
 	plugins?: SessionPluginHost;
@@ -108,7 +108,6 @@ export async function startServer(
 ) {
 	const { context, token } = deps;
 	const startupSignal = options?.startupSignal;
-	const statePath = options?.statePath;
 	const logger = createLogger();
 	const { id: instanceId } = lifecycle.instance;
 	const traceCommand = commandLogger(logger, instanceId);
@@ -160,13 +159,6 @@ export async function startServer(
 			if (canAcceptCommands()) tabCheckpoint?.schedule();
 		},
 	);
-	const tabCheckpoint = statePath
-		? createTabCheckpoint(statePath, commands.snapshot, (error) => {
-				logger.warn(t("daemon.execute.failedPersistSessionState"), {
-					error: error instanceof Error ? error.message : String(error),
-				});
-			})
-		: undefined;
 	await commands.restore();
 
 	function runMemoryPressureMitigation(allowRefClear: boolean) {
@@ -206,21 +198,25 @@ export async function startServer(
 	async function settleShutdown(
 		saveTabs: boolean,
 		canRetry: boolean,
+		retainCheckpoint: boolean,
 	): Promise<ShutdownSettlement> {
 		const drained = await drainCommands(saveTabs);
 		const graceful =
 			saveTabs && drained && context.browser?.()?.isConnected() !== false;
 		let checkpoint: ShutdownReceipt["checkpoint"] = "retained";
 		let failure: CommandError | undefined;
-		if (graceful && tabCheckpoint) {
+		if (graceful && tabCheckpoint && !retainCheckpoint) {
 			try {
 				await tabCheckpoint.save();
 				checkpoint = "saved";
-			} catch {
-				failure = new CommandError(
-					"STOP_FAILED",
-					t("daemon.execute.failedSaveTabLabelPleaseCheck"),
-				);
+			} catch (error) {
+				failure =
+					isCommandError(error) && error.code === "STORAGE_BUSY"
+						? error
+						: new CommandError(
+								"STOP_FAILED",
+								t("daemon.execute.failedSaveTabLabelPleaseCheck"),
+							);
 				if (canRetry) return { error: failure, retry: true };
 			}
 		}
@@ -231,6 +227,7 @@ export async function startServer(
 			// Publish only after browser cleanup, while the socket still excludes
 			// the retention worker. A failed close starts a fresh idle interval.
 			ownership.defer(async () => {
+				if (retainCheckpoint) return;
 				try {
 					if (!clean) options?.usage?.touch();
 					await options?.usage?.save();
@@ -290,9 +287,11 @@ export async function startServer(
 	let shutdownPromise: Promise<void> | undefined;
 	function shutdown({
 		reason = "request",
+		retainCheckpoint = false,
 		acknowledge,
 	}: {
 		reason?: "signal" | "request" | "idle" | "chrome-disconnected";
+		retainCheckpoint?: boolean;
 		acknowledge?: (response: Response) => Promise<void>;
 	} = {}) {
 		if (shutdownPromise) return shutdownPromise;
@@ -309,7 +308,9 @@ export async function startServer(
 				performance.now() + (saveTabs ? 2 : 1) * stopDrainMs,
 			);
 		shutdownPromise = Promise.resolve()
-			.then(() => settleShutdown(saveTabs, acknowledge !== undefined))
+			.then(() =>
+				settleShutdown(saveTabs, acknowledge !== undefined, retainCheckpoint),
+			)
 			.then(async (settlement) => {
 				const retry = "retry" in settlement;
 				recordFinalEvent(
@@ -369,10 +370,24 @@ export async function startServer(
 	}
 
 	startupSignal?.throwIfAborted();
-	await tabCheckpoint?.save();
-	startupSignal?.throwIfAborted();
-	await options?.publish?.();
-	startupSignal?.throwIfAborted();
+	let initial: TabSnapshot | undefined;
+	if (options?.publish) {
+		initial = commands.snapshot();
+		await options.publish(initial);
+		startupSignal?.throwIfAborted();
+	}
+	const tabCheckpoint = options?.checkpoint
+		? createTabCheckpoint(
+				options.checkpoint,
+				commands.snapshot,
+				(error) => {
+					logger.warn(t("daemon.execute.failedPersistSessionState"), {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				},
+				initial,
+			)
+		: undefined;
 	acceptingCommands = true;
 	lifecycle.socket.serve(async (line, connection) => {
 		try {
@@ -422,18 +437,23 @@ export async function startServer(
 			) {
 				// Check activity and close admission in the same turn. A command may
 				// have started or completed since the worker read the usage record.
+				const retainCheckpoint =
+					wire.command === shutdownCommand &&
+					wire.input?.retainCheckpoint === true;
 				if (
-					wire.command === idleShutdownCommand &&
-					(scheduler.busy ||
-						wire.input?.id !== lifecycle.instance.id ||
-						!options?.usage?.lastUsedAt ||
-						wire.input.lastUsedAt !== options.usage.lastUsedAt)
+					(retainCheckpoint && wire.input?.id !== lifecycle.instance.id) ||
+					(wire.command === idleShutdownCommand &&
+						(scheduler.busy ||
+							wire.input?.id !== lifecycle.instance.id ||
+							!options?.usage?.lastUsedAt ||
+							wire.input.lastUsedAt !== options.usage.lastUsedAt))
 				) {
 					await connection.send(serialiseResponse(notStarted()));
 					return;
 				}
 				await shutdown({
 					reason: wire.command === idleShutdownCommand ? "idle" : "request",
+					retainCheckpoint,
 					acknowledge: (response) =>
 						connection.send(serialiseResponse(response)),
 				});

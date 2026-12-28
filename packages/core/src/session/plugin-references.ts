@@ -5,19 +5,15 @@ import { z } from "zod";
 import type { SessionConfig } from "../config/session.ts";
 import { pluginDirectory, withPluginCatalogLock } from "../plugins/catalog.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
+import { sessionStore } from "../storage/index.ts";
 import type { SessionPaths } from "./paths.ts";
 import { isProcessAlive } from "./process.ts";
-import {
-	listSessionRecords,
-	readJson,
-	readProcess,
-	writeRecord,
-} from "./store.ts";
+import { listSessionRecords, readJson, writeRecord } from "./store.ts";
 
 const launchSchema = z.object({ id: z.uuid(), pid: z.int().positive() });
 const pendingSchema = z.object({
 	ownerPid: z.int().positive().optional(),
-	processPath: z.string(),
+	sessionDirectory: z.string(),
 	launches: z.array(launchSchema),
 	entries: z.array(z.string()),
 });
@@ -43,8 +39,12 @@ function pendingDirectory(): string {
 async function unpublishedLaunches(pending: Pending): Promise<Launch[]> {
 	const alive = pending.launches.filter(({ pid }) => isProcessAlive(pid));
 	if (alive.length === 0) return [];
-	const published = await readProcess(pending.processPath).catch(() => null);
-	return alive.filter(({ id }) => id !== published?.id);
+	try {
+		const published = sessionStore(pending.sessionDirectory).endpoint();
+		return alive.filter(({ id }) => id !== published?.id);
+	} catch {
+		return alive;
+	}
 }
 
 export async function withPendingPluginReferences<T>(
@@ -65,10 +65,11 @@ export async function withPendingPluginReferences<T>(
 						...pluginEntries(config),
 					]);
 					if (entries.size) {
+						ensurePrivateDirectory(pluginDirectory());
 						ensurePrivateDirectory(directory);
 						pending = {
 							ownerPid: process.pid,
-							processPath: paths.processPath,
+							sessionDirectory: paths.dir,
 							launches: pending?.launches ?? [],
 							entries: [...entries],
 						};
@@ -93,7 +94,7 @@ export async function withPendingPluginReferences<T>(
 	}
 }
 
-/** Read pending entries first under the catalog lock. A finished reservation hands off to session.json. */
+/** Read pending entries first under the catalog lock. A finished reservation hands off to the saved session. */
 export async function readSessionPluginEntries(): Promise<string[]> {
 	const directory = pendingDirectory();
 	const files = await readdir(directory).catch((error: unknown) => {

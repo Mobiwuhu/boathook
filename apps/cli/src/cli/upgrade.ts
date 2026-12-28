@@ -7,6 +7,7 @@ import { z } from "zod";
 import pkg from "../../package.json";
 import {
 	githubRepository,
+	isReleasePlatform,
 	releaseArchiveName,
 	releaseDirectoryName,
 	releasePlatform,
@@ -214,10 +215,10 @@ export async function upgrade(
 			t("cli.upgrade.pleaseSelectOnlyArchiveOrRepo"),
 		);
 	}
-	if (`${process.platform}-${process.arch}` !== releasePlatform) {
+	if (!isReleasePlatform(releasePlatform)) {
 		throw new CommandError(
 			"UPGRADE_UNSUPPORTED_PLATFORM",
-			t("cli.upgrade.releasePackageCurrentlySupportsLinuxX86"),
+			t("installer.unsupportedPlatform"),
 		);
 	}
 	const install = await installedEntry();

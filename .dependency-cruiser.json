@@ -1,6 +1,30 @@
 {
 	"forbidden": [
 		{
+			"name": "only-bootstrap-selects-the-storage-adapter",
+			"severity": "error",
+			"from": {
+				"path": "^(?:apps|packages)/",
+				"pathNot": "^packages/core/src/storage/(?:bootstrap[.]ts$|sqlite[.]ts$|sqlite/)"
+			},
+			"to": { "path": "^packages/core/src/storage/sqlite(?:[.]ts|/)" }
+		},
+		{
+			"name": "only-the-adapter-uses-sqlite",
+			"severity": "error",
+			"from": {
+				"path": "^(?:apps|packages)/",
+				"pathNot": "^packages/core/src/storage/sqlite(?:[.]ts|/)"
+			},
+			"to": { "path": "^bun:sqlite$" }
+		},
+		{
+			"name": "no-storage-bootstrap-in-domain-code",
+			"severity": "error",
+			"from": { "path": "^packages/" },
+			"to": { "path": "^packages/core/src/storage/bootstrap[.]ts$" }
+		},
+		{
 			"name": "plugin-page-contract-is-driver-independent",
 			"severity": "error",
 			"from": { "path": "^packages/plugin-sdk/src/plugin/page[.]ts$" },
@@ -27,7 +51,7 @@
 			},
 			"to": {
 				"path": "^packages/core/",
-				"pathNot": "^packages/core/src/(?:(?:daemon/)?index|client|config/local)[.]ts$"
+				"pathNot": "^packages/core/src/(?:(?:daemon/)?index|client|config/local|storage/bootstrap)[.]ts$"
 			}
 		},
 		{

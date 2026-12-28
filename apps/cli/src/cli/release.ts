@@ -1,4 +1,16 @@
-export const releasePlatform = "linux-x64";
+export const releasePlatforms = [
+	"linux-x64",
+	"darwin-arm64",
+	"darwin-x64",
+] as const;
+export type ReleasePlatform = (typeof releasePlatforms)[number];
+export const releasePlatform = `${process.platform}-${process.arch}`;
+export function isReleasePlatform(
+	platform: string,
+): platform is ReleasePlatform {
+	return releasePlatforms.some((target) => target === platform);
+}
+
 export const releaseDirectoryName = `boathook-${releasePlatform}`;
 export const releaseVersion =
 	/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;

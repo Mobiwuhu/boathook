@@ -13,6 +13,7 @@ import {
 import { pluginInfoCommand, runtimeConfigCommand } from "../ipc/protocol.ts";
 import { withPluginCatalogLock } from "../plugins/catalog.ts";
 import { sessionPluginManifestSchema } from "../plugins/manifest.ts";
+import { sessionStore } from "../storage/index.ts";
 import { sessionPaths } from "./paths.ts";
 import { requireSession, running, sessionCommand } from "./request.ts";
 
@@ -30,7 +31,7 @@ export async function inspectSessionConfig(
 	timeout?: number,
 ) {
 	const paths = sessionPaths(name);
-	let record = await requireSession(paths, name);
+	let record = requireSession(paths, name);
 	const active = await running(paths);
 	const runtime =
 		active &&
@@ -48,7 +49,7 @@ export async function inspectSessionConfig(
 		? configInspectionSchema.parse(runtime.data)
 		: inspectConfig(record.config, id);
 	if (!id && record.config.revision !== inspection.revision) {
-		record = await requireSession(paths, name);
+		record = requireSession(paths, name);
 		if (record.config.revision !== inspection.revision)
 			throw new CommandError(
 				"SESSION_BUSY",
@@ -56,15 +57,16 @@ export async function inspectSessionConfig(
 				3,
 			);
 	}
+	const path = sessionStore(paths.dir).location;
 	const proxy = record.config.browser?.proxy;
 	const url = proxy && new URL(proxy.server);
 	return {
-		path: paths.sessionPath,
+		path,
 		state: active ? "running" : "stopped",
 		...(active && { socketPath: paths.socketPath }),
 		...inspection,
 		...(!id && {
-			settings: await inspectSettings(paths.sessionPath, record.config),
+			settings: await inspectSettings(path, record.config),
 			proxy: {
 				enabled: proxy?.enabled ?? false,
 				...(url && {

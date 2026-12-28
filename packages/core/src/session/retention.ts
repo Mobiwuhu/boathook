@@ -4,15 +4,15 @@ import { isCommandError } from "@boathook/plugin-sdk";
 import { readIdleDeletionMs } from "../config/local.ts";
 import { collectUnusedPluginPackages } from "../plugins/retention.ts";
 import { createLogger } from "../runtime/logger.ts";
-import { startupPath } from "./admission.ts";
 import { isPathLocked } from "./lock.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
 import { sessionActivity } from "./request.ts";
 import {
 	readStoredSession,
-	type SessionRecord,
+	type SessionState,
 	sessionDirectories,
 } from "./store.ts";
+import { parseTabSnapshot } from "./tab-state.ts";
 import { isPendingLoginSession } from "./templates.ts";
 
 const minute = 60_000;
@@ -23,51 +23,45 @@ export type Nomination = {
 };
 type RemoveExpired = (name: string, expected: Nomination) => Promise<boolean>;
 
-// The session name can be reused while a scan is in flight. Atomic record
-// replacement gives each new profile its own file identity.
-function sessionRevision(paths: SessionPaths) {
-	const file = lstatSync(paths.sessionPath, { bigint: true });
-	if (
-		!file.isFile() ||
-		file.nlink !== 1n ||
-		Number(file.uid) !== process.getuid?.()
-	)
-		return;
-	for (const path of [paths.run, paths.profilePath]) {
+// Storage checks its own data. Runtime files and the profile must also
+// belong to the same user and must not be links to a different session.
+function safeSessionPaths(paths: SessionPaths) {
+	for (const path of [paths.dir, paths.profilePath]) {
 		const entry = lstatSync(path, { throwIfNoEntry: false });
 		if (entry && (!entry.isDirectory() || entry.uid !== process.getuid?.()))
 			return;
 	}
-	for (const path of [
-		paths.usagePath,
-		paths.processPath,
-		paths.tokenPath,
-		startupPath(paths),
-	]) {
-		const entry = lstatSync(path, { throwIfNoEntry: false });
-		if (
-			entry &&
-			(!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.())
-		)
-			return;
-	}
-	return `${file.dev}:${file.ino}:${file.ctimeNs}`;
+	const owner = lstatSync(paths.ownerPath, { throwIfNoEntry: false });
+	if (
+		owner &&
+		(!owner.isFile() ||
+			owner.nlink !== 1 ||
+			owner.uid !== process.getuid?.() ||
+			(owner.mode & 0o077) !== 0)
+	)
+		return;
+	return true;
 }
 
 export async function removalCandidate(
 	paths: SessionPaths,
-	record: SessionRecord,
+	saved: SessionState,
 	duration: number | undefined,
 ) {
+	const { record, revision } = saved;
 	if (
 		!duration ||
 		record.profileProbe ||
 		(await isPendingLoginSession(record.name))
 	)
 		return;
-	const revision = sessionRevision(paths);
-	if (!revision) return { due: false as const, checkAt: Date.now() + minute };
-	const { instance, lastUsedAt } = await sessionActivity(paths);
+	parseTabSnapshot(saved.tabs);
+	if (!safeSessionPaths(paths))
+		return { due: false as const, checkAt: Date.now() + minute };
+	const { instance, lastUsedAt } = await sessionActivity(
+		paths,
+		saved.lastUsedAt,
+	);
 	const now = Date.now();
 	const deadline = lastUsedAt ? Date.parse(lastUsedAt) + duration : now;
 	const checkAt =
@@ -94,10 +88,11 @@ export async function sweepSessions(removeExpired: RemoveExpired) {
 	const directories = await sessionDirectories();
 	for (const dir of directories) {
 		try {
-			const record = await readStoredSession(dir);
-			if (!record) continue;
+			const saved = readStoredSession(dir);
+			if (!saved) continue;
+			const { record } = saved;
 			const paths = sessionPaths(record.name);
-			const candidate = await removalCandidate(paths, record, deleteIfIdleFor);
+			const candidate = await removalCandidate(paths, saved, deleteIfIdleFor);
 			if (!candidate) {
 				// A restart can revoke the checkpoint before its new daemon is ready.
 				// The lock can delay exit, but never authorizes removal.

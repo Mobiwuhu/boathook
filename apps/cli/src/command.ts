@@ -81,9 +81,15 @@ export async function run(argv: string[]): Promise<void> {
 				return;
 			}
 			const paths = Array.from(local.keys());
-			if (paths.some((path) => path.startsWith(`${cmd} `))) command = cmd;
-			const group = words.join(" ");
-			if (paths.some((path) => path.startsWith(`${group} `)))
+			// Report the deepest known group without echoing unrecognized operands.
+			let group = "";
+			for (const word of words) {
+				const prefix = group ? `${group} ${word}` : word;
+				if (!paths.some((path) => path.startsWith(`${prefix} `))) break;
+				group = prefix;
+			}
+			if (group) command = group;
+			if (group && group === words.join(" "))
 				throw new CommandError(
 					"INVALID_ARGUMENTS",
 					t("cli.command.missingSubcommandRunHelpUsage", { group }),
@@ -92,9 +98,11 @@ export async function run(argv: string[]): Promise<void> {
 			if (cmd !== "plugin")
 				throw new CommandError(
 					"COMMAND_NOT_FOUND",
-					t("cli.command.unknownCommand", {
-						value: [cmd, args[0]].filter(Boolean).join(" "),
-					}),
+					group
+						? t("cli.command.unknownSubcommand", { group })
+						: t("cli.command.unknownCommand", {
+								value: [cmd, args[0]].filter(Boolean).join(" "),
+							}),
 					2,
 				);
 		}

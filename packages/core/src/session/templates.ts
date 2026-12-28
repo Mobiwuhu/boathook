@@ -1,120 +1,112 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { lstatSync } from "node:fs";
+import { rename, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
-import { z } from "zod";
 import { copyProfile } from "../browser/profile.ts";
 import { globalSettings, readLocalConfig } from "../config/local.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
-import { stateRoot } from "../storage/paths.ts";
+import { storage } from "../storage/index.ts";
+import { lockDirectory, stateRoot } from "../storage/paths.ts";
 import { withOrderedLocks, withPathLock } from "./lock.ts";
-import { profileNameSchema } from "./name.ts";
-import { namedId } from "./paths.ts";
+import { isSessionId, namedId } from "./paths.ts";
+import { listDirectories } from "./store.ts";
 import {
-	listDirectories,
-	readJson,
-	renameRecordDirectory,
-	writeRecord,
-} from "./store.ts";
+	inconsistentTemplate,
+	readTemplate,
+	type Template,
+	templateSchema,
+	versionSchema,
+	versionsPath,
+} from "./template-record.ts";
 import { importTemplateSource } from "./template-source.ts";
 
-const versionSchema = z.uuid();
-const templateSchema = z.object({
-	name: profileNameSchema,
-	version: versionSchema,
-	url: z.string().optional(),
-	state: z.enum(["unchecked", "ready"]),
-	savedAt: z.string(),
-});
-const draftSchema = z.object({
-	name: profileNameSchema,
-	loginSession: profileNameSchema,
-	url: z.string(),
-});
-const currentSchema = z.object({
-	version: versionSchema.optional(),
-	draft: draftSchema.optional(),
-});
-type Template = z.infer<typeof templateSchema>;
-
-function templateDir(name: string) {
-	return join(stateRoot(), "templates", namedId(name));
+function lockPath(key: string, kind: "edit" | "profiles") {
+	return join(lockDirectory(), `template-${key}.${kind}.lock`);
+}
+function catalog() {
+	return storage().templates(stateRoot());
+}
+function publishedVersions() {
+	const versions = catalog().versions();
+	if (!versions) inconsistentTemplate();
+	return new Set(versions.map((value) => versionSchema.parse(value)));
 }
 
-function lockPath(dir: string, kind: "edit" | "profiles") {
-	const root = stateRoot();
-	const run = join(root, "run");
-	const locks = join(run, "templates");
-	for (const path of [root, dirname(dir), run, locks])
-		ensurePrivateDirectory(path);
-	return join(locks, `${basename(dir)}.${kind}.lock`);
+function withCatalogLock<T>(run: () => Promise<T>) {
+	return withPathLock(join(lockDirectory(), "template-catalog.lock"), run);
 }
 
-function readCurrent(dir: string) {
-	return readJson(join(dir, "current.json"), currentSchema);
-}
-
-function withTemplateCatalogLock<T>(run: () => Promise<T>) {
-	// A rename must not move a saved pointer while publication counts it.
-	return withPathLock(
-		join(stateRoot(), "run", "templates", "catalog.lock"),
-		run,
+function cleanupPending(name: string) {
+	return new CommandError(
+		"TEMPLATE_CLEANUP_PENDING",
+		t("session.templates.cleanupPending", { name }),
+		1,
 	);
 }
 
-export async function assertTemplateCapacity(dir: string) {
-	if ((await readCurrent(dir))?.version) return;
+// A staged directory belongs to one removal, even if the name is later reused.
+// The edit lock excludes a second publisher or a rename into this name.
+async function pendingRemoval(key: string) {
+	const base = versionsPath();
+	const parent = lstatSync(base, { throwIfNoEntry: false });
+	if (!parent) return;
+	if (!parent.isDirectory() || parent.uid !== process.getuid?.())
+		inconsistentTemplate();
+	const prefix = `.removing-${key}-`;
+	const paths = (await listDirectories(base)).filter((path) =>
+		basename(path).startsWith(prefix),
+	);
+	const [path] = paths;
+	if (!path) return;
+	const version = basename(path).slice(prefix.length);
+	const info = lstatSync(path);
+	if (
+		paths.length !== 1 ||
+		!versionSchema.safeParse(version).success ||
+		!info.isDirectory() ||
+		info.uid !== process.getuid?.()
+	)
+		inconsistentTemplate();
+	return { path, version };
+}
+function limitReached(limit: number) {
+	return new CommandError(
+		"TEMPLATE_LIMIT_REACHED",
+		t("session.limits.templatesReached", { limit }),
+	);
+}
+
+async function capacity() {
 	const { template } = globalSettings(await readLocalConfig());
 	const limit = template?.maxSavedCount;
-	if (typeof limit !== "number") return;
-	const directories = await listDirectories(join(stateRoot(), "templates"));
-	const entries = await Promise.all(directories.map(readCurrent));
-	if (entries.filter((entry) => entry?.version).length >= limit)
-		throw new CommandError(
-			"TEMPLATE_LIMIT_REACHED",
-			t("session.limits.templatesReached", { limit }),
-		);
+	return typeof limit === "number" ? limit : undefined;
 }
 
-async function readTemplate(dir: string) {
-	const current = await readCurrent(dir);
-	const saved = current?.version
-		? await readJson(
-				join(dir, "versions", current.version, "template.json"),
-				templateSchema,
-			)
-		: null;
-	const draft = current?.draft;
-	const name = draft?.name ?? saved?.name;
-	if (!name) return null;
-	return {
-		name,
-		saved,
-		draft: draft
-			? {
-					loginSession: draft.loginSession,
-					url: draft.url,
-					resume: /* i18n-technical: Executable CLI syntax */ `boathook template login ${name}`,
-				}
-			: null,
-	};
+export async function assertTemplateCapacity(key: string) {
+	const limit = await capacity();
+	if (
+		limit !== undefined &&
+		!catalog().read(key)?.saved &&
+		catalog().countSaved() >= limit
+	)
+		throw limitReached(limit);
 }
 
-function inspectTemplate(dir: string) {
-	if (!existsSync(dir)) return Promise.resolve(null);
-	return withPathLock(lockPath(dir, "profiles"), () => readTemplate(dir));
+function inspectTemplate(key: string) {
+	return withPathLock(lockPath(key, "profiles"), () => readTemplate(key));
 }
 
 export function getTemplate(name: string) {
-	return inspectTemplate(templateDir(name));
+	return inspectTemplate(namedId(name));
 }
 
 export async function listTemplates() {
-	const directories = await listDirectories(join(stateRoot(), "templates"));
-	const templates = await Promise.all(directories.map(inspectTemplate));
+	const keys = catalog().keys();
+	if (!keys.every(isSessionId)) inconsistentTemplate();
+	const templates = await Promise.all(keys.map(inspectTemplate));
 	return templates
 		.filter((template) => template !== null)
 		.sort((a, b) => a.name.localeCompare(b.name));
@@ -125,27 +117,26 @@ export async function listTemplates() {
 export function editTemplate<T>(
 	name: string,
 	action: (
-		dir: string,
+		key: string,
 		current: Awaited<ReturnType<typeof readTemplate>>,
 	) => Promise<T>,
 	waitMs?: number,
 ) {
-	const dir = templateDir(name);
+	const key = namedId(name);
 	return withPathLock(
-		lockPath(dir, "edit"),
+		lockPath(key, "edit"),
 		async () => {
-			if (existsSync(dir)) ensurePrivateDirectory(dir);
-			return action(dir, await readTemplate(dir));
+			if (await pendingRemoval(key)) throw cleanupPending(name);
+			return action(key, await readTemplate(key));
 		},
 		waitMs,
 	);
 }
 
 export function deriveTemplate(name: string, profilePath: string) {
-	const dir = templateDir(name);
-	return withPathLock(lockPath(dir, "profiles"), async () => {
-		if (existsSync(dir)) ensurePrivateDirectory(dir);
-		const current = await readTemplate(dir);
+	const key = namedId(name);
+	return withPathLock(lockPath(key, "profiles"), async () => {
+		const current = await readTemplate(key);
 		if (!current?.saved) {
 			if (current?.draft)
 				throw new CommandError(
@@ -160,10 +151,7 @@ export function deriveTemplate(name: string, profilePath: string) {
 				t("session.templates.templateNotFoundPleaseSaveAnd"),
 			);
 		}
-		await copyProfile(
-			join(dir, "versions", current.saved.version, "profile"),
-			profilePath,
-		);
+		await copyProfile(join(versionsPath(), current.saved.version), profilePath);
 		return {
 			...current.saved,
 			pendingTemplateDraft: current.draft ? name : undefined,
@@ -172,7 +160,7 @@ export function deriveTemplate(name: string, profilePath: string) {
 }
 
 export async function writeLoginDraft(
-	dir: string,
+	key: string,
 	name: string,
 	version: string | undefined,
 	url: string,
@@ -182,25 +170,21 @@ export async function writeLoginDraft(
 		loginSession: `login-${name.slice(0, 20)}-${randomUUID()}`,
 		url,
 	};
-	ensurePrivateDirectory(dir);
-	await writeRecord(join(dir, "current.json"), { version, draft });
+
+	catalog().saveDraft(key, draft, version);
 	return draft;
 }
 
 export async function clearLoginDraft(
-	dir: string,
+	key: string,
 	version: string | undefined,
 ) {
-	const path = join(dir, "current.json");
-	if (version) await writeRecord(path, { version });
-	else await rm(path, { force: true });
+	catalog().clearDraft(key, version);
 }
 
 export async function isPendingLoginSession(name: string) {
 	if (!name.startsWith("login-")) return false;
-	const dirs = await listDirectories(join(stateRoot(), "templates"));
-	const records = await Promise.all(dirs.map(readCurrent));
-	return records.some((record) => record?.draft?.loginSession === name);
+	return storage().templates(stateRoot()).hasLoginSession(name);
 }
 
 export function loginNotFound(name: string) {
@@ -211,42 +195,38 @@ export function loginNotFound(name: string) {
 }
 
 export async function requireTemplateLoginSession(name: string) {
-	const current = await readCurrent(templateDir(name));
+	const current = await readTemplate(namedId(name));
 	if (!current?.draft) throw loginNotFound(name);
 	return current.draft.loginSession;
 }
 
-async function removeSupersededVersions(versions: string, current: Template) {
-	const logger = createLogger();
-	function warn(error: unknown) {
-		logger.warn(t("session.templates.templateSavedOldVersionsHaveNot"), {
-			template: current.name,
-			error: String(error),
-		});
-	}
-	const directories = await listDirectories(versions).catch(
-		(error: unknown) => {
-			warn(error);
-			return [];
-		},
+function warnCleanup(current: Template, error: unknown) {
+	createLogger().warn(t("session.templates.templateSavedOldVersionsHaveNot"), {
+		template: current.name,
+		error: String(error),
+	});
+}
+// Never treat a missing catalog as permission to collect all existing profiles.
+// Pending copies have non-UUID names and are not candidates for collection.
+async function existingVersions(versions: string) {
+	const paths = (await listDirectories(versions)).filter(
+		(path) => versionSchema.safeParse(basename(path)).success,
 	);
-	for (const directory of directories) {
-		const version = basename(directory);
-		if (version !== current.version && versionSchema.safeParse(version).success)
-			await rm(directory, { recursive: true, force: true }).catch(warn);
-	}
+	if (paths.length && !catalog().countSaved()) inconsistentTemplate();
+	return paths;
 }
 
 export async function saveProfileTemplate(
-	dir: string,
+	key: string,
 	name: string,
 	source: string | { from: string },
 	url: string | undefined,
 	verify?: (profile: string) => Promise<void>,
 ): Promise<Template> {
 	const version = randomUUID();
-	const versions = ensurePrivateDirectory(join(dir, "versions"));
-	const directory = ensurePrivateDirectory(join(versions, version));
+	const versions = ensurePrivateDirectory(versionsPath());
+	const directory = join(versions, version);
+	const stage = join(versions, `.pending-${version}`);
 	const record: Template = {
 		name,
 		version,
@@ -254,25 +234,50 @@ export async function saveProfileTemplate(
 		state: verify ? "ready" : "unchecked",
 		savedAt: new Date().toISOString(),
 	};
-	let published = false;
+	let cleanup: string[] = [];
 	try {
-		const snapshot = join(directory, "profile");
-		if (typeof source === "string") await copyProfile(source, snapshot);
-		else await importTemplateSource(source.from, snapshot);
-		await verify?.(snapshot);
-		await writeRecord(join(directory, "template.json"), record);
-		await withPathLock(lockPath(dir, "profiles"), () =>
-			withTemplateCatalogLock(async () => {
-				await assertTemplateCapacity(dir);
-				await writeRecord(join(dir, "current.json"), { version });
-				published = true;
-			}),
-		);
-	} catch (error) {
-		if (!published) await rm(directory, { recursive: true, force: true });
-		throw error;
+		if (typeof source === "string") await copyProfile(source, stage);
+		else await importTemplateSource(source.from, stage);
+		ensurePrivateDirectory(stage);
+		await verify?.(stage);
+		await withPathLock(lockPath(key, "profiles"), async () => {
+			const limit = await capacity();
+			// Only publication and the orphan scan share a lock. Profile copies and verification run concurrently.
+			await withCatalogLock(async () => {
+				const candidates = await existingVersions(versions);
+				await rename(stage, directory);
+				try {
+					if (!catalog().publish(key, record, limit) && limit !== undefined)
+						throw limitReached(limit);
+				} catch (error) {
+					// First publication can fail after linking the committed database.
+					// Keep the profile if publication succeeded or cannot be confirmed.
+					try {
+						if (!catalog().versions()?.includes(version))
+							await rm(directory, { recursive: true, force: true });
+					} catch (cleanupError) {
+						warnCleanup(record, cleanupError);
+					}
+					throw error;
+				}
+				try {
+					const referenced = publishedVersions();
+					if (referenced.has(version))
+						cleanup = candidates.filter(
+							(path) => !referenced.has(basename(path)),
+						);
+				} catch (error) {
+					warnCleanup(record, error);
+				}
+			});
+		});
+	} finally {
+		await rm(stage, { recursive: true, force: true });
 	}
-	await removeSupersededVersions(versions, record);
+	for (const path of cleanup)
+		await rm(path, { recursive: true, force: true }).catch((error: unknown) =>
+			warnCleanup(record, error),
+		);
 	return record;
 }
 
@@ -287,17 +292,66 @@ export function draftInProgress(name: string) {
 	);
 }
 
-export function removeTemplate(name: string) {
-	return editTemplate(name, async (dir, current) => {
-		if (current?.draft) throw draftInProgress(name);
-		if (!current?.saved)
-			throw new CommandError(
-				"TEMPLATE_NOT_FOUND",
-				t("session.templates.templateDeleteNotFoundPleaseCheck"),
-			);
-		await withPathLock(lockPath(dir, "profiles"), () =>
-			rm(dir, { recursive: true }),
+// Hold the same catalog lock as publication only for the directory switch and
+// conditional removal. Recursive cleanup cannot expose a partial live version.
+async function stageRemoval(key: string, name: string) {
+	const pending = await pendingRemoval(key);
+	if (pending) {
+		const entry = catalog().read(key);
+		if (!entry) {
+			// A retry after commit must never collect another template's profile.
+			if (publishedVersions().has(pending.version)) inconsistentTemplate();
+			return pending.path;
+		}
+		// Interrupted between rename and commit. Only restore the exact live version.
+		const live = join(versionsPath(), pending.version);
+		const saved = templateSchema.parse(entry.saved);
+		if (
+			saved.name !== name ||
+			saved.version !== pending.version ||
+			entry.draft ||
+			lstatSync(live, { throwIfNoEntry: false })
+		)
+			inconsistentTemplate();
+		await rename(pending.path, live);
+	}
+	const current = await readTemplate(key);
+	if (current?.draft) throw draftInProgress(name);
+	if (!current?.saved)
+		throw new CommandError(
+			"TEMPLATE_NOT_FOUND",
+			t("session.templates.templateDeleteNotFoundPleaseCheck"),
 		);
+	const { version } = current.saved;
+	const live = join(versionsPath(), version);
+	const staged = join(versionsPath(), `.removing-${key}-${version}`);
+	if (lstatSync(staged, { throwIfNoEntry: false })) inconsistentTemplate();
+	await rename(live, staged);
+	try {
+		catalog().remove(key, version);
+	} catch (error) {
+		// A lost reply may also mean the removal already committed.
+		try {
+			if (publishedVersions().has(version)) await rename(staged, live);
+		} catch {
+			// Keep the stage for an explicit retry if the catalog or rename is unavailable.
+		}
+		throw error;
+	}
+	return staged;
+}
+
+export function removeTemplate(name: string) {
+	const key = namedId(name);
+	return withPathLock(lockPath(key, "edit"), async () => {
+		const staged = await withPathLock(lockPath(key, "profiles"), () =>
+			withCatalogLock(() => stageRemoval(key, name)),
+		);
+		try {
+			await rm(staged, { recursive: true, force: true });
+		} catch {
+			throw cleanupPending(name);
+		}
 	});
 }
 
@@ -305,13 +359,13 @@ export function renameTemplate(
 	name: string,
 	newName: string,
 ): Promise<Template> {
-	const dir = templateDir(name);
-	const target = templateDir(newName);
+	const key = namedId(name);
+	const target = namedId(newName);
 	return withOrderedLocks(
-		lockPath(dir, "edit"),
+		lockPath(key, "edit"),
 		lockPath(target, "edit"),
 		async () => {
-			const current = await readTemplate(dir);
+			const current = await readTemplate(key);
 			if (current?.draft) throw draftInProgress(name);
 			if (!current?.saved || current.name !== name)
 				throw new CommandError(
@@ -319,26 +373,21 @@ export function renameTemplate(
 					t("session.templates.templateRenameNotFoundPleaseCheck"),
 				);
 			if (name === newName) return current.saved;
-			ensurePrivateDirectory(dir);
+
 			const conflict = new CommandError(
 				"TEMPLATE_EXISTS",
 				t("session.templates.templateNameAlreadyInUsePlease", { newName }),
 			);
-			if (dir === target) throw conflict;
+			if (key === target) throw conflict;
+			if (await pendingRemoval(target)) throw cleanupPending(newName);
 			const next = { ...current.saved, name: newName };
 			await withOrderedLocks(
-				lockPath(dir, "profiles"),
+				lockPath(key, "profiles"),
 				lockPath(target, "profiles"),
-				() =>
-					withTemplateCatalogLock(() =>
-						renameRecordDirectory(
-							dir,
-							target,
-							join(target, "versions", next.version, "template.json"),
-							next,
-							conflict,
-						),
-					),
+				async () => {
+					if (catalog().read(target)) throw conflict;
+					catalog().rename(key, next.version, target, next.name);
+				},
 			);
 			return next;
 		},

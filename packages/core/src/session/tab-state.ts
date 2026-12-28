@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
+import { t } from "@boathook/i18n";
+import { CommandError } from "@boathook/plugin-sdk";
 import { z } from "zod";
+import { sessionStore } from "../storage/index.ts";
 import { tabNameSchema } from "./name.ts";
 
 const savedTabSchema = z.object({
@@ -31,26 +33,23 @@ export const tabSnapshotSchema = z
 export type SavedTab = z.infer<typeof savedTabSchema>;
 export type TabSnapshot = z.infer<typeof tabSnapshotSchema>;
 
-export function readTabSnapshot(
-	path: string,
-	onCorrupt?: () => void,
-): TabSnapshot | null {
-	let raw: string;
-	try {
-		raw = readFileSync(path, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-		throw error;
-	}
-	try {
-		return tabSnapshotSchema.parse(JSON.parse(raw));
-	} catch {
-		onCorrupt?.();
-		return null;
-	}
+export function parseTabSnapshot(value: unknown): TabSnapshot | null {
+	if (value === null) return null;
+	const snapshot = tabSnapshotSchema.safeParse(value);
+	if (!snapshot.success)
+		throw new CommandError(
+			"SESSION_RECORD_UNREADABLE",
+			t("session.store.unreadableTabs"),
+			1,
+		);
+	return snapshot.data;
 }
 
-export function readActiveTabUrl(path: string): string | undefined {
-	const snapshot = readTabSnapshot(path);
+export function activeTabUrl(snapshot: TabSnapshot | null): string | undefined {
 	return snapshot?.tabs.find(({ id }) => id === snapshot.activeTabId)?.url;
+}
+
+export function readActiveTabUrl(directory: string): string | undefined {
+	const saved = sessionStore(directory).read();
+	return saved ? activeTabUrl(parseTabSnapshot(saved.tabs)) : undefined;
 }

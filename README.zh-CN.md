@@ -575,13 +575,66 @@ boathook --json session list --idle 7d
 
 `--idle 7d` 列出至少 168 小时未使用的会话。加上 `--running` 可限定运行中的会话。正在执行命令、状态不确定或没有使用记录的会话都会排除。未知时间在终端显示为 `-`，JSON 返回 `lastUsedAt: null`。查询只列出候选项。删除前请重新确认，已停止的会话可用 `boathook session remove NAME --yes` 删除。
 
+### 编辑全局配置
+
+单项配置可以直接改。下面把新会话的命令超时设为 45 秒，读回确认，再移除这项设置。
+
+```sh
+boathook config global show
+boathook config global set commands.timeout=45s
+boathook config global get commands.timeout  # 45s
+boathook config global unset commands.timeout
+```
+
+- `show` 列出已保存的设置，`get` 读取单项。给 `get` 加全局参数 `--json` 后，可用 `data.configured` 区分未设置和显式设置为 `false`。对于 `browser.proxy`、`session.startUrl`、`login`、`environments` 和 `plugins`，两条命令只显示是否配置。查看会话实际生效的值用 `boathook --session qa config inspect`。
+- 字符串可直接写，例如 `language=zh-CN`。其他类型使用 JSON，例如 `browser.headed=false` 或 `session.maxConcurrentInstances=5`。数组和对象整项替换。敏感值建议从标准输入读取，避免写进命令历史。例如 `boathook config global set browser.proxy=- < proxy.json`，文件里只放代理对象。
+- `set` 和 `unset` 保留其他字段和无关的注释，校验整份文档，自动核对修订号。内容没变就不增加修订号。遇到 `STORAGE_CONFLICT` 时先读取最新值，再决定是否重新修改。已有会话保留启动时的快照，包括 `commands.timeout`。
+
+备份或批量修改时，先导出完整文档，编辑文件，再用导出回执里的 `data.revision` 应用。以下命令假设当前目录在状态目录外，导出的修订号为 `7`。
+
+```sh
+boathook --json config global export --out ./settings.jsonc
+# 编辑 settings.jsonc，将 7 替换为刚才导出的修订号
+boathook --json config global apply ./settings.jsonc --if-revision 7
+```
+
+- 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
+- `apply` 校验后整份替换。把文件名换成 `-` 可从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
+- 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 另选本机私有目录。每个状态目录使用一个 `boathook.db`，共四张表。`settings` 分列保存全局 JSONC 和自动回收登记，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 保存启动预留、进程身份、套接字路径和通信令牌，`templates` 管理模板版本和登录草稿。配置导出只包含全局 JSONC。
+- 会话各自核对写入修订，共享数据库的短写事务。持锁超时后，写入返回 `STORAGE_BUSY`。核对当前会话和配置状态后再重试。
+- **旧版 JSON 数据**由[发行包安装器](#升级已安装的版本)在原目录一次性迁入 SQLite。日常命令只读写当前格式。
+- 数据库不可读时，保留目录，先用 `session logs` 取证。显式 `session stop` 能验证实例身份时仍可停机，`checkpoint: retained` 说明未写入新标签。不要把该回执当成备份成功。
+
+```text
+~/.boathook/                        # 默认状态目录
+├── boathook.db                     # 本机私有数据库，四张表
+├── backups/                        # 首次需要备份时创建的私有目录
+│   ├── legacy.tar                  # 首次从 JSON 迁移前的原始数据归档
+│   └── previous.db                 # 最近一次成功的结构升级前的数据库
+├── sessions/                       # 所有会话
+│   └── <key>/                      # 由会话名得到的目录键
+│       ├── profile/                # Chrome 用户资料和登录态
+│       ├── artifacts/              # 首次保存截图等产物时创建
+│       ├── daemon.log              # 会话诊断日志
+│       ├── daemon.sock             # 本机通信套接字
+│       └── daemon-instance.json    # 应急停机用的实例 ID 和 PID
+├── templates/                      # 登录模板
+│   └── <version>/                  # 该版本的 Chrome 用户资料
+├── locks/                          # 跨进程文件锁，改名和删除会话后保留
+├── plugins/                        # 按需创建的用户插件目录
+├── cache/                          # 共享扩展代码、包缓存和回收日志
+└── releases/                       # 安装的发行版本
+```
+
+可选目录按需创建。套接字物理路径超过 100 字节时，只有套接字改用 `/tmp/boathook-<uid>/` 下的私有短路径。正常停机清除套接字、`daemon-instance.json` 和对应的运行登记。数据库不可读时，`session stop` 用该文件中的实例 ID、进程号和会话地址核实本机进程身份，确认后才发出停机信号。该文件不含通信令牌。模板改名只更新数据库记录。
+
 ### 输出语言
 
-boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）顶层的 `language` 设置为 `"zh-CN"`，即可使用简体中文帮助和提示。设置为 `"en"` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
+boathook 默认使用英文。执行 `boathook config global set language=zh-CN` 即可使用简体中文帮助和提示。执行 `boathook config global unset language` 可切回英文。脚本继续使用原有参数、JSON 字段和错误码。
 
 ### 会话实例和模板上限
 
-在 `~/.boathook/config.json`（或 `$BOATHOOK_STATE_DIR/config.json`）中设置上限。每个状态目录单独计数。以下是内置默认值。
+通过全局配置设置上限。每个状态目录单独计数。以下是内置默认值。
 
 ```json
 {
@@ -598,7 +651,7 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 
 全新安装后，普通会话**闲置 1 天自动停机，累计闲置满 7 天后永久删除**。两项都从 `LAST USED` 起算。假设周一上午 9 点完成最后一次操作，周二上午 9 点关闭 Chrome，下周一上午 9 点达到删除条件。自动停机和查看状态都不会刷新时间。中途重新启动浏览器会重新计时。
 
-发行包安装器和 `setup.sh` 首次安装时会写入 `~/.boathook/config.json`。指定了 `BOATHOOK_STATE_DIR` 时使用该目录下的 `config.json`。同一目录的所有 Bot 共用一份配置。文件支持 JSONC 注释和末尾逗号，重装和升级会保留原文件。浏览器部分见 [Chrome 启动参数](#chrome-启动参数)。
+发行包安装器和 `setup.sh` 在全新安装时写入以下全局设置。同一状态目录中的所有调用者共用这些设置。重装和升级保留原值。若已有会话目录或命令入口但没有全局配置，安装器会提示并保持未配置，不会替已有会话启用自动删除。浏览器部分见 [Chrome 启动参数](#chrome-启动参数)。
 
 ```jsonc
 {
@@ -618,28 +671,28 @@ boathook 默认使用英文。将 `~/.boathook/config.json`（或 `$BOATHOOK_STA
 }
 ```
 
-- 任一规则可设为 `"unlimited"` 显式关闭。在全局文件中省略该规则也会关闭它。会话可设 `"unlimited"` 覆盖继承的停机期限。
+- 任一规则可设为 `"unlimited"` 显式关闭。在全局配置中省略该规则也会关闭它。会话可设 `"unlimited"` 覆盖继承的停机期限。
 - 期限填正整数加 `m`、`h` 或 `d`，停机还支持秒数，如 `"90s"`。期限先后不限。例如停机设为 `7d`、删除设为 `1d`，闲置满 1 天就会关闭 Chrome 并删除会话。两项同时到期也会删除。
-- 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局文件能启用自动删除。
+- 普通会话每次启动时读取 `session.stopIfIdleFor`。单个会话可在[会话配置](#会话配置与插件)里指定该值。停机前会等正在执行的操作收尾。只有全局配置能启用自动删除。
 - 删除会永久清除对应会话的登录资料、标签页记录和会话内取证文件，保留原登录模板和草稿。可先用 `boathook session list --idle 7d` 查看符合闲置条件的会话。
 
-运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入会话目录的 `stopped-usage.json`，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
+运行时，最后使用时间只保存在会话进程内。正常停机时，boathook 关闭浏览器，将最后一次活动时间写入状态目录下 `boathook.db` 的对应会话记录，再释放会话。重开浏览器前会撤销这份记录。`session reseed` 更换资料后重新计时，改名保留原时间。
 
-**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `stopped-usage.json`，此后扫描不会刷新它。清理进程忽略日志时间和旧版 `usage.json`。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
+**异常退出。** 会话进程能完成异常收尾时，记录退出时间。进程被强杀、机器断电或写盘失败时，最后使用时间可能显示为未知。启用自动删除后，清理进程首次确认会话进程和 Chrome 都已退出、没有重启操作时，将这次确认的时间写入 `boathook.db`，此后扫描不会刷新它。清理进程忽略日志时间。例如删除期限为 7 天时，从首次确认起满 7 天才可删除。
 
 开启自动删除后，启动、重启普通会话或更换资料时，同一状态目录共用一个清理进程。重启机器后，首次 `session start` 或 `session restart` 可恢复检查。升级时安装器等当前检查结束，再将清理交给新版。清理进程每次最多等待一分钟。到期后会先请求仍在运行的空闲会话正常关停，复查规则、停机时间记录和资料占用情况后再删除。状态不明或操作仍在收尾时会跳过。
 
-配置格式错误或读取失败时，清理进程暂停删除，每分钟重试，修复后自动恢复。关闭删除规则或没有待回收会话时，进程退出。日志位于状态目录的 `run/retention.log`。
+配置格式错误或读取失败时，清理进程暂停删除，每分钟重试，修复后自动恢复。关闭删除规则或没有待回收会话时，进程退出。日志位于状态目录的 `cache/retention.log`。
 
-**日志轮转。** 每个会话的 `daemon.log` 和共用的 `run/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
+**日志轮转。** 每个会话的 `daemon.log` 和共用的 `cache/retention.log` 达到 10 MiB 时轮转，各保留三份历史，`.1` 最新，`.3` 最早。两次检查之间集中写入可能略超阈值，重开时会计入已有文件大小。删除会话时一并清除它的日志历史，保留共用清理日志。截图、Trace 和视频各自的保留规则独立生效。
 
-**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`session.json` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
+**离线诊断。** 用 `boathook session logs qa --out diagnosis.zip` 导出当前保留的会话事件。即使 daemon 已退出、`boathook.db` 已损坏，也能按原会话名导出。输出必须是新文件，只有当前用户可读写。
 
 - `events.jsonl` 用 `instanceId` 区分每次启动，用 `traceId` 关联同一命令的排队、执行、响应和超时收尾。可以查看就绪时的版本、Chrome 断连、停机原因和监督线程超时。缺少退出记录时，无法仅凭最后一条命令推断崩溃原因。
 - `summary.json` 统计导出的事件、忽略的行、跳过及截断的文件。每个日志文件最多读取末尾 10 MiB。轮转、日志级别或突然掉电都可能让记录不完整。没有可识别事件时返回 `NO_SESSION_LOGS`。
 - 归档仅保留预定义字段，省略原始文本、参数、脚本、网址、配置、浏览器资料和共用的清理日志。插件命令统一记为 `plugin`。分享前请检查命令名、时间和版本信息。
 
-`session list` 遇到无法核验的记录时仍显示其他会话。故障行显示 `unknown`，JSON 中标记 `SESSION_RECORD_UNREADABLE`。无法确认名称时，`@` 后的目录 ID 仅供定位。查询不会备份损坏的标签文件，启动恢复时才会备份。
+`session list` 遇到无法核验的记录时仍显示其他会话。故障行显示 `unknown`，JSON 中标记 `SESSION_RECORD_UNREADABLE`。无法确认名称时，`@` 后的目录 ID 仅供定位。标签检查点保存在 `boathook.db` 中。检查点损坏时，启动会拒绝恢复并保留原记录，不会自动备份或重置。请先保留现场，从可信备份恢复数据。
 
 ## 复用登录态
 
@@ -654,7 +707,9 @@ boathook template save work
 boathook session start regression --template work
 ```
 
-新会话只在首次创建时复制模板。以后更新模板，已有会话仍使用各自的浏览器资料。请像保管凭据一样保管这些资料。
+新会话只在首次创建时复制模板。以后更新模板，已有会话仍使用各自的浏览器资料。请像保管凭据一样保管这些资料。重开时若资料目录缺失，boathook 会拒绝启动。请恢复原目录，或使用可信模板显式重置会话。
+
+删除模板时若收到 `TEMPLATE_CLEANUP_PENDING`，原登录资料可能仍在磁盘上。请修复目录权限，再执行 `boathook template remove NAME --yes` 继续清理。清理完成前保留原名称，仍可保存其他名称的模板。
 
 已有 Playwright 的 `storageState` 文件或 `auth-state save` 导出的 JSON 时，可以直接传给 `--from`。这个参数也接受包含 `Default/` 的 Chrome 用户数据目录副本。
 
@@ -823,7 +878,7 @@ printf '%s\n' '{"plugins":[{"id":"timing","entry":"./dist/timing-plugin.mjs"}]}'
 
 ### 继承与替换
 
-`~/.boathook/config.json` 可以为所有会话设置默认值。`language`、`session.maxConcurrentInstances`、`session.deleteIfIdleFor` 和 `template.maxSavedCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
+[全局配置](#编辑全局配置) 可以为所有会话设置默认值。`language`、`session.maxConcurrentInstances`、`session.deleteIfIdleFor` 和 `template.maxSavedCount` 只在全局配置。语言在下一条命令生效，删除规则在下一轮清理时生效，上限在下一次启动或保存模板时生效。其余设置允许会话覆盖。
 
 ```bash
 # 新会话闲置 90 秒后停机，其余设置继承全局
@@ -833,7 +888,7 @@ printf '%s\n' '{}' | boathook session restart qa --config -  # 清除所有会�
 boathook --json --session qa config inspect
 ```
 
-会话文件和全局文件使用相同的嵌套字段。可以将以下配置保存为 `qa.json`，执行 `boathook session start qa --config qa.json`。
+会话文件和全局配置使用相同的嵌套字段。可以将以下配置保存为 `qa.json`，执行 `boathook session start qa --config qa.json`。
 
 ```json
 {
@@ -844,15 +899,15 @@ boathook --json --session qa config inspect
 }
 ```
 
-- **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate --config qa.json` 检查同一份配置。
+- **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate qa.json` 检查同一份配置。
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照，包括留空的项。旧会话第一次重开遇到新增的快照字段时，取当前全局值或内置默认值，保存后供后续重开使用。
 - **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
 
-全局文件里的插件入口和登录脚本相对该文件的目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 25 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
+全局配置里的插件入口和登录脚本相对状态目录解析，会话输入里的相对路径从执行 boathook 的目录解析。命令行的 `--url`、`--headed` 和 `--headless` 优先于 `session.startUrl` 和 `browser.headed`。命令的兜底时限默认为 25 秒，`commands.timeout` 接受正整数加 `ms`、`s`、`m`、`h` 或 `d`。当次调用的 `--timeout` 仍使用毫秒数。
 
 `artifacts.retention` 下的每一项独立继承。某类产物未配置保留期时，清理和 `config inspect` 都使用 `artifacts.retention.default`。上例只将截图保留期改成 1 天，录像、追踪和默认保留期仍使用全局设置。数组、`browser.proxy`、`login` 和 `environments` 各自整项替换。
 
-启动成功后，boathook 把会话生效值写入 `session.json`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置保留在 `config.json`。
+启动成功后，boathook 把会话生效值写入 `boathook.db`，包括内置默认值和各类产物实际使用的保留期。daemon、`session status` 和 `config inspect` 共用这份快照。会话停止后，查询仍显示上次启动的值。全局专属设置从 `settings` 表读取。会话配置以 JSON 存在 `sessions.config` 中。`overrides.fields` 列出显式覆盖的字段，`overrides.plugins` 记录单独覆盖的插件 ID 或 `"all"`，具体值保存在对应配置项中。
 
 `config inspect` 的 `settings` 沿用配置文件的字段路径。`policy` 取值为 `global`（仅全局）、`follow`（未覆盖时重开跟随）或 `snapshot`（普通重开保留快照）。例如，`settings.session.stopIfIdleFor.overridden` 表示会话是否固定了停机时间。敏感项只显示是否配置。加 `--plugin ID` 可查指定插件的选项。总览会核对会话设置与运行中插件列表的版本。如果重读一次后版本仍不一致，命令返回 `SESSION_BUSY`，请重试。
 
@@ -885,7 +940,8 @@ boathook session start plain --config ./plain.json
 会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config path.json`，提交包含插件在内的完整配置并省略 `browser.args`。
 
 ```bash
-boathook config validate --config ./plain.json
+boathook config validate ./plain.json
+boathook config validate - < ./plain.json
 printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
   boathook session start custom --config -
 ```
@@ -896,16 +952,42 @@ printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
 
 ## 升级已安装的版本
 
-在 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。在 macOS 上下载 [install.sh](https://raw.githubusercontent.com/Mobiwuhu/boathook/main/install.sh)，然后在终端运行 `bash install.sh --latest`。
+在 macOS（Apple Silicon 或 Intel）和 Linux x86-64 上先运行 `boathook upgrade --check`，再运行 `boathook upgrade`。CLI 自动选择对应平台的发行包，沿用原状态目录。版本检查不会校验已有数据的兼容性。
 
-安装器先检查兼容性，再询问是否停止运行中的会话。旧版 CLI 保存并停止会话后，安装器才会切换版本。校验或关停失败时，旧版继续生效。用 `boathook session start NAME` 逐个重开会话。
+**已有 SQLite 数据库时升级**
+
+继续用标准发行包运行 `boathook upgrade`。`boathook.db` 的结构版本独立于 CLI 版本。结构版本相同时跳过迁移和备份。跨多个版本升级时，安装器先在私有副本上依次演练所有缺少的步骤，再请你确认停机。只想预检时，在解压的发行包里运行 `bash install.sh --dry-run`。
+
+如果安装器提示有会话启动未完成，请先用旧版核对该会话。仍在启动时等它完成，曾意外中断时用旧版正常启动并停止该会话，再重试升级。如果会话资料或已保存的模板缺失，请先恢复资料。上述预检未通过时，正在运行的会话会保持原状。
+
+停机后，安装器核对最终状态并保存私有快照，用一个 SQLite 事务完成所有缺少的升级步骤。表结构、完整性和外键检查通过后才切换命令入口。事务提交且新版数据库回读成功后，才替换 `backups/previous.db`。跨多个版本也只保存升级起点的数据库。需要长期保留更早的快照时，请在升级前另存一份。
+
+`backups/` 目录权限为 `0700`，备份文件权限为 `0600`。数据库可能含有未加密的敏感设置，请妥善保管。浏览器资料和插件文件留在原处。用 `boathook session start NAME` 重开已停止的会话。
+
+已启用闲置删除且有会话时，安装器在切换后确认新版回收进程已启动。补启一次仍未能确认时，已完成的升级会保留。请检查 `cache/retention.log`，启动会话时会再次尝试回收。
+
+安装器拒绝未知结构和数据库降级。提交前迁移失败会回滚数据库。升级中断时，请保留两版程序、`backups/` 下的所有文件（包括可能存在的 `.pending-v<N>.db`）和命令旁的 `.boathook-<version>.previous` 链接，重新运行同一发行包的安装器。安装器会先验证再复用临时快照。若事务已经提交，只完成备份，无需再次停止会话。数据库和文件系统无法保证断电时同时提交。
+
+**首次从 9.5.0、9.6.0 或 9.7.0 升级到 SQLite**
+
+- Linux x86-64 直接运行 `boathook upgrade`。旧版 Mac 命令会返回 `UPGRADE_UNSUPPORTED_PLATFORM`，请重跑一次[快速上手](#快速上手)中的安装命令。之后两端都用 `boathook upgrade`。
+- 保留原来的命令入口和状态目录，使用同一台机器和系统账号。使用不带预装插件的标准发行包。转换程序随发行包校验，只在安装时加载，无需另装 Bun 或执行迁移命令。
+- 先保存网页里未提交的内容，完成或取消模板登录，暂停其他调用。安装器显示会话、已保存标签、模板和插件数量。确认后，旧版保存并停止运行中的会话。安装器在原目录内准备数据库和备份，回读核对后再替换旧记录、切换命令入口。取消确认会保留运行中的会话。
+- `~/.boathook/` 继续使用原路径。全局 JSONC 原文、会话配置与覆盖项、标签 ID、名称、顺序、网址和当前页均保留。会话的 Chrome 资料和 `plugins/` 中的所有包留在原处，已保存模板的资料按版本整理。用 `boathook session start NAME` 重开会话，核对 `boathook --session NAME tab list`、`boathook template list`、`boathook plugin list` 和 `boathook --session NAME plugin list`。
+- 旧版 `session reseed` 后尚未重开的会话可能没有标签记录。安装器会列出这类模板会话，重开时会打开配置的入口页或 `about:blank`。主动关闭全部标签后保存的空列表仍为空。
+
+**首次导入 JSON 的备份与恢复**
+
+请为配置、会话、登录资料、模板和插件的备份预留空间。安装器将原始数据和旧命令链接归档到 `~/.boathook/backups/legacy.tar`。归档含有未加密的登录资料，后续数据库升级和闲置清理都会保留它。核对迁移结果后请妥善保管或安全删除。
+
+已有同名备份、格式混杂或无法确认旧会话状态时，安装器会停止。普通切换失败会尝试还原旧入口和数据，已停会话需手动重开。多文件切换不保证断电原子性。若提示 `.json-upgrade` 残留，请暂停调用并保留该目录、备份及旧版 `releases/`，先核对命令入口与数据是否匹配。
 
 <details>
 <summary>本地发行包、兼容性预检和无人值守升级</summary>
 
-- 在解压后的发行包中用 `bash install.sh --dry-run` 检查 Chrome、标签页文件和插件入口。用 `bash install.sh` 安装。重装同一版本会复用已有文件。
-- 在 Linux 上使用 `boathook --json upgrade --check` 查询已安装和可用版本。用 `--repo OWNER/REPO` 指定发行仓库，或用 `--archive PATH` 指定本地发行包。
-- 确认可停止所有运行中的会话时，才给安装器或 `boathook upgrade` 传入 `--yes`。
+- 在解压后的发行包中运行 `bash install.sh --dry-run`，可提前检查发行包、已保存的标签和插件入口。用 `bash install.sh` 安装。重装同一版本会复用已有文件。
+- 使用 `boathook --json upgrade --check` 查询已安装和可用版本。用 `--repo OWNER/REPO` 指定发行仓库，或用 `--archive PATH` 指定与当前平台匹配的本地发行包。
+- 确认可备份、迁移并停止所有运行中的会话时，才给安装器或 `boathook upgrade` 传入 `--yes`。
 
 </details>
 

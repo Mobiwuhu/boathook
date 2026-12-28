@@ -3,12 +3,11 @@ import { dirname } from "node:path";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import type { BrowserContext, Page } from "playwright";
-import { z } from "zod";
 import { driverOptions } from "../browser/driver.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { readJson, writeRecord } from "../storage/files.ts";
+import { authState } from "./auth-state-schema.ts";
 import type { ContextInvocation } from "./definitions/definition.ts";
-import { httpOrigin } from "./web-origin.ts";
 
 function countLocalStorage(origins: { localStorage: unknown[] }[]): number {
 	let count = 0;
@@ -49,31 +48,6 @@ export async function saveAuthState(
 		return { ok: false, error: message };
 	}
 }
-
-const item = z.object({ name: z.string(), value: z.string() });
-const authState = z.object({
-	cookies: z.array(
-		item.extend({
-			domain: z.string().min(1),
-			path: z.string().startsWith("/"),
-			// Patchright accepts a session cookie (-1) or a Unix timestamp through 9999.
-			expires: z
-				.union([z.literal(-1), z.number().min(0).max(253402300799)])
-				.optional(),
-			httpOnly: z.boolean().optional(),
-			secure: z.boolean().optional(),
-			sameSite: z.enum(["Strict", "Lax", "None"]).optional(),
-			partitionKey: z.string().optional(),
-			_crHasCrossSiteAncestor: z.boolean().optional(),
-		}),
-	),
-	origins: z.array(
-		z.object({
-			origin: z.string().refine((v) => httpOrigin(v)?.origin === v),
-			localStorage: z.array(item),
-		}),
-	),
-});
 
 export async function readAuthState(path: string) {
 	const state = await readJson(path, authState).catch((err) => {

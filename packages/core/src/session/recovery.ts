@@ -9,7 +9,6 @@ import {
 	readProfileLock,
 	terminateOwnedChrome,
 } from "../browser/close.ts";
-import { readToken } from "../ipc/auth.ts";
 import { sendPayload, socketListening } from "../ipc/client.ts";
 import {
 	idleShutdownCommand,
@@ -23,6 +22,7 @@ import {
 	instanceArgument,
 	signalProcess,
 } from "../runtime/process-identity.ts";
+import { sessionStore } from "../storage/index.ts";
 import {
 	clearStartingInstance,
 	profileInUse,
@@ -35,9 +35,9 @@ import {
 	isSessionDaemonProcess,
 	stopDrainMs,
 } from "./process.ts";
-import { readSessionProcess } from "./request.ts";
+import { readSessionProcess, running } from "./request.ts";
 import { SessionStopError } from "./stop-error.ts";
-import { readProcess } from "./store.ts";
+import { readOwner } from "./store.ts";
 
 const cleanupGraceMs = 5_000;
 const stopReplyMs = stopDrainMs + cleanupGraceMs + 1_000;
@@ -74,8 +74,9 @@ export async function clearAbandonedInstance(
 			(startup.ownerPid && isProcessAlive(startup.ownerPid)))
 	)
 		return false;
-	const published = await readProcess(paths.processPath);
-	for (const instance of [published, startup?.instance]) {
+	const published = sessionStore(paths.dir).endpoint();
+	const owner = await readOwner(paths);
+	for (const instance of [published, startup?.instance, owner]) {
 		if (!instance) continue;
 		const { pid, socketPath, id } = instance;
 		if (
@@ -90,13 +91,6 @@ export async function clearAbandonedInstance(
 		);
 		if (daemon || (daemon === undefined && isProcessAlive(pid))) return false;
 	}
-	const token = lstatSync(paths.tokenPath, { throwIfNoEntry: false });
-	if (
-		token &&
-		(!(published || startup?.instance) ||
-			!/^[a-f0-9]{64}$/.test(readToken(paths.tokenPath) ?? ""))
-	)
-		return false;
 	const lock = await readProfileLock(paths.profilePath);
 	if (lock !== undefined) {
 		const pid = Number(lock.match(/-(\d+)$/)?.[1]);
@@ -128,17 +122,32 @@ export async function clearAbandonedInstance(
 		if (cookieLink) await rm(cookie);
 		await rm(join(paths.profilePath, "SingletonLock"));
 	}
-	if (token) await rm(paths.tokenPath);
-	if (published) await rm(paths.processPath);
+
+	for (const instance of [published, startup?.instance]) {
+		if (instance) sessionStore(paths.dir).finishStop(instance.id);
+	}
+	if (owner) await rm(paths.ownerPath);
 	if (startup) await clearStartingInstance(paths);
 	return true;
 }
 
-async function sessionOwners(paths: SessionPaths) {
-	const published = await readSessionProcess(paths);
-	const starting = await readStartingInstance(paths);
-	// A launch is recorded after the predecessor has released the profile.
-	const instance = starting ?? published;
+async function sessionOwners(paths: SessionPaths, emergency: boolean) {
+	let published: Awaited<ReturnType<typeof readSessionProcess>> = null;
+	let starting: Awaited<ReturnType<typeof readStartingInstance>>;
+	try {
+		published = await readSessionProcess(paths);
+		starting = await readStartingInstance(paths);
+	} catch (error) {
+		if (
+			!emergency ||
+			!(error instanceof CommandError) ||
+			error.code !== "STORAGE_UNAVAILABLE"
+		)
+			throw error;
+	}
+	// The private marker has no credentials. Only a matching OS process can authorize a signal.
+	const instance =
+		starting ?? published ?? (emergency ? await readOwner(paths) : null);
 	const marker =
 		instance?.socketPath === paths.socketPath
 			? instanceArgument(paths.socketPath, instance.id)
@@ -158,13 +167,18 @@ async function sessionOwners(paths: SessionPaths) {
 			};
 	}
 	return {
+		id: instance?.id,
 		starting: starting !== undefined,
-		unpublished: starting !== undefined && starting.id !== published?.id,
+		token: instance?.id === published?.id ? published?.token : undefined,
+		emergency,
 		daemon,
 		chrome,
 		terminateChrome: () => terminateOwnedChrome(browser, marker),
 		released: async () =>
-			!daemon() && !chrome() && !(await profileInUse(paths)),
+			!daemon() &&
+			!chrome() &&
+			!(await socketListening(paths.socketPath)) &&
+			!(await profileBrowserProcess(paths.profilePath)),
 	};
 }
 
@@ -192,6 +206,7 @@ async function stopOwnedProcesses(
 		daemon,
 		chrome,
 		terminateChrome,
+		emergency,
 		released,
 	}: Awaited<ReturnType<typeof sessionOwners>>,
 	acknowledged: boolean,
@@ -202,7 +217,10 @@ async function stopOwnedProcesses(
 	let interrupted = false;
 	const currentDaemon = daemon();
 	if (currentDaemon && !acknowledged) {
-		interrupted = signalProcess(currentDaemon, "SIGTERM");
+		interrupted = signalProcess(
+			currentDaemon,
+			emergency ? "SIGUSR2" : "SIGTERM",
+		);
 		if (await waitUntil(released, stopReplyMs)) return interrupted;
 	}
 	const stuckDaemon = daemon();
@@ -228,8 +246,9 @@ export async function stopIfStillIdle(
 	id: string,
 	lastUsedAt: string,
 ): Promise<boolean> {
-	const token = readToken(paths.tokenPath);
-	if (!token) return false;
+	const endpoint = await readSessionProcess(paths);
+	if (!endpoint || endpoint.id !== id) return false;
+	const { token } = endpoint;
 	const response = await sendPayload(
 		paths.socketPath,
 		{ command: idleShutdownCommand, token, input: { id, lastUsedAt } },
@@ -245,17 +264,48 @@ export async function stopIfStillIdle(
 
 export async function stopRunning(
 	paths: SessionPaths,
+	mode: "normal" | "unreadable" = "normal",
 ): Promise<ShutdownReceipt | undefined> {
-	const owners = await sessionOwners(paths);
+	const owners = await sessionOwners(paths, mode === "unreadable");
 	const hadOwner = Boolean(owners.daemon() || owners.chrome());
-	const token = owners.unpublished ? undefined : readToken(paths.tokenPath);
+	let token = owners.token;
+	let retainFor: string | undefined;
+	if (mode === "unreadable") {
+		// Authenticate the socket before requesting a stop without writes. If
+		// it cannot respond, only the existing process markers can authorize it.
+		const active =
+			token &&
+			(await running(paths).catch((error: unknown) => {
+				if (!owners.daemon()) throw error;
+				return null;
+			}));
+		if (active) {
+			if (!active.id || active.id !== owners.id) throw shutdownBusy();
+			retainFor = active.id;
+		} else {
+			if (!owners.daemon() && !owners.chrome()?.owned) return;
+			token = undefined;
+		}
+	}
 	const response = token
 		? await sendPayload(
 				paths.socketPath,
-				{ command: shutdownCommand, token },
+				{
+					command: shutdownCommand,
+					token,
+					...(retainFor && {
+						input: { id: retainFor, retainCheckpoint: true },
+					}),
+				},
 				stopReplyMs,
 			).catch(() => undefined)
 		: undefined;
+	if (response && !response.ok) {
+		if (retainFor && response.code === "COMMAND_NOT_STARTED")
+			throw shutdownBusy();
+		if (response.code === "STORAGE_BUSY")
+			throw new CommandError(response.code, response.error, 3);
+	}
 	// A failed checkpoint keeps the daemon alive for a retry. A disposal
 	// report means teardown ran, so verify profile release before reporting it.
 	const failure =
@@ -278,9 +328,12 @@ export async function stopRunning(
 		: undefined;
 	const interrupted = await stopOwnedProcesses(owners, !!(receipt || failure));
 	await clearAbandonedSocket(paths.socketPath);
-	await rm(paths.processPath, { force: true });
-	await rm(paths.tokenPath, { force: true });
-	if (owners.starting) await clearStartingInstance(paths);
+	// A killed daemon cannot run its own cleanup. Keep its recovery marker
+	// until the same instance is removed. Emergency stops never need a store.
+	if (mode === "normal" && owners.id && !receipt)
+		sessionStore(paths.dir).finishStop(owners.id);
+	await rm(paths.ownerPath, { force: true });
+	if (mode === "normal" && owners.starting) await clearStartingInstance(paths);
 	if (failure)
 		throw new SessionStopError(failure.message, {
 			...failure.data,

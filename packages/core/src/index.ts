@@ -3,7 +3,16 @@ export * from "./client.ts";
 export { commandDescriptions } from "./commands/catalog.ts";
 export { describeDevice, listDevices } from "./commands/devices.ts";
 export { scriptArguments, scriptOptions } from "./commands/run-code.ts";
-export { readLocalConfig } from "./config/local.ts";
+export {
+	getGlobalSetting,
+	showGlobalConfig,
+	updateGlobalSetting,
+} from "./config/global.ts";
+export {
+	applyLocalConfig,
+	exportLocalConfig,
+	readLocalConfig,
+} from "./config/local.ts";
 export {
 	type ConfigInput,
 	parseConfigJson,
@@ -21,7 +30,6 @@ export {
 	validateStartupConfig,
 } from "./session/queries.ts";
 export { sessionCommand } from "./session/request.ts";
-export { activateRetention } from "./session/retention-worker.ts";
 export {
 	removeSession,
 	renameSession,
@@ -42,6 +50,5 @@ export {
 	renameTemplate,
 	requireTemplateLoginSession,
 } from "./session/templates.ts";
-export { assertUpgradeCompatibility } from "./session/upgrade-compatibility.ts";
 export { ensurePrivateDirectory } from "./storage/files.ts";
 export { stateRoot } from "./storage/paths.ts";

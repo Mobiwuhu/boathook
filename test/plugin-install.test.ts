@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { definePlugin, PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
@@ -31,6 +31,7 @@ import {
 	stopSession,
 } from "../packages/core/src/session/supervisor.ts";
 import { writeRecord } from "../packages/core/src/storage/files.ts";
+import { seedEndpoint, seedSession } from "./support/records.ts";
 
 test("an installed plugin ID can only be updated from its package source", async () => {
 	const root = await mkdtemp(join(tmpdir(), "boathook-plugin-install-"));
@@ -123,6 +124,23 @@ async function withPackageFixture(run: (source: string) => Promise<void>) {
 	}
 }
 
+test("locking an unused plugin catalog creates no directory and rejects a linked catalog", async () => {
+	await withPackageFixture(async (source) => {
+		await withPluginCatalogLock(async () => {});
+		await expect(lstat(pluginDirectory())).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+		await symlink(source, pluginDirectory(), "dir");
+		let entered = false;
+		await expect(
+			withPluginCatalogLock(async () => {
+				entered = true;
+			}),
+		).rejects.toThrow();
+		expect(entered).toBe(false);
+	});
+});
+
 // The compiled installer smoke test covers packaging, replacement and automatic
 // collection. Exercise reference lifetimes here from a published on-disk slot.
 async function publishFixture(source: string) {
@@ -148,7 +166,7 @@ async function publishFixture(source: string) {
 async function saveStoppedSession(name: string, config?: SessionConfig) {
 	const paths = sessionPaths(name);
 	prepareSessionDirectories(paths);
-	await writeRecord(paths.sessionPath, {
+	seedSession(paths.dir, {
 		name,
 		config: config ?? (await resolveConfig({ plugins: [] })),
 	});
@@ -268,14 +286,14 @@ test("an unpublished daemon retains its selected package after the supervisor re
 		expect(await Bun.file(first.entry).exists()).toBe(true);
 
 		await saveStoppedSession("publishing", config);
-		await writeRecord(paths.processPath, {
+		await seedEndpoint(paths, {
 			...instance,
 			socketPath: paths.socketPath,
 		});
 		await collectUnusedPluginPackages();
 		expect(await Bun.file(first.entry).exists()).toBe(true);
 
-		await rm(paths.processPath);
+		await rm(paths.ownerPath);
 		await removeSession("publishing");
 		expect(await Bun.file(first.entry).exists()).toBe(false);
 		expect(await Bun.file(latest.entry).exists()).toBe(true);

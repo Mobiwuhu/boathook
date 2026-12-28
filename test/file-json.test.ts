@@ -18,15 +18,21 @@ import {
 	templateStatus,
 } from "../packages/core/src/session/template-workflow.ts";
 import { writeLoginDraft } from "../packages/core/src/session/templates.ts";
+import { cli } from "./support/cli.ts";
 import { displayFixture } from "./support/display.ts";
+import { seedSession, setSettings } from "./support/records.ts";
 
 let root: string;
+const previousRoot = process.env.BOATHOOK_STATE_DIR;
 
 beforeEach(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), "boathook-file-json-")));
+	process.env.BOATHOOK_STATE_DIR = join(root, "state");
 });
 
 afterEach(async () => {
+	if (previousRoot === undefined) delete process.env.BOATHOOK_STATE_DIR;
+	else process.env.BOATHOOK_STATE_DIR = previousRoot;
 	await rm(root, { recursive: true, force: true });
 });
 
@@ -92,8 +98,7 @@ test("annotated screenshot JSON keeps the measured viewport, refs and attachment
 });
 
 function data(...args: string[]) {
-	const cli = join(import.meta.dir, "../apps/cli/src/boathook.ts");
-	const result = Bun.spawnSync([process.execPath, cli, "--json", ...args], {
+	const result = Bun.spawnSync([...cli, "--json", ...args], {
 		cwd: root,
 		env: {
 			...process.env,
@@ -107,7 +112,7 @@ function data(...args: string[]) {
 }
 
 test("ci init reports the workflow path and only required variables in Chinese", async () => {
-	await Bun.write(join(root, "state", "config.json"), '{"language":"zh-CN"}');
+	setSettings(join(root, "state"), '{"language":"zh-CN"}');
 	const path = join(root, ".github/workflows/boathook-qa.yml");
 	expect(data("ci", "init")).toEqual({
 		path,
@@ -121,12 +126,12 @@ test("Chinese template list and status expose the same valid login command", asy
 	const name = "demo";
 	const url = "about:blank";
 	const { loginSession } = await writeLoginDraft(
-		join(state, "templates", namedId(name)),
+		namedId(name),
 		name,
 		undefined,
 		url,
 	);
-	await Bun.write(join(state, "config.json"), '{"language":"zh-CN"}');
+	setSettings(state, '{"language":"zh-CN"}');
 	const draft = { loginSession, url, resume: "boathook template login demo" };
 	expect(data("template", "list")).toEqual([{ name, saved: null, draft }]);
 	const status = data("template", "status", name);
@@ -154,16 +159,16 @@ test.each([
 	try {
 		const name = "cleanup";
 		const { loginSession } = await writeLoginDraft(
-			join(state, "templates", namedId(name)),
+			namedId(name),
 			name,
 			undefined,
 			"about:blank",
 		);
 		const paths = sessionPaths(loginSession);
-		await Bun.write(
-			paths.sessionPath,
-			JSON.stringify({ name: loginSession, config: await resolveConfig({}) }),
-		);
+		seedSession(paths.dir, {
+			name: loginSession,
+			config: await resolveConfig({}),
+		});
 		await Bun.write(join(paths.profilePath, "Default", "Preferences"), "{}");
 		const result = await withLanguage(language, () => saveTemplate(name, {}));
 		const current = await templateStatus(name);

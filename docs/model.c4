@@ -6,7 +6,7 @@ model {
       在命名会话中自动化操作浏览器。
     '
     description '
-      Bun AOT 生成一个 boathook 可执行文件，运行 CLI、发行安装器、会话 daemon 和按需启动的清理进程。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
+      Bun AOT 生成一个 boathook 可执行文件，运行 CLI、会话 daemon 和按需启动的清理进程。安装器模块仅随发行包提供。每个命名会话拥有独立的 Chrome profile，CLI 退出后仍可继续运行。
     '
     link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry point'
     metadata {
@@ -21,7 +21,7 @@ model {
         管理会话、登录模板和插件安装。
       '
       description '
-        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。构建时从这些声明提取内置命令的具名输入和执行时限，普通 CLI 解析时无需初始化浏览器驱动或动作实现。提交请求前按保存配置的完整结构校验会话，读取时限不触发插件安装、目录锁或停机清理模块初始化。准入模块统一确认会话和浏览器资料是否仍在使用，启动与恢复复用同一检查。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。batch 在同一 CLI 进程内按行读取参数，逐条复用浏览器和插件命令的解析与提交，写完上条回执才提交下一条。会话和输出格式由外层选择，Tab 与时限仍按请求传递，调度器逐条准入。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级在停止会话前检查目标版本支持的 Tab 格式和已启用的插件 API。确认 profile 释放后，下次启动从已写入的标签状态恢复。模板保存接受 Chrome 目录副本或认证状态 JSON。后者经校验后作为私有快照随模板版本保存，登录校验和新会话各自取得独立副本。
+        Optique 解析全局选项、本机命令、浏览器命令和会话插件命令，并生成 Shell 补全脚本。命令按完整路径注册，终端解析、帮助、补全和 Agent 描述共享动作参数定义。构建时从这些声明提取内置命令的具名输入和执行时限，普通 CLI 解析时无需初始化浏览器驱动或动作实现。提交请求前按保存配置的完整结构校验会话，读取时限不触发插件安装、目录锁或停机清理模块初始化。准入模块统一确认会话和浏览器资料是否仍在使用，启动与恢复复用同一检查。本机、浏览器和插件命令复用同一套选项规则，参数声明决定可重复性、别名和分隔符。Zod 在命令所有者处校验具名输入和配置。插件 API 通过宿主接收参数，插件包无需加载 CLI 框架。调用方只传递具名的命令输入，由命令所有者校验并应用默认值。本机命令在定义处声明参数、会话要求和超时支持。batch 在同一 CLI 进程内按行读取参数，逐条复用浏览器和插件命令的解析与提交，写完上条回执才提交下一条。会话和输出格式由外层选择，Tab 与时限仍按请求传递，调度器逐条准入。插件安装、启停和清单查询复用本机命令注册。插件提供的动作来自安装或会话清单。设备资料查询直接接收解析后的名称或关键词。会话查询只读。列表逐项标记无法确认的记录，插件回收和升级要求可验证的完整记录。session logs 从目标会话的轮转日志离线导出允许的结构化字段，不读取页面、配置或认证资料。会话列表和状态查询复用准入使用的具名启动预留，在会话发布前显示 starting。读取会话最后使用时间，按一次查询的统一截止时间筛选空闲会话。终端从标准输入读取 eval 源码并转成普通表达式，再将会话名和可选的 Tab 名称或 ID 发送给 daemon，并根据结果来源和输出预算格式化回执。Session supervisor 在会话锁内选择沿用或重新生成配置快照，按 Core 配置模块给出的设置协商启动并监督关停。升级命令检查版本、下载和校验发行包后调用安装器。常规 CLI 与 daemon 只读写当前格式。确认 profile 释放后，下次启动从已写入的标签状态恢复。模板保存接受 Chrome 目录副本或认证状态 JSON。后者经校验后作为私有快照随模板版本保存，登录校验和新会话各自取得独立副本。
       '
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/boathook.ts 'CLI entry and routing'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/config/session.ts 'Session settings and local Chrome defaults'
@@ -36,7 +36,6 @@ model {
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/install.ts 'Plugin installation'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/runtime/package-manager.ts 'Embedded npm package management'
       link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/upgrade.ts 'CLI upgrade'
-      link https://github.com/Mobiwuhu/boathook/blob/main/apps/cli/src/cli/install-release.ts 'Release installer entry point'
       metadata {
         sources [
           'apps/cli/build.ts', 'packages/core/src/client.ts', 'apps/cli/src/boathook.ts', 'apps/cli/src/command.ts', 'apps/cli/src/cli/output.ts',
@@ -56,20 +55,29 @@ model {
           'packages/core/src/session/templates.ts',
           'packages/core/src/session/request.ts',
           'packages/core/src/plugins/install.ts', 'packages/core/src/runtime/package-manager.ts',
-          'apps/cli/src/cli/upgrade.ts', 'apps/cli/src/cli/install-release.ts'
+          'apps/cli/src/cli/upgrade.ts'
         ]
       }
     }
 
+    installer = container '发行包安装器' {
+      technology 'Bash · Bun'
+      summary '仅在安装时执行预检、确认、停机、升级和恢复。'
+      description '旧 JSON 在私有目录导入固定的 V1，再与已有 SQLite 库共用增量 SQL。升级前核对运行登记、会话资料、模板、标签和插件，由旧版确认并停止会话。安装器在 backups/ 独立保存首次迁移归档和结构升级前的快照。切换入口、提交并回读成功后才替换上一次快照。提交后核实新版回收进程的身份与就绪回执。'
+      metadata { sources ['install.sh', 'scripts/installer/index.ts', 'scripts/installer/backups.ts', 'scripts/installer/migrate.ts', 'scripts/installer/records.ts', 'scripts/installer/upgrade-db.ts', 'scripts/installer/compatibility.ts', 'scripts/installer/retention.ts'] }
+    }
+
     config = component 'Core 配置' {
-      technology 'TypeScript · Bun · Zod'
+      technology 'TypeScript · Bun · Zod · jsonc-parser'
       summary '每个字段声明一种策略。global 仅全局，follow 重开跟随，snapshot 保留启动值。'
       description '
-        字段树生成全局和会话校验规则。语言按调用读取，删除期限在清理时复核。会话实例和模板上限只在全局声明，在实例准入和模板保存时读取，默认分别为 20 和 unlimited。数量和闲置期限均可用 unlimited 显式取消限制。--config 替换全部会话覆盖。重开保留显式值和已解析的快照，包括留空的字段，刷新未覆盖的停机时间和插件。旧会话首次遇到新增快照字段时取当前全局值或内置默认值。插件按 ID 覆盖，空列表关闭全部继承。Core 在计算版本前补齐会话默认值和各类产物保留期。daemon 启动成功时将生效配置和来源标记写入 session.json。执行、状态和查询使用同一份生效配置，查询隐藏敏感值并核对版本。
+        全局查询只展示已保存的设置，隐藏敏感值。单项编辑按字段树定位 JSONC 原文，保留其他字段和注释，校验整份配置后按读取时的修订号提交。
+        字段树生成全局和会话校验规则。语言按调用读取，删除期限在清理时复核。会话实例和模板上限只在全局声明，在实例准入和模板保存时读取，默认分别为 20 和 unlimited。数量和闲置期限均可用 unlimited 显式取消限制。--config 替换全部会话覆盖。重开保留显式值和已解析的快照，包括留空的字段，刷新未覆盖的停机时间和插件。旧会话首次遇到新增快照字段时取当前全局值或内置默认值。插件按 ID 覆盖，空列表关闭全部继承。Core 在计算版本前补齐会话默认值和各类产物保留期。daemon 启动成功时将生效配置和来源标记写入会话存储。执行、状态和查询使用同一份生效配置，查询隐藏敏感值并核对版本。
       '
       metadata {
         sources [
           'packages/core/src/config/local.ts',
+          'packages/core/src/config/global.ts',
           'packages/core/src/config/fields.ts', 'packages/core/src/config/record.ts',
           'packages/core/src/config/settings.ts',
           'packages/core/src/config/session.ts',
@@ -85,7 +93,7 @@ model {
         本机设置 session.deleteIfIdleFor 后，按最后使用时间清理闲置的普通会话。删除期限独立于停机期限，适用于运行中和已停机的会话。
       '
       description '
-        扫描时通过 socket 查询运行中会话的最后活动时间，停机后读取 stopped-usage.json。Session supervisor 在会话锁内复查同一规则。缺少可信时间时，锁内核对同一会话、启动预留、进程、套接字和 Chrome profile，确认已释放后仅记录首次确认时间，下一轮按完整期限计时。排除登录草稿和临时验证会话，请求仍然闲置的 daemon 正常关停。核实停机记录、策略和 profile 已释放后才删除。配置读取失败时暂停清理并重试，没有候选或关闭规则时退出。升级通过独立的清理锁等候旧版结束在途清理，在注册锁内切换命令入口并交给新版。登记前核对安装入口，防止被替换的版本重新接管。
+        扫描时通过 socket 查询运行中会话的最后活动时间，停机后读取会话存储。Session supervisor 在会话锁内复查同一规则。缺少可信时间时，锁内核对同一会话、启动预留、进程、套接字和 Chrome profile，确认已释放后仅记录首次确认时间，下一轮按完整期限计时。排除登录草稿和临时验证会话，请求仍然闲置的 daemon 正常关停。核实停机记录、策略和 profile 已释放后才删除。配置读取失败时暂停清理并重试，没有候选或关闭规则时退出。升级通过独立的清理锁等候旧版结束在途清理，在注册锁内切换命令入口并交给新版。登记前核对安装入口，防止被替换的版本重新接管。
       '
       metadata {
         sources ['packages/core/src/session/retention.ts', 'packages/core/src/session/retention-worker.ts', 'packages/core/src/session/recovery.ts', 'packages/core/src/session/log.ts']
@@ -113,7 +121,7 @@ model {
           协调启动、保存标签页状态和关停。独立线程监督启动、执行和收尾的最晚期限。
         '
         description '
-          daemon 在准备插件前启动独立的超时监督。发布前启动 CLI 断开时，取消启动并限制清理时间。到达启动或清理截止时，监督线程核对本次实例后回收浏览器和 daemon。首次打开页面前将派生副本中的 Cookie 和 localStorage 恢复到新上下文，发布会话时移除该副本中的认证文件。普通重开沿用用户当前资料。发布成功后，会话按原有方式在后台运行。每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。交出实例所有权前在 stopped-usage.json 原子保存正常停机前的最后活动时间，异常收尾时改用退出时间。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。显式停机时若资源未在期限内释放，保留原检查点。主线程失去响应时，监督线程核对实例后终止本会话，未完成收尾时由清理进程核实占用情况后重新计时。关闭回执反映标签页保存、插件清理和浏览器释放的结果。按实例和命令编号记录排队、执行、响应与超时收尾，记录可观测的停机原因，缺失退出记录时保留未知。
+          daemon 在准备插件前启动独立的超时监督。发布前启动 CLI 断开时，取消启动并限制清理时间。到达启动或清理截止时，监督线程核对本次实例后回收浏览器和 daemon。首次打开页面前将派生副本中的 Cookie 和 localStorage 恢复到新上下文，发布会话时移除该副本中的认证文件。普通重开先确认已有资料目录，缺失时拒绝创建空白替代。发布成功后，会话按原有方式在后台运行。每次接管 profile 前撤销旧停机记录。启动成功和浏览器操作起止时只在内存保留最大的 UTC 时间并重置空闲期限。交出实例所有权前在会话存储中原子保存正常停机前的最后活动时间，异常收尾时改用退出时间。查询不续期。达到停机期限时等待在途命令收尾。收到清理请求时，在关闭准入的同一轮检查实例标识、最后使用时间和调度器是否空闲。停机不续期。组装会话依赖，发布就绪后开放命令准入。运行时配置无法恢复时暂停浏览器命令，保留状态查询和关停。关停时停止准入、取消并结算在途请求。正常退出先保存标签，停止接管新页并结束录制，再释放页面和上下文的插件资源，最后由浏览器上下文统一关闭页面。显式停机时若资源未在期限内释放，保留原检查点。主线程失去响应时，监督线程核对实例后终止本会话，未完成收尾时由清理进程核实占用情况后重新计时。关闭回执反映标签页保存、插件清理和浏览器释放的结果。按实例和命令编号记录排队、执行、响应与超时收尾，记录可观测的停机原因，缺失退出记录时保留未知。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/main.ts 'Startup and resource ownership'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Checkpoint before explicit stop'
@@ -294,6 +302,7 @@ model {
             'packages/core/src/commands/run-code.ts',
             'packages/core/src/commands/definitions/diagnostics.ts', 'packages/core/src/commands/benchmark.ts',
             'packages/core/src/commands/vrt.ts', 'packages/core/src/commands/auth-state.ts',
+            'packages/core/src/commands/auth-state-schema.ts',
             'packages/core/src/runtime/duration.ts',
             'packages/core/src/commands/network.ts', 'packages/core/src/commands/intercept.ts',
             'packages/core/src/commands/clipboard.ts', 'packages/core/src/commands/upload.ts',
@@ -384,22 +393,40 @@ model {
       }
     }
 
-    storage = database '本地状态目录' {
-      technology 'JSON · Chrome profiles · artifacts'
-      summary '
-        保存本机启动参数、会话和 Chrome profile。
-      '
+    records = component '设置、会话与模板存储接口' {
+      technology 'TypeScript'
+      summary '按业务操作管理全局设置、会话、实例及模板。'
+      description '调用者提交业务数据和预期修订。接口不接受事务回调、驱动或连接。启动时一起发布配置、初始标签和运行实例，重置时一起替换配置、标签和活动时间。列表在同一读取事务内取得会话、启动预留和运行端点，释放数据库后再核实进程。'
+      metadata { sources ['packages/core/src/storage/contract.ts', 'packages/core/src/storage/index.ts'] }
+    }
+
+    sqlite = component '本机存储适配器' {
+      technology 'Bun · SQLite'
+      summary '实现存储接口，独占表结构、连接、事务、条件更新和错误映射。'
+      description '构建时由 SQLite 按版本生成当前初始库镜像，包含默认数据和索引。运行时严格检查 user_version 和结构。只有安装器可在同一事务内依次迁移旧库并检查完整性。每次写入在短事务内核对身份。事务内不等待 Chrome、插件或网络。安装器独占写入前先完成停机和兼容性检查，提交前原子替换命令链接，异常中断后用暂存的原入口重试。装配入口负责选择实现。'
+      metadata { sources ['packages/core/src/storage/sqlite.ts', 'packages/core/src/storage/sqlite/database.ts', 'packages/core/src/storage/sqlite/migrations.ts', 'packages/core/src/storage/sqlite/upgrade.ts', 'packages/core/src/storage/bootstrap.ts'] }
+    }
+
+    data = database '本地数据库' {
+      technology 'SQLite · DELETE · FULL'
+      summary '每个状态根只有一个 boathook.db。settings 保存全局输入及回收登记，sessions 保存配置快照和标签，session_runtime 管理启动预留、实例和通信令牌，templates 管理模板和登录草稿。'
+      description '配置和实例在同一事务中发布。各会话独立核对修订，共享写锁。模板只在资料准备完成后发布。操作系统和通信通道用于核实实例存活。'
+    }
+
+    storage = database '会话文件、模板和锁' {
+      technology 'Chrome profiles · JSON · artifacts'
+      summary '每个会话目录保存浏览器资料、套接字、日志和应急身份。数据库不可用时通过 daemon-instance.json 与操作系统核实实例。'
       description '
-        默认目录为 ~/.boathook。全新安装时，发行包与源码安装器在 config.json 中写入 language（en）、带注释的 browser.args、session.stopIfIdleFor（1 天）和 session.deleteIfIdleFor（7 天），保留已有配置。两条规则从最后使用时间独立计时，省略的规则不生效。session.json 按输入路径保存已解析的启动值，包括 browser.headed、browser.args、commands.timeout 的默认值和逐项生效的保留期。会话保留插件覆盖来源，显式提交新配置时整份替换。会话记录、最后使用时间、标签页检查点、运行时元数据、profile 快照、插件和取证产物分别存放。Chrome 维护运行中会话的 profile。会话 daemon 和清理进程复用 rotating-file-stream 按大小轮转日志，进程在轮转后切换输出描述符，每个日志保留三份历史。会话日志记录带时间和实例 ID 的生命周期与命令事件，供离线诊断按字段筛选。
-        同一状态目录内的启动准入在 Chrome 启动前占用名额，停机并释放资源后归还。模板以已发布的名称计数，由模板保存流程在发布前核对上限。文件锁由操作系统随文件描述符持有，进程暂停时仍保持互斥，进程退出时自动释放。会话锁文件放在会话运行目录之外，运行目录可随会话清理。
+        默认目录为 ~/.boathook。Chrome 维护运行中会话的 profile。日志按大小轮转，进程切换输出描述符，每个日志保留三份历史。会话日志记录带时间和实例 ID 的生命周期与命令事件，供离线诊断按字段筛选。
+        同一状态目录内的启动准入在 Chrome 启动前占用名额，停机并释放资源后归还。模板以已发布的名称计数，由模板保存流程在发布前核对上限。文件锁由操作系统随文件描述符持有，进程暂停时仍保持互斥，进程退出时自动释放。sessions/<key>/ 按需生成产物，套接字路径过长时改用私有短路径。独立的 locks/ 保存按名锁，改名或删除不替换锁文件。templates/<version>/ 直接保存版本资料，改名仅修改数据库。删除时按名称和版本暂存资料，提交后只清理该版本。cache/ 按内容共享只读扩展程序，网络规则仍由每个浏览器独立管理。
       '
-      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/install-entry.sh 'Initial browser and session settings'
+      link https://github.com/Mobiwuhu/boathook/blob/main/scripts/installer/index.ts 'Initial browser and session settings'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/paths.ts 'State directory'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/session/paths.ts 'Session paths'
       link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/storage/files.ts 'Private and atomic file operations'
       metadata {
         sources [
-          'scripts/install-entry.sh',
+          'scripts/installer/index.ts', 'scripts/install-entry.sh',
           'packages/core/src/storage/paths.ts',
           'packages/core/src/session/paths.ts',
           'packages/core/src/storage/files.ts'
@@ -431,7 +458,10 @@ model {
     }
   }
 
-  boathook.cli -> boathook.retention '启动清理进程，升级时交接' {
+  boathook.cli -> boathook.installer '调用校验过的发行包'
+  boathook.installer -> boathook.sqlite '演练、备份和迁移'
+  boathook.installer -> boathook.retention '交接清理进程'
+  boathook.cli -> boathook.retention '启动清理进程' {
     technology 'Bun.spawn'
   }
 
@@ -450,7 +480,7 @@ model {
     }
   }
 
-  boathook.cli -> boathook.config '校验、计算和查询启动设置' {
+  boathook.cli -> boathook.config '读写全局配置，校验、计算和查询启动设置' {
     technology 'Core 调用'
   }
 
@@ -458,15 +488,15 @@ model {
     technology 'Core 调用'
   }
 
-  boathook.config -> boathook.storage '读取全局 config.json' {
-    technology 'JSONC'
-  }
-
-  boathook.cli -> boathook.storage '读取会话快照、导出诊断、管理模板' {
+  boathook.config -> boathook.records '读取和替换全局配置'
+  boathook.cli -> boathook.records '管理会话与模板'
+  boathook.retention -> boathook.records '核对会话身份与活动时间'
+  boathook.daemon.lifecycle -> boathook.records '发布会话、登记实例和保存检查点'
+  boathook.sqlite -> boathook.records '实现接口' { style { line dashed } }
+  boathook.sqlite -> boathook.data '执行短事务'
+  boathook.cli -> boathook.storage '核实进程、导出诊断、管理模板资料' {
     technology 'Filesystem'
-    style {
-      line dashed
-    }
+    style { line dashed }
   }
 
   boathook.daemon.lifecycle -> boathook.daemon.socket '绑定会话 socket' {
@@ -504,7 +534,7 @@ model {
   boathook.daemon.execution -> boathook.daemon.lifecycle '报告主线程响应期限'
   boathook.daemon.lifecycle -> boathook.daemon.tabs '恢复标签并生成检查点' {
     description '
-      Session lifecycle 通过 Command runtime 获取标签页状态，再写入 tabs.json。
+      Session lifecycle 通过 Command runtime 获取标签页状态，再按实例身份保存标签快照。
     '
     link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/execute.ts 'Tab checkpoint'
     style {
@@ -524,7 +554,7 @@ model {
     }
   }
 
-  boathook.daemon.lifecycle -> boathook.storage '提交会话检查点与记录实例事件' {
+  boathook.daemon.lifecycle -> boathook.storage '记录进程身份和实例事件' {
     technology 'Filesystem'
     style {
       line dashed
@@ -625,10 +655,10 @@ model {
     }
   }
 
-  boathook.daemon.plugins -> boathook.storage '保存已生效的插件配置' {
-    technology 'Filesystem'
+  boathook.daemon.plugins -> boathook.records '保存已生效的插件配置' {
+    technology 'Core'
     description '
-      插件启停和选项修改只覆盖目标 ID。Daemon 将该覆盖与生效快照原子写入 session.json，成功后更新内存。
+      插件启停和选项修改只覆盖目标 ID。Daemon 将该覆盖与生效快照原子写入会话存储，成功后更新内存。
     '
     link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/plugins/host.ts 'Options commit'
     style {

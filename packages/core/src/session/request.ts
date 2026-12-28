@@ -1,17 +1,20 @@
+import { lstatSync } from "node:fs";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
 import { timingsForCommand } from "../commands/call.ts";
 import { commandTimeoutMs } from "../config/record.ts";
-import { readToken } from "../ipc/auth.ts";
 import { probeTimeoutMs, sendPayload, socketListening } from "../ipc/client.ts";
 import { instanceCommand } from "../ipc/protocol.ts";
 import type { CommandSuccess } from "../ipc/result.ts";
+import type { Endpoint } from "../storage/contract.ts";
+import { sessionStore } from "../storage/index.ts";
 import { type SessionPaths, sessionPaths } from "./paths.ts";
-import { instanceSchema, readProcess, readSession } from "./store.ts";
-import { readLastUsed } from "./usage.ts";
+import { instanceSchema, readStoredSession } from "./store.ts";
 
-export async function readSessionProcess(paths: SessionPaths) {
-	const record = await readProcess(paths.processPath);
+export async function readSessionProcess(
+	paths: SessionPaths,
+	record = sessionStore(paths.dir).endpoint(),
+) {
 	if (
 		record &&
 		record.socketPath !== paths.socketPath &&
@@ -22,13 +25,21 @@ export async function readSessionProcess(paths: SessionPaths) {
 			t("session.request.couldNotConfirmSessionSOriginal"),
 			3,
 		);
+	if (!record || record.socketPath !== paths.socketPath) return null;
+	const socket = lstatSync(paths.socketPath, { throwIfNoEntry: false });
+	if (socket && (!socket.isSocket() || socket.uid !== process.getuid?.()))
+		throw new CommandError(
+			"SESSION_BUSY",
+			t("session.request.temporarilyCouldNotConfirmSessionInstance"),
+			3,
+		);
 	return record;
 }
 
-export async function running(paths: SessionPaths) {
-	const record = await readSessionProcess(paths);
-	const token = readToken(paths.tokenPath);
-	if (!token) return null;
+export async function running(paths: SessionPaths, endpoint?: Endpoint | null) {
+	const record = await readSessionProcess(paths, endpoint);
+	if (!record) return null;
+	const { token } = record;
 	const busy = () =>
 		new CommandError(
 			"SESSION_BUSY",
@@ -51,27 +62,38 @@ export async function running(paths: SessionPaths) {
 	);
 	if (!instance.success || instance.data.socketPath !== paths.socketPath)
 		throw busy();
-	if (record?.id !== instance.data.id) throw busy();
+	if (
+		record.id !== instance.data.id ||
+		record.pid !== instance.data.pid ||
+		record.socketPath !== paths.socketPath
+	)
+		throw busy();
 	return instance.data;
 }
 
-export async function sessionActivity(paths: SessionPaths) {
-	const instance = await running(paths);
-	const lastUsedAt = instance
-		? (instance.lastUsedAt ?? null)
-		: await readLastUsed(paths.usagePath);
+export async function sessionActivity(
+	paths: SessionPaths,
+	stoppedAt: string | null,
+	endpoint?: Endpoint | null,
+) {
+	const instance = await running(paths, endpoint);
+	const lastUsedAt = instance ? (instance.lastUsedAt ?? null) : stoppedAt;
 	return { instance, lastUsedAt };
 }
 
-export async function requireSession(paths: SessionPaths, name: string) {
-	const record = await readSession(paths.sessionPath);
-	if (record?.name !== name) {
+export function requireStoredSession(paths: SessionPaths, name: string) {
+	const saved = readStoredSession(paths.dir);
+	if (saved?.record.name !== name) {
 		throw new CommandError(
 			"SESSION_NOT_FOUND",
 			t("session.notFound", { name }),
 		);
 	}
-	return record;
+	return saved;
+}
+
+export function requireSession(paths: SessionPaths, name: string) {
+	return requireStoredSession(paths, name).record;
 }
 
 export async function sessionRequest(
@@ -82,10 +104,9 @@ export async function sessionRequest(
 	},
 ) {
 	const paths = sessionPaths(name);
-	const { config } = await requireSession(paths, name);
+	const { config } = requireSession(paths, name);
 	const { responseMs } = timingsForCommand(payload, commandTimeoutMs(config));
-	const stopped = async (): Promise<never> => {
-		await readSessionProcess(paths);
+	const stopped = (): never => {
 		throw new CommandError(
 			"SESSION_STOPPED",
 			t("session.request.sessionHasStoppedPleaseRestartIt", {
@@ -94,7 +115,7 @@ export async function sessionRequest(
 			}),
 		);
 	};
-	const token = readToken(paths.tokenPath);
+	const token = (await readSessionProcess(paths))?.token;
 	if (!token) return stopped();
 	try {
 		return await sendPayload(

@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { namedId } from "../../packages/core/src/session/paths.ts";
@@ -16,6 +24,8 @@ import {
 	saveProfileTemplate,
 	writeLoginDraft,
 } from "../../packages/core/src/session/templates.ts";
+import { storage, withStorage } from "../../packages/core/src/storage/index.ts";
+import { setSettings } from "../support/records.ts";
 
 const name = "saved";
 let directory: string;
@@ -29,7 +39,7 @@ beforeEach(() => {
 	process.env.BOATHOOK_STATE_DIR = join(directory, "state");
 	source = join(directory, "source");
 	mkdirSync(source);
-	versions = join(directory, "state", "templates", namedId(name), "versions");
+	versions = join(directory, "state", "templates");
 });
 
 afterEach(() => {
@@ -44,6 +54,29 @@ async function save(label: string, verify?: () => Promise<void>) {
 		saveProfileTemplate(dir, name, source, "about:blank", verify),
 	);
 }
+
+test("a rename changes only the database and publishing another template preserves both profiles", async () => {
+	const original = await save("kept");
+	const profile = join(versions, original.version);
+	const inode = statSync(profile).ino;
+	const renamed = await renameTemplate(name, "moved");
+	expect(renamed.version).toBe(original.version);
+	expect(statSync(profile).ino).toBe(inode);
+	const another = await save("other");
+	await expect(renameTemplate("moved", name)).rejects.toMatchObject({
+		code: "TEMPLATE_EXISTS",
+	});
+	expect(readdirSync(versions).sort()).toEqual(
+		[original.version, another.version].sort(),
+	);
+	expect(await Bun.file(join(profile, "fixture.txt")).text()).toBe("kept");
+	await removeTemplate(name);
+	expect(readdirSync(versions)).toEqual([original.version]);
+	renameSync(profile, join(directory, "missing"));
+	await expect(getTemplate("moved")).rejects.toMatchObject({
+		code: "TEMPLATE_RECORD_UNREADABLE",
+	});
+});
 
 test("reclaims replaced and interrupted template versions without affecting derived profiles", async () => {
 	const first = await save("first");
@@ -86,8 +119,8 @@ test("preserves the previous saved template and draft if the new snapshot fails 
 });
 
 test("serializes concurrent template publications and preserves the rejected draft", async () => {
-	const config = join(directory, "state", "config.json");
-	await Bun.write(config, '{"template":{"maxSavedCount":1}}');
+	const config = join(directory, "state");
+	setSettings(config, '{"template":{"maxSavedCount":1}}');
 	const other = "second";
 	const ready = Promise.withResolvers<void>();
 	let prepared = 0;
@@ -126,7 +159,7 @@ test("serializes concurrent template publications and preserves the rejected dra
 	expect((await renameTemplate(winner, "renamed")).name).toBe("renamed");
 	await removeTemplate("renamed");
 	await publish(draft.name);
-	await Bun.write(config, '{"template":{"maxSavedCount":"unlimited"}}');
+	setSettings(config, '{"template":{"maxSavedCount":"unlimited"}}');
 	await publish(winner);
 	expect((await listTemplates()).map(({ name }) => name)).toEqual(
 		[name, other].sort(),
@@ -211,4 +244,185 @@ test("failed restoration hides driver details and keeps the seed until startup c
 	await commit?.();
 	await restoreTemplateAuthState(profile, context);
 	expect(loads).toBe(2);
+});
+
+test.skipIf(process.getuid?.() === 0)(
+	"an interrupted last removal is retryable without blocking an unrelated save",
+	async () => {
+		const saved = await save("remove me");
+		const profile = join(versions, saved.version);
+		// Both macOS and Linux can move the parent but cannot clean the child.
+		await Bun.write(join(profile, "locked", "entry"), "private");
+		chmodSync(join(profile, "locked"), 0o500);
+		try {
+			await expect(removeTemplate(name)).rejects.toMatchObject({
+				code: "TEMPLATE_CLEANUP_PENDING",
+			});
+			expect(await listTemplates()).toEqual([]);
+			const other = await editTemplate("other", (key) =>
+				saveProfileTemplate(key, "other", source, undefined),
+			);
+			expect((await getTemplate("other"))?.saved).toEqual(other);
+			await expect(save("new")).rejects.toMatchObject({
+				code: "TEMPLATE_CLEANUP_PENDING",
+			});
+		} finally {
+			for (const file of readdirSync(versions)) {
+				const child = join(versions, file, "locked");
+				if (statSync(child, { throwIfNoEntry: false })) chmodSync(child, 0o700);
+			}
+		}
+		await removeTemplate(name);
+		const other = (await getTemplate("other"))?.saved;
+		expect(other).toBeDefined();
+		expect(readdirSync(versions)).toEqual([other?.version]);
+		const replacement = await save("replacement");
+		expect((await getTemplate(name))?.saved).toEqual(replacement);
+	},
+);
+
+test("a retry resumes an interrupted move before catalog removal", async () => {
+	const saved = await save("moved");
+	renameSync(
+		join(versions, saved.version),
+		join(versions, `.removing-${namedId(name)}-${saved.version}`),
+	);
+	await removeTemplate(name);
+	expect(await listTemplates()).toEqual([]);
+	expect(readdirSync(versions)).toEqual([]);
+});
+
+test("a lost removal reply cannot block other templates or delete a new one", async () => {
+	const saved = await save("before");
+	const original = storage();
+	await expect(
+		withStorage(
+			{
+				...original,
+				templates(root) {
+					const store = original.templates(root);
+					return {
+						...store,
+						remove(...args) {
+							store.remove(...args);
+							throw new Error("reply lost");
+						},
+					};
+				},
+			},
+			() => removeTemplate(name),
+		),
+	).rejects.toThrow("reply lost");
+	await editTemplate("other", (key) =>
+		saveProfileTemplate(key, "other", source, undefined),
+	);
+	await expect(renameTemplate("other", name)).rejects.toMatchObject({
+		code: "TEMPLATE_CLEANUP_PENDING",
+	});
+	await removeTemplate(name);
+	expect((await renameTemplate("other", name)).version).not.toBe(saved.version);
+});
+
+test("a failed catalog removal restores the exact template and keeps the original error", async () => {
+	const saved = await save("keep");
+	const original = storage();
+	await expect(
+		withStorage(
+			{
+				...original,
+				templates(root) {
+					return {
+						...original.templates(root),
+						remove() {
+							throw new Error("cannot commit");
+						},
+					};
+				},
+			},
+			() => removeTemplate(name),
+		),
+	).rejects.toThrow("cannot commit");
+	expect((await getTemplate(name))?.saved).toEqual(saved);
+	expect(readdirSync(versions)).toEqual([saved.version]);
+	expect(
+		await Bun.file(join(versions, saved.version, "fixture.txt")).text(),
+	).toBe("keep");
+});
+
+test("a retry never discards a staged profile when the catalog is missing", async () => {
+	const saved = await save("preserve");
+	const staged = join(versions, `.removing-${namedId(name)}-${saved.version}`);
+	renameSync(join(versions, saved.version), staged);
+	const database = join(directory, "state", "boathook.db");
+	const backup = join(directory, "backup.db");
+	renameSync(database, backup);
+	await expect(removeTemplate(name)).rejects.toMatchObject({
+		code: "TEMPLATE_RECORD_UNREADABLE",
+	});
+	expect(await Bun.file(join(staged, "fixture.txt")).text()).toBe("preserve");
+	renameSync(backup, database);
+	await removeTemplate(name);
+	expect(readdirSync(versions)).toEqual([]);
+});
+
+test("a failed first publication does not leave an orphan that blocks the next save", async () => {
+	const original = storage();
+	await expect(
+		withStorage(
+			{
+				...original,
+				templates(root) {
+					return {
+						...original.templates(root),
+						publish() {
+							throw new Error("write failed");
+						},
+					};
+				},
+			},
+			() => save("aborted"),
+		),
+	).rejects.toThrow("write failed");
+	expect(readdirSync(versions)).toEqual([]);
+	const saved = await save("retry");
+	expect(readdirSync(versions)).toEqual([saved.version]);
+});
+
+test("a missing catalog cannot turn existing template profiles into garbage", async () => {
+	const previous = await save("preserve");
+	renameSync(
+		join(directory, "state", "boathook.db"),
+		join(directory, "backup.db"),
+	);
+	await expect(save("different")).rejects.toMatchObject({
+		code: "TEMPLATE_RECORD_UNREADABLE",
+	});
+	expect(readdirSync(versions)).toEqual([previous.version]);
+	expect(
+		await Bun.file(join(versions, previous.version, "fixture.txt")).text(),
+	).toBe("preserve");
+});
+
+test("a lost reply after publication keeps the profile referenced by the catalog", async () => {
+	const original = storage();
+	const publication = withStorage(
+		{
+			...original,
+			templates(root) {
+				const store = original.templates(root);
+				return {
+					...store,
+					publish(...args) {
+						store.publish(...args);
+						throw new Error("lost reply");
+					},
+				};
+			},
+		},
+		() => save("kept"),
+	);
+	await expect(publication).rejects.toThrow("lost reply");
+	const target = join(directory, "restored");
+	await deriveTemplate(name, target);
+	expect(await Bun.file(join(target, "fixture.txt")).text()).toBe("kept");
 });

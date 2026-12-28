@@ -1,19 +1,26 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { resolveConfig } from "../../packages/core/src/config/session.ts";
+import { createSessionWriter } from "../../packages/core/src/daemon/checkpoint.ts";
 import { positiveDurationMs } from "../../packages/core/src/runtime/duration.ts";
-import {
-	createUsageClock,
-	isIdle,
-	readLastUsed,
-} from "../../packages/core/src/session/usage.ts";
+import { isIdle, readLastUsed } from "../../packages/core/src/session/usage.ts";
+import { sessionStore } from "../../packages/core/src/storage/index.ts";
 
 const dirs: string[] = [];
-async function usageFile() {
-	const dir = await mkdtemp(join(tmpdir(), "boathook-clock-"));
-	dirs.push(dir);
-	return join(dir, "stopped-usage.json");
+async function session() {
+	const root = await mkdtemp(join(tmpdir(), "boathook-clock-"));
+	dirs.push(root);
+	const dir = join(root, "sessions", "clock");
+	const store = sessionStore(dir);
+	const record = { name: "clock", config: await resolveConfig({}, dir, {}) };
+	function start(now?: () => number) {
+		const writer = createSessionWriter(dir, store.read(), now);
+		writer.publish(record, { version: 2, tabs: [] });
+		return writer.usage;
+	}
+	return { dir, start, store };
 }
 afterEach(async () => {
 	for (const dir of dirs.splice(0))
@@ -21,10 +28,10 @@ afterEach(async () => {
 });
 
 test("overlapping tab operations cannot move the UTC clock backwards across restart", async () => {
-	const path = await usageFile();
+	const { dir, start } = await session();
 	const first = Date.parse("2026-11-01T01:59:59.999-04:00");
 	let now = first;
-	const clock = await createUsageClock(path, () => now);
+	const clock = start(() => now);
 	const gate = Promise.withResolvers<void>();
 	async function slowTab() {
 		clock.touch();
@@ -33,7 +40,7 @@ test("overlapping tab operations cannot move the UTC clock backwards across rest
 	}
 	const slow = slowTab();
 	expect(clock.lastUsedAt).toBe("2026-11-01T05:59:59.999Z");
-	expect(await readLastUsed(path)).toBeNull();
+	expect(readLastUsed(dir)).toBeNull();
 	now++;
 	clock.touch();
 	clock.touch();
@@ -41,49 +48,55 @@ test("overlapping tab operations cannot move the UTC clock backwards across rest
 	gate.resolve();
 	await slow;
 	expect(clock.lastUsedAt).toBe("2026-11-01T06:00:00.000Z");
-	await clock.save();
-	expect(await readLastUsed(path)).toBe(clock.lastUsedAt);
-	const reopened = await createUsageClock(path, () => now);
+	clock.save();
+	expect(readLastUsed(dir)).toBe(clock.lastUsedAt);
+	const reopened = start(() => now);
 	reopened.touch();
 	expect(reopened.lastUsedAt).toBe(clock.lastUsedAt);
-	expect(await readLastUsed(path)).toBeNull();
+	expect(readLastUsed(dir)).toBeNull();
 	now = first + 2;
 	reopened.touch();
-	expect(await readLastUsed(path)).toBeNull();
+	expect(readLastUsed(dir)).toBeNull();
 	now += 60_000;
-	await reopened.save();
-	expect(await readLastUsed(path)).toBe("2026-11-01T06:00:00.001Z");
+	reopened.save();
+	expect(readLastUsed(dir)).toBe("2026-11-01T06:00:00.001Z");
 });
 
 test("a crash or failed shutdown write cannot expose the previous run's timestamp", async () => {
-	const path = await usageFile();
-	const first = await createUsageClock(path);
+	const { dir, start } = await session();
+	const first = start();
 	first.touch();
-	await first.save();
-	const next = await createUsageClock(path);
-	expect(await readLastUsed(path)).toBeNull();
-	await rm(dirname(path), { recursive: true });
+	first.save();
+	const next = start();
+	expect(readLastUsed(dir)).toBeNull();
+	await rm(sessionStore(dir).location);
 	next.touch();
-	await expect(next.save()).rejects.toThrow();
-	expect(await readLastUsed(path)).toBeNull();
+	expect(() => next.save()).toThrow();
+	expect(readLastUsed(dir)).toBeNull();
 });
 
 test("a session cannot start if its previous checkpoint cannot be revoked", async () => {
-	const path = await usageFile();
-	await mkdir(path);
-	await expect(createUsageClock(path)).rejects.toThrow();
+	const { dir, store, start } = await session();
+	const clock = start();
+	clock.touch();
+	clock.save();
+	const stale = store.read();
+	const current = start();
+	current.touch();
+	current.save();
+	expect(() => createSessionWriter(dir, stale)).toThrow();
+	expect(readLastUsed(dir)).toBe(current.lastUsedAt);
 });
 
 test("unknown history is never inferred from file timestamps", async () => {
-	const path = await usageFile();
-	expect(await readLastUsed(path)).toBeNull();
-	for (const value of [
-		"{",
-		"{}",
-		JSON.stringify({ lastUsedAt: "2026-12-15 00:00:00" }),
-	]) {
-		await Bun.write(path, value);
-		expect(await readLastUsed(path)).toBeNull();
+	const { dir, store, start } = await session();
+	expect(readLastUsed(dir)).toBeNull();
+	start();
+	const saved = store.read();
+	if (!saved) throw Error("missing seed");
+	for (const value of ["{", "{}", "2026-12-15 00:00:00"]) {
+		store.saveUsage(saved.revision, value);
+		expect(readLastUsed(dir)).toBeNull();
 	}
 });
 

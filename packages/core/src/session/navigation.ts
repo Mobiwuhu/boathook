@@ -1,7 +1,6 @@
-import { copyFileSync } from "node:fs";
 import { z } from "zod";
 import { newTabId } from "./name.ts";
-import { readTabSnapshot, tabSnapshotSchema } from "./tab-state.ts";
+import { type TabSnapshot, tabSnapshotSchema } from "./tab-state.ts";
 
 export const navigationSchema = tabSnapshotSchema.safeExtend({
 	requireActiveNavigation: z.boolean(),
@@ -10,14 +9,23 @@ export const navigationSchema = tabSnapshotSchema.safeExtend({
 
 export type NavigationPlan = z.infer<typeof navigationSchema>;
 
+// Carry the revision observed with the launch config and tab checkpoint.
+export const launchPlanSchema = z.object({
+	navigation: navigationSchema,
+	previous: z
+		.object({
+			revision: z.string().min(1),
+			lastUsedAt: z.iso.datetime({ precision: 3 }).nullable(),
+		})
+		.nullable(),
+});
+export type LaunchPlan = z.infer<typeof launchPlanSchema>;
+
 export function planNavigation(
-	statePath: string,
+	saved: TabSnapshot | null,
 	entryUrl: string | undefined,
 	useEntry: boolean,
 ): NavigationPlan {
-	const saved = readTabSnapshot(statePath, () =>
-		copyFileSync(statePath, `${statePath}.corrupt-${Date.now()}`),
-	);
 	if (saved && saved.tabs.length === 0 && !useEntry)
 		return { ...saved, requireActiveNavigation: false, pluginUrl: entryUrl };
 	const activeTab = saved?.tabs.find(({ id }) => id === saved.activeTabId);

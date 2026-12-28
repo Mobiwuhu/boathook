@@ -136,6 +136,32 @@ test("each protected platform covers every smoke suite exactly once", () => {
 	}
 });
 
+test("Intel Mac isolates timing-sensitive suites and keeps either failure", () => {
+	const step = ci.intel.steps.find(
+		(s) => s.name === "Run boathook session smoke tests",
+	);
+	if (!step?.run) throw Error("missing smoke step");
+	// Trace the workflow's Bun invocations without launching browsers in this test.
+	const script = `
+		bun() {
+			printf '%s\\n' "$*"
+			[[ "$*" != "run test:integration $FAIL" ]]
+		}
+		${step.run}`;
+	for (const pair of ["input network", "lifecycle config"]) {
+		const names = pair.split(" ");
+		for (const fail of ["", ...names]) {
+			const result = Bun.spawnSync(["bash", "-e", "-c", script], {
+				env: { ...process.env, GITHUB_JOB: "intel", SUITES: pair, FAIL: fail },
+			});
+			expect(result.stdout.toString().trim().split("\n")).toEqual(
+				names.map((name) => `run test:integration ${name}`),
+			);
+			expect(result.exitCode).toBe(fail ? 1 : 0);
+		}
+	}
+});
+
 test("a protected status requires every shard, including both Linux model checks", () => {
 	const gate = ci.test.steps[0];
 	if (!gate?.run) throw Error("missing platform gate");

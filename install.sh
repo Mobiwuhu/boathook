@@ -1,44 +1,5 @@
 #!/usr/bin/env bash
 # The bootstrap installer also runs through bash before Bun is available.
-installer_locale() {
-  local config="${BOATHOOK_STATE_DIR:-$HOME/.boathook}/config.json"
-  [[ -r $config ]] || return 0
-  awk '
-    {
-      line = $0
-      while (length(line)) {
-        if (comment) {
-          end = index(line, "*/")
-          if (!end) break
-          line = substr(line, end + 2)
-          comment = 0
-        } else if (sub(/^[[:space:]]+/, "", line)) continue
-        else if (line ~ /^\/\//) break
-        else if (sub(/^\/\*/, "", line)) comment = 1
-        else {
-          if (match(line, /^"([^"\\]|\\.)*"/)) token = substr(line, 1, RLENGTH)
-          else token = substr(line, 1, 1)
-          line = substr(line, length(token) + 1)
-          if (depth == 1 && top == "{") {
-            if (field == 2) {
-              if (token == "\"zh-CN\"") language = "zh-CN"
-              else language = "en"
-              field = 0
-            } else if (field == 1 && token == ":") field = 2
-            else if ((previous == "{" || previous == ",") && token == "\"language\"") field = 1
-          }
-          if (token == "{" || token == "[") {
-            if (depth == 0) top = token
-            depth++
-          } else if (token == "}" || token == "]") depth--
-          previous = token
-        }
-      }
-    }
-    END { if (depth == 0 && !comment) print language }
-  ' "$config"
-}
-
 installer_text() {
   case "${installer_language:-en}:$1" in
     # BEGIN GENERATED I18N
@@ -54,7 +15,7 @@ SHA-256 %s' ;;
     en:chromeSha) printf '%s' 'Chrome ZIP verification failed. Download it again.' ;;
     en:commandEntry) printf '%s' 'Command entry %s' ;;
     en:complete) printf '%s' 'Installation complete. Run %s --version to check the command entry.' ;;
-    en:configCreated) printf '%s' 'Created %s. Regular sessions stop after one idle day and their data is permanently deleted after seven. Comment out deleteIfIdleFor to keep session data.' ;;
+    en:configCreated) printf '%s' 'Created global settings. Regular sessions stop after one idle day and their data is permanently deleted after seven. To keep the data, run boathook config global unset session.deleteIfIdleFor.' ;;
     en:coreVerification) printf '%s' 'Core file verification failed. Get the release archive again.' ;;
     en:entryChanged) printf '%s' 'The boathook command entry changed during the upgrade. Check the version and try again.' ;;
     en:entryOccupied) printf '%s' 'Another command already uses %s. Choose a different BOATHOOK_BIN_DIR.' ;;
@@ -70,10 +31,13 @@ SHA-256 %s' ;;
     en:ffmpegSha) printf '%s' 'FFmpeg ZIP verification failed. Download it again.' ;;
     en:installBun) printf '%s' 'Install Bun %s and try again.' ;;
     en:installTool) printf '%s' 'Install %s and try again.' ;;
+    en:interruptedMigration) printf '%s' 'An interrupted import needs review. Keep the backup and inspect %s before retrying.' ;;
     en:invalidChromeOverride) printf '%s' 'BOATHOOK_CHROME_EXECUTABLE must point to an executable Chrome.' ;;
     en:invalidManifest) printf '%s' 'The release manifest is invalid. Get the release archive again.' ;;
     en:invalidPluginFile) printf '%s' 'The release archive contains an invalid plugin filename.' ;;
+    en:jsonEntry) printf '%s' 'Use the original 9.5.0, 9.6.0 or 9.7.0 release installation and its command entry to import JSON data.' ;;
     en:latestUsage) printf '%s' 'Usage: bash install.sh --latest [--yes].' ;;
+    en:migrationEntry) printf '%s' 'Keep the original boathook release and its command entry in place for migration.' ;;
     en:missingChromeLibraries) printf '%s' 'Install the missing Chrome system libraries listed above and run the installer again.' ;;
     en:newSessionNetworkChecks) printf '%s' 'New sessions disable Chrome local network access checks by default.' ;;
     en:noPlugins) printf '%s' 'none' ;;
@@ -101,7 +65,7 @@ SHA-256 %s' ;;
     zh-CN:chromeSha) printf '%s' 'Chrome ZIP 校验失败，请重新下载。' ;;
     zh-CN:commandEntry) printf '%s' '命令入口 %s' ;;
     zh-CN:complete) printf '%s' '安装完成。运行 %s --version 检查命令入口。' ;;
-    zh-CN:configCreated) printf '%s' '已创建 %s。普通会话闲置 1 天后停机，闲置满 7 天后永久删除会话资料。注释掉 deleteIfIdleFor 可保留资料。' ;;
+    zh-CN:configCreated) printf '%s' '已初始化全局配置。普通会话闲置 1 天后停机，闲置满 7 天后永久删除会话资料。如要保留资料，请执行 boathook config global unset session.deleteIfIdleFor。' ;;
     zh-CN:coreVerification) printf '%s' '核心文件校验失败，请重新获取发行包。' ;;
     zh-CN:entryChanged) printf '%s' 'boathook 命令入口在升级期间已更改，请重新检查版本后重试。' ;;
     zh-CN:entryOccupied) printf '%s' '已有其他命令占用 %s，请指定其他 BOATHOOK_BIN_DIR。' ;;
@@ -117,10 +81,13 @@ SHA-256 %s' ;;
     zh-CN:ffmpegSha) printf '%s' 'FFmpeg ZIP 校验失败，请重新下载。' ;;
     zh-CN:installBun) printf '%s' '请安装 Bun %s 后重试。' ;;
     zh-CN:installTool) printf '%s' '请安装 %s 后重试。' ;;
+    zh-CN:interruptedMigration) printf '%s' '发现未完成的迁移。请保留备份，检查 %s 后再重试。' ;;
     zh-CN:invalidChromeOverride) printf '%s' 'BOATHOOK_CHROME_EXECUTABLE 必须指向可执行的 Chrome。' ;;
     zh-CN:invalidManifest) printf '%s' '发行清单无效，请重新获取发行包。' ;;
     zh-CN:invalidPluginFile) printf '%s' '发行包包含无效的插件文件名。' ;;
+    zh-CN:jsonEntry) printf '%s' '请保留 9.5.0、9.6.0 或 9.7.0 原发行版及对应命令入口，再迁移 JSON 数据。' ;;
     zh-CN:latestUsage) printf '%s' '用法为 bash install.sh --latest [--yes]。' ;;
+    zh-CN:migrationEntry) printf '%s' '迁移数据时请保留原来的 boathook 发行版及其命令入口。' ;;
     zh-CN:missingChromeLibraries) printf '%s' 'Chrome 缺少上述系统库，请安装后重新运行。' ;;
     zh-CN:newSessionNetworkChecks) printf '%s' '新会话默认关闭 Chrome 本地网络访问检查。' ;;
     zh-CN:noPlugins) printf '%s' '无' ;;
@@ -149,7 +116,6 @@ installer_print() {
 }
 
 installer_fail() { installer_print "$@" >&2; exit 1; }
-installer_language=$(installer_locale)
 
 if [[ ${BASH_SOURCE[0]-$0} != "$0" ]]; then return 0; fi
 set -euo pipefail
@@ -202,7 +168,12 @@ install_latest_release() (
     installer_fail releaseSha
   fi
   tar -xzf "$download_dir/$archive" -C "$download_dir"
-  "${installer_command[@]}" "$download_dir/boathook-$platform/install.sh" "$@"
+  # curl | bash consumes stdin. Restore terminal input only for an interactive install.
+  if [[ ! -t 0 && -t 1 && -t 2 && $# == 0 ]] && ( : </dev/tty ) 2>/dev/null; then
+    "${installer_command[@]}" "$download_dir/boathook-$platform/install.sh" "$@" </dev/tty
+  else
+    "${installer_command[@]}" "$download_dir/boathook-$platform/install.sh" "$@"
+  fi
 )
 
 if [[ ${1-} == --latest ]]; then
@@ -224,7 +195,9 @@ run_installer() { env -u BUN_BE_BUN ./bin/boathook --boathook-install "$@"; }
 verify_release_runtime() {
   [[ -x "$1/chrome/chrome" ]] || installer_fail chromeExecutable "$1/chrome/chrome"
   [[ -x "$1/browsers/$ffmpeg_dir/$ffmpeg_exe" ]] || installer_fail ffmpegExecutable "$1/browsers/$ffmpeg_dir/$ffmpeg_exe"
-  env -u BOATHOOK_CHROME_EXECUTABLE -u BUN_BE_BUN "$1/bin/boathook" --json doctor
+  local probe="$store"
+  if [[ -n $migration ]]; then probe="$1/.doctor"; fi
+  env -u BOATHOOK_CHROME_EXECUTABLE -u BUN_BE_BUN BOATHOOK_STATE_DIR="$probe" "$1/bin/boathook" --json doctor
 }
 tools=(curl unzip "${checksum_command[0]}" "${lock_command[0]}")
 if [[ $platform == linux-x64 ]]; then tools+=(ldd); fi
@@ -234,6 +207,30 @@ done
 "${checksum_command[@]}" --check --quiet checksums.txt || installer_fail releaseVerification
 "${checksum_command[@]}" --check --quiet core-checksums.txt || installer_fail coreVerification
 
+resolve_install_paths
+# Probe before even reading the language from SQLite. The plugin catalog is
+# shared by both layouts. A backup archive is never a migration trigger.
+migration=""
+for marker in "$store/config.json" "$store/run/retention-entry.json" \
+  "$store/sessions/"*/{session,tabs}.json "$store/templates/"*/current.json; do
+  if [[ -e $marker || -L $marker ]]; then migration=migrate; break; fi
+done
+[[ ! -e $store/.json-upgrade && ! -L $store/.json-upgrade ]] || installer_fail interruptedMigration "$store/.json-upgrade"
+[[ -f install-state.mjs && ! -L install-state.mjs ]] || installer_fail releaseVerification
+if [[ -z $migration && -f $store/boathook.db ]]; then
+  operation=$(BOATHOOK_STATE_DIR="$store" run_installer probe)
+  case "$operation" in
+    upgrade-db) migration=upgrade-db ;;
+    current) ;;
+    *) installer_fail releaseVerification ;;
+  esac
+fi
+if [[ -n $migration ]]; then
+  check_command_entry
+  [[ -L $entry && -x $entry && ! -L $store && -O $store && ! -L $store/releases && -O $store/releases ]] || installer_fail migrationEntry
+else
+  installer_language=$(BOATHOOK_STATE_DIR="$store" run_installer language)
+fi
 manifest_text=$(run_installer manifest "$(installer_text noPlugins)") || installer_fail readManifest
 manifest=()
 while IFS= read -r line; do manifest+=("$line"); done <<< "$manifest_text"
@@ -247,7 +244,6 @@ while IFS= read -r line; do manifest+=("$line"); done <<< "$manifest_text"
 version=${manifest[0]}
 ffmpeg_dir=${manifest[10]}
 ffmpeg_exe=${manifest[11]}
-resolve_install_paths
 release="$store/releases/$version"
 installer_print releasePath "$version" "$release"
 installer_print commandEntry "$entry"
@@ -256,12 +252,18 @@ installer_print chromeRelease "${manifest[2]}" "${manifest[3]}" "${manifest[4]}"
 installer_print ffmpegRelease "${ffmpeg_dir#ffmpeg-}" "${manifest[8]}" "${manifest[9]}"
 installer_print pluginIds "${manifest[7]}"
 if [[ ${1-} == --dry-run ]]; then
-  BOATHOOK_STATE_DIR="$store" run_installer inspect
+  if [[ -n $migration ]]; then
+    BOATHOOK_STATE_DIR="$store" run_installer "$migration" "$entry" "$release/bin/boathook" --dry-run
+  else
+    BOATHOOK_STATE_DIR="$store" run_installer inspect
+  fi
   exit 0
 fi
 
-mkdir -p -- "$store/releases"
-exec 9>"$store/releases/.install.lock"
+mkdir -p -- "$store/releases" "$store/locks"
+[[ ! -L "$store/locks" && -O "$store/locks" && ! -L "$store/locks/install.lock" ]] || installer_fail releaseVerification
+chmod 700 "$store/locks"
+exec 9>>"$store/locks/install.lock"
 "${lock_command[@]}" 9
 check_command_entry
 if [[ -d $release ]]; then
@@ -304,6 +306,12 @@ MAC_CHROME_LAUNCHER
   verify_release_runtime "$stage"
   run_installer rename "$stage" "$release"
   trap - EXIT
+fi
+if [[ -n $migration ]]; then
+  check_command_entry
+  BOATHOOK_STATE_DIR="$store" run_installer "$migration" "$entry" "$release/bin/boathook" "${1-}"
+  installer_print complete "$entry"
+  exit 0
 fi
 previous=""
 if [[ -L $entry ]]; then

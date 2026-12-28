@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { t } from "@boathook/i18n";
@@ -10,7 +11,7 @@ import {
 	readJson,
 	writeRecord,
 } from "../storage/files.ts";
-import { stateRoot } from "../storage/paths.ts";
+import { lockDirectory, stateRoot } from "../storage/paths.ts";
 import { pluginManifestFile, pluginManifestSchema } from "./manifest.ts";
 
 const installedPluginSchema = pluginManifestSchema.extend({
@@ -33,9 +34,11 @@ export function pluginDirectory(): string {
 }
 
 export function withPluginCatalogLock<T>(run: () => Promise<T>): Promise<T> {
-	ensurePrivateDirectory(stateRoot());
-	const directory = ensurePrivateDirectory(pluginDirectory());
-	return withPathLock(join(directory, "install.lock"), run);
+	return withPathLock(join(lockDirectory(), "plugins.lock"), () => {
+		const dir = pluginDirectory();
+		if (lstatSync(dir, { throwIfNoEntry: false })) ensurePrivateDirectory(dir);
+		return run();
+	});
 }
 
 export async function installedPlugins(): Promise<

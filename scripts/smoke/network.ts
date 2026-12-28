@@ -1,19 +1,23 @@
 // Usage: bun run test:network
 // Build the CLI and headers plugin first. Requires Chrome and openssl.
 // BOATHOOK_SMOKE_CHROME selects a Chrome executable. All traffic is loopback.
+import "@boathook/core/storage";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { withLanguage } from "@boathook/i18n";
-import { readToken } from "../../packages/core/src/ipc/auth.ts";
 import { sendPayload } from "../../packages/core/src/ipc/client.ts";
 import {
 	inspectProcess,
 	instanceArgument,
 } from "../../packages/core/src/runtime/process-identity.ts";
 import { namedId } from "../../packages/core/src/session/paths.ts";
+import { readSession } from "../../packages/core/src/session/store.ts";
+import { storage } from "../../packages/core/src/storage/index.ts";
+import { holdWriter } from "../../test/support/hold-writer.ts";
+import { setSettings } from "../../test/support/records.ts";
 import { checkDriver } from "./driver.ts";
 import { buildFixtureSdk } from "./plugin-sdk.ts";
 
@@ -261,7 +265,16 @@ export default async ({ page, context, input }) => {
 	await Bun.write(configPath, config);
 	await start("qa", "--config", configPath);
 	assert.deepEqual(visits.get("/page/qa"), initial);
-	const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
+	const localConfig = storage().settings(env.BOATHOOK_STATE_DIR).location;
+	const updateSettings = (source: string | object) =>
+		setSettings(env.BOATHOOK_STATE_DIR, source);
+	function stored(name: string) {
+		const saved = readSession(
+			join(env.BOATHOOK_STATE_DIR, "sessions", namedId(name)),
+		);
+		assert(saved);
+		return saved;
+	}
 	const help = () => session("qa", "help", "plugin", "headers", "list");
 	const pluginLanguage = () =>
 		session("qa", "plugin", "network-peer", "language");
@@ -297,7 +310,7 @@ export default async ({ page, context, input }) => {
 		(await command("--session", "qa", "hover", "#ok")).stdout.trim();
 	assert.equal(await hover(), "Hovered #ok");
 	assert.match(await validation(), /Choose --full or --selector/);
-	await Bun.write(localConfig, '{"language":"zh-CN"}');
+	updateSettings('{"language":"zh-CN"}');
 	assert.equal(await pluginLanguage(), "zh-CN");
 	assert.equal(await hover(), "已悬停在 #ok 上");
 	assert.match(await validation(), /请选择 --full 或 --selector/);
@@ -309,20 +322,20 @@ export default async ({ page, context, input }) => {
 	);
 	const chineseError = await missingOption();
 	const inspected = await session("qa", "config", "inspect");
-	const startup = (await Bun.file(inspected.path).json()).config;
+	const startup = stored("qa").config;
 	assert.equal(startup.revision, inspected.revision);
 	assert.deepEqual(startup.browser, {
 		headed: false,
 		args: [],
 		serviceWorkers: "block",
 	});
-	assert.equal(startup.commands.timeout, "25s");
+	assert.equal(startup.commands?.timeout, "25s");
 	assert.equal(
-		startup.commands.timeout,
+		startup.commands?.timeout,
 		inspected.settings.commands.timeout.value,
 	);
-	assert.equal(startup.language, undefined);
-	assert.equal(startup.session.deleteIfIdleFor, undefined);
+	assert(!Object.hasOwn(startup, "language"));
+	assert(!Object.hasOwn(startup.session ?? {}, "deleteIfIdleFor"));
 	assert.deepEqual(inspected.settings.language, {
 		value: "zh-CN",
 		policy: "global",
@@ -335,10 +348,11 @@ export default async ({ page, context, input }) => {
 	assert.equal(inspected.settings.session.stopIfIdleFor.scope, "session");
 	assert.equal(inspected.settings.session.deleteIfIdleFor.value, null);
 	assert.equal(inspected.settings.session.deleteIfIdleFor.scope, "global");
-	const token = readToken(
-		join(env.BOATHOOK_STATE_DIR, "run", namedId("qa"), "daemon.token"),
-	);
+	const token = storage()
+		.session(env.BOATHOOK_STATE_DIR, namedId("qa"))
+		.endpoint()?.token;
 	assert(token);
+	assert(!JSON.stringify(inspected).includes(token));
 	const missingTab = (language: "en" | "zh-CN") =>
 		withLanguage(language, () =>
 			sendPayload(
@@ -372,7 +386,7 @@ export default async ({ page, context, input }) => {
 		JSON.parse(chineseError.stdout).error.message,
 		/\p{Script=Han}/u,
 	);
-	await rm(localConfig);
+	updateSettings({});
 	assert.equal(await pluginLanguage(), "en");
 	assert.equal((await run("session", "status", "qa")).pid, activePid);
 	assert.match(await validation(), /Choose --full or --selector/);
@@ -410,9 +424,9 @@ export default async ({ page, context, input }) => {
 	const active = await run("session", "status", "qa");
 	for (const args of [
 		["config", "validate"],
-		["session", "restart", "qa"],
+		["session", "restart", "qa", "--config"],
 	]) {
-		const rejected = await command("--json", ...args, "--config", badConfig);
+		const rejected = await command("--json", ...args, badConfig);
 		assert.notEqual(rejected.code, 0);
 		assert.equal(
 			JSON.parse(rejected.stdout).error.code,
@@ -518,6 +532,37 @@ export default async ({ page, context, input }) => {
 	await verifyTraffic("qa", "localhost", [null, null, "peer"]);
 	const before = await changed("list");
 	const savedBefore = await session("qa", "config", "inspect");
+	// A valid rule reaches Chrome before persistence. Block only the commit
+	// and verify both the saved record and actual traffic after compensation.
+	const sessionStore = storage().session(env.BOATHOOK_STATE_DIR, namedId("qa"));
+	const prior = sessionStore.read();
+	assert(prior);
+	const releaseWriter = holdWriter(sessionStore.location);
+	try {
+		const blocked = await command(
+			"--json",
+			"--session",
+			"qa",
+			"plugin",
+			"headers",
+			"replace",
+			"--header",
+			"x-qa-route=uncommitted_fixture",
+		);
+		assert.equal(blocked.code, 3, blocked.stdout);
+		assert.equal(JSON.parse(blocked.stdout).error.code, "STORAGE_BUSY");
+	} finally {
+		releaseWriter();
+	}
+	const restored = sessionStore.read();
+	assert.equal(restored?.revision, prior.revision);
+	assert.deepEqual(restored?.record, prior.record);
+	assert.deepEqual(await changed("list"), before);
+	assert.equal((await run("session", "status", "qa")).pid, activePid);
+	await verifyTraffic("qa", "127.0.0.1", other);
+	console.log(
+		"PASS: a busy store preserves the daemon and saved settings and restores HTTP/HTTPS/WS/WSS rules",
+	);
 	const result = await command(
 		"--json",
 		"--session",
@@ -557,7 +602,7 @@ export default async ({ page, context, input }) => {
 		"headers",
 	);
 	const { path } = current;
-	const saved = await Bun.file(path).json();
+	const saved = stored("qa");
 	assert.deepEqual(saved.config.defaulted, startup.defaulted);
 	assert.deepEqual(saved.config.browser, startup.browser);
 	assert.deepEqual(saved.config.commands, startup.commands);
@@ -593,7 +638,7 @@ export default async ({ page, context, input }) => {
 	);
 
 	// Only the edited plugin stays local when the global list changes.
-	await Bun.write(localConfig, config);
+	updateSettings(config);
 	await run("session", "restart", "plain");
 	await verifyTraffic("plain", "127.0.0.1", initial);
 	await session(
@@ -604,8 +649,7 @@ export default async ({ page, context, input }) => {
 		"--header",
 		"x-qa-route=local",
 	);
-	await Bun.write(
-		localConfig,
+	updateSettings(
 		JSON.stringify({ plugins: JSON.parse(config).plugins.slice(0, 1) }),
 	);
 	await run("session", "restart", "plain");
@@ -615,7 +659,7 @@ export default async ({ page, context, input }) => {
 	const replace = join(scratch, "replace.json");
 	await Bun.write(replace, '{"session":{"stopIfIdleFor":"90s"},"plugins":[]}');
 	await run("session", "restart", "plain", "--config", replace);
-	await Bun.write(localConfig, config);
+	updateSettings(config);
 	assert.equal((await run("session", "restart", "plain")).idleTimeout, 90);
 	await verifyTraffic("plain", "127.0.0.1", empty);
 	await Bun.write(replace, "{}");
@@ -625,22 +669,22 @@ export default async ({ page, context, input }) => {
 	const defaults = JSON.parse(config);
 	defaults.plugins[0].options.set = { "x-qa-route": "refreshed" };
 	defaults.session = { stopIfIdleFor: "10m" };
-	await Bun.write(localConfig, JSON.stringify(defaults));
+	updateSettings(JSON.stringify(defaults));
 	const toggle = (operation: string) =>
 		session("plain", "plugin", operation, "network-peer");
 	assert.equal((await toggle("disable")).restarted, true);
 	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
 	await verifyTraffic("plain", "127.0.0.1", ["refreshed", null, null]);
 	const refreshed = await session("plain", "config", "inspect");
-	const persisted = (await Bun.file(refreshed.path).json()).config;
+	const persisted = stored("plain").config;
 	assert.equal(persisted.revision, refreshed.revision);
-	assert.equal(persisted.session.stopIfIdleFor, "10m");
+	assert.equal(persisted.session?.stopIfIdleFor, "10m");
 	assert.equal(
-		persisted.session.stopIfIdleFor,
+		persisted.session?.stopIfIdleFor,
 		refreshed.settings.session.stopIfIdleFor.value,
 	);
 	assert.deepEqual(refreshed.settings.plugins.overrides, ["network-peer"]);
-	await Bun.write(localConfig, config);
+	updateSettings(config);
 	assert.equal((await toggle("disable")).restarted, false);
 	assert.equal((await run("session", "status", "plain")).idleTimeout, 600);
 	assert.equal((await toggle("enable")).restarted, true);
@@ -649,7 +693,7 @@ export default async ({ page, context, input }) => {
 	console.log(
 		"PASS: plugin restarts refresh unpinned defaults while unchanged commands keep the live session",
 	);
-	await rm(localConfig);
+	updateSettings({});
 	console.log(
 		"PASS: global plugins follow by ID, edits pin one ID, [] blocks inheritance and {} restores it",
 	);
@@ -659,17 +703,25 @@ export default async ({ page, context, input }) => {
 		"config",
 		"inspect",
 	);
-	const tabsPath = join(dirname(qbConfig), "tabs.json");
-	const runtime = join(
+	assert.equal(qbConfig, localConfig);
+	const qbKey = namedId("qb");
+	const qbStore = storage().session(env.BOATHOOK_STATE_DIR, qbKey);
+	const owner = join(
 		env.BOATHOOK_STATE_DIR,
-		"run",
-		basename(dirname(qbConfig)),
+		"sessions",
+		qbKey,
+		"daemon-instance.json",
 	);
-	const tabsBeforeDisconnect = await Bun.file(tabsPath).text();
-	const instance = await Bun.file(join(runtime, "process.json")).json();
-	const lock = await readlink(
-		join(dirname(qbConfig), "profile", "SingletonLock"),
-	);
+	const profile = join(env.BOATHOOK_STATE_DIR, "sessions", qbKey, "profile");
+	const tabsBeforeDisconnect = qbStore.read()?.tabs;
+	assert(tabsBeforeDisconnect);
+	const instance = qbStore.endpoint();
+	assert(instance);
+	assert.deepEqual(await Bun.file(owner).json(), {
+		id: instance.id,
+		pid: instance.pid,
+	});
+	const lock = await readlink(join(profile, "SingletonLock"));
 	const chromePid = Number(lock.match(/-(\d+)$/)?.[1]);
 	assert(
 		inspectProcess(chromePid)?.hasArgument(
@@ -690,18 +742,12 @@ export default async ({ page, context, input }) => {
 	assert.equal(disconnected.state, "stopped");
 	assert(Date.parse(disconnected.lastUsedAt) >= disconnectedAt);
 	assert(Date.parse(disconnected.lastUsedAt) <= Date.now());
-	assert.deepEqual(
-		await Bun.file(join(dirname(qbConfig), "stopped-usage.json")).json(),
-		{ lastUsedAt: disconnected.lastUsedAt },
-	);
-	for (const path of [
-		join(runtime, "process.json"),
-		join(runtime, "daemon.token"),
-		socketPath,
-	])
+	assert.equal(qbStore.read()?.lastUsedAt, disconnected.lastUsedAt);
+	assert.equal(qbStore.endpoint(), null);
+	for (const path of [owner, socketPath])
 		await assert.rejects(lstat(path), { code: "ENOENT" });
 	assert.equal(await Bun.file(cleanupMarker).text(), "/page/qb");
-	assert.equal(await Bun.file(tabsPath).text(), tabsBeforeDisconnect);
+	assert.deepEqual(qbStore.read()?.tabs, tabsBeforeDisconnect);
 	console.log(
 		"PASS: browser disconnect preserves tabs, cleans up plugins and records the exit time",
 	);

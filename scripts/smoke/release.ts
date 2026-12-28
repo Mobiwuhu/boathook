@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readdir,
+	realpath,
+	rm,
+	stat,
+	symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
+import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
 import {
 	checkNpmArchive,
 	npmArchiveName,
@@ -20,9 +30,7 @@ env.BOATHOOK_STATE_DIR = join(storage, "state");
 env.BOATHOOK_BIN_DIR = join(storage, "bin");
 env.PLAYWRIGHT_BROWSERS_PATH = join(storage, "empty-browser-cache");
 const binary = join(env.BOATHOOK_BIN_DIR, "boathook");
-const localConfig = join(env.BOATHOOK_STATE_DIR, "config.json");
 const npmDirectory = process.env.BOATHOOK_SMOKE_NPM_DIR;
-const releaseDirectoryName = `boathook-${process.platform}-${process.arch}`;
 
 async function run(args: string[], cwd = storage): Promise<string> {
 	const child = Bun.spawn(args, {
@@ -121,31 +129,121 @@ try {
 				name,
 			);
 		}
+		// The AOT binary must be able to load the verified installer-only module
+		// without a separate Bun installation or touching real user state.
+		assert.match(
+			await Bun.file(join(release, "checksums.txt")).text(),
+			/^[a-f0-9]{64} {2}install-state[.]mjs$/m,
+		);
+		if (!plugins.length && Bun.semver.order(version, "9.7.0") > 0) {
+			const fixture = join(storage, "legacy");
+			const old = join(fixture, "releases/9.7.0/bin/boathook");
+			await mkdir(dirname(old), { recursive: true, mode: 0o700 });
+			await mkdir(join(fixture, "run"));
+			await Bun.write(join(fixture, "config.json"), "{}");
+			await Bun.write(
+				old,
+				`#!/bin/sh
+case "$2" in
+version) echo '{"ok":true,"data":{"version":"boathook 9.7.0 (test)"}}' ;;
+session) test "$3" = list || exit 1; echo '{"ok":true,"data":[]}' ;;
+*) exit 1 ;;
+esac
+`,
+			);
+			await chmod(old, 0o700);
+			await symlink(old, join(fixture, "boathook"));
+			const preview = await run(
+				[
+					"env",
+					`BOATHOOK_STATE_DIR=${fixture}`,
+					`BOATHOOK_BIN_DIR=${fixture}`,
+					"bash",
+					"install.sh",
+					"--dry-run",
+				],
+				release,
+			);
+			assert.match(preview, /Import 9.7.0 JSON/);
+			await assert.rejects(stat(join(fixture, "boathook.db")), {
+				code: "ENOENT",
+			});
+		}
 		await run(["bash", "install.sh", "--dry-run"], release);
-		if (index === 0) assert.equal(await Bun.file(localConfig).exists(), false);
+		if (index === 0)
+			await assert.rejects(stat(env.BOATHOOK_STATE_DIR), { code: "ENOENT" });
 		await run(["bash", "install.sh"], release);
+		// Check the packaged CLI on each release runner, including both Macs.
+		const check = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				"upgrade",
+				"--archive",
+				resolve(archive),
+				"--check",
+			]),
+		);
+		assert.equal(check.data.state, "current");
+		assert.equal(check.data.fromVersion, version);
+		assert.equal(check.data.toVersion, version);
+		const exportSettings = async (name: string) => {
+			const path = join(directory, name);
+			const { data } = JSON.parse(
+				await run([
+					binary,
+					"--json",
+					"config",
+					"global",
+					"export",
+					"--out",
+					path,
+				]),
+			);
+			assert.equal(data.path, path);
+			assert.equal((await stat(path)).mode & 0o777, 0o600);
+			return { source: await Bun.file(path).text(), revision: data.revision };
+		};
+		const initial = await exportSettings("installed.jsonc");
 		if (index === 0) {
-			assert.deepEqual(Bun.JSONC.parse(await Bun.file(localConfig).text()), {
+			assert.equal(initial.revision, 1);
+			assert.deepEqual(Bun.JSONC.parse(initial.source), {
 				language: "en",
 				browser: {
 					args: ["--disable-features=LocalNetworkAccessChecks"],
 				},
 				session: { stopIfIdleFor: "1d", deleteIfIdleFor: "7d" },
 			});
-			assert.equal((await stat(localConfig)).mode & 0o777, 0o600);
 		}
 		const installedRelease = join(env.BOATHOOK_STATE_DIR, "releases", version);
 		assert.deepEqual(await readdir(join(installedRelease, "bin")), [
 			"boathook",
 		]);
+		await assert.rejects(stat(join(installedRelease, "install-state.mjs")), {
+			code: "ENOENT",
+		});
 		const runtimeFiles = ["bin/boathook", "chrome/chrome"];
 		const runtimeInodes = await Promise.all(
 			runtimeFiles.map(
 				async (file) => (await stat(join(installedRelease, file))).ino,
 			),
 		);
-		const custom = '{"browser":{"args":[]}}';
-		await Bun.write(localConfig, custom);
+		const custom = '// Preserve this comment\n{"browser":{"args":[]}}';
+		const input = join(directory, "custom.jsonc");
+		await Bun.write(input, custom);
+		const { data: saved } = JSON.parse(
+			await run([
+				binary,
+				"--json",
+				"config",
+				"global",
+				"apply",
+				input,
+				"--if-revision",
+				String(initial.revision),
+			]),
+		);
+		assert.equal(saved.revision, initial.revision + 1);
 		const listPlugins = async () =>
 			JSON.parse(await run([binary, "--json", "plugin", "list"])).data;
 		const installed = await listPlugins();
@@ -155,7 +253,10 @@ try {
 			installed,
 			"Reinstalling the same version must reuse installed plugin entries",
 		);
-		assert.equal(await Bun.file(localConfig).text(), custom);
+		assert.deepEqual(await exportSettings("reinstalled.jsonc"), {
+			source: custom,
+			revision: saved.revision,
+		});
 		assert.deepEqual(
 			await Promise.all(
 				runtimeFiles.map(

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { ensurePrivateDirectory } from "./files.ts";
 
 export function stateRoot(): string {
 	return resolve(
@@ -7,6 +8,8 @@ export function stateRoot(): string {
 	);
 }
 
-export function localConfigPath(): string {
-	return join(stateRoot(), "config.json");
+export function lockDirectory() {
+	return ensurePrivateDirectory(
+		join(ensurePrivateDirectory(stateRoot()), "locks"),
+	);
 }

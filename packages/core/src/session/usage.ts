@@ -1,38 +1,30 @@
-import { rm } from "node:fs/promises";
 import { z } from "zod";
-import { readJson, writeRecord } from "../storage/files.ts";
+import { sessionStore } from "../storage/index.ts";
 
-const usageSchema = z.object({ lastUsedAt: z.iso.datetime({ precision: 3 }) });
+const usageSchema = z.iso.datetime({ precision: 3 });
 
-export async function readLastUsed(path: string): Promise<string | null> {
-	const record = await readJson(path, usageSchema).catch((error: unknown) => {
-		if (error instanceof SyntaxError || error instanceof z.ZodError)
-			return null;
-		throw error;
-	});
-	return record?.lastUsedAt ?? null;
+export function validLastUsed(value: unknown): string | null {
+	return usageSchema.safeParse(value).data ?? null;
 }
 
-export function saveLastUsed(path: string, lastUsedAt: string) {
-	return writeRecord(path, { lastUsedAt });
+export function readLastUsed(directory: string): string | null {
+	return validLastUsed(sessionStore(directory).read()?.lastUsedAt);
 }
 
-// Revoke the last checkpoint before opening Chrome. The daemon owns the
-// clock until shutdown, or until the worker proves its owner has gone.
-export async function createUsageClock(
-	path: string,
+// The daemon owns the clock until the browser has released its profile.
+export function createUsageClock(
+	lastUsedAt: string | null,
+	persist: (time: string) => void,
 	now: () => number = Date.now,
 ) {
-	let lastUsedAt = await readLastUsed(path);
-	await rm(path, { force: true });
 	function touch() {
 		const next = new Date(now()).toISOString();
 		if (!lastUsedAt || next > lastUsedAt) lastUsedAt = next;
 	}
 	return {
 		touch,
-		async save() {
-			if (lastUsedAt) await saveLastUsed(path, lastUsedAt);
+		save() {
+			if (lastUsedAt) persist(lastUsedAt);
 		},
 		get lastUsedAt() {
 			return lastUsedAt;
